@@ -28,7 +28,7 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-uniffi = "0.29"
+uniffi = "0.33"
 uuid = { version = "1", features = ["v4"] }
 
 duovault-contracts = { path = "backend/contracts" }
