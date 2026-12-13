@@ -1,0 +1,580 @@
+<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Prototype — Két riêng tư & Space chia sẻ</title><style>
+:root{
+  --bg:#F2F3F3; --card:#FFFFFF; --ink:#15171A; --ink-80:rgba(21,23,26,.8); --ink-60:rgba(21,23,26,.6); --ink-40:rgba(21,23,26,.4);
+  --line:rgba(21,23,26,.08); --accent:#0E6B5C; --accent-5:rgba(14,107,92,.07); --accent-15:rgba(14,107,92,.15);
+  --warn:#B4531A; --warn-5:rgba(180,83,26,.08); --danger:#C2362B; --danger-5:rgba(194,54,43,.08);
+  --dark:#0E1012; --dark-2:#1A1D21;
+  --r-lg:24px; --r-md:16px; --r-sm:12px;
+  --shadow:0 8px 24px rgba(40,36,28,.08), 0 2px 6px rgba(40,36,28,.05);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:#E4E6E7;color:var(--ink);-webkit-font-smoothing:antialiased}
+.page{max-width:1640px;margin:0 auto;padding:48px 32px 96px}
+.page>header{margin-bottom:48px;max-width:720px}
+.page>header h1{font-size:28px;font-weight:650;letter-spacing:-.01em}
+.page>header p{margin-top:8px;color:var(--ink-60);font-size:15px;line-height:1.5}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:48px 32px}
+figure{display:flex;flex-direction:column;align-items:center;gap:16px}
+figcaption{max-width:340px;text-align:center}
+figcaption b{display:block;font-size:15px;font-weight:650}
+figcaption span{display:block;margin-top:4px;font-size:13px;color:var(--ink-60);line-height:1.45}
+
+/* phone */
+.phone{width:360px;height:760px;border-radius:48px;background:#111;padding:10px;box-shadow:0 24px 48px rgba(30,26,20,.18)}
+.screen{position:relative;width:100%;height:100%;border-radius:40px;overflow:hidden;background:var(--bg);display:flex;flex-direction:column}
+.screen.dark{background:var(--dark);color:#fff}
+.status{height:48px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 28px;font-size:14px;font-weight:600}
+.status .island{width:96px;height:28px;border-radius:16px;background:#000;position:absolute;left:50%;top:10px;transform:translateX(-50%)}
+.status .sys{display:flex;gap:6px;align-items:center}
+.status .sys i{display:block;width:16px;height:10px;border-radius:3px;border:1.5px solid currentColor;opacity:.9}
+.body{flex:1;overflow:hidden;padding:8px 20px 0;display:flex;flex-direction:column}
+.home-ind{height:24px;flex:none;display:flex;align-items:center;justify-content:center}
+.home-ind i{width:120px;height:4px;border-radius:2px;background:var(--ink);opacity:.85}
+.dark .home-ind i{background:#fff}
+
+/* type: 4 sizes 28/20/15/12, 2 weights 400/650 */
+.t-xl{font-size:28px;font-weight:650;letter-spacing:-.01em}
+.t-lg{font-size:20px;font-weight:650;letter-spacing:-.005em}
+.t-md{font-size:15px;line-height:1.45}
+.t-sm{font-size:12px;line-height:1.4}
+.b{font-weight:650}
+.mut{color:var(--ink-60)}
+.dark .mut{color:rgba(255,255,255,.6)}
+.mono{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-variant-numeric:tabular-nums}
+
+svg.ic{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg.ic.s{width:16px;height:16px}
+svg.ic.l{width:28px;height:28px}
+
+.row{display:flex;align-items:center;gap:8px}
+.between{justify-content:space-between}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;font-size:12px;font-weight:650;background:var(--accent-5);color:var(--accent)}
+.chip.neutral{background:rgba(21,23,26,.06);color:var(--ink-80)}
+.chip.warn{background:var(--warn-5);color:var(--warn)}
+.chip.danger{background:var(--danger-5);color:var(--danger)}
+.btn{height:52px;border-radius:var(--r-md);display:flex;align-items:center;justify-content:center;gap:8px;font-size:15px;font-weight:650;border:none;width:100%}
+.btn.primary{background:var(--accent);color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 2px 6px rgba(21,23,26,.12)}
+.btn.ghost{background:var(--accent-5);color:var(--accent)}
+.btn.plain{background:transparent;color:var(--ink-80)}
+.btn.danger{background:var(--danger);color:#fff}
+.card{background:var(--card);border-radius:var(--r-lg);box-shadow:var(--shadow);padding:16px}
+.note{border-radius:var(--r-md);padding:12px 16px;background:var(--accent-5);border:1px solid var(--accent-15);font-size:12px;line-height:1.45;color:var(--ink-80);display:flex;gap:12px}
+.note svg{color:var(--accent);margin-top:1px}
+.avatar{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:650;color:#fff;flex:none}
+.tabbar{flex:none;display:flex;justify-content:space-around;padding:8px 16px 0;border-top:1px solid var(--line);background:rgba(242,243,243,.94)}
+.tab{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;color:var(--ink-60);font-weight:650;padding:4px 12px}
+.tab.on{color:var(--accent)}
+
+/* tiles */
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;border-radius:var(--r-md);overflow:hidden}
+.tile{aspect-ratio:1;position:relative}
+.tile .dur{position:absolute;right:6px;bottom:6px;font-size:12px;font-weight:650;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.4)}
+.g1{background:linear-gradient(160deg,#F2C9A0,#C97B5A)} .g2{background:linear-gradient(160deg,#A9C7C2,#4F7F7A)}
+.g3{background:linear-gradient(160deg,#D8D2E6,#8C80B0)} .g4{background:linear-gradient(160deg,#F5E2A8,#D9A441)}
+.g5{background:linear-gradient(160deg,#BFD6EA,#5C86B5)} .g6{background:linear-gradient(160deg,#E8B9B0,#A65F55)}
+.g7{background:linear-gradient(160deg,#C9DDB8,#6E9455)} .g8{background:linear-gradient(160deg,#E4D6C8,#9A8069)}
+.g9{background:linear-gradient(160deg,#B5BCC8,#4E5869)}
+
+.seg{display:flex;gap:8px;margin:16px 0}
+.seg span{padding:8px 14px;border-radius:999px;font-size:12px;font-weight:650;background:rgba(21,23,26,.05);color:var(--ink-60)}
+.seg span.on{background:var(--ink);color:#fff}
+.fab{position:absolute;right:20px;bottom:96px;height:52px;padding:0 20px;border-radius:26px;background:var(--accent);color:#fff;display:flex;align-items:center;gap:8px;font-weight:650;font-size:15px;box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 6px 16px rgba(21,23,26,.18)}
+
+.opt{border-radius:var(--r-md);background:var(--card);padding:16px;display:flex;gap:12px;border:1.5px solid transparent;box-shadow:0 1px 2px rgba(40,36,28,.05)}
+.opt.on{border-color:var(--accent);background:linear-gradient(0deg,var(--accent-5),var(--accent-5)),#fff}
+.opt .ico{width:40px;height:40px;border-radius:12px;background:rgba(21,23,26,.05);display:flex;align-items:center;justify-content:center;color:var(--ink-80);flex:none}
+.opt.on .ico{background:var(--accent);color:#fff}
+.radio{width:20px;height:20px;border-radius:50%;border:2px solid var(--ink-40);margin-left:auto;flex:none;margin-top:2px}
+.opt.on .radio{border:6px solid var(--accent)}
+.pills{display:flex;flex-wrap:wrap;gap:8px}
+.pills span{padding:8px 12px;border-radius:12px;font-size:12px;font-weight:650;background:#fff;color:var(--ink-80);box-shadow:0 1px 2px rgba(40,36,28,.06)}
+.pills span.on{background:var(--ink);color:#fff}
+.toggle{width:44px;height:28px;border-radius:14px;background:var(--accent);position:relative;flex:none}
+.toggle::after{content:"";position:absolute;right:3px;top:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.toggle.off{background:rgba(21,23,26,.15)} .toggle.off::after{right:auto;left:3px}
+.list{background:#fff;border-radius:var(--r-md);box-shadow:0 1px 2px rgba(40,36,28,.05)}
+.list>div{padding:14px 16px;display:flex;align-items:center;gap:12px}
+.list>div+div{border-top:1px solid var(--line)}
+
+.code{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.code span{background:#fff;border-radius:12px;padding:12px 0;text-align:center;font-size:20px;font-weight:650;letter-spacing:.04em;box-shadow:0 1px 2px rgba(40,36,28,.06)}
+.qr{width:152px;height:152px;border-radius:16px;background:#fff;padding:12px;box-shadow:var(--shadow);margin:0 auto}
+.qr div{width:100%;height:100%;
+  background:
+   conic-gradient(from 90deg at 2px 2px,#15171a 90deg,#0000 0) 0 0/16px 16px;
+  -webkit-mask:radial-gradient(circle,#000 60%,#0000 61%) 0 0/8px 8px;opacity:.9;position:relative}
+.qr-wrap{position:relative;width:152px;height:152px;margin:0 auto}
+.qr-wrap .eye{position:absolute;width:36px;height:36px;border:6px solid var(--ink);border-radius:8px;background:#fff}
+.qr-wrap .eye::after{content:"";position:absolute;inset:5px;background:var(--ink);border-radius:3px}
+
+/* viewer */
+.viewer{flex:1;position:relative;background:linear-gradient(160deg,#2E3B44,#0F1418 70%);overflow:hidden}
+.viewer .scene{position:absolute;inset:0;background:
+  radial-gradient(60% 40% at 30% 35%,rgba(242,201,160,.55),transparent 70%),
+  radial-gradient(50% 35% at 70% 65%,rgba(92,134,181,.5),transparent 70%),
+  linear-gradient(180deg,#24313A,#121719)}
+.wm{position:absolute;font-size:12px;font-weight:650;color:rgba(255,255,255,.28);transform:rotate(-18deg);white-space:nowrap;letter-spacing:.04em}
+.ctrl{position:absolute;left:0;right:0;bottom:0;padding:16px 20px 12px;background:linear-gradient(0deg,rgba(0,0,0,.6),transparent)}
+.bar{height:4px;border-radius:2px;background:rgba(255,255,255,.25);position:relative;margin:12px 0 8px}
+.bar i{position:absolute;left:0;top:0;bottom:0;width:38%;background:#fff;border-radius:2px}
+.bar b{position:absolute;left:38%;top:50%;width:14px;height:14px;border-radius:50%;background:#fff;transform:translate(-50%,-50%)}
+.bar u{position:absolute;left:38%;top:0;bottom:0;width:22%;background:rgba(255,255,255,.45);text-decoration:none}
+
+.sheet{position:absolute;left:8px;right:8px;bottom:8px;background:#fff;color:var(--ink);border-radius:32px;padding:24px 20px 16px;box-shadow:0 -8px 40px rgba(0,0,0,.35)}
+.dark .sheet .mut{color:var(--ink-60)}
+.blur{filter:blur(18px) saturate(.6);transform:scale(1.1)}
+.icon-badge{width:56px;height:56px;border-radius:18px;display:flex;align-items:center;justify-content:center}
+
+.progress{height:8px;border-radius:4px;background:rgba(21,23,26,.08);overflow:hidden}
+.progress i{display:block;height:100%;width:26%;background:var(--accent);border-radius:4px}
+.step{display:flex;gap:12px;align-items:flex-start}
+.step .dot{width:24px;height:24px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:650}
+.step .dot.done{background:var(--accent);color:#fff}
+.step .dot.now{background:#fff;border:2px solid var(--accent);color:var(--accent)}
+.step .dot.todo{background:rgba(21,23,26,.06);color:var(--ink-60)}
+
+.words{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.words span{background:#fff;border-radius:12px;padding:10px 12px;font-size:15px;box-shadow:0 1px 2px rgba(40,36,28,.06)}
+.words span em{font-style:normal;color:var(--ink-60);font-size:12px;margin-right:8px}
+
+.glow{position:absolute;width:260px;height:260px;border-radius:50%;background:radial-gradient(circle,rgba(14,107,92,.22),transparent 65%);left:50%;top:180px;transform:translateX(-50%)}
+.spacer{flex:1}
+.otp{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+.otp span{height:56px;border-radius:12px;background:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:650;box-shadow:0 1px 2px rgba(40,36,28,.06)}
+.otp span.cur{box-shadow:0 0 0 2px var(--accent)}
+.sec{font-size:12px;font-weight:650;color:var(--ink-60);margin:16px 4px 8px;text-transform:uppercase;letter-spacing:.04em}
+.list .ico2{width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:rgba(21,23,26,.05);color:var(--ink-80);flex:none}
+.list .val{font-size:12px;color:var(--ink-60);text-align:right}
+.tl{position:relative;padding-left:24px}
+.tl::before{content:"";position:absolute;left:7px;top:8px;bottom:8px;width:2px;background:var(--line)}
+.tl .ev{position:relative;padding:8px 0}
+.tl .ev::before{content:"";position:absolute;left:-21px;top:13px;width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid var(--ink-40)}
+.tl .ev.sec-ev::before{border-color:var(--danger)}
+.tl .ev.ok::before{border-color:var(--accent)}
+.prov{display:flex;align-items:center;gap:12px;padding:14px 16px}
+.logo{width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:650;color:#fff;flex:none}
+.list.tight>div{padding:11px 16px}
+.count{font-size:40px;font-weight:650;letter-spacing:-.02em}
+</style><style>
+body{background:#E4E6E7}
+.proto{display:grid;grid-template-columns:240px 360px 300px;gap:48px;justify-content:center;align-items:start;padding:40px 24px}
+.side h1{font-size:20px;font-weight:650}
+.side p{font-size:12px;color:var(--ink-60);margin:8px 0 16px;line-height:1.45}
+.nav{display:flex;gap:10px;width:100%;text-align:left;border:none;background:transparent;padding:8px 10px;border-radius:10px;font:inherit;font-size:13px;color:var(--ink-80);cursor:pointer}
+.nav span{color:var(--ink-60)}
+.nav:hover{background:rgba(21,23,26,.05)}
+.nav.on{background:var(--ink);color:#fff}.nav.on span{color:rgba(255,255,255,.7)}
+.view{width:100%;height:100%}
+.view>.screen{height:100%}
+[data-go]{cursor:pointer}
+.hints [data-go]{outline:2px dashed rgba(14,107,92,.9);outline-offset:2px;animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{outline-color:rgba(14,107,92,.25)}}
+.info h2{font-size:20px;font-weight:650}
+.info p{font-size:14px;color:var(--ink-80);line-height:1.5;margin-top:8px}
+.ctrls{display:flex;flex-direction:column;gap:8px;margin-top:24px}
+.ctrls button{height:44px;border-radius:12px;border:none;font:inherit;font-size:14px;font-weight:650;cursor:pointer;background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.ctrls label{display:flex;align-items:center;gap:8px;font-size:14px;margin-top:8px}
+.crumb{margin-top:24px;font-size:12px;color:var(--ink-60)}
+@media (max-width:1000px){.proto{grid-template-columns:360px}.side,.info{order:2}}
+</style></head><body class="hints"><svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="face" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9v1M15 9v1M12 9v4h-1M9 16c1.6 1.3 4.4 1.3 6 0"/></symbol>
+    <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c2 .7 3.2 2.6 3.5 5.2"/></symbol>
+    <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="cloud" viewBox="0 0 24 24"><path d="M7 18a5 5 0 1 1 .9-9.9A6 6 0 0 1 19 10a4 4 0 0 1-1 8z"/><path d="m9.5 13.5 2 2 3.5-3.5"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="wifi" viewBox="0 0 24 24"><path d="M2 8.8a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r=".6"/></symbol>
+    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+    <symbol id="chev" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+    <symbol id="alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="eyeoff" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6A17 17 0 0 0 2 12s4 7 10 7a10 10 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M14 9l2 2"/></symbol>
+    <symbol id="phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="scan" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10"/></symbol>
+    <symbol id="hourglass" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12M7 2v4a5 5 0 0 0 10 0V2M7 22v-4a5 5 0 0 1 10 0v4"/></symbol>
+    <symbol id="mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+    <symbol id="undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></symbol>
+    <symbol id="bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10.3 21a1.9 1.9 0 0 0 3.4 0"/></symbol>
+    <symbol id="list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+    <symbol id="swap" viewBox="0 0 24 24"><path d="M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/></symbol>
+    <symbol id="usermin" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5M16 11h6"/></symbol>
+    <symbol id="image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  </defs>
+</svg>
+<div class="proto">
+  <aside class="side"><h1>Prototype bấm được</h1><p>Bấm các nút có viền nét đứt trong điện thoại để đi theo luồng, hoặc chọn màn ở danh sách này.</p><button class="nav" data-jump="1"><span class="mono">01</span>Mở két</button><button class="nav" data-jump="2"><span class="mono">02</span>Két riêng tư</button><button class="nav" data-jump="3"><span class="mono">03</span>Danh sách space</button><button class="nav" data-jump="4"><span class="mono">04</span>Tạo space — chế độ truy cập</button><button class="nav" data-jump="5"><span class="mono">05</span>Xác minh khóa khi mời</button><button class="nav" data-jump="6"><span class="mono">06</span>Xem video trong space</button><button class="nav" data-jump="7"><span class="mono">07</span>Phát hiện chụp màn hình</button><button class="nav" data-jump="8"><span class="mono">08</span>Chuyển két sang máy mới</button><button class="nav" data-jump="9"><span class="mono">09</span>Bộ khôi phục (Recovery Kit)</button><button class="nav" data-jump="10"><span class="mono">10</span>Đăng ký — mã OTP</button><button class="nav" data-jump="11"><span class="mono">11</span>Cài đặt</button><button class="nav" data-jump="12"><span class="mono">12</span>Quản lý space và thành viên</button><button class="nav" data-jump="13"><span class="mono">13</span>Nhật ký space</button><button class="nav" data-jump="14"><span class="mono">14</span>Khôi phục trong 24 giờ</button><button class="nav" data-jump="15"><span class="mono">15</span>Chọn cloud cho space</button></aside>
+  <div class="phone" id="phone"><div class="view" id="v1" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body" style="align-items:center;text-align:center">
+        <div style="height:120px"></div>
+        <div class="icon-badge" style="width:88px;height:88px;border-radius:28px;background:#fff;box-shadow:var(--shadow);color:var(--accent);position:relative">
+          <svg class="ic l" style="width:40px;height:40px"><use href="#lock"/></svg>
+        </div>
+        <div class="t-xl" style="margin-top:32px">Két đang khóa</div>
+        <div class="t-md mut" style="margin-top:8px;max-width:260px">Nội dung chỉ được giải mã trên máy này sau khi bạn xác thực.</div>
+        <div class="spacer"></div>
+        <button class="btn primary" data-go="2"><svg class="ic"><use href="#face"/></svg>Mở bằng Face ID</button>
+        <button class="btn plain" style="margin-top:8px" data-go="2">Dùng mật khẩu két</button>
+        <div class="row t-sm mut" style="margin:16px 0 8px;justify-content:center"><svg class="ic s"><use href="#shield"/></svg>Máy chính của két</div>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v2" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body" style="padding-bottom:0">
+        <div class="row between" style="margin-top:8px">
+          <div><div class="t-xl">Két</div><div class="t-sm mut" style="margin-top:4px"><span class="mono">1.284</span> ảnh · <span class="mono">96</span> video · <span class="mono">38,2</span> GB</div></div>
+          <div class="icon-badge" style="width:40px;height:40px;border-radius:12px;background:#fff;box-shadow:0 1px 2px rgba(40,36,28,.08)"><svg class="ic"><use href="#lock"/></svg></div>
+        </div>
+        <div class="chip" style="margin-top:16px;align-self:flex-start"><svg class="ic s"><use href="#cloud"/></svg>Đã sao lưu lên Google Drive · 2 giờ trước</div>
+        <div class="seg"><span class="on">Tất cả</span><span>Ảnh</span><span>Video</span><span>Album</span></div>
+        <div class="t-sm b mut" style="margin-bottom:8px">Tháng 12, 2026</div>
+        <div class="tiles">
+          <div class="tile g1"></div><div class="tile g2"><span class="dur mono">2:14</span></div><div class="tile g3"></div>
+          <div class="tile g4"></div><div class="tile g5"></div><div class="tile g6"><span class="dur mono">0:48</span></div>
+          <div class="tile g7"></div><div class="tile g8"></div><div class="tile g9"><span class="dur mono">12:05</span></div>
+          <div class="tile g3"></div><div class="tile g1"></div><div class="tile g5"></div>
+        </div>
+      </div>
+      <div class="fab"><svg class="ic"><use href="#plus"/></svg>Nhập</div>
+      <div class="tabbar">
+        <div class="tab on"><svg class="ic"><use href="#grid"/></svg>Két</div>
+        <div class="tab" data-go="3"><svg class="ic"><use href="#users"/></svg>Space</div>
+        <div class="tab" data-go="11"><svg class="ic"><use href="#gear"/></svg>Cài đặt</div>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v3" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body">
+        <div class="row between" style="margin-top:8px">
+          <div class="t-xl">Space</div>
+          <div class="icon-badge" data-go="15" style="width:40px;height:40px;border-radius:12px;background:var(--accent);color:#fff"><svg class="ic"><use href="#plus"/></svg></div>
+        </div>
+        <div class="t-sm mut" style="margin-top:4px">Gói miễn phí: <span class="mono">2/3</span> space của người khác</div>
+
+        <div class="card" data-go="6" style="margin-top:24px">
+          <div class="row" style="gap:12px">
+            <div class="tile g1" style="width:56px;height:56px;border-radius:14px;flex:none;filter:blur(2px)"></div>
+            <div style="flex:1;min-width:0">
+              <div class="t-md b">Đà Lạt tháng 11</div>
+              <div class="t-sm mut">Bạn là chủ · <span class="mono">142</span> mục · <span class="mono">1,8/5</span> GB</div>
+            </div>
+            <div class="avatar" style="background:#8C80B0">M</div>
+          </div>
+          <div class="row" style="margin-top:12px"><span class="chip"><svg class="ic s"><use href="#hourglass"/></svg>Theo thời hạn · còn 5 ngày</span></div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <div class="row" style="gap:12px">
+            <div class="tile g5" style="width:56px;height:56px;border-radius:14px;flex:none;filter:blur(2px)"></div>
+            <div style="flex:1;min-width:0">
+              <div class="t-md b">Hai đứa mình</div>
+              <div class="t-sm mut">Thành viên · <span class="mono">37</span> mục</div>
+            </div>
+            <div class="avatar" style="background:#C97B5A">H</div>
+          </div>
+          <div class="row" style="margin-top:12px;gap:8px"><span class="chip"><svg class="ic s"><use href="#wifi"/></svg>Cùng online</span><span class="chip neutral">Chủ đang online</span></div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <div class="row" style="gap:12px">
+            <div class="tile g9" style="width:56px;height:56px;border-radius:14px;flex:none;filter:blur(6px)"></div>
+            <div style="flex:1;min-width:0">
+              <div class="t-md b">Tài liệu gia đình</div>
+              <div class="t-sm mut">Thành viên · Chỉ chủ mở lại được</div>
+            </div>
+          </div>
+          <div class="row" style="margin-top:12px"><span class="chip danger"><svg class="ic s"><use href="#lock"/></svg>Tạm khóa với bạn</span></div>
+        </div>
+      </div>
+      <div class="tabbar">
+        <div class="tab" data-go="2"><svg class="ic"><use href="#grid"/></svg>Két</div>
+        <div class="tab on"><svg class="ic"><use href="#users"/></svg>Space</div>
+        <div class="tab" data-go="11"><svg class="ic"><use href="#gear"/></svg>Cài đặt</div>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v4" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body">
+        <div class="row between" style="margin-top:4px"><svg class="ic" data-go="15"><use href="#back"/></svg><span class="t-sm mut">Bước 2/3</span></div>
+        <div class="t-lg" style="margin-top:16px">Thành viên xem khi nào?</div>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:16px">
+          <div class="opt"><div class="ico"><svg class="ic"><use href="#globe"/></svg></div><div><div class="t-md b">Tự do</div><div class="t-sm mut">Xem bất cứ khi nào có mạng</div></div><div class="radio"></div></div>
+          <div class="opt"><div class="ico"><svg class="ic"><use href="#wifi"/></svg></div><div><div class="t-md b">Cùng online</div><div class="t-sm mut">Chỉ khi bạn cũng đang online</div></div><div class="radio"></div></div>
+          <div class="opt on"><div class="ico"><svg class="ic"><use href="#hourglass"/></svg></div><div><div class="t-md b">Theo thời hạn</div><div class="t-sm mut">Hết hạn thì ngừng xem</div></div><div class="radio"></div></div>
+        </div>
+        <div class="pills" style="margin-top:12px"><span>1 giờ</span><span>24 giờ</span><span class="on">7 ngày</span><span>30 ngày</span><span>Tự đặt</span></div>
+        <div class="t-sm mut" style="margin-top:8px">Đếm từ lúc thành viên tham gia · <u>Đổi</u></div>
+        <div class="list" style="margin-top:16px">
+          <div><span class="t-md" style="flex:1">Watermark mã người xem</span><span class="toggle"></span></div>
+          <div><span class="t-md" style="flex:1">Khôi phục trong 24 giờ khi xóa</span><span class="toggle"></span></div>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn primary" data-go="5" style="margin-bottom:8px">Tiếp tục</button>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v5" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body">
+        <div class="row between" style="margin-top:4px"><svg class="ic" data-go="3"><use href="#x"/></svg><span class="t-sm mut">Lời mời còn <span class="mono">71:42</span></span></div>
+        <div class="row" style="margin-top:16px;gap:12px">
+          <div class="avatar" style="width:48px;height:48px;font-size:15px;background:#8C80B0">M</div>
+          <div><div class="t-lg">Xác minh Minh</div><div class="t-sm mut">m•••@example.com muốn tham gia “Đà Lạt tháng 11”</div></div>
+        </div>
+        <div class="t-md mut" style="margin-top:24px">Đọc to mã này cho Minh qua cuộc gọi, hoặc quét QR trên máy Minh. Hai máy phải hiện giống hệt nhau.</div>
+        <div class="code mono" style="margin-top:16px">
+          <span>4821</span><span>0937</span><span>5512</span><span>7740</span>
+          <span>1068</span><span>3395</span><span>8204</span><span>6619</span>
+        </div>
+        <div class="qr-wrap" style="margin-top:24px">
+          <div class="qr"><div></div></div>
+          <span class="eye" style="left:14px;top:14px"></span><span class="eye" style="right:14px;top:14px"></span><span class="eye" style="left:14px;bottom:14px"></span>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn primary" data-go="12">Khớp — cấp quyền giải mã</button>
+        <button class="btn plain" data-go="3" style="color:var(--danger);margin-bottom:4px">Không khớp</button>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v6" hidden><div class="screen dark">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="row between" style="padding:8px 20px 12px">
+        <svg class="ic" data-go="3"><use href="#back"/></svg>
+        <div style="text-align:center"><div class="t-md b">Đà Lạt tháng 11</div><div class="t-sm mut">Minh thêm · 18/11</div></div>
+        <svg class="ic" data-go="12"><use href="#info"/></svg>
+      </div>
+      <div class="viewer" data-go="7" title="Giả lập: chụp màn hình">
+        <div class="scene"></div>
+        <span class="wm mono" style="left:24px;top:80px">K7Q2 · 13/12 14:32</span>
+        <span class="wm mono" style="left:150px;top:230px">K7Q2 · 13/12 14:32</span>
+        <span class="wm mono" style="left:40px;top:380px">K7Q2 · 13/12 14:32</span>
+        <div class="ctrl">
+          <div class="row between t-sm mono"><span>1:12</span><span class="mut">-2:01</span></div>
+          <div class="bar"><u></u><i></i><b></b></div>
+          <div class="row" style="justify-content:center;gap:40px;margin-top:12px">
+            <svg class="ic" style="width:24px;height:24px;transform:scaleX(-1)"><use href="#arrow"/></svg>
+            <div class="icon-badge" style="width:56px;height:56px;border-radius:50%;background:#fff;color:#000"><svg class="ic l"><use href="#pause"/></svg></div>
+            <svg class="ic" style="width:24px;height:24px"><use href="#arrow"/></svg>
+          </div>
+        </div>
+      </div>
+      <div class="row" style="padding:12px 20px 4px;gap:8px;justify-content:center">
+        <svg class="ic s" style="opacity:.6"><use href="#eyeoff"/></svg><span class="t-sm mut">Không tải về, chia sẻ hay xuất được trong space</span>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v7" hidden><div class="screen dark">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="viewer" style="flex:1"><div class="scene blur"></div></div>
+      <div class="sheet">
+        <div class="icon-badge" style="background:var(--danger-5);color:var(--danger)"><svg class="ic l"><use href="#alert"/></svg></div>
+        <div class="t-lg" style="margin-top:16px">Đã phát hiện chụp màn hình</div>
+        <div class="t-md mut" style="margin-top:8px">Space “Đà Lạt tháng 11” đã tạm khóa với bạn và chủ space đã được báo. Chỉ chủ mở lại được.</div>
+        <div class="row t-sm" style="margin-top:16px;color:var(--ink-60);gap:8px"><svg class="ic s"><use href="#info"/></svg><span>Space và tài khoản khác của bạn không bị ảnh hưởng.</span></div>
+        <button class="btn primary" data-go="3" style="margin-top:16px;background:var(--ink);box-shadow:none">Đã hiểu</button>
+        <div class="home-ind" style="margin-top:8px"><i></i></div>
+      </div>
+    </div></div><div class="view" id="v8" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body">
+        <div class="row between" style="margin-top:4px"><svg class="ic" data-go="11"><use href="#back"/></svg><span></span></div>
+        <div class="t-lg" style="margin-top:16px">Chuyển két sang máy mới</div>
+        <div class="row" style="margin-top:24px;gap:12px;justify-content:center">
+          <div class="icon-badge" style="background:#fff;box-shadow:var(--shadow)"><svg class="ic l"><use href="#phone"/></svg></div>
+          <div style="width:72px;height:2px;background:repeating-linear-gradient(90deg,var(--accent) 0 6px,transparent 6px 12px)"></div>
+          <div class="icon-badge" style="background:var(--accent);color:#fff"><svg class="ic l"><use href="#phone"/></svg></div>
+        </div>
+        <div class="row t-sm mut" style="justify-content:center;gap:40px;margin-top:8px"><span>iPhone 12</span><span>Pixel 9</span></div>
+
+        <div class="card" style="margin-top:24px">
+          <div class="row between"><span class="t-md b">Đang chuyển</span><span class="t-md b mono">26%</span></div>
+          <div class="progress" style="margin-top:12px"><i></i></div>
+          <div class="row between t-sm mut" style="margin-top:8px"><span class="mono">9,9 / 38,2 GB</span><span>còn ~14 phút</span></div>
+          <div class="row" style="margin-top:12px"><span class="chip"><svg class="ic s"><use href="#wifi"/></svg>Cùng Wi‑Fi · mã hóa đầu cuối</span></div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:16px;margin-top:24px">
+          <div class="step"><div class="dot done">✓</div><div><div class="t-md b">Ghép cặp bằng QR</div><div class="t-sm mut">Mã ghép cặp khớp trên hai máy</div></div></div>
+          <div class="step"><div class="dot now">2</div><div><div class="t-md b">Chuyển dữ liệu đã mã hóa</div><div class="t-sm mut">Giữ hai máy mở app và gần nhau</div></div></div>
+          <div class="step"><div class="dot todo">3</div><div><div class="t-md mut">Máy mới thành máy chính</div></div></div>
+        </div>
+        <div class="spacer"></div>
+        <div class="t-sm mut" style="text-align:center;margin-bottom:8px">Không cùng mạng? <span style="color:var(--accent);font-weight:650">Chuyển qua relay</span></div>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v9" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body">
+        <div class="row between" style="margin-top:4px"><svg class="ic" data-go="11"><use href="#back"/></svg><span class="t-sm mut">Bước 3/3</span></div>
+        <div class="icon-badge" style="margin-top:16px;background:var(--warn-5);color:var(--warn)"><svg class="ic l"><use href="#key"/></svg></div>
+        <div class="t-lg" style="margin-top:16px">Khóa khôi phục của bạn</div>
+        <div class="t-md mut" style="margin-top:8px">Đây là cách duy nhất mở két khi mất máy và quên mật khẩu. Chúng tôi không giữ bản nào.</div>
+        <div class="words mono" style="margin-top:16px">
+          <span><em>1</em>MK7Q</span><span><em>2</em>2HXD</span><span><em>3</em>9PLA</span><span><em>4</em>W4TC</span>
+          <span><em>5</em>RN8E</span><span><em>6</em>JV3B</span><span><em>7</em>Q6SF</span><span><em>8</em>Z1UY</span>
+        </div>
+        <div class="note" style="margin-top:16px;background:var(--warn-5);border-color:rgba(180,83,26,.18)"><svg class="ic s" style="color:var(--warn)"><use href="#alert"/></svg><span>Lưu ra giấy hoặc trình quản lý mật khẩu. Không chụp màn hình — ảnh có thể bị đồng bộ lên cloud.</span></div>
+        <div class="spacer"></div>
+        <button class="btn primary" data-go="2">Tôi đã lưu — kiểm tra lại</button>
+        <button class="btn plain" style="margin-bottom:4px">Lưu vào trình quản lý mật khẩu</button>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v10" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body">
+        <div class="row between" style="margin-top:4px"><svg class="ic" data-go="1"><use href="#back"/></svg><span class="t-sm mut">Bước 1/4</span></div>
+        <div class="icon-badge" style="margin-top:16px;background:var(--accent-5);color:var(--accent)"><svg class="ic l"><use href="#mail"/></svg></div>
+        <div class="t-lg" style="margin-top:16px">Nhập mã trong email</div>
+        <div class="t-md mut" style="margin-top:8px">Mã 6 số đã gửi tới <span class="b" style="color:var(--ink)">b•••@example.com</span>. Mã hết hạn sau 10 phút.</div>
+        <div class="otp mono" data-go="9" style="margin-top:24px"><span>4</span><span>8</span><span>2</span><span class="cur"></span><span></span><span></span></div>
+        <div class="t-sm mut" style="margin-top:16px">Gửi lại mã sau <span class="mono">0:42</span></div>
+        <div class="note" style="margin-top:24px"><svg class="ic s"><use href="#info"/></svg><span>Email chỉ dùng để đăng nhập. Mất email vẫn mở được két bằng mật khẩu két hoặc khóa khôi phục — nhưng đăng nhập email thôi thì không mở được két.</span></div>
+        <div class="spacer"></div>
+        <button class="btn ghost" data-go="9" style="margin-bottom:8px"><svg class="ic"><use href="#key"/></svg>Lần sau đăng nhập bằng passkey</button>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v11" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body" style="padding-bottom:8px">
+        <div class="t-xl" style="margin-top:8px">Cài đặt</div>
+        <div class="sec">Két</div>
+        <div class="list tight">
+          <div data-go="8"><span class="ico2"><svg class="ic s"><use href="#phone"/></svg></span><span class="t-md" style="flex:1">Máy chính</span><span class="val">iPhone 12 · máy này</span></div>
+          <div><span class="ico2"><svg class="ic s"><use href="#cloud"/></svg></span><span class="t-md" style="flex:1">Sao lưu</span><span class="val">Google Drive · 2 bản</span></div>
+          <div data-go="9"><span class="ico2"><svg class="ic s"><use href="#key"/></svg></span><span class="t-md" style="flex:1">Khóa khôi phục</span><span class="val" style="color:var(--accent)">Đã kiểm tra 12/12</span></div>
+        </div>
+        <div class="sec">Bảo mật</div>
+        <div class="list tight">
+          <div><span class="ico2"><svg class="ic s"><use href="#face"/></svg></span><span class="t-md" style="flex:1">Mở bằng Face ID</span><span class="toggle"></span></div>
+          <div><span class="ico2"><svg class="ic s"><use href="#shield"/></svg></span><span class="t-md" style="flex:1">Thiết bị tin cậy</span><span class="val">2 thiết bị</span></div>
+        </div>
+        <div class="sec">Tài khoản</div>
+        <div class="list tight">
+          <div><span class="t-md" style="flex:1">Gói</span><span class="val">Miễn phí · nâng cấp</span></div>
+          <div><span class="t-md" style="flex:1">Đổi email</span><svg class="ic s mut"><use href="#chev"/></svg></div>
+          <div><span class="t-md" style="flex:1;color:var(--danger)">Xóa tài khoản</span></div>
+        </div>
+      </div>
+      <div class="tabbar">
+        <div class="tab" data-go="2"><svg class="ic"><use href="#grid"/></svg>Két</div>
+        <div class="tab" data-go="3"><svg class="ic"><use href="#users"/></svg>Space</div>
+        <div class="tab on"><svg class="ic"><use href="#gear"/></svg>Cài đặt</div>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v12" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body">
+        <div class="row between" style="margin-top:4px"><svg class="ic" data-go="6"><use href="#back"/></svg><svg class="ic" data-go="13"><use href="#more"/></svg></div>
+        <div class="t-lg" style="margin-top:16px">Đà Lạt tháng 11</div>
+        <div class="row" style="margin-top:8px;gap:8px"><span class="chip"><svg class="ic s"><use href="#hourglass"/></svg>Còn 5 ngày</span><span class="chip neutral"><svg class="ic s"><use href="#cloud"/></svg>Google Drive của bạn</span></div>
+        <div class="sec">Thành viên</div>
+        <div class="list">
+          <div><div class="avatar" style="background:var(--ink)">B</div><div style="flex:1"><div class="t-md b">Bạn</div><div class="t-sm mut">Chủ space</div></div></div>
+          <div><div class="avatar" style="background:#8C80B0">M</div><div style="flex:1"><div class="t-md b">Minh</div><div class="t-sm mut">Mã watermark <span class="mono">K7Q2</span> · khóa đã xác minh</div></div><span class="chip neutral">Online</span></div>
+        </div>
+        <div class="sec">Quyền của Minh</div>
+        <div class="list">
+          <div><span class="t-md" style="flex:1">Thêm ảnh/video</span><span class="toggle"></span></div>
+          <div><span class="t-md" style="flex:1">Xóa mục do Minh thêm</span><span class="toggle"></span></div>
+          <div><span class="t-md" style="flex:1">Xóa cả space</span><span class="toggle off"></span></div>
+        </div>
+        <div class="t-sm mut" style="margin-top:8px;padding:0 4px">Minh được báo trước lần xem kế tiếp khi bạn đổi quyền.</div>
+        <div class="spacer"></div>
+        <div class="row" style="gap:8px;margin-bottom:8px">
+          <button class="btn ghost" style="flex:1"><svg class="ic s"><use href="#swap"/></svg>Chuyển chủ</button>
+          <button class="btn ghost" style="flex:1;background:var(--danger-5);color:var(--danger)"><svg class="ic s"><use href="#usermin"/></svg>Thu hồi Minh</button>
+        </div>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v13" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body">
+        <div class="row between" style="margin-top:4px"><svg class="ic" data-go="12"><use href="#back"/></svg><span></span></div>
+        <div class="t-lg" style="margin-top:16px">Nhật ký space</div>
+        <div class="t-sm mut" style="margin-top:4px">Lưu 90 ngày · không ghi từng lượt xem · giờ Việt Nam</div>
+        <div class="sec">Hôm nay</div>
+        <div class="tl">
+          <div class="ev ok"><div class="t-md"><b>Bạn</b> mở lại space cho Minh</div><div class="t-sm mut mono">14:40</div></div>
+          <div class="ev sec-ev"><div class="t-md"><b>Hệ thống</b> tạm khóa Minh — phát hiện chụp màn hình</div><div class="t-sm mut mono">14:32</div></div>
+          <div class="ev"><div class="t-md"><b>Bạn</b> xóa 1 mục do Minh thêm</div><div class="t-sm mut mono">09:05 · khôi phục được đến 09:05 ngày mai</div></div>
+        </div>
+        <div class="sec">18 tháng 11</div>
+        <div class="tl">
+          <div class="ev"><div class="t-md"><b>Minh</b> thêm 12 mục</div><div class="t-sm mut mono">21:17</div></div>
+          <div class="ev"><div class="t-md"><b>Bạn</b> đổi thời hạn: 7 ngày</div><div class="t-sm mut mono">20:02</div></div>
+          <div class="ev ok"><div class="t-md"><b>Minh</b> tham gia — khóa đã xác minh</div><div class="t-sm mut mono">19:48</div></div>
+        </div>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v14" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body" style="text-align:center;align-items:center">
+        <div class="row between" style="margin-top:4px;width:100%"><svg class="ic" data-go="3"><use href="#back"/></svg><span></span></div>
+        <div class="icon-badge" style="margin-top:32px;background:var(--warn-5);color:var(--warn)"><svg class="ic l"><use href="#trash"/></svg></div>
+        <div class="t-lg" style="margin-top:16px">“Đà Lạt tháng 11” đã bị xóa</div>
+        <div class="t-md mut" style="margin-top:8px;max-width:280px">Minh yêu cầu xóa lúc 09:12 hôm nay. Space đã đóng với cả hai người.</div>
+        <div class="card" style="margin-top:24px;width:100%">
+          <div class="t-sm mut">Còn khôi phục được trong</div>
+          <div class="count mono" style="margin-top:4px">18:42:10</div>
+          <div class="t-sm mut" style="margin-top:4px">Tính theo giờ server</div>
+        </div>
+        <div class="note" style="margin-top:16px;text-align:left"><svg class="ic s"><use href="#info"/></svg><span>Khôi phục thì space chỉ còn bạn, khóa space được đổi mới. Muốn Minh quay lại, bạn mời và xác minh lại từ đầu. Ảnh gốc trong két của hai người không bị ảnh hưởng.</span></div>
+        <div class="spacer"></div>
+        <button class="btn primary" data-go="12"><svg class="ic"><use href="#undo"/></svg>Khôi phục space</button>
+        <button class="btn plain" data-go="3" style="margin-bottom:4px">Để xóa hẳn</button>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div><div class="view" id="v15" hidden><div class="screen">
+      <div class="status"><span class="mono">9:41</span><span class="island"></span><span class="sys"><i></i></span></div>
+      <div class="body">
+        <div class="row between" style="margin-top:4px"><svg class="ic" data-go="3"><use href="#back"/></svg><span class="t-sm mut">Bước 1/3</span></div>
+        <div class="t-lg" style="margin-top:16px">Lưu space ở đâu?</div>
+        <div class="t-md mut" style="margin-top:8px">Dữ liệu đã mã hóa trước khi rời máy. Cloud chỉ thấy tệp không đọc được.</div>
+        <div class="list" style="margin-top:24px">
+          <div class="prov" style="background:linear-gradient(0deg,var(--accent-5),var(--accent-5));border-radius:16px 16px 0 0"><span class="logo" style="background:#3B7DD8">GD</span><div style="flex:1"><div class="t-md b">Google Drive</div><div class="t-sm mut">15 GB trống · khuyên dùng</div></div><div class="radio" style="border:6px solid var(--accent)"></div></div>
+          <div class="prov"><span class="logo" style="background:#2A6FB0">OD</span><div style="flex:1"><div class="t-md b">OneDrive</div><div class="t-sm mut">Chưa kết nối</div></div><div class="radio"></div></div>
+          <div class="prov"><span class="logo" style="background:#9CA3AF">iC</span><div style="flex:1"><div class="t-md b" style="color:var(--ink-60)">iCloud</div><div class="t-sm mut">Chỉ dùng để sao lưu két</div></div><span class="chip neutral">Không khả dụng</span></div>
+          <div class="prov"><span class="logo" style="background:var(--accent)">AP</span><div style="flex:1"><div class="t-md b">Cloud của ứng dụng</div><div class="t-sm mut">Gói trả phí</div></div><div class="radio"></div></div>
+        </div>
+        <div class="note" style="margin-top:16px"><svg class="ic s"><use href="#shield"/></svg><span>App chỉ truy cập thư mục do app tạo. Thành viên không cần tài khoản cloud và không thấy email cloud của bạn.</span></div>
+        <div class="spacer"></div>
+        <button class="btn primary" data-go="4" style="margin-bottom:8px">Kết nối Google Drive</button>
+      </div>
+      <div class="home-ind"><i></i></div>
+    </div></div></div>
+  <aside class="info"><h2 id="ttl"></h2><p id="dsc"></p>
+    <div class="ctrls"><button id="backBtn">← Quay lại màn trước</button><button id="restart">Bắt đầu lại từ màn 1</button>
+    <label><input type="checkbox" id="hint" checked> Hiện vùng bấm được</label></div>
+    <div class="crumb" id="crumb"></div>
+  </aside>
+</div>
+<script>
+const CAPS=[{"t": "1. Mở két", "d": "Mỗi lần mở két và vào space đều cần sinh trắc học hoặc mật khẩu két (FR-08)."}, {"t": "2. Két riêng tư", "d": "Trạng thái sao lưu hiện ngay đầu màn hình. Nút Nhập nằm trong vùng ngón cái."}, {"t": "3. Danh sách space", "d": "Mỗi thẻ nói ngay chế độ truy cập và trạng thái: còn bao lâu, ai đang online, bị tạm khóa."}, {"t": "4. Tạo space — chế độ truy cập", "d": "Ba chế độ của FR-08 dưới dạng lựa chọn bấm được; mặc định đếm hạn từ lúc tham gia (O5)."}, {"t": "5. Xác minh khóa khi mời", "d": "Chủ chỉ cấp khóa space sau khi mã an toàn khớp (FR-05). Lời mời 72 giờ, dùng 1 lần."}, {"t": "6. Xem video trong space", "d": "Giải mã từng khúc khi phát, tua được. Watermark là mã ngắn + thời điểm, đổi vị trí theo thời gian (O6)."}, {"t": "7. Phát hiện chụp màn hình", "d": "Nội dung bị che ngay; tạm khóa chỉ áp dụng cho người này trong space này (FR-10)."}, {"t": "8. Chuyển két sang máy mới", "d": "Ghép cặp bằng QR, chuyển trực tiếp qua mạng cục bộ; relay và lưu tạm 7 ngày khi không cùng mạng (FR-02a)."}, {"t": "9. Bộ khôi phục (Recovery Kit)", "d": "Một trong ba cách mở khóa chủ két (§4.3a). Bước kiểm tra lại bắt người dùng nhập vài nhóm ký tự."}, {"t": "10. Đăng ký — mã OTP", "d": "Bước 1 của FR-01. Tiếp theo: tạo mật khẩu két, khóa khôi phục (màn 9), bật sao lưu."}, {"t": "11. Cài đặt", "d": "Máy chính, sao lưu (giữ ≥ 2 bản, FR-13) và tình trạng khóa khôi phục nằm ngay nhóm đầu."}, {"t": "12. Quản lý space và thành viên", "d": "Ma trận quyền FR-06 dạng công tắc. Chủ tra được mã watermark thuộc về ai (O6)."}, {"t": "13. Nhật ký space", "d": "Cả hai thành viên đều xem được (§11). Sự kiện bảo mật đánh dấu đỏ; không có tên tệp."}, {"t": "14. Khôi phục trong 24 giờ", "d": "Chỉ chủ thấy màn này. Hết giờ thì không khôi phục được nữa, kể cả khi cloud đang lỗi (FR-14)."}, {"t": "15. Chọn cloud cho space", "d": "Hướng B: server giữ quyền truy cập của chủ, thành viên đi qua server (FR-11). iCloud chưa dùng được cho space (O13)."}];
+let cur=1,hist=[];
+function show(n,push=true){
+  if(push&&n!==cur)hist.push(cur);
+  document.querySelectorAll('.view').forEach(v=>v.hidden=v.id!=='v'+n);
+  document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('on',+b.dataset.jump===n));
+  cur=n; const c=CAPS[n-1]; ttl.textContent=c.t; dsc.textContent=c.d;
+  crumb.textContent=hist.length?('Đường đi: '+[...hist.slice(-5),n].join(' → ')):'';
+  history.replaceState(null,'','#'+n);
+}
+document.addEventListener('click',e=>{
+  const g=e.target.closest('[data-go]'); if(g){e.preventDefault();show(+g.dataset.go);return}
+  const j=e.target.closest('[data-jump]'); if(j)show(+j.dataset.jump);
+});
+backBtn.onclick=()=>{if(hist.length)show(hist.pop(),false)};
+restart.onclick=()=>{hist=[];show(1,false)};
+hint.onchange=()=>document.body.classList.toggle('hints',hint.checked);
+show(+(location.hash.slice(1))||1,false);
+</script></body></html>

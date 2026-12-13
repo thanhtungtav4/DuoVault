@@ -1,0 +1,594 @@
+# -*- coding: utf-8 -*-
+# Build dark-luxe mockup gallery + clickable prototype for the vault app.
+import json, sys, re, os
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, '..', 'mockup')
+defs = open(os.path.join(HERE, 'icons.svg'), encoding='utf-8').read()
+EXTRA_ICONS = '''
+<symbol id="link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+<symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
+<symbol id="share" viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></symbol>
+<symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></symbol>
+<symbol id="door" viewBox="0 0 24 24"><path d="M14 3H6v18h8M10 12h11M18 9l3 3-3 3"/></symbol>
+<symbol id="hand" viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11V4.5a1.5 1.5 0 0 1 3 0V12M14 11.5V6a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-7 7h-.5a6 6 0 0 1-4.6-2.2L3.4 16a1.6 1.6 0 0 1 2.4-2l2.2 2"/></symbol>
+<symbol id="refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/></symbol>
+<symbol id="sparkle" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></symbol>
+'''
+defs = defs.replace('</defs>', EXTRA_ICONS + '</defs>')
+defs = '<svg width="0" height="0" style="position:absolute" aria-hidden="true">' + defs + '</svg>'
+
+CSS = r'''
+:root{
+ --bg:#0B0C0E; --s1:#141619; --s2:#1B1E22; --s3:#24282D; --line:rgba(255,255,255,.08); --line2:rgba(255,255,255,.14);
+ --tx:#F3F2EE; --tx2:rgba(243,242,238,.72); --tx3:rgba(243,242,238,.56);
+ --jade:#6ADBBE; --jade-ink:#05261E; --jade-10:rgba(106,219,190,.10); --jade-20:rgba(106,219,190,.22);
+ --gold:#E5B970; --gold-10:rgba(229,185,112,.12); --red:#FF7A6B; --red-10:rgba(255,122,107,.12);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Arial,sans-serif;background:#060708;color:var(--tx);-webkit-font-smoothing:antialiased}
+.mono{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-variant-numeric:tabular-nums}
+.t-xl{font-size:30px;font-weight:650;letter-spacing:-.02em;line-height:1.12}
+.t-lg{font-size:20px;font-weight:650;letter-spacing:-.01em;line-height:1.25}
+.t-md{font-size:15px;line-height:1.45}
+.t-sm{font-size:12px;line-height:1.45}
+.b{font-weight:650}.mut{color:var(--tx2)}.dim{color:var(--tx3)}.jade{color:var(--jade)}.gold{color:var(--gold)}.red{color:var(--red)}
+svg.ic{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg.ic.s{width:16px;height:16px}svg.ic.l{width:28px;height:28px}svg.ic.xl{width:40px;height:40px;stroke-width:1.4}
+.row{display:flex;align-items:center;gap:8px}.between{justify-content:space-between}.col{display:flex;flex-direction:column}.spacer{flex:1}.center{text-align:center;align-items:center}
+
+.phone{width:360px;height:760px;border-radius:52px;padding:9px;background:#000;box-shadow:0 0 0 1px #2B2E33,0 0 0 2px #0d0e10,0 30px 60px rgba(0,0,0,.55);flex:none}
+.screen{position:relative;width:100%;height:100%;border-radius:44px;overflow:hidden;background:var(--bg);display:flex;flex-direction:column}
+.status{height:50px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 30px;font-size:14px;font-weight:650;position:relative;z-index:3}
+.island{position:absolute;left:50%;top:11px;transform:translateX(-50%);width:100px;height:29px;border-radius:16px;background:#000}
+.batt{width:22px;height:11px;border-radius:3px;border:1.5px solid currentColor;position:relative;opacity:.9}.batt::after{content:"";position:absolute;inset:1.5px 5px 1.5px 1.5px;background:currentColor;border-radius:1px}
+.body{flex:1;min-height:0;padding:8px 20px 0;display:flex;flex-direction:column;position:relative;z-index:2}
+.home{height:26px;flex:none;display:flex;align-items:center;justify-content:center;position:relative;z-index:3}.home i{width:124px;height:4px;border-radius:2px;background:#fff;opacity:.9}
+.hdr{display:flex;align-items:center;justify-content:space-between;height:40px;margin-top:2px}
+.iconbtn{width:40px;height:40px;border-radius:14px;display:flex;align-items:center;justify-content:center;background:var(--s2);border:1px solid var(--line);color:var(--tx)}
+.iconbtn.ghost{background:transparent;border-color:transparent;margin-left:-10px}
+.step{font-size:12px;color:var(--tx3);font-weight:650;letter-spacing:.06em}
+.kicker{font-size:12px;font-weight:650;letter-spacing:.12em;text-transform:uppercase;color:var(--jade)}
+
+.btn{height:54px;border-radius:18px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:15px;font-weight:650;border:none;width:100%;font-family:inherit;flex:none}
+.btn.primary{background:var(--jade);color:var(--jade-ink)}
+.btn.light{background:var(--tx);color:#0B0C0E}
+.btn.alt{background:var(--s2);color:var(--tx);border:1px solid var(--line)}
+.btn.plain{background:transparent;color:var(--tx2)}
+.btn.danger{background:var(--red-10);color:var(--red);border:1px solid rgba(255,122,107,.25)}
+.btns{display:flex;flex-direction:column;gap:8px;margin-bottom:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;font-size:12px;font-weight:650;background:var(--jade-10);color:var(--jade);white-space:nowrap}
+.chip.n{background:var(--s3);color:var(--tx2)}.chip.g{background:var(--gold-10);color:var(--gold)}.chip.r{background:var(--red-10);color:var(--red)}
+.card{background:var(--s1);border:1px solid var(--line);border-radius:22px;padding:16px}
+.list{background:var(--s1);border:1px solid var(--line);border-radius:20px}
+.list>.li{display:flex;align-items:center;gap:12px;padding:13px 16px;min-height:52px}
+.list>.li+.li{border-top:1px solid var(--line)}
+.li .ic2{width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:var(--s3);color:var(--tx2);flex:none}
+.li .val{font-size:12px;color:var(--tx3);text-align:right}
+.sec{font-size:12px;font-weight:650;color:var(--tx3);letter-spacing:.1em;text-transform:uppercase;margin:20px 4px 8px}
+.note{display:flex;gap:10px;padding:12px 14px;border-radius:16px;background:var(--s1);border:1px solid var(--line);font-size:12px;line-height:1.5;color:var(--tx2)}
+.note svg{color:var(--jade);margin-top:1px}.note.g{background:var(--gold-10);border-color:rgba(229,185,112,.22)}.note.g svg{color:var(--gold)}
+.note.r{background:var(--red-10);border-color:rgba(255,122,107,.22)}.note.r svg{color:var(--red)}
+.toggle{width:46px;height:28px;border-radius:14px;background:var(--jade);position:relative;flex:none}
+.toggle::after{content:"";position:absolute;right:3px;top:3px;width:22px;height:22px;border-radius:50%;background:var(--jade-ink)}
+.toggle.off{background:var(--s3)}.toggle.off::after{right:auto;left:3px;background:var(--tx3)}
+.radio{width:22px;height:22px;border-radius:50%;border:1.5px solid var(--line2);flex:none}
+.on>.radio,.radio.on{border:7px solid var(--jade)}
+.field{height:56px;border-radius:16px;background:var(--s1);border:1px solid var(--line2);display:flex;align-items:center;gap:10px;padding:0 16px;font-size:15px}
+.field.focus{border-color:var(--jade);box-shadow:0 0 0 3px var(--jade-10)}
+.caret{width:2px;height:20px;background:var(--jade);margin-left:-8px}
+.avatar{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:650;color:#0B0C0E;flex:none}
+.av-m{background:#B9A9E8}.av-h{background:#F0B48F}.av-t{background:var(--tx)}
+.stack{display:flex}.stack .avatar{box-shadow:0 0 0 2px var(--s1)}.stack .avatar+.avatar{margin-left:-8px}
+
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;border-radius:18px;overflow:hidden}
+.tile{aspect-ratio:1;position:relative}
+.tile .dur{position:absolute;right:5px;bottom:5px;font-size:12px;font-weight:650;color:#fff;background:rgba(0,0,0,.62);padding:1px 6px;border-radius:7px}
+.tile .who{position:absolute;left:6px;bottom:6px;width:18px;height:18px;font-size:12px}
+.tile .sel{position:absolute;right:6px;top:6px;width:22px;height:22px;border-radius:50%;border:1.5px solid rgba(255,255,255,.85);background:rgba(0,0,0,.15)}
+.tile.picked::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 3px var(--jade)}
+.tile.picked .sel{background:var(--jade);border-color:var(--jade);display:flex;align-items:center;justify-content:center;color:var(--jade-ink)}
+.g1{background:linear-gradient(155deg,#C98B63,#4A2A1D)}.g2{background:linear-gradient(155deg,#86ADA6,#1F3633)}.g3{background:linear-gradient(155deg,#A99BC9,#2E2745)}
+.g4{background:linear-gradient(155deg,#D9B46A,#4D3818)}.g5{background:linear-gradient(155deg,#7EA4CF,#1C2F47)}.g6{background:linear-gradient(155deg,#C98A80,#41221E)}
+.g7{background:linear-gradient(155deg,#93B07E,#26361D)}.g8{background:linear-gradient(155deg,#B8A08A,#3C3026)}.g9{background:linear-gradient(155deg,#8C95A6,#1F232B)}
+.seg{display:flex;gap:6px;padding:4px;border-radius:14px;background:var(--s1);border:1px solid var(--line);margin:14px 0}
+.seg span{flex:1;text-align:center;padding:7px 0;border-radius:10px;font-size:12px;font-weight:650;color:var(--tx3)}
+.seg span.on{background:var(--s3);color:var(--tx)}
+.dock{position:absolute;left:20px;right:20px;bottom:34px;height:64px;border-radius:24px;background:rgba(27,30,34,.86);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border:1px solid var(--line2);display:flex;align-items:center;justify-content:space-around;z-index:4}
+.dock .tab{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;font-weight:650;color:var(--tx3);padding:6px 14px;border-radius:16px}
+.dock .tab.on{color:var(--tx);background:var(--s3)}
+.fab{position:absolute;right:20px;bottom:112px;height:52px;padding:0 20px;border-radius:18px;background:var(--jade);color:var(--jade-ink);display:flex;align-items:center;gap:8px;font-weight:650;font-size:15px;z-index:4}
+.fade-b{position:absolute;left:0;right:0;bottom:0;height:150px;background:linear-gradient(0deg,var(--bg) 35%,transparent);z-index:3;pointer-events:none}
+
+.dial{position:relative;width:184px;height:184px;margin:0 auto;display:flex;align-items:center;justify-content:center}
+.dial i{position:absolute;border-radius:50%;border:1px solid var(--line2)}
+.dial i:nth-child(1){inset:0;border-style:dashed;border-color:rgba(255,255,255,.12)}
+.dial i:nth-child(2){inset:22px}.dial i:nth-child(3){inset:44px;border-color:var(--jade-20)}
+.dial .core{width:72px;height:72px;border-radius:24px;background:var(--s2);border:1px solid var(--line2);display:flex;align-items:center;justify-content:center;color:var(--jade);position:relative}
+.ticks{position:absolute;inset:8px;border-radius:50%;background:repeating-conic-gradient(from 0deg,rgba(255,255,255,.18) 0 .6deg,transparent .6deg 7.5deg);-webkit-mask:radial-gradient(circle,transparent 79px,#000 80px,#000 84px,transparent 85px);mask:radial-gradient(circle,transparent 79px,#000 80px,#000 84px,transparent 85px)}
+
+.otp{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+.otp span{height:58px;border-radius:14px;background:var(--s1);border:1px solid var(--line2);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:650}
+.otp span.cur{border-color:var(--jade);box-shadow:0 0 0 3px var(--jade-10)}
+.code{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.code span{background:var(--s1);border:1px solid var(--line);border-radius:14px;padding:13px 0;text-align:center;font-size:20px;font-weight:650;letter-spacing:.04em}
+.words{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.words span{background:var(--s1);border:1px solid var(--line);border-radius:14px;padding:11px 12px;font-size:15px}
+.words em{font-style:normal;color:var(--tx3);font-size:12px;margin-right:10px}
+.meter{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}.meter i{height:4px;border-radius:2px;background:var(--s3)}.meter i.on{background:var(--jade)}
+.bar{height:6px;border-radius:3px;background:var(--s3);overflow:hidden;position:relative}.bar i{position:absolute;left:0;top:0;bottom:0;background:var(--jade);border-radius:3px}.bar u{position:absolute;top:0;bottom:0;background:var(--gold);text-decoration:none}
+.qr{width:176px;height:176px;border-radius:24px;background:#F3F2EE;padding:14px;margin:0 auto;position:relative}
+.qr .m{width:100%;height:100%;background:conic-gradient(from 90deg at 2px 2px,#0B0C0E 90deg,#0000 0) 0 0/12px 12px;-webkit-mask:radial-gradient(circle,#000 58%,#0000 60%) 0 0/6px 6px;mask:radial-gradient(circle,#000 58%,#0000 60%) 0 0/6px 6px}
+.qr .eye{position:absolute;width:40px;height:40px;border:6px solid #0B0C0E;border-radius:10px;background:#F3F2EE}.qr .eye::after{content:"";position:absolute;inset:5px;background:#0B0C0E;border-radius:3px}
+.qr .logo{position:absolute;left:50%;top:50%;width:40px;height:40px;transform:translate(-50%,-50%);border-radius:12px;background:#0B0C0E;color:var(--jade);display:flex;align-items:center;justify-content:center}
+
+.media{position:absolute;inset:0;z-index:1}
+.scene{position:absolute;inset:0;background:radial-gradient(60% 40% at 30% 35%,rgba(242,201,160,.55),transparent 70%),radial-gradient(50% 35% at 70% 65%,rgba(92,134,181,.5),transparent 70%),linear-gradient(180deg,#24313A,#0E1316)}
+.scene.photo{background:radial-gradient(70% 45% at 40% 40%,rgba(232,170,120,.75),transparent 70%),radial-gradient(60% 40% at 75% 70%,rgba(120,90,160,.55),transparent 70%),linear-gradient(180deg,#3A2A25,#120D0C)}
+.blurred{filter:blur(22px) saturate(.7);transform:scale(1.15)}
+.scrim-t{position:absolute;left:0;right:0;top:0;height:140px;background:linear-gradient(180deg,rgba(0,0,0,.6),transparent);z-index:2}
+.scrim-b{position:absolute;left:0;right:0;bottom:0;height:260px;background:linear-gradient(0deg,rgba(0,0,0,.75),transparent);z-index:2}
+.wm{position:absolute;font-size:12px;font-weight:650;color:rgba(255,255,255,.26);transform:rotate(-18deg);white-space:nowrap;letter-spacing:.06em;z-index:2}
+.track{height:4px;border-radius:2px;background:rgba(255,255,255,.22);position:relative;margin:10px 0 8px}
+.track i{position:absolute;left:0;top:0;bottom:0;width:38%;background:#fff;border-radius:2px}.track u{position:absolute;left:38%;top:0;bottom:0;width:22%;background:rgba(255,255,255,.4)}
+.track b{position:absolute;left:38%;top:50%;width:14px;height:14px;border-radius:50%;background:#fff;transform:translate(-50%,-50%)}
+.pbtn{width:60px;height:60px;border-radius:50%;background:#fff;color:#000;display:flex;align-items:center;justify-content:center}
+.sheet{position:absolute;left:8px;right:8px;bottom:8px;z-index:5;background:var(--s1);border:1px solid var(--line2);border-radius:36px;padding:10px 20px 8px}
+.grab{width:40px;height:5px;border-radius:3px;background:var(--line2);margin:0 auto 18px}
+.dim-bg{position:absolute;inset:0;background:rgba(0,0,0,.55);z-index:4}
+.badge{width:56px;height:56px;border-radius:18px;display:flex;align-items:center;justify-content:center;background:var(--s2);border:1px solid var(--line2);color:var(--jade);flex:none}
+.badge.g{color:var(--gold);background:var(--gold-10);border-color:rgba(229,185,112,.25)}.badge.r{color:var(--red);background:var(--red-10);border-color:rgba(255,122,107,.25)}
+.opt{display:flex;gap:12px;align-items:flex-start;padding:16px;border-radius:20px;background:var(--s1);border:1px solid var(--line)}
+.opt.on{border-color:var(--jade);background:linear-gradient(0deg,var(--jade-10),var(--jade-10)),var(--s1)}
+.opt .oi{width:40px;height:40px;border-radius:13px;background:var(--s3);display:flex;align-items:center;justify-content:center;color:var(--tx2);flex:none}
+.opt.on .oi{background:var(--jade);color:var(--jade-ink)}
+.opt .radio{margin-left:auto;margin-top:9px}
+.pills{display:flex;flex-wrap:wrap;gap:8px}.pills span{height:36px;padding:0 14px;border-radius:12px;display:flex;align-items:center;font-size:12px;font-weight:650;background:var(--s1);border:1px solid var(--line);color:var(--tx2)}
+.pills span.on{background:var(--tx);color:#0B0C0E;border-color:var(--tx)}
+.tl{position:relative;padding-left:24px}.tl::before{content:"";position:absolute;left:6px;top:10px;bottom:10px;width:1px;background:var(--line2)}
+.ev{position:relative;padding:8px 0}.ev::before{content:"";position:absolute;left:-23px;top:13px;width:10px;height:10px;border-radius:50%;background:var(--bg);border:1.5px solid var(--tx3)}
+.ev.ok::before{border-color:var(--jade)}.ev.bad::before{border-color:var(--red);background:var(--red)}
+.prog-ring{width:132px;height:132px;border-radius:50%;margin:0 auto;background:conic-gradient(var(--jade) 0 66%,var(--s3) 66% 100%);display:flex;align-items:center;justify-content:center}
+.prog-ring>div{width:116px;height:116px;border-radius:50%;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center}
+.countdown{font-size:44px;font-weight:650;letter-spacing:-.02em}
+.logo{width:36px;height:36px;border-radius:11px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:650;color:#fff;flex:none}
+.check{width:20px;height:20px;border-radius:50%;background:var(--jade);color:var(--jade-ink);display:flex;align-items:center;justify-content:center;flex:none}
+.check svg{width:12px;height:12px;stroke-width:3}
+.check.off{background:var(--s3);color:var(--tx3)}
+'''
+
+def ic(name, cls='', go=None, extra=''):
+    g = f' data-go="{go}"' if go else ''
+    return f'<svg class="ic {cls}"{g}{extra}><use href="#{name}"/></svg>'
+def G(go): return f' data-go="{go}"' if go else ''
+def status(): return '<div class="status"><span class="mono">9:41</span><span class="island"></span><span class="batt"></span></div>'
+def home(): return '<div class="home"><i></i></div>'
+def hdr(back=None, right='', icon='back', mid=''):
+    l = f'<div class="iconbtn ghost"{G(back)}>{ic(icon)}</div>' if back is not None else '<span></span>'
+    return f'<div class="hdr">{l}{mid}{right or "<span></span>"}</div>'
+def btn(label, kind='primary', go=None, icon=None, style=''):
+    i = ic(icon) if icon else ''
+    return f'<button class="btn {kind}"{G(go)} style="{style}">{i}{label}</button>'
+def chip(t, k='', icon=None):
+    return f'<span class="chip {k}">{ic(icon,"s") if icon else ""}{t}</span>'
+def note(t, k='', icon='info', style=''):
+    return f'<div class="note {k}" style="{style}">{ic(icon,"s")}<span>{t}</span></div>'
+def li(label, val='', icon=None, go=None, right=None, sub=None, style='', lead=''):
+    i = lead or (f'<span class="ic2">{ic(icon,"s")}</span>' if icon else '')
+    lab = f'<div style="flex:1;min-width:0"><div class="t-md">{label}</div>' + (f'<div class="t-sm dim">{sub}</div>' if sub else '') + '</div>'
+    r = right if right is not None else (f'<span class="val">{val}</span>' if val else '')
+    return f'<div class="li"{G(go)} style="{style}">{i}{lab}{r}</div>'
+def lst(*rows, style=''): return f'<div class="list" style="{style}">{"".join(rows)}</div>'
+def dock(active):
+    tabs=[('Két','grid',9),('Space','users',14),('Cài đặt','gear',37)]
+    return '<div class="fade-b"></div><div class="dock">'+''.join(f'<div class="tab {"on" if n==active else ""}"{G(None if n==active else g)}>{ic(i)}{n}</div>' for n,i,g in tabs)+'</div>'
+def tiles(seq, go=None, dur=None, who=None, picked=(), sel=False, style=''):
+    dur = dur or {}; who = who or {}
+    out=[]
+    for k,c in enumerate(seq):
+        inner=''
+        if k in dur: inner+=f'<span class="dur mono">{dur[k]}</span>'
+        if k in who: inner+=f'<span class="avatar who {who[k]}"></span>'
+        if sel: inner+=f'<span class="sel">{ic("check","s") if k in picked else ""}</span>'
+        out.append(f'<div class="tile g{c} {"picked" if k in picked else ""}"{G(go)}>{inner}</div>')
+    return f'<div class="tiles" style="{style}">{"".join(out)}</div>'
+def dial(icon='lock', style=''):
+    return f'<div class="dial" style="{style}"><i></i><i></i><i></i><span class="ticks"></span><div class="core">{ic(icon,"xl")}</div></div>'
+def qr():
+    return '<div class="qr"><div class="m"></div><span class="eye" style="left:14px;top:14px"></span><span class="eye" style="right:14px;top:14px"></span><span class="eye" style="left:14px;bottom:14px"></span><span class="logo">'+ic('lock')+'</span></div>'
+def phone(body, cls='', bg=''):
+    return f'<div class="screen {cls}">{bg}{status()}{body}{home()}</div>'
+def B(*parts, style=''): return f'<div class="body" style="{style}">{"".join(parts)}</div>'
+
+S = []  # (num, section, title, desc, html)
+def add(sec, title, desc, html): S.append((len(S)+1, sec, title, desc, html))
+
+# ---------------- Bắt đầu ----------------
+add('Bắt đầu','Chào mừng','Lời hứa ngắn gọn, không nói quá (spec §4.1). Hai lối vào: tạo mới hoặc mở két trên máy mới.', phone(B(
+ '<div style="height:40px"></div>', dial('lock'),
+ '<div class="t-xl" style="margin-top:36px">Ảnh của bạn.<br>Chỉ bạn mở được.</div>',
+ '<div class="col" style="gap:12px;margin-top:24px">',
+ '<div class="row t-md mut">'+ic('lock','s')+'Mã hóa ngay trên máy, trước khi lên cloud</div>',
+ '<div class="row t-md mut">'+ic('users','s')+'Chia sẻ cho một người, có thời hạn</div>',
+ '<div class="row t-md mut">'+ic('shield','s')+'Máy chủ không giữ khóa giải mã</div></div>',
+ '<div class="spacer"></div><div class="btns">', btn('Bắt đầu','primary',2), btn('Tôi đã có két — mở trên máy này','plain',35), '</div>')))
+
+add('Bắt đầu','Nhập email','Email chỉ để đăng nhập và nhận thông báo (FR-01).', phone(B(
+ hdr(1, '<span class="step">1 / 6</span>'),
+ '<div class="t-xl" style="margin-top:20px">Email của bạn</div>',
+ '<div class="t-md mut" style="margin-top:8px">Dùng để đăng nhập và nhận thông báo bảo mật. Không dùng để mở két.</div>',
+ '<div class="field focus" style="margin-top:28px">'+ic('mail','s')+'<span>ban@example.com</span><span class="caret" style="margin-left:0"></span></div>',
+ '<div class="spacer"></div><div class="btns">', btn('Gửi mã xác nhận','primary',3), '</div>')))
+
+add('Bắt đầu','Mã OTP','Mã 6 số, hết hạn sau 10 phút; có thể đăng ký passkey.', phone(B(
+ hdr(2, '<span class="step">2 / 6</span>'),
+ '<div class="t-xl" style="margin-top:20px">Nhập mã<br>trong email</div>',
+ '<div class="t-md mut" style="margin-top:8px">Đã gửi tới <span class="b" style="color:var(--tx)">b•••@example.com</span></div>',
+ f'<div class="otp mono" style="margin-top:28px"{G(4)}><span>4</span><span>8</span><span>2</span><span>0</span><span class="cur"></span><span></span></div>',
+ '<div class="t-sm dim" style="margin-top:14px">Gửi lại mã sau <span class="mono">0:42</span></div>',
+ '<div class="spacer"></div><div class="btns">', btn('Xác nhận','primary',4), btn('Đăng nhập bằng passkey lần sau','plain',4,'key'), '</div>')))
+
+add('Bắt đầu','Mật khẩu két','Mật khẩu mở két, tách khỏi tài khoản; báo khi yếu (FR-01, Argon2id ở §4.3a).', phone(B(
+ hdr(3, '<span class="step">3 / 6</span>'),
+ '<div class="t-xl" style="margin-top:20px">Đặt mật khẩu két</div>',
+ '<div class="t-md mut" style="margin-top:8px">Không ai lấy lại được mật khẩu này cho bạn — kể cả chúng tôi.</div>',
+ '<div class="field focus" style="margin-top:24px">'+ic('lock','s')+'<span class="mono" style="letter-spacing:.2em">••••••••••••••</span><span class="caret" style="margin-left:0"></span><span class="spacer"></span>'+ic('eyeoff','s')+'</div>',
+ '<div class="meter" style="margin-top:12px"><i class="on"></i><i class="on"></i><i class="on"></i><i></i></div>',
+ '<div class="row between t-sm" style="margin-top:8px"><span class="jade b">Mạnh</span><span class="dim">14 ký tự</span></div>',
+ '<div class="col" style="gap:10px;margin-top:20px">',
+ f'<div class="row t-sm mut"><span class="check">{ic("check")}</span>Ít nhất 12 ký tự</div>',
+ f'<div class="row t-sm mut"><span class="check">{ic("check")}</span>Không nằm trong danh sách mật khẩu phổ biến</div>',
+ f'<div class="row t-sm mut"><span class="check off">{ic("check")}</span>Gợi ý: dùng cụm 4–5 từ dễ nhớ</div></div>',
+ '<div class="spacer"></div><div class="btns">', btn('Tiếp tục','primary',5), '</div>')))
+
+add('Bắt đầu','Khóa khôi phục','Một trong ba cách mở khóa chủ két (§4.3a). Có bước kiểm tra lại.', phone(B(
+ hdr(4, '<span class="step">4 / 6</span>'),
+ '<div class="row" style="margin-top:16px;gap:14px"><span class="badge g">'+ic('key','l')+'</span><div class="t-lg">Khóa khôi phục<br>của bạn</div></div>',
+ '<div class="t-md mut" style="margin-top:14px">Cách duy nhất mở két khi mất máy và quên mật khẩu. Chúng tôi không giữ bản nào.</div>',
+ '<div class="words mono" style="margin-top:18px">'+''.join(f'<span><em>{i+1}</em>{w}</span>' for i,w in enumerate(['MK7Q','2HXD','9PLA','W4TC','RN8E','JV3B','Q6SF','Z1UY']))+'</div>',
+ note('Ghi ra giấy hoặc lưu vào trình quản lý mật khẩu. Đừng chụp màn hình — ảnh có thể tự đồng bộ lên cloud.','g','alert','margin-top:14px'),
+ '<div class="spacer"></div><div class="btns">', btn('Tôi đã lưu — kiểm tra lại','primary',6), btn('Lưu vào trình quản lý mật khẩu','plain',6), '</div>')))
+
+add('Bắt đầu','Bật Face ID','Khóa phần cứng trên máy bọc khóa két; mất hiệu lực khi thêm khuôn mặt mới (§4.3a).', phone(B(
+ hdr(5, '<span class="step">5 / 6</span>'),
+ '<div style="height:36px"></div>', dial('face'),
+ '<div class="t-xl center" style="margin-top:32px;text-align:center">Mở két bằng<br>Face ID</div>',
+ '<div class="t-md mut" style="margin-top:10px;text-align:center">Khóa két được giữ trong chip bảo mật của máy. Nếu ai đó thêm khuôn mặt mới vào máy, Face ID sẽ ngừng mở két cho đến khi bạn nhập mật khẩu.</div>',
+ '<div class="spacer"></div><div class="btns">', btn('Bật Face ID','primary',7,'face'), btn('Để sau','plain',7), '</div>')))
+
+add('Bắt đầu','Bật sao lưu','Sao lưu đã mã hóa đi thẳng từ máy lên cloud; cho bỏ qua (FR-13).', phone(B(
+ hdr(6, '<span class="step">6 / 6</span>'),
+ '<div class="t-xl" style="margin-top:20px">Sao lưu két</div>',
+ '<div class="t-md mut" style="margin-top:8px">Bản sao lưu được mã hóa trên máy rồi mới tải lên. Cloud chỉ thấy tệp không đọc được.</div>',
+ '<div class="list" style="margin-top:22px">',
+ f'<div class="li" style="background:var(--jade-10);border-radius:20px 20px 0 0"><span class="logo" style="background:#2F6BC0">GD</span><div style="flex:1"><div class="t-md b">Google Drive</div><div class="t-sm dim">Chỉ thư mục của app</div></div><span class="radio on"></span></div>',
+ '<div class="li"><span class="logo" style="background:#2A6FB0">OD</span><div style="flex:1"><div class="t-md b">OneDrive</div><div class="t-sm dim">Thư mục ứng dụng</div></div><span class="radio"></span></div>',
+ '<div class="li"><span class="logo" style="background:#5B6472">iC</span><div style="flex:1"><div class="t-md b">iCloud</div><div class="t-sm dim">Chỉ cho sao lưu két</div></div><span class="radio"></span></div></div>',
+ note('Giữ ít nhất 2 bản sao lưu hoàn chỉnh. Mở bản sao lưu cần mật khẩu két hoặc khóa khôi phục.','', 'shield','margin-top:14px'),
+ '<div class="spacer"></div><div class="btns">', btn('Bật sao lưu với Google Drive','primary',9), btn('Bỏ qua lúc này','plain',9), '</div>')))
+
+# ---------------- Két ----------------
+add('Két','Mở két','Mỗi lần mở két cần sinh trắc học hoặc mật khẩu (FR-08).', phone(B(
+ '<div style="height:84px"></div>', dial('lock'),
+ '<div class="t-xl" style="margin-top:36px;text-align:center">Két đang khóa</div>',
+ '<div class="t-md mut" style="margin-top:8px;text-align:center">Nội dung chỉ được giải mã trên máy này.</div>',
+ '<div class="spacer"></div><div class="btns">', btn('Mở bằng Face ID','primary',9,'face'), btn('Dùng mật khẩu két','plain',9), '</div>',
+ f'<div class="row t-sm dim" style="justify-content:center;margin-bottom:6px">{ic("shield","s")}Máy chính của két</div>')))
+
+add('Két','Két','Lưới ảnh/video, trạng thái sao lưu ở đầu, nút Nhập trong vùng ngón cái.', phone(B(
+ hdr(None, f'<div class="iconbtn"{G(8)}>{ic("lock")}</div>', mid=''),
+ '<div class="t-xl" style="margin-top:4px">Két</div>',
+ '<div class="row t-sm mut" style="margin-top:6px"><span class="mono">1.284</span> ảnh · <span class="mono">96</span> video · <span class="mono">38,2</span> GB</div>',
+ '<div style="margin-top:12px">'+chip('Đã sao lưu · 2 giờ trước','', 'cloud')+'</div>',
+ '<div class="seg"><span class="on">Tất cả</span><span>Ảnh</span><span>Video</span><span>Album</span></div>',
+ '<div class="t-sm b dim" style="margin-bottom:8px;letter-spacing:.06em">THÁNG 12, 2026</div>',
+ tiles([1,2,3,4,5,6,7,8,9,3,1,5,2,6,4],13,{1:'2:14',5:'0:48',8:'12:05'})),
+ cls='', bg='') .replace(home(), f'<div class="fab"{G(10)}>{ic("plus")}Nhập</div>'+dock('Két')+home()))
+
+add('Két','Chọn để nhập','Chọn từ thư viện ảnh của máy (FR-03).', phone(B(
+ hdr(9, '<span class="t-sm b jade">Chọn tất cả</span>', 'x', '<span class="t-md b">Thư viện ảnh</span>'),
+ '<div class="t-sm dim" style="margin:10px 0 10px">Hôm nay</div>',
+ tiles([4,1,6,2,7,3,9,5,8,1,6,2,3,7,4,5,9,8],None,{2:'0:31',7:'3:02'},picked=(0,1,3,4,7,8),sel=True),
+ ),'',''
+ ).replace(home(), f'<div class="sheet" style="left:0;right:0;bottom:0;border-radius:28px 28px 44px 44px;padding:16px 20px 10px"><div class="row between" style="margin-bottom:12px"><span class="t-md b">6 mục đã chọn</span><span class="t-sm dim mono">1,2 GB</span></div>{btn("Mã hóa và nhập vào két","primary",11,"lock")}<div class="home" style="margin-top:6px"><i></i></div></div>'))
+
+add('Két','Đang mã hóa','Mã hóa trên máy rồi mới ghi vào két; không có bản rõ tạm (§4.3a).', phone(B(
+ hdr(9, '', 'x'),
+ '<div style="height:24px"></div>',
+ '<div class="prog-ring"><div><div class="t-xl mono">4/6</div><div class="t-sm dim">đã mã hóa</div></div></div>',
+ '<div class="t-lg" style="margin-top:28px;text-align:center">Đang mã hóa và nhập</div>',
+ '<div class="t-md mut" style="margin-top:6px;text-align:center">Giữ app mở. Ảnh được mã hóa ngay trên máy.</div>',
+ lst(li('IMG_2041.HEIC','', None, None, f'<span class="check">{ic("check")}</span>'),
+     li('IMG_2042.MOV','', None, None, f'<span class="check">{ic("check")}</span>', sub='3:02 · 412 MB'),
+     li('IMG_2045.HEIC','', None, None, '<span class="t-sm jade b mono">68%</span>'),
+     li('IMG_2047.HEIC','', None, None, '<span class="t-sm dim">Đang chờ</span>'), style='margin-top:24px'),
+ '<div class="spacer"></div><div class="btns">', btn('Xong (giả lập)','alt',12), '</div>')))
+
+add('Két','Xóa bản gốc?','Hỏi sau khi nhập; hệ điều hành sẽ xác nhận thêm (FR-03).', phone(
+ B('<div class="t-xl" style="margin-top:44px">Két</div>', tiles([4,1,6,2,7,3,9,5,8],None,style='margin-top:16px')),
+ bg='').replace(home(), f'<div class="dim-bg"></div><div class="sheet"><div class="grab"></div><span class="badge">{ic("check","l")}</span><div class="t-lg" style="margin-top:16px">Đã nhập 6 mục vào két</div><div class="t-md mut" style="margin-top:8px">Xóa 6 bản gốc khỏi thư viện ảnh của máy? Bản trong két đã được mã hóa và không bị ảnh hưởng.</div>{note("Hệ điều hành sẽ hỏi bạn xác nhận lần nữa. Ảnh đã xóa vào mục “Đã xóa gần đây” của máy.","", "info","margin-top:14px")}<div class="btns" style="margin-top:16px">{btn("Xóa bản gốc","light",9)}{btn("Giữ lại","plain",9)}</div><div class="home"><i></i></div></div>'))
+
+add('Két','Xem trong két','Trong két được xuất và chia sẻ vào space; khác với khi xem trong space.', phone(
+ '<div class="body" style="padding:0"></div>', cls='', bg='<div class="media"><div class="scene photo"></div></div><div class="scrim-t"></div><div class="scrim-b"></div>'
+ ).replace(status(), status()+f'<div style="position:absolute;top:56px;left:20px;right:20px;z-index:3" class="row between"><div class="iconbtn"{G(9)}>{ic("back")}</div><div style="text-align:center"><div class="t-md b">18 tháng 11</div><div class="t-sm mut">Đà Lạt · 21:04</div></div><div class="iconbtn">{ic("more")}</div></div>').replace(home(), f'<div style="position:absolute;left:20px;right:20px;bottom:40px;z-index:3"><div class="row" style="justify-content:space-around">' + ''.join(f'<div class="col center" style="gap:6px"{G(g)}><div class="iconbtn" style="width:52px;height:52px;border-radius:18px">{ic(i)}</div><span class="t-sm mut">{t}</span></div>' for t,i,g in [('Vào space','users',21),('Xuất','share',None),('Thông tin','info',None),('Xóa','trash',None)]) + '</div></div>'+home()))
+
+# ---------------- Space ----------------
+def scard(name, meta, chips, go, av='', blur=2, g=1):
+    return f'<div class="card" style="margin-top:10px;padding:14px"{G(go)}><div class="row" style="gap:12px"><div class="tile g{g}" style="width:56px;height:56px;border-radius:16px;flex:none;filter:blur({blur}px)"></div><div style="flex:1;min-width:0"><div class="t-md b">{name}</div><div class="t-sm dim">{meta}</div></div>{av}</div><div class="row" style="margin-top:12px;gap:6px">{chips}</div></div>'
+add('Space','Danh sách space','Mỗi thẻ nói ngay chế độ và trạng thái. Thẻ dẫn tới các tình huống khác nhau.', phone(B(
+ hdr(None, f'<div class="iconbtn" style="background:var(--jade);color:var(--jade-ink);border:none"{G(15)}>{ic("plus")}</div>'),
+ '<div class="t-xl">Space</div>',
+ '<div class="t-sm dim" style="margin-top:6px">Gói miễn phí · tham gia <span class="mono">2/3</span> space của người khác</div>',
+ '<div style="height:10px"></div>',
+ scard('Đà Lạt tháng 11','Bạn là chủ · 142 mục · 1,8/5 GB', chip('Còn 5 ngày','', 'hourglass'), 20, '<div class="stack"><span class="avatar av-t">T</span><span class="avatar av-m">M</span></div>',2,1),
+ scard('Hai đứa mình','Hân là chủ · 37 mục', chip('Cùng online','', 'wifi')+chip('Hân offline','n'), 27, '<span class="avatar av-h">H</span>',2,5),
+ scard('Kỷ niệm 1 năm','An là chủ · 64 mục', chip('Đã hết hạn','g','clock'), 29, '<span class="avatar" style="background:#9FD3C4">A</span>',6,4),
+ scard('Tài liệu gia đình','Bố là chủ', chip('Tạm khóa với bạn','r','lock'), 31, '',8,9),
+ ).replace('</div><div class="home">','</div><div class="home">'), '', '').replace(home(), dock('Space')+home()))
+
+add('Space','Chọn cloud','Bước 1. Server giữ quyền truy cập của chủ; thành viên không cần tài khoản cloud (FR-11).', phone(B(
+ hdr(14, '<span class="step">1 / 3</span>'),
+ '<div class="t-xl" style="margin-top:16px">Lưu space ở đâu?</div>',
+ '<div class="t-md mut" style="margin-top:8px">Dữ liệu đã mã hóa trước khi rời máy.</div>',
+ '<div class="list" style="margin-top:22px">',
+ '<div class="li" style="background:var(--jade-10);border-radius:20px 20px 0 0"><span class="logo" style="background:#2F6BC0">GD</span><div style="flex:1"><div class="t-md b">Google Drive</div><div class="t-sm dim">Đã kết nối · 15 GB trống</div></div><span class="radio on"></span></div>',
+ '<div class="li"><span class="logo" style="background:#2A6FB0">OD</span><div style="flex:1"><div class="t-md b">OneDrive</div><div class="t-sm dim">Chưa kết nối</div></div><span class="radio"></span></div>',
+ '<div class="li"><span class="logo" style="background:#3A3F47">iC</span><div style="flex:1"><div class="t-md b" style="color:var(--tx2)">iCloud</div><div class="t-sm dim">Chỉ dùng để sao lưu két</div></div>'+chip('Không dùng','n')+'</div>',
+ '<div class="li"><span class="logo" style="background:#2C7D6A">AP</span><div style="flex:1"><div class="t-md b">Cloud của ứng dụng</div><div class="t-sm dim">Gói trả phí</div></div><span class="radio"></span></div></div>',
+ note('App chỉ truy cập thư mục do app tạo. Người được mời không thấy email hay tài khoản cloud của bạn.','', 'shield','margin-top:14px'),
+ '<div class="spacer"></div><div class="btns">', btn('Tiếp tục','primary',16), '</div>')))
+
+def opt(t,s,i,on=False): return f'<div class="opt {"on" if on else ""}"><div class="oi">{ic(i)}</div><div><div class="t-md b">{t}</div><div class="t-sm dim">{s}</div></div><span class="radio"></span></div>'
+add('Space','Chế độ truy cập','Bước 2. Ba chế độ của FR-08; mặc định đếm hạn từ lúc thành viên tham gia (O5).', phone(B(
+ hdr(15, '<span class="step">2 / 3</span>'),
+ '<div class="t-xl" style="margin-top:16px">Người kia xem<br>khi nào?</div>',
+ '<div class="col" style="gap:8px;margin-top:20px">', opt('Tự do','Bất cứ khi nào có mạng','globe'), opt('Cùng online','Chỉ khi bạn đồng ý từng lần','wifi'), opt('Theo thời hạn','Hết hạn thì ngừng xem','hourglass',True), '</div>',
+ '<div class="pills" style="margin-top:12px"><span>1 giờ</span><span>24 giờ</span><span class="on">7 ngày</span><span>30 ngày</span><span>Tự đặt</span></div>',
+ '<div class="t-sm dim" style="margin-top:10px">Đếm từ lúc người kia tham gia · <span class="jade b">Đổi</span></div>',
+ '<div class="spacer"></div><div class="btns">', btn('Tiếp tục','primary',17), '</div>')))
+
+add('Space','Xác nhận tạo space','Bước 3. Nêu giới hạn trước khi tạo: 5 GB, bản độc lập, không bảo đảm chống sao chép (FR-04).', phone(B(
+ hdr(16, '<span class="step">3 / 3</span>'),
+ '<div class="field" style="margin-top:12px;height:60px"><span class="t-lg">Đà Lạt tháng 11</span><span class="caret" style="margin-left:2px"></span></div>',
+ lst(li('Lưu trên','Google Drive của bạn','cloud'), li('Chế độ','7 ngày từ lúc tham gia','hourglass'),
+     li('Watermark','', 'eyeoff', right='<span class="toggle"></span>'), li('Khi xóa','Giữ 24 giờ để khôi phục','undo'), style='margin-top:14px'),
+ note('Tối đa 5 GB. Bản trong space độc lập với bản gốc trong két. App chặn tải về và báo khi phát hiện chụp màn hình, nhưng không ngăn được việc quay bằng máy khác.','g','alert','margin-top:14px'),
+ '<div class="spacer"></div><div class="btns">', btn('Tạo space và mời','primary',18), '</div>')))
+
+add('Space','Gửi lời mời','Lời mời 72 giờ, dùng 1 lần, không chứa khóa (FR-05).', phone(B(
+ hdr(17, f'<span class="t-sm b red"{G(14)}>Hủy lời mời</span>', 'x'),
+ '<div class="t-xl" style="margin-top:12px">Mời một người</div>',
+ '<div class="t-md mut" style="margin-top:6px">Gửi link hoặc cho họ quét mã. Lời mời không mở được nội dung — bạn còn phải xác minh họ.</div>',
+ '<div style="margin-top:22px">'+qr()+'</div>',
+ '<div class="row" style="justify-content:center;margin-top:14px">'+chip('Hết hạn sau 71:59 · dùng 1 lần','g','clock')+'</div>',
+ '<div class="field" style="margin-top:16px">'+ic('link','s')+'<span class="mono t-sm" style="flex:1">ket.app/i/7QX2-M9KD</span>'+ic('copy','s')+'</div>',
+ '<div class="spacer"></div><div class="btns">', btn('Chia sẻ lời mời','primary',19,'share'), '</div>',
+ f'<div class="t-sm dim" style="text-align:center;margin-bottom:4px"{G(25)}>Xem phía người được mời →</div>')))
+
+add('Space','Xác minh người được mời','Chủ chỉ cấp khóa sau khi mã an toàn khớp (FR-05).', phone(B(
+ hdr(18, '<span class="t-sm dim">Lời mời còn <span class="mono">71:42</span></span>', 'x'),
+ '<div class="row" style="margin-top:14px;gap:12px"><span class="avatar av-m" style="width:48px;height:48px;font-size:15px">M</span><div><div class="t-lg">Xác minh Minh</div><div class="t-sm dim">m•••@example.com muốn tham gia</div></div></div>',
+ '<div class="t-md mut" style="margin-top:20px">Gọi cho Minh và đọc to mã này. Hai máy phải hiện giống hệt nhau.</div>',
+ '<div class="code mono" style="margin-top:16px">'+''.join(f'<span>{c}</span>' for c in '4821 0937 5512 7740 1068 3395 8204 6619'.split())+'</div>',
+ note('Không khớp nghĩa là có thể có người chen giữa. Đừng cấp quyền.','', 'shield','margin-top:16px'),
+ '<div class="spacer"></div><div class="btns">', btn('Khớp — cấp quyền giải mã','primary',20,'check'), btn('Không khớp','plain',14,style='color:var(--red)'), '</div>')))
+
+add('Space','Nội dung space','Lưới nội dung, ai thêm mục nào, và lối vào thêm từ két (FR-07).', phone(B(
+ hdr(14, f'<div class="iconbtn"{G(23)}>{ic("more")}</div>'),
+ '<div class="t-xl">Đà Lạt tháng 11</div>',
+ '<div class="row" style="margin-top:10px;gap:6px">'+chip('Còn 5 ngày','', 'hourglass')+'<div class="stack"><span class="avatar av-t" style="width:28px;height:28px">T</span><span class="avatar av-m" style="width:28px;height:28px">M</span></div><span class="t-sm dim">Minh đang xem</span></div>',
+ '<div class="row between" style="margin:18px 0 10px"><span class="t-sm b dim" style="letter-spacing:.06em">142 MỤC · 1,8/5 GB</span><span class="t-sm b jade"'+G(24)+'>Nhật ký</span></div>',
+ tiles([2,5,1,9,3,6,8,4,7,1,5,2],22,{1:'2:14',6:'0:48'},{0:'av-t',1:'av-m',3:'av-m',4:'av-t',7:'av-m',9:'av-t'})),'','').replace(home(), f'<div class="fade-b"></div><div style="position:absolute;left:20px;right:20px;bottom:34px;z-index:4">{btn("Thêm từ két","primary",21,"plus")}</div>'+home()))
+
+add('Space','Thêm từ két','Thấy trước dung lượng sau khi thêm; GPS được gỡ mặc định (§4.3a).', phone(B(
+ hdr(20, '<span class="t-sm b dim">4 đã chọn</span>', 'x', '<span class="t-md b">Chọn từ két</span>'),
+ '<div class="card" style="margin-top:12px;padding:14px"><div class="row between t-sm"><span class="mut">Dung lượng space</span><span class="mono b">2,3 / 5 GB</span></div><div class="bar" style="margin-top:10px"><i style="width:36%"></i><u style="left:36%;width:10%"></u></div><div class="t-sm dim" style="margin-top:8px">Tính vào cloud của chủ space</div></div>',
+ tiles([1,4,6,2,7,3,9,5,8,1,6,2],None,{4:'1:12'},picked=(0,2,4,6),sel=True,style='margin-top:12px'),
+ '<div class="row between" style="margin-top:12px"><span class="t-sm mut">Gỡ vị trí GPS</span><span class="toggle"></span></div>',
+ '<div class="spacer"></div><div class="btns">', btn('Thêm 4 mục vào space','primary',20), '</div>')))
+
+add('Space','Xem video trong space','Giải mã từng khúc khi phát, tua được. Watermark mã ngắn + thời điểm (O6). Chạm vào video để giả lập chụp màn hình.', phone(
+ '<div class="body" style="padding:0"></div>', bg=f'<div class="media"{G(31)}><div class="scene"></div>'+''.join(f'<span class="wm mono" style="left:{x}px;top:{y}px">K7Q2 · 13/12 14:32</span>' for x,y in [(24,170),(150,330),(40,480)])+'</div><div class="scrim-t"></div><div class="scrim-b"></div>'
+ ).replace(status(), status()+f'<div style="position:absolute;top:56px;left:20px;right:20px;z-index:3" class="row between"><div class="iconbtn"{G(20)}>{ic("back")}</div><div style="text-align:center"><div class="t-md b">Đà Lạt tháng 11</div><div class="t-sm mut">Minh thêm · 18/11</div></div><div class="iconbtn"{G(23)}>{ic("info")}</div></div>').replace(home(), '<div style="position:absolute;left:20px;right:20px;bottom:40px;z-index:3"><div class="row between t-sm mono"><span>1:12</span><span class="mut">-2:01</span></div><div class="track"><u></u><i></i><b></b></div><div class="row" style="justify-content:center;gap:44px;margin-top:14px">'+ic('refresh','l')+'<div class="pbtn">'+ic('pause','l')+'</div>'+ic('arrow','l')+'</div><div class="row t-sm dim" style="justify-content:center;margin-top:18px">'+ic('eyeoff','s')+'Không tải về, chia sẻ hay xuất được</div></div>'+home()))
+
+add('Space','Quản lý space','Ma trận quyền FR-06 dạng công tắc; chủ tra được mã watermark.', phone(B(
+ hdr(20, f'<span class="t-sm b jade"{G(24)}>Nhật ký</span>'),
+ '<div class="t-xl">Quản lý</div>',
+ '<div class="sec">Thành viên</div>',
+ lst(li('Bạn','',None,None,'<span class="chip n">Chủ</span>',sub='Tùng',lead='<span class="avatar av-t">T</span>'), li('Minh','',None,None,chip('Online'),sub='Watermark <span class="mono">K7Q2</span> · khóa đã xác minh',lead='<span class="avatar av-m">M</span>')),
+ '<div class="sec">Quyền của Minh</div>',
+ lst(li('Thêm ảnh/video',right='<span class="toggle"></span>'), li('Xóa mục do Minh thêm',right='<span class="toggle"></span>'), li('Xóa cả space',right='<span class="toggle off"></span>')),
+ '<div class="spacer"></div><div class="row" style="gap:8px;margin-bottom:6px">', btn('Chuyển chủ','alt',None,'swap',style='flex:1'), btn('Thu hồi Minh','danger',None,'usermin',style='flex:1'), '</div>')))
+
+add('Space','Nhật ký','Cả hai đều xem được; không ghi từng lượt xem, không có tên tệp (§11).', phone(B(
+ hdr(23),
+ '<div class="t-xl">Nhật ký</div>',
+ '<div class="t-sm dim" style="margin-top:6px">Lưu 90 ngày · không ghi lượt xem · giờ Việt Nam</div>',
+ '<div class="sec">Hôm nay</div>',
+ '<div class="tl">',
+ '<div class="ev ok"><div class="t-md"><b>Bạn</b> mở lại space cho Minh</div><div class="t-sm dim mono">14:40</div></div>',
+ '<div class="ev bad"><div class="t-md"><b>Hệ thống</b> tạm khóa Minh — phát hiện chụp màn hình</div><div class="t-sm dim mono">14:32</div></div>',
+ '<div class="ev"><div class="t-md"><b>Bạn</b> xóa 1 mục do Minh thêm</div><div class="t-sm dim">09:05 · khôi phục được đến 09:05 mai</div></div></div>',
+ '<div class="sec">18 tháng 11</div><div class="tl">',
+ '<div class="ev"><div class="t-md"><b>Minh</b> thêm 12 mục</div><div class="t-sm dim mono">21:17</div></div>',
+ '<div class="ev ok"><div class="t-md"><b>Minh</b> tham gia — khóa đã xác minh</div><div class="t-sm dim mono">19:48</div></div></div>')))
+
+# ---------------- Người được mời ----------------
+add('Người được mời','Mở lời mời','Người nhận thấy đủ điều kiện trước khi tham gia (FR-05, FR-06).', phone(B(
+ hdr(1, '', 'x'),
+ '<div class="col center" style="margin-top:16px"><div class="stack"><span class="avatar av-t" style="width:56px;height:56px;font-size:20px">T</span><span class="avatar av-m" style="width:56px;height:56px;font-size:20px;box-shadow:0 0 0 3px var(--bg)">M</span></div>',
+ '<div class="t-lg" style="margin-top:14px;text-align:center">Tùng mời bạn vào<br>“Đà Lạt tháng 11”</div></div>',
+ lst(li('Xem trong 7 ngày','', 'hourglass', sub='Tính từ lúc bạn tham gia'), li('Lưu trên cloud của Tùng','', 'cloud', sub='Bạn không cần tài khoản cloud'),
+     li('Tùng xóa được mục bạn thêm','', 'trash', sub='Bản gốc trong két của bạn vẫn còn'), li('Chụp màn hình sẽ bị báo','', 'eyeoff', sub='Watermark mã ngắn của bạn trên nội dung'), style='margin-top:20px'),
+ '<div class="t-sm dim" style="margin-top:12px">Gói miễn phí: đây là space thứ <span class="mono">3/3</span> bạn tham gia.</div>',
+ '<div class="spacer"></div><div class="btns">', btn('Tham gia','primary',26), btn('Từ chối','plain',14), '</div>')))
+
+add('Người được mời','Đối chiếu mã','Phía người được mời: đọc cùng mã với chủ rồi chờ chủ cấp khóa.', phone(B(
+ hdr(25),
+ '<div class="t-xl" style="margin-top:8px">Đối chiếu với Tùng</div>',
+ '<div class="t-md mut" style="margin-top:8px">Tùng sẽ đọc một dãy số. Chỉ khi giống hệt dãy dưới đây, Tùng mới cấp quyền.</div>',
+ '<div class="code mono" style="margin-top:18px">'+''.join(f'<span>{c}</span>' for c in '4821 0937 5512 7740 1068 3395 8204 6619'.split())+'</div>',
+ '<div class="card row" style="margin-top:18px;gap:12px"><span class="badge" style="width:44px;height:44px;border-radius:14px">'+ic('clock')+'</span><div><div class="t-md b">Đang chờ Tùng xác nhận</div><div class="t-sm dim">Bạn sẽ được báo khi vào được space</div></div></div>',
+ '<div class="spacer"></div><div class="btns">', btn('Tùng đã xác nhận (giả lập)','alt',14), '</div>')))
+
+# ---------------- Quy tắc truy cập ----------------
+add('Quy tắc truy cập','Cùng online — thành viên','Chỉ xem khi chủ chấp thuận từng phiên (FR-08 iii).', phone(B(
+ hdr(14, '<span class="avatar av-h">H</span>'),
+ '<div class="t-xl">Hai đứa mình</div>',
+ '<div class="row" style="margin-top:10px;gap:6px">'+chip('Cùng online','', 'wifi')+chip('Hân offline · 5 phút trước','n')+'</div>',
+ '<div style="position:relative;margin-top:18px;border-radius:18px;overflow:hidden">'+tiles([5,2,8,1,6,3,9,4,7],style='filter:blur(14px);transform:scale(1.05)')+f'<div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(11,12,14,.35)"><span class="badge">{ic("lock","l")}</span><div class="t-md b" style="margin-top:12px">Chờ Hân cho phép</div></div></div>',
+ '<div class="t-sm mut" style="margin-top:14px">Hân sẽ nhận yêu cầu và chọn cho xem hay không. Phiên kết thúc khi một trong hai rời app.</div>',
+ '<div class="spacer"></div><div class="btns">', btn('Gửi yêu cầu xem','primary',28,'hand'), '</div>')))
+
+add('Quy tắc truy cập','Cùng online — chủ','Trên máy chủ space: chấp thuận hoặc từ chối từng phiên.', phone(
+ B('<div class="t-xl" style="margin-top:44px">Space</div>'+scard('Hai đứa mình','Bạn là chủ · 37 mục',chip('Cùng online','', 'wifi'),None,'<span class="avatar av-m">M</span>',2,5)),
+ bg='').replace(home(), f'<div class="dim-bg"></div><div class="sheet"><div class="grab"></div><div class="row" style="gap:12px"><span class="avatar av-m" style="width:48px;height:48px;font-size:15px">M</span><div><div class="t-lg">Minh muốn xem</div><div class="t-sm dim">“Hai đứa mình” · Pixel 9 đã xác minh</div></div></div><div class="t-md mut" style="margin-top:14px">Minh chỉ xem được khi bạn vẫn mở app. Bạn có thể dừng bất cứ lúc nào.</div><div class="btns" style="margin-top:18px">{btn("Cho xem","primary",14,"check")}{btn("Từ chối","plain",14)}</div><div class="home"><i></i></div></div>'))
+
+add('Quy tắc truy cập','Hết hạn — thành viên','Hết hạn thì ngừng xem; chỉ chủ gia hạn được (FR-08).', phone(B(
+ hdr(14),
+ '<div style="height:40px"></div>', dial('hourglass'),
+ '<div class="t-xl" style="margin-top:32px;text-align:center">“Kỷ niệm 1 năm”<br>đã hết hạn</div>',
+ '<div class="t-md mut" style="margin-top:10px;text-align:center">Hạn xem 30 ngày đã kết thúc lúc 08:00 hôm nay. Chỉ An gia hạn được.</div>',
+ '<div class="spacer"></div><div class="btns">', btn('Rời space','alt',33,'door'), '</div>',
+ f'<div class="t-sm dim" style="text-align:center;margin-bottom:4px"{G(30)}>Xem phía chủ space →</div>')))
+
+add('Quy tắc truy cập','Hết hạn — chủ gia hạn','Chủ gia hạn hoặc xóa cho cả hai (FR-08, FR-14).', phone(
+ B('<div class="t-xl" style="margin-top:44px">Space</div>'+scard('Kỷ niệm 1 năm','Bạn là chủ · 64 mục',chip('Hết hạn với Minh','g','clock'),None,'<span class="avatar av-m">M</span>',4,4)),
+ bg='').replace(home(), f'<div class="dim-bg"></div><div class="sheet"><div class="grab"></div><span class="badge g">{ic("hourglass","l")}</span><div class="t-lg" style="margin-top:14px">Gia hạn cho Minh?</div><div class="t-md mut" style="margin-top:8px">Minh không xem được từ 08:00 hôm nay.</div><div class="pills" style="margin-top:16px"><span>24 giờ</span><span class="on">7 ngày</span><span>30 ngày</span><span>Tự đặt</span></div><div class="btns" style="margin-top:18px">{btn("Gia hạn 7 ngày","primary",20)}{btn("Xóa space","plain",34,style="color:var(--red)")}</div><div class="home"><i></i></div></div>'))
+
+# ---------------- Sự cố & rời đi ----------------
+add('Sự cố và rời đi','Phát hiện chụp màn hình','Nội dung bị che ngay; tạm khóa chỉ người này trong space này (FR-10).', phone(
+ '<div class="body" style="padding:0"></div>', bg='<div class="media"><div class="scene blurred"></div></div>'
+ ).replace(home(), f'<div class="sheet"><div class="grab"></div><span class="badge r">{ic("alert","l")}</span><div class="t-lg" style="margin-top:14px">Đã phát hiện chụp màn hình</div><div class="t-md mut" style="margin-top:8px">“Đà Lạt tháng 11” đã tạm khóa với bạn và Tùng đã được báo. Chỉ Tùng mở lại được.</div><div class="row t-sm dim" style="margin-top:12px;gap:8px">{ic("info","s")}Space và tài khoản khác không bị ảnh hưởng.</div><div class="btns" style="margin-top:18px">{btn("Đã hiểu","light",14)}</div><div class="t-sm dim" style="text-align:center"{G(32)}>Xem phía chủ space →</div><div class="home"><i></i></div></div>'))
+
+add('Sự cố và rời đi','Chủ nhận báo chụp màn hình','Chủ quyết định mở lại hoặc thu hồi; nói rõ ảnh có thể đã được lưu (FR-10).', phone(B(
+ hdr(14),
+ '<span class="badge r" style="margin-top:12px">'+ic('alert','l')+'</span>',
+ '<div class="t-xl" style="margin-top:16px">Minh vừa chụp<br>màn hình</div>',
+ '<div class="t-md mut" style="margin-top:8px">“Đà Lạt tháng 11” · hôm nay 14:32 · khi đang xem 1 video</div>',
+ lst(li('Trạng thái','', 'lock', right=chip('Đã tạm khóa Minh','r')), li('Watermark trên ảnh chụp','', 'eyeoff', right='<span class="mono b">K7Q2</span>'), style='margin-top:20px'),
+ note('Ảnh chụp có thể đã được lưu trên máy Minh. Tạm khóa chỉ ngăn xem tiếp, không xóa được ảnh đã chụp.','g','alert','margin-top:14px'),
+ '<div class="spacer"></div><div class="btns">', btn('Mở lại cho Minh','alt',23), btn('Thu hồi Minh','danger',23,'usermin'), '</div>')))
+
+add('Sự cố và rời đi','Rời space','Thành viên chọn giữ hoặc xóa tệp mình đã thêm (FR-06).', phone(B(
+ hdr(29, '', 'x'),
+ '<span class="badge" style="margin-top:12px">'+ic('door','l')+'</span>',
+ '<div class="t-xl" style="margin-top:16px">Rời “Kỷ niệm 1 năm”?</div>',
+ '<div class="t-md mut" style="margin-top:8px">Bạn đã thêm 9 mục vào space này.</div>',
+ '<div class="col" style="gap:8px;margin-top:20px">', opt('Giữ lại cho An','9 mục vẫn ở trong space','check',True), opt('Xóa các mục tôi đã thêm','Space giữ 24 giờ — An có thể khôi phục','trash'), '</div>',
+ note('Bản gốc trong két của bạn không bị ảnh hưởng.','', 'shield','margin-top:14px'),
+ '<div class="spacer"></div><div class="btns">', btn('Rời space','danger',14,'door'), '</div>')))
+
+add('Sự cố và rời đi','Khôi phục trong 24 giờ','Chỉ chủ thấy. Hết giờ thì không khôi phục được, kể cả khi cloud lỗi (FR-14).', phone(B(
+ hdr(14),
+ '<span class="badge g" style="margin-top:12px">'+ic('trash','l')+'</span>',
+ '<div class="t-xl" style="margin-top:16px">Space đã bị xóa</div>',
+ '<div class="t-md mut" style="margin-top:8px">Minh yêu cầu xóa “Đà Lạt tháng 11” lúc 09:12. Space đã đóng với cả hai.</div>',
+ '<div class="card" style="margin-top:20px;text-align:center"><div class="t-sm dim">Còn khôi phục được trong</div><div class="countdown mono" style="margin-top:4px">18:42:10</div><div class="t-sm dim">theo giờ máy chủ</div></div>',
+ note('Khôi phục thì space chỉ còn bạn, khóa được đổi mới. Muốn Minh quay lại thì mời và xác minh lại.','', 'info','margin-top:14px'),
+ '<div class="spacer"></div><div class="btns">', btn('Khôi phục space','primary',20,'undo'), btn('Để xóa hẳn','plain',14), '</div>')))
+
+# ---------------- Máy mới & cài đặt ----------------
+add('Máy mới và cài đặt','Mở két trên máy mới','Mất máy hoặc đổi máy: ba cách mở két (FR-02, FR-02a, FR-13).', phone(B(
+ hdr(1),
+ '<div class="t-xl" style="margin-top:8px">Mở két trên<br>máy này</div>',
+ '<div class="t-md mut" style="margin-top:8px">Đã đăng nhập b•••@example.com. Đăng nhập thôi chưa mở được két.</div>',
+ '<div class="col" style="gap:8px;margin-top:22px">',
+ f'<div class="opt"{G(38)}><div class="oi">{ic("phone")}</div><div><div class="t-md b">Chuyển từ máy cũ</div><div class="t-sm dim">Máy cũ còn dùng được · nhanh nhất</div></div>{ic("chev","s",extra=" style=\"margin-left:auto;margin-top:12px;color:var(--tx3)\"")}</div>',
+ f'<div class="opt on"{G(36)}><div class="oi">{ic("cloud")}</div><div><div class="t-md b">Từ bản sao lưu</div><div class="t-sm dim">Google Drive · cần mật khẩu két</div></div>{ic("chev","s",extra=" style=\"margin-left:auto;margin-top:12px\"")}</div>',
+ f'<div class="opt"{G(36)}><div class="oi">{ic("key")}</div><div><div class="t-md b">Dùng khóa khôi phục</div><div class="t-sm dim">Khi quên mật khẩu két</div></div>{ic("chev","s",extra=" style=\"margin-left:auto;margin-top:12px;color:var(--tx3)\"")}</div></div>',
+ note('Máy mới sẽ thành máy chính. Máy cũ sẽ không mở được két nữa.','g','alert','margin-top:14px'))))
+
+add('Máy mới và cài đặt','Khôi phục từ sao lưu','Tải bản sao lưu đã mã hóa rồi giải mã trên máy.', phone(B(
+ hdr(35),
+ '<div class="t-xl" style="margin-top:8px">Khôi phục két</div>',
+ lst(li('Bản sao lưu','', 'cloud', right='<span class="val">12/12 · 22:10</span>', sub='Google Drive · 38,2 GB'), style='margin-top:18px'),
+ '<div class="field focus" style="margin-top:12px">'+ic('lock','s')+'<span class="mono" style="letter-spacing:.2em">••••••••••••••</span></div>',
+ '<div class="card" style="margin-top:18px"><div class="row between"><span class="t-md b">Đang tải và giải mã</span><span class="t-md b mono">41%</span></div><div class="bar" style="margin-top:12px"><i style="width:41%"></i></div><div class="row between t-sm dim" style="margin-top:8px"><span class="mono">15,7 / 38,2 GB</span><span>còn ~22 phút</span></div></div>',
+ '<div class="t-sm dim" style="margin-top:12px">Có thể dùng app trong lúc chờ. Ảnh hiện dần khi giải mã xong.</div>',
+ '<div class="spacer"></div><div class="btns">', btn('Mở két','primary',9), '</div>')))
+
+add('Máy mới và cài đặt','Cài đặt','Máy chính, sao lưu, khóa khôi phục ở nhóm đầu.', phone(B(
+ '<div class="t-xl" style="margin-top:14px">Cài đặt</div>',
+ '<div class="card row" style="margin-top:16px;gap:12px;padding:14px"><span class="avatar av-t" style="width:44px;height:44px;font-size:15px">T</span><div style="flex:1"><div class="t-md b">Tùng</div><div class="t-sm dim">b•••@example.com · Miễn phí</div></div>'+chip('Nâng cấp','g')+'</div>',
+ '<div class="sec">Két</div>',
+ lst(li('Máy chính','iPhone 12','phone',38), li('Sao lưu','2 bản · 2 giờ trước','cloud',7), li('Khóa khôi phục','', 'key',5,right='<span class="val jade">Đã kiểm tra</span>')),
+ '<div class="sec">Bảo mật</div>',
+ lst(li('Mở bằng Face ID','', 'face',right='<span class="toggle"></span>'), li('Thiết bị tin cậy','2','shield'))), '', '').replace(home(), dock('Cài đặt')+home()))
+
+add('Máy mới và cài đặt','Chuyển két sang máy mới','QR ghép cặp, mạng cục bộ; relay khi không cùng mạng (FR-02a).', phone(B(
+ hdr(37),
+ '<div class="t-xl" style="margin-top:8px">Chuyển két</div>',
+ '<div class="row" style="margin-top:28px;gap:14px;justify-content:center"><span class="badge">'+ic('phone','l')+'</span><div style="width:80px;height:1px;background:repeating-linear-gradient(90deg,var(--jade) 0 6px,transparent 6px 12px)"></div><span class="badge" style="background:var(--jade);color:var(--jade-ink);border:none">'+ic('phone','l')+'</span></div>',
+ '<div class="row t-sm dim" style="justify-content:center;gap:56px;margin-top:8px"><span>iPhone 12</span><span>Pixel 9</span></div>',
+ '<div class="card" style="margin-top:22px"><div class="row between"><span class="t-md b">Đang chuyển</span><span class="t-md b mono">26%</span></div><div class="bar" style="margin-top:12px"><i style="width:26%"></i></div><div class="row between t-sm dim" style="margin-top:8px"><span class="mono">9,9 / 38,2 GB</span><span>~14 phút</span></div><div style="margin-top:12px">'+chip('Cùng Wi‑Fi · mã hóa đầu cuối','', 'wifi')+'</div></div>',
+ '<div class="col" style="gap:12px;margin-top:18px">',
+ f'<div class="row t-md"><span class="check">{ic("check")}</span>Ghép cặp bằng QR</div>',
+ '<div class="row t-md"><span class="check" style="background:transparent;border:1.5px solid var(--jade)"></span>Chuyển dữ liệu đã mã hóa</div>',
+ f'<div class="row t-md dim"><span class="check off"></span>Máy mới thành máy chính</div></div>',
+ '<div class="spacer"></div>',
+ '<div class="t-sm dim" style="text-align:center;margin-bottom:6px">Không cùng mạng? <span class="jade b">Chuyển qua relay</span></div>')))
+
+assert len(S)==38, len(S)
+
+# ---------- outputs ----------
+HEAD = f'<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{t}}</title><style>{CSS}{{extra}}</style></head><body>{defs}'
+
+# gallery
+GCSS = '''.page{max-width:1640px;margin:0 auto;padding:56px 32px 120px}
+.page>header{max-width:760px;margin-bottom:24px}.page h1{font-size:32px;font-weight:650;letter-spacing:-.02em}.page>header p{margin-top:10px;color:var(--tx2);font-size:15px;line-height:1.5}
+.secT{display:flex;align-items:baseline;gap:12px;margin:64px 0 28px;padding-bottom:14px;border-bottom:1px solid var(--line)}.secT h2{font-size:20px;font-weight:650}.secT span{font-size:12px;color:var(--tx3)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:48px 32px}
+figure{display:flex;flex-direction:column;align-items:center;gap:16px}figcaption{max-width:340px;text-align:center}
+figcaption b{display:block;font-size:15px;font-weight:650}figcaption b em{font-style:normal;color:var(--jade);margin-right:6px}figcaption span{display:block;margin-top:4px;font-size:12px;color:var(--tx3);line-height:1.5}'''
+g=[f'<div class="page"><header><h1>DuoVault — mockup v2</h1><p>Phong cách tối sang trọng. 38 màn hình theo spec v1.16, chia 8 luồng. Ảnh là hình giữ chỗ. Xanh ngọc cho hành động và trạng thái an toàn, vàng cho cảnh báo, đỏ chỉ cho sự cố bảo mật. Bản bấm được: prototype.html.</p></header>']
+cur=None
+for n,sec,t,d,h in S:
+    if sec!=cur:
+        if cur: g.append('</div>')
+        cnt=sum(1 for x in S if x[1]==sec)
+        g.append(f'<div class="secT"><h2>{sec}</h2><span>{cnt} màn</span></div><div class="grid">'); cur=sec
+    g.append(f'<figure><div class="phone">{h}</div><figcaption><b><em class="mono">{n:02d}</em>{t}</b><span>{d}</span></figcaption></figure>')
+g.append('</div></div></body></html>')
+open(os.path.join(OUT,'mockup-app.html'),'w',encoding='utf-8').write(HEAD.replace('{t}','Mockup v2 — Két riêng tư').replace('{extra}',GCSS)+''.join(g))
+
+# prototype
+PCSS = '''.proto{display:grid;grid-template-columns:250px 360px 300px;gap:56px;justify-content:center;align-items:start;padding:36px 24px}
+.side{max-height:calc(100vh - 72px);overflow:auto;padding-right:6px}.side h1{font-size:20px;font-weight:650}.side p{font-size:12px;color:var(--tx3);margin:8px 0 12px;line-height:1.5}
+.side h3{font-size:12px;color:var(--jade);letter-spacing:.1em;text-transform:uppercase;margin:16px 10px 6px;font-weight:650}
+.nav{display:flex;gap:10px;width:100%;text-align:left;border:none;background:transparent;padding:7px 10px;border-radius:10px;font:inherit;font-size:13px;color:var(--tx2);cursor:pointer}
+.nav span{color:var(--tx3)}.nav:hover{background:var(--s1)}.nav.on{background:var(--tx);color:#0B0C0E}.nav.on span{color:rgba(11,12,14,.6)}
+.view{width:100%;height:100%}.view>.screen{height:100%}[data-go]{cursor:pointer}
+.hints [data-go]{outline:2px dashed rgba(106,219,190,.9);outline-offset:2px;animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{outline-color:rgba(106,219,190,.2)}}
+.info h2{font-size:20px;font-weight:650}.info p{font-size:14px;color:var(--tx2);line-height:1.55;margin-top:8px}
+.ctrls{display:flex;flex-direction:column;gap:8px;margin-top:24px}.ctrls button{height:44px;border-radius:14px;border:1px solid var(--line);font:inherit;font-size:14px;font-weight:650;cursor:pointer;background:var(--s1);color:var(--tx)}
+.ctrls label{display:flex;align-items:center;gap:8px;font-size:14px;margin-top:8px;color:var(--tx2)}.crumb{margin-top:24px;font-size:12px;color:var(--tx3);line-height:1.6}
+@media (max-width:1040px){.proto{grid-template-columns:360px;gap:32px}.side{max-height:none;order:2}.info{order:1}.phone{order:0}}'''
+nav=[];cur=None
+for n,sec,t,d,h in S:
+    if sec!=cur: nav.append(f'<h3>{sec}</h3>'); cur=sec
+    nav.append(f'<button class="nav" data-jump="{n}"><span class="mono">{n:02d}</span>{t}</button>')
+views=''.join(f'<div class="view" id="v{n}" hidden>{h}</div>' for n,sec,t,d,h in S)
+caps=json.dumps([{"t":f"{n:02d} · {t}","d":d,"s":sec} for n,sec,t,d,h in S],ensure_ascii=False)
+P=f'''<div class="proto"><aside class="side"><h1>Prototype bấm được</h1><p>Bấm vùng có viền nét đứt để đi theo luồng, hoặc chọn màn trong danh sách.</p>{''.join(nav)}</aside>
+<div class="phone">{views}</div>
+<aside class="info"><h2 id="ttl"></h2><p class="t-sm dim" id="sec" style="margin-top:6px"></p><p id="dsc"></p><div class="ctrls"><button id="backBtn">← Quay lại màn trước</button><button id="restart">Bắt đầu lại</button><label><input type="checkbox" id="hint" checked> Hiện vùng bấm được</label></div><div class="crumb" id="crumb"></div></aside></div>
+<script>
+const CAPS={caps};let cur=1,hist=[];
+function show(n,push=true){{if(!CAPS[n-1])return;if(push&&n!==cur)hist.push(cur);
+document.querySelectorAll('.view').forEach(v=>v.hidden=v.id!=='v'+n);
+document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('on',+b.dataset.jump===n));
+cur=n;const c=CAPS[n-1];sec.textContent='Luồng: '+c.s;ttl.textContent=c.t;dsc.textContent=c.d;
+crumb.textContent=hist.length?('Đường đi: '+[...hist.slice(-6),n].join(' → ')):'';history.replaceState(null,'','#'+n);
+const a=document.querySelector('.nav.on');if(a&&innerWidth>1040)a.scrollIntoView({{block:'nearest'}});}}
+document.addEventListener('click',e=>{{const g=e.target.closest('[data-go]');if(g){{e.preventDefault();show(+g.dataset.go);return}}const j=e.target.closest('[data-jump]');if(j)show(+j.dataset.jump);}});
+backBtn.onclick=()=>{{if(hist.length)show(hist.pop(),false)}};restart.onclick=()=>{{hist=[];show(1,false)}};
+hint.onchange=()=>document.body.classList.toggle('hints',hint.checked);document.body.classList.add('hints');
+show(+(location.hash.slice(1))||1,false);
+</script></body></html>'''
+open(os.path.join(OUT,'prototype.html'),'w',encoding='utf-8').write(HEAD.replace('{t}','Prototype v2 — Két riêng tư').replace('{extra}',PCSS)+P)
+
+# link check
+gos=set(int(x) for x in re.findall(r'data-go="(\d+)"',''.join(h for *_,h in S)))
+targets=sorted(gos); missing=[n for n in range(1,39) if n not in gos]
+print('screens',len(S),'targets ok' if max(gos)<=38 else 'BAD', 'unreachable:',missing)
