@@ -11,11 +11,12 @@ Vi phạm quy tắc “PHẢI/CẤM” là lý do đủ để từ chối PR.
 3. **Toàn bộ mật mã nằm trong `core/`.** App Swift/Kotlin và backend chỉ gọi API cấp cao của lõi (`encrypt_file`, `wrap_key_for_member`…); không gọi CryptoKit, `javax.crypto` hay crate mật mã trực tiếp, trừ thao tác với khóa phần cứng (Secure Enclave / Keystore) qua lớp bọc đã review.
 4. **Ngẫu nhiên** chỉ lấy từ CSPRNG của hệ điều hành qua thư viện (`getrandom`/`OsRng`). CẤM `rand::thread_rng` cho khóa, `Math.random`, `arc4random_uniform` cho bí mật.
 5. **So sánh bí mật** (tag, token, mã OTP, hash) dùng hàm thời gian hằng (`subtle::ConstantTimeEq` hoặc tương đương).
-6. **Dữ liệu liên kết (AAD)** mỗi khúc PHẢI gồm phiên bản định dạng, mã thuật toán, ID tệp, ID két/space, epoch (spec §4.3a).
-7. **Mọi định dạng có số phiên bản và mã thuật toán.** Trình đọc từ chối phiên bản lạ và mã thuật toán không nằm trong danh sách cho phép; không “thử giải mã đại”.
-8. **Đổi định dạng là thay đổi phá tương thích:** cần vector kiểm thử mới, giữ khả năng đọc dữ liệu cũ, 2 người duyệt (CONTRIBUTING §5), và cập nhật đặc tả định dạng.
-9. **Vector kiểm thử** cho mọi primitive và định dạng nằm trong `core/test-vectors/`, chạy trên Rust, iOS và Android. Không merge thay đổi mật mã nếu vector chưa qua trên cả ba.
-10. **Fuzz** mọi parser định dạng (tệp, manifest, gói sao lưu, gói chuyển két, vé). Lỗi fuzz tìm được thành test hồi quy.
+6. **Một DEK chỉ mã hóa một bản rõ.** Sửa, nén lại hay tạo phiên bản mới của tệp đều sinh DEK mới. CẤM mã hóa lại nội dung khác bằng DEK cũ (với AES-GCM, dùng lại khóa + nonce làm lộ dữ liệu). Nonce khúc chỉ do thư viện STREAM sinh (ADR-0006).
+7. **Dữ liệu liên kết (AAD)** mỗi khúc PHẢI gồm phiên bản định dạng, mã thuật toán, ID tệp, ID két/space, epoch (spec §4.3a).
+8. **Mọi định dạng có số phiên bản và mã thuật toán.** Trình đọc từ chối phiên bản lạ và mã thuật toán không nằm trong danh sách cho phép; không “thử giải mã đại”.
+9. **Đổi định dạng là thay đổi phá tương thích:** cần vector kiểm thử mới, giữ khả năng đọc dữ liệu cũ, 2 người duyệt (CONTRIBUTING §5), và cập nhật đặc tả định dạng.
+10. **Vector kiểm thử** cho mọi primitive và định dạng nằm trong `core/test-vectors/`, chạy trên Rust, iOS và Android. Không merge thay đổi mật mã nếu vector chưa qua trên cả ba.
+11. **Fuzz** mọi parser định dạng (tệp, manifest, gói sao lưu, gói chuyển két, vé). Lỗi fuzz tìm được thành test hồi quy.
 
 ## 2. Khóa và bí mật trong bộ nhớ
 
