@@ -22,9 +22,9 @@ Không sửa nội dung một ADR đã Chấp nhận; muốn đổi thì viết 
 |---|---|---|---|
 | [0001](0001-monorepo.md) | Một monorepo cho lõi, app, backend, infra, tài liệu | Chấp nhận | G0 |
 | [0002](0002-rust-core-native-apps.md) | Lõi Rust + UniFFI, app native Swift/Kotlin | Đề xuất | G1 (S8, S9) |
-| [0003](0003-backend-laravel-rust.md) | Backend Laravel Rust, nghiệp vụ trong crate `domain` độc lập framework | Đề xuất | G1 (S11) |
+| [0003](0003-backend-laravel-rust.md) | Backend Laravel Rust (hiệu năng ngang Axum); đổi sang Axum theo 5 điều kiện; proxy/relay luôn Axum thuần | Đề xuất | G1 (S11) |
 | [0004](0004-postgres-queue-no-redis.md) | PostgreSQL cho dữ liệu, queue và workflow; chưa dùng Redis | Đề xuất | G1/G3 |
 | [0005](0005-oci-singapore-arm.md) | Oracle Cloud Singapore, một VPS ARM giai đoạn đầu | Chấp nhận | G0 |
-| [0006](0006-crypto-primitives.md) | Bộ thuật toán và thư viện mật mã | Đề xuất | G2 |
+| [0006](0006-crypto-primitives.md) | Bộ thuật toán và thư viện mật mã; AES-256-GCM chính, XChaCha20 dự phòng | Đề xuất | G2 |
 | [0007](0007-server-never-sees-plaintext.md) | Server không bao giờ thấy bản rõ; xử lý nội dung trên máy | Chấp nhận | — |
 | [0008](0008-mobile-app-architecture.md) | Kiến trúc trong app: MVVM (SwiftUI, Compose + Hilt) | Đề xuất | G0 |
