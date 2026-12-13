@@ -1,0 +1,15 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    labels: ["type/chore", "area/tooling"]
+  # Bật khi có code ở Giai đoạn 0:
+  # - package-ecosystem: cargo        (directory: /)
+  # - package-ecosystem: swift        (directory: /ios)
+  # - package-ecosystem: gradle       (directory: /android)
+  # - package-ecosystem: npm          (directory: /tools/docs)
+  # - package-ecosystem: docker       (directory: /infra)

@@ -1,0 +1,52 @@
+name: Tính năng
+description: Một phần hành vi có tiêu chí chấp nhận (≤ 3 ngày)
+labels: ["type/feature"]
+body:
+  - type: input
+    id: refs
+    attributes:
+      label: Liên quan spec
+      description: Mã FR/AC/O/R, hoặc "không có" kèm lý do
+      placeholder: FR-09a, AC-39
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: Mục tiêu
+      description: Người dùng/hệ thống làm được gì sau khi xong
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Tiêu chí chấp nhận
+      description: Kiểm chứng được; mỗi dòng một tiêu chí
+      placeholder: |
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: deps
+    attributes:
+      label: Phụ thuộc
+      description: Issue, ADR, spike, design note phải xong trước
+  - type: dropdown
+    id: size
+    attributes:
+      label: Ước lượng
+      options:
+        - S (≤ 0,5 ngày)
+        - M (1–2 ngày)
+        - L (3 ngày — cân nhắc tách)
+    validations:
+      required: true
+  - type: checkboxes
+    id: ready
+    attributes:
+      label: Definition of Ready
+      options:
+        - label: Đã ghi mã spec và tiêu chí chấp nhận
+        - label: Ước lượng ≤ 3 ngày
+        - label: Đã rõ phụ thuộc
+        - label: Có design note nếu đổi định dạng/giao thức/schema hoặc vượt một epic

@@ -1,8 +1,17 @@
 # Đóng góp cho DuoVault
 
-Tài liệu này là quy trình làm việc chung. Quy chuẩn viết code ở [docs/standards/coding-standards.md](docs/standards/coding-standards.md), quy tắc bảo mật và mật mã ở [docs/standards/security-rules.md](docs/standards/security-rules.md), các quyết định kiến trúc ở [docs/adr/](docs/adr/).
+Tài liệu này là quy trình làm việc chung. Quy chuẩn viết code ở [docs/standards/coding-standards.md](docs/standards/coding-standards.md), quy tắc bảo mật và mật mã ở [docs/standards/security-rules.md](docs/standards/security-rules.md), các quyết định kiến trúc ở [docs/adr/](docs/adr/README.md), cách chia việc và cổng phát hành ở [docs/process/](docs/process/work-breakdown.md).
 
-> Trạng thái: repo mới có tài liệu (spec, kế hoạch, mockup). Các quy tắc dưới đây áp dụng ngay cho tài liệu, và cho code kể từ commit code đầu tiên. Công cụ tự động (CI, lint, bảo vệ nhánh) sẽ được dựng ở Giai đoạn 0 theo kế hoạch §5.
+> Trạng thái: repo mới có tài liệu (spec, kế hoạch, mockup). Các quy tắc dưới đây áp dụng ngay cho tài liệu, và cho code kể từ commit code đầu tiên. Đã có CI cho tài liệu (`.github/workflows/docs.yml`) và hook trên máy (`lefthook.yml`); lint/test cho code thêm ở Giai đoạn 0.
+
+## 0. Cài đặt một lần
+
+```bash
+brew install lefthook gitleaks lychee
+lefthook install
+```
+
+Hook chạy trước mỗi commit: quét bí mật, kiểm tra link nội bộ, kiểm tra mockup và ma trận AC đã sinh lại, kiểm tra thông điệp commit. CI chạy lại đúng các kiểm tra đó trên mỗi PR.
 
 ## 1. Nguồn sự thật
 

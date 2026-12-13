@@ -1,0 +1,22 @@
+# Hook chạy trên máy trước khi commit. Cài một lần:
+#   brew install lefthook gitleaks lychee
+#   lefthook install
+pre-commit:
+  parallel: true
+  commands:
+    secrets:
+      run: gitleaks protect --staged --redact --no-banner
+    links:
+      glob: "*.md"
+      run: lychee --offline --no-progress {staged_files}
+    mockup:
+      glob: "design/tools/*"
+      run: python3 design/tools/build_mockup.py && git diff --exit-code -- design/mockup
+    ac-matrix:
+      glob: "{spec/*.md,docs/process/ac-traceability.md,tools/docs/gen_ac_matrix.py}"
+      run: python3 tools/docs/gen_ac_matrix.py && git diff --exit-code -- docs/process/ac-traceability.md
+
+commit-msg:
+  commands:
+    conventional:
+      run: bash tools/git/check-commit-msg.sh {1}

@@ -1,0 +1,33 @@
+name: Lỗi
+description: Hành vi sai so với spec hoặc tiêu chí chấp nhận
+labels: ["type/bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Không báo lỗ hổng bảo mật ở đây.** Dùng "Report a vulnerability" trong tab Security.
+        Không dán ảnh, email, token hay dữ liệu thật vào issue.
+  - type: input
+    id: refs
+    attributes:
+      label: AC/FR bị vi phạm
+      placeholder: AC-12
+  - type: textarea
+    id: steps
+    attributes:
+      label: Các bước tái hiện
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Kết quả mong đợi và thực tế
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Môi trường
+      placeholder: iOS 17.5, iPhone 12, build 0.3.1 / staging
+    validations:
+      required: true
