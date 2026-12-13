@@ -13,6 +13,8 @@ Két ảnh/video riêng tư mã hóa đầu cuối, kèm space chia sẻ có ki�
 | `tools/docs/` | `md2docx.js` xuất `.md` sang `.docx`. |
 | `docs/standards/` | Quy chuẩn code (`coding-standards.md`) và quy tắc bảo mật/mật mã bắt buộc (`security-rules.md`). |
 | `docs/adr/` | Sổ quyết định kiến trúc: vì sao chọn monorepo, lõi Rust, Laravel Rust, PostgreSQL, OCI, bộ mật mã… |
+| `docs/process/` | Chia việc (cây công việc, DoR/DoD, nhịp sprint), checklist cổng G0–G6, ma trận truy vết AC-01…69. |
+| `docs/spikes/`, `docs/design-notes/` | Mẫu và nơi lưu báo cáo spike S1–S11, ghi chú thiết kế trước khi code. |
 | `CONTRIBUTING.md` | Quy trình làm việc: nhánh, commit, Pull Request, review. |
 
 ## Cách làm việc với tài liệu
@@ -28,6 +30,12 @@ Két ảnh/video riêng tư mã hóa đầu cuối, kèm space chia sẻ có ki�
 
   ```bash
   python3 design/tools/build_mockup.py
+  ```
+
+- Ma trận AC sinh lại sau khi sửa bảng AC trong spec:
+
+  ```bash
+  python3 tools/docs/gen_ac_matrix.py
   ```
 
 ## Cấu trúc code dự kiến (kế hoạch §4)

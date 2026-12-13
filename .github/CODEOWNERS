@@ -1,0 +1,14 @@
+# Người duyệt mặc định theo thư mục (CONTRIBUTING §5).
+# Khi có thêm người, thay/ghép theo nhóm, ví dụ @org/security cho core và token-broker.
+
+*                         @thanhtungtav4
+
+/spec/                    @thanhtungtav4
+/docs/adr/                @thanhtungtav4
+/docs/standards/          @thanhtungtav4
+
+# Vùng nhạy cảm: cần người bảo mật khi đội có thêm người.
+/core/                    @thanhtungtav4
+/backend/token-broker/    @thanhtungtav4
+/infra/                   @thanhtungtav4
+/.github/                 @thanhtungtav4
