@@ -1,0 +1,36 @@
+{
+  "sourceLanguage" : "vi",
+  "strings" : {
+    "home.lock" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Lock" } },
+        "vi" : { "stringUnit" : { "state" : "translated", "value" : "Khóa" } }
+      }
+    },
+    "home.locked" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Your vault is locked" } },
+        "vi" : { "stringUnit" : { "state" : "translated", "value" : "Két đang khóa" } }
+      }
+    },
+    "home.title" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "DuoVault" } },
+        "vi" : { "stringUnit" : { "state" : "translated", "value" : "DuoVault" } }
+      }
+    },
+    "home.unlock" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unlock" } },
+        "vi" : { "stringUnit" : { "state" : "translated", "value" : "Mở khóa" } }
+      }
+    },
+    "home.unlocked" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Your vault is open" } },
+        "vi" : { "stringUnit" : { "state" : "translated", "value" : "Két đang mở" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}

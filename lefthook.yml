@@ -1,5 +1,5 @@
 # Hook chạy trên máy trước khi commit. Cài một lần:
-#   brew install lefthook gitleaks lychee
+#   brew install lefthook gitleaks lychee rustup
 #   lefthook install
 pre-commit:
   parallel: true
@@ -15,6 +15,20 @@ pre-commit:
     ac-matrix:
       glob: "{spec/*.md,docs/process/ac-traceability.md,tools/docs/gen_ac_matrix.py}"
       run: python3 tools/docs/gen_ac_matrix.py && git diff --exit-code -- docs/process/ac-traceability.md
+
+    rust-fmt:
+      glob: "*.rs"
+      run: cargo fmt --all --check
+
+# Chạy trước khi push để bắt lỗi trên máy thay vì tốn phút CI.
+pre-push:
+  commands:
+    rust:
+      glob: "{*.rs,Cargo.toml,Cargo.lock,*/Cargo.toml,**/Cargo.toml}"
+      run: cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked
+    android:
+      glob: "android/**"
+      run: cd android && ./gradlew -q testDebugUnitTest lintDebug
 
 commit-msg:
   commands:

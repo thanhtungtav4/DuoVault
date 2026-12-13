@@ -1,0 +1,58 @@
+# Nguồn duy nhất của project Xcode. Sinh project bằng: xcodegen generate (trong thư mục ios/).
+# DuoVault.xcodeproj là file sinh ra, không commit.
+name: DuoVault
+options:
+  bundleIdPrefix: com.duovault
+  developmentLanguage: vi
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    GCC_TREAT_WARNINGS_AS_ERRORS: YES
+targets:
+  DuoVault:
+    type: application
+    platform: iOS
+    sources:
+      - path: DuoVault
+    info:
+      path: DuoVault/Info.plist
+      properties:
+        CFBundleDisplayName: DuoVault
+        CFBundleDevelopmentRegion: vi
+        CFBundleLocalizations: [vi, en]
+        UILaunchScreen:
+          UIColorName: ""
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIUserInterfaceStyle: Dark
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.duovault.app
+        TARGETED_DEVICE_FAMILY: "1"
+  DuoVaultTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: DuoVaultTests
+    dependencies:
+      - target: DuoVault
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.duovault.app.tests
+schemes:
+  DuoVault:
+    build:
+      targets:
+        DuoVault: all
+        DuoVaultTests: [test]
+    test:
+      targets:
+        - DuoVaultTests

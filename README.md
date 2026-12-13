@@ -38,13 +38,15 @@ Két ảnh/video riêng tư mã hóa đầu cuối, kèm space chia sẻ có ki�
   python3 tools/docs/gen_ac_matrix.py
   ```
 
-## Cấu trúc code dự kiến (kế hoạch §4)
+## Mã nguồn
 
-```
-/core       lõi Rust (+ UniFFI), test-vectors/
-/ios        ứng dụng iOS
-/android    ứng dụng Android
-/backend    workspace Cargo: app (Laravel Rust), domain, contracts, token-broker, proxy, relay
-/infra      Terraform (OCI), cloud-init, docker-compose
-/tools      script build, sinh binding, kiểm thử tải
-```
+| Thư mục | Nội dung | Chạy thử |
+|---|---|---|
+| `core/` | Lõi Rust dùng chung (UniFFI), vector kiểm thử | `cargo test -p duovault-core` |
+| `backend/` | Workspace Cargo: `domain`, `contracts`, `runtime`, `app`, `token-broker`, `proxy`, `relay` | `cargo run -p duovault-app` |
+| `ios/` | App iOS: Swift 6 + SwiftUI, project sinh bằng XcodeGen | `cd ios && xcodegen generate` |
+| `android/` | App Android: Kotlin + Compose | `cd android && ./gradlew assembleDebug` |
+| `infra/` | Dockerfile, Docker Compose cho VPS, Terraform (chưa có) | `cd infra/compose && docker compose up --build` |
+| `tools/` | Script tài liệu, git hook, đóng gói | |
+
+Cài đặt công cụ: `CONTRIBUTING.md` §0.

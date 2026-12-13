@@ -3,3 +3,24 @@ node_modules/
 .impeccable/
 *.tmp
 .env
+
+# Rust
+/target/
+
+# iOS (project sinh từ ios/project.yml bằng XcodeGen)
+ios/DuoVault.xcodeproj/
+ios/DuoVault/Info.plist
+xcuserdata/
+DerivedData/
+*.xcuserstate
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+*.keystore
+*.jks
+.idea/
+*.iml
