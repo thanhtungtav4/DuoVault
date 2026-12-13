@@ -1,0 +1,30 @@
+# Sổ quyết định kiến trúc (ADR)
+
+Mỗi quyết định kiến trúc quan trọng được ghi thành một tệp `NNNN-ten-ngan.md` theo [mẫu](0000-template.md). ADR trả lời “vì sao chọn vậy” để người sau không phải đoán hay tranh luận lại.
+
+## Khi nào cần ADR
+
+- Chọn hoặc đổi ngôn ngữ, framework, thư viện mật mã, CSDL, nhà cung cấp hạ tầng.
+- Đổi ranh giới giữa các thành phần, hướng phụ thuộc, định dạng dữ liệu dùng chung.
+- Kết luận của một spike (S1–S11) dẫn tới chốt hoặc loại một phương án.
+
+## Trạng thái
+
+- **Đề xuất** — đã có hướng, chờ cổng (G0–G6) hoặc spike xác nhận.
+- **Chấp nhận** — đang có hiệu lực.
+- **Thay thế bởi ADR-NNNN** — không còn hiệu lực; giữ nguyên tệp, không xóa.
+
+Không sửa nội dung một ADR đã Chấp nhận; muốn đổi thì viết ADR mới và đánh dấu ADR cũ là bị thay thế.
+
+## Danh sách
+
+| ADR | Quyết định | Trạng thái | Chốt ở |
+|---|---|---|---|
+| [0001](0001-monorepo.md) | Một monorepo cho lõi, app, backend, infra, tài liệu | Chấp nhận | G0 |
+| [0002](0002-rust-core-native-apps.md) | Lõi Rust + UniFFI, app native Swift/Kotlin | Đề xuất | G1 (S8, S9) |
+| [0003](0003-backend-laravel-rust.md) | Backend Laravel Rust, nghiệp vụ trong crate `domain` độc lập framework | Đề xuất | G1 (S11) |
+| [0004](0004-postgres-queue-no-redis.md) | PostgreSQL cho dữ liệu, queue và workflow; chưa dùng Redis | Đề xuất | G1/G3 |
+| [0005](0005-oci-singapore-arm.md) | Oracle Cloud Singapore, một VPS ARM giai đoạn đầu | Chấp nhận | G0 |
+| [0006](0006-crypto-primitives.md) | Bộ thuật toán và thư viện mật mã | Đề xuất | G2 |
+| [0007](0007-server-never-sees-plaintext.md) | Server không bao giờ thấy bản rõ; xử lý nội dung trên máy | Chấp nhận | — |
+| [0008](0008-mobile-app-architecture.md) | Kiến trúc trong app: MVVM (SwiftUI, Compose + Hilt) | Đề xuất | G0 |

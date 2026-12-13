@@ -11,6 +11,9 @@ Két ảnh/video riêng tư mã hóa đầu cuối, kèm space chia sẻ có ki�
 | `design/mockup/` | Mockup v2 (tối sang trọng, 38 màn): `mockup-app.html` xem toàn bộ, `prototype.html` bấm chuyển màn, `flow-audit.md` danh sách luồng so với spec. `v1/` là bản sáng đầu tiên. |
 | `design/tools/` | `build_mockup.py` sinh lại cả hai file mockup từ một nguồn; `icons.svg` là bộ icon. |
 | `tools/docs/` | `md2docx.js` xuất `.md` sang `.docx`. |
+| `docs/standards/` | Quy chuẩn code (`coding-standards.md`) và quy tắc bảo mật/mật mã bắt buộc (`security-rules.md`). |
+| `docs/adr/` | Sổ quyết định kiến trúc: vì sao chọn monorepo, lõi Rust, Laravel Rust, PostgreSQL, OCI, bộ mật mã… |
+| `CONTRIBUTING.md` | Quy trình làm việc: nhánh, commit, Pull Request, review. |
 
 ## Cách làm việc với tài liệu
 
