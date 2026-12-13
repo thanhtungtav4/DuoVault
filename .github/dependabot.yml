@@ -1,15 +1,37 @@
+# Hằng tháng và gom nhóm để ít PR (mỗi PR tốn một lượt CI).
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     commit-message:
       prefix: ci
     labels: ["type/chore", "area/tooling"]
-  # Bật khi có code ở Giai đoạn 0:
-  # - package-ecosystem: cargo        (directory: /)
-  # - package-ecosystem: swift        (directory: /ios)
-  # - package-ecosystem: gradle       (directory: /android)
-  # - package-ecosystem: npm          (directory: /tools/docs)
-  # - package-ecosystem: docker       (directory: /infra)
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build
+      include: scope
+    labels: ["type/chore", "area/core", "area/backend"]
+    groups:
+      cargo-minor:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: gradle
+    directory: /android
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build
+      include: scope
+    labels: ["type/chore", "area/android"]
+    groups:
+      android-minor:
+        update-types: ["minor", "patch"]

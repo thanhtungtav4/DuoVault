@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">DuoVault</string>
+    <string name="home_title">DuoVault</string>
+    <string name="home_locked">Két đang khóa</string>
+    <string name="home_unlocked">Két đang mở</string>
+    <string name="home_unlock">Mở khóa</string>
+    <string name="home_lock">Khóa</string>
+</resources>

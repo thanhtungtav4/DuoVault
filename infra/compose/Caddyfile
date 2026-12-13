@@ -1,0 +1,12 @@
+# Đầu vào duy nhất từ Internet (chỉ mở 80/443). token-broker không có route ở đây.
+{$SITE_ADDRESS::80} {
+	handle_path /proxy/* {
+		reverse_proxy proxy:8080
+	}
+	handle_path /relay/* {
+		reverse_proxy relay:8080
+	}
+	handle {
+		reverse_proxy app:8080
+	}
+}

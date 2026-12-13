@@ -91,7 +91,7 @@ core (crate định dạng) ◄── backend crates cần đọc/kiểm định
 
 ## 5. iOS (Swift)
 
-- Swift 5.9+ / Swift 6 khi ổn định, iOS 16+. SwiftUI + Observation, MVVM, Swift Concurrency (`async/await`, actor).
+- Swift 6 (strict concurrency), iOS 16+. SwiftUI, MVVM, Swift Concurrency (`async/await`, actor). ViewModel là `@MainActor final class … : ObservableObject` (Observation cần iOS 17, xem ADR-0008).
 - DI bằng khởi tạo thủ công qua constructor; không dùng singleton toàn cục cho dịch vụ có trạng thái.
 - Bật strict concurrency checking. Không dùng `DispatchQueue` mới khi đã có `async`.
 - Tên theo Swift API Design Guidelines. Một kiểu chính mỗi tệp.
@@ -101,7 +101,7 @@ core (crate định dạng) ◄── backend crates cần đọc/kiểm định
 
 ## 6. Android (Kotlin)
 
-- Kotlin 2.x, Android 10 (API 29)+. Jetpack Compose + MVVM, Coroutines/Flow, Hilt.
+- Kotlin 2.x, Android 10 (API 29)+. Jetpack Compose + MVVM, Coroutines/Flow, Hilt (thêm khi có dịch vụ đầu tiên cần tiêm).
 - Theo [Android architecture guide](https://developer.android.com/topic/architecture): UI → ViewModel → repository → lõi Rust/nguồn dữ liệu.
 - Format/lint: ktlint (hoặc Spotless + ktfmt) và detekt; Android Lint mức lỗi cho bảo mật.
 - Chuỗi trong `strings.xml` (vi, en). Không viết cứng màu/kích thước ngoài theme.

@@ -1,0 +1,84 @@
+# Toàn bộ backend trên một VPS (ADR-0005, kế hoạch §3.7). Dùng cho dev/staging/beta kín.
+#   cp .env.example .env   # rồi đặt mật khẩu
+#   docker compose up --build
+name: duovault
+
+x-service: &service
+  restart: unless-stopped
+  networks: [internal]
+  environment: &service-env
+    RUST_LOG: ${RUST_LOG:-info}
+    BIND_ADDR: 0.0.0.0:8080
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: duovault
+      POSTGRES_USER: duovault
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?đặt POSTGRES_PASSWORD trong .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U duovault -d duovault"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [internal]
+
+  app:
+    <<: *service
+    build:
+      context: ../..
+      dockerfile: infra/docker/backend.Dockerfile
+      args: { PACKAGE: duovault-app }
+    environment:
+      <<: *service-env
+      DATABASE_URL: postgres://duovault:${POSTGRES_PASSWORD}@postgres:5432/duovault
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Không public: chỉ app và proxy gọi tới qua mạng nội bộ (security-rules §3).
+  token-broker:
+    <<: *service
+    build:
+      context: ../..
+      dockerfile: infra/docker/backend.Dockerfile
+      args: { PACKAGE: duovault-token-broker }
+
+  proxy:
+    <<: *service
+    build:
+      context: ../..
+      dockerfile: infra/docker/backend.Dockerfile
+      args: { PACKAGE: duovault-proxy }
+
+  relay:
+    <<: *service
+    build:
+      context: ../..
+      dockerfile: infra/docker/backend.Dockerfile
+      args: { PACKAGE: duovault-relay }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [app, proxy, relay]
+    networks: [internal]
+
+volumes:
+  pgdata:
+  caddy_data:
+
+networks:
+  internal:

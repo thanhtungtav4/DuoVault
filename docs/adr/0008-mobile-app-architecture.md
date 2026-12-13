@@ -10,7 +10,7 @@ Cần một kiến trúc ít phụ thuộc ngoài, dễ kiểm toán, phù hợp
 
 ## Quyết định
 
-- **iOS:** SwiftUI + Observation, MVVM, Swift Concurrency; DI bằng khởi tạo thủ công.
+- **iOS:** SwiftUI, MVVM, Swift Concurrency; DI bằng khởi tạo thủ công. ViewModel dùng `ObservableObject` vì iOS 16 chưa có Observation (`@Observable` cần iOS 17); chuyển sang Observation khi nâng mức tối thiểu lên iOS 17.
 - **Android:** Jetpack Compose + MVVM, Coroutines/Flow, Hilt.
 - **Mạng:** lõi Rust làm API thường (`reqwest` + `rustls`); tải lên/tải về lớn và chạy nền dùng API hệ điều hành (background `URLSession`, WorkManager) trên tệp **đã mã hóa**.
 - **Binding:** `uniffi-bindgen`, XCFramework (iOS), `cargo-ndk` (Android); phát hành nội bộ dạng Swift Package và AAR.

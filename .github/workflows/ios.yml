@@ -1,0 +1,28 @@
+# Runner macOS tính phí gấp 10 lần Linux (repo private). Build/test iOS chạy trên máy có Xcode;
+# workflow này chỉ chạy khi bấm tay (Actions → ios → Run workflow), ví dụ trước khi phát hành.
+name: ios
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: iOS
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Pick an iPhone simulator
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")))')
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - run: xcodebuild test -project DuoVault.xcodeproj -scheme DuoVault -destination "id=${{ steps.sim.outputs.udid }}" CODE_SIGNING_ALLOWED=NO -quiet

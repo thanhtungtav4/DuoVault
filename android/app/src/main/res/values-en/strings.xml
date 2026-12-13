@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_title">DuoVault</string>
+    <string name="home_locked">Your vault is locked</string>
+    <string name="home_unlocked">Your vault is open</string>
+    <string name="home_unlock">Unlock</string>
+    <string name="home_lock">Lock</string>
+</resources>
