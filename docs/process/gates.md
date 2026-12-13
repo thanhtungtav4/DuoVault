@@ -6,10 +6,11 @@ Một ô không đạt nhưng vẫn muốn đi tiếp → ghi quyết định ch
 
 ## G0 — Duyệt yêu cầu
 
-- [ ] Chủ sản phẩm duyệt các mục [Đề xuất] của spec hiện hành và các điểm mở ở spec §18.1 theo hạn chốt.
+- [x] Chủ sản phẩm duyệt các mục [Đề xuất] của spec hiện hành và các điểm mở ở spec §18.1 theo hạn chốt. *(13/12/2026, spec 1.17, quyết định D1–D7)*
 - [ ] Có data map sơ bộ và mô hình đe dọa dạng bảng.
 - [ ] Có danh sách thiết bị thử.
-- [ ] ADR-0001, 0005, 0007 Chấp nhận; ADR-0008 (kiến trúc app) chốt.
+- [x] ADR-0001, 0005, 0007 Chấp nhận; ADR-0008 (kiến trúc app) chốt. *(13/12/2026: ADR-0008 chấp nhận có điều kiện, quyết định D8)*
+  - Rủi ro chấp nhận: nếu spike S9 chọn Flutter, UI viết trong G1 phải bỏ; chỉ viết UI tối thiểu cho spike tới khi G1 khóa stack. Người quyết định: chủ dự án.
 - [ ] Monorepo, CI và môi trường dev/staging trên VPS chạy được.
 - [ ] Backlog spike S1–S11 có đủ câu hỏi, timebox, tiêu chí đạt/loại.
 

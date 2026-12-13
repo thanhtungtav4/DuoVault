@@ -12,6 +12,7 @@ Mỗi quyết định kiến trúc quan trọng được ghi thành một tệp 
 
 - **Đề xuất** — đã có hướng, chờ cổng (G0–G6) hoặc spike xác nhận.
 - **Chấp nhận** — đang có hiệu lực.
+- **Chấp nhận có điều kiện** — đang có hiệu lực, nhưng ghi rõ điều kiện khiến phải viết ADR thay thế.
 - **Thay thế bởi ADR-NNNN** — không còn hiệu lực; giữ nguyên tệp, không xóa.
 
 Không sửa nội dung một ADR đã Chấp nhận; muốn đổi thì viết ADR mới và đánh dấu ADR cũ là bị thay thế.
@@ -27,4 +28,4 @@ Không sửa nội dung một ADR đã Chấp nhận; muốn đổi thì viết 
 | [0005](0005-oci-singapore-arm.md) | Oracle Cloud Singapore, một VPS ARM giai đoạn đầu | Chấp nhận | G0 |
 | [0006](0006-crypto-primitives.md) | Bộ thuật toán và thư viện mật mã; AES-256-GCM chính, XChaCha20 dự phòng | Đề xuất | G2 |
 | [0007](0007-server-never-sees-plaintext.md) | Server không bao giờ thấy bản rõ; xử lý nội dung trên máy | Chấp nhận | — |
-| [0008](0008-mobile-app-architecture.md) | Kiến trúc trong app: MVVM (SwiftUI, Compose + Hilt) | Đề xuất | G0 |
+| [0008](0008-mobile-app-architecture.md) | Kiến trúc trong app: MVVM (SwiftUI, Compose + Hilt) | Chấp nhận có điều kiện (đường native, chờ S9) | G0 |
