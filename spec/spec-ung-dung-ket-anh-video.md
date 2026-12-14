@@ -1,7 +1,7 @@
 # Đặc tả sản phẩm và nghiệp vụ — Két riêng tư & Space chia sẻ
 
-**Phiên bản:** 1.16 — 12/12/2026 (lịch sử thay đổi: xem §21)  
-**Trạng thái:** Spec để duyệt; chưa triển khai  
+**Phiên bản:** 1.17 — 13/12/2026 (lịch sử thay đổi: xem §21)  
+**Trạng thái:** Chủ sản phẩm đã duyệt các mục [Đề xuất] làm cơ sở cho prototype G1 (13/12/2026); mục có hạn G1–G6 vẫn mở tới cổng đó. Chưa ký G0.  
 **Nền tảng:** iOS và Android · **Ngôn ngữ:** Tiếng Việt, tiếng Anh  
 **Đối tượng:** Chủ sản phẩm, thiết kế, kỹ thuật, kiểm thử, vận hành và chuyên gia bảo mật
 
@@ -649,13 +649,13 @@ Nếu chủ đã cấp quyền xóa, thành viên thấy cảnh báo về bản 
 | O4 | Hạn và số lần dùng của lời mời | FR-05 | Đã chốt (1.15) |
 | O5 | Cho chọn “đếm thời hạn từ khi thành viên tham gia” | FR-04 | Đã chốt (1.15) |
 | O6 | Nội dung watermark | FR-10 | Đã chốt (1.15) |
-| O7 | Loại két khỏi sao lưu của hệ điều hành | FR-02a | G2 |
-| O8 | Thời lượng lease và sai lệch đồng hồ cho phép | FR-08 | G1/G2 |
-| O9 | Phiên bản iOS/Android tối thiểu và danh sách máy kiểm thử | §12 | G3 |
-| O10 | Ngưỡng P50/P95, SLO, RPO/RTO | §12, §12.1 | G3 |
-| O11 | Quota và bảo trì space bị khóa vô thời hạn trên cloud ứng dụng | FR-15 | Trước G6 |
-| O12 | Giá, hạn mức, khu vực và tính năng trả phí | §10 | Trước G6 |
-| O13 | Provider nào đạt theo hướng B (R2) | FR-11 | G1 |
+| O7 | Loại két khỏi sao lưu của hệ điều hành | FR-02a | G2. **Tạm chốt ở G0 (1.17):** loại két khỏi sao lưu và chuyển máy của hệ điều hành ngay từ prototype; khôi phục chỉ qua sao lưu mã hóa của ứng dụng (FR-13) và chuyển két (FR-02a). |
+| O8 | Thời lượng lease và sai lệch đồng hồ cho phép | FR-08 | G1/G2. **Giả thuyết G0 cho spike S10 (chưa chốt):** lease 5 phút, làm mới khi còn 50%, tính theo giờ server, dung sai đồng hồ máy ±2 phút, mất kết nối quá hạn lease thì khóa xem. |
+| O9 | Phiên bản iOS/Android tối thiểu và danh sách máy kiểm thử | §12 | G3. **Tạm dùng từ G0:** iOS 16+, Android 10 (API 29)+; bổ sung ít nhất một máy Android thật tầm trung trước các spike cần phần cứng (S4–S7). |
+| O10 | Ngưỡng P50/P95, SLO, RPO/RTO | §12, §12.1 | G3. **Tạm dùng từ G0 cho sao lưu server:** RPO ≤ 15 phút, RTO ≤ 4 giờ; P50/P95 và SLO đo ở G3, không công bố cam kết trước G6. |
+| O11 | Quota và bảo trì space bị khóa vô thời hạn trên cloud ứng dụng | FR-15 | Trước G6 (G0: để mở, không cản prototype) |
+| O12 | Giá, hạn mức, khu vực và tính năng trả phí | §10 | Trước G6 (G0: để mở, không cản prototype) |
+| O13 | Provider nào đạt theo hướng B (R2) | FR-11 | G1 theo spike S1–S3. Giả định làm việc từ G0: Google Drive và OneDrive là ứng viên chính; iCloud qua CloudKit Web Services nhiều khả năng không đạt. |
 
 ## 19. Kế hoạch kiểm chứng và cổng phát hành
 
@@ -684,6 +684,11 @@ Nếu chủ đã cấp quyền xóa, thành viên thấy cảnh báo về bản 
 7. [IETF RFC 8656 — TURN và chi phí trung chuyển](https://www.rfc-editor.org/rfc/rfc8656.pdf#page=7).
 
 ## 21. Lịch sử thay đổi
+
+### 1.17 — 13/12/2026
+
+- G0: chủ sản phẩm duyệt các mục [Đề xuất] làm cơ sở cho prototype G1 (chi tiết quyết định D1–D12 trong `docs/process/g0-decisions-needed.md`). Mục có hạn G1–G6 vẫn mở tới cổng đó.
+- §18.1: tạm chốt O7 (loại két khỏi sao lưu/chuyển máy của hệ điều hành, xác nhận ở G2); ghi giả thuyết O8 cho spike S10; tạm dùng O9 (iOS 16+, Android 10+, thêm máy Android thật) và O10 (RPO ≤ 15 phút, RTO ≤ 4 giờ cho sao lưu server); O11, O12 để mở tới trước G6; giả định làm việc cho O13.
 
 ### 1.16 — 12/12/2026
 

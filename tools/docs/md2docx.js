@@ -1,8 +1,8 @@
 // Usage: node md2docx.js input.md output.docx
 const fs = require('fs');
 const path = require('path');
-const { marked } = require('/tmp/mdx-tools/node_modules/marked');
-const d = require('/tmp/mdx-tools/node_modules/docx');
+const { marked } = require('marked');
+const d = require('docx');
 const {
   Document, Packer, Paragraph, TextRun, HeadingLevel, Table, TableRow, TableCell,
   WidthType, ShadingType, BorderStyle, LevelFormat, AlignmentType, ExternalHyperlink,

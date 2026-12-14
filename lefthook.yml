@@ -33,4 +33,4 @@ pre-push:
 commit-msg:
   commands:
     conventional:
-      run: bash tools/git/check-commit-msg.sh {1}
+      run: bash tools/git/check-commit-msg.sh
