@@ -568,9 +568,12 @@ pub struct ItemDeletion {
 impl ItemDeletion {
     /// Dựng aggregate cho tệp mới thêm, ở `Present`, `generation` 0.
     /// `added_by`/`quota_bytes` (kích thước ciphertext sau đệm) suy từ
-    /// CSDL/server, không từ request.
+    /// CSDL/server, không từ request. Chỉ trong crate: đường duy nhất
+    /// sinh tệp `Present` là commit upload đã kiểm chứng
+    /// ([`crate::upload::SpaceItemUpload::commit`]), tầng gọi không tự
+    /// dựng được tệp hiện diện ngoài cổng đó.
     #[must_use]
-    pub fn new_present(
+    pub(crate) fn new_present(
         space_id: SpaceId,
         item_id: ItemId,
         added_by: AccountId,

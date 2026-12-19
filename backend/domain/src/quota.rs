@@ -12,10 +12,13 @@
 //!   gọi sau khi chốt, module chỉ giữ con số 5 và phép so sánh theo byte.
 //! - Giá, hạn mức và tính năng gói trả phí (O12, trước G6): không có hằng
 //!   số gói trả phí nào ở đây; tầng gọi truyền hạn mức cụ thể vào.
-//! - Cơ chế đặt chỗ quota khi upload/giải phóng khi hủy/xóa được xác nhận
-//!   và chống tính đôi khi thao tác lặp (§10, [Đề xuất]): module chỉ nhận
-//!   `reserved`/`provider_reserved` làm đầu vào của phép kiểm tra, chưa định
-//!   nghĩa vòng đời đặt chỗ đầy đủ hay khóa idempotency.
+//! - Vòng đời đặt chỗ quota khi upload (đặt chỗ/commit/hủy/hết hạn/dọn
+//!   dẹp/giải phóng, chống tính đôi khi thao tác lặp) thuộc
+//!   [`crate::upload`]: module này chỉ giữ phép xét dung lượng thuần
+//!   ([`upload_admission`]) với `reserved`/`provider_reserved` làm đầu
+//!   vào. Điểm chưa chốt của vòng đời đó (giá trị TTL/trần TTL/trần cửa
+//!   sổ bằng chứng/gia hạn/resume, trần đồng thời, B-S2) ghi trong doc
+//!   của [`crate::upload`], chờ Smith.
 //! - Mức tính dữ liệu trong recovery hold và bản sao di chuyển (§10, cần
 //!   xác định trước triển khai): [`UsageCategory::treatment`] trả
 //!   [`QuotaTreatment::Undecided`] cho hai loại này, không tự đoán tính hay
@@ -230,8 +233,8 @@ pub enum StorageAdmission {
 /// Đây là phép xét thuần: nó không tự đặt chỗ. Tầng gọi phải ghi đặt chỗ
 /// trong cùng giao dịch/CAS với phép xét này (xem doc module), nếu không
 /// hai lần tải đồng thời trên cùng ảnh chụp đều được phép và cùng vượt
-/// quota. Vòng đời đặt chỗ đầy đủ (hết hạn, giải phóng, idempotency) là
-/// [Đề xuất] của spec, chưa định nghĩa ở đây.
+/// quota. Vòng đời đặt chỗ (hết hạn, giải phóng, idempotency) thuộc
+/// [`crate::upload`], không định nghĩa ở đây.
 ///
 /// Khi đã vượt hạn mức sẵn (ví dụ sau downgrade), kể cả tải lên 0 byte cũng
 /// bị chặn: đây là lựa chọn fail-closed hiện tại, chờ Smith chốt quy tắc

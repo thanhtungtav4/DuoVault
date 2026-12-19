@@ -123,9 +123,58 @@
 //!   phục + TTL, offline không chờ gửi, người đã rời/đổi chủ) ghi trong
 //!   doc của [`item_deletion`]. `Debug` đã che, ra ngoài chỉ
 //!   `public_code` generic.
+//! - **Tải lên một tệp** ([`upload::SpaceItemUpload`]): thẩm quyền, ảnh
+//!   chụp quota (gắn đúng đích và chủ đích), đích lưu trữ và mọi bằng
+//!   chứng (kiểm chứng bundle, hủy hệ thống, dọn đối tượng tạm) suy từ
+//!   CSDL/server, không bao giờ từ request hay đồng hồ máy khách; đặt
+//!   chỗ/commit chỉ qua
+//!   [`lifecycle::SpaceLifecycle::authorize_action`] với `AddItem` hiện
+//!   tại, commit đối chiếu hàng rào lịch sử trong bản ghi với vòng đời
+//!   hiện tại (epoch/`policy_version`/chủ/đích còn nguyên), hàng rào
+//!   lệch không commit không tự hủy (B-S2 chưa chốt). Hủy bởi người tải
+//!   chỉ đòi đúng người tải + đúng thiết bị chính còn hoạt động, không
+//!   đòi `can_add`/tư cách thành viên/chủ hiện tại, nên vẫn dọn được
+//!   sau chuyển chủ/thành viên rời/space `Deleted`; thiết bị phụ bị từ
+//!   chối. Kiểm tra + đặt chỗ/commit/dọn dẹp cùng một giao dịch/CAS
+//!   `generation` của upload + vòng đời + sổ quota theo `item_id`,
+//!   ràng buộc duy nhất vĩnh viễn `upload_id`/`item_id`/`operation_id`
+//!   (khử trùng lặp A-B-A ở tầng gọi); thử lại đặt chỗ cùng định danh +
+//!   tham số trả bản ghi đã có mà không phát lại hiệu ứng đặt chỗ, khác
+//!   tham số là xung đột — domain không có `AlreadyApplied` cho đặt
+//!   chỗ. Audit/outbox hiệu ứng đúng một lần trong cùng giao dịch đó;
+//!   tệp `Present` chỉ sinh từ commit đã kiểm chứng, lưu cùng giao dịch
+//!   với bản ghi upload; quota chỉ giải phóng sau bằng chứng dọn
+//!   `Complete` khớp tập loại bundle, đúng một lần. Đường dữ liệu chunk
+//!   ngoài domain xét lại quyền từng request, tên tạm do server sinh,
+//!   không ghi vượt kích thước khai; vé proxy vẫn bị B-S2 chặn. Phiên
+//!   chỉ-OTP/chưa tin cậy không bao giờ được ánh xạ thành thiết bị
+//!   chính còn hoạt động: đặt chỗ/commit chỉ từ thiết bị tin cậy/máy
+//!   chính. Không bắt đầu chép chuyển chủ khi còn upload chưa đóng;
+//!   quota giải phóng theo đường xóa space phải được sổ đánh dấu theo
+//!   `item_id` để không giải phóng đôi với đường dọn upload; rate-limit
+//!   endpoint upload/nộp bằng chứng, trần upload đồng thời chờ Smith.
+//!   Hiệu ứng thông báo chỉ mang vai trò phía kia tại thời điểm commit:
+//!   outbox chốt tài khoản người nhận trong cùng giao dịch, không suy
+//!   lại lúc gửi. Aggregate/bản ghi không `Clone`/cache qua request,
+//!   dựng lại bằng [`upload::SpaceItemUpload::rehydrate`] đối chiếu
+//!   [`upload::ExpectedUploadBinding`] **lịch sử** suy từ hàng chỉ mục
+//!   đặt chỗ/sổ quota theo `item_id` độc lập — hàng chỉ mục/sổ quota đó
+//!   phải lưu mọi trường của hàng rào, gồm `reserve_operation_id` lúc
+//!   đặt chỗ, và lệch trường này khi dựng lại là `SnapshotMismatch` —
+//!   không phải hàng space hiện tại, không chép từ bản ghi — nên
+//!   epoch/`policy_version`/chủ/đích hiện tại đổi vẫn dựng lại được để
+//!   hủy/hủy hệ thống/hết hạn/
+//!   dọn dẹp/thử lại. `Debug` đã che, ra ngoài chỉ `public_code`
+//!   generic. Điểm chờ Smith (B-S2, giá trị TTL/trần TTL/trần cửa sổ
+//!   bằng chứng/gia hạn/resume, GB/GiB, O12, đếm quota, downgrade,
+//!   bundle preview/thumbnail, tệp 0 byte, chủ hủy hộ, audit/thông báo
+//!   thất bại, manifest/hash/provider) đóng fail-closed trong doc của
+//!   [`upload`].
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
-//!   phí (O12), vòng đời đặt chỗ đầy đủ, mức tính recovery hold/bản sao di
-//!   chuyển ([`quota::QuotaTreatment::Undecided`]), quota space khóa vô thời
+//!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
+//!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
+//!   recovery hold/bản sao di chuyển
+//!   ([`quota::QuotaTreatment::Undecided`]), quota space khóa vô thời
 //!   hạn (O11), quy tắc downgrade và các ô quyền chưa nêu rõ đều đóng
 //!   fail-closed hoặc để tường minh chờ Smith chốt, không trình bày như đã
 //!   thống nhất.
@@ -140,3 +189,4 @@ pub mod permission;
 pub mod quota;
 pub mod space;
 pub mod status;
+pub mod upload;

@@ -103,6 +103,30 @@ id_types!(
     /// đột; tầng gọi khử trùng lặp định danh vĩnh viễn (A-B-A). Không
     /// phải bí mật và tự nó không cấp quyền gì.
     ItemOperationId,
+    /// Một lần tải lên một tệp vào space (xem [`crate::upload`]). Định
+    /// danh bản ghi đặt chỗ upload, không phải khóa đối tượng ở provider,
+    /// vé proxy hay bí mật nào và tự nó không cấp quyền gì; không bao giờ
+    /// tái dùng cho lần tải khác, kể cả sau khi đã đóng.
+    UploadId,
+    /// Khóa idempotency của một thao tác upload (đặt chỗ/commit/hủy/hủy
+    /// hệ thống, xem [`crate::upload`]): thử lại commit/hủy/hủy hệ
+    /// thống ngay sau thao tác cuối với cùng định danh + loại + chủ thể
+    /// + tham số nhận lại kết cục đã ghi, khác bất kỳ yếu tố nào là
+    /// xung đột; thử lại đặt chỗ do tầng gọi/CSDL khử trùng lặp (domain
+    /// không có `AlreadyApplied` cho đặt chỗ). Định danh của thao tác
+    /// đặt chỗ (`reserve_operation_id`) còn là một trường của
+    /// [`crate::upload::ExpectedUploadBinding`] lịch sử: hàng chỉ mục
+    /// đặt chỗ/sổ quota phải lưu nó độc lập với bản ghi upload để
+    /// `rehydrate` đối chiếu, lệch là `SnapshotMismatch`, nên bản ghi
+    /// bị sửa trường này không mở đường tái dùng định danh đặt chỗ gốc
+    /// cho commit/hủy/hủy hệ thống. Tầng gọi khử trùng lặp định danh
+    /// vĩnh viễn (A-B-A). Không phải bí mật và tự nó không cấp quyền gì.
+    UploadOperationId,
+    /// Một kết nối lưu trữ (cloud của chủ) mà upload ghi đích tới (xem
+    /// [`crate::upload`]). Định danh bản ghi kết nối phía server, không
+    /// phải token cloud, khóa đối tượng hay đường dẫn, và tự nó không cấp
+    /// quyền gì.
+    StorageConnectionId,
 );
 
 #[cfg(test)]
@@ -146,7 +170,10 @@ mod tests {
             TransferId,
             LifecycleOperationId,
             ItemId,
-            ItemOperationId
+            ItemOperationId,
+            UploadId,
+            UploadOperationId,
+            StorageConnectionId
         );
     }
 
@@ -164,7 +191,10 @@ mod tests {
             TransferId,
             LifecycleOperationId,
             ItemId,
-            ItemOperationId
+            ItemOperationId,
+            UploadId,
+            UploadOperationId,
+            StorageConnectionId
         );
     }
 
