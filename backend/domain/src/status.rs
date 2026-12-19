@@ -6,10 +6,12 @@
 //! chuyển trạng thái cụ thể (xóa, khôi phục, chuyển chủ…) thuộc các epic
 //! FR-14/FR-15 và tăng `policy_version` ở tầng lưu trữ.
 //!
-//! Trạng thái một mình **không** cấp quyền: đường cấp quyền duy nhất là
-//! [`crate::permission::authorize`], hợp thành trạng thái + vai trò + quyền
-//! thành viên + thiết bị. Không suy ra quyền từ trạng thái bằng bất kỳ hàm
-//! tắt nào khác.
+//! Trạng thái một mình **không** cấp quyền, và
+//! [`crate::permission::authorize`] trần cũng chỉ là điều kiện cần, chưa
+//! đủ: cấp quyền nội dung đi qua
+//! [`crate::lifecycle::SpaceLifecycle::authorize_action`] (hợp thành bảng
+//! quyền trần với pha/deadline vòng đời). Không suy ra quyền từ trạng
+//! thái bằng bất kỳ hàm tắt nào khác.
 
 /// Lý do một space bị khóa; hai nhóm có mức ưu tiên khác nhau ở §9.1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

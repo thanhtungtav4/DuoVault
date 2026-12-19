@@ -83,6 +83,16 @@ id_types!(
     /// kết cục đã ghi; attempt khác sau khi lời mời đã tiêu hao bị từ chối
     /// như một lần dùng thứ hai (xem [`crate::invite`]).
     JoinAttemptId,
+    /// Một lần chuyển chủ space (FR-15, xem [`crate::lifecycle`]). Định
+    /// danh bản ghi chuyển chủ, không phải token cloud hay bí mật nào và
+    /// tự nó không cấp quyền gì.
+    TransferId,
+    /// Khóa idempotency của một thao tác vòng đời space (FR-14/FR-15, xem
+    /// [`crate::lifecycle`]): thử lại ngay sau thao tác cuối với cùng
+    /// định danh + tham số nhận lại kết cục đã ghi, khác tham số là xung
+    /// đột; tầng gọi khử trùng lặp định danh vĩnh viễn (A-B-A). Không
+    /// phải bí mật và tự nó không cấp quyền gì.
+    LifecycleOperationId,
 );
 
 #[cfg(test)]
@@ -122,7 +132,9 @@ mod tests {
             LeaseId,
             SessionId,
             OwnerApprovalId,
-            JoinAttemptId
+            JoinAttemptId,
+            TransferId,
+            LifecycleOperationId
         );
     }
 
@@ -136,7 +148,34 @@ mod tests {
             LeaseId,
             SessionId,
             OwnerApprovalId,
-            JoinAttemptId
+            JoinAttemptId,
+            TransferId,
+            LifecycleOperationId
         );
+    }
+
+    #[test]
+    fn qa_lifecycle_ids_extreme_uuid_and_distinct_new() {
+        // TransferId/LifecycleOperationId (FR-15/FR-14) giữ nguyên UUID
+        // biên và sinh mới không trùng/nil qua nhiều lần.
+        for raw in [1_u128, 2, u128::MAX - 1, u128::MAX] {
+            let uuid = Uuid::from_u128(raw);
+            assert_eq!(
+                TransferId::from_uuid(uuid).map(TransferId::as_uuid),
+                Some(uuid)
+            );
+            assert_eq!(
+                LifecycleOperationId::from_uuid(uuid).map(LifecycleOperationId::as_uuid),
+                Some(uuid)
+            );
+        }
+        let mut transfers = std::collections::HashSet::new();
+        let mut operations = std::collections::HashSet::new();
+        for _ in 0..256 {
+            assert!(transfers.insert(TransferId::new()));
+            assert!(operations.insert(LifecycleOperationId::new()));
+        }
+        assert_eq!(TransferId::from_uuid(Uuid::nil()), None);
+        assert_eq!(LifecycleOperationId::from_uuid(Uuid::nil()), None);
     }
 }

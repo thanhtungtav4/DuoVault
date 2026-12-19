@@ -1,14 +1,16 @@
-//! Hợp thành quyền duy nhất của space hai người (spec FR-06, §9.1, AC-30,
+//! Bảng quyền trần của space hai người (spec FR-06, §9.1, AC-30,
 //! AC-60).
 //!
-//! Đường cấp quyền **duy nhất** là [`authorize`]: trạng thái hiệu lực +
-//! vai trò + quyền chủ cấp cho thành viên + tác vụ + loại thiết bị. Ma trận
-//! FR-06 ([`is_allowed`]) chỉ là một thành phần nội bộ của phép hợp thành
-//! đó và cố ý không công khai: dùng ma trận một mình sẽ cấp quyền cả khi
-//! space đang khóa, đang chờ chuyển chủ, đang trong recovery hold hay đã bị
-//! xóa. Server kiểm tra bằng [`authorize`] cho mọi thao tác (security-rules
-//! §5.2); app chỉ ẩn nút theo cùng kết quả, không thay thế kiểm tra ở
-//! server.
+//! [`authorize`] trần (trạng thái hiệu lực + vai trò + quyền chủ cấp cho
+//! thành viên + tác vụ + loại thiết bị) là điều kiện **cần, chưa đủ** để
+//! cấp quyền nội dung: nó không biết pha vòng đời cụ thể (đóng băng ghi
+//! khi chép chuyển chủ, deadline của pha đã qua, hết hạn chờ gia hạn,
+//! chuyển chủ đang diễn ra). Đường cấp quyền nội dung là
+//! [`crate::lifecycle::SpaceLifecycle::authorize_action`], hợp thành
+//! [`authorize`] với các thu hẹp vòng đời đó; không gọi [`authorize`] trần
+//! một mình để cấp quyền. Ma trận FR-06 ([`is_allowed`]) chỉ là một thành
+//! phần nội bộ và cố ý không công khai. Server kiểm tra ở mọi thao tác
+//! (security-rules §5.2); app chỉ ẩn nút theo cùng kết quả.
 //!
 //! Các ô mà spec chưa nêu rõ được đóng theo hướng **fail-closed** (từ chối)
 //! và chờ Smith chốt; chúng không phải quyết định sản phẩm đã thống nhất.
@@ -68,6 +70,13 @@ pub enum Action {
     /// Khôi phục space trong thời hạn 24 giờ (FR-14). Chỉ có nghĩa trong
     /// trạng thái `RecoveryHold` và chỉ dành cho chủ.
     Recover,
+    /// Chuyển quyền chủ cho thành viên còn lại (FR-15). Chỉ chủ, chỉ
+    /// thiết bị chính, và bảng trạng thái chỉ cho phép ở `Active`: mọi
+    /// trạng thái khác (kể cả `DraftOrInvited` chưa có thành viên để nhận,
+    /// khóa, recovery hold, chờ chuyển chủ do đóng tài khoản, chờ xóa, đã
+    /// xóa) đều từ chối. Vòng đời chuyển chủ cụ thể thuộc
+    /// [`crate::lifecycle`]; ô quyền này là điều kiện cần, không đủ.
+    TransferOwnership,
     /// Xem nhật ký; thành viên chỉ xem khi còn là thành viên (người gọi
     /// bảo đảm điều kiện thành viên trước khi hỏi quyền này).
     ViewAuditLog,
@@ -103,6 +112,7 @@ pub(crate) fn is_allowed(role: Role, member: MemberPermissions, action: Action) 
             | Action::RevokeOrConfigure
             | Action::DeleteSpace
             | Action::Recover
+            | Action::TransferOwnership
             | Action::ViewAuditLog => true,
         },
         Role::Member => match action {
@@ -113,13 +123,19 @@ pub(crate) fn is_allowed(role: Role, member: MemberPermissions, action: Action) 
             Action::Leave | Action::ViewAuditLog | Action::WithdrawOwnItemsOnLeave => true,
             // Xóa bản do chủ thêm, thu hồi/đổi cấu hình, khôi phục và xuất
             // nội dung đều không thuộc quyền thành viên trong MVP.
-            Action::RevokeOrConfigure | Action::Recover | Action::Export => false,
+            Action::RevokeOrConfigure
+            | Action::Recover
+            | Action::TransferOwnership
+            | Action::Export => false,
         },
     }
 }
 
-/// Quyết định cấp quyền duy nhất: hợp thành trạng thái hiệu lực, vai trò,
-/// quyền thành viên, tác vụ và thiết bị.
+/// Bảng quyền trần theo trạng thái: hợp thành trạng thái hiệu lực, vai
+/// trò, quyền thành viên, tác vụ và thiết bị. Đây là điều kiện **cần,
+/// chưa đủ** — cấp quyền nội dung phải qua
+/// [`crate::lifecycle::SpaceLifecycle::authorize_action`] để thu hẹp theo
+/// pha/deadline vòng đời.
 ///
 /// `status` phải là trạng thái hiệu lực tính từ tập trạng thái gốc phía
 /// server (xem [`crate::status::effective_status`]); khi phép tính đó trả
@@ -132,6 +148,8 @@ pub(crate) fn is_allowed(role: Role, member: MemberPermissions, action: Action) 
 /// spec chưa chốt đóng fail-closed, chờ Smith):
 ///
 /// - `Active`: ma trận FR-06, trừ `Recover` (chỉ trong `RecoveryHold`).
+///   `TransferOwnership` (FR-15) chỉ được phép ở đây, chỉ chủ trên thiết
+///   bị chính; mọi trạng thái khác đều từ chối tác vụ này.
 /// - `TransferPending`: `View` theo ma trận, `ViewAuditLog`, thành viên
 ///   `Leave`; chặn thêm/xóa/xóa space/thu hồi-cấu hình/rút tệp.
 /// - `RecoveryHold`: chỉ chủ `Recover`, cả hai bên `ViewAuditLog`, thành
@@ -241,7 +259,7 @@ mod tests {
         can_delete_space: true,
     };
 
-    const ACTIONS: [Action; 10] = [
+    const ACTIONS: [Action; 11] = [
         Action::View,
         Action::AddItem,
         Action::DeleteItem {
@@ -255,6 +273,7 @@ mod tests {
         Action::WithdrawOwnItemsOnLeave,
         Action::DeleteSpace,
         Action::Recover,
+        Action::TransferOwnership,
         Action::ViewAuditLog,
     ];
 
@@ -288,6 +307,7 @@ mod tests {
             Action::RevokeOrConfigure,
             Action::DeleteSpace,
             Action::Recover,
+            Action::TransferOwnership,
             Action::ViewAuditLog,
         ] {
             assert!(is_allowed(Role::Owner, NONE, action), "{action:?}");
@@ -359,7 +379,12 @@ mod tests {
                 added_by_actor: true
             }
         ));
-        for action in [Action::RevokeOrConfigure, Action::Recover, Action::Export] {
+        for action in [
+            Action::RevokeOrConfigure,
+            Action::Recover,
+            Action::TransferOwnership,
+            Action::Export,
+        ] {
             assert!(!is_allowed(Role::Member, ALL, action), "{action:?}");
         }
     }
@@ -450,6 +475,7 @@ mod tests {
             Action::RevokeOrConfigure,
             Action::DeleteSpace,
             Action::WithdrawOwnItemsOnLeave,
+            Action::TransferOwnership,
         ] {
             assert!(
                 !authorize(
@@ -686,6 +712,32 @@ mod tests {
     }
 
     #[test]
+    fn transfer_ownership_only_owner_primary_in_active() {
+        // FR-15: bảng trạng thái chỉ Active cho phép chuyển chủ; mọi trạng
+        // thái khác, thành viên và thiết bị phụ đều bị từ chối.
+        for status in STATUSES {
+            for role in [Role::Owner, Role::Member] {
+                for device in [DeviceContext::Primary, DeviceContext::Secondary] {
+                    let expected = status == SpaceStatus::Active
+                        && role == Role::Owner
+                        && device == DeviceContext::Primary;
+                    assert_eq!(
+                        authorize(status, role, ALL, Action::TransferOwnership, device),
+                        expected,
+                        "{status:?} {role:?} {device:?}"
+                    );
+                    // Quyền thành viên cấp thêm không mở được chuyển chủ.
+                    assert_eq!(
+                        authorize(status, role, NONE, Action::TransferOwnership, device),
+                        expected,
+                        "{status:?} {role:?} {device:?} NONE"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn qa_withdraw_on_leave_does_not_depend_on_delete_own_grant() {
         // FR-06/AC-60 đã chốt: lựa chọn rút tệp khi tự rời không phụ thuộc
         // quyền can_delete_own_items chủ cấp; chỉ Active, chỉ thành viên,
@@ -791,6 +843,7 @@ mod tests {
                 action,
                 Action::Leave | Action::WithdrawOwnItemsOnLeave | Action::Recover
             );
+            // TransferOwnership thuộc nhóm được phép của chủ trong Active.
             assert_eq!(
                 authorize(
                     SpaceStatus::Active,
@@ -887,6 +940,64 @@ mod tests {
                 Action::ViewAuditLog,
                 DeviceContext::Secondary
             ));
+        }
+    }
+
+    #[test]
+    fn qa_export_and_secondary_never_widen_any_status_or_role() {
+        // Export bị chặn tuyệt đối; thiết bị phụ không bao giờ mở thêm
+        // tác vụ ngoài View/ViewAuditLog/Leave ở bất kỳ trạng thái nào.
+        for status in STATUSES {
+            for role in [Role::Owner, Role::Member] {
+                for perms in [NONE, ALL] {
+                    for device in [DeviceContext::Primary, DeviceContext::Secondary] {
+                        assert!(
+                            !authorize(status, role, perms, Action::Export, device),
+                            "{status:?} {role:?} {device:?}"
+                        );
+                    }
+                    for action in ACTIONS {
+                        if authorize(status, role, perms, action, DeviceContext::Secondary) {
+                            assert!(
+                                matches!(
+                                    action,
+                                    Action::View | Action::ViewAuditLog | Action::Leave
+                                ),
+                                "{status:?} {role:?} secondary {action:?}"
+                            );
+                            // Thiết bị phụ được phép thì thiết bị chính cũng được.
+                            assert!(authorize(
+                                status,
+                                role,
+                                perms,
+                                action,
+                                DeviceContext::Primary
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        // Thành viên có grant xóa tệp của mình vẫn không xóa tệp chủ thêm.
+        assert!(!authorize(
+            SpaceStatus::Active,
+            Role::Member,
+            ALL,
+            Action::DeleteItem {
+                added_by_actor: false
+            },
+            DeviceContext::Primary
+        ));
+        // Deleted/DeletePendingLocal đóng cả audit/leave.
+        for status in [SpaceStatus::Deleted, SpaceStatus::DeletePendingLocal] {
+            for role in [Role::Owner, Role::Member] {
+                for action in ACTIONS {
+                    assert!(
+                        !authorize(status, role, ALL, action, DeviceContext::Primary),
+                        "{status:?} {role:?} {action:?}"
+                    );
+                }
+            }
         }
     }
 }

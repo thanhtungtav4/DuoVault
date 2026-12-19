@@ -14,10 +14,13 @@
 //!   sở hữu/đã tham gia, dung lượng đã dùng/đã đặt chỗ, loại dữ liệu
 //!   ([`quota::UsageCategory`]) và chế độ đếm thời hạn
 //!   ([`invite::InviteDeadlineMode`]).
-//! - **Cấp quyền chỉ qua [`permission::authorize`]** (hợp thành trạng thái,
-//!   vai trò, quyền thành viên, tác vụ và thiết bị). Ma trận FR-06 không công khai
-//!   và không có hàm tắt suy quyền từ trạng thái. Trạng thái hiệu lực tính
-//!   lại từ tập trạng thái gốc; `None` là fail-closed (xem
+//! - **Cấp quyền nội dung qua
+//!   [`lifecycle::SpaceLifecycle::authorize_action`]**:
+//!   [`permission::authorize`] trần (trạng thái, vai trò, quyền thành
+//!   viên, tác vụ, thiết bị) là điều kiện cần, chưa đủ vì không biết
+//!   pha/deadline vòng đời. Ma trận FR-06 không công khai và không có hàm
+//!   tắt suy quyền từ trạng thái. Trạng thái hiệu lực tính lại từ tập
+//!   trạng thái gốc; `None` là fail-closed (xem
 //!   [`status::effective_status`]).
 //! - **Kiểm tra + ghi phải nguyên tử**: xét quota/đặt chỗ, đếm hạn mức tham
 //!   gia/tiêu hao lời mời, thay lời mời — tất cả trong cùng một giao dịch
@@ -63,6 +66,29 @@
 //!   chứa khóa, token hay dữ liệu người dùng. Thời lượng lease/làm mới/
 //!   phiên tối đa/dung sai đồng hồ (O8) chưa chốt nên không có mặc định hay
 //!   hằng số nào trong domain, trần cấu hình thuộc tầng gọi khi O8 chốt.
+//! - **Vòng đời space FR-14/FR-15** ([`lifecycle::SpaceLifecycle`]):
+//!   aggregate tự tính trạng thái hiệu lực từ pha + điều kiện nền bị che
+//!   và không nhận trạng thái từ ảnh chụp; cấp quyền nội dung qua
+//!   [`lifecycle::SpaceLifecycle::authorize_action`] —
+//!   [`permission::authorize`] trần là điều kiện cần, chưa đủ (không biết
+//!   đóng băng ghi khi chép chuyển chủ, hết hạn chờ gia hạn, chuyển chủ
+//!   đang diễn ra). Mọi chuyển trạng thái ghi bản ghi
+//!   ([`lifecycle::SpaceLifecycle::to_record`]) và thực thi hiệu ứng đúng
+//!   một lần trong cùng giao dịch/CAS `generation`; thử lại ngay sau thao
+//!   tác cuối cùng `LifecycleOperationId` + tham số nhận lại kết cục đã
+//!   ghi, tầng gọi khử trùng lặp định danh vĩnh viễn (A-B-A). Token giữ
+//!   riêng/xóa nguồn là nghĩa vụ độc lập pha, join/commit thứ hai bị chặn
+//!   khi xóa nguồn chưa xong; đóng tài khoản chọn xóa đi được từ mọi pha
+//!   chưa terminal chủ còn hành động được, bỏ qua hold.
+//!   Aggregate/bản ghi không `Clone`/cache qua request, dựng lại bằng
+//!   [`lifecycle::SpaceLifecycle::rehydrate`] đối chiếu hàng rào kỳ vọng;
+//!   `Debug` đã che, ra ngoài chỉ `public_code` generic. Điểm chưa chốt
+//!   (chủ cũ sau commit, thành viên rời khi chờ đóng tài khoản, xóa hủy
+//!   chuyển chủ, chuyển chủ chỉ `Active`, nộp yêu cầu xóa offline, nhật
+//!   ký/quota tới `Deleted`, vượt hạn mức gồm số space + dung lượng,
+//!   readiness `Unknown` không chép, chủ ghi khi hết hạn, token 7 ngày
+//!   so với xóa nền 30 ngày, ô quyền thừa hưởng) đóng fail-closed trong
+//!   doc của [`lifecycle`], chờ Smith.
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), vòng đời đặt chỗ đầy đủ, mức tính recovery hold/bản sao di
 //!   chuyển ([`quota::QuotaTreatment::Undecided`]), quota space khóa vô thời
@@ -74,6 +100,7 @@
 pub mod ids;
 pub mod invite;
 pub mod lease;
+pub mod lifecycle;
 pub mod permission;
 pub mod quota;
 pub mod space;
