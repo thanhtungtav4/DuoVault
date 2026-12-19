@@ -179,12 +179,24 @@
 //!   [`sensitive_action::VerifiedReauthentication`] sau khi server xác
 //!   minh khẳng định thiết bị/khóa khôi phục (cơ chế G2), `observed_at`
 //!   là giờ server xác minh, không bí mật chạm server/domain/log. Tiêu
-//!   hao [`ids::SensitiveOperationId`] nguyên tử vĩnh viễn chống A-B-A
-//!   cùng giao dịch/CAS với hiệu ứng + audit + outbox; thử lại đúng
-//!   thao tác/đích/tham số chỉ sau kiểm quyền hiện tại + bằng chứng
-//!   tươi, khác yếu tố là xung đột; bị cổng từ chối không tiêu hao định
-//!   danh thao tác nhưng bằng chứng/grant đã trình không dùng cho đích
-//!   khác. Cả cổng quyền đích lẫn cổng này đều bắt buộc, lỗi generic
+//!   hao [`ids::SensitiveOperationId`] lần đầu nguyên tử vĩnh viễn
+//!   chống A-B-A cùng giao dịch/CAS với hiệu ứng + audit + outbox.
+//!   Ngoại lệ tiêu hao duy nhất: thử lại đổi email exact cùng UUID +
+//!   fingerprint mọi trục còn là thao tác cuối (khởi tạo đang chờ đúng
+//!   `change_id`) trình grant tươi cùng UUID — khởi tạo qua
+//!   [`sensitive_action::authorize_pending_email_change_retry`] với
+//!   binding suy từ bản ghi `last_operation`/`pending_change` cùng
+//!   giao dịch sau khi sổ + bản ghi nhận diện exact, áp dụng qua đường
+//!   thường vì đã `Idle`/`None` — nhận `AlreadyPending`/
+//!   `AlreadyApplied` không tiêu hao lại/không sổ-hit xung đột/không
+//!   hiệu ứng/không sửa sổ; khác trục là xung đột, A-B-A bị sổ chặn
+//!   trước khi mint. Đường thường vẫn chặn mọi `ChangeEmail` khi đang
+//!   chờ kể cả thử lại exact, không cờ caller nào miễn hạn chế. Thử
+//!   lại đúng thao tác/đích/tham số ngoài ngoại lệ trên chỉ sau kiểm
+//!   quyền hiện tại + bằng chứng tươi; bị từ chối không tiêu hao định
+//!   danh/không đổi sổ nhưng bằng chứng/grant đã trình bị cháy không
+//!   dùng cho đích khác, thử lại bằng bằng chứng tươi cùng UUID được.
+//!   Cả cổng quyền đích lẫn cổng này đều bắt buộc, lỗi generic
 //!   duy nhất tránh oracle IDOR; cảnh báo AC-51 và rate-limit thuộc
 //!   tầng gọi. Grant đổi email không tự đổi email: tầng gọi không áp
 //!   hiệu ứng đổi email trước khi hoàn tất nghĩa vụ OTP của grant (cả
@@ -208,6 +220,51 @@
 //!   thiết bị đang dùng, chênh lệch thêm thiết bị/xuất két giữa
 //!   security-rules §5.3 và §4.4, mặt OTP mức thấp, thời lượng chờ đổi
 //!   email, giá trị cửa sổ xác thực lại).
+//! - **Vòng đời đổi email FR-02b**
+//!   ([`email_change::AccountEmailChange`], AC-46/47/48): domain
+//!   không chứa địa chỉ email/PII, chỉ
+//!   [`ids::EmailIdentityId`]; còn email cũ thì grant §4.4 gắn cặp
+//!   danh tính hiện tại/đích + OTP cả hai email, hiệu lực ngay; mất
+//!   email cũ thì grant mật khẩu két thiết bị tin cậy/khóa khôi phục
+//!   (sinh trắc học bị từ chối) + OTP email mới vào chờ an toàn tối đa
+//!   một lần chờ, email cũ chưa đổi, hạn chế suy từ trạng thái để cổng
+//!   §4.4 chặn đúng tập FR-02b, hủy bằng OTP email cũ hoặc thiết bị
+//!   tin cậy (OTP email mới/khóa khôi phục/passkey-only không hủy
+//!   được), hết chờ hoàn tất không nhận chính sách. Chính sách chờ/
+//!   trần cửa sổ OTP truyền tường minh, không `Default`/hằng số,
+//!   deadline tính một lần lúc khởi tạo và lưu bản ghi. Chỉ mục duy
+//!   nhất email chuẩn hóa + đặt chỗ danh tính đích + ghi bản ghi CAS
+//!   `generation` + audit + outbox chốt người nhận tại sự kiện phải
+//!   cùng một giao dịch; thử lại cùng định danh + fingerprint nhận
+//!   kết cục đã ghi chỉ sau kiểm ảnh chụp + bằng chứng tươi (hoàn tất
+//!   chỉ ảnh chụp + khả dụng), tầng gọi khử trùng lặp định danh vĩnh
+//!   viễn (A-B-A) và tiêu hao `SensitiveOperationId` lần đầu nguyên
+//!   tử cùng giao dịch đó, với ngoại lệ tiêu hao duy nhất cho thử lại
+//!   exact còn là thao tác cuối như bullet §4.4 trên (khởi tạo grant
+//!   cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
+//!   `false`; lệch cờ `GrantMismatch`). Khả dụng đích suy theo vai giữ
+//!   đích (trống hoặc chính mình giữ đúng vai là `Available`, cấm ánh
+//!   xạ đặt chỗ của mình thành `Unavailable`; hủy không nhận khả
+//!   dụng), `Unavailable`/`Unknown` giữ nguyên
+//!   lần chờ không tự hủy, lỗi generic duy nhất không lộ email tồn
+//!   tại, rate-limit endpoint đổi email/OTP/hủy. Chuẩn hóa email là
+//!   một hàm canonical duy nhất (đăng ký/đổi/đăng nhập/lời mời), mỗi
+//!   địa chỉ chuẩn hóa đúng một danh tính toàn cục, server phân giải
+//!   danh tính đích + sinh `change_id` không tái dùng, mã OTP tiêu
+//!   hao một lần khi xác minh; hoàn tất không mang bằng chứng nên
+//!   endpoint/job hoàn tất phải tự xác thực chủ tài khoản hoặc job
+//!   nội bộ (`change_id` không phải capability), và trong chờ tầng
+//!   gọi chặn thêm thiết bị theo hạn chế suy từ aggregate. Aggregate/bản ghi/
+//!   khẳng định không `Clone`/cache, dựng lại đối chiếu hàng rào kỳ
+//!   vọng độc lập, `Debug` đã che. Phi-hiệu-ứng tường minh: không hủy
+//!   lời mời/thiết bị/passkey/khóa/gói/cloud. Điểm chờ Smith đóng
+//!   fail-closed trong doc của [`email_change`] (giá trị/chặn trên
+//!   thời gian chờ, trần cửa sổ/TTL OTP B-S3/G2, AC-47 vs FR-02b,
+//!   phạm vi thu hồi phiên, hủy/hoàn tất không xác thực lại/OTP lại,
+//!   xung đột duy nhất lúc hoàn tất giữ lần chờ, tài khoản không hoạt
+//!   động trong chờ chặn hoàn tất/hủy, thiết bị thu hồi không tự hủy,
+//!   cách ly/chuẩn hóa email cũ, tập nhận thông báo, hủy sau
+//!   `effective_at` cho phép miễn chưa hoàn tất).
 //! - **Cấu hình space FR-04** ([`space_config::SpaceConfiguration`]):
 //!   giá trị cấu hình đóng (quyền thành viên, chế độ truy cập, thời hạn
 //!   tùy chọn, watermark, cache, chính sách thiết bị lạ), không
@@ -274,6 +331,7 @@
 //!   thống nhất.
 #![forbid(unsafe_code)]
 
+pub mod email_change;
 pub mod ids;
 pub mod invite;
 pub mod item_deletion;

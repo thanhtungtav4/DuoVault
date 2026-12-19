@@ -8,6 +8,21 @@
 //! use duovault_domain::ids::AccountId;
 //! let _id = AccountId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::EmailIdentityId;
+//! let _id = EmailIdentityId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::EmailChangeId;
+//! let _id = EmailChangeId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::EmailChangeOperationId;
+//! let _id = EmailChangeOperationId::default();
+//! ```
 
 use std::fmt;
 
@@ -129,9 +144,17 @@ id_types!(
     StorageConnectionId,
     /// Khóa idempotency của một thao tác nhạy cảm §4.4 (xem
     /// [`crate::sensitive_action`]): một định danh cho đúng một thao tác
-    /// trên đúng một đích; tầng gọi tiêu hao nguyên tử và khử trùng lặp
-    /// vĩnh viễn (A-B-A) cùng giao dịch/CAS với hiệu ứng + audit +
-    /// outbox. Không phải bí mật và tự nó không cấp quyền gì.
+    /// trên đúng một đích; tầng gọi tiêu hao lần đầu nguyên tử và khử
+    /// trùng lặp vĩnh viễn (A-B-A) cùng giao dịch/CAS với hiệu ứng +
+    /// audit + outbox. Ngoại lệ tiêu hao duy nhất: thử lại đổi email
+    /// exact cùng UUID + fingerprint mọi trục còn là thao tác cuối
+    /// (khởi tạo đang chờ đúng `change_id`) trình grant tươi cùng UUID
+    /// — khởi tạo qua đường thử lại riêng, áp dụng qua đường thường —
+    /// nhận `AlreadyPending`/`AlreadyApplied` không tiêu hao lại/
+    /// không sổ-hit xung đột/không hiệu ứng/không sửa sổ; khác trục là
+    /// xung đột, A-B-A bị sổ chặn trước khi mint, bị từ chối không
+    /// tiêu hao nhưng bằng chứng đã trình bị cháy và thử lại tươi cùng
+    /// UUID được. Không phải bí mật và tự nó không cấp quyền gì.
     SensitiveOperationId,
     /// Một kết nối cloud của tài khoản mà thao tác ngắt kết nối §4.4
     /// nhắm tới (xem [`crate::sensitive_action`]). Định danh bản ghi kết
@@ -148,6 +171,32 @@ id_types!(
     /// fingerprint cấu hình đề xuất. Tầng gọi khử trùng lặp định danh
     /// vĩnh viễn (A-B-A). Không phải bí mật và tự nó không cấp quyền gì.
     SpaceConfigOperationId,
+    /// Một danh tính email của tài khoản (FR-02b, xem
+    /// [`crate::email_change`]): định danh bản ghi phía server gắn với
+    /// một địa chỉ email đã chuẩn hóa ở tầng gọi. Domain chỉ giữ định
+    /// danh này, **không** giữ địa chỉ email hay PII nào; bản thân định
+    /// danh không chứng minh quyền sở hữu hộp thư và không cấp quyền
+    /// gì. Không tái dùng cho địa chỉ khác.
+    EmailIdentityId,
+    /// Một lần đổi email đang chờ an toàn (FR-02b, xem
+    /// [`crate::email_change`]). Định danh bản ghi thay đổi đang chờ,
+    /// không phải mã OTP/link xác nhận hay bí mật nào và tự nó không
+    /// cấp quyền hủy/hoàn tất; không tái dùng cho lần đổi khác.
+    EmailChangeId,
+    /// Khóa idempotency của một thao tác vòng đời đổi email FR-02b
+    /// (áp dụng ngay/khởi tạo chờ/hủy/hoàn tất, xem
+    /// [`crate::email_change`]): thử lại ngay sau thao tác cuối với
+    /// cùng định danh + fingerprint nhận lại kết cục đã ghi, khác
+    /// fingerprint là xung đột; tầng gọi khử trùng lặp định danh vĩnh
+    /// viễn (A-B-A) và tiêu hao lần đầu nguyên tử cùng giao dịch với
+    /// hiệu ứng, với ngoại lệ tiêu hao duy nhất cho thử lại exact còn
+    /// là thao tác cuối như [`SensitiveOperationId`] (bản đầy đủ ở
+    /// đó). UUID của nó
+    /// phải trùng UUID của [`SensitiveOperationId`] trên grant §4.4
+    /// của thao tác khởi tạo/áp dụng tương ứng (thử lại khởi tạo grant
+    /// cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
+    /// `false`). Không phải bí mật và tự nó không cấp quyền gì.
+    EmailChangeOperationId,
 );
 
 #[cfg(test)]
@@ -198,7 +247,10 @@ mod tests {
             StorageConnectionId,
             SensitiveOperationId,
             CloudConnectionId,
-            SpaceConfigOperationId
+            SpaceConfigOperationId,
+            EmailIdentityId,
+            EmailChangeId,
+            EmailChangeOperationId
         );
     }
 

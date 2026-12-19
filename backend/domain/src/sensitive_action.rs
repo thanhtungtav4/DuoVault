@@ -10,11 +10,15 @@
 //! OTP và passkey **không bao giờ** là xác thực lại ở cổng này.
 //!
 //! Module này chỉ là cổng bảo đảm: nó không chứa máy trạng thái đổi
-//! email/OTP/cảnh báo/đăng ký thiết bị/xóa tài khoản thật, không phân
-//! quyền vai trò/trạng thái (cổng quyền đích riêng vẫn bắt buộc, xem
-//! bất biến tầng gọi), không chứa email, tên tệp hay tham số cấu hình
-//! nào — đích chỉ là định danh. Một grant là **một** thao tác trên
-//! **một** đích; không có batch.
+//! email/OTP/cảnh báo/đăng ký thiết bị/xóa tài khoản thật (vòng đời
+//! đổi email ở [`crate::email_change`]), không phân quyền vai trò/
+//! trạng thái (cổng quyền đích riêng vẫn bắt buộc, xem bất biến tầng
+//! gọi), không chứa địa chỉ email/PII, tên tệp hay tham số cấu hình
+//! nào — đích chỉ là định danh. Riêng `ChangeEmail` gắn kết đích bằng
+//! cặp danh tính email hiện tại/đích
+//! ([`crate::ids::EmailIdentityId`], không phải địa chỉ): grant cấp
+//! cho một cặp không dùng được cho cặp khác. Một grant là **một** thao
+//! tác trên **một** đích; không có batch.
 //!
 //! # Bảng yêu cầu đóng
 //!
@@ -47,7 +51,16 @@
 //! - Hạn chế [`AccountRestriction::PendingEmailChangeWithoutOldEmail`]
 //!   chặn `DeleteAccount`, `TransferOwnership`, `TransferVault` và
 //!   `ChangeEmail` trong thời gian chờ; các thao tác còn lại trong enum
-//!   không bị chặn thêm bởi hạn chế này. Căng thẳng đã ghi, chờ Smith:
+//!   không bị chặn thêm bởi hạn chế này. Ở đường thường
+//!   ([`authorize_sensitive_action`]) hạn chế này chặn **mọi**
+//!   `ChangeEmail`, kể cả thử lại exact của lần khởi tạo đang chờ:
+//!   không cờ nào của caller miễn hạn chế. Ngoại lệ duy nhất là đường
+//!   riêng [`authorize_pending_email_change_retry`] dưới đây, chỉ mint
+//!   grant thử lại khi hạn chế đang là đúng
+//!   `PendingEmailChangeWithoutOldEmail` thật và mọi trục gắn kết khớp
+//!   exact; grant đó mang cờ thử lại riêng và aggregate đổi email chỉ
+//!   nhận nó cho `AlreadyPending` của đúng lần chờ đã ghi, không bao
+//!   giờ cho khởi tạo mới. Căng thẳng đã ghi, chờ Smith:
 //!   AC-47 nói chung "các thao tác nhạy cảm bị chặn trong thời gian
 //!   chờ", trong khi FR-02b liệt kê hẹp hơn (thêm thiết bị, xóa tài
 //!   khoản, chuyển chủ, chuyển két, đổi email lần nữa); cổng hiện theo
@@ -86,6 +99,46 @@
 //! 7. Độ dài cửa sổ bằng chứng (checked) không vượt trần chính sách.
 //! 8. Cửa sổ chứa `now`: `observed_at <= now < valid_until`; bằng chứng
 //!    trong tương lai bị từ chối, không dung sai lệch đồng hồ.
+//!
+//! # Thử lại khởi tạo đổi email đang chờ (đường riêng)
+//!
+//! [`authorize_pending_email_change_retry`] là đường mint duy nhất cho
+//! thử lại exact của lần khởi tạo mất email cũ đang chờ an toàn. Nó
+//! **không** nhận `action`/biến thể tự do và không nhận cờ miễn hạn
+//! chế: caller trình [`PendingEmailChangeRetryBinding`] và cổng tự
+//! dựng `ChangeEmail { WithoutOldEmailAccess, current_email,
+//! new_email }` từ binding. Binding phải suy từ bản ghi
+//! `last_operation`/`pending_change` của aggregate trong cùng giao
+//! dịch, không chép từ request, và chỉ được gọi sau khi sổ khử trùng
+//! lặp của tầng gọi cùng bản ghi đã nhận diện exact thao tác cuối
+//! (cùng UUID + fingerprint mọi trục, lần chờ đúng `change_id`); định
+//! danh không còn là thao tác cuối (A-B-A) bị sổ chặn **trước** khi
+//! mint. Cổng tự thân không chứng minh được nguồn gốc binding nên
+//! aggregate kiểm lại cờ thử lại + fingerprint + lần chờ khi trình
+//! grant: binding bịa không khởi tạo mới được và không nhận
+//! `AlreadyPending` của lần chờ khác.
+//!
+//! Thứ tự kiểm của đường thử lại khóa bằng test: chính sách dương →
+//! tài khoản `Active` → hạn chế đúng
+//! `PendingEmailChangeWithoutOldEmail` (`Unknown` là
+//! `RestrictionUnknown`, `None` là `AccountRestricted` — đường này
+//! chỉ dùng khi đang chờ thật) → thiết bị/phiên như đường thường →
+//! thiếu bằng chứng là `ReauthenticationRequired`, phương thức mật
+//! khẩu két trên thiết bị tin cậy hoặc khóa khôi phục kể cả máy lạ
+//! (sinh trắc học `ReauthenticationMethodNotAllowed`, `Unknown`
+//! `ReauthenticationMethodUnknown`) → gắn kết exact mọi trục
+//! (ngữ cảnh/binding/bằng chứng cùng tài khoản + thiết bị, bằng chứng
+//! đúng UUID thao tác + phương thức của binding + action tự dựng,
+//! lệch là `EvidenceMismatch`) → độ dài cửa sổ checked không vượt
+//! trần chính sách → `observed_at <= now < valid_until`. Bằng chứng
+//! tiêu hao theo giá trị kể cả khi bị từ chối. Grant thử lại mang
+//! [`SensitiveActionGrant::is_pending_email_change_retry`] `true` và
+//! nghĩa vụ exact `[VerifyNewEmailOtp, EmailChangeSafetyWait]`; grant
+//! đường thường luôn mang cờ `false`.
+//!
+//! Thử lại áp dụng còn email cũ không cần đường riêng (bất đối xứng có
+//! chủ đích): sau áp dụng aggregate về `Idle`/hạn chế `None` nên grant
+//! tươi mint ở đường thường với cùng UUID và cờ `false`.
 //!
 //! # Quan hệ với bằng chứng cũ ở lifecycle/item_deletion
 //!
@@ -131,12 +184,23 @@
 //!   khẳng định thiết bị/khóa khôi phục (cơ chế thẩm định ở G2);
 //!   `observed_at` là giờ server xác minh. Không bí mật nào (mật khẩu
 //!   két, khóa khôi phục, sinh trắc học) chạm server, domain hay log.
-//! - Tiêu hao [`SensitiveOperationId`] nguyên tử và vĩnh viễn chống
-//!   A-B-A trong cùng giao dịch/CAS với hiệu ứng + audit + outbox.
-//!   Thử lại đúng thao tác/đích/tham số chỉ sau khi kiểm lại quyền hiện
-//!   tại và bằng chứng tươi; khác bất kỳ yếu tố nào là xung đột. Bị
-//!   cổng từ chối thì không tiêu hao định danh thao tác, nhưng bằng
-//!   chứng/grant đã trình không được dùng cho đích khác.
+//! - Tiêu hao [`SensitiveOperationId`] lần đầu nguyên tử và vĩnh viễn
+//!   chống A-B-A trong cùng giao dịch/CAS với hiệu ứng + audit +
+//!   outbox. **Ngoại lệ tiêu hao duy nhất**: thử lại exact cùng UUID +
+//!   fingerprint mọi trục khi thao tác vẫn là thao tác cuối đã ghi
+//!   (khởi tạo đang chờ còn đúng `change_id` của lần chờ) trình grant
+//!   tươi cùng UUID — khởi tạo qua đường thử lại riêng, áp dụng qua
+//!   đường thường — kèm bằng chứng/khẳng định tươi, chỉ nhận
+//!   `AlreadyPending`/`AlreadyApplied`: không tiêu hao lại, sổ khử
+//!   trùng lặp không coi lượt exact này là xung đột, không hiệu ứng
+//!   mới, không sửa sổ/bản ghi. Khác bất kỳ trục nào là xung đột; định
+//!   danh không còn là thao tác cuối (A-B-A) bị sổ chặn trước khi mint
+//!   grant. Bị từ chối ở bất kỳ cổng nào thì không tiêu hao định danh
+//!   thao tác và không đổi sổ, nhưng bằng chứng/grant/khẳng định đã
+//!   trình bị cháy (không dùng cho đích/thao tác khác); thử lại bằng
+//!   bằng chứng tươi cùng UUID được vì chưa tiêu hao. Thử lại đúng
+//!   thao tác/đích/tham số ngoài ngoại lệ đổi email trên chỉ sau khi
+//!   kiểm lại quyền hiện tại và bằng chứng tươi.
 //! - Cả cổng quyền đích (vai trò/trạng thái/quyền thành viên) lẫn cổng
 //!   này đều bắt buộc; lỗi ra ngoài generic duy nhất
 //!   ([`SensitiveActionDenial::public_code`]) để tránh oracle IDOR,
@@ -146,7 +210,18 @@
 //! - Grant chỉ dùng trong giao dịch đã cấp và trước `valid_until`;
 //!   grant giữ trong bộ nhớ qua request/giao dịch khác là vi phạm hợp
 //!   đồng. Grant không `Clone`/`Copy`/`Serialize` (domain không phụ
-//!   thuộc serde) và `Debug` đã che; bằng chứng cũng vậy.
+//!   thuộc serde) và `Debug` đã che; bằng chứng cũng vậy. Grant
+//!   `ChangeEmail` phải trình cho aggregate
+//!   [`crate::email_change`] đúng cặp danh tính email đã gắn trong
+//!   thao tác, cùng UUID thao tác với
+//!   [`crate::ids::EmailChangeOperationId`] của lần áp dụng/khởi tạo;
+//!   aggregate kiểm lại gắn kết, nghĩa vụ, phương thức/thiết bị và
+//!   cửa sổ, grant một mình không đổi email. Grant thử lại khởi tạo
+//!   đang chờ chỉ mint từ binding suy từ bản ghi
+//!   `last_operation`/`pending_change` trong cùng giao dịch sau khi sổ
+//!   và bản ghi nhận diện exact (xem mục đường riêng ở trên); cờ thử
+//!   lại trên grant do cổng đóng dấu theo đường mint, caller không tự
+//!   đặt được.
 //!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
@@ -178,14 +253,29 @@
 //! use duovault_domain::sensitive_action::SensitiveActionPolicy;
 //! let _policy = SensitiveActionPolicy::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::sensitive_action::PendingEmailChangeRetryBinding;
+//! let _binding = PendingEmailChangeRetryBinding::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::sensitive_action::VerifiedReauthentication;
+//! let _evidence = VerifiedReauthentication::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::sensitive_action::SensitiveActionGrant;
+//! let _grant = SensitiveActionGrant::default();
+//! ```
 
 use std::fmt;
 
 use thiserror::Error;
 
 use crate::ids::{
-    AccountId, CloudConnectionId, DeviceId, ItemId, ItemOperationId, LifecycleOperationId,
-    SensitiveOperationId, SpaceId,
+    AccountId, CloudConnectionId, DeviceId, EmailIdentityId, ItemId, ItemOperationId,
+    LifecycleOperationId, SensitiveOperationId, SpaceId,
 };
 use crate::invite::UnixSeconds;
 use crate::item_deletion::{ItemSensitiveEvidence, ItemSensitiveKind};
@@ -207,8 +297,8 @@ pub enum EmailChangeVariant {
 }
 
 /// Thao tác nhạy cảm §4.4, enum đóng đúng danh sách spec. Đích chỉ là
-/// định danh; không email, tên tệp hay tham số cấu hình. Một giá trị là
-/// một thao tác trên một đích — không batch.
+/// định danh; không địa chỉ email/PII, tên tệp hay tham số cấu hình.
+/// Một giá trị là một thao tác trên một đích — không batch.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SensitiveAction {
     DeleteAccount,
@@ -241,8 +331,16 @@ pub enum SensitiveAction {
     TransferVault {
         destination_device: DeviceId,
     },
+    /// Đổi email FR-02b, gắn kết đích: `current_email` là danh tính
+    /// email hiện tại của tài khoản và `new_email` là danh tính đích
+    /// (chỉ định danh, không địa chỉ email/PII). Grant cấp cho cặp
+    /// danh tính này không dùng được cho cặp khác; aggregate vòng đời
+    /// ([`crate::email_change`]) kiểm lại đúng cặp này khi áp dụng/
+    /// khởi tạo.
     ChangeEmail {
         variant: EmailChangeVariant,
+        current_email: EmailIdentityId,
+        new_email: EmailIdentityId,
     },
     DisableBackup,
 }
@@ -346,6 +444,41 @@ pub struct SensitiveActionPolicy {
     pub max_reauthentication_window_secs: i64,
 }
 
+/// Gắn kết exact của thử lại khởi tạo đổi email mất email cũ đang chờ
+/// an toàn, trình cho [`authorize_pending_email_change_retry`].
+///
+/// Mọi trường do tầng gọi suy từ bản ghi `last_operation`/
+/// `pending_change` của aggregate trong cùng giao dịch, **không** chép
+/// từ request, và chỉ trình sau khi sổ khử trùng lặp + bản ghi đã nhận
+/// diện exact thao tác cuối đang chờ (đúng `change_id`). Kiểu này cố ý
+/// không mang `action`/biến thể tự do hay cờ miễn hạn chế: cổng tự
+/// dựng `ChangeEmail { WithoutOldEmailAccess, current_email,
+/// new_email }` và đòi hạn chế đang chờ thật. `device_id`/`method` là
+/// thiết bị + phương thức của lần khởi tạo đã ghi (khóa khôi phục trên
+/// máy lạ có thể `device_id: None`). Không `Default`, `Debug` đã che
+/// để không lộ định danh qua log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PendingEmailChangeRetryBinding {
+    pub account_id: AccountId,
+    pub operation_id: SensitiveOperationId,
+    pub current_email: EmailIdentityId,
+    pub new_email: EmailIdentityId,
+    pub device_id: Option<DeviceId>,
+    pub method: ReauthenticationMethod,
+}
+
+impl PendingEmailChangeRetryBinding {
+    /// Action cổng tự dựng từ binding: biến thể mất email cũ cố định,
+    /// caller không chọn biến thể khác được.
+    const fn action(self) -> SensitiveAction {
+        SensitiveAction::ChangeEmail {
+            variant: EmailChangeVariant::WithoutOldEmailAccess,
+            current_email: self.current_email,
+            new_email: self.new_email,
+        }
+    }
+}
+
 /// Bằng chứng xác thực lại đã được server xác minh, gắn chặt tài
 /// khoản/thiết bị/thao tác/đích/phương thức trong cửa sổ
 /// `observed_at <= now < valid_until`.
@@ -435,7 +568,10 @@ impl VerifiedReauthentication {
 /// lại tươi. Trường riêng tư, không `Clone`/`Copy`/`Serialize`,
 /// `Debug` đã che. Grant chỉ dùng trong giao dịch đã cấp, trước
 /// [`SensitiveActionGrant::valid_until`], kèm nghĩa vụ đóng của nó;
-/// chuyển đổi sang biên nhận cũ tiêu hao grant.
+/// chuyển đổi sang biên nhận cũ tiêu hao grant. Cờ thử lại khởi tạo
+/// đang chờ do đường mint đóng dấu (đường thường `false`, đường
+/// [`authorize_pending_email_change_retry`] `true`), caller không tự
+/// đặt/sửa được.
 pub struct SensitiveActionGrant {
     account_id: AccountId,
     device_id: Option<DeviceId>,
@@ -445,6 +581,7 @@ pub struct SensitiveActionGrant {
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
     obligations: &'static [SensitiveActionObligation],
+    pending_email_change_retry: bool,
 }
 
 impl SensitiveActionGrant {
@@ -488,6 +625,18 @@ impl SensitiveActionGrant {
     #[must_use]
     pub const fn obligations(&self) -> &'static [SensitiveActionObligation] {
         self.obligations
+    }
+
+    /// Grant có mint từ đường thử lại khởi tạo đang chờ
+    /// ([`authorize_pending_email_change_retry`]) hay không. Aggregate
+    /// đổi email đòi cờ này đúng theo loại trình: thử lại khởi tạo
+    /// `true`, khởi tạo mới và áp dụng (mới lẫn thử lại) `false`; lệch
+    /// cờ là `GrantMismatch`. Grant chuyển đổi sang biên nhận
+    /// lifecycle/item không mang cờ này (hai đường chuyển đổi giữ
+    /// nguyên ngữ nghĩa).
+    #[must_use]
+    pub const fn is_pending_email_change_retry(&self) -> bool {
+        self.pending_email_change_retry
     }
 }
 
@@ -578,6 +727,7 @@ macro_rules! redacted_debug {
 redacted_debug!(
     SensitiveAction,
     SensitiveActionContext,
+    PendingEmailChangeRetryBinding,
     VerifiedReauthentication,
     SensitiveActionGrant,
     SensitiveActionDenial,
@@ -609,24 +759,36 @@ const fn requirement(action: SensitiveAction) -> Requirement {
         SensitiveAction::RevokeDevice { .. }
         | SensitiveAction::ChangeEmail {
             variant: EmailChangeVariant::WithOldEmailAccess,
+            ..
         } => Requirement::AnyTrusted,
         SensitiveAction::ChangeEmail {
             variant: EmailChangeVariant::WithoutOldEmailAccess,
+            ..
         } => Requirement::EmailChangeWithoutOldAccess,
+    }
+}
+
+/// Nghĩa vụ đóng của một biến thể đổi email: bảng duy nhất trong
+/// crate, cổng mint grant từ đây và aggregate
+/// [`crate::email_change`] kiểm lại grant theo đúng bảng này (không
+/// chép bảng thứ hai phía aggregate).
+pub(crate) const fn email_change_obligations(
+    variant: EmailChangeVariant,
+) -> &'static [SensitiveActionObligation] {
+    match variant {
+        EmailChangeVariant::WithOldEmailAccess => {
+            &[SensitiveActionObligation::VerifyOldAndNewEmailOtp]
+        }
+        EmailChangeVariant::WithoutOldEmailAccess => &[
+            SensitiveActionObligation::VerifyNewEmailOtp,
+            SensitiveActionObligation::EmailChangeSafetyWait,
+        ],
     }
 }
 
 const fn obligations(action: SensitiveAction) -> &'static [SensitiveActionObligation] {
     match action {
-        SensitiveAction::ChangeEmail {
-            variant: EmailChangeVariant::WithOldEmailAccess,
-        } => &[SensitiveActionObligation::VerifyOldAndNewEmailOtp],
-        SensitiveAction::ChangeEmail {
-            variant: EmailChangeVariant::WithoutOldEmailAccess,
-        } => &[
-            SensitiveActionObligation::VerifyNewEmailOtp,
-            SensitiveActionObligation::EmailChangeSafetyWait,
-        ],
+        SensitiveAction::ChangeEmail { variant, .. } => email_change_obligations(variant),
         SensitiveAction::DeleteAccount
         | SensitiveAction::DeleteSpace { .. }
         | SensitiveAction::DeleteItem { .. }
@@ -663,6 +825,21 @@ fn check_restriction(
             | SensitiveAction::DisconnectCloud { .. }
             | SensitiveAction::DisableBackup => Ok(()),
         },
+    }
+}
+
+/// Bước hạn chế của đường thử lại khởi tạo đang chờ: chỉ đúng hạn chế
+/// chờ thật mới qua. `None` là `AccountRestricted` (đường này không
+/// dùng khi không có lần chờ), `Unknown` fail-closed. Đây không phải
+/// miễn hạn chế theo cờ caller: action do cổng tự dựng từ binding và
+/// aggregate kiểm lại cờ + fingerprint + lần chờ khi trình grant.
+fn check_pending_retry_restriction(
+    restriction: AccountRestriction,
+) -> Result<(), SensitiveActionDenial> {
+    match restriction {
+        AccountRestriction::PendingEmailChangeWithoutOldEmail => Ok(()),
+        AccountRestriction::None => Err(SensitiveActionDenial::AccountRestricted),
+        AccountRestriction::Unknown => Err(SensitiveActionDenial::RestrictionUnknown),
     }
 }
 
@@ -812,27 +989,25 @@ fn check_method(
     }
 }
 
-/// Cổng xác thực lại §4.4: xét `action` trên ngữ cảnh server suy, với
-/// bằng chứng xác thực lại tươi tiêu hao theo giá trị (kể cả khi bị từ
-/// chối), chính sách trần cửa sổ và giờ server `now`.
-///
-/// Thứ tự kiểm cố định ghi ở doc module: chính sách → tài khoản → hạn
-/// chế → thiết bị/phiên → phương thức → gắn kết bằng chứng → độ dài
-/// cửa sổ → cửa sổ chứa `now`. Grant trả về là một thao tác trên một
-/// đích, dùng trong cùng giao dịch trước `valid_until`, kèm nghĩa vụ
-/// đóng; cổng quyền đích riêng vẫn bắt buộc và cảnh báo/rate-limit
-/// thuộc tầng gọi.
-///
-/// # Errors
-///
-/// [`SensitiveActionDenial`] phân biệt lý do cho phía server; ra ngoài
-/// chỉ trả [`SensitiveActionDenial::public_code`] generic.
-pub fn authorize_sensitive_action(
+/// Chế độ mint nội bộ: đường thường nhận `action` tường minh; đường
+/// thử lại khởi tạo đang chờ chỉ nhận binding và tự dựng action mất
+/// email cũ. Không chế độ nào là cờ miễn hạn chế của caller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthorizeMode {
+    Normal,
+    PendingRetry(PendingEmailChangeRetryBinding),
+}
+
+/// Lõi chung của hai đường mint, đúng thứ tự kiểm khóa ở doc module.
+/// `action` của đường thử lại luôn là action tự dựng từ binding (hàm
+/// bọc dựng, không nhận từ caller).
+fn authorize_inner(
     context: SensitiveActionContext,
     action: SensitiveAction,
     evidence: Option<VerifiedReauthentication>,
     policy: SensitiveActionPolicy,
     now: UnixSeconds,
+    mode: AuthorizeMode,
 ) -> Result<SensitiveActionGrant, SensitiveActionDenial> {
     if policy.max_reauthentication_window_secs <= 0 {
         return Err(SensitiveActionDenial::InvalidPolicy);
@@ -842,14 +1017,34 @@ pub fn authorize_sensitive_action(
         AccountState::Inactive => return Err(SensitiveActionDenial::AccountNotActive),
         AccountState::Unknown => return Err(SensitiveActionDenial::AccountStateUnknown),
     }
-    check_restriction(context.restriction, action)?;
+    match mode {
+        // Đường thường: hạn chế chờ chặn mọi ChangeEmail kể cả thử
+        // lại exact; thử lại khởi tạo đang chờ phải đi đường riêng.
+        AuthorizeMode::Normal => check_restriction(context.restriction, action)?,
+        AuthorizeMode::PendingRetry(_) => {
+            check_pending_retry_restriction(context.restriction)?;
+        }
+    }
     check_device_session(context, action)?;
     let Some(evidence) = evidence else {
         return Err(SensitiveActionDenial::ReauthenticationRequired);
     };
     check_method(context, action, evidence.method)?;
     // Gắn kết trước cửa sổ: lệch là EvidenceMismatch kể cả khi quá hạn.
-    if evidence.account_id != context.account_id
+    // Đường thử lại gắn kết exact mọi trục ngữ cảnh/binding/bằng chứng.
+    let binding_matches = match mode {
+        AuthorizeMode::Normal => true,
+        AuthorizeMode::PendingRetry(binding) => {
+            context.account_id == binding.account_id
+                && binding.account_id == evidence.account_id
+                && context.device_id == binding.device_id
+                && binding.device_id == evidence.device_id
+                && evidence.operation_id == binding.operation_id
+                && evidence.method == binding.method
+        }
+    };
+    if !binding_matches
+        || evidence.account_id != context.account_id
         || evidence.device_id != context.device_id
         || evidence.action != action
     {
@@ -875,7 +1070,92 @@ pub fn authorize_sensitive_action(
         observed_at: evidence.observed_at,
         valid_until: evidence.valid_until,
         obligations: obligations(action),
+        pending_email_change_retry: matches!(mode, AuthorizeMode::PendingRetry(_)),
     })
+}
+
+/// Cổng xác thực lại §4.4 đường thường: xét `action` trên ngữ cảnh
+/// server suy, với bằng chứng xác thực lại tươi tiêu hao theo giá trị
+/// (kể cả khi bị từ chối), chính sách trần cửa sổ và giờ server `now`.
+///
+/// Thứ tự kiểm cố định ghi ở doc module: chính sách → tài khoản → hạn
+/// chế → thiết bị/phiên → phương thức → gắn kết bằng chứng → độ dài
+/// cửa sổ → cửa sổ chứa `now`. Hạn chế chờ đổi email chặn mọi
+/// `ChangeEmail` ở đường này kể cả thử lại exact của lần khởi tạo đang
+/// chờ (đường riêng là [`authorize_pending_email_change_retry`]).
+/// Grant trả về là một thao tác trên một đích, cờ thử lại đang chờ
+/// `false`, dùng trong cùng giao dịch trước `valid_until`, kèm nghĩa
+/// vụ đóng; cổng quyền đích riêng vẫn bắt buộc và cảnh báo/rate-limit
+/// thuộc tầng gọi.
+///
+/// # Errors
+///
+/// [`SensitiveActionDenial`] phân biệt lý do cho phía server; ra ngoài
+/// chỉ trả [`SensitiveActionDenial::public_code`] generic.
+pub fn authorize_sensitive_action(
+    context: SensitiveActionContext,
+    action: SensitiveAction,
+    evidence: Option<VerifiedReauthentication>,
+    policy: SensitiveActionPolicy,
+    now: UnixSeconds,
+) -> Result<SensitiveActionGrant, SensitiveActionDenial> {
+    authorize_inner(
+        context,
+        action,
+        evidence,
+        policy,
+        now,
+        AuthorizeMode::Normal,
+    )
+}
+
+/// Cổng xác thực lại cho **thử lại exact** lần khởi tạo đổi email mất
+/// email cũ đang chờ an toàn. Không nhận `action`/biến thể tự do:
+/// action tự dựng là `ChangeEmail { WithoutOldEmailAccess,
+/// binding.current_email, binding.new_email }`.
+///
+/// Chỉ gọi khi đang chờ thật, với `binding` suy từ bản ghi
+/// `last_operation`/`pending_change` trong cùng giao dịch (không chép
+/// request) và chỉ sau khi sổ khử trùng lặp + bản ghi đã nhận diện
+/// exact thao tác cuối đúng `change_id` (A-B-A bị sổ chặn trước khi
+/// mint; xem ngoại lệ tiêu hao ở doc module). Thứ tự kiểm: chính sách
+/// dương → tài khoản `Active` → hạn chế đúng
+/// `PendingEmailChangeWithoutOldEmail` (`Unknown` là
+/// `RestrictionUnknown`, `None` là `AccountRestricted`) →
+/// thiết bị/phiên như đường thường → thiếu bằng chứng là
+/// `ReauthenticationRequired`, phương thức mật khẩu két trên thiết bị
+/// tin cậy hoặc khóa khôi phục kể cả máy lạ (sinh trắc học
+/// `ReauthenticationMethodNotAllowed`, `Unknown`
+/// `ReauthenticationMethodUnknown`) → gắn kết exact mọi trục
+/// ngữ cảnh/binding/bằng chứng (lệch là `EvidenceMismatch`) → độ dài
+/// cửa sổ checked không vượt trần chính sách → cửa sổ chứa `now`.
+/// Bằng chứng tiêu hao theo giá trị kể cả khi bị từ chối; bị từ chối
+/// không tiêu hao định danh thao tác/không đổi sổ và thử lại bằng
+/// bằng chứng tươi được. Grant mang cờ
+/// [`SensitiveActionGrant::is_pending_email_change_retry`] `true` và
+/// nghĩa vụ exact `[VerifyNewEmailOtp, EmailChangeSafetyWait]`;
+/// aggregate chỉ nhận nó cho `AlreadyPending` của đúng lần chờ đã ghi,
+/// không cho khởi tạo mới hay áp dụng.
+///
+/// # Errors
+///
+/// [`SensitiveActionDenial`] phân biệt lý do cho phía server; ra ngoài
+/// chỉ trả [`SensitiveActionDenial::public_code`] generic.
+pub fn authorize_pending_email_change_retry(
+    context: SensitiveActionContext,
+    binding: PendingEmailChangeRetryBinding,
+    evidence: Option<VerifiedReauthentication>,
+    policy: SensitiveActionPolicy,
+    now: UnixSeconds,
+) -> Result<SensitiveActionGrant, SensitiveActionDenial> {
+    authorize_inner(
+        context,
+        binding.action(),
+        evidence,
+        policy,
+        now,
+        AuthorizeMode::PendingRetry(binding),
+    )
 }
 
 impl SensitiveActionGrant {
@@ -1057,6 +1337,10 @@ mod tests {
         connection: CloudConnectionId,
         other_connection: CloudConnectionId,
         operation: SensitiveOperationId,
+        other_operation: SensitiveOperationId,
+        current_email: EmailIdentityId,
+        new_email: EmailIdentityId,
+        other_email: EmailIdentityId,
     }
 
     fn id<T>(raw: u128, from: fn(Uuid) -> Option<T>) -> T {
@@ -1077,6 +1361,10 @@ mod tests {
             connection: id(10, CloudConnectionId::from_uuid),
             other_connection: id(11, CloudConnectionId::from_uuid),
             operation: id(12, SensitiveOperationId::from_uuid),
+            other_operation: id(16, SensitiveOperationId::from_uuid),
+            current_email: id(13, EmailIdentityId::from_uuid),
+            new_email: id(14, EmailIdentityId::from_uuid),
+            other_email: id(15, EmailIdentityId::from_uuid),
         }
     }
 
@@ -1109,9 +1397,13 @@ mod tests {
             },
             SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithOldEmailAccess,
+                current_email: f.current_email,
+                new_email: f.new_email,
             },
             SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithoutOldEmailAccess,
+                current_email: f.current_email,
+                new_email: f.new_email,
             },
             SensitiveAction::DisableBackup,
         ]
@@ -1180,6 +1472,54 @@ mod tests {
         authorize(ctx, action, Some(evidence(f, ctx, action, method))).unwrap()
     }
 
+    /// Binding thử lại exact mẫu: mật khẩu két trên máy chính.
+    fn retry_binding(f: &Fixture) -> PendingEmailChangeRetryBinding {
+        PendingEmailChangeRetryBinding {
+            account_id: f.account,
+            operation_id: f.operation,
+            current_email: f.current_email,
+            new_email: f.new_email,
+            device_id: Some(f.device),
+            method: ReauthenticationMethod::VaultPassword,
+        }
+    }
+
+    /// Ngữ cảnh đang chờ thật khớp binding mẫu.
+    fn pending_context(f: &Fixture) -> SensitiveActionContext {
+        let mut ctx = context(f, DeviceTrustState::TrustedPrimary);
+        ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        ctx
+    }
+
+    /// Bằng chứng exact khớp binding (action tự dựng của cổng).
+    fn retry_evidence(binding: PendingEmailChangeRetryBinding) -> VerifiedReauthentication {
+        VerifiedReauthentication::from_server_verification(
+            binding.account_id,
+            binding.device_id,
+            binding.operation_id,
+            binding.action(),
+            binding.method,
+            UnixSeconds::new(OBSERVED),
+            UnixSeconds::new(VALID_UNTIL),
+        )
+    }
+
+    fn authorize_retry(
+        context: SensitiveActionContext,
+        binding: PendingEmailChangeRetryBinding,
+        evidence: Option<VerifiedReauthentication>,
+    ) -> Result<SensitiveActionGrant, SensitiveActionDenial> {
+        authorize_pending_email_change_retry(
+            context,
+            binding,
+            evidence,
+            SensitiveActionPolicy {
+                max_reauthentication_window_secs: CAP,
+            },
+            UnixSeconds::new(NOW),
+        )
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Category {
         Primary,
@@ -1201,9 +1541,11 @@ mod tests {
             SensitiveAction::RevokeDevice { .. }
             | SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithOldEmailAccess,
+                ..
             } => Category::AnyTrusted,
             SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithoutOldEmailAccess,
+                ..
             } => Category::WithoutOld,
         }
     }
@@ -1327,9 +1669,11 @@ mod tests {
             let expected_obligations: &[SensitiveActionObligation] = match action {
                 SensitiveAction::ChangeEmail {
                     variant: EmailChangeVariant::WithOldEmailAccess,
+                    ..
                 } => &[SensitiveActionObligation::VerifyOldAndNewEmailOtp],
                 SensitiveAction::ChangeEmail {
                     variant: EmailChangeVariant::WithoutOldEmailAccess,
+                    ..
                 } => &[
                     SensitiveActionObligation::VerifyNewEmailOtp,
                     SensitiveActionObligation::EmailChangeSafetyWait,
@@ -1345,6 +1689,8 @@ mod tests {
         let f = fixture();
         let action = SensitiveAction::ChangeEmail {
             variant: EmailChangeVariant::WithoutOldEmailAccess,
+            current_email: f.current_email,
+            new_email: f.new_email,
         };
         // Máy lạ không thiết bị đăng ký, phiên chỉ-OTP hoặc chỉ-passkey,
         // bằng chứng khóa khôi phục gắn None: cả hai đều qua cổng (phiên
@@ -1392,6 +1738,71 @@ mod tests {
             .err(),
             Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
         );
+    }
+
+    #[test]
+    fn change_email_grant_binds_current_and_new_email_identity() {
+        let f = fixture();
+        // Gắn kết đích FR-02b: bằng chứng xác thực lại cho một cặp danh
+        // tính email hiện tại/đích không trình được cho cặp khác, ở cả
+        // hai biến thể; grant mang đúng cặp đã gắn. Bảng yêu cầu/nghĩa
+        // vụ không đổi theo cặp danh tính.
+        for variant in [
+            EmailChangeVariant::WithOldEmailAccess,
+            EmailChangeVariant::WithoutOldEmailAccess,
+        ] {
+            let ctx = context(&f, DeviceTrustState::TrustedPrimary);
+            let action = SensitiveAction::ChangeEmail {
+                variant,
+                current_email: f.current_email,
+                new_email: f.new_email,
+            };
+            let grant = authorize(
+                ctx,
+                action,
+                Some(evidence(
+                    &f,
+                    ctx,
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .unwrap();
+            assert_eq!(grant.action(), action);
+            for transplanted in [
+                SensitiveAction::ChangeEmail {
+                    variant,
+                    current_email: f.other_email,
+                    new_email: f.new_email,
+                },
+                SensitiveAction::ChangeEmail {
+                    variant,
+                    current_email: f.current_email,
+                    new_email: f.other_email,
+                },
+                SensitiveAction::ChangeEmail {
+                    variant,
+                    current_email: f.new_email,
+                    new_email: f.current_email,
+                },
+            ] {
+                assert_eq!(
+                    authorize(
+                        ctx,
+                        transplanted,
+                        Some(evidence(
+                            &f,
+                            ctx,
+                            action,
+                            ReauthenticationMethod::VaultPassword,
+                        )),
+                    )
+                    .err(),
+                    Some(SensitiveActionDenial::EvidenceMismatch),
+                    "variant {variant:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1470,6 +1881,8 @@ mod tests {
             ctx.session_authentication = SessionAuthentication::Unknown;
             let action = SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithoutOldEmailAccess,
+                current_email: f.current_email,
+                new_email: f.new_email,
             };
             assert_eq!(
                 authorize(
@@ -1880,17 +2293,25 @@ mod tests {
             (
                 SensitiveAction::ChangeEmail {
                     variant: EmailChangeVariant::WithOldEmailAccess,
+                    current_email: f.current_email,
+                    new_email: f.new_email,
                 },
                 SensitiveAction::ChangeEmail {
                     variant: EmailChangeVariant::WithoutOldEmailAccess,
+                    current_email: f.current_email,
+                    new_email: f.new_email,
                 },
             ),
             (
                 SensitiveAction::ChangeEmail {
                     variant: EmailChangeVariant::WithoutOldEmailAccess,
+                    current_email: f.current_email,
+                    new_email: f.new_email,
                 },
                 SensitiveAction::ChangeEmail {
                     variant: EmailChangeVariant::WithOldEmailAccess,
+                    current_email: f.current_email,
+                    new_email: f.new_email,
                 },
             ),
             (
@@ -1932,6 +2353,8 @@ mod tests {
         // Bằng chứng gắn thiết bị trong khi ngữ cảnh máy lạ không thiết bị.
         let email = SensitiveAction::ChangeEmail {
             variant: EmailChangeVariant::WithoutOldEmailAccess,
+            current_email: f.current_email,
+            new_email: f.new_email,
         };
         let mut stranger = context(&f, DeviceTrustState::Untrusted);
         stranger.device_id = None;
@@ -2219,6 +2642,8 @@ mod tests {
             (
                 SensitiveAction::ChangeEmail {
                     variant: EmailChangeVariant::WithOldEmailAccess,
+                    current_email: f.current_email,
+                    new_email: f.new_email,
                 },
                 SensitiveOperationKind::DeleteSpace,
                 f.space,
@@ -2597,7 +3022,8 @@ mod tests {
                 if matches!(
                     action,
                     SensitiveAction::ChangeEmail {
-                        variant: EmailChangeVariant::WithoutOldEmailAccess
+                        variant: EmailChangeVariant::WithoutOldEmailAccess,
+                        ..
                     }
                 ) {
                     assert!(recovery.is_ok());
@@ -2713,9 +3139,13 @@ mod tests {
             (
                 SensitiveAction::ChangeEmail {
                     variant: EmailChangeVariant::WithoutOldEmailAccess,
+                    current_email: f.current_email,
+                    new_email: f.new_email,
                 },
                 SensitiveAction::ChangeEmail {
                     variant: EmailChangeVariant::WithOldEmailAccess,
+                    current_email: f.current_email,
+                    new_email: f.new_email,
                 },
             ),
             (
@@ -2797,6 +3227,8 @@ mod tests {
         let f = fixture();
         let email = SensitiveAction::ChangeEmail {
             variant: EmailChangeVariant::WithoutOldEmailAccess,
+            current_email: f.current_email,
+            new_email: f.new_email,
         };
         let contradictions: Vec<(DeviceTrustState, SessionAuthentication, Option<DeviceId>)> = vec![
             (
@@ -2904,6 +3336,8 @@ mod tests {
             },
             SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithOldEmailAccess,
+                current_email: f.current_email,
+                new_email: f.new_email,
             },
         ] {
             assert!(
@@ -2922,6 +3356,8 @@ mod tests {
         }
         let email = SensitiveAction::ChangeEmail {
             variant: EmailChangeVariant::WithoutOldEmailAccess,
+            current_email: f.current_email,
+            new_email: f.new_email,
         };
         for trust in [
             DeviceTrustState::TrustedPrimary,
@@ -3016,9 +3452,13 @@ mod tests {
             },
             SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithOldEmailAccess,
+                current_email: f.current_email,
+                new_email: f.new_email,
             },
             SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithoutOldEmailAccess,
+                current_email: f.current_email,
+                new_email: f.new_email,
             },
         ];
         for trust in [
@@ -3100,6 +3540,8 @@ mod tests {
             },
             SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithOldEmailAccess,
+                current_email: f.current_email,
+                new_email: f.new_email,
             },
             SensitiveAction::DisableBackup,
         ] {
@@ -3274,6 +3716,594 @@ mod tests {
             for id in &ids {
                 assert!(!denial.to_string().contains(id.as_str()));
             }
+        }
+    }
+    #[test]
+    fn pending_retry_grant_flag_obligations_and_normal_flag_false() {
+        let f = fixture();
+        let binding = retry_binding(&f);
+        // Binding Copy/Eq, Debug che định danh.
+        let copied = binding;
+        assert_eq!(copied, binding);
+        let rendered = format!("{binding:?}");
+        assert_eq!(rendered, "PendingEmailChangeRetryBinding(..)");
+        for id in [f.account.to_string(), f.operation.to_string()] {
+            assert!(!rendered.contains(id.as_str()));
+        }
+        // Exact retry: grant cờ true, nghĩa vụ exact, gắn kết nguyên.
+        let grant =
+            authorize_retry(pending_context(&f), binding, Some(retry_evidence(binding))).unwrap();
+        assert!(grant.is_pending_email_change_retry());
+        assert_eq!(grant.account_id(), f.account);
+        assert_eq!(grant.device_id(), Some(f.device));
+        assert_eq!(grant.operation_id(), f.operation);
+        assert_eq!(grant.action(), binding.action());
+        assert_eq!(grant.method(), ReauthenticationMethod::VaultPassword);
+        assert_eq!(
+            grant.obligations(),
+            &[
+                SensitiveActionObligation::VerifyNewEmailOtp,
+                SensitiveActionObligation::EmailChangeSafetyWait,
+            ]
+        );
+        // Cờ thử lại không mở chuyển đổi biên nhận lifecycle/item.
+        let grant =
+            authorize_retry(pending_context(&f), binding, Some(retry_evidence(binding))).unwrap();
+        assert_eq!(
+            grant
+                .into_lifecycle_evidence(
+                    SensitiveOperationKind::DeleteSpace,
+                    f.space,
+                    UnixSeconds::new(NOW),
+                )
+                .err(),
+            Some(SensitiveActionDenial::GrantConversionNotAllowed)
+        );
+        let grant =
+            authorize_retry(pending_context(&f), binding, Some(retry_evidence(binding))).unwrap();
+        assert_eq!(
+            grant
+                .into_item_evidence(
+                    ItemSensitiveKind::DeleteItem,
+                    f.space,
+                    f.item,
+                    UnixSeconds::new(NOW),
+                )
+                .err(),
+            Some(SensitiveActionDenial::GrantConversionNotAllowed)
+        );
+        // Đường thường luôn cờ false, kể cả hai biến thể đổi email.
+        for action in actions(&f) {
+            let grant = grant_for(
+                &f,
+                DeviceTrustState::TrustedPrimary,
+                action,
+                ReauthenticationMethod::VaultPassword,
+            );
+            assert!(!grant.is_pending_email_change_retry(), "{action:?}");
+        }
+        // Đường thường khi đang chờ chặn cả thử lại exact: không cờ
+        // caller nào miễn hạn chế, phải đi đường thử lại riêng.
+        assert_eq!(
+            authorize(
+                pending_context(&f),
+                binding.action(),
+                Some(retry_evidence(binding)),
+            )
+            .err(),
+            Some(SensitiveActionDenial::AccountRestricted)
+        );
+        // Khóa khôi phục máy lạ device None qua đường thử lại.
+        let stranger_binding = PendingEmailChangeRetryBinding {
+            device_id: None,
+            method: ReauthenticationMethod::RecoveryKey,
+            ..binding
+        };
+        let mut stranger = context(&f, DeviceTrustState::Untrusted);
+        stranger.device_id = None;
+        stranger.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        let grant = authorize_retry(
+            stranger,
+            stranger_binding,
+            Some(retry_evidence(stranger_binding)),
+        )
+        .unwrap();
+        assert!(grant.is_pending_email_change_retry());
+        assert_eq!(grant.device_id(), None);
+        assert_eq!(grant.method(), ReauthenticationMethod::RecoveryKey);
+        // Mật khẩu két thiết bị phụ tin cậy và khóa khôi phục thiết bị
+        // tin cậy cũng qua.
+        let mut secondary = pending_context(&f);
+        secondary.device_trust = DeviceTrustState::TrustedSecondary;
+        assert!(authorize_retry(secondary, binding, Some(retry_evidence(binding))).is_ok());
+        let recovery_binding = PendingEmailChangeRetryBinding {
+            method: ReauthenticationMethod::RecoveryKey,
+            ..binding
+        };
+        assert!(
+            authorize_retry(
+                pending_context(&f),
+                recovery_binding,
+                Some(retry_evidence(recovery_binding)),
+            )
+            .is_ok()
+        );
+        // Bị từ chối không tiêu hao định danh: bằng chứng cháy, thử
+        // lại bằng bằng chứng tươi cùng binding/UUID qua được.
+        let bad = VerifiedReauthentication::from_server_verification(
+            f.other_account,
+            binding.device_id,
+            binding.operation_id,
+            binding.action(),
+            binding.method,
+            UnixSeconds::new(OBSERVED),
+            UnixSeconds::new(VALID_UNTIL),
+        );
+        assert_eq!(
+            authorize_retry(pending_context(&f), binding, Some(bad)).err(),
+            Some(SensitiveActionDenial::EvidenceMismatch)
+        );
+        assert!(
+            authorize_retry(pending_context(&f), binding, Some(retry_evidence(binding)),).is_ok()
+        );
+    }
+
+    #[test]
+    fn pending_retry_check_order_locked_every_axis() {
+        let f = fixture();
+        let binding = retry_binding(&f);
+        let action = binding.action();
+        let ev = |account: AccountId,
+                  device: Option<DeviceId>,
+                  operation: SensitiveOperationId,
+                  ev_action: SensitiveAction,
+                  method: ReauthenticationMethod,
+                  observed: i64,
+                  valid: i64| {
+            VerifiedReauthentication::from_server_verification(
+                account,
+                device,
+                operation,
+                ev_action,
+                method,
+                UnixSeconds::new(observed),
+                UnixSeconds::new(valid),
+            )
+        };
+        let exact = || retry_evidence(binding);
+        // 1. Chính sách trước tài khoản/hạn chế/thiếu bằng chứng.
+        let mut ctx = pending_context(&f);
+        ctx.account_state = AccountState::Inactive;
+        ctx.restriction = AccountRestriction::None;
+        assert_eq!(
+            authorize_pending_email_change_retry(
+                ctx,
+                binding,
+                None,
+                SensitiveActionPolicy {
+                    max_reauthentication_window_secs: 0,
+                },
+                UnixSeconds::new(NOW),
+            )
+            .err(),
+            Some(SensitiveActionDenial::InvalidPolicy)
+        );
+        // 2. Tài khoản trước hạn chế.
+        ctx.restriction = AccountRestriction::Unknown;
+        assert_eq!(
+            authorize_retry(ctx, binding, None).err(),
+            Some(SensitiveActionDenial::AccountNotActive)
+        );
+        ctx.account_state = AccountState::Unknown;
+        ctx.restriction = AccountRestriction::None;
+        assert_eq!(
+            authorize_retry(ctx, binding, None).err(),
+            Some(SensitiveActionDenial::AccountStateUnknown)
+        );
+        // 3. Hạn chế exact trước thiết bị/phương thức: None/Unknown
+        // không dùng được đường thử lại kể cả thiết bị thu hồi.
+        for (restriction, denial) in [
+            (
+                AccountRestriction::None,
+                SensitiveActionDenial::AccountRestricted,
+            ),
+            (
+                AccountRestriction::Unknown,
+                SensitiveActionDenial::RestrictionUnknown,
+            ),
+        ] {
+            let mut ctx = pending_context(&f);
+            ctx.restriction = restriction;
+            ctx.device_trust = DeviceTrustState::Revoked;
+            assert_eq!(
+                authorize_retry(ctx, binding, None).err(),
+                Some(denial),
+                "{restriction:?}"
+            );
+        }
+        // 4. Thiết bị/phiên như đường thường, trước thiếu bằng chứng.
+        for (mutate, denial) in [
+            (
+                DeviceTrustState::Revoked,
+                SensitiveActionDenial::DeviceRevoked,
+            ),
+            (
+                DeviceTrustState::Unknown,
+                SensitiveActionDenial::DeviceTrustUnknown,
+            ),
+        ] {
+            let mut ctx = pending_context(&f);
+            ctx.device_trust = mutate;
+            assert_eq!(authorize_retry(ctx, binding, None).err(), Some(denial));
+        }
+        let mut ctx = pending_context(&f);
+        ctx.session_authentication = SessionAuthentication::Unknown;
+        assert_eq!(
+            authorize_retry(ctx, binding, None).err(),
+            Some(SensitiveActionDenial::SessionUnknown)
+        );
+        let mut ctx = pending_context(&f);
+        ctx.session_authentication = SessionAuthentication::OtpOnly;
+        assert_eq!(
+            authorize_retry(ctx, binding, None).err(),
+            Some(SensitiveActionDenial::ContextInconsistent)
+        );
+        let mut ctx = context(&f, DeviceTrustState::Untrusted);
+        ctx.session_authentication = SessionAuthentication::TrustedDevice;
+        ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        assert_eq!(
+            authorize_retry(ctx, binding, None).err(),
+            Some(SensitiveActionDenial::ContextInconsistent)
+        );
+        let mut ctx = pending_context(&f);
+        ctx.device_id = None;
+        assert_eq!(
+            authorize_retry(ctx, binding, None).err(),
+            Some(SensitiveActionDenial::ContextInconsistent)
+        );
+        // 5. Thiếu bằng chứng trước phương thức của binding.
+        let biometric_binding = PendingEmailChangeRetryBinding {
+            method: ReauthenticationMethod::BiometricCurrentSet,
+            ..binding
+        };
+        assert_eq!(
+            authorize_retry(pending_context(&f), biometric_binding, None).err(),
+            Some(SensitiveActionDenial::ReauthenticationRequired)
+        );
+        // Phương thức trước gắn kết: sinh trắc học kể cả bằng chứng
+        // tráo tài khoản; Unknown riêng; mật khẩu két máy lạ bị chặn.
+        assert_eq!(
+            authorize_retry(
+                pending_context(&f),
+                biometric_binding,
+                Some(ev(
+                    f.other_account,
+                    binding.device_id,
+                    binding.operation_id,
+                    action,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                    OBSERVED,
+                    VALID_UNTIL,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+        );
+        let unknown_binding = PendingEmailChangeRetryBinding {
+            method: ReauthenticationMethod::Unknown,
+            ..binding
+        };
+        assert_eq!(
+            authorize_retry(
+                pending_context(&f),
+                unknown_binding,
+                Some(retry_evidence(unknown_binding)),
+            )
+            .err(),
+            Some(SensitiveActionDenial::ReauthenticationMethodUnknown)
+        );
+        let stranger_binding = PendingEmailChangeRetryBinding {
+            device_id: None,
+            ..binding
+        };
+        let mut stranger = context(&f, DeviceTrustState::Untrusted);
+        stranger.device_id = None;
+        stranger.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        assert_eq!(
+            authorize_retry(
+                stranger,
+                stranger_binding,
+                Some(retry_evidence(stranger_binding)),
+            )
+            .err(),
+            Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+        );
+        // 6. Gắn kết exact mọi trục, trước cửa sổ.
+        let mut other_account_ctx = pending_context(&f);
+        other_account_ctx.account_id = f.other_account;
+        let mut other_device_ctx = pending_context(&f);
+        other_device_ctx.device_id = Some(f.other_device);
+        other_device_ctx.device_trust = DeviceTrustState::TrustedSecondary;
+        let mismatch_cases: Vec<(
+            SensitiveActionContext,
+            PendingEmailChangeRetryBinding,
+            VerifiedReauthentication,
+        )> = vec![
+            // Ngữ cảnh tài khoản khác binding/bằng chứng.
+            (other_account_ctx, binding, exact()),
+            // Bằng chứng tài khoản khác.
+            (
+                pending_context(&f),
+                binding,
+                ev(
+                    f.other_account,
+                    binding.device_id,
+                    binding.operation_id,
+                    action,
+                    binding.method,
+                    OBSERVED,
+                    VALID_UNTIL,
+                ),
+            ),
+            // Ngữ cảnh thiết bị khác binding/bằng chứng.
+            (other_device_ctx, binding, exact()),
+            // Thiết bị nhất quán ngữ cảnh+bằng chứng nhưng khác binding.
+            (
+                other_device_ctx,
+                binding,
+                ev(
+                    f.account,
+                    Some(f.other_device),
+                    binding.operation_id,
+                    action,
+                    binding.method,
+                    OBSERVED,
+                    VALID_UNTIL,
+                ),
+            ),
+            // Bằng chứng thiết bị khác / None.
+            (
+                pending_context(&f),
+                binding,
+                ev(
+                    f.account,
+                    Some(f.other_device),
+                    binding.operation_id,
+                    action,
+                    binding.method,
+                    OBSERVED,
+                    VALID_UNTIL,
+                ),
+            ),
+            (
+                pending_context(&f),
+                binding,
+                ev(
+                    f.account,
+                    None,
+                    binding.operation_id,
+                    action,
+                    binding.method,
+                    OBSERVED,
+                    VALID_UNTIL,
+                ),
+            ),
+            // UUID thao tác bằng chứng khác binding; binding khác bằng chứng.
+            (
+                pending_context(&f),
+                binding,
+                ev(
+                    f.account,
+                    binding.device_id,
+                    f.other_operation,
+                    action,
+                    binding.method,
+                    OBSERVED,
+                    VALID_UNTIL,
+                ),
+            ),
+            (
+                pending_context(&f),
+                PendingEmailChangeRetryBinding {
+                    operation_id: f.other_operation,
+                    ..binding
+                },
+                exact(),
+            ),
+            // Binding current/new khác action bằng chứng.
+            (
+                pending_context(&f),
+                PendingEmailChangeRetryBinding {
+                    current_email: f.other_email,
+                    ..binding
+                },
+                exact(),
+            ),
+            (
+                pending_context(&f),
+                PendingEmailChangeRetryBinding {
+                    new_email: f.other_email,
+                    ..binding
+                },
+                exact(),
+            ),
+            // Action bằng chứng khác current/new/biến thể.
+            (
+                pending_context(&f),
+                binding,
+                ev(
+                    f.account,
+                    binding.device_id,
+                    binding.operation_id,
+                    SensitiveAction::ChangeEmail {
+                        variant: EmailChangeVariant::WithoutOldEmailAccess,
+                        current_email: f.other_email,
+                        new_email: f.new_email,
+                    },
+                    binding.method,
+                    OBSERVED,
+                    VALID_UNTIL,
+                ),
+            ),
+            (
+                pending_context(&f),
+                binding,
+                ev(
+                    f.account,
+                    binding.device_id,
+                    binding.operation_id,
+                    SensitiveAction::ChangeEmail {
+                        variant: EmailChangeVariant::WithoutOldEmailAccess,
+                        current_email: f.current_email,
+                        new_email: f.other_email,
+                    },
+                    binding.method,
+                    OBSERVED,
+                    VALID_UNTIL,
+                ),
+            ),
+            (
+                pending_context(&f),
+                binding,
+                ev(
+                    f.account,
+                    binding.device_id,
+                    binding.operation_id,
+                    SensitiveAction::ChangeEmail {
+                        variant: EmailChangeVariant::WithOldEmailAccess,
+                        current_email: f.current_email,
+                        new_email: f.new_email,
+                    },
+                    binding.method,
+                    OBSERVED,
+                    VALID_UNTIL,
+                ),
+            ),
+            // Phương thức hợp lệ nhưng khác binding, cả hai chiều.
+            (
+                pending_context(&f),
+                PendingEmailChangeRetryBinding {
+                    method: ReauthenticationMethod::RecoveryKey,
+                    ..binding
+                },
+                exact(),
+            ),
+            (
+                pending_context(&f),
+                binding,
+                ev(
+                    f.account,
+                    binding.device_id,
+                    binding.operation_id,
+                    action,
+                    ReauthenticationMethod::RecoveryKey,
+                    OBSERVED,
+                    VALID_UNTIL,
+                ),
+            ),
+            // Lệch gắn kết thắng cửa sổ quá dài/hết hạn.
+            (
+                pending_context(&f),
+                binding,
+                ev(
+                    f.other_account,
+                    binding.device_id,
+                    binding.operation_id,
+                    action,
+                    binding.method,
+                    NOW - 1_000,
+                    NOW + 1_000,
+                ),
+            ),
+        ];
+        for (ctx, case_binding, evidence) in mismatch_cases {
+            assert_eq!(
+                authorize_retry(ctx, case_binding, Some(evidence)).err(),
+                Some(SensitiveActionDenial::EvidenceMismatch)
+            );
+        }
+        // 7. Độ dài cửa sổ checked trước cửa sổ chứa now.
+        for (observed, valid) in [(NOW - 10, NOW + CAP - 9), (NOW - 1_000, NOW - 900)] {
+            assert_eq!(
+                authorize_retry(
+                    pending_context(&f),
+                    binding,
+                    Some(ev(
+                        f.account,
+                        binding.device_id,
+                        binding.operation_id,
+                        action,
+                        binding.method,
+                        observed,
+                        valid,
+                    )),
+                )
+                .err(),
+                Some(SensitiveActionDenial::EvidenceWindowTooLong),
+                "{observed}..{valid}"
+            );
+        }
+        assert_eq!(
+            authorize_pending_email_change_retry(
+                pending_context(&f),
+                binding,
+                Some(ev(
+                    f.account,
+                    binding.device_id,
+                    binding.operation_id,
+                    action,
+                    binding.method,
+                    i64::MIN,
+                    i64::MAX,
+                )),
+                SensitiveActionPolicy {
+                    max_reauthentication_window_secs: i64::MAX,
+                },
+                UnixSeconds::new(0),
+            )
+            .err(),
+            Some(SensitiveActionDenial::EvidenceWindowTooLong)
+        );
+        // 8. Cửa sổ chứa now: tương lai/hết hạn biên bị chặn, biên
+        // trong qua.
+        for (observed, valid) in [(NOW + 1, NOW + 1 + CAP), (NOW - CAP, NOW)] {
+            assert_eq!(
+                authorize_retry(
+                    pending_context(&f),
+                    binding,
+                    Some(ev(
+                        f.account,
+                        binding.device_id,
+                        binding.operation_id,
+                        action,
+                        binding.method,
+                        observed,
+                        valid,
+                    )),
+                )
+                .err(),
+                Some(SensitiveActionDenial::EvidenceOutsideValidityWindow),
+                "{observed}..{valid}"
+            );
+        }
+        for (observed, valid) in [(NOW, NOW + CAP), (NOW - CAP + 1, NOW + 1)] {
+            assert!(
+                authorize_retry(
+                    pending_context(&f),
+                    binding,
+                    Some(ev(
+                        f.account,
+                        binding.device_id,
+                        binding.operation_id,
+                        action,
+                        binding.method,
+                        observed,
+                        valid,
+                    )),
+                )
+                .is_ok(),
+                "{observed}..{valid}"
+            );
         }
     }
 }
