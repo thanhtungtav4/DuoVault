@@ -43,6 +43,21 @@
 //! use duovault_domain::ids::WatermarkAliasId;
 //! let _id = WatermarkAliasId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::CloudConnectionOperationId;
+//! let _id = CloudConnectionOperationId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::ProviderAccountRefId;
+//! let _id = ProviderAccountRefId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::OAuthScopeBindingId;
+//! let _id = OAuthScopeBindingId::default();
+//! ```
 
 use std::fmt;
 
@@ -168,10 +183,11 @@ id_types!(
     /// trùng lặp vĩnh viễn (A-B-A) theo khóa `(account_id, operation
     /// UUID)` cùng giao dịch/CAS với hiệu ứng + audit + outbox. Cùng
     /// một tài khoản, một UUID không tái dùng giữa định danh này,
-    /// [`DeviceOperationId`], [`EmailChangeOperationId`] và
-    /// [`MembershipOperationId`] cho thao tác khác (cặp UUID trùng
-    /// nhau có chủ đích của cùng một thao tác là một mục sổ duy
-    /// nhất). Ba ngoại lệ tiêu hao, cả ba chỉ cho thử lại exact còn
+    /// [`DeviceOperationId`], [`EmailChangeOperationId`],
+    /// [`MembershipOperationId`] và [`CloudConnectionOperationId`]
+    /// cho thao tác khác (cặp UUID trùng nhau có chủ đích của cùng
+    /// một thao tác là một mục sổ duy nhất). Bốn ngoại lệ tiêu hao,
+    /// cả bốn chỉ cho thử lại exact còn
     /// là thao tác cuối + fingerprint mọi trục exact trình grant
     /// tươi cùng UUID, nhận kết cục đã ghi không tiêu hao lại/không
     /// sổ-hit xung đột/không hiệu ứng/không sửa sổ: (1) đổi email
@@ -182,7 +198,11 @@ id_types!(
     /// `RevokeDevice` tươi, nhận `AlreadyApplied`; (3) thu hồi
     /// thành viên FR-06 còn là thao tác cuối của aggregate tư cách
     /// thành viên ([`crate::membership`]), grant `RevokeMember`
-    /// tươi cùng UUID, nhận `AlreadyApplied`. Thử lại chuyển
+    /// tươi cùng UUID, nhận `AlreadyApplied`; (4) ngắt kết nối
+    /// cloud FR-11/§4.4 còn là thao tác cuối của aggregate kết nối
+    /// cloud ([`crate::cloud_connection`]), grant `DisconnectCloud`
+    /// tươi cùng UUID (UUID trùng [`CloudConnectionOperationId`]
+    /// của thao tác ngắt), nhận `AlreadyApplied`. Thử lại chuyển
     /// máy chính trực tiếp không trình grant nên không phải ngoại
     /// lệ; đăng ký thiết bị, chuyển máy chính từ bản sao lưu, hoàn
     /// tất tham gia, tự rời và rời hệ thống không dùng định danh
@@ -226,11 +246,11 @@ id_types!(
     /// viễn (A-B-A) theo khóa `(account_id, operation UUID)` và tiêu
     /// hao lần đầu nguyên tử cùng giao dịch với hiệu ứng, với ngoại
     /// lệ tiêu hao đổi email cho thử lại exact còn là thao tác cuối
-    /// như [`SensitiveOperationId`] (một trong ba ngoại lệ, bản đầy
+    /// như [`SensitiveOperationId`] (một trong bốn ngoại lệ, bản đầy
     /// đủ ở đó); cùng một tài khoản một UUID không tái dùng giữa
     /// định danh này, [`SensitiveOperationId`],
-    /// [`DeviceOperationId`] và [`MembershipOperationId`] cho thao
-    /// tác khác. UUID của nó
+    /// [`DeviceOperationId`], [`MembershipOperationId`] và
+    /// [`CloudConnectionOperationId`] cho thao tác khác. UUID của nó
     /// phải trùng UUID của [`SensitiveOperationId`] trên grant §4.4
     /// của thao tác khởi tạo/áp dụng tương ứng (thử lại khởi tạo grant
     /// cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
@@ -243,14 +263,15 @@ id_types!(
     /// khác fingerprint là xung đột; tầng gọi khử trùng lặp vĩnh viễn
     /// (A-B-A) theo khóa `(account_id, operation UUID)`, và cùng một
     /// tài khoản một UUID không tái dùng giữa định danh này,
-    /// [`EmailChangeOperationId`], [`MembershipOperationId`] và
-    /// [`SensitiveOperationId`] cho thao tác khác. Với thu hồi và
+    /// [`EmailChangeOperationId`], [`MembershipOperationId`],
+    /// [`SensitiveOperationId`] và [`CloudConnectionOperationId`]
+    /// cho thao tác khác. Với thu hồi và
     /// chuyển máy chính trực tiếp,
     /// UUID của nó phải trùng UUID của [`SensitiveOperationId`] trên
     /// grant §4.4 tương ứng (cùng một thao tác, một mục sổ) và tầng
     /// gọi tiêu hao định danh nhạy cảm lần đầu nguyên tử cùng giao
     /// dịch/CAS/audit/outbox; ngoại lệ tiêu hao phía sổ thiết bị
-    /// (thứ hai trong ba ngoại lệ) là thử lại thu hồi exact còn là
+    /// (thứ hai trong bốn ngoại lệ) là thử lại thu hồi exact còn là
     /// thao tác cuối trình grant tươi
     /// cùng UUID nhận `AlreadyApplied` không tiêu hao lại/không hiệu
     /// ứng. Thử lại chuyển máy chính trực tiếp chỉ trình biên nhận
@@ -277,8 +298,9 @@ id_types!(
     /// operation UUID)` cho thao tác có chủ thể và `(space_id,
     /// operation UUID)` cho rời hệ thống, và cùng một tài khoản một
     /// UUID không tái dùng giữa định danh này,
-    /// [`SensitiveOperationId`], [`DeviceOperationId`] và
-    /// [`EmailChangeOperationId`] cho thao tác khác. Với thu hồi
+    /// [`SensitiveOperationId`], [`DeviceOperationId`],
+    /// [`EmailChangeOperationId`] và [`CloudConnectionOperationId`]
+    /// cho thao tác khác. Với thu hồi
     /// thành viên, UUID của nó phải trùng UUID của
     /// [`SensitiveOperationId`] trên grant §4.4 `RevokeMember`
     /// tương ứng (cùng một thao tác, một mục sổ) và tầng gọi tiêu
@@ -301,6 +323,46 @@ id_types!(
     /// domain chỉ giữ bí danh mờ để gán/thu hồi đúng một lần. Tự nó
     /// không cấp quyền gì.
     WatermarkAliasId,
+    /// Khóa idempotency của một thao tác kết nối cloud của chủ space
+    /// FR-11 (tạo/sức khỏe broker/ngắt §4.4/kết nối lại, xem
+    /// [`crate::cloud_connection`]): thử lại ngay sau thao tác cuối
+    /// với cùng định danh + fingerprint mọi trục nhận lại kết cục đã
+    /// ghi (`AlreadyApplied`, hoặc `NoChange` nếu lần đầu là
+    /// `NoChange`), khác fingerprint là xung đột; tầng gọi khử trùng
+    /// lặp định danh vĩnh viễn (A-B-A) theo khóa `(account_id,
+    /// operation UUID)`, và cùng một tài khoản một UUID không tái
+    /// dùng giữa định danh này, [`SensitiveOperationId`],
+    /// [`DeviceOperationId`], [`EmailChangeOperationId`] và
+    /// [`MembershipOperationId`] cho thao tác khác. Với ngắt kết
+    /// nối, UUID của nó phải trùng UUID của [`SensitiveOperationId`]
+    /// trên grant §4.4 `DisconnectCloud` tương ứng (cùng một thao
+    /// tác, một mục sổ) và tầng gọi tiêu hao định danh nhạy cảm lần
+    /// đầu nguyên tử cùng giao dịch/CAS/audit/outbox; ngoại lệ tiêu
+    /// hao thứ tư là thử lại ngắt exact còn là thao tác cuối trình
+    /// grant tươi cùng UUID nhận `AlreadyApplied` không tiêu hao
+    /// lại/không hiệu ứng. Tạo/sức khỏe/kết nối lại không dùng
+    /// [`SensitiveOperationId`] (UUID của chúng vẫn chiếm khóa khử
+    /// trùng lặp). Bị từ chối không tiêu hao định danh nhưng bằng
+    /// chứng/khẳng định/grant đã trình bị cháy. Không phải bí mật và
+    /// tự nó không cấp quyền gì.
+    CloudConnectionOperationId,
+    /// Tham chiếu mờ phía server tới đúng một tài khoản provider đã
+    /// xác minh bởi broker (FR-11, xem [`crate::cloud_connection`]):
+    /// định danh bản ghi do server sinh bằng CSPRNG, gắn bất biến
+    /// với một kết nối cloud. Domain chỉ giữ định danh này, **không**
+    /// giữ email/tên tài khoản provider, token, mã OAuth hay đường
+    /// dẫn provider; kết nối lại bằng tài khoản provider khác là
+    /// tham chiếu khác và bị aggregate từ chối. Không tái dùng cho
+    /// tài khoản provider khác; tự nó không cấp quyền gì.
+    ProviderAccountRefId,
+    /// Gắn kết mờ phía server của đúng tập phạm vi OAuth đã cấp cho
+    /// một kết nối cloud (FR-11, xem [`crate::cloud_connection`]):
+    /// định danh bản ghi do server sinh, gắn bất biến với kết nối;
+    /// domain không giữ tên/chuỗi phạm vi OAuth hay token. Kết nối
+    /// lại với phạm vi khác (kể cả rộng hơn/tương đương, chờ G1) là
+    /// gắn kết khác và bị aggregate từ chối toàn bộ. Không tái dùng
+    /// cho tập phạm vi khác; tự nó không cấp quyền gì.
+    OAuthScopeBindingId,
 );
 
 #[cfg(test)]
@@ -358,7 +420,10 @@ mod tests {
             DeviceOperationId,
             VaultSnapshotId,
             MembershipOperationId,
-            WatermarkAliasId
+            WatermarkAliasId,
+            CloudConnectionOperationId,
+            ProviderAccountRefId,
+            OAuthScopeBindingId
         );
     }
 

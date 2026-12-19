@@ -140,17 +140,19 @@
 //! trước khi mint bằng chứng). Cùng một tài khoản, một UUID không
 //! tái dùng giữa [`DeviceOperationId`],
 //! [`crate::ids::EmailChangeOperationId`],
-//! [`crate::ids::MembershipOperationId`] và
+//! [`crate::ids::MembershipOperationId`],
+//! [`crate::ids::CloudConnectionOperationId`] và
 //! [`SensitiveOperationId`] cho thao tác khác: cặp UUID trùng nhau
 //! có chủ đích của **cùng một** thao tác (thu hồi/chuyển trực tiếp
-//! ở đây, khởi tạo/áp dụng đổi email, thu hồi thành viên) là một
-//! mục sổ duy nhất, còn
+//! ở đây, khởi tạo/áp dụng đổi email, thu hồi thành viên, ngắt kết
+//! nối cloud) là một mục sổ duy nhất, còn
 //! mọi tái dùng xuyên loại khác bị chặn như xung đột trước khi mint
 //! bằng chứng. Với thu hồi/chuyển trực tiếp, tầng gọi tiêu hao
 //! [`SensitiveOperationId`] lần đầu nguyên tử cùng giao dịch/CAS với
 //! bản ghi + audit + outbox hiệu ứng. Ngoại lệ tiêu hao thứ hai
-//! (ngoài ngoại lệ đổi email và ngoại lệ thứ ba thu hồi thành
-//! viên, bản đầy đủ ở [`crate::sensitive_action`]) là thử lại thu
+//! (ngoài ngoại lệ đổi email, ngoại lệ thứ ba thu hồi thành viên
+//! và ngoại lệ thứ tư ngắt kết nối cloud, bản đầy đủ ở
+//! [`crate::sensitive_action`]) là thử lại thu
 //! hồi exact còn là
 //! thao tác cuối, fingerprint exact, trình grant tươi cùng UUID:
 //! nhận `AlreadyApplied`, không tiêu hao lại, không hiệu ứng mới,

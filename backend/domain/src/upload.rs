@@ -154,7 +154,13 @@
 //! # Bất biến phía tầng gọi
 //!
 //! Xem thêm bất biến chung ở doc crate. Riêng upload: thẩm quyền, ảnh
-//! chụp quota, đích lưu trữ và mọi bằng chứng suy từ CSDL/server; kiểm
+//! chụp quota, đích lưu trữ và mọi bằng chứng suy từ CSDL/server; sẵn
+//! sàng đích suy từ aggregate kết nối cloud của chủ
+//! ([`crate::cloud_connection::AccountCloudConnection::destination_serving_state`]:
+//! chỉ `Usable`/`UsableDegraded` khi cặp đích khớp chủ, suy giảm vẫn
+//! phục vụ, mất ủy quyền/đã ngắt là `LockedCloud`) trong cùng giao
+//! dịch đặt chỗ/commit, không boolean tự khai và không suy từ trạng
+//! thái request; kiểm
 //! tra + đặt chỗ/commit/dọn dẹp cùng một giao dịch/CAS `generation` của
 //! upload + vòng đời + sổ quota theo `item_id`, và hàng chỉ mục đặt
 //! chỗ/sổ quota đó là nguồn độc lập của [`ExpectedUploadBinding`]

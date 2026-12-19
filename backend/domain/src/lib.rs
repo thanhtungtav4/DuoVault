@@ -183,8 +183,8 @@
 //!   chống A-B-A theo khóa `(account_id, operation UUID)` cùng giao
 //!   dịch/CAS với hiệu ứng + audit + outbox; cùng một tài khoản, một
 //!   UUID không tái dùng giữa định danh nhạy cảm/thiết bị/đổi
-//!   email/tư cách thành viên cho thao tác khác. Ba ngoại lệ tiêu
-//!   hao, cả ba chỉ cho thử
+//!   email/tư cách thành viên/kết nối cloud cho thao tác khác. Bốn
+//!   ngoại lệ tiêu hao, cả bốn chỉ cho thử
 //!   lại exact còn là thao tác cuối + fingerprint mọi trục trình
 //!   grant tươi cùng UUID nhận kết cục đã ghi không tiêu hao lại/
 //!   không sổ-hit xung đột/không hiệu ứng/không sửa sổ: (1) đổi
@@ -197,14 +197,18 @@
 //!   cuối của sổ thiết bị, grant `RevokeDevice` tươi, nhận
 //!   `AlreadyApplied`; (3) thu hồi thành viên FR-06 còn là thao tác
 //!   cuối của aggregate tư cách thành viên, grant `RevokeMember`
-//!   tươi, nhận `AlreadyApplied` không xoay epoch lần hai. Thử lại
+//!   tươi, nhận `AlreadyApplied` không xoay epoch lần hai; (4) ngắt
+//!   kết nối cloud FR-11 còn là thao tác cuối của aggregate kết nối
+//!   cloud, grant `DisconnectCloud` tươi cùng UUID với
+//!   [`ids::CloudConnectionOperationId`], nhận `AlreadyApplied`.
+//!   Thử lại
 //!   chuyển máy chính trực tiếp không trình grant nên không phải
 //!   ngoại lệ; đăng ký thiết bị, chuyển máy chính từ bản sao lưu,
 //!   hoàn tất tham gia, tự rời và rời hệ thống không dùng
 //!   `SensitiveOperationId`. Khác trục là xung đột, A-B-A bị sổ chặn
 //!   trước khi mint. Đường thường vẫn chặn mọi `ChangeEmail` khi đang
 //!   chờ kể cả thử lại exact, không cờ caller nào miễn hạn chế. Thử
-//!   lại đúng thao tác/đích/tham số ngoài ba ngoại lệ trên chỉ sau
+//!   lại đúng thao tác/đích/tham số ngoài bốn ngoại lệ trên chỉ sau
 //!   kiểm quyền hiện tại + bằng chứng tươi; bị từ chối không tiêu
 //!   hao định danh/không đổi sổ nhưng bằng chứng/grant đã trình bị
 //!   cháy không
@@ -260,7 +264,7 @@
 //!   viễn (A-B-A) theo khóa `(account_id, operation UUID)` và tiêu
 //!   hao `SensitiveOperationId` lần đầu nguyên tử cùng giao dịch đó,
 //!   với ngoại lệ tiêu hao đổi email cho thử lại exact còn là thao
-//!   tác cuối như bullet §4.4 trên (một trong ba ngoại lệ; khởi tạo
+//!   tác cuối như bullet §4.4 trên (một trong bốn ngoại lệ; khởi tạo
 //!   grant cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
 //!   `false`; lệch cờ `GrantMismatch`). Khả dụng đích suy theo vai giữ
 //!   đích (trống hoặc chính mình giữ đúng vai là `Available`, cấm ánh
@@ -376,7 +380,8 @@
 //!   kèm bằng chứng tươi; tầng gọi khử trùng lặp vĩnh viễn (A-B-A)
 //!   theo khóa `(account_id, operation UUID)`, cùng một tài khoản
 //!   một UUID không tái dùng giữa định danh thiết bị/đổi email/tư
-//!   cách thành viên/nhạy cảm cho thao tác khác, tiêu hao
+//!   cách thành viên/kết nối cloud/nhạy cảm cho thao tác khác, tiêu
+//!   hao
 //!   `SensitiveOperationId` lần đầu nguyên tử cùng giao
 //!   dịch/CAS/audit/outbox với ngoại lệ tiêu
 //!   hao thứ hai cho thử lại thu hồi exact còn là thao tác cuối
@@ -474,6 +479,79 @@
 //!   (TTL chờ xác nhận, trần cửa sổ, thiết bị phụ thu hồi, đóng tài
 //!   khoản rút tệp khi chỉ có thiết bị phụ/không máy chính, ghi nhận
 //!   rời sau `Deleted`, người nhận thông báo, độ trễ B-S2).
+//! - **Kết nối cloud của chủ space FR-11/FR-12**
+//!   ([`cloud_connection::AccountCloudConnection`], AC-38/51/57 chính;
+//!   AC-36/54/55 biên không tuyên bố đạt): cặp bất biến
+//!   (`CloudConnectionId` đích grant, `StorageConnectionId` đích
+//!   upload) + chủ/provider/`ProviderAccountRefId`/
+//!   `OAuthScopeBindingId` không ghép lại đối tác khác; trạng thái đóng
+//!   `Connected`/`Degraded` (vẫn phục vụ)/`AuthorizationLost`/
+//!   `DisconnectedByOwner`, truy vấn phục vụ
+//!   `Usable`/`UsableDegraded`/`LockedCloud` không biến thể không rõ.
+//!   Tạo/kết nối lại chỉ khẳng định broker đã xong OAuth + lưu token
+//!   phía broker gắn exact mọi trục bất biến, chủ `Active` + thiết bị
+//!   chính tin cậy qua
+//!   [`device_registry::AccountDeviceRegistry::trust_state`] (nguồn duy
+//!   nhất, phiên chỉ-OTP không thành thiết bị chính), provider đóng
+//!   GoogleDrive/OneDrive; sức khỏe broker là đường hệ thống nội bộ cấm
+//!   endpoint người dùng, kết luận đóng, `Unknown` fail-closed không
+//!   đổi trạng thái, `Healthy`/`RefreshFailing` không hồi sinh mất ủy
+//!   quyền/đã ngắt, cùng kết luận `NoChange` có ghi bản ghi không hiệu
+//!   ứng/thông báo lại; ngắt chỉ qua grant §4.4 `DisconnectCloud` exact
+//!   kết nối + thiết bị chính + mật khẩu két/sinh trắc + nghĩa vụ rỗng
+//!   kèm cờ thử lại đổi email `false`, UUID trùng thao tác, trần cửa sổ
+//!   grant là trần nhỏ hơn với
+//!   [`sensitive_action::SensitiveActionPolicy`]. Hiệu ứng đóng thứ tự
+//!   cố định đúng một lần (suy giảm thông báo một lần/đợt, khôi phục
+//!   qua sức khỏe không thông báo, mất ủy quyền/ngắt khóa space + hủy
+//!   refresh token phía broker + thông báo, kết nối lại mở khóa +
+//!   thông báo); phi-hiệu-ứng tường minh không xóa đối tượng cloud/
+//!   không đụng sao lưu két FR-13/không hủy lời mời/thiết bị/passkey/
+//!   gói. Mọi giá trị thẩm quyền từ CSDL/server cùng giao dịch, không
+//!   từ request/đồng hồ khách; CAS `generation` + audit + outbox +
+//!   khóa/mở khóa qua vòng đời + nghĩa vụ broker một giao dịch, chỉ
+//!   liệt kê trong giao dịch space còn gắn cặp đích và ở pha khóa
+//!   được (`Deleted`/`DeletePendingProvider` không liệt kê, đã chặn
+//!   quyền sẵn; hủy refresh token có thể làm tác vụ xóa provider
+//!   đang chờ mất ủy quyền nên phải giữ tác vụ chờ, không tuyên bố
+//!   `Deleted`/bỏ nghĩa vụ), một space trong danh sách lỗi hủy toàn
+//!   bộ; kết nối lại từ `Degraded` phát `UnlockSpacesUsingConnection`
+//!   nhưng không gỡ mù bool khóa gộp cloud/quota/chính sách, chỉ mint
+//!   bằng chứng `Restored`/gỡ khi không còn lý do quota/chính sách
+//!   khác; audit/thông báo từng space do vòng đời không trùng,
+//!   người nhận chốt lúc sự kiện, khử trùng lặp thông báo chủ theo (kết
+//!   nối, thao tác, loại); CSDL duy nhất cặp đích 1-1 vĩnh viễn + một
+//!   kết nối hiệu lực mỗi (tài khoản, provider, tham chiếu), định danh
+//!   CSPRNG server không nhận từ request/không tái dùng sau ngắt; chỉ
+//!   mint khẳng định sau broker xác minh thật (rủi ro tồn dư trong doc
+//!   [`cloud_connection`]), broker vẫn tự kiểm ủy quyền từng thao tác
+//!   G1; upload/tạo space/chuyển chủ suy sẵn sàng đích từ
+//!   `Usable`|`UsableDegraded` + cặp đích khớp chủ, không boolean tự
+//!   khai; rate-limit endpoint, sức khỏe chỉ nộp khi phân loại đổi.
+//!   Thử lại exact thao tác cuối + fingerprint mọi trục nhận kết cục đã
+//!   ghi chỉ sau ảnh chụp hiện tại + bằng chứng/grant tươi, khác trục
+//!   xung đột, tầng gọi khử trùng lặp vĩnh viễn A-B-A
+//!   `(account_id, UUID)` và không tái dùng UUID giữa các không gian
+//!   định danh thao tác cùng tài khoản; ngoại lệ tiêu hao thứ tư cho
+//!   thử lại ngắt exact grant tươi cùng UUID không tiêu hao lại
+//!   `SensitiveOperationId`/không hiệu ứng; từ chối không tiêu hao
+//!   định danh nhưng bằng chứng đã trình bị cháy. Aggregate/bản ghi/
+//!   khẳng định/bằng chứng/hiệu ứng/kết cục/fingerprint không
+//!   `Clone`/`Copy`/`Default`/`Serialize`, dựng lại đối chiếu hàng rào
+//!   kỳ vọng độc lập từ hàng kết nối + sổ broker (`generation` kết
+//!   quả của fingerprint thao tác cuối phải bằng exact `generation`
+//!   bản ghi, sàn `generation` theo số lần ghi tối thiểu không lách
+//!   được bằng cách nâng `generation` bản ghi), `Debug` che, ra
+//!   ngoài chỉ
+//!   `public_code` generic. Điểm chờ Smith đóng fail-closed trong doc
+//!   [`cloud_connection`] (iCloud O13/S3, cloud ứng dụng O11/O12 + trả
+//!   phí, phạm vi kết nối lại rộng hơn/tương đương G1, ngưỡng/phân
+//!   loại suy giảm broker/S1-S2 không đếm lỗi/không tự khóa theo thời
+//!   gian, thiết bị phụ tạo/kết nối lại, chờ đổi email mất email cũ
+//!   chặn tạo/kết nối lại còn ngắt theo §4.4, người nhận/nội dung
+//!   thông báo, đóng tài khoản/token giữ riêng/`CloudDeletionTask`
+//!   7/30 ngày chờ vòng đời, thu hồi access token proxy G1/G2, giá
+//!   trị/chặn trên trần cửa sổ).
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -484,6 +562,7 @@
 //!   thống nhất.
 #![forbid(unsafe_code)]
 
+pub mod cloud_connection;
 pub mod device_registry;
 pub mod email_change;
 pub mod ids;

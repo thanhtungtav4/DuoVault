@@ -193,10 +193,11 @@
 //!   outbox, theo khóa khử trùng lặp `(account_id, operation UUID)`:
 //!   cùng một tài khoản, một UUID không tái dùng giữa
 //!   [`SensitiveOperationId`], [`crate::ids::DeviceOperationId`],
-//!   [`crate::ids::EmailChangeOperationId`] và
-//!   [`crate::ids::MembershipOperationId`] cho thao tác khác (cặp
-//!   UUID trùng nhau có chủ đích của cùng một thao tác là một mục
-//!   sổ duy nhất). **Ba ngoại lệ tiêu hao**, cả ba chỉ cho thử
+//!   [`crate::ids::EmailChangeOperationId`],
+//!   [`crate::ids::MembershipOperationId`] và
+//!   [`crate::ids::CloudConnectionOperationId`] cho thao tác khác
+//!   (cặp UUID trùng nhau có chủ đích của cùng một thao tác là một
+//!   mục sổ duy nhất). **Bốn ngoại lệ tiêu hao**, cả bốn chỉ cho thử
 //!   lại exact còn là thao tác cuối đã ghi, fingerprint mọi trục
 //!   exact, trình grant tươi cùng UUID, chỉ nhận kết cục đã ghi:
 //!   không tiêu hao lại, sổ khử trùng lặp không coi lượt exact này
@@ -211,18 +212,24 @@
 //!   hồi thành viên FR-06 ([`crate::membership`]): thử lại thu hồi
 //!   exact còn là thao tác cuối của aggregate tư cách thành viên
 //!   trình grant `RevokeMember` tươi cùng UUID nhận
-//!   `AlreadyApplied`, không xoay epoch lần hai. Thử lại chuyển
-//!   máy chính trực tiếp không trình grant (chỉ biên nhận
-//!   `ExactRetry` tươi) nên không phải ngoại lệ tiêu hao; đăng ký
-//!   thiết bị, chuyển máy chính từ bản sao lưu, hoàn tất tham gia,
-//!   tự rời và rời hệ thống không dùng [`SensitiveOperationId`]
+//!   `AlreadyApplied`, không xoay epoch lần hai. Ngoại lệ thứ tư là
+//!   ngắt kết nối cloud FR-11/§4.4 ([`crate::cloud_connection`]):
+//!   thử lại ngắt exact còn là thao tác cuối của aggregate kết nối
+//!   cloud trình grant `DisconnectCloud` tươi cùng UUID (trùng
+//!   [`crate::ids::CloudConnectionOperationId`] của thao tác ngắt)
+//!   nhận `AlreadyApplied`, không khóa space/hủy token lần hai.
+//!   Thử lại chuyển máy chính trực tiếp không trình grant (chỉ biên
+//!   nhận `ExactRetry` tươi) nên không phải ngoại lệ tiêu hao; đăng
+//!   ký thiết bị, chuyển máy chính từ bản sao lưu, hoàn tất tham
+//!   gia, tự rời, rời hệ thống, tạo/sức khỏe/kết nối lại cloud không
+//!   dùng [`SensitiveOperationId`]
 //!   chút nào. Khác bất kỳ trục nào là
 //!   xung đột; định danh không còn là thao tác cuối (A-B-A) bị sổ
 //!   chặn trước khi mint grant. Bị từ chối ở bất kỳ cổng nào thì
 //!   không tiêu hao định danh thao tác và không đổi sổ, nhưng bằng
 //!   chứng/grant/khẳng định đã trình bị cháy (không dùng cho đích/
 //!   thao tác khác); thử lại bằng bằng chứng tươi cùng UUID được vì
-//!   chưa tiêu hao. Thử lại đúng thao tác/đích/tham số ngoài ba
+//!   chưa tiêu hao. Thử lại đúng thao tác/đích/tham số ngoài bốn
 //!   ngoại lệ trên chỉ sau khi kiểm lại quyền hiện tại và bằng
 //!   chứng tươi.
 //! - Cả cổng quyền đích (vai trò/trạng thái/quyền thành viên) lẫn cổng
@@ -264,7 +271,18 @@
 //!   ([`SensitiveActionPolicy`] lúc mint, trần tư cách thành viên
 //!   lúc trình). Thu hồi không grant §4.4 bị chặn: hoàn tất tham
 //!   gia và tự rời không dùng grant này và không được giả danh
-//!   thành thu hồi.
+//!   thành thu hồi. Grant `DisconnectCloud` trình cho aggregate
+//!   [`crate::cloud_connection`] cùng UUID với
+//!   [`crate::ids::CloudConnectionOperationId`] của thao tác ngắt;
+//!   đích kết nối suy từ grant, không có tham số đích tự do,
+//!   aggregate kiểm lại chủ/thiết bị chính/nghĩa vụ rỗng/cờ thử lại
+//!   đổi email `false` và cửa sổ theo trần
+//!   [`crate::cloud_connection::CloudConnectionPolicy`] nên trần hiệu
+//!   dụng cho grant đó cũng là trần nhỏ hơn trong hai trần
+//!   ([`SensitiveActionPolicy`] lúc mint, trần kết nối cloud lúc
+//!   trình). Ngắt kết nối không grant §4.4 bị chặn: sức khỏe broker
+//!   và kết nối lại không dùng grant này và không được giả danh thành
+//!   ngắt bởi chủ.
 //!
 //! # Điểm chờ Smith, đóng fail-closed
 //!

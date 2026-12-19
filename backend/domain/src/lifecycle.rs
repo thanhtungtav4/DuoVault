@@ -82,6 +82,42 @@
 //!   lần từ vòng đời; hiệu ứng tư cách thành viên chỉ mang nghĩa vụ
 //!   còn lại (ghi kết cục lời mời, suất tham gia, bí danh watermark
 //!   mờ, vô hiệu gắn kết khóa thành viên, rút tệp).
+//! - Kết nối cloud của chủ ([`crate::cloud_connection`]) phát nghĩa
+//!   vụ khóa/mở khóa space khi mất ủy quyền/ngắt bởi chủ/kết nối lại:
+//!   tầng gọi chỉ liệt kê trong cùng giao dịch những space còn gắn
+//!   cặp đích của kết nối đó và ở pha khóa được, rồi áp khóa/gỡ khóa
+//!   cloud-quota-chính sách của vòng đời cho từng space trong danh
+//!   sách đó, một space trong danh sách lỗi hủy toàn bộ; audit/thông
+//!   báo từng space chỉ phát từ chuyển vòng đời đó, không trùng
+//!   audit/thông báo chủ của kết nối cloud. Space
+//!   `Deleted`/`DeletePendingProvider` không liệt kê cho khóa lẫn mở
+//!   khóa: quyền đã bị chặn sẵn ở các pha đó và đặt/gỡ khóa ở đó bị
+//!   từ chối sai pha, nên đưa vào chỉ làm hỏng giao dịch. Không liệt
+//!   kê không hủy tác vụ xóa provider đang chờ của
+//!   `DeletePendingProvider`: hủy refresh token của kết nối khi mất
+//!   ủy quyền/ngắt có thể làm tác vụ đó mất ủy quyền truy cập
+//!   provider và không tiến triển/xác nhận xóa được nữa; tầng
+//!   gọi/broker phải giữ tác vụ ở trạng thái chờ (không tuyên bố
+//!   `Deleted`, không bỏ nghĩa vụ) tới khi có ủy quyền hợp lệ trở
+//!   lại hoặc đường xóa thay thế được chốt, và không để hủy token kết
+//!   nối âm thầm nuốt token giữ riêng cho xóa provider nếu broker
+//!   dùng chung vật liệu. Suy giảm (`Degraded`) vẫn phục vụ nên không
+//!   khóa space; khôi phục qua sức khỏe broker không gỡ khóa (chưa
+//!   từng khóa). Kết nối lại từ `Degraded` vẫn phát
+//!   `UnlockSpacesUsingConnection` dù chưa từng khóa vì cloud, và
+//!   khóa ở đây là một bool gộp cloud/quota/chính sách: tầng gọi
+//!   không gỡ mù theo hiệu ứng, chỉ mint bằng chứng `Restored` và gỡ
+//!   khóa khi đã kiểm tra trong cùng giao dịch không còn lý do
+//!   quota/chính sách nào khác giữ khóa, còn lý do khác thì giữ
+//!   nguyên khóa. Ngắt kết nối tiêu hao grant §4.4
+//!   `DisconnectCloud` lần đầu nguyên tử cùng giao dịch khóa space,
+//!   với ngoại lệ tiêu hao thứ tư cho thử lại ngắt exact còn là thao
+//!   tác cuối của aggregate kết nối cloud trình grant tươi cùng UUID
+//!   nhận `AlreadyApplied` không tiêu hao lại/không khóa lại (bản đầy
+//!   đủ ở [`crate::sensitive_action`]). Đóng tài khoản không chuyển
+//!   trạng thái kết nối cloud ở aggregate đó; token giữ riêng/
+//!   `CloudDeletionTask` 7/30 ngày vẫn là nghĩa vụ độc lập pha ở đây,
+//!   giữ điểm chờ Smith.
 //!
 //! # Điểm chưa chốt, đóng fail-closed chờ Smith
 //!
