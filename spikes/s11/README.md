@@ -1,11 +1,11 @@
-# Spike S11 — lát OTP + S11a passkey/chữ ký thiết bị + S11b queue/workflow (logic thuần)
+# Spike S11 — lát OTP + S11a passkey/chữ ký thiết bị + S11b queue/workflow + S11c WebSocket invalidation hint (logic thuần)
 
 Crate `duovault-spike-s11` kiểm chứng **logic trạng thái** cho spike S11
 (Laravel Rust beta: OTP, passkey, workflow, queue, WebSocket — xem
 `docs/spikes/README.md`). Module `otp` là lát OTP; module `passkey` +
 `device` là lát **S11a** (passkey và chữ ký thiết bị); module `queue` là lát
-**S11b** (queue/workflow). Module `websocket` được để chỗ cho phần sau và
-**chưa** được viết.
+**S11b** (queue/workflow); module `websocket` là lát **S11c** (kênh
+invalidation hint đóng, không socket/Reverb/JSON/nội dung két).
 
 Tham chiếu spec (`spec/spec-ung-dung-ket-anh-video.md`): **FR-01** (nhập email,
 xác nhận OTP khi tạo tài khoản), **AC-02** (OTP đúng trên máy lạ không cấp
@@ -267,6 +267,135 @@ sai/hết hạn ở API chưa xác thực chỉ trả thông báo chung).
   không echo đầu vào, `Debug` của request/payload/claim/snapshot/event/error
   không chứa sentinel/khoá/tham chiếu/biên nhận. Dữ liệu test là dữ liệu giả.
 
+## Phạm vi đã làm — lát S11c WebSocket invalidation hint
+
+- **Chỉ hint, không nội dung**: `WebSocketChannelService` qua `&mut self`,
+  không mở socket, không Reverb/framework, không JSON, không dependency mới.
+  Khung ra đóng `OutboundFrame` trường riêng tư gồm version 1, sequence theo
+  connection từ 1, `EventKind`, space slug tuỳ chọn, epoch/policy/lease hiệu
+  lực, thời điểm và `ReasonCode`; không `String` tự do/`Vec`/`Map`/payload/
+  plaintext (doctest `compile_fail`). `encode_frame` canonical big-endian có
+  golden vector, dài nhất 109 byte với slug 64 byte, dưới trần 256. Client
+  nhận hint rồi đọc lại trạng thái qua API đã xác thực; audit ring trong bộ
+  nhớ chỉ giữ kind/sequence/time/count và `Debug` che ID/space/account.
+- **Binding phía server, frame client đóng**: adapter giữ
+  `ConnectionHandle` biên nhận riêng tư theo socket và **không nhận
+  `connection_id`/tên kênh từ client**. `ClientFrame` chỉ có
+  `Subscribe { space: SpaceRef }`, `Unsubscribe { subscription_id }`, `Ping`;
+  không account/session/device/connection/channel/event/payload.
+  `SpaceRef`/`CredentialRef` là slug chặt, từ chối email/tên kênh
+  `private-`/`presence-`/`channel-`/placeholder. Một connection gắn đúng một
+  device session trong `BindingSnapshot`; snapshot/grant trường riêng tư,
+  constructor `pub(crate)`, biên nhận/cursor không giả mạo được ngoài crate
+  (doctest `compile_fail`). Connection/subscription ID 16 byte ngẫu nhiên,
+  toàn 0/trùng rút lại trần 64, `Debug` che.
+- **Authority đúng số lần**: `ChannelAuthority` có
+  `authenticate`/`authorize_space`/`revalidate`/`revalidate_space`.
+  Malformed không gọi authority; thao tác hợp lệ tương ứng gọi đúng một lần
+  (connect rate/cap kiểm sau authenticate; subscribe rate/cap kiểm sau
+  authorize), ngoại lệ thứ tự: subscribe khi revalidate đã quá hạn gọi
+  `revalidate` (+ `revalidate_space` từng subscription hiện tại) **trước**
+  `authorize_space`, bị từ chối thì authorize không chạy trên binding cũ.
+  Connect kiểm session expiry đúng mốc là hết, epoch/policy fence, trần
+  tổng/account/device/session và hạn `min(session_expiry, now + TTL)`.
+  Subscribe chỉ nhận grant đúng binding + space + hạn grant/lease +
+  epoch/policy fence; subscribe trùng reauthorize đúng một lần, cập nhật
+  nếu được cấp lại, đóng subscription nếu bị từ chối/không khả dụng/không
+  khớp; subscribe trùng chạm rate limit không áp grant tươi vừa authorize
+  và không giữ grant/lease cũ đã hết hạn (đóng terminal hết hạn), grant cũ
+  còn hạn mới giữ nguyên. Unsubscribe ID của connection khác/không tồn tại
+  cùng lỗi generic, không đóng của nạn nhân. Ping cách tối thiểu 1 giây,
+  ping too-soon bị rate-limit **trước** revalidate (không gọi authority,
+  không kích hoạt revalidate lệch rate), không kéo dài
+  session/lease/grant/connection expiry.
+- **Revalidate fail-closed**: tick/ping/poll/subscribe khi tới chu kỳ 60
+  giây (subscribe: trước authorize) đặt trạng
+  thái `Revalidating` trước trait, revalidate binding rồi từng space.
+  Authority từ chối/không khả dụng, snapshot khác identity, epoch/policy lùi
+  hoặc session hết hạn đều đóng connection; grant space bị từ chối/không khớp
+  chỉ đóng subscription. Panic connect không tạo connection; panic
+  revalidate/authorize trùng chuyển Closing/đóng subscription rồi panic lan
+  ra, không giao hint đang chờ. Đồng hồ đọc đúng một lần mỗi thao tác công
+  khai, âm bị từ chối, high-water không lùi, cộng thời gian checked.
+- **Thu hồi có fence trước thông báo**: API phía server
+  `revoke_session`/`supersede_session`/`revoke_device`/`revoke_account`/
+  `revoke_credential` đóng connection đúng đích;
+  `revoke_space`/`expire_space`/`lock_space`/`delete_space`/`expire_lease`
+  chỉ đóng subscription đúng space/lease; `shutdown` đóng mọi connection.
+  Fence epoch/policy/lease ghi trước fanout, mọi đích chuyển `Closing` và
+  hàng đợi bị chiếm bởi đúng một terminal; sau Closing không event/client
+  frame khác, grace 30 giây rồi tick reap dù adapter bỏ `CloseDirective`.
+  Hợp đồng epoch/policy: giá trị thu hồi là giá trị **sau xoay**;
+  binding/grant **bằng** fence được coi là tươi và được nhận, chỉ nhỏ hơn
+  fence mới stale/bị đóng — caller phải tăng epoch khi thu hồi identity
+  cũ. Fence hợp nhất **componentwise-max** epoch và policy: một thành phần
+  tiến còn thành phần kia lùi vẫn `Recorded` và giữ max của cả hai (lệch
+  hai chiều đều không hạ fence), không thành phần nào tiến thì
+  `StaleRejected`, đúng bằng cả hai + cùng kind là `AlreadyRecorded`
+  không sequence/terminal hai. Sự kiện cũ/trùng bị stale/dedupe, lease
+  renewed sau thu hồi không hồi sinh subscription đã đóng — chỉ subscribe
+  grant tươi bằng/vượt fence mới tạo subscription ID mới. Tick đóng
+  connection hết hạn/idle 120 giây và subscription hết grant/lease;
+  publish sự kiện space cũng expire đích đã hết lease/grant **trước**
+  (đóng terminal hết hạn, không gia hạn/giao hint cho đích đó) nên lease
+  renewed sau mốc hết hạn không hồi sinh subscription dù tick chưa chạy.
+- **Publish nonterminal đúng đích**: `publish` chỉ nhận policy/epoch/lease
+  expiring/lease renewed/co-online/resync đóng, không nhận revoke/payload.
+  Sự kiện space (lease expiring/renewed/co-online) expire subscription
+  đích đã hết lease/grant trước khi xét fence/dedupe/giao hint.
+  Co-online có **fence epoch riêng theo space** (không dùng chung fence
+  space/lease, không so `event_epoch` presence với epoch fence
+  space/lease, không chặn grant/resubscribe): epoch nhỏ hơn hoặc bằng
+  epoch co-online đã ghi bị `StaleRejected`, kể cả sự kiện cũ tới muộn
+  sau khi khung mới hơn đã giao; fence không ghi được vì trần đầy toàn
+  fence trả `FenceNotRecorded` và không publish.
+  Policy/epoch cũ hơn binding/fence bị stale, sự kiện trùng dedupe, hint
+  cùng kind/space đang chờ được coalesce — trừ khi có terminal space
+  chắn sau khung ứng viên (terminal cùng space với hint theo space; mọi
+  terminal space với hint toàn cục `space=None`, gồm `ResyncRequired`
+  từ `request_resync`/gap backpressure và policy/epoch): khi đó không
+  coalesce xuyên terminal mà enqueue khung mới ở cuối hàng đợi sau
+  terminal với sequence mới (hint/resync của subscription mới không
+  giao trước terminal đóng subscription cũ; hàng đợi đầy thì gap và
+  resync backpressure cũng vào sau terminal khi poll giải phóng chỗ).
+  Fence/dedupe không ghi được vì
+  trần đầy toàn fence trả `FenceNotRecorded`/`DedupeNotRecorded` và không
+  publish/mutate binding/grant (không bỏ dedupe im lặng rồi publish như đã
+  ghi); fence + dedupe của một publish giữ chỗ nguyên tử theo trần, không
+  evict một phần rồi mới fail. Hàng đợi đầy ghi gap; poll giao
+  destructive theo batch trần rồi chèn `ResyncRequired` sequence mới cho
+  backpressure. Sequence checked, `u64::MAX` giữ riêng cho terminal duy nhất
+  khi cạn sequence.
+- **Reconnect không replay**: connect/reconnect luôn auth lại, khung đầu
+  sequence 1 là `ResyncRequired` kèm epoch/policy; subscription cũ không tự
+  hồi sinh, phải subscribe lại. `ResumeCursor` mờ dùng một lần gắn
+  account/device/credential/instance/sequence đã giao, chỉ chứng minh gap;
+  cursor của binding khác, đã dùng, hết hạn hoặc restart service bị generic.
+  Thu hồi khi offline ghi fence nên reconnect binding cũ bị từ chối dù
+  authority trả Ok, kể cả sau tick cleanup dedupe/tombstone hết hạn mà
+  fence chưa hết; binding tươi bằng/vượt fence (sau xoay) mới vào được.
+- **Cấu hình/trần/rate**: mặc định hard cap tổng 4096, account 32, device 8,
+  session 2, subscription/connection 16, queue 64 (tối thiểu 2: queue
+  < 2 bị cấu hình từ chối vì không chứa được `ResyncRequired` + terminal
+  space, tránh nuốt terminal không resync), poll batch 32, audit 1024,
+  tombstone/fence/dedupe 10000, TTL 900 giây, revalidate 60 giây, idle 120
+  giây, grace 30 giây, connect rate 600/60 giây/account sau auth, subscribe
+  rate 60/60 giây/connection, ping cách 1 giây. Chạm trần
+  connection/subscription từ chối mới, không evict connection/subscription
+  đang sống. Riêng trần tombstone/fence/dedupe có ưu tiên ghi phía server
+  **fence > dedupe > tombstone**: fence/dedupe đầy thì dọn hết hạn trước,
+  rồi evict dedupe cũ nhất, rồi tombstone cũ nhất để lấy chỗ, **không bao
+  giờ evict fence còn hạn** và không báo `Recorded` khi không ghi được —
+  đầy toàn fence thì `FenceNotRecorded` (đích đang sống vẫn đóng, caller
+  retry sau cleanup/ghi store bền) hoặc `DedupeNotRecorded` (không
+  publish/mutate). Cập nhật fence đã có tại chỗ không tốn slot. Connect/
+  disconnect phía client không evict: connect đầy trần bị từ chối tới
+  cleanup, tombstone disconnect đầy bị bỏ và cursor thành generic invalid
+  fail-closed. Tick dọn tombstone/fence/dedupe/rate hết hạn và audit quá
+  trần. Lỗi nội bộ phân biệt cho test/vận hành,
+  adapter phải gộp mọi lỗi thành `channel_unavailable`. Dữ liệu test là dữ
+  liệu giả.
+
 ## Giới hạn — chưa chứng minh được ở lát này (chặn production)
 
 - **Chưa có rate limit/cooldown**: trần 5 lần thử **một mình là vô nghĩa** —
@@ -387,6 +516,41 @@ sai/hết hạn ở API chưa xác thực chỉ trả thông báo chung).
   phải audit/outbox bền. Rate limit mới ở enqueue (cửa sổ cố định theo tài
   khoản + toàn cục), chưa có rate theo IP/worker cho claim/signal/cancel,
   chưa đo timing đầu-cuối lớp API.
+- **S11c chưa có vận chuyển thật**: chưa socket/TLS/origin/CSWSH/subprotocol,
+  chưa Reverb/Laravel, chưa Redis/pub-sub, chưa write timeout/slow-consumer
+  ở adapter, chưa đo timing đầu-cuối. `CredentialRef` chỉ là tham chiếu slug
+  phía server cho handshake đã xác thực; production adapter phải tự kiểm
+  cookie/token/chữ ký thiết bị và không để client tự chọn tham chiếu/binding.
+  Snapshot constructor `pub(crate)` nghĩa là authority implementation phải nằm
+  trong biên tin cậy của crate/server; tích hợp authority ngoài crate cần
+  thiết kế constructor niêm phong riêng, không mở public cho client giả mạo.
+- **S11c authority hằng Ok và hai instance không chia sẻ store**: authority
+  hằng `Ok` vẫn cấp binding/grant (PoC
+  `security_poc_constant_authority_ok_...` giữ nguyên), hai
+  `WebSocketChannelService` độc lập không thấy thu hồi/fence của nhau (PoC
+  `security_poc_two_instances_without_shared_store_...` giữ nguyên), adapter
+  bỏ `CloseDirective` thì socket thật vẫn mở ở lớp vận chuyển dù service đã
+  Closing/reap (PoC `security_poc_adapter_ignoring_close_directive_...` giữ
+  nguyên). Production cần authority đọc store phiên/thiết bị/space nguyên tử,
+  một store/fence/pub-sub dùng chung đa tiến trình và adapter bắt buộc đóng
+  socket, có timeout ghi và giới hạn bộ đệm phía socket.
+- **S11c fence/tombstone/cursor/audit chỉ trong bộ nhớ**: fence/tombstone/
+  dedupe giữ theo TTL connection 900 giây rồi tick dọn; sau đó authority phải
+  tự từ chối binding/grant cũ, nếu authority stale thì thu hồi offline có thể
+  bị quên. Khi trần đầy, dedupe/tombstone cũ nhất bị evict sớm để nhường
+  fence/dedupe mới (sự kiện dedupe đã evict có thể publish lại thành hint
+  trùng/coalesce, cursor của tombstone đã evict thành generic invalid);
+  đầy toàn fence thì fence/dedupe mới báo không-ghi-được và caller phải
+  retry sau cleanup — production cần store fence bền thay vì trần bộ nhớ. Cursor chưa có mã hoá wire/xác thực HMAC hay CAS dùng một lần
+  trong store; restart làm cursor cũ invalid theo hướng fail-closed nhưng
+  hàng đợi hint trong bộ nhớ cũng mất và client phải resync. Audit ring bỏ
+  bản ghi cũ nhất khi đầy, không phải audit/outbox bền. Revalidate 60 giây
+  nghĩa là thay đổi chỉ authority biết có thể chậm tới chu kỳ này nếu server
+  không gọi API revoke/publish chủ động. Co-online chỉ gửi trạng thái đóng
+  không danh tính/count, nhưng timing presence vẫn cần chính sách riêng.
+  Thông số trần/rate/TTL/idle/grace là mặc định spike chờ Lead/PO chốt theo
+  tải thật; rate hiện theo account/connection sau authority, chưa có rate
+  IP/handshake trước auth để chống flood authority.
 - Mốc hết hạn challenge tính từ lúc bắt đầu `issue_challenge`; entropy rút
   mã/ID chậm bất thường làm TTL hiệu dụng ngắn lại (hướng an toàn) nhưng có
   thể trả challenge gần/sau hạn — ngữ nghĩa mốc phát hành chốt ở lát backend.
@@ -423,6 +587,10 @@ tương ứng (đảo kỳ vọng khi sửa, không xoá test).
 | Lease queue bền qua restart trong CSDL nguyên tử: lần giao bị bỏ rơi khi crash-restart trước hết lease phải tính attempt hoặc có trần delivery riêng, không replay vô hạn ngoài max_attempts (PoC restore replay giữ nguyên) | Dev backend, Security Reviewer | Lát lưu trữ backend production |
 | `execution_key` suy ra thẻ HMAC độ dài cố định bằng khoá đã duyệt ADR-0006 thay canonical plaintext chứa account/subject/object/token ref + idempotency key ở kho dedupe downstream (PoC giữ nguyên) | ADR-0006/G2, Dev backend | Lát mật mã production, trước khi downstream lưu khoá |
 | JobId không bao giờ tái dùng và/hoặc biên nhận claim bind fingerprint/execution_key/version/phase, chống zombie receipt checkpoint incarnation mới sau purge (PoC giữ nguyên) | Dev backend, Security Reviewer | Lát lưu trữ backend production |
+| Adapter WebSocket/Reverb production: TLS/origin/CSWSH/subprotocol, handshake gắn cookie/token/chữ ký thiết bị không tin `CredentialRef`/space client tự khai, đóng socket theo `CloseDirective`, write timeout/slow-consumer/bộ đệm socket, ánh xạ mọi lỗi thành `channel_unavailable` + đo timing | Lead (thiết kế), Dev backend/API, Security Reviewer nghiệm thu | Lát tích hợp WebSocket production, trước khi mở kênh thật |
+| Authority S11c production trong biên tin cậy server đọc store phiên/thiết bị/credential/space/lease nguyên tử; constructor snapshot niêm phong cho tích hợp ngoài crate mà client không giả mạo được; authority hằng Ok bị cấm (PoC giữ nguyên) | Lead/Dev backend, Security Reviewer | Lát backend auth/space production |
+| Store/fence/pub-sub S11c dùng chung đa tiến trình (PostgreSQL/Redis theo ADR), thu hồi chéo instance, fence/tombstone bền hơn TTL bộ nhớ, cursor wire có xác thực + dùng một lần bằng CAS, audit/outbox bền thay ring bộ nhớ (hai instance không chia sẻ store — PoC giữ nguyên) | Dev backend, Security Reviewer nghiệm thu | Lát lưu trữ/pub-sub production, trước khi chạy nhiều máy |
+| Thông số S11c production: trần connection/account/device/session/subscription/queue/batch/audit/tombstone, TTL/revalidate/idle/grace, connect/subscribe/ping rate gồm rate IP/handshake trước auth, chính sách co-online/presence và độ trễ revalidate tối đa | Lead/PO chốt số, Dev backend/vận hành | Lát backend WebSocket production, đo tải ở G3 |
 | Tích hợp Laravel ↔ Rust (B-S4): vận chuyển ceremony/claims/token/nonce, đồng hồ + entropy phía server, biên dịch vụ ký | Lead (thiết kế), Dev backend | Lát tích hợp B-S4 |
 
 ## Chạy test
@@ -433,7 +601,7 @@ cargo clippy --package duovault-spike-s11 --all-targets -- -D warnings
 cargo test --package duovault-spike-s11
 ```
 
-173 test unit (55 OTP gồm 9 `security_poc_*`, 37 passkey, 31 device, 50 queue
+213 test unit (55 OTP gồm 9 `security_poc_*`, 37 passkey, 31 device, 50 queue
 gồm 3 cửa sổ crash với fake downstream ledger dedupe, incarnation sau purge
 khác fingerprint khác `execution_key`, jitter panic ở fail/release/reap
 không kẹt job, sleep xong trước deadline completed tại wake khi reap muộn,
@@ -443,7 +611,36 @@ cancel fence, clock rollback, snapshot hỏng, version không hỗ trợ, signal
 trùng, dead-letter flood, restore replay bỏ lease không tính attempt, execution_key chứa ref dạng rõ, zombie receipt incarnation tái dùng JobId — và 2 PoC giới hạn giữ nguyên khẳng định chặn
 production: downstream không idempotent nhân đôi hiệu ứng, hai instance
 không chia sẻ store cùng claim; 17 PoC Security S11a đã đảo kỳ vọng thành từ
-chối, PoC hoãn giữ nguyên khẳng định chặn production) + 9 doctest
+chối, PoC hoãn giữ nguyên khẳng định chặn production; 40 websocket gồm
+golden encode/audit/Debug, authority count, fanout thu hồi chọn lọc,
+cleanup tick, fence trần đầy evict dedupe/tombstone + thu hồi offline qua
+cleanup reconnect binding cũ bị từ chối/binding bằng fence được nhận,
+fence/dedupe đầy toàn fence báo `FenceNotRecorded`/`DedupeNotRecorded`
+không publish/mutate + giữ chỗ fence/dedupe nguyên tử, fence
+componentwise-max lệch hai chiều, subscribe quá hạn revalidate trước
+authorize + ping too-soon không revalidate, subscribe trùng rate-limit
+đóng grant/lease hết hạn, 18 `security_poc_*` S11c kỳ vọng từ chối —
+giả mạo
+binding/channel/publish, malformed 0 authority/hợp lệ đúng 1, subscribe
+trùng reauthorize bị từ chối + unsubscribe chéo generic, terminal đúng một
+lần/không event sau Closing, stale epoch/policy/lease renewed sau thu hồi,
+revalidate denied/unavailable/panic fail-closed, backpressure gap/resync +
+terminal chiếm hàng đợi, cursor khác/restart/thu hồi offline không replay,
+trần/rate/ping/idle/expiry không evict/không kéo hạn, fence trần đầy evict
+dedupe/tombstone + fence/dedupe không ghi được khi đầy toàn fence, lease
+renewed sau hết hạn lease/grant trước tick đóng terminal không hồi sinh,
+co-online epoch stale (kể cả bằng epoch đã ghi) bị `StaleRejected` theo
+fence riêng từng space, coalesce không xuyên terminal space
+(co-online/lease renewed sau resubscribe enqueue khung mới sau terminal,
+sự kiện tiếp coalesce vào khung sau terminal; `ResyncRequired`
+`space=None` từ `request_resync` và gap backpressure cũng bị mọi
+terminal space chắn, enqueue mới sau terminal), co-online không bị fence
+epoch space không liên quan chặn, queue cap 1 bị cấu hình từ chối/queue 2 terminal
+bị bỏ kèm resync — và 3 PoC giới hạn giữ
+nguyên khẳng định chặn production: authority hằng Ok, hai instance không
+chia sẻ store, adapter bỏ `CloseDirective`) + 18 doctest
 `compile_fail` cho đóng gói trường/giả mạo/dùng lại bằng chứng/lật trusted/
 đổi phiên OTP thành phiên thiết bị/payload queue đóng không nhét được
-plaintext.
+plaintext/frame client không khai connection/channel/event/payload,
+snapshot/biên nhận/cursor websocket không giả mạo, khung ra không nhét
+String/plaintext và `publish` không nhận revoke.

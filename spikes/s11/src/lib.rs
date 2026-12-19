@@ -4,7 +4,9 @@
 //! Module [`otp`] là lát OTP; [`passkey`] + [`device`] là lát S11a (passkey
 //! và chữ ký thiết bị); [`queue`] là lát S11b (queue/workflow at-least-once
 //! với lease, checkpoint phase và `execution_key` ổn định cho downstream
-//! dedupe). Module `websocket` được để chỗ cho phần sau và chưa được viết.
+//! dedupe); [`websocket`] là lát S11c (kênh invalidation hint đóng, binding
+//! một connection = một device session, fence thu hồi và resync không
+//! replay).
 //!
 //! Đây là spike logic thuần: không server, không email thật, không tự cài đặt
 //! thuật toán mật mã (security-rules §1). Thẻ HMAC, nguồn ngẫu nhiên CSPRNG và
@@ -16,3 +18,4 @@ pub mod device;
 pub mod otp;
 pub mod passkey;
 pub mod queue;
+pub mod websocket;
