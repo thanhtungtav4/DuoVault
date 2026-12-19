@@ -219,7 +219,18 @@
 //!   [`crate::ids::CloudConnectionOperationId`] của thao tác ngắt)
 //!   nhận `AlreadyApplied`, không khóa space/hủy token lần hai.
 //!   Thử lại chuyển máy chính trực tiếp không trình grant (chỉ biên
-//!   nhận `ExactRetry` tươi) nên không phải ngoại lệ tiêu hao; đăng
+//!   nhận `ExactRetry` tươi) nên không phải ngoại lệ tiêu hao; thử lại
+//!   exact xác nhận đóng tài khoản FR-15/R9
+//!   ([`crate::account_closure`]) cũng chỉ trình biên nhận
+//!   `ExactRetry` không grant nên không phải ngoại lệ tiêu hao thứ
+//!   năm — grant `DeleteAccount` cấp tài khoản của lần đóng mới do
+//!   aggregate đóng tài khoản tiêu hao (kiểm lại máy chính/phương
+//!   thức/nghĩa vụ rỗng/cờ thử lại `false`/UUID trùng thao tác/cửa sổ
+//!   theo trần [`crate::account_closure::AccountClosurePolicy`], trần
+//!   hiệu dụng là trần nhỏ hơn với [`SensitiveActionPolicy`]), còn
+//!   grant từng space `CloseAccountDeleteSpace`/
+//!   `AccountClosureTransfer` vẫn chuyển đổi sang biên nhận vòng đời
+//!   như dưới; đăng
 //!   ký thiết bị, chuyển máy chính từ bản sao lưu, hoàn tất tham
 //!   gia, tự rời, rời hệ thống, tạo/sức khỏe/kết nối lại cloud không
 //!   dùng [`SensitiveOperationId`]

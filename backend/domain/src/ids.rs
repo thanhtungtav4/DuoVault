@@ -58,6 +58,16 @@
 //! use duovault_domain::ids::OAuthScopeBindingId;
 //! let _id = OAuthScopeBindingId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::AccountClosureId;
+//! let _id = AccountClosureId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::AccountClosureOperationId;
+//! let _id = AccountClosureOperationId::default();
+//! ```
 
 use std::fmt;
 
@@ -184,8 +194,9 @@ id_types!(
     /// UUID)` cùng giao dịch/CAS với hiệu ứng + audit + outbox. Cùng
     /// một tài khoản, một UUID không tái dùng giữa định danh này,
     /// [`DeviceOperationId`], [`EmailChangeOperationId`],
-    /// [`MembershipOperationId`] và [`CloudConnectionOperationId`]
-    /// cho thao tác khác (cặp UUID trùng nhau có chủ đích của cùng
+    /// [`MembershipOperationId`], [`CloudConnectionOperationId`] và
+    /// [`AccountClosureOperationId`] cho thao tác khác (cặp UUID trùng
+    /// nhau có chủ đích của cùng
     /// một thao tác là một mục sổ duy nhất). Bốn ngoại lệ tiêu hao,
     /// cả bốn chỉ cho thử lại exact còn
     /// là thao tác cuối + fingerprint mọi trục exact trình grant
@@ -203,8 +214,11 @@ id_types!(
     /// cloud ([`crate::cloud_connection`]), grant `DisconnectCloud`
     /// tươi cùng UUID (UUID trùng [`CloudConnectionOperationId`]
     /// của thao tác ngắt), nhận `AlreadyApplied`. Thử lại chuyển
-    /// máy chính trực tiếp không trình grant nên không phải ngoại
-    /// lệ; đăng ký thiết bị, chuyển máy chính từ bản sao lưu, hoàn
+    /// máy chính trực tiếp và thử lại exact xác nhận đóng tài khoản
+    /// FR-15/R9 ([`crate::account_closure`]) không trình grant nên
+    /// không phải ngoại lệ tiêu hao thứ năm; grant `DeleteAccount`
+    /// cấp tài khoản của lần đóng mới do aggregate đóng tài khoản
+    /// tiêu hao. Đăng ký thiết bị, chuyển máy chính từ bản sao lưu, hoàn
     /// tất tham gia, tự rời và rời hệ thống không dùng định danh
     /// này. Khác trục là xung đột, A-B-A bị sổ
     /// chặn trước khi mint, bị từ chối không tiêu hao nhưng bằng
@@ -363,6 +377,34 @@ id_types!(
     /// gắn kết khác và bị aggregate từ chối toàn bộ. Không tái dùng
     /// cho tập phạm vi khác; tự nó không cấp quyền gì.
     OAuthScopeBindingId,
+    /// Một lần đóng tài khoản + tác vụ xóa nền đi kèm (FR-15/R9, xem
+    /// [`crate::account_closure`]). Định danh bản ghi phía server, không
+    /// phải token cloud, địa chỉ email hay bí mật nào; không tái dùng
+    /// cho lần đóng khác (đóng là terminal nên một tài khoản tối đa một
+    /// định danh này) và tự nó không cấp quyền gì.
+    AccountClosureId,
+    /// Khóa idempotency của một thao tác đóng tài khoản/tác vụ xóa nền
+    /// FR-15/R9 (xác nhận đóng/quan sát kết cục nghĩa vụ/thu hồi ủy
+    /// quyền, xem [`crate::account_closure`]): thử lại ngay sau thao
+    /// tác cuối với cùng định danh + fingerprint mọi trục nhận lại kết
+    /// cục đã ghi, khác fingerprint là xung đột; tầng gọi khử trùng lặp
+    /// vĩnh viễn (A-B-A) theo khóa `(account_id, operation UUID)`, và
+    /// cùng một tài khoản một UUID không tái dùng giữa định danh này,
+    /// [`SensitiveOperationId`], [`DeviceOperationId`],
+    /// [`EmailChangeOperationId`], [`MembershipOperationId`] và
+    /// [`CloudConnectionOperationId`] cho thao tác khác. Với xác nhận
+    /// đóng, UUID của nó phải trùng UUID của [`SensitiveOperationId`]
+    /// trên grant §4.4 `DeleteAccount` cấp tài khoản tương ứng (cùng
+    /// một thao tác, một mục sổ) và tầng gọi tiêu hao định danh nhạy
+    /// cảm lần đầu nguyên tử cùng giao dịch/CAS/audit/outbox; thử lại
+    /// exact xác nhận đóng chỉ trình biên nhận `ExactRetry` không grant
+    /// nên **không** phải ngoại lệ tiêu hao thứ năm (bốn ngoại lệ ở
+    /// [`SensitiveOperationId`]). Quan sát kết cục/thu hồi là đường hệ
+    /// thống nội bộ, không dùng [`SensitiveOperationId`] (UUID của
+    /// chúng vẫn chiếm khóa khử trùng lặp). Bị từ chối không tiêu hao
+    /// định danh nhưng bằng chứng/grant đã trình bị cháy. Không phải bí
+    /// mật và tự nó không cấp quyền gì.
+    AccountClosureOperationId,
 );
 
 #[cfg(test)]
@@ -423,7 +465,9 @@ mod tests {
             WatermarkAliasId,
             CloudConnectionOperationId,
             ProviderAccountRefId,
-            OAuthScopeBindingId
+            OAuthScopeBindingId,
+            AccountClosureId,
+            AccountClosureOperationId
         );
     }
 

@@ -272,8 +272,10 @@
 //! rời, nhưng thành viên chỉ có thiết bị phụ/không máy chính hoạt
 //! động thì chưa rút được (điểm chờ Smith: hiện đóng fail-closed,
 //! từ chối toàn bộ lựa chọn rút và tệp được giữ theo đường giữ tệp
-//! hậu đóng, không tự suy lựa chọn); đường đóng tài khoản đầy đủ
-//! chưa có aggregate riêng và ghi nhận rời đóng tài khoản là đường
+//! hậu đóng, không tự suy lựa chọn); đường đóng tài khoản đầy đủ nay
+//! thuộc aggregate [`crate::account_closure`] (kế hoạch tường minh,
+//! ghi nhận rời đóng tài khoản trong cùng giao dịch đóng, trước xác
+//! nhận đóng cuối cùng) và ghi nhận rời đóng tài khoản vẫn là đường
 //! nội bộ tin cậy, cấm endpoint người dùng gọi trực tiếp; space
 //! `Deleted` ghi nhận rời hệ thống trên vòng đời chờ
 //! xóa provider rồi quan sát rời + xác nhận xóa provider cùng giao

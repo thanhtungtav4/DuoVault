@@ -549,9 +549,57 @@
 //!   loại suy giảm broker/S1-S2 không đếm lỗi/không tự khóa theo thời
 //!   gian, thiết bị phụ tạo/kết nối lại, chờ đổi email mất email cũ
 //!   chặn tạo/kết nối lại còn ngắt theo §4.4, người nhận/nội dung
-//!   thông báo, đóng tài khoản/token giữ riêng/`CloudDeletionTask`
-//!   7/30 ngày chờ vòng đời, thu hồi access token proxy G1/G2, giá
-//!   trị/chặn trên trần cửa sổ).
+//!   thông báo, thu hồi access token proxy G1/G2, giá trị/chặn trên
+//!   trần cửa sổ). Đóng tài khoản/token giữ riêng/`CloudDeletionTask`
+//!   7/30 ngày thuộc [`account_closure`] sở hữu (bullet dưới), không
+//!   còn chờ vòng đời.
+//! - **Đóng tài khoản + tác vụ xóa nền FR-15/R9**
+//!   ([`account_closure::AccountClosure`], AC-16/41/42/49 chính,
+//!   AC-51 biên không tuyên bố đạt): đóng ngay terminal không ân hạn/
+//!   mở lại/gia hạn, kế hoạch tường minh đầy đủ (mỗi space sở hữu xóa
+//!   hoặc chuyển, mỗi space tham gia rời kèm lựa chọn giữ/rút, đúng
+//!   một sao lưu disposition tường minh) — tính đầy đủ inventory là
+//!   bất biến tầng gọi, domain không tự tuyên bố. Một giao dịch khóa
+//!   hàng: ảnh chụp + inventory CSDL → mint grant cấp tài khoản + từng
+//!   space → ghi nhận rời tư cách thành viên → vòng đời xóa/chuyển →
+//!   `confirm_closure` cuối → CAS/audit/outbox/khử trùng lặp; lỗi hủy
+//!   toàn bộ giữ `Active`. Grant `DeleteAccount` cấp tài khoản do
+//!   aggregate này tiêu hao (máy chính kiểm lại, mật khẩu két/sinh
+//!   trắc, nghĩa vụ rỗng, cờ thử lại `false`, UUID trùng thao tác, cửa
+//!   sổ trong trần nhỏ hơn với [`sensitive_action::SensitiveActionPolicy`]);
+//!   thử lại exact chỉ biên nhận `ExactRetry` không grant nên không
+//!   phải ngoại lệ tiêu hao thứ năm, cấm endpoint công khai dò trạng
+//!   thái. Chờ đổi email mất email cũ/`Unknown` và chuyển két đang
+//!   hoạt động/`Unknown` chặn đóng. Hạn chuyển 7 ngày, tác vụ xóa nền
+//!   kèm giữ email/token tối đa 30 ngày từ `closed_at` (diễn giải chờ
+//!   Smith, không gia hạn): không nghĩa vụ chờ thì không giữ email/
+//!   token, không email kết quả; kết nối không tham chiếu hủy token
+//!   ngay, kết nối tham chiếu chỉ hủy khi nghĩa vụ chờ cuối terminal
+//!   đúng một lần, vật liệu broker dùng chung chỉ hủy khi cả vòng đời
+//!   lẫn aggregate này hết nghĩa vụ trên kết nối đó. Chuyển chủ đủ pha
+//!   commit → xóa nguồn xác nhận mới hoàn tất, timeout tại/sau 7 ngày
+//!   sang xóa cùng tác vụ, xóa provider chỉ hoàn tất bằng bằng chứng
+//!   xác nhận nội bộ broker/vòng đời, thu hồi ủy quyền một kết nối
+//!   không dừng nghĩa vụ kết nối khác, job `observe_time` tại deadline
+//!   30 ngày kết thúc tác vụ + một email kết quả chỉ định danh/loại.
+//!   Khử trùng lặp hiệu ứng thu hồi phiên/thiết bị với vòng đời ở
+//!   outbox; phi-hiệu-ứng: không xóa két người khác, `Keep` không
+//!   đụng sao lưu, không hủy thuê bao (O12), không giải phóng danh
+//!   tính email, không hủy lời mời đã nhận. Thử lại exact thao tác
+//!   cuối + fingerprint mọi trục nhận kết cục đã ghi, khác trục xung
+//!   đột, tầng gọi khử trùng lặp vĩnh viễn `(account_id, UUID)` không
+//!   tái dùng UUID giữa các không gian định danh, tiêu hao
+//!   `SensitiveOperationId` nguyên tử; terminal lặp định danh mới/
+//!   `observe_time` trước hạn là `NoChange` không tăng `generation`.
+//!   Aggregate/bản ghi/bằng chứng/kế hoạch/hiệu ứng/kết cục không
+//!   `Clone`/`Copy`/`Default`/`Serialize`/cache, dựng lại đối chiếu
+//!   hàng rào kỳ vọng độc lập, `Debug` che, ra ngoài chỉ `public_code`
+//!   generic duy nhất `account.closure_not_available`, rate-limit +
+//!   cảnh báo AC-51 thuộc tầng gọi. Điểm chờ Smith đóng fail-closed
+//!   trong doc của [`account_closure`] (mốc 30 ngày từ `closed_at`,
+//!   trần chính sách, thuê bao O12, giải phóng email, nội dung email
+//!   kết quả, backoff job, sao lưu không kết nối khai tự xóa thiết
+//!   bị).
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -562,6 +610,7 @@
 //!   thống nhất.
 #![forbid(unsafe_code)]
 
+pub mod account_closure;
 pub mod cloud_connection;
 pub mod device_registry;
 pub mod email_change;

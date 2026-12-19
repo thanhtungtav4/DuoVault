@@ -235,7 +235,13 @@
 //! tạo/kết nối lại chặn fail-closed chờ Smith; tập người nhận/nội dung
 //! thông báo chờ Smith, khôi phục qua sức khỏe không thông báo; đóng
 //! tài khoản không chuyển trạng thái ở aggregate này, token giữ
-//! riêng/`CloudDeletionTask` 7/30 ngày giữ điểm chờ vòng đời; thu hồi
+//! riêng/`CloudDeletionTask` 7/30 ngày nay thuộc aggregate
+//! [`crate::account_closure`] sở hữu (hủy token kết nối không tham
+//! chiếu ngay lúc đóng, kết nối tham chiếu chỉ hủy khi nghĩa vụ chờ
+//! cuối terminal, đúng một lần; vật liệu broker dùng chung chỉ hủy
+//! khi cả vòng đời lẫn aggregate đóng tài khoản hết nghĩa vụ trên kết
+//! nối đó), diễn giải mốc 30 ngày từ `closed_at` không gia hạn chờ
+//! Smith; thu hồi
 //! access token proxy G1/G2 chỉ là nghĩa vụ broker hủy vật liệu; giá
 //! trị + chặn trên trần cửa sổ chờ Smith chốt (trần cực lớn là cấu hình
 //! sai mở cửa sổ phát lại).
