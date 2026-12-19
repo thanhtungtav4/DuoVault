@@ -1,8 +1,9 @@
 //! Spike S11 — kiểm chứng logic trạng thái cho các lát OTP, passkey, workflow,
 //! queue, WebSocket (xem `docs/spikes/README.md`).
 //!
-//! Phần này chỉ có module [`otp`]. Các module `passkey`, `queue`, `websocket`
-//! được để chỗ cho các phần sau và chưa được viết.
+//! Module [`otp`] là lát OTP; [`passkey`] + [`device`] là lát S11a (passkey
+//! và chữ ký thiết bị). Các module `queue`, `websocket` được để chỗ cho các
+//! phần sau và chưa được viết.
 //!
 //! Đây là spike logic thuần: không server, không email thật, không tự cài đặt
 //! thuật toán mật mã (security-rules §1). Thẻ HMAC, nguồn ngẫu nhiên CSPRNG và
@@ -10,4 +11,6 @@
 //! G2/ADR-0006. Giới hạn đầy đủ ở `spikes/s11/README.md`.
 #![forbid(unsafe_code)]
 
+pub mod device;
 pub mod otp;
+pub mod passkey;
