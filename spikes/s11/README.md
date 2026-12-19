@@ -1,10 +1,11 @@
-# Spike S11 — lát OTP + S11a passkey/chữ ký thiết bị (logic thuần)
+# Spike S11 — lát OTP + S11a passkey/chữ ký thiết bị + S11b queue/workflow (logic thuần)
 
 Crate `duovault-spike-s11` kiểm chứng **logic trạng thái** cho spike S11
 (Laravel Rust beta: OTP, passkey, workflow, queue, WebSocket — xem
 `docs/spikes/README.md`). Module `otp` là lát OTP; module `passkey` +
-`device` là lát **S11a** (passkey và chữ ký thiết bị). Các module `queue`,
-`websocket` được để chỗ cho các phần sau và **chưa** được viết.
+`device` là lát **S11a** (passkey và chữ ký thiết bị); module `queue` là lát
+**S11b** (queue/workflow). Module `websocket` được để chỗ cho phần sau và
+**chưa** được viết.
 
 Tham chiếu spec (`spec/spec-ung-dung-ket-anh-video.md`): **FR-01** (nhập email,
 xác nhận OTP khi tạo tài khoản), **AC-02** (OTP đúng trên máy lạ không cấp
@@ -158,6 +159,114 @@ sai/hết hạn ở API chưa xác thực chỉ trả thông báo chung).
   test; PoC hoãn (verifier/tagger hằng, farming usernameless, store phình)
   giữ nguyên khẳng định chặn production.
 
+## Phạm vi đã làm — lát S11b queue/workflow
+
+- **Ngữ nghĩa at-least-once, không exactly-once**: `QueueService` qua
+  `&mut self`, không handler callback. Lớp gọi `claim` một phase `Work`, tự
+  gây hiệu ứng bên ngoài với `execution_key` ổn định của claim, rồi
+  `complete_phase` (checkpoint/ack), `fail_phase` (nack) hoặc `release`
+  (deploy). Worker bị SIGKILL/mất ack thì lease hết hạn và phase replay cùng
+  ordinal + cùng `execution_key`; effectively-once chỉ khi downstream dedupe
+  theo `execution_key` (hoặc hiệu ứng idempotent theo khoá đó) và checkpoint
+  phase đã xong không claim lại. Ba cửa sổ crash được test bằng fake
+  downstream ledger dedupe: crash trước hiệu ứng, sau hiệu ứng trước ack, và
+  sau checkpoint. Downstream không idempotent vẫn nhân đôi hiệu ứng (PoC
+  giới hạn giữ nguyên khẳng định).
+- **Payload đóng, plan đóng**: `JobPayload` chỉ gồm tham chiếu slug
+  `[a-z0-9_-]{1,64}` (`subject`/`object_ref`/`token_ref`, `Debug` che) +
+  `subject_epoch`/`policy_version`; không có trường `Vec`/`String` tự do nên
+  không nhét được JSON/email/token/plaintext (doctest `compile_fail`).
+  `JobKind`/`PhaseKind`/`SignalKind` là enum đóng; `PhaseSpec` gồm
+  `Work`/`Sleep`/`WaitSignal`, plan 1..=32 phase, sleep 1 giây..=31 ngày
+  kiểm checked. Worker phải đối chiếu epoch/policy còn khớp trước hiệu ứng.
+- **Enqueue idempotent**: ID job 16 byte ngẫu nhiên (toàn 0/trùng rút lại trần
+  64), phạm vi idempotency `(account, kind, key)` với key
+  `[a-z0-9._-]{16,128}` (`Debug` che, placeholder/sentinel bị từ chối).
+  Fingerprint gồm version/payload/plan/deadline tương đối, **không** gồm
+  delay: trùng đúng trả `Existing` không tốn rate/entropy, không bị trần
+  store chặn và không bị validate delay chặn (retry trùng với delay
+  `>= deadline_after` hay vượt trần delay vẫn `Existing`; validate delay
+  chỉ áp cho job mới/conflict); khác fingerprint là conflict nhưng vẫn qua
+  rate limit trước nên hết rate thì không lộ conflict (chống oracle dò
+  khoá). Tombstone terminal giữ theo retention; enqueue job mới reap toàn
+  bộ queue + purge tombstone quá retention trước khi kiểm trần store và
+  dọn mục rate theo tài khoản hết cửa sổ. `execution_key` suy ra canonical
+  length-prefix từng trường con từ `(account, kind, key, ordinal,
+  phase_kind)` **cộng fingerprint version + toàn bộ payload (ref kèm byte
+  hiện diện, epoch, policy) + toàn bộ plan**: hai instance cùng fingerprint
+  cùng khoá để downstream dedupe, nhưng incarnation dùng lại khoá sau purge
+  với payload/epoch/version/plan khác cho khoá khác nên không bị dedupe
+  nhầm thành hiệu ứng cũ (delay/deadline tương đối không nằm trong khoá),
+  `Debug` che.
+- **Claim/lease/fencing**: đồng hồ đọc đúng một lần mỗi claim, reap
+  lease/deadline/sleep trước khi chọn, FIFO `(available_at, created_seq)`,
+  worker chỉ claim version trong khoảng hỗ trợ (worker cũ không claim job
+  mới), trần in-flight toàn cục/tài khoản/loại với bỏ qua tài khoản/loại chạm
+  trần, fencing tăng checked (cạn tại `u64::MAX - 1`: claim bỏ qua job cạn
+  fencing như job chạm trần, không chặn job khác, không tái dùng fencing),
+  lease `min(now+lease, deadline)`, `delivery_count` tăng mỗi claim. Đúng
+  mốc hết lease là đã hết; heartbeat chỉ cho biên nhận khớp fencing chưa
+  hết lease và **không có trần tổng** heartbeat/tổng thời gian lease ở lát
+  này (worker còn sống giữ job tới deadline nếu có, vô hạn nếu không —
+  cổng production dưới); ack/nack/heartbeat/release sau hết lease hoặc
+  fencing zombie đều `StaleLease`. `complete_phase` gọi lại cùng biên nhận
+  trả `AlreadyRecorded`; `fail_phase` chỉ nhớ lần thất bại **gần nhất**:
+  gọi lại đúng biên nhận + đúng mã của lần cuối trả `AlreadyRecorded`, lần
+  thất bại cũ đã bị thay thế hoặc cùng biên nhận khác mã là `StaleLease`
+  (zombie cùng phase khác fencing vẫn stale). `release` áp backoff ngắn và
+  trần release theo phase, vượt trần tính như một lần thất bại. Cancel tăng
+  fencing, cắt claim đang bay và signal về sau (hợp tác: không hoàn tác
+  hiệu ứng đã gây). Signal đúng loại/đúng tài khoản tiến đúng một phase;
+  khoá sự kiện signal có phạm vi **theo job** (cùng khoá cho job khác là sự
+  kiện độc lập), đã tiêu thụ cho chính job đó thì giao lại trả
+  `AlreadyRecorded`. Reap theo trình tự thời gian xảy ra, không theo lúc
+  reap muộn: sleep xong **trước** deadline thì phần đã hoàn thành được giữ
+  (chuỗi sleep tính từ từng mốc wake, job completed có `terminal_at` bằng
+  wake cuối và retention tính từ wake; sleep xong đúng tại deadline thì
+  deadline thắng), lease hết hạn trước deadline tính thất bại tại mốc hết
+  lease (dead-letter tại mốc đó không bị ghi đè), rồi deadline cứng mới cắt
+  phần còn lại thành `Expired` tại đúng mốc deadline dù leased/sleeping/
+  waiting, ack muộn không completed.
+- **Attempt/backoff/dead-letter**: đếm riêng `delivery_count`,
+  `failed_attempts`, `total_attempts` (giao đã kết thúc bằng checkpoint hoặc
+  thất bại; release không tính). Lease hết hạn tính thất bại đúng một lần
+  cho epoch lease đó. `max_attempts` 1..=20 cho một phase; `FailureCode` enum
+  đóng, biến thể permanent dead-letter ngay, hết lượt cũng dead-letter với
+  mã thất bại, không message tự do, không purge/hồi sinh dead-letter.
+  Backoff mũ checked, jitter tiêm qua trait và bị kẹp, Retry-After tôn trọng
+  tới trần backoff. Delay được tính **trước** mọi mutate của lần thất bại
+  (kể cả `last_failure`/reset bộ đếm release ghi sau), nên jitter panic ở
+  mọi đường `fail_phase`/`release` vượt trần/reap lease hết hạn đều để job
+  nguyên lease/fencing/attempt cũ — không kẹt `Leased` mất hạn lease,
+  snapshot vẫn restore được và gọi lại ghi đúng một lần.
+- **Snapshot/restore/restart**: snapshot giữ jobs/idempotency/seq/fencing/
+  lease/checkpoint/sleep/signal đã tiêu thụ/deadline/attempt/dead-letter/
+  rate/high-water đồng hồ; `Debug` chỉ hiện số lượng. Restore kiểm tra
+  fail-closed mọi bất biến khả thi (deadline đúng
+  `created_at + deadline_after`, `phase_failed_attempts = max_attempts` chỉ
+  ở dead-letter, fencing không chạm `u64::MAX`, seq/available/terminal/
+  waiting/wake/lease theo trạng thái, signal key đã tiêu thụ đúng số phase
+  chờ đã qua, `total = failed + checkpoint`, rate/event đúng hình dạng;
+  snapshot hỏng không dựng service một phần) và bỏ claim đang leased
+  (restart): job về `Ready` claim lại cùng phase/khoá, fencing tăng.
+  Snapshot là `Clone` chỉ để test/lưu trữ: clone rồi restore hai bản là
+  **fork** hai service độc lập cùng claim cùng `execution_key`, checkpoint/
+  fencing hai nhánh không hoà giải được — phải coi snapshot như bản ghi
+  dùng một lần trong store nguyên tử có CAS/version (cổng dưới). Đồng hồ âm
+  bị từ chối; high-water giữ thời gian hiệu dụng
+  không lùi nên đồng hồ lùi không kéo lease/cửa sổ rate/deadline; cộng thời
+  gian đều checked/saturating về hướng an toàn.
+- **Cấu hình/trần/rate/purge**: mặc định spike lease 30 giây (biên
+  5..=3600), attempts 5, backoff 5/3600 giây, phases 32, tổng job 10000,
+  mỗi tài khoản 100, in-flight 64/8/16, rate 60 mỗi tài khoản + 600 toàn cục
+  mỗi 60 giây, retention 7 ngày, delay/sleep tối đa 31 ngày; mọi trường kiểm
+  biên khi dựng service/restore. Purge terminal quá retention theo lô, trừ
+  dead-letter (enqueue job mới cũng tự reap + purge trước trần store);
+  dead-letter vẫn tính vào trần store. Event là allowlist đóng
+  (loại event/ID job/ordinal/mã thất bại/thời điểm, `Debug` che ID), lỗi
+  không echo đầu vào, `Debug` của request/payload/claim/snapshot/event/error
+  không chứa sentinel/khoá/tham chiếu/biên nhận. Dữ liệu test là dữ liệu giả.
+
 ## Giới hạn — chưa chứng minh được ở lát này (chặn production)
 
 - **Chưa có rate limit/cooldown**: trần 5 lần thử **một mình là vô nghĩa** —
@@ -239,6 +348,45 @@ sai/hết hạn ở API chưa xác thực chỉ trả thông báo chung).
   hai đầu): parse P-256 thật (nén/không nén/SPKI/COSE, điểm trên đường cong)
   và Public Suffix List thật cho rp_id là cổng production; danh sách public
   suffix trong spike chỉ là danh sách nhỏ phổ biến.
+- **S11b một tiến trình, hai instance không chia sẻ store claim trùng**:
+  tính nguyên tử mới ở mô hình `&mut self`; hai `QueueService` độc lập cùng
+  enqueue một khoá idempotency sẽ cùng claim cùng `execution_key` và cùng
+  checkpoint được (PoC `security_poc_two_instances_without_shared_store_...`
+  giữ nguyên khẳng định). Production cần một CSDL nguyên tử duy nhất
+  (PostgreSQL theo ADR-0004): claim/checkpoint/fencing bằng cập nhật có điều
+  kiện trong một giao dịch, chỉ mục theo `(status, available_at, created_seq)`
+  và phạm vi idempotency, không quét toàn store như spike (claim/reap/đếm
+  trần theo tài khoản hiện O(n) trên trần 10000 job). Snapshot trong bộ nhớ
+  chỉ mô phỏng lưu bền/restart, chưa phải định dạng lưu trữ thật, chưa có
+  migration cấu hình/version snapshot ngoài kiểm tra fail-closed; snapshot
+  `Clone` được nên restore hai bản clone là fork hai nhánh sống song song
+  cùng claim cùng `execution_key` — production phải cưỡng chế snapshot/bản
+  ghi queue dùng một lần bằng CAS/version trong CSDL nguyên tử, không để
+  hai nhánh cùng checkpoint.
+- **S11b effectively-once phụ thuộc downstream**: queue chỉ hứa
+  at-least-once. Downstream không dedupe theo `execution_key` (hoặc hiệu ứng
+  không idempotent theo khoá đó) sẽ nhân đôi hiệu ứng khi replay sau crash
+  trước ack (PoC `security_poc_non_idempotent_downstream_...` giữ nguyên).
+  Từng handler production phải chứng minh dedupe/idempotency theo
+  `execution_key`, kiểm `subject_epoch`/`policy_version` trước hiệu ứng, và
+  xử lý cancel hợp tác (hiệu ứng đã gây trước cancel không tự hoàn tác).
+  Chưa có xác thực worker: biên nhận claim là bearer trong tiến trình,
+  production phải gắn danh tính worker đã xác thực + quyền theo kind/version
+  và không để client tự enqueue/signal/cancel job của tài khoản khác (lát này
+  chỉ cưỡng chế phạm vi tài khoản trong logic, chưa có lớp API/auth).
+- **S11b thông số và vận hành còn treo**: lease/attempts/backoff/trần
+  store/in-flight/rate/retention/delay/sleep là mặc định spike chờ Lead/PO
+  chốt theo tải thật, gồm **trần tổng heartbeat/tổng thời gian lease** cho
+  một lần giao (hiện không có: worker heartbeat mãi giữ job vô hạn khi job
+  không có deadline, chặn phase và chiếm suất in-flight); dead-letter
+  không purge nên flood dead-letter sẽ lấp
+  trần store và chặn enqueue mới (PoC `security_poc_deadletter_flood_...`:
+  hành vi fail-closed có chủ đích, nhưng production cần quy trình điều
+  tra/xử lý dead-letter, cảnh báo và chính sách lưu trữ dài hạn thay vì để
+  store đầy). Event trong bộ nhớ có trần và bỏ event cũ nhất khi đầy, không
+  phải audit/outbox bền. Rate limit mới ở enqueue (cửa sổ cố định theo tài
+  khoản + toàn cục), chưa có rate theo IP/worker cho claim/signal/cancel,
+  chưa đo timing đầu-cuối lớp API.
 - Mốc hết hạn challenge tính từ lúc bắt đầu `issue_challenge`; entropy rút
   mã/ID chậm bất thường làm TTL hiệu dụng ngắn lại (hướng an toàn) nhưng có
   thể trả challenge gần/sau hạn — ngữ nghĩa mốc phát hành chốt ở lát backend.
@@ -268,6 +416,13 @@ tương ứng (đảo kỳ vọng khi sửa, không xoá test).
 | Thông số trần credential/thiết bị/phiên mỗi tài khoản (hằng spike 16/16/32) | Lead/PO chốt số, Dev backend | Lát backend auth production |
 | Dọn store S11a (tombstone/challenge đã thấy), trần bản ghi, chống store phình/farming (PoC giữ nguyên) | Dev backend | Lát lưu trữ backend production |
 | Ánh xạ lỗi nội bộ S11a → thông báo chung (§13), đo timing đầu-cuối gồm bản ghi giả/verifier | Dev API, Security Reviewer đo lại | Lát API chưa xác thực |
+| CSDL nguyên tử một store cho queue/workflow (PostgreSQL ADR-0004): claim/checkpoint/fencing/idempotency/rate trong một giao dịch, chỉ mục FIFO + phạm vi idempotency thay quét O(n), đa tiến trình/worker, định dạng lưu bền + migration snapshot/cấu hình, snapshot/bản ghi dùng một lần bằng CAS/version chống clone-fork hai nhánh (hai instance không chia sẻ store claim trùng — PoC giữ nguyên) | Dev backend, Security Reviewer nghiệm thu | Lát lưu trữ backend production, trước khi chạy worker thật |
+| Dedupe/idempotency downstream theo `execution_key` cho từng handler, kiểm `subject_epoch`/`policy_version` trước hiệu ứng, cancel hợp tác (downstream không idempotent nhân đôi hiệu ứng — PoC giữ nguyên) | Lead (thiết kế handler), Dev backend, Security Reviewer | Trước khi bật từng loại job production |
+| Xác thực worker + quyền enqueue/claim/signal/cancel theo tài khoản/kind/version ở lớp API, rate limit claim/signal/cancel theo IP/worker, ánh xạ lỗi queue → thông báo chung + đo timing | Dev API/backend, Security Reviewer đo lại | Lát API/worker production |
+| Thông số queue production: lease/attempts/backoff/trần store/in-flight/rate/retention/delay/sleep/deadline + trần tổng heartbeat/tổng thời gian lease một lần giao (hiện không có trần tổng; mặc định spike), quy trình điều tra/xử lý dead-letter + cảnh báo + lưu trữ dài hạn (dead-letter không purge làm đầy store — PoC giữ nguyên), audit/outbox bền thay event bộ nhớ có trần | Lead/PO chốt số, Dev backend/vận hành | Lát backend queue production, đo tải ở G3 |
+| Lease queue bền qua restart trong CSDL nguyên tử: lần giao bị bỏ rơi khi crash-restart trước hết lease phải tính attempt hoặc có trần delivery riêng, không replay vô hạn ngoài max_attempts (PoC restore replay giữ nguyên) | Dev backend, Security Reviewer | Lát lưu trữ backend production |
+| `execution_key` suy ra thẻ HMAC độ dài cố định bằng khoá đã duyệt ADR-0006 thay canonical plaintext chứa account/subject/object/token ref + idempotency key ở kho dedupe downstream (PoC giữ nguyên) | ADR-0006/G2, Dev backend | Lát mật mã production, trước khi downstream lưu khoá |
+| JobId không bao giờ tái dùng và/hoặc biên nhận claim bind fingerprint/execution_key/version/phase, chống zombie receipt checkpoint incarnation mới sau purge (PoC giữ nguyên) | Dev backend, Security Reviewer | Lát lưu trữ backend production |
 | Tích hợp Laravel ↔ Rust (B-S4): vận chuyển ceremony/claims/token/nonce, đồng hồ + entropy phía server, biên dịch vụ ký | Lead (thiết kế), Dev backend | Lát tích hợp B-S4 |
 
 ## Chạy test
@@ -278,8 +433,17 @@ cargo clippy --package duovault-spike-s11 --all-targets -- -D warnings
 cargo test --package duovault-spike-s11
 ```
 
-123 test unit (55 OTP gồm 9 `security_poc_*`, 37 passkey, 31 device; 17 PoC
-Security S11a đã đảo kỳ vọng thành từ chối, PoC hoãn giữ nguyên khẳng định
-chặn production) + 8 doctest
+173 test unit (55 OTP gồm 9 `security_poc_*`, 37 passkey, 31 device, 50 queue
+gồm 3 cửa sổ crash với fake downstream ledger dedupe, incarnation sau purge
+khác fingerprint khác `execution_key`, jitter panic ở fail/release/reap
+không kẹt job, sleep xong trước deadline completed tại wake khi reap muộn,
+snapshot bất biến khả thi, 12 `security_poc_*`
+S11b kỳ vọng từ chối — zombie fencing, oracle chéo tài khoản, sentinel,
+cancel fence, clock rollback, snapshot hỏng, version không hỗ trợ, signal
+trùng, dead-letter flood, restore replay bỏ lease không tính attempt, execution_key chứa ref dạng rõ, zombie receipt incarnation tái dùng JobId — và 2 PoC giới hạn giữ nguyên khẳng định chặn
+production: downstream không idempotent nhân đôi hiệu ứng, hai instance
+không chia sẻ store cùng claim; 17 PoC Security S11a đã đảo kỳ vọng thành từ
+chối, PoC hoãn giữ nguyên khẳng định chặn production) + 9 doctest
 `compile_fail` cho đóng gói trường/giả mạo/dùng lại bằng chứng/lật trusted/
-đổi phiên OTP thành phiên thiết bị.
+đổi phiên OTP thành phiên thiết bị/payload queue đóng không nhét được
+plaintext.
