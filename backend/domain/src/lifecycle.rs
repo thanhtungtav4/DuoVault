@@ -1073,8 +1073,8 @@ impl SpaceLifecycle {
 
     /// Quyết định cấp quyền đầy đủ: ảnh chụp khớp aggregate + hàng rào,
     /// [`authorize`] trên trạng thái hiệu lực tự tính, rồi thu hẹp theo
-    /// pha chép (đóng băng ghi: chặn thêm/xóa/rút tệp/thu hồi-cấu hình/
-    /// chuyển chủ; cho xem/nhật ký/rời/xóa space), hết hạn chờ gia hạn
+    /// pha chép (đóng băng ghi: chặn thêm/xóa/rút/khôi phục tệp/thu
+    /// hồi-cấu hình/chuyển chủ; cho xem/nhật ký/rời/xóa space), hết hạn chờ gia hạn
     /// (thành viên chỉ rời/nhật ký, chủ vẫn ghi theo bảng nền — điểm tạm
     /// chờ Smith) và **deadline của pha**: tại/sau deadline recovery hold,
     /// chờ chuyển chủ do đóng tài khoản hoặc đang chép do đóng tài khoản,
@@ -1115,6 +1115,7 @@ impl SpaceLifecycle {
                 Action::AddItem
                     | Action::DeleteItem { .. }
                     | Action::WithdrawOwnItemsOnLeave
+                    | Action::RecoverItem
                     | Action::RevokeOrConfigure
                     | Action::TransferOwnership
             )

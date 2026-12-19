@@ -70,6 +70,15 @@ pub enum Action {
     /// Khôi phục space trong thời hạn 24 giờ (FR-14). Chỉ có nghĩa trong
     /// trạng thái `RecoveryHold` và chỉ dành cho chủ.
     Recover,
+    /// Khôi phục một tệp đang trong thời hạn giữ 24 giờ sau yêu cầu xóa
+    /// từng tệp (xem [`crate::item_deletion`]). Tác vụ riêng, không tái
+    /// dùng [`Action::Recover`] của space: chỉ chủ (thành viên không khôi
+    /// phục được kể cả tệp mình thêm — điểm chờ Smith, đóng fail-closed),
+    /// chỉ thiết bị chính, và bảng trạng thái chỉ cho phép ở `Active`
+    /// (qua ma trận) cùng `DraftOrInvited` cho chủ; mọi trạng thái khác
+    /// đều từ chối. Ô quyền này là điều kiện cần, không đủ: hạn giữ của
+    /// chính tệp xét ở [`crate::item_deletion`].
+    RecoverItem,
     /// Chuyển quyền chủ cho thành viên còn lại (FR-15). Chỉ chủ, chỉ
     /// thiết bị chính, và bảng trạng thái chỉ cho phép ở `Active`: mọi
     /// trạng thái khác (kể cả `DraftOrInvited` chưa có thành viên để nhận,
@@ -112,6 +121,7 @@ pub(crate) fn is_allowed(role: Role, member: MemberPermissions, action: Action) 
             | Action::RevokeOrConfigure
             | Action::DeleteSpace
             | Action::Recover
+            | Action::RecoverItem
             | Action::TransferOwnership
             | Action::ViewAuditLog => true,
         },
@@ -125,6 +135,7 @@ pub(crate) fn is_allowed(role: Role, member: MemberPermissions, action: Action) 
             // nội dung đều không thuộc quyền thành viên trong MVP.
             Action::RevokeOrConfigure
             | Action::Recover
+            | Action::RecoverItem
             | Action::TransferOwnership
             | Action::Export => false,
         },
@@ -150,6 +161,9 @@ pub(crate) fn is_allowed(role: Role, member: MemberPermissions, action: Action) 
 /// - `Active`: ma trận FR-06, trừ `Recover` (chỉ trong `RecoveryHold`).
 ///   `TransferOwnership` (FR-15) chỉ được phép ở đây, chỉ chủ trên thiết
 ///   bị chính; mọi trạng thái khác đều từ chối tác vụ này.
+///   `RecoverItem` (khôi phục từng tệp) qua ma trận ở đây — chỉ chủ — và
+///   thêm ô `DraftOrInvited` cho chủ bên dưới; mọi trạng thái khác từ
+///   chối, thiết bị phụ luôn bị chặn.
 /// - `TransferPending`: `View` theo ma trận, `ViewAuditLog`, thành viên
 ///   `Leave`; chặn thêm/xóa/xóa space/thu hồi-cấu hình/rút tệp.
 /// - `RecoveryHold`: chỉ chủ `Recover`, cả hai bên `ViewAuditLog`, thành
@@ -158,8 +172,8 @@ pub(crate) fn is_allowed(role: Role, member: MemberPermissions, action: Action) 
 ///   thành viên `Leave`/audit; không thêm/xóa tệp.
 /// - `Locked(CloudQuotaOrPolicy)`: chủ quản lý/xóa space/audit nhưng không
 ///   xem nội dung; thành viên `Leave`/audit.
-/// - `DraftOrInvited`: chủ `View`/thêm/xóa tệp/xóa space/thu hồi-cấu
-///   hình/audit; thành viên `Leave`/audit.
+/// - `DraftOrInvited`: chủ `View`/thêm/xóa tệp/khôi phục tệp/xóa
+///   space/thu hồi-cấu hình/audit; thành viên `Leave`/audit.
 /// - `DeletePendingProvider`: chỉ `ViewAuditLog` và thành viên `Leave`.
 /// - `Deleted`/`DeletePendingLocal`: mọi tác vụ đều bị từ chối.
 /// - `Export`: luôn bị từ chối ở mọi trạng thái/vai trò/thiết bị.
@@ -231,6 +245,7 @@ pub fn authorize(
             Action::View
             | Action::AddItem
             | Action::DeleteItem { .. }
+            | Action::RecoverItem
             | Action::DeleteSpace
             | Action::RevokeOrConfigure => is_owner,
             _ => false,
@@ -259,7 +274,7 @@ mod tests {
         can_delete_space: true,
     };
 
-    const ACTIONS: [Action; 11] = [
+    const ACTIONS: [Action; 12] = [
         Action::View,
         Action::AddItem,
         Action::DeleteItem {
@@ -273,6 +288,7 @@ mod tests {
         Action::WithdrawOwnItemsOnLeave,
         Action::DeleteSpace,
         Action::Recover,
+        Action::RecoverItem,
         Action::TransferOwnership,
         Action::ViewAuditLog,
     ];
@@ -307,6 +323,7 @@ mod tests {
             Action::RevokeOrConfigure,
             Action::DeleteSpace,
             Action::Recover,
+            Action::RecoverItem,
             Action::TransferOwnership,
             Action::ViewAuditLog,
         ] {
@@ -382,6 +399,7 @@ mod tests {
         for action in [
             Action::RevokeOrConfigure,
             Action::Recover,
+            Action::RecoverItem,
             Action::TransferOwnership,
             Action::Export,
         ] {
@@ -475,6 +493,7 @@ mod tests {
             Action::RevokeOrConfigure,
             Action::DeleteSpace,
             Action::WithdrawOwnItemsOnLeave,
+            Action::RecoverItem,
             Action::TransferOwnership,
         ] {
             assert!(
@@ -999,5 +1018,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn recover_item_only_owner_primary_in_active_or_draft() {
+        // Khôi phục từng tệp: chủ true/thành viên false trong ma trận,
+        // authorize chỉ Active (qua ma trận) + DraftOrInvited cho chủ,
+        // thiết bị phụ chặn; không tái dùng Recover của space (ô ngược:
+        // Recover chỉ RecoveryHold, RecoverItem không được ở đó).
+        assert!(is_allowed(Role::Owner, NONE, Action::RecoverItem));
+        assert!(!is_allowed(Role::Member, ALL, Action::RecoverItem));
+        for status in STATUSES {
+            for role in [Role::Owner, Role::Member] {
+                for device in [DeviceContext::Primary, DeviceContext::Secondary] {
+                    for perms in [NONE, ALL] {
+                        let expected =
+                            matches!(status, SpaceStatus::Active | SpaceStatus::DraftOrInvited)
+                                && role == Role::Owner
+                                && device == DeviceContext::Primary;
+                        assert_eq!(
+                            authorize(status, role, perms, Action::RecoverItem, device),
+                            expected,
+                            "{status:?} {role:?} {device:?} {perms:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(!auth(
+            SpaceStatus::RecoveryHold,
+            Role::Owner,
+            Action::RecoverItem
+        ));
+        assert!(!auth(SpaceStatus::Active, Role::Owner, Action::Recover));
     }
 }

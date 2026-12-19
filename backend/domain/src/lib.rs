@@ -89,6 +89,40 @@
 //!   readiness `Unknown` không chép, chủ ghi khi hết hạn, token 7 ngày
 //!   so với xóa nền 30 ngày, ô quyền thừa hưởng) đóng fail-closed trong
 //!   doc của [`lifecycle`], chờ Smith.
+//! - **Xóa từng tệp** ([`item_deletion::ItemDeletion`]): thẩm quyền, chế
+//!   độ xóa và thời gian suy từ CSDL/server (aggregate vòng đời +
+//!   [`lifecycle::LifecycleSnapshot`] + bằng chứng gắn chặt tệp/thao tác),
+//!   không bao giờ từ request hay đồng hồ máy khách; cấp quyền luôn qua
+//!   [`lifecycle::SpaceLifecycle::authorize_action`], không
+//!   [`permission::authorize`] trần. Aggregate/bản ghi không `Clone`/cache
+//!   qua request, dựng lại bằng
+//!   [`item_deletion::ItemDeletion::rehydrate`] đối chiếu hàng rào kỳ vọng
+//!   trong giao dịch; ghi bản ghi tệp + vòng đời với CAS `generation` cả
+//!   hai, audit và outbox hiệu ứng đúng một lần trong cùng một giao dịch,
+//!   sổ quota theo `item_id` đúng một lần trên mọi đường (chỉ giải phóng
+//!   ở `Deleted` trên đường xóa tệp; quota giải phóng theo đường xóa
+//!   space phải được sổ đánh dấu theo `item_id` để không giải phóng
+//!   đôi), rate-limit endpoint xóa/khôi phục và nộp bằng chứng provider.
+//!   Hiệu ứng `Notify` của xóa tệp chỉ mang vai trò người nhận tại
+//!   thời điểm sự kiện, không mang tài khoản: outbox tầng gọi phải
+//!   chốt tài khoản người nhận cụ thể tại thời điểm sự kiện trong
+//!   cùng giao dịch đó và dispatch đúng tài khoản đã chốt, không suy
+//!   lại người nhận từ vai trò hiện tại lúc gửi, để đổi thành
+//!   viên/chủ sau sự kiện không làm thông báo tới sai người.
+//!   `InvalidateItemAccess`/`ClearItemCacheOnNextConnect` là yêu cầu
+//!   thực thi của tầng gọi, độ trễ vé đã cấp (B-S2) chưa chốt; retention
+//!   nhật ký đã chốt ở tầng lưu trữ (giữ 90 ngày, xóa cùng space), chỉ
+//!   chống sửa còn chờ Smith/G2, không hash-chain ở domain. Liên
+//!   aggregate đóng fail-closed (không bắt đầu chép chuyển chủ khi còn
+//!   tệp chưa `Present`/`Deleted` — chờ chốt; khi space đã `Deleted`,
+//!   yêu cầu xóa/khôi phục bị chặn ở ủy quyền vòng đời còn tầng gọi
+//!   không gọi `observe_time`/`confirm_provider_deletion` nữa), và các
+//!   điểm chờ Smith (xóa/khôi phục ở trạng thái non-`Active`
+//!   thừa hưởng bảng quyền, thành viên khôi phục tệp mình bị từ chối, đối
+//!   tượng dùng chung/manifest, thông báo audit-only, bằng chứng khôi
+//!   phục + TTL, offline không chờ gửi, người đã rời/đổi chủ) ghi trong
+//!   doc của [`item_deletion`]. `Debug` đã che, ra ngoài chỉ
+//!   `public_code` generic.
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), vòng đời đặt chỗ đầy đủ, mức tính recovery hold/bản sao di
 //!   chuyển ([`quota::QuotaTreatment::Undecided`]), quota space khóa vô thời
@@ -99,6 +133,7 @@
 
 pub mod ids;
 pub mod invite;
+pub mod item_deletion;
 pub mod lease;
 pub mod lifecycle;
 pub mod permission;

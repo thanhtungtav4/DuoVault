@@ -93,6 +93,16 @@ id_types!(
     /// đột; tầng gọi khử trùng lặp định danh vĩnh viễn (A-B-A). Không
     /// phải bí mật và tự nó không cấp quyền gì.
     LifecycleOperationId,
+    /// Một tệp (bản space của ảnh/video) trong space (xem
+    /// [`crate::item_deletion`]). Định danh bản ghi tệp, không phải khóa
+    /// đối tượng ở provider hay bí mật nào và tự nó không cấp quyền gì.
+    ItemId,
+    /// Khóa idempotency của một thao tác xóa/khôi phục từng tệp (xem
+    /// [`crate::item_deletion`]): thử lại ngay sau thao tác cuối với cùng
+    /// định danh + tham số nhận lại kết cục đã ghi, khác tham số là xung
+    /// đột; tầng gọi khử trùng lặp định danh vĩnh viễn (A-B-A). Không
+    /// phải bí mật và tự nó không cấp quyền gì.
+    ItemOperationId,
 );
 
 #[cfg(test)]
@@ -134,7 +144,9 @@ mod tests {
             OwnerApprovalId,
             JoinAttemptId,
             TransferId,
-            LifecycleOperationId
+            LifecycleOperationId,
+            ItemId,
+            ItemOperationId
         );
     }
 
@@ -150,7 +162,9 @@ mod tests {
             OwnerApprovalId,
             JoinAttemptId,
             TransferId,
-            LifecycleOperationId
+            LifecycleOperationId,
+            ItemId,
+            ItemOperationId
         );
     }
 
