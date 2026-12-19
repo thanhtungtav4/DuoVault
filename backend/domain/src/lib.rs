@@ -208,6 +208,62 @@
 //!   thiết bị đang dùng, chênh lệch thêm thiết bị/xuất két giữa
 //!   security-rules §5.3 và §4.4, mặt OTP mức thấp, thời lượng chờ đổi
 //!   email, giá trị cửa sổ xác thực lại).
+//! - **Cấu hình space FR-04** ([`space_config::SpaceConfiguration`]):
+//!   giá trị cấu hình đóng (quyền thành viên, chế độ truy cập, thời hạn
+//!   tùy chọn, watermark, cache, chính sách thiết bị lạ), không
+//!   `Default`/hằng số mặc định (tầng tạo preselect mặc định của spec
+//!   rồi truyền tường minh), không cloud/quota/giá (O11/O12), giới
+//!   hạn/TTL cache, bí danh watermark hay khóa chụp màn hình. Phần chế
+//!   độ xóa của FR-04 đã ở vòng đời (`change_delete_mode` + cổng nhạy
+//!   cảm riêng), aggregate cấu hình không sao chép `delete_mode`.
+//!   `policy_version` duy nhất do vòng đời/hàng space sở hữu (khởi đầu
+//!   1 khi tạo), cấu hình không lưu nó; `generation` bản ghi cấu hình
+//!   khởi đầu 1. Tạo mới không tự cấp quyền tạo: quota sở hữu + sẵn
+//!   sàng cloud + tạo space/vòng đời/ô lời mời/cấu hình phải nguyên tử
+//!   một giao dịch. Đổi cấu hình chỉ chủ hiện tại trên thiết bị chính,
+//!   ảnh chụp thẩm quyền đầy đủ suy từ CSDL/server, bằng chứng gắn kết
+//!   chỉ mint sau [`lifecycle::SpaceLifecycle::authorize_action`] với
+//!   `RevokeOrConfigure` thật và bằng chứng xác thực lại §4.4 chỉ mint
+//!   sau cổng `ChangeSpaceConfiguration` thật (máy chính + mật khẩu
+//!   két/sinh trắc, tiêu hao `SensitiveOperationId` ở tầng gọi), cả
+//!   hai trong cùng giao dịch, gắn định danh thao tác + fingerprint
+//!   cấu hình đề xuất, epoch/thành viên kỳ vọng/mốc thành viên tham
+//!   gia/`policy_version` neo ở vòng đời và đối chiếu chéo ảnh chụp ↔
+//!   bằng chứng, `observed_at` của cả hai không trước mốc sự kiện cuối
+//!   đã ghi và `policy_version` ảnh chụp của thao tác mới không thấp
+//!   hơn kết cục thao tác cuối (rollback/stale bị chặn; tự thân bằng
+//!   chứng không chứng minh pha vòng đời/mức xác thực lại — rủi ro tồn
+//!   dư ghi trong doc [`space_config`]); domain vẫn tự kiểm chủ/thiết
+//!   bị chính/mọi trạng thái fail-closed. Đổi thật tăng `generation`
+//!   checked, phát audit tập trường đã đổi (tầng gọi bổ sung chủ thể/
+//!   thời gian) + hiệu ứng tăng `policy_version` vòng đời/hàng space
+//!   `from -> to = from + 1` checked làm hàng rào lease + thông báo
+//!   thành viên trước lần xem kế tiếp khi đã có thành viên (mọi thay
+//!   đổi, đóng fail-safe chờ Smith, kể cả thiết bị lạ/cache), xóa cache
+//!   thành viên khi tắt cache, hoặc hủy lời mời đang chờ khi chưa có
+//!   thành viên; đề xuất bằng cấu hình hiện tại là `NoChange` vẫn ghi
+//!   thao tác cuối với kết cục `policy_version` hiện tại + tăng
+//!   `generation`, không hiệu ứng tăng `policy_version`/không hiệu ứng
+//!   nào khác. Ghi CAS `generation` bản ghi cấu hình, audit/outbox
+//!   (enqueue trước lần xem kế tiếp, người nhận chốt tại thời điểm sự
+//!   kiện không suy lại lúc gửi)/tăng `policy_version` + hàng rào
+//!   lease/hủy lời mời/đồng bộ bản sao cấu hình ở aggregate khác cùng
+//!   giao dịch, thử lại cùng định danh + tham số nhận kết cục đã ghi
+//!   sau kiểm quyền + cả hai bằng chứng tươi và `policy_version` hiện
+//!   tại bằng đúng kết cục đã ghi, tầng gọi khử trùng lặp định danh
+//!   vĩnh viễn (A-B-A), đồng hồ không lùi. Deadline/lời mời suy từ cấu
+//!   hình qua domain, không tự cộng duration; `TimeLimited` đếm từ
+//!   tham gia mà chưa tham gia thì chưa có deadline và không cấp lease.
+//!   Đề xuất `TimeLimited` mà deadline tính được đã tới hạn (kể cả
+//!   thời hạn không đổi), sửa thời hạn sau khi đã tới hạn, đổi mốc đếm
+//!   sau khi thành viên đã tham gia, thêm lại thời hạn đếm từ lúc tạo
+//!   sau khi đã tham gia (bỏ-rồi-thêm không lách được) và đề xuất
+//!   deadline đã qua đều đóng fail-closed chờ Smith. Aggregate/bản ghi
+//!   không `Clone`/cache, dựng lại đối chiếu hàng rào kỳ vọng độc lập
+//!   (space/chủ/`generation`), chuyển chủ cập nhật chủ + tăng
+//!   `generation` bản ghi cùng giao dịch commit còn `policy_version`
+//!   vòng đời tự tăng ngoài cấu hình, `Debug` đã che, ra ngoài chỉ
+//!   `public_code` generic, rate-limit endpoint đổi cấu hình.
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -227,5 +283,6 @@ pub mod permission;
 pub mod quota;
 pub mod sensitive_action;
 pub mod space;
+pub mod space_config;
 pub mod status;
 pub mod upload;

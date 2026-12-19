@@ -139,6 +139,15 @@ id_types!(
     /// thay thế [`StorageConnectionId`] của đích upload, và tự nó không
     /// cấp quyền gì.
     CloudConnectionId,
+    /// Khóa idempotency của một lần đổi cấu hình space FR-04 (xem
+    /// [`crate::space_config`]): thử lại ngay sau thao tác cuối với cùng
+    /// định danh + chủ thể + thiết bị + cấu hình đề xuất và
+    /// `policy_version` hiện tại bằng kết cục đã ghi nhận lại kết cục
+    /// đó, khác bất kỳ yếu tố nào là xung đột; cả hai bằng chứng ủy
+    /// quyền vòng đời và xác thực lại §4.4 gắn đúng định danh này +
+    /// fingerprint cấu hình đề xuất. Tầng gọi khử trùng lặp định danh
+    /// vĩnh viễn (A-B-A). Không phải bí mật và tự nó không cấp quyền gì.
+    SpaceConfigOperationId,
 );
 
 #[cfg(test)]
@@ -168,8 +177,9 @@ mod tests {
         )+};
     }
 
-    #[test]
-    fn nil_uuid_is_rejected_for_every_id_type() {
+    /// Danh sách mọi kiểu định danh dùng chung cho các test hợp đồng
+    /// dưới đây: thêm kiểu mới chỉ sửa một chỗ.
+    fn assert_every_id_contract() {
         assert_id_contract!(
             AccountId,
             DeviceId,
@@ -187,31 +197,19 @@ mod tests {
             UploadOperationId,
             StorageConnectionId,
             SensitiveOperationId,
-            CloudConnectionId
+            CloudConnectionId,
+            SpaceConfigOperationId
         );
     }
 
     #[test]
+    fn nil_uuid_is_rejected_for_every_id_type() {
+        assert_every_id_contract();
+    }
+
+    #[test]
     fn qa_every_id_type_round_trips_non_nil_and_new_is_never_nil() {
-        assert_id_contract!(
-            AccountId,
-            DeviceId,
-            SpaceId,
-            InviteId,
-            LeaseId,
-            SessionId,
-            OwnerApprovalId,
-            JoinAttemptId,
-            TransferId,
-            LifecycleOperationId,
-            ItemId,
-            ItemOperationId,
-            UploadId,
-            UploadOperationId,
-            StorageConnectionId,
-            SensitiveOperationId,
-            CloudConnectionId
-        );
+        assert_every_id_contract();
     }
 
     #[test]
