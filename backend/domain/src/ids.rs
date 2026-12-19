@@ -61,6 +61,23 @@ id_types!(
     /// Lời mời tham gia space (FR-05). Đây là định danh bản ghi, không phải
     /// mã/link bí mật của lời mời.
     InviteId,
+    /// Lease phiên xem của một space (FR-08/FR-09, xem [`crate::lease`]).
+    /// Sinh bằng CSPRNG, CSDL ràng buộc duy nhất, không tái dùng trong
+    /// chuỗi phiên (lineage). Đây là định danh bản ghi lease, không phải
+    /// token/vé truy cập: bản thân định danh này không cấp quyền gì.
+    LeaseId,
+    /// Phiên xem mà một chuỗi lease nối tiếp nhau thuộc về (FR-08/FR-09):
+    /// làm mới lease giữ nguyên `SessionId`, chỉ đổi [`LeaseId`]. Sinh bằng
+    /// CSPRNG và không bao giờ tái dùng cho phiên xem mới; phê duyệt của
+    /// chủ và xác thực vào phiên gắn chặt với định danh này. Không phải
+    /// token phiên đăng nhập và tự nó không cấp quyền gì.
+    SessionId,
+    /// Phê duyệt của chủ cho một phiên xem ở chế độ Cùng online
+    /// (FR-08, xem [`crate::lease::OwnerApprovalEvidence`]). Tiêu hao
+    /// nguyên tử khi cấp lease cho đúng phiên đó; đây là định danh bản ghi
+    /// phê duyệt phía server, không phải bí mật và tự nó không cấp quyền
+    /// gì.
+    OwnerApprovalId,
     /// Một lần thử tham gia bằng lời mời (FR-05): khóa idempotency của thao
     /// tác tham gia. Cùng tài khoản thử lại **cùng** attempt thì nhận lại
     /// kết cục đã ghi; attempt khác sau khi lời mời đã tiêu hao bị từ chối
@@ -97,11 +114,29 @@ mod tests {
 
     #[test]
     fn nil_uuid_is_rejected_for_every_id_type() {
-        assert_id_contract!(AccountId, DeviceId, SpaceId, InviteId, JoinAttemptId);
+        assert_id_contract!(
+            AccountId,
+            DeviceId,
+            SpaceId,
+            InviteId,
+            LeaseId,
+            SessionId,
+            OwnerApprovalId,
+            JoinAttemptId
+        );
     }
 
     #[test]
     fn qa_every_id_type_round_trips_non_nil_and_new_is_never_nil() {
-        assert_id_contract!(AccountId, DeviceId, SpaceId, InviteId, JoinAttemptId);
+        assert_id_contract!(
+            AccountId,
+            DeviceId,
+            SpaceId,
+            InviteId,
+            LeaseId,
+            SessionId,
+            OwnerApprovalId,
+            JoinAttemptId
+        );
     }
 }

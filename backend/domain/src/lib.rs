@@ -29,6 +29,40 @@
 //!   mã/link bí mật, rate-limit mọi endpoint thử mã mời, và generic hóa lỗi
 //!   ra ngoài qua [`invite::InviteError::public_code`] (chỉ
 //!   `JoinLimitReached` được phân biệt).
+//! - **Lease phiên xem không tự cấp quyền nội dung** ([`lease::Lease`],
+//!   FR-08/FR-09): ảnh chụp thẩm quyền đầy đủ, bằng chứng hiện diện/xác
+//!   thực gắn chặt chủ thể/phiên, chính sách lease
+//!   ([`lease::LeasePolicy`], gồm thời lượng phiên tối đa chốt hạn tuyệt
+//!   đối của phiên) và thời gian đều suy từ CSDL/server, không bao giờ từ
+//!   request hay đồng hồ máy khách; lease/bản ghi không `Clone`/cache qua
+//!   request, dựng lại bằng [`lease::Lease::rehydrate`] (đối chiếu chủ
+//!   thể/phiên/hàng rào kỳ vọng, chính sách và giờ server) trong giao
+//!   dịch. CSDL là nguồn sự thật: mọi lần ghi cấp/làm mới/thu hồi/kết
+//!   thúc/hết hạn là giao dịch hoặc CAS bắt buộc trên `generation` của bản
+//!   ghi (tăng mỗi lần ghi), kèm ràng buộc duy nhất một lease `Active` cho
+//!   mỗi phiên; định danh lease/phiên sinh bằng CSPRNG, không tái dùng
+//!   phiên, phê duyệt của chủ tiêu hao nguyên tử khi cấp và dùng tiếp khi
+//!   làm mới cùng phiên. Lease còn dùng được là điều kiện **cần, không
+//!   đủ** để chạm ciphertext: FR-11 gọi
+//!   [`lease::authorize_lease_request`] với ảnh chụp đầy đủ mới đọc ở mọi
+//!   request (hàng rào epoch/`policy_version` bằng nhau, trôi lệch/rollback
+//!   kết thúc lease; phê duyệt mới — `approval_id` đổi — bắt buộc
+//!   `policy_version` tiến riêng, epoch tiến một mình vẫn là trôi lệch kết
+//!   thúc lease ở cả làm mới lẫn request; đổi tài khoản phía kia khi hàng
+//!   rào không đổi cũng là trôi lệch, đổi thiết bị phía kia thì hợp lệ).
+//!   Hạn xem tiếp sau mất kết nối
+//!   ([`lease::Lease::continuation_deadline`]) chỉ còn ân hạn khi hạn trả
+//!   về lớn hơn giờ server hiện tại — tầng gọi phải so `deadline > now`,
+//!   `Some` một mình chưa đủ. Không làm mới nền, resume phải xác thực lại
+//!   và cấp phiên mới, phiên kết thúc thì kết thúc lease. Lease không
+//!   phải vé proxy; các điểm B-S2 (epoch-fence khi commit, giới hạn
+//!   prefetch vé, proof-of-possession, độ trễ thu hồi gồm vé đã cấp) chưa
+//!   chốt. Cấm đưa
+//!   `Display`/`Debug` của lỗi/lease/bản ghi/ảnh chụp/bằng chứng ra API
+//!   hay log (đã che), chỉ trả `public_code` generic; lease/bản ghi không
+//!   chứa khóa, token hay dữ liệu người dùng. Thời lượng lease/làm mới/
+//!   phiên tối đa/dung sai đồng hồ (O8) chưa chốt nên không có mặc định hay
+//!   hằng số nào trong domain, trần cấu hình thuộc tầng gọi khi O8 chốt.
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), vòng đời đặt chỗ đầy đủ, mức tính recovery hold/bản sao di
 //!   chuyển ([`quota::QuotaTreatment::Undecided`]), quota space khóa vô thời
@@ -39,6 +73,7 @@
 
 pub mod ids;
 pub mod invite;
+pub mod lease;
 pub mod permission;
 pub mod quota;
 pub mod space;
