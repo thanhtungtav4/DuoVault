@@ -296,6 +296,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "duovault-spike-s11"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "duovault-token-broker"
 version = "0.1.0"
 dependencies = [
