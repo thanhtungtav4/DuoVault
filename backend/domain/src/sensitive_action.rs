@@ -73,6 +73,10 @@
 //! thiết bị, xuất két" là thao tác nhạy cảm nhưng §4.4 không có hai
 //! thao tác đó, nên enum đóng này **không** có chúng; thêm vào cần
 //! Smith chốt spec trước, không tự suy ra từ tài liệu quy chuẩn.
+//! Riêng thêm thiết bị ở [`crate::device_registry`]: khẳng định phê
+//! duyệt của thiết bị tin cậy không mang phương thức xác thực lại
+//! nên domain không kiểm được yêu cầu xác thực lại của §5.3 cho
+//! đường đó, và phê duyệt không tự chứng minh xác thực lại.
 //!
 //! # Thứ tự kiểm cố định
 //!
@@ -186,21 +190,35 @@
 //!   két, khóa khôi phục, sinh trắc học) chạm server, domain hay log.
 //! - Tiêu hao [`SensitiveOperationId`] lần đầu nguyên tử và vĩnh viễn
 //!   chống A-B-A trong cùng giao dịch/CAS với hiệu ứng + audit +
-//!   outbox. **Ngoại lệ tiêu hao duy nhất**: thử lại exact cùng UUID +
-//!   fingerprint mọi trục khi thao tác vẫn là thao tác cuối đã ghi
-//!   (khởi tạo đang chờ còn đúng `change_id` của lần chờ) trình grant
-//!   tươi cùng UUID — khởi tạo qua đường thử lại riêng, áp dụng qua
-//!   đường thường — kèm bằng chứng/khẳng định tươi, chỉ nhận
-//!   `AlreadyPending`/`AlreadyApplied`: không tiêu hao lại, sổ khử
-//!   trùng lặp không coi lượt exact này là xung đột, không hiệu ứng
-//!   mới, không sửa sổ/bản ghi. Khác bất kỳ trục nào là xung đột; định
-//!   danh không còn là thao tác cuối (A-B-A) bị sổ chặn trước khi mint
-//!   grant. Bị từ chối ở bất kỳ cổng nào thì không tiêu hao định danh
-//!   thao tác và không đổi sổ, nhưng bằng chứng/grant/khẳng định đã
-//!   trình bị cháy (không dùng cho đích/thao tác khác); thử lại bằng
-//!   bằng chứng tươi cùng UUID được vì chưa tiêu hao. Thử lại đúng
-//!   thao tác/đích/tham số ngoài ngoại lệ đổi email trên chỉ sau khi
-//!   kiểm lại quyền hiện tại và bằng chứng tươi.
+//!   outbox, theo khóa khử trùng lặp `(account_id, operation UUID)`:
+//!   cùng một tài khoản, một UUID không tái dùng giữa
+//!   [`SensitiveOperationId`], [`crate::ids::DeviceOperationId`] và
+//!   [`crate::ids::EmailChangeOperationId`] cho thao tác khác (cặp
+//!   UUID trùng nhau có chủ đích của cùng một thao tác là một mục
+//!   sổ duy nhất). **Hai ngoại lệ tiêu hao**, cả hai chỉ cho thử
+//!   lại exact còn là thao tác cuối đã ghi, fingerprint mọi trục
+//!   exact, trình grant tươi cùng UUID, chỉ nhận kết cục đã ghi:
+//!   không tiêu hao lại, sổ khử trùng lặp không coi lượt exact này
+//!   là xung đột, không hiệu ứng mới, không sửa sổ/bản ghi. Ngoại
+//!   lệ thứ nhất là đổi email: khởi tạo đang chờ còn đúng
+//!   `change_id` của lần chờ, khởi tạo qua đường thử lại riêng, áp
+//!   dụng qua đường thường, nhận `AlreadyPending`/
+//!   `AlreadyApplied`. Ngoại lệ thứ hai là thu hồi thiết bị
+//!   FR-02 ([`crate::device_registry`]): thử lại thu hồi exact còn
+//!   là thao tác cuối của sổ thiết bị trình grant `RevokeDevice`
+//!   tươi cùng UUID nhận `AlreadyApplied`. Thử lại chuyển máy
+//!   chính trực tiếp không trình grant (chỉ biên nhận `ExactRetry`
+//!   tươi) nên không phải ngoại lệ tiêu hao; đăng ký thiết bị và
+//!   chuyển máy chính từ bản sao lưu không dùng
+//!   [`SensitiveOperationId`] chút nào. Khác bất kỳ trục nào là
+//!   xung đột; định danh không còn là thao tác cuối (A-B-A) bị sổ
+//!   chặn trước khi mint grant. Bị từ chối ở bất kỳ cổng nào thì
+//!   không tiêu hao định danh thao tác và không đổi sổ, nhưng bằng
+//!   chứng/grant/khẳng định đã trình bị cháy (không dùng cho đích/
+//!   thao tác khác); thử lại bằng bằng chứng tươi cùng UUID được vì
+//!   chưa tiêu hao. Thử lại đúng thao tác/đích/tham số ngoài hai
+//!   ngoại lệ trên chỉ sau khi kiểm lại quyền hiện tại và bằng
+//!   chứng tươi.
 //! - Cả cổng quyền đích (vai trò/trạng thái/quyền thành viên) lẫn cổng
 //!   này đều bắt buộc; lỗi ra ngoài generic duy nhất
 //!   ([`SensitiveActionDenial::public_code`]) để tránh oracle IDOR,
@@ -221,7 +239,14 @@
 //!   `last_operation`/`pending_change` trong cùng giao dịch sau khi sổ
 //!   và bản ghi nhận diện exact (xem mục đường riêng ở trên); cờ thử
 //!   lại trên grant do cổng đóng dấu theo đường mint, caller không tự
-//!   đặt được.
+//!   đặt được. Grant `RevokeDevice`/`TransferVault` trình cho
+//!   aggregate [`crate::device_registry`] cùng UUID với
+//!   [`crate::ids::DeviceOperationId`] của thao tác; aggregate kiểm
+//!   lại cửa sổ grant theo trần
+//!   [`crate::device_registry::DeviceRegistryPolicy`] nên hai trần
+//!   cửa sổ ([`SensitiveActionPolicy`] lúc mint, trần sổ thiết bị
+//!   lúc trình) phải phối hợp ở tầng cấu hình: trần hiệu dụng cho
+//!   grant là trần nhỏ hơn trong hai trần.
 //!
 //! # Điểm chờ Smith, đóng fail-closed
 //!

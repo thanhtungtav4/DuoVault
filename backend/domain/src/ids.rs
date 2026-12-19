@@ -23,6 +23,16 @@
 //! use duovault_domain::ids::EmailChangeOperationId;
 //! let _id = EmailChangeOperationId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::DeviceOperationId;
+//! let _id = DeviceOperationId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::VaultSnapshotId;
+//! let _id = VaultSnapshotId::default();
+//! ```
 
 use std::fmt;
 
@@ -145,16 +155,26 @@ id_types!(
     /// Khóa idempotency của một thao tác nhạy cảm §4.4 (xem
     /// [`crate::sensitive_action`]): một định danh cho đúng một thao tác
     /// trên đúng một đích; tầng gọi tiêu hao lần đầu nguyên tử và khử
-    /// trùng lặp vĩnh viễn (A-B-A) cùng giao dịch/CAS với hiệu ứng +
-    /// audit + outbox. Ngoại lệ tiêu hao duy nhất: thử lại đổi email
-    /// exact cùng UUID + fingerprint mọi trục còn là thao tác cuối
-    /// (khởi tạo đang chờ đúng `change_id`) trình grant tươi cùng UUID
-    /// — khởi tạo qua đường thử lại riêng, áp dụng qua đường thường —
-    /// nhận `AlreadyPending`/`AlreadyApplied` không tiêu hao lại/
-    /// không sổ-hit xung đột/không hiệu ứng/không sửa sổ; khác trục là
-    /// xung đột, A-B-A bị sổ chặn trước khi mint, bị từ chối không
-    /// tiêu hao nhưng bằng chứng đã trình bị cháy và thử lại tươi cùng
-    /// UUID được. Không phải bí mật và tự nó không cấp quyền gì.
+    /// trùng lặp vĩnh viễn (A-B-A) theo khóa `(account_id, operation
+    /// UUID)` cùng giao dịch/CAS với hiệu ứng + audit + outbox. Cùng
+    /// một tài khoản, một UUID không tái dùng giữa định danh này,
+    /// [`DeviceOperationId`] và [`EmailChangeOperationId`] cho thao
+    /// tác khác (cặp UUID trùng nhau có chủ đích của cùng một thao
+    /// tác là một mục sổ duy nhất). Hai ngoại lệ tiêu hao, cả hai chỉ
+    /// cho thử lại exact còn là thao tác cuối + fingerprint mọi trục
+    /// exact trình grant tươi cùng UUID, nhận kết cục đã ghi không
+    /// tiêu hao lại/không sổ-hit xung đột/không hiệu ứng/không sửa
+    /// sổ: (1) đổi email (khởi tạo đang chờ đúng `change_id`, khởi
+    /// tạo qua đường thử lại riêng, áp dụng qua đường thường, nhận
+    /// `AlreadyPending`/`AlreadyApplied`); (2) thu hồi thiết bị
+    /// FR-02 còn là thao tác cuối của sổ thiết bị, grant
+    /// `RevokeDevice` tươi, nhận `AlreadyApplied`. Thử lại chuyển
+    /// máy chính trực tiếp không trình grant nên không phải ngoại
+    /// lệ; đăng ký thiết bị và chuyển máy chính từ bản sao lưu
+    /// không dùng định danh này. Khác trục là xung đột, A-B-A bị sổ
+    /// chặn trước khi mint, bị từ chối không tiêu hao nhưng bằng
+    /// chứng đã trình bị cháy và thử lại tươi cùng UUID được. Không
+    /// phải bí mật và tự nó không cấp quyền gì.
     SensitiveOperationId,
     /// Một kết nối cloud của tài khoản mà thao tác ngắt kết nối §4.4
     /// nhắm tới (xem [`crate::sensitive_action`]). Định danh bản ghi kết
@@ -188,15 +208,46 @@ id_types!(
     /// [`crate::email_change`]): thử lại ngay sau thao tác cuối với
     /// cùng định danh + fingerprint nhận lại kết cục đã ghi, khác
     /// fingerprint là xung đột; tầng gọi khử trùng lặp định danh vĩnh
-    /// viễn (A-B-A) và tiêu hao lần đầu nguyên tử cùng giao dịch với
-    /// hiệu ứng, với ngoại lệ tiêu hao duy nhất cho thử lại exact còn
-    /// là thao tác cuối như [`SensitiveOperationId`] (bản đầy đủ ở
-    /// đó). UUID của nó
+    /// viễn (A-B-A) theo khóa `(account_id, operation UUID)` và tiêu
+    /// hao lần đầu nguyên tử cùng giao dịch với hiệu ứng, với ngoại
+    /// lệ tiêu hao đổi email cho thử lại exact còn là thao tác cuối
+    /// như [`SensitiveOperationId`] (một trong hai ngoại lệ, bản đầy
+    /// đủ ở đó). UUID của nó
     /// phải trùng UUID của [`SensitiveOperationId`] trên grant §4.4
     /// của thao tác khởi tạo/áp dụng tương ứng (thử lại khởi tạo grant
     /// cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
     /// `false`). Không phải bí mật và tự nó không cấp quyền gì.
     EmailChangeOperationId,
+    /// Khóa idempotency của một thao tác sổ thiết bị tin cậy FR-02/
+    /// FR-02a (đăng ký/thu hồi/chuyển máy chính, xem
+    /// [`crate::device_registry`]): thử lại ngay sau thao tác cuối với
+    /// cùng định danh + fingerprint mọi trục nhận lại kết cục đã ghi,
+    /// khác fingerprint là xung đột; tầng gọi khử trùng lặp vĩnh viễn
+    /// (A-B-A) theo khóa `(account_id, operation UUID)`, và cùng một
+    /// tài khoản một UUID không tái dùng giữa định danh này,
+    /// [`EmailChangeOperationId`] và [`SensitiveOperationId`] cho
+    /// thao tác khác. Với thu hồi và chuyển máy chính trực tiếp,
+    /// UUID của nó phải trùng UUID của [`SensitiveOperationId`] trên
+    /// grant §4.4 tương ứng (cùng một thao tác, một mục sổ) và tầng
+    /// gọi tiêu hao định danh nhạy cảm lần đầu nguyên tử cùng giao
+    /// dịch/CAS/audit/outbox; ngoại lệ tiêu hao phía sổ thiết bị là
+    /// thử lại thu hồi exact còn là thao tác cuối trình grant tươi
+    /// cùng UUID nhận `AlreadyApplied` không tiêu hao lại/không hiệu
+    /// ứng. Thử lại chuyển máy chính trực tiếp chỉ trình biên nhận
+    /// nhận két tươi, không grant; đăng ký và chuyển máy chính từ
+    /// bản sao lưu không dùng [`SensitiveOperationId`] (UUID của
+    /// chúng vẫn chiếm khóa khử trùng lặp của tài khoản). Bị từ chối
+    /// không tiêu hao nhưng bằng chứng đã trình bị cháy. Không phải
+    /// bí mật và tự nó không cấp quyền gì.
+    DeviceOperationId,
+    /// Định danh một ảnh chụp két (vault snapshot) mà biên nhận nhận
+    /// két khi chuyển máy chính FR-02a gắn kết (xem
+    /// [`crate::device_registry`]): biên nhận cấp cho ảnh chụp này
+    /// không trình được cho ảnh chụp khác. Quan hệ với manifest/
+    /// phiên bản két là điểm G2 chưa chốt; domain chỉ giữ định danh,
+    /// không giữ manifest, khóa hay nội dung két. Không phải bí mật
+    /// và tự nó không cấp quyền gì.
+    VaultSnapshotId,
 );
 
 #[cfg(test)]
@@ -250,7 +301,9 @@ mod tests {
             SpaceConfigOperationId,
             EmailIdentityId,
             EmailChangeId,
-            EmailChangeOperationId
+            EmailChangeOperationId,
+            DeviceOperationId,
+            VaultSnapshotId
         );
     }
 

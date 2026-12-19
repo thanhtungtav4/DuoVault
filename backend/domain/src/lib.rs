@@ -180,21 +180,30 @@
 //!   minh khẳng định thiết bị/khóa khôi phục (cơ chế G2), `observed_at`
 //!   là giờ server xác minh, không bí mật chạm server/domain/log. Tiêu
 //!   hao [`ids::SensitiveOperationId`] lần đầu nguyên tử vĩnh viễn
-//!   chống A-B-A cùng giao dịch/CAS với hiệu ứng + audit + outbox.
-//!   Ngoại lệ tiêu hao duy nhất: thử lại đổi email exact cùng UUID +
-//!   fingerprint mọi trục còn là thao tác cuối (khởi tạo đang chờ đúng
-//!   `change_id`) trình grant tươi cùng UUID — khởi tạo qua
+//!   chống A-B-A theo khóa `(account_id, operation UUID)` cùng giao
+//!   dịch/CAS với hiệu ứng + audit + outbox; cùng một tài khoản, một
+//!   UUID không tái dùng giữa định danh nhạy cảm/thiết bị/đổi email
+//!   cho thao tác khác. Hai ngoại lệ tiêu hao, cả hai chỉ cho thử
+//!   lại exact còn là thao tác cuối + fingerprint mọi trục trình
+//!   grant tươi cùng UUID nhận kết cục đã ghi không tiêu hao lại/
+//!   không sổ-hit xung đột/không hiệu ứng/không sửa sổ: (1) đổi
+//!   email (khởi tạo đang chờ đúng `change_id`) — khởi tạo qua
 //!   [`sensitive_action::authorize_pending_email_change_retry`] với
 //!   binding suy từ bản ghi `last_operation`/`pending_change` cùng
 //!   giao dịch sau khi sổ + bản ghi nhận diện exact, áp dụng qua đường
 //!   thường vì đã `Idle`/`None` — nhận `AlreadyPending`/
-//!   `AlreadyApplied` không tiêu hao lại/không sổ-hit xung đột/không
-//!   hiệu ứng/không sửa sổ; khác trục là xung đột, A-B-A bị sổ chặn
+//!   `AlreadyApplied`; (2) thu hồi thiết bị FR-02 còn là thao tác
+//!   cuối của sổ thiết bị, grant `RevokeDevice` tươi, nhận
+//!   `AlreadyApplied`. Thử lại chuyển máy chính trực tiếp không
+//!   trình grant nên không phải ngoại lệ; đăng ký thiết bị và
+//!   chuyển máy chính từ bản sao lưu không dùng
+//!   `SensitiveOperationId`. Khác trục là xung đột, A-B-A bị sổ chặn
 //!   trước khi mint. Đường thường vẫn chặn mọi `ChangeEmail` khi đang
 //!   chờ kể cả thử lại exact, không cờ caller nào miễn hạn chế. Thử
-//!   lại đúng thao tác/đích/tham số ngoài ngoại lệ trên chỉ sau kiểm
-//!   quyền hiện tại + bằng chứng tươi; bị từ chối không tiêu hao định
-//!   danh/không đổi sổ nhưng bằng chứng/grant đã trình bị cháy không
+//!   lại đúng thao tác/đích/tham số ngoài hai ngoại lệ trên chỉ sau
+//!   kiểm quyền hiện tại + bằng chứng tươi; bị từ chối không tiêu
+//!   hao định danh/không đổi sổ nhưng bằng chứng/grant đã trình bị
+//!   cháy không
 //!   dùng cho đích khác, thử lại bằng bằng chứng tươi cùng UUID được.
 //!   Cả cổng quyền đích lẫn cổng này đều bắt buộc, lỗi generic
 //!   duy nhất tránh oracle IDOR; cảnh báo AC-51 và rate-limit thuộc
@@ -206,7 +215,10 @@
 //!   lực. Trần cửa sổ xác thực lại do tầng cấu hình truyền phải có
 //!   chặn trên khi Smith chốt số; trần cực lớn là cấu hình sai mở cửa
 //!   sổ phát lại (xem
-//!   [`sensitive_action::SensitiveActionPolicy`]).
+//!   [`sensitive_action::SensitiveActionPolicy`]); grant thu hồi/
+//!   chuyển két còn bị sổ thiết bị kiểm lại cửa sổ theo trần
+//!   [`device_registry::DeviceRegistryPolicy`] nên hai trần phối
+//!   hợp ở tầng cấu hình, trần hiệu dụng cho grant là trần nhỏ hơn.
 //!   [`lifecycle::SensitiveOperationEvidence`]/
 //!   [`item_deletion::ItemSensitiveEvidence`] chỉ là biên nhận gắn kết
 //!   mint bằng tiêu hao grant, tự thân không chứng minh mức xác thực
@@ -238,10 +250,11 @@
 //!   cùng một giao dịch; thử lại cùng định danh + fingerprint nhận
 //!   kết cục đã ghi chỉ sau kiểm ảnh chụp + bằng chứng tươi (hoàn tất
 //!   chỉ ảnh chụp + khả dụng), tầng gọi khử trùng lặp định danh vĩnh
-//!   viễn (A-B-A) và tiêu hao `SensitiveOperationId` lần đầu nguyên
-//!   tử cùng giao dịch đó, với ngoại lệ tiêu hao duy nhất cho thử lại
-//!   exact còn là thao tác cuối như bullet §4.4 trên (khởi tạo grant
-//!   cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
+//!   viễn (A-B-A) theo khóa `(account_id, operation UUID)` và tiêu
+//!   hao `SensitiveOperationId` lần đầu nguyên tử cùng giao dịch đó,
+//!   với ngoại lệ tiêu hao đổi email cho thử lại exact còn là thao
+//!   tác cuối như bullet §4.4 trên (một trong hai ngoại lệ; khởi tạo
+//!   grant cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
 //!   `false`; lệch cờ `GrantMismatch`). Khả dụng đích suy theo vai giữ
 //!   đích (trống hoặc chính mình giữ đúng vai là `Available`, cấm ánh
 //!   xạ đặt chỗ của mình thành `Unavailable`; hủy không nhận khả
@@ -321,6 +334,77 @@
 //!   `generation` bản ghi cùng giao dịch commit còn `policy_version`
 //!   vòng đời tự tăng ngoài cấu hình, `Debug` đã che, ra ngoài chỉ
 //!   `public_code` generic, rate-limit endpoint đổi cấu hình.
+//! - **Sổ thiết bị tin cậy + máy chính duy nhất FR-02/FR-02a**
+//!   ([`device_registry::AccountDeviceRegistry`]): vai suy từ con trỏ
+//!   máy chính + trạng thái mục (phụ `Active`, chính `Active` đúng
+//!   con trỏ, `Revoked` terminal không hồi sinh/tái dùng định danh);
+//!   thu hồi máy chính giữ con trỏ trỏ thiết bị đã thu hồi — không
+//!   máy chính hoạt động, không tự nâng phụ. Đăng ký chỉ bằng phê
+//!   duyệt thiết bị tin cậy đang hoạt động khác ứng viên hoặc khóa
+//!   khôi phục (kể cả còn thiết bị tin cậy), ứng viên thành phụ,
+//!   không biến thể OTP/passkey và không bootstrap sổ rỗng bằng OTP;
+//!   sổ chỉ sinh nguyên tử cùng tài khoản + két FR-01. Thu hồi tiêu
+//!   hao grant §4.4 `RevokeDevice` (thiết bị trình đang tin cậy khác
+//!   đích, mật khẩu két/sinh trắc, không nghĩa vụ/cờ thử lại, UUID
+//!   trùng thao tác); chuyển máy chính đích phụ `Active` đã nhận két
+//!   theo biên nhận gắn tài khoản/thao tác/đường/nguồn/đích/ảnh chụp
+//!   két — trực tiếp grant `TransferVault` từ đúng máy chính
+//!   `Active`, khôi phục sao lưu khóa khôi phục kiểu riêng chỉ khi
+//!   máy chính hiện tại đã thu hồi (còn hoạt động đóng fail-closed),
+//!   thử lại exact chỉ biên nhận `ExactRetry` tươi. Ảnh chụp suy độc
+//!   lập lệch là `SnapshotMismatch`; tài khoản không hoạt động/không
+//!   rõ và hạn chế `Unknown` chặn mọi thao tác, chờ đổi email mất
+//!   email cũ chặn đăng ký + chuyển máy chính, cho thu hồi. Bằng
+//!   chứng trường riêng tư, không `Clone`, `Debug` che, tiêu hao theo
+//!   giá trị kể cả từ chối, gắn kết exact trước cửa sổ, cửa sổ chứa
+//!   `now`/không trước mốc sự kiện cuối/không vượt trần chính sách
+//!   truyền tường minh (không `Default`/hằng số, chặn trên trần thuộc
+//!   tầng cấu hình khi Smith chốt; trần sổ phối hợp trần
+//!   [`sensitive_action::SensitiveActionPolicy`] vì grant qua cả
+//!   hai, trần hiệu dụng cho grant là trần nhỏ hơn); constructor
+//!   `from_server_verification` là khẳng định tầng gọi sau xác minh
+//!   thật ở server (cơ chế G2, rủi ro tồn dư trong doc module).
+//!   Thử lại exact thao tác cuối + fingerprint mọi trục nhận
+//!   `AlreadyApplied` không hiệu ứng/`generation`, chỉ sau ảnh chụp
+//!   kèm bằng chứng tươi; tầng gọi khử trùng lặp vĩnh viễn (A-B-A)
+//!   theo khóa `(account_id, operation UUID)`, cùng một tài khoản
+//!   một UUID không tái dùng giữa định danh thiết bị/đổi email/nhạy
+//!   cảm cho thao tác khác, tiêu hao `SensitiveOperationId` lần đầu
+//!   nguyên tử cùng giao dịch/CAS/audit/outbox với ngoại lệ tiêu
+//!   hao thứ hai cho thử lại thu hồi exact còn là thao tác cuối
+//!   trình grant tươi cùng UUID (không tiêu hao lại/không hiệu
+//!   ứng); thử lại chuyển máy chính trực tiếp không trình grant,
+//!   đăng ký/khôi phục sao lưu không dùng `SensitiveOperationId`;
+//!   từ chối không tiêu hao định danh nhưng bằng chứng cháy. Hiệu
+//!   ứng thông báo mang `device_id` chủ thể sự kiện, không phải
+//!   người nhận (tập người nhận chờ Smith/AC-28, outbox chốt tại sự
+//!   kiện); yêu cầu xóa két là cờ bền vững giao dù phiên đã vô
+//!   hiệu, chỉ xóa sau ack wipe G2; cấp khóa thiết bị cho máy phụ
+//!   không cấp khóa két/VMK. Rủi ro tồn dư Low: hiệu ứng thu hồi
+//!   không vô hiệu grant nhạy cảm §4.4 đã mint cho thiết bị bị thu
+//!   hồi; giảm nhẹ là grant chỉ mint + tiêu hao trong cùng giao
+//!   dịch với thao tác nó cấp quyền, không mint trước/giữ qua giao
+//!   dịch khác (chi tiết ở doc [`device_registry`]). `DeviceId` CSPRNG duy
+//!   nhất toàn cục gắn danh tính khóa thiết bị trong CSDL, không nhận
+//!   định danh/khóa từ request; rate-limit endpoint đăng ký/thu hồi/
+//!   chuyển/nộp bằng chứng; cấm `Debug`/`Display` lỗi/bằng chứng ra
+//!   API/log, chỉ `public_code` generic;
+//!   [`device_registry::AccountDeviceRegistry::trust_state`] là
+//!   đường duy nhất lấy độ tin cậy thiết bị cho cổng §4.4/cổng khác,
+//!   phiên chỉ-OTP không bao giờ thành thiết bị tin cậy/máy chính.
+//!   Aggregate/bản ghi không `Clone`/cache, dựng lại đối chiếu hàng
+//!   rào kỳ vọng độc lập. Điểm chờ Smith đóng fail-closed trong doc
+//!   [`device_registry`] (khôi phục sao lưu khi máy chính còn hoạt
+//!   động; khôi phục sao lưu bằng mật khẩu két — FR-02a cho mật
+//!   khẩu két hoặc khóa khôi phục, hiện chỉ khẳng định khóa khôi
+//!   phục; thu hồi máy chính qua khôi phục tài khoản — hiện chỉ
+//!   grant thiết bị tin cậy; chênh lệch xác thực lại khi thêm thiết
+//!   bị — security-rules §5.3 đòi, khẳng định phê duyệt không mang
+//!   phương thức, [`sensitive_action`] đã ghi chờ Smith; không máy
+//!   chính hoạt động sau thu hồi máy chính, tự thu hồi, trần thiết
+//!   bị/TTL đăng ký chờ/người nhận thông báo AC-28/cấp khóa thất
+//!   bại/đóng tài khoản, `VaultSnapshotId`/manifest/ack wipe G2,
+//!   hai trần cửa sổ).
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -331,6 +415,7 @@
 //!   thống nhất.
 #![forbid(unsafe_code)]
 
+pub mod device_registry;
 pub mod email_change;
 pub mod ids;
 pub mod invite;

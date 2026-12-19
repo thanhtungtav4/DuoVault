@@ -128,7 +128,9 @@
 //! không còn là thao tác cuối thì domain không nhận ra: tầng gọi khử
 //! trùng lặp vĩnh viễn (A-B-A).
 //!
-//! **Ngoại lệ tiêu hao duy nhất**: lần đầu
+//! **Ngoại lệ tiêu hao phía đổi email** (một trong hai ngoại lệ;
+//! ngoại lệ còn lại là thử lại thu hồi thiết bị, bản đầy đủ ở
+//! [`crate::sensitive_action`]): lần đầu
 //! [`crate::ids::SensitiveOperationId`]/[`EmailChangeOperationId`]
 //! tiêu hao nguyên tử và vĩnh viễn cùng hiệu ứng. Chỉ thử lại exact
 //! cùng UUID + fingerprint mọi trục khi thao tác vẫn là thao tác cuối
@@ -202,9 +204,10 @@
 //!   dụng mint đường thường vì đã `Idle`/`None`), UUID thao tác của
 //!   grant trùng [`EmailChangeOperationId`], tiêu hao lần đầu
 //!   [`crate::ids::SensitiveOperationId`] nguyên tử vĩnh viễn cùng
-//!   giao dịch đó, với ngoại lệ tiêu hao duy nhất cho thử lại exact
-//!   còn là thao tác cuối (xem mục Thử lại ở trên). Bị từ chối không tiêu hao
-//!   định danh thao tác và không đổi sổ/bản ghi nhưng
+//!   giao dịch đó, với ngoại lệ tiêu hao phía đổi email — một trong
+//!   hai ngoại lệ, bản đầy đủ ở [`crate::sensitive_action`] — cho
+//!   thử lại exact còn là thao tác cuối (xem mục Thử lại ở trên). Bị
+//!   từ chối không tiêu hao định danh thao tác và không đổi sổ/bản ghi nhưng
 //!   bằng chứng/grant/khẳng định đã trình bị cháy không dùng cho
 //!   đích/thao tác khác; thử lại bằng bằng chứng tươi cùng UUID được.
 //! - **Hoàn tất không bằng chứng, thêm thiết bị trong chờ**:

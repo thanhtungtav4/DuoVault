@@ -1,0 +1,7050 @@
+//! Sổ thiết bị tin cậy và máy chính duy nhất của két (FR-02, FR-02a).
+//!
+//! Két cá nhân chỉ nằm trên **một** máy chính. Aggregate này là nguồn
+//! sự thật phía domain về thiết bị nào của tài khoản đang tin cậy và
+//! thiết bị nào là máy chính: đăng ký thiết bị tin cậy mới (FR-02),
+//! thu hồi thiết bị, và chuyển vai máy chính sau khi máy đích đã nhận
+//! két (FR-02a). Domain không chứa khóa thiết bị, khóa két, nội dung
+//! két hay bí mật nào — chỉ định danh, trạng thái và mốc thời gian.
+//! Cơ chế thẩm định khẳng định thiết bị/khóa khôi phục/biên nhận nhận
+//! két thuộc G2; ở đây chúng là khẳng định server đã xác minh
+//! (`from_server_verification`), rủi ro tồn dư ghi ở từng constructor.
+//!
+//! # Vai suy ra, không lưu vai
+//!
+//! Sổ giữ `primary_device_id` (con trỏ máy chính) và danh sách mục
+//! thiết bị sắp xếp duy nhất theo [`DeviceId`]. Vai suy thuần từ hai
+//! thứ đó: `Active` + đúng con trỏ là máy chính, `Active` khác là
+//! thiết bị phụ tin cậy, `Revoked` là terminal — không hồi sinh,
+//! không tái dùng định danh đã thu hồi (cũng không tái dùng bất kỳ
+//! định danh nào từng có trong sổ) cho lần đăng ký khác. Thu hồi máy
+//! chính **giữ nguyên con trỏ** trỏ vào thiết bị đã thu hồi: tài
+//! khoản khi đó không có máy chính đang hoạt động, và không thiết bị
+//! phụ nào tự được nâng lên thay. Chỉ chuyển máy chính tường minh
+//! ([`AccountDeviceRegistry::promote_primary`]) mới dời con trỏ.
+//! [`AccountDeviceRegistry::trust_state`] là đường duy nhất suy độ
+//! tin cậy cho cổng §4.4 và mọi cổng khác: `None` (máy lạ chỉ có
+//! phiên OTP) là `Untrusted`, định danh lạ là `Unknown`, đã thu hồi
+//! là `Revoked`, còn lại `TrustedPrimary`/`TrustedSecondary`.
+//!
+//! # Ba thao tác đóng
+//!
+//! - **Đăng ký** ([`AccountDeviceRegistry::enroll_device`]): ứng viên
+//!   chưa từng có trong sổ, thành thiết bị **phụ** (không tự thành
+//!   máy chính). Bằng chứng đúng hai loại kiểu riêng: phê duyệt từ
+//!   một thiết bị tin cậy đang `Active` khác ứng viên
+//!   ([`VerifiedTrustedDeviceApprovalAssertion`]), hoặc khóa khôi
+//!   phục ([`VerifiedRecoveryKeyEnrollmentAssertion`]) — khóa khôi
+//!   phục dùng được kể cả khi vẫn còn thiết bị tin cậy. OTP và
+//!   passkey cố ý **không có biến thể bằng chứng**: phiên chỉ-OTP/
+//!   chỉ-passkey không bao giờ đăng ký được thiết bị tin cậy, và sổ
+//!   rỗng không bootstrap bằng OTP (sổ chỉ sinh cùng tài khoản + két
+//!   ở [`AccountDeviceRegistry::create`], FR-01). Chênh lệch xác
+//!   thực lại khi thêm thiết bị còn chờ Smith: security-rules §5.3
+//!   đòi xác thực lại cho thêm thiết bị, nhưng khẳng định phê duyệt
+//!   không mang phương thức xác thực lại
+//!   ([`ReauthenticationMethod`]) nên domain không kiểm được thiết
+//!   bị phê duyệt đã xác thực lại bằng mật khẩu két/sinh trắc học
+//!   hay chưa, và enum §4.4 không có thao tác thêm thiết bị (đã ghi
+//!   chờ Smith trong doc [`crate::sensitive_action`]). Phê duyệt
+//!   thiết bị tin cậy không tự nó chứng minh xác thực lại; không
+//!   trình bày đường đăng ký này như đã thỏa §5.3 cho tới khi Smith
+//!   chốt phương thức/bằng chứng phải mang theo.
+//! - **Thu hồi** ([`AccountDeviceRegistry::revoke_device`]): tiêu hao
+//!   grant §4.4 [`SensitiveAction::RevokeDevice`] gắn đúng đích, tài
+//!   khoản khớp, thiết bị trình grant đang tin cậy trong sổ, phương
+//!   thức mật khẩu két/sinh trắc học, không nghĩa vụ, không cờ thử
+//!   lại đổi email, UUID grant trùng UUID thao tác, trong cửa sổ.
+//!   Đích phải đang `Active`; tự thu hồi chính thiết bị đang trình
+//!   đóng fail-closed chờ Smith. Thu hồi máy chính phát thêm yêu cầu
+//!   xóa két ở lần kết nối kế tiếp; thu hồi không tự nâng máy phụ.
+//!   FR-02a còn cho đánh dấu mất/thu hồi máy chính qua khôi phục tài
+//!   khoản, nhưng đường đó **chưa có biến thể bằng chứng** ở đây:
+//!   hiện chỉ grant từ thiết bị tin cậy đang `Active` khác đích thu
+//!   hồi được, nên không còn thiết bị tin cậy nào thì thu hồi máy
+//!   chính qua khôi phục tài khoản đóng fail-closed chờ Smith bổ
+//!   sung bằng chứng riêng — không dùng lẫn khẳng định khóa khôi
+//!   phục đăng ký/chuyển máy chính cho thu hồi.
+//! - **Chuyển máy chính** ([`AccountDeviceRegistry::promote_primary`]):
+//!   đích là thiết bị phụ `Active` đã nhận két, chứng minh bằng biên
+//!   nhận nhận két ([`VerifiedVaultReceiptAssertion`]) gắn tài
+//!   khoản/thao tác/đường/máy nguồn/máy đích/ảnh chụp két. Hai đường:
+//!   chuyển trực tiếp đòi grant §4.4 [`SensitiveAction::TransferVault`]
+//!   từ đúng máy chính đang `Active` + biên nhận đường
+//!   `DirectTransfer` nguồn là máy chính; khôi phục từ bản sao lưu
+//!   đòi khẳng định khóa khôi phục kiểu riêng cho chuyển máy chính
+//!   ([`VerifiedRecoveryKeyPromotionAssertion`], không dùng lẫn với
+//!   khẳng định đăng ký) + biên nhận đường `BackupRestore` nguồn là
+//!   con trỏ máy chính, và **chỉ** khi máy chính hiện tại đã
+//!   `Revoked` — khôi phục sao lưu khi máy chính còn hoạt động đóng
+//!   fail-closed chờ Smith (chống hai két song song). FR-02a cho
+//!   khôi phục sao lưu bằng mật khẩu két **hoặc** khóa khôi phục,
+//!   nhưng hiện chỉ có khẳng định khóa khôi phục: chuyển máy chính
+//!   từ bản sao lưu bằng mật khẩu két chưa có biến thể bằng chứng
+//!   nên đóng fail-closed chờ Smith bổ sung (kiểu bằng chứng và
+//!   fingerprint phương thức riêng, không giả danh khóa khôi phục).
+//!   Sau chuyển, máy
+//!   cũ còn `Active` thành phụ và nhận yêu cầu xóa két; chuyển máy
+//!   chính không xoay epoch, không hủy phiên/thuê bao của máy cũ.
+//!
+//! Ảnh chụp thẩm quyền ([`DeviceRegistrySnapshot`]) suy độc lập từ
+//! hàng tài khoản/CSDL trong cùng giao dịch: tài khoản và con trỏ máy
+//! chính lệch sổ là `SnapshotMismatch`; tài khoản không hoạt động/
+//! không rõ chặn mọi thao tác; hạn chế `Unknown` chặn mọi thao tác;
+//! hạn chế chờ đổi email mất email cũ chặn đăng ký + chuyển máy
+//! chính (FR-02b) nhưng cho thu hồi. Các cổng này áp cả cho thử lại.
+//!
+//! # Thứ tự kiểm cố định
+//!
+//! Mọi thao tác kiểm đúng thứ tự sau, test khóa thứ tự này:
+//!
+//! 1. Đồng hồ không lùi (`now >= last_event_at`, ngược lại
+//!    `ClockRollback`).
+//! 2. Nhận diện thử lại/xung đột từ fingerprint mọi trục của bằng
+//!    chứng trình lại so với thao tác cuối đã ghi: cùng định danh +
+//!    fingerprint exact là thử lại, cùng định danh khác bất kỳ trục
+//!    nào là `OperationConflict`. Chuyển máy chính thử lại chỉ nhận
+//!    bằng chứng `ExactRetry` (grant/khóa khôi phục trình cho thử
+//!    lại là lỗi), và `ExactRetry` trình cho thao tác mới là lỗi.
+//! 3. Ảnh chụp khớp + tài khoản `Active` + hạn chế (trên).
+//! 4. Chính sách hợp lệ (`max_assertion_window_secs` dương; không
+//!    `Default`, không hằng số — trần cửa sổ chưa chốt).
+//! 5. Gắn kết exact mọi bằng chứng (tài khoản, thao tác, ứng viên/
+//!    đích, thiết bị phê duyệt/trình grant, action, UUID, nghĩa vụ,
+//!    cờ thử lại, phương thức, đường/nguồn/đích/ảnh chụp của biên
+//!    nhận), **trước** cửa sổ: lệch gắn kết báo lỗi gắn kết kể cả khi
+//!    bằng chứng cũng đã quá hạn.
+//! 6. Cửa sổ mọi bằng chứng: độ dài checked không vượt trần chính
+//!    sách, `observed_at >= last_event_at` và
+//!    `observed_at <= now < valid_until` (không dung sai đồng hồ).
+//! 7. Thử lại exact nhận `AlreadyApplied`: không hiệu ứng, không
+//!    tăng `generation`, chỉ sau ảnh chụp + bằng chứng tươi ở trên.
+//! 8. Điều kiện trạng thái của thao tác mới (ứng viên chưa từng có,
+//!    thiết bị phê duyệt đang tin cậy, đích thu hồi `Active` và khác
+//!    thiết bị trình, đích chuyển là phụ `Active`, máy chính hiện
+//!    tại đúng trạng thái đường chuyển đòi), rồi tăng `generation`
+//!    checked (tràn là `Overflow`, không đổi trạng thái).
+//!
+//! Bằng chứng tiêu hao theo giá trị kể cả khi bị từ chối: không trình
+//! lại cho đích/thao tác khác; thử lại phải xác minh tươi.
+//!
+//! # Idempotency và tiêu hao định danh
+//!
+//! Thao tác cuối đã ghi mang fingerprint đóng mọi trục (loại thao
+//! tác, ứng viên/đích, phương thức, thiết bị phê duyệt/trình grant,
+//! máy nguồn/đích, đường chuyển, ảnh chụp két), kết cục, mốc ghi và
+//! con trỏ máy chính kết quả. Thử lại exact ngay sau thao tác cuối
+//! nhận `AlreadyApplied` như trên; tầng gọi vẫn khử trùng lặp
+//! **vĩnh viễn** theo khóa `(account_id, operation UUID)` (A-B-A:
+//! định danh cũ không còn là thao tác cuối bị sổ tầng gọi chặn
+//! trước khi mint bằng chứng). Cùng một tài khoản, một UUID không
+//! tái dùng giữa [`DeviceOperationId`],
+//! [`crate::ids::EmailChangeOperationId`] và
+//! [`SensitiveOperationId`] cho thao tác khác: cặp UUID trùng nhau
+//! có chủ đích của **cùng một** thao tác (thu hồi/chuyển trực tiếp
+//! ở đây, khởi tạo/áp dụng đổi email) là một mục sổ duy nhất, còn
+//! mọi tái dùng xuyên loại khác bị chặn như xung đột trước khi mint
+//! bằng chứng. Với thu hồi/chuyển trực tiếp, tầng gọi tiêu hao
+//! [`SensitiveOperationId`] lần đầu nguyên tử cùng giao dịch/CAS với
+//! bản ghi + audit + outbox hiệu ứng. Ngoại lệ tiêu hao thứ hai
+//! (ngoài ngoại lệ đổi email, bản đầy đủ ở
+//! [`crate::sensitive_action`]) là thử lại thu hồi exact còn là
+//! thao tác cuối, fingerprint exact, trình grant tươi cùng UUID:
+//! nhận `AlreadyApplied`, không tiêu hao lại, không hiệu ứng mới,
+//! sổ khử trùng lặp không coi lượt exact này là xung đột. Thử lại
+//! chuyển máy chính trực tiếp không trình grant (chỉ biên nhận
+//! `ExactRetry` tươi) nên không phải ngoại lệ tiêu hao; đăng ký và
+//! chuyển máy chính từ bản sao lưu không dùng
+//! [`SensitiveOperationId`] chút nào (bằng chứng của chúng gắn
+//! [`DeviceOperationId`], nhưng UUID đó vẫn chiếm khóa khử trùng
+//! lặp của tài khoản như trên). Bị từ chối không tiêu hao định
+//! danh thao tác nhưng bằng chứng đã trình bị cháy; thử lại tươi
+//! cùng UUID được.
+//!
+//! # Hiệu ứng đóng, thứ tự cố định
+//!
+//! - Đăng ký: audit `DeviceEnrolled { method }`, cấp khóa thiết bị,
+//!   thông báo đã đăng ký.
+//! - Thu hồi: audit `DeviceRevoked { was_primary }`, vô hiệu phiên
+//!   của thiết bị, vô hiệu lease/cache của thiết bị, xoay epoch các
+//!   space tài khoản là thành viên, vô hiệu chuyển két đang chờ tới
+//!   thiết bị, (chỉ máy chính: yêu cầu xóa két ở lần kết nối kế
+//!   tiếp), thông báo đã thu hồi.
+//! - Chuyển máy chính: audit `PrimaryTransferred { path }`, (máy cũ
+//!   còn `Active`: yêu cầu xóa két ở lần kết nối kế tiếp), thông báo
+//!   đã chuyển máy chính. Không xoay epoch/hủy phiên khi chuyển.
+//!
+//! Rủi ro tồn dư **Low**: danh sách hiệu ứng thu hồi không có hiệu
+//! ứng vô hiệu grant nhạy cảm §4.4 đã mint cho thiết bị bị thu hồi,
+//! nên domain tự nó không thu hồi được một grant đã mint mà chưa
+//! tiêu hao. Giảm nhẹ nằm ở hợp đồng phía tầng gọi: grant chỉ được
+//! mint và tiêu hao trong cùng giao dịch với thao tác nó cấp quyền
+//! (xem [`crate::sensitive_action`]), không mint trước hay giữ grant
+//! qua request/giao dịch khác — khi đó không grant nào sống qua giao
+//! dịch thu hồi để trình sau, còn mint mới sau thu hồi bị độ tin cậy
+//! `Revoked` chặn ở cổng §4.4. Mint trước/giữ grant qua giao dịch là
+//! vi phạm hợp đồng đó và nằm ngoài giảm nhẹ này.
+//!
+//! Hiệu ứng là yêu cầu thực thi đúng một lần của tầng gọi trong cùng
+//! giao dịch/CAS `generation` với bản ghi.
+//! [`DeviceRegistryEffect::RequireVaultWipeOnNextConnect`] là ngoại
+//! lệ về vòng đời thực thi: nó là cờ bền vững lưu cùng giao dịch đó,
+//! phải giao cho thiết bị ở lần kết nối kế tiếp **kể cả khi phiên
+//! của thiết bị đã bị vô hiệu** (thu hồi máy chính/máy chính cũ bị
+//! hạ vai), và chỉ được xóa sau khi thiết bị xác nhận đã xóa két
+//! (ack wipe, cơ chế G2 chưa chốt) — vô hiệu phiên không được nuốt
+//! mất cờ này, và chưa có ack thì không báo đã xóa. Trong các hiệu
+//! ứng thông báo, `device_id` (và cặp `from`/`to` khi chuyển máy
+//! chính) là **chủ thể của sự kiện, không phải người nhận**: tập
+//! người nhận cụ thể (thiết bị tin cậy nào, email nào — AC-28) chưa
+//! chốt, chờ Smith; outbox chốt tập người nhận tại thời điểm sự
+//! kiện theo quyết định đó, không suy lại lúc gửi và không suy
+//! người nhận từ `device_id` của hiệu ứng. Cấp khóa thiết bị khi
+//! đăng ký ([`DeviceRegistryEffect::ProvisionDeviceKeys`]) chỉ cấp
+//! khóa thiết bị cho máy phụ: **không** cấp khóa két/VMK, máy phụ
+//! không nhận nội dung két.
+//!
+//! # Bất biến phía tầng gọi
+//!
+//! - [`DeviceId`] sinh bằng CSPRNG, duy nhất toàn cục, gắn danh tính
+//!   khóa thiết bị trong CSDL; không nhận định danh/khóa thiết bị từ
+//!   request, không tái dùng định danh đã thu hồi/đã dùng. Ứng viên
+//!   đăng ký là định danh server đã cấp cho lần đăng ký đó sau khi
+//!   xác minh khóa thiết bị (G2), không phải chuỗi máy khách tự khai.
+//! - [`AccountDeviceRegistry::create`] chỉ gọi trong giao dịch
+//!   nguyên tử tạo tài khoản + két (FR-01) với thiết bị đầu tiên;
+//!   không tạo sổ rỗng, không bootstrap sổ bằng OTP/passkey.
+//! - Ảnh chụp, `now` và mọi khẳng định suy từ CSDL/server trong cùng
+//!   giao dịch/CAS `generation` với hiệu ứng; aggregate/bản ghi
+//!   không `Clone`/cache qua request, dựng lại bằng
+//!   [`AccountDeviceRegistry::rehydrate`] đối chiếu hàng rào kỳ vọng
+//!   độc lập. `trust_state` là đường duy nhất lấy độ tin cậy thiết
+//!   bị cho cổng §4.4/cổng quyền khác; phiên chỉ-OTP không bao giờ
+//!   ánh xạ thành thiết bị tin cậy/máy chính.
+//! - Rate-limit endpoint đăng ký/thu hồi/chuyển máy chính và nộp
+//!   bằng chứng; cảnh báo chủ tài khoản khi bị từ chối trên máy lạ
+//!   thuộc tầng gọi. Cấm đưa `Display`/`Debug` của lỗi/bằng chứng/
+//!   aggregate/bản ghi ra API hay log (đã che); ra ngoài chỉ
+//!   [`DeviceRegistryError::public_code`] generic duy nhất, không lộ
+//!   thiết bị có tồn tại/đã thu hồi/là máy chính hay không.
+//! - Chỉ mint khẳng định `from_server_verification` sau xác minh
+//!   thật ở server (khẳng định thiết bị phê duyệt, khóa khôi phục,
+//!   biên nhận nhận két đã kiểm toàn vẹn ảnh chụp — cơ chế G2);
+//!   `observed_at` là giờ server xác minh; không bí mật nào chạm
+//!   domain/log. Quan hệ [`VaultSnapshotId`] với manifest/phiên bản
+//!   két chưa chốt (G2): tầng gọi phải gắn biên nhận với đúng ảnh
+//!   chụp máy đích đã nhận và kiểm toàn vẹn trước khi mint.
+//! - Trần cửa sổ khẳng định do tầng cấu hình truyền phải có chặn
+//!   trên khi Smith chốt số; trần cực lớn là cấu hình sai mở cửa sổ
+//!   phát lại (xem [`DeviceRegistryPolicy`]). Hai trần cửa sổ phải
+//!   phối hợp: grant §4.4 qua trần
+//!   [`crate::sensitive_action::SensitiveActionPolicy`] lúc mint rồi
+//!   bị aggregate kiểm lại theo trần [`DeviceRegistryPolicy`] này,
+//!   nên trần hiệu dụng cho grant là trần nhỏ hơn trong hai trần —
+//!   trần sổ nhỏ hơn làm grant đã mint bị từ chối
+//!   `GrantWindowTooLong` (bằng chứng cháy, thử lại tươi), trần
+//!   §4.4 nhỏ hơn chặn ngay lúc mint. Khẳng định phê duyệt/khóa
+//!   khôi phục/biên nhận chỉ theo trần sổ này. Tầng cấu hình chốt
+//!   chặn trên và giá trị cả hai trần cùng nhau khi Smith chốt số,
+//!   không để một trần cực lớn vô hiệu trần còn lại trên đường
+//!   grant.
+//!
+//! # Điểm chờ Smith, đóng fail-closed
+//!
+//! Khôi phục sao lưu chuyển máy chính khi máy chính còn hoạt động bị
+//! chặn; chuyển máy chính từ bản sao lưu bằng mật khẩu két (FR-02a
+//! cho mật khẩu két hoặc khóa khôi phục, hiện chỉ có khẳng định
+//! khóa khôi phục) chưa có đường; thu hồi máy chính qua khôi phục
+//! tài khoản (FR-02a, hiện chỉ grant thiết bị tin cậy) chưa có
+//! đường; chênh lệch xác thực lại khi thêm thiết bị (security-rules
+//! §5.3 đòi, khẳng định phê duyệt không mang phương thức, đã ghi
+//! chờ Smith trong [`crate::sensitive_action`]) chưa chốt; thu hồi
+//! máy chính để tài khoản không máy chính hoạt động (không tự nâng
+//! phụ); tự thu hồi bị chặn; trần số thiết bị, TTL đăng ký đang
+//! chờ, tập người nhận thông báo (AC-28), xử lý cấp khóa thiết bị
+//! thất bại, đóng tài khoản với sổ thiết bị, quan hệ
+//! `VaultSnapshotId`/manifest (G2), cơ chế ack xóa két (G2) và giá
+//! trị/chặn trên hai trần cửa sổ
+//! ([`DeviceRegistryPolicy`]/[`crate::sensitive_action::SensitiveActionPolicy`])
+//! chưa chốt — domain không mã hóa hằng số hay mặc định nào cho
+//! chúng và không tự nới các đường đóng trên.
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::AccountDeviceRegistry;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<AccountDeviceRegistry>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::AccountDeviceRegistry;
+//! let _registry = AccountDeviceRegistry::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::DeviceRegistryPolicy;
+//! let _policy = DeviceRegistryPolicy::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::VerifiedTrustedDeviceApprovalAssertion;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<VerifiedTrustedDeviceApprovalAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::VerifiedRecoveryKeyEnrollmentAssertion;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<VerifiedRecoveryKeyEnrollmentAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::VerifiedRecoveryKeyEnrollmentAssertion;
+//! let _evidence = VerifiedRecoveryKeyEnrollmentAssertion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::VerifiedRecoveryKeyPromotionAssertion;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<VerifiedRecoveryKeyPromotionAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::VerifiedVaultReceiptAssertion;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<VerifiedVaultReceiptAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::{EnrollmentEvidence, PromotionEvidence};
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<EnrollmentEvidence>();
+//! needs_clone::<PromotionEvidence>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::AccountDeviceRegistryRecord;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<AccountDeviceRegistryRecord>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::{
+//!     VerifiedRecoveryKeyEnrollmentAssertion, VerifiedRecoveryKeyPromotionAssertion,
+//! };
+//! fn takes_promotion(_assertion: VerifiedRecoveryKeyPromotionAssertion) {}
+//! fn check(assertion: VerifiedRecoveryKeyEnrollmentAssertion) {
+//!     takes_promotion(assertion);
+//! }
+//! ```
+
+use std::fmt;
+
+use thiserror::Error;
+
+use crate::ids::{AccountId, DeviceId, DeviceOperationId, VaultSnapshotId};
+use crate::invite::UnixSeconds;
+use crate::lease::AccountState;
+use crate::sensitive_action::{
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
+    SensitiveActionGrant,
+};
+
+const PUBLIC_CODE: &str = "device_registry.not_available";
+
+/// Chính sách cửa sổ khẳng định do tầng gọi truyền tường minh: trần
+/// độ dài cửa sổ (giây) của mọi bằng chứng trình cho sổ (phê duyệt,
+/// khóa khôi phục, biên nhận nhận két, grant §4.4). Giá trị chưa chốt
+/// nên không có `Default` hay hằng số trong domain; mọi thao tác kiểm
+/// tính dương. Domain cố ý không tự đặt chặn trên: tầng cấu hình chịu
+/// trách nhiệm chặn trên khi Smith chốt số, và cấu hình vượt chặn
+/// trên đã chốt phải bị từ chối ở tầng cấu hình trước khi truyền vào
+/// domain. Trần cực lớn (ví dụ gần `i64::MAX`) là cấu hình sai, không
+/// phải lựa chọn hợp lệ: domain chỉ kiểm trần dương và cửa sổ bằng
+/// chứng không vượt trần, nên trần như vậy gần như bỏ giới hạn độ
+/// tươi và mở cửa sổ phát lại bằng chứng. Trần này phối hợp với
+/// trần [`crate::sensitive_action::SensitiveActionPolicy`]: cửa sổ
+/// grant §4.4 phải qua cả hai (mint theo trần §4.4, aggregate kiểm
+/// lại theo trần này) nên trần hiệu dụng cho grant là trần nhỏ hơn;
+/// tầng cấu hình chốt chặn trên/giá trị cả hai cùng nhau, tránh
+/// grant mint được rồi bị sổ từ chối `GrantWindowTooLong` vì hai
+/// trần lệch nhau ngoài ý muốn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DeviceRegistryPolicy {
+    pub max_assertion_window_secs: i64,
+}
+
+impl DeviceRegistryPolicy {
+    fn validate(self) -> Result<(), DeviceRegistryError> {
+        if self.max_assertion_window_secs <= 0 {
+            return Err(DeviceRegistryError::InvalidPolicy);
+        }
+        Ok(())
+    }
+}
+
+/// Trạng thái một mục thiết bị trong sổ. `Revoked` là terminal: không
+/// hồi sinh, định danh không tái dùng.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeviceStatus {
+    Active,
+    Revoked,
+}
+
+/// Một mục thiết bị trong sổ. Vai (máy chính/phụ) không lưu ở đây:
+/// suy từ con trỏ máy chính của aggregate. Trường công khai để tầng
+/// gọi dựng bản ghi từ CSDL; tính nhất quán kiểm ở
+/// [`AccountDeviceRegistry::rehydrate`]. `Debug` đã che để không lộ
+/// định danh qua log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DeviceEntry {
+    pub device_id: DeviceId,
+    pub status: DeviceStatus,
+    pub enrolled_at: UnixSeconds,
+    /// Mốc thu hồi; `Some` đúng khi `status` là `Revoked`.
+    pub revoked_at: Option<UnixSeconds>,
+}
+
+/// Ảnh chụp thẩm quyền tại thời điểm xét, do server suy độc lập từ
+/// hàng tài khoản/CSDL trong cùng giao dịch/CAS; không trường nào lấy
+/// từ request hay chép từ bản ghi sổ. Tài khoản/con trỏ máy chính
+/// lệch sổ là `SnapshotMismatch` fail-closed thay vì lấy phía thấp
+/// hơn; hạn chế suy từ aggregate đổi email (FR-02b), không từ sổ này.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DeviceRegistrySnapshot {
+    pub account_id: AccountId,
+    pub account_state: AccountState,
+    pub restriction: AccountRestriction,
+    pub primary_device_id: DeviceId,
+}
+
+/// Cách một thiết bị được đăng ký tin cậy (FR-02). OTP/passkey cố ý
+/// không có biến thể: chúng không bao giờ đăng ký được thiết bị.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EnrollmentMethod {
+    /// Phê duyệt từ một thiết bị tin cậy đang hoạt động khác ứng viên.
+    TrustedDeviceApproval,
+    /// Khóa khôi phục, kể cả khi vẫn còn thiết bị tin cậy.
+    RecoveryKey,
+}
+
+/// Đường chuyển vai máy chính (FR-02a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PrimaryTransferPath {
+    /// Chuyển két trực tiếp từ máy chính đang hoạt động (cục bộ/relay).
+    DirectTransfer,
+    /// Khôi phục két từ bản sao lưu; chỉ khi máy chính hiện tại đã
+    /// bị thu hồi (đóng fail-closed chờ Smith khi còn hoạt động).
+    BackupRestore,
+}
+
+/// Khẳng định phê duyệt đăng ký từ thiết bị tin cậy đã được **server
+/// xác minh**, gắn chặt tài khoản/thao tác/thiết bị phê duyệt/ứng
+/// viên trong cửa sổ `observed_at <= now < valid_until`. Thiết bị phê
+/// duyệt phải đang `Active` trong sổ và khác ứng viên — aggregate
+/// kiểm lại cả hai, không tin khẳng định mù quáng. Khẳng định cố ý
+/// không mang phương thức xác thực lại: chênh lệch security-rules
+/// §5.3 (thêm thiết bị đòi xác thực lại) với §4.4 (không có thao
+/// tác thêm thiết bị) còn chờ Smith, ghi trong doc module và
+/// [`crate::sensitive_action`]; phê duyệt này không chứng minh
+/// thiết bị phê duyệt đã xác thực lại.
+///
+/// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che,
+/// đường dựng duy nhất
+/// [`VerifiedTrustedDeviceApprovalAssertion::from_server_verification`].
+/// Khẳng định tiêu hao theo giá trị khi trình, kể cả khi bị từ chối.
+pub struct VerifiedTrustedDeviceApprovalAssertion {
+    account_id: AccountId,
+    operation_id: DeviceOperationId,
+    approver_device_id: DeviceId,
+    candidate_device_id: DeviceId,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl VerifiedTrustedDeviceApprovalAssertion {
+    /// Dựng khẳng định từ kết quả **server đã xác minh** phê duyệt của
+    /// thiết bị tin cậy (khẳng định thiết bị, cơ chế G2). Đây là
+    /// khẳng định của tầng gọi, không phải kiểm chứng của domain: chỉ
+    /// gọi sau xác minh thật ở server, `observed_at` là giờ server
+    /// xác minh, không bao giờ từ cờ/bool máy khách, OTP hay passkey.
+    /// Rủi ro tồn dư: domain không tự thẩm định được khẳng định thiết
+    /// bị; tầng gọi mint sai là phê duyệt giả — aggregate chỉ kiểm
+    /// gắn kết, thiết bị phê duyệt đang tin cậy trong sổ và cửa sổ.
+    #[must_use]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        approver_device_id: DeviceId,
+        candidate_device_id: DeviceId,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            operation_id,
+            approver_device_id,
+            candidate_device_id,
+            observed_at,
+            valid_until,
+        }
+    }
+
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn operation_id(&self) -> DeviceOperationId {
+        self.operation_id
+    }
+
+    #[must_use]
+    pub const fn approver_device_id(&self) -> DeviceId {
+        self.approver_device_id
+    }
+
+    #[must_use]
+    pub const fn candidate_device_id(&self) -> DeviceId {
+        self.candidate_device_id
+    }
+
+    #[must_use]
+    pub const fn observed_at(&self) -> UnixSeconds {
+        self.observed_at
+    }
+
+    #[must_use]
+    pub const fn valid_until(&self) -> UnixSeconds {
+        self.valid_until
+    }
+}
+
+/// Khẳng định khóa khôi phục cho **đăng ký** thiết bị đã được server
+/// xác minh, gắn chặt tài khoản/thao tác/ứng viên trong cửa sổ quan
+/// sát. Kiểu riêng với khẳng định khóa khôi phục chuyển máy chính
+/// ([`VerifiedRecoveryKeyPromotionAssertion`]): khẳng định đăng ký
+/// không trình được cho chuyển máy chính và ngược lại. Dùng được kể
+/// cả khi vẫn còn thiết bị tin cậy. Trường riêng tư, không `Clone`,
+/// `Debug` đã che, tiêu hao theo giá trị kể cả khi bị từ chối.
+pub struct VerifiedRecoveryKeyEnrollmentAssertion {
+    account_id: AccountId,
+    operation_id: DeviceOperationId,
+    candidate_device_id: DeviceId,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl VerifiedRecoveryKeyEnrollmentAssertion {
+    /// Dựng khẳng định từ kết quả **server đã xác minh** khóa khôi
+    /// phục cho đúng ứng viên đăng ký (cơ chế G2; bí mật khóa khôi
+    /// phục không chạm domain/log). Khẳng định của tầng gọi, không
+    /// phải kiểm chứng của domain: cấm dựng từ cờ máy khách/OTP/
+    /// passkey. Rủi ro tồn dư như
+    /// [`VerifiedTrustedDeviceApprovalAssertion::from_server_verification`].
+    #[must_use]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        candidate_device_id: DeviceId,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            operation_id,
+            candidate_device_id,
+            observed_at,
+            valid_until,
+        }
+    }
+
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn operation_id(&self) -> DeviceOperationId {
+        self.operation_id
+    }
+
+    #[must_use]
+    pub const fn candidate_device_id(&self) -> DeviceId {
+        self.candidate_device_id
+    }
+
+    #[must_use]
+    pub const fn observed_at(&self) -> UnixSeconds {
+        self.observed_at
+    }
+
+    #[must_use]
+    pub const fn valid_until(&self) -> UnixSeconds {
+        self.valid_until
+    }
+}
+
+/// Khẳng định khóa khôi phục cho **chuyển máy chính** từ bản sao lưu
+/// đã được server xác minh, gắn chặt tài khoản/thao tác/máy đích
+/// trong cửa sổ quan sát. Kiểu riêng với khẳng định đăng ký
+/// ([`VerifiedRecoveryKeyEnrollmentAssertion`]) để hai đường không
+/// dùng lẫn bằng chứng. Đây là bằng chứng duy nhất hiện có cho
+/// khôi phục sao lưu: FR-02a còn cho mật khẩu két, nhưng đường mật
+/// khẩu két chưa có kiểu bằng chứng nên đóng fail-closed chờ Smith
+/// bổ sung, không giả danh khẳng định này. Trường riêng tư, không
+/// `Clone`, `Debug` đã che, tiêu hao theo giá trị kể cả khi bị từ
+/// chối.
+pub struct VerifiedRecoveryKeyPromotionAssertion {
+    account_id: AccountId,
+    operation_id: DeviceOperationId,
+    destination_device_id: DeviceId,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl VerifiedRecoveryKeyPromotionAssertion {
+    /// Dựng khẳng định từ kết quả **server đã xác minh** khóa khôi
+    /// phục cho đúng máy đích chuyển máy chính (cơ chế G2; bí mật
+    /// không chạm domain/log). Khẳng định của tầng gọi, không phải
+    /// kiểm chứng của domain: cấm dựng từ cờ máy khách/OTP/passkey.
+    /// Rủi ro tồn dư như
+    /// [`VerifiedTrustedDeviceApprovalAssertion::from_server_verification`].
+    #[must_use]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        destination_device_id: DeviceId,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            operation_id,
+            destination_device_id,
+            observed_at,
+            valid_until,
+        }
+    }
+
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn operation_id(&self) -> DeviceOperationId {
+        self.operation_id
+    }
+
+    #[must_use]
+    pub const fn destination_device_id(&self) -> DeviceId {
+        self.destination_device_id
+    }
+
+    #[must_use]
+    pub const fn observed_at(&self) -> UnixSeconds {
+        self.observed_at
+    }
+
+    #[must_use]
+    pub const fn valid_until(&self) -> UnixSeconds {
+        self.valid_until
+    }
+}
+
+/// Biên nhận máy đích đã nhận két, đã được **server xác minh**, gắn
+/// chặt tài khoản/thao tác/đường chuyển/máy nguồn/máy đích/ảnh chụp
+/// két trong cửa sổ quan sát. Biên nhận của thao tác/đích/ảnh chụp/
+/// đường khác không trình lại được (phát lại bị chặn bởi gắn kết +
+/// fingerprint thao tác cuối + khử trùng lặp định danh tầng gọi).
+/// Trường riêng tư, không `Clone`, `Debug` đã che, tiêu hao theo giá
+/// trị kể cả khi bị từ chối; thử lại chuyển máy chính phải trình
+/// biên nhận tươi cùng gắn kết exact.
+pub struct VerifiedVaultReceiptAssertion {
+    account_id: AccountId,
+    operation_id: DeviceOperationId,
+    path: PrimaryTransferPath,
+    source_device_id: DeviceId,
+    destination_device_id: DeviceId,
+    vault_snapshot_id: VaultSnapshotId,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl VerifiedVaultReceiptAssertion {
+    /// Dựng biên nhận từ kết quả **server đã xác minh** máy đích đã
+    /// nhận đúng ảnh chụp két từ máy nguồn theo đúng đường chuyển, đã
+    /// kiểm toàn vẹn (cơ chế/manifest G2 chưa chốt). Khẳng định của
+    /// tầng gọi, không phải kiểm chứng của domain: cấm dựng từ cờ
+    /// máy khách chưa kiểm toàn vẹn. Rủi ro tồn dư: domain không tự
+    /// kiểm được két đã chuyển thật hay ảnh chụp khớp manifest; tầng
+    /// gọi mint sai là chuyển máy chính không két — aggregate chỉ
+    /// kiểm gắn kết exact và cửa sổ.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        path: PrimaryTransferPath,
+        source_device_id: DeviceId,
+        destination_device_id: DeviceId,
+        vault_snapshot_id: VaultSnapshotId,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            operation_id,
+            path,
+            source_device_id,
+            destination_device_id,
+            vault_snapshot_id,
+            observed_at,
+            valid_until,
+        }
+    }
+
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn operation_id(&self) -> DeviceOperationId {
+        self.operation_id
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> PrimaryTransferPath {
+        self.path
+    }
+
+    #[must_use]
+    pub const fn source_device_id(&self) -> DeviceId {
+        self.source_device_id
+    }
+
+    #[must_use]
+    pub const fn destination_device_id(&self) -> DeviceId {
+        self.destination_device_id
+    }
+
+    #[must_use]
+    pub const fn vault_snapshot_id(&self) -> VaultSnapshotId {
+        self.vault_snapshot_id
+    }
+
+    #[must_use]
+    pub const fn observed_at(&self) -> UnixSeconds {
+        self.observed_at
+    }
+
+    #[must_use]
+    pub const fn valid_until(&self) -> UnixSeconds {
+        self.valid_until
+    }
+}
+
+/// Bằng chứng đăng ký thiết bị tin cậy: đúng hai loại kiểu riêng của
+/// FR-02. Không có biến thể OTP/passkey nên phiên chỉ-OTP/chỉ-passkey
+/// không đăng ký được theo kiểu.
+pub enum EnrollmentEvidence {
+    TrustedDeviceApproval(VerifiedTrustedDeviceApprovalAssertion),
+    RecoveryKey(VerifiedRecoveryKeyEnrollmentAssertion),
+}
+
+impl EnrollmentEvidence {
+    #[must_use]
+    pub const fn method(&self) -> EnrollmentMethod {
+        match self {
+            Self::TrustedDeviceApproval(_) => EnrollmentMethod::TrustedDeviceApproval,
+            Self::RecoveryKey(_) => EnrollmentMethod::RecoveryKey,
+        }
+    }
+
+    /// Thiết bị phê duyệt gắn trong bằng chứng cho fingerprint: phê
+    /// duyệt mang thiết bị đó, khóa khôi phục không gắn thiết bị.
+    const fn approver_device_id(&self) -> Option<DeviceId> {
+        match self {
+            Self::TrustedDeviceApproval(assertion) => Some(assertion.approver_device_id),
+            Self::RecoveryKey(_) => None,
+        }
+    }
+
+    const fn binding(&self) -> (AccountId, DeviceOperationId, DeviceId) {
+        match self {
+            Self::TrustedDeviceApproval(assertion) => (
+                assertion.account_id,
+                assertion.operation_id,
+                assertion.candidate_device_id,
+            ),
+            Self::RecoveryKey(assertion) => (
+                assertion.account_id,
+                assertion.operation_id,
+                assertion.candidate_device_id,
+            ),
+        }
+    }
+
+    const fn window(&self) -> (UnixSeconds, UnixSeconds) {
+        match self {
+            Self::TrustedDeviceApproval(assertion) => {
+                (assertion.observed_at, assertion.valid_until)
+            }
+            Self::RecoveryKey(assertion) => (assertion.observed_at, assertion.valid_until),
+        }
+    }
+}
+
+/// Bằng chứng chuyển máy chính: đúng ba đường đóng. `ExactRetry` chỉ
+/// cho thử lại exact của lần chuyển cuối đã ghi (biên nhận tươi cùng
+/// gắn kết), không bao giờ cho chuyển mới; chuyển mới trình
+/// `ExactRetry`, hoặc thử lại trình grant/khóa khôi phục, đều là lỗi.
+pub enum PromotionEvidence {
+    /// Grant §4.4 `TransferVault` từ đúng máy chính đang hoạt động +
+    /// biên nhận đường chuyển trực tiếp nguồn là máy chính.
+    DirectTransfer {
+        grant: SensitiveActionGrant,
+        receipt: VerifiedVaultReceiptAssertion,
+    },
+    /// Khóa khôi phục (kiểu riêng chuyển máy chính) + biên nhận đường
+    /// khôi phục sao lưu nguồn là con trỏ máy chính; chỉ khi máy
+    /// chính hiện tại đã bị thu hồi.
+    BackupRestore {
+        recovery: VerifiedRecoveryKeyPromotionAssertion,
+        receipt: VerifiedVaultReceiptAssertion,
+    },
+    /// Thử lại exact lần chuyển cuối: chỉ biên nhận tươi gắn đúng
+    /// thao tác/nguồn/đích/đường/ảnh chụp đã ghi.
+    ExactRetry {
+        receipt: VerifiedVaultReceiptAssertion,
+    },
+}
+
+impl PromotionEvidence {
+    fn receipt(&self) -> &VerifiedVaultReceiptAssertion {
+        match self {
+            Self::DirectTransfer { receipt, .. }
+            | Self::BackupRestore { receipt, .. }
+            | Self::ExactRetry { receipt } => receipt,
+        }
+    }
+}
+
+/// Loại sự kiện sổ thiết bị cho nhật ký kiểm toán. Chủ thể/mốc thời
+/// gian của bản ghi audit do tầng gọi bổ sung trong cùng giao dịch;
+/// không mang khóa/nội dung két.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeviceRegistryAuditKind {
+    DeviceEnrolled { method: EnrollmentMethod },
+    DeviceRevoked { was_primary: bool },
+    PrimaryTransferred { path: PrimaryTransferPath },
+}
+
+/// Hiệu ứng tầng gọi phải thực thi đúng một lần, cùng giao dịch/CAS
+/// `generation`, theo đúng thứ tự phát ra (thứ tự đóng ở doc module).
+/// Enum đóng, không khóa/token/nội dung két. Trong các biến thể
+/// thông báo, `device_id`/`from_device_id`/`to_device_id` là chủ
+/// thể của sự kiện, **không phải người nhận**: tập người nhận cụ
+/// thể (AC-28) chưa chốt, chờ Smith; outbox chốt tập người nhận
+/// tại thời điểm sự kiện theo quyết định đó, không suy lại lúc gửi
+/// và không suy người nhận từ các trường chủ thể này.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DeviceRegistryEffect {
+    RecordAudit {
+        kind: DeviceRegistryAuditKind,
+    },
+    /// Cấp khóa thiết bị cho thiết bị phụ vừa đăng ký (cơ chế G2);
+    /// chỉ khóa thiết bị, **không** cấp khóa két/VMK và không cho
+    /// máy phụ nội dung két. Thất bại cấp khóa xử lý thế nào chưa
+    /// chốt, chờ Smith — tầng gọi không tự coi thiết bị dùng được
+    /// trước khi hiệu ứng này xong.
+    ProvisionDeviceKeys {
+        device_id: DeviceId,
+    },
+    /// Thông báo đã đăng ký thiết bị; `device_id` là thiết bị chủ
+    /// thể vừa đăng ký, không phải người nhận (tập người nhận chờ
+    /// Smith/AC-28).
+    NotifyDeviceEnrolled {
+        device_id: DeviceId,
+    },
+    /// Vô hiệu mọi phiên đăng nhập của thiết bị bị thu hồi.
+    InvalidateDeviceSessions {
+        device_id: DeviceId,
+    },
+    /// Vô hiệu lease phiên xem + cache của thiết bị bị thu hồi (độ
+    /// trễ vé đã cấp thuộc B-S2 chưa chốt).
+    InvalidateDeviceLeasesAndCache {
+        device_id: DeviceId,
+    },
+    /// Xoay epoch mọi space tài khoản là thành viên để thiết bị bị
+    /// thu hồi mất hàng rào truy cập nội dung.
+    RotateEpochsOfMemberSpaces,
+    /// Vô hiệu chuyển két đang chờ (kể cả lưu tạm relay) tới thiết bị
+    /// bị thu hồi.
+    InvalidatePendingVaultTransfersToDevice {
+        device_id: DeviceId,
+    },
+    /// Yêu cầu xóa két trên thiết bị ở lần kết nối kế tiếp: thu hồi
+    /// máy chính, hoặc máy chính cũ còn hoạt động sau chuyển máy
+    /// chính (chống hai két song song). Đây là cờ bền vững tầng gọi
+    /// lưu cùng giao dịch phát hiệu ứng: phải giao ở lần kết nối kế
+    /// tiếp kể cả khi phiên của thiết bị đã bị vô hiệu, và chỉ xóa
+    /// sau ack đã xóa két của thiết bị (cơ chế ack G2 chưa chốt);
+    /// chưa ack thì không báo đã xóa.
+    RequireVaultWipeOnNextConnect {
+        device_id: DeviceId,
+    },
+    /// Thông báo đã thu hồi thiết bị; `device_id` là thiết bị chủ
+    /// thể bị thu hồi, không phải người nhận (tập người nhận chờ
+    /// Smith/AC-28).
+    NotifyDeviceRevoked {
+        device_id: DeviceId,
+    },
+    /// Thông báo đã chuyển máy chính; `from_device_id`/
+    /// `to_device_id` là cặp máy chủ thể của sự kiện, không phải
+    /// người nhận (tập người nhận chờ Smith/AC-28).
+    NotifyPrimaryTransferred {
+        from_device_id: DeviceId,
+        to_device_id: DeviceId,
+    },
+}
+
+/// Kết cục một thao tác sổ thiết bị. `AlreadyApplied` là thử lại
+/// exact thao tác cuối: không hiệu ứng mới, không tăng `generation`,
+/// chỉ nhận sau kiểm ảnh chụp + bằng chứng tươi.
+#[derive(Clone, PartialEq, Eq)]
+pub enum DeviceRegistryOutcome {
+    Enrolled { effects: Vec<DeviceRegistryEffect> },
+    Revoked { effects: Vec<DeviceRegistryEffect> },
+    Promoted { effects: Vec<DeviceRegistryEffect> },
+    AlreadyApplied,
+}
+
+/// Fingerprint đóng của thao tác cuối đã ghi, cho thử lại/xung đột:
+/// mã hóa loại thao tác và mọi trục bằng chứng/đích của nó.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DeviceOperationFingerprint {
+    Enroll {
+        candidate_device_id: DeviceId,
+        method: EnrollmentMethod,
+        /// Thiết bị phê duyệt; `None` đúng ở đường khóa khôi phục.
+        approver_device_id: Option<DeviceId>,
+    },
+    Revoke {
+        target_device_id: DeviceId,
+        /// Thiết bị trình grant; bản ghi hợp lệ luôn `Some` đang tin
+        /// cậy lúc thu hồi và khác đích.
+        actor_device_id: Option<DeviceId>,
+        method: ReauthenticationMethod,
+        was_primary: bool,
+    },
+    Promote {
+        from_device_id: DeviceId,
+        to_device_id: DeviceId,
+        path: PrimaryTransferPath,
+        vault_snapshot_id: VaultSnapshotId,
+        /// Thiết bị trình grant chuyển trực tiếp (đúng máy nguồn);
+        /// `None` ở đường khôi phục sao lưu.
+        actor_device_id: Option<DeviceId>,
+        /// Mật khẩu két/sinh trắc học ở chuyển trực tiếp, khóa khôi
+        /// phục ở khôi phục sao lưu.
+        method: ReauthenticationMethod,
+    },
+}
+
+/// Kết cục đã ghi của thao tác cuối, phải khớp loại fingerprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeviceRecordedOutcome {
+    Enrolled,
+    Revoked,
+    Promoted,
+}
+
+/// Thao tác cuối đã ghi, cho idempotency thử lại ngay sau nó. Tầng
+/// gọi vẫn khử trùng lặp định danh vĩnh viễn (A-B-A).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DeviceLastOperation {
+    pub id: DeviceOperationId,
+    pub fingerprint: DeviceOperationFingerprint,
+    pub outcome: DeviceRecordedOutcome,
+    pub recorded_at: UnixSeconds,
+    /// Con trỏ máy chính sau thao tác (đăng ký/thu hồi: không đổi, kể
+    /// cả khi trỏ thiết bị đã thu hồi; chuyển: máy đích).
+    pub resulting_primary_device_id: DeviceId,
+}
+
+/// Lỗi sổ thiết bị phía server. Phân biệt lý do cho nội bộ; ra ngoài
+/// chỉ [`DeviceRegistryError::public_code`] generic duy nhất và
+/// `Display`/`Debug` đã che, cấm đưa ra API hay log — nhất là không
+/// lộ thiết bị có tồn tại/đã thu hồi/là máy chính hay không.
+#[derive(Clone, Copy, PartialEq, Eq, Error)]
+pub enum DeviceRegistryError {
+    #[error("device registry not available")]
+    InvalidPolicy,
+    #[error("device registry not available")]
+    ClockRollback,
+    #[error("device registry not available")]
+    OperationConflict,
+    #[error("device registry not available")]
+    SnapshotMismatch,
+    #[error("device registry not available")]
+    AccountNotActive,
+    #[error("device registry not available")]
+    AccountStateUnknown,
+    #[error("device registry not available")]
+    RestrictionUnknown,
+    /// Hạn chế chờ đổi email mất email cũ chặn đăng ký/chuyển máy
+    /// chính (thu hồi vẫn được).
+    #[error("device registry not available")]
+    AccountRestricted,
+    /// Ứng viên đã từng có trong sổ (kể cả đã thu hồi): định danh
+    /// không tái dùng, thiết bị thu hồi không hồi sinh.
+    #[error("device registry not available")]
+    CandidateAlreadyRegistered,
+    /// Thiết bị phê duyệt không đang tin cậy trong sổ (lạ/đã thu hồi)
+    /// hoặc trùng ứng viên.
+    #[error("device registry not available")]
+    ApproverNotTrusted,
+    #[error("device registry not available")]
+    AssertionMismatch,
+    #[error("device registry not available")]
+    AssertionWindowTooLong,
+    #[error("device registry not available")]
+    AssertionOutsideValidityWindow,
+    #[error("device registry not available")]
+    GrantMismatch,
+    #[error("device registry not available")]
+    ObligationsMismatch,
+    #[error("device registry not available")]
+    GrantMethodNotAllowed,
+    #[error("device registry not available")]
+    GrantWindowTooLong,
+    #[error("device registry not available")]
+    GrantOutsideValidityWindow,
+    /// Biên nhận nhận két gắn sai tài khoản/thao tác/đường/nguồn/
+    /// đích/ảnh chụp.
+    #[error("device registry not available")]
+    ReceiptMismatch,
+    /// `ExactRetry` trình cho thao tác không phải thử lại exact lần
+    /// chuyển cuối.
+    #[error("device registry not available")]
+    ExactRetryNotAllowed,
+    /// Thử lại lần chuyển cuối trình grant/khóa khôi phục thay vì
+    /// biên nhận `ExactRetry` tươi.
+    #[error("device registry not available")]
+    ExactRetryRequired,
+    /// Thiết bị trình grant thu hồi/chuyển không đang tin cậy trong
+    /// sổ (lạ/đã thu hồi/không có thiết bị).
+    #[error("device registry not available")]
+    ActorNotTrusted,
+    /// Tự thu hồi chính thiết bị đang trình: đóng fail-closed chờ
+    /// Smith.
+    #[error("device registry not available")]
+    SelfRevocationNotAllowed,
+    #[error("device registry not available")]
+    TargetUnknown,
+    #[error("device registry not available")]
+    TargetAlreadyRevoked,
+    #[error("device registry not available")]
+    DestinationUnknown,
+    #[error("device registry not available")]
+    DestinationRevoked,
+    /// Đích chuyển đã là máy chính (không phải thiết bị phụ).
+    #[error("device registry not available")]
+    DestinationIsPrimary,
+    /// Khôi phục sao lưu khi máy chính hiện tại còn hoạt động: đóng
+    /// fail-closed chờ Smith (chống hai két song song).
+    #[error("device registry not available")]
+    PrimaryStillActive,
+    /// Chuyển trực tiếp nhưng máy chính hiện tại không còn hoạt động.
+    #[error("device registry not available")]
+    PrimaryNotActive,
+    #[error("device registry not available")]
+    Overflow,
+    #[error("device registry not available")]
+    InvalidRecord,
+}
+
+impl DeviceRegistryError {
+    /// Mã lỗi công khai duy nhất được phép trả ra ngoài, giống nhau
+    /// cho mọi biến thể.
+    #[must_use]
+    pub const fn public_code(self) -> &'static str {
+        PUBLIC_CODE
+    }
+}
+
+macro_rules! redacted_debug {
+    ($($name:ident),+ $(,)?) => {$(
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($name), "(..)"))
+            }
+        }
+    )+};
+}
+
+redacted_debug!(
+    DeviceEntry,
+    DeviceRegistrySnapshot,
+    VerifiedTrustedDeviceApprovalAssertion,
+    VerifiedRecoveryKeyEnrollmentAssertion,
+    VerifiedRecoveryKeyPromotionAssertion,
+    VerifiedVaultReceiptAssertion,
+    EnrollmentEvidence,
+    PromotionEvidence,
+    DeviceRegistryEffect,
+    DeviceRegistryOutcome,
+    DeviceOperationFingerprint,
+    DeviceLastOperation,
+    DeviceRegistryError,
+    AccountDeviceRegistryRecord,
+    ExpectedDeviceBinding,
+);
+
+/// Thao tác đang xét, cho cổng hạn chế: chờ đổi email mất email cũ
+/// chặn đăng ký + chuyển máy chính, cho thu hồi.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OperationKind {
+    Enroll,
+    Revoke,
+    Promote,
+}
+
+/// Aggregate sổ thiết bị tin cậy của một tài khoản. Không `Clone`,
+/// không `Default`: dựng khi tạo tài khoản + két
+/// ([`AccountDeviceRegistry::create`]) hoặc
+/// [`AccountDeviceRegistry::rehydrate`] từ bản ghi CSDL trong giao
+/// dịch của thao tác. `Debug` chỉ lộ tên kiểu + `generation`, không
+/// lộ định danh. Không chứa khóa/nội dung két.
+pub struct AccountDeviceRegistry {
+    account_id: AccountId,
+    primary_device_id: DeviceId,
+    /// Mục thiết bị sắp xếp tăng dần duy nhất theo `device_id`.
+    devices: Vec<DeviceEntry>,
+    generation: u64,
+    created_at: UnixSeconds,
+    last_event_at: UnixSeconds,
+    last_operation: Option<DeviceLastOperation>,
+}
+
+impl fmt::Debug for AccountDeviceRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountDeviceRegistry")
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Hàng rào kỳ vọng độc lập khi dựng lại từ bản ghi: suy từ hàng tài
+/// khoản hiện tại trong CSDL, không lấy từ chính bản ghi hay request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ExpectedDeviceBinding {
+    pub account_id: AccountId,
+    pub generation: u64,
+    pub primary_device_id: DeviceId,
+}
+
+impl AccountDeviceRegistry {
+    /// Dựng sổ cho tài khoản mới: thiết bị đầu tiên `Active` và là
+    /// máy chính, `generation = 1`, chưa thao tác nào. Chỉ gọi trong
+    /// giao dịch nguyên tử tạo tài khoản + két (FR-01); không tự cấp
+    /// quyền tạo tài khoản và không bootstrap sổ rỗng bằng OTP.
+    #[must_use]
+    pub fn create(account_id: AccountId, initial_device_id: DeviceId, now: UnixSeconds) -> Self {
+        Self {
+            account_id,
+            primary_device_id: initial_device_id,
+            devices: vec![DeviceEntry {
+                device_id: initial_device_id,
+                status: DeviceStatus::Active,
+                enrolled_at: now,
+                revoked_at: None,
+            }],
+            generation: 1,
+            created_at: now,
+            last_event_at: now,
+            last_operation: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    /// Con trỏ máy chính. Có thể trỏ thiết bị đã thu hồi (khi đó
+    /// không có máy chính đang hoạt động); xem
+    /// [`AccountDeviceRegistry::active_primary_device_id`].
+    #[must_use]
+    pub const fn primary_device_id(&self) -> DeviceId {
+        self.primary_device_id
+    }
+
+    /// Máy chính đang hoạt động nếu có: con trỏ máy chính khi thiết
+    /// bị đó còn `Active`, ngược lại `None` (không tự nâng phụ).
+    #[must_use]
+    pub fn active_primary_device_id(&self) -> Option<DeviceId> {
+        match self.device(self.primary_device_id) {
+            Some(entry) if entry.status == DeviceStatus::Active => Some(self.primary_device_id),
+            _ => None,
+        }
+    }
+
+    /// Phiên bản bản ghi cho CAS: khởi đầu 1, tăng checked mỗi thao
+    /// tác thành công, không tăng khi thử lại/từ chối.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[must_use]
+    pub const fn created_at(&self) -> UnixSeconds {
+        self.created_at
+    }
+
+    #[must_use]
+    pub const fn last_event_at(&self) -> UnixSeconds {
+        self.last_event_at
+    }
+
+    /// Mọi mục thiết bị, sắp xếp tăng dần duy nhất theo định danh.
+    #[must_use]
+    pub fn devices(&self) -> &[DeviceEntry] {
+        &self.devices
+    }
+
+    /// Mục của một thiết bị nếu từng có trong sổ (kể cả đã thu hồi).
+    #[must_use]
+    pub fn device(&self, device_id: DeviceId) -> Option<DeviceEntry> {
+        self.devices
+            .binary_search_by_key(&device_id, |entry| entry.device_id)
+            .ok()
+            .map(|index| self.devices[index])
+    }
+
+    #[must_use]
+    pub const fn last_operation(&self) -> Option<DeviceLastOperation> {
+        self.last_operation
+    }
+
+    /// Độ tin cậy của thiết bị đang trình thao tác — đường duy nhất
+    /// suy độ tin cậy cho cổng §4.4/cổng quyền khác. `None` (máy lạ
+    /// chỉ có phiên OTP) là `Untrusted`, định danh lạ là `Unknown`
+    /// (fail-closed), đã thu hồi là `Revoked`, `Active` đúng con trỏ
+    /// máy chính là `TrustedPrimary`, `Active` khác là
+    /// `TrustedSecondary`.
+    #[must_use]
+    pub fn trust_state(&self, device_id: Option<DeviceId>) -> DeviceTrustState {
+        let Some(device_id) = device_id else {
+            return DeviceTrustState::Untrusted;
+        };
+        match self.device(device_id) {
+            None => DeviceTrustState::Unknown,
+            Some(entry) => match entry.status {
+                DeviceStatus::Revoked => DeviceTrustState::Revoked,
+                DeviceStatus::Active if device_id == self.primary_device_id => {
+                    DeviceTrustState::TrustedPrimary
+                }
+                DeviceStatus::Active => DeviceTrustState::TrustedSecondary,
+            },
+        }
+    }
+
+    fn is_trusted(&self, device_id: DeviceId) -> bool {
+        matches!(
+            self.device(device_id),
+            Some(entry) if entry.status == DeviceStatus::Active
+        )
+    }
+
+    fn check_clock(&self, now: UnixSeconds) -> Result<(), DeviceRegistryError> {
+        if now < self.last_event_at {
+            return Err(DeviceRegistryError::ClockRollback);
+        }
+        Ok(())
+    }
+
+    /// Bước ảnh chụp + hạn chế: tài khoản/con trỏ máy chính khớp sổ,
+    /// tài khoản `Active` (`Unknown` fail-closed), hạn chế `Unknown`
+    /// chặn mọi, chờ đổi email mất email cũ chặn đăng ký/chuyển máy
+    /// chính và cho thu hồi. Áp cả cho thử lại.
+    fn check_snapshot(
+        &self,
+        snapshot: &DeviceRegistrySnapshot,
+        kind: OperationKind,
+    ) -> Result<(), DeviceRegistryError> {
+        if snapshot.account_id != self.account_id
+            || snapshot.primary_device_id != self.primary_device_id
+        {
+            return Err(DeviceRegistryError::SnapshotMismatch);
+        }
+        match snapshot.account_state {
+            AccountState::Active => {}
+            AccountState::Inactive => return Err(DeviceRegistryError::AccountNotActive),
+            AccountState::Unknown => return Err(DeviceRegistryError::AccountStateUnknown),
+        }
+        match snapshot.restriction {
+            AccountRestriction::None => Ok(()),
+            AccountRestriction::Unknown => Err(DeviceRegistryError::RestrictionUnknown),
+            AccountRestriction::PendingEmailChangeWithoutOldEmail => match kind {
+                OperationKind::Revoke => Ok(()),
+                OperationKind::Enroll | OperationKind::Promote => {
+                    Err(DeviceRegistryError::AccountRestricted)
+                }
+            },
+        }
+    }
+
+    /// Cửa sổ bằng chứng dùng chung khẳng định/biên nhận/grant §4.4
+    /// (grant kiểm lại ở aggregate, defense-in-depth kể cả grant đã
+    /// qua cổng thật): độ dài checked không vượt trần chính sách
+    /// của sổ (đúng trần được chấp nhận), chứa `now` theo
+    /// `observed_at <= now < valid_until`, không quan sát trước mốc
+    /// sự kiện cuối. Chỉ biến thể lỗi khác nhau theo loại bằng chứng.
+    fn check_window(
+        &self,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+        too_long: DeviceRegistryError,
+        outside: DeviceRegistryError,
+    ) -> Result<(), DeviceRegistryError> {
+        match valid_until.get().checked_sub(observed_at.get()) {
+            Some(window) if window <= policy.max_assertion_window_secs => {}
+            Some(_) | None => return Err(too_long),
+        }
+        if observed_at < self.last_event_at || !(observed_at <= now && now < valid_until) {
+            return Err(outside);
+        }
+        Ok(())
+    }
+
+    fn check_assertion_window(
+        &self,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+    ) -> Result<(), DeviceRegistryError> {
+        self.check_window(
+            observed_at,
+            valid_until,
+            policy,
+            now,
+            DeviceRegistryError::AssertionWindowTooLong,
+            DeviceRegistryError::AssertionOutsideValidityWindow,
+        )
+    }
+
+    fn check_grant_window(
+        &self,
+        grant: &SensitiveActionGrant,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+    ) -> Result<(), DeviceRegistryError> {
+        self.check_window(
+            grant.observed_at(),
+            grant.valid_until(),
+            policy,
+            now,
+            DeviceRegistryError::GrantWindowTooLong,
+            DeviceRegistryError::GrantOutsideValidityWindow,
+        )
+    }
+
+    /// Gắn kết grant §4.4 dùng chung thu hồi/chuyển trực tiếp: tài
+    /// khoản, action exact, UUID trùng thao tác và cờ thử lại đổi
+    /// email `false` ngay ở bước gắn kết — lệch bất kỳ trục nào là
+    /// `GrantMismatch` — rồi nghĩa vụ rỗng, phương thức mật khẩu
+    /// két/sinh trắc học. Thiết bị trình grant kiểm tại chỗ gọi theo
+    /// từng thao tác (thu hồi: đang tin cậy, khác đích; chuyển: đúng
+    /// máy chính). Cửa sổ kiểm riêng sau mọi gắn kết.
+    fn check_grant_binding(
+        &self,
+        grant: &SensitiveActionGrant,
+        operation_id: DeviceOperationId,
+        action: SensitiveAction,
+    ) -> Result<(), DeviceRegistryError> {
+        if grant.account_id() != self.account_id
+            || grant.action() != action
+            || grant.operation_id().as_uuid() != operation_id.as_uuid()
+            || grant.is_pending_email_change_retry()
+        {
+            return Err(DeviceRegistryError::GrantMismatch);
+        }
+        if !grant.obligations().is_empty() {
+            return Err(DeviceRegistryError::ObligationsMismatch);
+        }
+        match grant.method() {
+            ReauthenticationMethod::VaultPassword | ReauthenticationMethod::BiometricCurrentSet => {
+                Ok(())
+            }
+            ReauthenticationMethod::RecoveryKey | ReauthenticationMethod::Unknown => {
+                Err(DeviceRegistryError::GrantMethodNotAllowed)
+            }
+        }
+    }
+
+    /// Nhận diện thử lại cho đăng ký/thu hồi: cùng định danh với thao
+    /// tác cuối thì fingerprint trình lại phải exact, khác là xung
+    /// đột. Trả `true` khi là thử lại exact.
+    fn identify_retry(
+        &self,
+        operation_id: DeviceOperationId,
+        fingerprint: DeviceOperationFingerprint,
+    ) -> Result<bool, DeviceRegistryError> {
+        match self.last_operation {
+            Some(last) if last.id == operation_id => {
+                if last.fingerprint == fingerprint {
+                    Ok(true)
+                } else {
+                    Err(DeviceRegistryError::OperationConflict)
+                }
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn next_generation(&self) -> Result<u64, DeviceRegistryError> {
+        self.generation
+            .checked_add(1)
+            .ok_or(DeviceRegistryError::Overflow)
+    }
+
+    /// Ghi kết cục một thao tác đã qua mọi cổng. Chỉ gọi sau khi mọi
+    /// kiểm tra/overflow đã xong để từ chối không đổi trạng thái.
+    fn record_operation(
+        &mut self,
+        generation: u64,
+        operation_id: DeviceOperationId,
+        fingerprint: DeviceOperationFingerprint,
+        outcome: DeviceRecordedOutcome,
+        now: UnixSeconds,
+    ) {
+        self.generation = generation;
+        self.last_event_at = now;
+        self.last_operation = Some(DeviceLastOperation {
+            id: operation_id,
+            fingerprint,
+            outcome,
+            recorded_at: now,
+            resulting_primary_device_id: self.primary_device_id,
+        });
+    }
+}
+
+impl AccountDeviceRegistry {
+    /// Đăng ký thiết bị tin cậy mới (FR-02): ứng viên chưa từng có
+    /// trong sổ thành thiết bị phụ, bằng phê duyệt của thiết bị tin
+    /// cậy đang `Active` khác ứng viên hoặc khóa khôi phục (kể cả khi
+    /// vẫn còn thiết bị tin cậy). Không biến thể OTP/passkey. Thử lại
+    /// exact thao tác cuối nhận `AlreadyApplied` sau kiểm ảnh chụp +
+    /// bằng chứng tươi cùng fingerprint.
+    ///
+    /// # Errors
+    ///
+    /// [`DeviceRegistryError`] phân biệt lý do cho phía server theo
+    /// thứ tự kiểm ở doc module; ra ngoài chỉ trả
+    /// [`DeviceRegistryError::public_code`] generic.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enroll_device(
+        &mut self,
+        operation_id: DeviceOperationId,
+        candidate_device_id: DeviceId,
+        snapshot: &DeviceRegistrySnapshot,
+        evidence: EnrollmentEvidence,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+    ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
+        self.check_clock(now)?;
+        let fingerprint = DeviceOperationFingerprint::Enroll {
+            candidate_device_id,
+            method: evidence.method(),
+            approver_device_id: evidence.approver_device_id(),
+        };
+        let is_retry = self.identify_retry(operation_id, fingerprint)?;
+        self.check_snapshot(snapshot, OperationKind::Enroll)?;
+        policy.validate()?;
+        // Gắn kết exact trước cửa sổ; phê duyệt tự phê duyệt (thiết bị
+        // phê duyệt trùng ứng viên) là lệch gắn kết.
+        let (evidence_account, evidence_operation, evidence_candidate) = evidence.binding();
+        if evidence_account != self.account_id
+            || evidence_operation != operation_id
+            || evidence_candidate != candidate_device_id
+            || evidence.approver_device_id() == Some(candidate_device_id)
+        {
+            return Err(DeviceRegistryError::AssertionMismatch);
+        }
+        let (observed_at, valid_until) = evidence.window();
+        self.check_assertion_window(observed_at, valid_until, policy, now)?;
+        if is_retry {
+            return Ok(DeviceRegistryOutcome::AlreadyApplied);
+        }
+        if self.device(candidate_device_id).is_some() {
+            return Err(DeviceRegistryError::CandidateAlreadyRegistered);
+        }
+        if let Some(approver) = evidence.approver_device_id()
+            && !self.is_trusted(approver)
+        {
+            return Err(DeviceRegistryError::ApproverNotTrusted);
+        }
+        let generation = self.next_generation()?;
+        let method = evidence.method();
+        let effects = vec![
+            DeviceRegistryEffect::RecordAudit {
+                kind: DeviceRegistryAuditKind::DeviceEnrolled { method },
+            },
+            DeviceRegistryEffect::ProvisionDeviceKeys {
+                device_id: candidate_device_id,
+            },
+            DeviceRegistryEffect::NotifyDeviceEnrolled {
+                device_id: candidate_device_id,
+            },
+        ];
+        // Ứng viên chưa từng có đã kiểm ở trên nên tìm kiếm nhị phân
+        // chắc chắn trượt và cho đúng vị trí chèn giữ thứ tự.
+        let index = match self
+            .devices
+            .binary_search_by_key(&candidate_device_id, |entry| entry.device_id)
+        {
+            Ok(index) | Err(index) => index,
+        };
+        self.devices.insert(
+            index,
+            DeviceEntry {
+                device_id: candidate_device_id,
+                status: DeviceStatus::Active,
+                enrolled_at: now,
+                revoked_at: None,
+            },
+        );
+        self.record_operation(
+            generation,
+            operation_id,
+            fingerprint,
+            DeviceRecordedOutcome::Enrolled,
+            now,
+        );
+        Ok(DeviceRegistryOutcome::Enrolled { effects })
+    }
+
+    /// Thu hồi một thiết bị tin cậy: tiêu hao grant §4.4
+    /// `RevokeDevice` gắn đúng đích từ thiết bị đang tin cậy khác
+    /// đích, mật khẩu két/sinh trắc học, không nghĩa vụ, trong cửa
+    /// sổ. Đích phải đang `Active`; thu hồi máy chính giữ con trỏ
+    /// trỏ thiết bị đã thu hồi (không máy chính hoạt động, không tự
+    /// nâng phụ) và phát yêu cầu xóa két. Hạn chế chờ đổi email vẫn
+    /// cho thu hồi. Thu hồi máy chính qua khôi phục tài khoản
+    /// (FR-02a) chưa có biến thể bằng chứng: hiện chỉ grant thiết
+    /// bị tin cậy, đường khôi phục đóng fail-closed chờ Smith. Thử
+    /// lại exact nhận `AlreadyApplied` sau kiểm ảnh chụp + grant
+    /// tươi cùng fingerprint.
+    ///
+    /// # Errors
+    ///
+    /// Như [`AccountDeviceRegistry::enroll_device`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn revoke_device(
+        &mut self,
+        operation_id: DeviceOperationId,
+        target_device_id: DeviceId,
+        snapshot: &DeviceRegistrySnapshot,
+        grant: SensitiveActionGrant,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+    ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
+        self.check_clock(now)?;
+        let was_primary = target_device_id == self.primary_device_id;
+        let fingerprint = DeviceOperationFingerprint::Revoke {
+            target_device_id,
+            actor_device_id: grant.device_id(),
+            method: grant.method(),
+            was_primary,
+        };
+        let is_retry = self.identify_retry(operation_id, fingerprint)?;
+        self.check_snapshot(snapshot, OperationKind::Revoke)?;
+        policy.validate()?;
+        self.check_grant_binding(
+            &grant,
+            operation_id,
+            SensitiveAction::RevokeDevice {
+                target_device: target_device_id,
+            },
+        )?;
+        self.check_grant_window(&grant, policy, now)?;
+        if is_retry {
+            return Ok(DeviceRegistryOutcome::AlreadyApplied);
+        }
+        let Some(actor) = grant.device_id().filter(|actor| self.is_trusted(*actor)) else {
+            return Err(DeviceRegistryError::ActorNotTrusted);
+        };
+        if actor == target_device_id {
+            return Err(DeviceRegistryError::SelfRevocationNotAllowed);
+        }
+        let Some(target) = self.device(target_device_id) else {
+            return Err(DeviceRegistryError::TargetUnknown);
+        };
+        if target.status == DeviceStatus::Revoked {
+            return Err(DeviceRegistryError::TargetAlreadyRevoked);
+        }
+        let generation = self.next_generation()?;
+        let mut effects = vec![
+            DeviceRegistryEffect::RecordAudit {
+                kind: DeviceRegistryAuditKind::DeviceRevoked { was_primary },
+            },
+            DeviceRegistryEffect::InvalidateDeviceSessions {
+                device_id: target_device_id,
+            },
+            DeviceRegistryEffect::InvalidateDeviceLeasesAndCache {
+                device_id: target_device_id,
+            },
+            DeviceRegistryEffect::RotateEpochsOfMemberSpaces,
+            DeviceRegistryEffect::InvalidatePendingVaultTransfersToDevice {
+                device_id: target_device_id,
+            },
+        ];
+        if was_primary {
+            effects.push(DeviceRegistryEffect::RequireVaultWipeOnNextConnect {
+                device_id: target_device_id,
+            });
+        }
+        effects.push(DeviceRegistryEffect::NotifyDeviceRevoked {
+            device_id: target_device_id,
+        });
+        // Đích tồn tại đã kiểm ở trên.
+        if let Ok(index) = self
+            .devices
+            .binary_search_by_key(&target_device_id, |entry| entry.device_id)
+        {
+            self.devices[index].status = DeviceStatus::Revoked;
+            self.devices[index].revoked_at = Some(now);
+        }
+        self.record_operation(
+            generation,
+            operation_id,
+            fingerprint,
+            DeviceRecordedOutcome::Revoked,
+            now,
+        );
+        Ok(DeviceRegistryOutcome::Revoked { effects })
+    }
+
+    /// Chuyển vai máy chính sang thiết bị phụ `Active` đã nhận két
+    /// (FR-02a): chuyển trực tiếp đòi grant §4.4 `TransferVault` từ
+    /// đúng máy chính đang `Active` + biên nhận `DirectTransfer`
+    /// nguồn là máy chính; khôi phục sao lưu đòi khóa khôi phục kiểu
+    /// riêng + biên nhận `BackupRestore` nguồn là con trỏ máy chính
+    /// và chỉ khi máy chính hiện tại đã `Revoked` (khôi phục sao
+    /// lưu bằng mật khẩu két theo FR-02a chưa có bằng chứng, đóng
+    /// fail-closed chờ Smith). Sau chuyển máy cũ
+    /// còn `Active` thành phụ + yêu cầu xóa két; không xoay epoch/
+    /// hủy phiên. Thử lại exact lần chuyển cuối chỉ bằng `ExactRetry`
+    /// biên nhận tươi, nhận `AlreadyApplied` sau kiểm ảnh chụp +
+    /// biên nhận tươi; grant/khóa khôi phục trình cho thử lại, hoặc
+    /// `ExactRetry` trình cho chuyển mới, đều là lỗi.
+    ///
+    /// # Errors
+    ///
+    /// Như [`AccountDeviceRegistry::enroll_device`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn promote_primary(
+        &mut self,
+        operation_id: DeviceOperationId,
+        destination_device_id: DeviceId,
+        snapshot: &DeviceRegistrySnapshot,
+        evidence: PromotionEvidence,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+    ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
+        self.check_clock(now)?;
+        // Nhận diện thử lại/xung đột từ trục biên nhận trình lại so
+        // với lần chuyển cuối đã ghi, trước mọi kiểm khác.
+        let receipt = evidence.receipt();
+        let is_retry = match self.last_operation {
+            Some(last) if last.id == operation_id => match last.fingerprint {
+                DeviceOperationFingerprint::Promote {
+                    from_device_id,
+                    to_device_id,
+                    path,
+                    vault_snapshot_id,
+                    ..
+                } => {
+                    if destination_device_id != to_device_id
+                        || receipt.source_device_id != from_device_id
+                        || receipt.destination_device_id != to_device_id
+                        || receipt.path != path
+                        || receipt.vault_snapshot_id != vault_snapshot_id
+                    {
+                        return Err(DeviceRegistryError::OperationConflict);
+                    }
+                    match evidence {
+                        PromotionEvidence::ExactRetry { .. } => true,
+                        PromotionEvidence::DirectTransfer { .. }
+                        | PromotionEvidence::BackupRestore { .. } => {
+                            return Err(DeviceRegistryError::ExactRetryRequired);
+                        }
+                    }
+                }
+                DeviceOperationFingerprint::Enroll { .. }
+                | DeviceOperationFingerprint::Revoke { .. } => {
+                    return Err(DeviceRegistryError::OperationConflict);
+                }
+            },
+            _ => {
+                if matches!(evidence, PromotionEvidence::ExactRetry { .. }) {
+                    return Err(DeviceRegistryError::ExactRetryNotAllowed);
+                }
+                false
+            }
+        };
+        self.check_snapshot(snapshot, OperationKind::Promote)?;
+        policy.validate()?;
+        // Gắn kết exact mọi bằng chứng trước mọi cửa sổ. Nguồn kỳ
+        // vọng: chuyển mới là con trỏ máy chính hiện tại; thử lại là
+        // máy nguồn đã ghi (đã đối chiếu ở bước nhận diện).
+        let expected_source = if is_retry {
+            receipt.source_device_id
+        } else {
+            self.primary_device_id
+        };
+        let (path, actor_device_id, method) = match &evidence {
+            PromotionEvidence::DirectTransfer { grant, receipt } => {
+                self.check_grant_binding(
+                    grant,
+                    operation_id,
+                    SensitiveAction::TransferVault {
+                        destination_device: destination_device_id,
+                    },
+                )?;
+                if grant.device_id() != Some(self.primary_device_id) {
+                    return Err(DeviceRegistryError::GrantMismatch);
+                }
+                if receipt.path != PrimaryTransferPath::DirectTransfer {
+                    return Err(DeviceRegistryError::ReceiptMismatch);
+                }
+                (
+                    PrimaryTransferPath::DirectTransfer,
+                    grant.device_id(),
+                    grant.method(),
+                )
+            }
+            PromotionEvidence::BackupRestore { recovery, receipt } => {
+                if recovery.account_id != self.account_id
+                    || recovery.operation_id != operation_id
+                    || recovery.destination_device_id != destination_device_id
+                {
+                    return Err(DeviceRegistryError::AssertionMismatch);
+                }
+                if receipt.path != PrimaryTransferPath::BackupRestore {
+                    return Err(DeviceRegistryError::ReceiptMismatch);
+                }
+                (
+                    PrimaryTransferPath::BackupRestore,
+                    None,
+                    ReauthenticationMethod::RecoveryKey,
+                )
+            }
+            PromotionEvidence::ExactRetry { receipt } => {
+                (receipt.path, None, ReauthenticationMethod::RecoveryKey)
+            }
+        };
+        if receipt.account_id != self.account_id
+            || receipt.operation_id != operation_id
+            || receipt.source_device_id != expected_source
+            || receipt.destination_device_id != destination_device_id
+        {
+            return Err(DeviceRegistryError::ReceiptMismatch);
+        }
+        // Cửa sổ mọi bằng chứng sau gắn kết: grant/khóa khôi phục
+        // trước, biên nhận sau (thử lại exact chỉ có biên nhận).
+        match &evidence {
+            PromotionEvidence::DirectTransfer { grant, .. } => {
+                self.check_grant_window(grant, policy, now)?;
+            }
+            PromotionEvidence::BackupRestore { recovery, .. } => {
+                self.check_assertion_window(
+                    recovery.observed_at,
+                    recovery.valid_until,
+                    policy,
+                    now,
+                )?;
+            }
+            PromotionEvidence::ExactRetry { .. } => {}
+        }
+        self.check_assertion_window(receipt.observed_at, receipt.valid_until, policy, now)?;
+        if is_retry {
+            return Ok(DeviceRegistryOutcome::AlreadyApplied);
+        }
+        // Điều kiện trạng thái chuyển mới.
+        let Some(destination) = self.device(destination_device_id) else {
+            return Err(DeviceRegistryError::DestinationUnknown);
+        };
+        if destination.status == DeviceStatus::Revoked {
+            return Err(DeviceRegistryError::DestinationRevoked);
+        }
+        if destination_device_id == self.primary_device_id {
+            return Err(DeviceRegistryError::DestinationIsPrimary);
+        }
+        let primary_entry = self.device(self.primary_device_id);
+        match path {
+            PrimaryTransferPath::DirectTransfer => {
+                if !matches!(
+                    primary_entry,
+                    Some(entry) if entry.status == DeviceStatus::Active
+                ) {
+                    return Err(DeviceRegistryError::PrimaryNotActive);
+                }
+            }
+            PrimaryTransferPath::BackupRestore => {
+                if matches!(
+                    primary_entry,
+                    Some(entry) if entry.status == DeviceStatus::Active
+                ) {
+                    return Err(DeviceRegistryError::PrimaryStillActive);
+                }
+            }
+        }
+        let generation = self.next_generation()?;
+        let from_device_id = self.primary_device_id;
+        let mut effects = vec![DeviceRegistryEffect::RecordAudit {
+            kind: DeviceRegistryAuditKind::PrimaryTransferred { path },
+        }];
+        if matches!(
+            primary_entry,
+            Some(entry) if entry.status == DeviceStatus::Active
+        ) {
+            effects.push(DeviceRegistryEffect::RequireVaultWipeOnNextConnect {
+                device_id: from_device_id,
+            });
+        }
+        effects.push(DeviceRegistryEffect::NotifyPrimaryTransferred {
+            from_device_id,
+            to_device_id: destination_device_id,
+        });
+        let fingerprint = DeviceOperationFingerprint::Promote {
+            from_device_id,
+            to_device_id: destination_device_id,
+            path,
+            vault_snapshot_id: receipt.vault_snapshot_id,
+            actor_device_id,
+            method,
+        };
+        self.primary_device_id = destination_device_id;
+        self.record_operation(
+            generation,
+            operation_id,
+            fingerprint,
+            DeviceRecordedOutcome::Promoted,
+            now,
+        );
+        Ok(DeviceRegistryOutcome::Promoted { effects })
+    }
+}
+
+/// Bản ghi lưu trữ của sổ thiết bị. Không `Clone`: một bản sao trong
+/// bộ nhớ là một sổ song song sau khi bản gốc đã đổi. Chỉ đến từ
+/// CSDL, không bao giờ nhận từ request, không chứa khóa/nội dung két.
+pub struct AccountDeviceRegistryRecord {
+    account_id: AccountId,
+    primary_device_id: DeviceId,
+    devices: Vec<DeviceEntry>,
+    generation: u64,
+    created_at: UnixSeconds,
+    last_event_at: UnixSeconds,
+    last_operation: Option<DeviceLastOperation>,
+}
+
+impl AccountDeviceRegistryRecord {
+    /// Dựng bản ghi từ một hàng CSDL. Tính nhất quán kiểm ở
+    /// [`AccountDeviceRegistry::rehydrate`], không ở đây.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_storage(
+        account_id: AccountId,
+        primary_device_id: DeviceId,
+        devices: Vec<DeviceEntry>,
+        generation: u64,
+        created_at: UnixSeconds,
+        last_event_at: UnixSeconds,
+        last_operation: Option<DeviceLastOperation>,
+    ) -> Self {
+        Self {
+            account_id,
+            primary_device_id,
+            devices,
+            generation,
+            created_at,
+            last_event_at,
+            last_operation,
+        }
+    }
+
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn primary_device_id(&self) -> DeviceId {
+        self.primary_device_id
+    }
+
+    #[must_use]
+    pub fn devices(&self) -> &[DeviceEntry] {
+        &self.devices
+    }
+
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[must_use]
+    pub const fn created_at(&self) -> UnixSeconds {
+        self.created_at
+    }
+
+    #[must_use]
+    pub const fn last_event_at(&self) -> UnixSeconds {
+        self.last_event_at
+    }
+
+    #[must_use]
+    pub const fn last_operation(&self) -> Option<DeviceLastOperation> {
+        self.last_operation
+    }
+}
+
+impl AccountDeviceRegistry {
+    /// Bản ghi để tầng gọi lưu trong cùng giao dịch/CAS `generation`
+    /// với hiệu ứng đã phát.
+    #[must_use]
+    pub fn to_record(&self) -> AccountDeviceRegistryRecord {
+        AccountDeviceRegistryRecord {
+            account_id: self.account_id,
+            primary_device_id: self.primary_device_id,
+            devices: self.devices.clone(),
+            generation: self.generation,
+            created_at: self.created_at,
+            last_event_at: self.last_event_at,
+            last_operation: self.last_operation,
+        }
+    }
+
+    /// Dựng lại aggregate từ bản ghi CSDL, đối chiếu hàng rào kỳ vọng
+    /// độc lập (tài khoản/`generation`/con trỏ máy chính phải bằng)
+    /// và kiểm toàn bộ bất biến: `generation >= 1`; sổ không rỗng,
+    /// sắp xếp tăng dần duy nhất, số mục không vượt `generation`;
+    /// ít nhất một mục có `enrolled_at == created_at` (thiết bị
+    /// genesis sinh cùng tài khoản/két); hiệu
+    /// `generation - device_count` (số thao tác không đăng ký đã
+    /// ghi: thu hồi + chuyển máy chính) ít nhất
+    /// `revoked_count + min_promotes`, trong đó `revoked_count` là
+    /// số mục `Revoked` (mỗi mục như vậy đòi một thao tác thu hồi
+    /// riêng) và `min_promotes` là 1 khi thao tác cuối là chuyển
+    /// máy chính **hoặc** thiết bị tại con trỏ máy chính có
+    /// `enrolled_at > created_at` (không phải genesis nên phải đã
+    /// có chuyển máy chính), ngược lại 0 — hai điều kiện cùng đúng
+    /// vẫn chỉ tính 1, vì chính lần chuyển cuối đó có thể là lần
+    /// chuyển đã đưa thiết bị non-genesis lên máy chính; con trỏ
+    /// máy chính có trong sổ; `Revoked` đúng khi có
+    /// `revoked_at`; mốc đăng ký không trước mốc tạo, mốc thu hồi
+    /// không trước mốc đăng ký, mọi mốc không sau mốc sự kiện cuối,
+    /// mốc sự kiện cuối không ở tương lai so với `now`;
+    /// `generation == 1` là genesis (một thiết bị máy chính `Active`,
+    /// mọi mốc bằng mốc tạo, chưa thao tác); `generation >= 2` có
+    /// thao tác cuối ghi đúng mốc sự kiện cuối, con trỏ kết quả là
+    /// con trỏ hiện tại, và fingerprint khớp kết cục + trạng thái sổ
+    /// (đăng ký: ứng viên `Active` phụ đăng ký đúng mốc ghi, phê
+    /// duyệt khớp phương thức và thiết bị phê duyệt đang `Active`
+    /// khác ứng viên; thu hồi: đích `Revoked` đúng mốc ghi, thiết bị
+    /// trình `Active` khác đích, phương thức mật khẩu két/sinh trắc
+    /// học, `was_primary` khớp con trỏ; chuyển: đích là con trỏ hiện
+    /// tại `Active`, nguồn khác đích, chuyển trực tiếp nguồn `Active`
+    /// kèm thiết bị trình là nguồn và mật khẩu két/sinh trắc học,
+    /// khôi phục sao lưu nguồn `Revoked`, không thiết bị trình, khóa
+    /// khôi phục).
+    ///
+    /// # Errors
+    ///
+    /// [`DeviceRegistryError::SnapshotMismatch`] khi hàng rào kỳ vọng
+    /// lệch, [`DeviceRegistryError::InvalidRecord`] khi bất kỳ bất
+    /// biến nào khác vỡ; cùng `public_code` generic.
+    pub fn rehydrate(
+        record: AccountDeviceRegistryRecord,
+        expected: &ExpectedDeviceBinding,
+        now: UnixSeconds,
+    ) -> Result<Self, DeviceRegistryError> {
+        if record.account_id != expected.account_id
+            || record.generation != expected.generation
+            || record.primary_device_id != expected.primary_device_id
+        {
+            return Err(DeviceRegistryError::SnapshotMismatch);
+        }
+        let invalid = DeviceRegistryError::InvalidRecord;
+        let device_count = u64::try_from(record.devices.len()).unwrap_or(u64::MAX);
+        if record.generation == 0
+            || record.devices.is_empty()
+            || device_count > record.generation
+            || record.created_at > record.last_event_at
+            || record.last_event_at > now
+        {
+            return Err(invalid);
+        }
+        // Sắp xếp tăng dần duy nhất + nhất quán từng mục.
+        let mut previous: Option<DeviceId> = None;
+        for entry in &record.devices {
+            if previous.is_some_and(|previous| previous >= entry.device_id)
+                || entry.enrolled_at < record.created_at
+                || entry.enrolled_at > record.last_event_at
+            {
+                return Err(invalid);
+            }
+            match (entry.status, entry.revoked_at) {
+                (DeviceStatus::Active, None) => {}
+                (DeviceStatus::Revoked, Some(revoked_at))
+                    if revoked_at >= entry.enrolled_at && revoked_at <= record.last_event_at => {}
+                (DeviceStatus::Active, Some(_)) | (DeviceStatus::Revoked, None) => {
+                    return Err(invalid);
+                }
+                (DeviceStatus::Revoked, Some(_)) => return Err(invalid),
+            }
+            previous = Some(entry.device_id);
+        }
+        let lookup = |device_id: DeviceId| {
+            record
+                .devices
+                .iter()
+                .find(|entry| entry.device_id == device_id)
+                .copied()
+        };
+        if lookup(record.primary_device_id).is_none() {
+            return Err(invalid);
+        }
+        // Thiết bị genesis sinh cùng tài khoản/két tại `created_at`:
+        // sổ hợp lệ luôn còn ít nhất một mục đăng ký đúng mốc tạo
+        // (mục genesis không bao giờ bị xóa khỏi sổ, kể cả khi đã
+        // thu hồi).
+        if !record
+            .devices
+            .iter()
+            .any(|entry| entry.enrolled_at == record.created_at)
+        {
+            return Err(invalid);
+        }
+        // `generation - device_count` là số thao tác không đăng ký
+        // đã ghi (genesis hiệu 0; đăng ký tăng cả hai, thu hồi/
+        // chuyển chỉ tăng `generation`). Sàn của hiệu là
+        // `revoked_count + min_promotes`: mỗi mục `Revoked` đòi một
+        // thao tác thu hồi riêng, và phải đã có ít nhất một lần
+        // chuyển máy chính khi thao tác cuối là chuyển máy chính
+        // hoặc thiết bị tại con trỏ máy chính đăng ký sau mốc tạo
+        // (non-genesis). Hai điều kiện chuyển máy chính cùng đúng
+        // vẫn chỉ tính một lần chuyển, vì lần chuyển cuối đó có
+        // thể chính là lần đã đưa thiết bị non-genesis lên máy
+        // chính. Con trỏ máy chính có trong sổ đã kiểm ở trên.
+        let non_enroll_operations = record.generation - device_count;
+        let revoked_count = u64::try_from(
+            record
+                .devices
+                .iter()
+                .filter(|entry| entry.status == DeviceStatus::Revoked)
+                .count(),
+        )
+        .unwrap_or(u64::MAX);
+        let last_is_promote = matches!(
+            record.last_operation,
+            Some(DeviceLastOperation {
+                fingerprint: DeviceOperationFingerprint::Promote { .. },
+                ..
+            })
+        );
+        let primary_is_non_genesis = matches!(
+            lookup(record.primary_device_id),
+            Some(entry) if entry.enrolled_at > record.created_at
+        );
+        let min_promotes = u64::from(last_is_promote || primary_is_non_genesis);
+        let required = revoked_count.saturating_add(min_promotes);
+        if non_enroll_operations < required {
+            return Err(invalid);
+        }
+        match (record.generation, record.last_operation) {
+            (1, None) => {
+                let genesis = record.devices[0];
+                if record.devices.len() != 1
+                    || genesis.device_id != record.primary_device_id
+                    || genesis.status != DeviceStatus::Active
+                    || genesis.enrolled_at != record.created_at
+                    || record.last_event_at != record.created_at
+                {
+                    return Err(invalid);
+                }
+            }
+            (1, Some(_)) | (_, None) => return Err(invalid),
+            (_, Some(last)) => {
+                if last.recorded_at != record.last_event_at
+                    || last.recorded_at < record.created_at
+                    || last.resulting_primary_device_id != record.primary_device_id
+                {
+                    return Err(invalid);
+                }
+                let consistent = match (last.fingerprint, last.outcome) {
+                    (
+                        DeviceOperationFingerprint::Enroll {
+                            candidate_device_id,
+                            method,
+                            approver_device_id,
+                        },
+                        DeviceRecordedOutcome::Enrolled,
+                    ) => {
+                        let candidate_ok = matches!(
+                            lookup(candidate_device_id),
+                            Some(entry) if entry.status == DeviceStatus::Active
+                                && entry.enrolled_at == last.recorded_at
+                        ) && candidate_device_id != record.primary_device_id;
+                        let approver_ok = match (method, approver_device_id) {
+                            (EnrollmentMethod::RecoveryKey, None) => true,
+                            (EnrollmentMethod::TrustedDeviceApproval, Some(approver)) => {
+                                approver != candidate_device_id
+                                    && matches!(
+                                        lookup(approver),
+                                        Some(entry) if entry.status == DeviceStatus::Active
+                                    )
+                            }
+                            (EnrollmentMethod::RecoveryKey, Some(_))
+                            | (EnrollmentMethod::TrustedDeviceApproval, None) => false,
+                        };
+                        candidate_ok && approver_ok
+                    }
+                    (
+                        DeviceOperationFingerprint::Revoke {
+                            target_device_id,
+                            actor_device_id,
+                            method,
+                            was_primary,
+                        },
+                        DeviceRecordedOutcome::Revoked,
+                    ) => {
+                        let target_ok = matches!(
+                            lookup(target_device_id),
+                            Some(entry) if entry.status == DeviceStatus::Revoked
+                                && entry.revoked_at == Some(last.recorded_at)
+                        );
+                        let actor_ok = match actor_device_id {
+                            Some(actor) => {
+                                actor != target_device_id
+                                    && matches!(
+                                        lookup(actor),
+                                        Some(entry) if entry.status == DeviceStatus::Active
+                                    )
+                            }
+                            None => false,
+                        };
+                        let method_ok = matches!(
+                            method,
+                            ReauthenticationMethod::VaultPassword
+                                | ReauthenticationMethod::BiometricCurrentSet
+                        );
+                        target_ok
+                            && actor_ok
+                            && method_ok
+                            && was_primary == (target_device_id == record.primary_device_id)
+                    }
+                    (
+                        DeviceOperationFingerprint::Promote {
+                            from_device_id,
+                            to_device_id,
+                            path,
+                            actor_device_id,
+                            method,
+                            ..
+                        },
+                        DeviceRecordedOutcome::Promoted,
+                    ) => {
+                        let destination_ok = to_device_id == record.primary_device_id
+                            && from_device_id != to_device_id
+                            && matches!(
+                                lookup(to_device_id),
+                                Some(entry) if entry.status == DeviceStatus::Active
+                            );
+                        let source_ok = match path {
+                            PrimaryTransferPath::DirectTransfer => {
+                                actor_device_id == Some(from_device_id)
+                                    && matches!(
+                                        method,
+                                        ReauthenticationMethod::VaultPassword
+                                            | ReauthenticationMethod::BiometricCurrentSet
+                                    )
+                                    && matches!(
+                                        lookup(from_device_id),
+                                        Some(entry) if entry.status == DeviceStatus::Active
+                                    )
+                            }
+                            PrimaryTransferPath::BackupRestore => {
+                                actor_device_id.is_none()
+                                    && method == ReauthenticationMethod::RecoveryKey
+                                    && matches!(
+                                        lookup(from_device_id),
+                                        Some(entry) if entry.status == DeviceStatus::Revoked
+                                    )
+                            }
+                        };
+                        destination_ok && source_ok
+                    }
+                    // Fingerprint và kết cục lệch loại.
+                    (DeviceOperationFingerprint::Enroll { .. }, _)
+                    | (DeviceOperationFingerprint::Revoke { .. }, _)
+                    | (DeviceOperationFingerprint::Promote { .. }, _) => false,
+                };
+                if !consistent {
+                    return Err(invalid);
+                }
+            }
+        }
+        Ok(Self {
+            account_id: record.account_id,
+            primary_device_id: record.primary_device_id,
+            devices: record.devices,
+            generation: record.generation,
+            created_at: record.created_at,
+            last_event_at: record.last_event_at,
+            last_operation: record.last_operation,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::SensitiveOperationId;
+    use crate::sensitive_action::{
+        SensitiveActionContext, SensitiveActionPolicy, SessionAuthentication,
+        VerifiedReauthentication, authorize_sensitive_action,
+    };
+
+    const T0: UnixSeconds = UnixSeconds::new(1_700_000_000);
+    const CAP: i64 = 600;
+
+    fn at(offset_secs: i64) -> UnixSeconds {
+        UnixSeconds::new(T0.get() + offset_secs)
+    }
+
+    struct Fx {
+        account: AccountId,
+        other_account: AccountId,
+        primary: DeviceId,
+        secondary: DeviceId,
+        third: DeviceId,
+        fourth: DeviceId,
+        stranger: DeviceId,
+    }
+
+    fn fx() -> Fx {
+        Fx {
+            account: AccountId::new(),
+            other_account: AccountId::new(),
+            primary: DeviceId::new(),
+            secondary: DeviceId::new(),
+            third: DeviceId::new(),
+            fourth: DeviceId::new(),
+            stranger: DeviceId::new(),
+        }
+    }
+
+    fn policy() -> DeviceRegistryPolicy {
+        DeviceRegistryPolicy {
+            max_assertion_window_secs: CAP,
+        }
+    }
+
+    fn agg(f: &Fx) -> AccountDeviceRegistry {
+        AccountDeviceRegistry::create(f.account, f.primary, T0)
+    }
+
+    fn snapshot(f: &Fx, aggregate: &AccountDeviceRegistry) -> DeviceRegistrySnapshot {
+        DeviceRegistrySnapshot {
+            account_id: f.account,
+            account_state: AccountState::Active,
+            restriction: AccountRestriction::None,
+            primary_device_id: aggregate.primary_device_id(),
+        }
+    }
+
+    fn snapshot_with(
+        f: &Fx,
+        aggregate: &AccountDeviceRegistry,
+        account_state: AccountState,
+        restriction: AccountRestriction,
+    ) -> DeviceRegistrySnapshot {
+        DeviceRegistrySnapshot {
+            account_state,
+            restriction,
+            ..snapshot(f, aggregate)
+        }
+    }
+
+    fn approval(
+        f: &Fx,
+        operation: DeviceOperationId,
+        approver: DeviceId,
+        candidate: DeviceId,
+        observed: UnixSeconds,
+    ) -> EnrollmentEvidence {
+        EnrollmentEvidence::TrustedDeviceApproval(
+            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                f.account,
+                operation,
+                approver,
+                candidate,
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+            ),
+        )
+    }
+
+    fn recovery_enroll(
+        f: &Fx,
+        operation: DeviceOperationId,
+        candidate: DeviceId,
+        observed: UnixSeconds,
+    ) -> EnrollmentEvidence {
+        EnrollmentEvidence::RecoveryKey(
+            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                f.account,
+                operation,
+                candidate,
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+            ),
+        )
+    }
+
+    fn receipt(
+        f: &Fx,
+        operation: DeviceOperationId,
+        path: PrimaryTransferPath,
+        source: DeviceId,
+        destination: DeviceId,
+        vault_snapshot: VaultSnapshotId,
+        observed: UnixSeconds,
+    ) -> VerifiedVaultReceiptAssertion {
+        VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation,
+            path,
+            source,
+            destination,
+            vault_snapshot,
+            observed,
+            UnixSeconds::new(observed.get() + 300),
+        )
+    }
+
+    /// Mint grant qua cổng §4.4 thật với ngữ cảnh tường minh. Ngữ
+    /// cảnh độ tin cậy do test khai như server suy; aggregate kiểm
+    /// lại thiết bị trình grant trong sổ nên ngữ cảnh khai khống
+    /// (thiết bị lạ khai tin cậy) vẫn bị aggregate chặn.
+    #[allow(clippy::too_many_arguments)]
+    fn mint_grant(
+        account: AccountId,
+        restriction: AccountRestriction,
+        action: SensitiveAction,
+        operation: DeviceOperationId,
+        method: ReauthenticationMethod,
+        trust: DeviceTrustState,
+        device: Option<DeviceId>,
+        observed: UnixSeconds,
+        valid_until: UnixSeconds,
+        mint_now: UnixSeconds,
+    ) -> SensitiveActionGrant {
+        mint_grant_result(
+            account,
+            restriction,
+            action,
+            operation,
+            method,
+            trust,
+            device,
+            observed,
+            valid_until,
+            mint_now,
+        )
+        .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mint_grant_result(
+        account: AccountId,
+        restriction: AccountRestriction,
+        action: SensitiveAction,
+        operation: DeviceOperationId,
+        method: ReauthenticationMethod,
+        trust: DeviceTrustState,
+        device: Option<DeviceId>,
+        observed: UnixSeconds,
+        valid_until: UnixSeconds,
+        mint_now: UnixSeconds,
+    ) -> Result<SensitiveActionGrant, crate::sensitive_action::SensitiveActionDenial> {
+        let context = SensitiveActionContext {
+            account_id: account,
+            account_state: AccountState::Active,
+            device_id: device,
+            device_trust: trust,
+            session_authentication: SessionAuthentication::TrustedDevice,
+            restriction,
+        };
+        let evidence = VerifiedReauthentication::from_server_verification(
+            account,
+            device,
+            SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+            action,
+            method,
+            observed,
+            valid_until,
+        );
+        authorize_sensitive_action(
+            context,
+            action,
+            Some(evidence),
+            SensitiveActionPolicy {
+                max_reauthentication_window_secs: 1_000_000,
+            },
+            mint_now,
+        )
+    }
+
+    fn revoke_grant(
+        f: &Fx,
+        operation: DeviceOperationId,
+        actor: DeviceId,
+        target: DeviceId,
+        now: UnixSeconds,
+    ) -> SensitiveActionGrant {
+        revoke_grant_with_method(
+            f,
+            operation,
+            actor,
+            target,
+            ReauthenticationMethod::VaultPassword,
+            now,
+        )
+    }
+
+    fn revoke_grant_with_method(
+        f: &Fx,
+        operation: DeviceOperationId,
+        actor: DeviceId,
+        target: DeviceId,
+        method: ReauthenticationMethod,
+        now: UnixSeconds,
+    ) -> SensitiveActionGrant {
+        let trust = if actor == f.primary {
+            DeviceTrustState::TrustedPrimary
+        } else {
+            DeviceTrustState::TrustedSecondary
+        };
+        mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::RevokeDevice {
+                target_device: target,
+            },
+            operation,
+            method,
+            trust,
+            Some(actor),
+            now,
+            UnixSeconds::new(now.get() + 300),
+            now,
+        )
+    }
+
+    fn transfer_grant(
+        f: &Fx,
+        operation: DeviceOperationId,
+        actor: DeviceId,
+        destination: DeviceId,
+        now: UnixSeconds,
+    ) -> SensitiveActionGrant {
+        mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::TransferVault {
+                destination_device: destination,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(actor),
+            now,
+            UnixSeconds::new(now.get() + 300),
+            now,
+        )
+    }
+
+    /// Đăng ký `candidate` bằng phê duyệt máy chính tại `now`, khẳng
+    /// định thành công; trả định danh thao tác đã dùng.
+    fn enroll_ok(
+        f: &Fx,
+        aggregate: &mut AccountDeviceRegistry,
+        candidate: DeviceId,
+        now: UnixSeconds,
+    ) -> DeviceOperationId {
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(f, aggregate);
+        let outcome = aggregate
+            .enroll_device(
+                operation,
+                candidate,
+                &snap,
+                approval(f, operation, f.primary, candidate, now),
+                policy(),
+                now,
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+        operation
+    }
+
+    /// Sổ có máy chính + một máy phụ đăng ký tại at(10).
+    fn with_secondary(f: &Fx) -> AccountDeviceRegistry {
+        let mut aggregate = agg(f);
+        enroll_ok(f, &mut aggregate, f.secondary, at(10));
+        aggregate
+    }
+
+    fn revoke_ok(
+        f: &Fx,
+        aggregate: &mut AccountDeviceRegistry,
+        actor: DeviceId,
+        target: DeviceId,
+        now: UnixSeconds,
+    ) -> DeviceOperationId {
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(f, aggregate);
+        let outcome = aggregate
+            .revoke_device(
+                operation,
+                target,
+                &snap,
+                revoke_grant(f, operation, actor, target, now),
+                policy(),
+                now,
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
+        operation
+    }
+
+    #[test]
+    fn create_genesis_primary_active_generation_one() {
+        let f = fx();
+        let aggregate = agg(&f);
+        assert_eq!(aggregate.account_id(), f.account);
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+        assert_eq!(aggregate.active_primary_device_id(), Some(f.primary));
+        assert_eq!(aggregate.generation(), 1);
+        assert_eq!(aggregate.created_at(), T0);
+        assert_eq!(aggregate.last_event_at(), T0);
+        assert_eq!(aggregate.last_operation(), None);
+        assert_eq!(aggregate.devices().len(), 1);
+        assert_eq!(
+            aggregate.device(f.primary).unwrap().status,
+            DeviceStatus::Active
+        );
+        assert_eq!(aggregate.device(f.stranger), None);
+    }
+
+    #[test]
+    fn trust_state_five_states() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        // None: máy lạ chỉ-OTP không bao giờ tin cậy.
+        assert_eq!(aggregate.trust_state(None), DeviceTrustState::Untrusted);
+        assert_eq!(
+            aggregate.trust_state(Some(f.stranger)),
+            DeviceTrustState::Unknown
+        );
+        assert_eq!(
+            aggregate.trust_state(Some(f.primary)),
+            DeviceTrustState::TrustedPrimary
+        );
+        assert_eq!(
+            aggregate.trust_state(Some(f.secondary)),
+            DeviceTrustState::TrustedSecondary
+        );
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        assert_eq!(
+            aggregate.trust_state(Some(f.secondary)),
+            DeviceTrustState::Revoked
+        );
+    }
+
+    #[test]
+    fn enroll_by_trusted_approval_effects_order_and_secondary_role() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                approval(&f, operation, f.primary, f.secondary, at(10)),
+                policy(),
+                at(10),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            DeviceRegistryOutcome::Enrolled {
+                effects: vec![
+                    DeviceRegistryEffect::RecordAudit {
+                        kind: DeviceRegistryAuditKind::DeviceEnrolled {
+                            method: EnrollmentMethod::TrustedDeviceApproval,
+                        },
+                    },
+                    DeviceRegistryEffect::ProvisionDeviceKeys {
+                        device_id: f.secondary,
+                    },
+                    DeviceRegistryEffect::NotifyDeviceEnrolled {
+                        device_id: f.secondary,
+                    },
+                ],
+            }
+        );
+        // Ứng viên thành phụ, không tự thành máy chính.
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+        assert_eq!(
+            aggregate.trust_state(Some(f.secondary)),
+            DeviceTrustState::TrustedSecondary
+        );
+        assert_eq!(aggregate.generation(), 2);
+        assert_eq!(aggregate.last_event_at(), at(10));
+        let last = aggregate.last_operation().unwrap();
+        assert_eq!(last.id, operation);
+        assert_eq!(last.outcome, DeviceRecordedOutcome::Enrolled);
+        assert_eq!(last.resulting_primary_device_id, f.primary);
+    }
+
+    #[test]
+    fn enroll_by_recovery_key_even_with_trusted_devices_and_by_secondary_approver() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        // Khóa khôi phục dùng được kể cả còn thiết bị tin cậy.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .enroll_device(
+                operation,
+                f.third,
+                &snap,
+                recovery_enroll(&f, operation, f.third, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            DeviceRegistryOutcome::Enrolled { effects }
+            if effects[0] == DeviceRegistryEffect::RecordAudit {
+                kind: DeviceRegistryAuditKind::DeviceEnrolled {
+                    method: EnrollmentMethod::RecoveryKey,
+                },
+            }
+        ));
+        // Thiết bị phụ tin cậy cũng phê duyệt được.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .enroll_device(
+                operation,
+                f.fourth,
+                &snap,
+                approval(&f, operation, f.secondary, f.fourth, at(30)),
+                policy(),
+                at(30),
+            )
+            .unwrap();
+        assert_eq!(aggregate.devices().len(), 4);
+        // Sổ luôn sắp xếp tăng dần duy nhất.
+        let ids: Vec<DeviceId> = aggregate.devices().iter().map(|e| e.device_id).collect();
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(ids, sorted);
+    }
+
+    #[test]
+    fn enroll_candidate_already_registered_active_revoked_or_primary() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        for candidate in [f.primary, f.secondary] {
+            let operation = DeviceOperationId::new();
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.enroll_device(
+                    operation,
+                    candidate,
+                    &snap,
+                    recovery_enroll(&f, operation, candidate, at(20)),
+                    policy(),
+                    at(20),
+                ),
+                Err(DeviceRegistryError::CandidateAlreadyRegistered)
+            );
+        }
+        // Đã thu hồi không hồi sinh/tái dùng định danh.
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                recovery_enroll(&f, operation, f.secondary, at(30)),
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::CandidateAlreadyRegistered)
+        );
+        assert_eq!(
+            aggregate.trust_state(Some(f.secondary)),
+            DeviceTrustState::Revoked
+        );
+    }
+
+    #[test]
+    fn enroll_approver_unknown_revoked_or_self_rejected() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        // Thiết bị phê duyệt lạ.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.stranger, f.third, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::ApproverNotTrusted)
+        );
+        // Tự phê duyệt: thiết bị phê duyệt trùng ứng viên.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.third, f.third, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::AssertionMismatch)
+        );
+        // Thiết bị phê duyệt đã thu hồi.
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.secondary, f.third, at(30)),
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::ApproverNotTrusted)
+        );
+        assert_eq!(aggregate.device(f.third), None);
+    }
+
+    #[test]
+    fn enroll_evidence_transplant_every_axis_rejected() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        // Tài khoản khác.
+        let other_account_evidence = EnrollmentEvidence::TrustedDeviceApproval(
+            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                f.other_account,
+                operation,
+                f.primary,
+                f.secondary,
+                at(10),
+                at(310),
+            ),
+        );
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                other_account_evidence,
+                policy(),
+                at(10),
+            ),
+            Err(DeviceRegistryError::AssertionMismatch)
+        );
+        // Thao tác khác.
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                approval(&f, DeviceOperationId::new(), f.primary, f.secondary, at(10)),
+                policy(),
+                at(10),
+            ),
+            Err(DeviceRegistryError::AssertionMismatch)
+        );
+        // Ứng viên khác.
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                approval(&f, operation, f.primary, f.third, at(10)),
+                policy(),
+                at(10),
+            ),
+            Err(DeviceRegistryError::AssertionMismatch)
+        );
+        // Khóa khôi phục gắn ứng viên khác.
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                recovery_enroll(&f, operation, f.third, at(10)),
+                policy(),
+                at(10),
+            ),
+            Err(DeviceRegistryError::AssertionMismatch)
+        );
+        assert_eq!(aggregate.generation(), 1);
+        assert_eq!(aggregate.device(f.secondary), None);
+    }
+
+    #[test]
+    fn enroll_window_boundaries_policy_and_extremes() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let snap = snapshot(&f, &aggregate);
+        // Chính sách không dương.
+        for cap in [0, -1, i64::MIN] {
+            let operation = DeviceOperationId::new();
+            assert_eq!(
+                aggregate.enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    approval(&f, operation, f.primary, f.secondary, at(10)),
+                    DeviceRegistryPolicy {
+                        max_assertion_window_secs: cap,
+                    },
+                    at(10),
+                ),
+                Err(DeviceRegistryError::InvalidPolicy)
+            );
+        }
+        // Cửa sổ dài hơn trần đúng 1 giây.
+        let operation = DeviceOperationId::new();
+        let long = EnrollmentEvidence::TrustedDeviceApproval(
+            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.primary,
+                f.secondary,
+                at(10),
+                at(10 + CAP + 1),
+            ),
+        );
+        assert_eq!(
+            aggregate.enroll_device(operation, f.secondary, &snap, long, policy(), at(10)),
+            Err(DeviceRegistryError::AssertionWindowTooLong)
+        );
+        // Độ dài tràn miền i64 (checked) là quá dài, không panic/wrap.
+        let operation = DeviceOperationId::new();
+        let extreme = EnrollmentEvidence::RecoveryKey(
+            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.secondary,
+                UnixSeconds::new(i64::MIN),
+                UnixSeconds::new(i64::MAX),
+            ),
+        );
+        assert_eq!(
+            aggregate.enroll_device(operation, f.secondary, &snap, extreme, policy(), at(10)),
+            Err(DeviceRegistryError::AssertionWindowTooLong)
+        );
+        // Quan sát trong tương lai / đã hết hiệu lực / trước mốc sự
+        // kiện cuối (genesis T0).
+        for (observed, valid, now) in [
+            (at(20), at(320), at(10)),
+            (at(10), at(20), at(20)),
+            (at(-10), at(290), at(10)),
+        ] {
+            let operation = DeviceOperationId::new();
+            let evidence = EnrollmentEvidence::TrustedDeviceApproval(
+                VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                    f.account,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    observed,
+                    valid,
+                ),
+            );
+            assert_eq!(
+                aggregate.enroll_device(operation, f.secondary, &snap, evidence, policy(), now),
+                Err(DeviceRegistryError::AssertionOutsideValidityWindow)
+            );
+        }
+        // Biên: độ dài đúng trần, observed == now == last_event_at
+        // (biên còn lại now == valid_until - 1 ở test cửa sổ đúng
+        // trần của grant thu hồi/biên nhận/khóa khôi phục sao lưu).
+        let operation = DeviceOperationId::new();
+        let evidence = EnrollmentEvidence::TrustedDeviceApproval(
+            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.primary,
+                f.secondary,
+                T0,
+                at(CAP),
+            ),
+        );
+        aggregate
+            .enroll_device(operation, f.secondary, &snap, evidence, policy(), T0)
+            .unwrap();
+        assert_eq!(aggregate.generation(), 2);
+    }
+
+    #[test]
+    fn revoke_secondary_effects_order_without_wipe() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            DeviceRegistryOutcome::Revoked {
+                effects: vec![
+                    DeviceRegistryEffect::RecordAudit {
+                        kind: DeviceRegistryAuditKind::DeviceRevoked { was_primary: false },
+                    },
+                    DeviceRegistryEffect::InvalidateDeviceSessions {
+                        device_id: f.secondary,
+                    },
+                    DeviceRegistryEffect::InvalidateDeviceLeasesAndCache {
+                        device_id: f.secondary,
+                    },
+                    DeviceRegistryEffect::RotateEpochsOfMemberSpaces,
+                    DeviceRegistryEffect::InvalidatePendingVaultTransfersToDevice {
+                        device_id: f.secondary,
+                    },
+                    DeviceRegistryEffect::NotifyDeviceRevoked {
+                        device_id: f.secondary,
+                    },
+                ],
+            }
+        );
+        let entry = aggregate.device(f.secondary).unwrap();
+        assert_eq!(entry.status, DeviceStatus::Revoked);
+        assert_eq!(entry.revoked_at, Some(at(20)));
+        assert_eq!(aggregate.active_primary_device_id(), Some(f.primary));
+        assert_eq!(aggregate.generation(), 3);
+    }
+
+    #[test]
+    fn revoke_primary_full_effects_order_keeps_pointer_no_active_primary() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        // Máy phụ thu hồi máy chính (bất kỳ thiết bị tin cậy).
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .revoke_device(
+                operation,
+                f.primary,
+                &snap,
+                revoke_grant(&f, operation, f.secondary, f.primary, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        // Toàn bộ vec hiệu ứng đúng thứ tự đóng: như thu hồi máy phụ
+        // cộng yêu cầu xóa két ngay trước thông báo.
+        assert_eq!(
+            outcome,
+            DeviceRegistryOutcome::Revoked {
+                effects: vec![
+                    DeviceRegistryEffect::RecordAudit {
+                        kind: DeviceRegistryAuditKind::DeviceRevoked { was_primary: true },
+                    },
+                    DeviceRegistryEffect::InvalidateDeviceSessions {
+                        device_id: f.primary,
+                    },
+                    DeviceRegistryEffect::InvalidateDeviceLeasesAndCache {
+                        device_id: f.primary,
+                    },
+                    DeviceRegistryEffect::RotateEpochsOfMemberSpaces,
+                    DeviceRegistryEffect::InvalidatePendingVaultTransfersToDevice {
+                        device_id: f.primary,
+                    },
+                    DeviceRegistryEffect::RequireVaultWipeOnNextConnect {
+                        device_id: f.primary,
+                    },
+                    DeviceRegistryEffect::NotifyDeviceRevoked {
+                        device_id: f.primary,
+                    },
+                ],
+            }
+        );
+        // Con trỏ giữ nguyên trỏ thiết bị đã thu hồi; phụ không tự
+        // thành máy chính.
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+        assert_eq!(aggregate.active_primary_device_id(), None);
+        assert_eq!(
+            aggregate.trust_state(Some(f.primary)),
+            DeviceTrustState::Revoked
+        );
+        assert_eq!(
+            aggregate.trust_state(Some(f.secondary)),
+            DeviceTrustState::TrustedSecondary
+        );
+    }
+
+    #[test]
+    fn revoke_grant_transplant_every_axis_rejected() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        let snap = snapshot(&f, &aggregate);
+        let operation = DeviceOperationId::new();
+        // Tài khoản khác.
+        let grant = mint_grant(
+            f.other_account,
+            AccountRestriction::None,
+            SensitiveAction::RevokeDevice {
+                target_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(30),
+            at(330),
+            at(30),
+        );
+        assert_eq!(
+            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // Đích khác trong action.
+        let grant = revoke_grant(&f, operation, f.primary, f.third, at(30));
+        assert_eq!(
+            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // UUID thao tác khác.
+        let grant = revoke_grant(&f, DeviceOperationId::new(), f.primary, f.secondary, at(30));
+        assert_eq!(
+            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // Action khác (chuyển két trình cho thu hồi).
+        let grant = transfer_grant(&f, operation, f.primary, f.secondary, at(30));
+        assert_eq!(
+            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // Thiết bị trình lạ (ngữ cảnh cổng khai khống tin cậy,
+        // aggregate kiểm sổ) và thiết bị trình đã thu hồi.
+        let grant = revoke_grant(&f, operation, f.stranger, f.secondary, at(30));
+        assert_eq!(
+            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            Err(DeviceRegistryError::ActorNotTrusted)
+        );
+        // Cửa sổ grant đã hết / quan sát trước mốc sự kiện cuối / dài
+        // hơn trần chính sách sổ.
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::RevokeDevice {
+                target_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(30),
+            at(60),
+            at(30),
+        );
+        assert_eq!(
+            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(60)),
+            Err(DeviceRegistryError::GrantOutsideValidityWindow)
+        );
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::RevokeDevice {
+                target_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(10),
+            at(400),
+            at(30),
+        );
+        assert_eq!(
+            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            Err(DeviceRegistryError::GrantOutsideValidityWindow)
+        );
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::RevokeDevice {
+                target_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(30),
+            at(30 + CAP + 1),
+            at(30),
+        );
+        assert_eq!(
+            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            Err(DeviceRegistryError::GrantWindowTooLong)
+        );
+        assert_eq!(
+            aggregate.device(f.secondary).unwrap().status,
+            DeviceStatus::Active
+        );
+        // Sinh trắc học là phương thức hợp lệ; nghĩa vụ grant thu hồi
+        // từ cổng thật luôn rỗng.
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::RevokeDevice {
+                target_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::BiometricCurrentSet,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(30),
+            at(330),
+            at(30),
+        );
+        assert!(grant.obligations().is_empty());
+        assert!(!grant.is_pending_email_change_retry());
+        aggregate
+            .revoke_device(operation, f.secondary, &snap, grant, policy(), at(30))
+            .unwrap();
+        // Thiết bị trình đã thu hồi không thu hồi tiếp được.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let grant = revoke_grant(&f, operation, f.secondary, f.third, at(40));
+        assert_eq!(
+            aggregate.revoke_device(operation, f.third, &snap, grant, policy(), at(40)),
+            Err(DeviceRegistryError::ActorNotTrusted)
+        );
+    }
+
+    #[test]
+    fn revoke_self_unknown_and_already_revoked_rejected() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let snap = snapshot(&f, &aggregate);
+        // Tự thu hồi đóng fail-closed ngay ở cổng §4.4 (không mint
+        // được grant); kiểm tra SelfRevocationNotAllowed ở aggregate
+        // là defense-in-depth không dựng được grant thật để trình,
+        // như nghĩa vụ/cờ thử lại trên grant thu hồi.
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            mint_grant_result(
+                f.account,
+                AccountRestriction::None,
+                SensitiveAction::RevokeDevice {
+                    target_device: f.primary,
+                },
+                operation,
+                ReauthenticationMethod::VaultPassword,
+                DeviceTrustState::TrustedPrimary,
+                Some(f.primary),
+                at(20),
+                at(320),
+                at(20),
+            )
+            .err(),
+            Some(crate::sensitive_action::SensitiveActionDenial::InvalidActionTarget)
+        );
+        // Đích lạ.
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.stranger,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.stranger, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::TargetUnknown)
+        );
+        // Đích đã thu hồi.
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::TargetAlreadyRevoked)
+        );
+    }
+
+    fn direct_promote(
+        f: &Fx,
+        operation: DeviceOperationId,
+        destination: DeviceId,
+        vault_snapshot: VaultSnapshotId,
+        now: UnixSeconds,
+    ) -> PromotionEvidence {
+        PromotionEvidence::DirectTransfer {
+            grant: transfer_grant(f, operation, f.primary, destination, now),
+            receipt: receipt(
+                f,
+                operation,
+                PrimaryTransferPath::DirectTransfer,
+                f.primary,
+                destination,
+                vault_snapshot,
+                now,
+            ),
+        }
+    }
+
+    fn backup_promote(
+        f: &Fx,
+        operation: DeviceOperationId,
+        source: DeviceId,
+        destination: DeviceId,
+        vault_snapshot: VaultSnapshotId,
+        now: UnixSeconds,
+    ) -> PromotionEvidence {
+        PromotionEvidence::BackupRestore {
+            recovery: VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+                f.account,
+                operation,
+                destination,
+                now,
+                UnixSeconds::new(now.get() + 300),
+            ),
+            receipt: receipt(
+                f,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                source,
+                destination,
+                vault_snapshot,
+                now,
+            ),
+        }
+    }
+
+    #[test]
+    fn promote_direct_effects_old_primary_becomes_secondary_with_wipe() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        // Đúng ba hiệu ứng: không xoay epoch, không hủy phiên/lease.
+        assert_eq!(
+            outcome,
+            DeviceRegistryOutcome::Promoted {
+                effects: vec![
+                    DeviceRegistryEffect::RecordAudit {
+                        kind: DeviceRegistryAuditKind::PrimaryTransferred {
+                            path: PrimaryTransferPath::DirectTransfer,
+                        },
+                    },
+                    DeviceRegistryEffect::RequireVaultWipeOnNextConnect {
+                        device_id: f.primary,
+                    },
+                    DeviceRegistryEffect::NotifyPrimaryTransferred {
+                        from_device_id: f.primary,
+                        to_device_id: f.secondary,
+                    },
+                ],
+            }
+        );
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
+        assert_eq!(aggregate.active_primary_device_id(), Some(f.secondary));
+        assert_eq!(
+            aggregate.trust_state(Some(f.primary)),
+            DeviceTrustState::TrustedSecondary
+        );
+        assert_eq!(
+            aggregate.trust_state(Some(f.secondary)),
+            DeviceTrustState::TrustedPrimary
+        );
+        assert_eq!(aggregate.generation(), 3);
+        let last = aggregate.last_operation().unwrap();
+        assert_eq!(last.outcome, DeviceRecordedOutcome::Promoted);
+        assert_eq!(last.resulting_primary_device_id, f.secondary);
+    }
+
+    #[test]
+    fn promote_backup_restore_after_primary_revoked_no_wipe() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        assert_eq!(aggregate.active_primary_device_id(), None);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    VaultSnapshotId::new(),
+                    at(30),
+                ),
+                policy(),
+                at(30),
+            )
+            .unwrap();
+        // Máy cũ đã thu hồi: không hiệu ứng xóa két (đã phát khi thu
+        // hồi máy chính), không xoay epoch/hủy phiên.
+        assert_eq!(
+            outcome,
+            DeviceRegistryOutcome::Promoted {
+                effects: vec![
+                    DeviceRegistryEffect::RecordAudit {
+                        kind: DeviceRegistryAuditKind::PrimaryTransferred {
+                            path: PrimaryTransferPath::BackupRestore,
+                        },
+                    },
+                    DeviceRegistryEffect::NotifyPrimaryTransferred {
+                        from_device_id: f.primary,
+                        to_device_id: f.secondary,
+                    },
+                ],
+            }
+        );
+        assert_eq!(aggregate.active_primary_device_id(), Some(f.secondary));
+        assert_eq!(
+            aggregate.trust_state(Some(f.primary)),
+            DeviceTrustState::Revoked
+        );
+    }
+
+    #[test]
+    fn poc_promote_backup_blocked_while_primary_active() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    VaultSnapshotId::new(),
+                    at(20),
+                ),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::PrimaryStillActive)
+        );
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+        assert_eq!(aggregate.generation(), 2);
+    }
+
+    #[test]
+    fn promote_direct_blocked_when_primary_revoked() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        // Grant mint với ngữ cảnh khai máy chính tin cậy (cổng tin ngữ
+        // cảnh server suy); aggregate kiểm sổ và chặn.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(30)),
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::PrimaryNotActive)
+        );
+    }
+
+    #[test]
+    fn poc_promote_destination_unknown_revoked_or_primary_rejected() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        revoke_ok(&f, &mut aggregate, f.primary, f.third, at(30));
+        let snap = snapshot(&f, &aggregate);
+        // Đích lạ/chưa tin cậy.
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.stranger,
+                &snap,
+                direct_promote(&f, operation, f.stranger, VaultSnapshotId::new(), at(40)),
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::DestinationUnknown)
+        );
+        // Đích đã thu hồi.
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.third,
+                &snap,
+                direct_promote(&f, operation, f.third, VaultSnapshotId::new(), at(40)),
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::DestinationRevoked)
+        );
+        // Đích đã là máy chính: cổng chặn mint grant chuyển tới chính
+        // máy nguồn, nên trình đường sao lưu để kiểm aggregate (máy
+        // chính còn hoạt động nhưng đích là máy chính báo trước).
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.primary,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.primary,
+                    VaultSnapshotId::new(),
+                    at(40),
+                ),
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::DestinationIsPrimary)
+        );
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+    }
+
+    #[test]
+    fn promote_grant_transplant_every_axis_rejected() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        let snap = snapshot(&f, &aggregate);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let good_receipt = |operation| {
+            receipt(
+                &f,
+                operation,
+                PrimaryTransferPath::DirectTransfer,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                at(30),
+            )
+        };
+        // Tài khoản khác.
+        let grant = mint_grant(
+            f.other_account,
+            AccountRestriction::None,
+            SensitiveAction::TransferVault {
+                destination_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(30),
+            at(330),
+            at(30),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant,
+                    receipt: good_receipt(operation),
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // Đích khác trong action.
+        let grant = transfer_grant(&f, operation, f.primary, f.third, at(30));
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant,
+                    receipt: good_receipt(operation),
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // UUID thao tác khác.
+        let grant = transfer_grant(&f, DeviceOperationId::new(), f.primary, f.secondary, at(30));
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant,
+                    receipt: good_receipt(operation),
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // Thiết bị trình là máy phụ (ngữ cảnh cổng khai máy chính).
+        let grant = transfer_grant(&f, operation, f.secondary, f.third, at(30));
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.third,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant,
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::DirectTransfer,
+                        f.primary,
+                        f.third,
+                        vault_snapshot,
+                        at(30),
+                    ),
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // Action thu hồi trình cho chuyển máy chính.
+        let grant = revoke_grant(&f, operation, f.primary, f.secondary, at(30));
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant,
+                    receipt: good_receipt(operation),
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // Cửa sổ grant hết hiệu lực tại now.
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::TransferVault {
+                destination_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(30),
+            at(60),
+            at(30),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant,
+                    receipt: good_receipt(operation),
+                },
+                policy(),
+                at(60),
+            ),
+            Err(DeviceRegistryError::GrantOutsideValidityWindow)
+        );
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+        assert_eq!(aggregate.generation(), 3);
+    }
+
+    #[test]
+    fn promote_receipt_transplant_every_axis_rejected() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        let snap = snapshot(&f, &aggregate);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let grant = || transfer_grant(&f, operation, f.primary, f.secondary, at(30));
+        // Tài khoản khác.
+        let bad = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.other_account,
+            operation,
+            PrimaryTransferPath::DirectTransfer,
+            f.primary,
+            f.secondary,
+            vault_snapshot,
+            at(30),
+            at(330),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant: grant(),
+                    receipt: bad,
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::ReceiptMismatch)
+        );
+        // Thao tác khác (phát lại biên nhận thao tác cũ).
+        let bad = receipt(
+            &f,
+            DeviceOperationId::new(),
+            PrimaryTransferPath::DirectTransfer,
+            f.primary,
+            f.secondary,
+            vault_snapshot,
+            at(30),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant: grant(),
+                    receipt: bad,
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::ReceiptMismatch)
+        );
+        // Đường sao lưu trong bằng chứng trực tiếp.
+        let bad = receipt(
+            &f,
+            operation,
+            PrimaryTransferPath::BackupRestore,
+            f.primary,
+            f.secondary,
+            vault_snapshot,
+            at(30),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant: grant(),
+                    receipt: bad,
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::ReceiptMismatch)
+        );
+        // Nguồn không phải máy chính.
+        let bad = receipt(
+            &f,
+            operation,
+            PrimaryTransferPath::DirectTransfer,
+            f.third,
+            f.secondary,
+            vault_snapshot,
+            at(30),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant: grant(),
+                    receipt: bad,
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::ReceiptMismatch)
+        );
+        // Đích khác.
+        let bad = receipt(
+            &f,
+            operation,
+            PrimaryTransferPath::DirectTransfer,
+            f.primary,
+            f.third,
+            vault_snapshot,
+            at(30),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant: grant(),
+                    receipt: bad,
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::ReceiptMismatch)
+        );
+        // Cửa sổ biên nhận quá dài / hết hiệu lực.
+        let bad = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation,
+            PrimaryTransferPath::DirectTransfer,
+            f.primary,
+            f.secondary,
+            vault_snapshot,
+            at(30),
+            at(30 + CAP + 1),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant: grant(),
+                    receipt: bad,
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::AssertionWindowTooLong)
+        );
+        let bad = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation,
+            PrimaryTransferPath::DirectTransfer,
+            f.primary,
+            f.secondary,
+            vault_snapshot,
+            at(30),
+            at(60),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant: grant(),
+                    receipt: bad,
+                },
+                policy(),
+                at(60),
+            ),
+            Err(DeviceRegistryError::AssertionOutsideValidityWindow)
+        );
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+    }
+
+    #[test]
+    fn promote_backup_recovery_transplant_every_axis_rejected() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(30));
+        let snap = snapshot(&f, &aggregate);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let good_receipt = |operation| {
+            receipt(
+                &f,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                at(40),
+            )
+        };
+        // Khóa khôi phục tài khoản/thao tác/đích khác.
+        for recovery in [
+            VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+                f.other_account,
+                operation,
+                f.secondary,
+                at(40),
+                at(340),
+            ),
+            VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+                f.account,
+                DeviceOperationId::new(),
+                f.secondary,
+                at(40),
+                at(340),
+            ),
+            VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.third,
+                at(40),
+                at(340),
+            ),
+        ] {
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::BackupRestore {
+                        recovery,
+                        receipt: good_receipt(operation),
+                    },
+                    policy(),
+                    at(40),
+                ),
+                Err(DeviceRegistryError::AssertionMismatch)
+            );
+        }
+        // Biên nhận đường trực tiếp trong bằng chứng sao lưu; nguồn
+        // không phải con trỏ máy chính.
+        let recovery = || {
+            VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.secondary,
+                at(40),
+                at(340),
+            )
+        };
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::BackupRestore {
+                    recovery: recovery(),
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::DirectTransfer,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        at(40),
+                    ),
+                },
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::ReceiptMismatch)
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::BackupRestore {
+                    recovery: recovery(),
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::BackupRestore,
+                        f.third,
+                        f.secondary,
+                        vault_snapshot,
+                        at(40),
+                    ),
+                },
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::ReceiptMismatch)
+        );
+        assert_eq!(aggregate.active_primary_device_id(), None);
+    }
+
+    #[test]
+    fn promote_grant_window_too_long_rejected_exact_cap_accepted() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let snap = snapshot(&f, &aggregate);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        // Grant mint được dưới trần §4.4 của helper nhưng cửa sổ dài
+        // hơn trần sổ đúng 1 giây: aggregate kiểm lại và từ chối.
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::TransferVault {
+                destination_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(20),
+            at(20 + CAP + 1),
+            at(20),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant,
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::DirectTransfer,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        at(20),
+                    ),
+                },
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::GrantWindowTooLong)
+        );
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+        assert_eq!(aggregate.generation(), 2);
+        // Đối chứng biên: cửa sổ grant đúng trần sổ được chấp nhận.
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::TransferVault {
+                destination_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(20),
+            at(20 + CAP),
+            at(20),
+        );
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant,
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::DirectTransfer,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        at(20),
+                    ),
+                },
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
+    }
+
+    #[test]
+    fn window_exact_cap_at_last_valid_second_revoke_grant_receipt_backup_recovery() {
+        // Biên kép cho ba loại bằng chứng còn thiếu đối chứng đúng
+        // trần (đăng ký và grant chuyển trực tiếp đã có): độ dài cửa
+        // sổ đúng trần chính sách được chấp nhận (trần + 1 đã bị từ
+        // chối ở các test transplant/cửa sổ), và now ==
+        // valid_until - 1 là giây cuối còn hiệu lực. Bằng chứng còn
+        // lại trong mỗi thao tác dùng cửa sổ 300 giây kết thúc cùng
+        // mốc để biên được cô lập đúng loại đang xét.
+        // Grant thu hồi đúng trần.
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::RevokeDevice {
+                target_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(20),
+            at(20 + CAP),
+            at(20),
+        );
+        let outcome = aggregate
+            .revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                grant,
+                policy(),
+                at(20 + CAP - 1),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
+        assert_eq!(aggregate.last_event_at(), at(20 + CAP - 1));
+        assert_eq!(
+            aggregate.device(f.secondary).unwrap().revoked_at,
+            Some(at(20 + CAP - 1))
+        );
+
+        // Biên nhận nhận két (chuyển trực tiếp) đúng trần.
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::TransferVault {
+                destination_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(20 + CAP - 300),
+            at(20 + CAP),
+            at(20 + CAP - 300),
+        );
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation,
+            PrimaryTransferPath::DirectTransfer,
+            f.primary,
+            f.secondary,
+            VaultSnapshotId::new(),
+            at(20),
+            at(20 + CAP),
+        );
+        let outcome = aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer { grant, receipt },
+                policy(),
+                at(20 + CAP - 1),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
+        assert_eq!(aggregate.last_event_at(), at(20 + CAP - 1));
+
+        // Khẳng định khóa khôi phục sao lưu đúng trần.
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let recovery = VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+            f.account,
+            operation,
+            f.secondary,
+            at(30),
+            at(30 + CAP),
+        );
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation,
+            PrimaryTransferPath::BackupRestore,
+            f.primary,
+            f.secondary,
+            VaultSnapshotId::new(),
+            at(30 + CAP - 300),
+            at(30 + CAP),
+        );
+        let outcome = aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::BackupRestore { recovery, receipt },
+                policy(),
+                at(30 + CAP - 1),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        assert_eq!(aggregate.active_primary_device_id(), Some(f.secondary));
+        assert_eq!(aggregate.last_event_at(), at(30 + CAP - 1));
+    }
+
+    #[test]
+    fn promote_backup_receipt_mismatch_account_operation_destination_window() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(30));
+        let snap = snapshot(&f, &aggregate);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let recovery = || {
+            VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.secondary,
+                at(40),
+                at(340),
+            )
+        };
+        // Biên nhận sao lưu lệch tài khoản / thao tác / đích.
+        for bad in [
+            VerifiedVaultReceiptAssertion::from_server_verification(
+                f.other_account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                at(40),
+                at(340),
+            ),
+            receipt(
+                &f,
+                DeviceOperationId::new(),
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                at(40),
+            ),
+            receipt(
+                &f,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.third,
+                vault_snapshot,
+                at(40),
+            ),
+        ] {
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::BackupRestore {
+                        recovery: recovery(),
+                        receipt: bad,
+                    },
+                    policy(),
+                    at(40),
+                ),
+                Err(DeviceRegistryError::ReceiptMismatch)
+            );
+        }
+        // Cửa sổ biên nhận sao lưu quá dài / quan sát trước mốc sự
+        // kiện cuối (thu hồi máy chính at(30)).
+        let bad = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation,
+            PrimaryTransferPath::BackupRestore,
+            f.primary,
+            f.secondary,
+            vault_snapshot,
+            at(40),
+            at(40 + CAP + 1),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::BackupRestore {
+                    recovery: recovery(),
+                    receipt: bad,
+                },
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::AssertionWindowTooLong)
+        );
+        let bad = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation,
+            PrimaryTransferPath::BackupRestore,
+            f.primary,
+            f.secondary,
+            vault_snapshot,
+            at(25),
+            at(325),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::BackupRestore {
+                    recovery: recovery(),
+                    receipt: bad,
+                },
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::AssertionOutsideValidityWindow)
+        );
+        assert_eq!(aggregate.active_primary_device_id(), None);
+        assert_eq!(aggregate.generation(), 4);
+    }
+
+    #[test]
+    fn exact_retry_receipt_mismatch_account_or_operation_rejected() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        let snap = snapshot(&f, &aggregate);
+        // Biên nhận ExactRetry đúng mọi trục fingerprint nhưng lệch
+        // tài khoản / lệch thao tác gắn trong biên nhận.
+        for bad in [
+            VerifiedVaultReceiptAssertion::from_server_verification(
+                f.other_account,
+                operation,
+                PrimaryTransferPath::DirectTransfer,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                at(30),
+                at(330),
+            ),
+            receipt(
+                &f,
+                DeviceOperationId::new(),
+                PrimaryTransferPath::DirectTransfer,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                at(30),
+            ),
+        ] {
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::ExactRetry { receipt: bad },
+                    policy(),
+                    at(30),
+                ),
+                Err(DeviceRegistryError::ReceiptMismatch)
+            );
+        }
+        assert_eq!(aggregate.generation(), 3);
+        assert_eq!(aggregate.last_event_at(), at(20));
+    }
+
+    #[test]
+    fn exact_retry_approval_enroll_and_vault_password_revoke_secondary_no_effects() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let operation = enroll_ok(&f, &mut aggregate, f.secondary, at(10));
+        let generation = aggregate.generation();
+        // Thử lại đăng ký exact bằng bằng chứng tươi.
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                approval(&f, operation, f.primary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.last_event_at(), at(10));
+        // Bằng chứng cũ (quan sát trước mốc ghi) không thử lại được.
+        let stale = EnrollmentEvidence::TrustedDeviceApproval(
+            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.primary,
+                f.secondary,
+                at(5),
+                at(305),
+            ),
+        );
+        assert_eq!(
+            aggregate.enroll_device(operation, f.secondary, &snap, stale, policy(), at(20)),
+            Err(DeviceRegistryError::AssertionOutsideValidityWindow)
+        );
+        // Ảnh chụp lệch chặn cả thử lại.
+        let bad_snap = DeviceRegistrySnapshot {
+            primary_device_id: f.secondary,
+            ..snap
+        };
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &bad_snap,
+                approval(&f, operation, f.primary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::SnapshotMismatch)
+        );
+        // Thử lại thu hồi exact bằng grant tươi cùng UUID.
+        let revoke_operation = revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.revoke_device(
+                revoke_operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, revoke_operation, f.primary, f.secondary, at(30)),
+                policy(),
+                at(30),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.last_event_at(), at(20));
+    }
+
+    #[test]
+    fn exact_retry_recovery_key_enroll_and_biometric_revoke_primary() {
+        // Hai tổ hợp fingerprint thử lại chưa có đối chứng exact
+        // (đăng ký phê duyệt và thu hồi máy phụ bằng mật khẩu két đã
+        // có ở test trên): đăng ký bằng khóa khôi phục (không thiết
+        // bị phê duyệt) và thu hồi máy chính bằng sinh trắc học.
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                recovery_enroll(&f, operation, f.secondary, at(10)),
+                policy(),
+                at(10),
+            )
+            .unwrap();
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                recovery_enroll(&f, operation, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.last_event_at(), at(10));
+        assert_eq!(aggregate.devices().len(), 2);
+
+        // Máy phụ thu hồi máy chính bằng sinh trắc học, rồi thử lại
+        // exact bằng grant sinh trắc học tươi cùng UUID: không hiệu
+        // ứng xóa két/thông báo lần hai, con trỏ giữ nguyên.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .revoke_device(
+                operation,
+                f.primary,
+                &snap,
+                revoke_grant_with_method(
+                    &f,
+                    operation,
+                    f.secondary,
+                    f.primary,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                    at(20),
+                ),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.primary,
+                &snap,
+                revoke_grant_with_method(
+                    &f,
+                    operation,
+                    f.secondary,
+                    f.primary,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                    at(30),
+                ),
+                policy(),
+                at(30),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.last_event_at(), at(20));
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+        assert_eq!(aggregate.active_primary_device_id(), None);
+        assert_eq!(
+            aggregate.device(f.primary).unwrap().revoked_at,
+            Some(at(20))
+        );
+    }
+
+    #[test]
+    fn exact_retry_promote_direct_and_backup_only_with_fresh_receipt() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        // Thử lại exact: chỉ biên nhận tươi cùng gắn kết.
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::ExactRetry {
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::DirectTransfer,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        at(30),
+                    ),
+                },
+                policy(),
+                at(30),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.last_event_at(), at(20));
+        // Grant trình cho thử lại là lỗi, kể cả grant tươi exact trục.
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant: mint_grant(
+                        f.account,
+                        AccountRestriction::None,
+                        SensitiveAction::TransferVault {
+                            destination_device: f.secondary,
+                        },
+                        operation,
+                        ReauthenticationMethod::VaultPassword,
+                        DeviceTrustState::TrustedPrimary,
+                        Some(f.primary),
+                        at(30),
+                        at(330),
+                        at(30),
+                    ),
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::DirectTransfer,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        at(30),
+                    ),
+                },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::ExactRetryRequired)
+        );
+        // Khóa khôi phục đường sao lưu trình cho thử lại lần chuyển
+        // trực tiếp: khác trục đường nên xung đột fingerprint (trình
+        // lại đúng đường bằng grant/khóa khôi phục là
+        // ExactRetryRequired, kiểm ở cả hai đường trong test này).
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    vault_snapshot,
+                    at(30)
+                ),
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        // Biên nhận thử lại cũ (quan sát trước mốc ghi) bị chặn.
+        let stale = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation,
+            PrimaryTransferPath::DirectTransfer,
+            f.primary,
+            f.secondary,
+            vault_snapshot,
+            at(15),
+            at(315),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::ExactRetry { receipt: stale },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::AssertionOutsideValidityWindow)
+        );
+
+        // Thử lại khôi phục sao lưu exact.
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    vault_snapshot,
+                    at(30),
+                ),
+                policy(),
+                at(30),
+            )
+            .unwrap();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::ExactRetry {
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::BackupRestore,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        at(40),
+                    ),
+                },
+                policy(),
+                at(40),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        // Khóa khôi phục đúng đường trình cho thử lại là lỗi: chỉ
+        // biên nhận ExactRetry tươi.
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    vault_snapshot,
+                    at(40)
+                ),
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::ExactRetryRequired)
+        );
+    }
+
+    #[test]
+    fn exact_retry_evidence_for_new_promote_rejected() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let snap = snapshot(&f, &aggregate);
+        // ExactRetry cho thao tác mới (định danh tươi).
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::ExactRetry {
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::DirectTransfer,
+                        f.primary,
+                        f.secondary,
+                        VaultSnapshotId::new(),
+                        at(20),
+                    ),
+                },
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::ExactRetryNotAllowed)
+        );
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+    }
+
+    #[test]
+    fn exact_retry_snapshot_gates_pending_inactive_unknown_restriction() {
+        // Cổng ảnh chụp áp cả cho thử lại exact: chờ đổi email mất
+        // email cũ chặn thử lại đăng ký/chuyển máy chính nhưng cho
+        // thử lại thu hồi; tài khoản không hoạt động/không rõ và
+        // hạn chế Unknown chặn cả ba. Bằng chứng tươi exact mỗi lượt
+        // (bằng chứng bị từ chối cháy), trạng thái không đổi.
+        let pending = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        let gates = [
+            (
+                AccountState::Active,
+                pending,
+                Some(DeviceRegistryError::AccountRestricted),
+                None,
+                Some(DeviceRegistryError::AccountRestricted),
+            ),
+            (
+                AccountState::Inactive,
+                AccountRestriction::None,
+                Some(DeviceRegistryError::AccountNotActive),
+                Some(DeviceRegistryError::AccountNotActive),
+                Some(DeviceRegistryError::AccountNotActive),
+            ),
+            (
+                AccountState::Unknown,
+                AccountRestriction::None,
+                Some(DeviceRegistryError::AccountStateUnknown),
+                Some(DeviceRegistryError::AccountStateUnknown),
+                Some(DeviceRegistryError::AccountStateUnknown),
+            ),
+            (
+                AccountState::Active,
+                AccountRestriction::Unknown,
+                Some(DeviceRegistryError::RestrictionUnknown),
+                Some(DeviceRegistryError::RestrictionUnknown),
+                Some(DeviceRegistryError::RestrictionUnknown),
+            ),
+        ];
+
+        // Thử lại đăng ký exact (thao tác cuối đăng ký máy phụ).
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let operation = enroll_ok(&f, &mut aggregate, f.secondary, at(10));
+        for (state, restriction, expected, _, _) in gates {
+            let snap = snapshot_with(&f, &aggregate, state, restriction);
+            assert_eq!(
+                aggregate.enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    approval(&f, operation, f.primary, f.secondary, at(20)),
+                    policy(),
+                    at(20),
+                ),
+                expected.map_or(Ok(DeviceRegistryOutcome::AlreadyApplied), Err)
+            );
+        }
+        assert_eq!(aggregate.generation(), 2);
+        assert_eq!(aggregate.last_event_at(), at(10));
+
+        // Thử lại thu hồi exact (thao tác cuối thu hồi máy phụ).
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        for (state, restriction, _, expected, _) in gates {
+            let snap = snapshot_with(&f, &aggregate, state, restriction);
+            // Grant chờ đổi email mint với hạn chế thật (cổng §4.4
+            // cho thu hồi); các cổng còn lại trình grant mint trước
+            // khi trạng thái đổi, aggregate kiểm lại ảnh chụp.
+            let grant = if restriction == pending {
+                mint_grant(
+                    f.account,
+                    pending,
+                    SensitiveAction::RevokeDevice {
+                        target_device: f.secondary,
+                    },
+                    operation,
+                    ReauthenticationMethod::VaultPassword,
+                    DeviceTrustState::TrustedPrimary,
+                    Some(f.primary),
+                    at(30),
+                    at(330),
+                    at(30),
+                )
+            } else {
+                revoke_grant(&f, operation, f.primary, f.secondary, at(30))
+            };
+            assert_eq!(
+                aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+                expected.map_or(Ok(DeviceRegistryOutcome::AlreadyApplied), Err)
+            );
+        }
+        assert_eq!(aggregate.generation(), 3);
+        assert_eq!(aggregate.last_event_at(), at(20));
+
+        // Thử lại chuyển máy chính exact (thao tác cuối chuyển trực
+        // tiếp, biên nhận ExactRetry tươi).
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        for (state, restriction, _, _, expected) in gates {
+            let snap = snapshot_with(&f, &aggregate, state, restriction);
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::ExactRetry {
+                        receipt: receipt(
+                            &f,
+                            operation,
+                            PrimaryTransferPath::DirectTransfer,
+                            f.primary,
+                            f.secondary,
+                            vault_snapshot,
+                            at(30),
+                        ),
+                    },
+                    policy(),
+                    at(30),
+                ),
+                expected.map_or(Ok(DeviceRegistryOutcome::AlreadyApplied), Err)
+            );
+        }
+        assert_eq!(aggregate.generation(), 3);
+        assert_eq!(aggregate.last_event_at(), at(20));
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
+    }
+
+    #[test]
+    fn retry_same_operation_different_fingerprint_conflicts_every_axis() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let enroll_operation = enroll_ok(&f, &mut aggregate, f.secondary, at(10));
+        let snap = snapshot(&f, &aggregate);
+        // Cùng định danh đăng ký, ứng viên khác / phương thức khác /
+        // thiết bị phê duyệt khác.
+        assert_eq!(
+            aggregate.enroll_device(
+                enroll_operation,
+                f.third,
+                &snap,
+                approval(&f, enroll_operation, f.primary, f.third, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        assert_eq!(
+            aggregate.enroll_device(
+                enroll_operation,
+                f.secondary,
+                &snap,
+                recovery_enroll(&f, enroll_operation, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        assert_eq!(
+            aggregate.enroll_device(
+                enroll_operation,
+                f.secondary,
+                &snap,
+                approval(&f, enroll_operation, f.secondary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        // Cùng định danh, loại thao tác khác.
+        assert_eq!(
+            aggregate.revoke_device(
+                enroll_operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, enroll_operation, f.primary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                enroll_operation,
+                f.secondary,
+                &snap,
+                direct_promote(
+                    &f,
+                    enroll_operation,
+                    f.secondary,
+                    VaultSnapshotId::new(),
+                    at(20),
+                ),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+
+        // Thu hồi: đích/thiết bị trình/phương thức khác cùng định danh.
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        let revoke_operation = revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(30));
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.revoke_device(
+                revoke_operation,
+                f.third,
+                &snap,
+                revoke_grant(&f, revoke_operation, f.primary, f.third, at(40)),
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        assert_eq!(
+            aggregate.revoke_device(
+                revoke_operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, revoke_operation, f.third, f.secondary, at(40)),
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        let biometric = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::RevokeDevice {
+                target_device: f.secondary,
+            },
+            revoke_operation,
+            ReauthenticationMethod::BiometricCurrentSet,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(40),
+            at(340),
+            at(40),
+        );
+        assert_eq!(
+            aggregate.revoke_device(
+                revoke_operation,
+                f.secondary,
+                &snap,
+                biometric,
+                policy(),
+                at(40)
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+
+        // Chuyển máy chính: đích/nguồn/đường/ảnh chụp khác cùng định
+        // danh đều xung đột (phát lại biên nhận trục khác).
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(30)),
+                policy(),
+                at(30),
+            )
+            .unwrap();
+        let snap = snapshot(&f, &aggregate);
+        for (destination, source, path, snapshot_id) in [
+            (
+                f.third,
+                f.primary,
+                PrimaryTransferPath::DirectTransfer,
+                vault_snapshot,
+            ),
+            (
+                f.secondary,
+                f.third,
+                PrimaryTransferPath::DirectTransfer,
+                vault_snapshot,
+            ),
+            (
+                f.secondary,
+                f.primary,
+                PrimaryTransferPath::BackupRestore,
+                vault_snapshot,
+            ),
+            (
+                f.secondary,
+                f.primary,
+                PrimaryTransferPath::DirectTransfer,
+                VaultSnapshotId::new(),
+            ),
+        ] {
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    destination,
+                    &snap,
+                    PromotionEvidence::ExactRetry {
+                        receipt: receipt(
+                            &f,
+                            operation,
+                            path,
+                            source,
+                            destination,
+                            snapshot_id,
+                            at(40),
+                        ),
+                    },
+                    policy(),
+                    at(40),
+                ),
+                Err(DeviceRegistryError::OperationConflict)
+            );
+        }
+    }
+
+    #[test]
+    fn poc_receipt_replay_for_new_operation_or_destination_rejected() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(30)),
+                policy(),
+                at(30),
+            )
+            .unwrap();
+        // Phát lại biên nhận cũ (thao tác cũ) cho lần chuyển mới về
+        // máy cũ: gắn kết thao tác lệch.
+        let new_operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.promote_primary(
+                new_operation,
+                f.primary,
+                &snap,
+                PromotionEvidence::DirectTransfer {
+                    grant: mint_grant(
+                        f.account,
+                        AccountRestriction::None,
+                        SensitiveAction::TransferVault {
+                            destination_device: f.primary,
+                        },
+                        new_operation,
+                        ReauthenticationMethod::VaultPassword,
+                        DeviceTrustState::TrustedPrimary,
+                        Some(f.secondary),
+                        at(40),
+                        at(340),
+                        at(40),
+                    ),
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::DirectTransfer,
+                        f.secondary,
+                        f.primary,
+                        vault_snapshot,
+                        at(40),
+                    ),
+                },
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::ReceiptMismatch)
+        );
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
+    }
+
+    #[test]
+    fn snapshot_mismatch_account_or_primary_blocks_every_operation() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        for bad_snap in [
+            DeviceRegistrySnapshot {
+                account_id: f.other_account,
+                ..snapshot(&f, &aggregate)
+            },
+            DeviceRegistrySnapshot {
+                primary_device_id: f.secondary,
+                ..snapshot(&f, &aggregate)
+            },
+            DeviceRegistrySnapshot {
+                primary_device_id: f.stranger,
+                ..snapshot(&f, &aggregate)
+            },
+        ] {
+            let operation = DeviceOperationId::new();
+            assert_eq!(
+                aggregate.enroll_device(
+                    operation,
+                    f.third,
+                    &bad_snap,
+                    approval(&f, operation, f.primary, f.third, at(20)),
+                    policy(),
+                    at(20),
+                ),
+                Err(DeviceRegistryError::SnapshotMismatch)
+            );
+            let operation = DeviceOperationId::new();
+            assert_eq!(
+                aggregate.revoke_device(
+                    operation,
+                    f.secondary,
+                    &bad_snap,
+                    revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                    policy(),
+                    at(20),
+                ),
+                Err(DeviceRegistryError::SnapshotMismatch)
+            );
+            let operation = DeviceOperationId::new();
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &bad_snap,
+                    direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                    policy(),
+                    at(20),
+                ),
+                Err(DeviceRegistryError::SnapshotMismatch)
+            );
+        }
+        assert_eq!(aggregate.generation(), 2);
+    }
+
+    #[test]
+    fn account_state_and_restriction_matrix() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        // Tài khoản không hoạt động/không rõ và hạn chế Unknown chặn
+        // cả ba thao tác.
+        for (state, restriction, expected) in [
+            (
+                AccountState::Inactive,
+                AccountRestriction::None,
+                DeviceRegistryError::AccountNotActive,
+            ),
+            (
+                AccountState::Unknown,
+                AccountRestriction::None,
+                DeviceRegistryError::AccountStateUnknown,
+            ),
+            (
+                AccountState::Active,
+                AccountRestriction::Unknown,
+                DeviceRegistryError::RestrictionUnknown,
+            ),
+        ] {
+            let snap = snapshot_with(&f, &aggregate, state, restriction);
+            let operation = DeviceOperationId::new();
+            assert_eq!(
+                aggregate.enroll_device(
+                    operation,
+                    f.third,
+                    &snap,
+                    approval(&f, operation, f.primary, f.third, at(20)),
+                    policy(),
+                    at(20),
+                ),
+                Err(expected)
+            );
+            let operation = DeviceOperationId::new();
+            assert_eq!(
+                aggregate.revoke_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                    policy(),
+                    at(20),
+                ),
+                Err(expected)
+            );
+            let operation = DeviceOperationId::new();
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                    policy(),
+                    at(20),
+                ),
+                Err(expected)
+            );
+        }
+        assert_eq!(aggregate.generation(), 2);
+    }
+
+    #[test]
+    fn poc_pending_email_change_blocks_enroll_and_promote_allows_revoke() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let pending = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        let snap = snapshot_with(&f, &aggregate, AccountState::Active, pending);
+        // Đăng ký khi đang chờ đổi email mất email cũ: chặn (FR-02b),
+        // cả đường khóa khôi phục.
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.primary, f.third, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::AccountRestricted)
+        );
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                recovery_enroll(&f, operation, f.third, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::AccountRestricted)
+        );
+        // Chuyển máy chính khi đang chờ: chặn ở aggregate kể cả grant
+        // mint trước lần chờ (hạn chế None lúc mint).
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::AccountRestricted)
+        );
+        // Thu hồi vẫn được; grant mint với hạn chế chờ thật qua cổng.
+        let operation = DeviceOperationId::new();
+        let grant = mint_grant(
+            f.account,
+            pending,
+            SensitiveAction::RevokeDevice {
+                target_device: f.secondary,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(20),
+            at(320),
+            at(20),
+        );
+        aggregate
+            .revoke_device(operation, f.secondary, &snap, grant, policy(), at(20))
+            .unwrap();
+        assert_eq!(
+            aggregate.trust_state(Some(f.secondary)),
+            DeviceTrustState::Revoked
+        );
+    }
+
+    #[test]
+    fn clock_rollback_blocks_every_operation() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let snap = snapshot(&f, &aggregate);
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.primary, f.third, at(5)),
+                policy(),
+                at(5),
+            ),
+            Err(DeviceRegistryError::ClockRollback)
+        );
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(10)),
+                policy(),
+                at(9),
+            ),
+            Err(DeviceRegistryError::ClockRollback)
+        );
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(10)),
+                policy(),
+                at(9),
+            ),
+            Err(DeviceRegistryError::ClockRollback)
+        );
+        assert_eq!(aggregate.generation(), 2);
+    }
+
+    #[test]
+    fn check_order_clock_conflict_snapshot_policy_binding_window() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let operation = enroll_ok(&f, &mut aggregate, f.secondary, at(10));
+        let snap = snapshot(&f, &aggregate);
+        // Đồng hồ lùi trước xung đột.
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.primary, f.third, at(5)),
+                policy(),
+                at(5),
+            ),
+            Err(DeviceRegistryError::ClockRollback)
+        );
+        // Xung đột trước ảnh chụp lệch.
+        let bad_snap = DeviceRegistrySnapshot {
+            primary_device_id: f.secondary,
+            ..snap
+        };
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &bad_snap,
+                approval(&f, operation, f.primary, f.third, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        // Ảnh chụp trước chính sách.
+        let fresh = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.enroll_device(
+                fresh,
+                f.third,
+                &bad_snap,
+                approval(&f, fresh, f.primary, f.third, at(20)),
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 0,
+                },
+                at(20),
+            ),
+            Err(DeviceRegistryError::SnapshotMismatch)
+        );
+        // Chính sách trước gắn kết.
+        assert_eq!(
+            aggregate.enroll_device(
+                fresh,
+                f.third,
+                &snap,
+                approval(&f, DeviceOperationId::new(), f.primary, f.third, at(20)),
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 0,
+                },
+                at(20),
+            ),
+            Err(DeviceRegistryError::InvalidPolicy)
+        );
+        // Gắn kết trước cửa sổ: lệch tài khoản + cửa sổ quá hạn vẫn
+        // báo lệch gắn kết.
+        let stale_wrong_account = EnrollmentEvidence::TrustedDeviceApproval(
+            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                f.other_account,
+                fresh,
+                f.primary,
+                f.third,
+                at(0),
+                at(10),
+            ),
+        );
+        assert_eq!(
+            aggregate.enroll_device(fresh, f.third, &snap, stale_wrong_account, policy(), at(20)),
+            Err(DeviceRegistryError::AssertionMismatch)
+        );
+    }
+
+    #[test]
+    fn rejection_does_not_consume_operation_id_fresh_evidence_succeeds() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let snap = snapshot(&f, &aggregate);
+        // Đăng ký bị từ chối vì cửa sổ cũ; cùng định danh + bằng
+        // chứng tươi thành công (bằng chứng cũ đã cháy, định danh
+        // chưa tiêu hao).
+        let operation = DeviceOperationId::new();
+        let stale = EnrollmentEvidence::TrustedDeviceApproval(
+            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.primary,
+                f.third,
+                at(0),
+                at(300),
+            ),
+        );
+        assert_eq!(
+            aggregate.enroll_device(operation, f.third, &snap, stale, policy(), at(20)),
+            Err(DeviceRegistryError::AssertionOutsideValidityWindow)
+        );
+        aggregate
+            .enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.primary, f.third, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        // Thu hồi bị từ chối vì grant hết cửa sổ; grant tươi cùng
+        // định danh thành công.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let stale_grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::RevokeDevice {
+                target_device: f.third,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(20),
+            at(50),
+            at(20),
+        );
+        assert_eq!(
+            aggregate.revoke_device(operation, f.third, &snap, stale_grant, policy(), at(60)),
+            Err(DeviceRegistryError::GrantOutsideValidityWindow)
+        );
+        aggregate
+            .revoke_device(
+                operation,
+                f.third,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.third, at(60)),
+                policy(),
+                at(60),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn extreme_times_i64_boundaries() {
+        let f = fx();
+        // Genesis tại i64::MIN, đăng ký tại cùng mốc.
+        let mut aggregate =
+            AccountDeviceRegistry::create(f.account, f.primary, UnixSeconds::new(i64::MIN));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let evidence = EnrollmentEvidence::TrustedDeviceApproval(
+            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.primary,
+                f.secondary,
+                UnixSeconds::new(i64::MIN),
+                UnixSeconds::new(i64::MIN + 300),
+            ),
+        );
+        aggregate
+            .enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                evidence,
+                policy(),
+                UnixSeconds::new(i64::MIN),
+            )
+            .unwrap();
+        // Thao tác gần i64::MAX: cửa sổ [MAX-300, MAX) chứa MAX-1.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let evidence = EnrollmentEvidence::RecoveryKey(
+            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.third,
+                UnixSeconds::new(i64::MAX - 300),
+                UnixSeconds::new(i64::MAX),
+            ),
+        );
+        aggregate
+            .enroll_device(
+                operation,
+                f.third,
+                &snap,
+                evidence,
+                policy(),
+                UnixSeconds::new(i64::MAX - 1),
+            )
+            .unwrap();
+        assert_eq!(aggregate.last_event_at(), UnixSeconds::new(i64::MAX - 1));
+        // now == i64::MAX không cửa sổ nào chứa được (valid_until
+        // không vượt MAX) — từ chối, không tràn.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let evidence = EnrollmentEvidence::RecoveryKey(
+            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.fourth,
+                UnixSeconds::new(i64::MAX),
+                UnixSeconds::new(i64::MAX),
+            ),
+        );
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.fourth,
+                &snap,
+                evidence,
+                policy(),
+                UnixSeconds::new(i64::MAX),
+            ),
+            Err(DeviceRegistryError::AssertionOutsideValidityWindow)
+        );
+    }
+
+    #[test]
+    fn generation_overflow_rejected_without_state_change() {
+        let f = fx();
+        // Bản ghi hợp lệ tại generation u64::MAX (thao tác cuối đăng
+        // ký máy phụ), dựng lại rồi thử thao tác mới.
+        let aggregate = with_secondary(&f);
+        let mut record = aggregate.to_record();
+        record.generation = u64::MAX;
+        let expected = ExpectedDeviceBinding {
+            account_id: f.account,
+            generation: u64::MAX,
+            primary_device_id: f.primary,
+        };
+        let mut aggregate = AccountDeviceRegistry::rehydrate(record, &expected, at(20)).unwrap();
+        let snap = snapshot(&f, &aggregate);
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.primary, f.third, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::Overflow)
+        );
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::Overflow)
+        );
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::Overflow)
+        );
+        assert_eq!(aggregate.generation(), u64::MAX);
+        assert_eq!(aggregate.devices().len(), 2);
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+        assert_eq!(
+            aggregate.device(f.secondary).unwrap().status,
+            DeviceStatus::Active
+        );
+    }
+
+    #[test]
+    fn exact_retry_at_generation_max_already_applied_without_overflow() {
+        // Thử lại exact không tăng generation nên tại u64::MAX vẫn
+        // nhận AlreadyApplied, không Overflow như thao tác mới ở
+        // test trên — cả ba thao tác, bằng chứng tươi mỗi lượt.
+        fn at_generation_max(f: &Fx, aggregate: &AccountDeviceRegistry) -> AccountDeviceRegistry {
+            let mut record = aggregate.to_record();
+            record.generation = u64::MAX;
+            let expected = ExpectedDeviceBinding {
+                account_id: f.account,
+                generation: u64::MAX,
+                primary_device_id: aggregate.primary_device_id(),
+            };
+            AccountDeviceRegistry::rehydrate(record, &expected, at(100)).unwrap()
+        }
+
+        // Thử lại đăng ký.
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let operation = enroll_ok(&f, &mut aggregate, f.secondary, at(10));
+        let mut aggregate = at_generation_max(&f, &aggregate);
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                approval(&f, operation, f.primary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), u64::MAX);
+        assert_eq!(aggregate.last_event_at(), at(10));
+
+        // Thử lại thu hồi.
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        let mut aggregate = at_generation_max(&f, &aggregate);
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                policy(),
+                at(30),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), u64::MAX);
+        assert_eq!(aggregate.last_event_at(), at(20));
+
+        // Thử lại chuyển máy chính bằng biên nhận ExactRetry tươi.
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        let mut aggregate = at_generation_max(&f, &aggregate);
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::ExactRetry {
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::DirectTransfer,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        at(30),
+                    ),
+                },
+                policy(),
+                at(30),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), u64::MAX);
+        assert_eq!(aggregate.last_event_at(), at(20));
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
+    }
+
+    fn expected_for(f: &Fx, aggregate: &AccountDeviceRegistry) -> ExpectedDeviceBinding {
+        ExpectedDeviceBinding {
+            account_id: f.account,
+            generation: aggregate.generation(),
+            primary_device_id: aggregate.primary_device_id(),
+        }
+    }
+
+    #[test]
+    fn rehydrate_roundtrip_genesis_and_each_last_operation() {
+        let f = fx();
+        // Genesis.
+        let aggregate = agg(&f);
+        let restored = AccountDeviceRegistry::rehydrate(
+            aggregate.to_record(),
+            &expected_for(&f, &aggregate),
+            at(100),
+        )
+        .unwrap();
+        assert_eq!(restored.generation(), 1);
+        assert_eq!(restored.primary_device_id(), f.primary);
+        // Thao tác cuối đăng ký / thu hồi / chuyển trực tiếp / khôi
+        // phục sao lưu đều dựng lại được và giữ nguyên sổ.
+        let mut aggregate = with_secondary(&f);
+        let restored = AccountDeviceRegistry::rehydrate(
+            aggregate.to_record(),
+            &expected_for(&f, &aggregate),
+            at(100),
+        )
+        .unwrap();
+        assert_eq!(restored.devices(), aggregate.devices());
+        assert_eq!(restored.last_operation(), aggregate.last_operation());
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        AccountDeviceRegistry::rehydrate(
+            aggregate.to_record(),
+            &expected_for(&f, &aggregate),
+            at(100),
+        )
+        .unwrap();
+
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        AccountDeviceRegistry::rehydrate(
+            aggregate.to_record(),
+            &expected_for(&f, &aggregate),
+            at(100),
+        )
+        .unwrap();
+
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    VaultSnapshotId::new(),
+                    at(30),
+                ),
+                policy(),
+                at(30),
+            )
+            .unwrap();
+        let restored = AccountDeviceRegistry::rehydrate(
+            aggregate.to_record(),
+            &expected_for(&f, &aggregate),
+            at(100),
+        )
+        .unwrap();
+        assert_eq!(restored.active_primary_device_id(), Some(f.secondary));
+    }
+
+    #[test]
+    fn rehydrate_expected_binding_mismatch_each_axis() {
+        let f = fx();
+        let aggregate = with_secondary(&f);
+        for expected in [
+            ExpectedDeviceBinding {
+                account_id: f.other_account,
+                ..expected_for(&f, &aggregate)
+            },
+            ExpectedDeviceBinding {
+                generation: aggregate.generation() + 1,
+                ..expected_for(&f, &aggregate)
+            },
+            ExpectedDeviceBinding {
+                primary_device_id: f.secondary,
+                ..expected_for(&f, &aggregate)
+            },
+        ] {
+            assert_eq!(
+                AccountDeviceRegistry::rehydrate(aggregate.to_record(), &expected, at(100)).err(),
+                Some(DeviceRegistryError::SnapshotMismatch)
+            );
+        }
+    }
+
+    /// Bản ghi nền hợp lệ: máy chính + máy phụ đăng ký at(10) bằng
+    /// phê duyệt, generation 2. Test corrupt sửa từng trường từ đây.
+    fn base_record(f: &Fx) -> AccountDeviceRegistryRecord {
+        with_secondary(f).to_record()
+    }
+
+    fn rehydrate_record(
+        f: &Fx,
+        record: AccountDeviceRegistryRecord,
+    ) -> Result<AccountDeviceRegistry, DeviceRegistryError> {
+        let expected = ExpectedDeviceBinding {
+            account_id: record.account_id,
+            generation: record.generation,
+            primary_device_id: record.primary_device_id,
+        };
+        let _ = f;
+        AccountDeviceRegistry::rehydrate(record, &expected, at(100))
+    }
+
+    #[test]
+    fn rehydrate_corrupt_structural_invariants() {
+        let f = fx();
+        // generation 0.
+        let mut record = base_record(&f);
+        record.generation = 0;
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Sổ rỗng.
+        let mut record = base_record(&f);
+        record.devices.clear();
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Trùng định danh.
+        let mut record = base_record(&f);
+        record.devices.push(record.devices[0]);
+        record.generation = 3;
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Không sắp xếp.
+        let mut record = base_record(&f);
+        record.devices.reverse();
+        if record.devices[0].device_id < record.devices[1].device_id {
+            // UUID ngẫu nhiên có thể đã tăng dần sau reverse; ép thứ
+            // tự giảm bằng cách hoán đổi mốc gắn với định danh lớn
+            // hơn đứng trước.
+            record.devices.reverse();
+            record.devices.swap(0, 1);
+        }
+        assert!(record.devices[0].device_id > record.devices[1].device_id);
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Con trỏ máy chính không trong sổ.
+        let mut record = base_record(&f);
+        record.primary_device_id = f.stranger;
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Revoked thiếu revoked_at / Active có revoked_at.
+        let mut record = base_record(&f);
+        record.devices[1].status = DeviceStatus::Revoked;
+        record.devices[1].revoked_at = None;
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = base_record(&f);
+        record.devices[1].revoked_at = Some(at(10));
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Mốc đăng ký trước mốc tạo / sau mốc sự kiện cuối; mốc thu
+        // hồi trước mốc đăng ký / sau mốc sự kiện cuối; mốc tạo sau
+        // mốc sự kiện cuối; mốc sự kiện cuối ở tương lai.
+        let mut record = base_record(&f);
+        record.devices[1].enrolled_at = at(-1);
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = base_record(&f);
+        record.devices[1].enrolled_at = at(11);
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = base_record(&f);
+        record.devices[1].status = DeviceStatus::Revoked;
+        record.devices[1].revoked_at = Some(at(5));
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = base_record(&f);
+        record.devices[1].status = DeviceStatus::Revoked;
+        record.devices[1].revoked_at = Some(at(11));
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = base_record(&f);
+        record.created_at = at(11);
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let record = base_record(&f);
+        let expected = ExpectedDeviceBinding {
+            account_id: record.account_id,
+            generation: record.generation,
+            primary_device_id: record.primary_device_id,
+        };
+        assert_eq!(
+            AccountDeviceRegistry::rehydrate(record, &expected, at(9)).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Số mục vượt generation.
+        let mut record = base_record(&f);
+        record.generation = 1;
+        record.last_operation = None;
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+    }
+
+    #[test]
+    fn rehydrate_corrupt_generation_and_last_operation_invariants() {
+        let f = fx();
+        // generation 1 có thao tác cuối.
+        let mut record = agg(&f).to_record();
+        record.last_operation = base_record(&f).last_operation;
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // generation >= 2 không thao tác cuối.
+        let mut record = base_record(&f);
+        record.last_operation = None;
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Genesis hai thiết bị / máy chính đã thu hồi / mốc lệch.
+        let mut record = base_record(&f);
+        record.generation = 1;
+        record.last_operation = None;
+        record.last_event_at = T0;
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = agg(&f).to_record();
+        record.devices[0].status = DeviceStatus::Revoked;
+        record.devices[0].revoked_at = Some(T0);
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = agg(&f).to_record();
+        record.last_event_at = at(1);
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Mốc ghi thao tác cuối lệch mốc sự kiện cuối.
+        let mut record = base_record(&f);
+        record.last_operation.as_mut().unwrap().recorded_at = at(9);
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Con trỏ kết quả lệch con trỏ hiện tại.
+        let mut record = base_record(&f);
+        record
+            .last_operation
+            .as_mut()
+            .unwrap()
+            .resulting_primary_device_id = f.secondary;
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Fingerprint lệch loại kết cục.
+        let mut record = base_record(&f);
+        record.last_operation.as_mut().unwrap().outcome = DeviceRecordedOutcome::Revoked;
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+    }
+
+    #[test]
+    fn rehydrate_corrupt_enroll_fingerprint_consistency() {
+        let f = fx();
+        let enroll_fp =
+            |record: &AccountDeviceRegistryRecord| match record.last_operation.unwrap().fingerprint
+            {
+                DeviceOperationFingerprint::Enroll {
+                    candidate_device_id,
+                    method,
+                    approver_device_id,
+                } => (candidate_device_id, method, approver_device_id),
+                _ => panic!("expected enroll fingerprint"),
+            };
+        // Ứng viên là máy chính.
+        let mut record = base_record(&f);
+        let (_, method, approver) = enroll_fp(&record);
+        record.last_operation.as_mut().unwrap().fingerprint = DeviceOperationFingerprint::Enroll {
+            candidate_device_id: f.primary,
+            method,
+            approver_device_id: approver,
+        };
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Ứng viên đã thu hồi / đăng ký lệch mốc ghi.
+        let mut record = base_record(&f);
+        for entry in &mut record.devices {
+            if entry.device_id == f.secondary {
+                entry.status = DeviceStatus::Revoked;
+                entry.revoked_at = Some(at(10));
+            }
+        }
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = base_record(&f);
+        for entry in &mut record.devices {
+            if entry.device_id == f.secondary {
+                entry.enrolled_at = at(9);
+            }
+        }
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Phương thức phê duyệt thiếu thiết bị phê duyệt; khóa khôi
+        // phục thừa thiết bị phê duyệt; thiết bị phê duyệt trùng ứng
+        // viên / đã thu hồi / lạ.
+        for (method, approver) in [
+            (EnrollmentMethod::TrustedDeviceApproval, None),
+            (EnrollmentMethod::RecoveryKey, Some(f.primary)),
+            (EnrollmentMethod::TrustedDeviceApproval, Some(f.secondary)),
+            (EnrollmentMethod::TrustedDeviceApproval, Some(f.stranger)),
+        ] {
+            let mut record = base_record(&f);
+            record.last_operation.as_mut().unwrap().fingerprint =
+                DeviceOperationFingerprint::Enroll {
+                    candidate_device_id: f.secondary,
+                    method,
+                    approver_device_id: approver,
+                };
+            assert_eq!(
+                rehydrate_record(&f, record).err(),
+                Some(DeviceRegistryError::InvalidRecord)
+            );
+        }
+        let mut record = base_record(&f);
+        for entry in &mut record.devices {
+            if entry.device_id == f.primary {
+                entry.status = DeviceStatus::Revoked;
+                entry.revoked_at = Some(at(10));
+            }
+        }
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+    }
+
+    #[test]
+    fn rehydrate_corrupt_revoke_fingerprint_consistency() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        let base = aggregate.to_record();
+        let revoke_fp =
+            |record: &AccountDeviceRegistryRecord| match record.last_operation.unwrap().fingerprint
+            {
+                DeviceOperationFingerprint::Revoke {
+                    target_device_id,
+                    actor_device_id,
+                    method,
+                    was_primary,
+                } => (target_device_id, actor_device_id, method, was_primary),
+                _ => panic!("expected revoke fingerprint"),
+            };
+        // Đích còn Active / mốc thu hồi lệch mốc ghi.
+        let mut record = AccountDeviceRegistryRecord {
+            devices: base.devices.clone(),
+            ..base_record(&f)
+        };
+        record.generation = base.generation;
+        record.last_event_at = base.last_event_at;
+        record.last_operation = base.last_operation;
+        for entry in &mut record.devices {
+            if entry.device_id == f.secondary {
+                entry.status = DeviceStatus::Active;
+                entry.revoked_at = None;
+            }
+        }
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Thiết bị trình None / trùng đích / đã thu hồi / lạ; phương
+        // thức khóa khôi phục; was_primary sai.
+        let (target, _, _, was_primary) = revoke_fp(&base);
+        for (actor, method, was) in [
+            (None, ReauthenticationMethod::VaultPassword, was_primary),
+            (
+                Some(target),
+                ReauthenticationMethod::VaultPassword,
+                was_primary,
+            ),
+            (
+                Some(f.stranger),
+                ReauthenticationMethod::VaultPassword,
+                was_primary,
+            ),
+            (
+                Some(f.primary),
+                ReauthenticationMethod::RecoveryKey,
+                was_primary,
+            ),
+            (
+                Some(f.primary),
+                ReauthenticationMethod::Unknown,
+                was_primary,
+            ),
+            (
+                Some(f.primary),
+                ReauthenticationMethod::VaultPassword,
+                !was_primary,
+            ),
+        ] {
+            let mut record = AccountDeviceRegistryRecord {
+                account_id: base.account_id,
+                primary_device_id: base.primary_device_id,
+                devices: base.devices.clone(),
+                generation: base.generation,
+                created_at: base.created_at,
+                last_event_at: base.last_event_at,
+                last_operation: base.last_operation,
+            };
+            record.last_operation.as_mut().unwrap().fingerprint =
+                DeviceOperationFingerprint::Revoke {
+                    target_device_id: target,
+                    actor_device_id: actor,
+                    method,
+                    was_primary: was,
+                };
+            assert_eq!(
+                rehydrate_record(&f, record).err(),
+                Some(DeviceRegistryError::InvalidRecord)
+            );
+        }
+    }
+
+    #[test]
+    fn rehydrate_corrupt_promote_fingerprint_consistency() {
+        let f = fx();
+        // Bản ghi chuyển trực tiếp hợp lệ.
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        let base = aggregate.to_record();
+        let clone_record = |base: &AccountDeviceRegistryRecord| AccountDeviceRegistryRecord {
+            account_id: base.account_id,
+            primary_device_id: base.primary_device_id,
+            devices: base.devices.clone(),
+            generation: base.generation,
+            created_at: base.created_at,
+            last_event_at: base.last_event_at,
+            last_operation: base.last_operation,
+        };
+        let promote_fp =
+            |record: &AccountDeviceRegistryRecord| match record.last_operation.unwrap().fingerprint
+            {
+                DeviceOperationFingerprint::Promote {
+                    from_device_id,
+                    to_device_id,
+                    path,
+                    vault_snapshot_id,
+                    actor_device_id,
+                    method,
+                } => (
+                    from_device_id,
+                    to_device_id,
+                    path,
+                    vault_snapshot_id,
+                    actor_device_id,
+                    method,
+                ),
+                _ => panic!("expected promote fingerprint"),
+            };
+        let (from, to, _, vault_snapshot, _, _) = promote_fp(&base);
+        // Đích không phải con trỏ hiện tại; nguồn trùng đích; chuyển
+        // trực tiếp thiết bị trình sai/không có, phương thức khóa
+        // khôi phục; đường sao lưu nhưng nguồn còn Active/thiết bị
+        // trình có mặt/phương thức mật khẩu.
+        for (from_id, to_id, path, actor, method) in [
+            (
+                from,
+                f.primary,
+                PrimaryTransferPath::DirectTransfer,
+                Some(from),
+                ReauthenticationMethod::VaultPassword,
+            ),
+            (
+                to,
+                to,
+                PrimaryTransferPath::DirectTransfer,
+                Some(to),
+                ReauthenticationMethod::VaultPassword,
+            ),
+            (
+                from,
+                to,
+                PrimaryTransferPath::DirectTransfer,
+                Some(to),
+                ReauthenticationMethod::VaultPassword,
+            ),
+            (
+                from,
+                to,
+                PrimaryTransferPath::DirectTransfer,
+                None,
+                ReauthenticationMethod::VaultPassword,
+            ),
+            (
+                from,
+                to,
+                PrimaryTransferPath::DirectTransfer,
+                Some(from),
+                ReauthenticationMethod::RecoveryKey,
+            ),
+            (
+                from,
+                to,
+                PrimaryTransferPath::BackupRestore,
+                None,
+                ReauthenticationMethod::RecoveryKey,
+            ),
+            (
+                from,
+                to,
+                PrimaryTransferPath::BackupRestore,
+                Some(from),
+                ReauthenticationMethod::RecoveryKey,
+            ),
+            (
+                from,
+                to,
+                PrimaryTransferPath::BackupRestore,
+                None,
+                ReauthenticationMethod::VaultPassword,
+            ),
+        ] {
+            let mut record = clone_record(&base);
+            record.last_operation.as_mut().unwrap().fingerprint =
+                DeviceOperationFingerprint::Promote {
+                    from_device_id: from_id,
+                    to_device_id: to_id,
+                    path,
+                    vault_snapshot_id: vault_snapshot,
+                    actor_device_id: actor,
+                    method,
+                };
+            assert_eq!(
+                rehydrate_record(&f, record).err(),
+                Some(DeviceRegistryError::InvalidRecord)
+            );
+        }
+        // Nguồn chuyển trực tiếp đã thu hồi; đích đã thu hồi.
+        let mut record = clone_record(&base);
+        for entry in &mut record.devices {
+            if entry.device_id == from {
+                entry.status = DeviceStatus::Revoked;
+                entry.revoked_at = Some(at(20));
+            }
+        }
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = clone_record(&base);
+        for entry in &mut record.devices {
+            if entry.device_id == to {
+                entry.status = DeviceStatus::Revoked;
+                entry.revoked_at = Some(at(20));
+            }
+        }
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+    }
+
+    #[test]
+    fn rehydrate_corrupt_genesis_and_non_enroll_operation_count() {
+        let f = fx();
+        // Dựng bản ghi tay đã sắp xếp theo định danh, mọi trục khác
+        // nhất quán, để chỉ bất biến đang kiểm làm bản ghi hỏng.
+        let record = |primary_device_id: DeviceId,
+                      mut devices: Vec<DeviceEntry>,
+                      generation: u64,
+                      last_operation: DeviceLastOperation| {
+            devices.sort_by_key(|entry| entry.device_id);
+            AccountDeviceRegistryRecord {
+                account_id: f.account,
+                primary_device_id,
+                devices,
+                generation,
+                created_at: T0,
+                last_event_at: at(10),
+                last_operation: Some(last_operation),
+            }
+        };
+        let entry = |device_id: DeviceId,
+                     status: DeviceStatus,
+                     enrolled_at: UnixSeconds,
+                     revoked_at: Option<UnixSeconds>| DeviceEntry {
+            device_id,
+            status,
+            enrolled_at,
+            revoked_at,
+        };
+
+        // Ca 1: generation 2, thao tác cuối thu hồi máy phụ
+        // (generation - device_count = 0 < 1): không đủ thao tác
+        // cho cả đăng ký máy phụ lẫn thu hồi nó.
+        let corrupt = record(
+            f.primary,
+            vec![
+                entry(f.primary, DeviceStatus::Active, T0, None),
+                entry(f.secondary, DeviceStatus::Revoked, T0, Some(at(10))),
+            ],
+            2,
+            DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Revoke {
+                    target_device_id: f.secondary,
+                    actor_device_id: Some(f.primary),
+                    method: ReauthenticationMethod::VaultPassword,
+                    was_primary: false,
+                },
+                outcome: DeviceRecordedOutcome::Revoked,
+                recorded_at: at(10),
+                resulting_primary_device_id: f.primary,
+            },
+        );
+        assert_eq!(
+            rehydrate_record(&f, corrupt).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Đối chứng hợp lệ: đăng ký rồi thu hồi thật (generation 3,
+        // hiệu 1) dựng lại được.
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        assert_eq!(aggregate.generation(), 3);
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+
+        // Ca 2: generation 2 (và cả generation 3, hiệu 1 < 2), thao
+        // tác cuối chuyển máy chính từ bản sao lưu: thiếu thu hồi
+        // máy chính bắt buộc trước đó.
+        for generation in [2, 3] {
+            let corrupt = record(
+                f.secondary,
+                vec![
+                    entry(f.primary, DeviceStatus::Revoked, T0, Some(at(10))),
+                    entry(f.secondary, DeviceStatus::Active, T0, None),
+                ],
+                generation,
+                DeviceLastOperation {
+                    id: DeviceOperationId::new(),
+                    fingerprint: DeviceOperationFingerprint::Promote {
+                        from_device_id: f.primary,
+                        to_device_id: f.secondary,
+                        path: PrimaryTransferPath::BackupRestore,
+                        vault_snapshot_id: VaultSnapshotId::new(),
+                        actor_device_id: None,
+                        method: ReauthenticationMethod::RecoveryKey,
+                    },
+                    outcome: DeviceRecordedOutcome::Promoted,
+                    recorded_at: at(10),
+                    resulting_primary_device_id: f.secondary,
+                },
+            );
+            assert_eq!(
+                rehydrate_record(&f, corrupt).err(),
+                Some(DeviceRegistryError::InvalidRecord)
+            );
+        }
+        // Đối chứng hợp lệ: đăng ký, thu hồi máy chính, khôi phục
+        // sao lưu thật (generation 4, hiệu 2) dựng lại được.
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    VaultSnapshotId::new(),
+                    at(30),
+                ),
+                policy(),
+                at(30),
+            )
+            .unwrap();
+        assert_eq!(aggregate.generation(), 4);
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+
+        // Chuyển trực tiếp cũng đòi hiệu ít nhất 1: generation 2
+        // thao tác cuối chuyển trực tiếp là hỏng, chuyển thật sau
+        // đăng ký (generation 3, hiệu 1) hợp lệ.
+        let corrupt = record(
+            f.secondary,
+            vec![
+                entry(f.primary, DeviceStatus::Active, T0, None),
+                entry(f.secondary, DeviceStatus::Active, T0, None),
+            ],
+            2,
+            DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Promote {
+                    from_device_id: f.primary,
+                    to_device_id: f.secondary,
+                    path: PrimaryTransferPath::DirectTransfer,
+                    vault_snapshot_id: VaultSnapshotId::new(),
+                    actor_device_id: Some(f.primary),
+                    method: ReauthenticationMethod::VaultPassword,
+                },
+                outcome: DeviceRecordedOutcome::Promoted,
+                recorded_at: at(10),
+                resulting_primary_device_id: f.secondary,
+            },
+        );
+        assert_eq!(
+            rehydrate_record(&f, corrupt).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+
+        // Ca 3: generation 2, thao tác cuối đăng ký nhưng không mục
+        // nào đăng ký đúng mốc tạo (thiếu thiết bị genesis).
+        let corrupt = record(
+            f.primary,
+            vec![
+                entry(f.primary, DeviceStatus::Active, at(5), None),
+                entry(f.secondary, DeviceStatus::Active, at(10), None),
+            ],
+            2,
+            DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Enroll {
+                    candidate_device_id: f.secondary,
+                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    approver_device_id: Some(f.primary),
+                },
+                outcome: DeviceRecordedOutcome::Enrolled,
+                recorded_at: at(10),
+                resulting_primary_device_id: f.primary,
+            },
+        );
+        assert_eq!(
+            rehydrate_record(&f, corrupt).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Đối chứng hợp lệ: cùng hình dạng nhưng máy chính đăng ký
+        // đúng mốc tạo (genesis) dựng lại được.
+        let valid = record(
+            f.primary,
+            vec![
+                entry(f.primary, DeviceStatus::Active, T0, None),
+                entry(f.secondary, DeviceStatus::Active, at(10), None),
+            ],
+            2,
+            DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Enroll {
+                    candidate_device_id: f.secondary,
+                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    approver_device_id: Some(f.primary),
+                },
+                outcome: DeviceRecordedOutcome::Enrolled,
+                recorded_at: at(10),
+                resulting_primary_device_id: f.primary,
+            },
+        );
+        rehydrate_record(&f, valid).unwrap();
+    }
+
+    #[test]
+    fn rehydrate_corrupt_generation_floor_revoked_count_plus_min_promotes() {
+        let f = fx();
+        // Bản ghi tay mọi trục khác nhất quán, để chỉ sàn
+        // `generation - device_count >= revoked_count + min_promotes`
+        // làm bản ghi hỏng (`min_promotes` = 1 khi thao tác cuối là
+        // chuyển máy chính hoặc máy chính non-genesis, không cộng 2
+        // khi cả hai cùng đúng). Đối chứng hợp lệ dựng lịch sử thật
+        // qua API.
+        let record = |primary_device_id: DeviceId,
+                      mut devices: Vec<DeviceEntry>,
+                      generation: u64,
+                      last_operation: DeviceLastOperation| {
+            devices.sort_by_key(|entry| entry.device_id);
+            AccountDeviceRegistryRecord {
+                account_id: f.account,
+                primary_device_id,
+                devices,
+                generation,
+                created_at: T0,
+                last_event_at: at(10),
+                last_operation: Some(last_operation),
+            }
+        };
+        let entry = |device_id: DeviceId,
+                     status: DeviceStatus,
+                     enrolled_at: UnixSeconds,
+                     revoked_at: Option<UnixSeconds>| DeviceEntry {
+            device_id,
+            status,
+            enrolled_at,
+            revoked_at,
+        };
+        let enroll_by = |aggregate: &mut AccountDeviceRegistry,
+                         approver: DeviceId,
+                         candidate: DeviceId,
+                         now: UnixSeconds| {
+            let operation = DeviceOperationId::new();
+            let snap = snapshot(&f, aggregate);
+            aggregate
+                .enroll_device(
+                    operation,
+                    candidate,
+                    &snap,
+                    approval(&f, operation, approver, candidate, now),
+                    policy(),
+                    now,
+                )
+                .unwrap();
+        };
+        let promote_direct =
+            |aggregate: &mut AccountDeviceRegistry, destination: DeviceId, now: UnixSeconds| {
+                let operation = DeviceOperationId::new();
+                let snap = snapshot(&f, aggregate);
+                aggregate
+                    .promote_primary(
+                        operation,
+                        destination,
+                        &snap,
+                        direct_promote(&f, operation, destination, VaultSnapshotId::new(), now),
+                        policy(),
+                        now,
+                    )
+                    .unwrap();
+            };
+
+        // Ca 1: thao tác cuối đăng ký, máy chính genesis đã thu hồi,
+        // generation == device_count (hiệu 0 < revoked 1 + min 0).
+        let corrupt = record(
+            f.primary,
+            vec![
+                entry(f.primary, DeviceStatus::Revoked, T0, Some(at(5))),
+                entry(f.secondary, DeviceStatus::Active, at(5), None),
+                entry(f.third, DeviceStatus::Active, at(10), None),
+            ],
+            3,
+            DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Enroll {
+                    candidate_device_id: f.third,
+                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    approver_device_id: Some(f.secondary),
+                },
+                outcome: DeviceRecordedOutcome::Enrolled,
+                recorded_at: at(10),
+                resulting_primary_device_id: f.primary,
+            },
+        );
+        assert_eq!(
+            rehydrate_record(&f, corrupt).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Đối chứng: đăng ký phụ, thu hồi máy chính, đăng ký tiếp
+        // thật (generation 4, 3 mục, hiệu 1) dựng lại được.
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        enroll_by(&mut aggregate, f.secondary, f.third, at(30));
+        assert_eq!(aggregate.generation(), 4);
+        assert_eq!(aggregate.devices().len(), 3);
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+
+        // Ca 2: thao tác cuối đăng ký, máy phụ đã thu hồi,
+        // generation == device_count (hiệu 0 < revoked 1 + min 0).
+        let corrupt = record(
+            f.primary,
+            vec![
+                entry(f.primary, DeviceStatus::Active, T0, None),
+                entry(f.secondary, DeviceStatus::Revoked, at(5), Some(at(9))),
+                entry(f.third, DeviceStatus::Active, at(10), None),
+            ],
+            3,
+            DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Enroll {
+                    candidate_device_id: f.third,
+                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    approver_device_id: Some(f.primary),
+                },
+                outcome: DeviceRecordedOutcome::Enrolled,
+                recorded_at: at(10),
+                resulting_primary_device_id: f.primary,
+            },
+        );
+        assert_eq!(
+            rehydrate_record(&f, corrupt).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Đối chứng: đăng ký phụ, thu hồi phụ, đăng ký tiếp thật
+        // (generation 4, 3 mục, hiệu 1) dựng lại được.
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        enroll_by(&mut aggregate, f.primary, f.third, at(30));
+        assert_eq!(aggregate.generation(), 4);
+        assert_eq!(aggregate.devices().len(), 3);
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+
+        // Ca 3: thao tác cuối đăng ký, máy chính non-genesis
+        // (`enrolled_at > created_at`), generation == device_count
+        // (hiệu 0 < revoked 0 + min 1).
+        let corrupt = record(
+            f.secondary,
+            vec![
+                entry(f.primary, DeviceStatus::Active, T0, None),
+                entry(f.secondary, DeviceStatus::Active, at(5), None),
+                entry(f.third, DeviceStatus::Active, at(10), None),
+            ],
+            3,
+            DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Enroll {
+                    candidate_device_id: f.third,
+                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    approver_device_id: Some(f.secondary),
+                },
+                outcome: DeviceRecordedOutcome::Enrolled,
+                recorded_at: at(10),
+                resulting_primary_device_id: f.secondary,
+            },
+        );
+        assert_eq!(
+            rehydrate_record(&f, corrupt).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Đối chứng: đăng ký phụ, chuyển trực tiếp lên máy chính,
+        // đăng ký tiếp thật (generation 4, 3 mục, hiệu 1) dựng lại
+        // được.
+        let mut aggregate = with_secondary(&f);
+        promote_direct(&mut aggregate, f.secondary, at(20));
+        enroll_by(&mut aggregate, f.secondary, f.third, at(30));
+        assert_eq!(aggregate.generation(), 4);
+        assert_eq!(aggregate.devices().len(), 3);
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+
+        // Ca 4: thao tác cuối thu hồi máy chính non-genesis, hiệu 1
+        // < revoked 1 + min 1 (thiếu một trong hai thao tác: chuyển
+        // lên máy chính và thu hồi nó).
+        let corrupt = record(
+            f.secondary,
+            vec![
+                entry(f.primary, DeviceStatus::Active, T0, None),
+                entry(f.secondary, DeviceStatus::Revoked, at(5), Some(at(10))),
+                entry(f.third, DeviceStatus::Active, at(5), None),
+            ],
+            4,
+            DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Revoke {
+                    target_device_id: f.secondary,
+                    actor_device_id: Some(f.third),
+                    method: ReauthenticationMethod::VaultPassword,
+                    was_primary: true,
+                },
+                outcome: DeviceRecordedOutcome::Revoked,
+                recorded_at: at(10),
+                resulting_primary_device_id: f.secondary,
+            },
+        );
+        assert_eq!(
+            rehydrate_record(&f, corrupt).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Đối chứng: đăng ký hai phụ, chuyển trực tiếp, thu hồi máy
+        // chính non-genesis thật (generation 5, 3 mục, hiệu 2) dựng
+        // lại được.
+        let mut aggregate = with_secondary(&f);
+        enroll_by(&mut aggregate, f.primary, f.third, at(20));
+        promote_direct(&mut aggregate, f.secondary, at(30));
+        revoke_ok(&f, &mut aggregate, f.third, f.secondary, at(40));
+        assert_eq!(aggregate.generation(), 5);
+        assert_eq!(aggregate.devices().len(), 3);
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+
+        // Ca 5: thao tác cuối chuyển trực tiếp cộng một thiết bị
+        // khác đã thu hồi, hiệu 1 < revoked 1 + min 1.
+        let corrupt = record(
+            f.secondary,
+            vec![
+                entry(f.primary, DeviceStatus::Active, T0, None),
+                entry(f.secondary, DeviceStatus::Active, at(5), None),
+                entry(f.third, DeviceStatus::Revoked, at(5), Some(at(9))),
+            ],
+            4,
+            DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Promote {
+                    from_device_id: f.primary,
+                    to_device_id: f.secondary,
+                    path: PrimaryTransferPath::DirectTransfer,
+                    vault_snapshot_id: VaultSnapshotId::new(),
+                    actor_device_id: Some(f.primary),
+                    method: ReauthenticationMethod::VaultPassword,
+                },
+                outcome: DeviceRecordedOutcome::Promoted,
+                recorded_at: at(10),
+                resulting_primary_device_id: f.secondary,
+            },
+        );
+        assert_eq!(
+            rehydrate_record(&f, corrupt).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Đối chứng: đăng ký hai phụ, thu hồi một phụ, chuyển trực
+        // tiếp thật (generation 5, 3 mục, hiệu 2) dựng lại được —
+        // cũng khóa `min_promotes` không cộng 2 dù thao tác cuối là
+        // chuyển máy chính và máy chính mới non-genesis.
+        let mut aggregate = with_secondary(&f);
+        enroll_by(&mut aggregate, f.primary, f.third, at(20));
+        revoke_ok(&f, &mut aggregate, f.primary, f.third, at(30));
+        promote_direct(&mut aggregate, f.secondary, at(40));
+        assert_eq!(aggregate.generation(), 5);
+        assert_eq!(aggregate.devices().len(), 3);
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+
+        // Ca 6: thao tác cuối khôi phục sao lưu, nguồn đã thu hồi
+        // cộng một thiết bị khác đã thu hồi, hiệu 2 < revoked 2 +
+        // min 1.
+        let corrupt = record(
+            f.secondary,
+            vec![
+                entry(f.primary, DeviceStatus::Revoked, T0, Some(at(5))),
+                entry(f.secondary, DeviceStatus::Active, at(5), None),
+                entry(f.third, DeviceStatus::Revoked, at(5), Some(at(9))),
+            ],
+            5,
+            DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Promote {
+                    from_device_id: f.primary,
+                    to_device_id: f.secondary,
+                    path: PrimaryTransferPath::BackupRestore,
+                    vault_snapshot_id: VaultSnapshotId::new(),
+                    actor_device_id: None,
+                    method: ReauthenticationMethod::RecoveryKey,
+                },
+                outcome: DeviceRecordedOutcome::Promoted,
+                recorded_at: at(10),
+                resulting_primary_device_id: f.secondary,
+            },
+        );
+        assert_eq!(
+            rehydrate_record(&f, corrupt).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Đối chứng chuẩn: đăng ký phụ, thu hồi máy chính, khôi phục
+        // sao lưu thật (generation 4, 2 mục, hiệu 2) dựng lại được.
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    VaultSnapshotId::new(),
+                    at(30),
+                ),
+                policy(),
+                at(30),
+            )
+            .unwrap();
+        assert_eq!(aggregate.generation(), 4);
+        assert_eq!(aggregate.devices().len(), 2);
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+        // Đối chứng cùng hình dạng ca 6 với hiệu đủ: thêm một phụ bị
+        // thu hồi trước khôi phục sao lưu thật (generation 6, 3 mục,
+        // hiệu 3 = revoked 2 + min 1) dựng lại được.
+        let mut aggregate = with_secondary(&f);
+        enroll_by(&mut aggregate, f.primary, f.third, at(20));
+        revoke_ok(&f, &mut aggregate, f.primary, f.third, at(30));
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(40));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    VaultSnapshotId::new(),
+                    at(50),
+                ),
+                policy(),
+                at(50),
+            )
+            .unwrap();
+        assert_eq!(aggregate.generation(), 6);
+        assert_eq!(aggregate.devices().len(), 3);
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+    }
+
+    #[test]
+    fn poc_otp_passkey_have_no_enrollment_evidence_type() {
+        // PoC theo kiểu: tập bằng chứng đăng ký đóng đúng hai biến
+        // thể; thêm biến thể OTP/passkey sẽ vỡ match exhaustive này
+        // và doctest compile-fail ở doc module. Phiên chỉ-OTP là
+        // trust_state(None) = Untrusted (kiểm ở trust_state_five_states)
+        // và không có đường nào từ đó tới enroll_device.
+        fn method_name(evidence: &EnrollmentEvidence) -> &'static str {
+            match evidence {
+                EnrollmentEvidence::TrustedDeviceApproval(_) => "trusted_device_approval",
+                EnrollmentEvidence::RecoveryKey(_) => "recovery_key",
+            }
+        }
+        fn path_name(evidence: &PromotionEvidence) -> &'static str {
+            match evidence {
+                PromotionEvidence::DirectTransfer { .. } => "direct",
+                PromotionEvidence::BackupRestore { .. } => "backup",
+                PromotionEvidence::ExactRetry { .. } => "exact_retry",
+            }
+        }
+        let f = fx();
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            method_name(&approval(&f, operation, f.primary, f.secondary, at(10))),
+            "trusted_device_approval"
+        );
+        assert_eq!(
+            method_name(&recovery_enroll(&f, operation, f.secondary, at(10))),
+            "recovery_key"
+        );
+        assert_eq!(
+            path_name(&direct_promote(
+                &f,
+                operation,
+                f.secondary,
+                VaultSnapshotId::new(),
+                at(10)
+            )),
+            "direct"
+        );
+        // Khẳng định khóa khôi phục đăng ký và chuyển máy chính là
+        // hai kiểu riêng: không gán lẫn được, khóa bằng doctest
+        // compile-fail ở doc module, nên bằng chứng đăng ký không
+        // transplant sang chuyển máy chính.
+    }
+
+    #[test]
+    fn public_code_generic_and_debug_redacted() {
+        let f = fx();
+        let aggregate = with_secondary(&f);
+        for error in [
+            DeviceRegistryError::InvalidPolicy,
+            DeviceRegistryError::ClockRollback,
+            DeviceRegistryError::OperationConflict,
+            DeviceRegistryError::SnapshotMismatch,
+            DeviceRegistryError::AccountNotActive,
+            DeviceRegistryError::AccountStateUnknown,
+            DeviceRegistryError::RestrictionUnknown,
+            DeviceRegistryError::AccountRestricted,
+            DeviceRegistryError::CandidateAlreadyRegistered,
+            DeviceRegistryError::ApproverNotTrusted,
+            DeviceRegistryError::AssertionMismatch,
+            DeviceRegistryError::AssertionWindowTooLong,
+            DeviceRegistryError::AssertionOutsideValidityWindow,
+            DeviceRegistryError::GrantMismatch,
+            DeviceRegistryError::ObligationsMismatch,
+            DeviceRegistryError::GrantMethodNotAllowed,
+            DeviceRegistryError::GrantWindowTooLong,
+            DeviceRegistryError::GrantOutsideValidityWindow,
+            DeviceRegistryError::ReceiptMismatch,
+            DeviceRegistryError::ExactRetryNotAllowed,
+            DeviceRegistryError::ExactRetryRequired,
+            DeviceRegistryError::ActorNotTrusted,
+            DeviceRegistryError::SelfRevocationNotAllowed,
+            DeviceRegistryError::TargetUnknown,
+            DeviceRegistryError::TargetAlreadyRevoked,
+            DeviceRegistryError::DestinationUnknown,
+            DeviceRegistryError::DestinationRevoked,
+            DeviceRegistryError::DestinationIsPrimary,
+            DeviceRegistryError::PrimaryStillActive,
+            DeviceRegistryError::PrimaryNotActive,
+            DeviceRegistryError::Overflow,
+            DeviceRegistryError::InvalidRecord,
+        ] {
+            assert_eq!(error.public_code(), "device_registry.not_available");
+            assert_eq!(error.to_string(), "device registry not available");
+            assert_eq!(format!("{error:?}"), "DeviceRegistryError(..)");
+        }
+        let primary = f.primary.to_string();
+        let secondary = f.secondary.to_string();
+        for rendered in [
+            format!("{aggregate:?}"),
+            format!("{:?}", aggregate.to_record()),
+            format!("{:?}", snapshot(&f, &aggregate)),
+            format!("{:?}", aggregate.devices()[0]),
+            format!("{:?}", aggregate.last_operation().unwrap()),
+            format!(
+                "{:?}",
+                approval(&f, DeviceOperationId::new(), f.primary, f.secondary, at(20))
+            ),
+            format!(
+                "{:?}",
+                direct_promote(
+                    &f,
+                    DeviceOperationId::new(),
+                    f.secondary,
+                    VaultSnapshotId::new(),
+                    at(20)
+                )
+            ),
+        ] {
+            assert!(
+                !rendered.contains(&primary),
+                "leaked primary id: {rendered}"
+            );
+            assert!(
+                !rendered.contains(&secondary),
+                "leaked secondary id: {rendered}"
+            );
+        }
+    }
+}
