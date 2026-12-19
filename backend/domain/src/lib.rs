@@ -170,6 +170,44 @@
 //!   bundle preview/thumbnail, tệp 0 byte, chủ hủy hộ, audit/thông báo
 //!   thất bại, manifest/hash/provider) đóng fail-closed trong doc của
 //!   [`upload`].
+//! - **Xác thực lại thao tác nhạy cảm §4.4**
+//!   ([`sensitive_action::authorize_sensitive_action`], FR-02b,
+//!   AC-46/47/51): server suy ngữ cảnh/độ tin cậy/hạn chế/bằng chứng/
+//!   `now` từ CSDL/server trong cùng giao dịch với hiệu ứng, không từ
+//!   request hay đồng hồ máy khách; phiên chỉ-OTP không bao giờ ánh xạ
+//!   thành thiết bị tin cậy/máy chính. Chỉ mint
+//!   [`sensitive_action::VerifiedReauthentication`] sau khi server xác
+//!   minh khẳng định thiết bị/khóa khôi phục (cơ chế G2), `observed_at`
+//!   là giờ server xác minh, không bí mật chạm server/domain/log. Tiêu
+//!   hao [`ids::SensitiveOperationId`] nguyên tử vĩnh viễn chống A-B-A
+//!   cùng giao dịch/CAS với hiệu ứng + audit + outbox; thử lại đúng
+//!   thao tác/đích/tham số chỉ sau kiểm quyền hiện tại + bằng chứng
+//!   tươi, khác yếu tố là xung đột; bị cổng từ chối không tiêu hao định
+//!   danh thao tác nhưng bằng chứng/grant đã trình không dùng cho đích
+//!   khác. Cả cổng quyền đích lẫn cổng này đều bắt buộc, lỗi generic
+//!   duy nhất tránh oracle IDOR; cảnh báo AC-51 và rate-limit thuộc
+//!   tầng gọi. Grant đổi email không tự đổi email: tầng gọi không áp
+//!   hiệu ứng đổi email trước khi hoàn tất nghĩa vụ OTP của grant (cả
+//!   hai email khi còn email cũ; email mới khi mất email cũ), và ở
+//!   biến thể mất email cũ còn phải qua hết chờ an toàn mà không bị
+//!   hủy — OTP/chờ chưa xong hoặc bị hủy thì email cũ giữ nguyên hiệu
+//!   lực. Trần cửa sổ xác thực lại do tầng cấu hình truyền phải có
+//!   chặn trên khi Smith chốt số; trần cực lớn là cấu hình sai mở cửa
+//!   sổ phát lại (xem
+//!   [`sensitive_action::SensitiveActionPolicy`]).
+//!   [`lifecycle::SensitiveOperationEvidence`]/
+//!   [`item_deletion::ItemSensitiveEvidence`] chỉ là biên nhận gắn kết
+//!   mint bằng tiêu hao grant, tự thân không chứng minh mức xác thực
+//!   lại; trường `pub` của chúng là rủi ro tồn dư — cấm dựng trực tiếp,
+//!   thu hẹp visibility là refactor riêng. Điểm chờ Smith đóng
+//!   fail-closed trong doc của [`sensitive_action`] (thiết bị phụ được
+//!   làm thao tác nào trong 9 thao tác máy-chính hiện tại khi §4.4 chỉ
+//!   đòi thiết bị tin cậy, căng thẳng AC-47 câu chung chặn thao tác
+//!   nhạy cảm trong chờ an toàn vs danh sách hẹp FR-02b — hiện theo
+//!   FR-02b, batch, hạng mục cấu hình cần máy chính, thu hồi chính
+//!   thiết bị đang dùng, chênh lệch thêm thiết bị/xuất két giữa
+//!   security-rules §5.3 và §4.4, mặt OTP mức thấp, thời lượng chờ đổi
+//!   email, giá trị cửa sổ xác thực lại).
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -187,6 +225,7 @@ pub mod lease;
 pub mod lifecycle;
 pub mod permission;
 pub mod quota;
+pub mod sensitive_action;
 pub mod space;
 pub mod status;
 pub mod upload;

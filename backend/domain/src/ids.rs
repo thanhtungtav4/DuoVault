@@ -127,6 +127,18 @@ id_types!(
     /// phải token cloud, khóa đối tượng hay đường dẫn, và tự nó không cấp
     /// quyền gì.
     StorageConnectionId,
+    /// Khóa idempotency của một thao tác nhạy cảm §4.4 (xem
+    /// [`crate::sensitive_action`]): một định danh cho đúng một thao tác
+    /// trên đúng một đích; tầng gọi tiêu hao nguyên tử và khử trùng lặp
+    /// vĩnh viễn (A-B-A) cùng giao dịch/CAS với hiệu ứng + audit +
+    /// outbox. Không phải bí mật và tự nó không cấp quyền gì.
+    SensitiveOperationId,
+    /// Một kết nối cloud của tài khoản mà thao tác ngắt kết nối §4.4
+    /// nhắm tới (xem [`crate::sensitive_action`]). Định danh bản ghi kết
+    /// nối phía server, không phải token cloud hay khóa đối tượng, không
+    /// thay thế [`StorageConnectionId`] của đích upload, và tự nó không
+    /// cấp quyền gì.
+    CloudConnectionId,
 );
 
 #[cfg(test)]
@@ -173,7 +185,9 @@ mod tests {
             ItemOperationId,
             UploadId,
             UploadOperationId,
-            StorageConnectionId
+            StorageConnectionId,
+            SensitiveOperationId,
+            CloudConnectionId
         );
     }
 
@@ -194,7 +208,9 @@ mod tests {
             ItemOperationId,
             UploadId,
             UploadOperationId,
-            StorageConnectionId
+            StorageConnectionId,
+            SensitiveOperationId,
+            CloudConnectionId
         );
     }
 

@@ -263,9 +263,20 @@ pub enum ItemSensitiveKind {
     RestoreItem,
 }
 
-/// Bằng chứng xác thực lại, gắn chặt chủ thể/thiết bị/space/tệp/thao
-/// tác/loại, chỉ hiệu lực trong cửa sổ `observed_at <= now <
+/// Biên nhận gắn kết xác thực lại, gắn chặt chủ thể/thiết bị/space/tệp/
+/// thao tác/loại, chỉ hiệu lực trong cửa sổ `observed_at <= now <
 /// valid_until` (TTL chính xác chờ Smith; domain không tự nới cửa sổ).
+///
+/// Nguồn sự thật về yêu cầu bảo đảm §4.4 (thiết bị tin cậy/máy chính,
+/// phương thức xác thực lại, cửa sổ tươi) là cổng
+/// [`crate::sensitive_action`]; kiểu này chỉ là **biên nhận gắn kết**
+/// được mint bằng cách tiêu hao grant của cổng đó
+/// ([`crate::sensitive_action::SensitiveActionGrant::into_item_evidence`])
+/// cho thao tác xóa tệp chồng lấp. Tự thân biên nhận **không** chứng
+/// minh mức xác thực lại, phương thức hay độ tin cậy thiết bị nào. Rủi
+/// ro tồn dư đã ghi: các trường còn `pub` nên tầng gọi vẫn dựng trực
+/// tiếp được; bất biến tầng gọi trong [`crate`] cấm điều đó, và thu hẹp
+/// visibility là refactor riêng, không đổi hành vi module này.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ItemSensitiveEvidence {
     pub actor: AccountId,
