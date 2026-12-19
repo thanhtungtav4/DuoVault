@@ -10,5 +10,10 @@ publish.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 
+# Chỉ cho doctest compile-fail khẳng định aggregate/bản ghi/khẳng định
+# không Serialize; domain runtime không phụ thuộc serde (ADR-0003).
+[dev-dependencies]
+serde.workspace = true
+
 [lints]
 workspace = true

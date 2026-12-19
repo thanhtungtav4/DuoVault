@@ -182,8 +182,9 @@
 //!   hao [`ids::SensitiveOperationId`] lần đầu nguyên tử vĩnh viễn
 //!   chống A-B-A theo khóa `(account_id, operation UUID)` cùng giao
 //!   dịch/CAS với hiệu ứng + audit + outbox; cùng một tài khoản, một
-//!   UUID không tái dùng giữa định danh nhạy cảm/thiết bị/đổi email
-//!   cho thao tác khác. Hai ngoại lệ tiêu hao, cả hai chỉ cho thử
+//!   UUID không tái dùng giữa định danh nhạy cảm/thiết bị/đổi
+//!   email/tư cách thành viên cho thao tác khác. Ba ngoại lệ tiêu
+//!   hao, cả ba chỉ cho thử
 //!   lại exact còn là thao tác cuối + fingerprint mọi trục trình
 //!   grant tươi cùng UUID nhận kết cục đã ghi không tiêu hao lại/
 //!   không sổ-hit xung đột/không hiệu ứng/không sửa sổ: (1) đổi
@@ -194,13 +195,16 @@
 //!   thường vì đã `Idle`/`None` — nhận `AlreadyPending`/
 //!   `AlreadyApplied`; (2) thu hồi thiết bị FR-02 còn là thao tác
 //!   cuối của sổ thiết bị, grant `RevokeDevice` tươi, nhận
-//!   `AlreadyApplied`. Thử lại chuyển máy chính trực tiếp không
-//!   trình grant nên không phải ngoại lệ; đăng ký thiết bị và
-//!   chuyển máy chính từ bản sao lưu không dùng
+//!   `AlreadyApplied`; (3) thu hồi thành viên FR-06 còn là thao tác
+//!   cuối của aggregate tư cách thành viên, grant `RevokeMember`
+//!   tươi, nhận `AlreadyApplied` không xoay epoch lần hai. Thử lại
+//!   chuyển máy chính trực tiếp không trình grant nên không phải
+//!   ngoại lệ; đăng ký thiết bị, chuyển máy chính từ bản sao lưu,
+//!   hoàn tất tham gia, tự rời và rời hệ thống không dùng
 //!   `SensitiveOperationId`. Khác trục là xung đột, A-B-A bị sổ chặn
 //!   trước khi mint. Đường thường vẫn chặn mọi `ChangeEmail` khi đang
 //!   chờ kể cả thử lại exact, không cờ caller nào miễn hạn chế. Thử
-//!   lại đúng thao tác/đích/tham số ngoài hai ngoại lệ trên chỉ sau
+//!   lại đúng thao tác/đích/tham số ngoài ba ngoại lệ trên chỉ sau
 //!   kiểm quyền hiện tại + bằng chứng tươi; bị từ chối không tiêu
 //!   hao định danh/không đổi sổ nhưng bằng chứng/grant đã trình bị
 //!   cháy không
@@ -218,7 +222,10 @@
 //!   [`sensitive_action::SensitiveActionPolicy`]); grant thu hồi/
 //!   chuyển két còn bị sổ thiết bị kiểm lại cửa sổ theo trần
 //!   [`device_registry::DeviceRegistryPolicy`] nên hai trần phối
-//!   hợp ở tầng cấu hình, trần hiệu dụng cho grant là trần nhỏ hơn.
+//!   hợp ở tầng cấu hình, trần hiệu dụng cho grant là trần nhỏ hơn;
+//!   grant thu hồi thành viên còn bị aggregate tư cách thành viên
+//!   kiểm lại cửa sổ theo trần [`membership::MembershipPolicy`] với
+//!   cùng nguyên tắc trần nhỏ hơn.
 //!   [`lifecycle::SensitiveOperationEvidence`]/
 //!   [`item_deletion::ItemSensitiveEvidence`] chỉ là biên nhận gắn kết
 //!   mint bằng tiêu hao grant, tự thân không chứng minh mức xác thực
@@ -253,7 +260,7 @@
 //!   viễn (A-B-A) theo khóa `(account_id, operation UUID)` và tiêu
 //!   hao `SensitiveOperationId` lần đầu nguyên tử cùng giao dịch đó,
 //!   với ngoại lệ tiêu hao đổi email cho thử lại exact còn là thao
-//!   tác cuối như bullet §4.4 trên (một trong hai ngoại lệ; khởi tạo
+//!   tác cuối như bullet §4.4 trên (một trong ba ngoại lệ; khởi tạo
 //!   grant cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
 //!   `false`; lệch cờ `GrantMismatch`). Khả dụng đích suy theo vai giữ
 //!   đích (trống hoặc chính mình giữ đúng vai là `Available`, cấm ánh
@@ -368,9 +375,10 @@
 //!   `AlreadyApplied` không hiệu ứng/`generation`, chỉ sau ảnh chụp
 //!   kèm bằng chứng tươi; tầng gọi khử trùng lặp vĩnh viễn (A-B-A)
 //!   theo khóa `(account_id, operation UUID)`, cùng một tài khoản
-//!   một UUID không tái dùng giữa định danh thiết bị/đổi email/nhạy
-//!   cảm cho thao tác khác, tiêu hao `SensitiveOperationId` lần đầu
-//!   nguyên tử cùng giao dịch/CAS/audit/outbox với ngoại lệ tiêu
+//!   một UUID không tái dùng giữa định danh thiết bị/đổi email/tư
+//!   cách thành viên/nhạy cảm cho thao tác khác, tiêu hao
+//!   `SensitiveOperationId` lần đầu nguyên tử cùng giao
+//!   dịch/CAS/audit/outbox với ngoại lệ tiêu
 //!   hao thứ hai cho thử lại thu hồi exact còn là thao tác cuối
 //!   trình grant tươi cùng UUID (không tiêu hao lại/không hiệu
 //!   ứng); thử lại chuyển máy chính trực tiếp không trình grant,
@@ -405,6 +413,67 @@
 //!   bị/TTL đăng ký chờ/người nhận thông báo AC-28/cấp khóa thất
 //!   bại/đóng tài khoản, `VaultSnapshotId`/manifest/ack wipe G2,
 //!   hai trần cửa sổ).
+//! - **Tư cách thành viên duy nhất FR-05/FR-06**
+//!   ([`membership::SpaceMembership`]): genesis rỗng nguyên tử cùng
+//!   space/vòng đời/ô lời mời/cấu hình; aggregate không lưu chủ/pha/
+//!   epoch/`policy_version` (vòng đời sở hữu, đối chiếu ảnh chụp mỗi
+//!   thao tác neo hàng rào kỳ vọng + chủ liên tục của thao tác cuối,
+//!   lệch `SnapshotMismatch`), không khóa/mã watermark
+//!   thật/nội dung. Hoàn tất tham gia chỉ sau lời mời tiêu hao
+//!   `Pending` đúng ứng viên/lần thử, chủ thiết bị chính, pha `Open`
+//!   không khóa/vượt hạn mức/hết hạn/xóa nguồn chờ (đúng quan sát
+//!   tham gia vòng đời), ứng viên khác chủ/`Active`, điều kiện tham
+//!   gia xét lại đếm trong giao dịch, khẳng định cấp khóa gắn exact
+//!   space/chủ/thiết bị/ứng viên/lời mời/lần thử/epoch/
+//!   `policy_version`/thao tác trong cửa sổ trần chính sách truyền
+//!   tường minh (không `Default`/hằng số, không TTL chờ xác nhận tự
+//!   đặt; lời mời không tạo ở tương lai, khẳng định không quan sát
+//!   trước mốc tạo lời mời, lần rời `SpaceDeleted` đóng mọi ứng viên
+//!   và `MemberAccountClosed` đóng chính tài khoản đã đóng); đầy hạn
+//!   mức từ chối không đổi trạng thái. Thu hồi chỉ qua
+//!   grant §4.4 `RevokeMember` exact đích suy từ grant + ủy quyền
+//!   vòng đời `RevokeOrConfigure`, tệp giữ lại; tự rời giữ tệp thiết
+//!   bị phụ được, rút tệp chỉ `Active` + máy chính không phụ thuộc
+//!   `can_delete_own_items`, thiếu điều kiện từ chối toàn bộ không
+//!   tự đổi giữ tệp, không grant §4.4; rời hệ thống nguyên nhân đóng
+//!   đối chiếu pha tiền chuyển (khôi phục sau xóa người yêu cầu không
+//!   phải chủ/space sắp `Deleted` chấp nhận tài khoản
+//!   `Active`|`Inactive` + thiết bị hoạt động|đã thu hồi, commit giữ
+//!   `Active` + máy chính, đóng tài khoản thành viên là đường nội bộ
+//!   tin cậy suy từ CSDL, cấm endpoint người dùng, mang lựa chọn
+//!   giữ tệp hậu đóng hoặc rút tệp tiền rời `Active` + máy chính +
+//!   ủy quyền vòng đời). Hiệu ứng đóng thứ tự cố định không trùng
+//!   audit/thông báo/epoch vòng đời; ghi CAS `generation` tư cách
+//!   thành viên + vòng đời + lời mời + cấu hình (`member_joined_at`
+//!   đồng bộ cùng giao dịch: tham gia `Some(joined_at)`, mọi rời
+//!   `None`, suy từ thành viên hiện tại) + sổ suất tham gia +
+//!   audit/outbox chốt
+//!   người nhận tại sự kiện một giao dịch, quan sát/chuyển vòng đời
+//!   nguyên nhân lỗi hoặc hàng rào kết quả lệch kỳ vọng fingerprint
+//!   (tham gia epoch nguyên/`policy_version` +1, rời epoch +1/
+//!   `policy_version` +1) hủy toàn giao dịch; rút tệp liệt kê tệp
+//!   `Present` của mình qua xóa tệp `WithdrawOnLeave` tiền rời/tiền
+//!   đóng tài khoản cùng giao dịch, một lỗi hủy cả rời/đóng tài
+//!   khoản. Thử lại exact thao tác cuối nhận
+//!   `AlreadyApplied` không hiệu ứng chỉ sau ảnh chụp hiện tại +
+//!   bằng chứng/grant tươi (tham gia/thu hồi) hoặc tài khoản/thiết
+//!   bị còn hợp lệ (rời/rời hệ thống), khác trục xung đột, tầng gọi
+//!   khử trùng lặp vĩnh viễn A-B-A `(account_id, UUID)` (rời hệ
+//!   thống `(space_id, UUID)`), tiêu hao `SensitiveOperationId` thu
+//!   hồi lần đầu nguyên tử với ngoại lệ thứ ba cho thử lại exact
+//!   grant tươi cùng UUID. Bí danh watermark mờ CSPRNG duy nhất toàn
+//!   lịch sử, không tái dùng sau rời (domain chặn dùng lại bí
+//!   danh/lời mời/lần thử của lần rời gần nhất vô điều kiện, kể cả
+//!   người khác); sinh/hiển thị watermark
+//!   FR-10/G2, khóa/QR G2, vé/lease B-S2, quota/giá O12 ngoài phạm
+//!   vi. Aggregate/bản ghi/khẳng định không `Clone`/cache, dựng lại
+//!   đối chiếu hàng rào kỳ vọng độc lập (sàn `generation` chỉ chứng
+//!   minh số lần ghi tối thiểu), `Debug` che, ra ngoài chỉ
+//!   `public_code` generic, rate-limit endpoint tham gia/thu hồi/rời.
+//!   Điểm chờ Smith đóng fail-closed trong doc của [`membership`]
+//!   (TTL chờ xác nhận, trần cửa sổ, thiết bị phụ thu hồi, đóng tài
+//!   khoản rút tệp khi chỉ có thiết bị phụ/không máy chính, ghi nhận
+//!   rời sau `Deleted`, người nhận thông báo, độ trễ B-S2).
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -422,6 +491,7 @@ pub mod invite;
 pub mod item_deletion;
 pub mod lease;
 pub mod lifecycle;
+pub mod membership;
 pub mod permission;
 pub mod quota;
 pub mod sensitive_action;

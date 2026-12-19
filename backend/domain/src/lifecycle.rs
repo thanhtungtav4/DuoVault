@@ -56,6 +56,32 @@
 //!   `Debug` của aggregate/bản ghi/ảnh chụp/bằng chứng/hiệu ứng/lỗi bị
 //!   che toàn bộ; ra ngoài chỉ có `public_code` generic duy nhất
 //!   (`"space.lifecycle_not_available"`).
+//! - Tư cách thành viên ([`crate::membership::SpaceMembership`]) là
+//!   aggregate riêng không lưu chủ: chủ/epoch/`policy_version` lấy từ
+//!   aggregate này + ảnh chụp tại mỗi thao tác, lệch là
+//!   `SnapshotMismatch` phía tư cách thành viên. Hoàn tất tham gia/thu
+//!   hồi/tự rời phát hiệu ứng áp dụng
+//!   [`SpaceLifecycle::observe_member_joined`]/
+//!   [`SpaceLifecycle::observe_member_departure`] để tầng gọi gọi
+//!   **cùng giao dịch**, sau khi đã rút tệp khi rời (nếu chọn) trên
+//!   vòng đời tiền rời, và kiểm hàng rào kết quả đúng kỳ vọng đã ghi
+//!   trong fingerprint tư cách thành viên (tham gia: epoch nguyên,
+//!   `policy_version` +1; rời/thu hồi: epoch +1, `policy_version` +1);
+//!   quan sát vòng đời lỗi hoặc hàng rào lệch hủy toàn giao dịch,
+//!   không ghi bản ghi tư cách thành viên. Rời hệ thống (khôi phục
+//!   sau xóa khi người yêu cầu không phải chủ, commit chuyển chủ,
+//!   đóng tài khoản thành viên, space sắp `Deleted`) không phát hiệu
+//!   ứng vòng đời riêng để tránh trùng audit/thông báo/epoch của
+//!   chuyển vòng đời nguyên nhân: tầng gọi thực thi đúng chuyển
+//!   nguyên nhân đó cùng giao dịch (đóng tài khoản thành viên và
+//!   space sắp `Deleted` đi qua `observe_member_departure` trước khi
+//!   xác nhận xóa provider) và hủy toàn giao dịch nếu chuyển nguyên
+//!   nhân lỗi; tầng gọi đồng bộ `member_joined_at` của cấu hình
+//!   cùng giao dịch đó (tham gia `Some(joined_at)`, mọi rời `None`).
+//!   Audit/thông báo/epoch của tham gia/rời chỉ phát một
+//!   lần từ vòng đời; hiệu ứng tư cách thành viên chỉ mang nghĩa vụ
+//!   còn lại (ghi kết cục lời mời, suất tham gia, bí danh watermark
+//!   mờ, vô hiệu gắn kết khóa thành viên, rút tệp).
 //!
 //! # Điểm chưa chốt, đóng fail-closed chờ Smith
 //!

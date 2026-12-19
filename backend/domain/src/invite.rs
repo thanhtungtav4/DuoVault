@@ -11,10 +11,20 @@
 //!
 //! Module này cố ý không chứa khóa hay vật liệu mật mã nào: lời mời không
 //! chứa khóa plaintext và chỉ có link thì không giải mã được (FR-05). Việc
-//! đối chiếu mã/QR, chủ xác nhận tài khoản/khóa và cấp khóa space là các bước
-//! sau khi tiêu hao lời mời, thuộc tầng nghiệp vụ/mật mã (G2), không ở đây.
-//! Nếu xác minh khóa thất bại hoặc chủ từ chối, lời mời đã tiêu hao không
-//! sống lại: chủ tạo lời mời mới (FR-05).
+//! đối chiếu mã/QR và cấp khóa space thật thuộc tầng mật mã (G2), không ở
+//! đây; bước chủ xác nhận ứng viên/khóa để hoàn tất tham gia thuộc
+//! aggregate [`crate::membership`]
+//! ([`crate::membership::SpaceMembership::complete_join`]): chỉ nhận lời
+//! mời đã tiêu hao đang `Pending` đúng ứng viên/lần thử, kèm khẳng định
+//! cấp khóa đã xác minh phía server gắn exact lời mời/lần thử, và phát
+//! hiệu ứng ghi kết cục `Accepted` cho tầng gọi thực thi cùng giao dịch
+//! (ghi qua [`Invite::record_join_outcome`] với người ghi là chủ; lỗi ở
+//! bất kỳ bước nào hủy toàn giao dịch). Domain **không** tự đặt TTL cho
+//! trạng thái chờ xác nhận sau tiêu hao: thời lượng chờ tối đa chưa chốt
+//! (chờ Smith), độ tươi của lần hoàn tất bị chặn bởi cửa sổ khẳng định
+//! cấp khóa và xác nhận của chủ trên thiết bị chính, không bởi một hằng
+//! số bịa trong domain. Nếu xác minh khóa thất bại hoặc chủ từ chối, lời
+//! mời đã tiêu hao không sống lại: chủ tạo lời mời mới (FR-05).
 //!
 //! Bất biến phía tầng gọi (domain thuần không tự thực thi được):
 //!

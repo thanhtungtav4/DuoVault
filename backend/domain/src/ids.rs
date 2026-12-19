@@ -33,6 +33,16 @@
 //! use duovault_domain::ids::VaultSnapshotId;
 //! let _id = VaultSnapshotId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::MembershipOperationId;
+//! let _id = MembershipOperationId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::WatermarkAliasId;
+//! let _id = WatermarkAliasId::default();
+//! ```
 
 use std::fmt;
 
@@ -158,20 +168,25 @@ id_types!(
     /// trùng lặp vĩnh viễn (A-B-A) theo khóa `(account_id, operation
     /// UUID)` cùng giao dịch/CAS với hiệu ứng + audit + outbox. Cùng
     /// một tài khoản, một UUID không tái dùng giữa định danh này,
-    /// [`DeviceOperationId`] và [`EmailChangeOperationId`] cho thao
-    /// tác khác (cặp UUID trùng nhau có chủ đích của cùng một thao
-    /// tác là một mục sổ duy nhất). Hai ngoại lệ tiêu hao, cả hai chỉ
-    /// cho thử lại exact còn là thao tác cuối + fingerprint mọi trục
-    /// exact trình grant tươi cùng UUID, nhận kết cục đã ghi không
-    /// tiêu hao lại/không sổ-hit xung đột/không hiệu ứng/không sửa
-    /// sổ: (1) đổi email (khởi tạo đang chờ đúng `change_id`, khởi
-    /// tạo qua đường thử lại riêng, áp dụng qua đường thường, nhận
+    /// [`DeviceOperationId`], [`EmailChangeOperationId`] và
+    /// [`MembershipOperationId`] cho thao tác khác (cặp UUID trùng
+    /// nhau có chủ đích của cùng một thao tác là một mục sổ duy
+    /// nhất). Ba ngoại lệ tiêu hao, cả ba chỉ cho thử lại exact còn
+    /// là thao tác cuối + fingerprint mọi trục exact trình grant
+    /// tươi cùng UUID, nhận kết cục đã ghi không tiêu hao lại/không
+    /// sổ-hit xung đột/không hiệu ứng/không sửa sổ: (1) đổi email
+    /// (khởi tạo đang chờ đúng `change_id`, khởi tạo qua đường thử
+    /// lại riêng, áp dụng qua đường thường, nhận
     /// `AlreadyPending`/`AlreadyApplied`); (2) thu hồi thiết bị
     /// FR-02 còn là thao tác cuối của sổ thiết bị, grant
-    /// `RevokeDevice` tươi, nhận `AlreadyApplied`. Thử lại chuyển
+    /// `RevokeDevice` tươi, nhận `AlreadyApplied`; (3) thu hồi
+    /// thành viên FR-06 còn là thao tác cuối của aggregate tư cách
+    /// thành viên ([`crate::membership`]), grant `RevokeMember`
+    /// tươi cùng UUID, nhận `AlreadyApplied`. Thử lại chuyển
     /// máy chính trực tiếp không trình grant nên không phải ngoại
-    /// lệ; đăng ký thiết bị và chuyển máy chính từ bản sao lưu
-    /// không dùng định danh này. Khác trục là xung đột, A-B-A bị sổ
+    /// lệ; đăng ký thiết bị, chuyển máy chính từ bản sao lưu, hoàn
+    /// tất tham gia, tự rời và rời hệ thống không dùng định danh
+    /// này. Khác trục là xung đột, A-B-A bị sổ
     /// chặn trước khi mint, bị từ chối không tiêu hao nhưng bằng
     /// chứng đã trình bị cháy và thử lại tươi cùng UUID được. Không
     /// phải bí mật và tự nó không cấp quyền gì.
@@ -211,8 +226,11 @@ id_types!(
     /// viễn (A-B-A) theo khóa `(account_id, operation UUID)` và tiêu
     /// hao lần đầu nguyên tử cùng giao dịch với hiệu ứng, với ngoại
     /// lệ tiêu hao đổi email cho thử lại exact còn là thao tác cuối
-    /// như [`SensitiveOperationId`] (một trong hai ngoại lệ, bản đầy
-    /// đủ ở đó). UUID của nó
+    /// như [`SensitiveOperationId`] (một trong ba ngoại lệ, bản đầy
+    /// đủ ở đó); cùng một tài khoản một UUID không tái dùng giữa
+    /// định danh này, [`SensitiveOperationId`],
+    /// [`DeviceOperationId`] và [`MembershipOperationId`] cho thao
+    /// tác khác. UUID của nó
     /// phải trùng UUID của [`SensitiveOperationId`] trên grant §4.4
     /// của thao tác khởi tạo/áp dụng tương ứng (thử lại khởi tạo grant
     /// cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
@@ -225,13 +243,15 @@ id_types!(
     /// khác fingerprint là xung đột; tầng gọi khử trùng lặp vĩnh viễn
     /// (A-B-A) theo khóa `(account_id, operation UUID)`, và cùng một
     /// tài khoản một UUID không tái dùng giữa định danh này,
-    /// [`EmailChangeOperationId`] và [`SensitiveOperationId`] cho
-    /// thao tác khác. Với thu hồi và chuyển máy chính trực tiếp,
+    /// [`EmailChangeOperationId`], [`MembershipOperationId`] và
+    /// [`SensitiveOperationId`] cho thao tác khác. Với thu hồi và
+    /// chuyển máy chính trực tiếp,
     /// UUID của nó phải trùng UUID của [`SensitiveOperationId`] trên
     /// grant §4.4 tương ứng (cùng một thao tác, một mục sổ) và tầng
     /// gọi tiêu hao định danh nhạy cảm lần đầu nguyên tử cùng giao
-    /// dịch/CAS/audit/outbox; ngoại lệ tiêu hao phía sổ thiết bị là
-    /// thử lại thu hồi exact còn là thao tác cuối trình grant tươi
+    /// dịch/CAS/audit/outbox; ngoại lệ tiêu hao phía sổ thiết bị
+    /// (thứ hai trong ba ngoại lệ) là thử lại thu hồi exact còn là
+    /// thao tác cuối trình grant tươi
     /// cùng UUID nhận `AlreadyApplied` không tiêu hao lại/không hiệu
     /// ứng. Thử lại chuyển máy chính trực tiếp chỉ trình biên nhận
     /// nhận két tươi, không grant; đăng ký và chuyển máy chính từ
@@ -248,6 +268,39 @@ id_types!(
     /// không giữ manifest, khóa hay nội dung két. Không phải bí mật
     /// và tự nó không cấp quyền gì.
     VaultSnapshotId,
+    /// Khóa idempotency của một thao tác tư cách thành viên space
+    /// FR-05/FR-06 (hoàn tất tham gia/thu hồi/tự rời/rời hệ thống,
+    /// xem [`crate::membership`]): thử lại ngay sau thao tác cuối
+    /// với cùng định danh + fingerprint mọi trục nhận lại kết cục
+    /// đã ghi, khác fingerprint là xung đột; tầng gọi khử trùng lặp
+    /// định danh vĩnh viễn (A-B-A) theo khóa `(account_id,
+    /// operation UUID)` cho thao tác có chủ thể và `(space_id,
+    /// operation UUID)` cho rời hệ thống, và cùng một tài khoản một
+    /// UUID không tái dùng giữa định danh này,
+    /// [`SensitiveOperationId`], [`DeviceOperationId`] và
+    /// [`EmailChangeOperationId`] cho thao tác khác. Với thu hồi
+    /// thành viên, UUID của nó phải trùng UUID của
+    /// [`SensitiveOperationId`] trên grant §4.4 `RevokeMember`
+    /// tương ứng (cùng một thao tác, một mục sổ) và tầng gọi tiêu
+    /// hao định danh nhạy cảm lần đầu nguyên tử cùng giao
+    /// dịch/CAS/audit/outbox; ngoại lệ tiêu hao thứ ba là thử lại
+    /// thu hồi exact còn là thao tác cuối trình grant tươi cùng
+    /// UUID nhận `AlreadyApplied` không tiêu hao lại/không hiệu
+    /// ứng. Hoàn tất tham gia, tự rời và rời hệ thống không dùng
+    /// [`SensitiveOperationId`] (UUID của chúng vẫn chiếm khóa khử
+    /// trùng lặp). Bị từ chối không tiêu hao nhưng bằng chứng/grant
+    /// đã trình bị cháy. Không phải bí mật và tự nó không cấp quyền
+    /// gì.
+    MembershipOperationId,
+    /// Bí danh watermark mờ của một lần thành viên tham gia space
+    /// (FR-05/FR-10, xem [`crate::membership`]): định danh bản ghi
+    /// phía server do tầng gọi sinh bằng CSPRNG, duy nhất toàn lịch
+    /// sử space và không tái dùng sau khi thành viên rời/bị thu
+    /// hồi. Đây **không** phải mã watermark hiển thị, khóa hay vật
+    /// liệu mật mã nào: sinh/hiển thị watermark thuộc FR-10/G2,
+    /// domain chỉ giữ bí danh mờ để gán/thu hồi đúng một lần. Tự nó
+    /// không cấp quyền gì.
+    WatermarkAliasId,
 );
 
 #[cfg(test)]
@@ -303,7 +356,9 @@ mod tests {
             EmailChangeId,
             EmailChangeOperationId,
             DeviceOperationId,
-            VaultSnapshotId
+            VaultSnapshotId,
+            MembershipOperationId,
+            WatermarkAliasId
         );
     }
 
