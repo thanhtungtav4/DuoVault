@@ -111,7 +111,9 @@
 //!   quota/chính sách nào khác giữ khóa, còn lý do khác thì giữ
 //!   nguyên khóa. Ngắt kết nối tiêu hao grant §4.4
 //!   `DisconnectCloud` lần đầu nguyên tử cùng giao dịch khóa space,
-//!   với ngoại lệ tiêu hao thứ tư cho thử lại ngắt exact còn là thao
+//!   với ngoại lệ tiêu hao thứ tư (trong năm ngoại lệ; thứ năm là
+//!   tắt sao lưu két FR-13 [`crate::vault_backup`]) cho thử lại ngắt
+//!   exact còn là thao
 //!   tác cuối của aggregate kết nối cloud trình grant tươi cùng UUID
 //!   nhận `AlreadyApplied` không tiêu hao lại/không khóa lại (bản đầy
 //!   đủ ở [`crate::sensitive_action`]). Đóng tài khoản không chuyển

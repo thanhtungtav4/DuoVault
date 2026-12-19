@@ -128,9 +128,10 @@
 //! không còn là thao tác cuối thì domain không nhận ra: tầng gọi khử
 //! trùng lặp vĩnh viễn (A-B-A).
 //!
-//! **Ngoại lệ tiêu hao phía đổi email** (một trong bốn ngoại lệ;
-//! ba ngoại lệ còn lại là thử lại thu hồi thiết bị, thử lại thu hồi
-//! thành viên và thử lại ngắt kết nối cloud, bản đầy đủ ở
+//! **Ngoại lệ tiêu hao phía đổi email** (một trong năm ngoại lệ;
+//! bốn ngoại lệ còn lại là thử lại thu hồi thiết bị, thử lại thu hồi
+//! thành viên, thử lại ngắt kết nối cloud và thử lại tắt sao lưu
+//! két, bản đầy đủ ở
 //! [`crate::sensitive_action`]): lần đầu
 //! [`crate::ids::SensitiveOperationId`]/[`EmailChangeOperationId`]
 //! tiêu hao nguyên tử và vĩnh viễn cùng hiệu ứng. Chỉ thử lại exact
@@ -206,7 +207,8 @@
 //!   grant trùng [`EmailChangeOperationId`], tiêu hao lần đầu
 //!   [`crate::ids::SensitiveOperationId`] nguyên tử vĩnh viễn cùng
 //!   giao dịch đó, với ngoại lệ tiêu hao phía đổi email — một trong
-//!   bốn ngoại lệ (gồm ngắt kết nối cloud), bản đầy đủ ở
+//!   năm ngoại lệ (gồm ngắt kết nối cloud và tắt sao lưu két), bản
+//!   đầy đủ ở
 //!   [`crate::sensitive_action`] — cho
 //!   thử lại exact còn là thao tác cuối (xem mục Thử lại ở trên). Bị
 //!   từ chối không tiêu hao định danh thao tác và không đổi sổ/bản ghi nhưng

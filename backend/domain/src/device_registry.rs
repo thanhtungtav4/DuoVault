@@ -150,8 +150,9 @@
 //! bằng chứng. Với thu hồi/chuyển trực tiếp, tầng gọi tiêu hao
 //! [`SensitiveOperationId`] lần đầu nguyên tử cùng giao dịch/CAS với
 //! bản ghi + audit + outbox hiệu ứng. Ngoại lệ tiêu hao thứ hai
-//! (ngoài ngoại lệ đổi email, ngoại lệ thứ ba thu hồi thành viên
-//! và ngoại lệ thứ tư ngắt kết nối cloud, bản đầy đủ ở
+//! (ngoài ngoại lệ đổi email, ngoại lệ thứ ba thu hồi thành viên,
+//! ngoại lệ thứ tư ngắt kết nối cloud và ngoại lệ thứ năm tắt sao
+//! lưu két FR-13 [`crate::vault_backup`], bản đầy đủ ở
 //! [`crate::sensitive_action`]) là thử lại thu
 //! hồi exact còn là
 //! thao tác cuối, fingerprint exact, trình grant tươi cùng UUID:

@@ -68,6 +68,16 @@
 //! use duovault_domain::ids::AccountClosureOperationId;
 //! let _id = AccountClosureOperationId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::VaultBackupOperationId;
+//! let _id = VaultBackupOperationId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::BackupDestinationId;
+//! let _id = BackupDestinationId::default();
+//! ```
 
 use std::fmt;
 
@@ -194,11 +204,12 @@ id_types!(
     /// UUID)` cùng giao dịch/CAS với hiệu ứng + audit + outbox. Cùng
     /// một tài khoản, một UUID không tái dùng giữa định danh này,
     /// [`DeviceOperationId`], [`EmailChangeOperationId`],
-    /// [`MembershipOperationId`], [`CloudConnectionOperationId`] và
-    /// [`AccountClosureOperationId`] cho thao tác khác (cặp UUID trùng
+    /// [`MembershipOperationId`], [`CloudConnectionOperationId`],
+    /// [`AccountClosureOperationId`] và [`VaultBackupOperationId`]
+    /// cho thao tác khác (cặp UUID trùng
     /// nhau có chủ đích của cùng
-    /// một thao tác là một mục sổ duy nhất). Bốn ngoại lệ tiêu hao,
-    /// cả bốn chỉ cho thử lại exact còn
+    /// một thao tác là một mục sổ duy nhất). Năm ngoại lệ tiêu hao,
+    /// cả năm chỉ cho thử lại exact còn
     /// là thao tác cuối + fingerprint mọi trục exact trình grant
     /// tươi cùng UUID, nhận kết cục đã ghi không tiêu hao lại/không
     /// sổ-hit xung đột/không hiệu ứng/không sửa sổ: (1) đổi email
@@ -213,10 +224,14 @@ id_types!(
     /// cloud FR-11/§4.4 còn là thao tác cuối của aggregate kết nối
     /// cloud ([`crate::cloud_connection`]), grant `DisconnectCloud`
     /// tươi cùng UUID (UUID trùng [`CloudConnectionOperationId`]
-    /// của thao tác ngắt), nhận `AlreadyApplied`. Thử lại chuyển
+    /// của thao tác ngắt), nhận `AlreadyApplied`; (5) tắt sao lưu
+    /// két FR-13 còn là thao tác cuối của aggregate sao lưu két
+    /// ([`crate::vault_backup`]), grant `DisableBackup` tươi cùng
+    /// UUID (UUID trùng [`VaultBackupOperationId`] của thao tác
+    /// tắt), nhận `AlreadyApplied`. Thử lại chuyển
     /// máy chính trực tiếp và thử lại exact xác nhận đóng tài khoản
     /// FR-15/R9 ([`crate::account_closure`]) không trình grant nên
-    /// không phải ngoại lệ tiêu hao thứ năm; grant `DeleteAccount`
+    /// không phải ngoại lệ tiêu hao thứ sáu; grant `DeleteAccount`
     /// cấp tài khoản của lần đóng mới do aggregate đóng tài khoản
     /// tiêu hao. Đăng ký thiết bị, chuyển máy chính từ bản sao lưu, hoàn
     /// tất tham gia, tự rời và rời hệ thống không dùng định danh
@@ -260,11 +275,12 @@ id_types!(
     /// viễn (A-B-A) theo khóa `(account_id, operation UUID)` và tiêu
     /// hao lần đầu nguyên tử cùng giao dịch với hiệu ứng, với ngoại
     /// lệ tiêu hao đổi email cho thử lại exact còn là thao tác cuối
-    /// như [`SensitiveOperationId`] (một trong bốn ngoại lệ, bản đầy
+    /// như [`SensitiveOperationId`] (một trong năm ngoại lệ, bản đầy
     /// đủ ở đó); cùng một tài khoản một UUID không tái dùng giữa
     /// định danh này, [`SensitiveOperationId`],
-    /// [`DeviceOperationId`], [`MembershipOperationId`] và
-    /// [`CloudConnectionOperationId`] cho thao tác khác. UUID của nó
+    /// [`DeviceOperationId`], [`MembershipOperationId`],
+    /// [`CloudConnectionOperationId`], [`AccountClosureOperationId`]
+    /// và [`VaultBackupOperationId`] cho thao tác khác. UUID của nó
     /// phải trùng UUID của [`SensitiveOperationId`] trên grant §4.4
     /// của thao tác khởi tạo/áp dụng tương ứng (thử lại khởi tạo grant
     /// cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
@@ -278,14 +294,15 @@ id_types!(
     /// (A-B-A) theo khóa `(account_id, operation UUID)`, và cùng một
     /// tài khoản một UUID không tái dùng giữa định danh này,
     /// [`EmailChangeOperationId`], [`MembershipOperationId`],
-    /// [`SensitiveOperationId`] và [`CloudConnectionOperationId`]
+    /// [`SensitiveOperationId`], [`CloudConnectionOperationId`],
+    /// [`AccountClosureOperationId`] và [`VaultBackupOperationId`]
     /// cho thao tác khác. Với thu hồi và
     /// chuyển máy chính trực tiếp,
     /// UUID của nó phải trùng UUID của [`SensitiveOperationId`] trên
     /// grant §4.4 tương ứng (cùng một thao tác, một mục sổ) và tầng
     /// gọi tiêu hao định danh nhạy cảm lần đầu nguyên tử cùng giao
     /// dịch/CAS/audit/outbox; ngoại lệ tiêu hao phía sổ thiết bị
-    /// (thứ hai trong bốn ngoại lệ) là thử lại thu hồi exact còn là
+    /// (thứ hai trong năm ngoại lệ) là thử lại thu hồi exact còn là
     /// thao tác cuối trình grant tươi
     /// cùng UUID nhận `AlreadyApplied` không tiêu hao lại/không hiệu
     /// ứng. Thử lại chuyển máy chính trực tiếp chỉ trình biên nhận
@@ -295,13 +312,23 @@ id_types!(
     /// không tiêu hao nhưng bằng chứng đã trình bị cháy. Không phải
     /// bí mật và tự nó không cấp quyền gì.
     DeviceOperationId,
-    /// Định danh một ảnh chụp két (vault snapshot) mà biên nhận nhận
-    /// két khi chuyển máy chính FR-02a gắn kết (xem
-    /// [`crate::device_registry`]): biên nhận cấp cho ảnh chụp này
-    /// không trình được cho ảnh chụp khác. Quan hệ với manifest/
-    /// phiên bản két là điểm G2 chưa chốt; domain chỉ giữ định danh,
-    /// không giữ manifest, khóa hay nội dung két. Không phải bí mật
-    /// và tự nó không cấp quyền gì.
+    /// Định danh một ảnh chụp két (vault snapshot): ảnh chụp sao
+    /// lưu két FR-13 trong [`crate::vault_backup`] (gắn sequence đơn
+    /// điệu của aggregate sao lưu) và ảnh chụp mà biên nhận nhận két
+    /// khi chuyển máy chính FR-02a gắn kết (xem
+    /// [`crate::device_registry`]): biên nhận/khẳng định cấp cho ảnh
+    /// chụp này không trình được cho ảnh chụp khác. Không tái dùng
+    /// cho ảnh chụp khác kể cả sau khi bản đã dọn/prune/khôi phục
+    /// xong — tầng gọi khử trùng lặp định danh ảnh chụp vĩnh viễn
+    /// theo tài khoản, aggregate chặn trùng trong tập theo dõi/thao
+    /// tác cuối. Đường thoát trần hạ bounded của sao lưu két (một
+    /// `Writing` vượt trần khi mọi entry là `Complete` trên sàn
+    /// retention, xem [`crate::vault_backup`]) không nới quy tắc
+    /// này: bản thoát vẫn mang định danh chưa từng dùng và vẫn là
+    /// `Writing` duy nhất. Quan hệ với manifest/phiên bản két là
+    /// điểm G2 chưa chốt; domain chỉ giữ định danh, không giữ
+    /// manifest, khóa hay
+    /// nội dung két. Không phải bí mật và tự nó không cấp quyền gì.
     VaultSnapshotId,
     /// Khóa idempotency của một thao tác tư cách thành viên space
     /// FR-05/FR-06 (hoàn tất tham gia/thu hồi/tự rời/rời hệ thống,
@@ -313,7 +340,8 @@ id_types!(
     /// operation UUID)` cho rời hệ thống, và cùng một tài khoản một
     /// UUID không tái dùng giữa định danh này,
     /// [`SensitiveOperationId`], [`DeviceOperationId`],
-    /// [`EmailChangeOperationId`] và [`CloudConnectionOperationId`]
+    /// [`EmailChangeOperationId`], [`CloudConnectionOperationId`],
+    /// [`AccountClosureOperationId`] và [`VaultBackupOperationId`]
     /// cho thao tác khác. Với thu hồi
     /// thành viên, UUID của nó phải trùng UUID của
     /// [`SensitiveOperationId`] trên grant §4.4 `RevokeMember`
@@ -346,8 +374,9 @@ id_types!(
     /// lặp định danh vĩnh viễn (A-B-A) theo khóa `(account_id,
     /// operation UUID)`, và cùng một tài khoản một UUID không tái
     /// dùng giữa định danh này, [`SensitiveOperationId`],
-    /// [`DeviceOperationId`], [`EmailChangeOperationId`] và
-    /// [`MembershipOperationId`] cho thao tác khác. Với ngắt kết
+    /// [`DeviceOperationId`], [`EmailChangeOperationId`],
+    /// [`MembershipOperationId`], [`AccountClosureOperationId`] và
+    /// [`VaultBackupOperationId`] cho thao tác khác. Với ngắt kết
     /// nối, UUID của nó phải trùng UUID của [`SensitiveOperationId`]
     /// trên grant §4.4 `DisconnectCloud` tương ứng (cùng một thao
     /// tác, một mục sổ) và tầng gọi tiêu hao định danh nhạy cảm lần
@@ -391,20 +420,55 @@ id_types!(
     /// vĩnh viễn (A-B-A) theo khóa `(account_id, operation UUID)`, và
     /// cùng một tài khoản một UUID không tái dùng giữa định danh này,
     /// [`SensitiveOperationId`], [`DeviceOperationId`],
-    /// [`EmailChangeOperationId`], [`MembershipOperationId`] và
-    /// [`CloudConnectionOperationId`] cho thao tác khác. Với xác nhận
+    /// [`EmailChangeOperationId`], [`MembershipOperationId`],
+    /// [`CloudConnectionOperationId`] và [`VaultBackupOperationId`]
+    /// cho thao tác khác. Với xác nhận
     /// đóng, UUID của nó phải trùng UUID của [`SensitiveOperationId`]
     /// trên grant §4.4 `DeleteAccount` cấp tài khoản tương ứng (cùng
     /// một thao tác, một mục sổ) và tầng gọi tiêu hao định danh nhạy
     /// cảm lần đầu nguyên tử cùng giao dịch/CAS/audit/outbox; thử lại
     /// exact xác nhận đóng chỉ trình biên nhận `ExactRetry` không grant
-    /// nên **không** phải ngoại lệ tiêu hao thứ năm (bốn ngoại lệ ở
+    /// nên **không** phải ngoại lệ tiêu hao thứ sáu (năm ngoại lệ ở
     /// [`SensitiveOperationId`]). Quan sát kết cục/thu hồi là đường hệ
     /// thống nội bộ, không dùng [`SensitiveOperationId`] (UUID của
     /// chúng vẫn chiếm khóa khử trùng lặp). Bị từ chối không tiêu hao
     /// định danh nhưng bằng chứng/grant đã trình bị cháy. Không phải bí
     /// mật và tự nó không cấp quyền gì.
     AccountClosureOperationId,
+    /// Khóa idempotency của một thao tác sao lưu két FR-13 (tạo/cấu
+    /// hình/tắt/bắt đầu/hoàn tất/thất bại/hủy/dọn dẹp/khôi phục/quan
+    /// sát hết hạn pin — quan sát không hết hạn là `NoChange` không
+    /// ghi/không tiêu hao định danh, xem [`crate::vault_backup`]):
+    /// thử lại ngay sau thao tác cuối với cùng định danh +
+    /// fingerprint mọi trục nhận lại kết
+    /// cục đã ghi (`AlreadyApplied`, hoặc `NoChange` nếu lần đầu là
+    /// `NoChange`), khác fingerprint là xung đột; tầng gọi khử trùng
+    /// lặp vĩnh viễn (A-B-A) theo khóa `(account_id, operation
+    /// UUID)`, và cùng một tài khoản một UUID không tái dùng giữa
+    /// định danh này, [`SensitiveOperationId`],
+    /// [`DeviceOperationId`], [`EmailChangeOperationId`],
+    /// [`MembershipOperationId`], [`CloudConnectionOperationId`] và
+    /// [`AccountClosureOperationId`] cho thao tác khác. Với tắt sao
+    /// lưu, UUID của nó phải trùng UUID của [`SensitiveOperationId`]
+    /// trên grant §4.4 `DisableBackup` tương ứng (cùng một thao tác,
+    /// một mục sổ) và tầng gọi tiêu hao định danh nhạy cảm lần đầu
+    /// nguyên tử cùng giao dịch/CAS/audit/outbox; ngoại lệ tiêu hao
+    /// thứ năm là thử lại tắt exact còn là thao tác cuối trình grant
+    /// tươi cùng UUID nhận `AlreadyApplied` không tiêu hao lại/không
+    /// hiệu ứng. Các thao tác còn lại không dùng
+    /// [`SensitiveOperationId`] (UUID của chúng vẫn chiếm khóa khử
+    /// trùng lặp). Bị từ chối không tiêu hao định danh nhưng bằng
+    /// chứng/khẳng định/grant đã trình bị cháy. Không phải bí mật và
+    /// tự nó không cấp quyền gì.
+    VaultBackupOperationId,
+    /// Đích sao lưu két mờ phía server của một tài khoản (FR-13, xem
+    /// [`crate::vault_backup`]): định danh bản ghi do server sinh
+    /// bằng CSPRNG, bất biến một khi đã có bất kỳ ảnh chụp nào.
+    /// Domain chỉ giữ định danh này + loại đích đóng, **không** giữ
+    /// email/tên tài khoản provider, token, đường dẫn provider hay
+    /// tên tệp. Không tái dùng cho đích khác; tự nó không cấp quyền
+    /// gì.
+    BackupDestinationId,
 );
 
 #[cfg(test)]
@@ -467,7 +531,9 @@ mod tests {
             ProviderAccountRefId,
             OAuthScopeBindingId,
             AccountClosureId,
-            AccountClosureOperationId
+            AccountClosureOperationId,
+            VaultBackupOperationId,
+            BackupDestinationId
         );
     }
 

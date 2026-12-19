@@ -116,8 +116,11 @@
 //! `closure_id`, kế hoạch chuẩn đầy đủ, kết nối, email liên hệ, thiết
 //! bị/phương thức grant, `generation` kết quả). Thử lại exact của xác
 //! nhận đóng chỉ trình [`ClosureConfirmationEvidence::ExactRetry`]
-//! **không grant** — đây không phải ngoại lệ tiêu hao thứ năm của sổ
-//! nhạy cảm (không trình grant nên không có gì để miễn tiêu hao lại) —
+//! **không grant** — đây không phải ngoại lệ tiêu hao thứ sáu của sổ
+//! nhạy cảm (năm ngoại lệ gồm tắt sao lưu két FR-13
+//! [`crate::vault_backup`]; disposition sao lưu trong kế hoạch đóng
+//! là khai tường minh, không suy từ aggregate sao lưu két; không
+//! trình grant nên không có gì để miễn tiêu hao lại) —
 //! nhận `AlreadyApplied` không hiệu ứng; cấm biến đường này thành
 //! endpoint công khai dò trạng thái đóng. Cùng định danh khác trục là
 //! `OperationConflict`; đóng mới sau `Closed` bị từ chối và grant đã

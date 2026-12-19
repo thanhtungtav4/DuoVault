@@ -183,8 +183,10 @@
 //!   chống A-B-A theo khóa `(account_id, operation UUID)` cùng giao
 //!   dịch/CAS với hiệu ứng + audit + outbox; cùng một tài khoản, một
 //!   UUID không tái dùng giữa định danh nhạy cảm/thiết bị/đổi
-//!   email/tư cách thành viên/kết nối cloud cho thao tác khác. Bốn
-//!   ngoại lệ tiêu hao, cả bốn chỉ cho thử
+//!   email/tư cách thành viên/kết nối cloud/đóng tài khoản/sao lưu
+//!   két cho thao tác
+//!   khác. Năm
+//!   ngoại lệ tiêu hao, cả năm chỉ cho thử
 //!   lại exact còn là thao tác cuối + fingerprint mọi trục trình
 //!   grant tươi cùng UUID nhận kết cục đã ghi không tiêu hao lại/
 //!   không sổ-hit xung đột/không hiệu ứng/không sửa sổ: (1) đổi
@@ -200,7 +202,10 @@
 //!   tươi, nhận `AlreadyApplied` không xoay epoch lần hai; (4) ngắt
 //!   kết nối cloud FR-11 còn là thao tác cuối của aggregate kết nối
 //!   cloud, grant `DisconnectCloud` tươi cùng UUID với
-//!   [`ids::CloudConnectionOperationId`], nhận `AlreadyApplied`.
+//!   [`ids::CloudConnectionOperationId`], nhận `AlreadyApplied`;
+//!   (5) tắt sao lưu két FR-13 còn là thao tác cuối của aggregate
+//!   sao lưu két, grant `DisableBackup` tươi cùng UUID với
+//!   [`ids::VaultBackupOperationId`], nhận `AlreadyApplied`.
 //!   Thử lại
 //!   chuyển máy chính trực tiếp không trình grant nên không phải
 //!   ngoại lệ; đăng ký thiết bị, chuyển máy chính từ bản sao lưu,
@@ -208,7 +213,7 @@
 //!   `SensitiveOperationId`. Khác trục là xung đột, A-B-A bị sổ chặn
 //!   trước khi mint. Đường thường vẫn chặn mọi `ChangeEmail` khi đang
 //!   chờ kể cả thử lại exact, không cờ caller nào miễn hạn chế. Thử
-//!   lại đúng thao tác/đích/tham số ngoài bốn ngoại lệ trên chỉ sau
+//!   lại đúng thao tác/đích/tham số ngoài năm ngoại lệ trên chỉ sau
 //!   kiểm quyền hiện tại + bằng chứng tươi; bị từ chối không tiêu
 //!   hao định danh/không đổi sổ nhưng bằng chứng/grant đã trình bị
 //!   cháy không
@@ -264,7 +269,7 @@
 //!   viễn (A-B-A) theo khóa `(account_id, operation UUID)` và tiêu
 //!   hao `SensitiveOperationId` lần đầu nguyên tử cùng giao dịch đó,
 //!   với ngoại lệ tiêu hao đổi email cho thử lại exact còn là thao
-//!   tác cuối như bullet §4.4 trên (một trong bốn ngoại lệ; khởi tạo
+//!   tác cuối như bullet §4.4 trên (một trong năm ngoại lệ; khởi tạo
 //!   grant cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
 //!   `false`; lệch cờ `GrantMismatch`). Khả dụng đích suy theo vai giữ
 //!   đích (trống hoặc chính mình giữ đúng vai là `Available`, cấm ánh
@@ -380,7 +385,8 @@
 //!   kèm bằng chứng tươi; tầng gọi khử trùng lặp vĩnh viễn (A-B-A)
 //!   theo khóa `(account_id, operation UUID)`, cùng một tài khoản
 //!   một UUID không tái dùng giữa định danh thiết bị/đổi email/tư
-//!   cách thành viên/kết nối cloud/nhạy cảm cho thao tác khác, tiêu
+//!   cách thành viên/kết nối cloud/đóng tài khoản/sao lưu két/nhạy
+//!   cảm cho thao tác khác, tiêu
 //!   hao
 //!   `SensitiveOperationId` lần đầu nguyên tử cùng giao
 //!   dịch/CAS/audit/outbox với ngoại lệ tiêu
@@ -568,7 +574,7 @@
 //!   trắc, nghĩa vụ rỗng, cờ thử lại `false`, UUID trùng thao tác, cửa
 //!   sổ trong trần nhỏ hơn với [`sensitive_action::SensitiveActionPolicy`]);
 //!   thử lại exact chỉ biên nhận `ExactRetry` không grant nên không
-//!   phải ngoại lệ tiêu hao thứ năm, cấm endpoint công khai dò trạng
+//!   phải ngoại lệ tiêu hao thứ sáu, cấm endpoint công khai dò trạng
 //!   thái. Chờ đổi email mất email cũ/`Unknown` và chuyển két đang
 //!   hoạt động/`Unknown` chặn đóng. Hạn chuyển 7 ngày, tác vụ xóa nền
 //!   kèm giữ email/token tối đa 30 ngày từ `closed_at` (diễn giải chờ
@@ -600,6 +606,101 @@
 //!   trần chính sách, thuê bao O12, giải phóng email, nội dung email
 //!   kết quả, backoff job, sao lưu không kết nối khai tự xóa thiết
 //!   bị).
+//! - **Sao lưu két FR-13** ([`vault_backup::AccountVaultBackup`]):
+//!   trạng thái đóng `NotConfigured`/`Disabled`/`Enabled`, cấu hình
+//!   đóng chế độ/mạng/đích mờ + loại đích (không token/email/tên tài
+//!   khoản/đường dẫn provider/khóa/mật khẩu/tên tệp/manifest), đích
+//!   bất biến một khi đã có bất kỳ ảnh chụp nào. Cấu hình/bắt đầu chỉ
+//!   máy chính tin cậy + `Active` (độ tin cậy chỉ qua
+//!   [`device_registry::AccountDeviceRegistry::trust_state`], phiên
+//!   chỉ-OTP không thành máy chính), chờ đổi email mất email cũ chặn
+//!   cấu hình/bắt đầu/khôi phục fail-closed; tắt chỉ qua grant §4.4
+//!   `DisableBackup` exact máy chính/phương thức hiện tại/nghĩa vụ
+//!   rỗng/cờ thử lại `false`/UUID trùng thao tác, trần cửa sổ là trần
+//!   nhỏ hơn với [`sensitive_action::SensitiveActionPolicy`], bản
+//!   đang ghi thành thất bại `CancelledByDisable` kèm dọn, không đụng
+//!   bản hoàn tất/cấu hình/đích; ngoại lệ tiêu hao thứ năm cho thử
+//!   lại tắt exact grant tươi cùng UUID không tiêu hao lại
+//!   `SensitiveOperationId`/không hiệu ứng. Ảnh chụp sequence đơn
+//!   điệu checked không tái dùng + watermark tiền tố liên tục đã
+//!   rời tập theo dõi (chỉ tiến tại prune-confirm qua tiền tố đã
+//!   trống, không nhảy qua bản ghim/`Failed` cũ còn lại, có thể
+//!   chậm hơn thực tế; chống hồi sinh dựa `next_sequence`/khử trùng
+//!   lặp định danh vĩnh viễn), tối đa một
+//!   `Writing` sequence cao nhất, hoàn tất chỉ qua khẳng định server
+//!   gắn exact mọi trục (format không tụt, bytes/format dương),
+//!   retention sàn cứng `min_retained_complete >= 2` không
+//!   `Default`/hằng số, prune bản cũ nhất vượt sàn không bản mới
+//!   nhất/không bản ghim thành `PrunePending` (vẫn tính retention,
+//!   không khôi phục), bản thất bại/prune chỉ rời tập theo dõi khi
+//!   khẳng định dọn đúng loại xác nhận (prune theo thứ tự sequence),
+//!   trần theo dõi `>= min + 1` với đường thoát trần hạ bounded:
+//!   tập đầy trần mà mọi entry là `Complete` trên sàn retention
+//!   hiện hành (không `Writing`/`Failed`/`PrunePending`) thì
+//!   `start` thêm đúng một `Writing` vượt trần để hoàn tất prune
+//!   xuống sàn rồi dọn prune trở lại `<=` trần — hạ sàn/trần phía
+//!   server không brick sao lưu, entry `Failed`/`PrunePending`
+//!   thừa phải dọn trước nên không tích lũy qua đường thoát;
+//!   sàn/trần là chính sách hiện hành cho thao tác mới — đổi chính
+//!   sách server (§14.2) không hồi tố phán lịch sử, retention lịch
+//!   sử suy từ bằng chứng (đã prune thì `Complete` chưa đánh dấu
+//!   `>= 2`, bản hoàn tất mới nhất không `PrunePending`). Khôi
+//!   phục chỉ bản `Complete` qua khẳng định khóa loại đóng mật
+//!   khẩu két/khóa khôi phục gắn exact
+//!   tài khoản/thiết bị đích tin cậy/ảnh chụp/thao tác, format không
+//!   vượt trần ứng dụng, một pin TTL chính sách gỡ qua `observe_time`
+//!   hết hạn (quan sát không hết hạn `NoChange` không ghi, không đổi
+//!   `generation`/mốc sự kiện cuối/thao tác cuối, không phá khẳng
+//!   định đang bay/thử lại `disable`), không đòi `Enabled`; hoàn
+//!   tất phát `VaultRestoreVerified` — không phải bằng chứng chuyển
+//!   máy chính FR-02a, không dời con trỏ/thu hồi máy cũ/cấp khóa
+//!   két: thiết bị phụ dự định thành máy chính phải promote riêng
+//!   qua [`device_registry`] chỉ khi máy chính đã `Revoked` + khẳng
+//!   định khóa khôi phục riêng (mật khẩu két chưa đường), không
+//!   promote thì tầng gọi xóa bản khôi phục thử trên thiết bị phụ/
+//!   chống hai két.
+//!   Mọi giá trị thẩm quyền từ CSDL/server cùng giao dịch, không từ
+//!   request/đồng hồ khách; CAS `generation` + audit + outbox hiệu
+//!   ứng đóng thứ tự cố định đúng một lần (audit đầu; tắt:
+//!   `Audit(Disabled)` → `CancelScheduledBackup` →
+//!   `CleanupIncompleteSnapshot` nếu có bản dở →
+//!   `NotifyOwnerSecurityEvent(BackupDisabled)`; xóa bản prune
+//!   sequence tăng khi hoàn tất) một giao dịch, người nhận chốt lúc
+//!   sự kiện, khử
+//!   trùng lặp thông báo theo (tài khoản, thao tác, loại); scheduler
+//!   chỉ bắt đầu khi `backup_due` đúng theo khoảng tầng gọi truyền
+//!   và vẫn qua `start` với mạng quan sát thật (`WifiOnly` đòi Wifi,
+//!   `Unknown` từ chối). Thử lại exact thao tác cuối + fingerprint
+//!   mọi trục nhận kết cục đã ghi chỉ sau ảnh chụp hiện tại + grant/
+//!   khẳng định tươi, khác trục xung đột, tầng gọi khử trùng lặp vĩnh
+//!   viễn A-B-A `(account_id, UUID)` không tái dùng UUID giữa các
+//!   không gian định danh (quan sát `NoChange` không ghi/không tiêu
+//!   hao định danh, trình lại đúng UUID cho quan sát vẫn `NoChange`
+//!   tới khi hết hạn ghi đúng một lần); bị từ chối không tiêu hao
+//!   định danh nhưng bằng chứng đã trình bị cháy. Aggregate/bản
+//!   ghi/khẳng định/fingerprint/hiệu ứng/kết cục không
+//!   `Clone`/`Copy`/`Default`/`Serialize`/cache, dựng lại đối chiếu
+//!   hàng rào kỳ vọng độc lập (tài khoản/đích + loại/`generation`/
+//!   sequence kế/watermark) + `now`, chính sách trình chỉ kiểm hợp
+//!   lệ nội tại không phán lịch sử (cùng bản ghi thật dựng lại dưới
+//!   sàn/trần đã nâng/hạ), fingerprint `resulting_generation` bằng
+//!   exact `generation` bản ghi, sàn `generation`/retention tính từ
+//!   bằng chứng entry/sequence kế/watermark/fingerprint trục kết
+//!   quả đối chiếu state/entry; `Debug` che, ra ngoài chỉ
+//!   `public_code`
+//!   generic duy nhất `vault.backup_not_available`, rate-limit
+//!   endpoint sao lưu/khôi phục/nộp khẳng định. Phi-hiệu-ứng tường
+//!   minh: không suy `BackupDisposition` đóng tài khoản (khai tường
+//!   minh trong kế hoạch đóng), không xóa bản hoàn tất ngoài prune
+//!   đã xác nhận, không đụng kết nối cloud/lời mời/thiết bị/passkey/
+//!   gói; format/manifest/mật mã/scheduler/provider thật ngoài phạm
+//!   vi, không mật mã sản phẩm trước G2, không tuyên bố AC đạt. Điểm
+//!   chờ Smith đóng fail-closed trong doc của [`vault_backup`] (giá
+//!   trị chính sách + chặn trên trần, khoảng tự động, thiết bị phụ
+//!   khôi phục/hoàn tất khôi phục và quan hệ chuyển máy chính FR-02a
+//!   gồm khôi phục thử khi máy chính còn hoạt động/promote bằng mật
+//!   khẩu két, chờ đổi email, người nhận thông báo, iCloud
+//!   chỉ-thiết-bị/disposition tương ứng, format/manifest/mật mã G2).
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -627,3 +728,4 @@ pub mod space;
 pub mod space_config;
 pub mod status;
 pub mod upload;
+pub mod vault_backup;

@@ -131,7 +131,9 @@
 //! chặn A-B-A trước khi mint và không tái dùng UUID giữa các không
 //! gian định danh thao tác cùng tài khoản. Bằng chứng đã trình bị cháy
 //! kể cả khi bị từ chối; bị từ chối không tiêu hao định danh thao tác,
-//! thử lại tươi cùng UUID được. Ngoại lệ tiêu hao thứ tư: thử lại ngắt
+//! thử lại tươi cùng UUID được. Ngoại lệ tiêu hao thứ tư (trong năm
+//! ngoại lệ; thứ năm là tắt sao lưu két FR-13
+//! [`crate::vault_backup`]): thử lại ngắt
 //! exact còn là thao tác cuối trình grant tươi cùng UUID nhận
 //! `AlreadyApplied` không tiêu hao lại [`crate::ids::SensitiveOperationId`], không
 //! hiệu ứng (đồng bộ ở [`crate::ids`],
