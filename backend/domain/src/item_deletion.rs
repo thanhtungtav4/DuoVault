@@ -116,7 +116,14 @@
 //! - Retention nhật ký **đã chốt** thuộc tầng lưu trữ: giữ 90 ngày và
 //!   xóa nhật ký cùng space; chỉ chống sửa nhật ký còn chờ Smith/G2.
 //!   Domain không hash-chain và không phát xóa nhật ký khi một tệp
-//!   hoàn tất.
+//!   hoàn tất. Đích tiêu thụ của hiệu ứng `Audit` là aggregate sổ
+//!   nhật ký [`crate::space_audit_log::SpaceAuditLog`] (§11):
+//!   append trong cùng giao dịch với kết cục `Applied` phát hiệu ứng
+//!   đó, sự kiện đính kèm nguyên văn để đối chiếu rồi loại trường thừa
+//!   (`added_by`/`requested_by`/`cause`/`mode`) tại biên sổ;
+//!   `observe_time`/`confirm_provider_deletion` không mang
+//!   `ItemOperationId` nên tầng gọi mint đúng một định danh nguồn cho
+//!   giao dịch đó (xem doc [`crate::space_audit_log`]).
 //! - Liên aggregate đóng fail-closed: không bắt đầu chép chuyển chủ khi
 //!   còn tệp chưa `Present`/`Deleted` (chờ chốt cách xử lý tệp đang
 //!   hold/chờ xóa lúc chép). Khi space đã `Deleted`, yêu cầu xóa/khôi

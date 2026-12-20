@@ -818,6 +818,67 @@
 //!   thực lại/máy chính, phạm vi đóng băng + epoch đổi, TTL treo/dọn,
 //!   đích suy giảm/cùng tài khoản provider/free `Unknown`/chi phí,
 //!   thông báo, trần cửa sổ).
+//! - **Sổ nhật ký space §11** ([`space_audit_log::SpaceAuditLog`]):
+//!   đích tiêu thụ phía server của hiệu ứng audit vòng đời/xóa tệp/
+//!   upload/cấu hình/chuyển cloud, genesis rỗng nguyên tử cùng tạo
+//!   space (`generation` 1) và `SpaceCreated` là entry sequence 1 qua
+//!   append thường cùng giao dịch đó. Chỉ mint
+//!   [`space_audit_log::VerifiedSpaceAuditAppendAssertion`] từ kết cục
+//!   `Applied` của aggregate nguồn trong cùng giao dịch mà hiệu ứng
+//!   audit chứa đúng kind này, actor/`occurred_at` của chính thao tác
+//!   nguồn; bốn đường nguồn không mang định danh thao tác (tạo cấu
+//!   hình, `observe_time`/`confirm_provider_deletion` của vòng đời/
+//!   xóa tệp, `confirm_source_deletion` của vòng đời) tầng gọi mint
+//!   đúng một định danh nguồn cho giao dịch `Applied` phát audit đó
+//!   (`NoChange` không mint/không tiêu hao), trừ
+//!   `Audit(SourceDeletionConfirmed)`/`Audit(SourceDeletionFailed)`
+//!   sau khi vòng đời đã `Deleted` không tiêu thụ vào sổ space: không
+//!   mint định danh/khẳng định, không append/hồi sinh tombstone/trì
+//!   hoãn đóng sổ, `Notify`/hủy token vẫn thực thi. Một giao dịch
+//!   nguồn phát hai audit chỉ ở ba cặp hợp lệ theo thứ tự hiệu ứng
+//!   (`TransferCommitted`+`OverLimitStarted`,
+//!   `ProviderDeletionStarted`/`TransferTimedOut`+`OverLimitOverdue`):
+//!   cả hai append cùng giao dịch, entry thứ hai lỗi (kể cả đầy sổ)
+//!   rollback toàn giao dịch.
+//!   Entry payload tối thiểu đóng (sequence đơn điệu không tái dùng,
+//!   nguồn/kind union đóng bọc nguyên enum hiện có, actor đóng,
+//!   `item_id` chỉ nguồn tệp/upload, `recovery_deadline` chỉ yêu cầu
+//!   xóa tệp giữ 24 giờ; trường thừa sự kiện nguồn loại tại biên),
+//!   không lượt xem/kind tự do/tên tệp/nội dung/email/token/đường dẫn
+//!   provider/hash. Trần entry theo dõi tầng gọi cấp toàn bộ dương lưu
+//!   cùng bản ghi, không hằng số/`Default`, đầy không purge được là
+//!   fail-closed không bỏ/ghi đè entry cũ. Purge đúng retention 90
+//!   ngày §11, chỉ khi vòng đời không recovery hold/chờ xóa provider/
+//!   `Deleted`, không entry hết hạn là `NoChange` không ghi/không tiêu
+//!   hao định danh; đóng sổ tiêu thụ nguyên tử cặp
+//!   `Audit(SpaceDeleted)` + `DeleteAuditLog` thành tombstone
+//!   terminal giữ `last_sequence`/binding đóng, append/purge sau
+//!   `Deleted` bị từ chối. Xem chỉ qua
+//!   [`lifecycle::SpaceLifecycle::authorize_action`] `ViewAuditLog`
+//!   trên ảnh chụp hiện tại (thành viên cũ/tài khoản khác/`Deleted`
+//!   không xem được, `limit` tầng gọi cấp không mặc định trang).
+//!   Hiệu ứng đóng đúng một mỗi lần ghi, phi-hiệu-ứng không thông báo/
+//!   xoay epoch/hủy lease-lời mời/giải phóng quota/xóa nội dung; ghi
+//!   CAS `generation` + aggregate nguồn + outbox một giao dịch, thử
+//!   lại exact theo khóa append `(source UUID, kind)` (kind gồm
+//!   payload) `AlreadyApplied`, cùng khóa khác trục/khác kind ngoài
+//!   cặp hợp lệ/cặp ngược/entry thứ ba xung đột, tầng gọi khử trùng
+//!   lặp vĩnh viễn `(space_id, operation UUID, kind)` cho append (tối
+//!   đa hai bản ghi kind/UUID chỉ cặp hợp lệ) và `(space_id, UUID)`
+//!   cho purge/đóng A-B-A, UUID purge/đóng tách rời mọi UUID nguồn đã
+//!   tiêu hao và ngược lại. Aggregate/bản ghi/khẳng định/hiệu ứng/kết
+//!   cục/fingerprint không `Clone`/`Copy`/`Default`/`Serialize`,
+//!   entry/policy/actor/source/kind không `Default`/`Serialize`
+//!   (policy/actor/source/kind `Clone`/`Copy` trục giá trị cố ý),
+//!   không cache, dựng lại đối chiếu
+//!   binding kỳ vọng độc lập (space + policy) fail-closed, `Debug`
+//!   che, ra ngoài chỉ `public_code` generic duy nhất
+//!   `space.audit_log_not_available`, rate-limit endpoint xem/nộp
+//!   khẳng định. Chống sửa/hash-chain/chữ ký G2, thông báo, nhật ký
+//!   cấp tài khoản, múi giờ/i18n, xuất nhật ký, job purge thật,
+//!   retention khác 90 ngày, xem của thành viên cũ ngoài phạm vi,
+//!   không tuyên bố AC đạt; điểm chờ Smith đóng fail-closed trong doc
+//!   của [`space_audit_log`].
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -842,6 +903,7 @@ pub mod permission;
 pub mod quota;
 pub mod sensitive_action;
 pub mod space;
+pub mod space_audit_log;
 pub mod space_cloud_migration;
 pub mod space_config;
 pub mod status;

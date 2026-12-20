@@ -131,7 +131,14 @@
 //!   thể tại thời điểm sự kiện và dispatch đúng tài khoản đã chốt,
 //!   không suy lại từ thành viên hiện tại lúc gửi. Hiệu ứng audit chỉ
 //!   mang loại sự kiện + tập trường đã đổi; tầng gọi bổ sung chủ thể và
-//!   mốc thời gian vào bản ghi audit trong cùng giao dịch.
+//!   mốc thời gian vào bản ghi audit trong cùng giao dịch. Đích tiêu
+//!   thụ là aggregate sổ nhật ký
+//!   [`crate::space_audit_log::SpaceAuditLog`] (§11): `SpaceCreated`
+//!   là entry sequence 1 qua append thường trong giao dịch tạo space
+//!   (genesis sổ nguyên tử cùng giao dịch đó), `ConfigurationChanged`
+//!   append cùng giao dịch đổi cấu hình; `create` không mang
+//!   `SpaceConfigOperationId` nên tầng gọi mint đúng một định danh
+//!   nguồn cho giao dịch tạo (xem doc [`crate::space_audit_log`]).
 //! - **Lời mời đang chờ**: mọi thay đổi thật khi chưa có thành viên
 //!   (`expected_member` là `None`) phát
 //!   [`SpaceConfigEffect::InvalidatePendingInvite`]: tầng gọi hủy ô lời

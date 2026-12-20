@@ -19,7 +19,12 @@
 //!   còn nguyên, ủy quyền `AddItem` hiện tại còn đúng và bằng chứng kiểm
 //!   chứng đủ mọi đối tượng → `Committed` (`generation` 1): đặt chỗ
 //!   chuyển thành đã dùng, tệp được công bố, audit + thông báo phía kia
-//!   (nếu còn). Commit là đường duy nhất sinh aggregate tệp `Present`
+//!   (nếu còn). Đích tiêu thụ của hiệu ứng audit `ItemAdded` là
+//!   aggregate sổ nhật ký [`crate::space_audit_log::SpaceAuditLog`]
+//!   (§11): append trong cùng giao dịch commit, sự kiện đính kèm
+//!   nguyên văn để đối chiếu rồi loại `quota_bytes`/`epoch`/`added_by`
+//!   tại biên sổ, không lưu (xem doc [`crate::space_audit_log`]).
+//!   Commit là đường duy nhất sinh aggregate tệp `Present`
 //!   của [`crate::item_deletion`].
 //! - `Reserved` + hủy bởi chính người tải / hủy hệ thống / hết deadline
 //!   → `CleanupPending` (`generation` 1) kèm nguyên nhân: chỉ phát yêu

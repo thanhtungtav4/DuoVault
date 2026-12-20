@@ -98,6 +98,11 @@
 //! use duovault_domain::ids::SpaceCloudMigrationOperationId;
 //! let _id = SpaceCloudMigrationOperationId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::SpaceAuditOperationId;
+//! let _id = SpaceAuditOperationId::default();
+//! ```
 
 use std::fmt;
 
@@ -565,6 +570,26 @@ id_types!(
     /// khẳng định/bằng chứng đã trình bị cháy. Không phải bí mật
     /// và tự nó không cấp quyền gì.
     SpaceCloudMigrationOperationId,
+    /// Khóa idempotency của một lần purge sổ nhật ký space §11 theo
+    /// retention 90 ngày (xem [`crate::space_audit_log`]): thử lại
+    /// exact còn là thao tác cuối với cùng định danh + `now` nhận lại
+    /// kết cục đã ghi, khác `now` là xung đột; purge không entry hết
+    /// hạn là `NoChange` không ghi/không tiêu hao định danh. Tầng gọi
+    /// khử trùng lặp vĩnh viễn (A-B-A) theo khóa purge
+    /// `(space_id, UUID)`; khóa append là
+    /// `(space_id, source UUID, kind)` (tối đa hai bản ghi kind trên
+    /// một UUID nguồn và chỉ cặp hợp lệ) và khóa đóng sổ là
+    /// `(space_id, UUID)`. UUID purge không tái dùng UUID nguồn đã
+    /// tiêu hao và ngược lại, kể cả UUID của một trong hai entry của
+    /// cặp đa-audit; một UUID cũng không tái dùng giữa các loại định
+    /// danh thao tác nguồn của entry ([`LifecycleOperationId`],
+    /// [`ItemOperationId`], [`UploadOperationId`],
+    /// [`SpaceConfigOperationId`],
+    /// [`SpaceCloudMigrationOperationId`]) cho thao tác khác. Append/
+    /// đóng sổ không dùng định danh này: binding của chúng là chính
+    /// định danh thao tác nguồn. Không phải bí mật và tự nó không cấp
+    /// quyền gì.
+    SpaceAuditOperationId,
 );
 
 #[cfg(test)]
@@ -633,7 +658,8 @@ mod tests {
             VaultTransferId,
             VaultTransferOperationId,
             SpaceCloudMigrationId,
-            SpaceCloudMigrationOperationId
+            SpaceCloudMigrationOperationId,
+            SpaceAuditOperationId
         );
     }
 

@@ -146,7 +146,18 @@
 //!   rào nền (`base_policy_version`/`base_epoch`) còn bằng hiện tại, cộng
 //!   xét quyền và xác thực lại tại thời điểm nộp.
 //! - Nhật ký kiểm toán giữ tới khi `Deleted` mới có hiệu ứng xóa nhật ký;
-//!   quota chỉ giải phóng ở `Deleted`.
+//!   quota chỉ giải phóng ở `Deleted`. Đích tiêu thụ của hiệu ứng
+//!   `Audit` và cặp `Audit(SpaceDeleted)` + `DeleteAuditLog` là
+//!   aggregate sổ nhật ký [`crate::space_audit_log::SpaceAuditLog`]
+//!   (§11): append/đóng sổ trong cùng giao dịch với chuyển trạng thái
+//!   `Applied` phát hiệu ứng đó, khẳng định chỉ mint từ kết cục đó;
+//!   `observe_time`/`confirm_provider_deletion`/`confirm_source_deletion`
+//!   không mang `LifecycleOperationId` nên tầng gọi mint đúng một
+//!   định danh nguồn cho giao dịch `Applied` phát audit đó (`NoChange`
+//!   không mint/không tiêu hao), trừ `Audit(SourceDeletionConfirmed)`/
+//!   `Audit(SourceDeletionFailed)` sau `Deleted` không tiêu thụ vào sổ
+//!   space (không mint/không append, `Notify`/hủy token vẫn thực thi;
+//!   xem doc [`crate::space_audit_log`]).
 //! - Vượt hạn mức sau chuyển chủ gồm cả số space sở hữu lẫn dung lượng;
 //!   cả hai đều vẫn commit rồi khóa `CloudQuotaOrPolicy` với hạn xử lý
 //!   7 ngày, quá hạn vẫn khóa, không tự xóa.
@@ -2246,7 +2257,16 @@ impl SpaceLifecycle {
     /// xóa nền (không hủy trước khi xóa provider xong); vượt hạn mức quá
     /// hạn xử lý chỉ ghi nhận một lần và vẫn khóa. Chưa tới hạn là
     /// `NoChange` nhưng tiến mốc quan sát khi giờ mới hơn (tầng gọi ghi
-    /// bản ghi). Các method khác tự kiểm deadline của pha mình và từ chối
+    /// bản ghi; `NoChange` không mint/không tiêu hao định danh nguồn
+    /// cho sổ nhật ký §11). Khi một lần `observe_time` `Applied` phát
+    /// hai hiệu ứng audit — (`ProviderDeletionStarted`,
+    /// `OverLimitOverdue`) hoặc (`TransferTimedOut`,
+    /// `OverLimitOverdue`) — tầng gọi mint đúng một
+    /// `LifecycleOperationId` cho giao dịch đó và append cả hai entry
+    /// vào [`crate::space_audit_log::SpaceAuditLog`] trong cùng giao
+    /// dịch theo đúng thứ tự hiệu ứng, cùng `occurred_at`; entry thứ
+    /// hai lỗi (kể cả sổ đầy) rollback toàn giao dịch. Các method khác
+    /// tự kiểm deadline của pha mình và từ chối
     /// khi đã quá hạn thay vì tự chuyển pha; quyền sau deadline thu hẹp ở
     /// [`SpaceLifecycle::authorize_action`] kể cả chưa observe.
     ///
@@ -2731,7 +2751,13 @@ impl SpaceLifecycle {
     /// của người nhận vẫn commit kèm khóa 7 ngày. Commit tại/sau deadline
     /// đóng tài khoản, khi khóa bảo mật, hoặc khi xóa nguồn lần trước
     /// chưa xong đều bị từ chối. Token chép (đóng tài khoản) chuyển
-    /// thành token xóa nguồn, chỉ hủy sau xác nhận xóa nguồn.
+    /// thành token xóa nguồn, chỉ hủy sau xác nhận xóa nguồn. Khi vượt
+    /// hạn mức, kết cục `Applied` phát hai hiệu ứng audit
+    /// (`TransferCommitted` rồi `OverLimitStarted`): tầng gọi append
+    /// cả hai entry vào [`crate::space_audit_log::SpaceAuditLog`]
+    /// trong cùng giao dịch commit, chung `operation_id` này và cùng
+    /// `occurred_at`, theo đúng thứ tự hiệu ứng; entry thứ hai lỗi (kể
+    /// cả sổ đầy) rollback toàn giao dịch.
     ///
     /// # Errors
     ///
@@ -2928,6 +2954,20 @@ impl SpaceLifecycle {
     /// chờ và dùng được ở mọi pha (kể cả `Deleted`): xong thì ghi nhận và
     /// hủy đúng token xóa nguồn; thất bại giữ nguyên chờ, báo chủ hiện
     /// tại và chủ cũ (email nếu tài khoản đã đóng), không rollback.
+    /// Method không mang `LifecycleOperationId`: khi vòng đời chưa
+    /// `Deleted`, tầng gọi mint đúng một định danh nguồn cho giao dịch
+    /// `Applied` phát `Audit(SourceDeletionFailed)`/
+    /// `Audit(SourceDeletionConfirmed)` (hai giao dịch là hai định
+    /// danh khác nhau) và append vào
+    /// [`crate::space_audit_log::SpaceAuditLog`] cùng giao dịch;
+    /// `NoChange` không mint/không tiêu hao. Khi vòng đời đã
+    /// `Deleted`, hiệu ứng audit đó không tiêu thụ vào sổ space —
+    /// không mint định danh/khẳng định, không append, không hồi sinh
+    /// tombstone, không trì hoãn `Deleted`/đóng sổ — nhưng
+    /// `Notify`/hủy token đi kèm vẫn thực thi và chuyển trạng thái vẫn
+    /// commit (điểm chờ Smith: lưu bằng chứng xóa nguồn sau `Deleted`
+    /// ở nhật ký cấp tài khoản/sink nền hay không, mặc định không lưu
+    /// vào sổ space).
     ///
     /// # Errors
     ///

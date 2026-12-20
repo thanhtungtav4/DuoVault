@@ -152,7 +152,11 @@
 //! # Hiệu ứng đóng, thứ tự cố định, đúng một lần
 //!
 //! Mọi lần ghi `Applied` phát hiệu ứng theo thứ tự cố định: audit đầu
-//! đúng một lần ([`SpaceCloudMigrationEffect::RecordAudit`]) →
+//! đúng một lần ([`SpaceCloudMigrationEffect::RecordAudit`], đích
+//! tiêu thụ là aggregate sổ nhật ký
+//! [`crate::space_audit_log::SpaceAuditLog`] §11: append trong cùng
+//! giao dịch với lần ghi `Applied` phát hiệu ứng đó; quan sát commit
+//! chuyển chủ không audit ở đây nên không append) →
 //! đóng/mở băng ghi (chỉ bắt đầu/terminal) →
 //! `StartCopy`/`RepointSpaceDestination`/`CleanupDestinationCopy`/
 //! `CleanupSourceCopy` → thông báo thành viên (chỉ mang loại sự kiện;
