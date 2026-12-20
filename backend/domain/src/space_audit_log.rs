@@ -1124,10 +1124,10 @@ impl fmt::Debug for SpaceAuditLog {
 
 impl SpaceAuditLog {
     /// Genesis rỗng cho space mới tạo: `generation` 1, chưa entry/thao
-    /// tác cuối, mốc tạo là `now` phía server. Tầng gọi tạo nguyên tử
-    /// cùng space/vòng đời/ô lời mời/cấu hình/tư cách thành viên/đích
-    /// cloud và append `SpaceCreated` trong cùng giao dịch đó; genesis
-    /// không tự cấp quyền tạo space.
+    /// tác cuối, mốc tạo là `now` phía server. Kế hoạch
+    /// [`crate::space_creation::plan_space_creation`] dựng genesis
+    /// này trong bundle tạo space và append `SpaceCreated` sequence 1
+    /// tại chỗ; genesis rỗng tự thân không cấp quyền tạo space.
     ///
     /// # Errors
     ///

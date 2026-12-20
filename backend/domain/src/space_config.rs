@@ -1024,8 +1024,9 @@ impl SpaceConfiguration {
     /// truyền vào là lựa chọn tường minh của chủ: tầng tạo preselect
     /// các mặc định của spec ở tầng tạo rồi truyền vào, domain không tự
     /// nhúng mặc định. Không tự cấp quyền tạo: quota sở hữu, sẵn sàng
-    /// cloud và giao dịch tạo space/vòng đời/ô lời mời nguyên tử thuộc
-    /// tầng gọi (bất biến ở đầu module).
+    /// cloud và bundle genesis nguyên tử do kế hoạch
+    /// [`crate::space_creation::plan_space_creation`] xét/dựng, tầng
+    /// gọi ghi một giao dịch (bất biến ở đầu module).
     ///
     /// # Errors
     ///

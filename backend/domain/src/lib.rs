@@ -879,6 +879,39 @@
 //!   retention khác 90 ngày, xem của thành viên cũ ngoài phạm vi,
 //!   không tuyên bố AC đạt; điểm chờ Smith đóng fail-closed trong doc
 //!   của [`space_audit_log`].
+//! - **Tạo space FR-04** ([`space_creation::plan_space_creation`]):
+//!   kế hoạch genesis nguyên tử duy nhất xét quyền tạo trên aggregate
+//!   thẩm quyền thật theo tham chiếu (sổ thiết bị, đóng tài khoản, đổi
+//!   email, kết nối cloud đích — không boolean/ảnh chụp tự khai, phiên
+//!   chỉ-OTP không thành máy chính), thứ tự kiểm cố định cấu trúc →
+//!   gắn kết chủ → tài khoản `Active` (chờ đổi email mất email cũ
+//!   không chặn theo danh sách hẹp FR-02b, chờ Smith thống nhất
+//!   AC-47) → chỉ máy chính tin cậy (đóng fail-closed chờ Smith) →
+//!   hạn mức sở hữu đường tự tạo (không mượn đường chuyển chủ) → dựng
+//!   bundle sáu aggregate genesis exact (vòng đời `Open`/chưa thành
+//!   viên/epoch `INITIAL`/`policy_version` 1, cấu hình/thành viên rỗng
+//!   `generation` 1, ô lời mời rỗng, đích cloud chủ/provider đóng/
+//!   phục vụ gồm `UsableDegraded` chờ Smith, sổ nhật ký `Open` đúng
+//!   `SpaceCreated` sequence 1) + fingerprint chỉ trục ý định (không
+//!   `owned_spaces`/hạn mức/trạng thái phục vụ/`now`) + hiệu ứng đóng
+//!   duy nhất entry đã ghi, không thông báo/lời mời/xoay epoch/đặt chỗ
+//!   quota byte/đối tượng provider/cấp khóa. Một giao dịch duy nhất ở
+//!   tầng gọi: đọc lại thẩm quyền + đếm sở hữu trong giao dịch, ghi
+//!   sáu bản ghi + fingerprint vào sổ khử trùng lặp vĩnh viễn
+//!   `(owner, operation_id)` (A-B-A), `space_id` duy nhất vĩnh viễn,
+//!   lỗi rollback toàn bộ; thử lại sau commit tra sổ + phân loại
+//!   fingerprint exact/xung đột trước khi gọi kế hoạch, exact trả
+//!   space đã tạo không dựng bundle mới, hàng sổ fingerprint hỏng
+//!   (trần nhật ký 0/UUID thao tác va nhau/cấu hình không nhất quán)
+//!   bị từ chối khi đọc sổ và không bao giờ exact-retry. Cấu hình/`delete_mode`/trần
+//!   nhật ký tường minh không mặc định (preselect/cảnh báo UI, tên
+//!   space chờ sản phẩm), định nghĩa đếm sở hữu + hạn mức O12 + trần
+//!   nhật ký tầng gọi truyền chờ Smith, tạo space không thêm thao tác
+//!   nhạy cảm §4.4/grant. Bundle/yêu cầu/fingerprint không
+//!   `Clone`/`Copy`/`Default`/`Serialize`/cache, dựng lại từng
+//!   aggregate bằng hàng rào kỳ vọng độc lập fail-closed, `Debug` che,
+//!   ra ngoài chỉ `public_code` generic trừ vượt hạn mức sở hữu, không
+//!   tuyên bố AC đạt; điểm chờ Smith trong doc của [`space_creation`].
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -906,6 +939,7 @@ pub mod space;
 pub mod space_audit_log;
 pub mod space_cloud_migration;
 pub mod space_config;
+pub mod space_creation;
 pub mod status;
 pub mod upload;
 pub mod vault_backup;

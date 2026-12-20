@@ -1910,10 +1910,11 @@ impl SpaceCloudStorage {
     /// ban đầu là cặp của chính aggregate kết nối này, thuộc chủ,
     /// provider đóng, phục vụ `Usable`/`UsableDegraded` qua
     /// [`AccountCloudConnection::destination_serving_state`] (không
-    /// boolean tự khai). Tầng gọi chặn thử lại tạo trước khi gọi (sổ
-    /// khử trùng lặp + ràng buộc duy nhất một aggregate cho space) và
-    /// audit genesis cùng giao dịch tạo space/vòng đời/cấu hình;
-    /// domain không phát hiệu ứng genesis.
+    /// boolean tự khai). Genesis này là một phần bundle của kế hoạch
+    /// [`crate::space_creation::plan_space_creation`]; tầng gọi chặn
+    /// thử lại tạo trước khi gọi kế hoạch (sổ khử trùng lặp + ràng
+    /// buộc duy nhất một aggregate cho space) và ghi bundle một giao
+    /// dịch; domain không phát hiệu ứng genesis.
     ///
     /// # Errors
     ///

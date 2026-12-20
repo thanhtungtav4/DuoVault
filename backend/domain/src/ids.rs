@@ -103,6 +103,11 @@
 //! use duovault_domain::ids::SpaceAuditOperationId;
 //! let _id = SpaceAuditOperationId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::SpaceCreationOperationId;
+//! let _id = SpaceCreationOperationId::default();
+//! ```
 
 use std::fmt;
 
@@ -590,6 +595,17 @@ id_types!(
     /// định danh thao tác nguồn. Không phải bí mật và tự nó không cấp
     /// quyền gì.
     SpaceAuditOperationId,
+    /// Khóa idempotency của một lần tạo space FR-04 (xem
+    /// [`crate::space_creation`]): tầng gọi khử trùng lặp vĩnh viễn
+    /// theo khóa `(owner, operation UUID)` kèm fingerprint mọi trục
+    /// ý định tạo, bao cả A-B-A; thử lại exact sau commit nhận space
+    /// đã tạo mà không dựng/ghi bundle genesis mới, lệch bất kỳ trục
+    /// ý định nào là xung đột generic. UUID của nó phải khác UUID của
+    /// [`SpaceCloudMigrationOperationId`] genesis đích cloud và
+    /// [`SpaceConfigOperationId`] nguồn audit `SpaceCreated` trong
+    /// cùng lần tạo, để không va khóa khử trùng lặp nguồn audit.
+    /// Không phải bí mật và tự nó không cấp quyền gì.
+    SpaceCreationOperationId,
 );
 
 #[cfg(test)]
@@ -659,7 +675,8 @@ mod tests {
             VaultTransferOperationId,
             SpaceCloudMigrationId,
             SpaceCloudMigrationOperationId,
-            SpaceAuditOperationId
+            SpaceAuditOperationId,
+            SpaceCreationOperationId
         );
     }
 

@@ -963,8 +963,9 @@ pub struct ExpectedMembershipBinding {
 impl SpaceMembership {
     /// Genesis rỗng cho space mới tạo: `generation` 1, chưa thành
     /// viên/lần rời/thao tác cuối, mốc sự kiện cuối là `now` phía
-    /// server. Tầng gọi tạo nguyên tử cùng space/vòng đời/ô lời
-    /// mời/cấu hình; genesis không tự cấp quyền tạo space.
+    /// server. Genesis rỗng này là một phần bundle của kế hoạch
+    /// [`crate::space_creation::plan_space_creation`]; tự thân không
+    /// cấp quyền tạo space.
     #[must_use]
     pub const fn create(space_id: SpaceId, now: UnixSeconds) -> Self {
         Self {

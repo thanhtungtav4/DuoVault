@@ -1020,6 +1020,9 @@ fn push_cancel_copy(effects: &mut Vec<LifecycleEffect>, copy_transfer: Option<Tr
 
 impl SpaceLifecycle {
     /// Dựng aggregate cho space mới tạo. Chủ và thành viên phải khác nhau.
+    /// Constructor trần không tự cấp quyền tạo space: genesis đúng
+    /// (`member = None`, epoch `INITIAL`, `policy_version` 1) do kế
+    /// hoạch [`crate::space_creation::plan_space_creation`] sở hữu.
     ///
     /// # Errors
     ///

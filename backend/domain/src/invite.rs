@@ -654,6 +654,9 @@ pub struct SpaceInviteSlot {
 }
 
 impl SpaceInviteSlot {
+    /// Ô lời mời rỗng genesis đúng space/chủ, một phần bundle của kế
+    /// hoạch [`crate::space_creation::plan_space_creation`]; tự thân
+    /// không cấp quyền tạo space hay phát hành lời mời.
     #[must_use]
     pub const fn new(space_id: SpaceId, owner_id: AccountId) -> Self {
         Self {
