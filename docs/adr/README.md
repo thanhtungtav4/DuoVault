@@ -30,3 +30,7 @@ Không sửa nội dung một ADR đã Chấp nhận; muốn đổi thì viết 
 | [0007](0007-server-never-sees-plaintext.md) | Server không bao giờ thấy bản rõ; xử lý nội dung trên máy | Chấp nhận | — |
 | [0008](0008-mobile-app-architecture.md) | Kiến trúc trong app: MVVM (SwiftUI, Compose + Hilt) | Chấp nhận có điều kiện (đường native, chờ S9) | G0 |
 | [0009](0009-moi-truong-domain-cach-ly.md) | Môi trường, domain và cách ly dữ liệu thật (D9–D12): Docker cục bộ G0, VPS staging đầu G1, production compartment riêng trước beta thật | Chấp nhận theo CTO, thay thế một phần ADR-0005 | G0/G1, trước beta thật |
+| [0010](0010-ve-truy-cap-b-s2.md) | Vé truy cập B-S2 theo chính sách CTO-BS2-01, định dạng và thuật toán chốt ở G1 sau S10, thẩm định ở G2 | Đề xuất | G1 (S10), thẩm định G2 |
+| [0011](0011-dinh-dang-v1.md) | Đặc tả định dạng v1 là điều kiện chốt ở G2, không khóa thuật toán hay byte-layout trước thẩm định | Đề xuất | G2 |
+| [0012](0012-cloud-ung-dung.md) | Cloud ứng dụng chỉ cho gói trả phí qua broker/proxy, kiến trúc chốt trước M2/beta thật, nhà cung cấp và chi phí do Smith quyết trước G6 | Đề xuất | Trước M2/beta thật; nhà cung cấp/chi phí trước G6 (Smith) |
+| [0013](0013-thanh-toan-trong-ung-dung.md) | Thanh toán trong ứng dụng qua IAP/Play Billing với xác minh biên nhận phía server, chốt trước M4, giá và pháp lý do Smith quyết trước G6 | Đề xuất | Trước M4; giá/pháp lý trước G6 (Smith) |
