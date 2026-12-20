@@ -3,9 +3,20 @@
 //! Cấu hình qua biến môi trường:
 //! - `BIND_ADDR` (mặc định `0.0.0.0:8080`)
 //! - `RUST_LOG` (mặc định `info`)
+//!
+//! Tham số dòng lệnh `--healthcheck`: tự gọi `GET /v1/health` trên
+//! `127.0.0.1` (cổng lấy từ `BIND_ADDR`, mặc định `0.0.0.0:8080` khi biến
+//! không đặt) rồi thoát 0/1, không chạy server. `BIND_ADDR` đặt nhưng sai
+//! định dạng thì thoát 1 ngay, không fallback về cổng 8080. Tổng thời gian
+//! healthcheck (kết nối + ghi + đọc) bị chặn ở 2 giây, dưới timeout 3 giây
+//! của healthcheck Compose dev. Dùng cho healthcheck của Docker Compose vì
+//! image distroless không có `curl`/`wget`/shell.
 #![forbid(unsafe_code)]
 
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 pub use axum::Router;
 use axum::{Json, routing::get};
@@ -15,6 +26,114 @@ use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 const DEFAULT_BIND_ADDR: &str = "0.0.0.0:8080";
+
+/// Tham số dòng lệnh yêu cầu chế độ healthcheck (xem tài liệu đầu crate).
+pub const HEALTHCHECK_ARG: &str = "--healthcheck";
+
+/// Ngân sách tổng cho cả healthcheck (kết nối + ghi + đọc), dưới timeout
+/// 3 giây của healthcheck Compose dev để tiến trình tự thoát trước khi bị giết.
+const HEALTHCHECK_TOTAL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Giới hạn byte đọc khi chờ dòng trạng thái HTTP kết thúc bằng `\r\n`.
+const HEALTHCHECK_MAX_HEAD_BYTES: usize = 1024;
+
+/// Có tham số `--healthcheck` trong danh sách đối số (đã bỏ tên chương trình) không.
+#[must_use]
+pub fn healthcheck_requested<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().any(|arg| arg.as_ref() == HEALTHCHECK_ARG)
+}
+
+/// Chạy healthcheck đồng bộ: `GET http://127.0.0.1:<cổng BIND_ADDR>/v1/health`.
+///
+/// Trả [`ExitCode::SUCCESS`] khi nhận HTTP 200, [`ExitCode::FAILURE`] trong
+/// mọi trường hợp còn lại (`BIND_ADDR` sai định dạng, không kết nối được,
+/// hết thời gian, mã khác 200). `BIND_ADDR` sai không fallback về cổng
+/// 8080: cấu hình sai phải lộ ra thành healthcheck đỏ. Không ghi log và
+/// không in nội dung phản hồi.
+#[must_use]
+pub fn healthcheck_exit_code() -> ExitCode {
+    match healthcheck_addr(bind_addr()) {
+        Some(addr) if probe_health(addr) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
+
+/// Địa chỉ healthcheck từ kết quả đọc `BIND_ADDR`: giữ cổng, ép host về
+/// `127.0.0.1`; `BIND_ADDR` sai (`Err`) cho `None` thay vì cổng mặc định.
+fn healthcheck_addr(bind: Result<SocketAddr, RuntimeError>) -> Option<SocketAddr> {
+    bind.ok()
+        .map(|addr| SocketAddr::from((Ipv4Addr::LOCALHOST, addr.port())))
+}
+
+/// Thời gian còn lại tới hạn chót, `None` khi đã hết (timeout 0 bị
+/// `connect_timeout` coi là panic nên phải chặn ở đây).
+fn remaining(deadline: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+}
+
+fn probe_health(addr: SocketAddr) -> bool {
+    // Một hạn chót chung cho kết nối + ghi + đọc: tổng thời gian không vượt
+    // HEALTHCHECK_TOTAL_TIMEOUT dù từng bước chậm.
+    let deadline = Instant::now() + HEALTHCHECK_TOTAL_TIMEOUT;
+    let Some(connect_timeout) = remaining(deadline) else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, connect_timeout) else {
+        return false;
+    };
+    let Some(write_timeout) = remaining(deadline) else {
+        return false;
+    };
+    if stream.set_write_timeout(Some(write_timeout)).is_err() {
+        return false;
+    }
+    let request = "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    // Đọc vòng tới khi đủ dòng trạng thái (gặp `\r\n`), hết kết nối, hoặc
+    // chạm giới hạn byte: một lần read() duy nhất có thể chỉ nhận một phần
+    // dòng trạng thái khi TCP chia segment, gây false-negative.
+    let mut head: Vec<u8> = Vec::new();
+    let mut buf = [0_u8; 256];
+    while head.len() < HEALTHCHECK_MAX_HEAD_BYTES && !head.windows(2).any(|pair| pair == b"\r\n") {
+        let Some(read_timeout) = remaining(deadline) else {
+            return false;
+        };
+        if stream.set_read_timeout(Some(read_timeout)).is_err() {
+            return false;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(read) => head.extend_from_slice(&buf[..read]),
+            Err(_) => return false,
+        }
+    }
+    is_http_200_status_line(&head)
+}
+
+/// Dòng đầu tiên của phản hồi có phải dòng trạng thái HTTP 200 không.
+/// Mã phải kết thúc đúng ở ranh giới (khoảng trắng/tab/hết dòng) để
+/// `2000` không bị nhận nhầm thành `200`.
+fn is_http_200_status_line(head: &[u8]) -> bool {
+    let line_end = head
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(head.len());
+    let line = &head[..line_end];
+    [b"HTTP/1.1 200".as_slice(), b"HTTP/1.0 200".as_slice()]
+        .iter()
+        .any(|prefix| {
+            line.starts_with(prefix)
+                && matches!(line.get(prefix.len()), None | Some(b' ' | b'\t' | b'\r'))
+        })
+}
 
 /// Tên và phiên bản dịch vụ, trả về ở `/v1/health` và ghi vào log.
 #[derive(Debug, Clone, Copy)]
@@ -136,5 +255,84 @@ mod tests {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let body: HealthResponse = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body, HealthResponse::ok("test", "0.0.0"));
+    }
+
+    #[test]
+    fn healthcheck_arg_is_detected() {
+        assert!(healthcheck_requested(["--healthcheck"]));
+        assert!(healthcheck_requested(["--other", "--healthcheck"]));
+        assert!(!healthcheck_requested(["--other"]));
+        assert!(!healthcheck_requested(Vec::<&str>::new()));
+    }
+
+    fn serve_once(status_line: &'static str) -> SocketAddr {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0_u8; 256];
+                let _ = stream.read(&mut buf);
+                let response = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn probe_health_accepts_http_200() {
+        assert!(probe_health(serve_once("200 OK")));
+    }
+
+    #[test]
+    fn probe_health_rejects_non_200() {
+        assert!(!probe_health(serve_once("500 Internal Server Error")));
+    }
+
+    #[test]
+    fn probe_health_accepts_status_line_split_across_segments() {
+        // Dòng trạng thái bị chia thành nhiều segment TCP nhỏ, kèm độ trễ,
+        // để một lần read() duy nhất không thể thấy đủ "HTTP/1.1 200".
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0_u8; 256];
+                let _ = stream.read(&mut buf);
+                for chunk in ["HT", "TP/1.1 20", "0 OK\r", "\nContent-Length: 2\r\n\r\nok"] {
+                    let _ = stream.write_all(chunk.as_bytes());
+                    let _ = stream.flush();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        assert!(probe_health(addr));
+    }
+
+    #[test]
+    fn healthcheck_addr_rejects_invalid_bind_addr() {
+        // BIND_ADDR sai phải cho None (thoát failure), không fallback 8080.
+        let invalid = RuntimeError::InvalidBindAddr {
+            value: "khong-phai-dia-chi".to_owned(),
+            source: "khong-phai-dia-chi".parse::<SocketAddr>().unwrap_err(),
+        };
+        assert_eq!(healthcheck_addr(Err(invalid)), None);
+        // Compose dev ghim 0.0.0.0:8080: healthcheck gọi 127.0.0.1:8080.
+        let pinned: SocketAddr = "0.0.0.0:8080".parse().unwrap();
+        assert_eq!(
+            healthcheck_addr(Ok(pinned)),
+            Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)))
+        );
+    }
+
+    #[test]
+    fn probe_health_rejects_closed_port() {
+        // Bind rồi thả ngay để lấy một cổng gần như chắc chắn đang đóng.
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        assert!(!probe_health(addr));
     }
 }

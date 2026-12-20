@@ -12,7 +12,7 @@ x-service: &service
 
 services:
   postgres:
-    image: postgres:17
+    image: postgres:17.12
     restart: unless-stopped
     environment:
       POSTGRES_DB: duovault
@@ -63,7 +63,7 @@ services:
       args: { PACKAGE: duovault-relay }
 
   caddy:
-    image: caddy:2
+    image: caddy:2.11.9
     restart: unless-stopped
     ports:
       - "80:80"

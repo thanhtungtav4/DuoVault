@@ -1,0 +1,94 @@
+# Override DEV cục bộ (D9): dùng kèm docker-compose.yml qua infra/scripts/dev.sh.
+#   infra/scripts/dev.sh up|smoke|down|clean --yes
+#
+# Nguyên tắc:
+# - Project riêng `duetvault-dev`, volume/mạng tách khỏi bản gốc.
+# - Chỉ publish cổng trên 127.0.0.1; không 0.0.0.0, không 443, không TLS,
+#   không tên miền thật (SITE_ADDRESS=:80). Chỉ dữ liệu giả.
+# - token-broker không publish cổng nào, kể cả localhost. Lưu ý giới hạn:
+#   không publish ≠ không tới được — container cùng mạng internal gọi được
+#   token-broker, và từ host có thể tới qua IP bridge của container tùy cấu
+#   hình Docker. Dev chỉ dữ liệu giả nên chấp nhận; xem evidence.
+# - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail,
+#   không có luồng OTP-mail nào chạy qua đây. Mailpit KHÔNG ở mạng internal
+#   (không khai networks nên vào mạng default riêng của project): nó không
+#   gọi được token-broker/postgres và ngược lại. Khi app gửi mail thật sẽ
+#   tạo mạng riêng chỉ app+mailpit, không đưa mailpit vào internal.
+name: duetvault-dev
+
+x-backend-healthcheck: &backend-healthcheck
+  # Image distroless không có shell/curl: binary tự gọi GET /v1/health.
+  test: ["CMD", "/usr/local/bin/service", "--healthcheck"]
+  interval: 5s
+  timeout: 3s
+  retries: 12
+  start_period: 10s
+
+# Override chung cho 4 backend: không restart, không publish cổng host,
+# healthcheck tự gọi qua binary.
+x-backend-dev: &backend-dev
+  restart: "no"
+  ports: !reset []
+  healthcheck: *backend-healthcheck
+
+services:
+  postgres:
+    restart: "no"
+    # Không publish cổng DB ra host; smoke dùng psql trong container.
+    ports: !reset []
+
+  app:
+    <<: *backend-dev
+
+  token-broker:
+    # Không mở cổng ra host kể cả localhost (security-rules §3).
+    <<: *backend-dev
+
+  proxy:
+    <<: *backend-dev
+
+  relay:
+    <<: *backend-dev
+
+  caddy:
+    restart: "no"
+    # !override thay toàn bộ danh sách cổng của bản gốc (80/443 trên mọi
+    # interface) bằng đúng một cổng localhost; bỏ hẳn 443.
+    ports: !override
+      - "127.0.0.1:18080:80"
+    environment:
+      SITE_ADDRESS: ":80"
+    healthcheck:
+      # Admin API nội bộ của Caddy (chỉ trong container) chứng minh Caddy sống;
+      # không phụ thuộc app phía sau.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  mailpit:
+    # Ghim version chính xác (đã kiểm chứng tồn tại trên Docker Hub 20/12/2026).
+    image: axllent/mailpit:v1.35.1
+    restart: "no"
+    environment:
+      # Chỉ giữ thư giả trong bộ nhớ container; tắt khi down/clean.
+      MP_MAX_MESSAGES: "100"
+    ports:
+      # UI/API đọc thư giả, chỉ localhost.
+      - "127.0.0.1:18025:8025"
+      # SMTP chỉ localhost để smoke gửi thư giả từ host. Quyết định này thay
+      # cho "SMTP chỉ mạng internal" vì image mailpit không có shell để exec
+      # gửi từ trong, và container app distroless cũng không có shell/python.
+      # Không publish ra interface nào khác ngoài 127.0.0.1.
+      - "127.0.0.1:11025:1025"
+    # Không khai networks: mailpit ở mạng default riêng của project, tách
+    # khỏi mạng internal của 6 service còn lại (postgres/app/token-broker/
+    # proxy/relay/caddy) nên không tới được token-broker/postgres. Khi app
+    # gửi mail thật: tạo mạng riêng chỉ app+mailpit, không dùng internal.
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s

@@ -3,6 +3,8 @@ node_modules/
 .impeccable/
 *.tmp
 .env
+.env.*
+!.env.example
 
 # Rust
 /target/

@@ -4,7 +4,76 @@
 |---|---|
 | `docker/backend.Dockerfile` | Image cho mỗi dịch vụ backend (`--build-arg PACKAGE=duovault-app`…), chạy distroless, không root. |
 | `compose/` | Docker Compose cho một VPS: PostgreSQL, app, token-broker, proxy, relay, Caddy. |
+| `compose/docker-compose.dev.yml` | Override DEV cục bộ (D9): project `duetvault-dev`, chỉ publish `127.0.0.1`, thêm Mailpit (hộp thư giả). |
+| `scripts/dev.sh` | Lệnh dev cục bộ: `up` / `smoke` / `down` / `clean --yes`. |
 | `terraform/` | Hạ tầng OCI (chưa có). |
+
+## Dev cục bộ (D9, chỉ dữ liệu giả)
+
+```bash
+infra/scripts/dev.sh up      # sinh infra/compose/.env.dev nếu chưa có, build, chờ healthy
+infra/scripts/dev.sh smoke   # health app/proxy/relay, ps healthy, psql SELECT 1, thư giả Mailpit
+infra/scripts/dev.sh down    # dừng, giữ volume
+infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvault-dev
+```
+
+- Cổng chỉ trên `127.0.0.1`: Caddy `18080` (app `/v1/health`, proxy
+  `/proxy/v1/health`, relay `/relay/v1/health`), Mailpit UI/API `18025`,
+  Mailpit SMTP `11025`. Không publish `0.0.0.0`, không `443`/TLS/tên miền
+  thật ở dev (`SITE_ADDRESS=:80`). `token-broker` không publish cổng nào —
+  nhưng không publish ≠ không tới được: container cùng mạng `internal`
+  gọi được nó, và từ host có thể tới qua IP bridge của container tùy cấu
+  hình Docker. Dev chỉ dữ liệu giả nên chấp nhận giới hạn này.
+- Mailpit không ở mạng `internal`: nó vào mạng `default` riêng của project
+  nên không gọi được `token-broker`/`postgres` (và ngược lại), chỉ nhận/gửi
+  qua cổng localhost ở trên. Khi app gửi mail thật sẽ tạo mạng riêng chỉ
+  app+mailpit, không đưa mailpit vào `internal`. Lưu ý egress: cả
+  `default` lẫn `internal` đều là bridge thường (`internal` chỉ là tên
+  mạng, chưa đặt `internal: true`), nên mailpit/mọi service vẫn có thể gọi
+  ra Internet/LAN; dev dữ liệu giả nên chấp nhận, cân nhắc `internal: true`
+  khi có máy Docker đo thật (evidence mục 5.1).
+- Secret dev nằm ở `infra/compose/.env.dev` (đã gitignore, `chmod 600`),
+  `dev.sh` sinh ngẫu nhiên tại máy. Không commit, không in ra log (kể cả
+  khi chạy `bash -x`: script tắt xtrace ngay từ đầu). Trước mọi lệnh
+  compose, script validate canonical `.env.dev`: chỉ đúng các dòng script
+  sinh (`POSTGRES_PASSWORD=` + 64 hex thường, đúng 1 dòng, entropy đủ —
+  ≥10 ký tự phân biệt, không lặp chu kỳ ≤16, ≥40/61 4-gram phân biệt;
+  `SITE_ADDRESS=:80` và `RUST_LOG=info` tùy chọn, tối đa 1 dòng mỗi khóa).
+  Byte NUL bất kỳ đâu (kiểm tra ở mức byte trước khi đọc dòng), dòng trùng,
+  `export`, khoảng trắng đầu, quote, `${}` expansion, CRLF, khóa lạ, mật
+  khẩu yếu/lặp chu kỳ ngắn, giá trị mẫu `.env.example` hay symlink đều bị
+  từ chối trước khi gọi compose; file mới sinh bằng `set -C` (O_EXCL) để
+  không ghi đè/truncate khi race. Chỉ sau validate đó, `.env.dev` mới là
+  nguồn duy nhất: script truyền `--env-file .env.dev` và `-p duetvault-dev`
+  cho mọi lệnh compose, đồng thời unset khỏi môi trường shell
+  `POSTGRES_PASSWORD`/`SITE_ADDRESS`/`RUST_LOG` (biến shell thắng
+  `--env-file` khi nội suy), `DOCKER_HOST`/`DOCKER_CONTEXT`/`DOCKER_CONFIG`
+  (ghim daemon/context mặc định của máy, không nhận daemon từ xa qua biến
+  môi trường), `DOCKER_TLS_VERIFY`/`DOCKER_CERT_PATH`/`DOCKER_TLS` và
+  `COMPOSE_PROJECT_NAME`/`COMPOSE_FILE`/`COMPOSE_ENV_FILES`/
+  `COMPOSE_DISABLE_ENV_FILE`/`COMPOSE_PROFILES`/`COMPOSE_PATH_SEPARATOR`
+  (không để môi trường đổi project/file/env/profile).
+- Mọi lệnh kể cả `down`/`clean` đều sinh `.env.dev` mới nếu file thiếu.
+  Mật khẩu mới không khớp volume `pgdata` đã init bằng mật khẩu cũ, nên
+  `up` lại sẽ lỗi xác thực DB: khôi phục `.env.dev` cũ, hoặc
+  `clean --yes` để xóa volume rồi `up` từ đầu.
+- Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
+  luồng OTP-mail nào chạy qua đây. `psql SELECT 1` trong smoke chỉ kiểm tra
+  kết nối DB; app chưa nối DB và chưa có migration.
+- Provider docker-compose mới đo ở mức render tĩnh bằng binary
+  `docker-compose` standalone (qua `DUETVAULT_COMPOSE`); chưa có daemon
+  nào chạy stack thật trên máy đo, nên chưa tuyên bố Docker Desktop/
+  OrbStack/Colima/Docker Engine đã chạy được. podman-compose chưa đo,
+  không tuyên bố hỗ trợ; `dev.sh` chỉ thử nó khi không có provider nào khác.
+- Giới hạn chấp nhận ở dev-only (chỉ dữ liệu giả, localhost): image ghim
+  tag chính xác nhưng chưa ghim digest; chưa hardening `cap_drop`/
+  `read_only`; app nhận `DATABASE_URL` dù chưa nối DB; Mailpit UI không
+  đặt `MP_UI_AUTH` (chỉ bind `127.0.0.1`). Điều kiện trước staging/prod/CI
+  ghi trong evidence.
+- Bằng chứng chạy thử và blocker còn lại:
+  [docs/process/g0-docker-evidence-2026-12-20.md](../docs/process/g0-docker-evidence-2026-12-20.md).
+
+## Compose gốc (VPS/staging)
 
 ```bash
 cd infra/compose
@@ -14,4 +83,6 @@ curl http://localhost/v1/health          # app
 curl http://localhost/proxy/v1/health    # proxy
 ```
 
-Cần Docker (Docker Desktop, OrbStack hoặc Colima) để chạy trên máy. Trên VPS, image sẽ build sẵn trong CI cho `linux/arm64` thay vì build tại chỗ.
+Bản gốc publish `80`/`443` và dùng cho VPS/staging; **không** dùng bản gốc
+làm dev cục bộ — dev luôn qua `scripts/dev.sh` với override ở trên. Trên VPS,
+image sẽ build sẵn trong CI cho `linux/arm64` thay vì build tại chỗ.
