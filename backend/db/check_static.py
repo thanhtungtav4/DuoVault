@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static checks for the draft migrations 0001 and 0002.
+"""Static checks for the draft migrations 0001, 0002 and 0003.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -10,8 +10,10 @@ and hashes exactly; slice 0002 (device registry) is checked by
 its own inventories, hashes, markers and mutation fixtures
 below, including a whitelist of exactly two ALTER TABLE ADD
 CONSTRAINT composite foreign keys (leases and
-owner_approval_consumptions to account_devices) -- every other
-ALTER is rejected in both files.
+owner_approval_consumptions to account_devices); slice 0003
+(device-directive ledger) likewise carries its own inventories,
+hashes, markers and fixtures and alters nothing -- every other
+ALTER is rejected in all three files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -63,6 +65,7 @@ from pathlib import Path
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 MIGRATION = MIGRATIONS_DIR / "0001_foundation.sql"
 MIGRATION_0002 = MIGRATIONS_DIR / "0002_device_registry.sql"
+MIGRATION_0003 = MIGRATIONS_DIR / "0003_device_directive.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -1242,7 +1245,7 @@ def object_hashes(code: str) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------
-# Shared validation machinery for both slices. Each helper runs
+# Shared validation machinery for all slices. Each helper runs
 # exactly the checks the per-slice validators ran inline before,
 # in the same order and with the same labels (``prefix`` is ""
 # for slice 0001 and "0002 " for slice 0002; the few labels that
@@ -2244,11 +2247,611 @@ def mutation_fixtures_0002(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Slice 0003 (device-directive ledger). Same machinery as slices
+# 0001 and 0002, its own frozen inventories and hashes, and no
+# ALTER at all: the slice only adds its two tables, indexes,
+# guard functions and triggers on top of slices 0001 and 0002.
+# ---------------------------------------------------------------------
+EXPECTED_COLUMNS_0003 = {'account_device_directive_entries': [('account_id', 'uuid', True),
+                                      ('sequence', 'bigint', True),
+                                      ('directive_id', 'uuid', True),
+                                      ('device_id', 'uuid', True),
+                                      ('kind', 'text', True),
+                                      ('space_id', 'uuid', False),
+                                      ('item_id', 'uuid', False),
+                                      ('source', 'text', True),
+                                      ('source_operation_uuid', 'uuid', True),
+                                      ('cause_code', 'text', True),
+                                      ('enqueued_at', 'timestamptz', True),
+                                      ('state', 'text', True),
+                                      ('delivered_count', 'bigint', True),
+                                      ('last_delivered_at', 'timestamptz', False),
+                                      ('last_delivered_generation',
+                                       'bigint',
+                                       False),
+                                      ('acknowledged_at', 'timestamptz', False)],
+ 'account_device_directive_ledgers': [('account_id', 'uuid', True),
+                                      ('max_tracked_entries', 'bigint', True),
+                                      ('terminal_retention_seconds', 'bigint', True),
+                                      ('max_assertion_window_seconds', 'bigint', True),
+                                      ('generation', 'bigint', True),
+                                      ('created_at', 'timestamptz', True),
+                                      ('last_event_at', 'timestamptz', True),
+                                      ('last_sequence', 'bigint', True),
+                                      ('purged_count', 'bigint', True),
+                                      ('last_operation_kind', 'text', False),
+                                      ('last_operation_recorded_at',
+                                       'timestamptz',
+                                       False),
+                                      ('last_operation_device_id', 'uuid', False),
+                                      ('last_operation_directive_id', 'uuid', False),
+                                      ('last_operation_purged_count', 'bigint', False),
+                                      ('last_operation_delivered_total',
+                                       'bigint',
+                                       False)]}
+EXPECTED_CONSTRAINTS_0003 = {'account_device_directive_entries': ['pk_account_device_directive_entries',
+                                      'uq_account_device_directive_entries_directive',
+                                      'fk_account_device_directive_entries_ledger',
+                                      'fk_account_device_directive_entries_device',
+                                      'fk_account_device_directive_entries_space',
+                                      'ck_account_device_directive_entries_ids_not_nil',
+                                      'ck_account_device_directive_entries_sequence',
+                                      'ck_account_device_directive_entries_kind',
+                                      'ck_account_device_directive_entries_scope',
+                                      'ck_account_device_directive_entries_source',
+                                      'ck_account_device_directive_entries_axes_matrix',
+                                      'ck_account_device_directive_entries_ids_distinct',
+                                      'ck_account_device_directive_entries_state',
+                                      'ck_account_device_directive_entries_delivery'],
+ 'account_device_directive_ledgers': ['pk_account_device_directive_ledgers',
+                                      'fk_account_device_directive_ledgers_account',
+                                      'ck_account_device_directive_ledgers_ids_not_nil',
+                                      'ck_account_device_directive_ledgers_policy',
+                                      'ck_account_device_directive_ledgers_generation',
+                                      'ck_account_device_directive_ledgers_last_event',
+                                      'ck_account_device_directive_ledgers_sequences',
+                                      'ck_account_device_directive_ledgers_operation_kind',
+                                      'ck_account_device_directive_ledgers_operation_matrix']}
+EXPECTED_TABLES_0003 = set(EXPECTED_COLUMNS_0003)
+EXPECTED_INDEXES_0003 = set(['ix_account_device_directive_entries_delivery',
+ 'ix_account_device_directive_entries_device',
+ 'ix_account_device_directive_entries_purge',
+ 'ix_account_device_directive_entries_space',
+ 'uq_account_device_directive_entries_pending_axis',
+ 'uq_account_device_directive_entries_source_tuple'])
+EXPECTED_FUNCTIONS_0003 = ['guard_account_device_directive_ledgers',
+ 'guard_account_device_directive_entries',
+ 'validate_account_device_directive_ledger']
+EXPECTED_TRIGGERS_0003 = {'trg_account_device_directive_entries_guard': (False,
+                                                'BEFORE INSERT OR UPDATE OR DELETE',
+                                                'account_device_directive_entries',
+                                                False,
+                                                'guard_account_device_directive_entries'),
+ 'trg_account_device_directive_entries_valid': (True,
+                                                'AFTER INSERT OR UPDATE OR DELETE',
+                                                'account_device_directive_entries',
+                                                True,
+                                                'validate_account_device_directive_ledger'),
+ 'trg_account_device_directive_ledgers_guard': (False,
+                                                'BEFORE INSERT OR UPDATE OR DELETE',
+                                                'account_device_directive_ledgers',
+                                                False,
+                                                'guard_account_device_directive_ledgers'),
+ 'trg_account_device_directive_ledgers_valid': (True,
+                                                'AFTER INSERT OR UPDATE',
+                                                'account_device_directive_ledgers',
+                                                True,
+                                                'validate_account_device_directive_ledger')}
+EXPECTED_HASHES_0003 = {'constraint:account_device_directive_entries.ck_account_device_directive_entries_axes_matrix': '802a4069f7a027e8',
+ 'constraint:account_device_directive_entries.ck_account_device_directive_entries_delivery': '6d71fb4db4f8e505',
+ 'constraint:account_device_directive_entries.ck_account_device_directive_entries_ids_distinct': '8090d8a0ef01c16b',
+ 'constraint:account_device_directive_entries.ck_account_device_directive_entries_ids_not_nil': '1bdda0bb08532838',
+ 'constraint:account_device_directive_entries.ck_account_device_directive_entries_kind': 'd8fc09190b71766f',
+ 'constraint:account_device_directive_entries.ck_account_device_directive_entries_scope': '7d988c00dd4da6f2',
+ 'constraint:account_device_directive_entries.ck_account_device_directive_entries_sequence': 'eee970969449d554',
+ 'constraint:account_device_directive_entries.ck_account_device_directive_entries_source': '0b8cbf6a8aeb988d',
+ 'constraint:account_device_directive_entries.ck_account_device_directive_entries_state': 'b1e4350186fa35e8',
+ 'constraint:account_device_directive_entries.fk_account_device_directive_entries_device': '4560b773a15c0cfa',
+ 'constraint:account_device_directive_entries.fk_account_device_directive_entries_ledger': 'f0df7ccc6fea5c19',
+ 'constraint:account_device_directive_entries.fk_account_device_directive_entries_space': '26fd073c983209d5',
+ 'constraint:account_device_directive_entries.pk_account_device_directive_entries': '90fb8ccdfa9f7493',
+ 'constraint:account_device_directive_entries.uq_account_device_directive_entries_directive': '920de78ec570538c',
+ 'constraint:account_device_directive_ledgers.ck_account_device_directive_ledgers_generation': '8ac50fa52e1d529a',
+ 'constraint:account_device_directive_ledgers.ck_account_device_directive_ledgers_ids_not_nil': '69b22ab112e5fc33',
+ 'constraint:account_device_directive_ledgers.ck_account_device_directive_ledgers_last_event': '15f07b683083f70e',
+ 'constraint:account_device_directive_ledgers.ck_account_device_directive_ledgers_operation_kind': '21de457838e6865d',
+ 'constraint:account_device_directive_ledgers.ck_account_device_directive_ledgers_operation_matrix': '592942d0706b82c8',
+ 'constraint:account_device_directive_ledgers.ck_account_device_directive_ledgers_policy': '7be28b29ce3f0d60',
+ 'constraint:account_device_directive_ledgers.ck_account_device_directive_ledgers_sequences': '6843b0bd26568dc8',
+ 'constraint:account_device_directive_ledgers.fk_account_device_directive_ledgers_account': '9959a9a12eccc76e',
+ 'constraint:account_device_directive_ledgers.pk_account_device_directive_ledgers': 'cc34f05a65aa81a1',
+ 'function-body:guard_account_device_directive_entries': '63d91f9972a0eece',
+ 'function-body:guard_account_device_directive_ledgers': 'bb9dcc8df8503a1f',
+ 'function-body:validate_account_device_directive_ledger': '6b0d900bab67a8bf',
+ 'function:guard_account_device_directive_entries': 'd021a1410d31f6d2',
+ 'function:guard_account_device_directive_ledgers': '50b7ca8f114e54ad',
+ 'function:validate_account_device_directive_ledger': '95034dc56dec8cfe',
+ 'index:ix_account_device_directive_entries_delivery': 'b7edff30425ec143',
+ 'index:ix_account_device_directive_entries_device': 'c978ef4f0d8a8d67',
+ 'index:ix_account_device_directive_entries_purge': '4a1e6fc0e62e281b',
+ 'index:ix_account_device_directive_entries_space': 'a86839218390f636',
+ 'index:uq_account_device_directive_entries_pending_axis': '3e08f85b6bec3e4e',
+ 'index:uq_account_device_directive_entries_source_tuple': '2b2da3c2552f7ee0',
+ 'migration:normalized': '3c8c11b1fe151c0b',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:account_device_directive_entries': '05cdf8f20b3e9280',
+ 'table:account_device_directive_ledgers': 'fc1ed7ae9a1b21e5',
+ 'trigger:trg_account_device_directive_entries_guard': 'aacd5ca6e7a669a8',
+ 'trigger:trg_account_device_directive_entries_valid': 'e27b29ce7d4ac4b7',
+ 'trigger:trg_account_device_directive_ledgers_guard': '3ffa7c4be6fd9c97',
+ 'trigger:trg_account_device_directive_ledgers_valid': 'd0ace6b885a372a9'}
+EXPECTED_KINDS_0003 = [
+    "begin", "table", "table", "index", "index", "index", "index",
+    "index", "index", "function", "trigger", "function", "trigger",
+    "function", "trigger", "trigger", "commit",
+]
+EXPECTED_RETURN_COUNTS_0003 = {
+    "guard_account_device_directive_ledgers": 1,
+    # The entry guard returns OLD on the lawful purge DELETE and
+    # NEW otherwise: exactly two RETURNs, the early one frozen
+    # to the DELETE branch below.
+    "guard_account_device_directive_entries": 2,
+    "validate_account_device_directive_ledger": 1,
+}
+# Slice 0003 forbids the 0001 list (including "alter": this slice
+# alters nothing) plus the content, credential and profile axes
+# this slice must never grow columns for. The wipe kind survives
+# only as a string literal, which the scan blanks.
+FORBIDDEN_WORDS_0003 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "wipe",
+]
+MARKERS_0003 = [
+    ("DD-B1 genesis head generation 1", "NEW.generation <> 1", 1),
+    ("DD-B1 genesis last sequence zero",
+     "NEW.last_sequence <> 0", 1),
+    ("DD-B1 CAS head exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("DD-B1 policy immutable",
+     "NEW.max_tracked_entries <> OLD.max_tracked_entries", 1),
+    ("DD-B1 record issues exactly one sequence",
+     "NEW.last_sequence <> OLD.last_sequence + 1", 1),
+    ("DD-B1 purged delta exact per kind",
+     "NEW.purged_count <> OLD.purged_count", 3),
+    ("DD-B1 previous bundle count equation",
+     "entry_total + OLD.purged_count <> OLD.last_sequence", 1),
+    ("DD-B1 deliver expected total is sum plus count, numeric",
+     "COALESCE(sum(delivered_count::numeric), 0) + count(*)", 1),
+    ("DD-B1 deliver delivered-total axis exact precondition",
+     "NEW.last_operation_delivered_total::numeric "
+     "IS DISTINCT FROM expected_delivered_total", 1),
+    ("DD-B1 previous deliver bundle delivered total exact",
+     "OLD.last_operation_delivered_total::numeric", 1),
+    ("DD-B1 previous deliver bundle stamp exact per entry",
+     "last_delivered_generation IS DISTINCT FROM OLD.generation",
+     1),
+    ("delivered-total sums numeric at all three lock points",
+     "sum(delivered_count::numeric)", 3),
+    ("DD-B1 genesis instant equals account creation instant",
+     "account_created IS DISTINCT FROM NEW.created_at", 1),
+    ("DD-B1 head and entry DELETE guards",
+     "TG_OP = 'DELETE'", 3),
+    ("DD-B2 entry born pending", "NEW.state <> 'pending'", 1),
+    ("DD-B2 entry born without delivery stamp",
+     "NEW.last_delivered_generation IS NOT NULL", 1),
+    ("DD-B2 insert matches recorded record operation",
+     "head_kind IS DISTINCT FROM 'record'", 1),
+    ("DD-B2 directive/source identifier cross-reuse rejected",
+     "source_operation_uuid = NEW.directive_id", 1),
+    ("DD-B2 item under pending space rejected",
+     "NEW.kind = 'clear_item_cache'", 1),
+    ("DD-B2 wipe exempt from the ceiling",
+     "IF NEW.kind <> 'wipe_vault' THEN", 1),
+    ("DD-B2 non-wipe ceiling immediate at insert",
+     "non_wipe_total >= head_max_tracked", 1),
+    ("DD-B3 delivery from pending or delivered only",
+     "OLD.state NOT IN ('pending', 'delivered')", 1),
+    ("DD-B3 delivery count exactly +1",
+     "NEW.delivered_count <> OLD.delivered_count + 1", 1),
+    ("DD-B3 delivery old stamp differs from bundle generation",
+     "OLD.last_delivered_generation "
+     "IS NOT DISTINCT FROM head_generation", 1),
+    ("DD-B3 delivery stamps entry with bundle generation",
+     "NEW.last_delivered_generation "
+     "IS DISTINCT FROM head_generation", 1),
+    ("DD-B3 acknowledgement keeps the delivery stamp",
+     "NEW.last_delivered_generation "
+     "IS DISTINCT FROM OLD.last_delivered_generation", 1),
+    ("DD-B3 acknowledgement only from delivered",
+     "OLD.state <> 'delivered'", 1),
+    ("DD-B3 entry axes immutable",
+     "NEW.cause_code <> OLD.cause_code", 1),
+    ("DD-B4 delete only acknowledged entries",
+     "OLD.state <> 'acknowledged'", 1),
+    ("DD-B4 delete only under a recorded purge",
+     "head_kind IS DISTINCT FROM 'purge'", 1),
+    ("DD-B4 delete only past retention",
+     "< head_retention", 1),
+    ("DD-B5 validator count equation",
+     "entry_total + head_purged_count <> head_last_sequence", 1),
+    ("DD-B5 validator non-wipe ceiling",
+     "non_wipe_total > head_max_tracked", 1),
+    ("DD-B5 validator generation floor",
+     "head_generation < head_last_sequence + 1", 1),
+    ("DD-B5 validator deliver delivered total exact",
+     "IS DISTINCT FROM head_delivered_total::numeric", 1),
+    ("DD-B5 validator deliver stamp exact per entry",
+     "head_recorded OR last_delivered_generation "
+     "IS DISTINCT FROM head_generation", 1),
+    ("DD-B5 validator stamp never ahead of head generation",
+     "last_delivered_generation > head_generation", 1),
+    ("DD-B6 supplied instants bounded ahead of database clock",
+     "clock_timestamp() + interval '60 seconds'", 5),
+    ("DD-B6 supplied instants bounded behind database clock",
+     "clock_timestamp() - interval '300 seconds'", 5),
+    ("last-operation matrix device axis NOT NULL per kind",
+     "last_operation_device_id IS NOT NULL", 4),
+    ("last-operation matrix directive axis NOT NULL per kind",
+     "last_operation_directive_id IS NOT NULL", 3),
+    ("last-operation matrix purged axis NOT NULL on purge",
+     "last_operation_purged_count IS NOT NULL", 2),
+    ("last-operation delivered-total axis NOT NULL "
+     "(deliver matrix + genesis guard)",
+     "last_operation_delivered_total IS NOT NULL", 2),
+    ("last-operation delivered-total axis null off deliver "
+     "(genesis/record/acknowledge/purge matrix)",
+     "last_operation_delivered_total IS NULL", 4),
+    ("delivery matrix stamp NOT NULL delivered/acknowledged "
+     "plus insert guard",
+     "last_delivered_generation IS NOT NULL", 3),
+    ("delivery matrix stamp null while pending",
+     "last_delivered_generation IS NULL", 1),
+]
+BOUND_MARKERS_0003 = [
+    ("tracked-entry ceiling 50000",
+     "max_tracked_entries BETWEEN 1 AND 50000", 1),
+    ("assertion-window ceiling 900",
+     "max_assertion_window_seconds BETWEEN 1 AND 900", 1),
+    ("retention positive, no ceiling or default",
+     "terminal_retention_seconds > 0", 1),
+    ("generation ceiling 1000000000",
+     "generation BETWEEN 1 AND 1000000000", 1),
+    ("entry sequence ceiling 1000000000",
+     "sequence BETWEEN 1 AND 1000000000", 1),
+    ("head sequence range",
+     "last_sequence BETWEEN 0 AND 1000000000", 1),
+    ("clock future bound 60s",
+     "clock_timestamp\\(\\) \\+ interval '60 seconds'", 5),
+    ("clock backdating bound 300s",
+     "clock_timestamp\\(\\) - interval '300 seconds'", 5),
+    ("nulls-not-distinct unique indexes",
+     "NULLS NOT DISTINCT", 2),
+    ("lifecycle cause codes", "'lifecycle_[a-z_]+'", 12),
+    ("nil uuid literal", "00000000-0000-0000-0000-000000000000", 9),
+    ("delivered-total axis at least 1 on deliver",
+     "last_operation_delivered_total >= 1", 1),
+    ("delivery stamp generation range delivered/acknowledged",
+     "last_delivered_generation BETWEEN 2 AND 1000000000", 2),
+]
+
+
+def validate_0003(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0003."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0003 no ALTER in slice 0003 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0003 ")
+    check("after slice 0001" in lower and "after slice 0002" in lower,
+          "0003 header states the slice 0001 and 0002 dependencies")
+    for marker in ("DD-B1", "DD-B2", "DD-B3", "DD-B4", "DD-B5",
+                   "DD-B6"):
+        check(sql.count(marker) == 1,
+              f"0003 guard marker {marker} exactly once "
+              f"(found {sql.count(marker)})")
+
+    check(kinds == EXPECTED_KINDS_0003,
+          f"0003 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0003, "0003 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0003, EXPECTED_COLUMNS_0003,
+        EXPECTED_CONSTRAINTS_0003, "0003 ",
+        f"0003 table set exact (found {sorted(tables)})")
+    check("updated_at" not in scan,
+          "0003 has no updated_at column or axis")
+    check("scope_kind" not in scan,
+          "0003 has no scope_kind axis (scope is space/item)")
+
+    check(set(indexes) == EXPECTED_INDEXES_0003,
+          f"0003 index set exact (found {sorted(indexes)})")
+    for label, pattern in [
+        ("0003 source-tuple unique index is NULLS NOT DISTINCT",
+         r"CREATE UNIQUE INDEX "
+         r"uq_account_device_directive_entries_source_tuple "
+         r"ON app\.account_device_directive_entries \( account_id, "
+         r"source, source_operation_uuid, device_id, kind, "
+         r"space_id, item_id \) NULLS NOT DISTINCT;"),
+        ("0003 pending-axis unique partial index predicate",
+         r"CREATE UNIQUE INDEX "
+         r"uq_account_device_directive_entries_pending_axis "
+         r"ON app\.account_device_directive_entries \( account_id, "
+         r"device_id, kind, space_id, item_id \) "
+         r"NULLS NOT DISTINCT WHERE state = 'pending';"),
+        ("0003 delivery partial index predicate",
+         r"CREATE INDEX ix_account_device_directive_entries_delivery "
+         r"ON app\.account_device_directive_entries \( account_id, "
+         r"device_id, sequence \) WHERE state <> 'acknowledged';"),
+        ("0003 purge partial index predicate",
+         r"CREATE INDEX ix_account_device_directive_entries_purge "
+         r"ON app\.account_device_directive_entries \( account_id, "
+         r"acknowledged_at \) WHERE state = 'acknowledged';"),
+        ("0003 space foreign-key partial index predicate",
+         r"CREATE INDEX ix_account_device_directive_entries_space "
+         r"ON app\.account_device_directive_entries \(space_id\) "
+         r"WHERE space_id IS NOT NULL;"),
+    ]:
+        check(re.search(pattern, flat) is not None, label)
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0003,
+        "0003 ", "0003 no SET other than search_path pins")
+    check(flat.count("RAISE EXCEPTION") == 0
+          and flat.count("PERFORM app.guard_fail()") == 23,
+          "0003 guard errors reuse the one generic guard_fail")
+    check("DETAIL" not in code, "0003 no DETAIL in guard errors")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0003, "0003 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
+          "0003 deferred: 2 bundle-validator constraint triggers")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0003,
+        EXPECTED_RETURN_COUNTS_0003, len(EXPECTED_TRIGGERS_0003),
+        "0003 ", "0003 EXECUTE only as trigger EXECUTE FUNCTION",
+        early_return_function="guard_account_device_directive_entries",
+        early_return_marker="return old;",
+        early_label_suffix=" beyond the purge DELETE return")
+
+    _check_markers(check, flat, MARKERS_0003, BOUND_MARKERS_0003,
+                   "0003 ")
+
+    _check_references_and_instants(check, scan, "0003 ",
+                                   expected_references=4)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0003, "0003 ")
+
+    named = [name for names in EXPECTED_CONSTRAINTS_0003.values()
+             for name in names]
+    named += sorted(EXPECTED_INDEXES_0003)
+    named += list(EXPECTED_TRIGGERS_0003)
+    _check_naming(
+        check, named, EXPECTED_TABLES_0003, EXPECTED_FUNCTIONS_0003,
+        "0003 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0003 identifiers fit the 63-byte PostgreSQL limit", "0003 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0003, "0003 ",
+                   "0003 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0003(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0003."""
+    once = _fixture_once(sql, "0003 ")
+
+    fixtures = [
+        ("0003 tracked-entry ceiling 50000 widened rejected",
+         once("max_tracked_entries BETWEEN 1 AND 50000",
+              "max_tracked_entries BETWEEN 1 AND 500000"), True),
+        ("0003 assertion-window ceiling 900 widened rejected",
+         once("max_assertion_window_seconds BETWEEN 1 AND 900",
+              "max_assertion_window_seconds BETWEEN 1 AND 3600"),
+         True),
+        ("0003 pending-axis partial predicate dropped rejected",
+         once("    ) NULLS NOT DISTINCT\n"
+              "    WHERE state = 'pending';",
+              "    ) NULLS NOT DISTINCT;"), True),
+        ("0003 pending-to-acknowledged allowed rejected",
+         once("OR OLD.state <> 'delivered'",
+              "OR OLD.state NOT IN ('delivered', 'pending')"),
+         True),
+        ("0003 acknowledged entry update allowed rejected",
+         once("OR OLD.state NOT IN ('pending', 'delivered')",
+              "OR OLD.state NOT IN "
+              "('pending', 'delivered', 'acknowledged')"), True),
+        ("0003 pending entry DELETE allowed rejected",
+         once("OR OLD.state <> 'acknowledged'",
+              "OR OLD.state = 'delivered'"), True),
+        ("0003 acknowledged DELETE inside retention rejected",
+         once("                < head_retention",
+              "                < 0"), True),
+        ("0003 wipe counted against the ceiling rejected",
+         once("        IF NEW.kind <> 'wipe_vault' THEN",
+              "        IF NEW.kind IS NOT NULL THEN"), True),
+        ("0003 non-wipe exempt from the ceiling rejected",
+         once("                    AND kind <> 'wipe_vault';",
+              "                    AND kind = 'wipe_vault';"), True),
+        ("0003 source/cause outside the matrix rejected",
+         once("            AND source = 'space_config'\n"
+              "            AND cause_code = 'cache_disabled'",
+              "            AND source = 'lifecycle'\n"
+              "            AND cause_code = 'cache_disabled'"),
+         True),
+        ("0003 scope nullability widened rejected",
+         once("            kind = 'wipe_vault'\n"
+              "            AND space_id IS NULL\n"
+              "            AND item_id IS NULL\n"
+              "        )\n"
+              "        OR (\n"
+              "            kind = 'clear_space_cache'",
+              "            kind = 'wipe_vault'\n"
+              "            AND item_id IS NULL\n"
+              "        )\n"
+              "        OR (\n"
+              "            kind = 'clear_space_cache'"),
+         True),
+        ("0003 composite device FK retargeted rejected",
+         once("        REFERENCES app.account_devices "
+              "(account_id, device_id)",
+              "        REFERENCES app.accounts "
+              "(account_id, device_id)"), True),
+        ("0003 composite device FK dropped rejected",
+         once("    CONSTRAINT fk_account_device_directive_entries_device\n"
+              "        FOREIGN KEY (account_id, device_id)\n"
+              "        REFERENCES app.account_devices "
+              "(account_id, device_id)\n"
+              "        ON DELETE RESTRICT ON UPDATE NO ACTION,\n",
+              ""), True),
+        ("0003 source-tuple NULLS NOT DISTINCT dropped rejected",
+         once("        kind, space_id, item_id\n"
+              "    ) NULLS NOT DISTINCT;",
+              "        kind, space_id, item_id\n"
+              "    );"), True),
+        ("0003 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0003 policy mutation allowed rejected",
+         once("            OR NEW.max_tracked_entries "
+              "<> OLD.max_tracked_entries\n", ""), True),
+        ("0003 genesis sequence nonzero allowed rejected",
+         once("OR NEW.last_sequence <> 0",
+              "OR NEW.last_sequence < 0"), True),
+        ("0003 last-operation matrix widened rejected",
+         once("                        AND last_operation_device_id "
+              "IS NULL\n"
+              "                        AND "
+              "last_operation_directive_id IS NULL\n",
+              "                        AND last_operation_device_id "
+              "IS NULL\n"), True),
+        ("0003 deliver delivered-total precondition "
+         "equality loosened rejected",
+         once("                OR NEW.last_operation_delivered_total"
+              "::numeric\n"
+              "                    IS DISTINCT FROM "
+              "expected_delivered_total",
+              "                OR NEW.last_operation_delivered_total"
+              "::numeric\n"
+              "                    > expected_delivered_total"),
+         True),
+        ("0003 previous deliver bundle delivered-total "
+         "equality loosened rejected",
+         once("                    ) IS DISTINCT FROM\n"
+              "                        "
+              "OLD.last_operation_delivered_total::numeric",
+              "                    ) >\n"
+              "                        "
+              "OLD.last_operation_delivered_total::numeric"),
+         True),
+        ("0003 validator deliver delivered-total "
+         "equality loosened rejected",
+         once("            ) IS DISTINCT FROM "
+              "head_delivered_total::numeric",
+              "            ) > head_delivered_total::numeric"),
+         True),
+        ("0003 deliver delivered-total NOT NULL dropped "
+         "rejected",
+         once("                        AND "
+              "last_operation_delivered_total IS NOT NULL\n"
+              "                        AND "
+              "last_operation_delivered_total >= 1",
+              "                        AND "
+              "last_operation_delivered_total >= 1"), True),
+        ("0003 non-deliver delivered-total nullability "
+         "widened rejected",
+         once("                        AND purged_count\n"
+              "                            "
+              ">= last_operation_purged_count\n"
+              "                        AND "
+              "last_operation_delivered_total IS NULL",
+              "                        AND purged_count\n"
+              "                            "
+              ">= last_operation_purged_count"), True),
+        ("0003 delivery stamp column dropped rejected",
+         once("    last_delivered_generation bigint,\n", ""), True),
+        ("0003 delivery matrix stamp nullability widened rejected",
+         once("                AND last_delivered_generation IS NULL\n"
+              "                AND acknowledged_at IS NULL",
+              "                AND acknowledged_at IS NULL"), True),
+        ("0003 entry born with delivery stamp allowed rejected",
+         once("            OR NEW.last_delivered_generation "
+              "IS NOT NULL\n", ""), True),
+        ("0003 deliver guard old-stamp check dropped rejected",
+         once("                OR OLD.last_delivered_generation\n"
+              "                    IS NOT DISTINCT FROM "
+              "head_generation\n", ""), True),
+        ("0003 deliver guard stamp assignment loosened rejected",
+         once("                OR NEW.last_delivered_generation\n"
+              "                    IS DISTINCT FROM "
+              "head_generation\n", ""), True),
+        ("0003 acknowledge stamp change allowed rejected",
+         once("                OR NEW.last_delivered_generation\n"
+              "                    IS DISTINCT FROM "
+              "OLD.last_delivered_generation\n", ""), True),
+        ("0003 previous deliver bundle stamp check loosened "
+         "rejected",
+         once("                                OR "
+              "last_delivered_generation\n"
+              "                                    "
+              "IS DISTINCT FROM OLD.generation)\n",
+              "                                )\n"), True),
+        ("0003 validator deliver stamp check loosened rejected",
+         once("                        OR last_delivered_generation\n"
+              "                            IS DISTINCT FROM "
+              "head_generation)\n",
+              "                        )\n"), True),
+        ("0003 deferred validator made immediate rejected",
+         once("DEFERRABLE INITIALLY DEFERRED", ""), True),
+        ("0003 backdating window widened rejected",
+         once("OR NEW.enqueued_at\n"
+              "                < clock_timestamp() "
+              "- interval '300 seconds'",
+              "OR NEW.enqueued_at\n"
+              "                < clock_timestamp() "
+              "- interval '86400 seconds'"), True),
+        ("0003 email column rejected",
+         once("    state text NOT NULL,\n",
+              "    state text NOT NULL,\n    email text,\n"), True),
+        ("0003 token column rejected",
+         once("    state text NOT NULL,\n",
+              "    state text NOT NULL,\n    token text,\n"), True),
+        ("0003 ALTER added rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_device_directive_entries "
+              "ADD COLUMN extra_col text;\n\nCOMMIT;"), True),
+        ("0003 quoted mixed-case identifier rejected",
+         once("    state text NOT NULL,\n",
+              '    "State" text NOT NULL,\n'), True),
+        ("0003 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email name digest wipe\n"
+              "\nCOMMIT;"), False),
+        ("0003 reformat-only accepted",
+         once("CREATE TABLE app.account_device_directive_entries (\n"
+              "    account_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"account_device_directive_entries" (\n'
+              '        "account_id"   uuid   NOT NULL,'), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0003 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
         ("0002_device_registry", MIGRATION_0002, validate_0002,
          mutation_fixtures_0002),
+        ("0003_device_directive", MIGRATION_0003, validate_0003,
+         mutation_fixtures_0003),
     ]
     total_checks = 0
     total_fixtures = 0

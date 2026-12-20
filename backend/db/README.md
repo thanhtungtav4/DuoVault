@@ -1,7 +1,7 @@
 # backend/db — PostgreSQL schema (nháp)
 
 Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
-này chứa hai slice đầu của schema PostgreSQL 17 cho DuetVault.
+này chứa ba slice đầu của schema PostgreSQL 17 cho DuetVault.
 Chưa có DB thật nào chạy các file này, và chúng không phải bằng
 chứng cho bất kỳ gate nào (không tick G0/G1).
 
@@ -27,15 +27,39 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   vai/tên/model/nền tảng thiết bị (checker quét từ cấm gồm
   `public`; `key` không cấm được vì `PRIMARY`/`FOREIGN KEY`,
   cột `public_key` bị inventory cột + hash chặn).
+- `migrations/0003_device_directive.sql` — slice sổ chỉ thị
+  thiết bị, áp dụng chỉ sau 0001 và 0002, không ALTER nào: hai
+  bảng `account_device_directive_ledgers` (đầu sổ một hàng mỗi
+  tài khoản, chính sách bất biến trần mục 50000/retention dương
+  không trần/cửa sổ khẳng định 900, trục thao tác cuối
+  DB-only không thuộc domain record/API — gồm trục
+  `last_operation_delivered_total` khóa tổng `delivered_count`
+  chưa ack của thiết bị sau bundle deliver — không
+  `updated_at`)
+  và `account_device_directive_entries` (mục chỉ thị
+  pending/delivered/acknowledged, ma trận kind/nguồn/nguyên
+  nhân/phạm vi đóng, dấu generation giao DB-only
+  `last_delivered_generation` không thuộc domain record/API
+  (null khi pending, bằng generation đầu sổ của bundle
+  deliver khi delivered/acknowledged), FK composite thiết bị
+  không đòi active,
+  FK space + index partial, item chưa FK, unique tuple nguồn
+  và trục gộp pending `NULLS NOT DISTINCT`). Không cột
+  secret/plaintext/token/email/name/filename/push/public/
+  attestation/assertion/digest; wipe chỉ trong string literal.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
-  SQL). Slice 0001 giữ nguyên inventory/hash đóng băng; slice
-  0002 có inventory/hash/marker/fixture riêng.
+  SQL). Slice 0001/0002 giữ nguyên inventory/hash đóng băng;
+  slice 0003 có inventory/hash/marker/fixture riêng.
 - Thiết kế và giao thức CAS/giao dịch/thứ tự khóa:
   `docs/design-notes/postgres-schema-foundation.md` (slice 0001)
-  và `docs/design-notes/postgres-schema-device-registry.md`
+  `docs/design-notes/postgres-schema-device-registry.md`
   (slice 0002, guard D-B1..D-B6, giao thức ghi đầu sổ trước mục
-  sau ở lớp khóa 4, hiệu ứng thu hồi xuyên space thuộc tầng gọi).
+  sau ở lớp khóa 4, hiệu ứng thu hồi xuyên space thuộc tầng gọi)
+  và `docs/design-notes/postgres-schema-device-directive.md`
+  (slice 0003, guard DD-B1..DD-B6, đầu sổ chỉ thị ở lớp khóa 4
+  theo UUID tăng dần trước aggregate nguồn, kết cục không ghi
+  AlreadyPending/AlreadyApplied/NoChange).
 
 ## Chạy kiểm tra tĩnh
 
@@ -43,7 +67,7 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra của cả hai file đạt. Checker khẳng
+Mã thoát 0 khi mọi kiểm tra của cả ba file đạt. Checker khẳng
 định, trong số khác: header nháp/chưa áp dụng/chưa
 parser-verified; mọi statement/segment phân loại được bất kể
 indent/xuống dòng/quoted identifier và inventory chính xác
@@ -51,7 +75,8 @@ bảng/cột (kiểu + nullability)/constraint/index/function/trigger
 (kể cả deferred) trên SQL đã strip comment/string; **hash chuẩn
 hoá đóng băng** từng table/constraint/function/index/trigger/
 alter và toàn file (reformat qua, sửa ngữ nghĩa fail); marker
-guard S-B1..S-B6 của 0001 và D-B1..D-B6 của 0002 cùng mọi trần
+guard S-B1..S-B6 của 0001, D-B1..D-B6 của 0002 và
+DD-B1..DD-B6 của 0003 cùng mọi trần
 số với số lần xuất hiện chính xác (genesis, `generation` +1 và
 trần 1000000000, ma trận chuyển đóng, mốc sự kiện trong cửa sổ
 đồng hồ DB [−300 giây, +60 giây] chống backdate, cấm DELETE;
@@ -65,13 +90,41 @@ khoản, id thao tác không tái dùng qua sổ thao tác, đăng ký tối
 đa 3 lần trong cửa sổ
 24 giờ nửa mở trừ mốc genesis dưới khóa đầu sổ, con trỏ chỉ đổi
 khi promote, ma trận nullability thao tác cuối đóng theo kind,
-không `updated_at`); whitelist đúng hai ALTER FK composite của
-0002 và không ALTER nào trong 0001 (ALTER khác bị từ chối ở cả
-hai file); cấm EXECUTE động/early RETURN/`OR TRUE` và vắng
+không `updated_at`; riêng 0003: genesis bằng mốc tạo tài
+khoản, CAS + delta sequence/purged exact theo kind, bundle
+thao tác trước hoàn chỉnh, INSERT chỉ pending khớp record dưới
+khóa đầu sổ, chống tái dùng chéo directive/source UUID, chặn
+clear-item dưới clear-space pending, trần non-wipe tức thời
+với wipe miễn trần/không tính, deliver đủ mọi mục chưa ack của
+thiết bị đúng một lần (dấu generation từng mục là cơ chế
+không bù trừ: guard deliver bắt dấu cũ khác generation bundle
+và ghi dấu bằng generation đó nên cập nhật lần hai bị chặn
+ngay, bundle trước + validator deferred bắt mọi mục chưa ack
+mang đúng dấu generation đầu sổ của bundle nên mục bị bỏ qua
+khi giao lại cùng giây giữ dấu cũ và bị từ chối kể cả khi
+cập nhật hai lần mục khác bù trừ trong tổng; trục
+delivered-total giữ exact làm khóa phụ: tiền điều kiện đầu sổ
+tính kỳ vọng `sum(delivered_count) + count(*)` mục chưa ack
+trước ghi dưới khóa bằng `numeric` và bắt trục exact, bundle
+trước + validator bắt `sum(delivered_count)` chưa ack bằng
+exact trục), ack chỉ từ delivered và giữ dấu, INSERT/record
+dấu null, ma trận CHECK state/dấu/count/mốc (dấu
+2..1000000000 khi delivered/acknowledged, không vượt
+generation đầu sổ ở validator), DELETE chỉ mục đã ack hết
+retention dưới purge, validator deferred phương trình đếm/
+trần/generation floor/phản ánh thao tác cuối, ma trận
+last-operation DB-only với purge ghi đè directive null và
+delivered-total chỉ có ở deliver (`>= 1`, null ở
+genesis/record/ack/purge), không
+`updated_at`/`scope_kind`); whitelist đúng hai ALTER FK
+composite của 0002 và không ALTER nào trong 0001/0003 (ALTER
+khác bị từ chối ở cả ba file); cấm EXECUTE động/early RETURN/`OR TRUE` và vắng
 DISABLE/RULE/GRANT/DROP/TRUNCATE/CASCADE/`ON CONFLICT`/
 `gen_random_uuid`/cột password/token (0002 cấm thêm
 email/name/digest/wipe/attestation/assertion/vai/model/nền
-tảng/push/public) trong code. Mutation fixtures tự kiểm checker từ
+tảng/push/public; 0003 cấm thêm
+name/push/public/attestation/assertion/digest/wipe) trong
+code. Mutation fixtures tự kiểm checker từ
 chối biến thể yếu đi (trần ×10, đổi loại PK/UNIQUE/FK giữ tên,
 FK đổi đích, GRANT động, bảng/cột quoted-indent lạ, nới
 enum/regex…; riêng 0002: bỏ một FK composite, trần active
@@ -82,7 +135,21 @@ của reauth ở nhánh revoke/promote, ALTER ngoài whitelist,
 chặn nguồn `revoked` ở direct-promote, nới bundle thao tác
 trước/mốc genesis/id thao tác/trần active tức thời, nới bắt
 buộc mục sổ thao tác của thao tác cuối/thao tác trước,
-identifier quoted lẫn hoa/thường) và chấp nhận từ cấm
+identifier quoted lẫn hoa/thường; riêng 0003: trần mục
+50000→500000, cửa sổ khẳng định 900→3600, bỏ partial pending,
+pending→ack, update mục đã ack, xóa pending/xóa ack chưa hết
+retention, wipe bị trần/non-wipe miễn trần, nguồn/nguyên nhân
+ngoài ma trận, nới nullability phạm vi, bỏ/đổi FK composite,
+bỏ `NULLS NOT DISTINCT` tuple nguồn, generation +2, nới
+equality delivered-total ở tiền điều kiện/bundle
+trước/validator, bỏ `IS NOT NULL`/nới nullability trục
+delivered-total, bỏ cột dấu generation/nới nullability dấu
+trong CHECK/cho mục sinh mang dấu/bỏ kiểm dấu cũ-ghi dấu ở
+guard deliver/cho ack đổi dấu/nới kiểm dấu bundle
+trước-validator, sửa chính
+sách, genesis sequence khác 0, nới ma trận last-operation,
+validator immediate, nới backdating, cột email/token, ALTER,
+quoted lẫn hoa/thường) và chấp nhận từ cấm
 chỉ trong comment cùng reformat thuần túy.
 
 ## Chưa làm (cố ý)
@@ -110,13 +177,19 @@ chỉ trong comment cùng reformat thuần túy.
   khoản/lease có trước 0002 chưa thiết kế; áp dụng 0002 lên dữ
   liệu lease/approval trỏ thiết bị chưa đăng ký sẽ fail tại
   ALTER (fail-closed).
-- Ánh xạ các aggregate còn lại (danh tính, thành viên, chỉ thị
-  thiết bị, mục/upload, quota, audit, thông báo,
+- Sổ chỉ thị 0003: retention terminal chưa chốt giá trị/trần,
+  chi phí validator deferred và tranh chấp khóa/FK chưa đo, FK
+  thiết bị/space chặt hơn domain, backdate trong cửa sổ 300
+  giây, `u64` domain vs `bigint`/trần DB, account ⇒ ledger là
+  nghĩa vụ tầng gọi (backfill thuộc slice riêng), ack thật và
+  xác thực thiết bị thuộc G2 — xem residual design note 0003.
+- Ánh xạ các aggregate còn lại (danh tính, thành viên,
+  mục/upload, quota, audit, thông báo,
   cloud/backup/transfer, vé truy cập) — xem bảng ánh xạ trong
   các design note.
 - Thuật toán digest và vật liệu mật mã — chờ G2. Digest trong
   schema là `bytea` mờ, tên cột không gợi thuật toán; slice
-  0002 không có cột digest nào.
+  0002 và 0003 không có cột digest nào.
 
 Không áp dụng các file migration này vào bất kỳ môi trường nào
 có dữ liệu thật. Khi G1 có DB thật, việc áp dụng đầu tiên phải
