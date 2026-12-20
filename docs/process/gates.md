@@ -2,7 +2,9 @@
 
 Định nghĩa đầy đủ của từng cổng ở spec §19; thời lượng và đầu ra ở kế hoạch §5. Mỗi cổng là một GitHub Milestone. Cổng chỉ qua khi mọi ô dưới đây được đánh dấu và người ký ghi tên, ngày vào cuối mục.
 
-Một ô không đạt nhưng vẫn muốn đi tiếp → ghi quyết định chấp nhận rủi ro bằng văn bản (ai quyết, vì sao, khi nào xử lý) ngay dưới ô đó.
+Một ô không đạt nhưng vẫn muốn đi tiếp → ghi quyết định chấp nhận rủi ro bằng văn bản (ai quyết, vì sao, khi nào xử lý) ngay dưới ô đó. **Ngoại lệ D12:** chấp nhận rủi ro **không** waiver cách ly dữ liệu thật — beta người dùng thật/dữ liệu thật là production, cần máy/compartment riêng trước khi mở; chấp nhận rủi ro đồng vị trí một VPS chỉ áp cho beta kín dữ liệu giả/tài khoản thử (staging) theo [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 2.
+
+**Vai ký mọi cổng G0–G6:** Ember CTO ký phần kỹ thuật; Smith xác nhận phần chi tiền/pháp lý/phát hành. Smith quyết mở beta thật/chi tiền nhưng không waiver cách ly dữ liệu thật (D12).
 
 ## Ranh giới thành phần (tóm tắt, không thay ADR)
 
@@ -13,42 +15,41 @@ Một ô không đạt nhưng vẫn muốn đi tiếp → ghi quyết định ch
 
 ## G0 — Duyệt yêu cầu
 
-- [x] Chủ sản phẩm duyệt các mục [Đề xuất] của spec hiện hành và các điểm mở ở spec §18.1 theo hạn chốt. *(13/12/2026, spec 1.17, quyết định D1–D7; bản làm lại [g0-decisions-needed.md](g0-decisions-needed.md) 19/12/2026 — nội dung từng mã D1–D7 thất lạc, chờ Smith xác nhận lại)*
+- [x] Các mục [Đề xuất] của spec hiện hành và các điểm mở ở spec §18.1 theo hạn chốt có cơ sở quyết định. *(13/12/2026, spec 1.17, D1–D7 đã duyệt nhưng nội dung gốc theo từng mã thất lạc; 20/12/2026 Ember CTO ban hành lại theo nhóm CTO-G0-01, không gán ngược — [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 1, [g0-decisions-needed.md](g0-decisions-needed.md) mục 2. Tick này khẳng định cơ sở quyết định tồn tại, không khẳng định đã khôi phục D1–D7 theo mã.)*
 - [x] Có data map sơ bộ và mô hình đe dọa dạng bảng. *([data-map.md](data-map.md), [threat-model.md](threat-model.md) TM-001…TM-009, bản làm lại 19/12/2026)*
 - [x] Có danh sách thiết bị thử. *([test-devices.md](test-devices.md), bản làm lại 19/12/2026; còn thiếu máy Android thật theo O9, bổ sung trước S4–S7)*
 - [x] ADR-0001, 0005, 0007 Chấp nhận; ADR-0008 (kiến trúc app) chốt. *(13/12/2026: ADR-0008 chấp nhận có điều kiện, quyết định D8)*
   - Rủi ro chấp nhận: nếu spike S9 chọn Flutter, UI viết trong G1 phải bỏ; chỉ viết UI tối thiểu cho spike tới khi G1 khóa stack. Người quyết định: chủ dự án.
-- [ ] Monorepo, CI và môi trường dev/staging trên VPS chạy được.
-  - Chưa đánh dấu: chưa chứng minh được chạy trên máy này, VPS đang hoãn (D10) và domain chưa chọn (D11) — xem [g0-decisions-needed.md](g0-decisions-needed.md) mục 4. Không phải quyết định chấp nhận rủi ro; ô này chờ bằng chứng chạy thật.
-  - **Xung đột chưa thống nhất:** kế hoạch Giai đoạn 0 yêu cầu dựng VPS OCI cho dev/staging và [ADR-0005](../adr/0005-oci-singapore-arm.md) (Chấp nhận cho dev, staging, beta kín) giả định một VPS Singapore chạy Docker Compose, trong khi D10 hoãn VPS và D11 chưa chọn domain. Chưa rõ D10/D11 hoãn tới khi nào/điều kiện gì, nên chưa kết luận được ô này sai tiêu chí hay chỉ chưa tới hạn.
-- [x] Backlog spike S1–S11 có đủ câu hỏi, timebox, tiêu chí đạt/loại. *([spike-backlog.md](spike-backlog.md), bản làm lại 19/12/2026; timebox là đề xuất chờ Smith duyệt trước khi chạy — tick này chỉ khẳng định backlog tồn tại, chưa phải duyệt timebox/lịch chạy, và **chưa khẳng định tiêu chí bảo mật của các spike đã đủ** cho tới khi danh sách kiểm thử âm tối thiểu B-S4 (S1/S2/S6/S8/S9/S10/S11 trong [spike-backlog.md](spike-backlog.md)) được duyệt cùng timebox)*
+- [ ] Monorepo, CI và Docker Compose cục bộ toàn backend chạy được (tiêu chí G0 theo D9, thay tiêu chí VPS cũ).
+  - Phạm vi: PostgreSQL, app, token-broker, proxy, relay, reverse proxy; chỉ dữ liệu giả. Bằng chứng đạt: dựng sạch từ đầu, health check xanh, migration chạy, API tối thiểu gọi được, CI xanh ([cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 2).
+  - **Chưa đánh dấu:** chưa có bằng chứng chạy thật kèm theo quyết định này; không tick khi chưa có bằng chứng. VPS hoãn tới đầu G1 (D10) và kiểm chứng ở G1 dưới đây; domain `duetvault.nttung.dev` (D11; tên công khai DuetVault, DuoVault là codename nội bộ/tên repo).
+  - Lệch còn lại: kế hoạch Giai đoạn 0 và [ADR-0005](../adr/0005-oci-singapore-arm.md) giả định VPS sớm hơn D9/D10 — thuộc danh sách đồng bộ mục 16 của tệp quyết định CTO, cần Reviewer xử lý; không tự sửa ADR/plan tại đây.
+- [x] Backlog spike S1–S11 có đủ câu hỏi, timebox, tiêu chí đạt/loại. *([spike-backlog.md](spike-backlog.md), bản làm lại 19/12/2026; timebox là đề xuất chờ Ember CTO/Tech Lead duyệt trước khi chạy — tick này chỉ khẳng định backlog tồn tại, chưa phải duyệt timebox/lịch chạy, và **chưa khẳng định tiêu chí bảo mật của các spike đã đủ** cho tới khi danh sách kiểm thử âm tối thiểu B-S4 (S1/S2/S6/S8/S9/S10/S11 trong [spike-backlog.md](spike-backlog.md)) được duyệt cùng timebox)*
 
-### Chưa đủ điều kiện ký G0 (chờ PO quyết)
+### Chưa đủ điều kiện ký G0
 
-Tick ô D1–D7 và tick backlog spike **chưa đủ để ký G0**: nội dung từng mã D1–D7 còn thất lạc chờ Smith xác nhận lại, timebox spike và danh sách kiểm thử âm B-S4 chưa được duyệt (tick backlog chỉ khẳng định backlog tồn tại, chưa khẳng định tiêu chí bảo mật đủ), các điểm mở bắt buộc B-S1–B-S3 đã ghi nhận với hạn chốt G1/G2 trong [threat-model.md](threat-model.md)/[data-map.md](data-map.md) nhưng chưa chốt thiết kế, và ô monorepo/CI/VPS ở trên chưa đạt. Ba đường xử lý ô VPS dưới đây là **đề xuất chờ PO (Smith) chọn một**, tài liệu này không tự chọn thay:
+**Chưa ký G0.** Còn thiếu: bằng chứng ô monorepo/CI/Docker cục bộ ở trên, và duyệt timebox spike + danh sách kiểm thử âm B-S4 (tick backlog chỉ khẳng định backlog tồn tại, chưa khẳng định tiêu chí bảo mật đủ). Các điểm mở B-S1/B-S3 ghi nhận với hạn chốt G2; chính sách B-S2 đã chốt 20/12/2026 nhưng định dạng/thuật toán chờ ADR G1/thẩm định G2.
 
-1. **Hoãn ký G0** tới khi VPS dev/staging dựng và chứng minh chạy được (kèm domain nếu tiêu chí giữ nguyên); ghi rõ mốc/điều kiện hết hoãn của D10 và thời điểm chọn domain của D11.
-2. **Waiver của PO kèm hạn:** ký G0 với quyết định chấp nhận rủi ro bằng văn bản cho ô VPS, ghi ai quyết, vì sao, hạn xử lý cụ thể và hệ quả nếu quá hạn (ví dụ spike nào bị chặn khi chưa có VPS/domain).
-3. **Sửa tiêu chí ô này thành Docker cục bộ theo D9:** thay yêu cầu "dev/staging trên VPS" bằng bằng chứng monorepo/CI/Docker cục bộ chạy được, đồng thời ghi rõ phần nào của kế hoạch Giai đoạn 0 và [ADR-0005](../adr/0005-oci-singapore-arm.md) bị hoãn/đổi theo và cổng nào kiểm chứng lại trên VPS.
+Quy tắc ký: khi mọi ô G0 có bằng chứng đạt, **Ember CTO ký phần kỹ thuật**; **Smith xác nhận phần chi tiền/pháp lý/phát hành** (mua VPS, thương hiệu/pháp lý, mốc phát hành — [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 15). Không tick ô chưa có bằng chứng và không ký trước khi bằng chứng đạt.
 
-Trước khi PO chọn một trong ba đường và các ô còn lại đạt (hoặc có waiver tương ứng), ô ký dưới đây để trống.
-
-Ký duyệt: ____________________ Ngày: __________
+Ký duyệt kỹ thuật (Ember CTO): ____________________ Ngày: __________ · Xác nhận chi tiền/pháp lý/phát hành (Smith): ____________________ Ngày: __________
 
 ## G1 — Prototype kỹ thuật
 
+- [ ] Đầu G1: staging trên VPS dựng xong và smoke test đạt, **trước** khi kết luận S6, S10 hoặc bất kỳ spike server thật nào (D10). Mua VPS do Smith quyết/chi; ADR-0005: một VPS Singapore cho dev/staging/beta kín **dữ liệu giả/tài khoản thử**, không production công khai, không chứa dữ liệu thật (D12).
 - [ ] Báo cáo spike S1–S11 nằm trong `docs/spikes/`.
 - [ ] Ma trận iOS→iOS, Android→Android, iOS↔Android cho từng provider (spec §19 G1).
 - [ ] Đã khóa stack: native hay Flutter (ADR-0002), Laravel Rust hay Axum (ADR-0003) — chuyển trạng thái ADR.
-- [ ] [ADR-0004](../adr/0004-postgres-queue-no-redis.md) (PostgreSQL cho queue/workflow, chưa Redis) được xác nhận ở G1 dựa trên kết quả queue/workflow của spike S11 (không mất/lặp job khi deploy/khởi động lại giữa chừng); tải queue đo tiếp ở G3. **Ai xác nhận: chờ PO chỉ định** (ví dụ Tech Lead xác nhận kỹ thuật, PO duyệt) — chưa ghi tên/vai trò chốt tại đây.
+- [ ] [ADR-0004](../adr/0004-postgres-queue-no-redis.md) (PostgreSQL cho queue/workflow, chưa Redis) được xác nhận ở G1 dựa trên kết quả queue/workflow của spike S11 (không mất/lặp job khi deploy/khởi động lại giữa chừng); tải queue đo tiếp ở G3. **Ai xác nhận: Ember CTO xác nhận kỹ thuật** dựa trên bằng chứng S11; Smith chỉ xác nhận nếu phát sinh chi tiền/pháp lý/phát hành.
 - [ ] Đã chốt O8, O13 (và O7 nếu đủ dữ liệu).
-  - **Hạn O8 chờ thống nhất spec/gates:** spec §18.1 ghi O8 hạn G1/G2, checklist này đang ghi chốt ở G1. Chưa tự sửa spec hay tự dời hạn; PO/Lead thống nhất một hạn duy nhất trước khi G1 bắt đầu, dựa trên kết quả S10.
+  - O8: chính sách CTO chốt 20/12/2026 (lease 5 phút, refresh 50%, giờ server, dung sai ±2 phút chỉ hiển thị), chốt kiểm chứng ở G1 dựa trên S10; spec §18.1 còn ghi G1/G2 — lệch cần đồng bộ spec, xem [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 1 và 16.
 - [ ] Rủi ro R2, R16 có kết luận.
 - [ ] Báo cáo spike ghi kết quả từng ca kiểm thử âm đăng ký trước B-S4 (S1/S2/S6/S8/S9/S10/S11); ca âm nào cho truy cập/thao tác được đã ghi thành phát hiện chặn kèm hệ quả, không tính là đạt.
-- [ ] Ba điểm mở B-S2 đã chốt hoặc có hạn chốt G2 rõ ràng: epoch-fence khi commit upload epoch cũ sau xoay epoch, giới hạn prefetch vé + cách đo độ trễ thu hồi tối đa gồm vé đã cấp, proof-of-possession gắn vé với thiết bị (AC-23, AC-66; xem [threat-model.md](threat-model.md) mục B-S2).
+- [ ] B-S2 có ADR ở G1 theo chính sách CTO-BS2-01 (lease 5 phút, vé ≤90 giây một lần dùng, khoảng ≤64 MiB, trần server-enforced 4 vé outstanding/thiết bị/space mọi thao tác + 20 vé/tài khoản + cấp 60 vé/phút/tài khoản với bound 10 thiết bị, byte hậu-thu-hồi ≤256 MiB/thiết bị/space, vé xóa/ghi đè kiểm online epoch/policy/membership/manifest hoặc CAS manifest bắt buộc, fence mọi commit `epoch`/`policy_version`/`membership_version`/`manifest_version`, cách ly epoch cũ TTL ≤7 ngày tính quota chỉ promote sau mã hóa lại DEK mới trên thiết bị tin cậy + xác minh, PoP canonical payload ràng buộc ticket/method/space/object/range/body hash/audience/thời điểm-challenge + replay cache theo thiết bị; định dạng/thuật toán ký và khóa thiết bị chốt trong ADR), thẩm định ở G2; kiểm thử âm theo danh sách ở [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 14 (AC-23, AC-66; [threat-model.md](threat-model.md) mục B-S2).
+- [ ] Domain/môi trường theo D11/D12 đã có thiết kế kiểm chứng được: cookie `__Host-` host-only cấm `Domain` cha, RP ID đúng host production tách staging, sender subdomain riêng môi trường SPF/DKIM/DMARC `aspf=s; adkim=s`, CAA/DNSSEC/registrar lock, quy trình gỡ DNS trước thả IP; compartment tách cloud account/project + IAM + mạng + backup + CI credential, host/kernel riêng production, DNS/observability/admin riêng, và cổng phát hiện dữ liệu thật trong staging + khóa/di trú (chi tiết [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 2).
 - [ ] Broker-side authorization và khả năng xóa của proxy đã chốt thiết kế: broker tự kiểm tra ủy quyền từng thao tác, vé đọc không thành quyền xóa (xem [threat-model.md](threat-model.md) mục điểm không chặn).
 
-Ký duyệt: ____________________ Ngày: __________
+Ký duyệt kỹ thuật (Ember CTO): ____________________ Ngày: __________ · Xác nhận chi tiền/pháp lý/phát hành (Smith): ____________________ Ngày: __________
 
 ## G2 — Prototype mật mã và khôi phục
 
@@ -59,9 +60,10 @@ Ký duyệt: ____________________ Ngày: __________
 - [ ] Thẩm định mật mã độc lập lần 1 xong; phát hiện nghiêm trọng/cao đã xử lý.
 - [ ] ADR-0006 chuyển sang Chấp nhận.
 - [ ] B-S1 đã chốt trong đặc tả/mô hình: neo tin cậy phiên bản manifest cho máy mới/cài lại/khôi phục sao lưu, ràng buộc chữ ký với quyền người ký + epoch + policy-version, xử lý fork/split-view và đầu độc phiên bản, giới hạn rollback còn lại ghi rõ; AC-52 có ca máy mới và ca split-view (xem [threat-model.md](threat-model.md) mục B-S1).
+- [ ] Sổ/tombstone theo CTO-LEDGER-01 đã chốt thiết kế: checkpoint/compaction/archival hash-chain trước khi đầy, hạn mức phụ tác nhân/loại sự kiện, trần byte/bản ghi, làn khẩn cấp 5% + archival để nhật ký bảo mật không ngừng ghi sự kiện thật, tombstone HMAC khóa riêng với epoch/checkpoint giữ lâu hơn tombstone 180 ngày; code chưa hỗ trợ thì không nối production (mục 10 tệp quyết định CTO).
 - [ ] B-S3 đã chốt: thẻ OTP/mã mời/session dùng HMAC pepper ngoài CSDL + so sánh hằng thời gian, entropy tối thiểu mã mời đã đặt số, và danh mục bí mật vận hành ở [data-map.md](data-map.md) mục 8 (khóa ký app/CI secrets, mTLS app–broker, credential CSDL riêng từng dịch vụ, Object Storage, `APP_KEY`/session framework, webhook cửa hàng) có nơi giữ/người dùng/xoay khóa.
 
-Ký duyệt: ____________________ Ngày: __________
+Ký duyệt kỹ thuật (Ember CTO): ____________________ Ngày: __________ · Xác nhận chi tiền/pháp lý/phát hành (Smith): ____________________ Ngày: __________
 
 ## G3 — Benchmark
 
@@ -70,7 +72,7 @@ Ký duyệt: ____________________ Ngày: __________
 - [ ] Chốt O9, O10, kích thước khúc mã hóa, tham số Argon2id.
 - [ ] Dự toán chi phí băng thông proxy/relay; quyết định có cần Redis (ADR-0004).
 
-Ký duyệt: ____________________ Ngày: __________
+Ký duyệt kỹ thuật (Ember CTO): ____________________ Ngày: __________ · Xác nhận chi tiền/pháp lý/phát hành (Smith): ____________________ Ngày: __________
 
 ## G4 — Kiểm thử nghiệp vụ
 
@@ -80,9 +82,12 @@ Ký duyệt: ____________________ Ngày: __________
 - [ ] Nâng cấp từ bản app cũ.
 - [ ] Diễn tập khôi phục CSDL server đạt RPO/RTO mục tiêu.
 - [ ] Định nghĩa mức phiên OTP đã chốt và bộ kiểm thử IDOR bao phủ phiên chỉ-OTP, thành viên sai quyền, tài khoản khác truy cập space/đối tượng không thuộc về mình.
+- [ ] Kiểm thử âm chính sách CTO mục 3–13 đạt: đặt chỗ TTL 24 giờ, trần phụ thành viên 25% quota space, người được mời tự rút pending giải phóng suất ngay, `DeletePending`/`RecoveryHold` tối đa 30 ngày có đường thoát kiểm toán, vượt suất sau 7 ngày giữ khóa dữ liệu không tự xóa; OTP trần độc lập từng chiều + trần toàn cục email/tài khoản 5 challenge/giờ + challenge mới hủy cũ, assertion/grant ràng buộc account/device/operation/target/audience/nonce một lần dùng và kế thừa reauth; đổi email chặn theo thiết bị/phiên khởi tạo nhưng thiết bị tin cậy khác/email cũ vẫn hủy/thu hồi phòng thủ, cooldown 24 giờ + trần 3 lần/30 ngày, cấm mời/chia sẻ/xác nhận thành viên, thêm/xóa passkey, đổi mật khẩu két/khóa khôi phục, đổi đích sao lưu, upload chỉ space không thành viên khác; thêm thiết bị chỉ máy chính/khôi phục + đối chiếu fingerprint/nền tảng + trần 3 lần/24 giờ cảnh báo gần trần; sao lưu đổi đích reauth + thông báo, sàn miền lỗi độc lập hoặc cảnh báo một miền, pin tuyệt đối ≤30 ngày không gia hạn, purge/mã hóa lại bản cũ khi xoay mật khẩu/khóa/thu hồi thiết bị; chuyển két promote xác thực tươi + thông báo nguồn + cửa sổ hủy 24 giờ (chậm có chủ đích), trần gói theo két, relay ≤3 phiên/24 giờ, lưu tạm ≤3 phiên/30 ngày/tài khoản, tổng cửa sổ đích 7 + 7 ngày; đóng tài khoản tách thả email khỏi hủy token, thông báo/lời mời theo account ID bị hủy khi đóng; cựu thành viên chỉ thông báo nghĩa vụ an toàn/pháp lý cụ thể không ID ổn định tái dùng, nhật ký thành viên chỉ từ lúc tham gia, chứng cứ tối thiểu phía tài khoản bị ảnh hưởng khi space xóa.
 - [ ] Kiểm thử race quota/lời mời/máy chính: thao tác đồng thời tranh chấp cho kết quả xác định (một thắng, một bị từ chối rõ ràng), không vượt quota/dùng lại lời mời/hai máy chính cùng lúc.
+- [ ] Kiểm thử đầy sổ/làn khẩn cấp/purge/tombstone theo CTO mục 10 đạt trên code thật: cảnh báo 80%, hạn mức phụ tác nhân ≤10%/loại sự kiện thường ≤25% không ăn làn khẩn cấp 5%, trần byte/bản ghi, checkpoint/compaction/archival không đứt hash-chain và không giải phóng trước xác minh checkpoint, không evict bản ghi chưa hết retention; khi sổ/nhật ký đầy, sự kiện thường bị chặn rõ ràng còn thu hồi/xóa/đóng tài khoản/wipe/hủy đổi email/sự kiện bảo mật vẫn ghi được qua làn khẩn cấp/archival (fail-closed thao tác nhạy cảm không khẩn cấp, hành động phòng thủ vẫn thực thi kèm bản ghi khẩn cấp ký số vào hàng đợi bền + cảnh báo, không âm thầm bỏ sự kiện); purge hằng ngày chỉ áp nhật ký/giao thông báo terminal/tombstone hết hạn, không áp operation ledger; tombstone HMAC bằng khóa riêng (không kiểm chứng được bằng khóa cơ sở dữ liệu), epoch/checkpoint giữ ≥365 ngày lâu hơn tombstone 180 ngày. **Chưa nối production trước khi kiểm chứng làn khẩn cấp trên code thật** (code hiện tại chưa hỗ trợ làn khẩn cấp, đầy sổ chặn mọi ghi kể cả khẩn cấp).
+- [ ] Kiểm thử retry/backoff/dead-letter email bảo mật theo CTO mục 11 đạt: tối đa 8 lần thử/72 giờ, claim 60 giây, backoff từ 1 phút nhân đôi trần 6 giờ jitter ±20%, hết tuổi chuyển Expired/dead-letter + cảnh báo bảo mật; email bảo mật cốt lõi không tắt được, payload chỉ loại sự kiện + ID nội bộ (cựu thành viên chỉ khi có nghĩa vụ an toàn/pháp lý cụ thể, ID một lần không ổn định tái dùng).
 
-Ký duyệt: ____________________ Ngày: __________
+Ký duyệt kỹ thuật (Ember CTO): ____________________ Ngày: __________ · Xác nhận chi tiền/pháp lý/phát hành (Smith): ____________________ Ngày: __________
 
 ## G5 — Kiểm toán độc lập
 
@@ -90,9 +95,10 @@ Ký duyệt: ____________________ Ngày: __________
 - [ ] Kiểm toán đường **cloud/provider và OAuth**: phạm vi quyền, vòng đời refresh/access token (gồm proxy cầm access token nếu chọn đường đó ở G1/G2), xét duyệt OAuth của provider, xóa/thu hồi phía provider.
 - [ ] Kiểm toán **metadata**: danh mục metadata thực tế so với [data-map.md](data-map.md), log/analytics/push không lộ nội dung hay quan hệ chia sẻ ngoài mức đã công bố; payload Grafana Cloud/push/email/Sentry đúng allowlist ở [data-map.md](data-map.md) mục 7.
 - [ ] Lỗ hổng nghiêm trọng/cao đã sửa và kiểm tra lại, hoặc có quyết định phát hành bằng văn bản của chủ sản phẩm và chuyên gia bảo mật.
+- [ ] Kiểm toán domain/compartment: cookie/RP ID/email sender tách môi trường, CAA/DNSSEC/registrar lock, không bản ghi DNS treo tới IP đã thả; credential/CI/IAM staging không chạm production, host/kernel production riêng, DNS/observability/admin riêng; diễn tập phát hiện dữ liệu thật trong staging, khóa và di trú/xóa.
 - [ ] SBOM cho bản phát hành.
 
-Ký duyệt: ____________________ Ngày: __________
+Ký duyệt kỹ thuật (Ember CTO): ____________________ Ngày: __________ · Xác nhận chi tiền/pháp lý/phát hành (Smith): ____________________ Ngày: __________
 
 ## G6 — Phát hành
 
@@ -101,6 +107,7 @@ Ký duyệt: ____________________ Ngày: __________
 - [ ] Trang trạng thái chạy trên hạ tầng tách biệt; cơ chế buộc cập nhật; playbook sự cố.
 - [ ] Hỗ trợ khách hàng có mẫu trả lời “quên mật khẩu, mất khóa”.
 - [ ] Kế hoạch beta kín → phát hành theo tỷ lệ, theo dõi SLO.
-- [ ] Trước beta có người dùng thật: đồng vị trí một VPS (app/broker/proxy/relay/CSDL cùng máy, TM-006) đã có chấp nhận rủi ro bằng văn bản kèm hạn tách máy, hoặc đã tách token-broker/proxy/relay; biện pháp chống Sybil/lạm dụng relay đã chốt và kiểm chứng.
+- [ ] Trước beta có người dùng thật/dữ liệu thật (= production theo D12): đã **tách compartment riêng** cho production — cloud account/project + IAM + mạng + backup + CI credential riêng, host/kernel riêng (không đồng vị trí một VPS app/broker/proxy/relay/CSDL, TM-006), DNS/observability/admin riêng; cổng phát hiện dữ liệu thật trong staging + khóa/di trú đã diễn tập. Chấp nhận rủi ro đồng vị trí một VPS chỉ áp cho beta kín dữ liệu giả/tài khoản thử (staging) và **không** waiver được điều kiện tách compartment này; Smith quyết mở beta thật/chi tiền nhưng không waiver cách ly dữ liệu thật. Biện pháp chống Sybil/lạm dụng relay đã chốt và kiểm chứng.
+- [ ] Tên/domain phát hành: **tra cứu/đăng ký thương hiệu DuetVault chính thức** đã xong (Smith/pháp lý; kiểm nhanh chưa thấy app dùng không thay tra cứu chính thức; DuoVault chỉ là codename nội bộ/tên repo), và quyết định registrable domain production riêng so với `duetvault.nttung.dev` đã ghi trước beta thật (Smith chi tiền/thương hiệu).
 
-Ký duyệt: ____________________ Ngày: __________
+Ký duyệt kỹ thuật (Ember CTO): ____________________ Ngày: __________ · Xác nhận chi tiền/pháp lý/phát hành (Smith): ____________________ Ngày: __________
