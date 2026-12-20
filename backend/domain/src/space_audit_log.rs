@@ -444,8 +444,10 @@ use crate::upload::{UploadAuditEvent, UploadAuditKind};
 
 const PUBLIC_CODE: &str = "space.audit_log_not_available";
 
-/// Retention nhật ký §11 đã chốt: giữ 90 ngày khi space tồn tại.
-const RETENTION_SECS: i64 = 90 * 24 * 60 * 60;
+/// Retention nhật ký §11 đã chốt: giữ 90 ngày khi space tồn tại;
+/// alias của [`crate::cto_policy::SPACE_AUDIT_RETENTION_SECS`]
+/// (CTO-LOG-01, một nguồn hằng số ở [`crate::cto_policy`]).
+pub(crate) const RETENTION_SECS: i64 = crate::cto_policy::SPACE_AUDIT_RETENTION_SECS;
 
 macro_rules! redacted_debug {
     ($($name:ident),+ $(,)?) => {$(
@@ -458,10 +460,14 @@ macro_rules! redacted_debug {
 }
 
 /// Trần số entry theo dõi do tầng gọi cấp toàn bộ và lưu cùng bản ghi.
-/// Giá trị/chặn trên chưa chốt nên không `Default`/hằng số trong
-/// domain; genesis/dựng lại/mọi mutation kiểm tính dương. Trần cực
+/// Giá trị đã chốt ở [`crate::cto_policy::SPACE_AUDIT_MAX_ENTRIES`]
+/// (CTO-LEDGER-01/CTO-LOG-01, constructor
+/// [`SpaceAuditLogPolicy::cto`]; retention
+/// [`crate::cto_policy::SPACE_AUDIT_RETENTION_SECS`]); không
+/// `Default`; genesis/dựng lại/mọi mutation kiểm tính dương. Trần cực
 /// lớn là cấu hình sai phía tầng gọi (sổ phình không chặn), domain cố
-/// ý không tự đặt chặn trên khi Smith chưa chốt số.
+/// ý không tự đặt chặn trên trong `validate` — tầng cấu hình chặn
+/// theo hằng CTO.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpaceAuditLogPolicy {
     pub max_tracked_entries: u64,

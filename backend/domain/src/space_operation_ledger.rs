@@ -510,11 +510,14 @@ macro_rules! copy_getters {
 }
 
 /// Chính sách sổ khử trùng lặp phía space do tầng gọi truyền tường
-/// minh: trần số mục theo dõi. Giá trị sản phẩm chưa chốt nên không
-/// `Default`/hằng số trong domain; trần phải dương (genesis `>= 2`),
-/// kiểm ở genesis, mọi lần ghi và dựng lại. Domain cố ý không tự
-/// đặt chặn trên/dưới (doc module): tầng cấu hình chịu trách nhiệm
-/// khi Smith chốt số.
+/// minh: trần số mục theo dõi đã chốt ở
+/// [`crate::cto_policy::SPACE_OPERATION_LEDGER_MAX_ENTRIES`]
+/// (CTO-LEDGER-01, constructor
+/// [`SpaceOperationLedgerPolicy::cto`]); không `Default`; trần phải
+/// dương (genesis `>= 2`), kiểm ở genesis, mọi lần ghi và dựng lại.
+/// Domain cố ý không tự đặt chặn trên/dưới trong `validate` (doc
+/// module): tầng cấu hình chịu trách nhiệm theo hằng CTO. Sổ bất
+/// biến, đầy chặn mọi ghi kể cả khẩn cấp — chưa có làn khẩn cấp.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpaceOperationLedgerPolicy {
     pub max_tracked_entries: u64,

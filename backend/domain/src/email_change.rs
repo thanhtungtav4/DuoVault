@@ -383,15 +383,17 @@ use crate::sensitive_action::{
 const PUBLIC_CODE: &str = "email_change.not_available";
 
 /// Chính sách đổi email do tầng gọi truyền tường minh: thời gian chờ
-/// an toàn khi mất email cũ và trần cửa sổ khẳng định OTP/hủy. Không
-/// `Default`, không hằng số trong domain (giá trị chờ/trần OTP chưa
-/// chốt, chờ Smith/B-S3/G2); cả hai phải dương, kiểm ở mọi chuyển
-/// nhận chính sách. Thử lại khởi tạo trình lại
+/// an toàn khi mất email cũ và trần cửa sổ khẳng định OTP/hủy. Giá
+/// trị đã chốt ở [`crate::cto_policy::EMAIL_CHANGE_SAFETY_WAIT_SECS`]
+/// (CTO-EMAIL-01) và [`crate::cto_policy::OTP_ASSERTION_WINDOW_SECS`]
+/// (CTO-AUTH-01), constructor [`EmailChangePolicy::cto`]; không
+/// `Default`; cả hai phải dương, kiểm ở mọi chuyển nhận chính sách.
+/// Thử lại khởi tạo trình lại
 /// `safety_wait_secs = pending_change().safety_wait_secs` gốc (khác là
 /// xung đột fingerprint) và `max_otp_assertion_window_secs` hiện hành
-/// lúc thử lại. Domain cố ý không tự đặt chặn trên: tầng cấu hình
-/// chịu trách nhiệm chặn trên khi Smith chốt số, trần cực lớn là cấu
-/// hình sai mở cửa sổ phát lại khẳng định.
+/// lúc thử lại. Domain cố ý không tự đặt chặn trên trong `validate`:
+/// tầng cấu hình chịu trách nhiệm chặn trên theo hằng CTO, trần cực
+/// lớn là cấu hình sai mở cửa sổ phát lại khẳng định.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EmailChangePolicy {
     /// Thời gian chờ an toàn (giây) áp cho lần khởi tạo mất email cũ;

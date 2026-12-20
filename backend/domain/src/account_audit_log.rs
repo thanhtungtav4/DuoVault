@@ -134,12 +134,16 @@
 //!
 //! Chính sách [`AccountAuditLogPolicy`] (trần entry theo dõi +
 //! retention giây) do tầng gọi truyền tường minh, lưu cùng bản ghi,
-//! cả hai dương mới hợp lệ (trần ít nhất 1 để genesis vừa), không
-//! hằng số/`Default` trong domain; giá trị + chặn trên chờ Smith/
-//! tầng cấu hình trước production. Trần/retention cực lớn là cấu
-//! hình sai phía tầng gọi (sổ phình, metadata nhật ký giữ lâu),
-//! domain cố ý không tự đặt chặn trên khi Smith chưa chốt số. Đổi
-//! chính sách là ghi lại bản ghi + binding kỳ vọng mới cùng giao
+//! cả hai dương mới hợp lệ (trần ít nhất 1 để genesis vừa); trần và
+//! retention đã chốt ở
+//! [`crate::cto_policy::SECURITY_AUDIT_MAX_ENTRIES`] /
+//! [`crate::cto_policy::SECURITY_AUDIT_RETENTION_SECS`]
+//! (CTO-LEDGER-01/CTO-LOG-01, constructor
+//! [`AccountAuditLogPolicy::cto`]), không `Default`. Trần/retention
+//! cực lớn là cấu hình sai phía tầng gọi (sổ phình, metadata nhật ký
+//! giữ lâu); hằng CTO không tự thực thi trần — domain cố ý không tự
+//! đặt chặn trên trong `validate`, tầng cấu hình chặn theo hằng CTO.
+//! Đổi chính sách là ghi lại bản ghi + binding kỳ vọng mới cùng giao
 //! dịch ở tầng gọi; domain không tự nới trần/kéo dài retention và
 //! không tự xóa trong append/xem. **Hợp đồng cấu hình:** tầng gọi
 //! không được kéo dài `retention_seconds` trên sổ mà thao tác cuối
@@ -555,12 +559,16 @@ macro_rules! copy_getters {
 
 /// Chính sách sổ nhật ký tài khoản do tầng gọi truyền tường minh và
 /// lưu cùng bản ghi: trần số entry theo dõi + retention (giây) trước
-/// khi entry purge được. Giá trị/chặn trên chưa chốt nên không
-/// `Default`/hằng số trong domain; cả hai dương mới hợp lệ (trần ít
-/// nhất 1 để genesis vừa), genesis/dựng lại/mọi mutation kiểm tính
-/// dương. Trần/retention cực lớn là cấu hình sai phía tầng gọi (sổ
-/// phình không chặn, metadata nhật ký giữ lâu), domain cố ý không tự
-/// đặt chặn trên khi Smith chưa chốt số. Không kéo dài
+/// khi entry purge được. Trần và retention đã chốt ở
+/// [`crate::cto_policy::SECURITY_AUDIT_MAX_ENTRIES`] /
+/// [`crate::cto_policy::SECURITY_AUDIT_RETENTION_SECS`]
+/// (CTO-LEDGER-01/CTO-LOG-01, constructor
+/// [`AccountAuditLogPolicy::cto`]); không `Default`; cả hai dương
+/// mới hợp lệ (trần ít nhất 1 để genesis vừa), genesis/dựng lại/mọi
+/// mutation kiểm tính dương. Trần/retention cực lớn là cấu hình sai
+/// phía tầng gọi (sổ phình không chặn, metadata nhật ký giữ lâu),
+/// domain cố ý không tự đặt chặn trên trong `validate` — tầng cấu
+/// hình chặn theo hằng CTO. Không kéo dài
 /// `retention_seconds` trên sổ đang mang fingerprint purge làm
 /// thao tác cuối (brick rehydrate) — di trú chính sách theo giai
 /// đoạn như hợp đồng cấu hình ở doc module.

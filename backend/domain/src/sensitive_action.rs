@@ -544,11 +544,12 @@ pub enum SensitiveActionObligation {
 }
 
 /// Chính sách cửa sổ xác thực lại do tầng gọi truyền tường minh. Giá
-/// trị cửa sổ chưa chốt nên không có mặc định hay hằng số trong domain;
-/// [`authorize_sensitive_action`] kiểm tính dương và trần này ở bước
-/// đầu tiên. Domain cố ý không tự đặt chặn trên cho trần: tầng cấu
-/// hình chịu trách nhiệm chặn trên trần cửa sổ khi Smith chốt số, và
-/// cấu hình vượt chặn trên đã chốt phải bị từ chối ở tầng cấu hình
+/// trị đã chốt ở [`crate::cto_policy::REAUTHENTICATION_WINDOW_SECS`]
+/// (CTO-AUTH-01, constructor [`SensitiveActionPolicy::cto`]); không
+/// `Default`. [`authorize_sensitive_action`] kiểm tính dương và trần
+/// này ở bước đầu tiên. Domain cố ý không tự đặt chặn trên cho trần
+/// trong `validate`: tầng cấu hình chịu trách nhiệm chặn trên theo
+/// hằng CTO, và cấu hình vượt trần phải bị từ chối ở tầng cấu hình
 /// trước khi truyền vào domain. Trần cực lớn (ví dụ gần `i64::MAX`) là
 /// cấu hình sai, không phải lựa chọn hợp lệ: domain chỉ kiểm trần
 /// dương và cửa sổ bằng chứng không vượt trần, nên trần như vậy gần

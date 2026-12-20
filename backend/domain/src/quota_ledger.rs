@@ -20,11 +20,13 @@
 //! Ngoài phạm vi, cố ý không mã hóa: suất sở hữu/tham gia space
 //! ([`crate::quota::ownership_admission`]/
 //! [`crate::quota::join_eligibility`] giữ nguyên, định nghĩa đếm chờ
-//! Smith); giá/gói/thanh toán/downgrade; đơn vị GB/GiB — sổ chỉ làm
-//! việc trên byte `u64`/`u128`, `limit` do tầng gọi truyền tường minh
-//! mỗi lần xét đặt chỗ/giữ mới, không đổi
-//! [`crate::quota::FREE_STORAGE_GB`] ra byte, không hằng số gói,
-//! không `Default`; cloud ứng dụng/iCloud (đích chỉ là
+//! Smith); giá/gói/thanh toán/downgrade; đơn vị đã chốt GiB byte
+//! canonical (CTO-QUOTA-01) — sổ chỉ làm việc trên byte
+//! `u64`/`u128`, `limit` do tầng gọi truyền tường minh mỗi lần xét
+//! đặt chỗ/giữ mới, không tự đổi
+//! [`crate::cto_policy::FREE_STORAGE_BYTES`] thành hạn mức của gói
+//! hiện hành (hạn mức trả phí O12 chưa chốt), không hằng số gói
+//! riêng, không `Default`; cloud ứng dụng/iCloud (đích chỉ là
 //! [`StorageConnectionId`] mờ); két cá nhân/sao lưu két/relay (không
 //! mục `DoesNotCount` nào trong sổ — chúng không bao giờ vào sổ);
 //! cache thiết bị; manifest/hash/tên tệp/nội dung/PII/token/đường dẫn
@@ -298,8 +300,9 @@
 //!
 //! Giá trị + chặn trên `max_tracked_entries` +
 //! `terminal_retention_seconds` và hành vi sản phẩm khi sổ đầy (hiện
-//! fail-closed chặn đặt chỗ/giữ mới); đơn vị GB/GiB + `limit` gói
-//! (O12) + wiring limit theo gói; mức tính recovery hold/bản sao di
+//! fail-closed chặn đặt chỗ/giữ mới); `limit` gói trả phí (O12) +
+//! wiring limit theo gói (đơn vị GiB byte canonical đã chốt
+//! CTO-QUOTA-01); mức tính recovery hold/bản sao di
 //! chuyển (hiện bảo thủ tính đủ, `Undecided` giữ nguyên ở
 //! [`crate::quota`]); downgrade/quá hạn thanh toán/quota space khóa
 //! vô thời hạn (O11); định nghĩa đếm suất sở hữu/tham gia (ngoài phạm

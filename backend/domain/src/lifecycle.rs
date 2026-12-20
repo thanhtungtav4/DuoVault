@@ -124,8 +124,10 @@
 //!   chung chỉ hủy khi cả vòng đời lẫn aggregate đóng tài khoản hết
 //!   nghĩa vụ trên kết nối đó; cơ chế abandon khi hết hạn (kết thúc
 //!   tác vụ, hủy token/email đã giữ, không tuyên bố đã xóa) thuộc
-//!   aggregate đó, chỉ diễn giải mốc 30 ngày từ `closed_at` không
-//!   gia hạn còn chờ Smith.
+//!   aggregate đó. Mốc xóa nền hoàn tất tối đa 30 ngày kể từ
+//!   `closed_at`, không gia hạn, đã chốt CTO-CLOSE-01 (thả email và
+//!   hủy token chỉ-xóa là hai việc tách riêng, token giữ tới xóa
+//!   terminal hoặc legal hold).
 //!
 //! Đích tiêu thụ khử trùng lặp: sổ
 //! [`crate::space_operation_ledger::SpaceOperationLedger`] của
@@ -205,8 +207,9 @@
 //!   quan hệ hạn giữ token chuyển chủ 7 ngày với tác vụ xóa nền/email
 //!   30 ngày (R9) và hành vi abandon khi hết hạn giữ thuộc cơ chế
 //!   [`crate::account_closure`] sở hữu (kết thúc tác vụ, hủy token/email
-//!   đã giữ, không tuyên bố `Deleted` khi abandon); chỉ diễn giải mốc
-//!   30 ngày từ `closed_at` không gia hạn còn **chờ Smith chốt**. Khi
+//!   đã giữ, không tuyên bố `Deleted` khi abandon). Mốc xóa nền
+//!   hoàn tất tối đa 30 ngày từ `closed_at`, không gia hạn, đã chốt
+//!   CTO-CLOSE-01. Khi
 //!   xóa nguồn chưa xong, thành viên mới không tham gia và commit
 //!   chuyển chủ thứ hai bị chặn fail-closed
 //!   để nghĩa vụ cũ không bị ghi đè (hàng đợi nhiều nghĩa vụ chờ Smith).
@@ -275,10 +278,14 @@ pub const ACCOUNT_CLOSURE_TRANSFER_SECS: i64 = 7 * 24 * 60 * 60;
 /// Hạn xử lý vượt hạn mức sau khi nhận chuyển chủ (FR-15, đã chốt).
 pub const OVER_LIMIT_RESOLVE_SECS: i64 = 7 * 24 * 60 * 60;
 /// Mốc giữ token/email cho tác vụ xóa nền sau đóng tài khoản (R9, 30
-/// ngày). Quan hệ với hạn chuyển chủ 7 ngày và hành vi abandon khi qua
-/// mốc này thuộc cơ chế [`crate::account_closure`] sở hữu; chỉ diễn
-/// giải mốc tính từ `closed_at` không gia hạn còn chờ Smith.
-pub const BACKGROUND_DELETION_RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
+/// ngày): alias của [`crate::cto_policy::ACCOUNT_CLOSURE_DELETION_SECS`]
+/// (CTO-CLOSE-01, một nguồn hằng số ở [`crate::cto_policy`]). Quan hệ
+/// với hạn chuyển chủ 7 ngày và hành vi abandon khi qua mốc này thuộc
+/// cơ chế [`crate::account_closure`] sở hữu; mốc xóa nền hoàn tất tối
+/// đa 30 ngày tính từ `closed_at`, không gia hạn, đã chốt
+/// CTO-CLOSE-01.
+pub const BACKGROUND_DELETION_RETENTION_SECS: i64 =
+    crate::cto_policy::ACCOUNT_CLOSURE_DELETION_SECS;
 
 const PUBLIC_CODE: &str = "space.lifecycle_not_available";
 
@@ -858,9 +865,10 @@ pub enum RetainedTokenPurpose {
 
 /// Một nghĩa vụ giữ token, độc lập với pha vòng đời. `until` là mốc giữ
 /// theo cơ chế [`crate::account_closure`] sở hữu; qua mốc vòng đời
-/// không tự hủy (quan hệ 7/30 ngày và abandon thuộc cơ chế đó, chỉ
-/// diễn giải mốc 30 ngày từ `closed_at` còn chờ Smith, xem doc
-/// module). Token chỉ hủy khi nghĩa vụ của chính nó hoàn tất.
+/// không tự hủy (quan hệ 7/30 ngày và abandon thuộc cơ chế đó; mốc
+/// xóa nền 30 ngày từ `closed_at` không gia hạn đã chốt
+/// CTO-CLOSE-01, xem doc module). Token chỉ hủy khi nghĩa vụ của
+/// chính nó hoàn tất.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct RetainedToken {
     pub former_owner: AccountId,
@@ -2091,8 +2099,9 @@ impl SpaceLifecycle {
     /// recovery hold, đã chờ xóa provider — không phát lại
     /// `BeginProviderDeletion`). Thu hồi phiên/thiết bị tài khoản và giữ
     /// riêng token xóa nền theo cơ chế [`crate::account_closure`] tới
-    /// mốc 30 ngày (quan hệ 7/30 ngày thuộc cơ chế đó, chỉ diễn giải
-    /// mốc từ `closed_at` còn chờ Smith, doc module); token chỉ hủy khi
+    /// mốc 30 ngày (quan hệ 7/30 ngày thuộc cơ chế đó; mốc xóa nền
+    /// 30 ngày từ `closed_at` không gia hạn đã chốt CTO-CLOSE-01, doc
+    /// module); token chỉ hủy khi
     /// xóa provider hoàn tất. Pha chờ/đang chép do đóng tài khoản đã
     /// đóng rồi nên không đi đường này; `Deleted` là terminal.
     ///
@@ -2402,8 +2411,8 @@ impl SpaceLifecycle {
         // Token chép không hủy ở đây: nó là token xóa nền (R9) và chỉ hủy
         // khi xóa provider hoàn tất. Mốc giữ chuyển sang cửa sổ xóa nền
         // tính từ lúc đóng tài khoản theo cơ chế account_closure sở hữu
-        // quan hệ 7/30 ngày; chỉ diễn giải mốc từ closed_at còn chờ
-        // Smith.
+        // quan hệ 7/30 ngày; mốc xóa nền 30 ngày từ closed_at không
+        // gia hạn đã chốt CTO-CLOSE-01.
         if let Some(token) = self.take_retained_token(RetainedTokenPurpose::TransferCopy {
             transfer_id: transfer.id,
         }) {
@@ -2438,8 +2447,9 @@ impl SpaceLifecycle {
     /// báo; tầng gọi rate-limit bằng chứng đổi liên tục (doc module).
     /// Vòng đời không tự abandon: hết hạn giữ token/email 30 ngày, hủy
     /// token/email đã giữ và email kết quả thuộc cơ chế
-    /// [`crate::account_closure`] sở hữu (chỉ diễn giải mốc 30 ngày từ
-    /// `closed_at` còn chờ Smith); abandon không tuyên bố `Deleted`.
+    /// [`crate::account_closure`] sở hữu (mốc xóa nền 30 ngày từ
+    /// `closed_at` không gia hạn đã chốt CTO-CLOSE-01); abandon không
+    /// tuyên bố `Deleted`.
     /// `Deleted` giải phóng quota, xóa nhật ký và hủy token xóa space;
     /// token xóa nguồn (nếu nghĩa vụ nguồn còn chờ) **không** hủy ở đây.
     ///

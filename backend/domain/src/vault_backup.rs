@@ -237,8 +237,10 @@
 //! fail-closed. [`VaultBackupPolicy`] truyền tường minh, không
 //! `Default`/hằng số: trần cửa sổ khẳng định dương,
 //! `min_retained_complete >= 2`, `max_tracked_snapshots >= min + 1`,
-//! TTL pin dương; giá trị sản phẩm chờ Smith, tầng cấu hình chặn trên
-//! trần cửa sổ khi số được chốt (trần cực lớn là cấu hình sai mở cửa
+//! TTL pin dương; sàn bản/trần snapshot/TTL pin đã chốt CTO-BACKUP-01
+//! (hằng + chặn trên ở [`crate::cto_policy`],
+//! [`VaultBackupPolicy::cto_with`]), trần cửa sổ khẳng định chưa chốt
+//! nên tầng cấu hình chặn trên (trần cực lớn là cấu hình sai mở cửa
 //! sổ phát lại).
 //!
 //! # Idempotency
@@ -340,10 +342,11 @@
 //! [`crate::device_registry`] khi máy chính đã `Revoked` + khẳng
 //! định khóa khôi phục riêng (mật khẩu két chưa đường), không
 //! promote thì xóa bản khôi phục thử trên thiết bị phụ/chống hai
-//! két (mục Khôi phục). Điểm chờ Smith đóng fail-closed: giá trị
-//! chính sách (sàn retention/trần theo dõi/TTL pin/trần cửa sổ +
-//! chặn trên), khoảng sao lưu tự động, thiết bị phụ khôi phục/hoàn
-//! tất khôi phục và quan hệ của nó với chuyển máy chính FR-02a
+//! két (mục Khôi phục). Điểm chờ Smith đóng fail-closed: trần cửa sổ
+//! khẳng định của chính sách (sàn retention/trần theo dõi/TTL pin đã
+//! chốt CTO-BACKUP-01), khoảng sao lưu tự động, thiết bị phụ khôi
+//! phục/hoàn tất khôi phục và quan hệ của nó với chuyển máy chính
+//! FR-02a
 //! (kể cả khôi phục thử khi máy chính còn hoạt động và promote bằng
 //! mật khẩu két), chờ đổi email chặn cấu hình/bắt đầu/khôi phục,
 //! người nhận/nội dung thông báo, iCloud chỉ-thiết-bị và disposition
@@ -398,8 +401,14 @@ macro_rules! redacted_debug {
 }
 use redacted_debug;
 
-/// Chính sách sao lưu két do tầng gọi truyền tường minh. Giá trị sản
-/// phẩm chưa chốt nên không `Default`/hằng số trong domain; mọi
+/// Chính sách sao lưu két do tầng gọi truyền tường minh. Sàn bản
+/// hoàn chỉnh, trần snapshot theo dõi (cấu hình tối đa
+/// [`crate::cto_policy::BACKUP_MAX_CONFIGURED_COPIES`] bản hoàn
+/// chỉnh + 1 bản đang ghi) và TTL pin tối đa
+/// [`crate::cto_policy::BACKUP_PIN_MAX_SECS`] đã chốt
+/// (CTO-BACKUP-01, constructor [`VaultBackupPolicy::cto_with`] chặn
+/// trên fail-closed hai trần sau); chỉ trần cửa sổ khẳng định chưa
+/// chốt nên tầng gọi truyền tự do; không `Default`; mọi
 /// mutation kiểm hợp lệ đầu tiên: trần cửa sổ khẳng định dương, sàn
 /// retention `min_retained_complete >= 2` (sàn cứng: một bản duy nhất
 /// không bao giờ đủ để prune an toàn), trần theo dõi
@@ -407,9 +416,10 @@ use redacted_debug;
 /// bản mới trước khi prune ở trạng thái thường; lịch sử `Complete`
 /// thuần trên sàn sau khi hạ trần dùng đường thoát bounded ở doc
 /// module), TTL pin khôi phục dương. Domain cố
-/// ý không tự đặt chặn trên cho trần cửa sổ/TTL: tầng cấu hình chịu
-/// trách nhiệm chặn trên khi Smith chốt số; trần cực lớn là cấu hình
-/// sai mở cửa sổ phát lại.
+/// ý không tự đặt chặn trên trong `validate` (trần snapshot/pin chỉ
+/// được chặn ở constructor `cto_with`, trường `pub` gán lại sau khi
+/// dựng vẫn lách được): tầng cấu hình chịu trách nhiệm chặn trên
+/// còn lại; trần cửa sổ cực lớn là cấu hình sai mở cửa sổ phát lại.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VaultBackupPolicy {
     pub max_assertion_window_seconds: i64,

@@ -13,14 +13,17 @@
 //! kể cả khi lần làm mới đến quá sớm hay mang định danh trùng (xem
 //! [`Lease::renew`]).
 //!
-//! Thời lượng lease, mốc làm mới trước hạn, thời lượng phiên tối đa và dung
-//! sai lệch đồng hồ là điểm mở O8 **chưa chốt**: module này không có giá trị
-//! mặc định hay hằng số nào cho chúng (giả thuyết của spike S10 không được
-//! mã hóa ở đây). Tầng gọi truyền [`LeasePolicy`] tường minh; khi O8 được
-//! chốt, con số — gồm trần cấu hình cho `ttl_secs`/`max_session_secs` — sống
-//! ở tầng cấu hình/gọi, không sửa domain. Hằng số duy nhất ở đây là ân hạn
-//! 30 giây sau mất kết nối của FR-09 ([`CONTINUATION_GRACE_SECS`]), đã chốt
-//! trong spec.
+//! Thời lượng lease và mốc làm mới trước hạn đã chốt ở
+//! [`crate::cto_policy::LEASE_TTL_SECS`] /
+//! [`crate::cto_policy::LEASE_RENEW_BEFORE_EXPIRY_SECS`]
+//! (CTO-BS2-01, constructor [`LeasePolicy::cto_with`]); thời lượng
+//! phiên tối đa và dung sai lệch đồng hồ (phần còn lại của O8) chưa
+//! chốt, không hằng số/`Default` cho chúng — tầng gọi truyền
+//! `max_session_secs` tường minh trong [`LeasePolicy`]. Hằng CTO
+//! không tự thực thi trần: domain chỉ kiểm nhất quán nội tại của
+//! chính sách, tầng cấu hình chặn cấu hình vượt số CTO. Hằng số duy
+//! nhất trong module này là ân hạn 30 giây sau mất kết nối của FR-09
+//! ([`CONTINUATION_GRACE_SECS`]), đã chốt trong spec.
 //!
 //! Bất biến phía tầng gọi (domain thuần không tự thực thi được):
 //!
@@ -181,10 +184,13 @@ impl PolicyVersion {
 
 /// Chính sách thời lượng lease do tầng gọi truyền tường minh.
 ///
-/// Thời lượng lease, mốc làm mới và thời lượng phiên tối đa là điểm mở O8
-/// chưa chốt nên **không có mặc định, không hằng số**: mọi lease đều nhận
-/// chính sách từ tầng gọi, và tầng cấu hình chịu trách nhiệm chặn trên
-/// (cap) các giá trị này khi O8 được chốt.
+/// Thời lượng lease và mốc làm mới đã chốt ở
+/// [`crate::cto_policy::LEASE_TTL_SECS`] /
+/// [`crate::cto_policy::LEASE_RENEW_BEFORE_EXPIRY_SECS`]
+/// (CTO-BS2-01, constructor [`LeasePolicy::cto_with`]); thời lượng
+/// phiên tối đa chưa chốt nên tầng gọi truyền tường minh. **Không có
+/// mặc định** (`Default`): mọi lease đều nhận chính sách từ tầng gọi,
+/// và tầng cấu hình chịu trách nhiệm chặn trên (cap) các giá trị này.
 ///
 /// ```compile_fail
 /// use duovault_domain::lease::LeasePolicy;
@@ -226,8 +232,9 @@ impl LeasePolicy {
     /// Dựng chính sách: `ttl_secs > 0`,
     /// `0 <= renew_before_expiry_secs < ttl_secs` và
     /// `max_session_secs >= ttl_secs` (do đó cũng dương). Quan hệ duy nhất
-    /// bị khóa là tính nhất quán nội tại này; mọi con số cụ thể vẫn thuộc
-    /// O8/tầng cấu hình.
+    /// bị khóa là tính nhất quán nội tại này; con số TTL/làm mới đã
+    /// chốt ở [`crate::cto_policy`] (CTO-BS2-01), thời lượng phiên
+    /// tối đa vẫn thuộc tầng cấu hình.
     ///
     /// # Errors
     ///

@@ -272,8 +272,10 @@
 //! `public_code` generic duy nhất `vault.transfer_not_available`;
 //! cấm đưa `Debug`/`Display` ra API hay log, rate-limit endpoint
 //! khởi tạo/ghép cặp/relay/tiến trình/nộp khẳng định thuộc tầng
-//! gọi. Điểm chờ Smith/G1/G2 đóng fail-closed: giá trị chính sách
-//! (trần cửa sổ/TTL phiên/retention + chặn trên), công nghệ kết
+//! gọi. Điểm chờ Smith/G1/G2 đóng fail-closed: trần cửa sổ bằng
+//! chứng của chính sách (TTL phiên/retention đã chốt
+//! CTO-TRANSFER-01; trường phiên gộp bị chặn theo trần ghép cặp,
+//! tách relay là phần sau), công nghệ kết
 //! nối cục bộ chéo nền tảng, cơ chế ghép cặp/toàn vẹn/ack wipe,
 //! người nhận thông báo, cảnh báo nội dung chưa sao lưu/nội dung
 //! thêm sau ảnh chụp, kiểm bộ nhớ trống máy đích trước khi bắt
@@ -348,11 +350,19 @@ use redacted_debug;
 
 /// Chính sách chuyển két do tầng gọi truyền tường minh: trần độ dài
 /// cửa sổ khẳng định/grant, TTL phiên ghép cặp/truyền và retention
-/// lưu tạm (giây). Giá trị sản phẩm chưa chốt nên không
-/// `Default`/hằng số trong domain (7 ngày lưu tạm chỉ là đề xuất
-/// spec); mọi mutation kiểm mọi trường dương đầu tiên. Domain cố ý
-/// không tự đặt chặn trên: tầng cấu hình chịu trách nhiệm chặn trên
-/// khi Smith chốt số; trần cửa sổ cực lớn là cấu hình sai mở cửa sổ
+/// lưu tạm (giây). Retention lưu tạm và TTL phiên đã chốt
+/// (CTO-TRANSFER-01, constructor [`VaultTransferPolicy::cto_with`]):
+/// trường `session_ttl_secs` hiện gộp pha ghép cặp
+/// ([`crate::cto_policy::VAULT_TRANSFER_PAIRING_TTL_SECS`]) lẫn pha
+/// truyền/relay
+/// ([`crate::cto_policy::VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`])
+/// nên `cto_with` chặn trên theo trần an toàn ghép cặp 900 giây;
+/// tách trường relay là phần sau. Chỉ trần cửa sổ bằng chứng chưa
+/// chốt nên tầng gọi truyền tự do; không `Default`. Mọi mutation
+/// kiểm mọi trường dương đầu tiên. Domain cố ý không tự đặt chặn
+/// trên trong `validate` (trường `pub` gán lại sau khi dựng vẫn
+/// lách được): tầng cấu hình chịu trách nhiệm chặn trên còn lại
+/// theo hằng CTO; trần cửa sổ cực lớn là cấu hình sai mở cửa sổ
 /// phát lại, TTL/retention cực lớn giữ phiên/ciphertext relay quá
 /// lâu. TTL/retention đã áp lúc khởi tạo được lưu vào bản ghi và
 /// governing lần chuyển đó kể cả khi chính sách server đổi sau.

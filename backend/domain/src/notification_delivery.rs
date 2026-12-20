@@ -55,8 +55,17 @@
 //! chọn driver nào. Số liệu là tham số chính sách tầng gọi truyền
 //! tường minh ([`NotificationDeliveryPolicy`]: số lần thử tối đa,
 //! backoff đầu/trần, jitter tối đa, TTL claim, tuổi giao tối đa,
-//! retention bản ghi terminal), không `Default`/hằng số sản phẩm;
-//! giá trị + chặn trên chờ Smith/tầng cấu hình trước production.
+//! retention bản ghi terminal), không `Default`; giá trị
+//! attempts/backoff/claim/tuổi giao/retention terminal và jitter đã
+//! chốt ±20% độ trễ từng lần thử (CTO-NOTIFY-01, hằng/constructor ở
+//! [`crate::cto_policy`],
+//! [`NotificationDeliveryPolicy::cto_with`]); `cto_with` chặn trên
+//! `max_jitter_seconds` ở 20% backoff trần (4_320 giây) fail-closed,
+//! nhưng trần tuyệt đối đó chưa bảo đảm ±20% từng lần thử — cơ chế
+//! jitter theo độ trễ là phần sau. Ngoài trần đó hằng CTO không tự
+//! thực thi: `validate` chỉ kiểm tính dương/nhất quán, trường `pub`
+//! gán lại sau khi dựng vẫn lách được, tầng cấu hình chặn cấu hình
+//! vượt số CTO còn lại.
 //! Chính sách là ảnh chụp lưu cùng bản ghi lúc enqueue: đổi cấu hình
 //! không đổi lịch thử lại của bản ghi đang bay.
 //!
@@ -353,9 +362,9 @@
 //!
 //! Tập thông báo sản phẩm (kind nào gửi push/email/cả hai, gửi cho
 //! thiết bị nào, phía còn lại nhận kênh nào) kèm mẫu thư/push, tiêu
-//! đề, ngôn ngữ, deep link và nhà cung cấp email/push (D11); giá
-//! trị và chặn trên chính sách giao, hành vi khi thông báo bảo mật hết
-//! tuổi giao chưa giao được (hiện `Expired` fail-closed) và kênh
+//! đề, ngôn ngữ, deep link và nhà cung cấp email/push (D11); hành vi
+//! khi thông báo bảo mật hết tuổi giao chưa giao được (hiện
+//! `Expired` fail-closed) và kênh
 //! cảnh báo vận hành cho dead-letter; ma trận ức chế khi người nhận
 //! đổi trạng thái trước lúc gửi (hiện đóng theo trên) và tùy chọn/
 //! bật-tắt thông báo (hiện không đường ức chế theo tùy chọn);
@@ -662,13 +671,19 @@ macro_rules! fingerprint_field {
 
 /// Chính sách giao do tầng gọi truyền tường minh và lưu cùng bản ghi
 /// lúc enqueue (ảnh chụp: đổi cấu hình không đổi lịch của bản ghi
-/// đang bay). Giá trị + chặn trên chưa chốt nên không
-/// `Default`/hằng số trong domain; hợp lệ khi `max_attempts >= 1`,
-/// mọi giây dương trừ `max_jitter_seconds >= 0`,
+/// đang bay). Giá trị attempts/backoff/claim/tuổi giao/retention
+/// terminal đã chốt ở [`crate::cto_policy`] (CTO-NOTIFY-01,
+/// constructor [`NotificationDeliveryPolicy::cto_with`]); jitter đã
+/// chốt ±20% độ trễ từng lần thử (CTO-NOTIFY-01) và `cto_with` chặn
+/// trên `max_jitter_seconds` ở 4_320 giây (20% backoff trần)
+/// fail-closed — trần tuyệt đối chưa bảo đảm ±20% từng lần thử, cơ
+/// chế jitter theo độ trễ là phần sau; không `Default`. Hợp lệ khi
+/// `max_attempts >= 1`, mọi giây dương trừ `max_jitter_seconds >= 0`,
 /// `max_backoff_seconds >= initial_backoff_seconds`. Giá trị cực
 /// lớn là cấu hình sai phía tầng gọi (giữ metadata lâu, gửi thông
 /// báo quá cũ, claim giữ quá lâu), domain cố ý không tự đặt chặn
-/// trên khi Smith chưa chốt số.
+/// trên trong `validate` (trần jitter chỉ chặn ở `cto_with`, trường
+/// `pub` gán lại vẫn lách được) — tầng cấu hình chặn theo hằng CTO.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NotificationDeliveryPolicy {
     pub max_attempts: u32,

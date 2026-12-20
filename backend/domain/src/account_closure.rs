@@ -325,10 +325,14 @@ macro_rules! redacted_debug {
 
 /// Chính sách đóng tài khoản do tầng gọi truyền tường minh: trần độ dài
 /// cửa sổ grant, trần độ dài cửa sổ bằng chứng hệ thống (giây) và trần
-/// tổng hạng mục kế hoạch + kết nối. Giá trị chưa chốt nên không
-/// `Default`/hằng số trong domain; mọi mutation kiểm tính dương đầu
-/// tiên. Domain cố ý không tự đặt chặn trên: tầng cấu hình chịu trách
-/// nhiệm chặn trên khi Smith chốt số; trần cực lớn là cấu hình sai mở
+/// tổng hạng mục kế hoạch + kết nối. Trần cửa sổ grant đã chốt ở
+/// [`crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS`] (CTO-AUTH-01,
+/// constructor [`AccountClosurePolicy::cto_with`]); trần cửa sổ bằng
+/// chứng và trần hạng mục kế hoạch chưa chốt nên tầng gọi truyền;
+/// không `Default`; mọi mutation kiểm tính dương đầu tiên. Domain cố
+/// ý không tự đặt chặn trên trong `validate`: tầng cấu hình chịu
+/// trách nhiệm chặn trên theo hằng CTO; trần cực lớn là cấu hình sai
+/// mở
 /// cửa sổ phát lại. Trần cửa sổ grant phối hợp với trần
 /// [`crate::sensitive_action::SensitiveActionPolicy`] lúc mint nên trần
 /// hiệu dụng cho grant là trần nhỏ hơn trong hai trần.

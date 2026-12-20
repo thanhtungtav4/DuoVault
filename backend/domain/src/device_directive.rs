@@ -488,15 +488,17 @@ macro_rules! copy_getters {
 /// Chính sách sổ chỉ thị thiết bị do tầng gọi truyền tường minh và
 /// lưu cùng bản ghi: trần số mục tracked không-phải-wipe,
 /// retention (giây) của bản ghi đã ack trước khi purge được, trần
-/// độ dài cửa sổ (giây) của khẳng định kết nối/ack/purge. Giá trị
-/// sản phẩm chưa chốt nên không `Default`/hằng số trong domain;
-/// mọi trường dương mới hợp lệ, kiểm ở genesis, mọi lần ghi và
-/// dựng lại. Domain cố ý không tự đặt chặn trên/dưới (doc module):
-/// trần cực lớn là cấu hình sai (sổ phình không chặn), trần nhỏ là
-/// brick ghi cache mới khi đầy (giao dịch nguồn phải hủy cùng
-/// lúc, wipe vẫn ghi được), retention/cửa sổ cực lớn giữ metadata
-/// lâu/mở cửa sổ phát lại khẳng định — tầng cấu hình chịu trách
-/// nhiệm khi Smith chốt số.
+/// độ dài cửa sổ (giây) của khẳng định kết nối/ack/purge. Trần số
+/// mục đã chốt ở [`crate::cto_policy::DEVICE_DIRECTIVE_MAX_ENTRIES`]
+/// (CTO-LEDGER-01, constructor [`DeviceDirectivePolicy::cto_with`]);
+/// retention terminal và trần cửa sổ khẳng định chưa chốt nên tầng
+/// gọi truyền; không `Default`; mọi trường dương mới hợp lệ, kiểm ở
+/// genesis, mọi lần ghi và dựng lại. Domain cố ý không tự đặt chặn
+/// trên/dưới trong `validate` (doc module): trần cực lớn là cấu hình
+/// sai (sổ phình không chặn), trần nhỏ là brick ghi cache mới khi
+/// đầy (giao dịch nguồn phải hủy cùng lúc, wipe vẫn ghi được),
+/// retention/cửa sổ cực lớn giữ metadata lâu/mở cửa sổ phát lại
+/// khẳng định — tầng cấu hình chịu trách nhiệm theo hằng CTO.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DeviceDirectivePolicy {
     pub max_tracked_entries: u64,

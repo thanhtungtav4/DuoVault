@@ -2,27 +2,36 @@
 //!
 //! Phần đã chốt được mã hóa ở đây là hạn mức gói miễn phí: sở hữu 1 space
 //! (gồm space tự tạo và space nhận chuyển chủ), tham gia tối đa 3 space của
-//! người khác, tổng 5 GB bản mã hóa thực tế trong các space mình sở hữu
-//! (gồm bản tối ưu và nội dung do thành viên thêm). Quota không tính két cá
-//! nhân, sao lưu két và relay chuyển két kể cả lưu tạm (FR-02a, AC-34).
+//! người khác, tổng 5 GiB byte ciphertext canonical trong các space mình
+//! sở hữu (gồm bản tối ưu và nội dung do thành viên thêm; số ở
+//! [`crate::cto_policy::FREE_STORAGE_BYTES`], CTO-QUOTA-01; suất ở
+//! CTO-SLOT-01). Quota không tính két cá nhân, sao lưu két và relay
+//! chuyển két kể cả lưu tạm (FR-02a, AC-34).
 //!
 //! Phần spec **chưa chốt** cố ý không tự đoán trong module này:
-//! - Đơn vị 5 GB là GB hay GiB và cách tính overhead (§10, [Đề xuất] thống
-//!   nhất sau): vì vậy hạn mức lưu trữ được truyền vào theo byte bởi tầng
-//!   gọi sau khi chốt, module chỉ giữ con số 5 và phép so sánh theo byte.
+//! - Cách tính overhead ngoài byte ciphertext canonical (§10): hạn mức
+//!   lưu trữ vẫn được truyền vào theo byte bởi tầng gọi, module giữ phép
+//!   so sánh theo byte.
 //! - Giá, hạn mức và tính năng gói trả phí (O12, trước G6): không có hằng
 //!   số gói trả phí nào ở đây; tầng gọi truyền hạn mức cụ thể vào.
 //! - Vòng đời đặt chỗ quota khi upload (đặt chỗ/commit/hủy/hết hạn/dọn
 //!   dẹp/giải phóng, chống tính đôi khi thao tác lặp) thuộc
 //!   [`crate::upload`]: module này chỉ giữ phép xét dung lượng thuần
 //!   ([`upload_admission`]) với `reserved`/`provider_reserved` làm đầu
-//!   vào. Điểm chưa chốt của vòng đời đó (giá trị TTL/trần TTL/trần cửa
-//!   sổ bằng chứng/gia hạn/resume, trần đồng thời, B-S2) ghi trong doc
-//!   của [`crate::upload`], chờ Smith.
-//! - Mức tính dữ liệu trong recovery hold và bản sao di chuyển (§10, cần
-//!   xác định trước triển khai): [`UsageCategory::treatment`] trả
-//!   [`QuotaTreatment::Undecided`] cho hai loại này, không tự đoán tính hay
-//!   không tính. Quota/bảo trì space bị khóa vô thời hạn trên cloud ứng dụng
+//!   vào. TTL đặt chỗ đã chốt ở [`crate::cto_policy`] (CTO-QUOTA-01);
+//!   điểm chưa chốt còn lại của vòng đời đó (trần cửa sổ bằng
+//!   chứng/gia hạn/resume, trần đồng thời) ghi trong doc của
+//!   [`crate::upload`].
+//! - Mức tính dữ liệu trong recovery hold và bản sao di chuyển đã chốt
+//!   CTO-QUOTA-01 (recovery hold tính 100% tới khi xác nhận xóa xong;
+//!   bản sao di chuyển không tính trùng khi cùng chủ/cùng space, một
+//!   lần chạy tại một thời điểm, đóng băng ghi trong lúc di chuyển,
+//!   TTL 7 ngày) nhưng code chưa nối quyết định đó:
+//!   [`UsageCategory::treatment`] vẫn trả
+//!   [`QuotaTreatment::Undecided`] cho hai loại này ở phần việc riêng
+//!   sau; tới lúc nối, tầng gọi giữ hướng bảo thủ hiện tại, không suy
+//!   `Undecided` thành chính sách chưa chốt. Quota/bảo trì space bị
+//!   khóa vô thời hạn trên cloud ứng dụng
 //!   (O11), quy tắc quá hạn thanh toán/downgrade ([Đề xuất]): chưa mã hóa;
 //!   chỉ giữ nguyên tắc không âm thầm xóa dữ liệu và chặn thao tác vượt
 //!   quota.
@@ -48,9 +57,11 @@
 //! [`QuotaTreatment::Undecided`]; aggregate chuyển đóng bảo thủ
 //! tính đủ `total_bytes` vào hạn mức tại bắt đầu
 //! (`used + reserved + total_bytes <= limit`, arithmetic checked,
-//! không chốt GB/GiB) và không hiệu ứng nào của lần chuyển giải
-//! phóng quota. Chốt mức tính bản sao thuộc Smith; tới lúc đó tầng
-//! gọi không tự suy tính/không tính từ module này.
+//! byte canonical CTO-QUOTA-01) và không hiệu ứng nào của lần chuyển giải
+//! phóng quota. Mức tính bản sao đã chốt CTO-QUOTA-01 (không tính
+//! trùng có điều kiện, xem trên) nhưng code chưa nối ở phần việc
+//! riêng; tới lúc nối tầng gọi không tự suy tính/không tính từ
+//! module này ngoài hướng bảo thủ hiện tại.
 //!
 //! Đích tiêu thụ hạch toán byte là sổ quota lưu trữ
 //! [`crate::quota_ledger::AccountQuotaLedger`]: tổng đã dùng/đặt chỗ/
@@ -59,22 +70,20 @@
 //! (shortfall exact khi tổng vượt `u64::MAX`), giữ bản sao di chuyển
 //! xét `used + reserved + migration_held + total_bytes <= limit`.
 //! `Undecided` của recovery hold/bản sao di chuyển giữ nguyên ở
-//! module này; sổ chọn bảo thủ tính đủ chờ Smith. Hành vi/API quota
-//! không đổi ở phần này.
+//! module này dù CTO-QUOTA-01 đã chốt mức tính: code chưa nối quyết
+//! định đó (phần việc riêng), sổ vẫn chọn bảo thủ tính đủ. Hành
+//! vi/API quota không đổi ở phần này.
 
 use crate::invite::JoinEligibility;
 
-/// Số space tối đa người dùng gói miễn phí được sở hữu (§10, đã chốt).
-pub const FREE_MAX_OWNED_SPACES: u32 = 1;
+/// Số space tối đa người dùng gói miễn phí được sở hữu: alias của
+/// [`crate::cto_policy::FREE_OWNED_SPACES`] (CTO-SLOT-01, một nguồn
+/// hằng số ở [`crate::cto_policy`]).
+pub const FREE_MAX_OWNED_SPACES: u32 = crate::cto_policy::FREE_OWNED_SPACES;
 /// Số space của người khác tối đa người dùng gói miễn phí được tham gia
-/// (§10, đã chốt; lời mời thứ tư bị chặn trước khi chấp nhận, AC-24).
-pub const FREE_MAX_JOINED_SPACES: u32 = 3;
-/// Tổng dung lượng bản mã hóa trong các space sở hữu của gói miễn phí: con
-/// số 5 như spec viết (§10, đã chốt con số). **Đơn vị chưa chốt**: spec viết
-/// "GB" nhưng GB hay GiB chưa được thống nhất, nên hằng số này không được
-/// đổi sẵn ra byte ở bất cứ đâu; tầng gọi chỉ truyền hạn mức theo byte sau
-/// khi Smith chốt đơn vị.
-pub const FREE_STORAGE_GB: u64 = 5;
+/// (lời mời thứ tư bị chặn trước khi chấp nhận, AC-24): alias của
+/// [`crate::cto_policy::FREE_JOINED_SPACES`] (CTO-SLOT-01).
+pub const FREE_MAX_JOINED_SPACES: u32 = crate::cto_policy::FREE_JOINED_SPACES;
 
 /// Dung lượng theo byte. Với quota space, đây là kích thước ciphertext thực
 /// tế sau đệm (quota tính theo kích thước sau đệm, §4.3a/§10), gồm cả bản
@@ -98,17 +107,20 @@ impl ByteCount {
 }
 
 /// Cách một loại dữ liệu được xử lý đối với quota space của chủ (§10).
-/// `Undecided` là trạng thái tường minh cho phần spec chưa chốt: tầng gọi
-/// không được âm thầm coi như tính hay không tính, mà phải chờ quyết định
-/// (fail-closed ở tầng nghiệp vụ, ví dụ chặn thao tác tạo thêm dữ liệu loại
-/// đó cho tới khi chốt).
+/// `Undecided` là trạng thái tường minh cho phần code chưa nối quyết
+/// định đã chốt: mức tính recovery hold/bản sao di chuyển đã chốt
+/// CTO-QUOTA-01 (xem doc module) nhưng [`UsageCategory::treatment`]
+/// chưa trả theo quyết định đó ở phần việc riêng sau; tầng gọi không
+/// được âm thầm coi như tính hay không tính ngoài hướng bảo thủ hiện
+/// tại (fail-closed ở tầng nghiệp vụ) cho tới khi code được nối.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QuotaTreatment {
     /// Tính vào quota space của chủ.
     Counts,
     /// Không tính vào quota space của chủ.
     DoesNotCount,
-    /// Spec chưa chốt; không tự đoán.
+    /// CTO đã chốt mức tính nhưng code chưa nối (phần việc riêng);
+    /// không tự đoán ngoài hướng bảo thủ hiện tại.
     Undecided,
 }
 
@@ -134,11 +146,14 @@ pub enum UsageCategory {
     /// tới khi việc xóa hoàn tất, để dung lượng chưa thật sự giải phóng
     /// không bị cấp phát hai lần.
     DeletePendingCiphertext,
-    /// Dữ liệu trong recovery hold (24 giờ khôi phục, FR-14): spec chưa
-    /// chốt mức tính (§10), xem [`QuotaTreatment::Undecided`].
+    /// Dữ liệu trong recovery hold (24 giờ khôi phục, FR-14): CTO-QUOTA-01
+    /// đã chốt tính 100% tới khi xác nhận xóa xong, code chưa nối nên
+    /// vẫn [`QuotaTreatment::Undecided`] ở phần việc riêng sau.
     RecoveryHoldCiphertext,
-    /// Bản sao di chuyển (migration copy): spec chưa chốt mức tính (§10),
-    /// xem [`QuotaTreatment::Undecided`].
+    /// Bản sao di chuyển (migration copy): CTO-QUOTA-01 đã chốt không
+    /// tính trùng có điều kiện (cùng chủ/cùng space, một lần chạy,
+    /// đóng băng ghi, TTL 7 ngày), code chưa nối nên vẫn
+    /// [`QuotaTreatment::Undecided`] ở phần việc riêng sau.
     MigrationCopy,
     /// Két cá nhân: không tính quota space (§10).
     PersonalVault,
@@ -155,8 +170,9 @@ pub enum UsageCategory {
 impl UsageCategory {
     /// Dữ liệu loại này được xử lý thế nào đối với quota space của chủ
     /// (§10). Recovery hold và bản sao di chuyển trả
-    /// [`QuotaTreatment::Undecided`] vì spec chưa chốt; không suy ra bool
-    /// tính/không tính cho chúng.
+    /// [`QuotaTreatment::Undecided`] vì code chưa nối mức tính đã chốt
+    /// CTO-QUOTA-01 (phần việc riêng); không suy ra bool tính/không
+    /// tính cho chúng ngoài hướng bảo thủ hiện tại.
     #[must_use]
     pub const fn treatment(self) -> QuotaTreatment {
         match self {
@@ -383,9 +399,14 @@ mod tests {
     fn free_plan_limits_match_spec_10() {
         assert_eq!(FREE_MAX_OWNED_SPACES, 1);
         assert_eq!(FREE_MAX_JOINED_SPACES, 3);
-        // Con số 5 đã chốt; đơn vị GB/GiB chưa chốt nên không kiểm tra phép
-        // đổi ra byte nào ở đây.
-        assert_eq!(FREE_STORAGE_GB, 5);
+        // Alias trỏ về một nguồn hằng số CTO (CTO-SLOT-01/QUOTA-01);
+        // 5 GiB byte canonical, không còn hằng GB chưa chốt đơn vị.
+        assert_eq!(FREE_MAX_OWNED_SPACES, crate::cto_policy::FREE_OWNED_SPACES);
+        assert_eq!(
+            FREE_MAX_JOINED_SPACES,
+            crate::cto_policy::FREE_JOINED_SPACES
+        );
+        assert_eq!(crate::cto_policy::FREE_STORAGE_BYTES, 5_368_709_120);
     }
 
     #[test]
@@ -415,8 +436,8 @@ mod tests {
                 "{category:?}"
             );
         }
-        // Recovery hold và bản sao di chuyển: spec chưa chốt, không tự đoán
-        // tính hay không tính.
+        // Recovery hold và bản sao di chuyển: CTO-QUOTA-01 đã chốt mức
+        // tính nhưng code chưa nối (phần việc riêng) nên vẫn Undecided.
         for category in [
             UsageCategory::RecoveryHoldCiphertext,
             UsageCategory::MigrationCopy,

@@ -471,10 +471,14 @@ macro_rules! redacted_debug {
 }
 
 /// Chính sách sổ khử trùng lặp do tầng gọi truyền tường minh: trần
-/// số mục theo dõi. Giá trị sản phẩm chưa chốt nên không
-/// `Default`/hằng số trong domain; trần phải dương, kiểm ở genesis,
-/// mọi lần ghi và dựng lại. Domain cố ý không tự đặt chặn trên/dưới
-/// (doc module): tầng cấu hình chịu trách nhiệm khi Smith chốt số.
+/// số mục theo dõi đã chốt ở
+/// [`crate::cto_policy::ACCOUNT_OPERATION_LEDGER_MAX_ENTRIES`]
+/// (CTO-LEDGER-01, constructor
+/// [`AccountOperationLedgerPolicy::cto`]); không `Default`; trần
+/// phải dương, kiểm ở genesis, mọi lần ghi và dựng lại. Domain cố ý
+/// không tự đặt chặn trên/dưới trong `validate` (doc module): tầng
+/// cấu hình chịu trách nhiệm theo hằng CTO. Sổ bất biến, đầy chặn
+/// mọi ghi kể cả khẩn cấp — chưa có làn khẩn cấp trong code.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AccountOperationLedgerPolicy {
     pub max_tracked_entries: u64,

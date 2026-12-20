@@ -46,10 +46,15 @@
 //! Bundle đóng gồm tối đa ba đối tượng `Original`/`Optimized`/`Preview`,
 //! ít nhất một trong `Original`/`Optimized`, mọi đối tượng có mặt đều
 //! lớn hơn 0 byte, tổng checked là `quota_bytes` (ciphertext sau đệm).
-//! [`UploadPolicy`] do tầng gọi cấp toàn bộ, domain không có hằng số
-//! sản phẩm nào: TTL đặt chỗ dương và không vượt trần
-//! `max_reservation_ttl_secs` (cũng dương) để một TTL cực lớn không
-//! khóa quota vô hạn, deadline tính checked; trần độ dài cửa sổ bằng
+//! [`UploadPolicy`] do tầng gọi cấp toàn bộ, không `Default`; TTL
+//! đặt chỗ và trần của nó đã chốt ở
+//! [`crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS`]
+//! (CTO-QUOTA-01, constructor [`UploadPolicy::cto_with`]), trần cửa
+//! sổ bằng chứng chưa chốt nên tầng gọi truyền. TTL đặt chỗ dương và
+//! không vượt trần `max_reservation_ttl_secs` (cũng dương) để một TTL
+//! cực lớn không khóa quota vô hạn, deadline tính checked; hằng CTO
+//! không tự thực thi trần — domain chỉ kiểm các quan hệ này, tầng cấu
+//! hình chặn TTL/trần vượt số CTO. Trần độ dài cửa sổ bằng
 //! chứng `max_evidence_window_secs` dương được **lưu cùng bản ghi** để
 //! commit/hủy hệ thống kiểm cửa sổ bằng chứng không dài hơn trần đã
 //! chốt lúc đặt chỗ. Xét quota qua
@@ -197,14 +202,17 @@
 //!
 //! # Điểm chưa chốt, đóng fail-closed chờ Smith
 //!
-//! B-S2 (vé proxy, hàng rào epoch khi commit, upload mắc kẹt khi hàng
-//! rào đổi), giá trị TTL/trần TTL/trần cửa sổ bằng chứng/gia
-//! hạn/resume, đơn vị GB/GiB, hạn mức gói trả phí (O12), định nghĩa
-//! đếm quota, quy tắc downgrade, bundle preview/thumbnail và tệp 0
-//! byte, chủ hủy hộ upload của thành viên, audit/thông báo khi thất
-//! bại, và manifest/hash/provider của bằng chứng đều chưa chốt;
-//! module chọn hướng đóng ghi ở trên, không trình bày như đã thống
-//! nhất.
+//! TTL đặt chỗ/trần của nó và đơn vị GiB byte canonical đã chốt ở
+//! [`crate::cto_policy`] (CTO-QUOTA-01); hằng/constructor
+//! `cto_with` chưa tự thực thi trần — tầng cấu hình phải chặn cấu
+//! hình vượt số CTO trước khi truyền vào domain. Phần còn lại chưa
+//! chốt: B-S2 (vé proxy, hàng rào epoch khi commit, upload mắc kẹt
+//! khi hàng rào đổi), trần cửa sổ bằng chứng/gia hạn/resume, hạn
+//! mức gói trả phí (O12), định nghĩa đếm quota, quy tắc downgrade,
+//! bundle preview/thumbnail và tệp 0 byte, chủ hủy hộ upload của
+//! thành viên, audit/thông báo khi thất bại, và
+//! manifest/hash/provider của bằng chứng; module chọn hướng đóng
+//! ghi ở trên, không trình bày như đã thống nhất.
 //!
 //!
 //! Liên aggregate chuyển cloud FR-12
@@ -340,9 +348,11 @@ impl UploadBundle {
     }
 }
 
-/// Chính sách đặt chỗ do tầng gọi cấp toàn bộ; giá trị sản phẩm (TTL,
-/// các trần) chưa chốt chờ Smith nên domain không có mặc định hay hằng
-/// số nào. Mọi giá trị phải dương và TTL không vượt trần của nó, để một
+/// Chính sách đặt chỗ do tầng gọi cấp toàn bộ; TTL đặt chỗ và trần
+/// của nó đã chốt ở [`crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS`]
+/// (CTO-QUOTA-01, constructor [`UploadPolicy::cto_with`]), trần cửa
+/// sổ bằng chứng chưa chốt nên tầng gọi truyền; không `Default`. Mọi
+/// giá trị phải dương và TTL không vượt trần của nó, để một
 /// TTL cực lớn không khóa quota/provider vô hạn (chống DoS đặt chỗ).
 /// Trần cửa sổ bằng chứng được lưu cùng bản ghi lúc đặt chỗ và kiểm ở
 /// commit/hủy hệ thống.

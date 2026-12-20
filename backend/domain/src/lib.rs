@@ -63,9 +63,11 @@
 //!   chốt. Cấm đưa
 //!   `Display`/`Debug` của lỗi/lease/bản ghi/ảnh chụp/bằng chứng ra API
 //!   hay log (đã che), chỉ trả `public_code` generic; lease/bản ghi không
-//!   chứa khóa, token hay dữ liệu người dùng. Thời lượng lease/làm mới/
-//!   phiên tối đa/dung sai đồng hồ (O8) chưa chốt nên không có mặc định hay
-//!   hằng số nào trong domain, trần cấu hình thuộc tầng gọi khi O8 chốt.
+//!   chứa khóa, token hay dữ liệu người dùng. Thời lượng lease/làm mới
+//!   đã chốt ở [`cto_policy`] (CTO-BS2-01); phiên tối đa/dung sai đồng
+//!   hồ (phần còn lại của O8) chưa chốt nên tầng gọi truyền, không
+//!   `Default`; hằng CTO không tự thực thi trần, tầng cấu hình chặn
+//!   cấu hình vượt số CTO.
 //! - **Vòng đời space FR-14/FR-15** ([`lifecycle::SpaceLifecycle`]):
 //!   aggregate tự tính trạng thái hiệu lực từ pha + điều kiện nền bị che
 //!   và không nhận trạng thái từ ảnh chụp; cấp quyền nội dung qua
@@ -165,11 +167,14 @@
 //!   epoch/`policy_version`/chủ/đích hiện tại đổi vẫn dựng lại được để
 //!   hủy/hủy hệ thống/hết hạn/
 //!   dọn dẹp/thử lại. `Debug` đã che, ra ngoài chỉ `public_code`
-//!   generic. Điểm chờ Smith (B-S2, giá trị TTL/trần TTL/trần cửa sổ
-//!   bằng chứng/gia hạn/resume, GB/GiB, O12, đếm quota, downgrade,
-//!   bundle preview/thumbnail, tệp 0 byte, chủ hủy hộ, audit/thông báo
-//!   thất bại, manifest/hash/provider) đóng fail-closed trong doc của
-//!   [`upload`].
+//!   generic. TTL đặt chỗ/trần của nó và đơn vị GiB byte canonical
+//!   đã chốt ở [`cto_policy`] (CTO-QUOTA-01; hằng/constructor chưa
+//!   tự thực thi trần, tầng cấu hình chặn cấu hình vượt số CTO).
+//!   Điểm chờ Smith còn lại (B-S2, trần cửa sổ bằng chứng/gia
+//!   hạn/resume, O12, đếm quota, downgrade, bundle
+//!   preview/thumbnail, tệp 0 byte, chủ hủy hộ, audit/thông báo
+//!   thất bại, manifest/hash/provider) đóng fail-closed trong doc
+//!   của [`upload`].
 //! - **Xác thực lại thao tác nhạy cảm §4.4**
 //!   ([`sensitive_action::authorize_sensitive_action`], FR-02b,
 //!   AC-46/47/51): server suy ngữ cảnh/độ tin cậy/hạn chế/bằng chứng/
@@ -1078,9 +1083,13 @@
 //!   hồi sinh, phân loại chủ thêm/thành viên thêm suy từ `added_by`
 //!   so chủ sổ hiện tại khi truy vấn. Tổng `u128` suy trực tiếp từ
 //!   mục, không bộ đếm lưu; `limit` tầng gọi truyền tường minh mỗi
-//!   lần xét đặt chỗ/giữ mới (không đổi GB/GiB ra byte, không hằng số
-//!   gói), admission hai giới hạn độc lập tái dùng
-//!   [`quota::upload_admission`] trên tổng kẹp `ByteCount` với
+//!   lần xét đặt chỗ/giữ mới (đơn vị GiB byte canonical đã chốt ở
+//!   [`cto_policy`], CTO-QUOTA-01; sổ không tự đổi
+//!   [`cto_policy::FREE_STORAGE_BYTES`] thành `limit` của gói hiện
+//!   hành — hạn mức trả phí O12 chưa chốt, hằng chưa tự thực thi
+//!   trần — và không hằng số gói riêng), admission hai giới hạn
+//!   độc lập tái dùng [`quota::upload_admission`] trên tổng kẹp
+//!   `ByteCount` với
 //!   shortfall exact khi tổng vượt `u64::MAX`, đã vượt hạn mức vẫn
 //!   chặn đặt chỗ/giữ mới kể cả 0 byte còn convert/giải phóng/
 //!   chuyển/purge không bị `limit`/trần chặn, nhận chuyển chủ vượt
@@ -1204,9 +1213,10 @@
 //!   fail-closed, `Debug` che, ra ngoài chỉ
 //!   `device.directive_not_available`, không tuyên bố AC đạt; điểm
 //!   chờ Smith trong doc của [`device_directive`].
-//! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
-//!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
-//!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
+//! - **Điểm spec chưa chốt không tự đoán**: hạn mức gói trả phí (O12;
+//!   hạn mức free 5 GiB byte canonical và TTL đặt chỗ upload đã chốt ở
+//!   [`cto_policy`], CTO-QUOTA-01), trần cửa sổ bằng chứng của vòng
+//!   đời đặt chỗ upload đã thu hẹp trong [`upload`], mức tính
 //!   recovery hold/bản sao di chuyển
 //!   ([`quota::QuotaTreatment::Undecided`]), quota space khóa vô thời
 //!   hạn (O11), quy tắc downgrade và các ô quyền chưa nêu rõ đều đóng
@@ -1218,6 +1228,7 @@ pub mod account_audit_log;
 pub mod account_closure;
 pub mod account_creation;
 pub mod cloud_connection;
+pub mod cto_policy;
 pub mod device_directive;
 pub mod device_registry;
 pub mod email_change;
