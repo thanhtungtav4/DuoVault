@@ -1,7 +1,7 @@
 # backend/db — PostgreSQL schema (nháp)
 
 Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
-này chứa bảy slice đầu của schema PostgreSQL 17 cho DuetVault.
+này chứa tám slice đầu của schema PostgreSQL 17 cho DuetVault.
 Chưa có DB thật nào chạy các file này, và chúng không phải bằng
 chứng cho bất kỳ gate nào (không tick G0/G1).
 
@@ -115,10 +115,28 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   `space_invites` bằng guard/validator. Không cột
   policy/assertion/grant/secret/plaintext/token/email/PII/
   name/digest/attestation/push/public/path.
+- `migrations/0008_space_configuration.sql` — slice cấu hình
+  space, áp dụng chỉ sau 0001 và 0007, không ALTER nào: một
+  bảng `space_configurations` (một hàng mỗi space, trải phẳng
+  `SpaceConfigurationRecord`: genesis `generation = 1` bằng mốc
+  tạo space + chủ khớp dưới `FOR SHARE`, bốn trục quyền thành
+  viên, `access_mode` đóng free/co_online ba yêu cầu/
+  time_limited, triple thời hạn all-or-none với
+  `time_limited` bắt buộc có hạn và trần duration nháp
+  315360000, watermark/cache, chính sách thiết bị lạ đóng,
+  thao tác cuối all-or-none applied/no_change +
+  resulting policy version, FK composite chủ deferrable, unique
+  duy nhất PK, không `updated_at`/`delete_mode`/
+  `changed_fields`/evidence/`policy_version` hiện tại); thiết
+  bị thao tác cuối là UUID mờ không FK, cổng thời hạn đọc
+  `current_joined_at` từ `space_memberships` 0007. Không cột
+  secret/plaintext/token/email/name/filename/push/public/
+  attestation/assertion/digest/password/PII/path/grant/wipe
+  (`policy` được phép trong trục kết cục).
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory/hash đóng
-  băng; slice 0004, 0005, 0006 và 0007 có inventory/hash/
+  băng; slice 0004, 0005, 0006, 0007 và 0008 có inventory/hash/
   marker/fixture riêng (0006 mở rộng `COLUMN_SEGMENT` nhận kiểu
   `numeric`, inventory/hash 0001–0006 không đổi).
 - Thiết kế và giao thức CAS/giao dịch/thứ tự khóa:
@@ -155,7 +173,15 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   lời mời, mục audit/outbox/sổ thao tác ghi sau lớp 5, bảng
   truy vết fingerprint 4 kind + cause rời 7 giá
   trị, nghĩa vụ tầng gọi mint khẳng định/grant/suất joined/bí
-  danh toàn lịch sử/khử trùng vĩnh viễn A-B-A/rate-limit).
+  danh toàn lịch sử/khử trùng vĩnh viễn A-B-A/rate-limit)
+  và `docs/design-notes/postgres-schema-space-configuration.md`
+  (slice 0008, guard SC-B1..SC-B6, đầu sổ lớp 1/2/4/4b/4c/4d
+  khóa trước lớp 5 — gồm đầu sổ chỉ thị cache lớp 4 — trong
+  lớp 5 hàng space → membership → cấu hình → lời mời, mục
+  audit/outbox/sổ thao tác ghi sau lớp 5, CAS hai chuyển đổi
+  cấu hình/chuyển chủ thuần + cổng thời hạn fail-closed,
+  nghĩa vụ tầng gọi bundle `policy_version` +1/hiệu ứng đúng
+  một lần/bằng chứng/khử trùng vĩnh viễn A-B-A/rate-limit).
 
 ## Chạy kiểm tra tĩnh
 
@@ -163,7 +189,7 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra của cả bảy file đạt. Checker khẳng
+Mã thoát 0 khi mọi kiểm tra của cả tám file đạt. Checker khẳng
 định, trong số khác: header nháp/chưa áp dụng/chưa
 parser-verified; mọi statement/segment phân loại được bất kể
 indent/xuống dòng/quoted identifier và inventory chính xác
@@ -174,7 +200,7 @@ alter và toàn file (reformat qua, sửa ngữ nghĩa fail); marker
 guard S-B1..S-B6 của 0001, D-B1..D-B6 của 0002,
 DD-B1..DD-B6 của 0003, AA-B1..AA-B6 của 0004 và
 SA-B1..SA-B6 của 0005, Q-B1..Q-B6 của 0006 và
-M-B1..M-B6 của 0007 cùng mọi trần
+M-B1..M-B6 của 0007 và SC-B1..SC-B6 của 0008 cùng mọi trần
 số với số lần xuất hiện chính xác (genesis, `generation` +1 và
 trần 1000000000, ma trận chuyển đóng, mốc sự kiện trong cửa sổ
 đồng hồ DB [−300 giây, +60 giây] chống backdate, cấm DELETE;
@@ -299,10 +325,37 @@ validator deferred chủ liên tục/fence/current khác
 chủ/lời mời accepted/phản ánh thao tác cuối, cửa sổ đồng hồ
 đúng 2 điểm genesis/chuyển trạng thái, giây nguyên mọi mốc,
 không `updated_at`/trần joined/unique bí danh-lần thử-thao
-tác);
+tác); riêng 0008: genesis generation 1 bằng mốc tạo space +
+chủ khớp dưới `FOR SHARE`, CAS +1 đúng một trong hai chuyển
+(đổi cấu hình: chủ/`created_at` bất biến, id thao tác mới, mốc
+sự kiện không lùi trong cửa sổ đồng hồ, actor là chủ hiện tại,
+applied iff trục khác/no_change iff trục bằng, resulting
+policy version đơn điệu, tăng thật khi applied và ghim vào
+`policy_version` sống đọc `FOR SHARE` hàng `spaces` (no_change
+bằng bản sống, applied bằng bản sống khi tăng trước hoặc bản
+sống + 1 khi tăng sau hàng cấu hình, tiến thêm sau đó không vỡ
+validator); chuyển chủ
+thuần: chỉ chủ theo hàng `spaces`, trục/thao tác cuối/mốc sự
+kiện exact), cổng thời hạn fail-closed (membership đọc
+`FOR SHARE` sau hàng `spaces` đúng thứ tự spaces → membership,
+deadline tính được
+phải sau mốc sự kiện mới, không sửa triple sau khi deadline
+hiện tại tới, có thành viên thì không đổi mốc đếm và hạn thêm
+mới chỉ `from_join`, epoch `numeric` chống tràn), ma trận
+CHECK access mode 5 giá trị/triple all-or-none +
+`time_limited` bắt buộc hạn/trần duration nháp/thao tác cuối
+all-or-none/sàn generation theo hình dạng, validator deferred
+chủ khớp/resulting không vượt hàng rào sống/sàn hình dạng/mục
+sổ thao tác space của từng snapshot thao tác tồn tại, kể cả
+trung gian, null bỏ qua (không so fingerprint/family/kind/
+outcome/resulting generation/recorded instant, không so actor
+với chủ hiện tại), FK composite
+chủ deferrable, cửa sổ đồng hồ đúng 2 điểm genesis/đổi cấu
+hình, giây nguyên mọi mốc, không `updated_at`/`delete_mode`/
+`changed_fields`/evidence/index phụ);
 whitelist đúng hai ALTER FK composite của 0002 và không ALTER
-nào trong 0001/0003/0004/0005/0006/0007 (ALTER khác bị từ
-chối ở cả bảy file); cấm EXECUTE động/early RETURN/`OR TRUE` và vắng
+nào trong 0001/0003/0004/0005/0006/0007/0008 (ALTER khác bị
+từ chối ở cả tám file); cấm EXECUTE động/early RETURN/`OR TRUE` và vắng
 DISABLE/RULE/GRANT/DROP/TRUNCATE/CASCADE/`ON CONFLICT`/
 `gen_random_uuid`/cột password/token (0002 cấm thêm
 email/name/digest/wipe/attestation/assertion/vai/model/nền
@@ -313,7 +366,9 @@ thêm name/push/public/attestation/assertion/digest; 0006 cấm
 thêm name/push/public/attestation/assertion/digest/pii/plan/
 price/path; 0007 cấm thêm
 name/push/public/attestation/assertion/digest/pii/policy/
-path/wipe, literal phương thức xác thực lại chỉ trong CHECK)
+path/wipe, literal phương thức xác thực lại chỉ trong CHECK;
+0008 cấm thêm name/push/public/attestation/assertion/digest/
+pii/path/wipe, `policy` được phép trong trục kết cục)
 trong code. Mutation fixtures tự kiểm checker từ
 chối biến thể yếu đi (trần ×10, đổi loại PK/UNIQUE/FK giữ tên,
 FK đổi đích, GRANT động, bảng/cột quoted-indent lạ, nới
@@ -388,7 +443,22 @@ space_id, backdate nới, sàn hình dạng/trần generation yếu
 đi, bỏ ngoại lệ chủ chuyển chủ, kết cục lời mời nới lúc
 ghi/validator, bỏ predicate unique partial, validator
 immediate, cột email/token/name, ALTER, quoted lẫn
-hoa/thường) và chấp nhận từ cấm
+hoa/thường; riêng 0008: genesis generation 2/có thao tác
+cuối/lệch mốc tạo space/lệch chủ, CAS +2, applied không đổi
+trục hoặc no_change đổi trục, resulting policy version lùi/
+không tăng khi applied/vượt hàng rào sống, chuyển chủ kèm
+trục/thao tác cuối/mốc sự kiện, sửa thời hạn sau hạn, đổi mốc
+đếm sau tham gia, thêm hạn from_creation sau tham gia,
+deadline đề xuất đã tới, time_limited thiếu triple, triple
+nửa vời, id thao tác tái dùng, actor không phải chủ, DELETE,
+sửa space_id, backdate nới, trần duration/sàn applied yếu đi,
+bỏ kiểm mục sổ validator, mục sổ trung gian nấp sau hàng cuối,
+đảo kiểm snapshot sang null, bỏ khóa `FOR SHARE` membership,
+bỏ khóa `FOR SHARE` đọc policy version sống, no_change lệch
+bản sống, applied nhảy qua một lần tăng/stale dưới bản sống,
+FK chủ thành tức thời, validator
+immediate, cột email/token/name, ALTER, quoted lẫn hoa/thường)
+và chấp nhận từ cấm
 chỉ trong comment cùng reformat thuần túy.
 
 ## Chưa làm (cố ý)
@@ -452,12 +522,22 @@ chỉ trong comment cùng reformat thuần túy.
   danh toàn lịch sử + khử trùng vĩnh viễn A-B-A + mint khẳng
   định/grant thuộc tầng gọi, backfill space có trước 0007
   chưa thiết kế — xem residual design note 0007.
-- Ánh xạ các aggregate còn lại (danh tính, vòng đời/cấu hình
-  space, mục/upload, thông báo, cloud/backup/transfer, vé truy
+- Cấu hình space 0008: bundle tăng `policy_version` +1 từ đúng
+  `from` (tăng áp trước hàng cấu hình không phân biệt được với
+  hàng rào đã cao sẵn) + hiệu ứng đúng một lần, bằng chứng ủy
+  quyền/xác thực lại, pha vòng đời/trạng thái tài khoản-thiết
+  bị không kiểm ở DB, space ⇒ cấu hình + bundle chuyển chủ +
+  khử trùng vĩnh viễn A-B-A thuộc tầng gọi, genesis sau chuyển
+  chủ/born-expired trong cửa sổ 300 giây không bị DB phân biệt,
+  trần duration 315360000 nháp chưa ratify, backfill space có
+  trước 0008 chưa thiết kế — xem residual design note 0008.
+- Ánh xạ các aggregate còn lại (danh tính, vòng đời space,
+  mục/upload, thông báo, cloud/backup/transfer, vé truy
   cập) — xem bảng ánh xạ trong các design note.
 - Thuật toán digest và vật liệu mật mã — chờ G2. Digest trong
   schema là `bytea` mờ, tên cột không gợi thuật toán; slice
-  0002, 0003, 0004, 0005, 0006 và 0007 không có cột digest nào.
+  0002, 0003, 0004, 0005, 0006, 0007 và 0008 không có cột
+  digest nào.
 
 Không áp dụng các file migration này vào bất kỳ môi trường nào
 có dữ liệu thật. Khi G1 có DB thật, việc áp dụng đầu tiên phải

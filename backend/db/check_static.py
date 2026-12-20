@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
-0004, 0005, 0006 and 0007.
+0004, 0005, 0006, 0007 and 0008.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -21,8 +21,10 @@ hashes, markers and fixtures and alters nothing; slice 0006
 (account quota ledger) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing; slice 0007
 (space membership) likewise carries its own inventories,
+hashes, markers and fixtures and alters nothing; slice 0008
+(space configuration) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing -- every other
-ALTER is rejected in all seven files.
+ALTER is rejected in all eight files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -79,6 +81,7 @@ MIGRATION_0004 = MIGRATIONS_DIR / "0004_account_audit_log.sql"
 MIGRATION_0005 = MIGRATIONS_DIR / "0005_space_audit_log.sql"
 MIGRATION_0006 = MIGRATIONS_DIR / "0006_account_quota_ledger.sql"
 MIGRATION_0007 = MIGRATIONS_DIR / "0007_space_membership.sql"
+MIGRATION_0008 = MIGRATIONS_DIR / "0008_space_configuration.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -1304,6 +1307,14 @@ def _check_header(check: Check, lower: str, prefix: str) -> None:
           f"{prefix}header names PostgreSQL 17 target")
 
 
+def _check_guard_markers(check: Check, sql: str, slice_label: str,
+                         markers: tuple) -> None:
+    for marker in markers:
+        check(sql.count(marker) == 1,
+              f"{slice_label} guard marker {marker} exactly once "
+              f"(found {sql.count(marker)})")
+
+
 def _check_hashes(check: Check, objects: dict, expected: dict,
                   prefix: str) -> None:
     found_hashes = {key: digest(text) for key, text in objects.items()}
@@ -1357,6 +1368,18 @@ def _check_functions(check: Check, flat: str, code: str,
           f"{prefix}every function sets search_path = ''")
     check(len(re.findall(r"\bSET\b", code)) == len(expected_functions),
           set_label)
+
+
+def _check_guard_errors(check: Check, flat: str, code: str,
+                        slice_label: str,
+                        guard_fail_count: int) -> None:
+    check(flat.count("RAISE EXCEPTION") == 0
+          and flat.count("PERFORM app.guard_fail()")
+          == guard_fail_count,
+          f"{slice_label} guard errors reuse the one generic "
+          "guard_fail")
+    check("DETAIL" not in code,
+          f"{slice_label} no DETAIL in guard errors")
 
 
 def _check_triggers(check: Check, triggers: dict, expected: dict,
@@ -1449,9 +1472,15 @@ def _check_forbidden(check: Check, scan: str, words: list,
               f"{prefix}absent in code: {label}")
 
 
-def _check_naming(check: Check, named: list, expected_tables: set,
-                  expected_functions: list, names_label: str,
-                  identifiers_label: str, prefix: str) -> None:
+def _check_naming(check: Check, expected_constraints: dict,
+                  expected_indexes: set, expected_triggers: dict,
+                  expected_tables: set, expected_functions: list,
+                  names_label: str, identifiers_label: str,
+                  prefix: str, extra_named=()) -> None:
+    named = [name for names in expected_constraints.values()
+             for name in names]
+    named += sorted(expected_indexes) + list(expected_triggers)
+    named += list(extra_named)
     check(all(NAMED_OBJECT.match(name) for name in named), names_label)
     check(all(len(name) <= 63
               for name in named + list(expected_tables)
@@ -1598,11 +1627,9 @@ def validate(sql: str) -> tuple[int, list[str]]:
     _check_forbidden(check, scan, FORBIDDEN_WORDS, "")
 
     # Naming convention and identifier length.
-    named = [name for names in EXPECTED_CONSTRAINTS.values()
-             for name in names]
-    named += sorted(EXPECTED_INDEXES) + list(EXPECTED_TRIGGERS)
     _check_naming(
-        check, named, EXPECTED_TABLES, EXPECTED_FUNCTIONS,
+        check, EXPECTED_CONSTRAINTS, EXPECTED_INDEXES,
+        EXPECTED_TRIGGERS, EXPECTED_TABLES, EXPECTED_FUNCTIONS,
         "constraint/index/trigger names use pk_/uq_/ck_/fk_/ix_/trg_",
         "all identifiers fit the 63-byte PostgreSQL limit", "")
 
@@ -2083,10 +2110,7 @@ def validate_0002(sql: str) -> tuple[int, list[str]]:
     _check_functions(
         check, flat, code, functions, EXPECTED_FUNCTIONS_0002,
         "0002 ", "0002 no SET other than search_path pins")
-    check(flat.count("RAISE EXCEPTION") == 0
-          and flat.count("PERFORM app.guard_fail()") == 22,
-          "0002 guard errors reuse the one generic guard_fail")
-    check("DETAIL" not in code, "0002 no DETAIL in guard errors")
+    _check_guard_errors(check, flat, code, "0002", 22)
     _check_triggers(check, triggers, EXPECTED_TRIGGERS_0002, "0002 ")
     check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
           "0002 deferred: 2 bundle-validator constraint triggers")
@@ -2104,15 +2128,13 @@ def validate_0002(sql: str) -> tuple[int, list[str]]:
 
     _check_forbidden(check, scan, FORBIDDEN_WORDS_0002, "0002 ")
 
-    named = [name for names in EXPECTED_CONSTRAINTS_0002.values()
-             for name in names]
-    named += sorted(EXPECTED_INDEXES_0002)
-    named += list(EXPECTED_TRIGGERS_0002)
-    named += list(EXPECTED_ALTERS_0002)
     _check_naming(
-        check, named, EXPECTED_TABLES_0002, EXPECTED_FUNCTIONS_0002,
+        check, EXPECTED_CONSTRAINTS_0002, EXPECTED_INDEXES_0002,
+        EXPECTED_TRIGGERS_0002, EXPECTED_TABLES_0002,
+        EXPECTED_FUNCTIONS_0002,
         "0002 names use pk_/uq_/ck_/fk_/ix_/trg_",
-        "0002 identifiers fit the 63-byte PostgreSQL limit", "0002 ")
+        "0002 identifiers fit the 63-byte PostgreSQL limit", "0002 ",
+        extra_named=EXPECTED_ALTERS_0002)
 
     _check_balance(check, bare, EXPECTED_FUNCTIONS_0002, "0002 ",
                    "0002 dollar-quote markers pair with "
@@ -2565,11 +2587,10 @@ def validate_0003(sql: str) -> tuple[int, list[str]]:
     _check_header(check, lower, "0003 ")
     check("after slice 0001" in lower and "after slice 0002" in lower,
           "0003 header states the slice 0001 and 0002 dependencies")
-    for marker in ("DD-B1", "DD-B2", "DD-B3", "DD-B4", "DD-B5",
-                   "DD-B6"):
-        check(sql.count(marker) == 1,
-              f"0003 guard marker {marker} exactly once "
-              f"(found {sql.count(marker)})")
+    _check_guard_markers(
+        check, sql, "0003",
+        ("DD-B1", "DD-B2", "DD-B3", "DD-B4", "DD-B5",
+         "DD-B6"))
 
     check(kinds == EXPECTED_KINDS_0003,
           f"0003 statement-kind sequence exact ({kinds})")
@@ -2617,10 +2638,7 @@ def validate_0003(sql: str) -> tuple[int, list[str]]:
     _check_functions(
         check, flat, code, functions, EXPECTED_FUNCTIONS_0003,
         "0003 ", "0003 no SET other than search_path pins")
-    check(flat.count("RAISE EXCEPTION") == 0
-          and flat.count("PERFORM app.guard_fail()") == 23,
-          "0003 guard errors reuse the one generic guard_fail")
-    check("DETAIL" not in code, "0003 no DETAIL in guard errors")
+    _check_guard_errors(check, flat, code, "0003", 23)
     _check_triggers(check, triggers, EXPECTED_TRIGGERS_0003, "0003 ")
     check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
           "0003 deferred: 2 bundle-validator constraint triggers")
@@ -2641,12 +2659,10 @@ def validate_0003(sql: str) -> tuple[int, list[str]]:
 
     _check_forbidden(check, scan, FORBIDDEN_WORDS_0003, "0003 ")
 
-    named = [name for names in EXPECTED_CONSTRAINTS_0003.values()
-             for name in names]
-    named += sorted(EXPECTED_INDEXES_0003)
-    named += list(EXPECTED_TRIGGERS_0003)
     _check_naming(
-        check, named, EXPECTED_TABLES_0003, EXPECTED_FUNCTIONS_0003,
+        check, EXPECTED_CONSTRAINTS_0003, EXPECTED_INDEXES_0003,
+        EXPECTED_TRIGGERS_0003, EXPECTED_TABLES_0003,
+        EXPECTED_FUNCTIONS_0003,
         "0003 names use pk_/uq_/ck_/fk_/ix_/trg_",
         "0003 identifiers fit the 63-byte PostgreSQL limit", "0003 ")
 
@@ -3201,11 +3217,10 @@ def validate_0004(sql: str) -> tuple[int, list[str]]:
     _check_header(check, lower, "0004 ")
     check("after slice 0001" in lower and "after slice 0002" in lower,
           "0004 header states the slice 0001 and 0002 dependencies")
-    for marker in ("AA-B1", "AA-B2", "AA-B3", "AA-B4", "AA-B5",
-                   "AA-B6"):
-        check(sql.count(marker) == 1,
-              f"0004 guard marker {marker} exactly once "
-              f"(found {sql.count(marker)})")
+    _check_guard_markers(
+        check, sql, "0004",
+        ("AA-B1", "AA-B2", "AA-B3", "AA-B4", "AA-B5",
+         "AA-B6"))
 
     check(kinds == EXPECTED_KINDS_0004,
           f"0004 statement-kind sequence exact ({kinds})")
@@ -3248,10 +3263,7 @@ def validate_0004(sql: str) -> tuple[int, list[str]]:
     _check_functions(
         check, flat, code, functions, EXPECTED_FUNCTIONS_0004,
         "0004 ", "0004 no SET other than search_path pins")
-    check(flat.count("RAISE EXCEPTION") == 0
-          and flat.count("PERFORM app.guard_fail()") == 16,
-          "0004 guard errors reuse the one generic guard_fail")
-    check("DETAIL" not in code, "0004 no DETAIL in guard errors")
+    _check_guard_errors(check, flat, code, "0004", 16)
     _check_triggers(check, triggers, EXPECTED_TRIGGERS_0004, "0004 ")
     check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
           "0004 deferred: 2 bundle-validator constraint triggers")
@@ -3272,12 +3284,10 @@ def validate_0004(sql: str) -> tuple[int, list[str]]:
 
     _check_forbidden(check, scan, FORBIDDEN_WORDS_0004, "0004 ")
 
-    named = [name for names in EXPECTED_CONSTRAINTS_0004.values()
-             for name in names]
-    named += sorted(EXPECTED_INDEXES_0004)
-    named += list(EXPECTED_TRIGGERS_0004)
     _check_naming(
-        check, named, EXPECTED_TABLES_0004, EXPECTED_FUNCTIONS_0004,
+        check, EXPECTED_CONSTRAINTS_0004, EXPECTED_INDEXES_0004,
+        EXPECTED_TRIGGERS_0004, EXPECTED_TABLES_0004,
+        EXPECTED_FUNCTIONS_0004,
         "0004 names use pk_/uq_/ck_/fk_/ix_/trg_",
         "0004 identifiers fit the 63-byte PostgreSQL limit", "0004 ")
 
@@ -3831,11 +3841,10 @@ def validate_0005(sql: str) -> tuple[int, list[str]]:
     _check_header(check, lower, "0005 ")
     check("after slice 0001" in lower,
           "0005 header states the slice 0001 dependency")
-    for marker in ("SA-B1", "SA-B2", "SA-B3", "SA-B4", "SA-B5",
-                   "SA-B6"):
-        check(sql.count(marker) == 1,
-              f"0005 guard marker {marker} exactly once "
-              f"(found {sql.count(marker)})")
+    _check_guard_markers(
+        check, sql, "0005",
+        ("SA-B1", "SA-B2", "SA-B3", "SA-B4", "SA-B5",
+         "SA-B6"))
 
     check(kinds == EXPECTED_KINDS_0005,
           f"0005 statement-kind sequence exact ({kinds})")
@@ -3868,10 +3877,7 @@ def validate_0005(sql: str) -> tuple[int, list[str]]:
     _check_functions(
         check, flat, code, functions, EXPECTED_FUNCTIONS_0005,
         "0005 ", "0005 no SET other than search_path pins")
-    check(flat.count("RAISE EXCEPTION") == 0
-          and flat.count("PERFORM app.guard_fail()") == 16,
-          "0005 guard errors reuse the one generic guard_fail")
-    check("DETAIL" not in code, "0005 no DETAIL in guard errors")
+    _check_guard_errors(check, flat, code, "0005", 16)
     _check_triggers(check, triggers, EXPECTED_TRIGGERS_0005, "0005 ")
     check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
           "0005 deferred: 2 bundle-validator constraint triggers")
@@ -3893,12 +3899,10 @@ def validate_0005(sql: str) -> tuple[int, list[str]]:
 
     _check_forbidden(check, scan, FORBIDDEN_WORDS_0005, "0005 ")
 
-    named = [name for names in EXPECTED_CONSTRAINTS_0005.values()
-             for name in names]
-    named += sorted(EXPECTED_INDEXES_0005)
-    named += list(EXPECTED_TRIGGERS_0005)
     _check_naming(
-        check, named, EXPECTED_TABLES_0005, EXPECTED_FUNCTIONS_0005,
+        check, EXPECTED_CONSTRAINTS_0005, EXPECTED_INDEXES_0005,
+        EXPECTED_TRIGGERS_0005, EXPECTED_TABLES_0005,
+        EXPECTED_FUNCTIONS_0005,
         "0005 names use pk_/uq_/ck_/fk_/ix_/trg_",
         "0005 identifiers fit the 63-byte PostgreSQL limit", "0005 ")
 
@@ -4568,11 +4572,10 @@ def validate_0006(sql: str) -> tuple[int, list[str]]:
     _check_header(check, lower, "0006 ")
     check("after slice 0001" in lower,
           "0006 header states the slice 0001 dependency")
-    for marker in ("Q-B1", "Q-B2", "Q-B3", "Q-B4", "Q-B5",
-                   "Q-B6"):
-        check(sql.count(marker) == 1,
-              f"0006 guard marker {marker} exactly once "
-              f"(found {sql.count(marker)})")
+    _check_guard_markers(
+        check, sql, "0006",
+        ("Q-B1", "Q-B2", "Q-B3", "Q-B4", "Q-B5",
+         "Q-B6"))
 
     check(kinds == EXPECTED_KINDS_0006,
           f"0006 statement-kind sequence exact ({kinds})")
@@ -4617,10 +4620,7 @@ def validate_0006(sql: str) -> tuple[int, list[str]]:
     _check_functions(
         check, flat, code, functions, EXPECTED_FUNCTIONS_0006,
         "0006 ", "0006 no SET other than search_path pins")
-    check(flat.count("RAISE EXCEPTION") == 0
-          and flat.count("PERFORM app.guard_fail()") == 25,
-          "0006 guard errors reuse the one generic guard_fail")
-    check("DETAIL" not in code, "0006 no DETAIL in guard errors")
+    _check_guard_errors(check, flat, code, "0006", 25)
     _check_triggers(check, triggers, EXPECTED_TRIGGERS_0006, "0006 ")
     check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 3,
           "0006 deferred: 3 bundle-validator constraint triggers")
@@ -4638,12 +4638,10 @@ def validate_0006(sql: str) -> tuple[int, list[str]]:
 
     _check_forbidden(check, scan, FORBIDDEN_WORDS_0006, "0006 ")
 
-    named = [name for names in EXPECTED_CONSTRAINTS_0006.values()
-             for name in names]
-    named += sorted(EXPECTED_INDEXES_0006)
-    named += list(EXPECTED_TRIGGERS_0006)
     _check_naming(
-        check, named, EXPECTED_TABLES_0006, EXPECTED_FUNCTIONS_0006,
+        check, EXPECTED_CONSTRAINTS_0006, EXPECTED_INDEXES_0006,
+        EXPECTED_TRIGGERS_0006, EXPECTED_TABLES_0006,
+        EXPECTED_FUNCTIONS_0006,
         "0006 names use pk_/uq_/ck_/fk_/ix_/trg_",
         "0006 identifiers fit the 63-byte PostgreSQL limit", "0006 ")
 
@@ -5049,11 +5047,10 @@ def validate_0007(sql: str) -> tuple[int, list[str]]:
     _check_header(check, lower, "0007 ")
     check("after slice 0001" in lower,
           "0007 header states the slice 0001 dependency")
-    for marker in ("M-B1", "M-B2", "M-B3", "M-B4", "M-B5",
-                   "M-B6"):
-        check(sql.count(marker) == 1,
-              f"0007 guard marker {marker} exactly once "
-              f"(found {sql.count(marker)})")
+    _check_guard_markers(
+        check, sql, "0007",
+        ("M-B1", "M-B2", "M-B3", "M-B4", "M-B5",
+         "M-B6"))
 
     check(kinds == EXPECTED_KINDS_0007,
           f"0007 statement-kind sequence exact ({kinds})")
@@ -5090,10 +5087,7 @@ def validate_0007(sql: str) -> tuple[int, list[str]]:
     _check_functions(
         check, flat, code, functions, EXPECTED_FUNCTIONS_0007,
         "0007 ", "0007 no SET other than search_path pins")
-    check(flat.count("RAISE EXCEPTION") == 0
-          and flat.count("PERFORM app.guard_fail()") == 7,
-          "0007 guard errors reuse the one generic guard_fail")
-    check("DETAIL" not in code, "0007 no DETAIL in guard errors")
+    _check_guard_errors(check, flat, code, "0007", 7)
     check(flat.count("'vault_password'") == 1
           and "vault_password" not in scan,
           "0007 reauthentication method literal only in its CHECK")
@@ -5114,12 +5108,10 @@ def validate_0007(sql: str) -> tuple[int, list[str]]:
 
     _check_forbidden(check, scan, FORBIDDEN_WORDS_0007, "0007 ")
 
-    named = [name for names in EXPECTED_CONSTRAINTS_0007.values()
-             for name in names]
-    named += sorted(EXPECTED_INDEXES_0007)
-    named += list(EXPECTED_TRIGGERS_0007)
     _check_naming(
-        check, named, EXPECTED_TABLES_0007, EXPECTED_FUNCTIONS_0007,
+        check, EXPECTED_CONSTRAINTS_0007, EXPECTED_INDEXES_0007,
+        EXPECTED_TRIGGERS_0007, EXPECTED_TABLES_0007,
+        EXPECTED_FUNCTIONS_0007,
         "0007 names use pk_/uq_/ck_/fk_/ix_/trg_",
         "0007 identifiers fit the 63-byte PostgreSQL limit", "0007 ")
 
@@ -5290,6 +5282,502 @@ def mutation_fixtures_0007(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+EXPECTED_COLUMNS_0008 = {'space_configurations': [('space_id', 'uuid', True),
+ ('owner_account_id', 'uuid', True),
+ ('generation', 'bigint', True),
+ ('created_at', 'timestamptz', True),
+ ('last_event_at', 'timestamptz', True),
+ ('member_can_view', 'boolean', True),
+ ('member_can_add', 'boolean', True),
+ ('member_can_delete_own_items', 'boolean', True),
+ ('member_can_delete_space', 'boolean', True),
+ ('access_mode', 'text', True),
+ ('expiry_duration_secs', 'bigint', False),
+ ('expiry_start', 'text', False),
+ ('expiry_behavior', 'text', False),
+ ('watermark_enabled', 'boolean', True),
+ ('cache_enabled', 'boolean', True),
+ ('unknown_device_policy', 'text', True),
+ ('last_operation_id', 'uuid', False),
+ ('last_operation_actor_account_id', 'uuid', False),
+ ('last_operation_device_id', 'uuid', False),
+ ('last_operation_outcome', 'text', False),
+ ('last_operation_resulting_policy_version', 'bigint', False)]}
+EXPECTED_CONSTRAINTS_0008 = {'space_configurations': ['pk_space_configurations',
+ 'fk_space_configurations_space',
+ 'fk_space_configurations_owner',
+ 'fk_space_configurations_last_operation_actor',
+ 'ck_space_configurations_ids_not_nil',
+ 'ck_space_configurations_generation',
+ 'ck_space_configurations_whole_seconds',
+ 'ck_space_configurations_instants',
+ 'ck_space_configurations_access_mode',
+ 'ck_space_configurations_expiry_matrix',
+ 'ck_space_configurations_expiry_duration',
+ 'ck_space_configurations_expiry_start',
+ 'ck_space_configurations_expiry_behavior',
+ 'ck_space_configurations_unknown_device',
+ 'ck_space_configurations_operation_matrix',
+ 'ck_space_configurations_operation_outcome',
+ 'ck_space_configurations_resulting_policy',
+ 'ck_space_configurations_shape']}
+EXPECTED_TABLES_0008 = set(EXPECTED_COLUMNS_0008)
+EXPECTED_INDEXES_0008 = set()
+EXPECTED_FUNCTIONS_0008 = ['guard_space_configurations',
+                           'validate_space_configuration']
+EXPECTED_TRIGGERS_0008 = {'trg_space_configurations_guard': (False,
+                                    'BEFORE INSERT OR UPDATE OR '
+                                    'DELETE',
+                                    'space_configurations',
+                                    False,
+                                    'guard_space_configurations'),
+ 'trg_space_configurations_valid': (True,
+                                    'AFTER INSERT OR UPDATE',
+                                    'space_configurations',
+                                    True,
+                                    'validate_space_configuration')}
+EXPECTED_HASHES_0008 = {'constraint:space_configurations.ck_space_configurations_access_mode': '905e680b7bb551f7',
+ 'constraint:space_configurations.ck_space_configurations_expiry_behavior': 'e50f9a0a44442ae3',
+ 'constraint:space_configurations.ck_space_configurations_expiry_duration': 'aa78d32382dda4f0',
+ 'constraint:space_configurations.ck_space_configurations_expiry_matrix': 'f4594d75240646d6',
+ 'constraint:space_configurations.ck_space_configurations_expiry_start': 'd8506710b7bee35c',
+ 'constraint:space_configurations.ck_space_configurations_generation': '6b0c29d852d8a2d5',
+ 'constraint:space_configurations.ck_space_configurations_ids_not_nil': '7cd24f56654af0c5',
+ 'constraint:space_configurations.ck_space_configurations_instants': 'd4c47024b381aa8d',
+ 'constraint:space_configurations.ck_space_configurations_operation_matrix': 'c95d3f2b6ce2743e',
+ 'constraint:space_configurations.ck_space_configurations_operation_outcome': '05c5551d7d8e0b14',
+ 'constraint:space_configurations.ck_space_configurations_resulting_policy': '1fef7fb38ef56a66',
+ 'constraint:space_configurations.ck_space_configurations_shape': '9d745bfcea5caf75',
+ 'constraint:space_configurations.ck_space_configurations_unknown_device': '529d4d0ae987d274',
+ 'constraint:space_configurations.ck_space_configurations_whole_seconds': '0618ace77010a367',
+ 'constraint:space_configurations.fk_space_configurations_last_operation_actor': '86d31a10d267a579',
+ 'constraint:space_configurations.fk_space_configurations_owner': 'c6f96f029164f544',
+ 'constraint:space_configurations.fk_space_configurations_space': '459d74a1234375da',
+ 'constraint:space_configurations.pk_space_configurations': 'a36c627031836c7f',
+ 'function-body:guard_space_configurations': 'a07c0e8b990561aa',
+ 'function-body:validate_space_configuration': '6390496dcf91e658',
+ 'function:guard_space_configurations': '79ee4e35a59679be',
+ 'function:validate_space_configuration': 'a25813d0f2242a93',
+ 'migration:normalized': '2e13db990dd04ba7',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:space_configurations': 'e6e93fff5c96056f',
+ 'trigger:trg_space_configurations_guard': '05fce5c551b54d33',
+ 'trigger:trg_space_configurations_valid': '176c3a17b86da86f'}
+EXPECTED_KINDS_0008 = ['begin',
+ 'table',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0008 = {
+    'guard_space_configurations': 1,
+    'validate_space_configuration': 1,
+}
+
+# Slice 0008 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and evidence axes the
+# configuration row must never carry. The base list already
+# covers secret, plaintext, token, email, filename and
+# password; "policy" stays allowed as a word because the
+# resulting-policy-version axis is part of the record, while
+# the current policy version, delete mode, changed fields and
+# evidence axes are asserted absent separately below.
+FORBIDDEN_WORDS_0008 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "path", "wipe",
+]
+MARKERS_0008 = [
+    ("SC-B1 genesis generation 1", "NEW.generation <> 1", 1),
+    ("SC-B1 genesis instant equals space creation instant",
+     "space_created IS DISTINCT FROM NEW.created_at", 1),
+    ("SC-B1 genesis owner matches the space row",
+     "space_owner <> NEW.owner_account_id", 1),
+    ("SC-B2 CAS exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("SC-B2 event instant never moves backwards",
+     "NEW.last_event_at < OLD.last_event_at", 1),
+    ("SC-B2 fresh operation identifier",
+     "NEW.last_operation_id IS NOT DISTINCT FROM "
+     "OLD.last_operation_id", 1),
+    ("SC-B2 actor is the current owner",
+     "NEW.last_operation_actor_account_id <> space_owner", 1),
+    ("SC-B2 applied exactly when the axes differ",
+     "axes_changed <> (NEW.last_operation_outcome = 'applied')",
+     1),
+    ("SC-B2 resulting policy version never moves backwards",
+     "< OLD.last_operation_resulting_policy_version", 1),
+    ("SC-B2 resulting policy version rises on applied",
+     "<= OLD.last_operation_resulting_policy_version", 1),
+    ("SC-B2 owner continuity in both transitions",
+     "NEW.owner_account_id <> space_owner", 2),
+    ("SC-B2 pure transfer keeps the axes exact",
+     "OR axes_changed OR NEW.last_event_at", 1),
+    ("SC-B2 pure transfer keeps the last operation exact",
+     "NEW.last_operation_id IS DISTINCT FROM "
+     "OLD.last_operation_id", 1),
+    ("SC-B2 DELETE banned", "TG_OP = 'DELETE'", 1),
+    ("SC-B2 live policy version read under the space share lock",
+     "SELECT owner_account_id, policy_version INTO space_owner, "
+     "space_policy FROM app.spaces WHERE space_id = "
+     "NEW.space_id FOR SHARE", 1),
+    ("SC-B2 no_change resulting equals the live policy version",
+     "NEW.last_operation_outcome = 'no_change' AND "
+     "NEW.last_operation_resulting_policy_version "
+     "<> space_policy", 1),
+    ("SC-B2 applied resulting is the live version or one past",
+     "NEW.last_operation_outcome = 'applied' AND "
+     "NEW.last_operation_resulting_policy_version "
+     "NOT IN (space_policy, space_policy + 1)", 1),
+    ("SC-B1/SC-B2/SC-B3 share locks spaces then membership",
+     "FOR SHARE", 3),
+    ("SC-B3 membership share lock after the spaces lock",
+     "FROM app.space_memberships WHERE space_id = "
+     "NEW.space_id FOR SHARE", 1),
+    ("SC-B3 time-limited deadline gate",
+     "NEW.access_mode = 'time_limited'", 1),
+    ("SC-B3 no expiry edit after the current deadline",
+     "old_deadline <= event_epoch", 1),
+    ("SC-B3 proposed deadline after the event instant",
+     "new_deadline <= event_epoch", 2),
+    ("SC-B3 counting start fixed beside a joined member",
+     "OLD.expiry_start <> NEW.expiry_start", 1),
+    ("SC-B3 newly added expiry counts only from join",
+     "NEW.expiry_start = 'from_creation'", 1),
+    ("SC-B3 join instant read from the membership row",
+     "FROM app.space_memberships", 1),
+    ("SC-B5 owner matches at commit",
+     "c_owner <> space_owner", 1),
+    ("SC-B5 resulting policy version not past the live one",
+     "c_resulting_policy > space_policy", 1),
+    ("SC-B5 ledger entry for the last operation at commit",
+     "FROM app.space_operation_ledger_entries", 1),
+    ("SC-B5 ledger entry per queued snapshot, null skipped",
+     "NEW.last_operation_id IS NOT NULL AND NOT EXISTS "
+     "( SELECT 1 FROM app.space_operation_ledger_entries "
+     "WHERE space_id = space_key AND operation_id = "
+     "NEW.last_operation_id )", 1),
+    ("SC-B5 generation floor at commit", "c_generation < 2", 1),
+]
+BOUND_MARKERS_0008 = [
+    ("generation ceiling 1000000000",
+     r"generation BETWEEN 1 AND 1000000000", 1),
+    ("resulting policy-version ceiling 1000000000",
+     r"last_operation_resulting_policy_version "
+     r"BETWEEN 1 AND 1000000000", 1),
+    ("applied resulting policy-version floor 2",
+     r"last_operation_resulting_policy_version >= 2", 1),
+    ("expiry duration draft ceiling 315360000",
+     r"expiry_duration_secs BETWEEN 1 AND 315360000", 1),
+    ("clock future bound 60s",
+     r"clock_timestamp\(\) \+ interval '60 seconds'", 2),
+    ("clock backdating bound 300s",
+     r"clock_timestamp\(\) - interval '300 seconds'", 2),
+    ("shape floor recorded operation 2", r"generation >= 2", 1),
+]
+
+
+def validate_0008(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0008."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0008 no ALTER in slice 0008 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0008 ")
+    check("after slice 0001" in lower
+          and "slice 0007" in lower,
+          "0008 header states the slice 0001 and 0007 "
+          "dependencies")
+    _check_guard_markers(
+        check, sql, "0008",
+        ("SC-B1", "SC-B2", "SC-B3", "SC-B4", "SC-B5",
+         "SC-B6"))
+
+    check(kinds == EXPECTED_KINDS_0008,
+          f"0008 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0008, "0008 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0008, EXPECTED_COLUMNS_0008,
+        EXPECTED_CONSTRAINTS_0008, "0008 ",
+        f"0008 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "delete_mode", "changed_fields",
+                   "evidence"):
+        check(absent not in scan,
+              f"0008 has no {absent} column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0008,
+          "0008 no secondary index, the primary key is the "
+          f"only unique (found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0008,
+        "0008 ", "0008 no SET other than search_path pins")
+    _check_guard_errors(check, flat, code, "0008", 11)
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0008, "0008 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
+          "0008 deferred: owner composite foreign key plus "
+          "bundle-validator constraint trigger")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0008,
+        EXPECTED_RETURN_COUNTS_0008, len(EXPECTED_TRIGGERS_0008),
+        "0008 ", "0008 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0008, BOUND_MARKERS_0008,
+                   "0008 ")
+
+    _check_references_and_instants(check, scan, "0008 ",
+                                   expected_references=3)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0008, "0008 ")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0008, EXPECTED_INDEXES_0008,
+        EXPECTED_TRIGGERS_0008, EXPECTED_TABLES_0008,
+        EXPECTED_FUNCTIONS_0008,
+        "0008 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0008 identifiers fit the 63-byte PostgreSQL limit",
+        "0008 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0008, "0008 ",
+                   "0008 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0008(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0008."""
+    once = _fixture_once(sql, "0008 ")
+
+    fixtures = [
+        ("0008 genesis generation 2 allowed rejected",
+         once("NEW.generation <> 1", "NEW.generation <> 2"), True),
+        ("0008 genesis with a last operation allowed rejected",
+         once("            ) <> 0\n"
+              "            OR NEW.created_at <> NEW.last_event_at",
+              "            ) < 0\n"
+              "            OR NEW.created_at <> NEW.last_event_at"),
+         True),
+        ("0008 genesis instant off space creation rejected",
+         once("space_created IS DISTINCT FROM NEW.created_at",
+              "space_created IS NOT DISTINCT FROM NEW.created_at"),
+         True),
+        ("0008 genesis owner off the space owner rejected",
+         once("OR space_owner <> NEW.owner_account_id",
+              "OR space_owner = NEW.owner_account_id"), True),
+        ("0008 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0008 applied unchanged or no_change changed rejected",
+         once("                OR axes_changed\n"
+              "                    <> "
+              "(NEW.last_operation_outcome = 'applied')",
+              "                OR axes_changed\n"
+              "                    = "
+              "(NEW.last_operation_outcome = 'applied')"), True),
+        ("0008 resulting policy version moving backwards "
+         "rejected",
+         once("                            < "
+              "OLD.last_operation_resulting_policy_version",
+              "                            > "
+              "OLD.last_operation_resulting_policy_version"), True),
+        ("0008 applied without a policy-version rise rejected",
+         once("<= OLD.last_operation_resulting_policy_version",
+              "< OLD.last_operation_resulting_policy_version"),
+         True),
+        ("0008 resulting policy version past the live one "
+         "rejected",
+         once("c_resulting_policy > space_policy",
+              "c_resulting_policy < space_policy"), True),
+        ("0008 ownership transfer with axes changed rejected",
+         once("                OR axes_changed\n",
+              "                OR axes_changed IS NULL\n"), True),
+        ("0008 ownership transfer with last operation moved "
+         "rejected",
+         once("                OR NEW.last_operation_id\n"
+              "                    IS DISTINCT FROM "
+              "OLD.last_operation_id",
+              "                OR NEW.last_operation_id\n"
+              "                    IS NOT DISTINCT FROM "
+              "OLD.last_operation_id"), True),
+        ("0008 ownership transfer with event instant moved "
+         "rejected",
+         once("OR NEW.last_event_at <> OLD.last_event_at",
+              "OR NEW.last_event_at = OLD.last_event_at"), True),
+        ("0008 expiry edited after its deadline rejected",
+         once("AND old_deadline <= event_epoch",
+              "AND old_deadline > event_epoch"), True),
+        ("0008 counting start changed after join rejected",
+         once("AND OLD.expiry_start\n"
+              "                                    "
+              "<> NEW.expiry_start",
+              "AND OLD.expiry_start\n"
+              "                                    "
+              "= NEW.expiry_start"), True),
+        ("0008 expiry added from creation after join rejected",
+         once("AND NEW.expiry_start\n"
+              "                                    "
+              "= 'from_creation'",
+              "AND NEW.expiry_start\n"
+              "                                    "
+              "= 'from_join'"), True),
+        ("0008 time-limited deadline already arrived rejected",
+         once("                AND new_deadline <= event_epoch\n"
+              "            THEN",
+              "                AND new_deadline > event_epoch\n"
+              "            THEN"), True),
+        ("0008 proposed deadline at the event instant rejected",
+         once("OR (new_deadline IS NOT NULL\n"
+              "                        AND new_deadline "
+              "<= event_epoch)",
+              "OR (new_deadline IS NOT NULL\n"
+              "                        AND new_deadline "
+              "> event_epoch)"), True),
+        ("0008 time-limited without an expiry rejected",
+         once("access_mode <> 'time_limited'",
+              "access_mode = 'time_limited'"), True),
+        ("0008 half expiry triple rejected",
+         once("        ) IN (0, 3)", "        ) IN (0, 2, 3)"),
+         True),
+        ("0008 operation identifier reused rejected",
+         once("IS NOT DISTINCT FROM OLD.last_operation_id",
+              "IS DISTINCT FROM OLD.last_operation_id"), True),
+        ("0008 actor not the current owner rejected",
+         once("                OR "
+              "NEW.last_operation_actor_account_id\n"
+              "                    <> space_owner",
+              "                OR "
+              "NEW.last_operation_actor_account_id\n"
+              "                    = space_owner"), True),
+        ("0008 DELETE allowed rejected",
+         once("    IF TG_OP = 'DELETE' THEN\n"
+              "        PERFORM app.guard_fail();",
+              "    IF TG_OP = 'DELETE' THEN\n"
+              "        RETURN OLD;"), True),
+        ("0008 space identity mutation allowed rejected",
+         once("IF NEW.space_id <> OLD.space_id",
+              "IF NEW.space_id = OLD.space_id"), True),
+        ("0008 backdating window widened rejected",
+         once("interval '300 seconds'",
+              "interval '3000 seconds'"), True),
+        ("0008 expiry duration ceiling widened rejected",
+         once("expiry_duration_secs BETWEEN 1 AND 315360000",
+              "expiry_duration_secs BETWEEN 1 AND 3153600000"),
+         True),
+        ("0008 applied resulting policy floor weakened rejected",
+         once("last_operation_resulting_policy_version >= 2",
+              "last_operation_resulting_policy_version >= 1"),
+         True),
+        ("0008 ledger entry check dropped at commit rejected",
+         once("AND operation_id = NEW.last_operation_id",
+              "AND operation_id <> NEW.last_operation_id"), True),
+        ("0008 intermediate operation ledger entry dropped "
+         "behind the final row rejected",
+         once("AND operation_id = NEW.last_operation_id",
+              "AND operation_id = c_operation_id"), True),
+        ("0008 snapshot ledger check inverted to null only "
+         "rejected",
+         once("OR (NEW.last_operation_id IS NOT NULL\n"
+              "            AND NOT EXISTS (",
+              "OR (NEW.last_operation_id IS NULL\n"
+              "            AND NOT EXISTS ("), True),
+        ("0008 membership share lock dropped rejected",
+         once("            SELECT current_joined_at "
+              "INTO member_joined\n"
+              "                FROM app.space_memberships\n"
+              "                WHERE space_id = NEW.space_id "
+              "FOR SHARE;",
+              "            SELECT current_joined_at "
+              "INTO member_joined\n"
+              "                FROM app.space_memberships\n"
+              "                WHERE space_id = NEW.space_id;"),
+         True),
+        ("0008 spaces policy-version share lock dropped "
+         "rejected",
+         once("            WHERE space_id = NEW.space_id "
+              "FOR SHARE;\n"
+              "        IF space_owner IS NULL "
+              "OR space_policy IS NULL THEN",
+              "            WHERE space_id = NEW.space_id;\n"
+              "        IF space_owner IS NULL "
+              "OR space_policy IS NULL THEN"), True),
+        ("0008 no_change resulting off the live policy "
+         "version rejected",
+         once("                    "
+              "NEW.last_operation_outcome = 'no_change'\n"
+              "                    AND "
+              "NEW.last_operation_resulting_policy_version\n"
+              "                        <> space_policy",
+              "                    "
+              "NEW.last_operation_outcome = 'no_change'\n"
+              "                    AND "
+              "NEW.last_operation_resulting_policy_version\n"
+              "                        = space_policy"), True),
+        ("0008 applied resulting jumping past one advance "
+         "rejected",
+         once("NOT IN (space_policy, space_policy + 1)",
+              "NOT IN (space_policy, space_policy + 2)"), True),
+        ("0008 applied resulting stale below the live "
+         "version rejected",
+         once("NOT IN (space_policy, space_policy + 1)",
+              "NOT IN (space_policy - 1, space_policy)"), True),
+        ("0008 owner foreign key made immediate rejected",
+         once("        ON DELETE RESTRICT ON UPDATE NO ACTION\n"
+              "        DEFERRABLE INITIALLY DEFERRED,",
+              "        ON DELETE RESTRICT ON UPDATE NO ACTION,"),
+         True),
+        ("0008 deferred validator made immediate rejected",
+         once("    DEFERRABLE INITIALLY DEFERRED\n"
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_space_configuration();",
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_space_configuration();"), True),
+        ("0008 email column rejected",
+         once("    space_id uuid NOT NULL,",
+              "    space_id uuid NOT NULL,\n    email text,"),
+         True),
+        ("0008 token column rejected",
+         once("    space_id uuid NOT NULL,",
+              "    space_id uuid NOT NULL,\n    token text,"),
+         True),
+        ("0008 name column rejected",
+         once("    space_id uuid NOT NULL,",
+              "    space_id uuid NOT NULL,\n    name text,"),
+         True),
+        ("0008 ALTER added rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.space_configurations "
+              "ADD COLUMN extra bigint;\n\nCOMMIT;"), True),
+        ("0008 quoted mixed-case identifier rejected",
+         once("    space_id uuid NOT NULL,",
+              '    "Space_Id" uuid NOT NULL,'), True),
+        ("0008 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email name policy\n"
+              "\nCOMMIT;"), False),
+        ("0008 reformat-only accepted",
+         once("CREATE TABLE app.space_configurations (\n"
+              "    space_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"space_configurations" (\n'
+              '        "space_id"   uuid   NOT NULL,'), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0008 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -5305,6 +5793,8 @@ def main() -> int:
          mutation_fixtures_0006),
         ("0007_space_membership", MIGRATION_0007, validate_0007,
          mutation_fixtures_0007),
+        ("0008_space_configuration", MIGRATION_0008, validate_0008,
+         mutation_fixtures_0008),
     ]
     total_checks = 0
     total_fixtures = 0
