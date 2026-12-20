@@ -276,7 +276,9 @@ dependencies = [
 name = "duovault-proxy"
 version = "0.1.0"
 dependencies = [
+ "duovault-domain",
  "duovault-runtime",
+ "serde",
  "tokio",
 ]
 
@@ -284,7 +286,9 @@ dependencies = [
 name = "duovault-relay"
 version = "0.1.0"
 dependencies = [
+ "duovault-domain",
  "duovault-runtime",
+ "serde",
  "tokio",
 ]
 
@@ -314,7 +318,9 @@ dependencies = [
 name = "duovault-token-broker"
 version = "0.1.0"
 dependencies = [
+ "duovault-domain",
  "duovault-runtime",
+ "serde",
  "tokio",
 ]
 

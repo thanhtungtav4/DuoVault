@@ -7,8 +7,14 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+duovault-domain.workspace = true
 duovault-runtime.workspace = true
 tokio.workspace = true
+
+# Chỉ cho doctest compile-fail khẳng định không Serialize;
+# runtime không phụ thuộc serde.
+[dev-dependencies]
+serde.workspace = true
 
 [lints]
 workspace = true

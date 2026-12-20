@@ -232,6 +232,46 @@ pub const VAULT_TRANSFER_RELAY_SESSION_MAX_SECS: i64 = 24 * SECS_PER_HOUR;
 /// Retention relay lưu tạm khi chuyển két: 7 ngày
 /// (CTO-TRANSFER-01).
 pub const VAULT_TRANSFER_STORE_FORWARD_TTL_SECS: i64 = 7 * SECS_PER_DAY;
+/// Trần phiên relay realtime được nhận mỗi tài khoản trong một
+/// cửa sổ trượt (CTO-TRANSFER-01 mục 8, residual mục 16 #17):
+/// 3 phiên, đếm tách riêng khỏi trần lưu tạm, phiên đã nhận
+/// tính vào trần bất kể kết cục. Thực thi ở lõi quyết định
+/// thuần của crate relay, không phải trường policy domain.
+pub const RELAY_REALTIME_MAX_SESSIONS_PER_WINDOW: u32 = 3;
+/// Độ dài cửa sổ trượt trần phiên relay realtime: 24 giờ
+/// (CTO-TRANSFER-01 mục 8), nửa mở `(now - 86_400, now]` theo
+/// giờ server. Hằng riêng, không alias
+/// [`VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`]: trùng số hôm nay
+/// nhưng là hai quyết định độc lập (cửa sổ admission so với
+/// TTL một phiên).
+pub const RELAY_REALTIME_WINDOW_SECS: i64 = 24 * SECS_PER_HOUR;
+/// Trần phiên relay lưu tạm được nhận mỗi tài khoản trong một
+/// cửa sổ trượt (CTO-TRANSFER-01 mục 8, residual mục 16 #17):
+/// 3 phiên, đếm tách riêng khỏi trần relay realtime, phiên đã
+/// nhận tính vào trần bất kể kết cục. Thực thi ở lõi quyết
+/// định thuần của crate relay.
+pub const RELAY_STORE_FORWARD_MAX_SESSIONS_PER_WINDOW: u32 = 3;
+/// Độ dài cửa sổ trượt trần phiên relay lưu tạm: 30 ngày
+/// (CTO-TRANSFER-01 mục 8), nửa mở `(now - 2_592_000, now]`
+/// theo giờ server.
+pub const RELAY_STORE_FORWARD_WINDOW_SECS: i64 = 30 * SECS_PER_DAY;
+/// Trần phiên relay lưu tạm đang active mỗi tài khoản
+/// (CTO-TRANSFER-01 mục 8): 1 phiên; slot chỉ giải phóng bởi
+/// đúng phiên đang giữ.
+pub const RELAY_STORE_FORWARD_MAX_ACTIVE_SESSIONS: u32 = 1;
+/// Phần trăm cộng thêm trên dung lượng két ciphertext khai báo
+/// để ra trần gói relay (CTO-TRANSFER-01 mục 8): +5%, làm
+/// tròn xuống khi tính (cách tính chờ CTO ratify, xem crate
+/// relay).
+pub const RELAY_PACKAGE_CAP_PERCENT: u32 = 5;
+/// Byte cố định cộng thêm vào trần gói relay ngoài phần trăm
+/// (CTO-TRANSFER-01 mục 8): 16 MiB.
+pub const RELAY_PACKAGE_CAP_FIXED_BYTES: u64 = 16 * BYTES_PER_MIB;
+/// Phần trăm ngân sách byte cộng thêm trên trần gói cho retry
+/// phần đã xác minh, chỉ phiên relay realtime
+/// (CTO-TRANSFER-01 mục 8): +10%, làm tròn xuống khi tính;
+/// lưu tạm không hưởng phần này.
+pub const RELAY_REALTIME_RETRY_PERCENT: u32 = 10;
 /// Mốc xóa nền sau đóng tài khoản: 30 ngày (CTO-CLOSE-01).
 pub const ACCOUNT_CLOSURE_DELETION_SECS: i64 = 30 * SECS_PER_DAY;
 /// Cách ly email của tài khoản đã đóng trước khi tái dùng: 30 ngày
@@ -738,6 +778,17 @@ mod tests {
         assert_eq!(VAULT_TRANSFER_PAIRING_TTL_SECS, 900);
         assert_eq!(VAULT_TRANSFER_RELAY_SESSION_MAX_SECS, 86_400);
         assert_eq!(VAULT_TRANSFER_STORE_FORWARD_TTL_SECS, 604_800);
+        // Trần phiên/gói relay (CTO-TRANSFER-01 mục 8, residual
+        // #17): relay realtime 3/24h, lưu tạm 3/30d + 1 active,
+        // trần gói +5% +16 MiB, retry relay realtime +10%.
+        assert_eq!(RELAY_REALTIME_MAX_SESSIONS_PER_WINDOW, 3);
+        assert_eq!(RELAY_REALTIME_WINDOW_SECS, 86_400);
+        assert_eq!(RELAY_STORE_FORWARD_MAX_SESSIONS_PER_WINDOW, 3);
+        assert_eq!(RELAY_STORE_FORWARD_WINDOW_SECS, 2_592_000);
+        assert_eq!(RELAY_STORE_FORWARD_MAX_ACTIVE_SESSIONS, 1);
+        assert_eq!(RELAY_PACKAGE_CAP_PERCENT, 5);
+        assert_eq!(RELAY_PACKAGE_CAP_FIXED_BYTES, 16_777_216);
+        assert_eq!(RELAY_REALTIME_RETRY_PERCENT, 10);
         assert_eq!(ACCOUNT_CLOSURE_DELETION_SECS, 2_592_000);
         assert_eq!(CLOSED_ACCOUNT_EMAIL_QUARANTINE_SECS, 2_592_000);
     }
