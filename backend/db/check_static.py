@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""Static checks for the draft foundation migration.
+"""Static checks for the draft migrations 0001 and 0002.
 
-This script only reads the SQL file as text. It does not connect to
-a database, does not parse SQL with a PostgreSQL parser, and its
-success is not evidence that the migration applies cleanly. That
-proof belongs to a later slice with a real PostgreSQL 17 instance.
+This script only reads the SQL files as text. It does not connect
+to a database, does not parse SQL with a PostgreSQL parser, and
+its success is not evidence that a migration applies cleanly.
+That proof belongs to a later slice with a real PostgreSQL 17
+instance. Slice 0001 (foundation) keeps its frozen inventories
+and hashes exactly; slice 0002 (device registry) is checked by
+its own inventories, hashes, markers and mutation fixtures
+below, including a whitelist of exactly two ALTER TABLE ADD
+CONSTRAINT composite foreign keys (leases and
+owner_approval_consumptions to account_devices) -- every other
+ALTER is rejected in both files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -21,9 +28,12 @@ or message cannot fake or trip a check):
 - frozen normalized hashes (truncated SHA-256, drift detection
   only) of every table block, constraint body, function statement
   and body, index statement, trigger statement and the whole
-  normalized migration. Normalization lowercases and unquotes
-  identifiers outside string literals and collapses whitespace,
-  so reformatting passes but any semantic edit -- a widened
+  normalized migration. Normalization lowercases unquoted text
+  and unquotes only simple lowercase quoted identifiers outside
+  string literals (a quoted identifier with any other case is a
+  different PostgreSQL identifier and is preserved verbatim) and
+  collapses whitespace, so reformatting passes but any semantic
+  edit -- a widened
   ceiling, an added OR TRUE, a PK/UNIQUE/FK swapped under the
   same name, an FK retargeted, a widened enum/regex -- fails
   until the hashes are deliberately updated in review.
@@ -47,9 +57,12 @@ from __future__ import annotations
 import hashlib
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
-MIGRATION = Path(__file__).resolve().parent / "migrations" / "0001_foundation.sql"
+MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+MIGRATION = MIGRATIONS_DIR / "0001_foundation.sql"
+MIGRATION_0002 = MIGRATIONS_DIR / "0002_device_registry.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -503,7 +516,7 @@ SNAKE_CASE = re.compile(r"^[a-z][a-z0-9_]*$")
 NAMED_OBJECT = re.compile(r"^(pk|uq|ck|fk|ix|trg)_[a-z0-9_]+$")
 COLUMN_SEGMENT = re.compile(
     r'^"?([a-z][a-z0-9_]*)"?\s+'
-    r"(uuid|bigint|text|bytea|timestamptz|jsonb|integer)"
+    r"(uuid|bigint|text|bytea|timestamptz|jsonb|integer|boolean)"
     r"(\s+not\s+null)?$",
     re.IGNORECASE,
 )
@@ -530,6 +543,12 @@ TRIGGER_STMT = re.compile(
     r'(.*?)\s+on\s+"?app"?\s*\.\s*"?([a-z][a-z0-9_]*)"?\b(.*?)'
     r'\s+for\s+each\s+row\s+execute\s+function\s+"?app"?\s*\.\s*'
     r'"?([a-z][a-z0-9_]*)"?\s*\(\s*\)$',
+    re.IGNORECASE | re.DOTALL,
+)
+
+ALTER_STMT = re.compile(
+    r'^alter\s+table\s+"?app"?\s*\.\s*"?([a-z][a-z0-9_]*)"?\s+'
+    r'add\s+constraint\s+"?([a-z][a-z0-9_]*)"?\s+(.*)$',
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -1011,21 +1030,32 @@ def norm(text: str) -> str:
 
 def normalize(text: str) -> str:
     """Canonical form for hashing: string literals verbatim;
-    outside them, lowercase, unquote simple identifiers, collapse
-    whitespace and tighten punctuation. Reformatting (indent,
-    line breaks, keyword case, quoted identifiers) is invariant;
-    any semantic token change is not."""
+    outside them, lowercase unquoted text, unquote only simple
+    lowercase quoted identifiers, collapse whitespace and tighten
+    punctuation. A quoted identifier that is not simple lowercase
+    (``"Status"``, ``"ACCOUNT_DEVICES"``) is a different identifier
+    in PostgreSQL, so it is preserved verbatim and hashes
+    differently. Reformatting (indent, line breaks, keyword case,
+    simple quoted identifiers) is invariant; any semantic token
+    change is not."""
     parts = re.split(r"('(?:[^']|'')*')", text)
     out = []
     for idx, part in enumerate(parts):
         if idx % 2 == 1:
             out.append(part)
             continue
-        part = re.sub(r'"([a-z][a-z0-9_]*)"', r"\1", part.lower())
-        part = re.sub(r"\s+", " ", part)
-        part = re.sub(r"\s*([(),;.])\s*", r"\1", part)
-        part = re.sub(r"\s*::\s*", "::", part)
-        out.append(part)
+        for jdx, segment in enumerate(
+                re.split(r'("(?:[^"]|"")*")', part)):
+            if jdx % 2 == 1:
+                inner = segment[1:-1]
+                out.append(inner if re.fullmatch(
+                    r"[a-z][a-z0-9_]*", inner) else segment)
+                continue
+            segment = segment.lower()
+            segment = re.sub(r"\s+", " ", segment)
+            segment = re.sub(r"\s*([(),;.])\s*", r"\1", segment)
+            segment = re.sub(r"\s*::\s*", "::", segment)
+            out.append(segment)
     return "".join(out).strip()
 
 
@@ -1129,6 +1159,7 @@ def classify(code: str):
     functions: list[str] = []
     function_bodies: dict[str, str] = {}
     triggers: dict[str, tuple] = {}
+    alters: dict[str, tuple] = {}
     kinds: list[str] = []
     for stmt in split_statements(code):
         flat_stmt = norm(stmt)
@@ -1190,11 +1221,19 @@ def classify(code: str):
                 m.group(6).lower(),
             )
             objects[f"trigger:{name}"] = stmt
+        elif (m := ALTER_STMT.match(stmt)):
+            name = m.group(2).lower()
+            kinds.append("alter")
+            if name in alters:
+                failures.append(f"duplicate alter {name}")
+            alters[name] = (m.group(1).lower(), norm(m.group(3)))
+            objects[f"alter:{name}"] = stmt
         else:
             failures.append(
                 f"unclassified statement: {flat_stmt[:80]!r}")
     objects["migration:normalized"] = code
-    return objects, failures, tables, indexes, functions, function_bodies, triggers, kinds
+    return (objects, failures, tables, indexes, functions,
+            function_bodies, triggers, kinds, alters)
 
 
 def object_hashes(code: str) -> dict[str, str]:
@@ -1202,17 +1241,34 @@ def object_hashes(code: str) -> dict[str, str]:
     return {key: digest(text) for key, text in sorted(objects.items())}
 
 
-def validate(sql: str) -> tuple[int, list[str]]:
-    """Return (check count, failure labels) for one SQL text."""
-    failures: list[str] = []
-    checks = 0
+# ---------------------------------------------------------------------
+# Shared validation machinery for both slices. Each helper runs
+# exactly the checks the per-slice validators ran inline before,
+# in the same order and with the same labels (``prefix`` is ""
+# for slice 0001 and "0002 " for slice 0002; the few labels that
+# differ by more than the prefix are passed in verbatim), so
+# check counts and failure labels are unchanged. Slice-specific
+# checks stay inline in validate()/validate_0002() at their
+# original positions between these shared blocks.
+# ---------------------------------------------------------------------
+Check = Callable[[bool, str], None]
 
-    def check(condition: bool, label: str) -> None:
-        nonlocal checks
-        checks += 1
+
+class _Checker:
+    """Counts checks and collects failure labels."""
+
+    def __init__(self) -> None:
+        self.checks = 0
+        self.failures: list[str] = []
+
+    def check(self, condition: bool, label: str) -> None:
+        self.checks += 1
         if not condition:
-            failures.append(label)
+            self.failures.append(label)
 
+
+def _prepare(sql: str):
+    """Derived scan texts plus the classify() inventories."""
     lower = sql.lower()
     code = strip_sql(sql, strip_strings=False)
     bare = strip_sql(sql, strip_strings=True)
@@ -1220,17 +1276,227 @@ def validate(sql: str) -> tuple[int, list[str]]:
     # identifiers unquoted, whitespace collapsed, lowercased.
     scan = normalize(re.sub(r"'(?:[^']|'')*'", "''", code))
     flat = norm(code)
+    return lower, code, bare, scan, flat, classify(code)
 
+
+def _check_header(check: Check, lower: str, prefix: str) -> None:
+    check("draft" in lower, f"{prefix}header marks the file as DRAFT")
+    check("not applied" in lower, f"{prefix}header says NOT APPLIED")
+    check("not parser-verified" in lower,
+          f"{prefix}header says NOT PARSER-VERIFIED")
+    check("postgresql 17" in lower,
+          f"{prefix}header names PostgreSQL 17 target")
+
+
+def _check_hashes(check: Check, objects: dict, expected: dict,
+                  prefix: str) -> None:
+    found_hashes = {key: digest(text) for key, text in objects.items()}
+    differing = sorted(
+        k for k in expected
+        if k in found_hashes and found_hashes[k] != expected[k])
+    check(found_hashes == expected,
+          f"{prefix}frozen object hashes match "
+          f"(differing {differing[:6]}, "
+          f"missing {sorted(set(expected) - set(found_hashes))[:6]}, "
+          f"extra {sorted(set(found_hashes) - set(expected))[:6]})")
+
+
+def _check_tables(check: Check, tables: dict, expected_tables: set,
+                  expected_columns: dict, expected_constraints: dict,
+                  prefix: str, table_set_label: str) -> None:
+    check(set(tables) == expected_tables, table_set_label)
+    for table in sorted(expected_tables):
+        stmt = tables.get(table, "")
+        match = TABLE_STMT.match(stmt)
+        body = stmt[match.end():].rstrip()[:-1] if match else ""
+        columns, constraints, stray = [], [], []
+        for segment in split_segments(body):
+            cm = CONSTRAINT_SEGMENT.match(segment)
+            km = COLUMN_SEGMENT.match(norm(segment))
+            if cm:
+                constraints.append(cm.group(1).lower())
+            elif km:
+                columns.append((km.group(1).lower(),
+                                km.group(2).lower(),
+                                bool(km.group(3))))
+            else:
+                stray.append(norm(segment)[:60])
+        check(columns == expected_columns[table],
+              f"{prefix}{table} exact column inventory "
+              f"(found {columns})")
+        check(not stray,
+              f"{prefix}{table} has no stray body segments {stray}")
+        check(constraints == expected_constraints[table],
+              f"{prefix}{table} exact constraint inventory")
+        check("00000000-0000-0000-0000-000000000000" in body,
+              f"{prefix}{table} rejects the nil uuid")
+
+
+def _check_functions(check: Check, flat: str, code: str,
+                     functions: list, expected_functions: list,
+                     prefix: str, set_label: str) -> None:
+    check(functions == expected_functions,
+          f"{prefix}function inventory exact (found {functions})")
+    check(flat.count("SET search_path = ''") == len(expected_functions),
+          f"{prefix}every function sets search_path = ''")
+    check(len(re.findall(r"\bSET\b", code)) == len(expected_functions),
+          set_label)
+
+
+def _check_triggers(check: Check, triggers: dict, expected: dict,
+                    prefix: str, include_differing: bool = False) -> None:
+    label = (f"{prefix}trigger inventory exact "
+             f"(missing {sorted(set(expected) - set(triggers))}, "
+             f"extra {sorted(set(triggers) - set(expected))}")
+    if include_differing:
+        differing = sorted(
+            k for k in expected
+            if k in triggers and triggers[k] != expected[k])
+        label += f", differing {differing}"
+    check(triggers == expected, label + ")")
+
+
+def _check_execute_and_returns(
+        check: Check, scan: str, function_bodies: dict,
+        expected_functions: list, expected_return_counts: dict,
+        expected_execute_count: int,
+        prefix: str, execute_label: str,
+        early_return_function: str | None = None,
+        early_return_marker: str | None = None,
+        early_label_suffix: str = "",
+        return_label_with_expected: bool = False) -> None:
+    # No dynamic execution and no early RETURN. EXECUTE may only
+    # be the trigger clause; a dynamic EXECUTE 'GRANT ...' inside
+    # a body still shows the keyword after strings are blanked.
+    check(len(re.findall(r"\bexecute\b", scan))
+          == expected_execute_count
+          and scan.count("execute function app.")
+          == expected_execute_count,
+          execute_label)
+    for name in expected_functions:
+        body_scan = normalize(
+            re.sub(r"'(?:[^']|'')*'", "''",
+                   function_bodies.get(name, "")))
+        returns = len(re.findall(r"\breturn\b", body_scan))
+        if return_label_with_expected:
+            return_label = (
+                f"{prefix}{name} RETURN count frozen "
+                f"({returns} != {expected_return_counts.get(name)})")
+        else:
+            return_label = (
+                f"{prefix}{name} RETURN count frozen ({returns})")
+        check(returns == expected_return_counts.get(name), return_label)
+        tail = re.sub(r"return (new|null); ?end; ?$", "end;", body_scan)
+        early = len(re.findall(r"\breturn\b", tail))
+        allowed = 1 if name == early_return_function else 0
+        check(early == allowed
+              and (allowed == 0 or early_return_marker in tail),
+              f"{prefix}{name} has no early RETURN{early_label_suffix}")
+
+
+def _check_markers(check: Check, flat: str, markers: list,
+                   bound_markers: list, prefix: str) -> None:
+    for label, marker, count in markers:
+        check(flat.count(marker) == count,
+              f"{prefix}marker x{count}: {label} "
+              f"(found {flat.count(marker)})")
+    for label, pattern, count in bound_markers:
+        found = len(re.findall(pattern, flat))
+        check(found == count,
+              f"{prefix}bound x{count}: {label} (found {found})")
+
+
+def _check_references_and_instants(
+        check: Check, scan: str, prefix: str,
+        expected_references: int | None = None) -> None:
+    references = scan.count("references app.")
+    check((references > 0 if expected_references is None
+           else references == expected_references)
+          and scan.count("on delete restrict on update no action")
+          == references,
+          f"{prefix}all {references} foreign keys are ON DELETE "
+          "RESTRICT ON UPDATE NO ACTION")
+    check(re.search(r"\btimestamp\b", scan) is None
+          and "timestamptz" in scan,
+          f"{prefix}instants are timestamptz, never bare timestamp")
+
+
+def _check_forbidden(check: Check, scan: str, words: list,
+                     prefix: str) -> None:
+    for word in words:
+        check(re.search(rf"\b{word}\b", scan) is None,
+              f"{prefix}absent in code: {word!r}")
+    for phrase in FORBIDDEN_PHRASES:
+        check(phrase not in scan, f"{prefix}absent in code: {phrase!r}")
+    for pattern, label in FORBIDDEN_PATTERNS:
+        check(re.search(pattern, scan) is None,
+              f"{prefix}absent in code: {label}")
+
+
+def _check_naming(check: Check, named: list, expected_tables: set,
+                  expected_functions: list, names_label: str,
+                  identifiers_label: str, prefix: str) -> None:
+    check(all(NAMED_OBJECT.match(name) for name in named), names_label)
+    check(all(len(name) <= 63
+              for name in named + list(expected_tables)
+              + expected_functions),
+          identifiers_label)
+    check(all(SNAKE_CASE.match(name)
+              for name in list(expected_tables) + expected_functions),
+          f"{prefix}table/function names are snake_case")
+
+
+def _check_balance(check: Check, bare: str,
+                   expected_functions: list, prefix: str,
+                   dollar_label: str) -> None:
+    depth, balanced = 0, True
+    for char in bare:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            balanced = False
+            break
+    check(balanced and depth == 0,
+          f"{prefix}parentheses are balanced")
+    check(bare.count("$$") == 2 * len(expected_functions), dollar_label)
+
+
+def _fixture_once(sql: str, prefix: str = ""):
+    """Replace the first occurrence; the anchor must exist."""
+    def once(old: str, new: str) -> str:
+        assert old in sql, f"{prefix}fixture anchor missing: {old[:60]}"
+        return sql.replace(old, new, 1)
+    return once
+
+
+def _fixture_nth(sql: str, prefix: str = ""):
+    """Replace the n-th occurrence (1-based); it must exist."""
+    def nth(old: str, new: str, n: int) -> str:
+        parts = sql.split(old)
+        assert len(parts) > n, f"{prefix}fixture anchor x{n}: {old[:60]}"
+        return old.join(parts[:n]) + new + old.join(parts[n:])
+    return nth
+
+
+def _assert_fixtures_mutated(sql: str, fixtures: list,
+                             prefix: str = "") -> None:
+    for label, mutated, _ in fixtures:
+        assert mutated != sql, f"{prefix}fixture did not mutate: {label}"
+
+
+def validate(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for one SQL text."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
     (objects, classify_failures, tables, indexes, functions,
-     function_bodies, triggers, kinds) = classify(code)
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"no ALTER in slice 0001 (found {sorted(alters)})")
     for label in classify_failures:
         check(False, label)
 
     # Header honesty (raw text: the header is a comment).
-    check("draft" in lower, "header marks the file as DRAFT")
-    check("not applied" in lower, "header says NOT APPLIED")
-    check("not parser-verified" in lower, "header says NOT PARSER-VERIFIED")
-    check("postgresql 17" in lower, "header names PostgreSQL 17 target")
+    _check_header(check, lower, "")
 
     # Transaction wrapper and statement-kind inventory.
     check(kinds[:2] == ["begin", "schema"] and kinds[-1:] == ["commit"]
@@ -1244,43 +1510,15 @@ def validate(sql: str) -> tuple[int, list[str]]:
           "statement-kind counts match inventories")
 
     # Frozen normalized hash of every object and the whole file.
-    found_hashes = {key: digest(text) for key, text in objects.items()}
-    differing = sorted(
-        k for k in EXPECTED_HASHES
-        if k in found_hashes and found_hashes[k] != EXPECTED_HASHES[k])
-    check(found_hashes == EXPECTED_HASHES,
-          "frozen object hashes match "
-          f"(differing {differing[:6]}, "
-          f"missing {sorted(set(EXPECTED_HASHES) - set(found_hashes))[:6]}, "
-          f"extra {sorted(set(found_hashes) - set(EXPECTED_HASHES))[:6]})")
+    _check_hashes(check, objects, EXPECTED_HASHES, "")
 
     # Exact table / column / constraint inventories, parsed from
     # body segments regardless of indent/line-break/quoting.
-    check(set(tables) == EXPECTED_TABLES,
-          f"table set is exactly the {len(EXPECTED_TABLES)} foundation "
-          f"tables (found {sorted(tables)})")
-    for table in sorted(EXPECTED_TABLES):
-        stmt = tables.get(table, "")
-        match = TABLE_STMT.match(stmt)
-        body = stmt[match.end():].rstrip()[:-1] if match else ""
-        columns, constraints, stray = [], [], []
-        for segment in split_segments(body):
-            cm = CONSTRAINT_SEGMENT.match(segment)
-            km = COLUMN_SEGMENT.match(norm(segment))
-            if cm:
-                constraints.append(cm.group(1).lower())
-            elif km:
-                columns.append((km.group(1).lower(), km.group(2).lower(),
-                                bool(km.group(3))))
-            else:
-                stray.append(norm(segment)[:60])
-        check(columns == EXPECTED_COLUMNS[table],
-              f"{table} exact column inventory (found {columns})")
-        check(not stray, f"{table} has no stray body segments {stray}")
-        check(constraints == EXPECTED_CONSTRAINTS[table],
-              f"{table} exact constraint inventory")
-        check("00000000-0000-0000-0000-000000000000" in body,
-              f"{table} rejects the nil uuid")
+    _check_tables(
+        check, tables, EXPECTED_TABLES, EXPECTED_COLUMNS,
+        EXPECTED_CONSTRAINTS, "",
+        f"table set is exactly the {len(EXPECTED_TABLES)} foundation "
+        f"tables (found {sorted(tables)})")
 
     # Exact index/function/trigger inventories.
     check(set(indexes) == EXPECTED_INDEXES,
@@ -1309,113 +1547,61 @@ def validate(sql: str) -> tuple[int, list[str]]:
          r"AND recipient_account_id IS NOT NULL;"),
     ]:
         check(re.search(pattern, flat) is not None, label)
-    check(functions == EXPECTED_FUNCTIONS,
-          f"function inventory exact (found {functions})")
-    check(flat.count("SET search_path = ''") == len(EXPECTED_FUNCTIONS),
-          "every function sets search_path = ''")
-    check(len(re.findall(r"\bSET\b", code)) == len(EXPECTED_FUNCTIONS),
-          "no SET other than the function search_path pins")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS, "",
+        "no SET other than the function search_path pins")
     check(flat.count("RAISE EXCEPTION 'state guard violation'") == 2,
           "guard errors are the one generic message, no row values")
     check("DETAIL" not in code, "no DETAIL in guard errors")
-    check(triggers == EXPECTED_TRIGGERS,
-          "trigger inventory exact "
-          f"(missing {sorted(set(EXPECTED_TRIGGERS) - set(triggers))}, "
-          f"extra {sorted(set(triggers) - set(EXPECTED_TRIGGERS))}, "
-          "differing "
-          f"{sorted(k for k in EXPECTED_TRIGGERS if k in triggers and triggers[k] != EXPECTED_TRIGGERS[k])})")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS, "",
+                    include_differing=True)
     check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 13,
           "deferred: 2 slot FKs + 11 constraint triggers")
 
-    # No dynamic execution and no early RETURN. EXECUTE may only
-    # be the trigger clause; a dynamic EXECUTE 'GRANT ...' inside
-    # a body still shows the keyword after strings are blanked.
-    check(len(re.findall(r"\bexecute\b", scan)) == len(EXPECTED_TRIGGERS)
-          and scan.count("execute function app.") == len(EXPECTED_TRIGGERS),
-          "EXECUTE only as trigger EXECUTE FUNCTION (no dynamic SQL)")
-    for name in EXPECTED_FUNCTIONS:
-        body_scan = normalize(
-            re.sub(r"'(?:[^']|'')*'", "''", function_bodies.get(name, "")))
-        returns = len(re.findall(r"\breturn\b", body_scan))
-        check(returns == EXPECTED_RETURN_COUNTS.get(name),
-              f"{name} RETURN count frozen "
-              f"({returns} != {EXPECTED_RETURN_COUNTS.get(name)})")
-        tail = re.sub(r"return (new|null); ?end;$", "end;", body_scan)
-        early = len(re.findall(r"\breturn\b", tail))
-        allowed = 1 if name == "validate_invite_slot" else 0
-        check(early == allowed
-              and (allowed == 0 or "if space_owner is null then "
-                   "return null;end if;" in tail),
-              f"{name} has no early RETURN beyond the frozen guard")
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS,
+        EXPECTED_RETURN_COUNTS, len(EXPECTED_TRIGGERS), "",
+        "EXECUTE only as trigger EXECUTE FUNCTION (no dynamic SQL)",
+        early_return_function="validate_invite_slot",
+        early_return_marker=("if space_owner is null then "
+                             "return null;end if;"),
+        early_label_suffix=" beyond the frozen guard",
+        return_label_with_expected=True)
 
     # Guard markers and numeric bounds, exact counts.
-    for label, marker, count in MARKERS:
-        check(flat.count(marker) == count,
-              f"marker x{count}: {label} (found {flat.count(marker)})")
-    for label, pattern, count in BOUND_MARKERS:
-        found = len(re.findall(pattern, flat))
-        check(found == count,
-              f"bound x{count}: {label} (found {found})")
+    _check_markers(check, flat, MARKERS, BOUND_MARKERS, "")
     check("BETWEEN 16 AND 64" not in flat, "no 16-byte digest floor left")
 
     # Retained value rules from the foundation slice.
     check("CONSTRAINT uq_outbox_events_dedupe_key UNIQUE (dedupe_key)"
           in tables.get("outbox_events", ""),
           "outbox dedupe_key is UNIQUE")
-    references = scan.count("references app.")
-    check(references > 0
-          and scan.count("on delete restrict on update no action")
-          == references,
-          f"all {references} foreign keys are ON DELETE RESTRICT "
-          "ON UPDATE NO ACTION")
-    check(re.search(r"\btimestamp\b", scan) is None
-          and "timestamptz" in scan,
-          "instants are timestamptz, never bare timestamp")
+    _check_references_and_instants(check, scan, "")
 
     # Forbidden constructs in stripped, unquoted, collapsed code.
-    for word in FORBIDDEN_WORDS:
-        check(re.search(rf"\b{word}\b", scan) is None,
-              f"absent in code: {word!r}")
-    for phrase in FORBIDDEN_PHRASES:
-        check(phrase not in scan, f"absent in code: {phrase!r}")
-    for pattern, label in FORBIDDEN_PATTERNS:
-        check(re.search(pattern, scan) is None,
-              f"absent in code: {label}")
+    _check_forbidden(check, scan, FORBIDDEN_WORDS, "")
 
     # Naming convention and identifier length.
     named = [name for names in EXPECTED_CONSTRAINTS.values()
              for name in names]
     named += sorted(EXPECTED_INDEXES) + list(EXPECTED_TRIGGERS)
-    check(all(NAMED_OBJECT.match(name) for name in named),
-          "constraint/index/trigger names use pk_/uq_/ck_/fk_/ix_/trg_")
-    check(all(len(name) <= 63
-              for name in named + list(EXPECTED_TABLES)
-              + EXPECTED_FUNCTIONS),
-          "all identifiers fit the 63-byte PostgreSQL limit")
-    check(all(SNAKE_CASE.match(name)
-              for name in list(EXPECTED_TABLES) + EXPECTED_FUNCTIONS),
-          "table/function names are snake_case")
+    _check_naming(
+        check, named, EXPECTED_TABLES, EXPECTED_FUNCTIONS,
+        "constraint/index/trigger names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "all identifiers fit the 63-byte PostgreSQL limit", "")
 
     # Balance on stripped code.
-    depth, balanced = 0, True
-    for char in bare:
-        depth += (char == "(") - (char == ")")
-        if depth < 0:
-            balanced = False
-            break
-    check(balanced and depth == 0, "parentheses are balanced")
-    check(bare.count("$$") == 2 * len(EXPECTED_FUNCTIONS),
-          "dollar-quote markers pair with the function inventory")
+    _check_balance(check, bare, EXPECTED_FUNCTIONS, "",
+                   "dollar-quote markers pair with the "
+                   "function inventory")
 
-    return checks, failures
+    return checker.checks, checker.failures
 
 
 def mutation_fixtures(sql: str) -> list[tuple[str, str, bool]]:
     """(label, mutated sql, expect_rejected). Each mutation must
     actually change the text, or the fixture itself is broken."""
-    def once(old: str, new: str) -> str:
-        assert old in sql, f"fixture anchor missing: {old[:60]}"
-        return sql.replace(old, new, 1)
+    once = _fixture_once(sql)
 
     fixtures = [
         ("extra column rejected",
@@ -1573,42 +1759,533 @@ def mutation_fixtures(sql: str) -> list[tuple[str, str, bool]]:
               'create\n    table "app"."accounts" (\n'
               '        "account_id"   uuid   NOT NULL,'), False),
     ]
-    for label, mutated, _ in fixtures:
-        assert mutated != sql, f"fixture did not mutate: {label}"
+    _assert_fixtures_mutated(sql, fixtures)
+    return fixtures
+
+
+# ---------------------------------------------------------------------
+# Slice 0002: trusted-device registry. Separate inventories,
+# hashes, markers and fixtures; slice 0001 above is untouched.
+# The only ALTER statements allowed in either file are the two
+# whitelisted composite foreign keys below.
+# ---------------------------------------------------------------------
+EXPECTED_COLUMNS_0002 = {'account_device_registries': [('account_id', 'uuid', True),
+                               ('primary_device_id', 'uuid', True),
+                               ('generation', 'bigint', True),
+                               ('created_at', 'timestamptz', True),
+                               ('last_event_at', 'timestamptz', True),
+                               ('last_operation_id', 'uuid', False),
+                               ('last_operation_kind', 'text', False),
+                               ('last_operation_recorded_at',
+                                'timestamptz',
+                                False),
+                               ('last_operation_resulting_primary_device_id',
+                                'uuid',
+                                False),
+                               ('last_operation_target_device_id',
+                                'uuid',
+                                False),
+                               ('last_operation_from_device_id',
+                                'uuid',
+                                False),
+                               ('last_operation_actor_device_id',
+                                'uuid',
+                                False),
+                               ('last_operation_enrollment_method',
+                                'text',
+                                False),
+                               ('last_operation_reauth_method',
+                                'text',
+                                False),
+                               ('last_operation_transfer_path',
+                                'text',
+                                False),
+                               ('last_operation_was_primary',
+                                'boolean',
+                                False),
+                               ('last_operation_vault_snapshot_id',
+                                'uuid',
+                                False)],
+ 'account_devices': [('account_id', 'uuid', True),
+                     ('device_id', 'uuid', True),
+                     ('status', 'text', True),
+                     ('enrolled_at', 'timestamptz', True),
+                     ('revoked_at', 'timestamptz', False)]}
+EXPECTED_CONSTRAINTS_0002 = {'account_device_registries': ['pk_account_device_registries',
+                               'fk_account_device_registries_account',
+                               'ck_account_device_registries_ids_not_nil',
+                               'ck_account_device_registries_generation',
+                               'ck_account_device_registries_last_event_after_created',
+                               'ck_account_device_registries_last_operation_kind',
+                               'ck_account_device_registries_enrollment_method',
+                               'ck_account_device_registries_reauth_method',
+                               'ck_account_device_registries_transfer_path',
+                               'ck_account_device_registries_last_operation_matrix'],
+ 'account_devices': ['pk_account_devices',
+                     'uq_account_devices_device_id',
+                     'fk_account_devices_registry',
+                     'ck_account_devices_ids_not_nil',
+                     'ck_account_devices_status',
+                     'ck_account_devices_revoked_at']}
+EXPECTED_TABLES_0002 = set(EXPECTED_COLUMNS_0002)
+EXPECTED_INDEXES_0002 = set(['ix_account_devices_active',
+ 'ix_account_devices_enrolled',
+ 'ix_leases_account_device',
+ 'ix_owner_approval_consumptions_account_device'])
+EXPECTED_FUNCTIONS_0002 = ['guard_account_device_registries',
+ 'guard_account_devices',
+ 'validate_account_device_registry']
+EXPECTED_TRIGGERS_0002 = {'trg_account_device_registries_guard': (False,
+                                         'BEFORE INSERT OR UPDATE OR '
+                                         'DELETE',
+                                         'account_device_registries',
+                                         False,
+                                         'guard_account_device_registries'),
+ 'trg_account_device_registries_valid': (True,
+                                         'AFTER INSERT OR UPDATE',
+                                         'account_device_registries',
+                                         True,
+                                         'validate_account_device_registry'),
+ 'trg_account_devices_guard': (False,
+                               'BEFORE INSERT OR UPDATE OR DELETE',
+                               'account_devices',
+                               False,
+                               'guard_account_devices'),
+ 'trg_account_devices_valid': (True,
+                               'AFTER INSERT OR UPDATE',
+                               'account_devices',
+                               True,
+                               'validate_account_device_registry')}
+EXPECTED_HASHES_0002 = {'alter:fk_leases_account_device': 'd001bb0351d67ea8',
+ 'alter:fk_owner_approval_consumptions_account_device': '6818c925acfe08f6',
+ 'constraint:account_device_registries.ck_account_device_registries_enrollment_method': '1b837b5e0aad6c31',
+ 'constraint:account_device_registries.ck_account_device_registries_generation': '4bb55ea23fc9f0b1',
+ 'constraint:account_device_registries.ck_account_device_registries_ids_not_nil': 'f274b443985f6cad',
+ 'constraint:account_device_registries.ck_account_device_registries_last_event_after_created': '6f9dfe16841fc11d',
+ 'constraint:account_device_registries.ck_account_device_registries_last_operation_kind': '57a6d57f552d5f60',
+ 'constraint:account_device_registries.ck_account_device_registries_last_operation_matrix': 'ea38a3c679d54856',
+ 'constraint:account_device_registries.ck_account_device_registries_reauth_method': 'a232e058bc4ff1e5',
+ 'constraint:account_device_registries.ck_account_device_registries_transfer_path': '588769f977e4b27b',
+ 'constraint:account_device_registries.fk_account_device_registries_account': '92cfc5bf2cd36851',
+ 'constraint:account_device_registries.pk_account_device_registries': '7d41e8e8f8b67283',
+ 'constraint:account_devices.ck_account_devices_ids_not_nil': 'dc8b3fd5c0642ff7',
+ 'constraint:account_devices.ck_account_devices_revoked_at': '2af472a051369218',
+ 'constraint:account_devices.ck_account_devices_status': '33fea3b9a31b330d',
+ 'constraint:account_devices.fk_account_devices_registry': '525f905eeb77ebdf',
+ 'constraint:account_devices.pk_account_devices': 'fae9703f668d9ccb',
+ 'constraint:account_devices.uq_account_devices_device_id': '015491596ef2acc2',
+ 'function-body:guard_account_device_registries': 'bf4daf76cd132875',
+ 'function-body:guard_account_devices': 'b197025d6be4ccac',
+ 'function-body:validate_account_device_registry': '2011b177ccd321a2',
+ 'function:guard_account_device_registries': 'a1c07229750370ef',
+ 'function:guard_account_devices': '9a309bd5e732ed16',
+ 'function:validate_account_device_registry': '46cf1434bb43efbb',
+ 'index:ix_account_devices_active': '7b1703948fe23560',
+ 'index:ix_account_devices_enrolled': 'ac4e8472df52ac67',
+ 'index:ix_leases_account_device': '96b2e2c6b570bf8b',
+ 'index:ix_owner_approval_consumptions_account_device': '8214920ebcab200d',
+ 'migration:normalized': 'd8b5a1b37250ba4d',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:account_device_registries': '7f71f942059fea4e',
+ 'table:account_devices': 'c1b30d9011abdce2',
+ 'trigger:trg_account_device_registries_guard': '77db11b6b8995558',
+ 'trigger:trg_account_device_registries_valid': '67cce1e9fe60c911',
+ 'trigger:trg_account_devices_guard': 'a1db9b8fe72cc448',
+ 'trigger:trg_account_devices_valid': 'ead0b2159f8f5ecf'}
+EXPECTED_KINDS_0002 = [
+    "begin", "table", "table", "index", "index", "alter", "alter",
+    "index", "index", "function", "trigger", "function", "trigger",
+    "function", "trigger", "trigger", "commit",
+]
+# Whitelist: alter constraint -> (table, normalized body). Any
+# other ALTER, in either migration, is a failure.
+EXPECTED_ALTERS_0002 = {
+    "fk_leases_account_device": (
+        "leases",
+        "FOREIGN KEY (account_id, device_id) REFERENCES "
+        "app.account_devices (account_id, device_id) "
+        "ON DELETE RESTRICT ON UPDATE NO ACTION",
+    ),
+    "fk_owner_approval_consumptions_account_device": (
+        "owner_approval_consumptions",
+        "FOREIGN KEY (account_id, device_id) REFERENCES "
+        "app.account_devices (account_id, device_id) "
+        "ON DELETE RESTRICT ON UPDATE NO ACTION",
+    ),
+}
+EXPECTED_RETURN_COUNTS_0002 = {
+    "guard_account_device_registries": 1,
+    "guard_account_devices": 1,
+    "validate_account_device_registry": 1,
+}
+# Slice 0002 forbids the 0001 list minus "alter" (whitelisted
+# above) plus the device-profile / credential-material axes this
+# slice must never grow columns for.
+FORBIDDEN_WORDS_0002 = [
+    word for word in FORBIDDEN_WORDS if word != "alter"
+] + [
+    "name", "digest", "wipe", "attestation", "assertion",
+    "role", "model", "platform", "push", "public",
+]
+MARKERS_0002 = [
+    ("D-B4 genesis head generation 1", "NEW.generation <> 1", 1),
+    ("D-B4 CAS head exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("D-B4 last_event monotone",
+     "NEW.last_event_at < OLD.last_event_at", 1),
+    ("D-B4 resulting primary is current pointer",
+     "NEW.last_operation_resulting_primary_device_id "
+     "<> NEW.primary_device_id", 1),
+    ("D-B4 fresh operation identifier on head update",
+     "NEW.last_operation_id IS NOT DISTINCT FROM "
+     "OLD.last_operation_id", 1),
+    ("D-B4 enroll/revoke keep pointer",
+     "(NEW.last_operation_kind IN ('enroll', 'revoke') "
+     "AND NEW.primary_device_id <> OLD.primary_device_id)", 1),
+    ("D-B4 promote moves pointer from old pointer",
+     "OLD.primary_device_id "
+     "<> NEW.last_operation_from_device_id", 1),
+    ("D-B4 enroll target must not exist yet",
+     "(NEW.last_operation_kind = 'enroll' "
+     "AND target_status IS NOT NULL)", 1),
+    ("D-B4 backup-restore source revoked before promote",
+     "NEW.last_operation_transfer_path = 'backup_restore' "
+     "AND from_status <> 'revoked'", 1),
+    ("D-B4 actor active only for enroll/revoke",
+     "(NEW.last_operation_kind IN ('enroll', 'revoke') "
+     "AND NEW.last_operation_actor_device_id IS NOT NULL "
+     "AND actor_status IS DISTINCT FROM 'active')", 1),
+    ("D-B5 entry born active",
+     "NEW.status <> 'active' OR NEW.revoked_at IS NOT NULL", 1),
+    ("D-B5 single active-to-revoked transition",
+     "OLD.status <> 'active' OR NEW.status <> 'revoked'", 1),
+    ("D-B5 delete rejected in both guards", "TG_OP = 'DELETE'", 2),
+    ("D-B3 entry guard locks head before counting",
+     "FROM app.account_device_registries "
+     "WHERE account_id = NEW.account_id FOR UPDATE", 2),
+    ("D-B3 half-open enrollment window",
+     "enrolled_at > NEW.enrolled_at - interval '24 hours' "
+     "AND enrolled_at <= NEW.enrolled_at", 1),
+    ("D-B3 genesis milestone excluded once",
+     "window_count := window_count - 1", 1),
+    ("D-B3 enrollment ceiling 3 per window",
+     "window_count >= 3", 1),
+    ("D-B1 head implies at least one entry", "entry_count < 1", 1),
+    ("D-B1 genesis exactly one entry", "OR entry_count <> 1", 1),
+    ("D-B4 previous bundle complete before next operation",
+     "prev_target_revoked IS DISTINCT FROM "
+     "OLD.last_operation_recorded_at", 1),
+    ("D-B4 genesis instant equals account creation instant",
+     "account_created IS DISTINCT FROM NEW.created_at", 1),
+    ("D-B4 operation identifier never reused (ledger)",
+     "FROM app.account_operation_ledger_entries "
+     "WHERE account_id = NEW.account_id "
+     "AND operation_id = NEW.last_operation_id", 1),
+    ("D-B4 previous operation ledger entry complete before "
+     "next operation",
+     "operation_id = OLD.last_operation_id", 1),
+    ("D-B1 last operation ledger entry exists at commit",
+     "operation_id = head_operation_id", 1),
+    ("D-B2 active ceiling 10 immediate at enroll insert",
+     "active_count >= 10", 1),
+    ("D-B1 primary pointer names an entry",
+     "primary_enrolled IS NULL", 1),
+    ("D-B2 active ceiling 10 deferred", "active_count > 10", 1),
+    ("D-B2 at least one active entry", "active_count < 1", 1),
+    ("D-B1 generation arithmetic floor",
+     "head_generation - entry_count "
+     "< revoked_count + min_promotes", 1),
+    ("D-B6 supplied instants bounded ahead of database clock",
+     "clock_timestamp() + interval '60 seconds'", 4),
+    ("D-B6 supplied instants bounded behind database clock",
+     "clock_timestamp() - interval '300 seconds'", 4),
+    ("nullability matrix reauth NOT NULL on revoke and promote",
+     "last_operation_reauth_method IS NOT NULL", 2),
+    ("D-B1 validator reauth absent on genesis and enroll",
+     "head_reauth_method IS NOT NULL", 2),
+    ("D-B1 validator reauth vault/biometric on revoke and "
+     "direct promote, NULL rejected",
+     "head_reauth_method IS NULL "
+     "OR head_reauth_method NOT IN "
+     "( 'vault_password', 'biometric_current_set' )", 2),
+    ("D-B1 validator backup-restore reauth is recovery_key",
+     "head_reauth_method IS DISTINCT FROM 'recovery_key'", 1),
+]
+BOUND_MARKERS_0002 = [
+    ("generation ceiling 1000000000",
+     "generation BETWEEN 1 AND 1000000000", 1),
+    ("active ceiling 10", "active_count > 10", 1),
+    ("enrollment ceiling 3", "window_count >= 3", 1),
+    ("enrollment window 24h", "interval '24 hours'", 2),
+    ("clock future bound 60s",
+     "clock_timestamp\\(\\) \\+ interval '60 seconds'", 4),
+    ("clock backdating bound 300s",
+     "clock_timestamp\\(\\) - interval '300 seconds'", 4),
+    ("nil uuid literal", "00000000-0000-0000-0000-000000000000", 10),
+]
+
+
+def validate_0002(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0002."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0002 ")
+    check("after slice 0001" in lower,
+          "0002 header states the slice 0001 dependency")
+    for marker in ("D-B1", "D-B2", "D-B3", "D-B4", "D-B5", "D-B6"):
+        check(marker in sql, f"0002 guard marker {marker} present")
+
+    check(kinds == EXPECTED_KINDS_0002,
+          f"0002 statement-kind sequence exact ({kinds})")
+    check(alters == EXPECTED_ALTERS_0002,
+          "0002 ALTER whitelist exact: two composite FKs to "
+          f"account_devices (found {sorted(alters)})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0002, "0002 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0002, EXPECTED_COLUMNS_0002,
+        EXPECTED_CONSTRAINTS_0002, "0002 ",
+        f"0002 table set exact (found {sorted(tables)})")
+    check("updated_at" not in scan,
+          "0002 has no updated_at column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0002,
+          f"0002 index set exact (found {sorted(indexes)})")
+    check(re.search(
+        r"CREATE INDEX ix_account_devices_active "
+        r"ON app\.account_devices \(account_id, device_id\) "
+        r"WHERE status = 'active';", flat) is not None,
+        "0002 active-entry partial index predicate")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0002,
+        "0002 ", "0002 no SET other than search_path pins")
+    check(flat.count("RAISE EXCEPTION") == 0
+          and flat.count("PERFORM app.guard_fail()") == 22,
+          "0002 guard errors reuse the one generic guard_fail")
+    check("DETAIL" not in code, "0002 no DETAIL in guard errors")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0002, "0002 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
+          "0002 deferred: 2 bundle-validator constraint triggers")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0002,
+        EXPECTED_RETURN_COUNTS_0002, len(EXPECTED_TRIGGERS_0002),
+        "0002 ", "0002 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0002, BOUND_MARKERS_0002,
+                   "0002 ")
+
+    _check_references_and_instants(check, scan, "0002 ",
+                                   expected_references=4)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0002, "0002 ")
+
+    named = [name for names in EXPECTED_CONSTRAINTS_0002.values()
+             for name in names]
+    named += sorted(EXPECTED_INDEXES_0002)
+    named += list(EXPECTED_TRIGGERS_0002)
+    named += list(EXPECTED_ALTERS_0002)
+    _check_naming(
+        check, named, EXPECTED_TABLES_0002, EXPECTED_FUNCTIONS_0002,
+        "0002 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0002 identifiers fit the 63-byte PostgreSQL limit", "0002 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0002, "0002 ",
+                   "0002 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0002(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0002."""
+    once = _fixture_once(sql, "0002 ")
+    nth = _fixture_nth(sql, "0002 ")
+
+    fixtures = [
+        ("0002 dropped leases composite FK rejected",
+         once("ALTER TABLE app.leases\n"
+              "    ADD CONSTRAINT fk_leases_account_device\n"
+              "    FOREIGN KEY (account_id, device_id)\n"
+              "    REFERENCES app.account_devices "
+              "(account_id, device_id)\n"
+              "    ON DELETE RESTRICT ON UPDATE NO ACTION;\n", ""),
+         True),
+        ("0002 composite FK retargeted rejected",
+         once("REFERENCES app.account_devices (account_id, device_id)",
+              "REFERENCES app.accounts (account_id, device_id)"),
+         True),
+        ("0002 active ceiling 10 widened to 100 rejected",
+         once("active_count > 10", "active_count > 100"), True),
+        ("0002 enrollment window widened to 48h rejected",
+         once("NEW.enrolled_at - interval '24 hours'",
+              "NEW.enrolled_at - interval '48 hours'"), True),
+        ("0002 enrollment ceiling widened rejected",
+         once("window_count >= 3", "window_count >= 30"), True),
+        ("0002 revoked-to-active transition allowed rejected",
+         once("OLD.status <> 'active' OR NEW.status <> 'revoked'",
+              "OLD.status NOT IN ('active', 'revoked') "
+              "OR NEW.status NOT IN ('revoked', 'active')"), True),
+        ("0002 pointer change without promote allowed rejected",
+         once("(NEW.last_operation_kind IN ('enroll', 'revoke')\n"
+              "                AND NEW.primary_device_id "
+              "<> OLD.primary_device_id)",
+              "(NEW.last_operation_kind IN ('enroll', 'revoke')\n"
+              "                AND NEW.primary_device_id "
+              "= OLD.primary_device_id)"), True),
+        ("0002 entry DELETE guard removed rejected",
+         nth("IF TG_OP = 'DELETE' THEN\n"
+             "        PERFORM app.guard_fail();\n"
+             "    ELSIF TG_OP = 'INSERT' THEN",
+             "IF TG_OP = 'INSERT' THEN", 2), True),
+        ("0002 token column rejected",
+         once("    status text NOT NULL,\n",
+              "    status text NOT NULL,\n    token text,\n"), True),
+        ("0002 email column rejected",
+         once("    status text NOT NULL,\n",
+              "    status text NOT NULL,\n    email text,\n"), True),
+        ("0002 name column rejected",
+         once("    status text NOT NULL,\n",
+              "    status text NOT NULL,\n    name text,\n"), True),
+        ("0002 nullability matrix widened rejected",
+         once("= 'recovery_key'\n"
+              "                            AND "
+              "last_operation_actor_device_id IS NULL",
+              "= 'recovery_key'"), True),
+        ("0002 revoke reauth IS NOT NULL removed rejected",
+         once("AND last_operation_reauth_method IS NOT NULL\n"
+              "                    AND last_operation_reauth_method "
+              "IN (\n"
+              "                        'vault_password', "
+              "'biometric_current_set'\n"
+              "                    )",
+              "AND last_operation_reauth_method IN (\n"
+              "                        'vault_password', "
+              "'biometric_current_set'\n"
+              "                    )"), True),
+        ("0002 promote reauth IS NOT NULL removed rejected",
+         once("AND last_operation_was_primary IS NULL\n"
+              "                    AND last_operation_reauth_method "
+              "IS NOT NULL\n",
+              "AND last_operation_was_primary IS NULL\n"), True),
+        ("0002 ALTER outside whitelist rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.leases ADD CONSTRAINT "
+              "ck_leases_extra CHECK (generation >= 1);\n"
+              "\nCOMMIT;"), True),
+        ("0002 ALTER add column rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_devices "
+              "ADD COLUMN extra_col text;\n\nCOMMIT;"), True),
+        ("0002 direct-promote revoked source blocked rejected",
+         once("OR (NEW.last_operation_kind IN ('enroll', 'revoke')\n"
+              "                AND NEW.last_operation_actor_device_id "
+              "IS NOT NULL",
+              "OR (NEW.last_operation_actor_device_id IS NOT NULL"),
+         True),
+        ("0002 deferred validator made immediate rejected",
+         once("DEFERRABLE INITIALLY DEFERRED", ""), True),
+        ("0002 backdating window widened rejected",
+         once("NEW.enrolled_at\n"
+              "                < clock_timestamp() "
+              "- interval '300 seconds'",
+              "NEW.enrolled_at\n"
+              "                < clock_timestamp() "
+              "- interval '86400 seconds'"), True),
+        ("0002 previous-bundle completeness weakened rejected",
+         once("prev_target_revoked\n"
+              "                        IS DISTINCT FROM\n"
+              "                            "
+              "OLD.last_operation_recorded_at",
+              "prev_target_revoked\n"
+              "                        IS NOT DISTINCT FROM\n"
+              "                            "
+              "OLD.last_operation_recorded_at"), True),
+        ("0002 late-genesis instant equality weakened rejected",
+         once("account_created IS DISTINCT FROM NEW.created_at",
+              "account_created IS NOT DISTINCT FROM "
+              "NEW.created_at"), True),
+        ("0002 operation-identifier ledger reuse allowed "
+         "rejected",
+         once("AND operation_id = NEW.last_operation_id",
+              "AND operation_id <> NEW.last_operation_id"), True),
+        ("0002 immediate active ceiling widened rejected",
+         once("active_count >= 10", "active_count >= 100"), True),
+        ("0002 last-operation ledger entry requirement "
+         "weakened rejected",
+         once("AND operation_id = head_operation_id",
+              "AND operation_id <> head_operation_id"), True),
+        ("0002 previous-operation ledger completeness "
+         "weakened rejected",
+         once("AND operation_id = OLD.last_operation_id",
+              "AND operation_id <> OLD.last_operation_id"), True),
+        ("0002 quoted mixed-case identifier rejected",
+         once("    status text NOT NULL,\n",
+              '    "Status" text NOT NULL,\n'), True),
+        ("0002 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email name digest wipe\n"
+              "\nCOMMIT;"), False),
+        ("0002 reformat-only accepted",
+         once("CREATE TABLE app.account_devices (\n"
+              "    account_id uuid NOT NULL,",
+              'create\n    table "app"."account_devices" (\n'
+              '        "account_id"   uuid   NOT NULL,'), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0002 ")
     return fixtures
 
 
 def main() -> int:
-    if not MIGRATION.is_file():
-        print(f"FAIL migration file exists: {MIGRATION}")
-        return 1
-    sql = MIGRATION.read_text(encoding="utf-8")
-    checks, failures = validate(sql)
-    for label in failures:
-        print(f"FAIL {label}")
-    print(f"{'FAIL' if failures else 'PASS'} migration: "
-          f"{checks - len(failures)}/{checks} checks")
-
-    fixtures = mutation_fixtures(sql)
-    mutation_failures = []
-    for label, mutated, expect_rejected in fixtures:
-        _, mutated_failures = validate(mutated)
-        rejected = bool(mutated_failures)
-        ok = rejected == expect_rejected
-        print(f"{'PASS' if ok else 'FAIL'} mutation fixture: {label}"
-              + ("" if ok else f" (failures: {mutated_failures[:3]})"))
-        if not ok:
-            mutation_failures.append(label)
-
+    suites = [
+        ("0001_foundation", MIGRATION, validate, mutation_fixtures),
+        ("0002_device_registry", MIGRATION_0002, validate_0002,
+         mutation_fixtures_0002),
+    ]
+    total_checks = 0
+    total_fixtures = 0
+    failed = 0
+    for label, path, validator, fixture_fn in suites:
+        if not path.is_file():
+            print(f"FAIL migration file exists: {path}")
+            return 1
+        sql = path.read_text(encoding="utf-8")
+        checks, failures = validator(sql)
+        total_checks += checks
+        for failure in failures:
+            print(f"FAIL {label} {failure}")
+        print(f"{'FAIL' if failures else 'PASS'} migration {label}: "
+              f"{checks - len(failures)}/{checks} checks")
+        fixtures = fixture_fn(sql)
+        total_fixtures += len(fixtures)
+        mutation_failures = []
+        for fixture_label, mutated, expect_rejected in fixtures:
+            _, mutated_failures = validator(mutated)
+            rejected = bool(mutated_failures)
+            ok = rejected == expect_rejected
+            print(f"{'PASS' if ok else 'FAIL'} mutation fixture: "
+                  f"{fixture_label}"
+                  + ("" if ok
+                     else f" (failures: {mutated_failures[:3]})"))
+            if not ok:
+                mutation_failures.append(fixture_label)
+        failed += len(failures) + len(mutation_failures)
     print()
-    if failures or mutation_failures:
-        print(f"FAILED: {len(failures)} migration checks, "
-              f"{len(mutation_failures)} mutation fixtures")
+    if failed:
+        print(f"FAILED: {failed} checks/fixtures across migrations")
         return 1
-    print(f"OK: all {checks} static checks and "
-          f"{len(fixtures)} mutation fixtures passed")
-    print("NOTE: static text checks only; the migration has not been "
-          "parsed or applied by PostgreSQL.")
+    print(f"OK: all {total_checks} static checks and "
+          f"{total_fixtures} mutation fixtures passed")
+    print("NOTE: static text checks only; the migrations have not "
+          "been parsed or applied by PostgreSQL.")
     return 0
 
 
