@@ -1,11 +1,33 @@
 #!/usr/bin/env python3
 """Sinh/cập nhật docs/process/ac-traceability.md từ bảng AC ở spec §17.
 
-Giữ nguyên các cột Issue, Test, Trạng thái đã điền tay khi chạy lại.
+Giữ nguyên 5 cột điền tay (Issue, Test, Phần còn thiếu, Chặn, Trạng thái)
+và phụ lục khi chạy lại; chạy hai lần liên tiếp cho diff rỗng.
+
+Chặt chẽ chống mất dữ liệu/overclaim:
+- Trùng AC trong spec hoặc trong cột điền tay: từ chối.
+- File hiện có phải đúng cấu trúc sinh ra (header mẫu, bảng, đúng một
+  dòng trống, phụ lục đúng heading ``## Phụ lục B1–B6``). Nội dung lạ
+  ngoài bảng/phụ lục, heading phụ lục biến thể, prose lạ trong header:
+  báo lỗi thay vì âm thầm xóa khi render lại. Đổi mẫu header thì phải
+  cập nhật header của file ma trận trong cùng thay đổi.
+- Render xong validate cấu trúc (parse lại, đếm, thống kê trích dẫn,
+  round-trip cột điền tay/phụ lục) và chạy checker; file đích đã tồn tại
+  mà checker đỏ thì từ chối ghi, file cũ giữ nguyên. Ghi bằng file tạm
+  cùng thư mục + rename nguyên tử.
+- SPEC/OUT phải nằm trong repo (realpath) và không thành phần nào là
+  symlink.
+
 Chạy: python3 tools/docs/gen_ac_matrix.py
 """
 import os
 import re
+import sys
+import tempfile
+from collections import Counter
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import check_ac_matrix as checker
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SPEC = os.path.join(ROOT, "spec", "spec-ung-dung-ket-anh-video.md")
@@ -19,6 +41,38 @@ MILESTONES = {
     "M4": "18,24,28-35,54,55,58",
 }
 
+STATUSES = checker.STATUSES
+APPENDIX_HEADING = "## Phụ lục B1–B6"
+
+DEFAULT_APPENDIX = """## Phụ lục B1–B6
+
+Định nghĩa chuẩn ở [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 16, phụ lục traceability B1–B6: B1 xác nhận neo đối chiếu (AC-52), B2 subscription/push token (AC-61), B3 in-flight/slow-stream bound (AC-37), B4 actor status trong giao dịch (AC-37 và mọi enum nhạy cảm), B5 bằng chứng fork/`Frozen` (AC-52), B6 VMK → F3 (FR-13). Phụ lục này chỉ trỏ về định nghĩa CTO, không tạo trạng thái đạt/tick cổng.
+"""
+
+HEADER = """# Ma trận truy vết tiêu chí nghiệm thu (AC)
+
+Sinh từ spec §17 bằng `python3 tools/docs/gen_ac_matrix.py`; mốc lấy theo kế hoạch §5.
+Năm cột Issue, Test, Phần còn thiếu, Chặn, Trạng thái điền tay và được giữ lại khi chạy lại script, cùng phụ lục ở cuối file. Kiểm chứng bằng `python3 tools/docs/check_ac_matrix.py` (CI job docs, một bước AC duy nhất).
+
+{count_line}
+{stats_line}
+
+- **Issue:** trống hoặc đúng `#<số>` của issue GitHub thực hiện AC.
+- **Test:** hàng domain ghi 1–3 trích dẫn đúng format `backend/domain/src/<file>.rs::<tên_test>` kèm mệnh đề §17 trong ngoặc ngay sau trích dẫn (≥20 ký tự nhìn thấy), nối bằng `; `, không trùng trong hàng, không chữ thừa; `domain-phủ-chính` cần ít nhất 2 trích dẫn. Checker từ chối test `#[ignore]`, bị `#[cfg(...)]` trên fn/module bao tắt hoặc không chắc bật dưới `cargo test`, nằm trong comment/chuỗi/macro, và đường dẫn symlink/thoát repo. Không trích module, doctest, spike, registry hay health.
+- **Phần còn thiếu:** mệnh đề §17 chưa có bằng chứng, ≥40 ký tự nhìn thấy (với hàng `—`: toàn bộ bằng chứng cần có sau này). Hàng `đạt` ghi đúng `Không còn phần thiếu.`
+- **Chặn:** mã chặn còn hiệu lực — `G1` framework/DB/container/giao dịch (persistence/API), `G2` crypto, `TB` thiết bị/mobile/UI, `PV` provider/OAuth/proxy-relay; mã bị phủ định (ví dụ `không còn G1`) không tính. Hàng domain bắt buộc còn chặn `G1`. Hàng `đạt` ghi đúng `Không còn chặn.`
+- **Trạng thái:** `—` chưa có bằng chứng · `domain-một-phần` ít nhất một mệnh đề con §17 có test domain cụ thể, phần thiếu và chặn ghi rõ · `domain-phủ-chính` ít nhất hai test domain cho phần mệnh đề quyết định trạng thái server, vẫn thiếu persistence/API/UI/provider/crypto, không phải đạt · `có test` E2E trên build thật, vẫn còn phần thiếu/chặn · `đạt` mọi mệnh đề §17 chạy đạt trên build của mốc, không còn phần thiếu/chặn. Hàng `có test`/`đạt` ghi đúng một bộ bằng chứng trong cột Test theo format chặt `commit: <40 hex thường>; môi trường: <mô tả ≥20 ký tự nhìn thấy, không chứa dấu chấm phẩy>; ngày: <YYYY-MM-DD>`; checker kiểm commit tồn tại, là tổ tiên của HEAD, ngày không trước ngày commit và không sau hôm nay (Asia/Ho_Chi_Minh), từ chối nếu thiếu, trùng trường hoặc không kiểm được.
+
+Giới hạn checker: chỉ kiểm cấu trúc và tính tồn tại cơ học. Mệnh đề trong ngoặc có thật được test đỡ không, `domain-phủ-chính` có thật phủ phần lớn mệnh đề không, artifact E2E/commit/môi trường có liên quan và xác thực không, và `đạt` có thật đủ mọi mệnh đề §17 không đều cần review người; checker xanh không phải bằng chứng tuyệt đối không overclaim.
+
+Residual ngoài phạm vi file này và bước CI AC: branch protection, CODEOWNERS và pin action theo SHA chưa được thiết lập tại đây, không tuyên bố đã có.
+
+Cấm ký tự `|` và ký tự vô hình trong các ô điền tay. Cổng G4 yêu cầu mọi dòng ở trạng thái `đạt` (69/69); trạng thái domain không tick cổng nào, và prose/phụ lục tuyên bố đạt/tick G4 khi bảng chưa đủ sẽ bị checker từ chối.
+
+| AC | Mốc | Tình huống | Issue | Test | Phần còn thiếu | Chặn | Trạng thái |
+|---|---|---|---|---|---|---|---|
+"""
+
 
 def expand(spec):
     out = set()
@@ -31,55 +85,254 @@ def expand(spec):
     return out
 
 
-def main():
+def milestone_map():
     ms = {}
     for m, s in MILESTONES.items():
         for n in expand(s):
             if n in ms:
                 raise SystemExit(f"AC-{n:02d} nằm ở cả {ms[n]} và {m}")
             ms[n] = m
+    return ms
 
+
+def parse_spec(text):
     rows = []
-    with open(SPEC, encoding="utf-8") as f:
-        for line in f:
-            m = re.match(r"\|\s*AC-(\d+)\s*\|\s*([^|]+?)\s*\|", line)
-            if m:
-                rows.append((int(m.group(1)), m.group(2)))
+    seen = {}
+    for lineno, line in enumerate(text.splitlines(), 1):
+        m = re.match(r"\|\s*AC-(\d+)\s*\|\s*([^|]+?)\s*\|", line)
+        if m:
+            n = int(m.group(1))
+            if n in seen:
+                raise SystemExit(
+                    f"Spec trùng AC-{n:02d} (dòng {seen[n]} và {lineno}), từ chối sinh"
+                )
+            seen[n] = lineno
+            rows.append((n, m.group(2)))
+        elif re.match(r"\|\s*(?i:AC)\s*[-–—]\s*\d", line):
+            raise SystemExit(
+                f"Spec dòng {lineno}: giống hàng AC nhưng không parse được: {line.strip()!r}"
+            )
+    return rows
 
-    existing = {}
-    if os.path.exists(OUT):
-        with open(OUT, encoding="utf-8") as f:
-            for line in f:
-                m = re.match(r"\|\s*AC-(\d+)\s*\|(?:[^|]*\|){2}\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|", line)
-                if m:
-                    existing[int(m.group(1))] = m.group(2, 3, 4)
 
-    missing = sorted(set(ms) - {n for n, _ in rows})
-    unmapped = sorted({n for n, _ in rows} - set(ms))
+def split_row(line):
+    """Tách một dòng bảng Markdown thành các ô; None nếu không phải dòng AC."""
+    if not checker.ROW_LINE.match(line):
+        return None
+    return checker.split_cells(line)
+
+
+def parse_existing(text):
+    """Trả về (manual, appendix) nếu file đúng cấu trúc sinh ra.
+
+    manual: {số AC: (Issue, Test, Phần còn thiếu, Chặn, Trạng thái)}.
+    Bất kỳ nội dung lạ nào ngoài header mẫu/bảng/phụ lục, trùng AC, hay
+    heading phụ lục biến thể đều SystemExit thay vì âm thầm bỏ khi render.
+    """
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    header_lines = HEADER.rstrip("\n").split("\n")
+    if len(lines) < len(header_lines) + 3:
+        raise SystemExit("File ma trận quá ngắn, không đúng cấu trúc sinh ra; từ chối ghi đè")
+    for idx, expected in enumerate(header_lines):
+        actual = lines[idx]
+        if expected == "{count_line}":
+            if not checker.COUNT_LINE.match(actual):
+                raise SystemExit(
+                    f"Dòng {idx + 1}: dòng đếm trạng thái sai format: {actual!r}"
+                )
+        elif expected == "{stats_line}":
+            if not checker.STATS_LINE.match(actual):
+                raise SystemExit(
+                    f"Dòng {idx + 1}: dòng thống kê trích dẫn sai format: {actual!r}"
+                )
+        elif actual != expected:
+            raise SystemExit(
+                f"Dòng {idx + 1}: nội dung lạ ngoài cấu trúc sinh ra, từ chối xóa âm thầm.\n"
+                f"  thấy: {actual!r}\n  mẫu:  {expected!r}\n"
+                "Đổi mẫu header thì cập nhật header file ma trận trong cùng thay đổi."
+            )
+    pos = len(header_lines)
+    manual = {}
+    while pos < len(lines) and checker.ROW_LINE.match(lines[pos]):
+        cells = split_row(lines[pos])
+        n = int(cells[0][3:])
+        if n in manual:
+            raise SystemExit(f"AC-{n:02d}: trùng hàng trong cột điền tay, từ chối sinh")
+        if len(cells) != 8:
+            raise SystemExit(
+                f"AC-{n:02d}: dòng có {len(cells)} ô, cần 8 (cấm ký tự | trong ô điền tay)"
+            )
+        manual[n] = tuple(cells[3:8])
+        pos += 1
+    if not manual:
+        raise SystemExit("Không thấy hàng AC nào sau header mẫu; từ chối ghi đè")
+    if pos >= len(lines) or lines[pos] != "":
+        raise SystemExit(
+            f"Dòng {pos + 1}: nội dung lạ sau bảng, trước phụ lục, từ chối xóa âm thầm: "
+            f"{lines[pos] if pos < len(lines) else '<hết file>'!r}"
+        )
+    pos += 1
+    if pos >= len(lines) or lines[pos] != APPENDIX_HEADING:
+        raise SystemExit(
+            f"Dòng {pos + 1}: heading phụ lục phải đúng {APPENDIX_HEADING!r}, thấy "
+            f"{lines[pos] if pos < len(lines) else '<hết file>'!r}; "
+            "biến thể heading không bị xóa âm thầm, hãy sửa tay về đúng heading"
+        )
+    appendix = "\n".join(lines[pos:]) + "\n"
+    return manual, appendix
+
+
+def validate_manual(manual, spec_rows):
+    """Khóa manual phải bằng đúng tập AC của spec; Trạng thái thuộc enum."""
+    spec_numbers = {n for n, _ in spec_rows}
+    if len(spec_numbers) != len(spec_rows):
+        raise SystemExit("Spec trùng AC, từ chối sinh")
+    missing = sorted(spec_numbers - set(manual))
+    extra = sorted(set(manual) - spec_numbers)
+    if missing or extra:
+        raise SystemExit(
+            "Khóa cột điền tay lệch tập AC spec: "
+            f"thiếu {[f'AC-{n:02d}' for n in missing]}, "
+            f"thừa {[f'AC-{n:02d}' for n in extra]}"
+        )
+    for n in sorted(manual):
+        status = manual[n][4]
+        if status not in STATUSES:
+            raise SystemExit(
+                f"AC-{n:02d}: trạng thái {status!r} không thuộc enum {STATUSES}"
+            )
+
+
+def count_line(rendered_statuses):
+    """Đếm từ trạng thái của các hàng thực render, không đếm manual thô."""
+    counts = Counter(rendered_statuses)
+    parts = " · ".join(f"{s} {counts.get(s, 0)}" for s in STATUSES)
+    return f"Đếm trạng thái: {parts} (tổng {len(rendered_statuses)})."
+
+
+def stats_line(manual):
+    """Thống kê trích dẫn công khai: tổng/duy nhất/dùng lại, từ cột Test."""
+    rows = [[None, None, None, None, manual[n][1]] for n in sorted(manual)]
+    stats = checker.citation_stats(rows)
+    return (
+        f"Trích dẫn test domain: tổng {stats['total']} · duy nhất {stats['unique']} · "
+        f"lượt dùng lại {stats['reuse_turns']} · "
+        f"trích dẫn dùng ở nhiều hàng {stats['reused']}."
+    )
+
+
+def render(spec_rows, manual, appendix):
+    if not appendix.startswith(APPENDIX_HEADING + "\n"):
+        raise SystemExit(
+            f"Phụ lục phải bắt đầu đúng heading {APPENDIX_HEADING!r}, từ chối render"
+        )
+    if not appendix.endswith("\n"):
+        appendix += "\n"
+    ms = milestone_map()
+    missing = sorted(set(ms) - {n for n, _ in spec_rows})
+    unmapped = sorted({n for n, _ in spec_rows} - set(ms))
     if missing or unmapped:
-        raise SystemExit(f"Lệch giữa spec và bảng mốc: thiếu trong spec {missing}, chưa gán mốc {unmapped}")
+        raise SystemExit(
+            f"Lệch giữa spec và bảng mốc: thiếu trong spec {missing}, chưa gán mốc {unmapped}"
+        )
+    validate_manual(manual, spec_rows)
+    rows = []
+    rendered_statuses = []
+    for n, title in sorted(spec_rows):
+        issue, test, rest, blocker, status = manual[n]
+        rendered_statuses.append(status)
+        rows.append(
+            f"| AC-{n:02d} | {ms[n]} | {title} | {issue} | {test} | {rest} | {blocker} | {status} |"
+        )
+    header = HEADER.format(
+        count_line=count_line(rendered_statuses), stats_line=stats_line(manual)
+    ).rstrip("\n")
+    return "\n".join([header] + rows) + "\n\n" + appendix
 
-    lines = [
-        "# Ma trận truy vết tiêu chí nghiệm thu (AC)",
-        "",
-        "Sinh từ spec §17 bằng `python3 tools/docs/gen_ac_matrix.py`; mốc lấy theo kế hoạch §5.",
-        "Cột Issue, Test, Trạng thái điền tay và được giữ lại khi chạy lại script.",
-        "",
-        "- **Issue:** số issue GitHub thực hiện AC (ví dụ `#12`).",
-        "- **Test:** đường dẫn tới test tự động kiểm chứng AC.",
-        "- **Trạng thái:** `—` chưa bắt đầu · `đang làm` · `có test` · `đạt` (chạy đạt trên bản build của mốc).",
-        "",
-        "Cổng G4 yêu cầu mọi dòng ở trạng thái `đạt`.",
-        "",
-        "| AC | Mốc | Tình huống | Issue | Test | Trạng thái |",
-        "|---|---|---|---|---|---|",
-    ]
-    for n, title in sorted(rows):
-        issue, test, status = existing.get(n, ("", "", "—"))
-        lines.append(f"| AC-{n:02d} | {ms[n]} | {title} | {issue} | {test} | {status or '—'} |")
-    with open(OUT, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    print(f"{len(rows)} AC -> {os.path.relpath(OUT, ROOT)}")
+
+def validate_rendered(rendered, spec_rows, manual, appendix):
+    """Validate bản render trước khi ghi: parse lại đúng cấu trúc,
+    round-trip cột điền tay/phụ lục, đếm và thống kê khớp."""
+    manual2, appendix2 = parse_existing(rendered)
+    if manual2 != manual:
+        raise SystemExit("Validate render thất bại: cột điền tay không round-trip")
+    expected_appendix = appendix if appendix.endswith("\n") else appendix + "\n"
+    if appendix2 != expected_appendix:
+        raise SystemExit("Validate render thất bại: phụ lục không round-trip")
+    validate_manual(manual2, spec_rows)
+    if count_line([manual[n][4] for n, _ in sorted(spec_rows)]) not in rendered:
+        raise SystemExit("Validate render thất bại: dòng đếm không khớp")
+    if stats_line(manual) not in rendered:
+        raise SystemExit("Validate render thất bại: dòng thống kê trích dẫn không khớp")
+
+
+def _repo_relpath(path):
+    rel = os.path.relpath(os.path.abspath(path), ROOT)
+    if rel.startswith(".." + os.sep) or rel == "..":
+        raise SystemExit(f"{path} nằm ngoài repo {ROOT}, từ chối")
+    return rel.replace(os.sep, "/")
+
+
+def _check_path_safe(path, label):
+    rel = _repo_relpath(path)
+    error = checker.path_safety_error(ROOT, rel)
+    if error:
+        raise SystemExit(f"{label} bị từ chối: {error}")
+    return rel
+
+
+def write_atomic(path, text):
+    """Ghi file tạm cùng thư mục, fsync, rename nguyên tử; lỗi thì dọn tạm
+    và file đích cũ giữ nguyên."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".ac-matrix-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def main():
+    _check_path_safe(SPEC, "SPEC")
+    _check_path_safe(OUT, "OUT")
+    with open(SPEC, encoding="utf-8") as f:
+        spec_rows = parse_spec(f.read())
+    appendix = DEFAULT_APPENDIX
+    existed = os.path.exists(OUT)
+    if existed:
+        with open(OUT, encoding="utf-8") as f:
+            manual, appendix = parse_existing(f.read())
+    else:
+        # Chưa có file: khởi tạo đủ khóa theo spec; skeleton chưa xanh
+        # checker tới khi điền Phần còn thiếu/Chặn từng hàng.
+        manual = {n: ("", "", "", "", "—") for n, _ in spec_rows}
+    rendered = render(spec_rows, manual, appendix)
+    validate_rendered(rendered, spec_rows, manual, appendix)
+    errors, _counts = checker.check(rendered, ROOT)
+    if errors and existed:
+        for e in errors:
+            print(f"LỖI: {e}", file=sys.stderr)
+        raise SystemExit(
+            "Checker đỏ trên bản render; từ chối ghi, file ma trận cũ giữ nguyên"
+        )
+    write_atomic(OUT, rendered)
+    if errors:
+        print(
+            "Cảnh báo: skeleton mới chưa xanh checker, cần điền tay rồi chạy checker",
+            file=sys.stderr,
+        )
+    print(f"{len(spec_rows)} AC -> {os.path.relpath(OUT, ROOT)}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+"""Test cho gen_ac_matrix.py và check_ac_matrix.py.
+
+Chạy: python3 -m unittest discover -s tools/docs -p 'test_*.py'
+"""
+import datetime
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import check_ac_matrix as checker
+import gen_ac_matrix as gen
+
+ROOT = gen.ROOT
+CITATION = (
+    "`backend/domain/src/invite.rs::join_limit_rejection_does_not_consume_invite` "
+    "(vượt hạn mức bị từ chối trước khi chấp nhận)"
+)
+
+
+def spec_rows():
+    with open(gen.SPEC, encoding="utf-8") as f:
+        return gen.parse_spec(f.read())
+
+
+def real_matrix():
+    with open(gen.OUT, encoding="utf-8") as f:
+        return f.read()
+
+
+def mutate_row(text, ac, fn):
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith(f"| AC-{ac:02d} |"):
+            cells = checker.split_cells(line)
+            fn(cells)
+            lines[i] = "| " + " | ".join(cells) + " |"
+            return "\n".join(lines) + "\n"
+    raise AssertionError(f"không thấy hàng AC-{ac:02d}")
+
+
+def mutate_cell(text, ac, index, value):
+    """Đặt đúng một ô của hàng AC (thay lambda __setitem__ lặp lại)."""
+    return mutate_row(text, ac, lambda c: c.__setitem__(index, value))
+
+
+def git(root, *args):
+    return subprocess.run(
+        ["git", "-C", root, *args], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+class GeneratorRoundTrip(unittest.TestCase):
+    def test_render_twice_is_idempotent_and_keeps_manual_and_appendix(self):
+        manual, appendix = gen.parse_existing(real_matrix())
+        once = gen.render(spec_rows(), manual, appendix)
+        manual2, appendix2 = gen.parse_existing(once)
+        twice = gen.render(spec_rows(), manual2, appendix2)
+        self.assertEqual(once, twice)
+        self.assertEqual(manual, manual2)
+        self.assertEqual(appendix, appendix2)
+        self.assertIn("## Phụ lục B1–B6", twice)
+
+    def test_count_line_computed_from_statuses(self):
+        manual, appendix = gen.parse_existing(real_matrix())
+        rendered = gen.render(spec_rows(), manual, appendix)
+        errors, counts = checker.check(rendered, ROOT)
+        self.assertEqual(errors, [])
+        self.assertEqual(sum(counts.values()), 69)
+
+    def test_count_line_counts_rendered_statuses(self):
+        self.assertEqual(
+            gen.count_line(["—", "—", "đạt", "domain-một-phần"]),
+            "Đếm trạng thái: domain-phủ-chính 0 · domain-một-phần 1 · "
+            "— 2 · có test 0 · đạt 1 (tổng 4).",
+        )
+
+    def test_render_rejects_manual_missing_ac_key(self):
+        manual, appendix = gen.parse_existing(real_matrix())
+        del manual[3]
+        with self.assertRaises(SystemExit):
+            gen.render(spec_rows(), manual, appendix)
+
+    def test_render_rejects_manual_extra_ac_key(self):
+        manual, appendix = gen.parse_existing(real_matrix())
+        manual[70] = ("", "", "x", "G1", "—")
+        with self.assertRaises(SystemExit):
+            gen.render(spec_rows(), manual, appendix)
+
+    def test_render_rejects_status_outside_enum(self):
+        manual, appendix = gen.parse_existing(real_matrix())
+        for bad in ("đang làm", ""):
+            broken = dict(manual)
+            issue, test, rest, blocker, _status = broken[24]
+            broken[24] = (issue, test, rest, blocker, bad)
+            with self.assertRaises(SystemExit, msg=f"trạng thái {bad!r} phải bị từ chối"):
+                gen.render(spec_rows(), broken, appendix)
+
+
+class GeneratorRejectsSilentLoss(unittest.TestCase):
+    """F5/F6: trùng AC, nội dung lạ, heading biến thể, symlink, ghi nguyên tử."""
+
+    def test_duplicate_manual_ac_rejected(self):
+        text = real_matrix()
+        row = next(l for l in text.splitlines() if l.startswith("| AC-24 |"))
+        with self.assertRaises(SystemExit):
+            gen.parse_existing(text.replace(row, row + "\n" + row))
+
+    def test_duplicate_spec_ac_rejected(self):
+        with self.assertRaises(SystemExit):
+            gen.parse_spec("| AC-01 | Một |\n| AC-01 | Hai |\n")
+
+    def test_unknown_content_between_table_and_appendix_rejected(self):
+        text = real_matrix().replace(
+            "\n## Phụ lục B1–B6", "\nGhi chú lạ không được xóa âm thầm.\n\n## Phụ lục B1–B6"
+        )
+        with self.assertRaises(SystemExit):
+            gen.parse_existing(text)
+
+    def test_unknown_header_prose_rejected(self):
+        text = real_matrix().replace(
+            "Đếm trạng thái:", "Tuyên bố lạ trong header.\n\nĐếm trạng thái:", 1
+        )
+        with self.assertRaises(SystemExit):
+            gen.parse_existing(text)
+
+    def test_appendix_heading_variant_rejected_not_deleted(self):
+        for variant in ("### Phụ lục B1–B6", "##Phụ lục B1–B6", "##  Phụ lục B1–B6",
+                        "## Phụ lục", "# Phụ lục B1–B6"):
+            text = real_matrix().replace("## Phụ lục B1–B6", variant)
+            with self.assertRaises(SystemExit, msg=variant):
+                gen.parse_existing(text)
+
+    def test_main_refuses_checker_red_and_keeps_old_file(self):
+        # Ma trận đúng cấu trúc nhưng trích dẫn bịa: generator phải từ chối
+        # ghi và file cũ giữ nguyên từng byte.
+        broken = mutate_row(real_matrix(), 24, lambda c: c.__setitem__(
+            4, "`backend/domain/src/invite.rs::test_khong_ton_tai_xyz` "
+               "(mệnh đề bịa đủ dài để qua độ dài)"))
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            out = os.path.join(tmp, "ac.md")
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(broken)
+            old_out = gen.OUT
+            gen.OUT = out
+            try:
+                with self.assertRaises(SystemExit):
+                    gen.main()
+            finally:
+                gen.OUT = old_out
+            with open(out, encoding="utf-8") as f:
+                self.assertEqual(f.read(), broken)
+            self.assertEqual(os.listdir(tmp), ["ac.md"])  # không sót file tạm
+
+    def test_main_rejects_symlink_out_and_spec(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            for label in ("OUT", "SPEC"):
+                link = os.path.join(tmp, label.lower() + ".md")
+                os.symlink(gen.OUT if label == "OUT" else gen.SPEC, link)
+                old = getattr(gen, label)
+                setattr(gen, label, link)
+                try:
+                    with self.assertRaises(SystemExit, msg=label):
+                        gen.main()
+                finally:
+                    setattr(gen, label, old)
+
+    def test_write_atomic_replaces_and_leaves_no_temp(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            path = os.path.join(tmp, "x.md")
+            gen.write_atomic(path, "một\n")
+            gen.write_atomic(path, "hai\n")
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "hai\n")
+            self.assertEqual(os.listdir(tmp), ["x.md"])
+
+
+class CheckerAcceptsRealMatrix(unittest.TestCase):
+    def test_real_matrix_green(self):
+        errors, counts = checker.check(real_matrix(), ROOT)
+        self.assertEqual(errors, [])
+        self.assertEqual(counts.get("có test", 0), 0)
+        self.assertEqual(counts.get("đạt", 0), 0)
+
+    def test_pv_blocker_on_relay_rows_and_ac61_scope(self):
+        rows = {}
+        for line in real_matrix().splitlines():
+            if line.startswith("| AC-"):
+                cells = checker.split_cells(line)
+                rows[cells[0]] = cells
+        for ac in ("AC-33", "AC-34", "AC-35", "AC-37"):
+            self.assertIn("PV", checker.blocker_codes(rows[ac][6]), ac)
+        # AC-61: mệnh đề con được đỡ ghi rõ, Notify trái H4 không tính bằng chứng.
+        self.assertIn("mệnh đề con được đỡ", rows["AC-61"][4])
+        self.assertIn("KHÔNG tính bằng chứng", rows["AC-61"][5])
+        self.assertIn("H4", rows["AC-61"][5])
+        self.assertEqual(rows["AC-61"][7], "domain-một-phần")
+
+    def test_citation_stats_line_published(self):
+        rows, errors = checker.parse_rows(real_matrix())
+        self.assertEqual(errors, [])
+        stats = checker.citation_stats(rows)
+        self.assertIn(
+            f"tổng {stats['total']} · duy nhất {stats['unique']} · "
+            f"lượt dùng lại {stats['reuse_turns']}",
+            real_matrix(),
+        )
+        self.assertGreater(stats["reuse_turns"], 0)
+
+
+class CheckerRejectsOverclaim(unittest.TestCase):
+    def check_errors(self, text, root=ROOT):
+        errors, _ = checker.check(text, root)
+        self.assertTrue(errors, "checker phải đỏ với fixture âm")
+        return errors
+
+    def test_fake_test_name_rejected(self):
+        def break_it(cells):
+            cells[4] = ("`backend/domain/src/invite.rs::test_khong_ton_tai_xyz` "
+                        "(mệnh đề bịa đủ dài để qua độ dài)")
+            cells[7] = "domain-một-phần"
+        errors = self.check_errors(mutate_row(real_matrix(), 1, break_it))
+        self.assertTrue(any("AC-01" in e and "không phải" in e for e in errors))
+
+    def test_bare_dat_without_evidence_rejected(self):
+        errors = self.check_errors(
+            mutate_cell(real_matrix(), 24, 7, "đạt"))
+        self.assertTrue(any("AC-24" in e and "bằng chứng" in e for e in errors))
+
+    def test_bare_co_test_without_evidence_rejected(self):
+        errors = self.check_errors(
+            mutate_cell(real_matrix(), 24, 7, "có test"))
+        self.assertTrue(any("AC-24" in e for e in errors))
+
+    def test_domain_row_missing_blocker_rejected(self):
+        errors = self.check_errors(
+            mutate_cell(real_matrix(), 24, 6, ""))
+        self.assertTrue(any("AC-24" in e and "Chặn" in e for e in errors))
+
+    def test_domain_row_missing_rest_rejected(self):
+        errors = self.check_errors(
+            mutate_cell(real_matrix(), 24, 5, ""))
+        self.assertTrue(any("AC-24" in e and "Phần còn thiếu" in e for e in errors))
+
+    def test_duplicate_ac_rejected(self):
+        text = real_matrix()
+        row = next(l for l in text.splitlines() if l.startswith("| AC-24 |"))
+        errors = self.check_errors(text.replace(row, row + "\n" + row))
+        self.assertTrue(any("trùng" in e for e in errors))
+
+    def test_dash_row_with_citation_rejected(self):
+        def break_it(cells):
+            cells[4] = CITATION
+        errors = self.check_errors(mutate_row(real_matrix(), 1, break_it))
+        self.assertTrue(any("AC-01" in e for e in errors))
+
+    def test_unknown_status_rejected(self):
+        errors = self.check_errors(
+            mutate_cell(real_matrix(), 24, 7, "đang làm"))
+        self.assertTrue(any("enum" in e for e in errors))
+
+    def test_header_count_mismatch_rejected(self):
+        text = real_matrix().replace("domain-phủ-chính 27", "domain-phủ-chính 28", 1)
+        if text == real_matrix():
+            text = real_matrix().replace("(tổng 69)", "(tổng 70)", 1)
+        errors = self.check_errors(text)
+        self.assertTrue(any("không khớp" in e for e in errors))
+
+    # --- F3 ---
+    def test_phu_chinh_needs_two_citations(self):
+        def break_it(cells):
+            cells[4] = CITATION  # một trích dẫn nhưng giữ phủ-chính
+        errors = self.check_errors(mutate_row(real_matrix(), 24, break_it))
+        self.assertTrue(any("AC-24" in e and "2–3" in e for e in errors))
+
+    def test_domain_row_without_g1_rejected(self):
+        errors = self.check_errors(mutate_cell(real_matrix(), 24, 6, "TB thiết bị/mobile"))
+        self.assertTrue(any("AC-24" in e and "G1" in e for e in errors))
+
+    def test_negated_blocker_not_counted(self):
+        for blocker in ("không còn G1", "G1 đã xong", "không bị chặn G1 hay PV",
+                        "không còn chặn: G1, PV"):
+            errors = self.check_errors(mutate_cell(real_matrix(), 24, 6, blocker))
+            self.assertTrue(any("AC-24" in e and "Chặn" in e for e in errors), blocker)
+        # Phủ định một mã, mã khác còn hiệu lực thì qua phần chặn.
+        errors, _ = checker.check(mutate_cell(real_matrix(), 24, 6, "không còn TB; G1 persistence/API"), ROOT)
+        self.assertFalse(any("AC-24" in e and "Chặn" in e for e in errors), errors)
+
+    def test_short_clause_and_rest_rejected(self):
+        def short_clause(cells):
+            cells[4] = CITATION.split(" (")[0] + " (ngắn); " + CITATION
+        errors = self.check_errors(mutate_row(real_matrix(), 24, short_clause))
+        self.assertTrue(any("AC-24" in e and "mệnh đề" in e and "quá ngắn" in e
+                            for e in errors))
+        errors = self.check_errors(mutate_cell(real_matrix(), 24, 5, "còn thiếu ít"))
+        self.assertTrue(any("AC-24" in e and "quá ngắn" in e for e in errors))
+
+    def test_invisible_characters_rejected(self):
+        for ch in ("\u200b", "\u202e", "\ufeff", "\u00ad"):
+            text = mutate_row(real_matrix(), 24,
+                              lambda c, ch=ch: c.__setitem__(5, c[5] + ch))
+            errors = self.check_errors(text)
+            self.assertTrue(any("vô hình" in e for e in errors), repr(ch))
+
+    def test_citation_format_strict(self):
+        bad_cells = [
+            "`backend/domain/src/invite.rs::join_limit_rejection_does_not_consume_invite`",
+            CITATION + " chữ thừa tuyên bố đạt",
+            "xem " + CITATION,
+            CITATION.replace("` (", "`  ("),
+        ]
+        for bad in bad_cells:
+            errors = self.check_errors(mutate_cell(real_matrix(), 24, 4, bad))
+            self.assertTrue(any("AC-24" in e for e in errors), bad)
+
+    def test_blocker_without_code_rejected(self):
+        for blocker in ("chờ việc khác", "G10 không phải mã", "g1 chữ thường"):
+            errors = self.check_errors(mutate_cell(real_matrix(), 24, 6, blocker))
+            self.assertTrue(any("AC-24" in e and "Chặn" in e for e in errors), blocker)
+
+    def test_duplicate_citation_in_row_rejected(self):
+        def break_it(cells):
+            cells[4] = CITATION + "; " + CITATION
+        errors = self.check_errors(mutate_row(real_matrix(), 24, break_it))
+        self.assertTrue(any("AC-24" in e and "trùng" in e and "trong hàng" in e
+                            for e in errors))
+
+    # --- F4 ---
+    def test_issue_format(self):
+        for issue in ("12", "#abc", "issue 12", "#12 #13", "#"):
+            errors = self.check_errors(mutate_cell(real_matrix(), 24, 3, issue))
+            self.assertTrue(any("AC-24" in e and "Issue" in e for e in errors), issue)
+        errors, _ = checker.check(mutate_cell(real_matrix(), 24, 3, "#12"), ROOT)
+        self.assertFalse(any("Issue" in e for e in errors), errors)
+
+    def test_ac_like_malformed_line_rejected(self):
+        for junk in ("| AC-1 | M4 | Hàng một chữ số |  |  | x | G1 | — |",
+                     "| **AC-24** | M4 | Hàng bôi đậm |  |  | x | G1 | — |",
+                     "| ac-24 | M4 | Hàng chữ thường |  |  | x | G1 | — |",
+                     "| AC–24 | M4 | Hàng gạch en |  |  | x | G1 | — |"):
+            errors = self.check_errors(real_matrix() + junk + "\n")
+            self.assertTrue(any("giống hàng AC" in e for e in errors), junk)
+
+    def test_duplicate_count_line_rejected(self):
+        line = next(l for l in real_matrix().splitlines()
+                    if l.startswith("Đếm trạng thái:"))
+        errors = self.check_errors(real_matrix().replace(line, line + "\n" + line))
+        self.assertTrue(any("đúng một dòng đếm" in e for e in errors))
+
+    def test_stats_line_mismatch_rejected(self):
+        text = real_matrix()
+        stats = checker.citation_stats(checker.parse_rows(text)[0])
+        broken = text.replace(f"tổng {stats['total']} ·", f"tổng {stats['total'] + 1} ·")
+        errors = self.check_errors(broken)
+        self.assertTrue(any("Thống kê trích dẫn" in e for e in errors))
+
+    def test_prose_and_appendix_claims_rejected(self):
+        claims = [
+            "G4 đã tick xong.",
+            "Cổng G4: đạt.",
+            "Đạt 69/69.",
+            "Tất cả AC đã đạt.",
+            "AC-24 đã đạt trên build thật.",
+            "- [x] G4",
+            "Trạng thái: đạt",
+            "Tick G4 xong.",
+            "G4 xong.",
+            "G4: xong.",
+            "Đã xong G4.",
+            "Cổng G4 xong rồi.",
+            "Đạt cổng G4 rồi.",
+            "G4 passed.",
+            "Gate G4 complete.",
+        ]
+        for claim in claims:
+            errors = self.check_errors(real_matrix() + "\n" + claim + "\n")
+            self.assertTrue(any("tuyên bố" in e or "checkbox" in e or "trạng thái đạt" in e
+                                for e in errors), claim)
+
+    # --- F2 bằng chứng ---
+    def head_commit(self):
+        return git(ROOT, "rev-parse", "HEAD")
+
+    def head_date(self):
+        return datetime.date.fromisoformat(git(ROOT, "show", "-s", "--format=%cs", "HEAD"))
+
+    def evidence_row(self, commit, day, status="đạt", env="build thật trên máy kiểm thử E2E",
+                     rest=None, blocker=None):
+        def break_it(cells):
+            cells[4] = f"commit: {commit}; môi trường: {env}; ngày: {day}"
+            cells[7] = status
+            cells[5] = checker.DAT_REST if rest is None and status == "đạt" else (
+                rest or "Còn phần thiếu thật cần kiểm chứng thêm trên hệ thống thật")
+            cells[6] = checker.DAT_BLOCKER if blocker is None and status == "đạt" else (
+                blocker or "G1 persistence/API/giao dịch")
+        return mutate_row(real_matrix(), 24, break_it)
+
+    def test_fake_commit_rejected(self):
+        errors = self.check_errors(
+            self.evidence_row("deadbeef" * 5, self.head_date().isoformat()))
+        self.assertTrue(any("AC-24" in e and "không tồn tại" in e for e in errors))
+
+    def test_evidence_format_strict_and_no_duplicate_fields(self):
+        head, day = self.head_commit(), self.head_date().isoformat()
+        bad_cells = [
+            f"commit: {head[:12]}; môi trường: build thật trên máy kiểm thử; ngày: {day}",
+            f"commit: {head}; commit: {head}; môi trường: build thật trên máy; ngày: {day}",
+            f"môi trường: build thật trên máy kiểm thử; commit: {head}; ngày: {day}",
+            f"commit: {head}; môi trường: ngắn; ngày: {day}",
+            f"commit: {head}; môi trường: build thật trên máy kiểm thử; ngày: {day}; ngày: {day}",
+            f"commit: {head.upper()}; môi trường: build thật trên máy kiểm thử; ngày: {day}",
+        ]
+        for bad in bad_cells:
+            text = mutate_row(real_matrix(), 24, lambda c, b=bad: (
+                c.__setitem__(4, b), c.__setitem__(7, "đạt"),
+                c.__setitem__(5, checker.DAT_REST),
+                c.__setitem__(6, checker.DAT_BLOCKER)))
+            errors = self.check_errors(text)
+            self.assertTrue(any("AC-24" in e for e in errors), bad)
+
+    def test_invalid_and_future_and_before_commit_dates_rejected(self):
+        head = self.head_commit()
+        for day, needle in (
+            ("2026-02-30", "không phải ngày lịch thật"),
+            ("2026-13-01", "không phải ngày lịch thật"),
+            ((checker.today() + datetime.timedelta(days=1)).isoformat(), "tương lai"),
+            ((self.head_date() - datetime.timedelta(days=1)).isoformat(),
+             "trước ngày commit"),
+        ):
+            errors = self.check_errors(self.evidence_row(head, day))
+            self.assertTrue(any("AC-24" in e and needle in e for e in errors), day)
+
+    def test_unrelated_real_commit_not_ancestor_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            git(root, "init", "-q")
+            git(root, "config", "user.email", "t@example.com")
+            git(root, "config", "user.name", "T")
+            with open(os.path.join(root, "a.txt"), "w") as f:
+                f.write("a")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "base")
+            git(root, "checkout", "-qb", "other")
+            with open(os.path.join(root, "b.txt"), "w") as f:
+                f.write("b")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "other branch")
+            other = git(root, "rev-parse", "HEAD")
+            git(root, "checkout", "-q", "-")
+            with open(os.path.join(root, "c.txt"), "w") as f:
+                f.write("c")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "main work")
+            day = git(root, "show", "-s", "--format=%cs", other)
+            errors = self.check_errors(self.evidence_row(other, day), root=root)
+            self.assertTrue(any("AC-24" in e and "tổ tiên" in e for e in errors))
+
+    def test_uncheckable_commit_refused(self):
+        with tempfile.TemporaryDirectory() as root:  # không phải git repo
+            errors, _ = checker.check(
+                self.evidence_row(self.head_commit(), self.head_date().isoformat()), root)
+            self.assertTrue(any("AC-24" in e and "không kiểm được commit" in e
+                                for e in errors))
+
+    def test_dat_with_rest_or_blocker_contradiction_rejected(self):
+        head, day = self.head_commit(), self.head_date().isoformat()
+        for rest, blocker in (
+            ("Còn thiếu kiểm chứng trên hệ thống thật và thiết bị thật", None),
+            (None, "G1 persistence/API/giao dịch"),
+        ):
+            errors = self.check_errors(
+                self.evidence_row(head, day, rest=rest, blocker=blocker))
+            self.assertTrue(any("AC-24" in e and "hàng đạt" in e for e in errors))
+
+    def test_co_test_with_dat_sentinels_rejected(self):
+        head, day = self.head_commit(), self.head_date().isoformat()
+        errors = self.check_errors(self.evidence_row(
+            head, day, status="có test",
+            rest=checker.DAT_REST, blocker=checker.DAT_BLOCKER))
+        self.assertTrue(any("AC-24" in e for e in errors))
+
+    def test_real_commit_and_date_accepted_for_row(self):
+        errors, _ = checker.check(
+            self.evidence_row(self.head_commit(), self.head_date().isoformat()), ROOT)
+        # Chỉ dòng đếm header lệch (hàng đổi trạng thái); không lỗi bằng chứng AC-24.
+        self.assertFalse(any("AC-24" in e for e in errors), errors)
+
+
+class CheckerWithFakeRoot(unittest.TestCase):
+    """F1/F6: parse Rust và symlink."""
+
+    def test_exists_rejects_poc_and_accepts_real(self):
+        cases = [
+            ("// #[test]\nfn foo() {}\n", False),                 # comment dòng
+            ("/*\n#[test]\nfn foo() {}\n*/\n", False),            # comment khối
+            ("/* /* */ #[test] fn foo() {} */\n", False),         # comment lồng
+            ("/// #[test] giả trong doc\nfn foo() {}\n", False),
+            ('const S: &str = "#[test] fn foo() {}";\n', False),  # chuỗi thường
+            ('const S: &str = r#"#[test] fn foo() {}"#;\n', False),  # raw string
+            ('const S: &[u8] = br##"#[test] fn foo() {}"##;\n', False),
+            ("#[test]\n#[ignore]\nfn foo() {}\n", False),
+            ('#[test] #[ignore = "chậm"] fn foo() {}\n', False),
+            ("#[cfg(any())] #[test] fn foo() {}\n", False),
+            ("#[cfg(not(test))] #[test] fn foo() {}\n", False),
+            ('#[cfg(feature = "x")] #[test] fn foo() {}\n', False),
+            ('#[cfg(all(test, feature = "x"))] #[test] fn foo() {}\n', False),
+            ("#[cfg(any())] mod t { #[test] fn foo() {} }\n", False),
+            ('#[cfg(feature = "x")] mod t { #[test] fn foo() {} }\n', False),
+            ("#![cfg(any())]\n#[test] fn foo() {}\n", False),
+            ("mod t { #![cfg(any())] #[test] fn foo() {} }\n", False),
+            ("#[cfg_attr(test, ignore)] #[test] fn foo() {}\n", False),
+            ("fn outer() { #[test] fn foo() {} }\n", False),      # fn lồng
+            ("macro_rules! m { () => { #[test] fn foo() {} } }\n", False),
+            ("m!(#[test] fn foo() {});\n", False),                # macro ngoặc tròn
+            ("#[test] async fn foo() {}\n", False),
+            ("#[test] fn foo() {}\n#[test] #[ignore] fn foo() {}\n", False),  # trùng tên
+            ("#[test]\nfn foo() {}\n", True),
+            ("    #[test]\n    #[should_panic]\n    fn foo() {}\n", True),
+            ("/// mô tả\n    #[test]\n    fn foo() {}\n", True),
+            ("#[cfg(test)] mod t { #[test] fn foo() {} }\n", True),
+            ("#[cfg(test)] #[test] fn foo() {}\n", True),
+            ('#[cfg(any(test, feature = "x"))] #[test] fn foo() {}\n', True),
+            ('mod t { const S: &str = "}"; #[test] fn foo() {} }\n', True),
+            ("mod t { const C: char = '}'; #[test] fn foo() {} }\n", True),
+            ("#[cfg(any())] mod t { const C: u8 = b'}'; #[test] fn foo() {} }\n", False),
+            ("fn f<'a>(x: &'a str) {}\n#[test] fn foo() {}\n", True),
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "backend/domain/src")
+            os.makedirs(path)
+            for src, expected in cases:
+                with open(os.path.join(path, "x.rs"), "w", encoding="utf-8") as f:
+                    f.write(src)
+                self.assertEqual(
+                    checker.test_exists(root, "backend/domain/src/x.rs", "foo", {}),
+                    expected, src)
+
+    def test_citation_symlink_file_and_dir_rejected(self):
+        with tempfile.TemporaryDirectory() as root, \
+                tempfile.TemporaryDirectory() as outside:
+            real = os.path.join(outside, "x.rs")
+            with open(real, "w", encoding="utf-8") as f:
+                f.write("#[test] fn foo() {}\n")
+            src_dir = os.path.join(root, "backend/domain/src")
+            os.makedirs(src_dir)
+            os.symlink(real, os.path.join(src_dir, "x.rs"))
+            self.assertFalse(
+                checker.test_exists(root, "backend/domain/src/x.rs", "foo", {}))
+            self.assertIn("symlink",
+                          checker.path_safety_error(root, "backend/domain/src/x.rs"))
+            # Symlink ở thư mục bao cũng bị từ chối.
+            os.unlink(os.path.join(src_dir, "x.rs"))
+            os.rmdir(src_dir)
+            os.symlink(outside, src_dir)
+            self.assertFalse(
+                checker.test_exists(root, "backend/domain/src/x.rs", "foo", {}))
+
+    def test_citation_must_be_real_test_fn_not_plain_fn(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "backend/domain/src")
+            os.makedirs(path)
+            with open(os.path.join(path, "invite.rs"), "w", encoding="utf-8") as f:
+                f.write("fn expires_exactly_72_hours_after_issue() {}\n")
+            errors, _ = checker.check(real_matrix(), root)
+            self.assertTrue(any("AC-63" in e for e in errors))
+
+
+class CiResidual(unittest.TestCase):
+    """F8: đúng một bước AC, residual ghi rõ, không tự mở rộng CI."""
+
+    def test_single_ac_step_and_residual_recorded(self):
+        with open(os.path.join(ROOT, ".github/workflows/ci.yml"),
+                  encoding="utf-8") as f:
+            ci = f.read()
+        self.assertEqual(ci.count("name: AC traceability check"), 1)
+        for residual in ("branch protection", "CODEOWNERS", "pin action theo SHA"):
+            self.assertIn(residual, ci)
+            self.assertIn(residual, real_matrix())
+
+
+if __name__ == "__main__":
+    unittest.main()

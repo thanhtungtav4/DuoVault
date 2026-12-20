@@ -30,6 +30,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # fetch-depth 0: pr-size cần lịch sử, và checker AC cần lịch sử
+          # đầy đủ để kiểm commit bằng chứng là tổ tiên của HEAD.
           fetch-depth: 0
 
       - name: Detect changed areas
@@ -102,6 +104,13 @@ jobs:
             echo "::error::Generated files are stale. Run design/tools/build_mockup.py and tools/docs/gen_ac_matrix.py, then commit."
             exit 1
           fi
+
+      # Một bước AC duy nhất. Residual ngoài phạm vi bước này chưa thiết
+      # lập ở đây: branch protection, CODEOWNERS, pin action theo SHA.
+      - name: AC traceability check
+        run: |
+          python3 tools/docs/check_ac_matrix.py
+          python3 -m unittest discover -s tools/docs -p 'test_*.py'
 
       - name: PR size
         if: github.event_name == 'pull_request'
