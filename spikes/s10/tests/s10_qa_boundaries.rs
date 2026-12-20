@@ -12,18 +12,30 @@ use duovault_domain::access_ticket::{
     AccessTicketError, RevocationScope, TicketFinishEnd, TicketOperation, TicketPurpose,
 };
 use duovault_domain::cto_policy::{
-    LEASE_TTL_SECS, TICKET_MAX_OUTSTANDING_PER_ACCOUNT, TICKET_MAX_RANGE_BYTES,
+    CLOCK_SKEW_TOLERANCE_SECS, LEASE_TTL_SECS, MAX_SESSION_SECS,
+    TICKET_MAX_OUTSTANDING_PER_ACCOUNT, TICKET_MAX_RANGE_BYTES,
     TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT,
     TICKET_POST_REVOCATION_MAX_BYTES_PER_DEVICE_SPACE,
 };
 use duovault_domain::lease::{LeaseDenial, LeaseRenewError};
 use duovault_domain::quota::ByteCount;
 use duovault_proxy::transfer_guard::TransferGuardError;
-use duovault_spike_s10::world::World;
+use duovault_spike_s10::world::{ScenarioInputs, World};
 
 mod common;
 
 use common::{MIB, device_id, issue_prefetch_max_for, new_world, range};
+
+/// QA F2: mặc định kịch bản trùng hằng CTO trong cto_policy
+/// (phiên tối đa/dung sai đồng hồ), không literal lệch lặng.
+#[test]
+fn qa_scenario_defaults_match_cto_constants() {
+    let inputs = ScenarioInputs::simulated();
+    assert_eq!(inputs.max_session_secs, MAX_SESSION_SECS);
+    assert_eq!(inputs.max_session_secs, 3_600);
+    assert_eq!(inputs.clock_tolerance_secs, CLOCK_SKEW_TOLERANCE_SECS);
+    assert_eq!(inputs.clock_tolerance_secs, 120);
+}
 
 #[test]
 fn qa_account_post_revocation_reserved_caps_at_20_max_ranges() {

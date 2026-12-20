@@ -18,7 +18,9 @@ use duovault_domain::access_ticket::{
     TicketPresentation, TicketPurpose, TicketSessionSnapshot, TicketSessionState,
     VerifiedDestructiveExecutionAssertion, VerifiedProofOfPossessionAssertion,
 };
-use duovault_domain::cto_policy::TICKET_MAX_RANGE_BYTES;
+use duovault_domain::cto_policy::{
+    CLOCK_SKEW_TOLERANCE_SECS, MAX_SESSION_SECS, TICKET_MAX_RANGE_BYTES,
+};
 use duovault_domain::ids::{
     AccountId, DeviceId, ItemId, LeaseId, OwnerApprovalId, SessionId, SpaceId, TicketId,
     TicketOperationId,
@@ -45,31 +47,32 @@ use crate::pop::{CanonicalPop, FakeExactPopVerifier, PopVerifier};
 /// thật của lần chạy).
 pub const T0_SECS: i64 = 1_700_000_000;
 
-/// Đầu vào giả lập cho tham số **chưa chốt** — không phải hằng số chính
-/// sách. Hằng số đã chốt (TTL lease/vé, trần outstanding/range/byte hậu
-/// thu hồi) harness lấy thẳng từ `cto_policy` qua
-/// `LeasePolicy::cto_with` / `AccessTicketPolicy::cto`.
+/// Đầu vào giả lập cho tham số kịch bản. Hằng số đã chốt (TTL
+/// lease/vé, trần outstanding/range/byte hậu thu hồi, phiên tối
+/// đa 3.600 giây và dung sai đồng hồ ±120 giây từ bổ sung CTO
+/// đóng F2) nằm ở `cto_policy`; harness nhận hai giá trị dưới
+/// làm đầu vào tường minh để ca biên xét được giá trị ngắn hơn
+/// trần, giá trị mặc định trùng hằng CTO.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScenarioInputs {
-    /// Thời lượng phiên tối đa truyền cho `LeasePolicy::cto_with`.
-    /// Chưa chốt trong O8; giá trị kịch bản chỉ cần đủ dài để không cắt
-    /// timeline đang đo (trừ ca xét riêng hạn tuyệt đối).
+    /// Thời lượng phiên tối đa truyền cho `LeasePolicy::cto_with`,
+    /// không vượt trần CTO `MAX_SESSION_SECS`; ca xét riêng hạn
+    /// tuyệt đối dùng giá trị ngắn hơn trần.
     pub max_session_secs: i64,
-    /// Dung sai lệch đồng hồ máy (giây) theo quyết định CTO O8 (±2
-    /// phút, chỉ hiển thị/cảnh báo). Chưa có hằng số trong
-    /// `cto_policy.rs` — phát hiện ghi trong báo cáo spike.
+    /// Dung sai lệch đồng hồ máy (giây), trùng hằng CTO
+    /// `CLOCK_SKEW_TOLERANCE_SECS` (±2 phút, chỉ hiển thị/cảnh
+    /// báo).
     pub clock_tolerance_secs: i64,
 }
 
 impl ScenarioInputs {
-    /// Đầu vào mặc định của harness: phiên tối đa 1 giờ giả lập, dung
-    /// sai ±2 phút theo CTO O8. Cả hai là đầu vào kịch bản, không phải
-    /// chính sách harness tự chốt.
+    /// Đầu vào mặc định của harness: phiên tối đa 3.600 giây và
+    /// dung sai ±120 giây, trùng hằng CTO trong `cto_policy`.
     #[must_use]
     pub const fn simulated() -> Self {
         Self {
-            max_session_secs: 3_600,
-            clock_tolerance_secs: 120,
+            max_session_secs: MAX_SESSION_SECS,
+            clock_tolerance_secs: CLOCK_SKEW_TOLERANCE_SECS,
         }
     }
 }

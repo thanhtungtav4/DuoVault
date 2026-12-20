@@ -592,8 +592,10 @@ fn hunt_max_session_absolute_deadline_caps_renewal_chain() {
         world.at(LEASE_TTL_SECS),
         "hạn lease bị cắt bởi hạn tuyệt đối, không đủ TTL mới"
     );
-    // Nới chính sách phiên tối đa lúc làm mới không kéo dài hạn tuyệt đối.
-    world.inputs.max_session_secs = 7_200;
+    // Nới chính sách phiên tối đa lúc làm mới (tới trần CTO
+    // 3.600 giây; nới hơn trần bị LeasePolicy từ chối) không kéo
+    // dài hạn tuyệt đối đã chốt lúc cấp.
+    world.inputs.max_session_secs = 3_600;
     world.advance_to_offset(LEASE_TTL_SECS - 1);
     world.renew_lease().expect("làm mới sát hạn tuyệt đối");
     assert_eq!(world.lease().expires_at(), world.at(LEASE_TTL_SECS));

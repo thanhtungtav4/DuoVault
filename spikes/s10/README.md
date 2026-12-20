@@ -14,10 +14,11 @@ Crate `duovault-spike-s10` là harness **giả lập xác định** cho spike S1
   range ≤ 64 MiB, outstanding ≤ 4/thiết bị/space và ≤ 20/tài khoản,
   cấp ≤ 60 vé/phút/tài khoản, byte hậu-thu-hồi ≤ 256
   MiB/thiết bị/space và ≤ 20 × 64 MiB/tài khoản).
-- Hai tham số chưa chốt là đầu vào giả lập tường minh
-  (`ScenarioInputs`): thời lượng phiên tối đa (phần còn lại của O8) và
-  dung sai đồng hồ máy ±2 phút theo quyết định CTO O8 (chưa có hằng số
-  trong `cto_policy.rs` — phát hiện ghi trong báo cáo).
+- Hai tham số kịch bản là đầu vào tường minh (`ScenarioInputs`), mặc
+  định trùng hằng CTO bổ sung 20/12/2026 đóng residual F2 trong
+  `cto_policy.rs`: thời lượng phiên tối đa 3.600 giây
+  (`MAX_SESSION_SECS`) và dung sai đồng hồ máy ±120 giây
+  (`CLOCK_SKEW_TOLERANCE_SECS`, chỉ hiển thị/cảnh báo).
 - Proof-of-possession chỉ là trait + fake khớp exact từng trường
   canonical; không chọn thuật toán ký vé/PoP, không khóa crypto G2.
 - Không staging VPS, thiết bị thật, mạng thật, provider hay Docker.

@@ -12,6 +12,16 @@
 > luận O8/B-S2, **không** tick gate nào, và spike cũng **chưa bị
 > loại**: chưa có bằng chứng chạm tiêu chí loại ở mức logic thuần.
 > Kết luận duy nhất ở mục Kết luận.
+>
+> **Bổ sung 20/12/2026:** residual F1–F10 dưới đây đã được CTO
+> quyết và xử lý ở **tầng gọi thuần** (`backend/app/src/
+> caller_guard.rs` + hằng số `cto_policy.rs`, quyết định ở
+> `cto-decisions-2026-12-20.md` mục 14 bổ sung), trừ F5 là số
+> đo thật còn thiếu. Xử lý tầng gọi thuần **không** đổi trạng
+> thái spike: vẫn chưa staging VPS/thiết bị/mạng thật, chưa
+> nối router/proxy/broker/DB, không tick gate, không khóa
+> crypto. Trạng thái từng residual ở mục "Trạng thái xử lý
+> residual ở tầng gọi thuần" sau danh sách phát hiện.
 
 - **Issue:** chưa được cấp (không bịa số issue; Lead/CTO cấp khi duyệt
   việc tiếp theo).
@@ -356,11 +366,27 @@ trái phép ở tầng domain:
   chunk — guard không còn tham gia sau permit cuối. Tuyên bố
   slow-stream ở staging phải đo byte giao thật, không chỉ permit.
 
+### Trạng thái xử lý residual ở tầng gọi thuần (bổ sung 20/12/2026)
+
+CTO đã quyết các residual trên và logic thuần tầng gọi đã thực thi trong `backend/app/src/caller_guard.rs` (test biên/âm dữ liệu giả trong cùng module), hằng số ở `backend/domain/src/cto_policy.rs`. Module **chưa nối** router/proxy/broker/DB nên đây là bằng chứng logic thuần, không phải kiểm chứng tầng gọi thật hay staging:
+
+- **F1/F6 — đã xử lý tầng gọi thuần:** thoát/mất hiện diện Cùng online sinh kế hoạch đánh dấu thu hồi phạm vi `Member` trên đúng space (domain chưa có phạm vi riêng cho Cùng online; `Member` là hẹp nhất đúng ngữ nghĩa ân hạn — `Device` chặn vĩnh viễn theo thiết bị trên mọi space, `Account`/`SpaceLocked` cắt ngay trái ân hạn). Vé đọc cũ chỉ ân hạn trong trần đặt chỗ byte H1, vé phá hủy cũ bị chặn, cấp vé mới bị chặn; mở lại cấp vé đòi bump `epoch`/`membership_version` qua fence của dấu khi vào lại, phạm vi riêng cho Cùng online là residual ADR G1. Trạng thái phiên cấp vé suy từ lease hiện hành + `authorize_lease_request` mỗi lần cấp, không cache `Active`. Mất hiện diện chỉ phát hiện tại/sau `expires_at` (domain trả `Expired` trước khi xét hiện diện) đi đường recovery hẹp: vẫn sinh kế hoạch dấu `Member` ghi đặt chỗ H1 chỉ khi ảnh chụp hiện diện tường minh `NotSatisfied`/`Unknown`, lease Cùng online đã `Expired`, đúng chủ thể/fence; hết hạn tự nhiên (`NotRequired`/bằng chứng hợp lệ kể cả cũ ngoài cửa sổ) không ghi dấu, và `plan_co_online_exit` không bằng chứng vẫn từ chối `Expired` (recovery tường minh là `plan_expired_co_online_exit`).
+- **F2 — đã xử lý:** `CLOCK_SKEW_TOLERANCE_SECS = 120` (chỉ hiển thị/cảnh báo) và `MAX_SESSION_SECS = 3600` (trần cứng `LeasePolicy::new`, `LeasePolicy::cto()` dùng hằng, `cto_with` giữ cho phiên ngắn hơn) trong `cto_policy.rs`. Đầu vào giả lập của harness trùng các số này.
+- **F3/F7 — đã xử lý tầng gọi thuần:** server tự suy mục đích từ vị trí khoảng byte, nhãn máy khách không có tác dụng — `Interactive` chỉ đoạn hiện tại của đối tượng đang xem, `Prefetch` chỉ đoạn kế tiếp liền sau, đối tượng khác/đoạn xa/tràn biên đoạn bị từ chối bất kể nhãn.
+- **F4/F8 — đã xử lý tầng gọi thuần:** sổ kỳ vọng challenge + body digest theo tài khoản, một lần dùng, khớp exact mọi trục, cửa sổ ≤ TTL vé 90 giây, trình sai/hết hạn cũng cháy mục. Không mint khẳng định crypto; cơ chế PoP/ký vé thật vẫn chờ ADR G1/G2 và sổ thật phải nhất quán mạnh theo audience/instance.
+- **F5 — chưa xử lý, là số đo thật còn thiếu:** độ trễ lan truyền thu hồi (DB, fanout, proxy abort, replica) chưa đo; không bịa số thay thế. Đo ở staging trước khi kết luận O8/B-S2.
+- **F9 — đã xử lý tầng gọi thuần:** trần cửa sổ bằng chứng đồng hiện diện ≤60 giây, phê duyệt chủ ≤300 giây, kiểm trước khi xét lease; hạn lease Cùng online bị cắt bởi `valid_until` nên làm mới đòi bằng chứng mới.
+- **F10 — đã xử lý tầng gọi thuần một phần:** permit chunk trần 1 MiB, co theo ngân sách deadline theo tốc độ tối thiểu tầng gọi khai, xét lại deadline mỗi chunk, tại/sau deadline 0 byte. Byte giao thật qua socket sau deadline vẫn là residual tầng gọi cắt socket + đo staging.
+
 ## Kết luận
 
 **Chưa đạt — mới logic thuần/giả lập; chưa staging VPS, thiết bị,
 mạng thật; chưa kết luận O8/B-S2.**
 
+- Residual F1–F10 đã có quyết định CTO và logic thuần tầng gọi
+  (trừ F5 là số đo thật còn thiếu, F10 còn phần byte socket
+  thật), nhưng chưa nối tầng gọi thật và chưa staging nên
+  không đổi kết luận chưa đạt ở trên.
 - Ở mức logic thuần/giả lập, năm nhóm ca đều cho kết quả đúng kỳ
   vọng của chính sách đã chốt (trần 90 giây/256 MiB/5 phút, giờ
   server quyết định hạn, ca âm bị từ chối, slow-stream cắt tại
@@ -377,10 +403,11 @@ mạng thật; chưa kết luận O8/B-S2.**
 ## Việc tiếp theo
 
 1. CTO quyết sai lệch quy trình nhánh spike (harness trên `main` như
-   tiền lệ S11: giữ, chuyển nhánh `spike/…`, hay hoàn tác) và quyết
-   F1 (đánh dấu thu hồi khi thoát Cùng online hay ân hạn vé đã cấp).
-2. Đưa dung sai đồng hồ ±2 phút vào nguồn hằng số chính sách duy
-   nhất và chốt thời lượng phiên tối đa khi chốt O8 (F2).
+   tiền lệ S11: giữ, chuyển nhánh `spike/…`, hay hoàn tác). F1 đã
+   quyết: đánh dấu thu hồi `Member` khi thoát Cùng online (mục
+   trạng thái residual ở trên).
+2. Dung sai đồng hồ ±120 giây và phiên tối đa 3.600 giây đã vào
+   `cto_policy.rs` (F2); chốt O8 vẫn chờ S10 đầy đủ ở G1.
 3. Chạy S10 đầy đủ trên staging VPS + thiết bị thật + mạng thật
    (gồm độ trễ lan truyền thu hồi, đồng hồ máy thật lệch, slow-stream
    qua proxy thật đo byte giao thật theo F10, prefetch guard ở tầng

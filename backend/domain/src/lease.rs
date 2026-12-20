@@ -13,17 +13,20 @@
 //! kể cả khi lần làm mới đến quá sớm hay mang định danh trùng (xem
 //! [`Lease::renew`]).
 //!
-//! Thời lượng lease và mốc làm mới trước hạn đã chốt ở
-//! [`crate::cto_policy::LEASE_TTL_SECS`] /
-//! [`crate::cto_policy::LEASE_RENEW_BEFORE_EXPIRY_SECS`]
-//! (CTO-BS2-01, constructor [`LeasePolicy::cto_with`]); thời lượng
-//! phiên tối đa và dung sai lệch đồng hồ (phần còn lại của O8) chưa
-//! chốt, không hằng số/`Default` cho chúng — tầng gọi truyền
-//! `max_session_secs` tường minh trong [`LeasePolicy`].
-//! [`LeasePolicy::new`] thực thi trần TTL CTO
-//! ([`crate::cto_policy::LEASE_TTL_SECS`], lỗi
-//! `TtlExceedsCtoCap`) cộng nhất quán nội tại; renew vẫn phải nhỏ
-//! hơn TTL. Hằng số duy
+//! Thời lượng lease, mốc làm mới trước hạn, thời lượng phiên tối
+//! đa và dung sai lệch đồng hồ đã chốt ở [`crate::cto_policy`]
+//! ([`crate::cto_policy::LEASE_TTL_SECS`],
+//! [`crate::cto_policy::LEASE_RENEW_BEFORE_EXPIRY_SECS`],
+//! [`crate::cto_policy::MAX_SESSION_SECS`],
+//! [`crate::cto_policy::CLOCK_SKEW_TOLERANCE_SECS`]; CTO-BS2-01
+//! bổ sung 20/12/2026 đóng residual F2 của spike S10 ở mức hằng
+//! số, constructor [`LeasePolicy::cto`], phiên ngắn hơn trần qua
+//! [`LeasePolicy::cto_with`]). Dung sai đồng hồ chỉ để hiển
+//! thị/cảnh báo phía client, hạn luôn theo giờ server.
+//! [`LeasePolicy::new`] thực thi trần TTL CTO (lỗi
+//! `TtlExceedsCtoCap`) và trần phiên CTO (lỗi
+//! `MaxSessionExceedsCtoCap`) cộng nhất quán nội tại; renew vẫn
+//! phải nhỏ hơn TTL. Hằng số duy
 //! nhất trong module này là ân hạn 30 giây sau mất kết nối của FR-09
 //! ([`CONTINUATION_GRACE_SECS`]), đã chốt trong spec.
 //!
@@ -189,13 +192,12 @@ impl PolicyVersion {
 
 /// Chính sách thời lượng lease do tầng gọi truyền tường minh.
 ///
-/// Thời lượng lease và mốc làm mới đã chốt ở
-/// [`crate::cto_policy::LEASE_TTL_SECS`] /
-/// [`crate::cto_policy::LEASE_RENEW_BEFORE_EXPIRY_SECS`]
-/// (CTO-BS2-01, constructor [`LeasePolicy::cto_with`]); thời lượng
-/// phiên tối đa chưa chốt nên tầng gọi truyền tường minh. **Không có
-/// mặc định** (`Default`): mọi lease đều nhận chính sách từ tầng gọi;
-/// [`LeasePolicy::new`] chặn TTL vượt trần CTO.
+/// Thời lượng lease, mốc làm mới và phiên tối đa đã chốt ở
+/// [`crate::cto_policy`] (CTO-BS2-01, constructor
+/// [`LeasePolicy::cto`]; [`LeasePolicy::cto_with`] cho phiên ngắn
+/// hơn trần). **Không có mặc định** (`Default`): mọi lease đều
+/// nhận chính sách từ tầng gọi; [`LeasePolicy::new`] chặn TTL và
+/// phiên tối đa vượt trần CTO.
 ///
 /// ```compile_fail
 /// use duovault_domain::lease::LeasePolicy;
@@ -235,16 +237,21 @@ pub enum LeasePolicyError {
     /// dấu hiệu cấu hình sai chứ không phải lựa chọn O8 hợp lệ.
     #[error("lease max session must be at least ttl")]
     MaxSessionLessThanTtl,
+    /// Thời lượng phiên tối đa vượt trần CTO-BS2-01
+    /// [`crate::cto_policy::MAX_SESSION_SECS`].
+    #[error("lease max session exceeds CTO cap")]
+    MaxSessionExceedsCtoCap,
 }
 
 impl LeasePolicy {
     /// Dựng chính sách: `ttl_secs > 0`,
     /// `0 <= renew_before_expiry_secs < ttl_secs` và
-    /// `max_session_secs >= ttl_secs` (do đó cũng dương), và TTL không
+    /// `max_session_secs >= ttl_secs` (do đó cũng dương), TTL không
     /// vượt trần CTO [`crate::cto_policy::LEASE_TTL_SECS`]
-    /// ([`LeasePolicyError::TtlExceedsCtoCap`]); con số TTL/làm mới đã
-    /// chốt ở [`crate::cto_policy`] (CTO-BS2-01), thời lượng phiên
-    /// tối đa vẫn thuộc tầng cấu hình.
+    /// ([`LeasePolicyError::TtlExceedsCtoCap`]) và phiên tối đa
+    /// không vượt trần CTO [`crate::cto_policy::MAX_SESSION_SECS`]
+    /// ([`LeasePolicyError::MaxSessionExceedsCtoCap`]); mọi con số
+    /// đã chốt ở [`crate::cto_policy`] (CTO-BS2-01).
     ///
     /// # Errors
     ///
@@ -271,6 +278,9 @@ impl LeasePolicy {
         }
         if max_session_secs < ttl_secs {
             return Err(LeasePolicyError::MaxSessionLessThanTtl);
+        }
+        if max_session_secs > crate::cto_policy::MAX_SESSION_SECS {
+            return Err(LeasePolicyError::MaxSessionExceedsCtoCap);
         }
         Ok(Self {
             ttl_secs,
@@ -1202,7 +1212,11 @@ impl LeaseRecord {
 /// `epoch`/`policy_version` là hàng rào **hiện tại** của space: bản ghi
 /// mang hàng rào lớn hơn (từ tương lai/rollback phía space) bị từ chối,
 /// hàng rào nhỏ hơn được chấp nhận để lần làm mới sớm xử lý thay đổi cấu
-/// hình.
+/// hình. `absolute_deadline` là hạn tuyệt đối của phiên chốt lúc
+/// cấp lease đầu tiên, suy độc lập từ hàng phiên: bản ghi lease đã
+/// làm mới sửa hạn này (span tính từ `issued_at` mới vẫn vừa
+/// `max_session_secs`) bị từ chối, phiên không kéo quá trần phiên
+/// tối đa qua rehydrate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ExpectedLeaseBinding {
     pub session_id: SessionId,
@@ -1211,6 +1225,7 @@ pub struct ExpectedLeaseBinding {
     pub device_id: DeviceId,
     pub epoch: Epoch,
     pub policy_version: PolicyVersion,
+    pub absolute_deadline: UnixSeconds,
 }
 
 /// Lỗi dựng lại lease từ bản ghi lưu trữ. Trả ra ngoài qua
@@ -1948,8 +1963,10 @@ impl Lease {
     ///   `expires_at > issued_at`, thời lượng `expires_at - issued_at`
     ///   không vượt `policy.ttl_secs`, `renew_after` đúng công thức
     ///   `max(issued_at, expires_at - renew_before)` của chính sách;
-    /// - hạn tuyệt đối không sớm hơn `expires_at` và không xa `issued_at`
-    ///   quá `policy.max_session_secs`;
+    /// - hạn tuyệt đối khớp chính xác kỳ vọng độc lập từ hàng phiên
+    ///   ([`ExpectedLeaseBinding::absolute_deadline`]), không sớm hơn
+    ///   `expires_at` và không xa `issued_at` quá
+    ///   `policy.max_session_secs`;
     /// - hiện diện khớp chính xác chế độ và gắn đúng chủ thể/phiên/space/
     ///   thiết bị của bản ghi, phía kia/người phê duyệt khác người xem,
     ///   bằng chứng quan sát không sau `issued_at` và còn hiệu lực qua
@@ -1985,6 +2002,7 @@ impl Lease {
             || record.device_id != expected.device_id
             || record.epoch > expected.epoch
             || record.policy_version > expected.policy_version
+            || record.absolute_deadline != expected.absolute_deadline
         {
             return Err(invalid);
         }
@@ -2365,6 +2383,8 @@ mod tests {
             device_id: device_id(),
             epoch: Epoch::INITIAL,
             policy_version: PolicyVersion::new(1),
+            // policy() phiên tối đa 1800 giây cấp tại T0.
+            absolute_deadline: at(1800),
         }
     }
 
@@ -4581,6 +4601,51 @@ mod tests {
         );
     }
 
+    /// QA S10: `absolute_deadline` kỳ vọng/bản ghi lệch ±1 giây
+    /// đều bị từ chối, khớp exact mới rehydrate được.
+    #[test]
+    fn qa_rehydrate_absolute_deadline_plus_minus_one_second() {
+        let lease = issue_ok(snapshot());
+        assert_eq!(lease.absolute_deadline(), at(1800));
+        assert!(Lease::rehydrate(lease.to_record(), &expected_binding(), policy(), T0).is_ok());
+        for delta in [-1_i64, 1] {
+            let mut expected = expected_binding();
+            expected.absolute_deadline = at(1800 + delta);
+            assert_eq!(
+                Lease::rehydrate(lease.to_record(), &expected, policy(), T0),
+                Err(LeaseRehydrateError::InvalidRecord),
+                "expected delta {delta}"
+            );
+            let mut record = lease.to_record();
+            record.absolute_deadline = at(1800 + delta);
+            assert_eq!(
+                Lease::rehydrate(record, &expected_binding(), policy(), T0),
+                Err(LeaseRehydrateError::InvalidRecord),
+                "record delta {delta}"
+            );
+        }
+    }
+
+    #[test]
+    fn security_poc_rehydrate_renewed_absolute_deadline_tampered() {
+        // PoC Security S10: lease đã làm mới tại at(240), hạn tuyệt
+        // đối thật at(1800). Sửa bản ghi thành at(240 + 1800) vẫn
+        // thỏa span tính từ issued_at của lease hiện tại, nhưng kéo
+        // phiên quá max_session tính từ đầu phiên: rehydrate phải
+        // đối chiếu hạn tuyệt đối kỳ vọng độc lập từ hàng phiên.
+        let mut lease = issue_ok(snapshot());
+        let renewed = lease
+            .renew(lease_id(2), snapshot(), policy(), at(240))
+            .unwrap();
+        assert_eq!(renewed.absolute_deadline(), at(1800));
+        let mut record = renewed.to_record();
+        record.absolute_deadline = at(240 + 1800);
+        assert_eq!(
+            Lease::rehydrate(record, &expected_binding(), policy(), at(240)),
+            Err(LeaseRehydrateError::InvalidRecord)
+        );
+    }
+
     #[test]
     fn security_poc_mode_downgrade_without_fence_change() {
         // Chế độ Cùng online hạ xuống Tự do trong khi epoch/policy_version
@@ -5723,7 +5788,7 @@ mod tests {
         // tuyệt đối 500 trước ttl 250 + 300).
         let mut lease =
             issue_with(snapshot(), LeasePolicy::new(300, 299, 500).unwrap(), T0).unwrap();
-        let loose = LeasePolicy::new(300, 60, 10_000).unwrap();
+        let loose = LeasePolicy::new(300, 60, 3_600).unwrap();
         let renewed = lease
             .renew(lease_id(2), snapshot(), loose, at(250))
             .unwrap();
@@ -5863,8 +5928,10 @@ mod tests {
         // Biên đúng bằng: duration == ttl, span == max, absolute == expires.
         let tight = LeasePolicy::new(300, 60, 300).unwrap();
         let lease = issue_with(snapshot(), tight, T0).unwrap();
+        let mut expected = expected_binding();
+        expected.absolute_deadline = at(300);
         assert_eq!(
-            Lease::rehydrate(lease.to_record(), &expected_binding(), tight, T0).unwrap(),
+            Lease::rehydrate(lease.to_record(), &expected, tight, T0).unwrap(),
             lease
         );
         // renew_after bị kéo về issued khi hạn bị chặn ngắn: đúng công

@@ -63,11 +63,12 @@
 //!   dưới). Cấm đưa
 //!   `Display`/`Debug` của lỗi/lease/bản ghi/ảnh chụp/bằng chứng ra API
 //!   hay log (đã che), chỉ trả `public_code` generic; lease/bản ghi không
-//!   chứa khóa, token hay dữ liệu người dùng. Thời lượng lease/làm mới
-//!   đã chốt ở [`cto_policy`] (CTO-BS2-01); phiên tối đa/dung sai đồng
-//!   hồ (phần còn lại của O8) chưa chốt nên tầng gọi truyền, không
-//!   `Default`; hằng CTO không tự thực thi trần, tầng cấu hình chặn
-//!   cấu hình vượt số CTO.
+//!   chứa khóa, token hay dữ liệu người dùng. Thời lượng
+//!   lease/làm mới/phiên tối đa/dung sai đồng hồ đã chốt ở
+//!   [`cto_policy`] (CTO-BS2-01, constructor
+//!   [`lease::LeasePolicy::cto`]), không `Default`; trần TTL/phiên
+//!   thực thi trong [`lease::LeasePolicy::new`], dung sai đồng hồ
+//!   chỉ để hiển thị/cảnh báo.
 //! - **Vé truy cập một lần qua proxy/broker**
 //!   ([`access_ticket::AccountAccessTickets`], CTO-BS2-01):
 //!   aggregate cấp tài khoản, genesis lười duy nhất mỗi tài

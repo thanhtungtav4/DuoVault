@@ -5,16 +5,15 @@
 //! [`duovault_domain::lease`], [`duovault_domain::access_ticket`] và
 //! [`duovault_proxy::transfer_guard`]. Mọi hằng số chính sách đã chốt lấy
 //! từ [`duovault_domain::cto_policy`] (CTO-BS2-01); harness không tự đặt
-//! hằng số chính sách nào. Hai tham số chưa chốt được truyền tường minh
-//! qua [`ScenarioInputs`] và ghi rõ là đầu vào giả lập:
+//! hằng số chính sách nào. Hai tham số kịch bản được truyền tường minh
+//! qua [`ScenarioInputs`]; giá trị mặc định trùng hằng CTO bổ sung
+//! 20/12/2026 đóng residual F2 trong `cto_policy.rs`:
 //!
-//! - `max_session_secs`: thời lượng phiên tối đa chưa chốt (phần còn lại
-//!   của O8; `LeasePolicy::cto_with` cố ý bắt tầng gọi truyền).
-//! - `clock_tolerance_secs`: dung sai đồng hồ máy ±2 phút theo quyết định
-//!   CTO mục O8 (chỉ hiển thị/cảnh báo) — **chưa có hằng số tương ứng
-//!   trong `cto_policy.rs`** tại thời điểm viết harness; đây là phát hiện
-//!   ghi trong báo cáo `docs/spikes/s10-lease-clock.md`, không phải hằng
-//!   số harness tự chốt.
+//! - `max_session_secs`: thời lượng phiên tối đa, mặc định trùng
+//!   `MAX_SESSION_SECS` (3.600 giây, trần cứng `LeasePolicy::new`);
+//!   ca biên truyền giá trị ngắn hơn trần qua `LeasePolicy::cto_with`.
+//! - `clock_tolerance_secs`: dung sai đồng hồ máy ±2 phút, mặc định
+//!   trùng `CLOCK_SKEW_TOLERANCE_SECS` (chỉ hiển thị/cảnh báo).
 //!
 //! Giới hạn (không tuyên bố gì ngoài phạm vi này): đồng hồ giả, dữ liệu
 //! giả, không mạng, không staging VPS, không thiết bị thật, không

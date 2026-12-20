@@ -21,7 +21,8 @@
 //! - **Đã thực thi trong domain:** `validate()` của từng policy
 //!   chặn trần/sàn CTO đã chốt (reauth/OTP/email-wait, trần hai
 //!   operation ledger + làn khẩn cấp 5% theo kind đóng, audit,
-//!   lease TTL, upload TTL, notification 7 trục (gồm jitter
+//!   lease TTL + phiên tối đa [`MAX_SESSION_SECS`], upload TTL,
+//!   notification 7 trục (gồm jitter
 //!   ±[`NOTIFICATION_JITTER_PERCENT`]% backoff từng lần thử),
 //!   transfer pairing/relay/retention, backup min/max/pin,
 //!   closure grant, directive entries) — điểm chặn phủ
@@ -65,6 +66,16 @@
 //!   xác minh; định dạng/ký vé + thuật toán PoP/khóa thiết bị
 //!   (Ed25519/PASETO/P-256 ứng viên) chờ ADR G1/G2, proxy/kho
 //!   mạnh/DB là residual tầng gọi.
+//! - **Đã thực thi ở logic thuần tầng gọi** (`caller_guard`
+//!   của `backend/app`, residual spike S10 F1/F3/F4/F6–F10,
+//!   chưa nối router/proxy/broker/DB): dung sai đồng hồ
+//!   [`CLOCK_SKEW_TOLERANCE_SECS`] (chỉ hiển thị/cảnh báo),
+//!   trần cửa sổ bằng chứng hiện diện
+//!   [`CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS`] /
+//!   [`OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS`], trần permit
+//!   chunk [`TRANSFER_CHUNK_PERMIT_MAX_BYTES`]. Độ trễ lan
+//!   truyền thu hồi thật (F5) và byte giao qua socket thật
+//!   (F10) vẫn là số đo staging còn thiếu.
 //! - **Chưa có cơ chế:** checkpoint, compaction, archival, hạn
 //!   mức phụ theo actor/loại sự kiện, trần byte mỗi bản ghi,
 //!   tombstone HMAC.
@@ -400,6 +411,41 @@ pub const LEASE_TTL_SECS: i64 = 300;
 /// Mốc làm mới lease trước hạn: 150 giây (CTO-BS2-01; khớp
 /// `LeasePolicy` `renew_before_expiry_secs: i64`).
 pub const LEASE_RENEW_BEFORE_EXPIRY_SECS: i64 = 150;
+/// Dung sai lệch đồng hồ máy: ±120 giây (CTO-BS2-01 bổ sung
+/// 20/12/2026, residual F2 của spike S10). Chỉ để hiển thị/cảnh
+/// báo phía client: hạn lease/vé luôn theo giờ server, lệch
+/// trong dung sai không khóa nhầm và không kéo dài hạn, lệch
+/// ngoài dung sai gắn cờ cảnh báo chứ không tự đổi hạn.
+pub const CLOCK_SKEW_TOLERANCE_SECS: i64 = 120;
+/// Thời lượng phiên xem tối đa: 3.600 giây (CTO-BS2-01 bổ sung
+/// 20/12/2026, residual F2 của spike S10; khớp `LeasePolicy`
+/// `max_session_secs: i64`). Trần cứng trong
+/// [`crate::lease::LeasePolicy::new`]: chính sách nới hơn bị từ
+/// chối, [`LeasePolicy::cto_with`] chỉ chọn giá trị ngắn hơn
+/// hoặc bằng trần này.
+pub const MAX_SESSION_SECS: i64 = 3_600;
+/// Trần cửa sổ bằng chứng đồng hiện diện Cùng online
+/// (`valid_until - observed_at`): 60 giây (CTO-BS2-01 bổ sung
+/// 20/12/2026, residual F9 của spike S10). Bằng chứng phải là
+/// heartbeat tươi; cửa sổ dài hơn bị tầng gọi từ chối trước khi
+/// xét lease. Hệ quả có chủ đích: hạn lease Cùng online bị cắt
+/// bởi `valid_until` nên thực tế không quá cửa sổ này kể từ
+/// quan sát, làm mới đòi bằng chứng mới.
+pub const CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS: i64 = 60;
+/// Trần cửa sổ bằng chứng phê duyệt của chủ
+/// (`valid_until - observed_at`): 300 giây (CTO-BS2-01 bổ sung
+/// 20/12/2026, residual F9 của spike S10). Hằng riêng, không
+/// alias [`LEASE_TTL_SECS`]: trùng số hôm nay nhưng là quyết
+/// định độc lập. Phê duyệt hết cửa sổ thì phiên Cùng online
+/// cần phê duyệt mới, không kéo dài phê duyệt cũ.
+pub const OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS: i64 = 300;
+/// Trần byte mỗi permit chunk truyền qua proxy: 1 MiB
+/// (CTO-BS2-01 bổ sung 20/12/2026, residual F10 của spike
+/// S10). Permit là thời điểm cấp phép, không phải giao byte:
+/// tầng gọi phải xét lại deadline vé trước mỗi chunk và cắt
+/// socket tại deadline; byte giao thật qua socket sau deadline
+/// là residual đo ở staging.
+pub const TRANSFER_CHUNK_PERMIT_MAX_BYTES: u64 = BYTES_PER_MIB;
 /// TTL vé: 90 giây (CTO-BS2-01; khớp
 /// `AccessTicketPolicy` `ttl_secs: i64`, trần trên trong
 /// `validate` + rehydrate của [`crate::access_ticket`]). Thuật
@@ -656,17 +702,35 @@ impl AccessTicketPolicy {
 }
 
 // --- Constructor tầng B: phần đã chốt + tham số chưa chốt ---
+// Lease nay tầng A (`cto()` đủ trường đã chốt) nhưng giữ
+// `cto_with` cho phiên ngắn hơn trần, nên nằm ở đầu mục này.
 
 impl LeasePolicy {
-    /// Chính sách CTO-BS2-01: TTL [`LEASE_TTL_SECS`], làm mới
-    /// trước hạn [`LEASE_RENEW_BEFORE_EXPIRY_SECS`]; thời lượng
-    /// phiên tối đa chưa chốt nên tầng gọi truyền
-    /// `max_session_secs`.
+    /// Chính sách CTO-BS2-01 tầng A, mọi trường đã chốt: TTL
+    /// [`LEASE_TTL_SECS`], làm mới trước hạn
+    /// [`LEASE_RENEW_BEFORE_EXPIRY_SECS`], phiên tối đa
+    /// [`MAX_SESSION_SECS`].
+    ///
+    /// # Errors
+    ///
+    /// [`LeasePolicyError`] từ [`LeasePolicy::new`] — không
+    /// phát sinh với các hằng CTO hiện hành, nhưng giữ `Result`
+    /// để constructor không panic và tự fail-closed nếu một
+    /// hằng bị sửa lệch quan hệ trần.
+    pub fn cto() -> Result<Self, LeasePolicyError> {
+        Self::cto_with(MAX_SESSION_SECS)
+    }
+
+    /// Chính sách CTO-BS2-01 với phiên tối đa ngắn hơn trần:
+    /// TTL [`LEASE_TTL_SECS`], làm mới trước hạn
+    /// [`LEASE_RENEW_BEFORE_EXPIRY_SECS`], tầng gọi truyền
+    /// `max_session_secs` không vượt [`MAX_SESSION_SECS`].
     ///
     /// # Errors
     ///
     /// [`LeasePolicyError`] từ [`LeasePolicy::new`] khi
-    /// `max_session_secs` không dương hoặc nhỏ hơn TTL lease.
+    /// `max_session_secs` không dương, nhỏ hơn TTL lease hoặc
+    /// vượt trần phiên CTO [`MAX_SESSION_SECS`].
     pub fn cto_with(max_session_secs: i64) -> Result<Self, LeasePolicyError> {
         Self::new(
             LEASE_TTL_SECS,
@@ -856,6 +920,15 @@ mod tests {
     fn lease_ticket_constants_absolute_values_and_relations() {
         assert_eq!(LEASE_TTL_SECS, 300);
         assert_eq!(LEASE_RENEW_BEFORE_EXPIRY_SECS, 150);
+        // CTO bổ sung đóng F2/F9/F10 của spike S10: dung sai đồng
+        // hồ ±120 giây, phiên tối đa 3.600 giây, cửa sổ bằng
+        // chứng đồng hiện diện 60 giây, phê duyệt chủ 300 giây,
+        // permit chunk tối đa 1 MiB.
+        assert_eq!(CLOCK_SKEW_TOLERANCE_SECS, 120);
+        assert_eq!(MAX_SESSION_SECS, 3_600);
+        assert_eq!(CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS, 60);
+        assert_eq!(OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS, 300);
+        assert_eq!(TRANSFER_CHUNK_PERMIT_MAX_BYTES, 1_048_576);
         assert_eq!(LEASE_RENEW_BEFORE_EXPIRY_SECS * 2, LEASE_TTL_SECS);
         assert_eq!(TICKET_TTL_SECS, 90);
         assert_eq!(TICKET_MAX_RANGE_BYTES, 67_108_864);
@@ -944,12 +1017,17 @@ mod tests {
 
     #[test]
     fn tier_b_constructors_fill_cto_fields_and_keep_params() {
-        let lease = LeasePolicy::cto_with(3600).expect("max session >= ttl");
+        let lease = LeasePolicy::cto().expect("cto lease policy");
         assert_eq!(lease.ttl_secs(), 300);
         assert_eq!(lease.renew_before_expiry_secs(), 150);
-        assert_eq!(lease.max_session_secs(), 3600);
+        assert_eq!(lease.max_session_secs(), 3_600);
+        assert_eq!(LeasePolicy::cto_with(3_600).expect("at cap"), lease);
         assert!(LeasePolicy::cto_with(299).is_err());
         assert!(LeasePolicy::cto_with(300).is_ok());
+        assert_eq!(
+            LeasePolicy::cto_with(3_601),
+            Err(LeasePolicyError::MaxSessionExceedsCtoCap)
+        );
 
         let backup = VaultBackupPolicy::cto_with(6, 444).expect("snapshots within cap");
         assert_eq!(backup.max_assertion_window_seconds, 300);
@@ -1093,14 +1171,24 @@ mod tests {
     /// `Result`, cộng cực trị `i64::MAX`/`u32::MAX` phía vượt trần.
     #[test]
     fn cto_with_cap_boundaries_plus_minus_one_and_extremes() {
-        // Lease: trần dưới là TTL 300 (max_session >= ttl).
+        // Lease: trần dưới là TTL 300 (max_session >= ttl), trần
+        // trên là phiên tối đa CTO 3.600 giây.
         assert_eq!(
             LeasePolicy::cto_with(299),
             Err(LeasePolicyError::MaxSessionLessThanTtl)
         );
         assert!(LeasePolicy::cto_with(300).is_ok());
         assert!(LeasePolicy::cto_with(301).is_ok());
-        assert!(LeasePolicy::cto_with(i64::MAX).is_ok());
+        assert!(LeasePolicy::cto_with(3_599).is_ok());
+        assert!(LeasePolicy::cto_with(3_600).is_ok());
+        assert_eq!(
+            LeasePolicy::cto_with(3_601),
+            Err(LeasePolicyError::MaxSessionExceedsCtoCap)
+        );
+        assert_eq!(
+            LeasePolicy::cto_with(i64::MAX),
+            Err(LeasePolicyError::MaxSessionExceedsCtoCap)
+        );
         for non_positive in [0, -1, i64::MIN] {
             assert_eq!(
                 LeasePolicy::cto_with(non_positive),

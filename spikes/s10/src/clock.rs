@@ -91,8 +91,9 @@ impl ClockSkewAssessment {
     }
 }
 
-/// Phân loại lệch đồng hồ. `tolerance_secs` là đầu vào giả lập từ quyết
-/// định CTO O8 (±2 phút), chưa có hằng số trong `cto_policy.rs`.
+/// Phân loại lệch đồng hồ. `tolerance_secs` là đầu vào kịch bản, mặc
+/// định trùng hằng CTO `CLOCK_SKEW_TOLERANCE_SECS` (±2 phút) trong
+/// `cto_policy.rs`.
 ///
 /// # Panics
 ///
