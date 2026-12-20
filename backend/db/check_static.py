@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Static checks for the draft migrations 0001, 0002 and 0003.
+"""Static checks for the draft migrations 0001, 0002, 0003
+and 0004.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -12,8 +13,10 @@ below, including a whitelist of exactly two ALTER TABLE ADD
 CONSTRAINT composite foreign keys (leases and
 owner_approval_consumptions to account_devices); slice 0003
 (device-directive ledger) likewise carries its own inventories,
+hashes, markers and fixtures and alters nothing; slice 0004
+(account audit log) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing -- every other
-ALTER is rejected in all three files.
+ALTER is rejected in all four files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -66,6 +69,7 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 MIGRATION = MIGRATIONS_DIR / "0001_foundation.sql"
 MIGRATION_0002 = MIGRATIONS_DIR / "0002_device_registry.sql"
 MIGRATION_0003 = MIGRATIONS_DIR / "0003_device_directive.sql"
+MIGRATION_0004 = MIGRATIONS_DIR / "0004_account_audit_log.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -2845,6 +2849,632 @@ def mutation_fixtures_0003(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+EXPECTED_COLUMNS_0004 = {'account_audit_log_entries': [('account_id', 'uuid', True),
+                               ('sequence', 'bigint', True),
+                               ('source_kind', 'text', True),
+                               ('source_operation_id', 'uuid', True),
+                               ('kind', 'text', True),
+                               ('enrollment_method', 'text', False),
+                               ('was_primary', 'boolean', False),
+                               ('transfer_path', 'text', False),
+                               ('cancellation_channel', 'text', False),
+                               ('transfer_channel', 'text', False),
+                               ('failure_cause', 'text', False),
+                               ('actor_kind', 'text', True),
+                               ('actor_device_id', 'uuid', False),
+                               ('subject_kind', 'text', True),
+                               ('subject_id', 'uuid', False),
+                               ('occurred_at', 'timestamptz', True)],
+ 'account_audit_logs': [('account_id', 'uuid', True),
+                        ('phase', 'text', True),
+                        ('max_tracked_entries', 'bigint', True),
+                        ('retention_seconds', 'bigint', True),
+                        ('generation', 'bigint', True),
+                        ('first_sequence', 'bigint', True),
+                        ('last_sequence', 'bigint', True),
+                        ('purged_count', 'bigint', True),
+                        ('created_at', 'timestamptz', True),
+                        ('last_occurred_at', 'timestamptz', True),
+                        ('last_operation_kind', 'text', True),
+                        ('last_operation_id', 'uuid', True),
+                        ('last_operation_recorded_at',
+                         'timestamptz',
+                         True),
+                        ('last_operation_source_kind', 'text', False),
+                        ('last_operation_entry_kind', 'text', False),
+                        ('last_operation_enrollment_method',
+                         'text',
+                         False),
+                        ('last_operation_was_primary',
+                         'boolean',
+                         False),
+                        ('last_operation_transfer_path', 'text', False),
+                        ('last_operation_cancellation_channel',
+                         'text',
+                         False),
+                        ('last_operation_transfer_channel',
+                         'text',
+                         False),
+                        ('last_operation_failure_cause', 'text', False),
+                        ('last_operation_actor_kind', 'text', False),
+                        ('last_operation_actor_device_id',
+                         'uuid',
+                         False),
+                        ('last_operation_subject_kind', 'text', False),
+                        ('last_operation_subject_id', 'uuid', False),
+                        ('last_operation_sequence', 'bigint', False),
+                        ('last_operation_purged_count',
+                         'bigint',
+                         False),
+                        ('last_operation_through_sequence',
+                         'bigint',
+                         False)]}
+EXPECTED_CONSTRAINTS_0004 = {'account_audit_log_entries': ['pk_account_audit_log_entries',
+                               'uq_account_audit_log_entries_source_operation',
+                               'fk_account_audit_log_entries_log',
+                               'fk_account_audit_log_entries_actor_device',
+                               'ck_account_audit_log_entries_ids_not_nil',
+                               'ck_account_audit_log_entries_sequence',
+                               'ck_account_audit_log_entries_source_kind',
+                               'ck_account_audit_log_entries_kind',
+                               'ck_account_audit_log_entries_enrollment',
+                               'ck_account_audit_log_entries_transfer_path',
+                               'ck_account_audit_log_entries_cancellation',
+                               'ck_account_audit_log_entries_transfer_channel',
+                               'ck_account_audit_log_entries_failure_cause',
+                               'ck_account_audit_log_entries_actor_kind',
+                               'ck_account_audit_log_entries_subject_kind',
+                               'ck_account_audit_log_entries_sub_axes',
+                               'ck_account_audit_log_entries_subject_id',
+                               'ck_account_audit_log_entries_ids_distinct',
+                               'ck_account_audit_log_entries_genesis_sequence',
+                               'ck_account_audit_log_entries_axes_matrix'],
+ 'account_audit_logs': ['pk_account_audit_logs',
+                        'fk_account_audit_logs_account',
+                        'ck_account_audit_logs_ids_not_nil',
+                        'ck_account_audit_logs_phase',
+                        'ck_account_audit_logs_policy',
+                        'ck_account_audit_logs_generation',
+                        'ck_account_audit_logs_sequences',
+                        'ck_account_audit_logs_last_occurred',
+                        'ck_account_audit_logs_phase_emptiness',
+                        'ck_account_audit_logs_operation_kind',
+                        'ck_account_audit_logs_operation_ids_distinct',
+                        'ck_account_audit_logs_operation_source_kind',
+                        'ck_account_audit_logs_operation_entry_kind',
+                        'ck_account_audit_logs_operation_enrollment',
+                        'ck_account_audit_logs_operation_transfer_path',
+                        'ck_account_audit_logs_operation_cancellation',
+                        'ck_account_audit_logs_operation_transfer_channel',
+                        'ck_account_audit_logs_operation_failure_cause',
+                        'ck_account_audit_logs_operation_actor_kind',
+                        'ck_account_audit_logs_operation_subject_kind',
+                        'ck_account_audit_logs_operation_sub_axes',
+                        'ck_account_audit_logs_operation_matrix']}
+EXPECTED_TABLES_0004 = set(EXPECTED_COLUMNS_0004)
+EXPECTED_INDEXES_0004 = set(['ix_account_audit_log_entries_actor_device',
+ 'ix_account_audit_log_entries_subject_device',
+ 'uq_account_audit_log_entries_account_closed',
+ 'uq_account_audit_log_entries_deletion_finished'])
+EXPECTED_FUNCTIONS_0004 = ['guard_account_audit_logs',
+ 'guard_account_audit_log_entries',
+ 'validate_account_audit_log']
+EXPECTED_TRIGGERS_0004 = {'trg_account_audit_log_entries_guard': (False,
+                                         'BEFORE INSERT OR UPDATE OR '
+                                         'DELETE',
+                                         'account_audit_log_entries',
+                                         False,
+                                         'guard_account_audit_log_entries'),
+ 'trg_account_audit_log_entries_valid': (True,
+                                         'AFTER INSERT OR UPDATE OR '
+                                         'DELETE',
+                                         'account_audit_log_entries',
+                                         True,
+                                         'validate_account_audit_log'),
+ 'trg_account_audit_logs_guard': (False,
+                                  'BEFORE INSERT OR UPDATE OR DELETE',
+                                  'account_audit_logs',
+                                  False,
+                                  'guard_account_audit_logs'),
+ 'trg_account_audit_logs_valid': (True,
+                                  'AFTER INSERT OR UPDATE',
+                                  'account_audit_logs',
+                                  True,
+                                  'validate_account_audit_log')}
+EXPECTED_HASHES_0004 = {'constraint:account_audit_log_entries.ck_account_audit_log_entries_actor_kind': '820f54f87b8993d7',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_axes_matrix': '7ed7eb1f08c090e6',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_cancellation': 'bd96230951edc128',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_enrollment': '4896ee27f7132043',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_failure_cause': 'f7348d52cd5008b8',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_genesis_sequence': 'aa3a9493662961e4',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_ids_distinct': '9a8c890e5c0c135c',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_ids_not_nil': 'f77c92ef0e3c9ba5',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_kind': 'bb4de3145980fe05',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_sequence': '45da4cc79f7a1dce',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_source_kind': '2fc5e6e7aae994a3',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_sub_axes': 'c694d3fbd2a5067a',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_subject_id': '65e26ecae227f968',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_subject_kind': '338be1f7914e6d62',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_transfer_channel': '78eee92936092371',
+ 'constraint:account_audit_log_entries.ck_account_audit_log_entries_transfer_path': '42ddc89c5f0c5a3b',
+ 'constraint:account_audit_log_entries.fk_account_audit_log_entries_actor_device': 'dad157474ac49c0e',
+ 'constraint:account_audit_log_entries.fk_account_audit_log_entries_log': '1c2b68dab52f44d8',
+ 'constraint:account_audit_log_entries.pk_account_audit_log_entries': '626a91723a03906d',
+ 'constraint:account_audit_log_entries.uq_account_audit_log_entries_source_operation': '02e1422723152a3e',
+ 'constraint:account_audit_logs.ck_account_audit_logs_generation': '07d555ce2b13d275',
+ 'constraint:account_audit_logs.ck_account_audit_logs_ids_not_nil': '32c68c9c44358e2a',
+ 'constraint:account_audit_logs.ck_account_audit_logs_last_occurred': '76dfc59dd36488a8',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_actor_kind': 'cbe1b84619d31f8b',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_cancellation': 'c2175e7326f5c527',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_enrollment': '88ee9dff02df43ab',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_entry_kind': 'dded6bf5867abb09',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_failure_cause': 'c05aeede635b3002',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_ids_distinct': '5c10e3d088be3d90',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_kind': 'de30c73932519bac',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_matrix': 'eae637ac48f76112',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_source_kind': 'e92a223c0b9228c3',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_sub_axes': '6ef157227a1072d6',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_subject_kind': 'c03dd6d92a53af02',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_transfer_channel': '0df770a7e88efff9',
+ 'constraint:account_audit_logs.ck_account_audit_logs_operation_transfer_path': '2888e148e76edc76',
+ 'constraint:account_audit_logs.ck_account_audit_logs_phase': '7c4dab7984ca0a54',
+ 'constraint:account_audit_logs.ck_account_audit_logs_phase_emptiness': 'ed015285b5f958ac',
+ 'constraint:account_audit_logs.ck_account_audit_logs_policy': '678ee3871e5ca2fd',
+ 'constraint:account_audit_logs.ck_account_audit_logs_sequences': '03823320d6b32a92',
+ 'constraint:account_audit_logs.fk_account_audit_logs_account': '09de29a45a371dbe',
+ 'constraint:account_audit_logs.pk_account_audit_logs': '6b7028c80fd50e27',
+ 'function-body:guard_account_audit_log_entries': '4e85a57091b29fc4',
+ 'function-body:guard_account_audit_logs': '8f743ab52a0519ca',
+ 'function-body:validate_account_audit_log': 'e7d96da1346ef3f0',
+ 'function:guard_account_audit_log_entries': 'c226f732a8105e95',
+ 'function:guard_account_audit_logs': 'ae6db97bc861e0a9',
+ 'function:validate_account_audit_log': '41c6762d35278829',
+ 'index:ix_account_audit_log_entries_actor_device': 'edddd7a310c53e06',
+ 'index:ix_account_audit_log_entries_subject_device': '3a19ccb9862df663',
+ 'index:uq_account_audit_log_entries_account_closed': '70d9fee3859d6240',
+ 'index:uq_account_audit_log_entries_deletion_finished': '1d3d630d9f9e2eea',
+ 'migration:normalized': '8db41f1c18f8979c',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:account_audit_log_entries': 'da130703a4916adb',
+ 'table:account_audit_logs': '450f797220f90f4e',
+ 'trigger:trg_account_audit_log_entries_guard': '0fa30019d45933eb',
+ 'trigger:trg_account_audit_log_entries_valid': 'be360d23673207cd',
+ 'trigger:trg_account_audit_logs_guard': '1258674a820c01ff',
+ 'trigger:trg_account_audit_logs_valid': 'efb7da8eef4496e2'}
+EXPECTED_KINDS_0004 = [
+    "begin", "table", "table", "index", "index", "index", "index",
+    "function", "trigger", "function", "trigger", "function",
+    "trigger", "trigger", "commit",
+]
+EXPECTED_RETURN_COUNTS_0004 = {
+    "guard_account_audit_logs": 1,
+    # The entry guard returns OLD on the lawful purge DELETE and
+    # NEW otherwise: exactly two RETURNs, the early one frozen
+    # to the DELETE branch below.
+    "guard_account_audit_log_entries": 2,
+    "validate_account_audit_log": 1,
+}
+# Slice 0004 forbids the 0001 list (including "alter": this slice
+# alters nothing) plus the content, credential and profile axes
+# this slice must never grow columns for. Kind and source codes
+# survive only as string literals, which the scan blanks.
+FORBIDDEN_WORDS_0004 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest",
+]
+MARKERS_0004 = [
+    ("AA-B1 genesis head generation 2", "NEW.generation <> 2", 1),
+    ("AA-B1 genesis instant equals account creation instant",
+     "account_created IS DISTINCT FROM NEW.created_at", 1),
+    ("AA-B1 CAS head exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("AA-B1 policy immutable ceiling",
+     "NEW.max_tracked_entries <> OLD.max_tracked_entries", 1),
+    ("AA-B1 policy immutable retention",
+     "NEW.retention_seconds <> OLD.retention_seconds", 1),
+    ("AA-B1 append issues exactly one sequence",
+     "NEW.last_sequence <> OLD.last_sequence + 1", 1),
+    ("AA-B1 purge adds exactly its recorded count",
+     "NEW.purged_count <> OLD.purged_count "
+     "+ NEW.last_operation_purged_count", 1),
+    ("AA-B1 closed to finished only on deletion task finished",
+     "OLD.phase = 'closed'", 1),
+    ("AA-B1 emptied closed or finished log becomes deleted",
+     "NEW.phase = 'deleted'", 1),
+    ("AA-B1 previous bundle count equation",
+     "entry_total + OLD.purged_count <> OLD.last_sequence", 1),
+    ("AA-B1 operation identifier never reuses fingerprint",
+     "NEW.last_operation_id = OLD.last_operation_id", 1),
+    ("AA-B1 ordinary kind at ceiling rejected at record time",
+     "tracked_before >= OLD.max_tracked_entries)", 1),
+    ("AA-B1 closing kinds exempt from ceiling unconditionally, "
+     "no max-plus-two cap at head",
+     "tracked_before >= OLD.max_tracked_entries + 2", 0),
+    ("AA-B1 purge eligible count exact precondition",
+     "IS DISTINCT FROM NEW.last_operation_purged_count", 1),
+    ("AA-B1 head, entry and validator DELETE branches",
+     "TG_OP = 'DELETE'", 3),
+    ("AA-B2 entry insert matches recorded append",
+     "head_kind IS DISTINCT FROM 'append'", 1),
+    ("AA-B2 device subject existence checked",
+     "device_id = NEW.subject_id", 1),
+    ("AA-B2 ordinary kind at ceiling rejected at insert",
+     "tracked_total >= head_max_tracked)", 1),
+    ("AA-B2 closing kinds exempt from ceiling unconditionally, "
+     "no max-plus-two cap at insert",
+     "tracked_total >= head_max_tracked + 2", 0),
+    ("AA-B3 entry DELETE only under a recorded purge",
+     "head_kind IS DISTINCT FROM 'purge'", 1),
+    ("AA-B3 entry DELETE only past retention, validator "
+     "boundary twice",
+     "< head_retention", 3),
+    ("AA-B4 first sequence is purged total plus one",
+     "first_sequence = purged_count + 1", 1),
+    ("AA-B4 genesis kind exactly at sequence 1",
+     "(kind = 'account_created') = (sequence = 1)", 1),
+    ("AA-B4 subject identifier null exactly for none subject",
+     "(subject_kind = 'none') = (subject_id IS NULL)", 1),
+    ("AA-B4 phase set closed",
+     "phase IN ('open', 'closed', 'finished', 'deleted')", 1),
+    ("AA-B4 purge count axis NOT NULL in matrix",
+     "last_operation_purged_count IS NOT NULL", 1),
+    ("AA-B4 purge through axis NOT NULL in matrix",
+     "last_operation_through_sequence IS NOT NULL", 1),
+    ("AA-B4 actor device NOT NULL axes in matrices",
+     "actor_device_id IS NOT NULL", 11),
+    ("AA-B4 subject identifier NOT NULL axes in matrix",
+     "subject_id IS NOT NULL", 7),
+    ("AA-B5 validator count equation",
+     "entry_total + head_purged_count <> head_last_sequence", 1),
+    ("AA-B5 validator generation floor",
+     "head_generation < head_last_sequence + 1", 1),
+    ("AA-B5 validator generation ceiling",
+     "head_last_sequence + 1 + head_purged_count", 1),
+    ("AA-B5 validator has no phase ceiling, so a narrowed "
+     "policy cannot brick gradual purge",
+     "entry_total > head_max_tracked", 0),
+    ("AA-B5 validator occurrence instants never decrease",
+     "later.occurred_at < earlier.occurred_at", 1),
+    ("AA-B5 validator purge writes from generation",
+     "purge_writes := head_generation - 1 - head_last_sequence",
+     1),
+    ("AA-B6 supplied instants bounded ahead of database clock",
+     "clock_timestamp() + interval '60 seconds'", 3),
+    ("AA-B6 supplied instants bounded behind database clock",
+     "clock_timestamp() - interval '300 seconds'", 3),
+    ("retention expiry epoch comparisons at six lock points",
+     "EXTRACT(EPOCH FROM (", 6),
+    ("fingerprint axis exact matching is null-safe",
+     "IS NOT DISTINCT FROM", 16),
+    ("head row lock in entry guard delete and insert",
+     "FOR UPDATE", 2),
+]
+BOUND_MARKERS_0004 = [
+    ("tracked-entry ceiling 50000",
+     "max_tracked_entries BETWEEN 1 AND 50000", 1),
+    ("retention ceiling 31536000, no default",
+     "retention_seconds BETWEEN 1 AND 31536000", 1),
+    ("generation range 2 to 1000000000",
+     "generation BETWEEN 2 AND 1000000000", 1),
+    ("entry sequence ceiling 1000000000",
+     r"\bsequence BETWEEN 1 AND 1000000000", 1),
+    ("head last sequence range",
+     "last_sequence BETWEEN 1 AND 1000000000", 1),
+    ("clock future bound 60s at three points",
+     r"clock_timestamp\(\) \+ interval '60 seconds'", 3),
+    ("clock backdating bound 300s at three points",
+     r"clock_timestamp\(\) - interval '300 seconds'", 3),
+    ("nil uuid literal", "00000000-0000-0000-0000-000000000000", 8),
+    ("genesis kind code occurrences",
+     "'account_created'", 6),
+    ("longest email-change kind code in both enums and matrix",
+     "'pending_change_initiated_without_old_email_access'", 3),
+    ("account_closed kind code occurrences",
+     "'account_closed'", 13),
+    ("deletion_task_finished kind code occurrences",
+     "'deletion_task_finished'", 14),
+]
+
+
+def validate_0004(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0004."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0004 no ALTER in slice 0004 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0004 ")
+    check("after slice 0001" in lower and "after slice 0002" in lower,
+          "0004 header states the slice 0001 and 0002 dependencies")
+    for marker in ("AA-B1", "AA-B2", "AA-B3", "AA-B4", "AA-B5",
+                   "AA-B6"):
+        check(sql.count(marker) == 1,
+              f"0004 guard marker {marker} exactly once "
+              f"(found {sql.count(marker)})")
+
+    check(kinds == EXPECTED_KINDS_0004,
+          f"0004 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0004, "0004 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0004, EXPECTED_COLUMNS_0004,
+        EXPECTED_CONSTRAINTS_0004, "0004 ",
+        f"0004 table set exact (found {sorted(tables)})")
+    check("updated_at" not in scan,
+          "0004 has no updated_at column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0004,
+          f"0004 index set exact (found {sorted(indexes)})")
+    for label, pattern in [
+        ("0004 account_closed partial unique index predicate",
+         r"CREATE UNIQUE INDEX "
+         r"uq_account_audit_log_entries_account_closed "
+         r"ON app\.account_audit_log_entries \(account_id\) "
+         r"WHERE kind = 'account_closed';"),
+        ("0004 deletion_task_finished partial unique index "
+         "predicate",
+         r"CREATE UNIQUE INDEX "
+         r"uq_account_audit_log_entries_deletion_finished "
+         r"ON app\.account_audit_log_entries \(account_id\) "
+         r"WHERE kind = 'deletion_task_finished';"),
+        ("0004 actor device partial index predicate",
+         r"CREATE INDEX ix_account_audit_log_entries_actor_device "
+         r"ON app\.account_audit_log_entries "
+         r"\(account_id, actor_device_id\) "
+         r"WHERE actor_device_id IS NOT NULL;"),
+        ("0004 subject device partial index predicate",
+         r"CREATE INDEX ix_account_audit_log_entries_subject_device "
+         r"ON app\.account_audit_log_entries "
+         r"\(account_id, subject_id\) "
+         r"WHERE subject_kind = 'device';"),
+    ]:
+        check(re.search(pattern, flat) is not None, label)
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0004,
+        "0004 ", "0004 no SET other than search_path pins")
+    check(flat.count("RAISE EXCEPTION") == 0
+          and flat.count("PERFORM app.guard_fail()") == 16,
+          "0004 guard errors reuse the one generic guard_fail")
+    check("DETAIL" not in code, "0004 no DETAIL in guard errors")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0004, "0004 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
+          "0004 deferred: 2 bundle-validator constraint triggers")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0004,
+        EXPECTED_RETURN_COUNTS_0004, len(EXPECTED_TRIGGERS_0004),
+        "0004 ", "0004 EXECUTE only as trigger EXECUTE FUNCTION",
+        early_return_function="guard_account_audit_log_entries",
+        early_return_marker="return old;",
+        early_label_suffix=" beyond the purge DELETE return")
+
+    _check_markers(check, flat, MARKERS_0004, BOUND_MARKERS_0004,
+                   "0004 ")
+
+    _check_references_and_instants(check, scan, "0004 ",
+                                   expected_references=3)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0004, "0004 ")
+
+    named = [name for names in EXPECTED_CONSTRAINTS_0004.values()
+             for name in names]
+    named += sorted(EXPECTED_INDEXES_0004)
+    named += list(EXPECTED_TRIGGERS_0004)
+    _check_naming(
+        check, named, EXPECTED_TABLES_0004, EXPECTED_FUNCTIONS_0004,
+        "0004 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0004 identifiers fit the 63-byte PostgreSQL limit", "0004 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0004, "0004 ",
+                   "0004 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0004(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0004."""
+    once = _fixture_once(sql, "0004 ")
+
+    fixtures = [
+        ("0004 tracked-entry ceiling 50000 widened rejected",
+         once("max_tracked_entries BETWEEN 1 AND 50000",
+              "max_tracked_entries BETWEEN 1 AND 500000"), True),
+        ("0004 retention ceiling 31536000 widened rejected",
+         once("retention_seconds BETWEEN 1 AND 31536000",
+              "retention_seconds BETWEEN 1 AND 315360000"), True),
+        ("0004 genesis generation 1 allowed rejected",
+         once("IF NEW.generation <> 2",
+              "IF NEW.generation <> 1"), True),
+        ("0004 account_created outside sequence 1 allowed "
+         "rejected",
+         once("(kind = 'account_created') = (sequence = 1)",
+              "(kind = 'account_created') = (sequence >= 1)"),
+         True),
+        ("0004 append from finished allowed rejected",
+         once("                        OR (OLD.phase = 'closed'\n"
+              "                            AND NEW.phase = 'finished'",
+              "                        OR (OLD.phase IN "
+              "('closed', 'finished')\n"
+              "                            AND NEW.phase = 'finished'"),
+         True),
+        ("0004 purge on deleted allowed rejected",
+         once("                            AND OLD.phase <> 'deleted')",
+              "                            AND OLD.phase IS NOT NULL)"),
+         True),
+        ("0004 ordinary kind ceiling loosened at head rejected",
+         once("AND tracked_before >= OLD.max_tracked_entries)",
+              "AND tracked_before > OLD.max_tracked_entries)"),
+         True),
+        ("0004 closing kind max-plus-two cap re-added at insert "
+         "rejected",
+         once("        IF (NEW.kind NOT IN (\n"
+              "                    'account_closed', "
+              "'deletion_task_finished'\n"
+              "                )\n"
+              "                AND tracked_total "
+              ">= head_max_tracked)\n",
+              "        IF (NEW.kind NOT IN (\n"
+              "                    'account_closed', "
+              "'deletion_task_finished'\n"
+              "                )\n"
+              "                AND tracked_total "
+              ">= head_max_tracked)\n"
+              "            OR (NEW.kind IN (\n"
+              "                    'account_closed', "
+              "'deletion_task_finished'\n"
+              "                )\n"
+              "                AND tracked_total "
+              ">= head_max_tracked + 2)\n"),
+         True),
+        ("0004 ordinary kind ceiling loosened at insert "
+         "rejected",
+         once("AND tracked_total >= head_max_tracked)",
+              "AND tracked_total > head_max_tracked)"), True),
+        ("0004 closing kind max-plus-two cap re-added at head "
+         "rejected",
+         once("                AND tracked_before "
+              ">= OLD.max_tracked_entries)\n",
+              "                AND tracked_before "
+              ">= OLD.max_tracked_entries)\n"
+              "            OR (NEW.last_operation_kind = 'append'\n"
+              "                AND NEW.last_operation_entry_kind "
+              "IN (\n"
+              "                        'account_closed',\n"
+              "                        'deletion_task_finished'\n"
+              "                    )\n"
+              "                AND tracked_before "
+              ">= OLD.max_tracked_entries + 2)\n"),
+         True),
+        ("0004 validator phase ceiling re-added rejected",
+         once("        OR (head_phase = 'deleted'\n",
+              "        OR (head_phase = 'open'\n"
+              "            AND entry_total > head_max_tracked)\n"
+              "        OR (head_phase = 'deleted'\n"), True),
+        ("0004 source operation unique dropped rejected",
+         once("    CONSTRAINT "
+              "uq_account_audit_log_entries_source_operation\n"
+              "        UNIQUE (account_id, source_operation_id),\n",
+              ""), True),
+        ("0004 account_closed partial unique predicate dropped "
+         "rejected",
+         once("    WHERE kind = 'account_closed';", ";"), True),
+        ("0004 actor matrix system device allowed rejected",
+         once("                        AND actor_kind = 'system' "
+              "AND actor_device_id IS NULL)))",
+              "                        AND actor_kind = 'system')))"),
+         True),
+        ("0004 subject none carrying identifier allowed rejected",
+         once("        (subject_kind = 'none') "
+              "= (subject_id IS NULL)",
+              "        subject_kind IS NOT NULL"), True),
+        ("0004 stale sub-axis allowed rejected",
+         once("        (enrollment_method IS NOT NULL)\n"
+              "            = (kind = 'device_enrolled')\n"
+              "        AND (was_primary IS NOT NULL)",
+              "        (was_primary IS NOT NULL)"), True),
+        ("0004 entry DELETE inside retention rejected",
+         once("            OR EXTRACT(EPOCH FROM "
+              "(head_recorded - OLD.occurred_at))\n"
+              "                < head_retention",
+              "            OR EXTRACT(EPOCH FROM "
+              "(head_recorded - OLD.occurred_at))\n"
+              "                < 0"), True),
+        ("0004 purge count equality loosened rejected",
+         once("            IF eligible_total\n"
+              "                    IS DISTINCT FROM "
+              "NEW.last_operation_purged_count",
+              "            IF eligible_total\n"
+              "                    < "
+              "NEW.last_operation_purged_count"), True),
+        ("0004 entry UPDATE allowed rejected",
+         once("    ELSIF TG_OP = 'UPDATE' THEN\n"
+              "        -- Entries are immutable: no axis of a "
+              "recorded audit\n"
+              "        -- event ever changes, in any phase.\n"
+              "        PERFORM app.guard_fail();",
+              "    ELSIF TG_OP = 'UPDATE' THEN\n"
+              "        -- Entries are immutable: no axis of a "
+              "recorded audit\n"
+              "        -- event ever changes, in any phase."),
+         True),
+        ("0004 head DELETE allowed rejected",
+         once("    IF TG_OP = 'DELETE' THEN\n"
+              "        PERFORM app.guard_fail();\n"
+              "    ELSIF TG_OP = 'INSERT' THEN",
+              "    IF TG_OP = 'DELETE' THEN\n"
+              "    ELSIF TG_OP = 'INSERT' THEN"), True),
+        ("0004 policy mutation allowed rejected",
+         once("            OR NEW.max_tracked_entries "
+              "<> OLD.max_tracked_entries\n", ""), True),
+        ("0004 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0004 first sequence equation loosened rejected",
+         once("AND first_sequence = purged_count + 1",
+              "AND first_sequence >= purged_count + 1"), True),
+        ("0004 previous bundle count equation loosened rejected",
+         once("        IF entry_total + OLD.purged_count "
+              "<> OLD.last_sequence",
+              "        IF entry_total + OLD.purged_count "
+              "< OLD.last_sequence"), True),
+        ("0004 device subject existence check dropped rejected",
+         once("        IF NEW.subject_kind = 'device'\n"
+              "            AND NOT EXISTS (\n"
+              "                SELECT 1 FROM app.account_devices\n"
+              "                WHERE account_id = NEW.account_id\n"
+              "                    AND device_id = NEW.subject_id\n"
+              "            )\n"
+              "        THEN\n"
+              "            PERFORM app.guard_fail();\n"
+              "        END IF;\n",
+              ""), True),
+        ("0004 deferred validator made immediate rejected",
+         once("DEFERRABLE INITIALLY DEFERRED", ""), True),
+        ("0004 backdating window widened rejected",
+         once("            OR NEW.occurred_at\n"
+              "                < clock_timestamp() "
+              "- interval '300 seconds'",
+              "            OR NEW.occurred_at\n"
+              "                < clock_timestamp() "
+              "- interval '86400 seconds'"), True),
+        ("0004 email column rejected",
+         once("    occurred_at timestamptz NOT NULL,\n",
+              "    occurred_at timestamptz NOT NULL,\n"
+              "    email text,\n"), True),
+        ("0004 token column rejected",
+         once("    occurred_at timestamptz NOT NULL,\n",
+              "    occurred_at timestamptz NOT NULL,\n"
+              "    token text,\n"), True),
+        ("0004 ALTER added rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_audit_log_entries "
+              "ADD COLUMN extra_col text;\n\nCOMMIT;"), True),
+        ("0004 quoted mixed-case identifier rejected",
+         once("    occurred_at timestamptz NOT NULL,\n",
+              '    "Occurred_At" timestamptz NOT NULL,\n'), True),
+        ("0004 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email name digest assertion\n"
+              "\nCOMMIT;"), False),
+        ("0004 reformat-only accepted",
+         once("CREATE TABLE app.account_audit_log_entries (\n"
+              "    account_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"account_audit_log_entries" (\n'
+              '        "account_id"   uuid   NOT NULL,'), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0004 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -2852,6 +3482,8 @@ def main() -> int:
          mutation_fixtures_0002),
         ("0003_device_directive", MIGRATION_0003, validate_0003,
          mutation_fixtures_0003),
+        ("0004_account_audit_log", MIGRATION_0004, validate_0004,
+         mutation_fixtures_0004),
     ]
     total_checks = 0
     total_fixtures = 0
