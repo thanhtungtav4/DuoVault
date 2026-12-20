@@ -59,13 +59,16 @@
 //!   bắt buộc `policy_version` tiến, epoch tiến một mình không đủ — thiếu
 //!   thì là trôi lệch và lease bị kết thúc, ở cả làm mới lẫn request (xem
 //!   bất biến phê duyệt bên dưới).
-//! - **Lease không phải vé proxy.** Vé truy cập cho `proxy`/`relay` là cơ
-//!   chế riêng ở tầng contracts/app; các điểm B-S2 (epoch-fence khi commit
-//!   upload ở epoch cũ, giới hạn prefetch vé và cách đo độ trễ thu hồi tối
-//!   đa gồm vé đã cấp, proof-of-possession gắn vé với thiết bị) **chưa
-//!   chốt**. Thu hồi/kết thúc lease chặn cấp mới, làm mới và request mới;
-//!   nó không tự cắt được vé đã cấp còn hạn, và module này không khẳng định
-//!   độ trễ thu hồi tối đa nào.
+//! - **Lease không phải vé proxy.** Vé truy cập một lần qua
+//!   proxy/broker là aggregate riêng
+//!   [`crate::access_ticket::AccountAccessTickets`] (CTO-BS2-01:
+//!   TTL/trần outstanding/tần suất/đặt chỗ byte hậu-thu-hồi,
+//!   proof-of-possession + kiểm phá hủy là khẳng định mờ server
+//!   đã xác minh); định dạng/ký vé + thuật toán PoP chờ ADR
+//!   G1/G2, proxy/kho mạnh/DB là residual tầng gọi. Thu hồi/kết
+//!   thúc lease chặn cấp mới, làm mới và request mới; nó không
+//!   tự cắt vé đã cấp — cắt/ân hạn vé đi qua dấu thu hồi của
+//!   aggregate vé cùng giao dịch thu hồi/khóa ở nguồn.
 //! - **CSDL là nguồn sự thật; ghi phải nguyên tử và CAS theo
 //!   `generation`.** [`Lease`]/[`LeaseRecord`] trong bộ nhớ chỉ là ảnh chụp
 //!   của một bản ghi: hai bản dựng lại từ cùng một bản ghi đều có thể

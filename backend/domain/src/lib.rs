@@ -58,9 +58,9 @@
 //!   về lớn hơn giờ server hiện tại — tầng gọi phải so `deadline > now`,
 //!   `Some` một mình chưa đủ. Không làm mới nền, resume phải xác thực lại
 //!   và cấp phiên mới, phiên kết thúc thì kết thúc lease. Lease không
-//!   phải vé proxy; các điểm B-S2 (epoch-fence khi commit, giới hạn
-//!   prefetch vé, proof-of-possession, độ trễ thu hồi gồm vé đã cấp) chưa
-//!   chốt. Cấm đưa
+//!   phải vé proxy; vé một lần qua proxy/broker là aggregate riêng
+//!   [`access_ticket::AccountAccessTickets`] (CTO-BS2-01, bullet
+//!   dưới). Cấm đưa
 //!   `Display`/`Debug` của lỗi/lease/bản ghi/ảnh chụp/bằng chứng ra API
 //!   hay log (đã che), chỉ trả `public_code` generic; lease/bản ghi không
 //!   chứa khóa, token hay dữ liệu người dùng. Thời lượng lease/làm mới
@@ -68,6 +68,39 @@
 //!   hồ (phần còn lại của O8) chưa chốt nên tầng gọi truyền, không
 //!   `Default`; hằng CTO không tự thực thi trần, tầng cấu hình chặn
 //!   cấu hình vượt số CTO.
+//! - **Vé truy cập một lần qua proxy/broker**
+//!   ([`access_ticket::AccountAccessTickets`], CTO-BS2-01):
+//!   aggregate cấp tài khoản, genesis lười duy nhất mỗi tài
+//!   khoản ở CSDL (không nối bundle tạo tài khoản); cấp vé tuyến
+//!   tính hóa một giao dịch (ảnh chụp vòng đời/phiên suy từ
+//!   CSDL/server + [`lease::authorize_lease_request`] + CAS
+//!   `generation` vé/vòng đời), domain tự kiểm binding/fence/
+//!   trạng thái/quyền vòng đời/khóa bảo mật/dấu thu hồi/trần
+//!   outstanding 4/20 + cấp 60/phút + TTL 90 giây + khoảng
+//!   64 MiB; tiêu thụ đúng một lần kèm khẳng định PoP mờ server
+//!   đã xác minh (challenge replay cùng thiết bị bị chặn khi còn
+//!   giữ), phá hủy đòi khẳng định kiểm online/CAS fence exact
+//!   (không chứng minh CAS commit — cùng giao dịch DB, CAS fail
+//!   vé cháy); dấu thu hồi ghi cùng giao dịch thu hồi/khóa ở
+//!   nguồn (`committed_at` bằng giờ ghi dấu, dấu ghi muộn bị
+//!   từ chối; fanout tầng gọi kèm bump trục mở lại sau chuyển
+//!   trạng thái), thành viên/thiết bị ân hạn chỉ đọc trong hạn
+//!   dưới đặt chỗ byte H1 256 MiB/khóa + 1,25 GiB/dấu không
+//!   hoàn (Write/Overwrite/Delete sau dấu ân hạn bị chặn, vé
+//!   in-flight từ trước dấu giữ đặt chỗ phần chưa phục vụ),
+//!   khóa space/tài khoản cắt ngay, mở khóa tài khoản ghi dấu
+//!   `AccountUnlock` supersede dấu khóa theo sequence thay vì
+//!   so fence space; thiết bị bị thu hồi chặn cấp lại vĩnh
+//!   viễn theo `DeviceId`. Không định
+//!   dạng/ký vé, không chọn thuật toán PoP/khóa thiết bị (ADR
+//!   G1/G2), không proxy/kho mạnh/DB/provider trong domain; URL
+//!   provider cấm tới khi chứng minh vô hiệu tại fetch khi
+//!   `Locked`/`Frozen`. Idempotency fingerprint exact trên mục
+//!   vé/dấu, CSDL duy nhất vĩnh viễn `(account_id, operation
+//!   UUID)` + `ticket_id` chống A-B-A sau purge; aggregate/bản
+//!   ghi/khẳng định không `Clone`/`Serialize`/cache, `Debug`
+//!   che, ra ngoài chỉ `public_code` generic
+//!   `access_ticket.not_available`.
 //! - **Vòng đời space FR-14/FR-15** ([`lifecycle::SpaceLifecycle`]):
 //!   aggregate tự tính trạng thái hiệu lực từ pha + điều kiện nền bị che
 //!   và không nhận trạng thái từ ảnh chụp; cấp quyền nội dung qua
@@ -112,7 +145,9 @@
 //!   lại người nhận từ vai trò hiện tại lúc gửi, để đổi thành
 //!   viên/chủ sau sự kiện không làm thông báo tới sai người.
 //!   `InvalidateItemAccess`/`ClearItemCacheOnNextConnect` là yêu cầu
-//!   thực thi của tầng gọi, độ trễ vé đã cấp (B-S2) chưa chốt; retention
+//!   thực thi của tầng gọi, độ trễ/ân hạn vé đã cấp theo
+//!   CTO-BS2-01 ở [`access_ticket`] (dấu thu hồi cùng giao dịch
+//!   nguồn); retention
 //!   nhật ký đã chốt ở tầng lưu trữ (giữ 90 ngày, xóa cùng space), chỉ
 //!   chống sửa còn chờ Smith/G2, không hash-chain ở domain. Liên
 //!   aggregate đóng fail-closed (không bắt đầu chép chuyển chủ khi còn
@@ -133,7 +168,9 @@
 //!   [`lifecycle::SpaceLifecycle::authorize_action`] với `AddItem` hiện
 //!   tại, commit đối chiếu hàng rào lịch sử trong bản ghi với vòng đời
 //!   hiện tại (epoch/`policy_version`/chủ/đích còn nguyên), hàng rào
-//!   lệch không commit không tự hủy (B-S2 chưa chốt). Hủy bởi người tải
+//!   lệch không commit không tự hủy (hàng rào commit upload/manifest
+//!   liên aggregate là residual tầng gọi, fence vé không thay thế).
+//!   Hủy bởi người tải
 //!   chỉ đòi đúng người tải + đúng thiết bị chính còn hoạt động, không
 //!   đòi `can_add`/tư cách thành viên/chủ hiện tại, nên vẫn dọn được
 //!   sau chuyển chủ/thành viên rời/space `Deleted`; thiết bị phụ bị từ
@@ -148,7 +185,9 @@
 //!   với bản ghi upload; quota chỉ giải phóng sau bằng chứng dọn
 //!   `Complete` khớp tập loại bundle, đúng một lần. Đường dữ liệu chunk
 //!   ngoài domain xét lại quyền từng request, tên tạm do server sinh,
-//!   không ghi vượt kích thước khai; vé proxy vẫn bị B-S2 chặn. Phiên
+//!   không ghi vượt kích thước khai; đường dữ liệu qua proxy dùng
+//!   vé [`access_ticket`] một lần, định dạng/ký vé + kho mạnh chờ
+//!   ADR G1/S10. Phiên
 //!   chỉ-OTP/chưa tin cậy không bao giờ được ánh xạ thành thiết bị
 //!   chính còn hoạt động: đặt chỗ/commit chỉ từ thiết bị tin cậy/máy
 //!   chính. Không bắt đầu chép chuyển chủ khi còn upload chưa đóng;
@@ -170,7 +209,7 @@
 //!   generic. TTL đặt chỗ/trần của nó và đơn vị GiB byte canonical
 //!   đã chốt ở [`cto_policy`] (CTO-QUOTA-01; hằng/constructor chưa
 //!   tự thực thi trần, tầng cấu hình chặn cấu hình vượt số CTO).
-//!   Điểm chờ Smith còn lại (B-S2, trần cửa sổ bằng chứng/gia
+//!   Điểm chờ Smith còn lại (trần cửa sổ bằng chứng/gia
 //!   hạn/resume, O12, đếm quota, downgrade, bundle
 //!   preview/thumbnail, tệp 0 byte, chủ hủy hộ, audit/thông báo
 //!   thất bại, manifest/hash/provider) đóng fail-closed trong doc
@@ -495,7 +534,7 @@
 //!   lịch sử, không tái dùng sau rời (domain chặn dùng lại bí
 //!   danh/lời mời/lần thử của lần rời gần nhất vô điều kiện, kể cả
 //!   người khác); sinh/hiển thị watermark
-//!   FR-10/G2, khóa/QR G2, vé/lease B-S2, quota/giá O12 ngoài phạm
+//!   FR-10/G2, khóa/QR G2, quota/giá O12 ngoài phạm
 //!   vi. Aggregate/bản ghi/khẳng định không `Clone`/cache, dựng lại
 //!   đối chiếu hàng rào kỳ vọng độc lập (sàn `generation` chỉ chứng
 //!   minh số lần ghi tối thiểu), `Debug` che, ra ngoài chỉ
@@ -503,7 +542,7 @@
 //!   Điểm chờ Smith đóng fail-closed trong doc của [`membership`]
 //!   (TTL chờ xác nhận, trần cửa sổ, thiết bị phụ thu hồi, đóng tài
 //!   khoản rút tệp khi chỉ có thiết bị phụ/không máy chính, ghi nhận
-//!   rời sau `Deleted`, người nhận thông báo, độ trễ B-S2).
+//!   rời sau `Deleted`, người nhận thông báo).
 //! - **Kết nối cloud của chủ space FR-11/FR-12**
 //!   ([`cloud_connection::AccountCloudConnection`], AC-38/51/57 chính;
 //!   AC-36/54/55 biên không tuyên bố đạt): cặp bất biến
@@ -1223,6 +1262,7 @@
 //!   thống nhất.
 #![forbid(unsafe_code)]
 
+pub mod access_ticket;
 pub mod account_audit_log;
 pub mod account_closure;
 pub mod account_creation;

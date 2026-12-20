@@ -148,6 +148,16 @@
 //! use duovault_domain::ids::DeviceDirectiveId;
 //! let _id = DeviceDirectiveId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::TicketId;
+//! let _id = TicketId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::TicketOperationId;
+//! let _id = TicketOperationId::default();
+//! ```
 
 use std::fmt;
 
@@ -805,6 +815,24 @@ id_types!(
     /// passkey khác kể cả sau khi gỡ. Tự nó không cấp quyền gì và
     /// passkey không bao giờ là xác thực lại cho thao tác nhạy cảm.
     PasskeyId,
+    /// Một vé truy cập một lần qua proxy/broker (xem
+    /// [`crate::access_ticket`]): định danh bản ghi phía server do
+    /// tầng gọi sinh bằng CSPRNG và ràng buộc duy nhất vĩnh viễn ở
+    /// CSDL, không tái dùng kể cả sau khi vé terminal/bị purge.
+    /// Đây **không** phải bearer token/secret: biết định danh này
+    /// không cấp quyền gì, tiêu thụ vé còn đòi proof-of-possession
+    /// khóa thiết bị gắn exact mọi trục của vé (cơ chế ký ADR G1/G2,
+    /// domain chỉ nhận khẳng định server đã xác minh).
+    TicketId,
+    /// Khóa idempotency của một thao tác vé truy cập (cấp/tiêu
+    /// thụ/hoàn tất/đánh dấu thu hồi, xem [`crate::access_ticket`]):
+    /// thử lại exact còn được giữ trong aggregate nhận kết cục đã
+    /// ghi, khác fingerprint là xung đột; tầng gọi khử trùng lặp
+    /// vĩnh viễn (A-B-A) theo khóa `(account_id, operation UUID)`
+    /// ở CSDL vì domain không giữ sổ thao tác riêng và mục vé
+    /// terminal bị purge sau hạn. Không phải bearer token/secret
+    /// và tự nó không cấp quyền gì.
+    TicketOperationId,
 );
 
 #[cfg(test)]
@@ -882,7 +910,9 @@ mod tests {
             NotificationOperationId,
             NotificationClaimId,
             QuotaOperationId,
-            PasskeyId
+            PasskeyId,
+            TicketId,
+            TicketOperationId
         );
     }
 

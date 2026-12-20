@@ -57,11 +57,17 @@
 //!   `cap` (reserve = 5% cap floor; cap < 20 reserve = 0). Làn
 //!   khẩn cấp chỉ áp hai operation ledger, không áp
 //!   directive/audit/notification/quota.
+//! - **Đã thực thi — vé/proof-of-possession domain**
+//!   ([`crate::access_ticket::AccountAccessTickets`], hằng
+//!   `TICKET_*` qua [`crate::access_ticket::AccessTicketPolicy::cto`]):
+//!   TTL/trần khoảng/outstanding/tần suất cấp/đặt chỗ byte
+//!   hậu-thu-hồi H1, PoP/destructive là khẳng định mờ server đã
+//!   xác minh; định dạng/ký vé + thuật toán PoP/khóa thiết bị
+//!   (Ed25519/PASETO/P-256 ứng viên) chờ ADR G1/G2, proxy/kho
+//!   mạnh/DB là residual tầng gọi.
 //! - **Chưa có cơ chế:** checkpoint, compaction, archival, hạn
 //!   mức phụ theo actor/loại sự kiện, trần byte mỗi bản ghi,
-//!   tombstone HMAC, vé (ticket)/proof-of-possession (hằng
-//!   `TICKET_*` chỉ là số đã chốt, Ed25519/PASETO chưa chọn, chờ
-//!   ADR G1/G2).
+//!   tombstone HMAC.
 //! - **Trục chưa chốt trần CTO** (tầng cấu hình chịu trách nhiệm,
 //!   constructor giữ nguyên giá trị truyền):
 //!   `AccountQuotaLedgerPolicy`, quota/suất gói trả phí O11/O12,
@@ -81,13 +87,11 @@
 //!   [`DEVICE_DIRECTIVE_RECORD_MAX_BYTES`],
 //!   [`LEDGER_ACTOR_SUBCAP_TARGET_PERCENT`],
 //!   [`LEDGER_EVENT_TYPE_SUBCAP_TARGET_PERCENT`],
-//!   [`LEDGER_CHECKPOINT_WARN_TARGET_PERCENT`], [`PUSH_TTL_SECS`],
-//!   [`TICKET_TTL_SECS`], [`TICKET_MAX_RANGE_BYTES`],
-//!   [`TICKET_MAX_OUTSTANDING_PER_DEVICE_SPACE`],
-//!   [`TICKET_MAX_OUTSTANDING_PER_ACCOUNT`],
-//!   [`TICKET_MAX_ISSUED_PER_MINUTE_PER_ACCOUNT`],
-//!   [`TICKET_POST_REVOCATION_MAX_BYTES_PER_DEVICE_SPACE`],
-//!   [`TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT`].
+//!   [`LEDGER_CHECKPOINT_WARN_TARGET_PERCENT`], [`PUSH_TTL_SECS`].
+//!   Hằng `TICKET_*` không còn mồ côi: tiêu thụ bởi
+//!   [`crate::access_ticket::AccessTicketPolicy::cto`] +
+//!   `validate` của chính sách vé.
+use crate::access_ticket::AccessTicketPolicy;
 use crate::account_audit_log::AccountAuditLogPolicy;
 use crate::account_closure::AccountClosurePolicy;
 use crate::account_creation::AccountCreationPolicy;
@@ -356,8 +360,10 @@ pub const LEASE_TTL_SECS: i64 = 300;
 /// Mốc làm mới lease trước hạn: 150 giây (CTO-BS2-01; khớp
 /// `LeasePolicy` `renew_before_expiry_secs: i64`).
 pub const LEASE_RENEW_BEFORE_EXPIRY_SECS: i64 = 150;
-/// TTL vé đọc: 90 giây (CTO-BS2-01). Chưa có code vé; thuật toán
-/// ký/PoP chờ ADR G1/G2.
+/// TTL vé: 90 giây (CTO-BS2-01; khớp
+/// `AccessTicketPolicy` `ttl_secs: i64`, trần trên trong
+/// `validate` + rehydrate của [`crate::access_ticket`]). Thuật
+/// toán ký/PoP chờ ADR G1/G2.
 pub const TICKET_TTL_SECS: i64 = 90;
 /// Trần byte mỗi range của một vé: 64 MiB (CTO-BS2-01).
 pub const TICKET_MAX_RANGE_BYTES: u64 = 64 * BYTES_PER_MIB;
@@ -582,6 +588,33 @@ impl VaultTransferPolicy {
     }
 }
 
+impl AccessTicketPolicy {
+    /// Chính sách CTO-BS2-01 tầng A, mọi trường đã chốt: TTL
+    /// [`TICKET_TTL_SECS`], khoảng [`TICKET_MAX_RANGE_BYTES`],
+    /// outstanding [`TICKET_MAX_OUTSTANDING_PER_DEVICE_SPACE`]/
+    /// thiết bị-space + [`TICKET_MAX_OUTSTANDING_PER_ACCOUNT`]/
+    /// tài khoản, cấp [`TICKET_MAX_ISSUED_PER_MINUTE_PER_ACCOUNT`]/
+    /// phút, đặt chỗ hậu-thu-hồi
+    /// [`TICKET_POST_REVOCATION_MAX_BYTES_PER_DEVICE_SPACE`]/
+    /// khóa + [`TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT`]/
+    /// dấu; `validate` thực thi mọi trần + quan hệ trần ở
+    /// genesis/mọi mutation/rehydrate của
+    /// [`crate::access_ticket`].
+    #[must_use]
+    pub const fn cto() -> Self {
+        Self {
+            ttl_secs: TICKET_TTL_SECS,
+            max_range_bytes: TICKET_MAX_RANGE_BYTES,
+            max_outstanding_per_device_space: TICKET_MAX_OUTSTANDING_PER_DEVICE_SPACE,
+            max_outstanding_per_account: TICKET_MAX_OUTSTANDING_PER_ACCOUNT,
+            max_issued_per_minute: TICKET_MAX_ISSUED_PER_MINUTE_PER_ACCOUNT,
+            post_revocation_max_bytes_per_device_space:
+                TICKET_POST_REVOCATION_MAX_BYTES_PER_DEVICE_SPACE,
+            post_revocation_max_bytes_per_account: TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT,
+        }
+    }
+}
+
 // --- Constructor tầng B: phần đã chốt + tham số chưa chốt ---
 
 impl LeasePolicy {
@@ -791,6 +824,17 @@ mod tests {
             20 * TICKET_MAX_RANGE_BYTES,
             TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT
         );
+        let ticket = AccessTicketPolicy::cto();
+        assert_eq!(ticket.ttl_secs, 90);
+        assert_eq!(ticket.max_range_bytes, 67_108_864);
+        assert_eq!(ticket.max_outstanding_per_device_space, 4);
+        assert_eq!(ticket.max_outstanding_per_account, 20);
+        assert_eq!(ticket.max_issued_per_minute, 60);
+        assert_eq!(
+            ticket.post_revocation_max_bytes_per_device_space,
+            268_435_456
+        );
+        assert_eq!(ticket.post_revocation_max_bytes_per_account, 1_342_177_280);
     }
 
     #[test]
