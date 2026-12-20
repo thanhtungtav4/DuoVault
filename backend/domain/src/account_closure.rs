@@ -739,6 +739,13 @@ impl VerifiedClosureObligationEvidence {
 }
 
 /// Loại sự kiện audit của đóng tài khoản/tác vụ xóa nền.
+/// Đích tiêu thụ là sổ nhật ký bảo mật cấp tài khoản
+/// [`crate::account_audit_log::AccountAuditLog`]: tầng gọi mint khẳng
+/// định append từ kết cục `Applied` phát hiệu ứng audit này trong
+/// cùng giao dịch, actor/chủ thể/mốc của chính thao tác nguồn.
+/// Ba đường không mang định danh thao tác trong chữ ký hiện có đóng
+/// fail-closed bằng nghĩa vụ tầng gọi ở doc
+/// [`crate::account_audit_log`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountClosureAuditKind {
     AccountClosed,

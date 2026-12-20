@@ -754,6 +754,10 @@ pub enum EmailChangeState {
 /// Loại sự kiện đổi email cho nhật ký kiểm toán. Không mang địa chỉ
 /// email/nội dung; chủ thể và mốc thời gian của bản ghi audit do tầng
 /// gọi bổ sung trong cùng giao dịch.
+/// Đích tiêu thụ là sổ nhật ký bảo mật cấp tài khoản
+/// [`crate::account_audit_log::AccountAuditLog`]: tầng gọi mint khẳng
+/// định append từ kết cục `Applied` phát hiệu ứng audit này trong
+/// cùng giao dịch, actor/chủ thể/mốc của chính thao tác nguồn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EmailChangeAuditKind {
     ChangedWithOldEmailAccess,

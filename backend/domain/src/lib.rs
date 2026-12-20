@@ -874,8 +874,8 @@
 //!   binding kỳ vọng độc lập (space + policy) fail-closed, `Debug`
 //!   che, ra ngoài chỉ `public_code` generic duy nhất
 //!   `space.audit_log_not_available`, rate-limit endpoint xem/nộp
-//!   khẳng định. Chống sửa/hash-chain/chữ ký G2, thông báo, nhật ký
-//!   cấp tài khoản, múi giờ/i18n, xuất nhật ký, job purge thật,
+//!   khẳng định. Chống sửa/hash-chain/chữ ký G2, thông báo, múi
+//!   giờ/i18n, xuất nhật ký, job purge thật,
 //!   retention khác 90 ngày, xem của thành viên cũ ngoài phạm vi,
 //!   không tuyên bố AC đạt; điểm chờ Smith đóng fail-closed trong doc
 //!   của [`space_audit_log`].
@@ -918,19 +918,22 @@
 //!   thức tạo két trên thiết bị đầu tiên hoàn tất kèm lựa chọn khôi
 //!   phục đóng tệp/cụm từ — không boolean/ảnh chụp tự khai, không
 //!   vật liệu mật mã trước G2), thứ tự kiểm cố định cấu trúc (trần
-//!   cửa sổ dương, năm UUID đôi một khác nhau) → gắn kết exact trước
-//!   cửa sổ → cửa sổ chứa `now`/không vượt trần → khả dụng danh tính
-//!   email chỉ `Available` → dựng bundle bốn aggregate genesis exact
-//!   (sổ thiết bị máy chính duy nhất, đổi email `Idle`, đóng tài
-//!   khoản `Active`, sao lưu `NotConfigured` với ảnh chụp suy tại chỗ
-//!   từ bundle) + fingerprint chỉ trục ý định (không khả dụng/`now`/
-//!   cửa sổ/chính sách) + hiệu ứng đóng duy nhất audit genesis, không
+//!   cửa sổ + chính sách sổ nhật ký dương, năm UUID đôi một khác
+//!   nhau) → gắn kết exact trước cửa sổ → cửa sổ chứa `now`/không
+//!   vượt trần → khả dụng danh tính email chỉ `Available` → dựng
+//!   bundle năm aggregate genesis exact (sổ thiết bị máy chính duy
+//!   nhất, đổi email `Idle`, đóng tài khoản `Active`, sao lưu
+//!   `NotConfigured` với ảnh chụp suy tại chỗ từ bundle, sổ nhật ký
+//!   bảo mật `AccountCreated` sequence 1 đã append tại chỗ) +
+//!   fingerprint chỉ trục ý định (không khả dụng/`now`/cửa sổ/chính
+//!   sách sao lưu/chính sách sổ nhật ký) + hiệu ứng đóng duy nhất
+//!   `AuditEntryRecorded { sequence: 1 }` đã tiêu thụ, không
 //!   phiên/passkey/gói/quota/space/cloud/thông báo. Một giao dịch duy
 //!   nhất ở tầng gọi: kiểm khả dụng trong chỉ mục duy nhất email
-//!   chuẩn hóa + ghi bốn bản ghi + đặt chỗ danh tính + fingerprint
+//!   chuẩn hóa + ghi năm bản ghi + đặt chỗ danh tính + fingerprint
 //!   vào sổ khử trùng lặp vĩnh viễn khóa `operation_id` (A-B-A, UUID
 //!   không tái dùng trong mọi không gian định danh thao tác của tài
-//!   khoản sau genesis) + audit genesis, lỗi rollback toàn bộ; thử
+//!   khoản sau genesis), lỗi rollback toàn bộ; thử
 //!   lại sau commit tra sổ + phân loại fingerprint exact/xung đột
 //!   trước khi gọi kế hoạch, exact chỉ trả trong cùng phiên nghi thức
 //!   genesis đã xác thực phía server và không cấp phiên, hàng sổ
@@ -945,6 +948,61 @@
 //!   `account.creation_not_available` kể cả email không khả dụng
 //!   (không oracle tồn tại email), không tuyên bố AC đạt; điểm chờ
 //!   Smith trong doc của [`account_creation`].
+//! - **Sổ nhật ký bảo mật cấp tài khoản**
+//!   ([`account_audit_log::AccountAuditLog`]): đích tiêu thụ phía
+//!   server của hiệu ứng audit genesis/thiết bị/đổi email/kết nối
+//!   cloud/sao lưu két/chuyển két/đóng tài khoản, genesis
+//!   `AccountCreated` sequence 1 append tại chỗ trong bundle tạo tài
+//!   khoản (`generation` 2). Chỉ mint
+//!   [`account_audit_log::VerifiedAccountAuditAppendAssertion`] từ kết
+//!   cục `Applied` của aggregate nguồn trong cùng giao dịch mà hiệu
+//!   ứng audit chứa đúng kind này, actor/chủ thể/`occurred_at` của
+//!   chính thao tác nguồn; ba đường đóng tài khoản không mang định
+//!   danh thao tác đóng fail-closed bằng nghĩa vụ tầng gọi trong doc
+//!   của [`account_audit_log`]. Entry payload tối thiểu đóng
+//!   (sequence đơn điệu không tái dùng, nguồn/kind union đóng 34
+//!   kind, actor/chủ thể đóng theo ma trận, `device_id = None` chỉ
+//!   hủy đổi email bằng OTP email cũ), không lượt xem/kind tự do/
+//!   email/tên thiết bị/token/khóa/kích thước/IP/PII. Pha `Open ->
+//!   Closed -> Finished -> Deleted` (`Closed -> Deleted` khi purge
+//!   rỗng, tombstone terminal không hồi sinh); trần entry + retention
+//!   tầng gọi cấp tường minh dương lưu cùng bản ghi, không hằng số/
+//!   `Default`, đầy fail-closed không bỏ/ghi đè/tự purge trừ hai
+//!   kind đóng vượt trần tối đa 2. Purge tiền tố hết retention ở mọi
+//!   pha trừ `Deleted`, không entry hết hạn là `NoChange` không ghi/
+//!   không tiêu hao định danh, purge rỗng `Closed`/`Finished` phát
+//!   cặp hiệu ứng purge + xóa sổ. Xem chỉ pha `Open`, tài khoản
+//!   `Active` theo chính aggregate đóng tài khoản và thiết bị tin
+//!   cậy chính/phụ theo chính sổ thiết bị (chỉ-OTP/chưa tin cậy/thu
+//!   hồi/không rõ/tài khoản khác/đã đóng không xem được, `limit` tầng
+//!   gọi cấp không mặc định trang, xem không ghi entry). Hiệu ứng
+//!   đóng đúng một mỗi lần ghi (cặp purge-tombstone ngoại lệ),
+//!   phi-hiệu-ứng không thông báo/thu hồi/xoay epoch/hủy lời mời/
+//!   giải phóng quota/xóa nội dung; ghi CAS `generation` + aggregate
+//!   nguồn + outbox + sổ khử trùng lặp vĩnh viễn một giao dịch, thử
+//!   lại exact theo khóa append `(source UUID, kind)` `AlreadyApplied`
+//!   khi còn entry theo dõi/fingerprint append cuối, cùng UUID khác
+//!   kind/axes xung đột, tầng gọi khử trùng lặp vĩnh viễn
+//!   `(account_id, source UUID, kind)`/`(account_id, operation UUID)`
+//!   A-B-A và trả kết cục thử lại exact từ chính sổ đó (tra trước khi
+//!   mint/append) — thử lại append exact ở `Deleted` fail-closed
+//!   `InvalidPhase` từ domain, không `AlreadyApplied`/hồi sinh, trong
+//!   khi thử lại purge exact còn là thao tác cuối vẫn `AlreadyApplied`
+//!   kể cả `Deleted`; UUID purge tách rời mọi UUID nguồn. Không kéo
+//!   dài `retention_seconds` trên sổ đang mang fingerprint purge
+//!   (brick rehydrate `InvalidRecord`) — di trú chính sách theo giai
+//!   đoạn, tombstone giữ retention đã lưu vĩnh viễn, như hợp đồng
+//!   cấu hình ở doc [`account_audit_log`]. Aggregate/bản
+//!   ghi/khẳng định/hiệu ứng/kết cục/fingerprint không
+//!   `Clone`/`Copy`/`Default`/`Serialize`, entry/policy/source/kind/
+//!   actor/chủ thể/pha không `Default`/`Serialize`, không cache, dựng
+//!   lại đối chiếu binding kỳ vọng độc lập (tài khoản + chính sách)
+//!   fail-closed, `Debug` che, ra ngoài chỉ `public_code` generic duy
+//!   nhất `account.audit_log_not_available`, rate-limit endpoint xem/
+//!   nộp khẳng định. Chống sửa/hash-chain/chữ ký G2, thông báo, xuất
+//!   nhật ký, múi giờ/i18n, job purge thật ngoài phạm vi, không tuyên
+//!   bố AC đạt; điểm chờ Smith đóng fail-closed/tham số hóa trong doc
+//!   của [`account_audit_log`].
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -955,6 +1013,7 @@
 //!   thống nhất.
 #![forbid(unsafe_code)]
 
+pub mod account_audit_log;
 pub mod account_closure;
 pub mod account_creation;
 pub mod cloud_connection;

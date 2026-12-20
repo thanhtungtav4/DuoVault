@@ -963,6 +963,10 @@ impl PromotionEvidence {
 /// Loại sự kiện sổ thiết bị cho nhật ký kiểm toán. Chủ thể/mốc thời
 /// gian của bản ghi audit do tầng gọi bổ sung trong cùng giao dịch;
 /// không mang khóa/nội dung két.
+/// Đích tiêu thụ là sổ nhật ký bảo mật cấp tài khoản
+/// [`crate::account_audit_log::AccountAuditLog`]: tầng gọi mint khẳng
+/// định append từ kết cục `Applied` phát hiệu ứng audit này trong
+/// cùng giao dịch, actor/chủ thể/mốc của chính thao tác nguồn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeviceRegistryAuditKind {
     DeviceEnrolled { method: EnrollmentMethod },

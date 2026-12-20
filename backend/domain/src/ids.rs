@@ -113,6 +113,11 @@
 //! use duovault_domain::ids::AccountCreationOperationId;
 //! let _id = AccountCreationOperationId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::AccountAuditOperationId;
+//! let _id = AccountAuditOperationId::default();
+//! ```
 
 use std::fmt;
 
@@ -327,6 +332,10 @@ id_types!(
     /// của thao tác khởi tạo/áp dụng tương ứng (thử lại khởi tạo grant
     /// cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
     /// `false`). Không phải bí mật và tự nó không cấp quyền gì.
+    /// Khi thao tác phát audit, UUID của nó là nguồn entry trong sổ
+    /// nhật ký bảo mật cấp tài khoản
+    /// ([`crate::account_audit_log::AccountAuditLog`]), không tái dùng
+    /// với [`AccountAuditOperationId`] của purge.
     EmailChangeOperationId,
     /// Khóa idempotency của một thao tác sổ thiết bị tin cậy FR-02/
     /// FR-02a (đăng ký/thu hồi/chuyển máy chính, xem
@@ -357,6 +366,10 @@ id_types!(
     /// chúng vẫn chiếm khóa khử trùng lặp của tài khoản). Bị từ chối
     /// không tiêu hao nhưng bằng chứng đã trình bị cháy. Không phải
     /// bí mật và tự nó không cấp quyền gì.
+    /// Khi thao tác phát audit, UUID của nó là nguồn entry trong sổ
+    /// nhật ký bảo mật cấp tài khoản
+    /// ([`crate::account_audit_log::AccountAuditLog`]), không tái dùng
+    /// với [`AccountAuditOperationId`] của purge.
     DeviceOperationId,
     /// Định danh một ảnh chụp két (vault snapshot): ảnh chụp sao
     /// lưu két FR-13 trong [`crate::vault_backup`] (gắn sequence đơn
@@ -436,6 +449,10 @@ id_types!(
     /// trùng lặp). Bị từ chối không tiêu hao định danh nhưng bằng
     /// chứng/khẳng định/grant đã trình bị cháy. Không phải bí mật và
     /// tự nó không cấp quyền gì.
+    /// Khi thao tác phát audit, UUID của nó là nguồn entry trong sổ
+    /// nhật ký bảo mật cấp tài khoản
+    /// ([`crate::account_audit_log::AccountAuditLog`]), không tái dùng
+    /// với [`AccountAuditOperationId`] của purge.
     CloudConnectionOperationId,
     /// Tham chiếu mờ phía server tới đúng một tài khoản provider đã
     /// xác minh bởi broker (FR-11, xem [`crate::cloud_connection`]):
@@ -482,6 +499,10 @@ id_types!(
     /// chúng vẫn chiếm khóa khử trùng lặp). Bị từ chối không tiêu hao
     /// định danh nhưng bằng chứng/grant đã trình bị cháy. Không phải bí
     /// mật và tự nó không cấp quyền gì.
+    /// Khi thao tác phát audit, UUID của nó là nguồn entry trong sổ
+    /// nhật ký bảo mật cấp tài khoản
+    /// ([`crate::account_audit_log::AccountAuditLog`]), không tái dùng
+    /// với [`AccountAuditOperationId`] của purge.
     AccountClosureOperationId,
     /// Khóa idempotency của một thao tác sao lưu két FR-13 (tạo/cấu
     /// hình/tắt/bắt đầu/hoàn tất/thất bại/hủy/dọn dẹp/khôi phục/quan
@@ -509,6 +530,10 @@ id_types!(
     /// trùng lặp). Bị từ chối không tiêu hao định danh nhưng bằng
     /// chứng/khẳng định/grant đã trình bị cháy. Không phải bí mật và
     /// tự nó không cấp quyền gì.
+    /// Khi thao tác phát audit, UUID của nó là nguồn entry trong sổ
+    /// nhật ký bảo mật cấp tài khoản
+    /// ([`crate::account_audit_log::AccountAuditLog`]), không tái dùng
+    /// với [`AccountAuditOperationId`] của purge.
     VaultBackupOperationId,
     /// Đích sao lưu két mờ phía server của một tài khoản (FR-13, xem
     /// [`crate::vault_backup`]): định danh bản ghi do server sinh
@@ -554,6 +579,10 @@ id_types!(
     /// trùng lặp). Bị từ chối không tiêu hao định danh nhưng bằng
     /// chứng/khẳng định/grant đã trình bị cháy. Không phải bí mật
     /// và tự nó không cấp quyền gì.
+    /// Khi thao tác phát audit, UUID của nó là nguồn entry trong sổ
+    /// nhật ký bảo mật cấp tài khoản
+    /// ([`crate::account_audit_log::AccountAuditLog`]), không tái dùng
+    /// với [`AccountAuditOperationId`] của purge.
     VaultTransferOperationId,
     /// Một lần chuyển cloud của space sang cloud cá nhân dự phòng
     /// FR-12 (xem [`crate::space_cloud_migration`]). Định danh bản
@@ -629,7 +658,31 @@ id_types!(
     /// [`SpaceCreationOperationId`] và các định danh thao tác space
     /// khác) cho thao tác khác. Không phải bí mật và tự nó không cấp
     /// quyền gì.
+    /// Khi thao tác phát audit, UUID của nó là nguồn entry trong sổ
+    /// nhật ký bảo mật cấp tài khoản
+    /// ([`crate::account_audit_log::AccountAuditLog`]), không tái dùng
+    /// với [`AccountAuditOperationId`] của purge.
     AccountCreationOperationId,
+    /// Khóa idempotency của một lần purge sổ nhật ký bảo mật cấp tài
+    /// khoản theo retention chính sách (xem
+    /// [`crate::account_audit_log`]): thử lại exact còn là thao tác
+    /// cuối với cùng định danh + `now` nhận lại kết cục đã ghi, khác
+    /// `now` là xung đột; purge không entry hết hạn là `NoChange`
+    /// không ghi/không tiêu hao định danh. Tầng gọi khử trùng lặp
+    /// vĩnh viễn (A-B-A) theo khóa purge `(account_id, UUID)`; khóa
+    /// append là `(account_id, source UUID, kind)`. UUID của nó
+    /// không tái dùng trong mọi không gian định danh thao tác của
+    /// cùng tài khoản — các định danh nguồn audit genesis/thiết
+    /// bị/đổi email/kết nối cloud/sao lưu két/chuyển két/đóng tài
+    /// khoản ([`AccountCreationOperationId`], [`DeviceOperationId`],
+    /// [`EmailChangeOperationId`], [`CloudConnectionOperationId`],
+    /// [`VaultBackupOperationId`], [`VaultTransferOperationId`],
+    /// [`AccountClosureOperationId`]) và ngược lại — cho thao tác
+    /// khác. Append không dùng định danh này: binding của nó là
+    /// chính định danh thao tác nguồn, đích tiêu thụ audit của các
+    /// định danh nguồn đó là sổ nhật ký cấp tài khoản. Không phải bí
+    /// mật và tự nó không cấp quyền gì.
+    AccountAuditOperationId,
 );
 
 #[cfg(test)]
@@ -701,7 +754,8 @@ mod tests {
             SpaceCloudMigrationOperationId,
             SpaceAuditOperationId,
             SpaceCreationOperationId,
-            AccountCreationOperationId
+            AccountCreationOperationId,
+            AccountAuditOperationId
         );
     }
 

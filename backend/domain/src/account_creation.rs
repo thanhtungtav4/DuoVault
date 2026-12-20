@@ -7,7 +7,9 @@
 //! két trên thiết bị đầu tiên đã hoàn tất), xét điều kiện theo thứ tự
 //! kiểm cố định, rồi dựng một bundle genesis nhất quán gồm sổ thiết bị
 //! (thiết bị đầu tiên là máy chính), vòng đời đổi email (`Idle`), đóng
-//! tài khoản (`Active`) và sao lưu két (`NotConfigured`), kèm
+//! tài khoản (`Active`), sao lưu két (`NotConfigured`) và sổ nhật ký
+//! bảo mật cấp tài khoản ([`crate::account_audit_log::AccountAuditLog`]
+//! với entry `AccountCreated` sequence 1 đã append tại chỗ), kèm
 //! fingerprint thao tác tạo cho khử trùng lặp phía tầng gọi.
 //!
 //! Phạm vi thu hẹp có chủ đích: chỉ kế hoạch domain thuần của một lần
@@ -61,7 +63,9 @@
 //! dở, không trả bundle một phần:
 //!
 //! 1. **Cấu trúc:** trần cửa sổ khẳng định
-//!    ([`AccountCreationPolicy`]) dương; năm UUID (`operation_id`,
+//!    ([`AccountCreationPolicy`]) dương; chính sách sổ nhật ký
+//!    ([`crate::account_audit_log::AccountAuditLogPolicy`]) dương cả
+//!    trần entry lẫn retention; năm UUID (`operation_id`,
 //!    `account_id`, `email_identity`, `device_id`,
 //!    `backup_operation_id`) đôi một khác nhau để không va khóa khử
 //!    trùng lặp/transplant giữa không gian định danh. Chính sách sao
@@ -82,18 +86,27 @@
 //!    sao lưu với ảnh chụp suy tại chỗ từ bundle vừa dựng (trạng thái
 //!    tài khoản từ đóng tài khoản, độ tin cậy qua sổ thiết bị genesis
 //!    phải là máy chính tin cậy, hạn chế từ đổi email phải là không
-//!    hạn chế). Lỗi sao lưu (chính sách hỏng) làm cả kế hoạch thất
-//!    bại, không trả bundle một phần.
+//!    hạn chế), rồi sổ nhật ký genesis rỗng append `AccountCreated`
+//!    sequence 1 tại chỗ (khẳng định mint nội bộ sau khi mọi điều
+//!    kiện genesis đã qua, actor/chủ thể thiết bị đầu tiên,
+//!    `occurred_at = now`). Lỗi sao lưu (chính sách hỏng) hay append
+//!    genesis làm cả kế hoạch thất bại, không trả bundle một phần.
 //!
-//! Bất biến bundle trả ra: bốn aggregate cùng `account_id`,
-//! `created_at = now`, `generation = 1`; sổ đúng một thiết bị
+//! Bất biến bundle trả ra: năm aggregate cùng `account_id`,
+//! `created_at = now`, bốn aggregate đầu `generation = 1` và sổ nhật
+//! ký `generation = 2` (genesis rỗng + append sequence 1); sổ thiết
+//! bị đúng một thiết bị
 //! `Active` là máy chính `enrolled_at = now`, chưa thao tác cuối; đổi
 //! email `Idle`, danh tính hiện tại đúng danh tính genesis, hạn chế
 //! không, chưa thao tác cuối; đóng tài khoản `Active`, không nghĩa
 //! vụ/kết nối, chưa thao tác cuối; sao lưu `NotConfigured`, chưa cấu
 //! hình/ảnh chụp/pin, sequence kế 1, watermark 0, thao tác cuối đúng
-//! thao tác sao lưu genesis loại `Create { device_id }`; fingerprint
-//! khớp mọi trục ý định; đúng một hiệu ứng genesis. Sau genesis, mọi
+//! thao tác sao lưu genesis loại `Create { device_id }`; sổ nhật ký
+//! `Open` đúng một entry `AccountCreated` sequence 1 (nguồn thao tác
+//! tạo, actor/chủ thể thiết bị đầu tiên, mốc `now`), thao tác cuối
+//! fingerprint append của entry đó; fingerprint khớp mọi trục ý
+//! định; đúng một hiệu ứng genesis `AuditEntryRecorded { sequence:
+//! 1 }` đã tiêu thụ tại chỗ. Sau genesis, mọi
 //! đường thường vẫn đi qua aggregate hiện có (đăng ký thiết bị phụ,
 //! đổi email, cấu hình sao lưu, tạo space, đóng tài khoản) — kế hoạch
 //! không mở đường tắt nào. Bundle không `Clone`; tầng gọi truy cập
@@ -106,8 +119,9 @@
 //! [`AccountCreationFingerprint`] chỉ giữ trục **ý định**:
 //! `operation_id`, `account_id`, `email_identity`, `device_id`,
 //! `backup_operation_id`, `recovery_setup`. Cố ý không chứa khả dụng
-//! email, `now`, mốc/cửa sổ khẳng định, trần chính sách hay chính
-//! sách sao lưu: đó là ảnh chụp tại lần xét đầu, không phải ý định
+//! email, `now`, mốc/cửa sổ khẳng định, trần chính sách, chính sách
+//! sao lưu hay chính sách sổ nhật ký: đó là ảnh chụp tại lần xét
+//! đầu, không phải ý định
 //! (không aggregate nào lưu chúng ở genesis; thao tác cuối sao lưu đã
 //! mang `backup_operation_id` + `device_id`), thử lại exact sau
 //! commit phải khớp dù các giá trị đó đã đổi.
@@ -137,12 +151,15 @@
 //! # Hiệu ứng đóng, phi-hiệu-ứng, lỗi
 //!
 //! Hiệu ứng duy nhất của kế hoạch là
-//! [`AccountCreationEffect::RecordAccountGenesisAudit`]: nghĩa vụ
-//! audit genesis mà doc của đóng tài khoản/sao lưu két đã ghi cho
-//! tầng gọi, thực thi đúng một lần trong cùng giao dịch ghi bundle;
-//! payload chỉ định danh, không email/lựa chọn khôi phục/nội dung.
-//! Đích lưu/retention/người xem của nhật ký cấp tài khoản chưa chốt:
-//! hiệu ứng chỉ chốt nghĩa vụ ghi tại sự kiện, không quyết định sổ.
+//! [`AccountCreationEffect::AuditEntryRecorded`] `sequence: 1`:
+//! entry `AccountCreated` đã append vào sổ nhật ký của bundle tại
+//! chỗ (qua kết cục của chính sổ đó), nghĩa vụ audit genesis tiêu
+//! thụ tại chỗ và không phát lại cho tầng gọi thực thi lần hai;
+//! nghĩa vụ ghi năm bản ghi + fingerprint là hợp đồng giao dịch của
+//! tầng gọi, không ngụy trang thành hiệu ứng rời rạc có thể thực thi
+//! một phần. Đích lưu/retention/người xem của nhật ký cấp tài khoản
+//! là [`crate::account_audit_log`] (trần/retention tham số hóa,
+//! giá trị chờ Smith).
 //! Phi-hiệu-ứng tường minh: không phiên/token, không passkey/sinh
 //! trắc học, không cấu hình/bật sao lưu, không gói thuê bao/quota,
 //! không space/cloud, không thông báo chào mừng, không cấp khóa cho
@@ -161,16 +178,16 @@
 //!
 //! Một giao dịch duy nhất: kiểm khả dụng danh tính email trong chỉ
 //! mục duy nhất (chuẩn hóa email một hàm canonical duy nhất dùng
-//! chung đăng ký/đổi/đăng nhập/lời mời) + ghi bốn bản ghi genesis +
-//! đặt chỗ danh tính email cho đúng tài khoản + fingerprint vào sổ
+//! chung đăng ký/đổi/đăng nhập/lời mời) + ghi năm bản ghi genesis
+//! (gồm sổ nhật ký `generation = 2` entry sequence 1) + đặt chỗ danh
+//! tính email cho đúng tài khoản + fingerprint vào sổ
 //! khử trùng lặp vĩnh viễn khóa `operation_id` (A-B-A; tài khoản chưa
 //! tồn tại nên khóa không kèm `account_id`, nhưng UUID thao tác không
 //! tái dùng trong mọi không gian định danh thao tác của tài khoản sau
-//! genesis — xem [`crate::ids::AccountCreationOperationId`]) + hiệu
-//! ứng audit genesis; lỗi bất kỳ bước nào rollback toàn bộ, không để
-//! tài khoản nửa vời (có sổ thiết bị mà không có đổi email/đóng tài
-//! khoản/sao lưu, hoặc danh tính email bị giữ bởi tài khoản không tồn
-//! tại). Ràng buộc duy nhất vĩnh viễn: `account_id`,
+//! genesis — xem [`crate::ids::AccountCreationOperationId`]); lỗi
+//! bất kỳ bước nào rollback toàn bộ, không để tài khoản nửa vời (có
+//! sổ thiết bị mà không có đổi email/đóng tài khoản/sao lưu/sổ nhật
+//! ký, hoặc danh tính email bị giữ bởi tài khoản không tồn tại). Ràng buộc duy nhất vĩnh viễn: `account_id`,
 //! `email_identity` (mỗi địa chỉ chuẩn hóa đúng một danh tính toàn
 //! cục), `device_id` toàn cục gắn danh tính khóa thiết bị trong CSDL,
 //! một hàng cho mỗi aggregate theo tài khoản. Mọi giá trị thẩm quyền
@@ -194,9 +211,10 @@
 //! G2, chính sách độ mạnh mật khẩu két chuyên gia/G3; passkey tùy
 //! chọn FR-01 bước 1 đăng ký trong nghi thức genesis hay sau, sinh
 //! trắc học bước 4 là cài đặt cục bộ không điều kiện genesis (giả
-//! định hiện tại, chờ xác nhận khi nối endpoint); đích
-//! lưu/retention/người xem của audit genesis cấp tài khoản, nội dung
-//! thông báo chào mừng nếu có; gói thuê bao mặc định khi tạo tài
+//! định hiện tại, chờ xác nhận khi nối endpoint); giá trị + chặn
+//! trên trần/retention sổ nhật ký cấp tài khoản (tham số hóa ở
+//! [`crate::account_audit_log`]), nội dung thông báo chào mừng nếu
+//! có; gói thuê bao mặc định khi tạo tài
 //! khoản (O12 — bundle cố ý không chứa gói, tầng gọi gán theo quyết
 //! định sau); kết cục thử lại exact được trả trong ngữ cảnh phiên
 //! nghi thức nào, và danh tính email của tài khoản đã đóng có được
@@ -335,6 +353,12 @@ use std::fmt;
 
 use thiserror::Error;
 
+use crate::account_audit_log::{
+    AccountAuditActor, AccountAuditEffect, AccountAuditKind, AccountAuditLog, AccountAuditLogError,
+    AccountAuditLogPhase, AccountAuditLogPolicy, AccountAuditOperationFingerprint,
+    AccountAuditOutcome, AccountAuditSource, AccountAuditSubject,
+    VerifiedAccountAuditAppendAssertion,
+};
 use crate::account_closure::{AccountClosure, AccountClosureState};
 use crate::device_registry::{AccountDeviceRegistry, DeviceStatus};
 use crate::email_change::{AccountEmailChange, EmailChangeState, EmailIdentityAvailability};
@@ -426,8 +450,10 @@ pub enum RecoverySetup {
 /// gọi suy từ CSDL/server trong cùng giao dịch tạo, không bao giờ từ
 /// request hay đồng hồ máy khách; ngữ nghĩa genesis của khả dụng:
 /// chỉ `Available` (danh tính trống) qua được. `policy`/
-/// `backup_policy` truyền tường minh, không mặc định. Domain không
-/// chứa địa chỉ email: chỉ `email_identity`.
+/// `backup_policy`/`audit_policy` truyền tường minh, không mặc định
+/// (chính sách sổ nhật ký là ảnh chụp tại lần xét đầu, không trục
+/// fingerprint ý định). Domain không chứa địa chỉ email: chỉ
+/// `email_identity`.
 pub struct AccountCreationRequest {
     pub operation_id: AccountCreationOperationId,
     pub account_id: AccountId,
@@ -437,6 +463,7 @@ pub struct AccountCreationRequest {
     pub availability: EmailIdentityAvailability,
     pub policy: AccountCreationPolicy,
     pub backup_policy: VaultBackupPolicy,
+    pub audit_policy: AccountAuditLogPolicy,
     pub now: UnixSeconds,
 }
 
@@ -558,7 +585,8 @@ field_getters!(
 /// Fingerprint mọi trục ý định của một lần tạo tài khoản, cho sổ khử
 /// trùng lặp vĩnh viễn khóa `operation_id` của tầng gọi. Cố ý không
 /// chứa ảnh chụp nhất thời (khả dụng email, `now`, mốc/cửa sổ khẳng
-/// định, trần chính sách, chính sách sao lưu): thử lại exact sau
+/// định, trần chính sách, chính sách sao lưu, chính sách sổ nhật
+/// ký): thử lại exact sau
 /// commit khớp dù các giá trị đó đã đổi. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che; tầng gọi
 /// ánh xạ từng trục qua getter khi ghi sổ và dựng lại bằng
@@ -693,17 +721,13 @@ pub enum AccountCreationRetryClassification {
 /// `Debug` đã che.
 #[derive(PartialEq, Eq)]
 pub enum AccountCreationEffect {
-    /// Ghi audit genesis của tài khoản trên thiết bị đầu tiên. Payload
-    /// chỉ định danh, không email/lựa chọn khôi phục/nội dung; đích
-    /// lưu/retention/người xem của nhật ký cấp tài khoản chưa chốt
-    /// (doc module).
-    RecordAccountGenesisAudit {
-        account_id: AccountId,
-        device_id: DeviceId,
-    },
+    /// Entry `AccountCreated` đã ghi vào sổ nhật ký của bundle ở
+    /// sequence này (luôn 1 ở genesis), tiêu thụ tại chỗ không thực
+    /// thi lần hai.
+    AuditEntryRecorded { sequence: u64 },
 }
 
-/// Bundle genesis của một tài khoản mới tạo: bốn aggregate nhất quán
+/// Bundle genesis của một tài khoản mới tạo: năm aggregate nhất quán
 /// kèm fingerprint ý định và hiệu ứng đóng, sở hữu theo giá trị. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, không cache qua request:
 /// tầng gọi ghi bản ghi từng aggregate + fingerprint + hiệu ứng trong
@@ -714,6 +738,7 @@ pub struct AccountCreationBundle {
     email_change: AccountEmailChange,
     account_closure: AccountClosure,
     vault_backup: AccountVaultBackup,
+    audit_log: AccountAuditLog,
     fingerprint: AccountCreationFingerprint,
     effects: Vec<AccountCreationEffect>,
 }
@@ -724,13 +749,14 @@ field_getters!(
     email_change: AccountEmailChange,
     account_closure: AccountClosure,
     vault_backup: AccountVaultBackup,
+    audit_log: AccountAuditLog,
     fingerprint: AccountCreationFingerprint
 );
 
 impl AccountCreationBundle {
     /// Hiệu ứng đóng của kế hoạch: đúng một
-    /// [`AccountCreationEffect::RecordAccountGenesisAudit`] cho tầng
-    /// gọi thực thi đúng một lần trong giao dịch ghi bundle.
+    /// [`AccountCreationEffect::AuditEntryRecorded`] `sequence: 1`
+    /// đã tiêu thụ trong bundle, không thực thi lần hai.
     #[must_use]
     pub fn effects(&self) -> &[AccountCreationEffect] {
         &self.effects
@@ -746,6 +772,7 @@ impl AccountCreationBundle {
             email_change: self.email_change,
             account_closure: self.account_closure,
             vault_backup: self.vault_backup,
+            audit_log: self.audit_log,
             fingerprint: self.fingerprint,
             effects: self.effects,
         }
@@ -760,6 +787,7 @@ pub struct AccountCreationParts {
     pub email_change: AccountEmailChange,
     pub account_closure: AccountClosure,
     pub vault_backup: AccountVaultBackup,
+    pub audit_log: AccountAuditLog,
     pub fingerprint: AccountCreationFingerprint,
     pub effects: Vec<AccountCreationEffect>,
 }
@@ -792,6 +820,12 @@ pub enum AccountCreationError {
     EmailIdentityAvailabilityUnknown,
     #[error("account creation not available")]
     InvalidBackupPolicy,
+    #[error("account creation not available")]
+    InvalidAuditPolicy,
+    /// Append `AccountCreated` genesis vào sổ nhật ký không cho đúng
+    /// hình dạng đã đóng: fail-closed, không trả bundle một phần.
+    #[error("account creation not available")]
+    AuditAppendRejected,
     /// Constructor genesis/hiệu ứng genesis không cho đúng hình dạng
     /// genesis đã đóng: fail-closed, không trả bundle một phần.
     #[error("account creation not available")]
@@ -948,12 +982,16 @@ pub fn plan_account_creation(
     email_otp_assertion: VerifiedAccountEmailOtpAssertion,
     vault_assertion: VerifiedVaultGenesisAssertion,
 ) -> Result<AccountCreationBundle, AccountCreationError> {
-    // 1. Cấu trúc: trần cửa sổ dương, năm UUID đôi một khác nhau.
-    // Chính sách sao lưu kiểm ở bước 5 qua chính constructor genesis
-    // sao lưu.
+    // 1. Cấu trúc: trần cửa sổ dương, chính sách sổ nhật ký dương cả
+    // hai trục, năm UUID đôi một khác nhau. Chính sách sao lưu kiểm
+    // ở bước 5 qua chính constructor genesis sao lưu.
     if request.policy.max_assertion_window_seconds <= 0 {
         return Err(AccountCreationError::InvalidPolicy);
     }
+    request
+        .audit_policy
+        .validate()
+        .map_err(|_| AccountCreationError::InvalidAuditPolicy)?;
     if !identity_uuids_distinct(
         request.operation_id,
         request.account_id,
@@ -1007,20 +1045,40 @@ pub fn plan_account_creation(
     )
     .map_err(map_vault_backup_create_error)?;
 
+    let mut audit_log =
+        AccountAuditLog::create(request.account_id, request.audit_policy, request.now)
+            .map_err(map_audit_log_create_error)?;
+    let audit_assertion = VerifiedAccountAuditAppendAssertion::from_server_verification(
+        request.account_id,
+        AccountAuditSource::Genesis(request.operation_id),
+        AccountAuditKind::AccountCreated,
+        AccountAuditActor::Account {
+            device_id: Some(request.device_id),
+        },
+        AccountAuditSubject::Device(request.device_id),
+        request.now,
+    );
+    let effects = match audit_log.append(audit_assertion, request.now) {
+        Ok(AccountAuditOutcome::Applied { effects })
+            if effects == [AccountAuditEffect::AuditEntryRecorded { sequence: 1 }] =>
+        {
+            vec![AccountCreationEffect::AuditEntryRecorded { sequence: 1 }]
+        }
+        Ok(_) | Err(_) => return Err(AccountCreationError::AuditAppendRejected),
+    };
+
     let fingerprint =
         AccountCreationFingerprint::from_intent(&request, vault_assertion.recovery_setup);
-    let effects = vec![AccountCreationEffect::RecordAccountGenesisAudit {
-        account_id: request.account_id,
-        device_id: request.device_id,
-    }];
 
     // Bất biến bundle genesis exact, kiểm lại trên chính aggregate đã
     // dựng trước khi trả, phủ mọi trục genesis công khai qua getter/
-    // bản ghi: bốn aggregate cùng tài khoản/mốc tạo/`generation` 1,
+    // bản ghi: năm aggregate cùng tài khoản/mốc tạo, bốn aggregate
+    // đầu `generation` 1 và sổ nhật ký `generation` 2,
     // thiết bị đầu tiên là máy chính `Active` duy nhất, đổi email
     // `Idle` đúng danh tính không hạn chế, đóng tài khoản `Active`
     // không nghĩa vụ/kết nối, sao lưu `NotConfigured` chưa cấu
-    // hình/ảnh chụp/pin với thao tác cuối genesis exact, fingerprint
+    // hình/ảnh chụp/pin với thao tác cuối genesis exact, sổ nhật ký
+    // `Open` đúng entry `AccountCreated` sequence 1, fingerprint
     // khớp mọi trục ý định + cấu trúc khả thi, hiệu ứng đóng duy
     // nhất. Constructor đổi hình dạng genesis thì kế hoạch
     // fail-closed thay vì trả bundle lệch brief.
@@ -1028,12 +1086,9 @@ pub fn plan_account_creation(
         && email_change_genesis_exact(&email_change, &request)
         && account_closure_genesis_exact(&account_closure, &request)
         && vault_backup_genesis_exact(&vault_backup, &request)
+        && audit_log_genesis_exact(&audit_log, &request)
         && fingerprint_matches_intent(&fingerprint, &request, vault_assertion.recovery_setup)
-        && effects
-            == [AccountCreationEffect::RecordAccountGenesisAudit {
-                account_id: request.account_id,
-                device_id: request.device_id,
-            }];
+        && effects == [AccountCreationEffect::AuditEntryRecorded { sequence: 1 }];
     if !genesis_exact {
         return Err(AccountCreationError::GenesisRejected);
     }
@@ -1043,9 +1098,19 @@ pub fn plan_account_creation(
         email_change,
         account_closure,
         vault_backup,
+        audit_log,
         fingerprint,
         effects,
     })
+}
+
+/// Ánh xạ lỗi constructor genesis sổ nhật ký: chính sách hỏng phân
+/// biệt nội bộ, còn lại coi như append genesis bị từ chối.
+fn map_audit_log_create_error(error: AccountAuditLogError) -> AccountCreationError {
+    match error {
+        AccountAuditLogError::InvalidPolicy => AccountCreationError::InvalidAuditPolicy,
+        _ => AccountCreationError::AuditAppendRejected,
+    }
 }
 
 /// Kiểm bất biến genesis exact từng aggregate trên chính aggregate đã
@@ -1138,6 +1203,50 @@ fn vault_backup_genesis_exact(
                 resulting_next_sequence: 1,
                 resulting_pruned_through_sequence: 0,
             }
+}
+
+fn audit_log_genesis_exact(audit_log: &AccountAuditLog, request: &AccountCreationRequest) -> bool {
+    // Trục genesis suy lại độc lập từ yêu cầu (không nhận trục đã
+    // dùng để mint khẳng định) để trục gán nhầm khi dựng vẫn bị bắt;
+    // một bộ trục dùng cho cả entry lẫn fingerprint dưới đây.
+    let source = AccountAuditSource::Genesis(request.operation_id);
+    let actor = AccountAuditActor::Account {
+        device_id: Some(request.device_id),
+    };
+    let subject = AccountAuditSubject::Device(request.device_id);
+    let record = audit_log.to_record();
+    let genesis_entry_exact = match record.entries() {
+        [entry] => {
+            entry.sequence == 1
+                && entry.source == source
+                && entry.kind == AccountAuditKind::AccountCreated
+                && entry.actor == actor
+                && entry.subject == subject
+                && entry.occurred_at == request.now
+        }
+        _ => false,
+    };
+    audit_log.account_id() == request.account_id
+        && audit_log.policy() == request.audit_policy
+        && audit_log.phase() == AccountAuditLogPhase::Open
+        && audit_log.generation() == 2
+        && audit_log.first_sequence() == 1
+        && audit_log.last_sequence() == 1
+        && audit_log.tracked_count() == 1
+        && audit_log.purged_count() == 0
+        && record.created_at() == request.now
+        && record.last_occurred_at() == Some(request.now)
+        && record.last_operation()
+            == Some(&AccountAuditOperationFingerprint::Append {
+                source,
+                kind: AccountAuditKind::AccountCreated,
+                actor,
+                subject,
+                occurred_at: request.now,
+                sequence: 1,
+                resulting_generation: 2,
+            })
+        && genesis_entry_exact
 }
 
 /// Fingerprint khớp mọi trục ý định của yêu cầu + lựa chọn khôi phục
@@ -1246,6 +1355,13 @@ mod tests {
         }
     }
 
+    fn audit_policy() -> AccountAuditLogPolicy {
+        AccountAuditLogPolicy {
+            max_tracked_entries: 100,
+            retention_seconds: 90 * 24 * 60 * 60,
+        }
+    }
+
     fn request() -> AccountCreationRequest {
         AccountCreationRequest {
             operation_id: operation(),
@@ -1258,6 +1374,7 @@ mod tests {
                 max_assertion_window_seconds: 600,
             },
             backup_policy: backup_policy(),
+            audit_policy: audit_policy(),
             now: at(0),
         }
     }
@@ -1360,6 +1477,35 @@ mod tests {
             }
         );
 
+        let audit_log = bundle.audit_log();
+        assert_eq!(audit_log.account_id(), account());
+        assert_eq!(audit_log.policy(), audit_policy());
+        assert_eq!(audit_log.phase(), AccountAuditLogPhase::Open);
+        assert_eq!(audit_log.generation(), 2);
+        assert_eq!(audit_log.first_sequence(), 1);
+        assert_eq!(audit_log.last_sequence(), 1);
+        assert_eq!(audit_log.tracked_count(), 1);
+        assert_eq!(audit_log.purged_count(), 0);
+        let audit_record = audit_log.to_record();
+        assert_eq!(audit_record.created_at(), at(0));
+        assert_eq!(audit_record.last_occurred_at(), Some(at(0)));
+        assert_eq!(audit_record.entries().len(), 1);
+        let genesis_entry = &audit_record.entries()[0];
+        assert_eq!(genesis_entry.sequence, 1);
+        assert_eq!(
+            genesis_entry.source,
+            AccountAuditSource::Genesis(operation())
+        );
+        assert_eq!(genesis_entry.kind, AccountAuditKind::AccountCreated);
+        assert_eq!(
+            genesis_entry.actor,
+            AccountAuditActor::Account {
+                device_id: Some(device())
+            }
+        );
+        assert_eq!(genesis_entry.subject, AccountAuditSubject::Device(device()));
+        assert_eq!(genesis_entry.occurred_at, at(0));
+
         let fingerprint = bundle.fingerprint();
         assert_eq!(fingerprint.operation_id(), operation());
         assert_eq!(fingerprint.account_id(), account());
@@ -1370,10 +1516,7 @@ mod tests {
 
         assert_eq!(
             bundle.effects(),
-            [AccountCreationEffect::RecordAccountGenesisAudit {
-                account_id: account(),
-                device_id: device(),
-            }]
+            [AccountCreationEffect::AuditEntryRecorded { sequence: 1 }]
         );
     }
 
@@ -1396,13 +1539,12 @@ mod tests {
         assert_eq!(parts.email_change.current_email_identity(), email());
         assert_eq!(parts.account_closure.state(), AccountClosureState::Active);
         assert_eq!(parts.vault_backup.state(), VaultBackupState::NotConfigured);
+        assert_eq!(parts.audit_log.generation(), 2);
+        assert_eq!(parts.audit_log.last_sequence(), 1);
         assert_eq!(parts.fingerprint.account_id(), account());
         assert_eq!(
             parts.effects,
-            [AccountCreationEffect::RecordAccountGenesisAudit {
-                account_id: account(),
-                device_id: device(),
-            }]
+            [AccountCreationEffect::AuditEntryRecorded { sequence: 1 }]
         );
     }
 
@@ -1516,6 +1658,7 @@ mod tests {
                         max_assertion_window_seconds: 600,
                     },
                     backup_policy: backup_policy(),
+                    audit_policy: audit_policy(),
                     now: at(0),
                 };
                 let result = plan_account_creation(
@@ -1965,6 +2108,8 @@ mod tests {
             AccountCreationError::EmailIdentityUnavailable,
             AccountCreationError::EmailIdentityAvailabilityUnknown,
             AccountCreationError::InvalidBackupPolicy,
+            AccountCreationError::InvalidAuditPolicy,
+            AccountCreationError::AuditAppendRejected,
             AccountCreationError::GenesisRejected,
         ] {
             assert_eq!(error.public_code(), "account.creation_not_available");
@@ -2006,6 +2151,357 @@ mod tests {
             now,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn structure_invalid_audit_policy_wins_over_binding_mismatch() {
+        for policy in [
+            AccountAuditLogPolicy {
+                max_tracked_entries: 0,
+                retention_seconds: 60,
+            },
+            AccountAuditLogPolicy {
+                max_tracked_entries: 1,
+                retention_seconds: 0,
+            },
+            AccountAuditLogPolicy {
+                max_tracked_entries: 1,
+                retention_seconds: -1,
+            },
+        ] {
+            let mut req = request();
+            req.audit_policy = policy;
+            let result = plan_account_creation(
+                req,
+                VerifiedAccountEmailOtpAssertion::from_server_verification(
+                    other_account(),
+                    operation(),
+                    email(),
+                    at(-60),
+                    at(240),
+                ),
+                vault_assertion(RecoverySetup::File),
+            );
+            assert_eq!(result.err(), Some(AccountCreationError::InvalidAuditPolicy));
+        }
+    }
+
+    #[test]
+    fn fingerprint_ignores_audit_policy() {
+        // Chính sách sổ nhật ký là ảnh chụp tại lần xét đầu như chính
+        // sách sao lưu: chỉ đổi nó thì fingerprint ý định không đổi
+        // và thử lại exact vẫn khớp, sổ trong bundle mang chính sách
+        // đã trình.
+        let baseline = plan_default(RecoverySetup::File);
+        let mut shifted = request();
+        shifted.audit_policy = AccountAuditLogPolicy {
+            max_tracked_entries: 1,
+            retention_seconds: 60,
+        };
+        let bundle = plan_account_creation(
+            shifted,
+            otp_assertion(),
+            vault_assertion(RecoverySetup::File),
+        )
+        .unwrap();
+        assert_eq!(bundle.fingerprint(), baseline.fingerprint());
+        assert_eq!(
+            bundle.fingerprint().classify_retry(baseline.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+        assert_eq!(bundle.audit_log().policy().max_tracked_entries, 1);
+        assert_eq!(bundle.audit_log().generation(), 2);
+    }
+
+    // --- QA biên độc lập genesis FR-01 (dữ liệu giả). ---
+
+    #[test]
+    fn qa_genesis_audit_policy_extremes_and_invalid() {
+        let baseline = plan_default(RecoverySetup::File);
+        for (cap, retention) in [
+            (1_u64, 1_i64),
+            (u64::MAX, i64::MAX),
+            (u64::MAX, 1),
+            (1, i64::MAX),
+        ] {
+            let mut req = request();
+            req.audit_policy = AccountAuditLogPolicy {
+                max_tracked_entries: cap,
+                retention_seconds: retention,
+            };
+            let bundle =
+                plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File))
+                    .unwrap();
+            assert_eq!(bundle.audit_log().policy().max_tracked_entries, cap);
+            assert_eq!(bundle.audit_log().policy().retention_seconds, retention);
+            assert_eq!(bundle.audit_log().generation(), 2);
+            assert_eq!(bundle.audit_log().last_sequence(), 1);
+            assert_eq!(bundle.audit_log().tracked_count(), 1);
+            // Fingerprint ý định không mang trục chính sách audit.
+            assert_eq!(bundle.fingerprint(), baseline.fingerprint());
+        }
+        for (cap, retention) in [(0_u64, i64::MAX), (u64::MAX, 0), (1, i64::MIN), (0, 0)] {
+            let mut req = request();
+            req.audit_policy = AccountAuditLogPolicy {
+                max_tracked_entries: cap,
+                retention_seconds: retention,
+            };
+            assert_eq!(
+                plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File))
+                    .err(),
+                Some(AccountCreationError::InvalidAuditPolicy)
+            );
+        }
+    }
+
+    #[test]
+    fn qa_genesis_then_long_operation_to_tombstone() {
+        // Genesis trần 2/retention 60 rồi vận hành dài trên chính
+        // sổ trong bundle: đầy trần, purge giải phóng, đóng/kết
+        // thúc vượt trần, purge từng phần tới tombstone.
+        let mut req = request();
+        req.audit_policy = AccountAuditLogPolicy {
+            max_tracked_entries: 2,
+            retention_seconds: 60,
+        };
+        let mut parts =
+            plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::Phrase))
+                .unwrap()
+                .into_parts();
+        let log = &mut parts.audit_log;
+        // Thử lại exact genesis trên sổ bundle: AlreadyApplied;
+        // cùng UUID khác thiết bị actor/chủ thể: xung đột; UUID
+        // genesis dùng cho purge: xung đột.
+        let genesis_assertion = |actor_device: DeviceId| {
+            VerifiedAccountAuditAppendAssertion::from_server_verification(
+                account(),
+                AccountAuditSource::Genesis(operation()),
+                AccountAuditKind::AccountCreated,
+                AccountAuditActor::Account {
+                    device_id: Some(actor_device),
+                },
+                AccountAuditSubject::Device(actor_device),
+                at(0),
+            )
+        };
+        assert_eq!(
+            log.append(genesis_assertion(device()), at(0)).unwrap(),
+            AccountAuditOutcome::AlreadyApplied
+        );
+        assert_eq!(
+            log.append(genesis_assertion(other_device()), at(0)).err(),
+            Some(AccountAuditLogError::OperationConflict)
+        );
+        assert_eq!(
+            log.purge_expired(
+                id(1000, crate::ids::AccountAuditOperationId::from_uuid),
+                at(0),
+            )
+            .err(),
+            Some(AccountAuditLogError::OperationConflict)
+        );
+        assert_eq!(log.generation(), 2);
+        let normal = |raw: u128, offset: i64| {
+            VerifiedAccountAuditAppendAssertion::from_server_verification(
+                account(),
+                AccountAuditSource::Device(id(raw, DeviceOperationId::from_uuid)),
+                AccountAuditKind::Device(
+                    crate::device_registry::DeviceRegistryAuditKind::DeviceEnrolled {
+                        method: crate::device_registry::EnrollmentMethod::RecoveryKey,
+                    },
+                ),
+                AccountAuditActor::Account {
+                    device_id: Some(device()),
+                },
+                AccountAuditSubject::Device(other_device()),
+                at(offset),
+            )
+        };
+        // Đầy trần 2, purge đúng mốc retention giải phóng genesis.
+        assert!(matches!(
+            log.append(normal(2001, 10), at(10)).unwrap(),
+            AccountAuditOutcome::Applied { .. }
+        ));
+        assert_eq!(
+            log.append(normal(2002, 20), at(20)).err(),
+            Some(AccountAuditLogError::LogFull)
+        );
+        assert_eq!(
+            log.purge_expired(
+                id(3000, crate::ids::AccountAuditOperationId::from_uuid),
+                at(59)
+            )
+            .unwrap(),
+            AccountAuditOutcome::NoChange
+        );
+        assert!(matches!(
+            log.purge_expired(
+                id(3000, crate::ids::AccountAuditOperationId::from_uuid),
+                at(60)
+            )
+            .unwrap(),
+            AccountAuditOutcome::Applied { .. }
+        ));
+        assert!(matches!(
+            log.append(normal(2002, 60), at(60)).unwrap(),
+            AccountAuditOutcome::Applied { .. }
+        ));
+        assert_eq!(log.last_sequence(), 3);
+        // Đóng + kết thúc vượt trần 2 lên 4 entry theo dõi.
+        let closing = |raw: u128, finished: bool, offset: i64| {
+            let (kind, actor) = if finished {
+                (
+                    crate::account_closure::AccountClosureAuditKind::DeletionTaskFinished,
+                    AccountAuditActor::System,
+                )
+            } else {
+                (
+                    crate::account_closure::AccountClosureAuditKind::AccountClosed,
+                    AccountAuditActor::Account {
+                        device_id: Some(device()),
+                    },
+                )
+            };
+            VerifiedAccountAuditAppendAssertion::from_server_verification(
+                account(),
+                AccountAuditSource::AccountClosure(id(raw, AccountClosureOperationId::from_uuid)),
+                AccountAuditKind::AccountClosure(kind),
+                actor,
+                AccountAuditSubject::AccountClosure(id(230, AccountClosureId::from_uuid)),
+                at(offset),
+            )
+        };
+        assert!(matches!(
+            log.append(closing(2033, false, 70), at(70)).unwrap(),
+            AccountAuditOutcome::Applied { .. }
+        ));
+        assert!(matches!(
+            log.append(closing(2034, true, 80), at(80)).unwrap(),
+            AccountAuditOutcome::Applied { .. }
+        ));
+        assert_eq!(log.phase(), AccountAuditLogPhase::Finished);
+        assert_eq!(log.tracked_count(), 4);
+        // Purge từng phần: 130 xóa tới entry đóng, 139 chưa tới
+        // mốc entry kết thúc, 140 đúng mốc thành tombstone.
+        assert_eq!(
+            log.purge_expired(
+                id(3001, crate::ids::AccountAuditOperationId::from_uuid),
+                at(130)
+            )
+            .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![AccountAuditEffect::AuditEntriesPurged {
+                    count: 3,
+                    through_sequence: 4,
+                }],
+            }
+        );
+        assert_eq!(
+            log.purge_expired(
+                id(3002, crate::ids::AccountAuditOperationId::from_uuid),
+                at(139)
+            )
+            .unwrap(),
+            AccountAuditOutcome::NoChange
+        );
+        assert_eq!(
+            log.purge_expired(
+                id(3002, crate::ids::AccountAuditOperationId::from_uuid),
+                at(140)
+            )
+            .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![
+                    AccountAuditEffect::AuditEntriesPurged {
+                        count: 1,
+                        through_sequence: 5,
+                    },
+                    AccountAuditEffect::AuditLogDeleted { entry_count: 1 },
+                ],
+            }
+        );
+        assert_eq!(log.phase(), AccountAuditLogPhase::Deleted);
+        assert_eq!(log.purged_count(), 5);
+        assert_eq!(log.first_sequence(), 6);
+        // generation: bundle 2 + 4 append + 3 purge.
+        assert_eq!(log.generation(), 9);
+    }
+
+    #[test]
+    fn after_genesis_normal_audit_appends_on_bundle_log() {
+        // Sau genesis, audit của đăng ký thiết bị phụ, đổi email và
+        // cấu hình sao lưu append thường trên chính sổ trong bundle,
+        // sequence nối tiếp entry `AccountCreated`.
+        let mut parts = plan_default(RecoverySetup::File).into_parts();
+        let appends = [
+            (
+                AccountAuditSource::Device(id(2000, DeviceOperationId::from_uuid)),
+                AccountAuditKind::Device(
+                    crate::device_registry::DeviceRegistryAuditKind::DeviceEnrolled {
+                        method: crate::device_registry::EnrollmentMethod::TrustedDeviceApproval,
+                    },
+                ),
+                AccountAuditSubject::Device(other_device()),
+            ),
+            (
+                AccountAuditSource::EmailChange(id(2200, EmailChangeOperationId::from_uuid)),
+                AccountAuditKind::EmailChange(
+                    crate::email_change::EmailChangeAuditKind::PendingChangeInitiatedWithoutOldEmailAccess,
+                ),
+                AccountAuditSubject::None,
+            ),
+            (
+                AccountAuditSource::VaultBackup(id(3000, VaultBackupOperationId::from_uuid)),
+                AccountAuditKind::VaultBackup(
+                    crate::vault_backup::VaultBackupAuditKind::Configured,
+                ),
+                AccountAuditSubject::None,
+            ),
+        ];
+        for (index, (source, kind, subject)) in appends.into_iter().enumerate() {
+            let outcome = parts
+                .audit_log
+                .append(
+                    VerifiedAccountAuditAppendAssertion::from_server_verification(
+                        account(),
+                        source,
+                        kind,
+                        AccountAuditActor::Account {
+                            device_id: Some(device()),
+                        },
+                        subject,
+                        at(100 + i64::try_from(index).unwrap()),
+                    ),
+                    at(100 + i64::try_from(index).unwrap()),
+                )
+                .unwrap();
+            assert_eq!(
+                outcome,
+                crate::account_audit_log::AccountAuditOutcome::Applied {
+                    effects: vec![
+                        crate::account_audit_log::AccountAuditEffect::AuditEntryRecorded {
+                            sequence: 2 + u64::try_from(index).unwrap(),
+                        },
+                    ],
+                }
+            );
+        }
+        assert_eq!(parts.audit_log.generation(), 5);
+        assert_eq!(parts.audit_log.last_sequence(), 4);
+        // Máy chính tin cậy xem được toàn bộ, gồm entry genesis.
+        let visible = parts
+            .audit_log
+            .entries_visible(
+                &parts.account_closure,
+                &parts.device_registry,
+                device(),
+                at(200),
+                0,
+                10,
+            )
+            .unwrap();
+        assert_eq!(visible.len(), 4);
+        assert_eq!(visible[0].kind, AccountAuditKind::AccountCreated);
     }
 
     #[test]
@@ -2098,6 +2594,21 @@ mod tests {
             parts.email_change.restriction(),
             AccountRestriction::PendingEmailChangeWithoutOldEmail
         );
+        // Chờ đổi email mất email cũ không chặn xem nhật ký bảo mật
+        // (không thuộc danh sách hẹp FR-02b).
+        let visible = parts
+            .audit_log
+            .entries_visible(
+                &parts.account_closure,
+                &parts.device_registry,
+                device(),
+                at(200),
+                0,
+                10,
+            )
+            .unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].kind, AccountAuditKind::AccountCreated);
     }
 
     #[test]
@@ -3028,10 +3539,7 @@ mod tests {
         );
         assert_eq!(
             bundle.effects(),
-            [AccountCreationEffect::RecordAccountGenesisAudit {
-                account_id: AccountId::from_uuid(max_id(1)).unwrap(),
-                device_id: DeviceId::from_uuid(max_id(3)).unwrap(),
-            }]
+            [AccountCreationEffect::AuditEntryRecorded { sequence: 1 }]
         );
 
         // Chính sách sao lưu cực trị hợp lệ (sàn sát trần u32) qua
@@ -3450,6 +3958,8 @@ mod tests {
             AccountCreationError::EmailIdentityUnavailable,
             AccountCreationError::EmailIdentityAvailabilityUnknown,
             AccountCreationError::InvalidBackupPolicy,
+            AccountCreationError::InvalidAuditPolicy,
+            AccountCreationError::AuditAppendRejected,
             AccountCreationError::GenesisRejected,
         ] {
             assert_eq!(format!("{error:#?}"), "AccountCreationError(..)");

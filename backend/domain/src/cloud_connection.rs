@@ -829,6 +829,10 @@ impl VerifiedBrokerHealthEvidence {
 
 /// Loại sự kiện audit của kết nối cloud. Không mang token/email/tên
 /// tài khoản/đường dẫn provider.
+/// Đích tiêu thụ là sổ nhật ký bảo mật cấp tài khoản
+/// [`crate::account_audit_log::AccountAuditLog`]: tầng gọi mint khẳng
+/// định append từ kết cục `Applied` phát hiệu ứng audit này trong
+/// cùng giao dịch, actor/chủ thể/mốc của chính thao tác nguồn.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CloudConnectionAuditKind {
     RefreshFailing,
