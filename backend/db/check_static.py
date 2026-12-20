@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
-0004, 0005, 0006, 0007, 0008, 0009, 0010 and 0011.
+0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011 and 0012.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -29,8 +29,10 @@ hashes, markers and fixtures and alters nothing; slice 0010
 (space item deletion) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing; slice 0011
 (account cloud connection) likewise carries its own
+inventories, hashes, markers and fixtures and alters nothing;
+slice 0012 (account email change) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing
--- every other ALTER is rejected in all eleven files.
+-- every other ALTER is rejected in all twelve files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -91,6 +93,7 @@ MIGRATION_0008 = MIGRATIONS_DIR / "0008_space_configuration.sql"
 MIGRATION_0009 = MIGRATIONS_DIR / "0009_space_item_upload.sql"
 MIGRATION_0010 = MIGRATIONS_DIR / "0010_space_item_deletion.sql"
 MIGRATION_0011 = MIGRATIONS_DIR / "0011_account_cloud_connection.sql"
+MIGRATION_0012 = MIGRATIONS_DIR / "0012_account_email_change.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -7743,6 +7746,661 @@ def mutation_fixtures_0011(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+EXPECTED_COLUMNS_0012 = {'account_email_changes': [
+                        ('account_id', 'uuid', True),
+                        ('current_identity_id', 'uuid', True),
+                        ('generation', 'bigint', True),
+                        ('created_at', 'timestamptz', True),
+                        ('last_event_at', 'timestamptz', True),
+                        ('state_kind', 'text', True),
+                        ('pending_change_id', 'uuid', False),
+                        ('pending_to_identity_id', 'uuid', False),
+                        ('pending_effective_at',
+                         'timestamptz', False),
+                        ('pending_safety_wait_secs',
+                         'bigint', False),
+                        ('pending_initiated_by_device_id',
+                         'uuid', False),
+                        ('pending_initiation_method',
+                         'text', False),
+                        ('last_operation_id', 'uuid', False),
+                        ('last_operation_kind', 'text', False),
+                        ('last_operation_outcome',
+                         'text', False),
+                        ('last_operation_recorded_at',
+                         'timestamptz', False),
+                        ('last_operation_device_id',
+                         'uuid', False),
+                        ('last_operation_method',
+                         'text', False),
+                        ('last_operation_change_id',
+                         'uuid', False),
+                        ('last_operation_cancellation_channel',
+                         'text', False),
+                        ('last_operation_from_identity_id',
+                         'uuid', False),
+                        ('last_operation_to_identity_id',
+                         'uuid', False)]}
+EXPECTED_CONSTRAINTS_0012 = {'account_email_changes': [
+                        'pk_account_email_changes',
+                        'fk_account_email_changes_account',
+                        'uq_account_email_changes_current',
+                        'ck_account_email_changes_ids_not_nil',
+                        'ck_account_email_changes_generation',
+                        'ck_account_email_changes_state_kind',
+                        'ck_account_email_changes_pending_'
+                        'method',
+                        'ck_account_email_changes_operation_'
+                        'kind',
+                        'ck_account_email_changes_operation_'
+                        'outcome',
+                        'ck_account_email_changes_operation_'
+                        'method',
+                        'ck_account_email_changes_cancellation_'
+                        'channel',
+                        'ck_account_email_changes_whole_'
+                        'seconds',
+                        'ck_account_email_changes_instant_'
+                        'order',
+                        'ck_account_email_changes_state_matrix',
+                        'ck_account_email_changes_operation_'
+                        'matrix',
+                        'ck_account_email_changes_kind_outcome',
+                        'ck_account_email_changes_recorded_'
+                        'floor']}
+EXPECTED_TABLES_0012 = set(EXPECTED_COLUMNS_0012)
+EXPECTED_INDEXES_0012 = {
+    'uq_account_email_changes_pending_to',
+    'ix_account_email_changes_pending_effective'}
+EXPECTED_FUNCTIONS_0012 = ['guard_account_email_changes',
+                           'validate_account_email_change']
+EXPECTED_TRIGGERS_0012 = {
+    'trg_account_email_changes_guard': (
+        False, 'BEFORE INSERT OR UPDATE OR DELETE',
+        'account_email_changes', False,
+        'guard_account_email_changes'),
+    'trg_account_email_changes_valid': (
+        True, 'AFTER INSERT OR UPDATE',
+        'account_email_changes', True,
+        'validate_account_email_change')}
+EXPECTED_HASHES_0012 = {'constraint:account_email_changes.ck_account_email_changes_cancellation_channel': '4e1d3dcbcda6ee0f',
+ 'constraint:account_email_changes.ck_account_email_changes_generation': '60805c4a8f3d4e72',
+ 'constraint:account_email_changes.ck_account_email_changes_ids_not_nil': '6c647ea315ef0480',
+ 'constraint:account_email_changes.ck_account_email_changes_instant_order': '571ed8e6c24b3988',
+ 'constraint:account_email_changes.ck_account_email_changes_kind_outcome': 'c1c2f2ca6c32acb5',
+ 'constraint:account_email_changes.ck_account_email_changes_operation_kind': '77df9ad90cf0077a',
+ 'constraint:account_email_changes.ck_account_email_changes_operation_matrix': 'd3927ca832bf2137',
+ 'constraint:account_email_changes.ck_account_email_changes_operation_method': 'a3727c296b9e7412',
+ 'constraint:account_email_changes.ck_account_email_changes_operation_outcome': 'ee55b26717bdc9ec',
+ 'constraint:account_email_changes.ck_account_email_changes_pending_method': 'f016277180d9600f',
+ 'constraint:account_email_changes.ck_account_email_changes_recorded_floor': '50484bc27b5efd26',
+ 'constraint:account_email_changes.ck_account_email_changes_state_kind': '445bebe6c920b40f',
+ 'constraint:account_email_changes.ck_account_email_changes_state_matrix': '69a5be919ada827f',
+ 'constraint:account_email_changes.ck_account_email_changes_whole_seconds': 'a3c2004ad76908cb',
+ 'constraint:account_email_changes.fk_account_email_changes_account': '4bf1fc9f7f0c1d23',
+ 'constraint:account_email_changes.pk_account_email_changes': '3cfb99bbe5be30e0',
+ 'constraint:account_email_changes.uq_account_email_changes_current': '936b087dde3b36b0',
+ 'function-body:guard_account_email_changes': 'd685e958602a679a',
+ 'function-body:validate_account_email_change': '9382c1915a43e43e',
+ 'function:guard_account_email_changes': '986174ac37b167ba',
+ 'function:validate_account_email_change': '2dd4a2eb02cfe6b1',
+ 'index:ix_account_email_changes_pending_effective': '8dd2eb5ab909ed45',
+ 'index:uq_account_email_changes_pending_to': 'cee0360f2e7f3e3f',
+ 'migration:normalized': '7ded5b61c5637462',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:account_email_changes': 'bd4ae1072fc23b59',
+ 'trigger:trg_account_email_changes_guard': '76a90b4e625f7286',
+ 'trigger:trg_account_email_changes_valid': '7460b9d206a0800a'}
+EXPECTED_KINDS_0012 = ['begin',
+ 'table',
+ 'index',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0012 = {
+    'guard_account_email_changes': 1,
+    'validate_account_email_change': 1,
+}
+
+# Slice 0012 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and evidence axes the email
+# change row must never carry. The base list already covers
+# secret, plaintext, token, email, filename and password as
+# standalone words; the closed literals carrying those words
+# (vault_password, old_email_otp and the kind literals) are
+# stripped with the string literals, and identifiers carrying
+# "email" are allowlisted only where they carry the
+# account_email_change stem, asserted separately in
+# validate_0012 together with the prefixed/suffixed variants.
+FORBIDDEN_WORDS_0012 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "path", "wipe", "evidence",
+    "verification", "integrity", "otp", "address",
+]
+MARKERS_0012 = [
+    ("EC-B1 genesis generation 1", "NEW.generation <> 1", 1),
+    ("EC-B1 genesis idle only", "NEW.state_kind <> 'idle'", 1),
+    ("EC-B1 genesis created equals event instant",
+     "NEW.created_at <> NEW.last_event_at", 1),
+    ("EC-B1 genesis created equals account created instant",
+     "NEW.created_at <> account_created_at", 1),
+    ("EC-B1 genesis account created read under share lock",
+     "FROM app.accounts WHERE account_id = NEW.account_id "
+     "FOR SHARE", 1),
+    ("EC-B2 CAS exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("EC-B2 operation identifier fresh null-safe",
+     "NEW.last_operation_id IS NOT DISTINCT FROM "
+     "OLD.last_operation_id", 1),
+    ("EC-B2 account immutable",
+     "NEW.account_id <> OLD.account_id", 1),
+    ("EC-B2 created instant immutable",
+     "NEW.created_at <> OLD.created_at", 1),
+    ("EC-B2 event instant never moves backwards",
+     "NEW.last_event_at < OLD.last_event_at", 1),
+    ("EC-B2 apply idle to idle transition",
+     "OLD.state_kind = 'idle' AND NEW.state_kind = 'idle'", 1),
+    ("EC-B2 initiate idle to pending transition",
+     "OLD.state_kind = 'idle' AND NEW.state_kind = "
+     "'pending_safety_wait'", 1),
+    ("EC-B2 cancel pending to idle transition",
+     "OLD.state_kind = 'pending_safety_wait' AND "
+     "NEW.state_kind = 'idle' AND NEW.last_operation_kind "
+     "= 'cancel_pending'", 1),
+    ("EC-B2 complete pending to idle transition",
+     "OLD.state_kind = 'pending_safety_wait' AND "
+     "NEW.state_kind = 'idle' AND NEW.last_operation_kind "
+     "= 'complete_pending'", 1),
+    ("EC-B2 complete at or after the effective instant",
+     "NEW.last_event_at >= OLD.pending_effective_at", 1),
+    ("EC-B2 cancel recorded target is the pending target",
+     "NEW.last_operation_to_identity_id "
+     "= OLD.pending_to_identity_id", 1),
+    ("EC-B2 cancel and complete change is the pending change",
+     "NEW.last_operation_change_id = OLD.pending_change_id", 2),
+    ("EC-B2 complete current is the pending target",
+     "NEW.current_identity_id = OLD.pending_to_identity_id", 1),
+    ("EC-B2 DELETE banned", "TG_OP = 'DELETE'", 1),
+    ("EC-B5 ledger entry for every recorded last operation",
+     "FROM app.account_operation_ledger_entries "
+     "WHERE account_id = NEW.account_id "
+     "AND operation_id = NEW.last_operation_id", 1),
+    ("EC-B5 genesis snapshot skipped by the validator",
+     "NEW.last_operation_id IS NOT NULL", 1),
+    ("EC-B2 primary key account",
+     "PRIMARY KEY (account_id)", 1),
+    ("EC-B2 current identity unique",
+     "UNIQUE (current_identity_id)", 1),
+    ("EC-B2 pending target partial unique predicate",
+     "ON app.account_email_changes "
+     "(pending_to_identity_id) WHERE state_kind = "
+     "'pending_safety_wait'", 1),
+    ("EC-B4 pending effective partial index predicate",
+     "ON app.account_email_changes "
+     "(pending_effective_at) WHERE state_kind = "
+     "'pending_safety_wait'", 1),
+    ("EC-B2 pending device exact null-safe in recorded floor",
+     "pending_initiated_by_device_id IS NOT DISTINCT FROM "
+     "last_operation_device_id", 1),
+    ("EC-B2 effective instant exact epoch difference",
+     "EXTRACT(EPOCH FROM pending_effective_at) "
+     "- EXTRACT(EPOCH FROM last_event_at) "
+     "= pending_safety_wait_secs", 1),
+    ("EC-B2 genesis generation floor shape",
+     "generation = 1", 1),
+    ("EC-B2 generation floor 2 shapes", "generation >= 2", 2),
+    ("EC-B2 generation floor 3 shapes", "generation >= 3", 2),
+    ("EC-B2 recorded instant equals event instant",
+     "last_operation_recorded_at = last_event_at", 1),
+    ("EC-B2 complete recorded after created instant",
+     "last_operation_recorded_at > created_at", 1),
+    ("EC-B2 from identity differs from to identity",
+     "last_operation_from_identity_id "
+     "<> last_operation_to_identity_id", 4),
+    ("EC-B2 closed initiation method set",
+     "'vault_password', 'recovery_key'", 1),
+    ("EC-B2 closed apply method set",
+     "'vault_password', 'biometric_current_set'", 2),
+    ("EC-B2 closed cancellation channel set",
+     "'old_email_otp', 'trusted_device'", 1),
+]
+BOUND_MARKERS_0012 = [
+    ("generation range 1..1000000000",
+     r"generation BETWEEN 1 AND 1000000000", 1),
+    ("safety wait floor 259200",
+     r"pending_safety_wait_secs >= 259200", 1),
+    ("clock future bound 60s",
+     r"clock_timestamp\(\) \+ interval '60 seconds'", 2),
+    ("clock backdating bound 300s",
+     r"clock_timestamp\(\) - interval '300 seconds'", 2),
+    ("nil uuid literal",
+     r"00000000-0000-0000-0000-000000000000", 10),
+]
+
+
+def validate_0012(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0012."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0012 no ALTER in slice 0012 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0012 ")
+    check("after slice 0001" in lower,
+          "0012 header states the slice 0001 dependency")
+    _check_guard_markers(
+        check, sql, "0012",
+        ("EC-B1", "EC-B2", "EC-B3", "EC-B4", "EC-B5", "EC-B6"))
+
+    check(kinds == EXPECTED_KINDS_0012,
+          f"0012 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0012, "0012 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0012, EXPECTED_COLUMNS_0012,
+        EXPECTED_CONSTRAINTS_0012, "0012 ",
+        f"0012 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "base_generation",
+                   "resulting_generation", "resulting_current",
+                   "pending_from", "pending_initiated_at",
+                   "fence"):
+        check(absent not in scan,
+              f"0012 has no {absent} column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0012,
+          "0012 partial pending unique plus partial pending "
+          f"index only (found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0012,
+        "0012 ", "0012 no SET other than search_path pins")
+    _check_guard_errors(check, flat, code, "0012", 5)
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0012,
+                    "0012 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 1,
+          "0012 deferred: bundle-validator constraint trigger "
+          "only, no deferred foreign key")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0012,
+        EXPECTED_RETURN_COUNTS_0012, len(EXPECTED_TRIGGERS_0012),
+        "0012 ", "0012 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0012, BOUND_MARKERS_0012,
+                   "0012 ")
+    guard_body = function_bodies.get(
+        "guard_account_email_changes", "")
+    validator_body = function_bodies.get(
+        "validate_account_email_change", "")
+    check(flat.count("FOR SHARE") == 1
+          and flat.count("FROM app.accounts") == 1
+          and "FROM app.accounts" in guard_body
+          and "account_operation_ledger_entries"
+          not in guard_body
+          and "account_operation_ledger_entries"
+          in validator_body
+          and "FROM app.spaces" not in flat
+          and "FROM app.account_devices" not in flat,
+          "0012 EC-B3 guard reads only the accounts created "
+          "instant at genesis (authority is the caller's side)")
+
+    _check_references_and_instants(check, scan, "0012 ",
+                                   expected_references=1)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0012, "0012 ")
+    check(re.search(r"\bpublic_\w+", scan) is None,
+          "0012 absent in code: 'public_*' identifier")
+    check(re.search(r"\b\w+_token\b", scan) is None,
+          "0012 absent in code: '*_token' identifier")
+    # "email" may appear in code identifiers only inside the
+    # account_email_change stem (table, constraint, index,
+    # trigger and function names); the closed kind and channel
+    # literals are stripped with the string literals, so an
+    # address axis can never hide behind the stem.
+    email_tokens = [
+        token for token in re.findall(r"[a-z][a-z0-9_]*", scan)
+        if "email" in token]
+    check(all("account_email_change" in token
+              for token in email_tokens),
+          "0012 email only inside account_email_change "
+          f"identifiers (found {sorted(set(email_tokens))})")
+    for fragment in ("secret", "plaintext", "token",
+                     "password", "digest", "otp", "address",
+                     "attestation", "assertion", "evidence",
+                     "filename", "name", "push", "wipe",
+                     "pii", "grant"):
+        check(re.search(rf"\b\w*{fragment}\w*\b", scan) is None,
+              f"0012 absent in code: identifier carrying "
+              f"{fragment!r}")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0012, EXPECTED_INDEXES_0012,
+        EXPECTED_TRIGGERS_0012, EXPECTED_TABLES_0012,
+        EXPECTED_FUNCTIONS_0012,
+        "0012 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0012 identifiers fit the 63-byte PostgreSQL limit",
+        "0012 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0012, "0012 ",
+                   "0012 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0012(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0012."""
+    once = _fixture_once(sql, "0012 ")
+    nth = _fixture_nth(sql, "0012 ")
+
+    def add_column(column: str) -> str:
+        return once(
+            "    account_id uuid NOT NULL,",
+            f"    account_id uuid NOT NULL,\n"
+            f"    {column} text,")
+
+    fixtures = [
+        ("0012 genesis generation 2 allowed rejected",
+         once("NEW.generation <> 1", "NEW.generation <> 2"),
+         True),
+        ("0012 genesis non-idle allowed rejected",
+         once("OR NEW.state_kind <> 'idle'",
+              "OR NEW.state_kind = 'idle'"), True),
+        ("0012 genesis with a pending axis allowed rejected",
+         once("NEW.pending_initiation_method\n"
+              "            ) <> 0",
+              "NEW.pending_initiation_method\n"
+              "            ) = 0"), True),
+        ("0012 genesis with a last operation allowed rejected",
+         once("NEW.last_operation_to_identity_id\n"
+              "            ) <> 0",
+              "NEW.last_operation_to_identity_id\n"
+              "            ) = 0"), True),
+        ("0012 genesis created apart from event rejected",
+         once("OR NEW.created_at <> NEW.last_event_at",
+              "OR NEW.created_at < NEW.last_event_at"), True),
+        ("0012 genesis created apart from account rejected",
+         once("OR NEW.created_at <> account_created_at",
+              "OR NEW.created_at < account_created_at"), True),
+        ("0012 genesis account read without share lock "
+         "rejected",
+         once("        FOR SHARE;", ";"), True),
+        ("0012 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0012 operation identifier reuse allowed rejected",
+         once("IS NOT DISTINCT FROM OLD.last_operation_id",
+              "IS DISTINCT FROM OLD.last_operation_id"), True),
+        ("0012 event instant moving backwards allowed "
+         "rejected",
+         once("OR NEW.last_event_at < OLD.last_event_at",
+              "OR NEW.last_event_at < OLD.last_event_at "
+              "- interval '1 second'"), True),
+        ("0012 apply from pending allowed rejected",
+         once("OLD.state_kind = 'idle'\n"
+              "                AND NEW.state_kind = 'idle'",
+              "OLD.state_kind = 'pending_safety_wait'\n"
+              "                AND NEW.state_kind = 'idle'"),
+         True),
+        ("0012 initiate from pending allowed rejected",
+         once("OLD.state_kind = 'idle'\n"
+              "                AND NEW.state_kind = "
+              "'pending_safety_wait'",
+              "OLD.state_kind = 'pending_safety_wait'\n"
+              "                AND NEW.state_kind = "
+              "'pending_safety_wait'"), True),
+        ("0012 cancel from idle allowed rejected",
+         once("OLD.state_kind = 'pending_safety_wait'\n"
+              "                AND NEW.state_kind = 'idle'\n"
+              "                AND NEW.last_operation_kind "
+              "= 'cancel_pending'",
+              "OLD.state_kind = 'idle'\n"
+              "                AND NEW.state_kind = 'idle'\n"
+              "                AND NEW.last_operation_kind "
+              "= 'cancel_pending'"), True),
+        ("0012 complete from idle allowed rejected",
+         once("OLD.state_kind = 'pending_safety_wait'\n"
+              "                AND NEW.state_kind = 'idle'\n"
+              "                AND NEW.last_operation_kind\n"
+              "                    = 'complete_pending'",
+              "OLD.state_kind = 'idle'\n"
+              "                AND NEW.state_kind = 'idle'\n"
+              "                AND NEW.last_operation_kind\n"
+              "                    = 'complete_pending'"), True),
+        ("0012 cancel wrong change identifier rejected",
+         nth("NEW.last_operation_change_id\n"
+             "                    = OLD.pending_change_id",
+             "NEW.last_operation_change_id\n"
+             "                    <> OLD.pending_change_id", 1),
+         True),
+        ("0012 complete wrong change identifier rejected",
+         nth("NEW.last_operation_change_id\n"
+             "                    = OLD.pending_change_id",
+             "NEW.last_operation_change_id\n"
+             "                    <> OLD.pending_change_id", 2),
+         True),
+        ("0012 complete before the deadline allowed rejected",
+         once("AND NEW.last_event_at\n"
+              "                    >= OLD.pending_effective_at",
+              "AND NEW.last_event_at\n"
+              "                    <= OLD.pending_effective_at"),
+         True),
+        ("0012 complete at the deadline banned rejected",
+         once("AND NEW.last_event_at\n"
+              "                    >= OLD.pending_effective_at",
+              "AND NEW.last_event_at\n"
+              "                    > OLD.pending_effective_at"),
+         True),
+        ("0012 cancel changing the current identity rejected",
+         nth("NEW.current_identity_id\n"
+             "                    = OLD.current_identity_id",
+             "NEW.current_identity_id\n"
+             "                    <> OLD.current_identity_id", 2),
+         True),
+        ("0012 initiate biometric method allowed rejected",
+         once("'vault_password', 'recovery_key'",
+              "'vault_password', 'recovery_key', "
+              "'biometric_current_set'"), True),
+        ("0012 initiate vault without a device allowed "
+         "rejected",
+         once("pending_initiation_method\n"
+              "                        = 'vault_password'\n"
+              "                    AND num_nonnulls(\n"
+              "                        "
+              "pending_initiated_by_device_id\n"
+              "                    ) = 1",
+              "pending_initiation_method\n"
+              "                        = 'vault_password'\n"
+              "                    AND num_nonnulls(\n"
+              "                        "
+              "pending_initiated_by_device_id\n"
+              "                    ) >= 0"), True),
+        ("0012 safety wait floor lowered to 259199 rejected",
+         once("pending_safety_wait_secs >= 259200",
+              "pending_safety_wait_secs >= 259199"), True),
+        ("0012 effective instant epoch difference loosened "
+         "rejected",
+         once("                = pending_safety_wait_secs",
+              "                >= pending_safety_wait_secs"),
+         True),
+        ("0012 half-pending state allowed rejected",
+         once("pending_initiation_method\n"
+              "            ) = 5",
+              "pending_initiation_method\n"
+              "            ) >= 1"), True),
+        ("0012 half-recorded operation tuple allowed "
+         "rejected",
+         once("last_operation_to_identity_id\n"
+              "            ) = 0",
+              "last_operation_to_identity_id\n"
+              "            ) <= 9"), True),
+        ("0012 kind outcome cross pairing rejected",
+         once("AND last_operation_outcome = 'applied'",
+              "AND last_operation_outcome "
+              "= 'pending_initiated'"), True),
+        ("0012 cancel generation floor lowered to 2 rejected",
+         nth("AND generation >= 3", "AND generation >= 2", 1),
+         True),
+        ("0012 complete generation floor lowered to 2 "
+         "rejected",
+         nth("AND generation >= 3", "AND generation >= 2", 2),
+         True),
+        ("0012 from identity equal to to identity rejected",
+         once("last_operation_from_identity_id\n"
+              "                <> last_operation_to_identity_id",
+              "last_operation_from_identity_id\n"
+              "                = last_operation_to_identity_id"),
+         True),
+        ("0012 current identity unique dropped rejected",
+         once("UNIQUE (current_identity_id)",
+              "CHECK (current_identity_id IS NOT NULL)"),
+         True),
+        ("0012 pending target partial unique predicate "
+         "dropped rejected",
+         once("    ON app.account_email_changes "
+              "(pending_to_identity_id)\n"
+              "    WHERE state_kind = 'pending_safety_wait';",
+              "    ON app.account_email_changes "
+              "(pending_to_identity_id);"), True),
+        ("0012 pending effective partial index predicate "
+         "dropped rejected",
+         once("    ON app.account_email_changes "
+              "(pending_effective_at)\n"
+              "    WHERE state_kind = 'pending_safety_wait';",
+              "    ON app.account_email_changes "
+              "(pending_effective_at);"), True),
+        ("0012 validator ledger check dropped rejected",
+         once("AND operation_id = NEW.last_operation_id",
+              "AND operation_id <> NEW.last_operation_id"),
+         True),
+        ("0012 validator demanding a genesis entry rejected",
+         once("    IF NEW.last_operation_id IS NOT NULL\n"
+              "        AND (NOT EXISTS (",
+              "    IF (NOT EXISTS ("), True),
+        ("0012 deferred validator made immediate rejected",
+         once("    DEFERRABLE INITIALLY DEFERRED\n"
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_account_email_change();",
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_account_email_change();"),
+         True),
+        ("0012 DELETE allowed rejected",
+         once("    IF TG_OP = 'DELETE' THEN\n"
+              "        PERFORM app.guard_fail();",
+              "    IF TG_OP = 'DELETE' THEN\n"
+              "        RETURN OLD;"), True),
+        ("0012 genesis backdating window widened rejected",
+         nth("interval '300 seconds'",
+             "interval '3000 seconds'", 1), True),
+        ("0012 genesis future window widened rejected",
+         nth("interval '60 seconds'",
+             "interval '600 seconds'", 1), True),
+        ("0012 update backdating window widened rejected",
+         nth("interval '300 seconds'",
+             "interval '3000 seconds'", 2), True),
+        ("0012 update future window widened rejected",
+         nth("interval '60 seconds'",
+             "interval '600 seconds'", 2), True),
+        ("0012 initiate fingerprint target apart rejected",
+         once("AND NEW.pending_to_identity_id\n"
+              "                    = "
+              "NEW.last_operation_to_identity_id",
+              "AND NEW.pending_to_identity_id\n"
+              "                    <> "
+              "NEW.last_operation_to_identity_id"), True),
+        ("0012 idle row with initiate floor allowed rejected",
+         once("= 'initiate_without_old_email_access'\n"
+              "            AND state_kind = "
+              "'pending_safety_wait'",
+              "= 'initiate_without_old_email_access'\n"
+              "            AND state_kind = 'idle'"), True),
+        ("0012 complete carrying a method allowed rejected",
+         once("AND num_nonnulls(\n"
+              "                last_operation_device_id,\n"
+              "                last_operation_method,\n"
+              "                "
+              "last_operation_cancellation_channel\n"
+              "            ) = 0",
+              "AND num_nonnulls(\n"
+              "                last_operation_device_id,\n"
+              "                last_operation_method,\n"
+              "                "
+              "last_operation_cancellation_channel\n"
+              "            ) <= 1"), True),
+        ("0012 email address column rejected",
+         add_column("email_address"), True),
+        ("0012 otp code column rejected",
+         add_column("otp_code"), True),
+        ("0012 password column rejected",
+         add_column("password"), True),
+        ("0012 access token column rejected",
+         add_column("access_token"), True),
+        ("0012 public key column rejected",
+         add_column("public_key"), True),
+        ("0012 digest column rejected",
+         add_column("digest"), True),
+        ("0012 ALTER adding an accounts foreign key rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.accounts ADD CONSTRAINT "
+              "fk_accounts_email_change FOREIGN KEY "
+              "(account_id) REFERENCES "
+              "app.account_email_changes (account_id);"
+              "\n\nCOMMIT;"), True),
+        ("0012 quoted mixed-case identifier rejected",
+         once("    account_id uuid NOT NULL,",
+              '    "Account_Id" uuid NOT NULL,'), True),
+        ("0012 non-breaking space separator rejected",
+         once("NEW.state_kind <> 'idle'",
+              "NEW.state_kind\u00a0<>\u00a0'idle'"), True),
+        ("0012 vertical tab separator rejected",
+         once("NEW.state_kind <> 'idle'",
+              "NEW.state_kind\v<>\v'idle'"), True),
+        ("0012 Kelvin sign identifier lookalike rejected",
+         once("    account_id uuid NOT NULL,",
+              "    account_id uuid NOT NULL,\n"
+              "    \u212aey text,"), True),
+        ("0012 non-breaking space before semicolon rejected",
+         once("PERFORM app.guard_fail();",
+              "PERFORM app.guard_fail()\u00a0;"), True),
+        ("0012 vertical tab around comma rejected",
+         once("pending_change_id, pending_to_identity_id",
+              "pending_change_id\v,\vpending_to_identity_id"),
+         True),
+        ("0012 em space around cast rejected",
+         once("'00000000-0000-0000-0000-000000000000'::uuid",
+              "'00000000-0000-0000-0000-000000000000'"
+              "\u2003::\u2003uuid"), True),
+        ("0012 non-breaking space at file end rejected",
+         sql + "\u00a0", True),
+        ("0012 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email assertion evidence\n"
+              "\nCOMMIT;"), False),
+        ("0012 reformat-only accepted",
+         once("CREATE TABLE app.account_email_changes (\n"
+              "    account_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"account_email_changes" (\n'
+              '        "account_id"   uuid   NOT NULL,'),
+         False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0012 ")
+    return fixtures
+
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -7766,6 +8424,8 @@ def main() -> int:
          mutation_fixtures_0010),
         ("0011_account_cloud_connection", MIGRATION_0011,
          validate_0011, mutation_fixtures_0011),
+        ("0012_account_email_change", MIGRATION_0012,
+         validate_0012, mutation_fixtures_0012),
     ]
     total_checks = 0
     total_fixtures = 0
