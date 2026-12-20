@@ -3730,7 +3730,7 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: AccountRestriction::None,
         };
-        let evidence = VerifiedReauthentication::from_server_verification(
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
             account,
             device,
             SensitiveOperationId::from_uuid(operation_uuid).unwrap(),
@@ -3738,6 +3738,12 @@ mod tests {
             method,
             observed,
             valid_until,
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         );
         authorize_sensitive_action(
             context,
@@ -6700,7 +6706,7 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail,
         };
-        let evidence = VerifiedReauthentication::from_server_verification(
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
             f.account,
             Some(f.source),
             binding.operation_id,
@@ -6712,6 +6718,12 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
             at(100),
             at(400),
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         );
         let grant = authorize_pending_email_change_retry(
             context,
@@ -6757,7 +6769,7 @@ mod tests {
             let action = SensitiveAction::TransferVault {
                 destination_device: f.destination,
             };
-            let evidence = VerifiedReauthentication::from_server_verification(
+            let evidence = VerifiedReauthentication::from_server_verification_with_binding(
                 f.account,
                 Some(f.source),
                 SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
@@ -6765,6 +6777,12 @@ mod tests {
                 method,
                 at(100),
                 at(400),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
             );
             assert!(
                 authorize_sensitive_action(

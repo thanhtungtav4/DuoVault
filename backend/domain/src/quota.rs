@@ -23,14 +23,14 @@
 //!   chứng/gia hạn/resume, trần đồng thời) ghi trong doc của
 //!   [`crate::upload`].
 //! - Mức tính dữ liệu trong recovery hold và bản sao di chuyển đã chốt
-//!   CTO-QUOTA-01 (recovery hold tính 100% tới khi xác nhận xóa xong;
-//!   bản sao di chuyển không tính trùng khi cùng chủ/cùng space, một
-//!   lần chạy tại một thời điểm, đóng băng ghi trong lúc di chuyển,
-//!   TTL 7 ngày) nhưng code chưa nối quyết định đó:
-//!   [`UsageCategory::treatment`] vẫn trả
-//!   [`QuotaTreatment::Undecided`] cho hai loại này ở phần việc riêng
-//!   sau; tới lúc nối, tầng gọi giữ hướng bảo thủ hiện tại, không suy
-//!   `Undecided` thành chính sách chưa chốt. Quota/bảo trì space bị
+//!   CTO-QUOTA-01 và đã nối vào code: recovery hold tính 100% tới khi
+//!   xác nhận xóa xong ([`QuotaTreatment::Counts`]); bản sao di chuyển
+//!   không tính trùng có điều kiện ([`QuotaTreatment::DoesNotCount`]:
+//!   cùng chủ/cùng space, một lần chạy tại một thời điểm, đóng băng ghi
+//!   trong lúc di chuyển, dung lượng trống đích đã chứng minh `Known`,
+//!   TTL miễn trừ 7 ngày — hết TTL tính lại quota; điều kiện + TTL +
+//!   tần suất 3 lần bắt đầu/30 ngày thực thi ở sổ quota
+//!   [`crate::quota_ledger`]). Quota/bảo trì space bị
 //!   khóa vô thời hạn trên cloud ứng dụng
 //!   (O11), quy tắc quá hạn thanh toán/downgrade ([Đề xuất]): chưa mã hóa;
 //!   chỉ giữ nguyên tắc không âm thầm xóa dữ liệu và chặn thao tác vượt
@@ -54,25 +54,25 @@
 //! Liên aggregate chuyển cloud FR-12
 //! ([`crate::space_cloud_migration::SpaceCloudStorage`]): bản sao
 //! di chuyển là [`UsageCategory::MigrationCopy`] với
-//! [`QuotaTreatment::Undecided`]; aggregate chuyển đóng bảo thủ
-//! tính đủ `total_bytes` vào hạn mức tại bắt đầu
-//! (`used + reserved + total_bytes <= limit`, arithmetic checked,
-//! byte canonical CTO-QUOTA-01) và không hiệu ứng nào của lần chuyển giải
-//! phóng quota. Mức tính bản sao đã chốt CTO-QUOTA-01 (không tính
-//! trùng có điều kiện, xem trên) nhưng code chưa nối ở phần việc
-//! riêng; tới lúc nối tầng gọi không tự suy tính/không tính từ
-//! module này ngoài hướng bảo thủ hiện tại.
+//! [`QuotaTreatment::DoesNotCount`] có điều kiện (xem trên); aggregate
+//! chuyển xét `used + reserved <= limit` tại bắt đầu (arithmetic
+//! checked, byte canonical CTO-QUOTA-01; `reserved` gồm bản sao hết
+//! TTL miễn trừ còn `Held` đã tính lại, không cộng `total_bytes` của
+//! lần chuyển này) và không hiệu ứng nào của lần chuyển giải phóng
+//! quota.
 //!
 //! Đích tiêu thụ hạch toán byte là sổ quota lưu trữ
 //! [`crate::quota_ledger::AccountQuotaLedger`]: tổng đã dùng/đặt chỗ/
 //! bản sao giữ suy trực tiếp từ mục của sổ, admission đặt chỗ tái
 //! dùng nguyên văn [`upload_admission`] trên tổng kẹp [`ByteCount`]
-//! (shortfall exact khi tổng vượt `u64::MAX`), giữ bản sao di chuyển
-//! xét `used + reserved + migration_held + total_bytes <= limit`.
-//! `Undecided` của recovery hold/bản sao di chuyển giữ nguyên ở
-//! module này dù CTO-QUOTA-01 đã chốt mức tính: code chưa nối quyết
-//! định đó (phần việc riêng), sổ vẫn chọn bảo thủ tính đủ. Hành
-//! vi/API quota không đổi ở phần này.
+//! (shortfall exact khi tổng vượt `u64::MAX`); bản sao còn trong TTL
+//! miễn trừ không tính vào admission đặt chỗ/giữ mới, bản sao hết TTL
+//! còn `Held` tính lại, giữ bản sao mới xét
+//! `used + reserved + held_hết_hạn <= limit` (không cộng
+//! `total_bytes` lần này) kèm tần suất 3 lần bắt đầu/30 ngày. Sao lưu
+//! két/relay/lưu tạm chuyển két giữ [`QuotaTreatment::DoesNotCount`];
+//! trần chống lạm dụng relay/lưu tạm là residual docs CTO mục 16
+//! #17, module này không tuyên bố AC-34 đạt.
 
 use crate::invite::JoinEligibility;
 
@@ -106,22 +106,19 @@ impl ByteCount {
     }
 }
 
-/// Cách một loại dữ liệu được xử lý đối với quota space của chủ (§10).
-/// `Undecided` là trạng thái tường minh cho phần code chưa nối quyết
-/// định đã chốt: mức tính recovery hold/bản sao di chuyển đã chốt
-/// CTO-QUOTA-01 (xem doc module) nhưng [`UsageCategory::treatment`]
-/// chưa trả theo quyết định đó ở phần việc riêng sau; tầng gọi không
-/// được âm thầm coi như tính hay không tính ngoài hướng bảo thủ hiện
-/// tại (fail-closed ở tầng nghiệp vụ) cho tới khi code được nối.
+/// Cách một loại dữ liệu được xử lý đối với quota space của chủ (§10,
+/// CTO-QUOTA-01). [`QuotaTreatment::DoesNotCount`] của bản sao di
+/// chuyển là **có điều kiện** (cùng chủ/cùng space, một lần chạy,
+/// đóng băng ghi, đích đã chứng minh dung lượng trống, TTL miễn trừ
+/// 7 ngày): điều kiện thực thi ở sổ quota/aggregate chuyển, không
+/// phải miễn trừ vô điều kiện cho mọi bản sao.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QuotaTreatment {
     /// Tính vào quota space của chủ.
     Counts,
-    /// Không tính vào quota space của chủ.
+    /// Không tính vào quota space của chủ (bản sao di chuyển: chỉ khi
+    /// đủ điều kiện miễn tính trùng CTO-QUOTA-01, xem doc module).
     DoesNotCount,
-    /// CTO đã chốt mức tính nhưng code chưa nối (phần việc riêng);
-    /// không tự đoán ngoài hướng bảo thủ hiện tại.
-    Undecided,
 }
 
 /// Loại dữ liệu xét tính vào quota space của chủ (§10). Các loại rời nhau:
@@ -146,21 +143,20 @@ pub enum UsageCategory {
     /// tới khi việc xóa hoàn tất, để dung lượng chưa thật sự giải phóng
     /// không bị cấp phát hai lần.
     DeletePendingCiphertext,
-    /// Dữ liệu trong recovery hold (24 giờ khôi phục, FR-14): CTO-QUOTA-01
-    /// đã chốt tính 100% tới khi xác nhận xóa xong, code chưa nối nên
-    /// vẫn [`QuotaTreatment::Undecided`] ở phần việc riêng sau.
+    /// Dữ liệu trong recovery hold (24 giờ khôi phục, FR-14): tính
+    /// 100% tới khi xác nhận xóa xong (CTO-QUOTA-01).
     RecoveryHoldCiphertext,
-    /// Bản sao di chuyển (migration copy): CTO-QUOTA-01 đã chốt không
-    /// tính trùng có điều kiện (cùng chủ/cùng space, một lần chạy,
-    /// đóng băng ghi, TTL 7 ngày), code chưa nối nên vẫn
-    /// [`QuotaTreatment::Undecided`] ở phần việc riêng sau.
+    /// Bản sao di chuyển (migration copy): không tính trùng có điều
+    /// kiện (cùng chủ/cùng space, một lần chạy, đóng băng ghi, đích
+    /// `Known` đủ trống, TTL miễn trừ 7 ngày; CTO-QUOTA-01).
     MigrationCopy,
     /// Két cá nhân: không tính quota space (§10).
     PersonalVault,
     /// Sao lưu két: không tính quota space (§10).
     VaultBackup,
-    /// Relay chuyển két thời gian thực: miễn phí, không giới hạn dung
-    /// lượng cho mọi gói, không tính quota (FR-02a, AC-34).
+    /// Relay chuyển két thời gian thực: không tính quota space
+    /// (FR-02a); trần chống lạm dụng relay/lưu tạm là residual
+    /// docs CTO mục 16 #17, không tuyên bố không giới hạn/AC-34.
     VaultTransferRelay,
     /// Lưu tạm khi chuyển két (người nhận offline): không tính quota
     /// space (FR-02a).
@@ -169,22 +165,23 @@ pub enum UsageCategory {
 
 impl UsageCategory {
     /// Dữ liệu loại này được xử lý thế nào đối với quota space của chủ
-    /// (§10). Recovery hold và bản sao di chuyển trả
-    /// [`QuotaTreatment::Undecided`] vì code chưa nối mức tính đã chốt
-    /// CTO-QUOTA-01 (phần việc riêng); không suy ra bool tính/không
-    /// tính cho chúng ngoài hướng bảo thủ hiện tại.
+    /// (§10, CTO-QUOTA-01). Bản sao di chuyển
+    /// [`QuotaTreatment::DoesNotCount`] chỉ trong điều kiện miễn tính
+    /// trùng + TTL 7 ngày (doc module); hết TTL còn giữ thì sổ quota
+    /// tính lại vào admission.
     #[must_use]
     pub const fn treatment(self) -> QuotaTreatment {
         match self {
             Self::OwnerAddedCiphertext
             | Self::MemberAddedCiphertext
-            | Self::DeletePendingCiphertext => QuotaTreatment::Counts,
+            | Self::DeletePendingCiphertext
+            | Self::RecoveryHoldCiphertext => QuotaTreatment::Counts,
             Self::DeviceCache
             | Self::PersonalVault
             | Self::VaultBackup
             | Self::VaultTransferRelay
-            | Self::VaultTransferTemporaryStorage => QuotaTreatment::DoesNotCount,
-            Self::RecoveryHoldCiphertext | Self::MigrationCopy => QuotaTreatment::Undecided,
+            | Self::VaultTransferTemporaryStorage
+            | Self::MigrationCopy => QuotaTreatment::DoesNotCount,
         }
     }
 }
@@ -417,12 +414,13 @@ mod tests {
             UsageCategory::OwnerAddedCiphertext,
             UsageCategory::MemberAddedCiphertext,
             UsageCategory::DeletePendingCiphertext,
+            UsageCategory::RecoveryHoldCiphertext,
         ] {
             assert_eq!(category.treatment(), QuotaTreatment::Counts, "{category:?}");
         }
         // Cache thiết bị, két cá nhân, sao lưu két và relay chuyển két (kể
-        // cả lưu tạm) không tính quota; relay miễn phí không giới hạn
-        // (AC-34).
+        // cả lưu tạm) không tính quota space (trần chống lạm dụng
+        // relay/lưu tạm là residual #17).
         for category in [
             UsageCategory::DeviceCache,
             UsageCategory::PersonalVault,
@@ -436,18 +434,12 @@ mod tests {
                 "{category:?}"
             );
         }
-        // Recovery hold và bản sao di chuyển: CTO-QUOTA-01 đã chốt mức
-        // tính nhưng code chưa nối (phần việc riêng) nên vẫn Undecided.
-        for category in [
-            UsageCategory::RecoveryHoldCiphertext,
-            UsageCategory::MigrationCopy,
-        ] {
-            assert_eq!(
-                category.treatment(),
-                QuotaTreatment::Undecided,
-                "{category:?}"
-            );
-        }
+        // Bản sao di chuyển không tính trùng có điều kiện + TTL 7 ngày
+        // (CTO-QUOTA-01); điều kiện/TTL thực thi ở sổ quota.
+        assert_eq!(
+            UsageCategory::MigrationCopy.treatment(),
+            QuotaTreatment::DoesNotCount
+        );
     }
 
     #[test]
@@ -868,5 +860,52 @@ mod tests {
                 remaining_after: bytes(900)
             }
         );
+    }
+    /// QA độc lập: bảng treatment đủ 10 category, đếm 4 Counts /
+    /// 6 DoesNotCount (bản sao di chuyển DoesNotCount có điều kiện).
+    #[test]
+    fn qa_usage_category_treatment_table_all_ten() {
+        let table = [
+            (UsageCategory::OwnerAddedCiphertext, QuotaTreatment::Counts),
+            (UsageCategory::MemberAddedCiphertext, QuotaTreatment::Counts),
+            (UsageCategory::DeviceCache, QuotaTreatment::DoesNotCount),
+            (
+                UsageCategory::DeletePendingCiphertext,
+                QuotaTreatment::Counts,
+            ),
+            (
+                UsageCategory::RecoveryHoldCiphertext,
+                QuotaTreatment::Counts,
+            ),
+            (UsageCategory::MigrationCopy, QuotaTreatment::DoesNotCount),
+            (UsageCategory::PersonalVault, QuotaTreatment::DoesNotCount),
+            (UsageCategory::VaultBackup, QuotaTreatment::DoesNotCount),
+            (
+                UsageCategory::VaultTransferRelay,
+                QuotaTreatment::DoesNotCount,
+            ),
+            (
+                UsageCategory::VaultTransferTemporaryStorage,
+                QuotaTreatment::DoesNotCount,
+            ),
+        ];
+        assert_eq!(table.len(), 10);
+        assert_eq!(
+            table
+                .iter()
+                .filter(|(_, t)| *t == QuotaTreatment::Counts)
+                .count(),
+            4
+        );
+        assert_eq!(
+            table
+                .iter()
+                .filter(|(_, t)| *t == QuotaTreatment::DoesNotCount)
+                .count(),
+            6
+        );
+        for (category, expected) in table {
+            assert_eq!(category.treatment(), expected, "{category:?}");
+        }
     }
 }

@@ -20,38 +20,58 @@
 //! cho một cặp không dùng được cho cặp khác. Một grant là **một** thao
 //! tác trên **một** đích; không có batch.
 //!
-//! # Bảng yêu cầu đóng
+//! # Bảng yêu cầu đóng (28 enum, interim fail-closed H7/F6)
 //!
-//! Bảng này đóng trong domain, khớp exhaustive, không cấu hình nới
-//! được:
+//! Bảng này đóng trong domain, khớp exhaustive không wildcard, không
+//! cấu hình nới được; ma trận đầy đủ chốt G1 chỉ được siết thêm/nới
+//! có lý do (residual #22):
 //!
 //! - **Máy chính tin cậy** ([`DeviceTrustState::TrustedPrimary`]) +
 //!   [`ReauthenticationMethod::VaultPassword`] hoặc
 //!   [`ReauthenticationMethod::BiometricCurrentSet`]:
 //!   [`SensitiveAction::DeleteAccount`], `DeleteSpace`, `DeleteItem`,
 //!   `RevokeMember`, `ChangeSpaceConfiguration`, `TransferOwnership`,
-//!   `DisconnectCloud`, `TransferVault`, `DisableBackup`. Spec §4.4
-//!   chỉ đòi thiết bị tin cậy cho cả danh sách, không phân biệt máy
-//!   chính/phụ; cả 9 thao tác này đóng fail-closed ở máy chính, chờ
-//!   Smith chốt thiết bị phụ được làm thao tác nào (nếu có) — không
-//!   chỉ `DeleteAccount`/`DisconnectCloud`.
+//!   `DisconnectCloud`, `TransferVault`, `DisableBackup`, `AddDevice`,
+//!   `ConnectCloud`, `ChangeBackupDestination`, `ConfirmMember`,
+//!   `AddPasskey`, `RemovePasskey`, `UnlockSuspectedExposure`,
+//!   `ConfirmAnchor`, `SendFormerMemberNotice` (chỉ chủ space — vai
+//!   chủ kiểm ở cổng đích, không nhánh ops interim) và `ChangeEmail`
+//!   còn truy cập email cũ (kèm nghĩa vụ OTP cả hai email, AC-46;
+//!   máy phụ bị từ chối).
+//! - **Chính máy đích tin cậy** (exact `destination_device`, trước
+//!   promote là máy phụ vì máy nguồn vẫn là máy chính trong cửa sổ
+//!   hủy 24 giờ — đòi máy chính làm grant không mint được ở trạng
+//!   thái thật) + mật khẩu két hoặc sinh trắc học:
+//!   `PromoteVaultTransfer`, kèm nghĩa vụ cửa sổ hủy 24 giờ. Sai máy
+//!   đích/máy lạ/khóa khôi phục bị từ chối. Aggregate chuyển két
+//!   chưa tiêu thụ grant này/cửa sổ hủy chưa thực thi ở đường token
+//!   hiện tại (residual #17/#22).
+//! - **Máy chính + chỉ mật khẩu két**: `ExportVault` (sinh trắc học
+//!   bị từ chối).
+//! - **Máy chính + mật khẩu két hiện tại hoặc khóa khôi phục**:
+//!   `ChangeVaultPassword`, `RotateRecoveryKey`, `RestoreBackup`,
+//!   `PromoteBackup` (sinh trắc học bị từ chối).
 //! - **Bất kỳ thiết bị tin cậy** (chính hoặc phụ) + mật khẩu két hoặc
-//!   sinh trắc học: `RevokeDevice`; `ChangeEmail` còn truy cập email cũ
-//!   (kèm nghĩa vụ OTP cả hai email, AC-46).
+//!   sinh trắc học: `RevokeDevice`, `CancelEmailChange`,
+//!   `LockAccount` (không nhánh OTP email cũ + passkey interim —
+//!   siết thêm chủ đích CTO, residual ghi docs CTO mục 4/#22).
 //! - **`ChangeEmail` mất email cũ** (FR-02b, AC-47): chỉ mật khẩu két
 //!   trên thiết bị tin cậy, **hoặc** khóa khôi phục — kể cả trên thiết
 //!   bị mới/chưa tin cậy, `device_id` có thể `None` (máy lạ chỉ có
 //!   phiên OTP) miễn bằng chứng gắn đúng `device_id` đó. Sinh trắc học
 //!   bị từ chối ở biến thể này. Kèm nghĩa vụ OTP email mới + chờ an
-//!   toàn (thời lượng chờ chờ Smith chốt; domain không mã hóa hằng số
-//!   nào cho nó).
-//! - Khóa khôi phục bị từ chối ở mọi thao tác khác. Phiên chỉ-OTP/chỉ-
-//!   passkey (không bằng chứng xác thực lại) bị từ chối toàn bộ §4.4;
-//!   thiết bị tin cậy mà chưa xác thực lại tươi cũng bị từ chối.
+//!   toàn 72 giờ CTO-EMAIL-01.
+//! - Khóa khôi phục bị từ chối ở mọi thao tác ngoài hai nhóm trên.
+//!   Phiên chỉ-OTP/chỉ-passkey (không bằng chứng xác thực lại) bị từ
+//!   chối toàn bộ; thiết bị tin cậy mà chưa xác thực lại tươi cũng bị
+//!   từ chối. Enum mới chưa có aggregate tiêu thụ: không aggregate nào
+//!   nhận enum mới ở phần này, chỉ enum + mint grant.
 //! - Hạn chế [`AccountRestriction::PendingEmailChangeWithoutOldEmail`]
-//!   chặn `DeleteAccount`, `TransferOwnership`, `TransferVault` và
-//!   `ChangeEmail` trong thời gian chờ; các thao tác còn lại trong enum
-//!   không bị chặn thêm bởi hạn chế này. Ở đường thường
+//!   chặn **hợp hai danh sách** CTO-EMAIL-01 mục 5 trên **mọi thiết
+//!   bị** (siết thêm chủ đích CTO; ngữ cảnh không mang trục thiết
+//!   bị/phiên khởi tạo — residual trục khởi tạo), trừ đúng bốn enum
+//!   phòng thủ `CancelEmailChange`/`LockAccount`/`RevokeDevice`/
+//!   `RevokeMember`. Ở đường thường
 //!   ([`authorize_sensitive_action`]) hạn chế này chặn **mọi**
 //!   `ChangeEmail`, kể cả thử lại exact của lần khởi tạo đang chờ:
 //!   không cờ nào của caller miễn hạn chế. Ngoại lệ duy nhất là đường
@@ -60,23 +80,15 @@
 //!   `PendingEmailChangeWithoutOldEmail` thật và mọi trục gắn kết khớp
 //!   exact; grant đó mang cờ thử lại riêng và aggregate đổi email chỉ
 //!   nhận nó cho `AlreadyPending` của đúng lần chờ đã ghi, không bao
-//!   giờ cho khởi tạo mới. Căng thẳng đã ghi, chờ Smith:
-//!   AC-47 nói chung "các thao tác nhạy cảm bị chặn trong thời gian
-//!   chờ", trong khi FR-02b liệt kê hẹp hơn (thêm thiết bị, xóa tài
-//!   khoản, chuyển chủ, chuyển két, đổi email lần nữa); cổng hiện theo
-//!   danh sách FR-02b (thêm thiết bị không nằm trong enum này), Smith
-//!   cần chốt câu chung của AC-47 có mở rộng tập bị chặn hay không.
+//!   giờ cho khởi tạo mới.
 //! - Mọi `Unknown` (tài khoản, độ tin cậy, phiên, hạn chế, phương thức)
 //!   đều fail-closed.
 //!
-//! Chênh lệch đã ghi, chờ Smith: security-rules §5.3 liệt kê "thêm
-//! thiết bị, xuất két" là thao tác nhạy cảm nhưng §4.4 không có hai
-//! thao tác đó, nên enum đóng này **không** có chúng; thêm vào cần
-//! Smith chốt spec trước, không tự suy ra từ tài liệu quy chuẩn.
-//! Riêng thêm thiết bị ở [`crate::device_registry`]: khẳng định phê
-//! duyệt của thiết bị tin cậy không mang phương thức xác thực lại
-//! nên domain không kiểm được yêu cầu xác thực lại của §5.3 cho
-//! đường đó, và phê duyệt không tự chứng minh xác thực lại.
+//! Thêm thiết bị ở [`crate::device_registry`]: khẳng định phê duyệt
+//! của thiết bị tin cậy hiện chưa tiêu thụ grant `AddDevice` (enum
+//! mới chưa aggregate tiêu thụ, residual #22) nên domain chưa kiểm
+//! được yêu cầu reauth máy chính cho đường đó; pending/fingerprint
+//! cũng là residual.
 //!
 //! # Thứ tự kiểm cố định
 //!
@@ -91,15 +103,17 @@
 //!    chỉ-OTP/chỉ-passkey không bao giờ được trình bày thành thiết bị
 //!    tin cậy/máy chính; phiên thiết bị tin cậy trên thiết bị chưa tin
 //!    cậy là mâu thuẫn), mức tin cậy đủ cho thao tác, đích hợp lệ
-//!    (chuyển két tới chính máy nguồn bị từ chối; thu hồi chính thiết
-//!    bị đang dùng đóng fail-closed chờ Smith).
+//!    (chuyển két tới chính máy nguồn, thu hồi chính thiết bị đang
+//!    dùng, promote không trên máy đích đều bị từ chối).
 //! 5. Phương thức xác thực lại được phép cho thao tác + mức tin cậy
 //!    (thiếu bằng chứng là từ chối tại bước này).
 //! 6. Gắn kết bằng chứng với ngữ cảnh + thao tác + đích, **trước** cửa
 //!    sổ: lệch bất kỳ trường nào là
 //!    [`SensitiveActionDenial::EvidenceMismatch`] kể cả khi bằng chứng
-//!    cũng đã quá hạn. Ngữ cảnh/bằng chứng mâu thuẫn không bao giờ lấy
-//!    phía cao hơn.
+//!    cũng đã quá hạn; [`SensitiveGrantBinding`] phiên bản lạ/digest 0
+//!    là [`SensitiveActionDenial::InvalidGrantBinding`] cũng trước cửa
+//!    sổ. Ngữ cảnh/bằng chứng mâu thuẫn không bao giờ lấy phía cao
+//!    hơn. Bằng chứng bị từ chối ở bất kỳ bước nào đều cháy.
 //! 7. Độ dài cửa sổ bằng chứng (checked) không vượt trần chính sách.
 //! 8. Cửa sổ chứa `now`: `observed_at <= now < valid_until`; bằng chứng
 //!    trong tương lai bị từ chối, không dung sai lệch đồng hồ.
@@ -338,19 +352,20 @@
 //!   và kết nối lại không dùng grant này và không được giả danh thành
 //!   ngắt bởi chủ.
 //!
-//! # Điểm chờ Smith, đóng fail-closed
+//! # Residual, đóng fail-closed (#19/#22 đóng một phần)
 //!
-//! Thiết bị phụ được làm thao tác nào trong 9 thao tác máy-chính hiện
-//! tại (§4.4 chỉ đòi thiết bị tin cậy, không phân biệt máy chính/phụ);
-//! căng thẳng AC-47 câu chung "các thao tác nhạy cảm bị chặn" trong
-//! chờ an toàn đổi email vs danh sách hẹp FR-02b (hiện theo FR-02b);
-//! batch nhiều đích; hạng mục cấu hình space nào cần máy chính; thu
-//! hồi chính thiết bị đang dùng; chênh lệch thêm thiết bị/xuất két
-//! giữa security-rules §5.3 và §4.4; mặt được phép của phiên OTP mức
-//! thấp; thời lượng chờ an toàn đổi email; giá trị cửa sổ xác thực
-//! lại (trần chính sách do tầng gọi truyền, domain không có mặc định
-//! hay hằng số; chặn trên của trần thuộc tầng cấu hình khi Smith chốt
-//! số, xem [`SensitiveActionPolicy`]).
+//! Ma trận đầy đủ thao tác × thiết bị × phương thức chốt G1 (interim
+//! trên chỉ siết thêm/nới có lý do); tiêu thụ nguyên tử
+//! hash/fence/actor từng aggregate tại commit (grant đã mang
+//! [`SensitiveGrantBinding`], aggregate chưa đối chiếu); thông báo
+//! ops cho `SendFormerMemberNotice` (không nhánh ops interim);
+//! phòng thủ OTP email cũ + passkey (không nhánh interim); trục
+//! thiết bị/phiên khởi tạo của hạn chế chờ đổi email (hiện chặn hợp
+//! mọi thiết bị); `RestoreBackup` trên máy chính mới; pending/
+//! fingerprint `AddDevice`; tiêu thụ grant `PromoteVaultTransfer` +
+//! cửa sổ hủy 24 giờ ở aggregate chuyển két (#17); batch nhiều đích;
+//! thu hồi chính thiết
+//! bị đang dùng. Không tuyên bố #22 đóng: phần này chỉ enum + mint.
 //!
 //! ```compile_fail
 //! use duovault_domain::sensitive_action::VerifiedReauthentication;
@@ -390,7 +405,8 @@ use thiserror::Error;
 
 use crate::ids::{
     AccountId, CloudConnectionId, DeviceId, EmailIdentityId, ItemId, ItemOperationId,
-    LifecycleOperationId, SensitiveOperationId, SpaceId,
+    LifecycleOperationId, PasskeyId, SensitiveOperationId, SpaceId, StorageConnectionId,
+    VaultSnapshotId,
 };
 use crate::invite::UnixSeconds;
 use crate::item_deletion::{ItemSensitiveEvidence, ItemSensitiveKind};
@@ -411,7 +427,7 @@ pub enum EmailChangeVariant {
     WithoutOldEmailAccess,
 }
 
-/// Thao tác nhạy cảm §4.4, enum đóng đúng danh sách spec. Đích chỉ là
+/// Thao tác nhạy cảm §4.4, enum đóng 28 biến thể interim H7/F6. Đích chỉ là
 /// định danh; không địa chỉ email/PII, tên tệp hay tham số cấu hình.
 /// Một giá trị là một thao tác trên một đích — không batch.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -458,6 +474,70 @@ pub enum SensitiveAction {
         new_email: EmailIdentityId,
     },
     DisableBackup,
+    /// Thêm thiết bị mới (interim fail-closed H7/F6: máy chính +
+    /// reauth; pending/fingerprint là residual tầng gọi).
+    AddDevice {
+        new_device: DeviceId,
+    },
+    /// Kết nối cloud mới (máy chính + reauth).
+    ConnectCloud {
+        connection: CloudConnectionId,
+    },
+    /// Đổi đích sao lưu két (máy chính + reauth).
+    ChangeBackupDestination {
+        destination: StorageConnectionId,
+    },
+    /// Xuất két (máy chính + chỉ mật khẩu két; sinh trắc bị từ chối).
+    ExportVault,
+    /// Promote chuyển két trên máy đích (chính máy đích tin cậy —
+    /// máy phụ trước promote — + reauth tươi + nghĩa vụ cửa sổ hủy
+    /// 24 giờ).
+    PromoteVaultTransfer {
+        destination_device: DeviceId,
+    },
+    /// Hủy đổi email đang chờ (phòng thủ: thiết bị tin cậy bất kỳ +
+    /// reauth; không nhánh OTP email cũ + passkey interim).
+    CancelEmailChange,
+    /// Khóa tài khoản (phòng thủ: thiết bị tin cậy bất kỳ + reauth;
+    /// không nhánh OTP/passkey interim).
+    LockAccount,
+    /// Xác nhận thành viên/cấp khóa (máy chính chủ + reauth).
+    ConfirmMember {
+        space: SpaceId,
+        member: AccountId,
+    },
+    /// Thêm passkey (máy chính + reauth).
+    AddPasskey,
+    /// Gỡ passkey (máy chính + reauth).
+    RemovePasskey {
+        passkey: PasskeyId,
+    },
+    /// Đổi mật khẩu két (máy chính + mật khẩu hiện tại/khóa khôi phục).
+    ChangeVaultPassword,
+    /// Xoay khóa khôi phục (máy chính + mật khẩu hiện tại/khóa khôi phục).
+    RotateRecoveryKey,
+    /// Khôi phục sao lưu (máy chính + mật khẩu/khóa khôi phục;
+    /// `snapshot` là ảnh chụp đích nếu đã chốt, chỉ định danh).
+    RestoreBackup {
+        snapshot: Option<VaultSnapshotId>,
+    },
+    /// Promote bản sao lưu thành két chính (máy chính + mật
+    /// khẩu/khóa khôi phục).
+    PromoteBackup,
+    /// Mở khóa nghi lộ (máy chính + reauth).
+    UnlockSuspectedExposure {
+        space: SpaceId,
+    },
+    /// Xác nhận neo B1 (máy chính + reauth).
+    ConfirmAnchor {
+        space: SpaceId,
+    },
+    /// Gửi thông báo cựu thành viên (chỉ chủ space máy chính +
+    /// reauth; không nhánh ops interim, vai chủ kiểm ở cổng đích).
+    SendFormerMemberNotice {
+        space: SpaceId,
+        former_member: AccountId,
+    },
 }
 
 /// Độ tin cậy của thiết bị đang trình thao tác, do server suy. Phiên
@@ -494,8 +574,8 @@ pub enum SessionAuthentication {
 pub enum AccountRestriction {
     None,
     /// Đang trong thời gian chờ an toàn của đổi email mất email cũ:
-    /// chặn xóa tài khoản, chuyển chủ, chuyển két và đổi email lần nữa
-    /// (FR-02b).
+    /// chặn hợp hai danh sách mục 5 mọi thiết bị trừ bốn enum phòng
+    /// thủ (CTO-EMAIL-01).
     PendingEmailChangeWithoutOldEmail,
     /// Không tra cứu được. Fail-closed: chặn mọi thao tác.
     Unknown,
@@ -523,7 +603,8 @@ pub enum ReauthenticationMethod {
     /// Sinh trắc học tập hiện tại (`biometryCurrentSet` /
     /// `setInvalidatedByBiometricEnrollment` phía nền tảng).
     BiometricCurrentSet,
-    /// Khóa khôi phục, chỉ cho đổi email mất email cũ.
+    /// Khóa khôi phục, chỉ cho đổi email mất email cũ và nhóm mật khẩu
+    /// két/khóa khôi phục trên máy chính.
     RecoveryKey,
     /// Không khẳng định được phương thức. Fail-closed.
     Unknown,
@@ -539,8 +620,54 @@ pub enum SensitiveActionObligation {
     /// Xác minh OTP ở email mới (AC-47).
     VerifyNewEmailOtp,
     /// Chờ an toàn trước khi đổi email có hiệu lực, có thể hủy bởi
-    /// email cũ/thiết bị tin cậy (FR-02b; thời lượng chờ Smith chốt).
+    /// email cũ/thiết bị tin cậy (FR-02b; 72 giờ CTO-EMAIL-01).
     EmailChangeSafetyWait,
+    /// Cửa sổ hủy 24 giờ trước khi promote chuyển két có hiệu lực
+    /// (CTO-TRANSFER-01): máy nguồn/thiết bị tin cậy khác hủy được,
+    /// promote chậm có chủ đích 24 giờ.
+    VaultTransferPromoteCancellationWindow,
+}
+
+/// Gắn kết grant mờ do **server tính** (CTO-AUTH-01 mục 4): digest
+/// tham số chuẩn hóa quyết định hệ quả, digest fence/phiên bản đích,
+/// digest audience (dịch vụ + môi trường nhận), kèm phiên bản digest.
+/// Domain **không chọn thuật toán** và không tính lại digest: chỉ
+/// kiểm `digest_version == 1` và mọi digest khác 0 trước cửa sổ bằng
+/// chứng; bảng tham số chuẩn hóa từng enum + audience ở docs CTO mục
+/// 4, đích chỉ định danh không PII. Tiêu thụ nguyên tử hash/fence/
+/// actor tại commit thuộc aggregate đích/tầng gọi (residual #22):
+/// grant mang binding này để aggregate đối chiếu, `operation_id` là
+/// nonce dùng một lần và sổ khử trùng lặp tầng gọi chặn replay.
+/// `Debug` che digest.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SensitiveGrantBinding {
+    pub param_digest: [u8; 32],
+    pub fence_digest: [u8; 32],
+    pub audience_digest: [u8; 32],
+    pub digest_version: u16,
+}
+
+impl SensitiveGrantBinding {
+    /// Phiên bản digest duy nhất domain chấp nhận hiện tại.
+    pub const SUPPORTED_DIGEST_VERSION: u16 = 1;
+
+    const fn is_valid(self) -> bool {
+        self.digest_version == Self::SUPPORTED_DIGEST_VERSION
+            && !is_zero_digest(&self.param_digest)
+            && !is_zero_digest(&self.fence_digest)
+            && !is_zero_digest(&self.audience_digest)
+    }
+}
+
+const fn is_zero_digest(digest: &[u8; 32]) -> bool {
+    let mut index = 0;
+    while index < digest.len() {
+        if digest[index] != 0 {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 /// Chính sách cửa sổ xác thực lại do tầng gọi truyền tường minh. Giá
@@ -612,7 +739,7 @@ impl PendingEmailChangeRetryBinding {
 ///
 /// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che,
 /// và không có đường dựng từ bool phía máy khách: đường dựng duy nhất
-/// là [`VerifiedReauthentication::from_server_verification`], khẳng
+/// là [`VerifiedReauthentication::from_server_verification_with_binding`], khẳng
 /// định server đã xác minh khẳng định thiết bị/khóa khôi phục. Bằng
 /// chứng tiêu hao theo giá trị khi trình cho cổng, kể cả khi bị từ
 /// chối — không trình lại cho đích khác.
@@ -624,18 +751,23 @@ pub struct VerifiedReauthentication {
     method: ReauthenticationMethod,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    // Box để grant/bằng chứng không phình enum chứa chúng.
+    binding: Box<SensitiveGrantBinding>,
 }
 
 impl VerifiedReauthentication {
     /// Dựng bằng chứng từ kết quả **server đã xác minh** xác thực lại
-    /// (khẳng định thiết bị/khóa khôi phục, cơ chế G2). Đây là khẳng
-    /// định của tầng gọi, không phải kiểm chứng của domain: chỉ gọi
-    /// sau khi xác minh thật ở server, với `observed_at` là giờ server
-    /// xác minh, và không bao giờ từ cờ/bool máy khách gửi lên, OTP
-    /// hay passkey. Cổng vẫn kiểm phương thức, gắn kết và cửa sổ.
+    /// (khẳng định thiết bị/khóa khôi phục, cơ chế G2) kèm
+    /// [`SensitiveGrantBinding`] server tính. Đây là khẳng định của
+    /// tầng gọi, không phải kiểm chứng của domain: chỉ gọi sau khi
+    /// xác minh thật ở server, với `observed_at` là giờ server xác
+    /// minh, và không bao giờ từ cờ/bool máy khách gửi lên, OTP hay
+    /// passkey. `operation_id` là nonce dùng một lần (sổ khử trùng
+    /// lặp tầng gọi chặn replay/A-B-A). Cổng vẫn kiểm phương thức,
+    /// gắn kết, binding (phiên bản/digest khác 0) và cửa sổ.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub fn from_server_verification(
+    pub fn from_server_verification_with_binding(
         account_id: AccountId,
         device_id: Option<DeviceId>,
         operation_id: SensitiveOperationId,
@@ -643,6 +775,7 @@ impl VerifiedReauthentication {
         method: ReauthenticationMethod,
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
+        binding: SensitiveGrantBinding,
     ) -> Self {
         Self {
             account_id,
@@ -652,6 +785,7 @@ impl VerifiedReauthentication {
             method,
             observed_at,
             valid_until,
+            binding: Box::new(binding),
         }
     }
 
@@ -689,6 +823,12 @@ impl VerifiedReauthentication {
     pub const fn valid_until(&self) -> UnixSeconds {
         self.valid_until
     }
+
+    /// Gắn kết grant mờ server tính đi kèm bằng chứng.
+    #[must_use]
+    pub fn binding(&self) -> SensitiveGrantBinding {
+        *self.binding
+    }
 }
 
 /// Grant của cổng: đúng một thao tác trên đúng một đích đã qua xác thực
@@ -709,6 +849,7 @@ pub struct SensitiveActionGrant {
     valid_until: UnixSeconds,
     obligations: &'static [SensitiveActionObligation],
     pending_email_change_retry: bool,
+    binding: Box<SensitiveGrantBinding>,
 }
 
 impl SensitiveActionGrant {
@@ -765,6 +906,14 @@ impl SensitiveActionGrant {
     pub const fn is_pending_email_change_retry(&self) -> bool {
         self.pending_email_change_retry
     }
+
+    /// Gắn kết grant mờ (tham số chuẩn hóa/fence/audience) mang từ
+    /// bằng chứng: aggregate đích đối chiếu tại commit trong cùng
+    /// giao dịch tiêu thụ grant (residual tiêu thụ nguyên tử #22).
+    #[must_use]
+    pub fn binding(&self) -> SensitiveGrantBinding {
+        *self.binding
+    }
 }
 
 /// Lý do từ chối phía server, phân biệt cho nội bộ. **Cấm** đưa
@@ -798,13 +947,12 @@ pub enum SensitiveActionDenial {
     ContextInconsistent,
     #[error("device is not trusted")]
     DeviceNotTrusted,
-    /// Thiết bị phụ trình thao tác chỉ dành máy chính (cả 9 thao tác
-    /// máy-chính đóng fail-closed chờ Smith; §4.4 chỉ đòi thiết bị tin
-    /// cậy, không phân biệt máy chính/phụ).
+    /// Thiết bị phụ trình thao tác chỉ dành máy chính (bảng interim
+    /// fail-closed H7/F6).
     #[error("device trust is insufficient for this action")]
     DeviceTrustInsufficient,
-    /// Đích không hợp lệ: chuyển két tới chính máy nguồn, hoặc thu hồi
-    /// chính thiết bị đang dùng (đóng fail-closed chờ Smith).
+    /// Đích không hợp lệ: chuyển két tới chính máy nguồn, thu hồi
+    /// chính thiết bị đang dùng, hoặc promote không trên máy đích.
     #[error("sensitive action target is invalid")]
     InvalidActionTarget,
     /// Không có bằng chứng xác thực lại tươi (phiên chỉ-OTP/chỉ-passkey
@@ -830,6 +978,10 @@ pub enum SensitiveActionDenial {
     /// kind/đích, hoặc thao tác không chồng lấp aggregate đó).
     #[error("grant cannot mint the requested evidence receipt")]
     GrantConversionNotAllowed,
+    /// Gắn kết grant không hợp lệ: phiên bản digest lạ hoặc digest
+    /// bằng 0 (kiểm trước cửa sổ, bằng chứng đã trình bị cháy).
+    #[error("sensitive grant binding is invalid")]
+    InvalidGrantBinding,
 }
 
 impl SensitiveActionDenial {
@@ -852,6 +1004,7 @@ macro_rules! redacted_debug {
 }
 
 redacted_debug!(
+    SensitiveGrantBinding,
     SensitiveAction,
     SensitiveActionContext,
     PendingEmailChangeRetryBinding,
@@ -867,31 +1020,107 @@ enum Requirement {
     TrustedPrimary,
     /// Bất kỳ thiết bị tin cậy + mật khẩu két/sinh trắc học.
     AnyTrusted,
+    /// Chính máy đích tin cậy + mật khẩu két/sinh trắc học
+    /// (PromoteVaultTransfer: trước promote máy đích là
+    /// `TrustedSecondary`, máy nguồn vẫn là máy chính trong cửa sổ
+    /// hủy 24 giờ — đòi máy chính làm grant không mint được ở
+    /// trạng thái thật; exact `destination_device` kiểm ở bước
+    /// đích hợp lệ).
+    TrustedDestination,
     /// Mật khẩu két trên thiết bị tin cậy, hoặc khóa khôi phục kể cả
     /// thiết bị chưa tin cậy/máy lạ.
     EmailChangeWithoutOldAccess,
+    /// Máy chính tin cậy + chỉ mật khẩu két (sinh trắc bị từ chối).
+    TrustedPrimaryVaultPasswordOnly,
+    /// Máy chính tin cậy + mật khẩu két hiện tại hoặc khóa khôi phục
+    /// (sinh trắc bị từ chối).
+    TrustedPrimaryPasswordOrRecoveryKey,
 }
 
-const fn requirement(action: SensitiveAction) -> Requirement {
+/// Phân loại một thao tác trên cả ba trục cổng xét: mức bảo đảm
+/// ([`Requirement`]), nghĩa vụ đóng của grant, và có qua được hạn chế
+/// chờ đổi email mất email cũ hay không (chỉ bốn enum phòng thủ).
+/// Một bảng đóng duy nhất cho cả ba trục: thêm biến thể
+/// [`SensitiveAction`] mới buộc phân loại đủ ba trục tại đây, thay vì
+/// chép danh sách biến thể ở ba bảng requirement/obligations/
+/// restriction riêng dễ lệch nhau.
+#[derive(Clone, Copy)]
+struct ActionClassification {
+    requirement: Requirement,
+    obligations: &'static [SensitiveActionObligation],
+    allowed_during_email_change_wait: bool,
+}
+
+const fn classified(
+    requirement: Requirement,
+    obligations: &'static [SensitiveActionObligation],
+    allowed_during_email_change_wait: bool,
+) -> ActionClassification {
+    ActionClassification {
+        requirement,
+        obligations,
+        allowed_during_email_change_wait,
+    }
+}
+
+const fn classify(action: SensitiveAction) -> ActionClassification {
     match action {
+        // Máy chính + reauth, không nghĩa vụ đóng, bị hạn chế chờ chặn.
         SensitiveAction::DeleteAccount
         | SensitiveAction::DeleteSpace { .. }
         | SensitiveAction::DeleteItem { .. }
-        | SensitiveAction::RevokeMember { .. }
         | SensitiveAction::ChangeSpaceConfiguration { .. }
         | SensitiveAction::TransferOwnership { .. }
         | SensitiveAction::DisconnectCloud { .. }
         | SensitiveAction::TransferVault { .. }
-        | SensitiveAction::DisableBackup => Requirement::TrustedPrimary,
+        | SensitiveAction::DisableBackup
+        | SensitiveAction::AddDevice { .. }
+        | SensitiveAction::ConnectCloud { .. }
+        | SensitiveAction::ChangeBackupDestination { .. }
+        | SensitiveAction::ConfirmMember { .. }
+        | SensitiveAction::AddPasskey
+        | SensitiveAction::RemovePasskey { .. }
+        | SensitiveAction::UnlockSuspectedExposure { .. }
+        | SensitiveAction::ConfirmAnchor { .. }
+        | SensitiveAction::SendFormerMemberNotice { .. } => {
+            classified(Requirement::TrustedPrimary, &[], false)
+        }
+        // Phòng thủ qua hạn chế chờ nhưng vẫn đòi máy chính (chủ space).
+        SensitiveAction::RevokeMember { .. } => classified(Requirement::TrustedPrimary, &[], true),
+        // Phòng thủ qua hạn chế chờ trên thiết bị tin cậy bất kỳ.
         SensitiveAction::RevokeDevice { .. }
-        | SensitiveAction::ChangeEmail {
+        | SensitiveAction::CancelEmailChange
+        | SensitiveAction::LockAccount => classified(Requirement::AnyTrusted, &[], true),
+        SensitiveAction::PromoteVaultTransfer { .. } => classified(
+            Requirement::TrustedDestination,
+            &[SensitiveActionObligation::VaultTransferPromoteCancellationWindow],
+            false,
+        ),
+        SensitiveAction::ChangeEmail {
             variant: EmailChangeVariant::WithOldEmailAccess,
             ..
-        } => Requirement::AnyTrusted,
+        } => classified(
+            Requirement::TrustedPrimary,
+            email_change_obligations(EmailChangeVariant::WithOldEmailAccess),
+            false,
+        ),
         SensitiveAction::ChangeEmail {
             variant: EmailChangeVariant::WithoutOldEmailAccess,
             ..
-        } => Requirement::EmailChangeWithoutOldAccess,
+        } => classified(
+            Requirement::EmailChangeWithoutOldAccess,
+            email_change_obligations(EmailChangeVariant::WithoutOldEmailAccess),
+            false,
+        ),
+        SensitiveAction::ExportVault => {
+            classified(Requirement::TrustedPrimaryVaultPasswordOnly, &[], false)
+        }
+        SensitiveAction::ChangeVaultPassword
+        | SensitiveAction::RotateRecoveryKey
+        | SensitiveAction::RestoreBackup { .. }
+        | SensitiveAction::PromoteBackup => {
+            classified(Requirement::TrustedPrimaryPasswordOrRecoveryKey, &[], false)
+        }
     }
 }
 
@@ -913,25 +1142,14 @@ pub(crate) const fn email_change_obligations(
     }
 }
 
-const fn obligations(action: SensitiveAction) -> &'static [SensitiveActionObligation] {
-    match action {
-        SensitiveAction::ChangeEmail { variant, .. } => email_change_obligations(variant),
-        SensitiveAction::DeleteAccount
-        | SensitiveAction::DeleteSpace { .. }
-        | SensitiveAction::DeleteItem { .. }
-        | SensitiveAction::RevokeMember { .. }
-        | SensitiveAction::RevokeDevice { .. }
-        | SensitiveAction::ChangeSpaceConfiguration { .. }
-        | SensitiveAction::TransferOwnership { .. }
-        | SensitiveAction::DisconnectCloud { .. }
-        | SensitiveAction::TransferVault { .. }
-        | SensitiveAction::DisableBackup => &[],
-    }
-}
-
-/// Hạn chế đổi email mất email cũ chặn đúng tập FR-02b (câu chung của
-/// AC-47 rộng hơn — căng thẳng chờ Smith ghi ở doc module); hạn chế
-/// `Unknown` chặn mọi thao tác.
+/// Hạn chế chờ đổi email mất email cũ chặn **hợp hai danh sách**
+/// CTO-EMAIL-01 mục 5 trên **mọi thiết bị** (siết thêm chủ đích CTO:
+/// ngữ cảnh không mang trục thiết bị/phiên khởi tạo nên không phân
+/// biệt được thiết bị khởi tạo với thiết bị tin cậy khác — residual
+/// trục khởi tạo), trừ đúng bốn enum phòng thủ
+/// `CancelEmailChange`/`LockAccount`/`RevokeDevice`/`RevokeMember`;
+/// mọi enum còn lại bị chặn fail-closed. Hạn chế `Unknown` chặn mọi
+/// thao tác.
 fn check_restriction(
     restriction: AccountRestriction,
     action: SensitiveAction,
@@ -939,19 +1157,13 @@ fn check_restriction(
     match restriction {
         AccountRestriction::None => Ok(()),
         AccountRestriction::Unknown => Err(SensitiveActionDenial::RestrictionUnknown),
-        AccountRestriction::PendingEmailChangeWithoutOldEmail => match action {
-            SensitiveAction::DeleteAccount
-            | SensitiveAction::TransferOwnership { .. }
-            | SensitiveAction::TransferVault { .. }
-            | SensitiveAction::ChangeEmail { .. } => Err(SensitiveActionDenial::AccountRestricted),
-            SensitiveAction::DeleteSpace { .. }
-            | SensitiveAction::DeleteItem { .. }
-            | SensitiveAction::RevokeMember { .. }
-            | SensitiveAction::RevokeDevice { .. }
-            | SensitiveAction::ChangeSpaceConfiguration { .. }
-            | SensitiveAction::DisconnectCloud { .. }
-            | SensitiveAction::DisableBackup => Ok(()),
-        },
+        AccountRestriction::PendingEmailChangeWithoutOldEmail => {
+            if classify(action).allowed_during_email_change_wait {
+                Ok(())
+            } else {
+                Err(SensitiveActionDenial::AccountRestricted)
+            }
+        }
     }
 }
 
@@ -1017,10 +1229,15 @@ fn check_device_session(
     // Mức tin cậy đủ cho thao tác. Đổi email mất email cũ cho qua thiết
     // bị chưa tin cậy ở bước này vì đường khóa khôi phục tồn tại;
     // phương thức cụ thể bị xét ở bước sau.
-    match (requirement(action), context.device_trust) {
-        (Requirement::TrustedPrimary, DeviceTrustState::TrustedPrimary)
+    match (classify(action).requirement, context.device_trust) {
+        (
+            Requirement::TrustedPrimary
+            | Requirement::TrustedPrimaryVaultPasswordOnly
+            | Requirement::TrustedPrimaryPasswordOrRecoveryKey,
+            DeviceTrustState::TrustedPrimary,
+        )
         | (
-            Requirement::AnyTrusted,
+            Requirement::AnyTrusted | Requirement::TrustedDestination,
             DeviceTrustState::TrustedPrimary | DeviceTrustState::TrustedSecondary,
         )
         | (
@@ -1029,10 +1246,22 @@ fn check_device_session(
             | DeviceTrustState::TrustedSecondary
             | DeviceTrustState::Untrusted,
         ) => {}
-        (Requirement::TrustedPrimary, DeviceTrustState::TrustedSecondary) => {
+        (
+            Requirement::TrustedPrimary
+            | Requirement::TrustedPrimaryVaultPasswordOnly
+            | Requirement::TrustedPrimaryPasswordOrRecoveryKey,
+            DeviceTrustState::TrustedSecondary,
+        ) => {
             return Err(SensitiveActionDenial::DeviceTrustInsufficient);
         }
-        (Requirement::TrustedPrimary | Requirement::AnyTrusted, DeviceTrustState::Untrusted) => {
+        (
+            Requirement::TrustedPrimary
+            | Requirement::TrustedPrimaryVaultPasswordOnly
+            | Requirement::TrustedPrimaryPasswordOrRecoveryKey
+            | Requirement::AnyTrusted
+            | Requirement::TrustedDestination,
+            DeviceTrustState::Untrusted,
+        ) => {
             return Err(SensitiveActionDenial::DeviceNotTrusted);
         }
         // Unknown/Revoked đã bị từ chối ở trên.
@@ -1053,6 +1282,33 @@ fn check_device_session(
         {
             Err(SensitiveActionDenial::InvalidActionTarget)
         }
+        // Promote chỉ trên chính máy đích tin cậy (trước promote là
+        // máy phụ, nguồn vẫn là máy chính trong cửa sổ hủy 24 giờ).
+        SensitiveAction::PromoteVaultTransfer { destination_device }
+            if context.device_id != Some(destination_device) =>
+        {
+            Err(SensitiveActionDenial::InvalidActionTarget)
+        }
+        // Đích tự trùng nguy hiểm chưa có aggregate tiêu thụ chặn:
+        // thêm chính thiết bị đang trình, xác nhận/thu hồi/thông báo
+        // chính chủ thể — chặn ngay ở cổng mint. (`TransferOwnership`
+        // nhận chính chủ thể là vai người nhận hợp lệ; `ChangeEmail`
+        // về chính danh tính hiện tại do aggregate đổi email chặn
+        // `SameEmailIdentity` theo thứ tự kiểm đã khóa của nó.)
+        SensitiveAction::AddDevice { new_device } if context.device_id == Some(new_device) => {
+            Err(SensitiveActionDenial::InvalidActionTarget)
+        }
+        SensitiveAction::ConfirmMember { member, .. }
+        | SensitiveAction::RevokeMember { member, .. }
+            if member == context.account_id =>
+        {
+            Err(SensitiveActionDenial::InvalidActionTarget)
+        }
+        SensitiveAction::SendFormerMemberNotice { former_member, .. }
+            if former_member == context.account_id =>
+        {
+            Err(SensitiveActionDenial::InvalidActionTarget)
+        }
         SensitiveAction::DeleteAccount
         | SensitiveAction::DeleteSpace { .. }
         | SensitiveAction::DeleteItem { .. }
@@ -1063,7 +1319,24 @@ fn check_device_session(
         | SensitiveAction::DisconnectCloud { .. }
         | SensitiveAction::TransferVault { .. }
         | SensitiveAction::ChangeEmail { .. }
-        | SensitiveAction::DisableBackup => Ok(()),
+        | SensitiveAction::DisableBackup
+        | SensitiveAction::AddDevice { .. }
+        | SensitiveAction::ConnectCloud { .. }
+        | SensitiveAction::ChangeBackupDestination { .. }
+        | SensitiveAction::ExportVault
+        | SensitiveAction::PromoteVaultTransfer { .. }
+        | SensitiveAction::CancelEmailChange
+        | SensitiveAction::LockAccount
+        | SensitiveAction::ConfirmMember { .. }
+        | SensitiveAction::AddPasskey
+        | SensitiveAction::RemovePasskey { .. }
+        | SensitiveAction::ChangeVaultPassword
+        | SensitiveAction::RotateRecoveryKey
+        | SensitiveAction::RestoreBackup { .. }
+        | SensitiveAction::PromoteBackup
+        | SensitiveAction::UnlockSuspectedExposure { .. }
+        | SensitiveAction::ConfirmAnchor { .. }
+        | SensitiveAction::SendFormerMemberNotice { .. } => Ok(()),
     }
 }
 
@@ -1076,12 +1349,31 @@ fn check_method(
     action: SensitiveAction,
     method: ReauthenticationMethod,
 ) -> Result<(), SensitiveActionDenial> {
-    match requirement(action) {
-        Requirement::TrustedPrimary | Requirement::AnyTrusted => match method {
-            ReauthenticationMethod::VaultPassword | ReauthenticationMethod::BiometricCurrentSet => {
-                Ok(())
+    match classify(action).requirement {
+        Requirement::TrustedPrimary | Requirement::AnyTrusted | Requirement::TrustedDestination => {
+            match method {
+                ReauthenticationMethod::VaultPassword
+                | ReauthenticationMethod::BiometricCurrentSet => Ok(()),
+                ReauthenticationMethod::RecoveryKey => {
+                    Err(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+                }
+                ReauthenticationMethod::Unknown => {
+                    Err(SensitiveActionDenial::ReauthenticationMethodUnknown)
+                }
             }
-            ReauthenticationMethod::RecoveryKey => {
+        }
+        Requirement::TrustedPrimaryVaultPasswordOnly => match method {
+            ReauthenticationMethod::VaultPassword => Ok(()),
+            ReauthenticationMethod::BiometricCurrentSet | ReauthenticationMethod::RecoveryKey => {
+                Err(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+            }
+            ReauthenticationMethod::Unknown => {
+                Err(SensitiveActionDenial::ReauthenticationMethodUnknown)
+            }
+        },
+        Requirement::TrustedPrimaryPasswordOrRecoveryKey => match method {
+            ReauthenticationMethod::VaultPassword | ReauthenticationMethod::RecoveryKey => Ok(()),
+            ReauthenticationMethod::BiometricCurrentSet => {
                 Err(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
             }
             ReauthenticationMethod::Unknown => {
@@ -1175,6 +1467,11 @@ fn authorize_inner(
     {
         return Err(SensitiveActionDenial::EvidenceMismatch);
     }
+    // Binding gắn kết trước cửa sổ: phiên bản lạ/digest 0 từ chối
+    // trước kiểm cửa sổ, bằng chứng đã trình bị cháy.
+    if !evidence.binding.is_valid() {
+        return Err(SensitiveActionDenial::InvalidGrantBinding);
+    }
     let window_secs = evidence
         .valid_until
         .get()
@@ -1194,8 +1491,9 @@ fn authorize_inner(
         method: evidence.method,
         observed_at: evidence.observed_at,
         valid_until: evidence.valid_until,
-        obligations: obligations(action),
+        obligations: classify(action).obligations,
         pending_email_change_retry: matches!(mode, AuthorizeMode::PendingRetry(_)),
+        binding: evidence.binding,
     })
 }
 
@@ -1349,7 +1647,24 @@ impl SensitiveActionGrant {
             | SensitiveAction::DisconnectCloud { .. }
             | SensitiveAction::TransferVault { .. }
             | SensitiveAction::ChangeEmail { .. }
-            | SensitiveAction::DisableBackup => false,
+            | SensitiveAction::DisableBackup
+            | SensitiveAction::AddDevice { .. }
+            | SensitiveAction::ConnectCloud { .. }
+            | SensitiveAction::ChangeBackupDestination { .. }
+            | SensitiveAction::ExportVault
+            | SensitiveAction::PromoteVaultTransfer { .. }
+            | SensitiveAction::CancelEmailChange
+            | SensitiveAction::LockAccount
+            | SensitiveAction::ConfirmMember { .. }
+            | SensitiveAction::AddPasskey
+            | SensitiveAction::RemovePasskey { .. }
+            | SensitiveAction::ChangeVaultPassword
+            | SensitiveAction::RotateRecoveryKey
+            | SensitiveAction::RestoreBackup { .. }
+            | SensitiveAction::PromoteBackup
+            | SensitiveAction::UnlockSuspectedExposure { .. }
+            | SensitiveAction::ConfirmAnchor { .. }
+            | SensitiveAction::SendFormerMemberNotice { .. } => false,
         };
         if !allowed {
             return Err(SensitiveActionDenial::GrantConversionNotAllowed);
@@ -1411,7 +1726,24 @@ impl SensitiveActionGrant {
             | SensitiveAction::DisconnectCloud { .. }
             | SensitiveAction::TransferVault { .. }
             | SensitiveAction::ChangeEmail { .. }
-            | SensitiveAction::DisableBackup => false,
+            | SensitiveAction::DisableBackup
+            | SensitiveAction::AddDevice { .. }
+            | SensitiveAction::ConnectCloud { .. }
+            | SensitiveAction::ChangeBackupDestination { .. }
+            | SensitiveAction::ExportVault
+            | SensitiveAction::PromoteVaultTransfer { .. }
+            | SensitiveAction::CancelEmailChange
+            | SensitiveAction::LockAccount
+            | SensitiveAction::ConfirmMember { .. }
+            | SensitiveAction::AddPasskey
+            | SensitiveAction::RemovePasskey { .. }
+            | SensitiveAction::ChangeVaultPassword
+            | SensitiveAction::RotateRecoveryKey
+            | SensitiveAction::RestoreBackup { .. }
+            | SensitiveAction::PromoteBackup
+            | SensitiveAction::UnlockSuspectedExposure { .. }
+            | SensitiveAction::ConfirmAnchor { .. }
+            | SensitiveAction::SendFormerMemberNotice { .. } => false,
         };
         if !allowed {
             return Err(SensitiveActionDenial::GrantConversionNotAllowed);
@@ -1531,6 +1863,41 @@ mod tests {
                 new_email: f.new_email,
             },
             SensitiveAction::DisableBackup,
+            SensitiveAction::AddDevice {
+                new_device: f.third_device,
+            },
+            SensitiveAction::ConnectCloud {
+                connection: f.connection,
+            },
+            SensitiveAction::ChangeBackupDestination {
+                destination: id(20, StorageConnectionId::from_uuid),
+            },
+            SensitiveAction::ExportVault,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.device,
+            },
+            SensitiveAction::CancelEmailChange,
+            SensitiveAction::LockAccount,
+            SensitiveAction::ConfirmMember {
+                space: f.space,
+                member: f.other_account,
+            },
+            SensitiveAction::AddPasskey,
+            SensitiveAction::RemovePasskey {
+                passkey: id(21, PasskeyId::from_uuid),
+            },
+            SensitiveAction::ChangeVaultPassword,
+            SensitiveAction::RotateRecoveryKey,
+            SensitiveAction::RestoreBackup {
+                snapshot: Some(id(22, VaultSnapshotId::from_uuid)),
+            },
+            SensitiveAction::PromoteBackup,
+            SensitiveAction::UnlockSuspectedExposure { space: f.space },
+            SensitiveAction::ConfirmAnchor { space: f.space },
+            SensitiveAction::SendFormerMemberNotice {
+                space: f.space,
+                former_member: f.other_account,
+            },
         ]
     }
 
@@ -1560,7 +1927,7 @@ mod tests {
         action: SensitiveAction,
         method: ReauthenticationMethod,
     ) -> VerifiedReauthentication {
-        VerifiedReauthentication::from_server_verification(
+        VerifiedReauthentication::from_server_verification_with_binding(
             f.account,
             context.device_id,
             f.operation,
@@ -1568,6 +1935,12 @@ mod tests {
             method,
             UnixSeconds::new(OBSERVED),
             UnixSeconds::new(VALID_UNTIL),
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         )
     }
 
@@ -1618,7 +1991,7 @@ mod tests {
 
     /// Bằng chứng exact khớp binding (action tự dựng của cổng).
     fn retry_evidence(binding: PendingEmailChangeRetryBinding) -> VerifiedReauthentication {
-        VerifiedReauthentication::from_server_verification(
+        VerifiedReauthentication::from_server_verification_with_binding(
             binding.account_id,
             binding.device_id,
             binding.operation_id,
@@ -1626,6 +1999,12 @@ mod tests {
             binding.method,
             UnixSeconds::new(OBSERVED),
             UnixSeconds::new(VALID_UNTIL),
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         )
     }
 
@@ -1650,6 +2029,8 @@ mod tests {
         Primary,
         AnyTrusted,
         WithoutOld,
+        PrimaryPasswordOnly,
+        PrimaryPasswordOrRecovery,
     }
 
     fn category(action: SensitiveAction) -> Category {
@@ -1662,16 +2043,35 @@ mod tests {
             | SensitiveAction::TransferOwnership { .. }
             | SensitiveAction::DisconnectCloud { .. }
             | SensitiveAction::TransferVault { .. }
-            | SensitiveAction::DisableBackup => Category::Primary,
-            SensitiveAction::RevokeDevice { .. }
+            | SensitiveAction::DisableBackup
+            | SensitiveAction::AddDevice { .. }
+            | SensitiveAction::ConnectCloud { .. }
+            | SensitiveAction::ChangeBackupDestination { .. }
+            | SensitiveAction::ConfirmMember { .. }
+            | SensitiveAction::AddPasskey
+            | SensitiveAction::RemovePasskey { .. }
+            | SensitiveAction::UnlockSuspectedExposure { .. }
+            | SensitiveAction::ConfirmAnchor { .. }
+            | SensitiveAction::SendFormerMemberNotice { .. }
             | SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithOldEmailAccess,
                 ..
-            } => Category::AnyTrusted,
+            } => Category::Primary,
+            SensitiveAction::RevokeDevice { .. }
+            | SensitiveAction::CancelEmailChange
+            | SensitiveAction::LockAccount
+            // Promote: máy đích tin cậy exact (phụ trước promote),
+            // cùng mức phương thức với AnyTrusted trong ma trận này.
+            | SensitiveAction::PromoteVaultTransfer { .. } => Category::AnyTrusted,
             SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithoutOldEmailAccess,
                 ..
             } => Category::WithoutOld,
+            SensitiveAction::ExportVault => Category::PrimaryPasswordOnly,
+            SensitiveAction::ChangeVaultPassword
+            | SensitiveAction::RotateRecoveryKey
+            | SensitiveAction::RestoreBackup { .. }
+            | SensitiveAction::PromoteBackup => Category::PrimaryPasswordOrRecovery,
         }
     }
 
@@ -1693,11 +2093,27 @@ mod tests {
         match (category(action), trust) {
             (_, Unknown) => return Err(DeviceTrustUnknown),
             (_, Revoked) => return Err(DeviceRevoked),
-            (Category::Primary, TrustedSecondary) => return Err(DeviceTrustInsufficient),
-            (Category::Primary | Category::AnyTrusted, Untrusted) => {
+            (
+                Category::Primary
+                | Category::PrimaryPasswordOnly
+                | Category::PrimaryPasswordOrRecovery,
+                TrustedSecondary,
+            ) => return Err(DeviceTrustInsufficient),
+            (
+                Category::Primary
+                | Category::PrimaryPasswordOnly
+                | Category::PrimaryPasswordOrRecovery
+                | Category::AnyTrusted,
+                Untrusted,
+            ) => {
                 return Err(DeviceNotTrusted);
             }
-            (Category::Primary, TrustedPrimary)
+            (
+                Category::Primary
+                | Category::PrimaryPasswordOnly
+                | Category::PrimaryPasswordOrRecovery,
+                TrustedPrimary,
+            )
             | (Category::AnyTrusted, TrustedPrimary | TrustedSecondary)
             | (Category::WithoutOld, TrustedPrimary | TrustedSecondary | Untrusted) => {}
         }
@@ -1707,9 +2123,15 @@ mod tests {
             (_, _, Some(ReauthenticationMethod::Unknown)) => Err(ReauthenticationMethodUnknown),
             (Category::Primary | Category::AnyTrusted, _, Some(VaultPassword))
             | (Category::Primary | Category::AnyTrusted, _, Some(BiometricCurrentSet))
+            | (Category::PrimaryPasswordOnly, _, Some(VaultPassword))
+            | (Category::PrimaryPasswordOrRecovery, _, Some(VaultPassword))
+            | (Category::PrimaryPasswordOrRecovery, _, Some(RecoveryKey))
             | (Category::WithoutOld, TrustedPrimary | TrustedSecondary, Some(VaultPassword))
             | (Category::WithoutOld, _, Some(RecoveryKey)) => Ok(()),
             (Category::Primary | Category::AnyTrusted, _, Some(RecoveryKey))
+            | (Category::PrimaryPasswordOnly, _, Some(BiometricCurrentSet))
+            | (Category::PrimaryPasswordOnly, _, Some(RecoveryKey))
+            | (Category::PrimaryPasswordOrRecovery, _, Some(BiometricCurrentSet))
             | (Category::WithoutOld, _, Some(BiometricCurrentSet))
             | (Category::WithoutOld, Untrusted | Revoked | Unknown, Some(VaultPassword)) => {
                 Err(ReauthenticationMethodNotAllowed)
@@ -1850,9 +2272,21 @@ mod tests {
                     SensitiveActionObligation::VerifyNewEmailOtp,
                     SensitiveActionObligation::EmailChangeSafetyWait,
                 ],
+                SensitiveAction::PromoteVaultTransfer { .. } => {
+                    &[SensitiveActionObligation::VaultTransferPromoteCancellationWindow]
+                }
                 _ => &[],
             };
             assert_eq!(grant.obligations(), expected_obligations);
+            assert_eq!(
+                grant.binding(),
+                SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                }
+            );
         }
     }
 
@@ -2220,15 +2654,16 @@ mod tests {
                 Some(SensitiveActionDenial::RestrictionUnknown)
             );
         }
-        // Hạn chế chờ đổi email chặn đúng tập FR-02b, còn lại qua cổng.
+        // Hạn chế chờ đổi email chặn hợp hai danh sách mục 5 mọi thiết
+        // bị: chỉ bốn enum phòng thủ qua cổng.
         ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
         for action in actions(&f) {
-            let blocked = matches!(
+            let blocked = !matches!(
                 action,
-                SensitiveAction::DeleteAccount
-                    | SensitiveAction::TransferOwnership { .. }
-                    | SensitiveAction::TransferVault { .. }
-                    | SensitiveAction::ChangeEmail { .. }
+                SensitiveAction::CancelEmailChange
+                    | SensitiveAction::LockAccount
+                    | SensitiveAction::RevokeDevice { .. }
+                    | SensitiveAction::RevokeMember { .. }
             );
             let result = authorize(
                 ctx,
@@ -2260,7 +2695,7 @@ mod tests {
                 None,
             )
             .err(),
-            Some(SensitiveActionDenial::DeviceNotTrusted)
+            Some(SensitiveActionDenial::AccountRestricted)
         );
     }
 
@@ -2273,7 +2708,7 @@ mod tests {
     ) -> Result<SensitiveActionGrant, SensitiveActionDenial> {
         let ctx = context(f, DeviceTrustState::TrustedPrimary);
         let action = SensitiveAction::DeleteSpace { space: f.space };
-        let ev = VerifiedReauthentication::from_server_verification(
+        let ev = VerifiedReauthentication::from_server_verification_with_binding(
             f.account,
             ctx.device_id,
             f.operation,
@@ -2281,6 +2716,12 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
             UnixSeconds::new(observed_at),
             UnixSeconds::new(valid_until),
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         );
         authorize_sensitive_action(
             ctx,
@@ -2362,7 +2803,7 @@ mod tests {
         // Tráo tài khoản / thiết bị của bằng chứng.
         let action = SensitiveAction::DeleteSpace { space: f.space };
         for ev in [
-            VerifiedReauthentication::from_server_verification(
+            VerifiedReauthentication::from_server_verification_with_binding(
                 f.other_account,
                 ctx.device_id,
                 f.operation,
@@ -2370,8 +2811,14 @@ mod tests {
                 method,
                 UnixSeconds::new(OBSERVED),
                 UnixSeconds::new(VALID_UNTIL),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
             ),
-            VerifiedReauthentication::from_server_verification(
+            VerifiedReauthentication::from_server_verification_with_binding(
                 f.account,
                 Some(f.other_device),
                 f.operation,
@@ -2379,8 +2826,14 @@ mod tests {
                 method,
                 UnixSeconds::new(OBSERVED),
                 UnixSeconds::new(VALID_UNTIL),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
             ),
-            VerifiedReauthentication::from_server_verification(
+            VerifiedReauthentication::from_server_verification_with_binding(
                 f.account,
                 None,
                 f.operation,
@@ -2388,6 +2841,12 @@ mod tests {
                 method,
                 UnixSeconds::new(OBSERVED),
                 UnixSeconds::new(VALID_UNTIL),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
             ),
         ] {
             assert_eq!(
@@ -2517,7 +2976,7 @@ mod tests {
         }
         // Gắn kết xét trước cửa sổ: tráo đích + quá hạn/quá dài vẫn mismatch.
         for (observed, valid) in [(NOW - CAP, NOW), (NOW - CAP - 1, NOW + 1)] {
-            let ev = VerifiedReauthentication::from_server_verification(
+            let ev = VerifiedReauthentication::from_server_verification_with_binding(
                 f.account,
                 ctx.device_id,
                 f.operation,
@@ -2527,6 +2986,12 @@ mod tests {
                 method,
                 UnixSeconds::new(observed),
                 UnixSeconds::new(valid),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
             );
             assert_eq!(
                 authorize(ctx, action, Some(ev)).err(),
@@ -2541,7 +3006,7 @@ mod tests {
         };
         let mut stranger = context(&f, DeviceTrustState::Untrusted);
         stranger.device_id = None;
-        let ev = VerifiedReauthentication::from_server_verification(
+        let ev = VerifiedReauthentication::from_server_verification_with_binding(
             f.account,
             Some(f.other_device),
             f.operation,
@@ -2549,6 +3014,12 @@ mod tests {
             ReauthenticationMethod::RecoveryKey,
             UnixSeconds::new(OBSERVED),
             UnixSeconds::new(VALID_UNTIL),
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         );
         assert_eq!(
             authorize(stranger, email, Some(ev)).err(),
@@ -2615,6 +3086,7 @@ mod tests {
             SensitiveActionDenial::EvidenceWindowTooLong,
             SensitiveActionDenial::EvidenceOutsideValidityWindow,
             SensitiveActionDenial::GrantConversionNotAllowed,
+            SensitiveActionDenial::InvalidGrantBinding,
         ];
         // Khớp exhaustive để thêm biến thể mới mà quên kiểm sẽ lộ ngay.
         for denial in denials {
@@ -2637,7 +3109,8 @@ mod tests {
                 | SensitiveActionDenial::EvidenceMismatch
                 | SensitiveActionDenial::EvidenceWindowTooLong
                 | SensitiveActionDenial::EvidenceOutsideValidityWindow
-                | SensitiveActionDenial::GrantConversionNotAllowed => {}
+                | SensitiveActionDenial::GrantConversionNotAllowed
+                | SensitiveActionDenial::InvalidGrantBinding => {}
             }
             assert_eq!(denial.public_code(), "sensitive_action.not_available");
             assert_eq!(format!("{denial:?}"), "SensitiveActionDenial(..)");
@@ -3168,7 +3641,7 @@ mod tests {
     #[test]
     fn security_poc_email_thief_otp_or_passkey_only_stranger_all_variants() {
         // AC-51: kẻ chiếm email trên máy lạ (Untrusted, device_id None,
-        // phiên chỉ-OTP/chỉ-passkey) bị từ chối toàn bộ 12 biến thể, kể cả
+        // phiên chỉ-OTP/chỉ-passkey) bị từ chối toàn bộ 28 enum (đổi email hai biến thể), kể cả
         // khi trình bằng chứng mật khẩu két/sinh trắc học gắn đúng ngữ cảnh
         // máy lạ. Ngoại lệ duy nhất là đổi email mất email cũ bằng khóa
         // khôi phục — đó là chiếm khóa khôi phục, không phải chiếm email.
@@ -3215,7 +3688,7 @@ mod tests {
                 }
                 // Bằng chứng ăn cắp gắn thiết bị tin cậy của nạn nhân cũng
                 // không dùng được trên máy lạ không thiết bị.
-                let stolen = VerifiedReauthentication::from_server_verification(
+                let stolen = VerifiedReauthentication::from_server_verification_with_binding(
                     f.account,
                     Some(f.device),
                     f.operation,
@@ -3223,6 +3696,12 @@ mod tests {
                     ReauthenticationMethod::VaultPassword,
                     UnixSeconds::new(OBSERVED),
                     UnixSeconds::new(VALID_UNTIL),
+                    crate::sensitive_action::SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
                 );
                 assert!(authorize(ctx, action, Some(stolen)).is_err());
             }
@@ -3242,7 +3721,7 @@ mod tests {
             for action in actions(&f) {
                 let ctx = context(&f, trust);
                 assert!(authorize(ctx, action, None).is_err(), "{trust:?}");
-                let stale = VerifiedReauthentication::from_server_verification(
+                let stale = VerifiedReauthentication::from_server_verification_with_binding(
                     f.account,
                     ctx.device_id,
                     f.operation,
@@ -3250,6 +3729,12 @@ mod tests {
                     ReauthenticationMethod::VaultPassword,
                     UnixSeconds::new(NOW - CAP),
                     UnixSeconds::new(NOW),
+                    crate::sensitive_action::SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
                 );
                 assert!(authorize(ctx, action, Some(stale)).is_err(), "{trust:?}");
             }
@@ -3492,7 +3977,8 @@ mod tests {
         // Thiết bị phụ không làm thao tác máy chính dù mật khẩu két/sinh
         // trắc học; sinh trắc học không đổi email mất email cũ ở mọi mức
         // tin cậy; khóa khôi phục không làm thao tác nào khác. Đối chứng
-        // dương: phụ thu hồi thiết bị/đổi email còn email cũ được.
+        // dương: phụ thu hồi thiết bị/hủy đổi email/khóa tài khoản được;
+        // đổi email còn email cũ từ máy phụ bị từ chối (máy chính).
         let f = fixture();
         let secondary = context(&f, DeviceTrustState::TrustedSecondary);
         for action in actions(&f) {
@@ -3517,11 +4003,8 @@ mod tests {
             SensitiveAction::RevokeDevice {
                 target_device: f.third_device,
             },
-            SensitiveAction::ChangeEmail {
-                variant: EmailChangeVariant::WithOldEmailAccess,
-                current_email: f.current_email,
-                new_email: f.new_email,
-            },
+            SensitiveAction::CancelEmailChange,
+            SensitiveAction::LockAccount,
         ] {
             assert!(
                 authorize(
@@ -3566,7 +4049,9 @@ mod tests {
         }
         let primary = context(&f, DeviceTrustState::TrustedPrimary);
         for action in actions(&f) {
-            if action != email {
+            // Khóa khôi phục chỉ cho đổi email mất email cũ + nhóm
+            // mật khẩu két/khóa khôi phục trên máy chính.
+            if action != email && category(action) != Category::PrimaryPasswordOrRecovery {
                 assert_eq!(
                     authorize(
                         primary,
@@ -3588,7 +4073,7 @@ mod tests {
     #[test]
     fn security_poc_unknown_on_every_axis_fail_closed() {
         // Unknown ở tài khoản/độ tin cậy/phiên/hạn chế/phương thức và tài
-        // khoản không hoạt động đều chặn toàn bộ 12 biến thể.
+        // khoản không hoạt động đều chặn toàn bộ 28 enum (đổi email hai biến thể).
         let f = fixture();
         for action in actions(&f) {
             let base = context(&f, DeviceTrustState::TrustedPrimary);
@@ -3805,7 +4290,7 @@ mod tests {
         let ctx = context(&f, DeviceTrustState::TrustedPrimary);
         let action = SensitiveAction::DeleteSpace { space: f.space };
         let ev = evidence(&f, ctx, action, ReauthenticationMethod::VaultPassword);
-        let cloned = VerifiedReauthentication::from_server_verification(
+        let cloned = VerifiedReauthentication::from_server_verification_with_binding(
             ev.account_id(),
             ev.device_id(),
             ev.operation_id(),
@@ -3813,6 +4298,12 @@ mod tests {
             ev.method(),
             ev.observed_at(),
             UnixSeconds::new(VALID_UNTIL + CAP),
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         );
         assert!(authorize(ctx, action, Some(ev)).is_ok());
         // Bản clone tay với cửa sổ kéo dài vẫn qua cổng ở tầng domain.
@@ -4013,7 +4504,7 @@ mod tests {
         );
         // Bị từ chối không tiêu hao định danh: bằng chứng cháy, thử
         // lại bằng bằng chứng tươi cùng binding/UUID qua được.
-        let bad = VerifiedReauthentication::from_server_verification(
+        let bad = VerifiedReauthentication::from_server_verification_with_binding(
             f.other_account,
             binding.device_id,
             binding.operation_id,
@@ -4021,6 +4512,12 @@ mod tests {
             binding.method,
             UnixSeconds::new(OBSERVED),
             UnixSeconds::new(VALID_UNTIL),
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         );
         assert_eq!(
             authorize_retry(pending_context(&f), binding, Some(bad)).err(),
@@ -4043,7 +4540,7 @@ mod tests {
                   method: ReauthenticationMethod,
                   observed: i64,
                   valid: i64| {
-            VerifiedReauthentication::from_server_verification(
+            VerifiedReauthentication::from_server_verification_with_binding(
                 account,
                 device,
                 operation,
@@ -4051,6 +4548,12 @@ mod tests {
                 method,
                 UnixSeconds::new(observed),
                 UnixSeconds::new(valid),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
             )
         };
         let exact = || retry_evidence(binding);
@@ -4486,6 +4989,706 @@ mod tests {
                 )
                 .is_ok(),
                 "{observed}..{valid}"
+            );
+        }
+    }
+
+    /// Binding: digest 0 từng trường/phiên bản lạ từ chối trước cửa
+    /// sổ (bằng chứng cũng hết hạn vẫn InvalidGrantBinding); grant
+    /// mang binding; Debug che digest.
+    #[test]
+    fn grant_binding_zero_digest_and_unknown_version_denied_before_window() {
+        let f = fixture();
+        let ctx = context(&f, DeviceTrustState::TrustedPrimary);
+        let action = SensitiveAction::DeleteSpace { space: f.space };
+        let good = SensitiveGrantBinding {
+            param_digest: [1; 32],
+            fence_digest: [2; 32],
+            audience_digest: [3; 32],
+            digest_version: 1,
+        };
+        let mut bad_bindings = vec![
+            SensitiveGrantBinding {
+                param_digest: [0; 32],
+                ..good
+            },
+            SensitiveGrantBinding {
+                fence_digest: [0; 32],
+                ..good
+            },
+            SensitiveGrantBinding {
+                audience_digest: [0; 32],
+                ..good
+            },
+            SensitiveGrantBinding {
+                digest_version: 0,
+                ..good
+            },
+            SensitiveGrantBinding {
+                digest_version: 2,
+                ..good
+            },
+        ];
+        for binding in bad_bindings.drain(..) {
+            // Bằng chứng đã hết hạn: binding vẫn xét trước cửa sổ.
+            let ev = VerifiedReauthentication::from_server_verification_with_binding(
+                f.account,
+                ctx.device_id,
+                f.operation,
+                action,
+                ReauthenticationMethod::VaultPassword,
+                UnixSeconds::new(NOW - 100),
+                UnixSeconds::new(NOW - 50),
+                binding,
+            );
+            assert_eq!(ev.binding(), binding);
+            assert_eq!(
+                authorize(ctx, action, Some(ev)).err(),
+                Some(SensitiveActionDenial::InvalidGrantBinding)
+            );
+            assert_eq!(format!("{binding:?}"), "SensitiveGrantBinding(..)");
+        }
+        let grant = grant_for(
+            &f,
+            DeviceTrustState::TrustedPrimary,
+            action,
+            ReauthenticationMethod::VaultPassword,
+        );
+        assert_eq!(grant.binding(), good);
+        assert_eq!(
+            SensitiveActionDenial::InvalidGrantBinding.public_code(),
+            "sensitive_action.not_available"
+        );
+    }
+
+    /// Interim H7/F6: ExportVault sinh trắc từ chối, ChangeEmail còn
+    /// email cũ máy phụ từ chối, phòng thủ qua hạn chế chờ trên máy
+    /// phụ, Promote sai máy đích từ chối + nghĩa vụ hủy 24 giờ.
+    #[test]
+    fn interim_matrix_export_change_email_defensive_promote() {
+        let f = fixture();
+        let primary = context(&f, DeviceTrustState::TrustedPrimary);
+        let secondary = context(&f, DeviceTrustState::TrustedSecondary);
+        assert_eq!(
+            authorize(
+                primary,
+                SensitiveAction::ExportVault,
+                Some(evidence(
+                    &f,
+                    primary,
+                    SensitiveAction::ExportVault,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+        );
+        let change_email = SensitiveAction::ChangeEmail {
+            variant: EmailChangeVariant::WithOldEmailAccess,
+            current_email: f.current_email,
+            new_email: f.new_email,
+        };
+        assert_eq!(
+            authorize(
+                secondary,
+                change_email,
+                Some(evidence(
+                    &f,
+                    secondary,
+                    change_email,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::DeviceTrustInsufficient)
+        );
+        // Phòng thủ qua hạn chế chờ trên máy phụ; enum khác bị chặn.
+        let mut pending_secondary = secondary;
+        pending_secondary.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        for action in [
+            SensitiveAction::CancelEmailChange,
+            SensitiveAction::LockAccount,
+            SensitiveAction::RevokeDevice {
+                target_device: f.third_device,
+            },
+            SensitiveAction::RevokeMember {
+                space: f.space,
+                member: f.other_account,
+            },
+        ] {
+            // RevokeMember đòi máy chính: qua hạn chế nhưng dừng ở
+            // mức tin cậy, không phải AccountRestricted.
+            let result = authorize(
+                pending_secondary,
+                action,
+                Some(evidence(
+                    &f,
+                    pending_secondary,
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            );
+            if matches!(action, SensitiveAction::RevokeMember { .. }) {
+                assert_eq!(
+                    result.err(),
+                    Some(SensitiveActionDenial::DeviceTrustInsufficient)
+                );
+            } else {
+                assert!(result.is_ok(), "{action:?}");
+            }
+        }
+        // Promote: thiết bị tin cậy nhưng không phải máy đích bị từ chối;
+        // đúng máy đích qua kèm nghĩa vụ cửa sổ hủy 24 giờ.
+        let wrong = SensitiveAction::PromoteVaultTransfer {
+            destination_device: f.third_device,
+        };
+        assert_eq!(
+            authorize(
+                primary,
+                wrong,
+                Some(evidence(
+                    &f,
+                    primary,
+                    wrong,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::InvalidActionTarget)
+        );
+        let grant = grant_for(
+            &f,
+            DeviceTrustState::TrustedPrimary,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.device,
+            },
+            ReauthenticationMethod::BiometricCurrentSet,
+        );
+        assert_eq!(
+            grant.obligations(),
+            &[SensitiveActionObligation::VaultTransferPromoteCancellationWindow]
+        );
+    }
+
+    /// Security PoC: trước promote máy đích là `TrustedSecondary`
+    /// (máy nguồn vẫn là máy chính trong cửa sổ hủy 24 giờ) nên
+    /// grant promote phải mint được trên đúng máy đích tin cậy đó
+    /// kèm reauth tươi + nghĩa vụ cửa sổ hủy; sai máy đích, máy lạ
+    /// và khóa khôi phục vẫn bị chặn.
+    #[test]
+    fn security_poc_promote_mints_on_trusted_secondary_destination() {
+        let f = fixture();
+        let secondary = context(&f, DeviceTrustState::TrustedSecondary);
+        let promote = SensitiveAction::PromoteVaultTransfer {
+            destination_device: f.device,
+        };
+        for method in [
+            ReauthenticationMethod::VaultPassword,
+            ReauthenticationMethod::BiometricCurrentSet,
+        ] {
+            let grant = authorize(
+                secondary,
+                promote,
+                Some(evidence(&f, secondary, promote, method)),
+            )
+            .unwrap();
+            assert_eq!(grant.device_id(), Some(f.device));
+            assert_eq!(
+                grant.obligations(),
+                &[SensitiveActionObligation::VaultTransferPromoteCancellationWindow]
+            );
+        }
+        // Máy phụ nhưng không phải máy đích: chặn đích.
+        let wrong = SensitiveAction::PromoteVaultTransfer {
+            destination_device: f.third_device,
+        };
+        assert_eq!(
+            authorize(
+                secondary,
+                wrong,
+                Some(evidence(
+                    &f,
+                    secondary,
+                    wrong,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::InvalidActionTarget)
+        );
+        // Khóa khôi phục không thay reauth mật khẩu/sinh trắc.
+        assert_eq!(
+            authorize(
+                secondary,
+                promote,
+                Some(evidence(
+                    &f,
+                    secondary,
+                    promote,
+                    ReauthenticationMethod::RecoveryKey,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+        );
+        // Máy lạ trình đúng định danh đích vẫn không tin cậy.
+        let mut stranger = context(&f, DeviceTrustState::Untrusted);
+        stranger.device_id = Some(f.device);
+        assert_eq!(
+            authorize(
+                stranger,
+                promote,
+                Some(evidence(
+                    &f,
+                    stranger,
+                    promote,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::DeviceNotTrusted)
+        );
+    }
+
+    /// Security PoC: đích tự trùng nguy hiểm chưa có aggregate tiêu
+    /// thụ bị chặn ngay ở cổng mint (thêm chính thiết bị đang trình,
+    /// xác nhận/thu hồi/thông báo chính chủ thể). Đổi email về chính
+    /// danh tính hiện tại do aggregate đổi email chặn
+    /// `SameEmailIdentity` (test của aggregate đó).
+    #[test]
+    fn security_poc_self_duplicate_targets_denied() {
+        let f = fixture();
+        let primary = context(&f, DeviceTrustState::TrustedPrimary);
+        for action in [
+            SensitiveAction::AddDevice {
+                new_device: f.device,
+            },
+            SensitiveAction::ConfirmMember {
+                space: f.space,
+                member: f.account,
+            },
+            SensitiveAction::RevokeMember {
+                space: f.space,
+                member: f.account,
+            },
+            SensitiveAction::SendFormerMemberNotice {
+                space: f.space,
+                former_member: f.account,
+            },
+        ] {
+            assert_eq!(
+                authorize(
+                    primary,
+                    action,
+                    Some(evidence(
+                        &f,
+                        primary,
+                        action,
+                        ReauthenticationMethod::VaultPassword,
+                    )),
+                )
+                .err(),
+                Some(SensitiveActionDenial::InvalidActionTarget),
+                "{action:?}"
+            );
+        }
+    }
+    /// QA độc lập: 28 enum (29 ca vì `ChangeEmail` hai biến thể);
+    /// hạn chế chờ chặn đúng 25 ca, chỉ 4 enum phòng thủ qua trên
+    /// máy chính; trên máy phụ `RevokeMember` dừng ở mức tin cậy
+    /// chứ không phải hạn chế; hạn chế `Unknown` chặn cả 29 ca.
+    #[test]
+    fn qa_sensitive_28_variants_restriction_defensive_exactly_four() {
+        let f = fixture();
+        let all = actions(&f);
+        assert_eq!(all.len(), 29);
+        for trust in [
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+        ] {
+            let mut ctx = context(&f, trust);
+            ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+            let (mut ok, mut restricted, mut insufficient) = (0, 0, 0);
+            for action in &all {
+                let result = authorize(
+                    ctx,
+                    *action,
+                    Some(evidence(
+                        &f,
+                        ctx,
+                        *action,
+                        ReauthenticationMethod::VaultPassword,
+                    )),
+                );
+                match result {
+                    Ok(_) => ok += 1,
+                    Err(SensitiveActionDenial::AccountRestricted) => restricted += 1,
+                    Err(SensitiveActionDenial::DeviceTrustInsufficient) => insufficient += 1,
+                    Err(other) => panic!("trust {trust:?} action {action:?}: {other:?}"),
+                }
+            }
+            assert_eq!(restricted, 25, "trust {trust:?}");
+            if trust == DeviceTrustState::TrustedPrimary {
+                assert_eq!((ok, insufficient), (4, 0));
+            } else {
+                // Cancel/Lock/RevokeDevice qua; RevokeMember qua hạn
+                // chế nhưng đòi máy chính.
+                assert_eq!((ok, insufficient), (3, 1));
+            }
+        }
+        let mut ctx = context(&f, DeviceTrustState::TrustedPrimary);
+        ctx.restriction = AccountRestriction::Unknown;
+        for action in &all {
+            assert_eq!(
+                authorize(
+                    ctx,
+                    *action,
+                    Some(evidence(
+                        &f,
+                        ctx,
+                        *action,
+                        ReauthenticationMethod::VaultPassword,
+                    )),
+                )
+                .err(),
+                Some(SensitiveActionDenial::RestrictionUnknown),
+                "{action:?}"
+            );
+        }
+    }
+
+    /// QA độc lập: binding phiên bản cực trị (`u16::MAX`) bị từ
+    /// chối, digest chỉ một byte khác 0 ở cuối vẫn hợp lệ và grant
+    /// mang nguyên binding; binding hỏng cũng chặn đường thử lại
+    /// đổi email đang chờ; thứ tự: phương thức/gắn kết bằng chứng
+    /// xét trước binding.
+    #[test]
+    fn qa_grant_binding_version_extremes_single_byte_and_retry_path() {
+        let f = fixture();
+        let ctx = context(&f, DeviceTrustState::TrustedPrimary);
+        let action = SensitiveAction::DeleteSpace { space: f.space };
+        let mut last_byte = [0_u8; 32];
+        last_byte[31] = 1;
+        let sparse = SensitiveGrantBinding {
+            param_digest: last_byte,
+            fence_digest: last_byte,
+            audience_digest: last_byte,
+            digest_version: SensitiveGrantBinding::SUPPORTED_DIGEST_VERSION,
+        };
+        let ev = VerifiedReauthentication::from_server_verification_with_binding(
+            f.account,
+            ctx.device_id,
+            f.operation,
+            action,
+            ReauthenticationMethod::VaultPassword,
+            UnixSeconds::new(OBSERVED),
+            UnixSeconds::new(VALID_UNTIL),
+            sparse,
+        );
+        assert_eq!(authorize(ctx, action, Some(ev)).unwrap().binding(), sparse);
+        for version in [0_u16, 2, u16::MAX] {
+            let ev = VerifiedReauthentication::from_server_verification_with_binding(
+                f.account,
+                ctx.device_id,
+                f.operation,
+                action,
+                ReauthenticationMethod::VaultPassword,
+                UnixSeconds::new(OBSERVED),
+                UnixSeconds::new(VALID_UNTIL),
+                SensitiveGrantBinding {
+                    digest_version: version,
+                    ..sparse
+                },
+            );
+            assert_eq!(
+                authorize(ctx, action, Some(ev)).err(),
+                Some(SensitiveActionDenial::InvalidGrantBinding),
+                "version={version}"
+            );
+        }
+        // Thứ tự: phương thức sai và bằng chứng tráo đích đều xét
+        // trước binding hỏng.
+        let bad = SensitiveGrantBinding {
+            param_digest: [0; 32],
+            ..sparse
+        };
+        let ev = VerifiedReauthentication::from_server_verification_with_binding(
+            f.account,
+            ctx.device_id,
+            f.operation,
+            action,
+            ReauthenticationMethod::RecoveryKey,
+            UnixSeconds::new(OBSERVED),
+            UnixSeconds::new(VALID_UNTIL),
+            bad,
+        );
+        assert_eq!(
+            authorize(ctx, action, Some(ev)).err(),
+            Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+        );
+        let ev = VerifiedReauthentication::from_server_verification_with_binding(
+            f.account,
+            ctx.device_id,
+            f.operation,
+            SensitiveAction::DeleteSpace {
+                space: f.other_space,
+            },
+            ReauthenticationMethod::VaultPassword,
+            UnixSeconds::new(OBSERVED),
+            UnixSeconds::new(VALID_UNTIL),
+            bad,
+        );
+        assert_eq!(
+            authorize(ctx, action, Some(ev)).err(),
+            Some(SensitiveActionDenial::EvidenceMismatch)
+        );
+        // Đường thử lại đang chờ: binding hỏng cũng bị chặn.
+        let binding = retry_binding(&f);
+        let ev = VerifiedReauthentication::from_server_verification_with_binding(
+            binding.account_id,
+            binding.device_id,
+            binding.operation_id,
+            binding.action(),
+            binding.method,
+            UnixSeconds::new(OBSERVED),
+            UnixSeconds::new(VALID_UNTIL),
+            bad,
+        );
+        assert_eq!(
+            authorize_retry(pending_context(&f), binding, Some(ev)).err(),
+            Some(SensitiveActionDenial::InvalidGrantBinding)
+        );
+    }
+
+    /// QA độc lập: Promote máy đích phụ exact qua nhưng bị hạn chế
+    /// chờ chặn và thiếu `device_id` là ngữ cảnh mâu thuẫn;
+    /// ExportVault/ChangeEmail ở các góc thiết bị × phương thức.
+    #[test]
+    fn qa_promote_restriction_missing_device_export_change_email_corners() {
+        let f = fixture();
+        let secondary = context(&f, DeviceTrustState::TrustedSecondary);
+        let promote = SensitiveAction::PromoteVaultTransfer {
+            destination_device: f.device,
+        };
+        assert!(
+            authorize(
+                secondary,
+                promote,
+                Some(evidence(
+                    &f,
+                    secondary,
+                    promote,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .is_ok()
+        );
+        let mut pending = secondary;
+        pending.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        assert_eq!(
+            authorize(
+                pending,
+                promote,
+                Some(evidence(
+                    &f,
+                    pending,
+                    promote,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::AccountRestricted)
+        );
+        let mut no_device = secondary;
+        no_device.device_id = None;
+        assert_eq!(
+            authorize(
+                no_device,
+                promote,
+                Some(evidence(
+                    &f,
+                    no_device,
+                    promote,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::ContextInconsistent)
+        );
+
+        // ExportVault: máy phụ + mật khẩu chưa đủ tin cậy; máy
+        // chính + khóa khôi phục/sinh trắc bị từ chối phương thức.
+        let primary = context(&f, DeviceTrustState::TrustedPrimary);
+        assert_eq!(
+            authorize(
+                secondary,
+                SensitiveAction::ExportVault,
+                Some(evidence(
+                    &f,
+                    secondary,
+                    SensitiveAction::ExportVault,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::DeviceTrustInsufficient)
+        );
+        for method in [
+            ReauthenticationMethod::BiometricCurrentSet,
+            ReauthenticationMethod::RecoveryKey,
+        ] {
+            assert_eq!(
+                authorize(
+                    primary,
+                    SensitiveAction::ExportVault,
+                    Some(evidence(&f, primary, SensitiveAction::ExportVault, method)),
+                )
+                .err(),
+                Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed),
+                "{method:?}"
+            );
+        }
+        // ChangeEmail còn email cũ: máy phụ dừng ở thiết bị kể cả
+        // sinh trắc; mất email cũ: máy lạ + khóa khôi phục qua kèm
+        // nghĩa vụ, máy lạ + mật khẩu/sinh trắc bị từ chối.
+        let with_old = SensitiveAction::ChangeEmail {
+            variant: EmailChangeVariant::WithOldEmailAccess,
+            current_email: f.current_email,
+            new_email: f.new_email,
+        };
+        assert_eq!(
+            authorize(
+                secondary,
+                with_old,
+                Some(evidence(
+                    &f,
+                    secondary,
+                    with_old,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::DeviceTrustInsufficient)
+        );
+        let without_old = SensitiveAction::ChangeEmail {
+            variant: EmailChangeVariant::WithoutOldEmailAccess,
+            current_email: f.current_email,
+            new_email: f.new_email,
+        };
+        let stranger = context(&f, DeviceTrustState::Untrusted);
+        let grant = authorize(
+            stranger,
+            without_old,
+            Some(evidence(
+                &f,
+                stranger,
+                without_old,
+                ReauthenticationMethod::RecoveryKey,
+            )),
+        )
+        .unwrap();
+        assert_eq!(
+            grant.obligations(),
+            &[
+                SensitiveActionObligation::VerifyNewEmailOtp,
+                SensitiveActionObligation::EmailChangeSafetyWait,
+            ]
+        );
+        for method in [
+            ReauthenticationMethod::VaultPassword,
+            ReauthenticationMethod::BiometricCurrentSet,
+        ] {
+            assert_eq!(
+                authorize(
+                    stranger,
+                    without_old,
+                    Some(evidence(&f, stranger, without_old, method)),
+                )
+                .err(),
+                Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed),
+                "{method:?}"
+            );
+        }
+    }
+
+    /// QA độc lập: mọi đích tự trùng nguy hiểm bị chặn ở cổng;
+    /// hai ngoại lệ chủ đích qua cổng và do aggregate đích chặn
+    /// (`ChangeEmail` về chính danh tính hiện tại ->
+    /// `SameEmailIdentity` ở aggregate đổi email;
+    /// `TransferOwnership` nhận chính chủ thể là vai người nhận).
+    #[test]
+    fn qa_self_duplicate_targets_and_intentional_exceptions() {
+        let f = fixture();
+        let primary = context(&f, DeviceTrustState::TrustedPrimary);
+        for action in [
+            SensitiveAction::TransferVault {
+                destination_device: f.device,
+            },
+            SensitiveAction::RevokeDevice {
+                target_device: f.device,
+            },
+            SensitiveAction::AddDevice {
+                new_device: f.device,
+            },
+            SensitiveAction::ConfirmMember {
+                space: f.space,
+                member: f.account,
+            },
+            SensitiveAction::RevokeMember {
+                space: f.space,
+                member: f.account,
+            },
+            SensitiveAction::SendFormerMemberNotice {
+                space: f.space,
+                former_member: f.account,
+            },
+        ] {
+            assert_eq!(
+                authorize(
+                    primary,
+                    action,
+                    Some(evidence(
+                        &f,
+                        primary,
+                        action,
+                        ReauthenticationMethod::VaultPassword,
+                    )),
+                )
+                .err(),
+                Some(SensitiveActionDenial::InvalidActionTarget),
+                "{action:?}"
+            );
+        }
+        // Ngoại lệ chủ đích: cổng mint qua, aggregate đích chặn.
+        for action in [
+            SensitiveAction::ChangeEmail {
+                variant: EmailChangeVariant::WithOldEmailAccess,
+                current_email: f.current_email,
+                new_email: f.current_email,
+            },
+            SensitiveAction::ChangeEmail {
+                variant: EmailChangeVariant::WithoutOldEmailAccess,
+                current_email: f.current_email,
+                new_email: f.current_email,
+            },
+            SensitiveAction::TransferOwnership {
+                space: f.space,
+                recipient: f.account,
+            },
+        ] {
+            assert!(
+                authorize(
+                    primary,
+                    action,
+                    Some(evidence(
+                        &f,
+                        primary,
+                        action,
+                        ReauthenticationMethod::VaultPassword,
+                    )),
+                )
+                .is_ok(),
+                "{action:?}"
             );
         }
     }

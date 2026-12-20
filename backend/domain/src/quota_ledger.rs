@@ -30,13 +30,13 @@
 //! [`StorageConnectionId`] mờ); két cá nhân/sao lưu két/relay (không
 //! mục `DoesNotCount` nào trong sổ — chúng không bao giờ vào sổ);
 //! cache thiết bị; manifest/hash/tên tệp/nội dung/PII/token/đường dẫn
-//! provider; DB/SQL/CAS thật; UI. Mức tính recovery hold và bản sao
-//! di chuyển trong [`crate::quota::UsageCategory::treatment`] giữ
-//! nguyên [`crate::quota::QuotaTreatment::Undecided`]: sổ chọn hướng
-//! bảo thủ tính đủ (mục `Used` tính tới giải phóng ở `Deleted`, bản
-//! sao di chuyển tính đủ `total_bytes` vào phía đặt chỗ, kể cả
-//! `total_bytes = 0` vẫn ghi mục) chờ Smith chốt mức tính, không
-//! trình bày như đã thống nhất.
+//! provider; DB/SQL/CAS thật; UI. Mức tính recovery hold/bản sao di
+//! chuyển theo CTO-QUOTA-01 đã nối: recovery hold tính 100% (mục
+//! `Used` tính tới giải phóng ở `Deleted`), bản sao di chuyển không
+//! tính trùng có điều kiện trong TTL miễn trừ 7 ngày (kể cả
+//! `total_bytes = 0` vẫn ghi mục `Held`), hết TTL còn `Held` tính
+//! lại vào admission; domain không tự xóa bản sao phía provider khi
+//! hết TTL (nghĩa vụ tầng gọi).
 //!
 //! # Mục, tổng và xét dung lượng
 //!
@@ -75,16 +75,20 @@
 //!
 //! Tổng suy trực tiếp từ mục tại mỗi lần truy vấn, không bộ đếm lưu:
 //! [`AccountQuotaLedger::totals`] trả `used_bytes`/`reserved_bytes`/
-//! `migration_held_bytes` dạng `u128` (tổng nhiều mục có thể vượt
-//! `u64::MAX`), và
+//! `migration_held_bytes` thô (mọi bản sao `Held`) dạng `u128` (tổng
+//! nhiều mục có thể vượt `u64::MAX`) cho audit, còn
+//! [`AccountQuotaLedger::totals_at`] trả tổng đã tính tại `now` (chỉ
+//! bản sao hết TTL miễn trừ còn `Held` vào `migration_held_bytes`), và
 //! [`AccountQuotaLedger::provider_reserved_bytes`] theo đích chỉ tính
 //! mục `Reserved` có `provider_reserved` tại đích đó (mục `Used` đã
 //! nằm trong dung lượng trống provider quan sát được, không trừ hai
-//! lần). `used + reserved + migration_held > limit` là trạng thái
-//! hợp lệ (downgrade, nhận chuyển chủ vượt hạn mức): đặt chỗ/giữ mới
-//! chặn fail-closed theo [`crate::quota::storage_admission`] hiện
-//! hành kể cả 0 byte khi đã vượt, còn convert/giải phóng/chuyển
-//! hạch toán/purge không bao giờ bị `limit` chặn. Admission kẹp tổng
+//! lần). Tổng đã tính tại `now` vượt `limit` là trạng thái hợp lệ
+//! (downgrade, nhận chuyển chủ vượt hạn mức, bản sao hết TTL): đặt
+//! chỗ/giữ mới chặn fail-closed theo
+//! [`crate::quota::storage_admission`] hiện hành kể cả 0 byte khi đã
+//! vượt (không đường thoát riêng cho di chuyển), còn convert/giải
+//! phóng/chuyển hạch toán/purge không bao giờ bị `limit` chặn.
+//! Admission kẹp tổng
 //! `u128` về [`ByteCount`] và tái dùng nguyên văn
 //! [`crate::quota::upload_admission`] cho hai giới hạn độc lập (quota
 //! ứng dụng và dung lượng provider đã biết); khi tổng vượt
@@ -94,8 +98,15 @@
 //! biết dung lượng provider nên không đặt chỗ provider
 //! (`provider_reserved = false`, theo upload hiện hữu cho phép đặt
 //! chỗ app-only; không biến thể `Unknown` nào trong API). Giữ bản sao
-//! di chuyển chỉ xét quota ứng dụng:
-//! `used + reserved + migration_held + total_bytes <= limit` checked.
+//! di chuyển chỉ xét quota ứng dụng
+//! `used + reserved + held_hết_hạn <= limit` checked (không cộng
+//! `total_bytes` lần này), kèm một lần chạy/space và tần suất tối đa
+//! 3 lần bắt đầu/30 ngày/tài khoản đếm `held_at` cửa sổ trượt nửa mở
+//! gồm cả mục đã `Released` còn theo dõi; mục di chuyển chỉ purge
+//! khi qua cả retention lẫn sàn `held_at + 30 ngày` nên purge không
+//! xóa được lịch sử đếm trong cửa sổ. Đặt chỗ mới loại bản sao còn
+//! TTL miễn trừ
+//! và cộng bản sao hết TTL còn `Held`.
 //!
 //! # Pha đóng, chính sách
 //!
@@ -196,7 +207,8 @@
 //! `AlreadyApplied`, cùng định danh khác ý định xung đột, còn lại
 //! gắn kết sai generic); purge xóa mục `Released` + marker có
 //! `released_at + terminal_retention_seconds <= now` checked (tràn
-//! cộng thì giữ lại).
+//! cộng thì giữ lại), riêng mục di chuyển còn phải qua sàn
+//! `held_at + 30 ngày` để lịch sử tần suất không bị purge sớm.
 //!
 //! [`AccountQuotaLedger::to_record`]/
 //! [`AccountQuotaLedger::rehydrate`]: hàng rào kỳ vọng độc lập
@@ -302,9 +314,12 @@
 //! `terminal_retention_seconds` và hành vi sản phẩm khi sổ đầy (hiện
 //! fail-closed chặn đặt chỗ/giữ mới); `limit` gói trả phí (O12) +
 //! wiring limit theo gói (đơn vị GiB byte canonical đã chốt
-//! CTO-QUOTA-01); mức tính recovery hold/bản sao di
-//! chuyển (hiện bảo thủ tính đủ, `Undecided` giữ nguyên ở
-//! [`crate::quota`]); downgrade/quá hạn thanh toán/quota space khóa
+//! CTO-QUOTA-01); xóa bản sao phía provider khi hết TTL miễn trừ
+//! (residual tầng gọi, docs CTO mục 16 #13; lịch sử đếm tần suất đã
+//! có sàn purge `held_at + 30 ngày` ở domain); trần chống lạm dụng
+//! relay/lưu tạm
+//! chuyển két (#17, không tuyên bố AC-34); downgrade/quá hạn thanh
+//! toán/quota space khóa
 //! vô thời hạn (O11); định nghĩa đếm suất sở hữu/tham gia (ngoài phạm
 //! vi sổ này); provider `Unknown` cho đặt chỗ app-only hay chặn
 //! (hiện theo upload hiện hữu: cho phép, `provider_available = None`
@@ -881,8 +896,9 @@ impl QuotaItemEntryState {
     }
 }
 
-/// Trạng thái một mục MigrationCopy: giữ đủ `total_bytes` vào phía
-/// đặt chỗ tới terminal sau dọn `Confirmed`.
+/// Trạng thái một mục MigrationCopy: `Held` từ bắt đầu chuyển tới
+/// terminal sau dọn `Confirmed`; trong TTL miễn trừ 7 ngày không
+/// tính trùng quota, hết TTL còn `Held` tính lại vào admission.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QuotaMigrationEntryState {
     Held,
@@ -1053,7 +1069,10 @@ pub struct QuotaLedgerTotals {
 }
 
 impl QuotaLedgerTotals {
-    /// Tổng đang tính vào hạn mức ứng dụng trước một đặt chỗ/giữ mới.
+    /// Tổng ba trục của chính ảnh chụp này. Với
+    /// [`AccountQuotaLedger::totals_at`] đây là tổng đã tính vào hạn
+    /// mức tại `now`; với [`AccountQuotaLedger::totals`] thô nó gồm
+    /// cả bản sao còn TTL miễn trừ (audit).
     #[must_use]
     pub const fn committed_bytes(self) -> u128 {
         self.used_bytes + self.reserved_bytes + self.migration_held_bytes
@@ -2035,6 +2054,10 @@ pub enum QuotaLedgerError {
     InvalidState,
     #[error("quota ledger not available")]
     LedgerFull,
+    /// Vượt tần suất bắt đầu di chuyển 3 lần/30 ngày/tài khoản
+    /// (CTO-QUOTA-01); mã công khai generic như mọi lý do khác.
+    #[error("quota ledger not available")]
+    MigrationStartRateLimited,
     #[error("quota ledger not available")]
     GenerationExhausted,
     #[error("quota ledger not available")]
@@ -2137,16 +2160,62 @@ fn retention_expired(released_at: UnixSeconds, retention_seconds: i64, now: Unix
         .is_some_and(|expiry| expiry <= now.get())
 }
 
-/// Mục `Released` đã hết retention tại `now` chưa (purge live và
-/// kiểm fingerprint purge khi dựng lại dùng chung một định nghĩa).
-fn entry_retention_expired(
-    entry: &QuotaLedgerEntry,
-    retention_seconds: i64,
-    now: UnixSeconds,
-) -> bool {
-    entry
+/// Mốc `held_at + after_secs` đã tới tại `now` chưa, tính trên
+/// `i128` để mốc cực trị không tràn (tới tại đúng mốc; trước đó
+/// chưa). Một định nghĩa duy nhất cho TTL miễn tính trùng và sàn
+/// purge lịch sử tần suất của bản sao di chuyển — hai hằng CTO khác
+/// nhau, cùng một phép so mốc.
+fn migration_deadline_reached(held_at: UnixSeconds, after_secs: i64, now: UnixSeconds) -> bool {
+    i128::from(now.get()) >= i128::from(held_at.get()) + i128::from(after_secs)
+}
+
+/// TTL miễn tính trùng bản sao di chuyển đã hết tại `now` chưa
+/// (hết hạn tại đúng `held_at + TTL`; trước đó còn miễn).
+fn migration_exemption_expired(held_at: UnixSeconds, now: UnixSeconds) -> bool {
+    migration_deadline_reached(
+        held_at,
+        crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS,
+        now,
+    )
+}
+
+/// Trần số lần bắt đầu di chuyển trong một cửa sổ tần suất, miền
+/// `usize` cho đếm live lẫn kiểm khả thi khi dựng lại.
+fn migration_max_starts() -> usize {
+    usize::try_from(crate::cto_policy::MIGRATION_MAX_STARTS_PER_WINDOW).unwrap_or(usize::MAX)
+}
+
+/// Lần bắt đầu tại `held_at` có nằm trong cửa sổ tần suất nửa mở
+/// `(at - 30 ngày, at]` của lần bắt đầu tại `at` không: giãn đúng
+/// 30 ngày thì lần đầu đã ra khỏi cửa sổ. Một định nghĩa duy nhất
+/// cho đếm tần suất live (mọi `held_at` còn theo dõi so với
+/// `occurred_at`) và kiểm khả thi khi dựng lại (nhóm
+/// `held_at` đã sắp xếp liên tiếp: lần cuối so với lần đầu).
+fn migration_start_in_window(held_at: UnixSeconds, at: UnixSeconds) -> bool {
+    let elapsed = i128::from(at.get()) - i128::from(held_at.get());
+    elapsed >= 0 && elapsed < i128::from(crate::cto_policy::MIGRATION_START_WINDOW_SECS)
+}
+
+/// Mục `Released` purge được tại `now` chưa (purge live và kiểm
+/// fingerprint purge khi dựng lại dùng chung một định nghĩa): hết
+/// retention chính sách, và riêng mục MigrationCopy còn phải qua
+/// sàn lịch sử tần suất `held_at + 30 ngày` kể cả retention cấu
+/// hình ngắn hơn — nếu không release + purge + hold lại lách trần
+/// 3 lần bắt đầu/30 ngày (sàn retention hiệu dụng của mục di
+/// chuyển, không ép sàn 30 ngày cho mọi mục/marker).
+fn entry_purge_expired(entry: &QuotaLedgerEntry, retention_seconds: i64, now: UnixSeconds) -> bool {
+    if !entry
         .released_at()
         .is_some_and(|at| retention_expired(at, retention_seconds, now))
+    {
+        return false;
+    }
+    match *entry {
+        QuotaLedgerEntry::MigrationCopy { held_at, .. } => {
+            migration_deadline_reached(held_at, crate::cto_policy::MIGRATION_START_WINDOW_SECS, now)
+        }
+        QuotaLedgerEntry::Item { .. } => true,
+    }
 }
 
 /// Marker đã hết retention tại `now` chưa, cùng luật với mục.
@@ -2340,6 +2409,38 @@ impl AccountQuotaLedger {
                 }
             }
         }
+        totals
+    }
+
+    /// Tổng **đã tính vào quota** tại `now`: như
+    /// [`AccountQuotaLedger::totals`] nhưng `migration_held_bytes` chỉ
+    /// gồm bản sao còn `Held` đã hết TTL miễn trừ
+    /// ([`crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS`] kể từ
+    /// `held_at`, hết hạn tại đúng `held_at + TTL`); bản sao còn trong
+    /// TTL không tính trùng (CTO-QUOTA-01). [`AccountQuotaLedger::totals`]
+    /// giữ nguyên tổng thô mọi bản sao `Held` cho audit. Truy vấn
+    /// thuần, tự thân không cấp quyền gì và không xóa bản sao phía
+    /// provider khi hết TTL (nghĩa vụ tầng gọi).
+    #[must_use]
+    pub fn totals_at(&self, now: UnixSeconds) -> QuotaLedgerTotals {
+        let mut totals = self.totals();
+        totals.migration_held_bytes = self
+            .entries
+            .iter()
+            .filter_map(|entry| match *entry {
+                QuotaLedgerEntry::MigrationCopy {
+                    bytes,
+                    held_at,
+                    state,
+                    ..
+                } if matches!(state, QuotaMigrationEntryState::Held)
+                    && migration_exemption_expired(held_at, now) =>
+                {
+                    Some(u128::from(bytes.get()))
+                }
+                _ => None,
+            })
+            .sum();
         totals
     }
 
@@ -2678,8 +2779,10 @@ impl AccountQuotaLedger {
             return Err(QuotaLedgerError::OperationConflict);
         }
         self.check_cap()?;
-        // Admission hai giới hạn độc lập trên tổng suy từ mục.
-        let totals = self.totals();
+        // Admission hai giới hạn độc lập trên tổng suy từ mục tại
+        // `now`: bản sao còn TTL miễn trừ không tính, bản sao hết TTL
+        // còn `Held` tính lại (CTO-QUOTA-01).
+        let totals = self.totals_at(now);
         let provider_reserved = self.provider_reserved_bytes(binding.destination);
         if let Some(error) = admission_error(
             totals.used_bytes,
@@ -2927,10 +3030,21 @@ impl AccountQuotaLedger {
     }
 
     /// Giữ quota bản sao di chuyển từ kết cục `Applied` của bắt đầu
-    /// chuyển cloud: tính đủ `total_bytes` (kể cả 0 vẫn ghi mục) vào
-    /// phía đặt chỗ, chỉ xét quota ứng dụng
-    /// `used + reserved + migration_held + total_bytes <= limit`
-    /// checked. Thử lại exact theo dấu vết mục không xét lại `limit`.
+    /// chuyển cloud: ghi mục `Held` đủ `total_bytes` (kể cả 0) nhưng
+    /// **không tính trùng** vào quota trong TTL miễn trừ 7 ngày
+    /// (CTO-QUOTA-01), chỉ xét quota ứng dụng
+    /// `used + reserved + held_hết_hạn <= limit` checked trên `u128`
+    /// (không cộng `total_bytes` lần này; vượt quota sẵn thì chặn
+    /// fail-closed, không đường thoát riêng). Điều kiện miễn ở sổ:
+    /// cùng chủ (khẳng định mang chủ sổ), một lần chạy/space (còn mục
+    /// `Held` chưa `Released` cùng `space_id` kể cả đã hết TTL thì
+    /// chặn giữ mới), tần suất tối đa 3 lần bắt đầu/30 ngày/tài khoản
+    /// đếm `held_at` cửa sổ trượt nửa mở gồm cả mục đã `Released` còn
+    /// theo dõi; đóng băng ghi + dung lượng trống đích `Known` đã
+    /// chứng minh ở aggregate chuyển trước khi mint khẳng định này
+    /// (bất biến tầng gọi). Thử lại exact theo dấu vết mục là
+    /// `AlreadyApplied` không xét lại `limit`/tần suất và không tái
+    /// miễn (mốc `held_at` gốc giữ nguyên).
     ///
     /// # Errors
     ///
@@ -2986,14 +3100,47 @@ impl AccountQuotaLedger {
         }
         self.check_occurred_at(assertion.occurred_at, now)?;
         self.check_space_still_owned(assertion.space_id)?;
+        // Một lần chạy/space: còn bản sao `Held` chưa `Released` cùng
+        // space (kể cả đã hết TTL miễn trừ) thì không giữ bản thứ hai.
+        if self.entries.iter().any(|entry| {
+            matches!(entry, QuotaLedgerEntry::MigrationCopy { space_id, state, .. }
+                if *space_id == assertion.space_id
+                    && matches!(state, QuotaMigrationEntryState::Held))
+        }) {
+            return Err(QuotaLedgerError::OperationConflict);
+        }
         self.check_cap()?;
-        let committed = self.totals().committed_bytes();
-        let needed = committed + u128::from(assertion.bytes.get());
-        let limit = u128::from(assertion.limit.get());
-        if needed > limit {
-            return Err(QuotaLedgerError::AppQuotaExceeded {
-                shortfall: clamped_byte_count(needed - limit),
-            });
+        // Tần suất bắt đầu: đếm `held_at` mọi mục bản sao còn theo
+        // dõi (kể cả `Released`) trong cửa sổ trượt nửa mở
+        // `(occurred_at - 30 ngày, occurred_at]`; đủ 3 thì chặn lần
+        // thứ tư. Purge không xóa được lịch sử trong cửa sổ: mục di
+        // chuyển có sàn purge `held_at + 30 ngày` (entry_purge_expired).
+        let starts_in_window = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                matches!(entry, QuotaLedgerEntry::MigrationCopy { held_at, .. }
+                    if migration_start_in_window(*held_at, assertion.occurred_at))
+            })
+            .count();
+        if starts_in_window >= migration_max_starts() {
+            return Err(QuotaLedgerError::MigrationStartRateLimited);
+        }
+        // Admission fail-closed khi đã vượt quota: chỉ tổng đã tính
+        // tại `now` (gồm bản sao hết TTL còn `Held`), không cộng
+        // `total_bytes` của lần chuyển này — cùng helper admission
+        // với đặt chỗ upload ở `additional = 0`, không giới hạn
+        // provider (shortfall exact/kẹp một định nghĩa).
+        let totals = self.totals_at(now);
+        if let Some(error) = admission_error(
+            totals.used_bytes,
+            totals.reserved_bytes + totals.migration_held_bytes,
+            ByteCount::new(0),
+            assertion.limit,
+            None,
+            0,
+        ) {
+            return Err(error);
         }
         let generation = self.next_generation()?;
         self.entries.push(QuotaLedgerEntry::MigrationCopy {
@@ -3023,8 +3170,10 @@ impl AccountQuotaLedger {
 
     /// Giải phóng quota bản sao di chuyển chỉ khi lần chuyển terminal
     /// sau dọn `Confirmed` cả hai hướng, exact
-    /// `space_id`/byte/chủ hiện tại, đúng một lần. Không bị
-    /// `limit`/trần chặn; thử lại exact là `AlreadyApplied`.
+    /// `space_id`/byte/chủ hiện tại, đúng một lần, kể cả sau khi TTL
+    /// miễn trừ đã hết. Không bị `limit`/trần chặn; thử lại exact là
+    /// `AlreadyApplied`. Domain không tự xóa bản sao phía provider
+    /// khi hết TTL/terminal (nghĩa vụ tầng gọi).
     ///
     /// # Errors
     ///
@@ -3543,7 +3692,7 @@ impl AccountQuotaLedger {
         let entries_purged = self
             .entries
             .iter()
-            .filter(|entry| entry_retention_expired(entry, retention, now))
+            .filter(|entry| entry_purge_expired(entry, retention, now))
             .count();
         let markers_purged = self
             .markers
@@ -3569,7 +3718,7 @@ impl AccountQuotaLedger {
             .checked_add(markers_purged_u64)
             .ok_or(QuotaLedgerError::CounterExhausted)?;
         self.entries
-            .retain(|entry| !entry_retention_expired(entry, retention, now));
+            .retain(|entry| !entry_purge_expired(entry, retention, now));
         self.markers
             .retain(|marker| !marker_retention_expired(marker, retention, now));
         self.counters.entries_purged = total_entries_purged;
@@ -3713,7 +3862,14 @@ fn admission_error(
 ) -> Option<QuotaLedgerError> {
     let max = u128::from(u64::MAX);
     let committed_bytes = used_bytes + reserved_bytes;
-    if used_bytes > max || reserved_bytes > max || provider_reserved_bytes > max {
+    // Nhánh exact chỉ khi một giới hạn thật sự bị vượt miền u64:
+    // provider_reserved vượt u64 mà dung lượng provider Unknown thì
+    // không có shortfall provider (đặt chỗ mới không giữ provider),
+    // xét tiếp theo upload_admission như thường, không panic.
+    if used_bytes > max
+        || reserved_bytes > max
+        || (provider_reserved_bytes > max && provider_available.is_some())
+    {
         // Phần thiếu exact của một giới hạn: tổng đã tính + phần thêm
         // vượt giới hạn miền `u64`, một định nghĩa cho cả hai giới hạn.
         let shortfall = |committed: u128, bound: ByteCount| {
@@ -4119,6 +4275,11 @@ fn validate_entries_and_markers(record: &AccountQuotaLedgerRecord) -> Result<(),
     let mut released_latest: HashMap<Uuid, UnixSeconds> = HashMap::new();
     let mut reserved_latest: HashMap<Uuid, UnixSeconds> = HashMap::new();
     let mut held_latest: HashMap<Uuid, UnixSeconds> = HashMap::new();
+    // Một lần chạy/space + tần suất bắt đầu (CTO-QUOTA-01): hai mục
+    // `Held` cùng space, hoặc 4 lần bắt đầu còn theo dõi trong một
+    // cửa sổ 30 ngày, đều bất khả thi qua đường live.
+    let mut held_spaces: HashSet<Uuid> = HashSet::new();
+    let mut migration_held_ats: Vec<UnixSeconds> = Vec::new();
     for entry in &record.entries {
         if !entry_keys.insert(entry.key_uuid()) {
             return Err(invalid);
@@ -4259,9 +4420,15 @@ fn validate_entries_and_markers(record: &AccountQuotaLedgerRecord) -> Result<(),
                     return Err(invalid);
                 }
                 migration_tracked += 1;
+                migration_held_ats.push(held_at);
                 bump_latest(&mut held_latest, space, held_at);
                 match state {
-                    QuotaMigrationEntryState::Held => held_tracked += 1,
+                    QuotaMigrationEntryState::Held => {
+                        held_tracked += 1;
+                        if !held_spaces.insert(space) {
+                            return Err(invalid);
+                        }
+                    }
                     QuotaMigrationEntryState::Released { .. } => {
                         released_migration_tracked += 1;
                     }
@@ -4275,6 +4442,20 @@ fn validate_entries_and_markers(record: &AccountQuotaLedgerRecord) -> Result<(),
         }
     }
     if transferred_cover_needed > record.counters.entries_transferred_in {
+        return Err(invalid);
+    }
+    // Tần suất bắt đầu khả thi: sắp xếp `held_at` còn theo dõi, mọi
+    // nhóm (trần + 1) lần liên tiếp phải giãn ít nhất cửa sổ 30 ngày
+    // (cửa sổ nửa mở: giãn đúng 30 ngày thì lần đầu đã ra khỏi cửa
+    // sổ của lần cuối). Sửa `held_at` để mở miễn/trần mới trên bản
+    // ghi mang fingerprint giữ exact cũng bị validate_fingerprint
+    // chặn (`held_at == occurred_at` của fingerprint).
+    migration_held_ats.sort_unstable();
+    let max_starts = migration_max_starts();
+    if migration_held_ats
+        .windows(max_starts + 1)
+        .any(|group| migration_start_in_window(group[0], group[max_starts]))
+    {
         return Err(invalid);
     }
     // Bộ đếm ghi chống lưng tối thiểu cho trạng thái còn theo dõi:
@@ -4727,7 +4908,7 @@ fn validate_fingerprint(
             let tracked_expired_at_purge = record
                 .entries
                 .iter()
-                .any(|entry| entry_retention_expired(entry, retention, *purge_now))
+                .any(|entry| entry_purge_expired(entry, retention, *purge_now))
                 || record
                     .markers
                     .iter()
@@ -5238,7 +5419,7 @@ mod tests {
         // Đối chiếu quyết định/phân loại/shortfall với upload_admission
         // nguyên văn khi tổng vừa miền u64, và với model exact u128 khi
         // tổng vượt u64::MAX.
-        let cases: [(u128, u128, u64, u64, Option<u64>, u128); 10] = [
+        let cases: [(u128, u128, u64, u64, Option<u64>, u128); 11] = [
             (0, 0, 0, 0, Some(0), 0),
             (900, 50, 50, 1000, Some(100), 50),
             (900, 50, 51, 1000, Some(100), 50),
@@ -5263,6 +5444,10 @@ mod tests {
                 Some(5),
                 u128::from(u64::MAX) + 1,
             ),
+            // Security PoC: provider_reserved vượt u64 nhưng dung
+            // lượng provider Unknown và quota ứng dụng vừa: không
+            // panic, quyết định theo model exact (không shortfall).
+            (0, 0, 10, u64::MAX, None, u128::from(u64::MAX) + 3),
         ];
         for (used, reserved, additional, limit, provider_available, provider_reserved) in cases {
             let error = admission_error(
@@ -5908,11 +6093,11 @@ mod tests {
     }
 
     #[test]
-    fn migration_hold_blocks_uploads_and_releases_only_at_terminal() {
+    fn migration_hold_exempt_within_ttl_and_releases_only_at_terminal() {
         let mut ledger = new_ledger(owner());
         reserve(&mut ledger, 1, 1, owner(), 600, 10).unwrap();
         convert(&mut ledger, 1, 1, 600, 20).unwrap();
-        // Giữ đủ total_bytes vào phía đặt chỗ: 600 + 400 vừa limit.
+        // Giữ bản sao 400 không tính trùng trong TTL: used 600 <= limit.
         assert_applied(
             hold(&mut ledger, 1, 1, 400, 1000, 30).unwrap(),
             QuotaLedgerEffect::MigrationQuotaHeld {
@@ -5921,20 +6106,18 @@ mod tests {
             },
         );
         assert_totals(&ledger, 600, 0, 400);
-        // Bản sao giữ chặn upload khác vượt limit.
-        let blocked = binding(2, 1, owner(), owner(), 1, 40, false);
+        // Bản sao còn TTL không chặn upload: 600 + 401 mới vượt limit.
+        let blocked = binding(2, 1, owner(), owner(), 401, 40, false);
         assert_eq!(
             reserve_full(&mut ledger, blocked, ByteCount::new(1000), None, op(2), 40).err(),
             Some(QuotaLedgerError::AppQuotaExceeded {
                 shortfall: ByteCount::new(1)
             })
         );
-        // Giữ vượt limit chặn; from == to lệch gắn kết.
+        // Giữ thứ hai cùng space khi bản đầu còn Held: một lần chạy.
         assert_eq!(
             hold(&mut ledger, 2, 1, 1, 1000, 40).err(),
-            Some(QuotaLedgerError::AppQuotaExceeded {
-                shortfall: ByteCount::new(1)
-            })
+            Some(QuotaLedgerError::OperationConflict)
         );
         assert_eq!(
             ledger
@@ -5997,15 +6180,248 @@ mod tests {
         );
         assert_totals(&ledger, 600, 0, 0);
         release_migration(&mut ledger, 3, 1, 0, 100).unwrap();
-        // Giải phóng sai byte/không tồn tại cùng generic.
-        hold(&mut ledger, 4, 1, 10, 1000, 110).unwrap();
+        // Giải phóng sai byte/không tồn tại cùng generic. Lần bắt đầu
+        // thứ tư giãn qua cửa sổ tần suất 30 ngày.
+        let t4 = 110 + crate::cto_policy::MIGRATION_START_WINDOW_SECS;
+        hold(&mut ledger, 4, 1, 10, 1000, t4).unwrap();
         assert_eq!(
-            release_migration(&mut ledger, 4, 1, 11, 120).err(),
+            release_migration(&mut ledger, 4, 1, 11, t4 + 10).err(),
             Some(QuotaLedgerError::AssertionMismatch)
         );
         assert_eq!(
-            release_migration(&mut ledger, 99, 1, 10, 120).err(),
+            release_migration(&mut ledger, 99, 1, 10, t4 + 10).err(),
             Some(QuotaLedgerError::AssertionMismatch)
+        );
+    }
+
+    /// CTO-QUOTA-01: giữ bản sao khi used+reserved đúng limit qua dù
+    /// total lớn; committed limit+1 chặn fail-closed shortfall exact,
+    /// kể cả cực trị u128 kẹp shortfall.
+    #[test]
+    fn migration_hold_admission_at_limit_and_over_limit_exact_shortfall() {
+        let mut ledger = new_ledger(owner());
+        reserve(&mut ledger, 1, 1, owner(), 600, 10).unwrap();
+        convert(&mut ledger, 1, 1, 600, 20).unwrap();
+        reserve(&mut ledger, 2, 1, owner(), 400, 25).unwrap();
+        // used+reserved == limit, total u64::MAX vẫn qua (miễn trùng).
+        hold(&mut ledger, 1, 1, u64::MAX, 1000, 30).unwrap();
+        assert_totals(&ledger, 600, 400, u128::from(u64::MAX));
+        assert_eq!(ledger.totals_at(at(30)).migration_held_bytes, 0);
+        // committed == limit+1 (limit hạ 999): giữ space khác chặn.
+        assert_eq!(
+            hold(&mut ledger, 2, 2, 1, 999, 40).err(),
+            Some(QuotaLedgerError::AppQuotaExceeded {
+                shortfall: ByteCount::new(1)
+            })
+        );
+        // Cực trị: committed vượt u64::MAX, shortfall kẹp MAX.
+        let expiry = 30 + crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS;
+        assert_eq!(
+            ledger
+                .hold_migration_copy(
+                    VerifiedQuotaMigrationHoldAssertion::from_server_verification(
+                        owner(),
+                        migration(2),
+                        space(2),
+                        destination(1),
+                        destination(2),
+                        ByteCount::new(1),
+                        ByteCount::ZERO,
+                        at(expiry),
+                    ),
+                    op(502),
+                    at(expiry),
+                )
+                .err(),
+            Some(QuotaLedgerError::AppQuotaExceeded {
+                shortfall: ByteCount::new(u64::MAX)
+            })
+        );
+    }
+
+    /// Biên TTL miễn trừ tại reserve: held_at+TTL-1 còn miễn,
+    /// +TTL và +TTL+1 tính lại; totals thô giữ nguyên cho audit.
+    #[test]
+    fn migration_exemption_ttl_boundary_at_reserve() {
+        let ttl = crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS;
+        assert_eq!(ttl, 604_800);
+        for (offset, exempt) in [(ttl - 1, true), (ttl, false), (ttl + 1, false)] {
+            let mut ledger = new_ledger(owner());
+            reserve(&mut ledger, 1, 1, owner(), 600, 10).unwrap();
+            convert(&mut ledger, 1, 1, 600, 20).unwrap();
+            hold(&mut ledger, 1, 1, 400, 1000, 30).unwrap();
+            let now = 30 + offset;
+            assert_eq!(ledger.totals().migration_held_bytes, 400);
+            assert_eq!(
+                ledger.totals_at(at(now)).migration_held_bytes,
+                if exempt { 0 } else { 400 },
+                "offset={offset}"
+            );
+            let result = reserve_full(
+                &mut ledger,
+                binding(2, 1, owner(), owner(), 400, now, false),
+                ByteCount::new(1000),
+                None,
+                op(2),
+                now,
+            );
+            if exempt {
+                result.unwrap();
+            } else {
+                assert_eq!(
+                    result.err(),
+                    Some(QuotaLedgerError::AppQuotaExceeded {
+                        shortfall: ByteCount::new(400)
+                    }),
+                    "offset={offset}"
+                );
+            }
+        }
+    }
+
+    /// Một lần chạy/space kể cả hết TTL; thử lại exact sau hết hạn
+    /// không tái miễn; giải phóng sau hết hạn qua.
+    #[test]
+    fn migration_one_run_per_space_retry_no_reexempt_release_after_expiry() {
+        let ttl = crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS;
+        let mut ledger = new_ledger(owner());
+        hold(&mut ledger, 1, 1, 400, 1000, 30).unwrap();
+        // Còn TTL: giữ thứ hai cùng space chặn.
+        assert_eq!(
+            hold(&mut ledger, 2, 1, 1, 1000, 40).err(),
+            Some(QuotaLedgerError::OperationConflict)
+        );
+        let expiry = 30 + ttl;
+        // Hết TTL còn Held: vẫn chặn giữ thứ hai cùng space.
+        assert_eq!(
+            hold(&mut ledger, 2, 1, 1, 100_000, expiry).err(),
+            Some(QuotaLedgerError::OperationConflict)
+        );
+        // Thử lại exact sau hết hạn: AlreadyApplied, không tái miễn
+        // (totals_at vẫn tính 400), không đổi generation.
+        let generation = ledger.generation();
+        assert_eq!(
+            ledger
+                .hold_migration_copy(
+                    VerifiedQuotaMigrationHoldAssertion::from_server_verification(
+                        owner(),
+                        migration(1),
+                        space(1),
+                        destination(1),
+                        destination(2),
+                        ByteCount::new(400),
+                        ByteCount::new(1000),
+                        at(30),
+                    ),
+                    op(599),
+                    at(expiry),
+                )
+                .unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+        assert_eq!(ledger.generation(), generation);
+        assert_eq!(ledger.totals_at(at(expiry)).migration_held_bytes, 400);
+        // Giải phóng sau hết hạn qua; sau đó giữ lại cùng space được.
+        release_migration(&mut ledger, 1, 1, 400, expiry + 10).unwrap();
+        assert_eq!(ledger.totals_at(at(expiry + 10)).migration_held_bytes, 0);
+        hold(&mut ledger, 2, 1, 10, 1000, expiry + 20).unwrap();
+    }
+
+    /// Tần suất 3 lần bắt đầu/30 ngày: lần 4 trong cửa sổ chặn kể cả
+    /// các lần trước đã Released; đúng mốc lần đầu + 30 ngày thì qua
+    /// (cửa sổ nửa mở), một giây trước vẫn chặn.
+    #[test]
+    fn migration_start_rate_limit_three_per_thirty_days_boundary() {
+        let window = crate::cto_policy::MIGRATION_START_WINDOW_SECS;
+        assert_eq!(window, 2_592_000);
+        let mut ledger = new_ledger(owner());
+        for raw in 1..=3_u128 {
+            let t = 10 * i64::try_from(raw).unwrap();
+            hold(&mut ledger, raw, raw, 10, 100_000, t).unwrap();
+            release_migration(&mut ledger, raw, raw, 10, t + 1).unwrap();
+        }
+        // Lần 4 trong cửa sổ: chặn dù 3 lần trước đã Released.
+        let fourth = 10 + window - 1;
+        assert_eq!(
+            hold(&mut ledger, 4, 4, 10, 100_000, fourth).err(),
+            Some(QuotaLedgerError::MigrationStartRateLimited)
+        );
+        assert_eq!(
+            QuotaLedgerError::MigrationStartRateLimited.public_code(),
+            "quota.ledger_not_available"
+        );
+        // Đúng lần đầu + 30 ngày: lần đầu ra khỏi cửa sổ nửa mở.
+        hold(&mut ledger, 4, 4, 10, 100_000, 10 + window).unwrap();
+    }
+
+    /// Security PoC: retention ngắn (100 giây) không được purge lịch
+    /// sử bắt đầu di chuyển trước khi cửa sổ tần suất 30 ngày đóng —
+    /// nếu không, release + purge + hold lại lách trần 3/30 ngày.
+    /// Mục di chuyển chỉ purge khi cả retention lẫn `held_at + 30
+    /// ngày` đã qua; bản ghi sau purge một phần vẫn rehydrate được.
+    #[test]
+    fn security_poc_purge_cannot_erase_migration_start_history_within_30d() {
+        let window = crate::cto_policy::MIGRATION_START_WINDOW_SECS;
+        let mut ledger = new_ledger(owner());
+        for raw in 1..=3_u128 {
+            let t = 10 * i64::try_from(raw).unwrap();
+            hold(&mut ledger, raw, raw, 10, 100_000, t).unwrap();
+            release_migration(&mut ledger, raw, raw, 10, t + 1).unwrap();
+        }
+        // Retention 100 giây đã hết từ lâu tại 200, nhưng cả ba lần
+        // bắt đầu còn trong cửa sổ 30 ngày: purge không xóa được mục
+        // nào và lần bắt đầu thứ tư vẫn bị chặn tần suất.
+        assert_eq!(
+            ledger.purge_terminal(op(900), at(200)).unwrap(),
+            QuotaLedgerOutcome::NoChange
+        );
+        assert_eq!(ledger.tracked_count(), 3);
+        assert_eq!(
+            hold(&mut ledger, 4, 4, 10, 100_000, 201).err(),
+            Some(QuotaLedgerError::MigrationStartRateLimited)
+        );
+        // Đúng mốc lần đầu + 30 ngày: chỉ mục đầu đủ tuổi purge
+        // (hai mục sau còn trong cửa sổ), bản ghi rehydrate được và
+        // lần bắt đầu mới qua vì lần đầu đã ra khỏi cửa sổ nửa mở.
+        let boundary = 10 + window;
+        assert!(matches!(
+            ledger.purge_terminal(op(901), at(boundary)).unwrap(),
+            QuotaLedgerOutcome::Applied { .. }
+        ));
+        assert_eq!(ledger.tracked_count(), 2);
+        let record = ledger.to_record();
+        let expected = expected_for(&record);
+        let mut ledger = AccountQuotaLedger::rehydrate(record, expected, at(boundary)).unwrap();
+        hold(&mut ledger, 4, 4, 10, 100_000, boundary).unwrap();
+    }
+
+    /// Rehydrate: sửa held_at trên bản ghi mang fingerprint giữ exact
+    /// bị chặn (không mở miễn mới); hai Held cùng space bất khả thi.
+    #[test]
+    fn rehydrate_tampered_held_at_and_two_held_same_space_rejected() {
+        let mut ledger = new_ledger(owner());
+        hold(&mut ledger, 1, 1, 400, 1000, 30).unwrap();
+        let mut record = ledger.to_record();
+        if let QuotaLedgerEntry::MigrationCopy { held_at, .. } = &mut record.entries[0] {
+            *held_at = at(31);
+        }
+        assert_eq!(
+            rehydrate_record(record).err(),
+            Some(QuotaLedgerError::InvalidRecord)
+        );
+        // Hai Held cùng space: dựng từ hai space rồi sửa space mục
+        // thứ hai thành space đầu (fingerprint giữ mục thứ hai cũng
+        // lệch, và kiểm một-lần-chạy chặn độc lập).
+        let mut ledger = new_ledger(owner());
+        hold(&mut ledger, 1, 1, 10, 100_000, 10).unwrap();
+        hold(&mut ledger, 2, 2, 10, 100_000, 20).unwrap();
+        let mut record = ledger.to_record();
+        if let QuotaLedgerEntry::MigrationCopy { space_id, .. } = &mut record.entries[1] {
+            *space_id = space(1);
+        }
+        assert_eq!(
+            rehydrate_record(record).err(),
+            Some(QuotaLedgerError::InvalidRecord)
         );
     }
 
@@ -7872,8 +8288,9 @@ mod tests {
             model_used += u128::from(bytes);
             writes += 1;
             live_used.push((100 + round, space_raw, bytes));
-            // Giữ + giải phóng bản sao di chuyển mỗi vòng.
-            t += 10;
+            // Giữ + giải phóng bản sao di chuyển mỗi vòng, giãn hơn
+            // cửa sổ tần suất 3 lần/30 ngày giữa các lần bắt đầu.
+            t += crate::cto_policy::MIGRATION_START_WINDOW_SECS + 10;
             hold(&mut ledger, 100 + round, space_raw, 5, 1_000_000, t).unwrap();
             model_held += 5;
             writes += 1;
@@ -8816,8 +9233,9 @@ mod tests {
 
     #[test]
     fn qa_admission_byte_boundaries_zero_max_provider_destinations() {
-        // Limit 0: đặt chỗ 1 byte chặn, giữ 0 byte trên sổ trống
-        // qua (kể cả giữ 0 thứ hai), giữ 1 byte chặn shortfall 1.
+        // Limit 0: đặt chỗ 1 byte chặn; giữ bản sao trên sổ trống qua
+        // kể cả total lớn (miễn tính trùng, committed 0 <= limit),
+        // giữ thứ hai cùng space bị một-lần-chạy chặn.
         let mut ledger = new_ledger(owner());
         assert_eq!(
             reserve_full(
@@ -8836,12 +9254,10 @@ mod tests {
         assert!(hold(&mut ledger, 1, 1, 0, 0, 10).is_ok());
         assert_eq!(
             hold(&mut ledger, 2, 1, 1, 0, 20).err(),
-            Some(QuotaLedgerError::AppQuotaExceeded {
-                shortfall: ByteCount::new(1)
-            })
+            Some(QuotaLedgerError::OperationConflict)
         );
-        assert!(hold(&mut ledger, 2, 1, 0, 0, 20).is_ok());
-        assert_totals(&ledger, 0, 0, 0);
+        assert!(hold(&mut ledger, 2, 2, u64::MAX, 0, 20).is_ok());
+        assert_totals(&ledger, 0, 0, u128::from(u64::MAX));
         assert_eq!(ledger.tracked_count(), 2);
 
         // Provider Some(0) chặn riêng provider; None là app-only
@@ -8951,8 +9367,10 @@ mod tests {
                 shortfall: ByteCount::new(1)
             })
         );
+        // Committed MAX > limit MAX-1: giữ mới chặn shortfall exact 1
+        // dù total của lần giữ không cộng vào admission.
         assert_eq!(
-            hold(&mut ledger, 2, 1, 1, u64::MAX, 30).err(),
+            hold(&mut ledger, 2, 2, 1, u64::MAX - 1, 30).err(),
             Some(QuotaLedgerError::AppQuotaExceeded {
                 shortfall: ByteCount::new(1)
             })
@@ -9432,22 +9850,22 @@ mod tests {
 
     #[test]
     fn qa_migration_hold_release_interleaved_with_reserve_admission() {
-        // Giữ bản sao tính vào admission đặt chỗ và ngược lại, đúng
-        // từng byte quanh limit; giải phóng giữ mở lại đúng số byte.
+        // Bản sao còn TTL miễn tính trùng: đặt chỗ tới đúng limit qua
+        // dù bản sao 300 đang Held; thêm 1 byte mới chặn.
         let mut ledger = new_ledger(owner());
         reserve(&mut ledger, 1, 1, owner(), 600, 10).unwrap();
         convert(&mut ledger, 1, 1, 600, 20).unwrap();
         hold(&mut ledger, 1, 1, 300, 1000, 30).unwrap();
         reserve_full(
             &mut ledger,
-            binding(2, 1, owner(), owner(), 100, 40, false),
+            binding(2, 1, owner(), owner(), 400, 40, false),
             ByteCount::new(1000),
             None,
             op(2),
             40,
         )
         .unwrap();
-        assert_totals(&ledger, 600, 100, 300);
+        assert_totals(&ledger, 600, 400, 300);
         assert_eq!(
             reserve_full(
                 &mut ledger,
@@ -9462,32 +9880,34 @@ mod tests {
                 shortfall: ByteCount::new(1)
             })
         );
-        // Giữ 0 khi committed đúng limit qua; giữ 1 chặn.
-        hold(&mut ledger, 2, 1, 0, 1000, 50).unwrap();
+        // Giữ thứ hai cùng space còn Held bị một-lần-chạy chặn;
+        // committed đúng limit thì giữ space khác total lớn vẫn qua
+        // (không cộng total lần này) — xét ở test biên riêng.
         assert_eq!(
-            hold(&mut ledger, 3, 1, 1, 1000, 60).err(),
+            hold(&mut ledger, 2, 1, 0, 1000, 50).err(),
+            Some(QuotaLedgerError::OperationConflict)
+        );
+        convert(&mut ledger, 2, 1, 400, 60).unwrap();
+        assert_totals(&ledger, 1000, 0, 300);
+        release_migration(&mut ledger, 1, 1, 300, 70).unwrap();
+        assert_totals(&ledger, 1000, 0, 0);
+        assert_eq!(
+            reserve_full(
+                &mut ledger,
+                binding(3, 1, owner(), owner(), 1, 80, false),
+                ByteCount::new(1000),
+                None,
+                op(3),
+                80,
+            )
+            .err(),
             Some(QuotaLedgerError::AppQuotaExceeded {
                 shortfall: ByteCount::new(1)
             })
         );
-        convert(&mut ledger, 2, 1, 100, 60).unwrap();
-        assert_totals(&ledger, 700, 0, 300);
-        release_migration(&mut ledger, 1, 1, 300, 70).unwrap();
-        assert_totals(&ledger, 700, 0, 0);
-        reserve_full(
-            &mut ledger,
-            binding(3, 1, owner(), owner(), 300, 80, false),
-            ByteCount::new(1000),
-            None,
-            op(3),
-            80,
-        )
-        .unwrap();
-        assert_totals(&ledger, 700, 300, 0);
-        release_migration(&mut ledger, 2, 1, 0, 90).unwrap();
 
-        // Hai lần giữ ngược hướng đích, giải phóng lệch trục từng
-        // loại là generic không mutate, exact mới qua.
+        // Hai lần giữ hai space ngược hướng đích, giải phóng lệch
+        // trục từng loại là generic không mutate, exact mới qua.
         let mut ledger = new_ledger(owner());
         hold(&mut ledger, 1, 1, 100, 10_000, 10).unwrap();
         ledger
@@ -9495,7 +9915,7 @@ mod tests {
                 VerifiedQuotaMigrationHoldAssertion::from_server_verification(
                     owner(),
                     migration(2),
-                    space(1),
+                    space(2),
                     destination(2),
                     destination(1),
                     ByteCount::new(50),
@@ -9560,7 +9980,7 @@ mod tests {
         );
         assert_eq!(ledger.generation(), generation);
         assert_totals(&ledger, 0, 0, 150);
-        release_migration(&mut ledger, 2, 1, 50, 40).unwrap();
+        release_migration(&mut ledger, 2, 2, 50, 40).unwrap();
         assert_totals(&ledger, 0, 0, 100);
         release_migration(&mut ledger, 1, 1, 100, 50).unwrap();
         assert_totals(&ledger, 0, 0, 0);
@@ -9618,8 +10038,9 @@ mod tests {
             QuotaLedgerEffect::QuotaEntriesPurged { count: 1 },
         );
 
-        // Mục Item + mục Migration + marker cùng mốc hết retention:
-        // một giây trước NoChange, đúng giây xóa cả ba một lần ghi.
+        // Mục Item + marker cùng mốc hết retention purge cùng lúc;
+        // mục Migration còn sàn lịch sử held_at + 30 ngày nên ở lại
+        // tới đúng mốc đó mới purge.
         let mut ledger = new_ledger(owner());
         reserve(&mut ledger, 1, 1, owner(), 100, 10).unwrap();
         hold(&mut ledger, 1, 1, 50, 10_000, 15).unwrap();
@@ -9635,10 +10056,10 @@ mod tests {
         assert_eq!(ledger.generation(), generation);
         assert_applied(
             ledger.purge_terminal(op(900), at(120)).unwrap(),
-            QuotaLedgerEffect::QuotaEntriesPurged { count: 3 },
+            QuotaLedgerEffect::QuotaEntriesPurged { count: 2 },
         );
-        assert_eq!(ledger.tracked_count(), 0);
-        assert_eq!(ledger.counters().entries_purged, 2);
+        assert_eq!(ledger.tracked_count(), 1);
+        assert_eq!(ledger.counters().entries_purged, 1);
         assert_eq!(ledger.counters().markers_purged, 1);
         assert_eq!(
             ledger.purge_terminal(op(900), at(121)).unwrap(),
@@ -9659,6 +10080,19 @@ mod tests {
             130,
         )
         .unwrap();
+        // Mục di chuyển purge đúng held_at (15) + 30 ngày.
+        let migration_floor = 15 + crate::cto_policy::MIGRATION_START_WINDOW_SECS;
+        assert_eq!(
+            ledger
+                .purge_terminal(op(902), at(migration_floor - 1))
+                .unwrap(),
+            QuotaLedgerOutcome::NoChange
+        );
+        assert_applied(
+            ledger.purge_terminal(op(902), at(migration_floor)).unwrap(),
+            QuotaLedgerEffect::QuotaEntriesPurged { count: 1 },
+        );
+        assert_eq!(ledger.tracked_count(), 1); // mục Item đặt chỗ ở trên
 
         // Hết retention so le từng giây: purge từng phần exact,
         // purge lại cùng mốc với định danh mới là NoChange.
@@ -10202,6 +10636,7 @@ mod tests {
         // Dấu vết bị purge: convert/release/release-migration cũ
         // thành không tồn tại generic, reserve/hold/release-space
         // cùng khóa ghi mới được (tầng gọi khử trùng lặp A-B-A).
+        // Mục di chuyển chỉ mất dấu vết sau sàn held_at + 30 ngày.
         let mut ledger = new_ledger(owner());
         reserve(&mut ledger, 1, 1, owner(), 100, 10).unwrap();
         convert(&mut ledger, 1, 1, 100, 20).unwrap();
@@ -10211,7 +10646,12 @@ mod tests {
         do_release_space(&mut ledger, 9, 60).unwrap();
         assert_applied(
             ledger.purge_terminal(op(900), at(160)).unwrap(),
-            QuotaLedgerEffect::QuotaEntriesPurged { count: 3 },
+            QuotaLedgerEffect::QuotaEntriesPurged { count: 2 },
+        );
+        let trace_floor = 40 + crate::cto_policy::MIGRATION_START_WINDOW_SECS;
+        assert_applied(
+            ledger.purge_terminal(op(901), at(trace_floor)).unwrap(),
+            QuotaLedgerEffect::QuotaEntriesPurged { count: 1 },
         );
         assert_eq!(
             ledger
@@ -10224,7 +10664,7 @@ mod tests {
                         at(20),
                     ),
                     op(201),
-                    at(170),
+                    at(trace_floor + 10),
                 )
                 .err(),
             Some(QuotaLedgerError::AssertionMismatch)
@@ -10243,7 +10683,7 @@ mod tests {
                         at(30),
                     ),
                     op(401),
-                    at(170),
+                    at(trace_floor + 10),
                 )
                 .err(),
             Some(QuotaLedgerError::AssertionMismatch)
@@ -10261,14 +10701,14 @@ mod tests {
                         at(50),
                     ),
                     op(601),
-                    at(170),
+                    at(trace_floor + 10),
                 )
                 .err(),
             Some(QuotaLedgerError::AssertionMismatch)
         );
-        reserve(&mut ledger, 1, 1, owner(), 100, 180).unwrap();
-        hold(&mut ledger, 1, 2, 10, 10_000, 190).unwrap();
-        do_release_space(&mut ledger, 9, 200).unwrap();
+        reserve(&mut ledger, 1, 1, owner(), 100, trace_floor + 20).unwrap();
+        hold(&mut ledger, 1, 2, 10, 10_000, trace_floor + 30).unwrap();
+        do_release_space(&mut ledger, 9, trace_floor + 40).unwrap();
         assert_totals(&ledger, 0, 100, 10);
 
         // Marker chuyển purge lệch nhịp hai phía: còn một phía là
@@ -10327,11 +10767,20 @@ mod tests {
             .unwrap();
         assert_applied(
             ledger.purge_terminal(op(900), at(110)).unwrap(),
-            QuotaLedgerEffect::QuotaEntriesPurged { count: 4 },
+            QuotaLedgerEffect::QuotaEntriesPurged { count: 3 },
         );
-        ledger.delete(op(960), at(110)).unwrap();
+        // Mục di chuyển còn sàn lịch sử 30 ngày: chưa xóa sổ được
+        // tới đúng held_at (10) + 30 ngày.
+        let delete_floor = 10 + crate::cto_policy::MIGRATION_START_WINDOW_SECS;
+        assert_applied(
+            ledger.purge_terminal(op(901), at(delete_floor)).unwrap(),
+            QuotaLedgerEffect::QuotaEntriesPurged { count: 1 },
+        );
+        ledger.delete(op(960), at(delete_floor)).unwrap();
         assert_eq!(ledger.phase(), QuotaLedgerPhase::Deleted);
-        assert!(rehydrate_record(ledger.to_record()).is_ok());
+        let record = ledger.to_record();
+        let expected = expected_for(&record);
+        assert!(AccountQuotaLedger::rehydrate(record, expected, at(delete_floor)).is_ok());
 
         // now lùi đúng 1 giây so mốc thao tác cuối: mọi đường, kể
         // cả thử lại exact, đều ClockRollback không mutate.
@@ -10582,7 +11031,7 @@ mod tests {
         other = round_trip(other, 100);
         assert_applied(
             ledger.purge_terminal(op(900), at(200)).unwrap(),
-            QuotaLedgerEffect::QuotaEntriesPurged { count: 5 },
+            QuotaLedgerEffect::QuotaEntriesPurged { count: 4 },
         );
         ledger = round_trip(ledger, 200);
         assert_applied(
@@ -10603,8 +11052,16 @@ mod tests {
             QuotaLedgerOutcome::NoChange
         );
         ledger = round_trip(ledger, 220);
-        ledger.delete(op(960), at(230)).unwrap();
-        ledger = round_trip(ledger, 230);
+        // Mục di chuyển (held_at 50) purge ở sàn 30 ngày rồi mới
+        // xóa sổ được.
+        let tombstone_at = 50 + crate::cto_policy::MIGRATION_START_WINDOW_SECS;
+        assert_applied(
+            ledger.purge_terminal(op(902), at(tombstone_at)).unwrap(),
+            QuotaLedgerEffect::QuotaEntriesPurged { count: 1 },
+        );
+        ledger = round_trip(ledger, tombstone_at);
+        ledger.delete(op(960), at(tombstone_at)).unwrap();
+        ledger = round_trip(ledger, tombstone_at);
         assert_eq!(ledger.phase(), QuotaLedgerPhase::Deleted);
         other
             .close(
@@ -11755,7 +12212,9 @@ mod tests {
         // Model độc lập ba sổ: mục/di chuyển/marker theo dõi riêng,
         // tổng/generation/tracked/provider đối chiếu sau mỗi vòng,
         // gồm chuyển chủ, mọi nguyên nhân giải phóng, purge theo
-        // retention, thử lại/lỗi chen giữa và rehydrate định kỳ.
+        // retention + sàn lịch sử di chuyển 30 ngày, thử lại/lỗi chen
+        // giữa và rehydrate định kỳ. Bước thời gian lớn để tần suất
+        // bắt đầu di chuyển 3/30 ngày của mỗi sổ luôn hợp lệ.
         #[derive(Clone, Copy)]
         struct QaItem {
             raw: u128,
@@ -11775,6 +12234,7 @@ mod tests {
             bytes: u64,
             ledger: usize,
             held: bool,
+            held_at: i64,
             released_at: Option<i64>,
             purged: bool,
         }
@@ -11795,6 +12255,7 @@ mod tests {
         let mut migrations: Vec<QaMigration> = Vec::new();
         let mut markers: Vec<QaMarker> = Vec::new();
         let mut t = 0_i64;
+        const STEP: i64 = crate::cto_policy::MIGRATION_START_WINDOW_SECS / 10;
 
         for round in 0..48_u128 {
             let idx = (round % 3) as usize;
@@ -11808,7 +12269,7 @@ mod tests {
             };
             let provider_reserved = round % 3 == 0;
 
-            t += 10;
+            t += STEP;
             let item_binding = binding(
                 item_raw,
                 space_raw,
@@ -11864,7 +12325,7 @@ mod tests {
                 assert_eq!(ledgers[idx].generation(), generation);
             }
 
-            t += 10;
+            t += STEP;
             convert(&mut ledgers[idx], item_raw, space_raw, bytes, t).unwrap();
             writes[idx] += 1;
             items.last_mut().unwrap().state = 1;
@@ -11894,13 +12355,14 @@ mod tests {
                 );
             }
 
-            t += 10;
+            t += STEP;
             hold(&mut ledgers[idx], item_raw, space_raw, 5, 1_000_000, t).unwrap();
             writes[idx] += 1;
             migrations.push(QaMigration {
                 bytes: 5,
                 ledger: idx,
                 held: true,
+                held_at: t,
                 released_at: None,
                 purged: false,
             });
@@ -11911,13 +12373,13 @@ mod tests {
                     Some(QuotaLedgerError::OperationConflict)
                 );
             }
-            t += 10;
+            t += STEP;
             release_migration(&mut ledgers[idx], item_raw, space_raw, 5, t).unwrap();
             writes[idx] += 1;
             migrations.last_mut().unwrap().held = false;
             migrations.last_mut().unwrap().released_at = Some(t);
 
-            t += 10;
+            t += STEP;
             match round % 4 {
                 0 => {
                     // Chuyển chủ sang sổ kế tiếp rồi xóa tệp ở sổ đích.
@@ -11973,7 +12435,7 @@ mod tests {
                         at: t,
                         purged: false,
                     });
-                    t += 10;
+                    t += STEP;
                     release_item_deleted(&mut ledgers[dest], item_raw, space_raw, actor, bytes, t)
                         .unwrap();
                     writes[dest] += 1;
@@ -12003,7 +12465,8 @@ mod tests {
                 }
             }
 
-            // Purge cả ba sổ mỗi 8 vòng theo model retention 50.
+            // Purge cả ba sổ mỗi 8 vòng theo model retention 50 +
+            // sàn mục di chuyển held_at + 30 ngày.
             if round % 8 == 7 {
                 for ledger_idx in 0..3 {
                     let mut count = 0_u64;
@@ -12019,6 +12482,7 @@ mod tests {
                         model.ledger == ledger_idx
                             && !model.purged
                             && model.released_at.is_some_and(|released| released + 50 <= t)
+                            && model.held_at + crate::cto_policy::MIGRATION_START_WINDOW_SECS <= t
                     }) {
                         model.purged = true;
                         count += 1;
@@ -12101,7 +12565,7 @@ mod tests {
             .collect();
         assert!(!live.is_empty());
         for model in live {
-            t += 10;
+            t += STEP;
             release_item_deleted(
                 &mut ledgers[model.ledger],
                 model.raw,
@@ -12116,7 +12580,10 @@ mod tests {
         for ledger_idx in 0..3 {
             assert_totals(&ledgers[ledger_idx], 0, 0, 0);
             let outcome = ledgers[ledger_idx]
-                .purge_terminal(op(9900 + ledger_idx as u128), at(t + 1000))
+                .purge_terminal(
+                    op(9900 + ledger_idx as u128),
+                    at(t + crate::cto_policy::MIGRATION_START_WINDOW_SECS + 1000),
+                )
                 .unwrap();
             if matches!(outcome, QuotaLedgerOutcome::Applied { .. }) {
                 writes[ledger_idx] += 1;
@@ -12126,22 +12593,32 @@ mod tests {
                 .close(
                     VerifiedQuotaCloseAssertion::from_server_verification(
                         accounts[ledger_idx],
-                        at(t + 1010),
+                        at(t + crate::cto_policy::MIGRATION_START_WINDOW_SECS + 1010),
                     ),
                     op(9950 + ledger_idx as u128),
-                    at(t + 1010),
+                    at(t + crate::cto_policy::MIGRATION_START_WINDOW_SECS + 1010),
                 )
                 .unwrap();
             writes[ledger_idx] += 1;
             ledgers[ledger_idx]
-                .delete(op(9960 + ledger_idx as u128), at(t + 1020))
+                .delete(
+                    op(9960 + ledger_idx as u128),
+                    at(t + crate::cto_policy::MIGRATION_START_WINDOW_SECS + 1020),
+                )
                 .unwrap();
             writes[ledger_idx] += 1;
             assert_eq!(ledgers[ledger_idx].phase(), QuotaLedgerPhase::Deleted);
             assert_eq!(ledgers[ledger_idx].generation(), 1 + writes[ledger_idx]);
             let record = ledgers[ledger_idx].to_record();
             let expected = expected_for(&record);
-            assert!(AccountQuotaLedger::rehydrate(record, expected, at(t + 1020)).is_ok());
+            assert!(
+                AccountQuotaLedger::rehydrate(
+                    record,
+                    expected,
+                    at(t + crate::cto_policy::MIGRATION_START_WINDOW_SECS + 1020)
+                )
+                .is_ok()
+            );
         }
     }
 
@@ -12364,6 +12841,321 @@ mod tests {
         assert_eq!(
             format!("{:?}", QuotaLedgerOutcome::NoChange),
             "QuotaLedgerOutcome(..)"
+        );
+    }
+    /// QA độc lập: biên TTL -1/0/+1 tại giữ bản sao space *khác*
+    /// (không chỉ reserve): còn TTL bản sao cũ không tính, hết TTL
+    /// tính lại và shortfall exact 1 khi committed = limit + 1.
+    #[test]
+    fn qa_migration_ttl_boundary_other_space_hold_shortfall_exact() {
+        let ttl = crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS;
+        for (offset, exempt) in [(ttl - 1, true), (ttl, false), (ttl + 1, false)] {
+            let mut ledger = new_ledger(owner());
+            reserve(&mut ledger, 1, 1, owner(), 600, 10).unwrap();
+            convert(&mut ledger, 1, 1, 600, 20).unwrap();
+            hold(&mut ledger, 1, 1, 400, 1000, 30).unwrap();
+            let now = 30 + offset;
+            // committed tại now: 600 (miễn) hoặc 1000 (hết TTL);
+            // limit 999 nên chỉ phía hết TTL chặn, shortfall đúng 1.
+            let result = hold(&mut ledger, 2, 2, 10, 999, now);
+            if exempt {
+                result.unwrap();
+                assert_eq!(ledger.totals_at(at(now)).migration_held_bytes, 0);
+            } else {
+                assert_eq!(
+                    result.err(),
+                    Some(QuotaLedgerError::AppQuotaExceeded {
+                        shortfall: ByteCount::new(1)
+                    }),
+                    "offset={offset}"
+                );
+                assert_eq!(ledger.totals_at(at(now)).migration_held_bytes, 400);
+                // Không mutate khi chặn: chưa có mục của lần giữ thứ hai.
+                assert_eq!(ledger.migration_entry_state(migration(2)), None);
+            }
+        }
+    }
+
+    /// QA độc lập: tần suất 3/30d khi ba lần bắt đầu cùng một mốc,
+    /// và cửa sổ trượt (không phải khối cố định): lần bắt đầu cũ
+    /// nhất rời cửa sổ thì một lần mới qua, lần kế tiếp chặn lại.
+    #[test]
+    fn qa_migration_rate_same_instant_and_sliding_window() {
+        let window = crate::cto_policy::MIGRATION_START_WINDOW_SECS;
+        // Ba lần bắt đầu cùng mốc 10, lần thứ tư cùng mốc chặn.
+        let mut ledger = new_ledger(owner());
+        for raw in 1..=3_u128 {
+            hold(&mut ledger, raw, raw, 10, 100_000, 10).unwrap();
+            release_migration(&mut ledger, raw, raw, 10, 10).unwrap();
+        }
+        assert_eq!(
+            hold(&mut ledger, 4, 4, 10, 100_000, 10).err(),
+            Some(QuotaLedgerError::MigrationStartRateLimited)
+        );
+        assert_eq!(
+            hold(&mut ledger, 4, 4, 10, 100_000, 10 + window - 1).err(),
+            Some(QuotaLedgerError::MigrationStartRateLimited)
+        );
+        hold(&mut ledger, 4, 4, 10, 100_000, 10 + window).unwrap();
+
+        // Cửa sổ trượt: bắt đầu tại 10, 10+window-10, 10+window-5.
+        // Tại 10+window lần đầu ra khỏi (t-window, t] nên lần thứ
+        // tư qua; ngay sau đó cửa sổ lại đủ 3 nên lần thứ năm chặn.
+        let mut ledger = new_ledger(owner());
+        for (raw, t) in [
+            (1_u128, 10_i64),
+            (2, 10 + window - 10),
+            (3, 10 + window - 5),
+        ] {
+            hold(&mut ledger, raw, raw, 10, 100_000, t).unwrap();
+            release_migration(&mut ledger, raw, raw, 10, t).unwrap();
+        }
+        hold(&mut ledger, 4, 4, 10, 100_000, 10 + window).unwrap();
+        release_migration(&mut ledger, 4, 4, 10, 10 + window).unwrap();
+        assert_eq!(
+            hold(&mut ledger, 5, 5, 10, 100_000, 10 + window).err(),
+            Some(QuotaLedgerError::MigrationStartRateLimited)
+        );
+        // Khi lần thứ hai (10+window-10) cũng rời cửa sổ thì qua lại.
+        hold(&mut ledger, 5, 5, 10, 100_000, 10 + 2 * window - 10).unwrap();
+    }
+
+    /// QA độc lập: sàn purge 30d biên -1/0, retention dài hơn sàn
+    /// vẫn phải chờ đủ retention, và mục còn `Held` không bao giờ
+    /// purge dù qua cả sàn lẫn retention.
+    #[test]
+    fn qa_migration_purge_floor_boundaries_long_retention_and_held() {
+        let window = crate::cto_policy::MIGRATION_START_WINDOW_SECS;
+        // Retention ngắn 100s: purge tại held_at+window-1 chưa được,
+        // đúng held_at+window thì được (count exact 1).
+        let mut ledger = new_ledger(owner());
+        hold(&mut ledger, 1, 1, 10, 100_000, 10).unwrap();
+        release_migration(&mut ledger, 1, 1, 10, 11).unwrap();
+        assert_eq!(
+            ledger.purge_terminal(op(900), at(10 + window - 1)).unwrap(),
+            QuotaLedgerOutcome::NoChange
+        );
+        assert_eq!(ledger.tracked_count(), 1);
+        assert_applied(
+            ledger.purge_terminal(op(901), at(10 + window)).unwrap(),
+            QuotaLedgerEffect::QuotaEntriesPurged { count: 1 },
+        );
+        assert_eq!(ledger.tracked_count(), 0);
+
+        // Retention dài hơn sàn: qua sàn 30d vẫn chưa purge tới khi
+        // released_at + retention; biên -1/0 của retention.
+        let retention = window + 1000;
+        let mut ledger =
+            AccountQuotaLedger::create(owner(), policy(1000, retention), at(0)).unwrap();
+        hold(&mut ledger, 1, 1, 10, 100_000, 10).unwrap();
+        release_migration(&mut ledger, 1, 1, 10, 11).unwrap();
+        assert_eq!(
+            ledger.purge_terminal(op(900), at(10 + window)).unwrap(),
+            QuotaLedgerOutcome::NoChange
+        );
+        assert_eq!(
+            ledger
+                .purge_terminal(op(901), at(11 + retention - 1))
+                .unwrap(),
+            QuotaLedgerOutcome::NoChange
+        );
+        assert_applied(
+            ledger.purge_terminal(op(902), at(11 + retention)).unwrap(),
+            QuotaLedgerEffect::QuotaEntriesPurged { count: 1 },
+        );
+
+        // Còn Held: không purge dù đã qua sàn + retention rất lâu.
+        let mut ledger = new_ledger(owner());
+        hold(&mut ledger, 1, 1, 10, 100_000, 10).unwrap();
+        assert_eq!(
+            ledger
+                .purge_terminal(op(900), at(10 + window + 100_000))
+                .unwrap(),
+            QuotaLedgerOutcome::NoChange
+        );
+        assert_eq!(
+            ledger.migration_entry_state(migration(1)),
+            Some(QuotaMigrationEntryState::Held)
+        );
+    }
+
+    /// QA độc lập: bản sao 0 byte còn `Held` vẫn chặn một-lần/space;
+    /// thử lại exact hold sau khi đã `Released` là `AlreadyApplied`
+    /// không hồi sinh mục; release thử lại exact khác operation là
+    /// `AlreadyApplied`, lệch mốc là xung đột.
+    #[test]
+    fn qa_migration_zero_byte_held_blocks_and_retry_after_release() {
+        let mut ledger = new_ledger(owner());
+        hold(&mut ledger, 1, 1, 0, 1000, 30).unwrap();
+        assert_eq!(
+            hold(&mut ledger, 2, 1, 0, 1000, 40).err(),
+            Some(QuotaLedgerError::OperationConflict)
+        );
+        // Space khác đồng thời được giữ (một lần chạy là theo space).
+        hold(&mut ledger, 2, 2, 0, 1000, 40).unwrap();
+        release_migration(&mut ledger, 1, 1, 0, 50).unwrap();
+        let generation = ledger.generation();
+        // Thử lại exact hold gốc (operation mới, limit khác) sau
+        // release: AlreadyApplied, mục vẫn Released, không ghi mới.
+        assert_eq!(
+            ledger
+                .hold_migration_copy(
+                    VerifiedQuotaMigrationHoldAssertion::from_server_verification(
+                        owner(),
+                        migration(1),
+                        space(1),
+                        destination(1),
+                        destination(2),
+                        ByteCount::ZERO,
+                        ByteCount::ZERO,
+                        at(30),
+                    ),
+                    op(599),
+                    at(60),
+                )
+                .unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+        assert_eq!(ledger.generation(), generation);
+        assert!(matches!(
+            ledger.migration_entry_state(migration(1)),
+            Some(QuotaMigrationEntryState::Released { .. })
+        ));
+        // Release thử lại exact khác operation: AlreadyApplied;
+        // cùng trục nhưng lệch mốc release: xung đột.
+        assert_eq!(
+            ledger
+                .release_migration_copy(
+                    VerifiedQuotaReleaseAssertion::from_server_verification(
+                        owner(),
+                        VerifiedQuotaReleaseCause::MigrationTerminal {
+                            migration_id: migration(1),
+                            space_id: space(1),
+                            bytes: ByteCount::ZERO,
+                        },
+                        at(50),
+                    ),
+                    op(699),
+                    at(70),
+                )
+                .unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+        assert_eq!(
+            release_migration(&mut ledger, 1, 1, 0, 51).err(),
+            Some(QuotaLedgerError::OperationConflict)
+        );
+    }
+
+    /// QA độc lập: mốc cực trị gần `i64::MAX` không tràn TTL/sàn
+    /// purge/rehydrate; bản ghi mang bản sao hết TTL còn `Held`
+    /// rehydrate được và tiếp tục release + giữ lại cùng space.
+    #[test]
+    fn qa_migration_extreme_time_and_rehydrate_expired_held_continue() {
+        let ttl = crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS;
+        // Cực trị: sổ tạo gần i64::MAX, giữ + release + purge +
+        // rehydrate không panic/tràn; TTL chưa hết tại i64::MAX.
+        let base = i64::MAX - 10;
+        let mut ledger =
+            AccountQuotaLedger::create(owner(), policy(1000, 100), UnixSeconds::new(base)).unwrap();
+        ledger
+            .hold_migration_copy(
+                VerifiedQuotaMigrationHoldAssertion::from_server_verification(
+                    owner(),
+                    migration(1),
+                    space(1),
+                    destination(1),
+                    destination(2),
+                    ByteCount::new(10),
+                    ByteCount::new(1000),
+                    UnixSeconds::new(base + 5),
+                ),
+                op(501),
+                UnixSeconds::new(base + 5),
+            )
+            .unwrap();
+        assert_eq!(
+            ledger
+                .totals_at(UnixSeconds::new(i64::MAX))
+                .migration_held_bytes,
+            0
+        );
+        let record = ledger.to_record();
+        let expected = expected_for(&record);
+        let mut ledger =
+            AccountQuotaLedger::rehydrate(record, expected, UnixSeconds::new(i64::MAX)).unwrap();
+        ledger
+            .release_migration_copy(
+                VerifiedQuotaReleaseAssertion::from_server_verification(
+                    owner(),
+                    VerifiedQuotaReleaseCause::MigrationTerminal {
+                        migration_id: migration(1),
+                        space_id: space(1),
+                        bytes: ByteCount::new(10),
+                    },
+                    UnixSeconds::new(i64::MAX),
+                ),
+                op(601),
+                UnixSeconds::new(i64::MAX),
+            )
+            .unwrap();
+        // Sàn purge/retention nằm ngoài miền thời gian: giữ lại.
+        assert_eq!(
+            ledger
+                .purge_terminal(op(900), UnixSeconds::new(i64::MAX))
+                .unwrap(),
+            QuotaLedgerOutcome::NoChange
+        );
+        assert_eq!(ledger.tracked_count(), 1);
+
+        // Rehydrate khi bản sao đã hết TTL còn Held: totals_at tính
+        // lại, release sau rehydrate qua, giữ lại cùng space được.
+        let mut ledger = new_ledger(owner());
+        hold(&mut ledger, 1, 1, 400, 1000, 30).unwrap();
+        let expiry = 30 + ttl;
+        let record = ledger.to_record();
+        let expected = expected_for(&record);
+        let mut ledger = AccountQuotaLedger::rehydrate(record, expected, at(expiry)).unwrap();
+        assert_eq!(ledger.totals_at(at(expiry)).migration_held_bytes, 400);
+        assert_eq!(
+            hold(&mut ledger, 2, 1, 10, 100_000, expiry).err(),
+            Some(QuotaLedgerError::OperationConflict)
+        );
+        release_migration(&mut ledger, 1, 1, 400, expiry + 10).unwrap();
+        hold(&mut ledger, 2, 1, 10, 1000, expiry + 20).unwrap();
+        assert_eq!(ledger.totals_at(at(expiry + 20)).migration_held_bytes, 0);
+    }
+
+    /// QA độc lập: rehydrate chặn lịch sử 4 lần bắt đầu trong cửa
+    /// sổ 30 ngày ngay cả khi fingerprint cuối là release (không
+    /// mang `held_at`): sửa `held_at` mục thứ tư vào trong cửa sổ
+    /// chỉ bị kiểm tần suất khi dựng lại chặn.
+    #[test]
+    fn qa_migration_rehydrate_rate_history_tamper_rejected() {
+        let window = crate::cto_policy::MIGRATION_START_WINDOW_SECS;
+        let mut ledger = new_ledger(owner());
+        for raw in 1..=3_u128 {
+            let t = 10 * i64::try_from(raw).unwrap();
+            hold(&mut ledger, raw, raw, 10, 100_000, t).unwrap();
+            release_migration(&mut ledger, raw, raw, 10, t + 1).unwrap();
+        }
+        hold(&mut ledger, 4, 4, 10, 100_000, 10 + window).unwrap();
+        release_migration(&mut ledger, 4, 4, 10, 10 + window + 1).unwrap();
+        // Bản ghi nguyên vẹn rehydrate được tại mốc sau thao tác cuối.
+        let record = ledger.to_record();
+        let expected = expected_for(&record);
+        assert!(AccountQuotaLedger::rehydrate(record, expected, at(10 + window + 2)).is_ok());
+        let record = ledger.to_record();
+        // Sửa held_at mục thứ tư về 40: 4 lần bắt đầu 10/20/30/40
+        // trong một cửa sổ là bất khả thi.
+        let mut tampered = record;
+        if let QuotaLedgerEntry::MigrationCopy { held_at, .. } = &mut tampered.entries[3] {
+            *held_at = at(40);
+        }
+        let expected = expected_for(&tampered);
+        assert_eq!(
+            AccountQuotaLedger::rehydrate(tampered, expected, at(10 + window + 2)).err(),
+            Some(QuotaLedgerError::InvalidRecord)
         );
     }
 }

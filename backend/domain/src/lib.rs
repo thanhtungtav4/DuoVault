@@ -800,7 +800,8 @@
 //!   §4.4, không tiêu hao `SensitiveOperationId`) hoặc tự động đồng ý
 //!   dự phòng exact + nguồn `UsableDegraded`; đích `Usable` thuộc
 //!   chủ, kiểm kê/dung lượng trống/quota bản sao
-//!   (`MigrationCopy` `Undecided`, đóng bảo thủ) qua khẳng định broker
+//!   (`MigrationCopy` không tính trùng có điều kiện + TTL 7 ngày
+//!   CTO-QUOTA-01, đã vượt quota thì chặn fail-closed) qua khẳng định broker
 //!   trường riêng tư gắn exact hàng rào chủ/epoch/`policy_version`;
 //!   tiến trình đơn điệu hai trục không tự hoàn tất, kiểm chứng/dọn
 //!   chỉ kết luận broker đóng, mất ủy quyền giữa chừng chờ dọn bản
@@ -1216,9 +1217,7 @@
 //! - **Điểm spec chưa chốt không tự đoán**: hạn mức gói trả phí (O12;
 //!   hạn mức free 5 GiB byte canonical và TTL đặt chỗ upload đã chốt ở
 //!   [`cto_policy`], CTO-QUOTA-01), trần cửa sổ bằng chứng của vòng
-//!   đời đặt chỗ upload đã thu hẹp trong [`upload`], mức tính
-//!   recovery hold/bản sao di chuyển
-//!   ([`quota::QuotaTreatment::Undecided`]), quota space khóa vô thời
+//!   đời đặt chỗ upload đã thu hẹp trong [`upload`], quota space khóa vô thời
 //!   hạn (O11), quy tắc downgrade và các ô quyền chưa nêu rõ đều đóng
 //!   fail-closed hoặc để tường minh chờ Smith chốt, không trình bày như đã
 //!   thống nhất.

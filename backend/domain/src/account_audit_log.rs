@@ -3043,7 +3043,7 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: crate::sensitive_action::AccountRestriction::None,
         };
-        let evidence = VerifiedReauthentication::from_server_verification(
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
             account(),
             Some(device()),
             id(operation_uuid, SensitiveOperationId::from_uuid),
@@ -3051,6 +3051,12 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
             now,
             UnixSeconds::new(now.get() + 300),
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         );
         authorize_sensitive_action(
             context,

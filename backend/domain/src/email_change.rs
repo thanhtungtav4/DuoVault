@@ -2264,7 +2264,7 @@ mod tests {
             session_authentication: session,
             restriction,
         };
-        let evidence = VerifiedReauthentication::from_server_verification(
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
             account,
             device,
             SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
@@ -2272,6 +2272,12 @@ mod tests {
             method,
             observed,
             valid,
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         );
         authorize_sensitive_action(
             context,
@@ -2360,7 +2366,7 @@ mod tests {
         observed: UnixSeconds,
         valid: UnixSeconds,
     ) -> VerifiedReauthentication {
-        VerifiedReauthentication::from_server_verification(
+        VerifiedReauthentication::from_server_verification_with_binding(
             binding.account_id,
             binding.device_id,
             binding.operation_id,
@@ -2372,6 +2378,12 @@ mod tests {
             binding.method,
             observed,
             valid,
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         )
     }
 
@@ -3063,7 +3075,7 @@ mod tests {
     }
 
     #[test]
-    fn restriction_from_pending_blocks_exact_fr02b_set_at_gate() {
+    fn restriction_from_pending_blocks_union_except_defensive_at_gate() {
         let f = fx();
         let (aggregate, _op, _change) = pending_agg(&f);
         let restriction = aggregate.restriction();
@@ -3074,13 +3086,13 @@ mod tests {
         let space = SpaceId::new();
         let actions: Vec<(SensitiveAction, bool)> = vec![
             (SensitiveAction::DeleteAccount, true),
-            (SensitiveAction::DeleteSpace { space }, false),
+            (SensitiveAction::DeleteSpace { space }, true),
             (
                 SensitiveAction::DeleteItem {
                     space,
                     item: ItemId::new(),
                 },
-                false,
+                true,
             ),
             (
                 SensitiveAction::RevokeMember {
@@ -3095,7 +3107,7 @@ mod tests {
                 },
                 false,
             ),
-            (SensitiveAction::ChangeSpaceConfiguration { space }, false),
+            (SensitiveAction::ChangeSpaceConfiguration { space }, true),
             (
                 SensitiveAction::TransferOwnership {
                     space,
@@ -3107,7 +3119,7 @@ mod tests {
                 SensitiveAction::DisconnectCloud {
                     connection: CloudConnectionId::new(),
                 },
-                false,
+                true,
             ),
             (
                 SensitiveAction::TransferVault {
@@ -3131,7 +3143,7 @@ mod tests {
                 },
                 true,
             ),
-            (SensitiveAction::DisableBackup, false),
+            (SensitiveAction::DisableBackup, true),
         ];
         for (action, blocked) in actions {
             let operation = crate::ids::SensitiveOperationId::new();
@@ -3143,7 +3155,7 @@ mod tests {
                 session_authentication: SessionAuthentication::TrustedDevice,
                 restriction,
             };
-            let evidence = VerifiedReauthentication::from_server_verification(
+            let evidence = VerifiedReauthentication::from_server_verification_with_binding(
                 f.account,
                 Some(f.device),
                 operation,
@@ -3151,6 +3163,12 @@ mod tests {
                 ReauthenticationMethod::VaultPassword,
                 at(20),
                 at(320),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
             );
             let result = authorize_sensitive_action(
                 context,
@@ -5102,7 +5120,7 @@ mod tests {
                     f.new_email,
                     operation,
                     ReauthenticationMethod::VaultPassword,
-                    DeviceTrustState::TrustedSecondary,
+                    DeviceTrustState::TrustedPrimary,
                     Some(f.other_device),
                     SessionAuthentication::TrustedDevice,
                     at(20),
@@ -6423,7 +6441,7 @@ mod tests {
             (
                 other_device_ctx,
                 binding,
-                VerifiedReauthentication::from_server_verification(
+                VerifiedReauthentication::from_server_verification_with_binding(
                     f.account,
                     Some(f.other_device),
                     binding.operation_id,
@@ -6435,6 +6453,12 @@ mod tests {
                     ReauthenticationMethod::VaultPassword,
                     at(20),
                     at(320),
+                    crate::sensitive_action::SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
                 ),
                 SensitiveActionDenial::EvidenceMismatch,
             ),
@@ -6459,7 +6483,7 @@ mod tests {
             (
                 ctx,
                 binding,
-                VerifiedReauthentication::from_server_verification(
+                VerifiedReauthentication::from_server_verification_with_binding(
                     f.account,
                     binding.device_id,
                     binding.operation_id,
@@ -6471,6 +6495,12 @@ mod tests {
                     ReauthenticationMethod::VaultPassword,
                     at(20),
                     at(320),
+                    crate::sensitive_action::SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
                 ),
                 SensitiveActionDenial::EvidenceMismatch,
             ),
@@ -10947,15 +10977,23 @@ mod tests {
                     restriction: aggregate.restriction(),
                 },
                 action,
-                Some(VerifiedReauthentication::from_server_verification(
-                    f.account,
-                    Some(f.device),
-                    operation,
-                    action,
-                    ReauthenticationMethod::VaultPassword,
-                    now,
-                    UnixSeconds::new(now.get() + 300),
-                )),
+                Some(
+                    VerifiedReauthentication::from_server_verification_with_binding(
+                        f.account,
+                        Some(f.device),
+                        operation,
+                        action,
+                        ReauthenticationMethod::VaultPassword,
+                        now,
+                        UnixSeconds::new(now.get() + 300),
+                        crate::sensitive_action::SensitiveGrantBinding {
+                            param_digest: [1; 32],
+                            fence_digest: [2; 32],
+                            audience_digest: [3; 32],
+                            digest_version: 1,
+                        },
+                    ),
+                ),
                 SensitiveActionPolicy {
                     max_reauthentication_window_secs: 300,
                 },
@@ -10978,7 +11016,7 @@ mod tests {
 
         let mut aggregate = agg(&f);
         check_rehydrate(&aggregate, T0);
-        // 1. AC-46 sinh trắc học thiết bị phụ, cùng giây tạo.
+        // 1. AC-46 sinh trắc học máy chính, cùng giây tạo.
         let apply_op = EmailChangeOperationId::new();
         let snap = snapshot(&f, &aggregate);
         let biometric_grant = mint(
@@ -10990,8 +11028,8 @@ mod tests {
             f.new_email,
             apply_op,
             ReauthenticationMethod::BiometricCurrentSet,
-            DeviceTrustState::TrustedSecondary,
-            Some(f.other_device),
+            DeviceTrustState::TrustedPrimary,
+            Some(f.device),
             SessionAuthentication::TrustedDevice,
             T0,
             at(300),
@@ -11028,7 +11066,7 @@ mod tests {
         assert_eq!(aggregate.generation(), 2);
         assert_eq!(aggregate.restriction(), AccountRestriction::None);
         check_rehydrate(&aggregate, T0);
-        // Thử lại exact sinh trắc/thiết bị phụ qua; đổi phương thức +
+        // Thử lại exact sinh trắc/máy chính qua; đổi phương thức +
         // thiết bị là xung đột.
         let snap = snapshot(&f, &aggregate);
         let biometric_retry = mint(
@@ -11040,8 +11078,8 @@ mod tests {
             f.new_email,
             apply_op,
             ReauthenticationMethod::BiometricCurrentSet,
-            DeviceTrustState::TrustedSecondary,
-            Some(f.other_device),
+            DeviceTrustState::TrustedPrimary,
+            Some(f.device),
             SessionAuthentication::TrustedDevice,
             T0,
             at(300),
@@ -11162,8 +11200,8 @@ mod tests {
             AccountRestriction::PendingEmailChangeWithoutOldEmail
         );
         check_rehydrate(&aggregate, T0);
-        // Cổng thật với hạn chế suy từ aggregate: xóa tài khoản bị
-        // chặn, xóa space không bị hạn chế này chặn.
+        // Cổng thật với hạn chế suy từ aggregate: xóa tài khoản và
+        // xóa space đều bị chặn hợp hai danh sách mục 5.
         assert_eq!(
             gate(&aggregate, SensitiveAction::DeleteAccount, T0),
             Err(SensitiveActionDenial::AccountRestricted)
@@ -11176,7 +11214,7 @@ mod tests {
                 },
                 T0,
             ),
-            Ok(())
+            Err(SensitiveActionDenial::AccountRestricted)
         );
         // Thử lại exact khóa khôi phục kèm thiết bị máy lạ.
         let binding = retry_binding(&aggregate);

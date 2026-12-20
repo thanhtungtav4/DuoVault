@@ -115,25 +115,29 @@
 //! space/chủ/nguồn/epoch/`policy_version`/thao tác kèm
 //! `total_objects`/`total_bytes` (space rỗng 0/0 hợp lệ); dung lượng
 //! trống đích qua [`VerifiedDestinationFreeSpaceAssertion`]
-//! (`free_bytes >= total_bytes`, `Unknown`/thiếu bị từ chối); quota
-//! qua ảnh chụp byte tầng gọi ([`MigrationQuotaSnapshot`]) chứng minh
-//! `used + reserved + total_bytes <= limit` bằng arithmetic checked
-//! — bản sao di chuyển là
-//! [`crate::quota::UsageCategory::MigrationCopy`] với
-//! [`crate::quota::QuotaTreatment::Undecided`], nên đóng bảo thủ
-//! tính đủ vào hạn mức, không chốt GB/GiB ở đây.
+//! (`free_bytes >= total_bytes`, `Unknown`/thiếu bị từ chối — đích
+//! chưa chứng minh thì không miễn tính trùng); quota qua ảnh chụp
+//! byte tầng gọi ([`MigrationQuotaSnapshot`]) chứng minh
+//! `used + reserved <= limit` bằng arithmetic checked — bản sao di
+//! chuyển là [`crate::quota::UsageCategory::MigrationCopy`] với
+//! [`crate::quota::QuotaTreatment::DoesNotCount`] có điều kiện
+//! CTO-QUOTA-01 (cùng chủ/space, một lần chạy, đóng băng ghi, đích
+//! `Known`, TTL miễn trừ 7 ngày; `reserved` trong ảnh chụp gồm bản
+//! sao hết TTL còn `Held` đã tính lại, không cộng `total_bytes` lần
+//! này; đã vượt quota sẵn thì chặn fail-closed).
 //!
 //! Đích tiêu thụ hạch toán quota bản sao di chuyển là sổ quota lưu
 //! trữ [`crate::quota_ledger::AccountQuotaLedger`] của chủ space: bắt
 //! đầu chuyển `Applied` mint
-//! [`crate::quota_ledger::VerifiedQuotaMigrationHoldAssertion`] giữ
-//! đủ `total_bytes` (kể cả 0) vào phía đặt chỗ chỉ xét quota ứng
-//! dụng, terminal sau dọn `Confirmed` cả hai hướng mint khẳng định
-//! giải phóng `MigrationTerminal` đúng một lần; commit chưa terminal
-//! không giải phóng. Ảnh chụp quota tại bắt đầu suy từ tổng của chính
-//! sổ đó trong cùng giao dịch/CAS; mức tính bản sao giữ nguyên
-//! `Undecided` chờ Smith, sổ chọn bảo thủ tính đủ. Hành vi/API
-//! chuyển cloud không đổi ở phần này.
+//! [`crate::quota_ledger::VerifiedQuotaMigrationHoldAssertion`] ghi
+//! mục `Held` đủ `total_bytes` (kể cả 0) không tính trùng trong TTL
+//! miễn trừ, terminal sau dọn `Confirmed` cả hai hướng mint khẳng
+//! định giải phóng `MigrationTerminal` đúng một lần (kể cả sau hết
+//! TTL); commit chưa terminal không giải phóng. Ảnh chụp quota tại
+//! bắt đầu suy từ tổng đã tính tại `now` của chính sổ đó trong cùng
+//! giao dịch/CAS; sổ thực thi một lần chạy/space + tần suất 3 lần
+//! bắt đầu/30 ngày. Domain không tự xóa bản sao phía provider khi
+//! hết TTL (nghĩa vụ tầng gọi).
 //!
 //! # Hàng rào epoch/policy/chủ, mất ủy quyền, đóng băng ghi
 //!
@@ -234,9 +238,9 @@
 //!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
-//! Quota bản sao di chuyển tính hay không
-//! ([`crate::quota::QuotaTreatment::Undecided`]; hiện tính đủ bảo
-//! thủ, GB/GiB chưa chốt); khôi phục một phần khi chép dở (hiện chỉ
+//! Xóa bản sao phía provider khi hết TTL miễn trừ 7 ngày (residual
+//! tầng gọi; lịch sử đếm tần suất có sàn purge 30 ngày ở sổ quota);
+//! khôi phục một phần khi chép dở (hiện chỉ
 //! dọn bản đích dở rồi bắt đầu lại từ đầu); đồng ý dự phòng lưu/thu
 //! hồi thế nào + ngưỡng suy giảm nào kích hoạt tự động; xác thực lại
 //! cục bộ + yêu cầu máy chính khi bắt đầu thủ công (hiện đóng như
@@ -763,13 +767,15 @@ impl SpaceCloudMigrationSnapshot {
 
 /// Ảnh chụp byte quota của chủ tại bắt đầu, do tầng gọi đọc từ
 /// CSDL/server trong cùng giao dịch: gắn exact chủ/space/đích, chứng
-/// minh `used + reserved + total_bytes <= limit` bằng arithmetic
-/// checked ở aggregate. `used`/`reserved` loại trừ chính lần chuyển
-/// đang xét và các lần thử lại của nó. Bản sao di chuyển là
-/// [`crate::quota::UsageCategory::MigrationCopy`]
-/// ([`crate::quota::QuotaTreatment::Undecided`]): đóng bảo thủ tính
-/// đủ `total_bytes` vào hạn mức chờ Smith, không chốt GB/GiB, không
-/// giải phóng quota ở bất kỳ hiệu ứng nào của module này.
+/// minh `used + reserved <= limit` bằng arithmetic checked ở
+/// aggregate. `used`/`reserved` loại trừ chính lần chuyển đang xét
+/// và các lần thử lại của nó; `reserved` gồm bản sao hết TTL miễn
+/// trừ còn `Held` đã tính lại và loại bản sao còn TTL. Bản sao di
+/// chuyển là [`crate::quota::UsageCategory::MigrationCopy`]
+/// ([`crate::quota::QuotaTreatment::DoesNotCount`] có điều kiện
+/// CTO-QUOTA-01): không cộng `total_bytes` lần này, đã vượt quota
+/// sẵn thì chặn fail-closed, không giải phóng quota ở bất kỳ hiệu
+/// ứng nào của module này.
 pub struct MigrationQuotaSnapshot {
     owner: AccountId,
     space_id: SpaceId,
@@ -1886,6 +1892,19 @@ enum AuthorityPath {
     ObserveTransfer,
 }
 
+/// Ảnh chụp quota tại bắt đầu có trong hạn mức không:
+/// `used + reserved <= limit` arithmetic checked, **không cộng
+/// `total_bytes`** của lần chuyển (bản sao miễn tính trùng có điều
+/// kiện CTO-QUOTA-01; `reserved` đã gồm bản sao hết TTL còn `Held`
+/// tính lại). Một định nghĩa duy nhất cho admission lúc bắt đầu và
+/// kiểm khả thi fingerprint khi dựng lại — cộng lại `total_bytes`
+/// ở một phía sẽ brick bản ghi hợp lệ của phía kia.
+fn migration_quota_within_limit(used_bytes: u64, reserved_bytes: u64, limit_bytes: u64) -> bool {
+    used_bytes
+        .checked_add(reserved_bytes)
+        .is_some_and(|total| total <= limit_bytes)
+}
+
 fn method_allowed(method: ReauthenticationMethod) -> bool {
     matches!(
         method,
@@ -2535,15 +2554,9 @@ impl SpaceCloudStorage {
             }
             DestinationFreeSpace::Known { .. } => {}
         }
-        let quota_total = quota
-            .used_bytes
-            .checked_add(quota.reserved_bytes)
-            .and_then(|sum| sum.checked_add(inventory.total_bytes));
-        match quota_total {
-            Some(total) if total <= quota.limit_bytes => {}
-            Some(_) | None => {
-                return Err(SpaceCloudMigrationError::QuotaExceeded);
-            }
+        if !migration_quota_within_limit(quota.used_bytes, quota.reserved_bytes, quota.limit_bytes)
+        {
+            return Err(SpaceCloudMigrationError::QuotaExceeded);
         }
         let generation = self.next_generation()?;
         self.state = MigrationState::Copying(ActiveMigration {
@@ -3659,10 +3672,11 @@ fn recorded_floor(
                         && *source_serving == CloudServingState::UsableDegraded
                 }
             };
-            let quota_ok = quota_used_bytes
-                .checked_add(*quota_reserved_bytes)
-                .and_then(|sum| sum.checked_add(*total_bytes))
-                .is_some_and(|total| total <= *quota_limit_bytes);
+            let quota_ok = migration_quota_within_limit(
+                *quota_used_bytes,
+                *quota_reserved_bytes,
+                *quota_limit_bytes,
+            );
             (phase == Phase::Copying
                 && a.copied_objects == 0
                 && a.copied_bytes == 0
@@ -5629,11 +5643,12 @@ mod tests {
                 expected
             );
         }
-        // Quota: used+reserved+total bằng limit được, vượt 1 và tràn
-        // u64 bị từ chối.
+        // Quota: used+reserved bằng limit được dù total 1000 không
+        // cộng (miễn tính trùng), vượt 1 và tràn u64 bị từ chối
+        // fail-closed.
         let (mut agg, source, dest) = genesis();
         let mut parts = begin_parts(op(1), &source, &dest, 1010);
-        parts.quota = quota(pair(&dest), 500, 400, 1900);
+        parts.quota = quota(pair(&dest), 500, 400, 900);
         begin_with_parts(
             &mut agg,
             op(1),
@@ -5645,7 +5660,11 @@ mod tests {
             1010,
         )
         .unwrap();
-        for (used, reserved, limit) in [(500, 400, 1899), (u64::MAX, 1, u64::MAX), (0, 0, 999)] {
+        // Security PoC: bản ghi của lần bắt đầu dùng miễn tính trùng
+        // thật (used+reserved = limit, total 1000 không cộng) phải
+        // rehydrate được — kiểm fingerprint không cộng lại total.
+        rehydrate_round_trip(&agg);
+        for (used, reserved, limit) in [(500, 400, 899), (u64::MAX, 1, u64::MAX), (1, 0, 0)] {
             let (mut agg, source, dest) = genesis();
             let mut parts = begin_parts(op(1), &source, &dest, 1010);
             parts.quota = quota(pair(&dest), used, reserved, limit);
@@ -7206,10 +7225,12 @@ mod tests {
             },
             |kind: &mut SpaceCloudMigrationFingerprintKind| {
                 if let SpaceCloudMigrationFingerprintKind::Begin {
-                    quota_limit_bytes, ..
+                    quota_used_bytes, ..
                 } = kind
                 {
-                    *quota_limit_bytes = 999;
+                    // used+reserved vượt limit: bất khả thi (total
+                    // không cộng vì miễn tính trùng).
+                    *quota_used_bytes = 1001;
                 }
             },
             |kind: &mut SpaceCloudMigrationFingerprintKind| {
@@ -8693,7 +8714,7 @@ mod tests {
         let cases: [(u64, u64, u64, u64, u64, Option<E>); 12] = [
             (0, 0, u64::MAX, 0, u64::MAX, None),
             (1, 1, u64::MAX - 1, 0, u64::MAX, None),
-            (1, 1, u64::MAX, 0, u64::MAX, Some(E::QuotaExceeded)), // tràn cộng
+            (1, 1, u64::MAX, 0, u64::MAX, None), // total không cộng: miễn tính trùng
             (0, 0, 0, u64::MAX, u64::MAX, None),
             (1, 1, 0, u64::MAX - 1, u64::MAX, None),
             (0, 0, u64::MAX, 1, u64::MAX, Some(E::QuotaExceeded)),
@@ -8706,8 +8727,8 @@ mod tests {
                 u64::MAX,
                 Some(E::InsufficientFreeSpace),
             ),
-            (1000, 1000, 1000, 1000, 3000, None),
-            (1000, 1000, 1000, 1000, 2999, Some(E::QuotaExceeded)),
+            (1000, 1000, 1000, 1000, 2000, None),
+            (1000, 1000, 1000, 1000, 1999, Some(E::QuotaExceeded)),
             (1000, 999, 0, 0, 0, Some(E::InsufficientFreeSpace)), // free kiểm trước quota
             (0, 0, 5, 5, 9, Some(E::QuotaExceeded)),
         ];

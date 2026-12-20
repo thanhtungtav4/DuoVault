@@ -4101,7 +4101,7 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: AccountRestriction::None,
         };
-        let evidence = VerifiedReauthentication::from_server_verification(
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
             grant_account,
             Some(device),
             id(
@@ -4112,6 +4112,12 @@ mod tests {
             method,
             at(observed),
             at(valid_until),
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         );
         authorize_sensitive_action(context, action, Some(evidence), sensitive_policy(), at(now))
             .unwrap()
@@ -9098,7 +9104,7 @@ mod tests {
                 session_authentication: session,
                 restriction: AccountRestriction::None,
             };
-            let evidence = VerifiedReauthentication::from_server_verification(
+            let evidence = VerifiedReauthentication::from_server_verification_with_binding(
                 account(),
                 device,
                 id(op(90).as_uuid().as_u128(), SensitiveOperationId::from_uuid),
@@ -9106,6 +9112,12 @@ mod tests {
                 method,
                 at(1200),
                 at(1300),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
             );
             assert!(
                 authorize_sensitive_action(
@@ -13938,7 +13950,7 @@ mod tests {
                 session_authentication: SessionAuthentication::TrustedDevice,
                 restriction: AccountRestriction::None,
             };
-            let evidence = VerifiedReauthentication::from_server_verification(
+            let evidence = VerifiedReauthentication::from_server_verification_with_binding(
                 account(),
                 Some(primary()),
                 id(op(10).as_uuid().as_u128(), SensitiveOperationId::from_uuid),
@@ -13946,6 +13958,12 @@ mod tests {
                 method,
                 at(1020),
                 at(1120),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
             );
             let minted = authorize_sensitive_action(
                 context,

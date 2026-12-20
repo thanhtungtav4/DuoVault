@@ -31,7 +31,13 @@
 //!   [`DEVICE_ENROLLMENT_MAX_PER_WINDOW`] lần/
 //!   [`DEVICE_ENROLLMENT_WINDOW_SECS`] giây (cảnh báo ở lần thứ
 //!   [`DEVICE_ENROLLMENT_WARN_AT`]) thực thi ở `enroll_device` +
-//!   rehydrate của sổ thiết bị.
+//!   rehydrate của sổ thiết bị. TTL miễn tính trùng bản sao di
+//!   chuyển [`MIGRATION_COPY_EXEMPTION_TTL_SECS`] + tần suất bắt đầu
+//!   [`MIGRATION_MAX_STARTS_PER_WINDOW`]/
+//!   [`MIGRATION_START_WINDOW_SECS`] thực thi ở sổ quota
+//!   (admission/hold/rehydrate, sàn purge mục di chuyển
+//!   `held_at + 30 ngày`); residual xóa bản sao provider thuộc
+//!   tầng gọi.
 //! - **Đã thực thi — trần cửa sổ assertion/evidence 10 aggregate**
 //!   (ánh xạ CTO mục 4, trường dùng chung lấy trần nhỏ hơn, không
 //!   dung sai đồng hồ): membership/device-registry/vault-backup/
@@ -120,6 +126,23 @@ pub const DEVICE_CACHE_BUFFER_BYTES: u64 = 2 * BYTES_PER_GIB;
 pub const MEMBER_CONTRIBUTION_SUBCAP_BYTES: u64 = FREE_STORAGE_BYTES / 4;
 /// TTL đặt chỗ upload: 24 giờ (CTO-QUOTA-01).
 pub const UPLOAD_RESERVATION_TTL_SECS: i64 = 24 * SECS_PER_HOUR;
+/// TTL miễn tính trùng bản sao di chuyển: 7 ngày kể từ `held_at`
+/// (CTO-QUOTA-01, ratify bổ sung 20/12/2026). Hết TTL, bản sao còn
+/// `Held` tính lại vào quota trong admission đặt chỗ/giữ mới của sổ
+/// quota; domain không tự xóa bản sao phía provider (nghĩa vụ tầng
+/// gọi, residual ghi ở docs CTO mục 16 #13).
+pub const MIGRATION_COPY_EXEMPTION_TTL_SECS: i64 = 7 * SECS_PER_DAY;
+/// Tần suất bắt đầu di chuyển tối đa mỗi tài khoản trong một cửa sổ
+/// trượt (CTO-QUOTA-01, ratify bổ sung 20/12/2026): 3 lần, đếm theo
+/// `held_at` của mọi mục bản sao còn theo dõi kể cả đã `Released`,
+/// thực thi ở `hold_migration_copy` của sổ quota; mục di chuyển
+/// chỉ purge khi qua cả retention lẫn sàn `held_at + 30 ngày` nên
+/// purge không xóa được lịch sử đếm trong cửa sổ (docs CTO #13).
+pub const MIGRATION_MAX_STARTS_PER_WINDOW: u32 = 3;
+/// Độ dài cửa sổ trượt tần suất bắt đầu di chuyển: 30 ngày
+/// (CTO-QUOTA-01, ratify bổ sung 20/12/2026), nửa mở
+/// `(held_at_mới - 2_592_000, held_at_mới]` theo giờ server.
+pub const MIGRATION_START_WINDOW_SECS: i64 = 30 * SECS_PER_DAY;
 
 // --- CTO-AUTH-01: reauth, OTP, grant nhạy cảm ---
 

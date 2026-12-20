@@ -2910,7 +2910,7 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: AccountRestriction::None,
         };
-        let evidence = VerifiedReauthentication::from_server_verification(
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
             account_id,
             Some(device_id),
             id(
@@ -2921,6 +2921,12 @@ mod tests {
             method,
             at(observed_at),
             at(valid_until),
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         );
         authorize_sensitive_action(
             context,
@@ -5425,7 +5431,7 @@ mod tests {
                 session_authentication: session,
                 restriction: AccountRestriction::None,
             };
-            let evidence = VerifiedReauthentication::from_server_verification(
+            let evidence = VerifiedReauthentication::from_server_verification_with_binding(
                 account(),
                 Some(primary()),
                 id(op(1).as_uuid().as_u128(), SensitiveOperationId::from_uuid),
@@ -5433,6 +5439,12 @@ mod tests {
                 method,
                 at(1100),
                 at(1200),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
             );
             assert!(
                 authorize_sensitive_action(

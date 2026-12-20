@@ -34,11 +34,9 @@
 //! - Chỉ bằng chứng provider `Complete` hợp lệ mới đưa tới `Deleted` và
 //!   chỉ tại đó quota mới được giải phóng, đúng `quota_bytes` đúng một
 //!   lần. Quota tính đủ ở `Present`/`RecoveryHold`/`DeletePendingProvider`
-//!   và không giải phóng ở yêu cầu/hết hold/tiến độ/lỗi/khôi phục. Điểm
-//!   vênh đã ghi: [`crate::quota::QuotaTreatment::Undecided`] cho
-//!   ciphertext trong recovery hold của **space** vẫn chờ Smith chốt mức
-//!   tính (§10), còn tệp đã chốt tính đủ trong hold của tệp (FR-06) —
-//!   hai mức này không tự suy ra nhau.
+//!   và không giải phóng ở yêu cầu/hết hold/tiến độ/lỗi/khôi phục, khớp
+//!   mức tính recovery hold 100% CTO-QUOTA-01
+//!   ([`crate::quota::QuotaTreatment::Counts`]).
 //!
 //! # Ủy quyền và bằng chứng
 //!

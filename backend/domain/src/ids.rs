@@ -120,6 +120,11 @@
 //! ```
 //!
 //! ```compile_fail
+//! use duovault_domain::ids::PasskeyId;
+//! let _id = PasskeyId::default();
+//! ```
+//!
+//! ```compile_fail
 //! use duovault_domain::ids::NotificationDeliveryId;
 //! let _id = NotificationDeliveryId::default();
 //! ```
@@ -793,6 +798,13 @@ id_types!(
     /// minh thiết bị đã thực thi chỉ thị: chỉ ack qua khẳng định
     /// server đã xác minh ở sổ chỉ thị mới là mốc thực thi.
     DeviceDirectiveId,
+    /// Một passkey đã đăng ký của tài khoản (đích của thao tác nhạy
+    /// cảm `RemovePasskey`, xem [`crate::sensitive_action`]). Định
+    /// danh bản ghi phía server, không phải credential ID thô của
+    /// nền tảng, khóa công khai, hay bí mật nào; không tái dùng cho
+    /// passkey khác kể cả sau khi gỡ. Tự nó không cấp quyền gì và
+    /// passkey không bao giờ là xác thực lại cho thao tác nhạy cảm.
+    PasskeyId,
 );
 
 #[cfg(test)]
@@ -869,7 +881,8 @@ mod tests {
             NotificationDeliveryId,
             NotificationOperationId,
             NotificationClaimId,
-            QuotaOperationId
+            QuotaOperationId,
+            PasskeyId
         );
     }
 

@@ -3089,7 +3089,7 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: AccountRestriction::None,
         };
-        let evidence = VerifiedReauthentication::from_server_verification(
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
             owner(),
             Some(device(OWNER_DEVICE)),
             SensitiveOperationId::from_uuid(operation_id.as_uuid()).unwrap(),
@@ -3100,6 +3100,12 @@ mod tests {
             method,
             observed_at,
             valid_until,
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
         );
         authorize_sensitive_action(
             context,
@@ -4159,15 +4165,23 @@ mod tests {
         let email_grant = authorize_sensitive_action(
             email_context,
             email_action,
-            Some(VerifiedReauthentication::from_server_verification(
-                owner(),
-                Some(device(OWNER_DEVICE)),
-                SensitiveOperationId::from_uuid(op(27).as_uuid()).unwrap(),
-                email_action,
-                ReauthenticationMethod::VaultPassword,
-                at(1000),
-                at(1100),
-            )),
+            Some(
+                VerifiedReauthentication::from_server_verification_with_binding(
+                    owner(),
+                    Some(device(OWNER_DEVICE)),
+                    SensitiveOperationId::from_uuid(op(27).as_uuid()).unwrap(),
+                    email_action,
+                    ReauthenticationMethod::VaultPassword,
+                    at(1000),
+                    at(1100),
+                    crate::sensitive_action::SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                ),
+            ),
             SensitiveActionPolicy {
                 max_reauthentication_window_secs: 300,
             },
@@ -4208,18 +4222,26 @@ mod tests {
                     session_authentication: SessionAuthentication::TrustedDevice,
                     restriction: AccountRestriction::None,
                 },
-                Some(VerifiedReauthentication::from_server_verification(
-                    owner(),
-                    Some(device(OTHER_DEVICE)),
-                    SensitiveOperationId::from_uuid(op(28).as_uuid()).unwrap(),
-                    SensitiveAction::RevokeMember {
-                        space: space(),
-                        member: member(),
-                    },
-                    ReauthenticationMethod::VaultPassword,
-                    at(1000),
-                    at(1100),
-                )),
+                Some(
+                    VerifiedReauthentication::from_server_verification_with_binding(
+                        owner(),
+                        Some(device(OTHER_DEVICE)),
+                        SensitiveOperationId::from_uuid(op(28).as_uuid()).unwrap(),
+                        SensitiveAction::RevokeMember {
+                            space: space(),
+                            member: member(),
+                        },
+                        ReauthenticationMethod::VaultPassword,
+                        at(1000),
+                        at(1100),
+                        crate::sensitive_action::SensitiveGrantBinding {
+                            param_digest: [1; 32],
+                            fence_digest: [2; 32],
+                            audience_digest: [3; 32],
+                            digest_version: 1,
+                        },
+                    ),
+                ),
             ),
         ] {
             assert!(
@@ -11636,15 +11658,23 @@ mod tests {
                 restriction: AccountRestriction::None,
             },
             email_action,
-            Some(VerifiedReauthentication::from_server_verification(
-                owner(),
-                Some(device(OWNER_DEVICE)),
-                SensitiveOperationId::from_uuid(op(492).as_uuid()).unwrap(),
-                email_action,
-                ReauthenticationMethod::VaultPassword,
-                at(1001),
-                at(1101),
-            )),
+            Some(
+                VerifiedReauthentication::from_server_verification_with_binding(
+                    owner(),
+                    Some(device(OWNER_DEVICE)),
+                    SensitiveOperationId::from_uuid(op(492).as_uuid()).unwrap(),
+                    email_action,
+                    ReauthenticationMethod::VaultPassword,
+                    at(1001),
+                    at(1101),
+                    crate::sensitive_action::SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                ),
+            ),
             SensitiveActionPolicy {
                 max_reauthentication_window_secs: 300,
             },
