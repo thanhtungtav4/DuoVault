@@ -1,7 +1,7 @@
 # Đặc tả sản phẩm và nghiệp vụ — DuetVault: Két riêng tư & Space chia sẻ
 
 **Phiên bản:** 1.20 — 20/12/2026 (lịch sử thay đổi: xem §21)  
-**Trạng thái:** Tên công khai là **DuetVault** (Smith chọn 20/12/2026); **DuoVault** chỉ còn là codename nội bộ và tên repo hiện tại, bản đồng bộ này không đổi tên repo/package và mockup chưa đồng bộ tên. Các mục [Đề xuất] là cơ sở cho prototype G1; mục có hạn G1–G6 vẫn mở tới cổng đó. Bản 1.20 đồng bộ bổ sung quyết định CTO H1–H8 và sửa BLOCK Security F1–F11 ngày 20/12/2026 vào spec; chưa ký G0, không ô cổng nào được tick chỉ vì đồng bộ tài liệu.  
+**Trạng thái:** Tên công khai là **DuetVault** (Smith chọn 20/12/2026); **DuoVault** chỉ còn là codename nội bộ và tên repo hiện tại, bản đồng bộ này không đổi tên repo/package; mockup đã đồng bộ tên/spec 1.20, 54 màn, 20/12/2026. Các mục [Đề xuất] là cơ sở cho prototype G1; mục có hạn G1–G6 vẫn mở tới cổng đó. Bản 1.20 đồng bộ bổ sung quyết định CTO H1–H8 và sửa BLOCK Security F1–F11 ngày 20/12/2026 vào spec; chưa ký G0, không ô cổng nào được tick chỉ vì đồng bộ tài liệu.
 **Nguồn số chuẩn:** [quyết định CTO 20/12/2026](../docs/process/cto-decisions-2026-12-20.md) (mã CTO-…); §14.2 là bảng chỉ mục tham số trỏ về nguồn đó. Khi spec và quyết định CTO lệch nhau, **quyết định CTO thắng** và phải sửa cả hai trong cùng một PR.  
 **Nền tảng:** iOS và Android · **Ngôn ngữ:** Tiếng Việt, tiếng Anh  
 **Đối tượng:** Chủ sản phẩm, thiết kế, kỹ thuật, kiểm thử, vận hành và chuyên gia bảo mật

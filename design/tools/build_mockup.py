@@ -49,7 +49,7 @@ svg.ic.s{width:16px;height:16px}svg.ic.l{width:28px;height:28px}svg.ic.xl{width:
 .step{font-size:12px;color:var(--tx3);font-weight:650;letter-spacing:.06em}
 .kicker{font-size:12px;font-weight:650;letter-spacing:.12em;text-transform:uppercase;color:var(--jade)}
 
-.btn{height:54px;border-radius:18px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:15px;font-weight:650;border:none;width:100%;font-family:inherit;flex:none}
+.btn{height:50px;border-radius:18px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:15px;font-weight:650;border:none;width:100%;font-family:inherit;flex:none}
 .btn.primary{background:var(--jade);color:var(--jade-ink)}
 .btn.light{background:var(--tx);color:#0B0C0E}
 .btn.alt{background:var(--s2);color:var(--tx);border:1px solid var(--line)}
@@ -181,6 +181,10 @@ def lst(*rows, style=''): return f'<div class="list" style="{style}">{"".join(ro
 def dock(active):
     tabs=[('Két','grid',9),('Space','users',14),('Cài đặt','gear',37)]
     return '<div class="fade-b"></div><div class="dock">'+''.join(f'<div class="tab {"on" if n==active else ""}"{G(None if n==active else g)}>{ic(i)}{n}</div>' for n,i,g in tabs)+'</div>'
+def dock_aux(active='Thiết bị'):
+    # Dock thiết bị phụ (màn 52): không tab Két, không tab quản trị/cài đặt máy chính.
+    tabs=[('Space','users',14),('Thông báo','bell',51),('Thiết bị','phone',52)]
+    return '<div class="fade-b"></div><div class="dock">'+''.join(f'<div class="tab {"on" if n==active else ""}"{G(None if n==active else g)}>{ic(i)}{n}</div>' for n,i,g in tabs)+'</div>'
 def tiles(seq, go=None, dur=None, who=None, picked=(), sel=False, style=''):
     dur = dur or {}; who = who or {}
     out=[]
@@ -240,7 +244,7 @@ add('Bắt đầu','Mật khẩu két','Mật khẩu mở két, tách khỏi tà
  f'<div class="row t-sm mut"><span class="check off">{ic("check")}</span>Gợi ý: dùng cụm 4–5 từ dễ nhớ</div></div>',
  '<div class="spacer"></div><div class="btns">', btn('Tiếp tục','primary',5), '</div>')))
 
-add('Bắt đầu','Khóa khôi phục','Một trong ba cách mở khóa chủ két (§4.3a). Chưa có màn kiểm tra lại — còn nợ.', phone(B(
+add('Bắt đầu','Khóa khôi phục','Một trong ba cách mở khóa chủ két (§4.3a).', phone(B(
  hdr(4, '<span class="step">4 / 6</span>'),
  '<div class="row" style="margin-top:16px;gap:14px"><span class="badge g">'+ic('key','l')+'</span><div class="t-lg">Khóa khôi phục<br>của bạn</div></div>',
  '<div class="t-md mut" style="margin-top:14px">Cách duy nhất mở két khi mất máy và quên mật khẩu. Chúng tôi không giữ bản nào.</div>',
@@ -392,15 +396,16 @@ add('Space','Xem video trong space','Giải mã từng khúc khi phát, tua đư
  '<div class="body" style="padding:0"></div>', bg=f'<div class="media"{G(31)}><div class="scene"></div>'+''.join(f'<span class="wm mono" style="left:{x}px;top:{y}px">K7Q2 · 13/12 14:32</span>' for x,y in [(24,170),(150,330),(40,480)])+'</div><div class="scrim-t"></div><div class="scrim-b"></div>'
  ).replace(status(), status()+f'<div style="position:absolute;top:56px;left:20px;right:20px;z-index:3" class="row between"><div class="iconbtn"{G(20)}>{ic("back")}</div><div style="text-align:center"><div class="t-md b">Đà Lạt tháng 11</div><div class="t-sm mut">Minh thêm · 18/11</div></div><div class="iconbtn"{G(23)}>{ic("info")}</div></div>').replace(home(), '<div style="position:absolute;left:20px;right:20px;bottom:40px;z-index:3"><div class="row between t-sm mono"><span>1:12</span><span class="mut">-2:01</span></div><div class="track"><u></u><i></i><b></b></div><div class="row" style="justify-content:center;gap:44px;margin-top:14px">'+ic('refresh','l')+'<div class="pbtn">'+ic('pause','l')+'</div>'+ic('arrow','l')+'</div><div class="row t-sm dim" style="justify-content:center;margin-top:18px">'+ic('eyeoff','s')+'App không có nút tải về/xuất; không ngăn được quay bằng máy khác</div></div>'+home()))
 
-add('Space','Quản lý space','Ma trận quyền FR-06 dạng công tắc; chủ tra được mã watermark.', phone(B(
+add('Space','Quản lý space','Ma trận quyền FR-06; công tắc là minh họa chưa bấm đổi — đổi quyền/thu hồi cần xác nhận + reauth máy chính gắn thao tác và đích.', phone(B(
  hdr(20, f'<span class="t-sm b jade"{G(24)}>Nhật ký</span>'),
  '<div class="t-xl">Quản lý</div>',
  '<div class="sec">Thành viên</div>',
  lst(li('Bạn','',None,None,'<span class="chip n">Chủ</span>',sub='Tùng',lead='<span class="avatar av-t">T</span>'), li('Minh','',None,None,chip('Online'),sub='Watermark <span class="mono">K7Q2</span> · khóa đã xác minh',lead='<span class="avatar av-m">M</span>')),
- '<div class="sec">Quyền của Minh</div>',
+ '<div class="sec">Quyền của Minh — minh họa, chưa bấm đổi</div>',
  lst(li('Thêm ảnh/video',right='<span class="toggle"></span>'), li('Xóa mục do Minh thêm',right='<span class="toggle"></span>'), li('Xóa cả space',right='<span class="toggle off"></span>')),
- '<div class="row" style="margin-top:12px">'+f'<span class="chip n"{G(43)}>Demo: xác nhận xóa space</span></div>',
- '<div class="spacer"></div><div class="row" style="gap:8px;margin-bottom:6px">', btn('Chuyển chủ','alt',None,'swap',style='flex:1'), btn('Thu hồi Minh','danger',42,'usermin',style='flex:1'), '</div>')))
+ note('Công tắc minh họa, chưa bấm đổi. Đổi thật cần reauth máy chính gắn thao tác+đích, 1 lần. Thu hồi: xác nhận đích + reauth máy chính.','','shield','margin-top:8px;font-size:11.5px;line-height:1.42;padding:5px 12px'),
+ '<div class="row" style="margin-top:4px">'+f'<span class="chip n"{G(43)}>Demo: xác nhận xóa space</span></div>',
+ '<div class="spacer"></div><div class="row" style="gap:8px;margin-bottom:6px">', btn('Chuyển chủ','alt',45,'swap',style='flex:1'), btn('Xác nhận + reauth, thu hồi Minh','danger',42,'usermin',style='flex:1;font-size:13px'), '</div>')))
 
 add('Space','Nhật ký','Cả hai đều xem được; không ghi từng lượt xem, không có tên tệp (§11).', phone(B(
  hdr(23),
@@ -510,13 +515,14 @@ add('Máy mới và cài đặt','Khôi phục từ sao lưu','Tải bản sao l
  '<div class="t-sm dim" style="margin-top:12px">Có thể dùng app trong lúc chờ. Ảnh hiện dần khi giải mã xong.</div>',
  '<div class="spacer"></div><div class="btns">', btn('Mở két','primary',9), '</div>')))
 
-add('Máy mới và cài đặt','Cài đặt','Máy chính, sao lưu, khóa khôi phục ở nhóm đầu.', phone(B(
+add('Máy mới và cài đặt','Cài đặt','Máy chính, sao lưu, khóa khôi phục ở nhóm đầu; toggle Face ID là minh họa — đổi cần xác thực.', phone(B(
  '<div class="t-xl" style="margin-top:14px">Cài đặt</div>',
- '<div class="card row" style="margin-top:16px;gap:12px;padding:14px"><span class="avatar av-t" style="width:44px;height:44px;font-size:15px">T</span><div style="flex:1"><div class="t-md b">Tùng</div><div class="t-sm dim">b•••@example.com · Miễn phí</div></div>'+f'<span class="chip g"{G(44)}>Nâng cấp</span>'+'</div>',
- '<div class="sec">Két</div>',
- lst(li('Máy chính','iPhone 12','phone',38), li('Sao lưu','2 bản · 2 giờ trước','cloud',7), li('Khóa khôi phục','', 'key',5,right='<span class="val">Chưa kiểm tra</span>')),
- '<div class="sec">Bảo mật</div>',
- lst(li('Mở bằng Face ID','', 'face',right='<span class="toggle"></span>'), li('Thiết bị tin cậy','2','shield'))), '', '').replace(home(), dock('Cài đặt')+home()))
+ '<div class="card row" style="margin-top:12px;gap:12px;padding:14px"><span class="avatar av-t" style="width:44px;height:44px;font-size:15px">T</span><div style="flex:1"><div class="t-md b">Tùng</div><div class="t-sm dim">b•••@example.com · Miễn phí</div></div>'+f'<span class="chip g"{G(44)}>Nâng cấp</span>'+'</div>',
+ '<div class="sec" style="margin:14px 4px 6px">Két</div>',
+ lst(li('Máy chính','iPhone 12','phone',38), li('Sao lưu','2 bản · 2 giờ trước','cloud',53), li('Khóa khôi phục','', 'key',54,right='<span class="val">Minh họa: khớp<br>lúc kiểm tra</span>')),
+ '<div class="sec" style="margin:14px 4px 6px">Bảo mật</div>',
+ lst(li('Mở bằng Face ID','', 'face',right='<span class="toggle"></span>',sub='Minh họa chưa bấm đổi · bật/tắt cần xác thực'), li('Thiết bị tin cậy','2','shield',52,sub='Thu hồi cần reauth gắn đích thiết bị')),
+ '<div class="row" style="margin-top:12px;gap:4px;flex-wrap:wrap"><span class="t-sm dim">Demo:</span>'+f'<span class="chip n" style="padding:0 8px"{G(49)}>Đổi email</span><span class="chip n" style="padding:0 8px"{G(47)}>Xóa tài khoản</span><span class="chip n" style="padding:0 8px"{G(51)}>Thông báo</span></div>', style='padding-bottom:80px'), '', '').replace(home(), dock('Cài đặt')+home()))
 
 add('Máy mới và cài đặt','Chuyển két sang máy mới','QR ghép cặp, mạng cục bộ; relay khi không cùng mạng (FR-02a).', phone(B(
  hdr(37),
@@ -584,7 +590,116 @@ add('Trạng thái phụ','Gói và quota','P: quota 5 GiB byte canonical, owned
  '<div class="t-sm mut" style="margin-top:8px">Có thể gồm thêm dung lượng và cloud của ứng dụng. Giá, hạn mức và tính năng sẽ công bố trước khi bán.</div></div>',
  '<div class="spacer"></div><div class="btns">', btn('Đã hiểu','alt',14), '</div>')))
 
-assert len(S)==44, len(S)
+# ---------------- Chuyển chủ, tài khoản và sao lưu (P2) ----------------
+def R(label, sub='', icon='info', right='', go=None):
+    # Compact chỉ cho màn P2 (45-54): R/TT không dùng ở màn 1-44.
+    return (f'<div class="li"{G(go)} style="padding:5px 10px;min-height:0;gap:8px">'
+            f'<span class="ic2" style="width:24px;height:24px">{ic(icon,"s")}</span>'
+            f'<div style="flex:1;min-width:0"><div style="font-size:12.5px;line-height:1.22;font-weight:600">{label}</div>'
+            + (f'<div style="font-size:10.8px;line-height:1.32;color:var(--tx3);margin-top:1px">{sub}</div>' if sub else '')
+            + f'</div>{right}</div>')
+def TT(t, sub=''):
+    return f'<div style="font-size:23px;font-weight:650;letter-spacing:-.02em;line-height:1.14;margin-top:4px">{t}</div>' + (f'<div class="mut" style="font-size:13px;line-height:1.38;margin-top:4px">{sub}</div>' if sub else '')
+
+add('Chuyển chủ, tài khoản và sao lưu','Chuyển chủ space','M (FR-15): chuyển tự nguyện chờ Minh chấp nhận/cloud, không hạn 7 ngày, chủ cũ giữ quyền và hủy được; không nhảy sang màn chờ 7 ngày sau đóng tài khoản.', phone(B(
+ hdr(23), TT('Chuyển chủ space','“Đà Lạt tháng 11” → Minh · m•••@example.com'),
+ lst(R('Chờ tự nguyện (demo: đã gửi yêu cầu)','Chờ Minh chấp nhận + kết nối cloud đủ dung lượng. Không hạn 7 ngày; bạn vẫn là chủ, giữ quyền, hủy được, space dùng bình thường.','clock'),
+     R('Chấp nhận + cloud đủ điều kiện mới chép','Minh chấp nhận, cloud server truy cập được (hoặc cloud ứng dụng trả phí), đủ dung lượng ước tính; chưa đủ: chưa chép, chưa chuyển.','cloud'),
+     R('Lúc chép tạm chặn thêm/xóa nội dung','Chép bản mã, kiểm toàn vẹn từng đối tượng; đổi vai trò xong mới xóa bản cloud của bạn. Chưa xác nhận thành công: chưa xóa nguồn.','copy'),
+     R('Suất sở hữu tính cả hai phía khi chờ','Minh chỉ tính suất từ lúc chấp nhận. Vượt suất/quota: khóa xử lý để hai bên chọn cách xử lý, không tự xóa dữ liệu.','users'),
+     style='margin-top:12px'),
+ note('Gửi yêu cầu cần reauth máy chính trong 5 phút, gắn thao tác chuyển chủ + đích space/Minh, dùng một lần.','','shield','margin-top:10px;font-size:11.5px;line-height:1.42;padding:10px 12px'),
+ '<div class="spacer"></div><div class="btns">', btn('Gửi yêu cầu (demo — ở lại màn này)','primary',None,'swap',style='height:46px;font-size:13.5px'), btn('Hủy yêu cầu chuyển chủ (demo)','danger',None,style='height:46px'), '</div>')))
+
+add('Chuyển chủ, tài khoản và sao lưu','Chờ chuyển chủ 7 ngày','M (FR-15): hạn 7 ngày chỉ khi chủ cũ đã đóng tài khoản; vào từ Thông báo (51) hoặc luồng đóng tài khoản, không từ chuyển tự nguyện (45).', phone(B(
+ hdr(51), TT('Chờ chuyển chủ','Tùng đã đóng tài khoản khi đang chuyển “Đà Lạt tháng 11” cho Minh.'),
+ '<div class="card" style="margin-top:10px;text-align:center;padding:10px"><div class="t-sm dim">Còn lại để kết nối cloud đủ dung lượng</div><div class="countdown mono" style="margin-top:2px;font-size:30px">6 ngày 04:12:33</div><div class="t-sm dim">giờ máy chủ · chỉ xem theo chính sách (chế độ/hạn/thu hồi vẫn áp); không thêm/xóa/chia sẻ/đổi cấu hình</div></div>',
+ lst(R('Token chủ cũ qua token-broker, allowlist chép','Broker chỉ chép đúng đối tượng đã đăng ký của space này; không phải scope provider thu hẹp, không xem nội dung/việc khác.','key'),
+     R('Cloud (demo: chưa đủ)','Chưa kết nối/thiếu dung lượng/quyền provider bị thu hồi: chưa chép được. Kết nối đủ dung lượng trước hạn.','cloud'),
+     R('Hết hạn mà chưa chuyển được','Space bị xóa, không khôi phục được, không recovery hold; xóa nền ≤30 ngày từ lúc đóng, chỉ báo đã xóa khi provider xác nhận. Đã báo app + email; email không ghi hạn chót, hạn chỉ trong app thiết bị tin cậy.','trash'),
+     style='margin-top:10px'),
+ '<div class="spacer"></div><div class="btns">', btn('Kết nối cloud đủ dung lượng (demo)','primary',None,'cloud',style='height:46px'), btn('Xem space (chỉ xem theo chính sách)','alt',20,style='height:46px;font-size:13.5px'), '</div>')))
+
+add('Chuyển chủ, tài khoản và sao lưu','Xóa tài khoản — rà soát','N (FR-15): rà soát từng phần trước khi đóng; chưa xóa gì ở bước này.', phone(B(
+ hdr(37), TT('Xóa tài khoản','Rà soát trước khi đóng. Chưa xóa gì ở bước này.'),
+ lst(R('Space bạn sở hữu (1)','Chuyển chủ cho thành viên hoặc xóa space. Thành viên chưa sẵn sàng chờ tối đa 7 ngày sau đóng (chỉ xem); hết hạn space bị xóa, không khôi phục được.','users'),
+     R('Space bạn tham gia (3)','Giữ lại hoặc xóa tệp bạn đã thêm. Nếu space cấu hình giữ 24 giờ, chủ có thể khôi phục tệp bạn xóa trong hạn đó.','image'),
+     R('Sao lưu két','Giữ bản sao lưu hoặc yêu cầu xóa. Riêng iCloud: app xóa từ máy này trước khi đóng nếu bạn chọn xóa; không xóa được sẽ báo để bạn tự xóa.','cloud'),
+     R('Thuê bao','Đóng tài khoản không tự hủy gói trả phí và app không hứa hủy hay hoàn tiền thuê bao.','info'),
+     style='margin-top:16px'),
+ '<div class="row" style="margin-top:10px">'+f'<span class="chip n"{G(46)}>Demo: space chờ chuyển chủ sau khi đóng →</span></div>',
+ '<div class="spacer"></div><div class="btns">', btn('Tiếp tục đóng tài khoản','danger',48,'trash'), btn('Không xóa','plain',37), '</div>')))
+
+add('Chuyển chủ, tài khoản và sao lưu','Đóng và xóa tài khoản','N (FR-15): đóng ngay, xóa nền tối đa 30 ngày từ closed_at; token giữ tới terminal/legal hold, email chỉ thả khi hết cách ly và xóa đã terminal.', phone(B(
+ hdr(47), TT('Đóng và xóa tài khoản'),
+ lst(R('Chỉ máy chính + reauth gắn thao tác/đích; đóng ngay','Thiết bị phụ/OTP-only không đóng được. Đóng ngay khi xác nhận, không mở lại: thu hồi phiên/thiết bị/push, chặn truy cập space. Két cục bộ máy chính + sao lưu chọn giữ còn nguyên — đóng không tự xóa chúng.','lock'),
+     R('Xóa nền ≤30 ngày từ lúc đóng, không gia hạn','Chỉ báo “đã xóa” khi provider xác nhận từng mục (terminal); thất bại: nêu phần chưa xóa + cách bạn tự xóa. Quá 30 ngày chưa terminal: leo thang, không hủy token/thả email chỉ vì chạm mốc.','trash'),
+     R('Token mã hóa chỉ-xóa, allowlist token-broker','Không phải scope provider; broker chỉ xóa đúng đối tượng đã đăng ký. Giữ token tới terminal; legal hold: token + email sang giữ pháp lý, không thả/hủy theo mốc thường.','key'),
+     R('Email cách ly 30 ngày; mời/thông báo chờ hủy theo account ID','Chỉ thả email khi đồng thời hết cách ly + xóa terminal + không legal hold. Đăng ký lại cùng email = tài khoản/account ID mới: không nhận/chấp nhận mời/thông báo cũ, không nối dữ liệu cũ.','mail'),
+     style='margin-top:10px'),
+ '<div class="spacer"></div><div class="btns">', btn('Xác thực lại và đóng tài khoản','danger',1,'trash',style='height:46px'), btn('Hủy','plain',37,style='height:46px'), '</div>')))
+
+add('Chuyển chủ, tài khoản và sao lưu','Đổi email','O (FR-02b): chọn đường trước — còn email cũ hiệu lực ngay, không qua chờ 72 giờ; mất email cũ mới sang màn chờ.', phone(B(
+ hdr(37), TT('Đổi email — chọn đường','Email mới: e•••@example.com'),
+ lst(R('Đường A · Còn email cũ: chỉ máy chính + reauth + OTP hai phía','OTP email cũ và email mới, hết hạn sau 10 phút; hiệu lực ngay khi hoàn tất, không sang màn chờ 72 giờ. Thiết bị phụ không đi đường này.','mail'),
+     R('Đường B · Mất email cũ: thiết bị tin cậy + mật khẩu két + OTP email mới','Sinh trắc học một mình không đủ, không thay mật khẩu két. OTP hết hạn sau 10 phút; chờ 72 giờ mới hiệu lực.','shield'),
+     R('Đường B · Mất email cũ: khóa khôi phục + OTP email mới','Khóa khôi phục không gửi lên máy chủ; máy chủ chỉ xác minh bằng vật liệu công khai sinh từ khóa (cơ chế chốt G2), không nhận khóa. Chờ 72 giờ mới hiệu lực.','key'),
+     R('Không thiết bị tin cậy lẫn khóa khôi phục','Không đổi được email; không có hỗ trợ đổi thủ công.','alert'),
+     style='margin-top:14px'),
+ '<div class="spacer"></div><div class="btns">', btn('Đường A: OTP hai phía (demo — hiệu lực ngay)','alt',None,style='font-size:13.5px'), btn('Đường B: mất email cũ, bắt đầu chờ 72 giờ','primary',50,style='font-size:13.5px'), '</div>')))
+
+add('Chuyển chủ, tài khoản và sao lưu','Chờ đổi email 72 giờ','O (FR-02b): chỉ đường mất email cũ mới tới đây; thiết bị tin cậy khác + reauth phòng thủ được, OTP đơn thuần không đủ.', phone(B(
+ hdr(37), TT('Đang chờ đổi email','Đã báo email cũ/mới + thiết bị. Email không hạn chót; hạn chỉ trong app thiết bị tin cậy.'),
+ '<div class="card" style="margin-top:10px;text-align:center;padding:10px"><div class="t-sm dim">Còn lại</div><div class="countdown mono" style="margin-top:2px;font-size:30px">71:12:40</div><div class="t-sm dim">theo giờ máy chủ</div></div>',
+ lst(R('Tạm chặn trong lúc chờ','Thêm thiết bị · xuất két · xóa tài khoản · chuyển chủ/két · đổi cloud · tắt/đổi đích sao lưu · mời/xác nhận thành viên · passkey · mật khẩu két/khóa khôi phục · xóa space/tệp · đổi cấu hình space · đổi OAuth scope · đổi email nữa.','lock'),
+     R('Vẫn dùng được + phòng thủ','Xem nội dung; tạo space chưa thành viên + upload chỉ máy chính, không mời ai. Phòng thủ (thiết bị tin cậy khác + reauth): hủy yêu cầu/khóa tài khoản/thu hồi phiên/thiết bị/thành viên — không bị chặn bởi chờ. OTP/email cũ đơn thuần không đủ.','shield'),
+     R('Giới hạn + khi xong','Tối đa 3 lần/30 ngày, tính cả hủy/hết hạn/hoàn tất; cooldown 24 giờ sau hủy. Xong: thu hồi phiên email cũ; giữ passkey/thiết bị/khóa/gói theo account ID.','clock'),
+     style='margin-top:10px'),
+ '<div class="row" style="gap:6px;margin-top:8px">', btn('Hủy yêu cầu (demo)','alt',None,style='flex:1;height:40px;font-size:12px'), btn('Khóa tài khoản (demo)','alt',None,style='flex:1;height:40px;font-size:12px'), btn('Thu hồi phiên/thiết bị/thành viên (demo)','danger',None,style='flex:1.4;height:40px;font-size:12px'), '</div>',
+ '<div class="spacer"></div><div class="btns">', btn('Về Cài đặt','plain',37,style='height:46px'), '</div>')))
+
+add('Chuyển chủ, tài khoản và sao lưu','Thông báo','Q (§11): chỉ thiết bị tin cậy xem được, phiên OTP-only bị chặn; email không ghi hạn chót, hạn chỉ trong app thiết bị tin cậy.', phone(B(
+ hdr(37), TT('Thông báo','Nhật ký nằm trong từng space. Chỉ thiết bị tin cậy xem được — OTP-only bị chặn.'),
+ lst(R('Chuyển chủ chờ sau đóng tài khoản','Email + push bảo mật tới thiết bị tin cậy; email không hạn chót, hạn chỉ trong app.','swap',go=46),
+     R('Đổi email đang chờ 72 giờ','Email + push bảo mật tới thiết bị tin cậy; email không hạn chót, hạn chỉ trong app.','mail',go=50),
+     R('Sao lưu thất bại','Push máy chính; email khi 3 lần liên tục hoặc >7 ngày chưa sao lưu được.','cloud',go=53),
+     R('Nội dung mới trong space','Push, tắt theo từng space; không email, không báo lượt xem.','bell'),
+     R('Email bảo mật cốt lõi: không tắt được','Payload chỉ loại sự kiện + ID nội bộ; không ảnh/tên tệp/tên space/tên thành viên.','shield'),
+     R('Cựu thành viên: mặc định không nhận','Chỉ gửi khi khớp dòng bảng quy tắc đóng + ID một lần. Minh họa chưa có dòng khớp → không gửi.','users'),
+     style='margin-top:10px'),
+ note('Residual G1: ops phê duyệt gửi cựu thành viên interim fail-closed — chưa đủ điều kiện/tách người phê duyệt: không gửi; chốt ở G1.','g','alert','margin-top:8px;font-size:11.5px;line-height:1.42;padding:10px 12px'),
+ '<div class="spacer"></div><div class="btns">', btn('Về Cài đặt','alt',37,style='height:46px'), '</div>')))
+
+add('Chuyển chủ, tài khoản và sao lưu','Thiết bị phụ','R (FR-02a): dock phụ chỉ Space/Thông báo/Thiết bị — không tab Két, không tab quản trị; chỉ xem space theo quyền.', phone(B(
+ hdr(14), TT('Thiết bị phụ','Pixel 9 · tin cậy, không phải máy chính · dock dưới không tab Két/quản trị'),
+ lst(R('Được làm','Đăng nhập, xem space theo quyền, nhận thông báo. Phòng thủ: thu hồi thiết bị đích cụ thể, reauth gắn thao tác + đích, một lần (gồm báo mất máy chính) — không mở két/nâng quyền.','check'),
+     R('Không thấy két, không quản trị','Không thêm nội dung (chỉ máy chính), tạo space, xác nhận/thu hồi thành viên, phê duyệt thêm thiết bị. Nút xem space không mở két.','lock'),
+     R('Trần 10 thiết bị; thêm ≤3 lần/24 giờ trượt','Kể cả khôi phục; lần 2 cảnh báo email + push máy chính, lần 4 chặn. Yêu cầu chờ 15 phút, một lần, đối chiếu fingerprint/nền tảng; lệch: hủy. OTP/passkey không cấp khóa két.','phone'),
+     R('Khi thiết bị/thành viên bị thu hồi','Chặn vé/lease mới ngay; vé cũ ≤90 giây, phiên khóa trong 5 phút, byte hậu-thu-hồi ≤256 MiB/thiết bị/space. Đã xem/lưu trước: không thu hồi được. Locked: vé cũ 0 byte mới.','usermin'),
+     style='margin-top:10px'),
+ '<div class="spacer"></div><div class="row" style="gap:8px;margin-bottom:6px">', btn('Xem space trên thiết bị này','primary',14,style='flex:1.2;height:46px;font-size:13px'), btn('Thu hồi thiết bị đích (demo: reauth)','alt',None,style='flex:1;height:46px;font-size:13px'), '</div>', style='padding-bottom:104px')).replace(home(), dock_aux('Thiết bị')+home()))
+
+add('Chuyển chủ, tài khoản và sao lưu','Sao lưu két','S (FR-13): danh sách bản theo miền lỗi + pin + xác minh gần nhất; máy chính hiện tại chỉ kiểm tra thử, khôi phục thật trên máy chính mới.', phone(B(
+ hdr(37), '<div class="t-lg" style="margin-top:4px">Sao lưu két</div><div class="t-sm dim" style="margin-top:3px">Sàn 2 bản đã xác minh · cấu hình 2–5 + 1 đang ghi · không tính quota 5 GiB</div>',
+ lst(R('Bản 1 · Google Drive — miền lỗi A','Hoàn chỉnh, xác minh 12/12 22:10 · đang ghim, pin tối đa 30 ngày tuyệt đối, không gia hạn/reset; purge thắng pin.','cloud'),
+     R('Bản 2 · OneDrive — miền lỗi B','Hoàn chỉnh, xác minh gần nhất 11/12 21:40 · không ghim. Cùng một cloud = cùng miền lỗi: app cảnh báo, không tuyên bố chịu mất provider. Không xóa bản cuối trước khi bản mới xác minh xong.','cloud'),
+     R('Khôi phục: máy này chỉ kiểm tra thử, không ghi đè','Máy chính hiện tại chỉ kiểm tra thử/đối chiếu, không ghi đè két đang dùng. Khôi phục thật chỉ trên máy chính mới, bằng mật khẩu két HOẶC khóa khôi phục (hai lựa chọn riêng); OTP/email không đủ. Cần cả dữ liệu sao lưu và khóa cất độc lập.','key'),
+     R('Đổi đích là luồng riêng trong màn này (demo: đích mới 1/2 bản)','Reauth máy chính gắn thao tác + đích mới, thông báo email + push thiết bị tin cậy. Đích cũ giữ tới khi đích mới có ≥1 bản hoàn chỉnh; xong khi đạt sàn 2 theo miền lỗi. Tắt sao lưu: reauth + thông báo. Kiểm tra hằng ngày khi Wi‑Fi + sạc, không hứa đúng giờ.','swap'),
+     style='margin-top:10px'),
+ '<div class="row" style="margin-top:8px">'+f'<span class="chip n"{G(35)}>Máy chính mới: khôi phục thật →</span></div>',
+ '<div class="spacer"></div><div class="row" style="gap:8px;margin-bottom:6px">', btn('Kiểm tra thử trên máy này (demo, không ghi đè)','primary',None,style='flex:1.2;height:46px;font-size:12.5px'), btn('Đổi đích sao lưu (demo trong màn này)','alt',None,style='flex:1;height:46px;font-size:12.5px'), '</div>')))
+
+add('Chuyển chủ, tài khoản và sao lưu','Kiểm tra lại khóa khôi phục','Reauth/mở két máy chính trước khi nhập; đối chiếu 8 nhóm trên máy; residual giới hạn số lần thử chưa chốt ghi ngay trên màn.', phone(B(
+ hdr(37), TT('Kiểm tra khóa khôi phục','Reauth/mở két máy chính trước khi nhập (demo: đã mở); phụ/OTP-only không vào.'),
+ '<div class="field focus" style="margin-top:8px;height:50px">'+ic('key','s')+'<span class="mono" style="font-size:13px;letter-spacing:.14em;line-height:1.45">•••• •••• •••• ••••<br>•••• •••• •••• ••••</span><span class="t-sm dim">8 nhóm như lúc tạo</span></div>',
+ lst(R('Đối chiếu ngay trên máy','Theo thiết kế không gửi khóa lên máy chủ/không lưu lại. Tránh clipboard/chụp màn hình; OS/thiết bị bị can thiệp vẫn chụp/ghi ngoài kiểm soát app.','shield'),
+     R('Demo khớp / không khớp','Khớp: chỉ lúc kiểm tra, không bảo đảm khôi phục về sau (phụ thuộc sao lưu + giữ khóa). Không khớp: kiểm tra bản ghi, không tự xoay; mất thật chưa nghi lộ: xoay khóa máy chính (mật khẩu két + reauth), đủ sàn sao lưu mới đã xác minh mới purge cũ — bọc lại chỉ ca này.','check'),
+     R('Nghi khóa đã lộ: khác hẳn','Xoay epoch/DEK + mã hóa lại nội dung liên quan, hoặc Locked tới purge xác minh xong; không chỉ bọc lại. Thu hồi phiên/thiết bị liên quan trước phân phối khóa mới.','alert'),
+     style='margin-top:8px'),
+ note('Residual: giới hạn thử/cooldown chưa chốt; không bịa số, chưa khẳng định chống dò khóa.','g','alert','margin-top:8px;font-size:11.5px;line-height:1.42;padding:10px 12px'),
+ '<div class="spacer"></div><div class="btns">', btn('Kiểm tra trên máy (demo khớp/không khớp)','primary',None,'key',style='height:44px;font-size:13px'), btn('Về Cài đặt','plain',37,style='height:44px'), '</div>')))
+
+assert len(S)==54, len(S)
 
 # ---------- outputs ----------
 HEAD = f'<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{t}}</title><style>{CSS}{{extra}}</style></head><body>{defs}'
@@ -596,7 +711,7 @@ GCSS = '''.page{max-width:1640px;margin:0 auto;padding:56px 32px 120px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:48px 32px}
 figure{display:flex;flex-direction:column;align-items:center;gap:16px}figcaption{max-width:340px;text-align:center}
 figcaption b{display:block;font-size:15px;font-weight:650}figcaption b em{font-style:normal;color:var(--jade);margin-right:6px}figcaption span{display:block;margin-top:4px;font-size:12px;color:var(--tx3);line-height:1.5}'''
-g=[f'<div class="page"><header><h1>DuetVault — mockup v2</h1><p>Phong cách tối sang trọng. 44 màn hình theo spec v1.20, chia 8 luồng. Tên DuetVault chưa tra cứu thương hiệu chính thức; mockup nội bộ, dữ liệu giả. Ảnh là hình giữ chỗ. Xanh ngọc cho hành động và trạng thái an toàn, vàng cho cảnh báo, đỏ chỉ cho sự cố bảo mật. Bản bấm được: prototype.html.</p></header>']
+g=[f'<div class="page"><header><h1>DuetVault — mockup v2</h1><p>Phong cách tối sang trọng. 54 màn hình theo spec v1.20, chia 9 luồng. Tên DuetVault chưa tra cứu thương hiệu chính thức; mockup nội bộ, dữ liệu giả. Ảnh là hình giữ chỗ. Xanh ngọc cho hành động và trạng thái an toàn, vàng cho cảnh báo, đỏ chỉ cho sự cố bảo mật. Bản bấm được: prototype.html.</p></header>']
 cur=None
 for n,sec,t,d,h in S:
     if sec!=cur:
@@ -626,7 +741,7 @@ for n,sec,t,d,h in S:
     nav.append(f'<button class="nav" data-jump="{n}"><span class="mono">{n:02d}</span>{t}</button>')
 views=''.join(f'<div class="view" id="v{n}" hidden>{h}</div>' for n,sec,t,d,h in S)
 caps=json.dumps([{"t":f"{n:02d} · {t}","d":d,"s":sec} for n,sec,t,d,h in S],ensure_ascii=False)
-P=f'''<div class="proto"><aside class="side"><h1>DuetVault — prototype bấm được</h1><p>Mockup nội bộ, dữ liệu giả. Tên DuetVault chưa tra cứu thương hiệu chính thức. Bấm vùng có viền nét đứt để đi theo luồng, hoặc chọn màn trong danh sách.</p>{''.join(nav)}</aside>
+P=f'''<div class="proto"><aside class="side"><h1>DuetVault — prototype bấm được</h1><p>54 màn, 9 luồng. Mockup nội bộ, dữ liệu giả. Tên DuetVault chưa tra cứu thương hiệu chính thức. Bấm vùng có viền nét đứt để đi theo luồng, hoặc chọn màn trong danh sách.</p>{''.join(nav)}</aside>
 <div class="phone">{views}</div>
 <aside class="info"><h2 id="ttl"></h2><p class="t-sm dim" id="sec" style="margin-top:6px"></p><p id="dsc"></p><div class="ctrls"><button id="backBtn">← Quay lại màn trước</button><button id="restart">Bắt đầu lại</button><label><input type="checkbox" id="hint" checked> Hiện vùng bấm được</label></div><div class="crumb" id="crumb"></div></aside></div>
 <script>
@@ -646,5 +761,5 @@ open(os.path.join(OUT,'prototype.html'),'w',encoding='utf-8').write(HEAD.replace
 
 # link check
 gos=set(int(x) for x in re.findall(r'data-go="(\d+)"',''.join(h for *_,h in S)))
-targets=sorted(gos); missing=[n for n in range(1,45) if n not in gos]
-print('screens',len(S),'targets ok' if max(gos)<=44 else 'BAD', 'unreachable:',missing)
+targets=sorted(gos); missing=[n for n in range(1,55) if n not in gos]
+print('screens',len(S),'targets ok' if max(gos)<=54 else 'BAD', 'unreachable:',missing)
