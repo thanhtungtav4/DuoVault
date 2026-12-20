@@ -1,7 +1,7 @@
 # backend/db — PostgreSQL schema (nháp)
 
 Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
-này chứa bốn slice đầu của schema PostgreSQL 17 cho DuetVault.
+này chứa năm slice đầu của schema PostgreSQL 17 cho DuetVault.
 Chưa có DB thật nào chạy các file này, và chúng không phải bằng
 chứng cho bất kỳ gate nào (không tick G0/G1).
 
@@ -64,10 +64,29 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   kind đóng + index partial actor/chủ thể thiết bị). Không
   cột secret/plaintext/token/email/name/filename/push/public/
   attestation/assertion/digest/password/PII/IP/byte/path.
+- `migrations/0005_space_audit_log.sql` — slice sổ nhật ký
+  space, áp dụng chỉ sau 0001, không ALTER nào: hai bảng
+  `space_audit_logs` (đầu sổ một hàng mỗi space, pha
+  open/deleted, chính sách bất biến trần mục 50000 không
+  default, retention hằng cố định 7776000 giây không là cột,
+  genesis INSERT trực tiếp trạng thái sau append
+  `generation = 2` entry sequence 1 `space_created` actor chủ
+  space, trục thao tác cuối trải phẳng append/purge/close,
+  không `updated_at`, không cột fence)
+  và `space_audit_log_entries` (mục bất biến, 43 kind mục của
+  union 44 kind — `space_deleted` chỉ ở fingerprint đóng,
+  không hàng mục — theo ma trận nguồn/actor/item/trục phụ của
+  domain, `space_created` iff sequence 1, FK actor tài khoản,
+  item chưa FK, unique (`space_id`, `source_operation_id`,
+  `kind`) cho ba cặp audit dùng chung một UUID nguồn + index
+  partial actor/item). Không cột
+  secret/plaintext/token/email/name/filename/push/public/
+  attestation/assertion/digest/password/PII/IP/byte/path.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory/hash đóng
-  băng; slice 0004 có inventory/hash/marker/fixture riêng.
+  băng; slice 0004 và 0005 có inventory/hash/marker/fixture
+  riêng.
 - Thiết kế và giao thức CAS/giao dịch/thứ tự khóa:
   `docs/design-notes/postgres-schema-foundation.md` (slice 0001)
   `docs/design-notes/postgres-schema-device-registry.md`
@@ -81,7 +100,14 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   (slice 0004, guard AA-B1..AA-B6, đầu sổ nhật ký ở lớp khóa
   4b sau sổ chỉ thị lớp 4 và trước aggregate nguồn lớp 5, bảng
   truy vết 34 kind, nghĩa vụ tầng gọi mint khẳng định/khử
-  trùng vĩnh viễn A-B-A/quyền xem/lịch purge/rate-limit).
+  trùng vĩnh viễn A-B-A/quyền xem/lịch purge/rate-limit)
+  và `docs/design-notes/postgres-schema-space-audit-log.md`
+  (slice 0005, guard SA-B1..SA-B6, đầu sổ nhật ký space ở lớp
+  khóa 4c sau nhật ký tài khoản lớp 4b và trước aggregate
+  nguồn lớp 5, bảng truy vết 44 kind, ba cặp audit dùng chung
+  UUID nguồn, nghĩa vụ tầng gọi mint khẳng định/khử trùng
+  vĩnh viễn A-B-A/cổng pha vòng đời cho purge/quyền xem/lịch
+  purge/rate-limit).
 
 ## Chạy kiểm tra tĩnh
 
@@ -89,7 +115,7 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra của cả bốn file đạt. Checker khẳng
+Mã thoát 0 khi mọi kiểm tra của cả năm file đạt. Checker khẳng
 định, trong số khác: header nháp/chưa áp dụng/chưa
 parser-verified; mọi statement/segment phân loại được bất kể
 indent/xuống dòng/quoted identifier và inventory chính xác
@@ -98,7 +124,8 @@ bảng/cột (kiểu + nullability)/constraint/index/function/trigger
 hoá đóng băng** từng table/constraint/function/index/trigger/
 alter và toàn file (reformat qua, sửa ngữ nghĩa fail); marker
 guard S-B1..S-B6 của 0001, D-B1..D-B6 của 0002,
-DD-B1..DD-B6 của 0003 và AA-B1..AA-B6 của 0004 cùng mọi trần
+DD-B1..DD-B6 của 0003, AA-B1..AA-B6 của 0004 và
+SA-B1..SA-B6 của 0005 cùng mọi trần
 số với số lần xuất hiện chính xác (genesis, `generation` +1 và
 trần 1000000000, ma trận chuyển đóng, mốc sự kiện trong cửa sổ
 đồng hồ DB [−300 giây, +60 giây] chống backdate, cấm DELETE;
@@ -158,14 +185,40 @@ generation khả thi `last+1..last+1+purged`/fingerprint purge
 khả thi theo retention và cố ý không trần theo pha (trần chỉ
 tức thời tại append, để sổ tạm vượt trần sau thu hẹp chính
 sách vẫn purge dần được), cửa sổ đồng hồ đúng 3 điểm tạo đầu
-sổ/occurred append/now purge, không `updated_at`); whitelist
-đúng hai ALTER FK composite của 0002 và không ALTER nào trong
-0001/0003/0004 (ALTER khác bị từ chối ở cả bốn file); cấm EXECUTE động/early RETURN/`OR TRUE` và vắng
+sổ/occurred append/now purge, không `updated_at`; riêng
+0005: genesis sau-append `generation = 2` bằng mốc tạo space
++ actor chủ space dưới `FOR SHARE` + entry sequence 1 khớp
+exact, CAS + delta sequence/purged/pha exact theo kind
+(append/purge chỉ từ open, close open→deleted xóa toàn bộ
+mục cùng giao dịch, không thao tác nào rời tombstone),
+bundle thao tác trước hoàn chỉnh, ba cặp audit dùng chung
+UUID nguồn đúng thứ tự/sequence liên tiếp/cùng mốc/cùng
+nguồn (cặp ngược/mục thứ ba/nửa cặp sau thao tác chen giữa
+bị chặn), trần tức thời hai điểm với close miễn trần, INSERT
+mục khớp mọi trục fingerprint, mục bất biến và DELETE chỉ
+tiền tố hết retention 7776000 cố định dưới purge hoặc toàn
+bộ dưới close, ma trận CHECK 44/43 kind/nguồn/actor/item/
+trục phụ iff-kind (bits 1..63, deadline đúng occurred+86400
+chỉ ở item_deletion_requested, system không mang tài khoản,
+side authorization-lost null-safe `IS NOT DISTINCT FROM` ở cả
+đầu sổ lẫn mục nên cause NULL không cho side sót lọt qua CHECK
+NULL, close bắt `IS NOT NULL` tường minh ở source/entry kind)
+với `space_created` iff sequence 1 và `space_deleted` không
+hàng mục, validator deferred phương trình đếm/liên tục/trần
+commit/generation khả thi
+`1+last+(purged>0)..1+last+purged`/cặp audit/fingerprint
+purge khả thi theo hằng retention, cửa sổ đồng hồ đúng 4
+điểm tạo đầu sổ/occurred append/now purge/mốc đóng, giây
+nguyên mọi mốc, không `updated_at`/cột retention/cột fence);
+whitelist đúng hai ALTER FK composite của 0002 và không ALTER
+nào trong 0001/0003/0004/0005 (ALTER khác bị từ chối ở cả
+năm file); cấm EXECUTE động/early RETURN/`OR TRUE` và vắng
 DISABLE/RULE/GRANT/DROP/TRUNCATE/CASCADE/`ON CONFLICT`/
 `gen_random_uuid`/cột password/token (0002 cấm thêm
 email/name/digest/wipe/attestation/assertion/vai/model/nền
 tảng/push/public; 0003 cấm thêm
 name/push/public/attestation/assertion/digest/wipe; 0004 cấm
+thêm name/push/public/attestation/assertion/digest; 0005 cấm
 thêm name/push/public/attestation/assertion/digest) trong
 code. Mutation fixtures tự kiểm checker từ
 chối biến thể yếu đi (trần ×10, đổi loại PK/UNIQUE/FK giữ tên,
@@ -204,7 +257,19 @@ xóa chưa hết retention, nới equality count purge, UPDATE mục,
 DELETE đầu sổ, sửa chính sách, generation +2, nới
 first=purged+1/bundle trước, bỏ kiểm tồn tại chủ thể thiết
 bị, validator immediate, nới backdating, cột email/token,
-ALTER, quoted lẫn hoa/thường) và chấp nhận từ cấm
+ALTER, quoted lẫn hoa/thường; riêng 0005: trần mục
+50000→500000, hằng retention 7776000 yếu đi, genesis
+generation 1, space_created ngoài sequence 1, hàng mục
+space_deleted, cặp audit ngược/mục thứ ba cùng UUID, unique
+bỏ kind, purge mục chưa hết hạn, close không xóa hết mục,
+append sau deleted, bits 0/64, trục phụ sót/thiếu, side
+authorization-lost sót khi cause NULL ở đầu sổ/mục (fixture
+riêng, gỡ `IS NOT DISTINCT FROM`), close thiếu `IS NOT NULL`
+source/entry kind (fixture riêng từng trục), system mang tài
+khoản, item trên kind vòng đời, deadline lệch
+86400, sửa chính sách, generation +2, validator immediate,
+nới backdating, cột email/token, ALTER, quoted lẫn
+hoa/thường) và chấp nhận từ cấm
 chỉ trong comment cùng reformat thuần túy.
 
 ## Chưa làm (cố ý)
@@ -238,6 +303,12 @@ chỉ trong comment cùng reformat thuần túy.
   A-B-A + mint khẳng định + rate-limit thuộc tầng gọi, chi phí
   validator và tranh chấp khóa lớp 4b chưa đo — xem residual
   design note 0004.
+- Sổ nhật ký space 0005: hành vi khi sổ đầy, nhịp job purge,
+  quyền xem, bằng chứng xóa nguồn sau `Deleted` chờ
+  Smith/pháp lý; item chưa FK, khử trùng vĩnh viễn A-B-A +
+  mint khẳng định + cổng pha vòng đời cho purge + rate-limit
+  thuộc tầng gọi, chi phí validator và tranh chấp khóa lớp 4c
+  chưa đo — xem residual design note 0005.
 - Sổ chỉ thị 0003: retention terminal chưa chốt giá trị/trần,
   chi phí validator deferred và tranh chấp khóa/FK chưa đo, FK
   thiết bị/space chặt hơn domain, backdate trong cửa sổ 300
@@ -249,7 +320,7 @@ chỉ trong comment cùng reformat thuần túy.
   cập) — xem bảng ánh xạ trong các design note.
 - Thuật toán digest và vật liệu mật mã — chờ G2. Digest trong
   schema là `bytea` mờ, tên cột không gợi thuật toán; slice
-  0002, 0003 và 0004 không có cột digest nào.
+  0002, 0003, 0004 và 0005 không có cột digest nào.
 
 Không áp dụng các file migration này vào bất kỳ môi trường nào
 có dữ liệu thật. Khi G1 có DB thật, việc áp dụng đầu tiên phải

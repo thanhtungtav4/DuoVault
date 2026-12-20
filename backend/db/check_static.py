@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Static checks for the draft migrations 0001, 0002, 0003
-and 0004.
+"""Static checks for the draft migrations 0001, 0002, 0003,
+0004 and 0005.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -15,8 +15,10 @@ owner_approval_consumptions to account_devices); slice 0003
 (device-directive ledger) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing; slice 0004
 (account audit log) likewise carries its own inventories,
+hashes, markers and fixtures and alters nothing; slice 0005
+(space audit log) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing -- every other
-ALTER is rejected in all four files.
+ALTER is rejected in all five files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -70,6 +72,7 @@ MIGRATION = MIGRATIONS_DIR / "0001_foundation.sql"
 MIGRATION_0002 = MIGRATIONS_DIR / "0002_device_registry.sql"
 MIGRATION_0003 = MIGRATIONS_DIR / "0003_device_directive.sql"
 MIGRATION_0004 = MIGRATIONS_DIR / "0004_account_audit_log.sql"
+MIGRATION_0005 = MIGRATIONS_DIR / "0005_space_audit_log.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -3475,6 +3478,641 @@ def mutation_fixtures_0004(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Slice 0005 (space audit log). Same machinery as the earlier
+# slices, its own frozen inventories and hashes, and no ALTER
+# at all: the slice only adds its two tables, indexes, guard
+# functions and triggers on top of slice 0001.
+# ---------------------------------------------------------------------
+EXPECTED_COLUMNS_0005 = {'space_audit_log_entries': [('space_id', 'uuid', True),
+                             ('sequence', 'bigint', True),
+                             ('source_kind', 'text', True),
+                             ('source_operation_id', 'uuid', True),
+                             ('kind', 'text', True),
+                             ('changed_fields_bits', 'bigint', False),
+                             ('migration_mode', 'text', False),
+                             ('failure_cause', 'text', False),
+                             ('authorization_lost_side', 'text', False),
+                             ('aborter', 'text', False),
+                             ('cleanup_kind', 'text', False),
+                             ('actor_kind', 'text', True),
+                             ('actor_account_id', 'uuid', False),
+                             ('item_id', 'uuid', False),
+                             ('recovery_deadline', 'timestamptz', False),
+                             ('occurred_at', 'timestamptz', True)],
+ 'space_audit_logs': [('space_id', 'uuid', True),
+                      ('phase', 'text', True),
+                      ('max_tracked_entries', 'bigint', True),
+                      ('generation', 'bigint', True),
+                      ('first_sequence', 'bigint', True),
+                      ('last_sequence', 'bigint', True),
+                      ('purged_count', 'bigint', True),
+                      ('created_at', 'timestamptz', True),
+                      ('last_occurred_at', 'timestamptz', True),
+                      ('last_operation_kind', 'text', True),
+                      ('last_operation_id', 'uuid', True),
+                      ('last_operation_recorded_at', 'timestamptz', True),
+                      ('last_operation_source_kind', 'text', False),
+                      ('last_operation_entry_kind', 'text', False),
+                      ('last_operation_changed_fields_bits', 'bigint', False),
+                      ('last_operation_migration_mode', 'text', False),
+                      ('last_operation_failure_cause', 'text', False),
+                      ('last_operation_authorization_lost_side',
+                       'text',
+                       False),
+                      ('last_operation_aborter', 'text', False),
+                      ('last_operation_cleanup_kind', 'text', False),
+                      ('last_operation_actor_kind', 'text', False),
+                      ('last_operation_actor_account_id', 'uuid', False),
+                      ('last_operation_item_id', 'uuid', False),
+                      ('last_operation_recovery_deadline',
+                       'timestamptz',
+                       False),
+                      ('last_operation_sequence', 'bigint', False),
+                      ('last_operation_purged_count', 'bigint', False),
+                      ('last_operation_through_sequence', 'bigint', False),
+                      ('last_operation_entry_count', 'bigint', False)]}
+EXPECTED_CONSTRAINTS_0005 = {'space_audit_log_entries': ['pk_space_audit_log_entries',
+                             'uq_space_audit_log_entries_source_operation',
+                             'fk_space_audit_log_entries_log',
+                             'fk_space_audit_log_entries_actor_account',
+                             'ck_space_audit_log_entries_ids_not_nil',
+                             'ck_space_audit_log_entries_sequence',
+                             'ck_space_audit_log_entries_source_kind',
+                             'ck_space_audit_log_entries_kind',
+                             'ck_space_audit_log_entries_changed_fields',
+                             'ck_space_audit_log_entries_migration_mode',
+                             'ck_space_audit_log_entries_failure_cause',
+                             'ck_space_audit_log_entries_auth_lost_side',
+                             'ck_space_audit_log_entries_aborter',
+                             'ck_space_audit_log_entries_cleanup_kind',
+                             'ck_space_audit_log_entries_actor_kind',
+                             'ck_space_audit_log_entries_whole_seconds',
+                             'ck_space_audit_log_entries_sub_axes',
+                             'ck_space_audit_log_entries_ids_distinct',
+                             'ck_space_audit_log_entries_genesis_sequence',
+                             'ck_space_audit_log_entries_axes_matrix'],
+ 'space_audit_logs': ['pk_space_audit_logs',
+                      'fk_space_audit_logs_space',
+                      'fk_space_audit_logs_actor_account',
+                      'ck_space_audit_logs_ids_not_nil',
+                      'ck_space_audit_logs_phase',
+                      'ck_space_audit_logs_policy',
+                      'ck_space_audit_logs_generation',
+                      'ck_space_audit_logs_sequences',
+                      'ck_space_audit_logs_last_occurred',
+                      'ck_space_audit_logs_whole_seconds',
+                      'ck_space_audit_logs_phase_emptiness',
+                      'ck_space_audit_logs_operation_kind',
+                      'ck_space_audit_logs_operation_ids_distinct',
+                      'ck_space_audit_logs_operation_source_kind',
+                      'ck_space_audit_logs_operation_entry_kind',
+                      'ck_space_audit_logs_operation_changed_fields',
+                      'ck_space_audit_logs_operation_migration_mode',
+                      'ck_space_audit_logs_operation_failure_cause',
+                      'ck_space_audit_logs_operation_auth_lost_side',
+                      'ck_space_audit_logs_operation_aborter',
+                      'ck_space_audit_logs_operation_cleanup_kind',
+                      'ck_space_audit_logs_operation_actor_kind',
+                      'ck_space_audit_logs_operation_sub_axes',
+                      'ck_space_audit_logs_operation_matrix']}
+EXPECTED_TABLES_0005 = set(EXPECTED_COLUMNS_0005)
+EXPECTED_INDEXES_0005 = {'ix_space_audit_log_entries_item', 'ix_space_audit_log_entries_actor_account'}
+EXPECTED_FUNCTIONS_0005 = ['guard_space_audit_logs',
+ 'guard_space_audit_log_entries',
+ 'validate_space_audit_log']
+EXPECTED_TRIGGERS_0005 = {'trg_space_audit_log_entries_guard': (False,
+                                       'BEFORE INSERT OR UPDATE OR DELETE',
+                                       'space_audit_log_entries',
+                                       False,
+                                       'guard_space_audit_log_entries'),
+ 'trg_space_audit_log_entries_valid': (True,
+                                       'AFTER INSERT OR UPDATE OR DELETE',
+                                       'space_audit_log_entries',
+                                       True,
+                                       'validate_space_audit_log'),
+ 'trg_space_audit_logs_guard': (False,
+                                'BEFORE INSERT OR UPDATE OR DELETE',
+                                'space_audit_logs',
+                                False,
+                                'guard_space_audit_logs'),
+ 'trg_space_audit_logs_valid': (True,
+                                'AFTER INSERT OR UPDATE',
+                                'space_audit_logs',
+                                True,
+                                'validate_space_audit_log')}
+EXPECTED_HASHES_0005 = {'constraint:space_audit_log_entries.ck_space_audit_log_entries_aborter': '2ab6f88ec64d36cd',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_actor_kind': 'd4346611896d7a5d',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_auth_lost_side': '5b01260777c68d3f',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_axes_matrix': '91d11085be4be034',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_changed_fields': '5864679923cbfd34',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_cleanup_kind': '7329d69a8ab68282',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_failure_cause': 'a3dd95a4eceea4c6',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_genesis_sequence': 'c930c3f51021d65a',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_ids_distinct': '4be686a31c0b6248',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_ids_not_nil': '800b425a9bc88f06',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_kind': '43e6a80fea6fb694',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_migration_mode': 'c450785e95070345',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_sequence': 'f4eaee031e5f9a76',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_source_kind': 'a714e3419949c8ac',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_sub_axes': '0c510cbbd0f455c3',
+ 'constraint:space_audit_log_entries.ck_space_audit_log_entries_whole_seconds': 'e479ab2bccac97f6',
+ 'constraint:space_audit_log_entries.fk_space_audit_log_entries_actor_account': 'f45f337ba891fe71',
+ 'constraint:space_audit_log_entries.fk_space_audit_log_entries_log': '0616b180c25860eb',
+ 'constraint:space_audit_log_entries.pk_space_audit_log_entries': '6150b976437f3823',
+ 'constraint:space_audit_log_entries.uq_space_audit_log_entries_source_operation': '7c771ca400775476',
+ 'constraint:space_audit_logs.ck_space_audit_logs_generation': 'cd0b8e7b50910b45',
+ 'constraint:space_audit_logs.ck_space_audit_logs_ids_not_nil': '085d3583f480c550',
+ 'constraint:space_audit_logs.ck_space_audit_logs_last_occurred': 'bf7f234de095d897',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_aborter': '2a92b30de62ca7fa',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_actor_kind': 'cd7e9b1c5ed96c46',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_auth_lost_side': 'dfd7bea6470712a2',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_changed_fields': '1e8f76ec40b2d6e2',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_cleanup_kind': '4b590e817fb7e71c',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_entry_kind': '5d4a2aac373a4e25',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_failure_cause': '9fc5b413e212a687',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_ids_distinct': '7301fdb1cd54bd79',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_kind': '55dfd740e4a5009e',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_matrix': 'd596099c1599548e',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_migration_mode': '8b2bd7827c616ca8',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_source_kind': 'e22b44668a36762f',
+ 'constraint:space_audit_logs.ck_space_audit_logs_operation_sub_axes': 'd6d27af5fc969e83',
+ 'constraint:space_audit_logs.ck_space_audit_logs_phase': '298690b46ef29795',
+ 'constraint:space_audit_logs.ck_space_audit_logs_phase_emptiness': 'e67be7a6d42d217d',
+ 'constraint:space_audit_logs.ck_space_audit_logs_policy': '12e6041f4b34a215',
+ 'constraint:space_audit_logs.ck_space_audit_logs_sequences': 'abcacbc253792dec',
+ 'constraint:space_audit_logs.ck_space_audit_logs_whole_seconds': '87dd0f63793e0b53',
+ 'constraint:space_audit_logs.fk_space_audit_logs_actor_account': '795402a6e083b83b',
+ 'constraint:space_audit_logs.fk_space_audit_logs_space': '7eb90dc1b793e008',
+ 'constraint:space_audit_logs.pk_space_audit_logs': 'e5d7157a6cb72b0c',
+ 'function-body:guard_space_audit_log_entries': 'c5e792255132794e',
+ 'function-body:guard_space_audit_logs': '86ff1a3b3c770ee2',
+ 'function-body:validate_space_audit_log': '52c341c72df4c335',
+ 'function:guard_space_audit_log_entries': '1ca906bc85788629',
+ 'function:guard_space_audit_logs': '0519246622a127d6',
+ 'function:validate_space_audit_log': 'd90f29385c8bb3e2',
+ 'index:ix_space_audit_log_entries_actor_account': 'c2d2902378262519',
+ 'index:ix_space_audit_log_entries_item': 'a1a0c04c57755b73',
+ 'migration:normalized': '70b852e85fa42e2f',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:space_audit_log_entries': '3508cb00874d5a87',
+ 'table:space_audit_logs': 'ad02ad2cba048887',
+ 'trigger:trg_space_audit_log_entries_guard': 'd3b27fd2c4d5bf99',
+ 'trigger:trg_space_audit_log_entries_valid': '1ab6bbe9fa028e34',
+ 'trigger:trg_space_audit_logs_guard': 'd2e23f0218297a53',
+ 'trigger:trg_space_audit_logs_valid': 'ad355ae27e626386'}
+EXPECTED_KINDS_0005 = [
+    "begin", "table", "table", "index", "index",
+    "function", "trigger", "function", "trigger", "function",
+    "trigger", "trigger", "commit",
+]
+EXPECTED_RETURN_COUNTS_0005 = {
+    "guard_space_audit_logs": 1,
+    # The entry guard returns OLD on the lawful purge or close
+    # DELETE and NEW otherwise: exactly two RETURNs, the early
+    # one frozen to the DELETE branch below.
+    "guard_space_audit_log_entries": 2,
+    "validate_space_audit_log": 1,
+}
+# Slice 0005 forbids the 0001 list (including "alter": this slice
+# alters nothing) plus the content, credential and profile axes
+# this slice must never grow columns for. Kind and source codes
+# survive only as string literals, which the scan blanks.
+FORBIDDEN_WORDS_0005 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest",
+]
+MARKERS_0005 = [
+    ("SA-B1 genesis head generation 2", "NEW.generation <> 2", 1),
+    ("SA-B1 genesis instant equals space creation instant",
+     "space_created IS DISTINCT FROM NEW.created_at", 1),
+    ("SA-B1 genesis actor is the space owner under share lock",
+     "space_owner IS DISTINCT FROM", 1),
+    ("SA-B1 space row share-locked at genesis", "FOR SHARE", 1),
+    ("SA-B1 CAS head exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("SA-B1 policy immutable ceiling",
+     "NEW.max_tracked_entries <> OLD.max_tracked_entries", 1),
+    ("SA-B1 no operation leaves the deleted tombstone",
+     "OLD.phase <> 'open'", 1),
+    ("SA-B1 append and close each issue exactly one sequence",
+     "NEW.last_sequence <> OLD.last_sequence + 1", 2),
+    ("SA-B1 purge adds exactly its recorded count",
+     "NEW.purged_count <> OLD.purged_count "
+     "+ NEW.last_operation_purged_count", 1),
+    ("SA-B1 previous bundle count equation",
+     "entry_total + OLD.purged_count <> OLD.last_sequence", 1),
+    ("SA-B1 pair second entry is the only tracked entry under "
+     "the reused identifier", "same_operation_total = 1", 1),
+    ("SA-B1 fresh operation identifier reuses no tracked source",
+     "same_operation_total > 0", 1),
+    ("SA-B1 append at ceiling rejected at record time, close "
+     "exempt", "tracked_before >= OLD.max_tracked_entries", 1),
+    ("SA-B1 purge eligible count exact precondition",
+     "IS DISTINCT FROM NEW.last_operation_purged_count", 1),
+    ("SA-B1 head, entry and validator DELETE branches",
+     "TG_OP = 'DELETE'", 3),
+    ("SA-B2 entry insert matches recorded append",
+     "head_kind IS DISTINCT FROM 'append'", 1),
+    ("SA-B2 append at ceiling rejected at insert",
+     "tracked_total >= head_max_tracked", 1),
+    ("SA-B3 entry DELETE only under a recorded purge or close",
+     "head_kind = 'purge'", 2),
+    ("SA-B3 close deletes the whole entry set under the "
+     "tombstone", "head_kind = 'close'", 2),
+    ("SA-B3 fixed retention constant at six lock points",
+     "7776000", 6),
+    ("SA-B4 first sequence is purged total plus one when open",
+     "first_sequence = purged_count + 1", 1),
+    ("SA-B4 genesis kind exactly at sequence 1",
+     "(kind = 'space_created') = (sequence = 1)", 1),
+    ("SA-B4 phase set closed",
+     "phase IN ('open', 'deleted')", 1),
+    ("SA-B4 purge count axis NOT NULL in matrix",
+     "last_operation_purged_count IS NOT NULL", 1),
+    ("SA-B4 close entry count axis NOT NULL in matrix",
+     "last_operation_entry_count IS NOT NULL", 1),
+    ("SA-B4 close source and entry kind NOT NULL in matrix",
+     "last_operation_kind = 'close' AND phase = 'deleted' "
+     "AND last_operation_source_kind IS NOT NULL "
+     "AND last_operation_source_kind = 'lifecycle' "
+     "AND last_operation_entry_kind IS NOT NULL "
+     "AND last_operation_entry_kind = 'space_deleted'", 1),
+    ("SA-B4 head authorization-lost side null-safe on NULL "
+     "cause",
+     "(last_operation_failure_cause IS NOT DISTINCT FROM "
+     "'authorization_lost')", 1),
+    ("SA-B4 entry authorization-lost side null-safe on NULL "
+     "cause",
+     "(failure_cause IS NOT DISTINCT FROM "
+     "'authorization_lost')", 1),
+    ("SA-B4 actor account NOT NULL axes in matrices",
+     "actor_account_id IS NOT NULL", 4),
+    ("SA-B5 validator ceiling is a committed invariant",
+     "entry_total > head_max_tracked", 1),
+    ("SA-B5 validator generation floor",
+     "head_generation < 1 + head_last_sequence", 1),
+    ("SA-B5 validator generation ceiling",
+     "1 + head_last_sequence + head_purged_count", 1),
+    ("SA-B5 validator occurrence instants never decrease",
+     "later.occurred_at < earlier.occurred_at", 1),
+    ("SA-B5 validator purge writes from generation",
+     "purge_writes := head_generation - 1 - head_last_sequence",
+     1),
+    ("SA-B6 supplied instants bounded ahead of database clock",
+     "clock_timestamp() + interval '60 seconds'", 4),
+    ("SA-B6 supplied instants bounded behind database clock",
+     "clock_timestamp() - interval '300 seconds'", 4),
+    ("retention expiry epoch comparisons at six lock points",
+     "EXTRACT(EPOCH FROM (", 6),
+    ("fingerprint axis exact matching is null-safe",
+     "IS NOT DISTINCT FROM", 20),
+    ("head row lock in entry guard delete and insert",
+     "FOR UPDATE", 2),
+]
+BOUND_MARKERS_0005 = [
+    ("tracked-entry ceiling 50000",
+     "max_tracked_entries BETWEEN 1 AND 50000", 1),
+    ("fixed retention constant 7776000, no column",
+     "7776000", 6),
+    ("generation range 2 to 1000000000",
+     "generation BETWEEN 2 AND 1000000000", 1),
+    ("entry sequence ceiling 1000000000",
+     r"\bsequence BETWEEN 1 AND 1000000000", 1),
+    ("head last sequence range",
+     "last_sequence BETWEEN 1 AND 1000000000", 1),
+    ("changed fields bits 1 to 63 in both matrices",
+     "BETWEEN 1 AND 63", 2),
+    ("recovery deadline exactly 86400 seconds in both matrices",
+     "86400 seconds", 2),
+    ("clock future bound 60s at four points",
+     r"clock_timestamp\(\) \+ interval '60 seconds'", 4),
+    ("clock backdating bound 300s at four points",
+     r"clock_timestamp\(\) - interval '300 seconds'", 4),
+    ("nil uuid literal", "00000000-0000-0000-0000-000000000000", 8),
+    ("space_deleted kind code only in head axes and guards",
+     "'space_deleted'", 4),
+    ("space_created kind code occurrences",
+     "'space_created'", 7),
+    ("pair first kind transfer_committed occurrences",
+     "'transfer_committed'", 6),
+    ("pair second kind over_limit_started occurrences",
+     "'over_limit_started'", 6),
+    ("pair first kind provider_deletion_started occurrences",
+     "'provider_deletion_started'", 6),
+    ("pair first kind transfer_timed_out occurrences",
+     "'transfer_timed_out'", 6),
+    ("pair second kind over_limit_overdue occurrences",
+     "'over_limit_overdue'", 8),
+    ("item_deletion_requested kind code occurrences",
+     "'item_deletion_requested'", 8),
+]
+
+
+def validate_0005(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0005."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0005 no ALTER in slice 0005 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0005 ")
+    check("after slice 0001" in lower,
+          "0005 header states the slice 0001 dependency")
+    for marker in ("SA-B1", "SA-B2", "SA-B3", "SA-B4", "SA-B5",
+                   "SA-B6"):
+        check(sql.count(marker) == 1,
+              f"0005 guard marker {marker} exactly once "
+              f"(found {sql.count(marker)})")
+
+    check(kinds == EXPECTED_KINDS_0005,
+          f"0005 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0005, "0005 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0005, EXPECTED_COLUMNS_0005,
+        EXPECTED_CONSTRAINTS_0005, "0005 ",
+        f"0005 table set exact (found {sorted(tables)})")
+    check("updated_at" not in scan,
+          "0005 has no updated_at column or axis")
+    check("retention_seconds" not in scan,
+          "0005 has no retention column, only the constant")
+
+    check(set(indexes) == EXPECTED_INDEXES_0005,
+          f"0005 index set exact (found {sorted(indexes)})")
+    for label, pattern in [
+        ("0005 actor account partial index predicate",
+         r"CREATE INDEX ix_space_audit_log_entries_actor_account "
+         r"ON app\.space_audit_log_entries "
+         r"\(space_id, actor_account_id\) "
+         r"WHERE actor_account_id IS NOT NULL;"),
+        ("0005 item partial index predicate",
+         r"CREATE INDEX ix_space_audit_log_entries_item "
+         r"ON app\.space_audit_log_entries \(space_id, item_id\) "
+         r"WHERE item_id IS NOT NULL;"),
+    ]:
+        check(re.search(pattern, flat) is not None, label)
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0005,
+        "0005 ", "0005 no SET other than search_path pins")
+    check(flat.count("RAISE EXCEPTION") == 0
+          and flat.count("PERFORM app.guard_fail()") == 16,
+          "0005 guard errors reuse the one generic guard_fail")
+    check("DETAIL" not in code, "0005 no DETAIL in guard errors")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0005, "0005 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
+          "0005 deferred: 2 bundle-validator constraint triggers")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0005,
+        EXPECTED_RETURN_COUNTS_0005, len(EXPECTED_TRIGGERS_0005),
+        "0005 ", "0005 EXECUTE only as trigger EXECUTE FUNCTION",
+        early_return_function="guard_space_audit_log_entries",
+        early_return_marker="return old;",
+        early_label_suffix=" beyond the purge or close DELETE "
+        "return")
+
+    _check_markers(check, flat, MARKERS_0005, BOUND_MARKERS_0005,
+                   "0005 ")
+
+    _check_references_and_instants(check, scan, "0005 ",
+                                   expected_references=4)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0005, "0005 ")
+
+    named = [name for names in EXPECTED_CONSTRAINTS_0005.values()
+             for name in names]
+    named += sorted(EXPECTED_INDEXES_0005)
+    named += list(EXPECTED_TRIGGERS_0005)
+    _check_naming(
+        check, named, EXPECTED_TABLES_0005, EXPECTED_FUNCTIONS_0005,
+        "0005 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0005 identifiers fit the 63-byte PostgreSQL limit", "0005 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0005, "0005 ",
+                   "0005 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0005(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0005."""
+    once = _fixture_once(sql, "0005 ")
+
+    fixtures = [
+        ("0005 tracked-entry ceiling 50000 widened rejected",
+         once("max_tracked_entries BETWEEN 1 AND 50000",
+              "max_tracked_entries BETWEEN 1 AND 500000"), True),
+        ("0005 retention constant weakened rejected",
+         once("                        )) >= 7776000\n",
+              "                        )) >= 777600\n"), True),
+        ("0005 genesis generation 1 allowed rejected",
+         once("IF NEW.generation <> 2",
+              "IF NEW.generation <> 1"), True),
+        ("0005 space_created outside sequence 1 allowed rejected",
+         once("(kind = 'space_created') = (sequence = 1)",
+              "(kind = 'space_created') = (sequence >= 1)"),
+         True),
+        ("0005 space_deleted entry row allowed rejected",
+         once("            'provider_deletion_failed',\n"
+              "            'transfer_requested', 'transfer_cancelled',\n"
+              "            'transfer_copy_started', 'transfer_committed',\n"
+              "            'transfer_timed_out', 'source_deletion_confirmed',\n"
+              "            'source_deletion_failed',\n"
+              "            'account_closure_transfer_started',\n"
+              "            'account_closed_deleting_space',\n"
+              "            'space_expired_access_ceased', 'space_extended',\n"
+              "            'over_limit_started', 'over_limit_resolved',\n"
+              "            'over_limit_overdue', 'security_lock_set',\n"
+              "            'security_lock_cleared', 'cloud_lock_set',\n"
+              "            'cloud_lock_cleared', 'member_joined',\n"
+              "            'member_departed', 'delete_mode_changed',\n"
+              "            'item_deletion_requested', 'item_restored',",
+              "            'provider_deletion_failed', 'space_deleted',\n"
+              "            'transfer_requested', 'transfer_cancelled',\n"
+              "            'transfer_copy_started', 'transfer_committed',\n"
+              "            'transfer_timed_out', 'source_deletion_confirmed',\n"
+              "            'source_deletion_failed',\n"
+              "            'account_closure_transfer_started',\n"
+              "            'account_closed_deleting_space',\n"
+              "            'space_expired_access_ceased', 'space_extended',\n"
+              "            'over_limit_started', 'over_limit_resolved',\n"
+              "            'over_limit_overdue', 'security_lock_set',\n"
+              "            'security_lock_cleared', 'cloud_lock_set',\n"
+              "            'cloud_lock_cleared', 'member_joined',\n"
+              "            'member_departed', 'delete_mode_changed',\n"
+              "            'item_deletion_requested', 'item_restored',"),
+         True),
+        ("0005 reversed audit pair allowed rejected",
+         once("                            OLD.last_operation_entry_kind\n"
+              "                                = 'transfer_committed'\n"
+              "                            AND NEW.last_operation_entry_kind\n"
+              "                                = 'over_limit_started'",
+              "                            OLD.last_operation_entry_kind\n"
+              "                                = 'over_limit_started'\n"
+              "                            AND NEW.last_operation_entry_kind\n"
+              "                                = 'transfer_committed'"),
+         True),
+        ("0005 third entry under one identifier allowed rejected",
+         once("                    AND same_operation_total = 1\n",
+              "                    AND same_operation_total <= 2\n"),
+         True),
+        ("0005 source operation unique dropped kind rejected",
+         once("        UNIQUE (space_id, source_operation_id, kind),",
+              "        UNIQUE (space_id, source_operation_id),"),
+         True),
+        ("0005 purge of unexpired entry allowed rejected",
+         once("                AND EXTRACT(EPOCH FROM "
+              "(head_recorded - OLD.occurred_at))\n"
+              "                    >= 7776000",
+              "                AND EXTRACT(EPOCH FROM "
+              "(head_recorded - OLD.occurred_at))\n"
+              "                    >= 0"), True),
+        ("0005 close not deleting all entries allowed rejected",
+         once("        OR (head_phase = 'deleted' AND entry_total <> 0)\n",
+              ""), True),
+        ("0005 append after deleted allowed rejected",
+         once("            OR OLD.phase <> 'open'\n", ""), True),
+        ("0005 changed fields bits 0 allowed rejected",
+         once("        changed_fields_bits IS NULL\n"
+              "        OR changed_fields_bits BETWEEN 1 AND 63",
+              "        changed_fields_bits IS NULL\n"
+              "        OR changed_fields_bits BETWEEN 0 AND 63"),
+         True),
+        ("0005 changed fields bits 64 allowed rejected",
+         once("        changed_fields_bits IS NULL\n"
+              "        OR changed_fields_bits BETWEEN 1 AND 63",
+              "        changed_fields_bits IS NULL\n"
+              "        OR changed_fields_bits BETWEEN 1 AND 64"),
+         True),
+        ("0005 stale auxiliary axis allowed rejected",
+         once("        (changed_fields_bits IS NOT NULL)\n"
+              "            = (kind = 'configuration_changed')\n"
+              "        AND (migration_mode IS NOT NULL)",
+              "        (migration_mode IS NOT NULL)"), True),
+        ("0005 missing auxiliary axis allowed rejected",
+         once("        AND (aborter IS NOT NULL)\n"
+              "            = (kind = 'migration_aborted')",
+              "        AND (aborter IS NULL\n"
+              "            OR kind = 'migration_aborted')"), True),
+        ("0005 head stale authorization-lost side on NULL "
+         "cause allowed rejected",
+         once("        AND (last_operation_authorization_lost_side "
+              "IS NOT NULL)\n"
+              "            = (last_operation_failure_cause\n"
+              "                IS NOT DISTINCT FROM "
+              "'authorization_lost')",
+              "        AND (last_operation_authorization_lost_side "
+              "IS NOT NULL)\n"
+              "            = (last_operation_failure_cause\n"
+              "                = 'authorization_lost')"), True),
+        ("0005 entry stale authorization-lost side on NULL "
+         "cause allowed rejected",
+         once("        AND (authorization_lost_side IS NOT NULL)\n"
+              "            = (failure_cause\n"
+              "                IS NOT DISTINCT FROM "
+              "'authorization_lost')",
+              "        AND (authorization_lost_side IS NOT NULL)\n"
+              "            = (failure_cause\n"
+              "                = 'authorization_lost')"), True),
+        ("0005 close missing source kind NOT NULL allowed "
+         "rejected",
+         once("            last_operation_kind = 'close'\n"
+              "            AND phase = 'deleted'\n"
+              "            AND last_operation_source_kind "
+              "IS NOT NULL\n"
+              "            AND last_operation_source_kind "
+              "= 'lifecycle'\n",
+              "            last_operation_kind = 'close'\n"
+              "            AND phase = 'deleted'\n"
+              "            AND last_operation_source_kind "
+              "= 'lifecycle'\n"), True),
+        ("0005 close missing entry kind NOT NULL allowed "
+         "rejected",
+         once("            AND last_operation_source_kind "
+              "= 'lifecycle'\n"
+              "            AND last_operation_entry_kind "
+              "IS NOT NULL\n"
+              "            AND last_operation_entry_kind "
+              "= 'space_deleted'\n",
+              "            AND last_operation_source_kind "
+              "= 'lifecycle'\n"
+              "            AND last_operation_entry_kind "
+              "= 'space_deleted'\n"), True),
+        ("0005 system actor carrying account allowed rejected",
+         once("            (actor_kind = 'system' "
+              "AND actor_account_id IS NULL)",
+              "            (actor_kind = 'system')"), True),
+        ("0005 item identifier on lifecycle kind allowed rejected",
+         once("                AND item_id IS NULL\n"
+              "                AND recovery_deadline IS NULL\n"
+              "            )\n"
+              "            OR (\n"
+              "                source_kind = 'item'",
+              "                AND recovery_deadline IS NULL\n"
+              "            )\n"
+              "            OR (\n"
+              "                source_kind = 'item'"), True),
+        ("0005 recovery deadline offset weakened rejected",
+         once("                                = occurred_at\n"
+              "                                    + interval "
+              "'86400 seconds'",
+              "                                = occurred_at\n"
+              "                                    + interval "
+              "'3600 seconds'"), True),
+        ("0005 policy mutation allowed rejected",
+         once("            OR NEW.max_tracked_entries "
+              "<> OLD.max_tracked_entries\n", ""), True),
+        ("0005 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0005 deferred validator made immediate rejected",
+         once("DEFERRABLE INITIALLY DEFERRED", ""), True),
+        ("0005 backdating window widened rejected",
+         once("            OR NEW.occurred_at\n"
+              "                < clock_timestamp() "
+              "- interval '300 seconds'",
+              "            OR NEW.occurred_at\n"
+              "                < clock_timestamp() "
+              "- interval '86400 seconds'"), True),
+        ("0005 email column rejected",
+         once("    occurred_at timestamptz NOT NULL,\n",
+              "    occurred_at timestamptz NOT NULL,\n"
+              "    email text,\n"), True),
+        ("0005 token column rejected",
+         once("    occurred_at timestamptz NOT NULL,\n",
+              "    occurred_at timestamptz NOT NULL,\n"
+              "    token text,\n"), True),
+        ("0005 ALTER added rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.space_audit_log_entries "
+              "ADD COLUMN extra_col text;\n\nCOMMIT;"), True),
+        ("0005 quoted mixed-case identifier rejected",
+         once("    occurred_at timestamptz NOT NULL,\n",
+              '    "Occurred_At" timestamptz NOT NULL,\n'), True),
+        ("0005 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email name digest assertion\n"
+              "\nCOMMIT;"), False),
+        ("0005 reformat-only accepted",
+         once("CREATE TABLE app.space_audit_log_entries (\n"
+              "    space_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"space_audit_log_entries" (\n'
+              '        "space_id"   uuid   NOT NULL,'), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0005 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -3484,6 +4122,8 @@ def main() -> int:
          mutation_fixtures_0003),
         ("0004_account_audit_log", MIGRATION_0004, validate_0004,
          mutation_fixtures_0004),
+        ("0005_space_audit_log", MIGRATION_0005, validate_0005,
+         mutation_fixtures_0005),
     ]
     total_checks = 0
     total_fixtures = 0
