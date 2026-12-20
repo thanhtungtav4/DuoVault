@@ -14,7 +14,7 @@ Build và test:
 ./gradlew assembleDebug testDebugUnitTest lintDebug
 ```
 
-- `feature/<tên>/` mỗi tính năng một package (Screen + ViewModel); `ui/theme/` token màu từ mockup v2; chuỗi tiếng Việt ở `res/values/`, tiếng Anh ở `res/values-en/`.
+- `feature/shell|vault|space|settings|shared/` khung demo DuetVault (cổng khóa, tab Két/Space/Cài đặt, màn dung lượng; dữ liệu giả `DemoData`, chưa mã hóa, không máy chủ, điều hướng bằng trạng thái của `ShellViewModel`); `ui/theme/` token màu từ mockup v2, `ui/components/` dùng chung; chuỗi tiếng Việt ở `res/values/`, tiếng Anh ở `res/values-en/`. Tên hiển thị DuetVault, package giữ nguyên.
 - `allowBackup=false` để két không vào bản sao lưu của Android.
 - Hilt (DI) thêm khi có dịch vụ đầu tiên cần tiêm; lõi Rust (UniFFI + `cargo-ndk`) gắn ở spike S8.
 - `applicationId` `com.duovault.app` là tạm.

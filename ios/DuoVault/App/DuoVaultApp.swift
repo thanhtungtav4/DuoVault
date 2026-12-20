@@ -4,7 +4,7 @@ import SwiftUI
 struct DuoVaultApp: App {
     var body: some Scene {
         WindowGroup {
-            HomeView(model: HomeViewModel())
+            ShellView(model: ShellViewModel())
                 .preferredColorScheme(.dark)
         }
     }

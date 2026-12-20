@@ -23,7 +23,9 @@ targets:
     info:
       path: DuoVault/Info.plist
       properties:
-        CFBundleDisplayName: DuoVault
+        CFBundleDisplayName: DuetVault
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleDevelopmentRegion: vi
         CFBundleLocalizations: [vi, en]
         UILaunchScreen:
