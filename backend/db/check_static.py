@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
-0004, 0005, 0006, 0007, 0008, 0009 and 0010.
+0004, 0005, 0006, 0007, 0008, 0009, 0010 and 0011.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -27,8 +27,10 @@ hashes, markers and fixtures and alters nothing; slice 0009
 (space item upload) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing; slice 0010
 (space item deletion) likewise carries its own inventories,
-hashes, markers and fixtures and alters nothing -- every other
-ALTER is rejected in all ten files.
+hashes, markers and fixtures and alters nothing; slice 0011
+(account cloud connection) likewise carries its own
+inventories, hashes, markers and fixtures and alters nothing
+-- every other ALTER is rejected in all eleven files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -88,6 +90,7 @@ MIGRATION_0007 = MIGRATIONS_DIR / "0007_space_membership.sql"
 MIGRATION_0008 = MIGRATIONS_DIR / "0008_space_configuration.sql"
 MIGRATION_0009 = MIGRATIONS_DIR / "0009_space_item_upload.sql"
 MIGRATION_0010 = MIGRATIONS_DIR / "0010_space_item_deletion.sql"
+MIGRATION_0011 = MIGRATIONS_DIR / "0011_account_cloud_connection.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -7064,6 +7067,682 @@ def mutation_fixtures_0010(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+EXPECTED_COLUMNS_0011 = {'account_cloud_connections': [
+                        ('cloud_connection_id', 'uuid', True),
+                        ('owner_account_id', 'uuid', True),
+                        ('storage_connection_id', 'uuid', True),
+                        ('provider', 'text', True),
+                        ('provider_account_ref_id', 'uuid', True),
+                        ('oauth_scope_binding_id', 'uuid', True),
+                        ('state_kind', 'text', True),
+                        ('state_since', 'timestamptz', False),
+                        ('authorization_lost_cause', 'text', False),
+                        ('created_at', 'timestamptz', True),
+                        ('last_event_at', 'timestamptz', True),
+                        ('generation', 'bigint', True),
+                        ('last_operation_id', 'uuid', True),
+                        ('last_operation_kind', 'text', True),
+                        ('last_operation_outcome', 'text', True),
+                        ('last_operation_recorded_at',
+                         'timestamptz', True),
+                        ('last_operation_device_id', 'uuid', False),
+                        ('last_operation_method', 'text', False),
+                        ('last_operation_health_conclusion',
+                         'text', False),
+                        ('last_operation_base_generation',
+                         'bigint', True),
+                        ('last_operation_resulting_generation',
+                         'bigint', True),
+                        ('last_operation_resulting_state_kind',
+                         'text', True),
+                        ('last_operation_resulting_state_since',
+                         'timestamptz', False),
+                        ('last_operation_resulting_'
+                         'authorization_lost_cause',
+                         'text', False)]}
+EXPECTED_CONSTRAINTS_0011 = {'account_cloud_connections': [
+                        'pk_account_cloud_connections',
+                        'fk_account_cloud_connections_owner',
+                        'uq_account_cloud_connections_storage',
+                        'ck_account_cloud_connections_ids_not_nil',
+                        'ck_account_cloud_connections_generation',
+                        'ck_account_cloud_connections_provider',
+                        'ck_account_cloud_connections_state_kind',
+                        'ck_account_cloud_connections_cause',
+                        'ck_account_cloud_connections_kind_outcome',
+                        'ck_account_cloud_connections_method',
+                        'ck_account_cloud_connections_conclusion',
+                        'ck_account_cloud_connections_whole_seconds',
+                        'ck_account_cloud_connections_instant_order',
+                        'ck_account_cloud_connections_state_matrix',
+                        'ck_account_cloud_connections_operation_'
+                        'matrix',
+                        'ck_account_cloud_connections_resulting_'
+                        'state',
+                        'ck_account_cloud_connections_recorded_'
+                        'floor']}
+EXPECTED_TABLES_0011 = set(EXPECTED_COLUMNS_0011)
+EXPECTED_INDEXES_0011 = {'uq_account_cloud_connections_effective',
+                         'ix_account_cloud_connections_owner'}
+EXPECTED_FUNCTIONS_0011 = ['guard_account_cloud_connections',
+                           'validate_account_cloud_connection']
+EXPECTED_TRIGGERS_0011 = {
+    'trg_account_cloud_connections_guard': (
+        False, 'BEFORE INSERT OR UPDATE OR DELETE',
+        'account_cloud_connections', False,
+        'guard_account_cloud_connections'),
+    'trg_account_cloud_connections_valid': (
+        True, 'AFTER INSERT OR UPDATE',
+        'account_cloud_connections', True,
+        'validate_account_cloud_connection')}
+EXPECTED_HASHES_0011 = {
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_cause': '3bc8834885262e4d',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_conclusion': 'cba63e53febbc28b',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_generation': '28caf96f3827890d',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_ids_not_nil': 'd321bc88d5d76242',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_instant_order':
+        '3cffec0ef4c3b7ff',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_kind_outcome':
+        '958c0f2e024ab248',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_method': '40621eb604e67e46',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_operation_matrix':
+        '67a8c199b3c3202c',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_provider': '10a87c4859cf50dc',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_recorded_floor':
+        'ba1a3ef8b425dae9',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_resulting_state':
+        'be7e11ec2b0f1883',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_state_kind': 'fc52f1ccc43f926d',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_state_matrix':
+        '8ddde253019323f9',
+    'constraint:account_cloud_connections.'
+    'ck_account_cloud_connections_whole_seconds':
+        'd666d4f9fcd22e06',
+    'constraint:account_cloud_connections.'
+    'fk_account_cloud_connections_owner': '65b9336de0e8bfea',
+    'constraint:account_cloud_connections.'
+    'pk_account_cloud_connections': '2fc50988c79a1266',
+    'constraint:account_cloud_connections.'
+    'uq_account_cloud_connections_storage': '2510244d6a4b2f8b',
+    'function-body:guard_account_cloud_connections':
+        '8a3b064b4416b7e0',
+    'function-body:validate_account_cloud_connection':
+        '942a588440c045cd',
+    'function:guard_account_cloud_connections':
+        '1e50a600344a28e8',
+    'function:validate_account_cloud_connection':
+        '8cfbf99c23b76fbc',
+    'index:ix_account_cloud_connections_owner':
+        '6f58bbbe9bfd655c',
+    'index:uq_account_cloud_connections_effective':
+        '4529ab1309c813eb',
+    'migration:normalized': '496886011e78085a',
+    'statement:begin': 'e6f07d43b5c21db0',
+    'statement:commit': '9505cacb7c710ed1',
+    'table:account_cloud_connections': '1b1396befdeb96d0',
+    'trigger:trg_account_cloud_connections_guard':
+        '78b26838c552c433',
+    'trigger:trg_account_cloud_connections_valid':
+        '86f76ca07b7fd2cb'}
+EXPECTED_KINDS_0011 = ['begin',
+ 'table',
+ 'index',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0011 = {
+    'guard_account_cloud_connections': 1,
+    'validate_account_cloud_connection': 1,
+}
+
+# Slice 0011 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and evidence axes the connection
+# row must never carry. The base list already covers secret,
+# plaintext, token, email, filename and password; "provider"
+# and "oauth" stay allowed because the binding axes are part
+# of the record, and the token word appears only inside the
+# closed cause and conclusion string literals, which the scan
+# strips. Prefixed or suffixed variants are asserted absent
+# separately in validate_0011.
+FORBIDDEN_WORDS_0011 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "path", "wipe", "evidence",
+    "verification", "integrity",
+]
+MARKERS_0011 = [
+    ("CC-B1 genesis generation 1", "NEW.generation <> 1", 1),
+    ("CC-B1 genesis connected only",
+     "NEW.state_kind <> 'connected'", 1),
+    ("CC-B1 genesis no state since",
+     "NEW.state_since IS NOT NULL", 1),
+    ("CC-B1 genesis created equals event instant",
+     "NEW.created_at <> NEW.last_event_at", 1),
+    ("CC-B1 genesis create kind only",
+     "NEW.last_operation_kind <> 'create'", 1),
+    ("CC-B1 genesis base generation 0",
+     "NEW.last_operation_base_generation <> 0", 1),
+    ("CC-B1 genesis device present",
+     "NEW.last_operation_device_id IS NULL", 1),
+    ("CC-B2 CAS exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("CC-B2 base generation is the old generation",
+     "NEW.last_operation_base_generation <> OLD.generation", 1),
+    ("CC-B2 operation identifier fresh",
+     "NEW.last_operation_id = OLD.last_operation_id", 1),
+    ("CC-B2 owner immutable",
+     "NEW.owner_account_id <> OLD.owner_account_id", 1),
+    ("CC-B2 storage connection immutable",
+     "NEW.storage_connection_id <> OLD.storage_connection_id",
+     1),
+    ("CC-B2 provider immutable",
+     "NEW.provider <> OLD.provider", 1),
+    ("CC-B2 provider account reference immutable",
+     "NEW.provider_account_ref_id "
+     "<> OLD.provider_account_ref_id", 1),
+    ("CC-B2 scope binding immutable",
+     "NEW.oauth_scope_binding_id <> OLD.oauth_scope_binding_id",
+     1),
+    ("CC-B2 created instant immutable",
+     "NEW.created_at <> OLD.created_at", 1),
+    ("CC-B2 event instant never moves backwards",
+     "NEW.last_event_at < OLD.last_event_at", 1),
+    ("CC-B2 health connected to degraded transition",
+     "OLD.state_kind = 'connected' "
+     "AND NEW.state_kind = 'degraded'", 1),
+    ("CC-B2 health degraded to connected transition",
+     "OLD.state_kind = 'degraded' "
+     "AND NEW.state_kind = 'connected'", 1),
+    ("CC-B2 health to authorization lost transition",
+     "OLD.state_kind IN ('connected', 'degraded') "
+     "AND NEW.state_kind = 'authorization_lost'", 1),
+    ("CC-B2 health no-change self-loop",
+     "NEW.last_operation_outcome = 'no_change' "
+     "AND NEW.state_kind = OLD.state_kind", 1),
+    ("CC-B2 no-change keeps the exact since",
+     "NEW.state_since IS NOT DISTINCT FROM OLD.state_since", 1),
+    ("CC-B2 no-change keeps the exact cause",
+     "NEW.authorization_lost_cause IS NOT DISTINCT FROM "
+     "OLD.authorization_lost_cause", 1),
+    ("CC-B2 disconnect transition",
+     "OLD.state_kind IN ( 'connected', 'degraded', "
+     "'authorization_lost' ) "
+     "AND NEW.state_kind = 'disconnected_by_owner'", 1),
+    ("CC-B2 reconnect transition",
+     "OLD.state_kind IN ( 'degraded', 'authorization_lost', "
+     "'disconnected_by_owner' ) "
+     "AND NEW.state_kind = 'connected'", 1),
+    ("CC-B2 DELETE banned", "TG_OP = 'DELETE'", 1),
+    ("CC-B5 ledger entry for every snapshot last operation",
+     "FROM app.account_operation_ledger_entries "
+     "WHERE account_id = NEW.owner_account_id "
+     "AND operation_id = NEW.last_operation_id", 1),
+    ("CC-B2 primary key cloud connection",
+     "PRIMARY KEY (cloud_connection_id)", 1),
+    ("CC-B2 storage connection unique",
+     "UNIQUE (storage_connection_id)", 1),
+    ("CC-B2 effective connection partial unique predicate",
+     "WHERE state_kind <> 'disconnected_by_owner'", 1),
+    ("CC-B4 owner scan index in identifier order",
+     "ON app.account_cloud_connections "
+     "( owner_account_id, cloud_connection_id )", 1),
+    ("CC-B2 resulting state kind exact",
+     "last_operation_resulting_state_kind = state_kind", 1),
+    ("CC-B2 resulting since exact null-safe",
+     "last_operation_resulting_state_since "
+     "IS NOT DISTINCT FROM state_since", 1),
+    ("CC-B2 resulting cause exact null-safe",
+     "last_operation_resulting_authorization_lost_cause "
+     "IS NOT DISTINCT FROM authorization_lost_cause", 1),
+    ("CC-B2 recorded instant equals event instant",
+     "last_operation_recorded_at = last_event_at", 1),
+    ("CC-B2 resulting generation is base plus one",
+     "last_operation_resulting_generation "
+     "= last_operation_base_generation + 1", 1),
+    ("CC-B2 resulting generation equals row generation",
+     "last_operation_resulting_generation = generation", 1),
+    ("CC-B2 create generation floor 1", "generation >= 1", 1),
+    ("CC-B2 generation floor 2 shapes", "generation >= 2", 4),
+    ("CC-B2 generation floor 3 shapes", "generation >= 3", 4),
+    ("CC-B2 since equals recorded on entering a state",
+     "state_since = last_operation_recorded_at", 3),
+    ("CC-B2 since no later than recorded on no-change",
+     "state_since <= last_operation_recorded_at", 2),
+    ("CC-B2 closed disconnect method set",
+     "'vault_password', 'biometric_current_set'", 1),
+    ("CC-B2 closed provider set",
+     "provider IN ('google_drive', 'one_drive')", 1),
+]
+BOUND_MARKERS_0011 = [
+    ("generation range 1..1000000000",
+     r"generation BETWEEN 1 AND 1000000000", 1),
+    ("base generation range 0..999999999",
+     r"BETWEEN 0 AND 999999999", 1),
+    ("clock future bound 60s",
+     r"clock_timestamp\(\) \+ interval '60 seconds'", 2),
+    ("clock backdating bound 300s",
+     r"clock_timestamp\(\) - interval '300 seconds'", 2),
+]
+
+
+def validate_0011(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0011."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0011 no ALTER in slice 0011 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0011 ")
+    check("after slice 0001" in lower,
+          "0011 header states the slice 0001 dependency")
+    _check_guard_markers(
+        check, sql, "0011",
+        ("CC-B1", "CC-B2", "CC-B3", "CC-B4", "CC-B5", "CC-B6"))
+
+    check(kinds == EXPECTED_KINDS_0011,
+          f"0011 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0011, "0011 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0011, EXPECTED_COLUMNS_0011,
+        EXPECTED_CONSTRAINTS_0011, "0011 ",
+        f"0011 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "fence"):
+        check(absent not in scan,
+              f"0011 has no {absent} column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0011,
+          "0011 partial effective unique plus owner index only "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0011,
+        "0011 ", "0011 no SET other than search_path pins")
+    _check_guard_errors(check, flat, code, "0011", 5)
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0011,
+                    "0011 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 1,
+          "0011 deferred: bundle-validator constraint trigger "
+          "only, no deferred foreign key")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0011,
+        EXPECTED_RETURN_COUNTS_0011, len(EXPECTED_TRIGGERS_0011),
+        "0011 ", "0011 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0011, BOUND_MARKERS_0011,
+                   "0011 ")
+    check("FOR SHARE" not in flat
+          and "FROM app.accounts" not in flat
+          and "FROM app.spaces" not in flat,
+          "0011 CC-B3 no live fence read in the guard "
+          "(authority is the caller's side)")
+
+    _check_references_and_instants(check, scan, "0011 ",
+                                   expected_references=1)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0011, "0011 ")
+    check(re.search(r"\bpublic_\w+", scan) is None,
+          "0011 absent in code: 'public_*' identifier")
+    check(re.search(r"\b\w+_token\b", scan) is None,
+          "0011 absent in code: '*_token' identifier")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0011, EXPECTED_INDEXES_0011,
+        EXPECTED_TRIGGERS_0011, EXPECTED_TABLES_0011,
+        EXPECTED_FUNCTIONS_0011,
+        "0011 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0011 identifiers fit the 63-byte PostgreSQL limit",
+        "0011 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0011, "0011 ",
+                   "0011 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0011(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0011."""
+    once = _fixture_once(sql, "0011 ")
+    nth = _fixture_nth(sql, "0011 ")
+
+    def add_column(column: str) -> str:
+        return once(
+            "    cloud_connection_id uuid NOT NULL,",
+            f"    cloud_connection_id uuid NOT NULL,\n"
+            f"    {column} text,")
+
+    fixtures = [
+        ("0011 genesis generation 2 allowed rejected",
+         once("NEW.generation <> 1", "NEW.generation <> 2"),
+         True),
+        ("0011 genesis non-connected allowed rejected",
+         once("NEW.state_kind <> 'connected'",
+              "NEW.state_kind = 'connected'"), True),
+        ("0011 genesis with a state since allowed rejected",
+         once("OR NEW.state_since IS NOT NULL",
+              "OR NEW.state_since IS NULL"), True),
+        ("0011 genesis without a device allowed rejected",
+         once("OR NEW.last_operation_device_id IS NULL",
+              "OR NEW.last_operation_device_id IS NOT NULL"),
+         True),
+        ("0011 genesis base generation nonzero allowed rejected",
+         once("OR NEW.last_operation_base_generation <> 0",
+              "OR NEW.last_operation_base_generation < 0"),
+         True),
+        ("0011 genesis recorded instant apart allowed rejected",
+         once("OR NEW.last_operation_recorded_at\n"
+              "                <> NEW.last_event_at",
+              "OR NEW.last_operation_recorded_at\n"
+              "                < NEW.last_event_at"), True),
+        ("0011 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0011 operation identifier reuse allowed rejected",
+         once("OR NEW.last_operation_id = OLD.last_operation_id",
+              "OR NEW.last_operation_id "
+              "<> OLD.last_operation_id"), True),
+        ("0011 event instant moving backwards allowed rejected",
+         once("OR NEW.last_event_at < OLD.last_event_at",
+              "OR NEW.last_event_at < OLD.last_event_at "
+              "- interval '1 second'"),
+         True),
+        ("0011 event instant same second banned rejected",
+         once("OR NEW.last_event_at < OLD.last_event_at",
+              "OR NEW.last_event_at <= OLD.last_event_at"),
+         True),
+        ("0011 healthy on authorization lost allowed rejected",
+         once("OLD.state_kind = 'degraded'\n"
+              "                AND NEW.state_kind = 'connected'",
+              "OLD.state_kind = 'authorization_lost'\n"
+              "                AND NEW.state_kind = 'connected'"),
+         True),
+        ("0011 authorization lost cause change allowed rejected",
+         once("AND NEW.authorization_lost_cause\n"
+              "                    IS NOT DISTINCT FROM\n"
+              "                        OLD.authorization_lost_cause",
+              "AND NEW.authorization_lost_cause\n"
+              "                    IS DISTINCT FROM\n"
+              "                        OLD.authorization_lost_cause"),
+         True),
+        ("0011 health on disconnected allowed rejected",
+         once("                        OLD.state_kind "
+              "= 'connected'\n"
+              "                        AND "
+              "NEW.last_operation_health_conclusion",
+              "                        OLD.state_kind "
+              "= 'disconnected_by_owner'\n"
+              "                        AND "
+              "NEW.last_operation_health_conclusion"), True),
+        ("0011 no-change changing the since allowed rejected",
+         once("AND NEW.state_since\n"
+              "                    IS NOT DISTINCT FROM "
+              "OLD.state_since",
+              "AND NEW.state_since\n"
+              "                    IS DISTINCT FROM "
+              "OLD.state_since"), True),
+        ("0011 disconnect from disconnected allowed rejected",
+         once("OLD.state_kind IN (\n"
+              "                    'connected', 'degraded', "
+              "'authorization_lost'\n"
+              "                )",
+              "OLD.state_kind IN (\n"
+              "                    'connected', 'degraded', "
+              "'authorization_lost', 'disconnected_by_owner'\n"
+              "                )"), True),
+        ("0011 disconnect without a method allowed rejected",
+         once("            last_operation_kind = 'disconnect'\n"
+              "            AND num_nonnulls(\n"
+              "                last_operation_device_id, "
+              "last_operation_method\n"
+              "            ) = 2",
+              "            last_operation_kind = 'disconnect'\n"
+              "            AND num_nonnulls(\n"
+              "                last_operation_device_id, "
+              "last_operation_method\n"
+              "            ) >= 1"), True),
+        ("0011 method outside the closed set rejected",
+         once("'vault_password', 'biometric_current_set'",
+              "'vault_password', 'biometric_current_set', "
+              "'recovery_key'"), True),
+        ("0011 method on a non-disconnect kind allowed rejected",
+         once("            AND num_nonnulls(\n"
+              "                last_operation_method,\n"
+              "                last_operation_health_conclusion\n"
+              "            ) = 0",
+              "            AND num_nonnulls(\n"
+              "                last_operation_method,\n"
+              "                last_operation_health_conclusion\n"
+              "            ) <= 1"), True),
+        ("0011 health carrying a device allowed rejected",
+         once("            AND num_nonnulls(\n"
+              "                last_operation_device_id, "
+              "last_operation_method\n"
+              "            ) = 0",
+              "            AND num_nonnulls(\n"
+              "                last_operation_device_id, "
+              "last_operation_method\n"
+              "            ) <= 1"), True),
+        ("0011 reconnect from connected allowed rejected",
+         once("OLD.state_kind IN (\n"
+              "                    'degraded', "
+              "'authorization_lost',\n"
+              "                    'disconnected_by_owner'\n"
+              "                )",
+              "OLD.state_kind IN (\n"
+              "                    'connected', 'degraded', "
+              "'authorization_lost',\n"
+              "                    'disconnected_by_owner'\n"
+              "                )"), True),
+        ("0011 owner edited after genesis rejected",
+         once("OR NEW.owner_account_id <> OLD.owner_account_id",
+              "OR NEW.owner_account_id = OLD.owner_account_id"),
+         True),
+        ("0011 storage connection edited after genesis rejected",
+         once("OR NEW.storage_connection_id\n"
+              "                <> OLD.storage_connection_id",
+              "OR NEW.storage_connection_id\n"
+              "                = OLD.storage_connection_id"),
+         True),
+        ("0011 provider edited after genesis rejected",
+         once("OR NEW.provider <> OLD.provider",
+              "OR NEW.provider = OLD.provider"), True),
+        ("0011 provider reference edited after genesis rejected",
+         once("OR NEW.provider_account_ref_id\n"
+              "                <> OLD.provider_account_ref_id",
+              "OR NEW.provider_account_ref_id\n"
+              "                = OLD.provider_account_ref_id"),
+         True),
+        ("0011 scope binding edited after genesis rejected",
+         once("OR NEW.oauth_scope_binding_id\n"
+              "                <> OLD.oauth_scope_binding_id",
+              "OR NEW.oauth_scope_binding_id\n"
+              "                = OLD.oauth_scope_binding_id"),
+         True),
+        ("0011 created instant edited after genesis rejected",
+         once("OR NEW.created_at <> OLD.created_at",
+              "OR NEW.created_at = OLD.created_at"), True),
+        ("0011 resulting state kind apart rejected",
+         once("last_operation_resulting_state_kind = state_kind",
+              "last_operation_resulting_state_kind "
+              "<> state_kind"), True),
+        ("0011 resulting since apart rejected",
+         once("AND last_operation_resulting_state_since\n"
+              "            IS NOT DISTINCT FROM state_since",
+              "AND last_operation_resulting_state_since\n"
+              "            IS DISTINCT FROM state_since"), True),
+        ("0011 resulting cause apart rejected",
+         once("AND "
+              "last_operation_resulting_authorization_lost_cause\n"
+              "            IS NOT DISTINCT FROM "
+              "authorization_lost_cause",
+              "AND "
+              "last_operation_resulting_authorization_lost_cause\n"
+              "            IS DISTINCT FROM "
+              "authorization_lost_cause"), True),
+        ("0011 create floor weakened rejected",
+         once("AND generation >= 1", "AND generation >= 0"),
+         True),
+        ("0011 healthy no-change floor weakened rejected",
+         nth("AND generation >= 2", "AND generation >= 1", 1),
+         True),
+        ("0011 degraded entry floor weakened rejected",
+         nth("AND generation >= 2", "AND generation >= 1", 2),
+         True),
+        ("0011 authorization lost entry floor weakened rejected",
+         nth("AND generation >= 2", "AND generation >= 1", 3),
+         True),
+        ("0011 disconnect floor weakened rejected",
+         nth("AND generation >= 2", "AND generation >= 1", 4),
+         True),
+        ("0011 healthy recovery floor weakened rejected",
+         nth("AND generation >= 3", "AND generation >= 2", 1),
+         True),
+        ("0011 degraded no-change floor weakened rejected",
+         nth("AND generation >= 3", "AND generation >= 2", 2),
+         True),
+        ("0011 authorization lost no-change floor weakened "
+         "rejected",
+         nth("AND generation >= 3", "AND generation >= 2", 3),
+         True),
+        ("0011 reconnect floor weakened rejected",
+         nth("AND generation >= 3", "AND generation >= 2", 4),
+         True),
+        ("0011 effective partial unique predicate dropped "
+         "rejected",
+         once("    WHERE state_kind <> "
+              "'disconnected_by_owner';", ";"), True),
+        ("0011 effective partial unique authorization lost "
+         "escape rejected",
+         once("    WHERE state_kind <> "
+              "'disconnected_by_owner';",
+              "    WHERE state_kind IN "
+              "('connected', 'degraded');"), True),
+        ("0011 storage connection unique dropped rejected",
+         once("UNIQUE (storage_connection_id)",
+              "CHECK (storage_connection_id IS NOT NULL)"),
+         True),
+        ("0011 validator ledger check dropped rejected",
+         once("AND operation_id = NEW.last_operation_id",
+              "AND operation_id <> NEW.last_operation_id"),
+         True),
+        ("0011 validator ledger account dropped rejected",
+         once("WHERE account_id = NEW.owner_account_id",
+              "WHERE account_id <> NEW.owner_account_id"),
+         True),
+        ("0011 validator genesis exempt rejected",
+         once("    IF (NOT EXISTS (",
+              "    IF (NEW.generation > 1 AND NOT EXISTS ("),
+         True),
+        ("0011 deferred validator made immediate rejected",
+         once("    DEFERRABLE INITIALLY DEFERRED\n"
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_account_cloud_connection();",
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_account_cloud_connection();"),
+         True),
+        ("0011 DELETE allowed rejected",
+         once("    IF TG_OP = 'DELETE' THEN\n"
+              "        PERFORM app.guard_fail();",
+              "    IF TG_OP = 'DELETE' THEN\n"
+              "        RETURN OLD;"), True),
+        ("0011 genesis backdating window widened rejected",
+         nth("interval '300 seconds'",
+             "interval '3000 seconds'", 1), True),
+        ("0011 genesis future window widened rejected",
+         nth("interval '60 seconds'",
+             "interval '600 seconds'", 1), True),
+        ("0011 update backdating window widened rejected",
+         nth("interval '300 seconds'",
+             "interval '3000 seconds'", 2), True),
+        ("0011 update future window widened rejected",
+         nth("interval '60 seconds'",
+             "interval '600 seconds'", 2), True),
+        ("0011 provider set widened rejected",
+         once("provider IN ('google_drive', 'one_drive')",
+              "provider IN ('google_drive', 'one_drive', "
+              "'icloud')"), True),
+        ("0011 token column rejected", add_column("token"), True),
+        ("0011 email column rejected", add_column("email"), True),
+        ("0011 public key column rejected",
+         add_column("public_key"), True),
+        ("0011 access token column rejected",
+         add_column("access_token"), True),
+        ("0011 ALTER adding a spaces foreign key rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.spaces ADD CONSTRAINT "
+              "fk_spaces_cloud_connection FOREIGN KEY "
+              "(owner_account_id) REFERENCES "
+              "app.account_cloud_connections "
+              "(cloud_connection_id);\n\nCOMMIT;"), True),
+        ("0011 quoted mixed-case identifier rejected",
+         once("    cloud_connection_id uuid NOT NULL,",
+              '    "Cloud_Connection_Id" uuid NOT NULL,'),
+         True),
+        ("0011 non-breaking space separator rejected",
+         once("NEW.state_kind <> 'connected'",
+              "NEW.state_kind\u00a0<>\u00a0'connected'"), True),
+        ("0011 vertical tab separator rejected",
+         once("NEW.state_kind <> 'connected'",
+              "NEW.state_kind\v<>\v'connected'"), True),
+        ("0011 Kelvin sign identifier lookalike rejected",
+         once("    cloud_connection_id uuid NOT NULL,",
+              "    cloud_connection_id uuid NOT NULL,\n"
+              "    \u212aey text,"), True),
+        ("0011 non-breaking space before semicolon rejected",
+         once("PERFORM app.guard_fail();",
+              "PERFORM app.guard_fail()\u00a0;"), True),
+        ("0011 vertical tab around comma rejected",
+         once("owner_account_id, provider, "
+              "provider_account_ref_id",
+              "owner_account_id\v,\vprovider, "
+              "provider_account_ref_id"), True),
+        ("0011 em space around cast rejected",
+         once("'00000000-0000-0000-0000-000000000000'::uuid",
+              "'00000000-0000-0000-0000-000000000000'"
+              "\u2003::\u2003uuid"), True),
+        ("0011 non-breaking space at file end rejected",
+         sql + "\u00a0", True),
+        ("0011 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email assertion evidence\n"
+              "\nCOMMIT;"), False),
+        ("0011 reformat-only accepted",
+         once("CREATE TABLE app.account_cloud_connections (\n"
+              "    cloud_connection_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"account_cloud_connections" (\n'
+              '        "cloud_connection_id"   uuid   '
+              'NOT NULL,'), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0011 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -7085,6 +7764,8 @@ def main() -> int:
          mutation_fixtures_0009),
         ("0010_space_item_deletion", MIGRATION_0010, validate_0010,
          mutation_fixtures_0010),
+        ("0011_account_cloud_connection", MIGRATION_0011,
+         validate_0011, mutation_fixtures_0011),
     ]
     total_checks = 0
     total_fixtures = 0

@@ -1,7 +1,7 @@
 # backend/db — PostgreSQL schema (nháp)
 
 Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
-này chứa mười slice đầu của schema PostgreSQL 17 cho DuetVault.
+này chứa mười một slice đầu của schema PostgreSQL 17 cho DuetVault.
 Chưa có DB thật nào chạy các file này, và chúng không phải bằng
 chứng cho bất kỳ gate nào (không tick G0/G1).
 
@@ -195,14 +195,50 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   secret/plaintext/token/email/name/filename/push/public/
   attestation/assertion/digest/password/PII/path/grant/wipe
   (`provider` được phép trong trục bản ghi).
+- `migrations/0011_account_cloud_connection.sql` — slice kết
+  nối cloud tài khoản, áp dụng chỉ sau 0001, không ALTER nào:
+  một bảng `account_cloud_connections` (một hàng mỗi kết nối,
+  trải phẳng `AccountCloudConnectionRecord`: genesis
+  `connected` `generation = 1` ba mốc tạo/sự kiện/ghi thao tác
+  bằng nhau trong cửa sổ đồng hồ, trục gắn kết bất biến chủ/
+  cặp định danh cloud-storage/provider đóng
+  google_drive/one_drive/tham chiếu tài khoản provider + gắn
+  kết phạm vi OAuth UUID mờ không FK, trạng thái đóng
+  connected/degraded/authorization_lost/disconnected_by_owner
+  với ma trận since/nguyên nhân hai chiều `num_nonnulls`,
+  thao tác cuối trải phẳng kind create/health/disconnect/
+  reconnect + outcome applied/no_change + thiết bị mờ chỉ ở
+  create/disconnect/reconnect + method chỉ ở disconnect tập
+  đóng vault_password/biometric_current_set + kết luận sức
+  khỏe chỉ ở health, trục gắn kết fingerprint không nhân đôi
+  cột, resulting state exact trục hàng `IS NOT DISTINCT
+  FROM`, resulting generation = generation = base + 1, ma
+  trận khả thi + sàn generation exact `recorded_floor`
+  create 1/health healthy no_change 2-applied 3/refresh
+  failing applied 2-no_change 3/mất ủy quyền applied
+  2-no_change 3/disconnect 2/reconnect 3, PK cloud +
+  UNIQUE storage + partial unique hiệu lực (owner, provider,
+  tham chiếu) khi chưa disconnected_by_owner + index
+  (owner, cloud), không `updated_at`); CAS sáu chuyển đóng
+  (health suy giảm/khôi phục/mất ủy quyền khớp nguyên nhân/
+  NoChange tự vòng giữ exact since-cause mốc bằng cũ được,
+  disconnect, reconnect; cấm health trên disconnected, đổi
+  cause, create là UPDATE, DELETE), không đòi hàng rào sống
+  (thẩm quyền tầng gọi), validator deferred mục sổ thao tác
+  tài khoản của từng snapshot kể cả genesis không so
+  fingerprint/family/kind/outcome. Không cột
+  secret/plaintext/token/email/name/filename/push/public/
+  attestation/assertion/digest/password/PII/path/grant/wipe
+  (`provider`/`oauth` được phép trong trục bản ghi, `token`
+  chỉ trong literal nguyên nhân/kết luận đóng).
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory/hash đóng
-  băng; slice 0004, 0005, 0006, 0007, 0008, 0009 và 0010 có
+  băng; slice 0004, 0005, 0006, 0007, 0008, 0009, 0010 và 0011 có
   inventory/hash/marker/fixture riêng (0006 mở rộng
   `COLUMN_SEGMENT` nhận kiểu `numeric`; inventory/hash
-  0001–0008 không đổi khi thêm 0009 và 0001–0009 không đổi
-  khi thêm 0010).
+  0001–0008 không đổi khi thêm 0009, 0001–0009 không đổi
+  khi thêm 0010 và 0001–0010 không đổi khi thêm 0011).
 - Thiết kế và giao thức CAS/giao dịch/thứ tự khóa:
   `docs/design-notes/postgres-schema-foundation.md` (slice 0001)
   `docs/design-notes/postgres-schema-device-registry.md`
@@ -266,7 +302,19 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   hàng upload đó ở trạng thái tương ứng hàng cuối không pin
   `account_id`, nghĩa vụ tầng gọi ủy quyền vòng đời/bằng
   chứng/hiệu ứng đúng một lần đúng thứ tự/khử trùng vĩnh viễn
-  A-B-A/đóng băng space deleted-chuyển cloud/rate-limit).
+  A-B-A/đóng băng space deleted-chuyển cloud/rate-limit)
+  và `docs/design-notes/postgres-schema-account-cloud-connection.md`
+  (slice 0011, guard CC-B1..CC-B6, đầu sổ lớp 1/2/4/4b/4c/4d
+  khóa trước lớp 5, trong lớp 5 hàng kết nối cloud đứng đầu
+  nhiều kết nối theo id tăng dần → space → membership → cấu
+  hình → lời mời → upload → xóa tệp, mục audit/outbox/sổ thao
+  tác ghi sau lớp 5, CAS sáu chuyển đóng + không đòi hàng rào
+  sống, validator deferred mục sổ thao tác tài khoản từng
+  snapshot kể cả genesis, nghĩa vụ tầng gọi khẳng định
+  broker/grant ngắt/bằng chứng health nội bộ ≤900s/chủ
+  Active+thiết bị chính/chặn chờ đổi email/token dàn dựng
+  broker-hủy idempotent/hiệu ứng đúng một lần/khử trùng A-B-A
+  + ngoại lệ thứ tư/rate-limit).
 
 ## Chạy kiểm tra tĩnh
 
@@ -274,7 +322,7 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra của cả mười file đạt. Checker khẳng
+Mã thoát 0 khi mọi kiểm tra của cả mười một file đạt. Checker khẳng
 định, trong số khác: header nháp/chưa áp dụng/chưa
 parser-verified; mọi statement/segment phân loại được bất kể
 indent/xuống dòng/quoted identifier và inventory chính xác
@@ -286,7 +334,8 @@ guard S-B1..S-B6 của 0001, D-B1..D-B6 của 0002,
 DD-B1..DD-B6 của 0003, AA-B1..AA-B6 của 0004 và
 SA-B1..SA-B6 của 0005, Q-B1..Q-B6 của 0006 và
 M-B1..M-B6 của 0007, SC-B1..SC-B6 của 0008,
-UP-B1..UP-B6 của 0009 và DEL-B1..DEL-B6 của 0010 cùng mọi trần
+UP-B1..UP-B6 của 0009, DEL-B1..DEL-B6 của 0010 và
+CC-B1..CC-B6 của 0011 cùng mọi trần
 số với số lần xuất hiện chính xác (genesis, `generation` +1 và
 trần 1000000000, ma trận chuyển đóng, mốc sự kiện trong cửa sổ
 đồng hồ DB [−300 giây, +60 giây] chống backdate, cấm DELETE;
@@ -503,10 +552,40 @@ pin trục sổ `account_id` vì transfer 0006 chỉ đổi trục đó
 giữ nguyên binding, không so `converted_at`/`released_at`),
 không FK deferred, cửa sổ đồng hồ đúng 2
 điểm genesis/UPDATE, giây nguyên mọi mốc, không
-`updated_at`/fence/evidence/tổng provider;
+`updated_at`/fence/evidence/tổng provider; riêng 0011:
+genesis connected `generation = 1` ba mốc bằng nhau trong
+cửa sổ đồng hồ create/applied base 0 resulting 1 thiết bị
+non-null method/kết luận null, CAS +1 id thao tác mới mốc sự
+kiện không lùi trong cửa sổ đồng hồ trục gắn kết + `created_at`
+bất biến đúng một trong sáu chuyển đóng (health
+connected→degraded refresh_failing applied since bằng mốc
+mới, degraded→connected healthy applied,
+connected|degraded→authorization_lost kết luận khớp nguyên
+nhân applied, health NoChange tự vòng giữ exact since/cause
+mốc bằng cũ được, disconnect từ
+connected|degraded|authorization_lost mang thiết bị+method,
+reconnect từ degraded|authorization_lost|disconnected;
+cấm health trên disconnected/đổi cause/create là UPDATE/
+DELETE), ma trận CHECK UUID non-nil/giây nguyên/
+created≤last_event/state_since trong [created,last_event]/
+hình dạng trạng thái + thao tác cuối hai chiều
+`num_nonnulls`/recorded=last_event/resulting
+generation=generation=base+1/resulting state exact
+`IS NOT DISTINCT FROM`/ma trận khả thi + sàn
+`recorded_floor` exact từng cặp/since=recorded ở applied vào
+trạng thái mới và ≤recorded ở NoChange, PK + UNIQUE storage
++ partial unique hiệu lực predicate chưa
+disconnected_by_owner + index (owner, cloud), không
+`ON CONFLICT`/upsert, validator deferred mục sổ thao tác
+tài khoản từng snapshot kể cả genesis không so
+fingerprint/family/kind/outcome, không đòi hàng rào sống
+(không `FOR SHARE`, không đọc accounts/spaces), cửa sổ đồng
+hồ đúng 2 điểm genesis/UPDATE, giây nguyên mọi mốc, không
+`updated_at`/fence;
 whitelist đúng hai ALTER FK composite của 0002 và không ALTER
-nào trong 0001/0003/0004/0005/0006/0007/0008/0009/0010 (ALTER
-khác bị từ chối ở cả mười file); cấm EXECUTE động/early RETURN/`OR TRUE` và vắng
+nào trong 0001/0003/0004/0005/0006/0007/0008/0009/0010/0011
+(ALTER khác bị từ chối ở cả mười một file); cấm EXECUTE
+động/early RETURN/`OR TRUE` và vắng
 DISABLE/RULE/GRANT/DROP/TRUNCATE/CASCADE/`ON CONFLICT`/
 `gen_random_uuid`/cột password/token (0002 cấm thêm
 email/name/digest/wipe/attestation/assertion/vai/model/nền
@@ -527,7 +606,12 @@ cùng dạng `public_*`/`*_token`, `provider`/`destination`
 name/push/public/attestation/assertion/digest/pii/path/wipe/
 evidence/verification/integrity dạng từ độc lập cùng dạng
 `public_*`/`*_token`, `provider` được phép trong trục bản
-ghi)
+ghi; 0011 cấm thêm
+name/push/public/attestation/assertion/digest/pii/path/wipe/
+evidence/verification/integrity dạng từ độc lập cùng dạng
+`public_*`/`*_token`, `provider`/`oauth` được phép trong
+trục bản ghi và `token` chỉ trong literal nguyên nhân/kết
+luận đóng)
 trong code. Mutation fixtures tự kiểm checker từ
 chối biến thể yếu đi (trần ×10, đổi loại PK/UNIQUE/FK giữ tên,
 FK đổi đích, GRANT động, bảng/cột quoted-indent lạ, nới
@@ -657,7 +741,21 @@ gian, validator immediate, DELETE, backdate nới, cột email/
 token/filename/`public_key`/`access_token`, ALTER thêm FK
 quota→xóa, quoted lẫn hoa/thường, khoảng trắng non-breaking/
 vertical-tab/em-space kể cả cạnh dấu câu/`::`/cuối file, ký
-tự Kelvin giống `k`)
+tự Kelvin giống `k`; riêng 0011: genesis sai generation/
+không connected/có since/thiếu thiết bị/base khác 0, CAS +2,
+healthy trên authorization_lost, đổi cause, health trên
+disconnected, NoChange đổi since, disconnect từ
+disconnected, disconnect thiếu method, method ngoài tập/trên
+kind khác, reconnect từ connected, mốc sự kiện lùi/cấm cùng
+giây, sửa trục gắn kết/created_at, resulting lệch, sàn
+yếu từng cặp, bỏ/nới predicate partial unique (kể cả
+authorization_lost thoát suất), bỏ unique
+storage, bỏ kiểm mục sổ validator/miễn genesis, validator
+immediate, DELETE, nới cửa sổ đồng hồ genesis/update cả
+backdate lẫn future, cột token/email/`public_key`/
+`access_token`, ALTER, quoted lẫn hoa/thường, khoảng trắng
+non-breaking/vertical-tab/em-space kể cả cạnh dấu câu/`::`/
+cuối file, ký tự Kelvin giống `k`)
 và chấp nhận từ cấm
 chỉ trong comment cùng reformat thuần túy.
 
@@ -756,12 +854,27 @@ chỉ trong comment cùng reformat thuần túy.
   `converted_at`/`released_at` chưa chốt, trần `generation`
   1000000000 nháp, chi phí validator và tranh chấp khóa lớp 5
   chưa đo — xem residual design note 0010.
-- Ánh xạ các aggregate còn lại (danh tính, vòng đời space,
-  thông báo, cloud/backup/transfer, vé truy cập) — xem bảng
-  ánh xạ trong các design note.
+- Kết nối cloud 0011: thẩm quyền khẳng định broker/grant
+  ngắt/bằng chứng health/chủ-thiết bị/chờ đổi email không
+  lưu ở DB, hiệu ứng khóa-mở khóa space/hủy vật liệu broker
+  đúng một lần + khử trùng A-B-A + ngoại lệ thứ tư thuộc tầng
+  gọi, fingerprint mục sổ không so ở validator, cấm
+  `SET CONSTRAINTS ... IMMEDIATE` rồi sửa sổ cùng giao dịch
+  (kiểm validator chỉ xét khi trigger chạy), predicate hiệu
+  lực chưa disconnected là diễn giải slice chờ Tech Lead xác
+  nhận nếu domain nghĩa khác, iCloud/cloud ứng dụng chờ
+  Smith/G1, spaces chưa cột cặp đích, backfill/purge chưa
+  thiết kế, trần `generation` 1000000000 nháp, chi phí
+  validator và tranh chấp khóa lớp 5 vị trí đầu chưa đo —
+  xem residual design note 0011.
+- Ánh xạ các aggregate còn lại (danh tính/đổi email, vòng
+  đời space, thông báo, sao lưu két/chuyển cloud/đóng tài
+  khoản, vé truy cập) — xem bảng ánh xạ trong các design
+  note.
 - Thuật toán digest và vật liệu mật mã — chờ G2. Digest trong
   schema là `bytea` mờ, tên cột không gợi thuật toán; slice
-  0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009 và 0010 không có
+  0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009, 0010 và 0011
+  không có
   cột digest nào.
 
 Không áp dụng các file migration này vào bất kỳ môi trường nào
