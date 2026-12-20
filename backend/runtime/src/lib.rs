@@ -4,9 +4,11 @@
 //! - `BIND_ADDR` (mặc định `0.0.0.0:8080`)
 //! - `RUST_LOG` (mặc định `info`)
 //!
-//! Tham số dòng lệnh `--healthcheck`: tự gọi `GET /v1/health` trên
-//! `127.0.0.1` (cổng lấy từ `BIND_ADDR`, mặc định `0.0.0.0:8080` khi biến
-//! không đặt) rồi thoát 0/1, không chạy server. `BIND_ADDR` đặt nhưng sai
+//! Tham số dòng lệnh `--healthcheck`: tự gọi `GET /v1/health` tới địa
+//! chỉ suy từ `BIND_ADDR` (mặc định `0.0.0.0:8080` khi biến không đặt):
+//! bind unspecified (`0.0.0.0`/`[::]`) thì gọi loopback cùng họ địa chỉ
+//! (`127.0.0.1`/`[::1]`), bind địa chỉ cụ thể thì gọi chính địa chỉ đó,
+//! rồi thoát 0/1, không chạy server. `BIND_ADDR` đặt nhưng sai
 //! định dạng thì thoát 1 ngay, không fallback về cổng 8080. Tổng thời gian
 //! healthcheck (kết nối + ghi + đọc) bị chặn ở 2 giây, dưới timeout 3 giây
 //! của healthcheck Compose dev. Dùng cho healthcheck của Docker Compose vì
@@ -14,7 +16,7 @@
 #![forbid(unsafe_code)]
 
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -47,7 +49,8 @@ where
     args.into_iter().any(|arg| arg.as_ref() == HEALTHCHECK_ARG)
 }
 
-/// Chạy healthcheck đồng bộ: `GET http://127.0.0.1:<cổng BIND_ADDR>/v1/health`.
+/// Chạy healthcheck đồng bộ: `GET /v1/health` tới địa chỉ suy từ
+/// `BIND_ADDR` (xem [`healthcheck_addr`]).
 ///
 /// Trả [`ExitCode::SUCCESS`] khi nhận HTTP 200, [`ExitCode::FAILURE`] trong
 /// mọi trường hợp còn lại (`BIND_ADDR` sai định dạng, không kết nối được,
@@ -62,11 +65,24 @@ pub fn healthcheck_exit_code() -> ExitCode {
     }
 }
 
-/// Địa chỉ healthcheck từ kết quả đọc `BIND_ADDR`: giữ cổng, ép host về
-/// `127.0.0.1`; `BIND_ADDR` sai (`Err`) cho `None` thay vì cổng mặc định.
+/// Địa chỉ healthcheck từ kết quả đọc `BIND_ADDR`: giữ cổng; bind
+/// unspecified (`0.0.0.0`/`[::]`) thì gọi loopback cùng họ địa chỉ,
+/// bind địa chỉ cụ thể thì gọi chính địa chỉ đó (ép mọi bind về
+/// `127.0.0.1` sẽ false-negative khi dịch vụ chỉ nghe IPv6 hoặc một
+/// địa chỉ loopback/LAN cụ thể). `BIND_ADDR` sai (`Err`) cho `None`
+/// thay vì cổng mặc định.
 fn healthcheck_addr(bind: Result<SocketAddr, RuntimeError>) -> Option<SocketAddr> {
-    bind.ok()
-        .map(|addr| SocketAddr::from((Ipv4Addr::LOCALHOST, addr.port())))
+    bind.ok().map(|addr| {
+        let ip = if addr.ip().is_unspecified() {
+            match addr.ip() {
+                IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            }
+        } else {
+            addr.ip()
+        };
+        SocketAddr::new(ip, addr.port())
+    })
 }
 
 /// Thời gian còn lại tới hạn chót, `None` khi đã hết (timeout 0 bị
@@ -93,7 +109,7 @@ fn probe_health(addr: SocketAddr) -> bool {
     if stream.set_write_timeout(Some(write_timeout)).is_err() {
         return false;
     }
-    let request = "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    let request = format!("GET /v1/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
@@ -161,26 +177,51 @@ pub enum RuntimeError {
 }
 
 /// Thêm `GET /v1/health` vào router của dịch vụ.
+///
+/// Phản hồi health được dựng **một lần** tại đây, lúc khởi tạo router:
+/// `ServiceInfo` sai (rỗng/quá dài/ký tự điều khiển hay format) panic
+/// ngay lúc khởi động thay vì trong handler của từng request; handler
+/// chỉ clone bản đã dựng.
+///
+/// # Panics
+///
+/// Panic nếu `info.name`/`info.version` không hợp lệ theo
+/// `HealthResponse::try_ok`: đây là hằng số lúc biên dịch của dịch vụ,
+/// sai là lỗi lập trình phải lộ ngay khi khởi động.
 pub fn with_health(info: ServiceInfo, routes: Router) -> Router {
+    let health = HealthResponse::try_ok(info.name, info.version).expect(
+        "health service name and version must be 1..=64 bytes without control or format characters",
+    );
     routes.route(
         "/v1/health",
-        get(move || async move { Json(HealthResponse::ok(info.name, info.version)) }),
+        get(move || {
+            let health = health.clone();
+            async move { Json(health) }
+        }),
     )
 }
 
 /// Chạy dịch vụ cho tới khi nhận Ctrl-C hoặc SIGTERM.
+///
+/// # Panics
+///
+/// Panic trước khi bind nếu `info` không hợp lệ (xem [`with_health`]).
 ///
 /// # Errors
 ///
 /// Trả lỗi khi `BIND_ADDR` sai, không bind được cổng, hoặc server dừng vì lỗi I/O.
 pub async fn run(info: ServiceInfo, routes: Router) -> Result<(), RuntimeError> {
     init_tracing();
+    // Dựng router + health trước khi bind/log "listening": ServiceInfo
+    // sai panic ngay lúc khởi động, không bind cổng hay báo listening
+    // rồi mới hỏng.
+    let router = with_health(info, routes);
     let addr = bind_addr()?;
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|source| RuntimeError::Bind { addr, source })?;
     tracing::info!(service = info.name, version = info.version, %addr, "listening");
-    axum::serve(listener, with_health(info, routes))
+    axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
         .await
         .map_err(RuntimeError::Serve)?;
@@ -255,6 +296,103 @@ mod tests {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let body: HealthResponse = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body, HealthResponse::ok("test", "0.0.0"));
+    }
+
+    #[test]
+    #[should_panic(expected = "health service name")]
+    fn with_health_panics_at_startup_on_invalid_service_info() {
+        // ServiceInfo sai phải panic lúc dựng router (khởi động), không
+        // chờ request health đầu tiên.
+        let info = ServiceInfo {
+            name: "",
+            version: "0.0.0",
+        };
+        let _ = with_health(info, Router::new());
+    }
+
+    #[test]
+    fn security_poc_health_invalid_info_panics_at_build_not_request() {
+        // Mọi ServiceInfo sai (rỗng, quá 64 byte, ký tự điều khiển,
+        // format/bidi) panic ngay lúc dựng router; biên đúng 64 byte
+        // dựng được. Panic lúc khởi động, không phải trong handler.
+        let over_long: &'static str = Box::leak("a".repeat(65).into_boxed_str());
+        let at_limit: &'static str = Box::leak("a".repeat(64).into_boxed_str());
+        for info in [
+            ServiceInfo {
+                name: "",
+                version: "0.0.0",
+            },
+            ServiceInfo {
+                name: "app",
+                version: "",
+            },
+            ServiceInfo {
+                name: over_long,
+                version: "0.0.0",
+            },
+            ServiceInfo {
+                name: "app",
+                version: over_long,
+            },
+            ServiceInfo {
+                name: "app\ninjected",
+                version: "0.0.0",
+            },
+            ServiceInfo {
+                name: "app\u{202e}evil",
+                version: "0.0.0",
+            },
+            ServiceInfo {
+                name: "app",
+                version: "0.0.0\u{200b}",
+            },
+        ] {
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                with_health(info, Router::new())
+            }));
+            assert!(
+                built.is_err(),
+                "ServiceInfo sai phải panic lúc dựng: {info:?}"
+            );
+        }
+        let _ = with_health(
+            ServiceInfo {
+                name: at_limit,
+                version: at_limit,
+            },
+            Router::new(),
+        );
+    }
+
+    #[tokio::test]
+    async fn security_poc_health_only_get_and_no_other_routes() {
+        // Health chỉ GET; method khác 405, không route ẩn nào khác
+        // được runtime gắn kèm.
+        let info = ServiceInfo {
+            name: "test",
+            version: "0.0.0",
+        };
+        let router = with_health(info, Router::new());
+        for (method, path, expected) in [
+            ("GET", "/v1/health", StatusCode::OK),
+            ("POST", "/v1/health", StatusCode::METHOD_NOT_ALLOWED),
+            ("DELETE", "/v1/health", StatusCode::METHOD_NOT_ALLOWED),
+            ("GET", "/v1/health/extra", StatusCode::NOT_FOUND),
+            ("GET", "/health", StatusCode::NOT_FOUND),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} {path}");
+        }
     }
 
     #[test]
@@ -334,5 +472,134 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         drop(listener);
         assert!(!probe_health(addr));
+    }
+
+    // --- QA độc lập: biên healthcheck/health chưa được khóa ở trên ---
+
+    #[test]
+    fn qa_healthcheck_addr_preserves_bind_family_and_specific_ip() {
+        // Bind unspecified: loopback cùng họ địa chỉ, giữ cổng.
+        for (bind, expected) in [
+            ("0.0.0.0:9000", "127.0.0.1:9000"),
+            ("[::]:9000", "[::1]:9000"),
+            // Bind cụ thể: gọi chính địa chỉ đó, không ép về
+            // 127.0.0.1 (dịch vụ chỉ nghe ở địa chỉ này sẽ
+            // false-negative nếu ép).
+            ("[::1]:9000", "[::1]:9000"),
+            ("127.0.0.2:9000", "127.0.0.2:9000"),
+            ("192.0.2.10:9000", "192.0.2.10:9000"),
+        ] {
+            assert_eq!(
+                healthcheck_addr(Ok(bind.parse().unwrap())),
+                Some(expected.parse().unwrap()),
+                "BIND_ADDR {bind}"
+            );
+        }
+
+        // Tích hợp: server chỉ nghe IPv6 loopback thì địa chỉ suy từ
+        // bind [::] phải probe được (bỏ qua nếu môi trường không có
+        // IPv6 loopback).
+        if let Ok(listener) = std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0_u8; 256];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                }
+            });
+            let bind: SocketAddr = format!("[::]:{port}").parse().unwrap();
+            let target = healthcheck_addr(Ok(bind)).unwrap();
+            assert!(probe_health(target), "probe IPv6 loopback {target}");
+        }
+    }
+
+    #[test]
+    fn qa_healthcheck_arg_and_status_line_near_misses() {
+        // Chỉ đúng chuỗi "--healthcheck" mới kích hoạt; gần đúng thì
+        // không (tiến trình chạy server như thường).
+        for args in [
+            vec!["--healthcheck=1"],
+            vec!["--Healthcheck"],
+            vec!["--healthchek"],
+            vec![" --healthcheck"],
+            vec!["--healthcheck "],
+            vec!["healthcheck"],
+        ] {
+            assert!(!healthcheck_requested(args.clone()), "{args:?}");
+        }
+        assert!(healthcheck_requested(["--healthcheck", "--healthcheck"]));
+
+        // Dòng trạng thái: chỉ HTTP/1.0|1.1 + mã đúng 200 ở ranh giới.
+        for (head, expected) in [
+            (b"HTTP/1.1 200 OK\r\n".as_slice(), true),
+            (b"HTTP/1.0 200 OK\r\n".as_slice(), true),
+            (b"HTTP/1.1 200\tOK\r\n".as_slice(), true),
+            (b"HTTP/1.1 2000 Weird\r\n".as_slice(), false),
+            (b"HTTP/1.1 20 OK\r\n".as_slice(), false),
+            (b"HTTP/1.1 204 No Content\r\n".as_slice(), false),
+            (b"HTTP/2 200 OK\r\n".as_slice(), false),
+            (b"http/1.1 200 OK\r\n".as_slice(), false),
+            (b" HTTP/1.1 200 OK\r\n".as_slice(), false),
+            (b"HTTP/1.1  200 OK\r\n".as_slice(), false),
+            (b"".as_slice(), false),
+        ] {
+            assert_eq!(
+                is_http_200_status_line(head),
+                expected,
+                "{:?}",
+                String::from_utf8_lossy(head)
+            );
+        }
+
+        // Qua socket thật: mã 2000 và phản hồi rác đều bị từ chối.
+        assert!(!probe_health(serve_once("2000 Weird")));
+        assert!(!probe_health(serve_once("204 No Content")));
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0_u8; 256];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HELLO\r\n\r\n");
+            }
+        });
+        assert!(!probe_health(addr));
+    }
+
+    #[tokio::test]
+    async fn qa_health_head_query_and_trailing_slash() {
+        // HEAD đi kèm GET của axum (200, thân rỗng theo HTTP), query
+        // string không đổi route, dấu gạch chéo cuối là route khác.
+        let info = ServiceInfo {
+            name: "test",
+            version: "0.0.0",
+        };
+        let router = with_health(info, Router::new());
+        for (method, path, expected) in [
+            ("HEAD", "/v1/health", StatusCode::OK),
+            ("GET", "/v1/health?probe=1", StatusCode::OK),
+            ("GET", "/v1/health/", StatusCode::NOT_FOUND),
+            ("PUT", "/v1/health", StatusCode::METHOD_NOT_ALLOWED),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} {path}");
+            if method == "HEAD" {
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                assert!(bytes.is_empty(), "HEAD không được có thân");
+            }
+        }
     }
 }

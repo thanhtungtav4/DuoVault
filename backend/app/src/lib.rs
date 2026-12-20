@@ -1,0 +1,28 @@
+//! App nghiệp vụ DuetVault: lớp tích hợp phía server trên
+//! `duovault-domain` (quy tắc thuần) và `duovault-contracts` (kiểu dây).
+//!
+//! Phạm vi hiện tại cố ý hẹp: [`SERVICE_INFO`], [`build_router`] rỗng
+//! route nghiệp vụ (chỉ `GET /v1/health` do `duovault-runtime` gắn khi
+//! chạy), và [`in_memory_dev_store`] — kho dev trong bộ nhớ cho đúng hai
+//! slot (sổ khử trùng lặp cấp tài khoản và ô lời mời của space). Chưa có
+//! endpoint nghiệp vụ, DTO, xác thực hay persistence; kho dev chưa được
+//! nối vào binary/`main` và không phải bằng chứng G1/production/AC nào.
+#![forbid(unsafe_code)]
+
+pub mod in_memory_dev_store;
+
+pub use in_memory_dev_store::{DevStoreLimits, InMemoryDevStore, StoreError};
+
+use duovault_runtime::{Router, ServiceInfo};
+
+/// Tên và phiên bản của dịch vụ app, dùng cho `/v1/health` và log.
+pub const SERVICE_INFO: ServiceInfo = ServiceInfo {
+    name: "app",
+    version: env!("CARGO_PKG_VERSION"),
+};
+
+/// Router nghiệp vụ của app. Hiện rỗng: chưa có route nghiệp vụ nào,
+/// `GET /v1/health` do `duovault-runtime` gắn thêm khi chạy dịch vụ.
+pub fn build_router() -> Router {
+    Router::new()
+}
