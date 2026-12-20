@@ -2,7 +2,7 @@
 
 - **Trạng thái:** Đề xuất (chốt ở G2 sau thẩm định mật mã độc lập)
 - **Ngày:** 2026-12-13 (sửa 2026-12-13: chọn AES-256-GCM làm thuật toán nội dung chính vì hiệu năng)
-- **Liên quan:** spec §4.3a, AC-65…AC-69, R18; kế hoạch §3.1, §5 GĐ2
+- **Liên quan:** spec §4.3a, §4.4, AC-65…AC-69, R18; kế hoạch §3.1, §5 GĐ2; quyết định CTO 20/12/2026 (ký vé/khóa thiết bị là ứng viên, không khóa crypto trước G2)
 
 ## Bối cảnh
 
@@ -18,9 +18,11 @@ Dự án ưu tiên hiệu năng: mã hóa/giải mã video vài GB trên điện
 | Cây khóa | DEK riêng mỗi tệp; VMK bọc độc lập 3 đường (khóa phần cứng, Argon2id, khóa khôi phục); khóa siêu dữ liệu riêng; khóa space theo epoch |
 | Mật khẩu → khóa | Argon2id, salt 16 byte, tham số đo ở G3 |
 | Bọc khóa cho thiết bị/thành viên | HPKE (RFC 9180) với KEM lai X25519 + ML-KEM-768 (ví dụ X-Wing) |
-| Ký | Ed25519; định dạng chừa chỗ chữ ký lai Ed25519 + ML-DSA-65 |
+| Ký manifest/gói chuyển két | **Ed25519 là đề xuất G2** (chưa khóa); định dạng chừa chỗ chữ ký lai Ed25519 + ML-DSA-65 |
+| Ký vé truy cập | **Ed25519/PASETO là ứng viên**, chưa chọn; chốt bằng ADR ở G1 theo chính sách vé spec §4.4, không bắt buộc Ed25519 |
+| Khóa thiết bị / proof-of-possession | **P-256 là ứng viên**, chốt ở G1/G2 cùng định dạng vé, canonical payload và replay cache theo thiết bị |
 | Ghép cặp chuyển két | Noise với PSK từ QR, trộn bí mật ML-KEM |
-| Đường truyền | TLS 1.3, X25519MLKEM768 nơi hỗ trợ, ghim khóa có pin dự phòng |
+| Đường truyền | Mức TLS tối thiểu chưa chốt (ứng viên: chỉ TLS 1.3, hoặc TLS 1.2+); chốt kèm kiểm thử tương thích provider/thiết bị ở G1 và thẩm định G2. Trong lúc chờ: không kết nối nào dưới TLS 1.2, ưu tiên TLS 1.3 + trao đổi khóa lai X25519MLKEM768 nơi nền tảng/provider hỗ trợ, ghim khóa có pin dự phòng. Tiêu chí chốt: tương thích provider (Drive/OneDrive, cloud ứng dụng) và thiết bị ở mức hệ điều hành tối thiểu, hỗ trợ trao đổi khóa lai X25519MLKEM768 và ghim khóa có pin dự phòng, hành vi khi provider/thiết bị không đạt mức chọn, và kết luận thẩm định G2; không hạ xuống dưới TLS 1.2 trong bất kỳ trường hợp nào. |
 | Siêu dữ liệu | Đệm kích thước kiểu Padmé; gỡ GPS mặc định trong space |
 
 Thư viện ứng viên: `aws-lc-rs` (ưu tiên cho AES-GCM: có tăng tốc phần cứng ARMv8 và đường dự phòng thời gian hằng), `libcrux` (ML-KEM), RustCrypto (`chacha20poly1305`, `aes-gcm`, `argon2`, `ed25519-dalek`), `hpke-rs`, `snow`; `zeroize`/`secrecy` cho bí mật trong bộ nhớ. Danh sách chốt sau G2.

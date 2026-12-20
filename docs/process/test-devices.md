@@ -11,9 +11,9 @@
 | 1 | iPhone 13 | iOS mới nhất — **số phiên bản cụ thể chưa ghi, phải điền** trước spike đầu tiên và ghi lại vào báo cáo mỗi lần thử | Máy thật | Spike iOS, luồng két/space phía iOS, chống chụp/ghi (S5), chạy nền (S7), chuyển két (S6 phía iOS) | Chưa có máy iOS ở mức tối thiểu iOS 16 để kiểm chứng tương thích ngược |
 | 2 | Android emulator | **Chưa ghi API level và image — phải điền** trước spike đầu tiên | Giả lập | Build, UI, logic lõi, kiểm thử tự động phía Android | Không thay được máy thật cho các spike cần phần cứng (mục dưới) |
 
-## Yêu cầu tối thiểu đề xuất: 2 iOS thật + 2 Android thật (chờ PO chốt)
+## Yêu cầu tối thiểu đề xuất: 2 iOS thật + 2 Android thật (kỹ thuật chờ Ember CTO chốt; mua máy/đứng tên thuộc Smith)
 
-O9 tạm dùng trong spec chỉ yêu cầu bổ sung ít nhất một máy Android thật tầm trung trước S4–S7. Yêu cầu dưới đây **nâng mức so với O9** để chạy được ma trận cặp máy thật của G1 (iOS→iOS, Android→Android, iOS↔Android) và kiểm chứng mức tối thiểu; đây là đề xuất chờ PO chốt, chưa phải quyết định, và điểm nâng mức so với O9 cần PO xác nhận khi duyệt timebox spike:
+O9 tạm dùng trong spec chỉ yêu cầu bổ sung ít nhất một máy Android thật tầm trung trước S4–S7. Yêu cầu dưới đây **nâng mức so với O9** để chạy được ma trận cặp máy thật của G1 (iOS→iOS, Android→Android, iOS↔Android) và kiểm chứng mức tối thiểu; đây là đề xuất kỹ thuật chờ Ember CTO chốt, chưa phải quyết định, và điểm nâng mức so với O9 cần CTO xác nhận khi duyệt timebox spike; ngân sách/mua máy thuộc Smith:
 
 | Vị trí | Yêu cầu | Dùng để chứng minh |
 |---|---|---|
@@ -22,8 +22,8 @@ O9 tạm dùng trong spec chỉ yêu cầu bổ sung ít nhất một máy Andro
 | Android thật #1 | Máy **tầm trung có StrongBox, ghi rõ model/SoC và bằng chứng StrongBox**; ưu tiên Android 14+ để thử phát hiện chụp màn hình | S4 phát/tua, S5 `FLAG_SECURE`/phát hiện chụp Android 14+, Keystore/StrongBox, S7 WorkManager/giới hạn pin hãng máy |
 | Android thật #2 | Máy **gần mức tối thiểu API 29** (Android 10 hoặc gần nhất còn kiếm được, ghi rõ API level) | Cặp Android→Android, tương thích mức tối thiểu, hành vi chụp/ghi và Keystore trên API thấp |
 
-- **Hoặc PO chấp nhận ma trận rút gọn bằng văn bản**, ghi rõ máy nào thiếu và **giới hạn kết luận** tương ứng (ví dụ: thiếu Android thật #2 thì không kết luận được cặp Android→Android và mức API 29; thiếu iOS #2 thì không kết luận iOS→iOS/mức iOS 16). Kết luận spike phải ghi giới hạn này, không suy ra toàn ma trận từ một cặp máy (spec §19 G1).
-- **Ngân sách, người mua/người đứng tên và hạn có máy — chờ PO quyết**, với hạn cần thiết là **trước khi chạy S4–S7**; tài liệu này không tự đặt ngân sách hay ngày.
+- **Hoặc Ember CTO chấp nhận ma trận rút gọn bằng văn bản về kỹ thuật**, ghi rõ máy nào thiếu và **giới hạn kết luận** tương ứng (ví dụ: thiếu Android thật #2 thì không kết luận được cặp Android→Android và mức API 29; thiếu iOS #2 thì không kết luận iOS→iOS/mức iOS 16). Kết luận spike phải ghi giới hạn này, không suy ra toàn ma trận từ một cặp máy (spec §19 G1).
+- **Ngân sách, người mua/người đứng tên và hạn có máy — chờ Smith quyết/chi**, với hạn cần thiết là **trước khi chạy S4–S7**; ma trận kỹ thuật do Ember CTO chốt, tài liệu này không tự đặt ngân sách hay ngày.
 - Benchmark G3 còn cần máy tầm trung đại diện và một máy Android không có lệnh AES phần cứng để đo hai thuật toán nội dung ([ADR-0006](../adr/0006-crypto-primitives.md)); hai máy Android ở trên có đáp ứng được hay không phải ghi rõ khi chọn model.
 - **Ma trận thiết bị thử mở rộng** (máy thật trong đội + dịch vụ ma trận như Firebase Test Lab) chốt ở G1 theo kế hoạch §3.6 nhóm B, dựa trên danh sách này.
 
@@ -35,8 +35,8 @@ O9 tạm dùng trong spec chỉ yêu cầu bổ sung ít nhất một máy Andro
 
 ## Tài khoản thử và xóa máy sau spike (điều kiện trước khi chạy spike)
 
-- **Tài khoản thử tách khỏi tài khoản cá nhân:** tài khoản thử Apple và Google (và Microsoft/provider khác nếu dùng) là tài khoản dự án riêng cho kiểm thử, không dùng tài khoản cá nhân của Smith hay thành viên đội cho spike, OAuth thử, push credential hay đăng ký ứng dụng thử. Ai đứng tên, ai giữ 2FA/khôi phục và chi phí chờ PO quyết trước spike đầu tiên cần tài khoản đó; tài liệu này không tự tạo tài khoản thay PO.
-- **Xóa máy sau spike:** máy thử chuyên dụng được xóa sạch (factory reset, gỡ tài khoản thử) sau mỗi spike/đợt spike có dữ liệu thử, và việc xóa được ghi vào báo cáo spike. Nếu một máy đang là máy cá nhân/dùng chung (cần PO xác nhận tình trạng iPhone 13 hiện có) thì không được chứa dữ liệu thử ngoài app thử, phải gỡ app thử + tài khoản thử + dữ liệu giả sau spike và ghi giới hạn này vào báo cáo; PO quyết máy nào phải là máy chuyên dụng xóa sạch được trước S4–S7.
+- **Tài khoản thử tách khỏi tài khoản cá nhân:** tài khoản thử Apple và Google (và Microsoft/provider khác nếu dùng) là tài khoản dự án riêng cho kiểm thử, không dùng tài khoản cá nhân của Smith hay thành viên đội cho spike, OAuth thử, push credential hay đăng ký ứng dụng thử. Ai đứng tên, ai giữ 2FA/khôi phục và chi phí chờ Smith quyết trước spike đầu tiên cần tài khoản đó; tài liệu này không tự tạo tài khoản thay Smith.
+- **Xóa máy sau spike:** máy thử chuyên dụng được xóa sạch (factory reset, gỡ tài khoản thử) sau mỗi spike/đợt spike có dữ liệu thử, và việc xóa được ghi vào báo cáo spike. Nếu một máy đang là máy cá nhân/dùng chung (cần Smith xác nhận tình trạng iPhone 13 hiện có) thì không được chứa dữ liệu thử ngoài app thử, phải gỡ app thử + tài khoản thử + dữ liệu giả sau spike và ghi giới hạn này vào báo cáo; Ember CTO quyết yêu cầu kỹ thuật máy chuyên dụng xóa sạch được trước S4–S7, Smith quyết mua/đứng tên máy.
 - Token/credential của tài khoản thử (OAuth, push, CI) không lưu trên máy cá nhân ngoài kho bí mật đã chốt; hết spike thì thu hồi/xoay credential thử đã lộ diện trong quá trình thử nếu có.
 
 ## Quy tắc dùng thiết bị thử

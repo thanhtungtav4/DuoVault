@@ -1,5 +1,7 @@
 # Spike S11: Laravel Rust (beta) có đủ tin cậy cho OTP, passkey, workflow, queue, WebSocket của backend DuoVault không?
 
+> **Ghi chú thẩm quyền (20/12/2026):** thẩm quyền kỹ thuật đã chuyển Ember CTO/Tech Lead theo [CTO mục 15/16](../process/cto-decisions-2026-12-20.md) — timebox/B-S4/commit spike là quyết định kỹ thuật CTO duyệt/ghi nhận, Smith chỉ chi tiền/pháp lý/phát hành; đợt đồng bộ docs 20/12/2026 chỉ thay diễn đạt thẩm quyền PO cũ bên dưới thành Ember CTO/Tech Lead, không sửa bằng chứng/kết luận spike.
+
 > **Trạng thái: CHƯA ĐẠT — CHƯA KẾT LUẬN ADR.**
 > Báo cáo này ghi lại bốn lát **logic thuần** (OTP, S11a, S11b, S11c) đã làm
 > trong crate `spikes/s11` với dữ liệu giả và trait giả lập. **Chưa thử
@@ -14,15 +16,15 @@
 > cũng **chưa bị loại**: chưa có bằng chứng nào chạm tiêu chí loại; kết
 > luận đúng hiện tại là *chưa đạt, chưa loại, cần thêm dữ liệu*.
 
-- **Issue:** chưa được cấp (không bịa số issue; PO cấp khi duyệt việc tiếp theo).
-- **Người làm:** vai Dev backend Rust trong mô hình làm việc Smith = PO/CTO,
+- **Issue:** chưa được cấp (không bịa số issue; Ember CTO/Tech Lead cấp khi duyệt việc tiếp theo).
+- **Người làm:** vai Dev backend Rust trong mô hình làm việc tại thời điểm viết (thẩm quyền kỹ thuật đã chuyển Ember CTO/Tech Lead 20/12/2026, xem ghi chú đầu báo cáo),
   Ember = Lead (Lead chạy kiểm tra fmt/clippy/test; Tech Lead nghiệm thu
   phạm vi báo cáo này). Backlog ghi Owner là vai trò "Kỹ sư backend Rust",
   chưa gán người cụ thể — báo cáo không bịa tên người làm.
 - **Timebox:** đề xuất 7 ngày theo [spike-backlog.md](../process/spike-backlog.md)
-  mục S11. **Chưa có bằng chứng PO đã duyệt timebox này**, và chi tiết
+  mục S11. **Chưa có bằng chứng Ember CTO/Tech Lead đã duyệt timebox này**, và chi tiết
   B-S4 trong báo cáo này cũng chưa được duyệt cùng timebox; theo backlog,
-  timebox chỉ bắt đầu tính sau khi PO duyệt, nên báo cáo không ghi ngày
+  timebox chỉ bắt đầu tính sau khi Ember CTO/Tech Lead duyệt, nên báo cáo không ghi ngày
   bắt đầu/hạn.
 - **Liên quan:** [spike-backlog.md](../process/spike-backlog.md) mục S11;
   [ADR-0003](../adr/0003-backend-laravel-rust.md) (backend Laravel Rust, chốt
@@ -38,8 +40,8 @@
   phục tài liệu G0. Điều này xung đột với quy tắc
   spike trong backlog và CONTRIBUTING (code spike ở nhánh `spike/…`, không
   merge vào `main`, thay đổi qua Pull Request). Push đang bị chặn (remote
-  HTTPS) và số phận các commit này — riêng `a02b6af` đã ghi chờ PO trong
-  backlog — **chờ PO quyết** (giữ, chuyển nhánh, hay hoàn tác); báo cáo này
+  HTTPS) và số phận các commit này — riêng `a02b6af` đã ghi chờ duyệt trong
+  backlog — **chờ Ember CTO/Tech Lead quyết** (giữ, chuyển nhánh, hay hoàn tác); báo cáo này
   không tự quyết và không commit/push thêm.
 
 ## Câu hỏi
@@ -68,11 +70,11 @@ Câu hỏi gốc trong backlog mục S11 được tách nhỏ để trả lời 
 
 Tiêu chí dưới đây trích từ backlog mục S11 và điều kiện đổi sang Axum của
 ADR-0003. **Giới hạn hồi tố:** bốn lát logic thuần đã chạy *trước khi*
-timebox và danh sách B-S4 chi tiết được PO duyệt, nên phần đăng ký trong
+timebox và danh sách B-S4 chi tiết được Ember CTO/Tech Lead duyệt, nên phần đăng ký trong
 báo cáo này là đăng ký hồi tố cho phần đã làm, không phải "viết trước khi
 bắt đầu" đúng nghĩa cho các lát đó; kết quả logic thuần vì vậy chỉ là bằng
 chứng chuẩn bị, không tự nó thỏa tiêu chí đạt. Phần thử framework thật
-phải được PO duyệt timebox + B-S4 (ánh xạ crate/file/hàm) **trước khi
+phải được Ember CTO/Tech Lead duyệt timebox + B-S4 (ánh xạ crate/file/hàm) **trước khi
 chạy** mới tính vào kết luận đạt/loại.
 
 | Tiêu chí | Đạt khi | Loại khi |
@@ -176,7 +178,7 @@ giữ / chưa chứng minh / cổng production.
   duyệt ADR-0006, một CSDL nguyên tử đa tiến trình (token/credential/
   ceremony còn cục bộ từng instance), rate limit tài khoản + IP, chính
   sách UV/promotion FR-02/counter-clone/khôi phục sau thu hồi toàn bộ
-  (đều chờ PO/Lead chốt).
+  (đều chờ Ember CTO/Tech Lead chốt).
 - **Cổng production:** các mục S11a trong bảng cổng của README crate
   (WebAuthn/P-256 thật, CSDL nguyên tử, rate limit, TTL phiên/UV,
   promotion, counter-clone, khôi phục, parse khoá thật + Public Suffix
@@ -249,9 +251,9 @@ vi đã đọc thật so với đăng ký; kết luận "không phát hiện l�
 chỉ áp dụng trong phạm vi đã đọc/đã thử. Vì chưa có nguồn framework ở
 local, đăng ký dưới đây ở mức **năng lực** (12 nhóm, gồm nhóm
 passkey/chữ ký thiết bị riêng và nhóm 12 race/đồng thời xuyên suốt);
-phạm vi invite/quota ghi tường minh ngay sau bảng. Khi PO cấp nguồn
+phạm vi invite/quota ghi tường minh ngay sau bảng. Khi Ember CTO/Tech Lead cấp nguồn
 đóng băng (xem Việc tiếp theo), mỗi dòng phải được ánh xạ thành crate/file/hàm cụ
-thể và PO duyệt lại trước khi đọc/chạy phần framework thật. **Kết quả
+thể và Ember CTO/Tech Lead duyệt lại trước khi đọc/chạy phần framework thật. **Kết quả
 hiện tại của mọi dòng: chưa đọc mã, chưa chạy kiểm thử âm trên
 framework.** Các PoC logic thuần trong `spikes/s11` không thay thế được
 kiểm thử âm trên framework thật. Một ca âm cho kết quả "truy cập/thao tác
@@ -271,7 +273,7 @@ kiểm thử âm trên framework thật. Một ca âm cho kết quả "truy cậ
 | Mail/log | Gửi mail OTP, template mail, ghi log request/lỗi/job | Mã OTP/token/plaintext trong log hoặc mail sai người nhận; header injection qua địa chỉ; log chứa bí mật khi lỗi | Chưa đọc, chưa chạy |
 | Dependency/supply chain | Cây dependency của framework và crate tự thêm: phiên bản, checksum, advisory, license, script build | Dependency có advisory nghiêm trọng chưa vá; phiên bản không ghim trôi theo thời gian; build script/dependency lạ chạm mạng/bí mật | Chưa đọc, chưa chạy (chưa có nguồn để kiểm) |
 | Upstream | Lịch sử phát hành/changelog, issue bảo mật, độ phản hồi, chính sách hỗ trợ phiên bản beta | Breaking change không ghi chú; issue nghiêm trọng không phản hồi khoảng 1 tháng; bản vá bảo mật chỉ ở bản mới buộc nâng cấp lớn | Chưa đánh giá (chưa có snapshot nguồn) |
-| Race/đồng thời xuyên suốt (nhóm 12) | Mọi đường ghi trạng thái dùng chung của các nhóm trên trên CSDL/framework thật: giao dịch, khóa/CAS/version, ràng buộc duy nhất, fencing/epoch tại commit — ánh xạ crate/file/hàm từng đường khi có nguồn đóng băng, PO duyệt cùng B-S4 như mọi nhóm khác. Kỳ vọng chung mọi ca: đúng một bên thắng, bên còn lại bị từ chối rõ ràng, không nhân đôi hiệu ứng/trạng thái sống | **Auth/OTP:** verify cùng một mã đồng thời hai lần không cấp hai phiên (một thắng, một bị từ chối); reissue/supersede đua consume mã cũ không để cả mã cũ lẫn mã mới cùng dùng được, và consume đua hết hạn/khóa do quá số lần thử không cấp phiên sau mốc khóa. **Passkey/chữ ký thiết bị:** finish cùng ceremony đồng thời (đăng ký/xác thực, gồm hai phiên của cùng/khác tài khoản) không nhân đôi credential, thiết bị tin cậy hay phiên; promote/thu hồi đua finish không để trạng thái tin cậy sống sót sau thu hồi. **Session:** refresh rotation đồng thời bằng cùng refresh token không tạo hai chuỗi token sống (một chuỗi thắng, chuỗi còn lại bị từ chối/thu hồi theo chính sách đã ghi); thu hồi phiên/thiết bị đua dùng token không để yêu cầu sau mốc thu hồi vẫn qua. **Queue/workflow:** hai worker claim cùng job chỉ một worker giữ lease hiệu lực; ack/nack/signal/cancel đua nhau (gồm ack sau cancel, signal sau dead-letter, cancel đua checkpoint) cho đúng một kết cục xác định, không hiệu ứng đôi và không hồi sinh job đã kết thúc. **Broadcasting:** subscribe đua thu hồi/hết hạn phiên/thiết bị/space không để binding/kênh sống sót sau mốc thu hồi, và không phát hint cho binding đã bị fence | Chưa đọc, chưa chạy |
+| Race/đồng thời xuyên suốt (nhóm 12) | Mọi đường ghi trạng thái dùng chung của các nhóm trên trên CSDL/framework thật: giao dịch, khóa/CAS/version, ràng buộc duy nhất, fencing/epoch tại commit — ánh xạ crate/file/hàm từng đường khi có nguồn đóng băng, Ember CTO/Tech Lead duyệt cùng B-S4 như mọi nhóm khác. Kỳ vọng chung mọi ca: đúng một bên thắng, bên còn lại bị từ chối rõ ràng, không nhân đôi hiệu ứng/trạng thái sống | **Auth/OTP:** verify cùng một mã đồng thời hai lần không cấp hai phiên (một thắng, một bị từ chối); reissue/supersede đua consume mã cũ không để cả mã cũ lẫn mã mới cùng dùng được, và consume đua hết hạn/khóa do quá số lần thử không cấp phiên sau mốc khóa. **Passkey/chữ ký thiết bị:** finish cùng ceremony đồng thời (đăng ký/xác thực, gồm hai phiên của cùng/khác tài khoản) không nhân đôi credential, thiết bị tin cậy hay phiên; promote/thu hồi đua finish không để trạng thái tin cậy sống sót sau thu hồi. **Session:** refresh rotation đồng thời bằng cùng refresh token không tạo hai chuỗi token sống (một chuỗi thắng, chuỗi còn lại bị từ chối/thu hồi theo chính sách đã ghi); thu hồi phiên/thiết bị đua dùng token không để yêu cầu sau mốc thu hồi vẫn qua. **Queue/workflow:** hai worker claim cùng job chỉ một worker giữ lease hiệu lực; ack/nack/signal/cancel đua nhau (gồm ack sau cancel, signal sau dead-letter, cancel đua checkpoint) cho đúng một kết cục xác định, không hiệu ứng đôi và không hồi sinh job đã kết thúc. **Broadcasting:** subscribe đua thu hồi/hết hạn phiên/thiết bị/space không để binding/kênh sống sót sau mốc thu hồi, và không phát hint cho binding đã bị fence | Chưa đọc, chưa chạy |
 
 **Phạm vi invite/quota — trong hay ngoài S11 (ghi tường minh, không để
 trống):**
@@ -285,7 +287,7 @@ trống):**
   [threat-model.md](../process/threat-model.md) TM-005), race hai người
   nhận cùng dùng một mã mời (một thắng, một bị từ chối rõ ràng), và dò mã
   mời (online qua rate limit/lỗi/thời gian, offline từ dump CSDL như ca
-  dump ở nhóm Auth/Crypto). Trước khi chạy phần framework thật, PO/Lead
+  dump ở nhóm Auth/Crypto). Trước khi chạy phần framework thật, Ember CTO/Tech Lead
   phải xác nhận bằng văn bản lời mời có dùng cơ chế framework đó hay
   không; nếu không dùng, ghi rõ invite ngoài S11 trong báo cáo bổ sung.
   Dù thuộc hay không thuộc S11, kiểm thử race lời mời ở mức nghiệp vụ đầy
@@ -297,7 +299,7 @@ trống):**
   [gates.md](../process/gates.md) và [threat-model.md](../process/threat-model.md);
   [spike-backlog.md](../process/spike-backlog.md) không gán quota race cho
   spike nào, nên báo cáo này không tự gán nó vào S11 hay spike khác. Nếu
-  PO/Lead muốn kéo quota race vào một spike, phải chỉ định spike/gate đó
+  Ember CTO/Tech Lead muốn kéo quota race vào một spike, phải chỉ định spike/gate đó
   bằng văn bản trước khi chạy; cho tới khi có chỉ định khác, nơi kiểm
   chứng là G4.
 
@@ -346,18 +348,18 @@ bị (máy trạng thái, PoC, cổng production đã liệt kê) nhưng không 
 
 ## Việc tiếp theo
 
-Không bịa issue; các việc sau chờ PO/Lead quyết và cấp issue khi duyệt:
+Không bịa issue; các việc sau chờ Ember CTO/Tech Lead quyết/ghi nhận và cấp issue khi duyệt:
 
-1. **PO quyết số phận commit/push:** bốn commit lát logic đang local trên
+1. **Ember CTO/Tech Lead quyết số phận commit/push:** bốn commit lát logic đang local trên
    `main`, xung đột quy tắc nhánh spike/PR của backlog và CONTRIBUTING,
-   push bị chặn qua HTTPS; riêng `a02b6af` đã ghi chờ PO. PO quyết giữ,
+   push bị chặn qua HTTPS; riêng `a02b6af` đã ghi chờ duyệt. Ember CTO/Tech Lead quyết giữ,
    chuyển sang nhánh `spike/s11-…`, hay hoàn tác, và đường push hợp lệ.
-2. **PO duyệt timebox + B-S4 chi tiết:** timebox đề xuất 7 ngày và bảng
+2. **Ember CTO/Tech Lead duyệt timebox + B-S4 chi tiết:** timebox đề xuất 7 ngày và bảng
    đăng ký B-S4 ở trên (12 nhóm) phải được duyệt, đồng thời ánh xạ từng
    năng lực thành crate/file/hàm cụ thể và xác nhận bằng văn bản phạm vi
    invite/quota ghi sau bảng (invite có dùng cơ chế auth/session/crypto
    của framework hay không), **trước khi** chạy phần framework thật.
-3. **PO cấp/phê duyệt nguồn đóng băng để thử:** crate/phiên bản/checksum
+3. **Ember CTO/Tech Lead cấp/phê duyệt nguồn đóng băng để thử:** crate/phiên bản/checksum
    của Laravel Rust (hoặc repo + tag/SHA), `Cargo.lock` + features +
    dependency đi kèm, snapshot changelog/advisory/issue kèm ngày chụp,
    digest image PostgreSQL/Reverb/Docker, cách giả lập mail, phạm vi

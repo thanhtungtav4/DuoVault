@@ -34,5 +34,5 @@ Khác biệt thật nằm ở **tốc độ viết code** (Laravel Rust có sẵ
 ## Hệ quả
 
 - Rủi ro breaking change của framework beta: theo dõi bản phát hành, nâng cấp có chủ đích.
-- Phải tự viết: OTP không mật khẩu, passkey (`webauthn-rs`), chữ ký thiết bị P-256, push APNs/FCM, xác minh thanh toán.
+- Phải tự viết: OTP không mật khẩu, passkey (`webauthn-rs`), chữ ký thiết bị P-256 (ứng viên, chưa chốt — chốt ADR G1/G2), push APNs/FCM, xác minh thanh toán.
 - Xem lại nếu S11 thấy lỗi bảo mật trong auth/session hoặc dự án ngừng phản hồi.

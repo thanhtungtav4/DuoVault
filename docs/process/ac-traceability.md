@@ -22,7 +22,7 @@ Cổng G4 yêu cầu mọi dòng ở trạng thái `đạt`.
 | AC-09 | M3 | Thiết bị không xác định bảo vệ |  |  | — |
 | AC-10 | M3 | Thành viên được cấp quyền xóa space |  |  | — |
 | AC-11 | M3 | Xóa khi server/provider offline |  |  | — |
-| AC-12 | M2 | 5 GB quota gần đầy |  |  | — |
+| AC-12 | M2 | 5 GiB quota gần đầy |  |  | — |
 | AC-13 | M2 | Upload video bị ngắt |  |  | — |
 | AC-14 | M3 | Đổi provider khi nguồn không còn đọc được |  |  | — |
 | AC-15 | M3 | Chuyển chủ vượt gói |  |  | — |

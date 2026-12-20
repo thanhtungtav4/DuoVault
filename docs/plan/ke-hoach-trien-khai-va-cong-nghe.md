@@ -1,8 +1,8 @@
-# Kế hoạch triển khai và lựa chọn công nghệ — Két riêng tư & Space chia sẻ
+# Kế hoạch triển khai và lựa chọn công nghệ — DuetVault: Két riêng tư & Space chia sẻ
 
-**Phiên bản:** 1.6 — 12/12/2026 (VPS Oracle là máy ARM Ampere A1)  
-**Dựa trên:** `spec-ung-dung-ket-anh-video.md` bản 1.16  
-**Trạng thái:** Đề xuất để duyệt. Mọi mốc thời gian là **ước lượng thô** để lập kế hoạch nguồn lực, không phải cam kết phát hành (spec §1, R10). Các lựa chọn công nghệ đánh dấu *[Chốt ở G1]* hoặc *[Chốt ở G2]* chỉ được khóa sau khi spike/thẩm định chứng minh.
+**Phiên bản:** 1.7 — 20/12/2026 (đồng bộ quyết định CTO 20/12/2026; VPS Oracle là máy ARM Ampere A1)  
+**Dựa trên:** `spec-ung-dung-ket-anh-video.md` bản 1.18  
+**Trạng thái:** Tên công khai **DuetVault**; DuoVault là codename nội bộ/tên repo hiện tại, không đổi tên repo/package trong đợt này, mockup chưa đồng bộ. Kỹ thuật/chính sách sản phẩm do Ember CTO duyệt/ghi nhận; chi tiền/pháp lý/phát hành cho người dùng thật thuộc Smith. Mọi mốc thời gian là **ước lượng thô** để lập kế hoạch nguồn lực, không phải cam kết phát hành (spec §1, R10). Các lựa chọn công nghệ đánh dấu *[Chốt ở G1]* hoặc *[Chốt ở G2]* chỉ được khóa sau khi spike/thẩm định chứng minh; số chuẩn lấy spec §14.2 và [quyết định CTO](../process/cto-decisions-2026-12-20.md), lệch thì CTO thắng và sửa cả hai cùng PR.
 
 ---
 
@@ -17,7 +17,8 @@
 | Cơ sở dữ liệu | **PostgreSQL** (Multi-AZ) | Giao dịch, khóa lạc quan theo phiên bản chính sách (§9.1), ràng buộc chặt; app nghiệp vụ và `token-broker` dùng schema/tài khoản CSDL riêng. |
 | Hàng đợi tác vụ | **Queue của Laravel Rust, driver database (PostgreSQL)**; **Workflows** cho tác vụ kéo dài nhiều ngày | Job ghi cùng giao dịch với dữ liệu nghiệp vụ (không mất job khi Redis khởi động lại); xóa nền 30 ngày và chuyển chủ 7 ngày viết thành workflow có checkpoint, sống qua deploy/khởi động lại. Chuyển sang driver Redis/SQS nếu G3 cho thấy cần. |
 | Thời gian thực | **Broadcasting/WebSocket của Laravel Rust (Reverb)**; giai đoạn đầu không dùng Redis | Kênh riêng có xác thực: thu hồi/hết hạn, Cùng online, lease. Thêm Redis khi chạy nhiều máy chủ (§3.7). |
-| Hạ tầng | **Oracle Cloud (OCI), vùng Singapore**. Giai đoạn đầu: **một VPS ARM (Ampere A1) 2 CPU / 4 GB RAM** chạy toàn bộ backend bằng Docker Compose; dùng thêm OCI Vault (khóa cho token broker), Object Storage (lưu tạm 7 ngày, sao lưu DB), Email Delivery | Chi phí thấp; OCI miễn phí 10 TB băng thông ra mỗi tháng — hợp với proxy/relay. Một máy là điểm lỗi duy nhất: chỉ đủ cho dev, staging và beta kín; lộ trình mở rộng ở §3.7. |
+| Hạ tầng/môi trường | **Docker Compose cục bộ toàn backend cho G0** (PostgreSQL, app, token-broker, proxy, relay, reverse proxy; chỉ dữ liệu giả); **staging trên một VPS ARM (Ampere A1) 2 CPU / 4 GB RAM Oracle Cloud Singapore từ đầu G1** chạy backend bằng Docker Compose, dùng thêm OCI Vault, Object Storage, Email Delivery; production tách compartment + host/kernel riêng trước beta thật | D9/D10/D12: beta kín dữ liệu giả/tài khoản thử = staging một VPS được; beta người dùng thật/dữ liệu thật = production, không waiver một VPS. Mua VPS/domain do Smith quyết/chi. Lộ trình ở §3.5, §3.7 và [ADR-0009](../adr/0009-moi-truong-domain-cach-ly.md). |
+| Domain | `duetvault.nttung.dev` (`api.`/`app.`/`staging-api.`/`staging-app.`/`mail.`/`staging-mail.`); cookie `__Host-` host-only cấm `Domain`, RP ID đúng host production, staging RP ID `staging-app.duetvault.nttung.dev`, sender production `mail.duetvault.nttung.dev`/staging `staging-mail.duetvault.nttung.dev` SPF/DKIM/DMARC strict `aspf=s; adkim=s` (policy `p=` DMARC chưa chốt trong CTO, bổ sung `p=quarantine/reject` +`pct` trước beta thật, CTO quyết sau), CAA/DNSSEC/registrar lock+MFA, gỡ DNS trước thả IP | Trước beta thật ghi quyết định registrable domain production riêng; mua domain/thương hiệu thuộc Smith/pháp lý. |
 | IaC / CI | **Terraform** (provider OCI), **GitHub Actions**, **Fastlane**; image Docker **`linux/arm64`** build trong CI trên runner ARM, đẩy lên OCI Container Registry | Không biên dịch Rust trên VPS (4 GB RAM không đủ và làm chậm dịch vụ); tái lập máy bằng Terraform + cloud-init. |
 | Quan sát | **OpenTelemetry** → Grafana (Prometheus/Loki/Tempo); **Sentry** có lọc dữ liệu | Truy vết xuyên app → server → proxy → provider, không chứa dữ liệu nhạy cảm. |
 
@@ -41,7 +42,7 @@
         │                           ├─ WebSocket: thu hồi/hết hạn/Cùng online
         │                           ├─ queue + workflows: xóa nền 30 ngày, chuyển chủ
         │                           │        7 ngày, đối soát, thông báo, thanh toán
-        │                           └─ cấp vé truy cập ngắn hạn
+        │                           └─ cấp vé truy cập ≤90 giây, một lần dùng
         │                                    │ gọi nội bộ (mTLS)
         │                                    ▼
         ├── vé truy cập ──► [Dịch vụ Rust riêng — cùng workspace]
@@ -57,14 +58,14 @@
         └── Sao lưu két: đi thẳng từ máy lên Drive / OneDrive / iCloud
 ```
 
-Nguyên tắc: server **không bao giờ** có khóa nội dung; **mọi quyết định quyền nằm ở app nghiệp vụ**; `proxy`/`relay` chỉ thực thi những gì có vé hợp lệ; chỉ `token-broker` chạm vào refresh token cloud; `proxy` và `relay` không lưu trạng thái, chạy nhiều bản, mở rộng độc lập (spec §4.4, §12.1, §14).
+Nguyên tắc: server **không bao giờ** có khóa nội dung; **mọi quyết định quyền nằm ở app nghiệp vụ**; `proxy`/`relay` thực thi vé đọc theo bất biến §4.4, còn vé phá hủy (xóa/ghi đè) thì proxy/broker phải kiểm online epoch/policy/membership/manifest tại thời điểm thực thi hoặc qua CAS manifest, không kiểm được thì fail-closed — không thực thi chỉ vì vé còn hợp lệ; chỉ `token-broker` chạm vào refresh token cloud; `proxy` chạy nhiều bản/vùng, mở rộng độc lập, với replay cache theo thiết bị và bộ đếm byte hậu-thu-hồi 256 MiB/thiết bị/space là trạng thái dùng chung nguyên tử giữa mọi instance/vùng (hoặc vé gắn một instance/vùng, instance khác từ chối), ngoài hai trạng thái đó proxy không lưu trạng thái nghiệp vụ khác (spec §4.4, §12.1, §14).
 
 **Vì sao vẫn tách `token-broker`, `proxy`, `relay` khỏi app dù cùng ngôn ngữ:**
 - `token-broker` giữ quyền dùng khóa trong OCI Vault — tách tiến trình, container và mạng riêng, thông tin xác thực riêng để lỗi ở app không làm lộ token (spec §4.4).
 - `proxy`/`relay` chịu tải băng thông lớn, cần mở rộng và giới hạn tài nguyên riêng; viết bằng Axum/Tokio thuần, phụ thuộc tối thiểu, không cần phần full-stack của framework.
 
 **Ranh giới giữa app và các dịch vụ:**
-- **Vé truy cập:** app kiểm tra quyền rồi cấp vé ký Ed25519 (PASETO v4.public), sống vài phút, ghi rõ space/đối tượng/thao tác/khoảng byte/thiết bị. `proxy`/`relay` xác minh vé bằng khóa công khai, **không** truy vấn CSDL nghiệp vụ. Thu hồi có hiệu lực vì vé ngắn hạn và lease được làm mới qua app.
+- **Vé truy cập (chính sách đã chọn, định dạng/thuật toán ký chốt bằng ADR G1):** app kiểm tra quyền rồi cấp vé hiệu lực ≤ **90 giây**, **một lần dùng**, tối đa **64 MiB**, gắn space/đối tượng/thao tác/khoảng byte/thiết bị/epoch/policy; ký vé Ed25519/PASETO là **ứng viên chưa chọn**, khóa thiết bị P-256 là ứng viên proof-of-possession G1/G2, ký manifest/gói Ed25519 là đề xuất G2 — ba chỗ tách bạch. Trần server thực thi 4 vé outstanding/thiết bị/space mọi thao tác + 20/tài khoản + cấp ≤60/phút/tài khoản; lease 5 phút làm mới khi còn 50% theo giờ server. Ngữ nghĩa proxy: vé **đọc không kiểm thu hồi online từng request** (PoP canonical payload ràng buộc ticket ID/method/space/object/range/body hash/audience/thời điểm+challenge + replay cache theo thiết bị; replay cache + bộ đếm byte hậu-thu-hồi là trạng thái dùng chung nguyên tử giữa mọi instance/vùng proxy hoặc vé gắn một instance/vùng, ngoài ra proxy không lưu trạng thái nghiệp vụ khác), thu hồi chặn cấp mới ngay nhưng vé đọc cũ sống ≤90 giây và proxy **đếm byte hậu-thu-hồi, cắt ở 256 MiB/thiết bị/space**; vé **xóa/ghi đè kiểm online epoch/policy/membership/manifest hoặc CAS manifest fail-closed**; mọi commit fence (`epoch`, `policy_version`, `membership_version`, `manifest_version`), cách ly epoch cũ TTL ≤7 ngày quota 100% chỉ promote sau mã hóa lại DEK mới trên thiết bị tin cậy + xác minh. Broker tự kiểm chủ/space/đối tượng/thao tác/đích từng vé, vé đọc không thành quyền xóa. Cấm quảng bá thu hồi tức thời; phiên khóa ≤5 phút.
 - **Gọi nội bộ:** job/workflow của app gọi `token-broker` qua API nội bộ có mTLS, kèm khóa idempotency. Kiểu dữ liệu vé và yêu cầu nội bộ nằm trong một crate dùng chung (`contracts`), nên lệch hợp đồng bị bắt lúc build thay vì lúc chạy.
 - **Dữ liệu:** `token-broker` có schema riêng (bảng token đã mã hóa) với tài khoản CSDL riêng; app chỉ lưu tham chiếu đến kết nối cloud, không đọc được token.
 
@@ -79,12 +80,14 @@ Thiết kế đầy đủ (cây khóa, khóa space theo epoch, bảo vệ siêu 
 | Nhu cầu | Ứng viên | Ghi chú cần kiểm chứng |
 |---|---|---|
 | Mã hóa tệp lớn, **truy cập ngẫu nhiên** để tua video | (a) Thư viện cài đặt cấu trúc STREAM/Streaming AEAD có hỗ trợ seek (ví dụ crate `aead` stream của RustCrypto, hoặc định dạng/thư viện `age` có đọc seek); (b) Tink Streaming AEAD (AES-GCM-HKDF) | Yêu cầu: không tự ghép nonce/chunk (spec §4.3). Chọn thư viện có API seek sẵn và đã được review; nếu không có trên Rust thì cân nhắc Tink qua binding. libsodium `secretstream` **không** phù hợp cho tua vì chỉ đọc tuần tự. |
-| Khóa danh tính, ký manifest | X25519 + Ed25519 (`x25519-dalek`, `ed25519-dalek`); chừa chỗ ML-DSA-65 (`libcrux-ml-dsa` hoặc `aws-lc-rs`) cho chữ ký lai | Lưu ở dạng được bọc bởi khóa phần cứng (xem dưới). Bật chữ ký lai khi thư viện qua G2. |
+| Khóa danh tính, ký manifest/gói chuyển két | X25519 + **Ed25519 là đề xuất G2** (`x25519-dalek`, `ed25519-dalek`); chừa chỗ ML-DSA-65 (`libcrux-ml-dsa` hoặc `aws-lc-rs`) cho chữ ký lai | Lưu ở dạng được bọc bởi khóa phần cứng (xem dưới). ADR-0006 giữ Đề xuất, không khóa crypto trước thẩm định G2. |
+| Ký vé truy cập | **Ed25519/PASETO là ứng viên**, chưa chọn | Chốt bằng ADR ở G1 theo chính sách vé §2/spec §4.4; không bắt buộc Ed25519. |
+| Khóa thiết bị / proof-of-possession | **P-256 là ứng viên** | Chốt G1/G2 cùng định dạng vé, canonical payload và replay cache theo thiết bị. |
 | Bọc khóa space cho thiết bị thành viên | **HPKE (RFC 9180) với KEM lai X25519 + ML-KEM-768** (X-Wing) — `hpke-rs` + `libcrux-ml-kem` (ML-KEM đã kiểm chứng hình thức) | Hậu lượng tử từ bản đầu; gắn với danh tính khóa đã xác minh (FR-05). Kiểm tra tương thích giữa các thư viện bằng vector kiểm thử. |
 | Dẫn xuất từ mật khẩu két | **Argon2id** (`argon2` crate) | Tham số đo trên máy thấp nhất (O9) ở G3. |
 | Kênh ghép cặp chuyển két | **Noise Protocol** (`snow`), mẫu có PSK từ QR; trộn bí mật ML-KEM-768 vào PSK | QR chứa bí mật ngẫu nhiên đủ mạnh → không cần PAKE; nếu cho nhập mã ngắn thì dùng PAKE (CPace/SPAKE2). Lớp ML-KEM chống thu thập để giải mã sau. |
-| Khóa gắn phần cứng | iOS Secure Enclave / Android Keystore (StrongBox nếu có) | **Lưu ý:** Secure Enclave chỉ hỗ trợ **P-256**, không có X25519/Ed25519. Thiết kế: khóa P-256 phần cứng dùng để ký yêu cầu API (§4.4) và bọc khóa E2EE; khóa X25519/Ed25519 sinh trong lõi Rust, lưu đã bọc. |
-| Đường truyền | TLS 1.3; trao đổi khóa lai X25519MLKEM768 (`rustls` + `aws-lc-rs` phía server; phía app theo hỗ trợ của hệ điều hành); ghim khóa công khai có pin dự phòng | Đo hỗ trợ thực tế trên iOS 16+/Android 10+ ở G1. |
+| Khóa gắn phần cứng | iOS Secure Enclave / Android Keystore (StrongBox nếu có) | **Lưu ý:** Secure Enclave chỉ hỗ trợ **P-256**, không có X25519/Ed25519. Thiết kế ứng viên: khóa P-256 phần cứng dùng để ký yêu cầu API/proof-of-possession (§4.4) và bọc khóa E2EE, chốt G1/G2; khóa X25519/Ed25519 sinh trong lõi Rust, lưu đã bọc. |
+| Đường truyền | Mức TLS tối thiểu chưa chốt (ứng viên: chỉ TLS 1.3, hoặc TLS 1.2+); chốt kèm kiểm thử tương thích provider/thiết bị ở G1 và thẩm định G2. Trong lúc chờ: không kết nối nào dưới TLS 1.2, ưu tiên TLS 1.3 + trao đổi khóa lai X25519MLKEM768 nơi nền tảng/provider hỗ trợ, ghim khóa có pin dự phòng. | Đo hỗ trợ thực tế trên iOS 16+/Android 10+ và provider ở G1. Tiêu chí chốt: tương thích provider (Drive/OneDrive, cloud ứng dụng) và thiết bị ở mức hệ điều hành tối thiểu, hỗ trợ trao đổi khóa lai X25519MLKEM768 và ghim khóa có pin dự phòng, hành vi khi provider/thiết bị không đạt mức chọn, và kết luận thẩm định G2; không hạ xuống dưới TLS 1.2 trong bất kỳ trường hợp nào. |
 | Đệm kích thước tệp | Padmé (tự cài trong lõi, vài chục dòng, có vector kiểm thử) | Phần tăng tối đa khoảng 12%. |
 | Bảo vệ khóa trong bộ nhớ | `zeroize`, `secrecy` | Không `Debug`/log được kiểu chứa khóa. |
 | CSDL két trên máy | SQLite + **SQLCipher** qua `rusqlite`, hoặc SQLite thường + mã hóa trường trong lõi | Có journal/WAL, kiểm tra toàn vẹn khi khởi động (§12.1). |
@@ -129,7 +132,7 @@ Bộ **vector kiểm thử** cho định dạng tệp, manifest, sao lưu và g�
 |---|---|---|
 | Tài khoản, OTP email | Authentication, verification, mail, rate limiting, hashing | Luồng OTP không mật khẩu (framework thiên về đăng nhập mật khẩu/phiên cookie) |
 | Passkey | — | **`webauthn-rs`** |
-| Thiết bị, phiên ký bằng khóa thiết bị | Middleware, requests | Middleware xác minh chữ ký **P-256** (`p256`), chống phát lại; “thiết bị tin cậy + xác thực lại” cho thao tác nhạy cảm (§4.4) |
+| Thiết bị, phiên ký bằng khóa thiết bị | Middleware, requests | Middleware xác minh chữ ký khóa thiết bị (**P-256 là ứng viên G1/G2**, crate `p256` chỉ là ứng viên tương ứng — chưa khóa middleware/loại khóa thiết bị trước ADR G1), chống phát lại; “thiết bị tin cậy + xác thực lại” cho thao tác nhạy cảm (§4.4) |
 | Space, lời mời, ma trận quyền | Models (cột kiểu tĩnh), authorization policies, validation | Khóa lạc quan: cột `policy_version` + UPDATE có điều kiện |
 | Lease, quota, gói, nhật ký | Models, cache, events | — |
 | Xóa nền 30 ngày, chuyển chủ 7 ngày | **Workflows** (bước chạy một lần, checkpoint, ngủ nhiều ngày) | Thao tác lưu trữ gọi qua `token-broker` |
@@ -148,21 +151,23 @@ App phục vụ ứng dụng di động qua **API JSON**; phần Inertia/React c
 | Dịch vụ | Trách nhiệm | Ghi chú |
 |---|---|---|
 | `token-broker` | Giải mã refresh token bằng khóa trong OCI Vault, làm mới access token, thực hiện thao tác provider theo danh sách cho phép (chép khi chuyển chủ, liệt kê để đối soát, xóa) | Mạng riêng, IAM tối thiểu, không API xuất refresh token, nhật ký kiểm toán mọi lần dùng khóa (OCI Audit). *[Chốt ở G1/G2]* cách proxy dùng quyền provider: hoặc proxy xin access token ngắn hạn chỉ giữ trong bộ nhớ, hoặc mọi luồng đi qua broker — đánh đổi giữa hiệu năng và phạm vi lộ token. |
-| `proxy` | Luồng ciphertext space, range request, upload hai pha | Không trạng thái; xác minh vé; backpressure; nhiều vùng. |
-| `relay` | Chuyển két thời gian thực và lưu tạm | Object Storage, lifecycle tự xóa sau 7 ngày; vé gắn với cặp thiết bị; chỉ máy đích tải về. |
+| `proxy` | Luồng ciphertext space, range request, upload hai pha | Xác minh vé + PoP/replay, đếm byte hậu-thu-hồi cắt 256 MiB/thiết bị/space, vé phá hủy kiểm online epoch/policy/membership/manifest hoặc CAS fail-closed; replay cache + bộ đếm byte hậu-thu-hồi là trạng thái dùng chung nguyên tử giữa mọi instance/vùng (hoặc vé gắn một instance/vùng, instance khác từ chối), ngoài hai trạng thái đó không lưu trạng thái nghiệp vụ khác; backpressure; nhiều vùng. |
+| `relay` | Chuyển két thời gian thực và lưu tạm | Object Storage, lưu tạm TTL 7 ngày từ tải xong một phiên không gia hạn ≤3/30 ngày, relay ≤24 giờ ≤3 phiên/24 giờ, trần gói ciphertext két khai báo +5% +16 MiB, promote cửa sổ hủy 24 giờ tổng 7+7 ngày; chỉ máy đích tải về, nguồn mất/thu hồi đích nhận trong TTL, đích mất/thu hồi hủy/xóa. |
 
 Thành phần ngoài: OCI Email Delivery, APNs/FCM, OCI Object Storage, OCI Vault.
 
 **Đường lùi nếu Laravel Rust không qua S11:** giữ nguyên cấu trúc, thay framework bằng **Axum + sqlx** và thư viện hàng đợi (ví dụ `apalis`) — chi phí chuyển thấp vì framework vốn chạy trên Axum/Tokio và logic nghiệp vụ được giữ trong crate `domain` không phụ thuộc framework (xem §4). Phương án Laravel PHP + Rust (bản 1.1 của tài liệu này) vẫn còn nếu đội muốn hệ sinh thái đã ổn định.
 
+**Số chuẩn và giới hạn code:** quota byte canonical 5 GiB, buffer 2 GiB, đặt chỗ TTL 24 giờ, trần phụ thành viên 25%, reauth/OTP/assertion/grant, đổi email, thêm thiết bị, sao lưu, chuyển két, đóng tài khoản, suất owned 1/joined 3, nhật ký/thông báo và trần sổ lấy spec §14.2/quyết định CTO, không tự đặt hằng số lệch. **CẢNH BÁO: code hiện tại KHÔNG hỗ trợ làn khẩn cấp của sổ** (chính sách đích dành 5%, cảnh báo 80%, checkpoint/compaction/archival, hạn mức phụ, trần byte, tombstone HMAC); operation ledger hiện bất biến vĩnh viễn, đầy chặn mọi ghi kể cả khẩn cấp, **chưa nối production** tới khi triển khai + kiểm chứng code thật. Ma trận reauth đầy đủ chốt G1; tạm 9 thao tác chỉ máy chính fail-closed.
+
 **Provider adapter:** một trait Rust chung + bảng năng lực, nằm trong `token-broker`/`proxy` (app chỉ biết tên provider và trạng thái kết nối); Google Drive API v3 (`drive.file` hoặc `drive.appdata` — chốt ở G1), Microsoft Graph (App Folder), CloudKit Web Services cho iCloud (spike, giả định không đạt). Kiểm thử hợp đồng chạy hằng đêm với tài khoản thử.
 
 ### 3.5. Vận hành và chất lượng
 
-- **Môi trường:** giai đoạn đầu dev/staging chung VPS nhưng tách database và tên miền; production tách compartment OCI (và máy riêng) trước beta công khai; dữ liệu thử không dùng dữ liệu thật.
+- **Môi trường (D9–D12, [ADR-0009](../adr/0009-moi-truong-domain-cach-ly.md)):** G0 bằng chứng Docker Compose cục bộ toàn backend, chỉ dữ liệu giả; staging trên VPS từ đầu G1 + smoke trước kết luận S6/S10/spike server thật, một VPS Singapore chỉ cho dev/staging/beta kín dữ liệu giả/tài khoản thử. Beta người dùng thật/dữ liệu thật = production: tách compartment đồng thời cloud account/project, IAM, mạng/VPC/firewall, backup vault + khóa sao lưu, CI environment + credential triển khai, cơ sở dữ liệu, secret, khóa ký vé, OAuth client, bucket, email gửi, push credential, DNS zone/delegation, observability/log sink/alert, quyền admin/break-glass, và **host/kernel riêng** trước khi mở; **không waiver** bằng chấp nhận rủi ro một VPS. Cổng phát hiện dữ liệu thật trong staging: quét/phân loại định kỳ, phát hiện thì khóa staging, di trú qua đường được duyệt hoặc xóa có xác minh, xoay credential, rà soát rồi mới mở lại. Domain `duetvault.nttung.dev`; cookie production `__Host-` host-only `Secure` `Path=/` cấm `Domain`; RP ID đúng host production, staging RP ID `staging-app.duetvault.nttung.dev`; sender production `mail.duetvault.nttung.dev`/staging `staging-mail.duetvault.nttung.dev` SPF/DKIM/DMARC strict `aspf=s; adkim=s` (policy `p=` DMARC chưa chốt trong CTO — strict alignment một mình chưa đủ, bổ sung `p=quarantine/reject` +`pct` trước beta thật, CTO quyết giá trị sau); CAA/DNSSEC/registrar lock+MFA; gỡ DNS/delegation trước, chờ hết TTL/xác minh, rồi mới thả IP/hosting. Kiểm thử âm môi trường theo quyết định CTO mục 2 (cookie Domain cha, passkey chéo môi trường, DKIM/SPF/DMARC alignment, DNS treo, credential/CI staging chạm production, canary dữ liệu thật trong staging).
 - **CI/CD:** GitHub Actions; build có ký; SBOM (Syft), quét lỗ hổng (Grype/Dependabot, `cargo audit`/`cargo deny`); Clippy; Fastlane đẩy TestFlight / Play Internal Testing; triển khai backend kiểu rolling + feature flag.
 - **Kiểm thử:** unit + vector kiểm thử (lõi Rust), kiểm thử HTTP song song của Laravel Rust cho route/middleware/policy, kiểm thử workflow (ngắt giữa chừng, deploy giữa chừng), UI test (XCUITest / Compose test), kiểm thử hợp đồng provider, kiểm thử tải proxy/relay (k6), tiêm lỗi (provider 429/503, mất vùng, tắt app giữa chừng) theo G4.
-- **Sao lưu server:** WAL-G hoặc pgBackRest đẩy WAL liên tục + bản đầy đủ hằng ngày lên Object Storage ở **vùng khác** (ví dụ Tokyo), mã hóa trước khi gửi; boot volume backup của OCI, diễn tập khôi phục hằng quý (mục tiêu đề xuất RPO ≤ 15 phút, RTO ≤ 4 giờ).
+- **Sao lưu server:** WAL-G hoặc pgBackRest đẩy WAL liên tục + bản đầy đủ hằng ngày lên Object Storage ở **vùng khác** (ví dụ Tokyo), mã hóa trước khi gửi; boot volume backup của OCI, diễn tập khôi phục hằng quý (**mục tiêu đã chốt CTO O10: RPO ≤ 15 phút, RTO ≤ 4 giờ**; WAL liên tục không hoãn tới G3 — G3 chỉ đo P50/P95/SLO và kiểm chứng đạt mục tiêu, không cam kết công khai trước G6).
 
 ### 3.6. Các lựa chọn công nghệ còn lại
 
@@ -197,14 +202,14 @@ Các mục 3.1–3.5 đã chọn phần lõi. Bảng dưới là những lựa c
 | Thanh toán | StoreKit 2 / Play Billing gọi trực tiếp, server tự xác minh | RevenueCat | Trực tiếp: ít bên thứ ba thấy dữ liệu mua. RevenueCat: nhanh hơn nếu đội nhỏ (đã ghi ở §6). |
 | Phân tích sản phẩm | Bộ đếm sự kiện tối thiểu, không định danh cá nhân, tự lưu trên hạ tầng riêng (hoặc PostHog tự host) | Firebase Analytics, Amplitude | App bảo mật không nên gửi hành vi người dùng cho bên thứ ba; nằm trong data map (spec §4.2). |
 | Báo lỗi trên app | Sentry, lọc dữ liệu trước khi gửi, không đính kèm ảnh màn hình hay breadcrumb chứa tên tệp | Firebase Crashlytics | Kiểm tra bộ lọc bằng AC-69. |
-| Email | OCI Email Delivery với SPF, DKIM, DMARC; tên miền gửi riêng cho OTP | Postmark | Theo dõi tỷ lệ vào thư rác trước phát hành. |
+| Email | OCI Email Delivery; sender subdomain riêng từng môi trường (`mail.duetvault.nttung.dev` production, `staging-mail.duetvault.nttung.dev` staging), SPF/DKIM selector riêng, DMARC strict `aspf=s; adkim=s` | Postmark | Không dùng chung khóa DKIM/credential gửi giữa môi trường; policy `p=` DMARC chưa chốt trong CTO, bổ sung `p=quarantine/reject` +`pct` trước beta thật (CTO quyết sau); theo dõi tỷ lệ vào thư rác trước phát hành. |
 | Trực sự cố và trang trạng thái | Grafana Alerting + PagerDuty; trang trạng thái trên hạ tầng tách khỏi hệ thống chính | Better Stack | Trang trạng thái phải sống khi server chính sập (R17). |
 | Hỗ trợ khách hàng | Help Scout hoặc Zendesk, có quy định không bao giờ xin mật khẩu két hay khóa khôi phục | Email thường | Mẫu trả lời chuẩn cho “quên mật khẩu, mất khóa”. |
 | Dịch thuật | String Catalog (iOS), tài nguyên Android; Crowdin hoặc Lokalise khi thêm ngôn ngữ | Tự quản lý tệp | MVP chỉ Việt/Anh. |
 
-### 3.7. Triển khai giai đoạn đầu trên VPS Oracle (ARM Ampere A1, 2 CPU, 4 GB RAM, Singapore)
+### 3.7. Staging trên VPS Oracle từ đầu G1 (ARM Ampere A1, 2 CPU, 4 GB RAM, Singapore) — G0 dùng Docker cục bộ
 
-**Bố trí trên một máy** (Docker Compose, mỗi dịch vụ một container, mạng nội bộ riêng):
+G0 không chờ VPS: bằng chứng là Docker Compose cục bộ toàn backend, chỉ dữ liệu giả (D9). Bố trí dưới đây là **staging trên một VPS từ đầu G1** (D10; mua VPS do Smith quyết/chi), chỉ dev/staging/beta kín dữ liệu giả/tài khoản thử, không production và không dữ liệu thật (D12). **Bố trí trên một máy** (Docker Compose, mỗi dịch vụ một container, mạng nội bộ riêng):
 
 | Thành phần | RAM dự kiến | Ghi chú |
 |---|---|---|
@@ -230,10 +235,10 @@ Các mục 3.1–3.5 đã chọn phần lõi. Bảng dưới là những lựa c
 **Bảo mật máy:**
 - Security List / NSG chỉ mở 443 (và 80 để cấp chứng chỉ). SSH chỉ qua OCI Bastion hoặc VPN riêng (ví dụ Tailscale), tắt đăng nhập mật khẩu.
 - Container chạy user không phải root, hệ thống tệp chỉ đọc, giới hạn RAM/CPU từng container.
-- **Token broker trên cùng máy là điểm yếu đã biết:** ai chiếm được quyền root máy thì có thể dùng khóa trong Vault. Giảm thiểu: thông tin xác thực Vault chỉ container `token-broker` đọc được, OCI Vault chỉ cho thao tác giải mã với đúng khóa đó, theo dõi OCI Audit. **Chấp nhận cho dev và beta kín; phải tách máy trước beta công khai** (spec §4.4).
+- **Token broker trên cùng máy là điểm yếu đã biết:** ai chiếm được quyền root máy thì có thể dùng khóa trong Vault. Giảm thiểu: thông tin xác thực Vault chỉ container `token-broker` đọc được, OCI Vault chỉ cho thao tác giải mã với đúng khóa đó, theo dõi OCI Audit. **Chỉ chấp nhận cho dev/staging/beta kín dữ liệu giả; trước beta thật (người dùng thật/dữ liệu thật = production) phải tách compartment + host/kernel riêng, không waiver một VPS** (spec §4.4, ADR-0009).
 - Sao lưu PostgreSQL được mã hóa trước khi đẩy sang vùng khác.
 
-**Máy này không đạt được mục tiêu của spec ở các điểm sau** (vì vậy chỉ dùng cho dev, staging và beta kín):
+**Máy này không đạt được mục tiêu của spec ở các điểm sau** (vì vậy chỉ dùng cho dev, staging và beta kín dữ liệu giả/tài khoản thử):
 - Không có dự phòng: máy hỏng là toàn bộ space ngừng (spec R17, §12.1).
 - RTO ≤ 4 giờ chỉ đạt nếu dựng lại máy bằng Terraform và khôi phục DB đã được diễn tập.
 - Băng thông và CPU của một máy giới hạn số người xem video đồng thời; đo ở G3.
@@ -242,8 +247,8 @@ Các mục 3.1–3.5 đã chọn phần lõi. Bảng dưới là những lựa c
 
 | Bước | Khi nào | Thay đổi |
 |---|---|---|
-| 1 — Một máy | Dev, staging, beta kín | Như trên. |
-| 2 — Tách vai trò | Trước beta công khai | Máy riêng cho `token-broker`; máy riêng cho proxy + relay; PostgreSQL có bản sao chạy chờ (hoặc OCI Database with PostgreSQL). |
+| 1 — Docker cục bộ + một máy staging | G0: Docker cục bộ dữ liệu giả. Đầu G1: staging VPS dev/staging/beta kín dữ liệu giả | Như trên; smoke staging trước kết luận S6/S10/spike server thật. |
+| 2 — Tách compartment production | Trước beta thật (người dùng thật/dữ liệu thật), không waiver | Compartment riêng đầy đủ + host/kernel riêng cho production (máy riêng token-broker/proxy/relay, PostgreSQL bản sao chạy chờ hoặc OCI Database with PostgreSQL, DNS/observability/admin/CI/backup riêng); cổng phát hiện dữ liệu thật trong staging đã diễn tập. |
 | 3 — Nhiều máy | Khi tải vượt ngưỡng G3 | OCI Load Balancer + WAF; từ hai máy app trở lên; thêm Redis/Valkey cho WebSocket; proxy/relay mở rộng ngang. |
 | 4 — Nhiều vùng | Trước khi cam kết SLO công khai (O10) | Vùng thứ hai chạy dự phòng; diễn tập chuyển vùng. |
 
@@ -274,10 +279,10 @@ Mã nguồn không phụ thuộc riêng Oracle: Object Storage dùng giao diện
 Giả định đội hình ở §6. Các giai đoạn có thể chồng lấn; mốc là ước lượng thô.
 
 ### Giai đoạn 0 — Chuẩn bị và G0 (≈ 2 tuần)
-- Chủ sản phẩm duyệt các mục [Đề xuất] của spec 1.16; giữ O7–O13 theo hạn đã ghi.
-- Lập data map sơ bộ, mô hình đe dọa dạng bảng, danh sách thiết bị thử.
-- Dựng monorepo, CI, VPS OCI (hardening, Docker Compose, Caddy, PostgreSQL, sao lưu sang vùng khác) cho dev/staging.
-- **Đầu ra:** G0 được ký duyệt; backlog cho spike.
+- Ember CTO duyệt/ghi nhận kỹ thuật các mục [Đề xuất] của spec 1.18 và quyết định CTO; Smith xác nhận chi tiền/pháp lý/phát hành; giữ O7–O13 theo hạn đã ghi (giá O11/O12 và thương hiệu thuộc Smith).
+- Lập data map sơ bộ, mô hình đe dọa dạng bảng, danh sách thiết bị thử (kỹ thuật ma trận do CTO chốt; mua máy/đứng tên thuộc Smith).
+- Dựng monorepo, CI và **Docker Compose cục bộ toàn backend** (PostgreSQL, app, token-broker, proxy, relay, reverse proxy; chỉ dữ liệu giả): dựng sạch từ đầu, health check xanh, migration chạy, API tối thiểu gọi được, CI xanh. **Không dựng VPS ở G0**; VPS staging hoãn tới đầu G1.
+- **Đầu ra:** bằng chứng G0 để Ember CTO ký phần kỹ thuật và Smith xác nhận phần của mình (không tick/ký khi chưa có bằng chứng); backlog spike với timebox/B-S4 chờ CTO duyệt trước khi chạy.
 
 ### Giai đoạn 1 — Spike kỹ thuật, cổng G1 (≈ 6 tuần)
 
@@ -295,10 +300,34 @@ Giả định đội hình ở §6. Các giai đoạn có thể chồng lấn; m
 | S10 | Lease + sai lệch đồng hồ cho chế độ Cùng online (O8) | FR-08 |
 | S11 | **Laravel Rust (beta):** dựng thử luồng OTP + passkey + chữ ký thiết bị, một workflow xóa nền có ngủ dài và deploy giữa chừng, queue driver database dưới tải, WebSocket; đọc mã phần auth/session/mã hóa; đánh giá tần suất breaking change và độ phản hồi của dự án | §3.4, §7 |
 
-- **Đầu ra:** báo cáo G1 theo từng provider và cặp nền tảng; **khóa stack** (native hay Flutter; Laravel Rust hay đường lùi Axum); chốt O8, O13, và O7 nếu đủ dữ liệu.
+- Đầu G1: **staging trên VPS + smoke test đạt trước khi kết luận S6, S10 hoặc spike server thật nào** (mua VPS Smith quyết/chi; một VPS chỉ staging dữ liệu giả). ADR B-S2 (định dạng/thuật toán ký vé, khóa thiết bị/PoP, replay cache), ma trận reauth đầy đủ và kiểm thử tương thích TLS provider/thiết bị chốt ở G1.
+- **Đầu ra:** báo cáo G1 theo từng provider và cặp nền tảng; **khóa stack** (native hay Flutter; Laravel Rust hay đường lùi Axum); chốt kiểm chứng O8, kết luận O13, và O7 nếu đủ dữ liệu.
+
+**Bảng truy vết FR → mốc** (đủ 18 FR; mốc M1–M4 ở Giai đoạn 3, spike/giai đoạn ghi thêm nơi FR được kiểm chứng sớm):
+
+| FR | Mốc chính | Kiểm chứng sớm/liên quan |
+|---|---|---|
+| FR-01 Tạo tài khoản và két | M1 | S11 (OTP/passkey) |
+| FR-02 Mở két, đổi thiết bị | M1 | S11; thêm thiết bị chỉ máy chính/khôi phục |
+| FR-02a Máy chính, chuyển két | M4 | S6 (cục bộ/relay/lưu tạm/promote) |
+| FR-02b Đổi email | M3 | AC-46/AC-47; xác minh khóa khôi phục G2 |
+| FR-03 Nhập và xuất két | M1 | S4/S7 |
+| FR-04 Tạo space | M2 | Chỉ máy chính; quota 5 GiB |
+| FR-05 Mời và cấp khóa | M2 | Chờ xác nhận 72 giờ, tự rút pending |
+| FR-06 Ma trận quyền | M2–M3 | Nhật ký từ `joined_at`, trần phụ thành viên |
+| FR-07 Thêm nội dung và tối ưu | M2 | S4 |
+| FR-08 Ba chế độ truy cập | M2 | S10 (lease/vé) |
+| FR-09 Mất mạng, thu hồi | M2 | S10; độ trễ thu hồi AC-37 |
+| FR-09a Bộ đệm space | M2 | S4; buffer 2 GiB |
+| FR-10 Chống chụp và sự kiện | M3 | S5 |
+| FR-11 Lưu trữ và kết nối cloud | M2 | S1–S3 (O13) |
+| FR-12 Fallback và phục hồi | M3 | Đối soát/di chuyển quota |
+| FR-13 Sao lưu két | M1 | S7; sàn miền lỗi/pin/purge |
+| FR-14 Xóa và khôi phục | M3 | Recovery/DeletePending 30 ngày |
+| FR-15 Chuyển chủ và xóa tài khoản | M3 | Đóng tài khoản/cách ly email/suất |
 
 ### Giai đoạn 2 — Thiết kế mật mã, cổng G2 (≈ 6 tuần, chạy song song cuối GĐ1)
-- Viết đặc tả định dạng: tệp, manifest, sao lưu, gói chuyển két, bọc khóa, ghép cặp, khóa bộ đệm do server cấp, xác minh khóa khôi phục cho đổi email.
+- Viết đặc tả định dạng: tệp, manifest, sao lưu, gói chuyển két, bọc khóa, ghép cặp, khóa bộ đệm do server cấp, xác minh khóa khôi phục cho đổi email. ADR-0006 giữ Đề xuất tới thẩm định G2 (Ed25519 manifest/gói là đề xuất, không khóa crypto sớm); B-S1/B-S3 và mức TLS tối thiểu thẩm định ở G2.
 - Chọn thư viện streaming AEAD có seek và thư viện ML-KEM/HPKE lai; sinh vector kiểm thử.
 - Viết cây khóa, quy tắc đổi epoch, đệm kích thước, gỡ GPS theo spec §4.3a.
 - Mô hình kiểm chứng hình thức (Tamarin/ProVerif) cho ghép cặp, cấp khóa space, đổi epoch; dựng fuzz cho trình đọc định dạng.
@@ -318,7 +347,7 @@ Mỗi mốc kết thúc bằng bản TestFlight/Play Internal, demo, và kiểm 
 
 ### Giai đoạn 4 — Benchmark G3 (≈ 3 tuần, bắt đầu từ M2)
 - Đo trên máy tầm trung đại diện: mở két, lưới ảnh, khung hình đầu, tua, pin/nhiệt/RAM, chuyển két, độ trễ proxy theo vùng.
-- Chốt O9, O10 (P50/P95, SLO, RPO/RTO), kích thước phần mã hóa, tham số Argon2id; dự toán chi phí băng thông proxy/relay.
+- Chốt O9; đo P50/P95, đặt SLO và kiểm chứng đạt mục tiêu đã chốt O10 (RPO ≤ 15 phút, RTO ≤ 4 giờ — không chốt lại/hoãn sao lưu WAL ở G3); chốt kích thước phần mã hóa, tham số Argon2id; dự toán chi phí băng thông proxy/relay.
 
 ### Giai đoạn 5 — Kiểm thử G4 và kiểm toán G5 (≈ 8–10 tuần, chồng lấn)
 - G4: toàn bộ AC-01…AC-69, kiểm thử tải, tiêm lỗi, nâng cấp từ bản cũ, diễn tập khôi phục DB.
@@ -326,7 +355,7 @@ Mỗi mốc kết thúc bằng bản TestFlight/Play Internal, demo, và kiểm 
 
 ### Giai đoạn 6 — Phát hành G6 (≈ 4 tuần)
 - Chốt O11, O12 (giá/gói), chính sách riêng tư, điều khoản, tư vấn pháp lý (R15), cơ chế chặn/báo cáo.
-- Beta kín → phát hành theo tỷ lệ (staged rollout), theo dõi SLO, sẵn sàng playbook sự cố.
+- Beta kín dữ liệu giả (staging) → trước beta thật tách production compartment + host/kernel riêng, không waiver một VPS, cổng dữ liệu thật trong staging đã diễn tập → phát hành theo tỷ lệ (staged rollout), theo dõi SLO, sẵn sàng playbook sự cố. Tra cứu/đăng ký thương hiệu DuetVault và quyết định domain production thuộc Smith/pháp lý trước phát hành.
 
 **Tổng ước lượng thô:** khoảng **9–12 tháng** từ G0 đến phát hành công khai với đội hình ở §6. Rủi ro kéo dài lớn nhất: kết quả G1 về provider (R2/R16), App Review cho chống chụp (R3), và số vòng sửa sau kiểm toán G5.
 
@@ -342,7 +371,8 @@ Mỗi mốc kết thúc bằng bản TestFlight/Play Internal, demo, và kiểm 
 | Kỹ sư backend Rust | 2–3 | Một người phụ trách app Laravel Rust (nghiệp vụ, quyền, workflow, thanh toán, thông báo); một người phụ trách token broker/proxy/relay/hạ tầng; dùng chung kiến thức và code với kỹ sư lõi Rust. Kinh nghiệm Laravel PHP giúp làm quen nhanh vì framework giữ cùng quy ước. |
 | QA / tự động hóa | 1–2 | Ma trận thiết bị, AC, tiêm lỗi |
 | Thiết kế sản phẩm (UX/UI) | 1 | Luồng xác minh khóa, cảnh báo, trạng thái |
-| Chủ sản phẩm | 1 | Duyệt đề xuất, chốt điểm mở |
+| Smith (chủ sản phẩm) | 1 | Chi tiền, pháp lý/thương hiệu, phát hành cho người dùng thật, giá O11/O12; không duyệt thay kỹ thuật |
+| Ember CTO / Tech Lead | 1 | Quyết định kỹ thuật/chính sách sản phẩm mặc định, duyệt timebox/rubric/B-S4 spike, ký phần kỹ thuật các cổng; Security Reviewer có quyền chặn phần bảo mật |
 | Chuyên gia bảo mật | bán thời gian + bên kiểm toán ngoài | G2, G5 |
 
 Đội nhỏ hơn thì ưu tiên: giữ lõi Rust + native, giảm phạm vi M4 (thanh toán có thể dùng dịch vụ trung gian, chuyển két chỉ relay trước), chấp nhận lịch dài hơn — không cắt G2/G5.
@@ -363,19 +393,21 @@ Mỗi mốc kết thúc bằng bản TestFlight/Play Internal, demo, và kiểm 
 | Thời gian biên dịch Rust làm chậm vòng phát triển backend | Giảm tốc độ đội | Chia crate nhỏ, cache build trong CI (sccache), dùng `laravel dev` tự rebuild khi sửa |
 | Số liệu hiệu năng của framework do nhà phát triển công bố | Kỳ vọng sai về chi phí hạ tầng | Tự đo ở G3 trên tải giống thật |
 | Thư viện hậu lượng tử (ML-KEM, ML-DSA, HPKE lai) còn mới, khác nhau giữa các nền tảng | Chậm G2, lệch định dạng | Mọi mật mã hậu lượng tử chạy trong lõi Rust dùng chung, không phụ thuộc hệ điều hành; luôn dùng dạng lai; vector kiểm thử chéo; chữ ký lai để ngỏ đến khi thư viện đạt yêu cầu |
-| Giai đoạn đầu chạy trên một VPS 2 CPU / 4 GB | Máy hỏng là ngừng toàn bộ; thiếu tài nguyên khi xem video đồng thời; token broker chung máy với app | Chỉ dùng cho dev/staging/beta kín; sao lưu DB liên tục sang vùng khác và diễn tập khôi phục; giới hạn tài nguyên từng container; theo lộ trình §3.7 tách token broker và proxy/relay trước beta công khai |
+| Staging chạy trên một VPS 2 CPU / 4 GB từ đầu G1 | Máy hỏng là ngừng staging; thiếu tài nguyên khi xem video đồng thời; token broker chung máy với app | G0 dùng Docker cục bộ; một VPS chỉ dev/staging/beta kín dữ liệu giả, sao lưu DB liên tục sang vùng khác và diễn tập khôi phục, giới hạn tài nguyên từng container; trước beta thật tách production compartment + host/kernel riêng, không waiver một VPS (ADR-0009) |
+| Sổ đầy, code chưa hỗ trợ làn khẩn cấp | Operation ledger bất biến đầy là chặn mọi ghi kể cả thu hồi/xóa/đóng/wipe | Chính sách đích 5% làn khẩn cấp + checkpoint/compaction/archival ở spec §4.4; chưa nối production tới khi triển khai + kiểm chứng code thật |
+| Mức TLS tối thiểu chưa chốt | Chọn sai gây không tương thích provider/thiết bị hoặc yếu hơn cần thiết | Câu TLS thống nhất spec §4.3a/§4.4, plan §3.1, ADR-0006, threat TM-008; chốt kèm tương thích G1 + thẩm định G2, trong lúc chờ không dưới TLS 1.2 |
 | Phát hiện lỗi thiết kế mật mã muộn | Viết lại định dạng | Thẩm định thiết kế ở G2 trước khi code nhiều; định dạng có số phiên bản ngay từ đầu |
 
 ---
 
 ## 8. Việc cần làm ngay (2 tuần đầu)
 
-1. Chủ sản phẩm duyệt spec 1.16 và tài liệu này (G0).
-2. Tuyển/xác nhận kỹ sư lõi Rust và kỹ sư backend Rust; chốt định dạng vé truy cập trong crate `contracts`.
-3. Tạo dự án OAuth thử trên Google Cloud và Microsoft Entra; tài khoản Apple Developer, Play Console.
-4. Dựng monorepo + CI + môi trường dev; chốt nhóm A ở §3.6.
-5. Bắt đầu S1, S4, S8 và S11 (các spike quyết định nhiều nhất) song song.
-6. Liên hệ đơn vị kiểm toán mật mã để đặt lịch thẩm định thiết kế ở G2.
+1. Ember CTO ghi nhận kỹ thuật spec 1.18, kế hoạch 1.7 và quyết định CTO; Smith xác nhận chi tiền/pháp lý/phát hành (G0 không ký khi chưa có bằng chứng Docker cục bộ).
+2. Tuyển/xác nhận kỹ sư lõi Rust và kỹ sư backend Rust; ADR B-S2 chốt định dạng vé/PoP ở G1 (chưa khóa Ed25519 vé/P-256 thiết bị).
+3. Tạo dự án OAuth thử trên Google Cloud và Microsoft Entra; tài khoản Apple Developer, Play Console — người đứng tên/chi phí thuộc Smith.
+4. Dựng monorepo + CI + Docker Compose cục bộ toàn backend dữ liệu giả; chốt nhóm A ở §3.6 theo thẩm quyền CTO. VPS staging mua/dựng đầu G1 (Smith chi), không phải việc G0.
+5. CTO duyệt timebox + kiểm thử âm B-S4/rubric trước khi chạy spike; bắt đầu S1, S4, S8 và S11 song song khi đủ thiết bị/tài khoản thử.
+6. Liên hệ đơn vị kiểm toán mật mã để đặt lịch thẩm định thiết kế ở G2 (chi phí Smith quyết).
 
 ## 9. Lịch sử thay đổi
 
@@ -388,3 +420,4 @@ Mỗi mốc kết thúc bằng bản TestFlight/Play Internal, demo, và kiểm 
 | 1.4 | 12/12/2026 | Thêm §3.6: các lựa chọn công nghệ còn lại chia ba nhóm theo thời điểm chốt (G0; spike G1–G3; trước phát hành), mỗi mục có đề xuất mặc định và phương án khác. |
 | 1.5 | 12/12/2026 | Hạ tầng đổi từ AWS sang **Oracle Cloud, vùng Singapore**; giai đoạn đầu một VPS 2 CPU / 4 GB chạy Docker Compose (§3.7): phân bổ RAM, bảo mật máy, giới hạn so với spec, lộ trình mở rộng 4 bước; OCI Vault, Object Storage, Email Delivery thay KMS, S3, SES; bỏ Redis ở giai đoạn đầu; sao lưu DB sang vùng khác; thêm rủi ro chạy một máy. |
 | 1.6 | 12/12/2026 | Xác nhận VPS là ARM (Ampere A1): CI build image `linux/arm64` trên runner ARM, kiểm tra image nền arm64, gợi ý tăng máy trong hạn mức Always Free nếu còn. |
+| 1.7 | 20/12/2026 | Đồng bộ quyết định CTO và spec 1.18: tên DuetVault, Docker cục bộ G0/VPS staging đầu G1, D12 compartment không waiver beta thật, domain/cookie/RP ID/sender, vé ≤90 giây một lần dùng + PoP/fence/byte hậu-thu-hồi thay diễn đạt cũ về thời hạn vé, Ed25519 tách ba chỗ, câu TLS chưa chốt thống nhất, bảng truy vết FR→mốc đủ 18 FR, thẩm quyền CTO/Smith, cảnh báo code chưa hỗ trợ làn khẩn cấp sổ. |

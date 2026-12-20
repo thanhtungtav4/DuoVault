@@ -25,7 +25,8 @@ Không sửa nội dung một ADR đã Chấp nhận; muốn đổi thì viết 
 | [0002](0002-rust-core-native-apps.md) | Lõi Rust + UniFFI, app native Swift/Kotlin | Đề xuất | G1 (S8, S9) |
 | [0003](0003-backend-laravel-rust.md) | Backend Laravel Rust (hiệu năng ngang Axum); đổi sang Axum theo 5 điều kiện; proxy/relay luôn Axum thuần | Đề xuất | G1 (S11) |
 | [0004](0004-postgres-queue-no-redis.md) | PostgreSQL cho dữ liệu, queue và workflow; chưa dùng Redis | Đề xuất | G1/G3 |
-| [0005](0005-oci-singapore-arm.md) | Oracle Cloud Singapore, một VPS ARM giai đoạn đầu | Chấp nhận | G0 |
+| [0005](0005-oci-singapore-arm.md) | Oracle Cloud Singapore, một VPS ARM giai đoạn đầu | Chấp nhận, thay thế một phần bởi ADR-0009 | G0 |
 | [0006](0006-crypto-primitives.md) | Bộ thuật toán và thư viện mật mã; AES-256-GCM chính, XChaCha20 dự phòng | Đề xuất | G2 |
 | [0007](0007-server-never-sees-plaintext.md) | Server không bao giờ thấy bản rõ; xử lý nội dung trên máy | Chấp nhận | — |
 | [0008](0008-mobile-app-architecture.md) | Kiến trúc trong app: MVVM (SwiftUI, Compose + Hilt) | Chấp nhận có điều kiện (đường native, chờ S9) | G0 |
+| [0009](0009-moi-truong-domain-cach-ly.md) | Môi trường, domain và cách ly dữ liệu thật (D9–D12): Docker cục bộ G0, VPS staging đầu G1, production compartment riêng trước beta thật | Chấp nhận theo CTO, thay thế một phần ADR-0005 | G0/G1, trước beta thật |

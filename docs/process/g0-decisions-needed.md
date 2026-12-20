@@ -16,7 +16,7 @@
 | D8 | ADR-0008 (kiến trúc app) chấp nhận có điều kiện cho đường native | Khôi phục đầy đủ (mục 3) | [ADR-0008](../adr/0008-mobile-app-architecture.md); [gates.md](gates.md) |
 | D9 | Docker Compose cục bộ toàn backend, dữ liệu giả, bằng chứng dựng sạch/health/migration/API tối thiểu/CI | CTO chốt 20/12/2026 (mục 4) | [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 2 |
 | D10 | VPS hoãn tới đầu G1; staging VPS + smoke trước kết luận S6/S10/spike server thật; mua VPS Smith quyết | CTO chốt 20/12/2026 (mục 4) | Như D9 |
-| D11 | `duetvault.nttung.dev` (`api.`/`app.`/`staging-api.`/`mail.`); cookie/RP ID/sender tách môi trường, CAA/DNSSEC/registrar lock, gỡ DNS trước thả IP; trước beta thật cân nhắc registrable domain riêng (chi tiết mục 4) | CTO chốt 20/12/2026 (mục 4) | Như D9 |
+| D11 | `duetvault.nttung.dev` (`api.`/`app.`/`staging-api.`/`staging-app.`/`mail.`/`staging-mail.`); cookie/RP ID/sender tách môi trường, CAA/DNSSEC/registrar lock, gỡ DNS trước thả IP; trước beta thật cân nhắc registrable domain riêng (chi tiết mục 4) | CTO chốt 20/12/2026 (mục 4) | Như D9 |
 | D12 | Beta dữ liệu giả/tài khoản thử = staging; beta người dùng thật/dữ liệu thật = production, compartment riêng trước khi mở, không waiver một VPS; cổng phát hiện dữ liệu thật trong staging (chi tiết mục 4) | CTO chốt 20/12/2026 (mục 4) | Như D9 |
 
 ## 2. D1–D7: nội dung gốc theo mã thất lạc; CTO ban hành lại theo nhóm (CTO-G0-01)
@@ -31,7 +31,7 @@ Bằng chứng trong repo chỉ xác định **phạm vi chung** của nhóm D1�
 | O7 — Loại két khỏi sao lưu hệ điều hành | Tạm chốt: loại két khỏi sao lưu và chuyển máy của hệ điều hành ngay từ prototype; khôi phục chỉ qua sao lưu mã hóa của ứng dụng (FR-13) và chuyển két (FR-02a) | Xác nhận ở G2 |
 | O8 — Thời lượng lease, sai lệch đồng hồ | CTO chốt chính sách: lease 5 phút, làm mới khi còn 50%, giờ server quyết hạn, dung sai ±2 phút chỉ hiển thị/cảnh báo, mất kết nối quá hạn lease thì khóa xem; S10 kiểm chứng | Chốt ở **G1** (CTO-G0-01); spec §18.1 còn ghi G1/G2 — điểm lệch cần đồng bộ, xem [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 16 |
 | O9 — Phiên bản hệ điều hành tối thiểu, máy kiểm thử | Tạm dùng: iOS 16+, Android 10 (API 29)+; bổ sung ít nhất một máy Android thật tầm trung trước các spike cần phần cứng (S4–S7) | G3 |
-| O10 — Ngưỡng P50/P95, SLO, RPO/RTO | Tạm dùng cho sao lưu server: RPO ≤ 15 phút, RTO ≤ 4 giờ; P50/P95 và SLO đo ở G3, không công bố cam kết trước G6 | G3 |
+| O10 — Ngưỡng P50/P95, SLO, RPO/RTO | CTO đã chốt cho sao lưu server: RPO ≤ 15 phút, RTO ≤ 4 giờ (cto-decisions mục 1); P50/P95 và SLO đo ở G3, không công bố cam kết trước G6 | G3 |
 | O11 — Quota, bảo trì space bị khóa trên cloud ứng dụng | Cách đếm quota/suất CTO chốt ngay (byte canonical, free 5 GiB); giá/gói để Smith | Cách đếm: hiệu lực ngay; giá: trước G6 |
 | O12 — Giá, hạn mức, khu vực, tính năng trả phí | Giá để Smith quyết; cách đếm hạn mức chốt ngay theo CTO-QUOTA-01/CTO-SLOT-01 | Trước G6 (giá) |
 | O13 — Provider nào đạt theo hướng B | Google Drive và OneDrive là provider chính; iCloud dùng cho sao lưu két | Kết luận G1 theo spike S1–S3 |
@@ -58,12 +58,12 @@ Phần Smith cung cấp lại 19/12/2026 (Docker cục bộ, VPS hoãn, domain c
 ### D10 — VPS hoãn tới đầu G1
 
 - Hoãn dựng VPS tới **đầu G1**; trước khi kết luận S6, S10 hoặc spike server thật nào phải có **staging VPS + smoke test** đạt (kiểm chứng ghi ở [gates.md](gates.md) mục G1).
-- [ADR-0005](../adr/0005-oci-singapore-arm.md) giữ hướng một VPS Singapore cho dev/staging/beta kín, **không** làm production công khai. **Mua VPS do Smith quyết/chi.**
+- [ADR-0005](../adr/0005-oci-singapore-arm.md) giữ hướng một VPS Singapore cho dev/staging/beta kín dữ liệu giả/tài khoản thử, **không** làm production công khai. **Mua VPS do Smith quyết/chi.**
 - Lệch còn lại: plan Giai đoạn 0 và ADR-0005 giả định VPS sớm hơn D9/D10 — ghi ở danh sách đồng bộ mục 16 của tệp quyết định CTO, cần Reviewer xử lý.
 
 ### D11 — Domain
 
-- Tên công khai **DuetVault**; subdomain `duetvault.nttung.dev`, với `api.duetvault.nttung.dev`, `app.duetvault.nttung.dev`, `staging-api.duetvault.nttung.dev`, `mail.duetvault.nttung.dev`. DuoVault chỉ là codename nội bộ/tên repo hiện tại.
+- Tên công khai **DuetVault**; subdomain `duetvault.nttung.dev`, với `api.duetvault.nttung.dev`, `app.duetvault.nttung.dev`, `staging-api.duetvault.nttung.dev`, `staging-app.duetvault.nttung.dev` (host staging/RP ID staging), `mail.duetvault.nttung.dev`, `staging-mail.duetvault.nttung.dev` (sender staging). DuoVault chỉ là codename nội bộ/tên repo hiện tại.
 - Cookie production host-only `__Host-`, cấm `Domain` cha; RP ID đúng host production, tách staging; sender subdomain riêng từng môi trường với SPF/DKIM/DMARC strict (`aspf=s; adkim=s`); CAA/DNSSEC/registrar lock; gỡ DNS trước khi thả IP chống takeover.
 - Trước beta thật cân nhắc registrable domain production riêng; mua domain/thương hiệu thuộc Smith (mục 5).
 

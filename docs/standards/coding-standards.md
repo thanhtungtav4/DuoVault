@@ -12,6 +12,7 @@
 4. **Lỗi là giá trị.** Không nuốt lỗi; không dùng ngoại lệ/`panic` cho luồng nghiệp vụ.
 5. **Không có dữ liệu nhạy cảm trong log.** Xem security-rules §4.
 6. **Tên rõ hơn chú thích.** Chú thích giải thích *vì sao*, không kể lại code làm gì. Tham chiếu spec bằng mã (`// FR-08: lease hết hạn sau …`).
+7. **Số chuẩn có một nguồn.** Mọi hằng số nghiệp vụ/bảo mật (quota, lease/vé, reauth/OTP, trần sổ, thông báo…) lấy từ spec §14.2 và [quyết định CTO 20/12/2026](../process/cto-decisions-2026-12-20.md) theo mã CTO; không tự đặt hằng số lệch trong code/chú thích. Khi spec/code lệch quyết định CTO thì quyết định CTO thắng và sửa cả hai trong cùng một PR.
 
 ## 2. Cấu trúc monorepo
 

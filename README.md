@@ -1,19 +1,19 @@
-# DuoVault
+# DuetVault
 
-Két ảnh/video riêng tư mã hóa đầu cuối, kèm space chia sẻ có kiểm soát cho hai người (iOS + Android).
+Két ảnh/video riêng tư mã hóa đầu cuối, kèm space chia sẻ có kiểm soát cho hai người (iOS + Android). Tên công khai là **DuetVault**; **DuoVault** chỉ còn là codename nội bộ và tên repo hiện tại (không đổi tên repo/package trong đợt đồng bộ docs này; mockup chưa đồng bộ tên/spec 1.18/quyết định CTO).
 
 ## Tài liệu
 
 | Thư mục | Nội dung |
 |---|---|
-| `spec/` | Đặc tả sản phẩm và nghiệp vụ — bản hiện hành **v1.17** (`.md` là bản gốc, `.docx` xuất từ đó). `spec/archive/` giữ bản v1.0 ban đầu. |
-| `docs/plan/` | Kế hoạch triển khai và lựa chọn công nghệ — **v1.6** (Laravel Rust, lõi Rust + Swift/Kotlin, Oracle Cloud ARM Singapore). |
-| `design/mockup/` | Mockup v2 (tối sang trọng, 38 màn): `mockup-app.html` xem toàn bộ, `prototype.html` bấm chuyển màn, `flow-audit.md` danh sách luồng so với spec. `v1/` là bản sáng đầu tiên. |
+| `spec/` | Đặc tả sản phẩm và nghiệp vụ — bản hiện hành **v1.18** (`.md` là bản gốc, `.docx` xuất từ đó). `spec/archive/` giữ bản v1.0 ban đầu. |
+| `docs/plan/` | Kế hoạch triển khai và lựa chọn công nghệ — **v1.7**, dựa trên spec 1.18 (Laravel Rust, lõi Rust + Swift/Kotlin, Docker cục bộ G0, staging VPS Oracle ARM Singapore từ đầu G1). |
+| `design/mockup/` | Mockup v2 (tối sang trọng, 38 màn): `mockup-app.html` xem toàn bộ, `prototype.html` bấm chuyển màn, `flow-audit.md` danh sách luồng so với spec. `v1/` là bản sáng đầu tiên. **Chưa đồng bộ** tên DuetVault/spec 1.18/quyết định CTO — đợt riêng. |
 | `design/tools/` | `build_mockup.py` sinh lại cả hai file mockup từ một nguồn; `icons.svg` là bộ icon. |
 | `tools/docs/` | `md2docx.js` xuất `.md` sang `.docx`. |
 | `docs/standards/` | Quy chuẩn code (`coding-standards.md`) và quy tắc bảo mật/mật mã bắt buộc (`security-rules.md`). |
 | `docs/adr/` | Sổ quyết định kiến trúc: vì sao chọn monorepo, lõi Rust, Laravel Rust, PostgreSQL, OCI, bộ mật mã… |
-| `docs/process/` | Chia việc (cây công việc, DoR/DoD, nhịp sprint), checklist cổng G0–G6, ma trận truy vết AC-01…69. |
+| `docs/process/` | Chia việc (cây công việc, DoR/DoD, nhịp sprint), checklist cổng G0–G6, ma trận truy vết AC-01…69, và [quyết định CTO 20/12/2026](docs/process/cto-decisions-2026-12-20.md) — nguồn sự thật cho số chuẩn kỹ thuật/chính sách (spec §14.2 là bảng chỉ mục trỏ về đó; lệch thì CTO thắng, sửa cả hai cùng PR). Kỹ thuật/chính sách do Ember CTO duyệt/ghi nhận; chi tiền/pháp lý/phát hành thuộc Smith. |
 | `docs/spikes/`, `docs/design-notes/` | Mẫu và nơi lưu báo cáo spike S1–S11, ghi chú thiết kế trước khi code. |
 | `CONTRIBUTING.md` | Quy trình làm việc: nhánh, commit, Pull Request, review. |
 
