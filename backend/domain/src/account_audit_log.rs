@@ -3089,7 +3089,7 @@ mod tests {
                     ),
                 ),
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: 600,
+                    max_assertion_window_secs: 300,
                 },
                 at(10),
             )
@@ -3195,7 +3195,7 @@ mod tests {
                     at(20),
                 ),
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: 600,
+                    max_assertion_window_secs: 300,
                 },
                 at(20),
             )

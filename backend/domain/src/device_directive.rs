@@ -111,8 +111,12 @@
 //! Chính sách [`DeviceDirectivePolicy`] (trần mục, retention bản
 //! ghi đã ack, trần cửa sổ khẳng định kết nối/ack/purge) do tầng
 //! gọi truyền tường minh, lưu cùng bản ghi, mọi trường dương,
-//! không `Default`/hằng số: giá trị + chặn trên/dưới chờ
-//! Smith/tầng cấu hình, nối dây sản phẩm BLOCK tới khi chốt số.
+//! không `Default`: trần mục và trần cửa sổ khẳng định
+//! [`crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS`] 900 giây đã
+//! chốt CTO (CTO bổ sung bằng chứng thiết bị; constructor
+//! `DeviceDirectivePolicy::cto_with` chỉ nhận retention), retention
+//! terminal chưa chốt trần. `validate` thực thi ở genesis/mọi ghi/
+//! rehydrate (chính sách lưu trong bản ghi kiểm trước hàng rào).
 //! Đổi chính sách là di trú tường minh từng sổ như các sổ hiện
 //! hữu; thu hẹp trần dưới số mục không-phải-wipe hiện có thì dựng
 //! lại từ chối fail-closed. Ghi mới không-phải-`WipeVault` khi số
@@ -310,11 +314,9 @@
 //!
 //! # Điểm chờ Smith, đóng fail-closed / tham số hóa
 //!
-//! Giá trị + chặn trên/dưới `max_tracked_entries`,
-//! `terminal_retention_seconds`, `max_assertion_window_seconds`
-//! và hành vi sản phẩm khi sổ đầy chỉ thị cache (hiện fail-closed
-//! chặn giao dịch nguồn; wipe không bị chặn) — nối dây sản phẩm
-//! BLOCK tới khi chốt số ở tầng cấu hình; cơ chế xác thực thiết
+//! Giá trị `terminal_retention_seconds` (chưa chốt trần) và hành vi
+//! sản phẩm khi sổ đầy chỉ thị cache (hiện fail-closed chặn giao
+//! dịch nguồn; wipe không bị chặn); cơ chế xác thực thiết
 //! bị lúc kết nối + ký ack (G2) và hợp đồng máy khách thực thi
 //! trước hiển thị; tập thiết bị đích khi nối dây cho hiệu ứng
 //! trần (mọi thiết bị của tài khoản đích tại thời điểm sự kiện
@@ -490,13 +492,17 @@ macro_rules! copy_getters {
 /// retention (giây) của bản ghi đã ack trước khi purge được, trần
 /// độ dài cửa sổ (giây) của khẳng định kết nối/ack/purge. Trần số
 /// mục đã chốt ở [`crate::cto_policy::DEVICE_DIRECTIVE_MAX_ENTRIES`]
-/// (CTO-LEDGER-01, constructor [`DeviceDirectivePolicy::cto_with`]);
-/// retention terminal và trần cửa sổ khẳng định chưa chốt nên tầng
-/// gọi truyền; không `Default`; mọi trường dương mới hợp lệ và
-/// trần mục không vượt hằng CTO trong `validate`, kiểm ở genesis,
-/// mọi lần ghi và dựng lại. Trần nhỏ là brick ghi cache mới khi
-/// đầy (giao dịch nguồn phải hủy cùng lúc, wipe vẫn ghi được);
-/// retention/cửa sổ chưa chốt là residual tầng cấu hình.
+/// (CTO-LEDGER-01) và trần cửa sổ khẳng định đã chốt
+/// [`crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS`] 900 giây
+/// (CTO-AUTH-01, CTO bổ sung bằng chứng thiết bị; constructor
+/// [`DeviceDirectivePolicy::cto_with`] chỉ nhận retention); chỉ
+/// retention terminal chưa chốt trần nên tầng gọi truyền; không
+/// `Default`; mọi trường dương, trần mục/cửa sổ không vượt hằng
+/// CTO trong `validate`, kiểm ở genesis, mọi lần ghi và dựng lại
+/// (chính sách lưu trong bản ghi kiểm trước hàng rào, nên 901 là
+/// `InvalidPolicy` trước `SnapshotMismatch`). Trần nhỏ là brick
+/// ghi cache mới khi đầy (giao dịch nguồn phải hủy cùng lúc, wipe
+/// vẫn ghi được); retention chưa chốt là residual tầng cấu hình.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DeviceDirectivePolicy {
     pub max_tracked_entries: u64,
@@ -510,6 +516,7 @@ impl DeviceDirectivePolicy {
             || self.max_tracked_entries > crate::cto_policy::DEVICE_DIRECTIVE_MAX_ENTRIES
             || self.terminal_retention_seconds <= 0
             || self.max_assertion_window_seconds <= 0
+            || self.max_assertion_window_seconds > crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS
         {
             return Err(DeviceDirectiveLedgerError::InvalidPolicy);
         }
@@ -2323,6 +2330,109 @@ mod tests {
     }
 
     #[test]
+    fn cto_window_cap_matrix_entry_boundaries_and_rehydrate() {
+        // Ma trận trần CTO 900 qua entry thật create_genesis:
+        // 899/900 qua, 901/0/-1/i64::MAX InvalidPolicy;
+        // struct-literal và gán lại trường pub đều bị chặn.
+        for cap in [899, 900] {
+            assert!(
+                DeviceDirectiveLedger::create_genesis(
+                    account(),
+                    DeviceDirectivePolicy {
+                        max_assertion_window_seconds: cap,
+                        ..policy()
+                    },
+                    at(0),
+                )
+                .is_ok(),
+                "cap={cap}"
+            );
+        }
+        let mut pub_policy = DeviceDirectivePolicy::cto_with(100);
+        pub_policy.max_assertion_window_seconds = 901;
+        for policy_value in [
+            DeviceDirectivePolicy {
+                max_assertion_window_seconds: 901,
+                ..policy()
+            },
+            DeviceDirectivePolicy {
+                max_assertion_window_seconds: 0,
+                ..policy()
+            },
+            DeviceDirectivePolicy {
+                max_assertion_window_seconds: -1,
+                ..policy()
+            },
+            DeviceDirectivePolicy {
+                max_assertion_window_seconds: i64::MAX,
+                ..policy()
+            },
+            pub_policy,
+        ] {
+            assert_eq!(
+                DeviceDirectiveLedger::create_genesis(account(), policy_value, at(0)).err(),
+                Some(DeviceDirectiveLedgerError::InvalidPolicy)
+            );
+        }
+        // Biên cửa sổ kết nối ở trần 900: độ dài đúng trần qua,
+        // 901 quá dài, now = valid-1 qua, now = valid và
+        // observed > now ngoài cửa sổ, tràn MIN..MAX không panic
+        // (lỗi cửa sổ gộp DirectiveConflict).
+        let cap_policy = DeviceDirectivePolicy {
+            max_assertion_window_seconds: 900,
+            ..policy()
+        };
+        let deliver = |observed: UnixSeconds, valid: UnixSeconds, now: UnixSeconds| {
+            let mut ledger =
+                DeviceDirectiveLedger::create_genesis(account(), cap_policy, at(0)).unwrap();
+            let generation = ledger.generation();
+            let result = ledger
+                .deliver_on_connect(connect(device(), observed, valid), now)
+                .map(|_| ());
+            (result, ledger.generation(), generation)
+        };
+        assert!(deliver(at(10), at(910), at(10)).0.is_ok());
+        let (result, generation, before) = deliver(at(10), at(911), at(10));
+        assert_eq!(result, Err(DeviceDirectiveLedgerError::DirectiveConflict));
+        assert_eq!(generation, before);
+        assert!(deliver(at(10), at(110), at(109)).0.is_ok());
+        for (observed, valid, now) in [(at(10), at(110), at(110)), (at(11), at(110), at(10))] {
+            assert_eq!(
+                deliver(observed, valid, now).0,
+                Err(DeviceDirectiveLedgerError::DirectiveConflict)
+            );
+        }
+        assert_eq!(
+            deliver(
+                UnixSeconds::new(i64::MIN),
+                UnixSeconds::new(i64::MAX),
+                at(10),
+            )
+            .0,
+            Err(DeviceDirectiveLedgerError::DirectiveConflict)
+        );
+        // Rehydrate: chính sách lưu 901 là InvalidPolicy trước
+        // hàng rào (kể cả hàng rào lệch SnapshotMismatch).
+        let ledger = empty_ledger();
+        let binding = expected_binding(&ledger);
+        let mut record = ledger.to_record();
+        record.policy.max_assertion_window_seconds = 901;
+        assert_eq!(
+            DeviceDirectiveLedger::rehydrate(record, binding).err(),
+            Some(DeviceDirectiveLedgerError::InvalidPolicy)
+        );
+        let mut record = ledger.to_record();
+        record.policy.max_assertion_window_seconds = 900;
+        assert!(DeviceDirectiveLedger::rehydrate(record, binding).is_err());
+        let ledger900 =
+            DeviceDirectiveLedger::create_genesis(account(), cap_policy, at(0)).unwrap();
+        assert!(
+            DeviceDirectiveLedger::rehydrate(ledger900.to_record(), expected_binding(&ledger900),)
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn genesis_empty_and_invalid_policy_rejected() {
         let mut ledger = empty_ledger();
         assert_eq!(ledger.account_id(), account());
@@ -2363,14 +2473,14 @@ mod tests {
                 Some(DeviceDirectiveLedgerError::InvalidPolicy)
             );
         }
-        // Entries đúng trần CTO; retention/assertion cực trị chưa
+        // Entries/assertion đúng trần CTO; retention cực trị chưa
         // chốt trần CTO nên vẫn hợp lệ.
         let extreme = DeviceDirectiveLedger::create_genesis(
             account(),
             DeviceDirectivePolicy {
                 max_tracked_entries: 50_000,
                 terminal_retention_seconds: i64::MAX,
-                max_assertion_window_seconds: i64::MAX,
+                max_assertion_window_seconds: 900,
             },
             at(0),
         )

@@ -48,18 +48,23 @@
 //! lớn hơn 0 byte, tổng checked là `quota_bytes` (ciphertext sau đệm).
 //! [`UploadPolicy`] do tầng gọi cấp toàn bộ, không `Default`; TTL
 //! đặt chỗ và trần của nó đã chốt ở
-//! [`crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS`]
-//! (CTO-QUOTA-01, constructor [`UploadPolicy::cto_with`]), trần cửa
-//! sổ bằng chứng chưa chốt nên tầng gọi truyền. TTL đặt chỗ dương và
-//! không vượt trần `max_reservation_ttl_secs` (cũng dương) để một TTL
-//! cực lớn không khóa quota vô hạn, deadline tính checked; `validate`
-//! thực thi cả hai TTL không vượt hằng CTO. Trần độ dài cửa sổ bằng
-//! chứng `max_evidence_window_secs` dương được **lưu cùng bản ghi** để
-//! commit/hủy hệ thống kiểm cửa sổ bằng chứng không dài hơn trần đã
-//! chốt lúc đặt chỗ. Xét quota qua
+//! [`crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS`] (CTO-QUOTA-01)
+//! và trần cửa sổ bằng chứng đã chốt
+//! [`crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS`] 900 giây
+//! (CTO-AUTH-01, CTO bổ sung; constructor [`UploadPolicy::cto`]).
+//! TTL đặt chỗ dương và không vượt trần `max_reservation_ttl_secs`
+//! (cũng dương) để một TTL cực lớn không khóa quota vô hạn, deadline
+//! tính checked; `validate` thực thi cả hai TTL và trần bằng chứng
+//! không vượt hằng CTO. Trần độ dài cửa sổ bằng chứng
+//! `max_evidence_window_secs` thuộc `1..=900` được **lưu cùng bản
+//! ghi** để commit/hủy hệ thống kiểm cửa sổ bằng chứng không dài hơn
+//! trần đã chốt lúc đặt chỗ; rehydrate từ chối giá trị lưu vượt 900
+//! (`InvalidRecord`, sau đối chiếu hàng rào). Xét quota qua
 //! [`crate::quota::upload_admission`] trên [`UploadQuotaSnapshot`]
-//! trong cửa sổ hiệu lực của nó; ảnh chụp phải gắn đúng đích của lần
-//! đặt chỗ và chủ của đích đó phải là chủ vòng đời hiện tại, không chỉ
+//! trong cửa sổ hiệu lực của nó và độ dài cửa sổ ảnh chụp cũng không
+//! dài hơn `max_evidence_window_secs` (xét sau gắn kết chủ/đích,
+//! trước xét dung lượng); ảnh chụp phải gắn đúng đích của lần đặt
+//! chỗ và chủ của đích đó phải là chủ vòng đời hiện tại, không chỉ
 //! đúng chủ quota. Commit không xét lại hạn mức quota.
 //!
 //! # Hàng rào lịch sử và ủy quyền hiện tại
@@ -91,8 +96,9 @@
 //!
 //! - Đặt chỗ: bundle → chính sách (TTL/trần TTL/trần cửa sổ) → tràn
 //!   deadline → ảnh chụp thuộc đúng space vòng đời → ủy quyền
-//!   `AddItem` hiện tại → ảnh chụp quota khớp chủ/đích/chủ đích → cửa
-//!   sổ ảnh chụp quota chứa `now` → xét dung lượng → mutate.
+//!   `AddItem` hiện tại → ảnh chụp quota khớp chủ/đích/chủ đích → độ
+//!   dài cửa sổ ảnh chụp quota không vượt trần bằng chứng và chứa
+//!   `now` → xét dung lượng → mutate.
 //! - Commit: đồng hồ → thử lại/xung đột → hàng rào bản ghi đối chiếu
 //!   vòng đời + ảnh chụp hiện tại → ủy quyền `AddItem` hiện tại qua
 //!   [`SpaceLifecycle::authorize_action`](crate::lifecycle::SpaceLifecycle::authorize_action)
@@ -201,11 +207,12 @@
 //!
 //! # Điểm chưa chốt, đóng fail-closed chờ Smith
 //!
-//! TTL đặt chỗ/trần của nó và đơn vị GiB byte canonical đã chốt ở
-//! [`crate::cto_policy`] (CTO-QUOTA-01); `validate` thực thi trần
-//! TTL CTO ở `reserve` và rehydrate. Phần còn lại chưa
-//! chốt: B-S2 (vé proxy, hàng rào epoch khi commit, upload mắc kẹt
-//! khi hàng rào đổi), trần cửa sổ bằng chứng/gia hạn/resume, hạn
+//! TTL đặt chỗ/trần của nó, trần cửa sổ bằng chứng 900 giây và đơn
+//! vị GiB byte canonical đã chốt ở [`crate::cto_policy`]
+//! (CTO-QUOTA-01/CTO-AUTH-01); `validate` thực thi trần TTL/bằng
+//! chứng CTO ở `reserve`, rehydrate từ chối trần bằng chứng lưu
+//! vượt 900. Phần còn lại chưa chốt: B-S2 (vé proxy, hàng rào epoch
+//! khi commit, upload mắc kẹt khi hàng rào đổi), gia hạn/resume, hạn
 //! mức gói trả phí (O12), định nghĩa đếm quota, quy tắc downgrade,
 //! bundle preview/thumbnail và tệp 0 byte, chủ hủy hộ upload của
 //! thành viên, audit/thông báo khi thất bại, và
@@ -348,12 +355,15 @@ impl UploadBundle {
 
 /// Chính sách đặt chỗ do tầng gọi cấp toàn bộ; TTL đặt chỗ và trần
 /// của nó đã chốt ở [`crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS`]
-/// (CTO-QUOTA-01, constructor [`UploadPolicy::cto_with`]), trần cửa
-/// sổ bằng chứng chưa chốt nên tầng gọi truyền; không `Default`. Mọi
-/// giá trị phải dương và TTL không vượt trần của nó, để một
-/// TTL cực lớn không khóa quota/provider vô hạn (chống DoS đặt chỗ).
-/// Trần cửa sổ bằng chứng được lưu cùng bản ghi lúc đặt chỗ và kiểm ở
-/// commit/hủy hệ thống.
+/// (CTO-QUOTA-01) và trần cửa sổ bằng chứng đã chốt
+/// [`crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS`] 900 giây
+/// (CTO-AUTH-01, CTO bổ sung; constructor [`UploadPolicy::cto`]);
+/// không `Default`. Mọi giá trị phải dương, TTL không vượt trần của
+/// nó và trần bằng chứng thuộc `1..=900`, để một TTL/trần cực lớn
+/// không khóa quota/provider hay mở cửa sổ phát lại vô hạn (chống
+/// DoS đặt chỗ). Trần cửa sổ bằng chứng được lưu cùng bản ghi lúc
+/// đặt chỗ, kiểm ở commit/hủy hệ thống và độ dài cửa sổ ảnh chụp
+/// quota lúc đặt chỗ; rehydrate từ chối giá trị lưu vượt 900.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UploadPolicy {
     pub reservation_ttl_secs: i64,
@@ -366,9 +376,11 @@ pub struct UploadPolicy {
 }
 
 impl UploadPolicy {
-    /// Tính dương/nhất quán cũ cộng trần CTO-QUOTA-01: cả TTL đặt
-    /// chỗ lẫn trần của nó không vượt
-    /// [`crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS`]. Điểm chặn
+    /// Tính dương/nhất quán cũ cộng trần CTO: cả TTL đặt chỗ lẫn
+    /// trần của nó không vượt
+    /// [`crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS`], trần bằng
+    /// chứng không vượt
+    /// [`crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS`]. Điểm chặn
     /// phủ struct-literal/gán lại trường sau khi dựng.
     fn validate(self) -> Result<(), UploadError> {
         if self.reservation_ttl_secs <= 0
@@ -377,6 +389,7 @@ impl UploadPolicy {
             || self.reservation_ttl_secs > crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS
             || self.max_reservation_ttl_secs > crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS
             || self.max_evidence_window_secs <= 0
+            || self.max_evidence_window_secs > crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS
         {
             return Err(UploadError::InvalidPolicy);
         }
@@ -391,7 +404,10 @@ impl UploadPolicy {
 /// hiện tại, như `owner` của quota — quota của chủ này không được đặt
 /// chỗ ghi vào cloud của người khác. `reserved_other`/
 /// `provider_reserved_other` loại trừ chính upload đang xét; cửa sổ
-/// `observed_at <= now < valid_until` do tầng gọi cấp.
+/// `observed_at <= now < valid_until` và độ dài
+/// `valid_until - observed_at` không vượt
+/// `UploadPolicy::max_evidence_window_secs` do tầng gọi cấp, kiểm
+/// sau gắn kết chủ/đích và trước xét dung lượng.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct UploadQuotaSnapshot {
     /// Chủ space mà quota thuộc về; phải bằng chủ vòng đời.
@@ -1028,11 +1044,12 @@ pub struct SpaceItemUpload {
 
 impl SpaceItemUpload {
     /// Đặt chỗ quota cho một tệp. Thứ tự kiểm: bundle → chính sách
-    /// (TTL dương, không vượt trần TTL, trần cửa sổ bằng chứng dương)
-    /// → tràn deadline → ảnh chụp thuộc đúng space vòng đời → ủy quyền
-    /// `AddItem` hiện tại qua vòng đời → ảnh chụp quota khớp chủ vòng
-    /// đời, đúng đích và chủ đích là chủ vòng đời → cửa sổ ảnh chụp
-    /// quota chứa `now` → xét dung lượng. Tổng vừa quota ứng dụng (và
+    /// (TTL dương, không vượt trần TTL, trần cửa sổ bằng chứng thuộc
+    /// `1..=900`) → tràn deadline → ảnh chụp thuộc đúng space vòng
+    /// đời → ủy quyền `AddItem` hiện tại qua vòng đời → ảnh chụp
+    /// quota khớp chủ vòng đời, đúng đích và chủ đích là chủ vòng đời
+    /// → độ dài cửa sổ ảnh chụp quota không vượt trần bằng chứng và
+    /// chứa `now` → xét dung lượng. Tổng vừa quota ứng dụng (và
     /// dung lượng provider nếu biết) mới sinh aggregate `Reserved` kèm
     /// hiệu ứng đặt chỗ theo thứ tự: quota ứng dụng, rồi provider nếu
     /// đặt chỗ được. Chưa biết dung lượng provider vẫn đặt chỗ quota
@@ -1085,6 +1102,16 @@ impl SpaceItemUpload {
             || quota_snapshot.destination_owner != lifecycle.owner()
         {
             return Err(UploadError::SnapshotMismatch);
+        }
+        // Ảnh chụp quota là bằng chứng hệ thống: độ dài cửa sổ
+        // cũng bị trần `max_evidence_window_secs` của chính sách
+        // (đúng trần được chấp nhận), xét sau gắn kết chủ/đích ở
+        // trên và trước xét dung lượng; `i128` để mốc cực trị
+        // không tràn. Cửa sổ còn phải chứa `now` như cũ.
+        let quota_window_len = i128::from(quota_snapshot.valid_until.get())
+            - i128::from(quota_snapshot.observed_at.get());
+        if quota_window_len > i128::from(policy.max_evidence_window_secs) {
+            return Err(UploadError::EvidenceExpired);
         }
         check_window(quota_snapshot.observed_at, quota_snapshot.valid_until, now)?;
         let provider_reserved = match upload_admission(
@@ -1750,7 +1777,10 @@ impl SpaceItemUpload {
     /// đích hiện tại đã đổi không chặn dựng lại: aggregate dựng lại dùng để hủy/hủy hệ thống/hết
     /// hạn/dọn dẹp/thử lại, còn commit tự đối chiếu hàng rào lịch sử
     /// với vòng đời hiện tại. Bản ghi không thể sinh từ đường thật bị
-    /// từ chối: bundle/tổng sai, trần cửa sổ bằng chứng không dương,
+    /// từ chối: bundle/tổng sai, trần cửa sổ bằng chứng ngoài
+    /// `1..=900` (kiểm sau hàng rào: hàng rào lệch là
+    /// `SnapshotMismatch` trước, cả hai phía cùng 901 là
+    /// `InvalidRecord`),
     /// deadline không sau mốc đặt chỗ, commit/hủy/hủy hệ thống tại/sau
     /// deadline, hết hạn trước deadline, đóng trước mốc chờ dọn,
     /// `generation` không chính xác theo trạng thái, thao tác cuối
@@ -1790,6 +1820,7 @@ impl SpaceItemUpload {
         let invalid = UploadError::InvalidRecord;
         if record.bundle.validated_total() != Some(record.quota_bytes)
             || record.max_evidence_window_secs <= 0
+            || record.max_evidence_window_secs > crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS
             || record.deadline <= record.reserved_at
             || record
                 .deadline
@@ -2080,7 +2111,7 @@ mod tests {
         }
     }
 
-    const MAX_EVIDENCE_WINDOW: i64 = 7200;
+    const MAX_EVIDENCE_WINDOW: i64 = 900;
 
     fn policy() -> UploadPolicy {
         UploadPolicy {
@@ -2101,7 +2132,7 @@ mod tests {
             provider_available: Some(ByteCount::new(1000)),
             provider_reserved_other: ByteCount::new(0),
             observed_at: UnixSeconds::new(now.get().saturating_sub(10)),
-            valid_until: UnixSeconds::new(now.get().saturating_add(3600)),
+            valid_until: UnixSeconds::new(now.get().saturating_add(300)),
         }
     }
 
@@ -2153,7 +2184,7 @@ mod tests {
             optimized: b.optimized.and_then(|s| verified(s.get())),
             preview: b.preview.and_then(|s| verified(s.get())),
             observed_at: UnixSeconds::new(now.get().saturating_sub(10)),
-            valid_until: UnixSeconds::new(now.get().saturating_add(3600)),
+            valid_until: UnixSeconds::new(now.get().saturating_add(300)),
         }
     }
 
@@ -2169,7 +2200,7 @@ mod tests {
             item_id: upload.item_id(),
             cause,
             observed_at: UnixSeconds::new(now.get().saturating_sub(10)),
-            valid_until: UnixSeconds::new(now.get().saturating_add(3600)),
+            valid_until: UnixSeconds::new(now.get().saturating_add(300)),
         }
     }
 
@@ -2240,7 +2271,7 @@ mod tests {
             operation_id,
             kind,
             observed_at: UnixSeconds::new(now.get().saturating_sub(10)),
-            valid_until: UnixSeconds::new(now.get().saturating_add(3600)),
+            valid_until: UnixSeconds::new(now.get().saturating_add(300)),
         }
     }
 
@@ -2837,6 +2868,248 @@ mod tests {
                 original.unwrap_or(0) + optimized.unwrap_or(0) + preview.unwrap_or(0)
             );
         }
+    }
+
+    #[test]
+    fn cto_window_cap_matrix_quota_snapshot_and_rehydrate() {
+        // Ma trận trần CTO 900 qua entry thật reserve (cửa sổ
+        // quota dài 310): 899/900 qua, 901/0/-1/i64::MAX
+        // InvalidPolicy; struct-literal và gán lại trường pub đều
+        // bị chặn.
+        let f = fx();
+        let space = lc_active(&f);
+        let snapshot = snap(&f, &space, f.owner);
+        let reserve_with = |policy_value: UploadPolicy, q: &UploadQuotaSnapshot| {
+            SpaceItemUpload::reserve(
+                &space,
+                &snapshot,
+                op(1),
+                f.upload,
+                f.item,
+                f.destination,
+                bundle(),
+                policy_value,
+                q,
+                at(0),
+            )
+            .map(|_| ())
+        };
+        for cap in [899, 900] {
+            assert!(
+                reserve_with(
+                    UploadPolicy {
+                        max_evidence_window_secs: cap,
+                        ..policy()
+                    },
+                    &quota(&f, at(0)),
+                )
+                .is_ok(),
+                "cap={cap}"
+            );
+        }
+        let mut pub_policy = UploadPolicy::cto();
+        pub_policy.max_evidence_window_secs = 901;
+        for policy_value in [
+            UploadPolicy {
+                max_evidence_window_secs: 901,
+                ..policy()
+            },
+            UploadPolicy {
+                max_evidence_window_secs: 0,
+                ..policy()
+            },
+            UploadPolicy {
+                max_evidence_window_secs: -1,
+                ..policy()
+            },
+            UploadPolicy {
+                max_evidence_window_secs: i64::MAX,
+                ..policy()
+            },
+            pub_policy,
+        ] {
+            assert_eq!(
+                reserve_with(policy_value, &quota(&f, at(0))),
+                Err(UploadError::InvalidPolicy)
+            );
+        }
+        // Ảnh chụp quota: độ dài đúng trần chính sách 900 qua,
+        // 901 EvidenceExpired trước xét dung lượng (quota cũng
+        // vượt mà lỗi cửa sổ thắng), gắn kết chủ/đích lệch thắng
+        // độ dài, now = valid-1 qua, now = valid/observed > now
+        // ngoài cửa sổ, tràn MIN..MAX không panic.
+        let mut q = quota(&f, at(0));
+        q.observed_at = at(0);
+        q.valid_until = at(900);
+        assert!(reserve_with(policy(), &q).is_ok());
+        let mut q = quota(&f, at(0));
+        q.observed_at = at(0);
+        q.valid_until = at(901);
+        q.used = ByteCount::new(1000);
+        assert_eq!(
+            reserve_with(policy(), &q),
+            Err(UploadError::EvidenceExpired)
+        );
+        let mut q = quota(&f, at(0));
+        q.owner = f.member;
+        q.observed_at = at(0);
+        q.valid_until = at(901);
+        assert_eq!(
+            reserve_with(policy(), &q),
+            Err(UploadError::SnapshotMismatch)
+        );
+        let mut q = quota(&f, at(0));
+        q.destination_owner = f.member;
+        q.observed_at = at(0);
+        q.valid_until = at(901);
+        assert_eq!(
+            reserve_with(policy(), &q),
+            Err(UploadError::SnapshotMismatch)
+        );
+        // Trần chính sách chặt hơn (100) cũng áp độ dài quota.
+        let mut q = quota(&f, at(0));
+        q.observed_at = at(0);
+        q.valid_until = at(101);
+        assert_eq!(
+            reserve_with(
+                UploadPolicy {
+                    max_evidence_window_secs: 100,
+                    ..policy()
+                },
+                &q,
+            ),
+            Err(UploadError::EvidenceExpired)
+        );
+        let mut q = quota(&f, at(0));
+        q.observed_at = at(0);
+        q.valid_until = at(100);
+        assert!(
+            SpaceItemUpload::reserve(
+                &space,
+                &snapshot,
+                op(1),
+                f.upload,
+                f.item,
+                f.destination,
+                bundle(),
+                UploadPolicy {
+                    max_evidence_window_secs: 100,
+                    ..policy()
+                },
+                &q,
+                at(99),
+            )
+            .is_ok()
+        );
+        for (observed, valid, now) in [(0, 100, 100), (1, 100, 0)] {
+            let mut q = quota(&f, at(0));
+            q.observed_at = at(observed);
+            q.valid_until = at(valid);
+            assert_eq!(
+                SpaceItemUpload::reserve(
+                    &space,
+                    &snapshot,
+                    op(1),
+                    f.upload,
+                    f.item,
+                    f.destination,
+                    bundle(),
+                    policy(),
+                    &q,
+                    at(now),
+                )
+                .map(|_| ()),
+                Err(UploadError::EvidenceExpired)
+            );
+        }
+        let mut q = quota(&f, at(0));
+        q.observed_at = UnixSeconds::new(i64::MIN);
+        q.valid_until = UnixSeconds::new(i64::MAX);
+        assert_eq!(
+            reserve_with(policy(), &q),
+            Err(UploadError::EvidenceExpired)
+        );
+        // Rehydrate: trần lưu 900 qua, 901 InvalidRecord sau hàng
+        // rào; hàng rào lệch (kỳ vọng 900, bản ghi 901) là
+        // SnapshotMismatch trước; cả hai phía 901 InvalidRecord.
+        let upload = reserved(&f, &space, f.owner);
+        let binding = expected(&upload);
+        assert_eq!(binding.max_evidence_window_secs, 900);
+        assert!(SpaceItemUpload::rehydrate(upload.to_record(), &binding, at(10)).is_ok());
+        let mut record = upload.to_record();
+        record.max_evidence_window_secs = 901;
+        assert_eq!(
+            SpaceItemUpload::rehydrate(record, &binding, at(10)).err(),
+            Some(UploadError::SnapshotMismatch)
+        );
+        let mut binding901 = binding;
+        binding901.max_evidence_window_secs = 901;
+        let mut record = upload.to_record();
+        record.max_evidence_window_secs = 901;
+        assert_eq!(
+            SpaceItemUpload::rehydrate(record, &binding901, at(10)).err(),
+            Some(UploadError::InvalidRecord)
+        );
+    }
+
+    /// QA bổ sung: cửa sổ ảnh chụp quota rỗng/đảo là
+    /// `EvidenceExpired` (độ dài âm không lọt trần), trần chính
+    /// sách nhỏ nhất 1 áp đúng biên 1/2, chính sách `i64::MIN`
+    /// là `InvalidPolicy`.
+    #[test]
+    fn qa_quota_snapshot_empty_reversed_and_min_cap() {
+        let f = fx();
+        let space = lc_active(&f);
+        let snapshot = snap(&f, &space, f.owner);
+        let reserve_with = |policy_value: UploadPolicy, q: &UploadQuotaSnapshot, now: i64| {
+            SpaceItemUpload::reserve(
+                &space,
+                &snapshot,
+                op(1),
+                f.upload,
+                f.item,
+                f.destination,
+                bundle(),
+                policy_value,
+                q,
+                at(now),
+            )
+            .map(|_| ())
+        };
+        for (observed, valid) in [(0, 0), (10, 5), (0, -900)] {
+            let mut q = quota(&f, at(0));
+            q.observed_at = at(observed);
+            q.valid_until = at(valid);
+            assert_eq!(
+                reserve_with(policy(), &q, 0),
+                Err(UploadError::EvidenceExpired),
+                "observed={observed} valid={valid}"
+            );
+        }
+        let min_cap = UploadPolicy {
+            max_evidence_window_secs: 1,
+            ..policy()
+        };
+        let mut q = quota(&f, at(0));
+        q.observed_at = at(0);
+        q.valid_until = at(1);
+        assert!(reserve_with(min_cap, &q, 0).is_ok());
+        q.valid_until = at(2);
+        assert_eq!(
+            reserve_with(min_cap, &q, 0),
+            Err(UploadError::EvidenceExpired)
+        );
+        assert_eq!(
+            reserve_with(
+                UploadPolicy {
+                    max_evidence_window_secs: i64::MIN,
+                    ..policy()
+                },
+                &quota(&f, at(0)),
+                0,
+            ),
+            Err(UploadError::InvalidPolicy)
+        );
     }
 
     #[test]
@@ -4691,7 +4964,7 @@ mod tests {
             let now = UnixSeconds::new(base);
             let mut q = quota(&f, now);
             q.observed_at = UnixSeconds::new(base.saturating_sub(10));
-            q.valid_until = UnixSeconds::new(base.saturating_add(3600));
+            q.valid_until = UnixSeconds::new(base.saturating_add(300));
             let (mut upload, _) = SpaceItemUpload::reserve(
                 &space,
                 &snap(&f, &space, f.owner),
@@ -5248,7 +5521,7 @@ mod tests {
         let mut upload = reserved(&f, &space, f.owner);
         let mut e = verification(&f, &upload, at(10));
         e.observed_at = at(-1);
-        e.valid_until = at(3600);
+        e.valid_until = at(300);
         assert_eq!(
             upload.commit(&space, &snapshot, op(2), &e, at(10)).err(),
             Some(UploadError::EvidenceExpired)
@@ -5271,7 +5544,7 @@ mod tests {
         let mut upload = reserved(&f, &space, f.owner);
         let mut e = abort_ev(&f, &upload, UploadAbortCause::FenceChanged, at(10));
         e.observed_at = at(-1);
-        e.valid_until = at(3600);
+        e.valid_until = at(300);
         assert_eq!(
             upload.abort_by_system(&e, op(2), at(10)).err(),
             Some(UploadError::EvidenceExpired)

@@ -272,10 +272,11 @@
 //! `public_code` generic duy nhất `vault.transfer_not_available`;
 //! cấm đưa `Debug`/`Display` ra API hay log, rate-limit endpoint
 //! khởi tạo/ghép cặp/relay/tiến trình/nộp khẳng định thuộc tầng
-//! gọi. Điểm chờ Smith/G1/G2 đóng fail-closed: trần cửa sổ bằng
-//! chứng của chính sách (TTL phiên/retention đã chốt
-//! CTO-TRANSFER-01; trường phiên gộp bị chặn theo trần ghép cặp,
-//! tách relay là phần sau), công nghệ kết
+//! gọi. Trần cửa sổ bằng chứng đã chốt CTO 900 giây, grant khởi tạo/
+//! thử lại theo trần nhỏ hơn 300 (xem [`VaultTransferPolicy`]).
+//! Điểm chờ Smith/G1/G2 đóng fail-closed: TTL phiên/retention đã
+//! chốt CTO-TRANSFER-01 nhưng trường phiên gộp bị chặn theo trần
+//! ghép cặp, tách relay là phần sau; công nghệ kết
 //! nối cục bộ chéo nền tảng, cơ chế ghép cặp/toàn vẹn/ack wipe,
 //! người nhận thông báo, cảnh báo nội dung chưa sao lưu/nội dung
 //! thêm sau ảnh chụp, kiểm bộ nhớ trống máy đích trước khi bắt
@@ -350,21 +351,26 @@ use redacted_debug;
 
 /// Chính sách chuyển két do tầng gọi truyền tường minh: trần độ dài
 /// cửa sổ khẳng định/grant, TTL phiên ghép cặp/truyền và retention
-/// lưu tạm (giây). Retention lưu tạm và TTL phiên đã chốt
-/// (CTO-TRANSFER-01, constructor [`VaultTransferPolicy::cto_with`]):
-/// trường `session_ttl_secs` hiện gộp pha ghép cặp
+/// lưu tạm (giây). Retention lưu tạm, TTL phiên và trần cửa sổ bằng
+/// chứng [`crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS`] 900 giây
+/// đã chốt (CTO-TRANSFER-01/CTO-AUTH-01, CTO bổ sung bằng chứng
+/// relay/hệ thống; constructor [`VaultTransferPolicy::cto_with`]
+/// chỉ nhận `session_ttl_secs`, điền trần bằng chứng 900): trường
+/// `session_ttl_secs` hiện gộp pha ghép cặp
 /// ([`crate::cto_policy::VAULT_TRANSFER_PAIRING_TTL_SECS`]) lẫn pha
 /// truyền/relay
 /// ([`crate::cto_policy::VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`])
 /// nên `cto_with` chặn trên theo trần an toàn ghép cặp 900 giây;
-/// tách trường relay là phần sau. Chỉ trần cửa sổ bằng chứng chưa
-/// chốt nên tầng gọi truyền tự do; không `Default`. Mọi mutation
-/// kiểm mọi trường dương đầu tiên và `validate` thực thi trần
-/// session ghép cặp + retention lưu tạm CTO (kể cả giá trị lưu
-/// trong record lúc rehydrate); trần cửa sổ bằng chứng chưa chốt
-/// vẫn là residual tầng cấu hình. TTL/retention đã áp lúc khởi tạo
-/// được lưu vào bản ghi và
-/// governing lần chuyển đó kể cả khi chính sách server đổi sau.
+/// tách trường relay là phần sau. Khẳng định ghép cặp theo trần
+/// bằng chứng (tới 900), grant khởi tạo/thử lại exact theo trần nhỏ
+/// hơn `min(max_evidence_window_secs,
+/// SENSITIVE_GRANT_WINDOW_SECS)` (không quá 300). Không `Default`.
+/// Mọi mutation kiểm mọi trường dương đầu tiên và `validate` thực
+/// thi trần bằng chứng/session ghép cặp + retention lưu tạm CTO
+/// (kể cả chính sách trình lúc rehydrate, kiểm trước hàng rào; giá
+/// trị TTL/retention lưu trong record cũng bị trần). TTL/retention
+/// đã áp lúc khởi tạo được lưu vào bản ghi và governing lần chuyển
+/// đó kể cả khi chính sách server đổi sau.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VaultTransferPolicy {
     pub max_evidence_window_secs: i64,
@@ -375,6 +381,7 @@ pub struct VaultTransferPolicy {
 impl VaultTransferPolicy {
     fn validate(self) -> Result<(), VaultTransferError> {
         if self.max_evidence_window_secs <= 0
+            || self.max_evidence_window_secs > crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS
             || self.session_ttl_secs <= 0
             || self.session_ttl_secs > crate::cto_policy::VAULT_TRANSFER_PAIRING_TTL_SECS
             || self.store_forward_retention_secs <= 0
@@ -1819,7 +1826,12 @@ impl VaultTransfer {
         check_window(
             grant.observed_at(),
             grant.valid_until(),
-            policy.max_evidence_window_secs,
+            // Grant nhạy cảm bị trần nhỏ hơn: ghép cặp theo trần
+            // bằng chứng (tới 900), grant không quá trần grant
+            // CTO 300 kể cả khi chính sách đặt 900.
+            policy
+                .max_evidence_window_secs
+                .min(crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS),
             now,
             None,
             VaultTransferError::GrantWindowTooLong,
@@ -1977,7 +1989,12 @@ impl VaultTransfer {
         check_window(
             grant.observed_at(),
             grant.valid_until(),
-            policy.max_evidence_window_secs,
+            // Grant nhạy cảm bị trần nhỏ hơn: ghép cặp theo trần
+            // bằng chứng (tới 900), grant không quá trần grant
+            // CTO 300 kể cả khi chính sách đặt 900.
+            policy
+                .max_evidence_window_secs
+                .min(crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS),
             now,
             Some(self.last_event_at),
             VaultTransferError::GrantWindowTooLong,
@@ -3932,7 +3949,7 @@ mod tests {
                 &snapshot,
                 EnrollmentEvidence::TrustedDeviceApproval(approval),
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: CAP,
+                    max_assertion_window_secs: 300,
                 },
                 at(10),
             )
@@ -4005,7 +4022,7 @@ mod tests {
                 &snapshot,
                 grant,
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: CAP,
+                    max_assertion_window_secs: 300,
                 },
                 at(now),
             )
@@ -4027,7 +4044,7 @@ mod tests {
                 &snapshot,
                 PromotionEvidence::CompletedDirectTransfer { completion },
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: CAP,
+                    max_assertion_window_secs: 300,
                 },
                 at(now),
             )
@@ -4080,6 +4097,307 @@ mod tests {
     ) -> Result<VaultTransfer, VaultTransferError> {
         let expected = binding_of(&record);
         VaultTransfer::rehydrate(record, &expected, policy(), at(now))
+    }
+
+    #[test]
+    fn cto_window_cap_matrix_pairing_grant_min_exact_retry_and_rehydrate() {
+        // Ma trận trần bằng chứng CTO 900 qua entry thật create
+        // (grant/ghép cặp dài 300): 899/900 qua, 901/0/-1/
+        // i64::MAX InvalidPolicy; struct-literal và gán lại
+        // trường pub đều bị chặn.
+        let f = fx();
+        let snapshot = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.source),
+            OtherActiveVaultTransfer::None,
+        );
+        let pairing_window = |operation: VaultTransferOperationId, observed: i64, valid: i64| {
+            VerifiedVaultPairingAssertion::from_server_verification(
+                f.account,
+                f.transfer,
+                operation,
+                f.source,
+                f.destination,
+                VaultTransferChannel::Local,
+                f.vault_snapshot,
+                TOTAL,
+                false,
+                false,
+                at(observed),
+                at(valid),
+            )
+        };
+        let create = |policy_value: VaultTransferPolicy,
+                      pairing_assertion: VerifiedVaultPairingAssertion,
+                      operation: VaultTransferOperationId,
+                      now: i64| {
+            VaultTransfer::create(
+                f.transfer,
+                operation,
+                transfer_grant(&f, operation, f.destination, at(100)),
+                pairing_assertion,
+                &snapshot,
+                policy_value,
+                at(now),
+            )
+            .map(|_| ())
+        };
+        for cap in [899, 900] {
+            let operation = VaultTransferOperationId::new();
+            assert!(
+                create(
+                    VaultTransferPolicy {
+                        max_evidence_window_secs: cap,
+                        ..policy()
+                    },
+                    pairing(&f, operation, VaultTransferChannel::Local, at(100)),
+                    operation,
+                    100,
+                )
+                .is_ok(),
+                "cap={cap}"
+            );
+        }
+        let mut pub_policy = VaultTransferPolicy::cto_with(900).unwrap();
+        pub_policy.max_evidence_window_secs = 901;
+        for policy_value in [
+            VaultTransferPolicy {
+                max_evidence_window_secs: 901,
+                ..policy()
+            },
+            VaultTransferPolicy {
+                max_evidence_window_secs: 0,
+                ..policy()
+            },
+            VaultTransferPolicy {
+                max_evidence_window_secs: -1,
+                ..policy()
+            },
+            VaultTransferPolicy {
+                max_evidence_window_secs: i64::MAX,
+                ..policy()
+            },
+            pub_policy,
+        ] {
+            let operation = VaultTransferOperationId::new();
+            assert_eq!(
+                create(
+                    policy_value,
+                    pairing(&f, operation, VaultTransferChannel::Local, at(100)),
+                    operation,
+                    100,
+                ),
+                Err(VaultTransferError::InvalidPolicy)
+            );
+        }
+        // Ghép cặp đúng 900 + grant đúng 300 qua ở chính sách 900
+        // (grant theo min(900, 300)); ghép cặp 901 quá dài; chính
+        // sách chặt hơn 200 chặn grant 300 (min phía chính sách).
+        let cap_policy = VaultTransferPolicy {
+            max_evidence_window_secs: 900,
+            ..policy()
+        };
+        let operation = VaultTransferOperationId::new();
+        assert!(
+            create(
+                cap_policy,
+                pairing_window(operation, 100, 1000),
+                operation,
+                100,
+            )
+            .is_ok()
+        );
+        let operation = VaultTransferOperationId::new();
+        assert_eq!(
+            create(
+                cap_policy,
+                pairing_window(operation, 100, 1001),
+                operation,
+                100,
+            ),
+            Err(VaultTransferError::AssertionWindowTooLong)
+        );
+        let operation = VaultTransferOperationId::new();
+        assert_eq!(
+            create(
+                VaultTransferPolicy {
+                    max_evidence_window_secs: 200,
+                    ..policy()
+                },
+                pairing(&f, operation, VaultTransferChannel::Local, at(100)),
+                operation,
+                100,
+            ),
+            Err(VaultTransferError::GrantWindowTooLong)
+        );
+        // Biên now = valid-1/valid, observed > now, tràn
+        // MIN..MAX không panic (ghép cặp; grant xét trước nên
+        // grant tươi hợp lệ).
+        let operation = VaultTransferOperationId::new();
+        assert!(
+            VaultTransfer::create(
+                f.transfer,
+                operation,
+                transfer_grant(&f, operation, f.destination, at(399)),
+                pairing_window(operation, 100, 400),
+                &snapshot,
+                cap_policy,
+                at(399),
+            )
+            .is_ok()
+        );
+        for (observed, valid, now, grant_now) in [(100, 400, 400, 400), (101, 400, 100, 100)] {
+            let operation = VaultTransferOperationId::new();
+            assert_eq!(
+                VaultTransfer::create(
+                    f.transfer,
+                    operation,
+                    transfer_grant(&f, operation, f.destination, at(grant_now)),
+                    pairing_window(operation, observed, valid),
+                    &snapshot,
+                    cap_policy,
+                    at(now),
+                )
+                .map(|_| ()),
+                Err(VaultTransferError::AssertionOutsideValidityWindow)
+            );
+        }
+        let operation = VaultTransferOperationId::new();
+        assert_eq!(
+            create(
+                cap_policy,
+                pairing_window(operation, i64::MIN, i64::MAX),
+                operation,
+                100,
+            ),
+            Err(VaultTransferError::AssertionWindowTooLong)
+        );
+        // Thử lại exact: chính sách 901 InvalidPolicy không đổi
+        // trạng thái, đúng trần 900 AlreadyApplied (grant 300 theo
+        // min, ghép cặp 300).
+        let (mut t, operation, _) = create_with_op(&f, VaultTransferChannel::Local);
+        let retry_snapshot = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.source),
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        let generation = t.generation();
+        let last_event = t.last_event_at();
+        assert_eq!(
+            t.retry_create(
+                operation,
+                transfer_grant(&f, operation, f.destination, at(110)),
+                pairing(&f, operation, VaultTransferChannel::Local, at(110)),
+                &retry_snapshot,
+                VaultTransferPolicy {
+                    max_evidence_window_secs: 901,
+                    ..policy()
+                },
+                at(110),
+            ),
+            Err(VaultTransferError::InvalidPolicy)
+        );
+        assert_eq!(t.generation(), generation);
+        assert_eq!(t.last_event_at(), last_event);
+        // Chính sách chặt hơn (200 < grant/ghép cặp 300) ở thử lại
+        // exact: lỗi cửa sổ grant trước AlreadyApplied.
+        assert_eq!(
+            t.retry_create(
+                operation,
+                transfer_grant(&f, operation, f.destination, at(110)),
+                pairing(&f, operation, VaultTransferChannel::Local, at(110)),
+                &retry_snapshot,
+                VaultTransferPolicy {
+                    max_evidence_window_secs: 200,
+                    ..policy()
+                },
+                at(110),
+            ),
+            Err(VaultTransferError::GrantWindowTooLong)
+        );
+        assert_eq!(t.generation(), generation);
+        assert_eq!(
+            t.retry_create(
+                operation,
+                transfer_grant(&f, operation, f.destination, at(110)),
+                pairing(&f, operation, VaultTransferChannel::Local, at(110)),
+                &retry_snapshot,
+                cap_policy,
+                at(110),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(t.generation(), generation);
+        assert_eq!(t.last_event_at(), last_event);
+        // Rehydrate: chính sách 901 InvalidPolicy ở đầu, thắng cả
+        // hàng rào lệch.
+        let record = t.to_record();
+        let mut expected = binding_of(&record);
+        expected.generation += 1;
+        assert_eq!(
+            VaultTransfer::rehydrate(
+                record,
+                &expected,
+                VaultTransferPolicy {
+                    max_evidence_window_secs: 901,
+                    ..policy()
+                },
+                at(110),
+            )
+            .map(|_| ()),
+            Err(VaultTransferError::InvalidPolicy)
+        );
+    }
+
+    /// QA bổ sung: mutation không phải create/retry (`observe_time`)
+    /// cũng chặn trần bằng chứng 901/0/`i64::MIN`/`i64::MAX`
+    /// `InvalidPolicy` không mutate; đúng trần 900 qua.
+    #[test]
+    fn qa_observe_time_evidence_cap_matrix_no_mutate() {
+        let f = fx();
+        for cap in [901, 0, -1, i64::MIN, i64::MAX] {
+            let mut transfer = create_ok(&f, VaultTransferChannel::Local);
+            let generation = transfer.generation();
+            assert_eq!(
+                transfer.observe_time(
+                    VaultTransferOperationId::new(),
+                    &snap_system(&f),
+                    VaultTransferPolicy {
+                        max_evidence_window_secs: cap,
+                        ..policy()
+                    },
+                    at(110),
+                ),
+                Err(VaultTransferError::InvalidPolicy),
+                "cap={cap}"
+            );
+            assert_eq!(transfer.generation(), generation);
+            assert_eq!(transfer.last_event_at(), at(100));
+        }
+        let mut transfer = create_ok(&f, VaultTransferChannel::Local);
+        assert!(
+            transfer
+                .observe_time(
+                    VaultTransferOperationId::new(),
+                    &snap_system(&f),
+                    VaultTransferPolicy {
+                        max_evidence_window_secs: 900,
+                        ..policy()
+                    },
+                    at(110),
+                )
+                .is_ok()
+        );
     }
 
     #[test]
@@ -5575,7 +5893,7 @@ mod tests {
                 &snapshot,
                 PromotionEvidence::CompletedDirectTransfer { completion },
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: CAP,
+                    max_assertion_window_secs: 300,
                 },
                 at(170),
             )
@@ -6852,7 +7170,7 @@ mod tests {
                 &snapshot,
                 PromotionEvidence::CompletedDirectTransfer { completion },
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: CAP,
+                    max_assertion_window_secs: 300,
                 },
                 at(150),
             ),
@@ -7685,7 +8003,7 @@ mod tests {
                 &snapshot,
                 PromotionEvidence::CompletedDirectTransfer { completion },
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: CAP,
+                    max_assertion_window_secs: 300,
                 },
                 at(150),
             ),
@@ -7729,7 +8047,7 @@ mod tests {
                 &snapshot,
                 PromotionEvidence::ExactRetry { receipt },
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: CAP,
+                    max_assertion_window_secs: 300,
                 },
                 at(150),
             ),
@@ -10301,7 +10619,8 @@ mod tests {
         assert_eq!(t.phase(), VaultTransferPhase::Expired);
 
         // Cửa sổ khẳng định cực trị MIN..MAX tràn checked_sub:
-        // TooLong kể cả trần i64::MAX. Cửa sổ đảo/rỗng: Outside.
+        // TooLong kể cả trần CTO 900 (chính sách i64::MAX bị
+        // InvalidPolicy ở validate trước). Cửa sổ đảo/rỗng: Outside.
         let f = fx();
         let operation = VaultTransferOperationId::new();
         let pairing = VerifiedVaultPairingAssertion::from_server_verification(
@@ -10335,7 +10654,7 @@ mod tests {
                     OtherActiveVaultTransfer::None,
                 ),
                 VaultTransferPolicy {
-                    max_evidence_window_secs: i64::MAX,
+                    max_evidence_window_secs: 900,
                     ..policy()
                 },
                 at(100),
@@ -13990,7 +14309,7 @@ mod tests {
         use crate::device_registry::DeviceRegistryAuditKind;
 
         let registry_policy = DeviceRegistryPolicy {
-            max_assertion_window_secs: CAP,
+            max_assertion_window_secs: 300,
         };
         // Token tài khoản khác / nguồn khác / đích khác đều
         // ReceiptMismatch, con trỏ không dời.
@@ -14246,7 +14565,7 @@ mod tests {
     #[test]
     fn qa_registry_promote_exact_retry_axes_and_windows() {
         let registry_policy = DeviceRegistryPolicy {
-            max_assertion_window_secs: CAP,
+            max_assertion_window_secs: 300,
         };
         let f = fx();
         let mut registry = qa_registry(&f);
@@ -14394,7 +14713,7 @@ mod tests {
         for (observed, valid_until, now, expected) in [
             (
                 150,
-                150 + CAP + 1,
+                150 + 300 + 1,
                 150,
                 DeviceRegistryError::AssertionWindowTooLong,
             ),
@@ -14448,11 +14767,11 @@ mod tests {
                         f.destination,
                         f.vault_snapshot,
                         150,
-                        150 + CAP,
+                        150 + 300,
                     ),
                 },
                 registry_policy,
-                at(150 + CAP - 1),
+                at(150 + 300 - 1),
             ),
             Ok(DeviceRegistryOutcome::AlreadyApplied)
         );

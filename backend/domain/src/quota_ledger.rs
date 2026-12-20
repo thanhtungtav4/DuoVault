@@ -2651,7 +2651,10 @@ impl AccountQuotaLedger {
         }
         self.check_open_for_new_write()?;
         // Gắn kết exact: chủ tại đặt chỗ là chủ sổ, bundle/tổng hợp
-        // lệ, deadline sau mốc đặt chỗ, trần cửa sổ dương,
+        // lệ, deadline sau mốc đặt chỗ, trần cửa sổ bằng chứng
+        // thuộc `1..=900` (bản sao trần `UploadPolicy` đã chốt
+        // CTO, như `upload` rehydrate ép — sổ không được đặt chỗ
+        // quota cho binding mà upload không dựng lại được),
         // provider_reserved suy đúng từ provider_available,
         // reserved_at là mốc sự kiện, space còn thuộc sổ, upload/
         // thao tác đặt chỗ chưa dùng cho mục khác.
@@ -2659,6 +2662,7 @@ impl AccountQuotaLedger {
             || validated_bundle_total(&binding) != Some(binding.total)
             || binding.deadline <= binding.reserved_at
             || binding.max_evidence_window_secs <= 0
+            || binding.max_evidence_window_secs > crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS
             || binding.provider_reserved != assertion.provider_available.is_some()
             || binding.reserved_at != assertion.occurred_at
         {
@@ -4142,6 +4146,8 @@ fn validate_entries_and_markers(record: &AccountQuotaLedgerRecord) -> Result<(),
                     || validated_bundle_total(&binding) != Some(binding.total)
                     || binding.deadline <= binding.reserved_at
                     || binding.max_evidence_window_secs <= 0
+                    || binding.max_evidence_window_secs
+                        > crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS
                 {
                     return Err(invalid);
                 }
@@ -6530,6 +6536,164 @@ mod tests {
     ) -> Result<AccountQuotaLedger, QuotaLedgerError> {
         let expected = expected_for(&record);
         AccountQuotaLedger::rehydrate(record, expected, at(1000))
+    }
+
+    /// PoC Security Bug Hunter (trần cửa sổ bằng chứng upload):
+    /// `binding.max_evidence_window_secs` lưu trong sổ quota là
+    /// bản sao trần `UploadPolicy` nên phải thuộc `1..=900`
+    /// (`SYSTEM_EVIDENCE_WINDOW_SECS`) ở ghi mới lẫn rehydrate,
+    /// như `upload` rehydrate đã ép; 901/`i64::MAX` không được
+    /// đặt chỗ quota hay dựng lại sổ, không mutate.
+    #[test]
+    fn poc_reserve_and_rehydrate_reject_evidence_window_over_900() {
+        // Đúng trần 900 qua; thử lại exact cùng binding là
+        // AlreadyApplied, mutate trần lên 901 cùng operation là
+        // xung đột, không mutate.
+        let mut ledger = new_ledger(owner());
+        let mut at_cap = binding(1, 1, owner(), owner(), 100, 10, false);
+        at_cap.max_evidence_window_secs = 900;
+        reserve_full(
+            &mut ledger,
+            at_cap,
+            ByteCount::new(1_000_000),
+            None,
+            op(101),
+            10,
+        )
+        .unwrap();
+        let generation = ledger.generation();
+        assert_eq!(
+            reserve_full(
+                &mut ledger,
+                at_cap,
+                ByteCount::new(1_000_000),
+                None,
+                op(101),
+                10,
+            ),
+            Ok(QuotaLedgerOutcome::AlreadyApplied)
+        );
+        let mut over_cap_retry = at_cap;
+        over_cap_retry.max_evidence_window_secs = 901;
+        assert_eq!(
+            reserve_full(
+                &mut ledger,
+                over_cap_retry,
+                ByteCount::new(1_000_000),
+                None,
+                op(101),
+                10,
+            )
+            .err(),
+            Some(QuotaLedgerError::OperationConflict)
+        );
+        assert_eq!(ledger.generation(), generation);
+
+        // Ghi mới vượt trần (901, cực trị) bị từ chối generic,
+        // không mutate/không đặt chỗ.
+        for (raw, cap) in [(2, 901), (3, i64::MAX)] {
+            let mut fresh = new_ledger(owner());
+            let mut bad = binding(raw, 1, owner(), owner(), 100, 10, false);
+            bad.max_evidence_window_secs = cap;
+            assert_eq!(
+                reserve_full(
+                    &mut fresh,
+                    bad,
+                    ByteCount::new(1_000_000),
+                    None,
+                    op(100 + raw),
+                    10,
+                )
+                .err(),
+                Some(QuotaLedgerError::AssertionMismatch),
+                "cap={cap}"
+            );
+            assert_eq!(fresh.generation(), 1);
+            assert_totals(&fresh, 0, 0, 0);
+        }
+
+        // Rehydrate: record đúng trần dựng lại được; sửa cả entry
+        // lẫn fingerprint lên 901 (chỉ trục trần sai) là
+        // InvalidRecord.
+        let record = ledger.to_record();
+        assert!(rehydrate_record(record).is_ok());
+        let mut record = ledger.to_record();
+        for entry in &mut record.entries {
+            if let QuotaLedgerEntry::Item { binding, .. } = entry {
+                binding.max_evidence_window_secs = 901;
+            }
+        }
+        if let Some(QuotaOperationFingerprint::Reserve { binding, .. }) = &mut record.last_operation
+        {
+            binding.max_evidence_window_secs = 901;
+        }
+        assert_eq!(
+            rehydrate_record(record).err(),
+            Some(QuotaLedgerError::InvalidRecord)
+        );
+    }
+
+    /// QA bổ sung trần binding 900: 899 qua; 0/âm/`i64::MIN` ghi
+    /// mới bị từ chối không mutate; rehydrate lệch trần chỉ một
+    /// phía (entry hoặc fingerprint) cũng `InvalidRecord`.
+    #[test]
+    fn qa_binding_cap_899_nonpositive_and_one_sided_rehydrate() {
+        let mut ledger = new_ledger(owner());
+        let mut under_cap = binding(1, 1, owner(), owner(), 100, 10, false);
+        under_cap.max_evidence_window_secs = 899;
+        reserve_full(
+            &mut ledger,
+            under_cap,
+            ByteCount::new(1_000_000),
+            None,
+            op(101),
+            10,
+        )
+        .unwrap();
+        assert!(rehydrate_record(ledger.to_record()).is_ok());
+
+        for (raw, cap) in [(2, 0), (3, -1), (4, i64::MIN)] {
+            let mut fresh = new_ledger(owner());
+            let mut bad = binding(raw, 1, owner(), owner(), 100, 10, false);
+            bad.max_evidence_window_secs = cap;
+            assert_eq!(
+                reserve_full(
+                    &mut fresh,
+                    bad,
+                    ByteCount::new(1_000_000),
+                    None,
+                    op(100 + raw),
+                    10,
+                )
+                .err(),
+                Some(QuotaLedgerError::AssertionMismatch),
+                "cap={cap}"
+            );
+            assert_eq!(fresh.generation(), 1);
+            assert_totals(&fresh, 0, 0, 0);
+        }
+
+        // Chỉ entry lên 901 (fingerprint giữ 899): InvalidRecord.
+        let mut record = ledger.to_record();
+        for entry in &mut record.entries {
+            if let QuotaLedgerEntry::Item { binding, .. } = entry {
+                binding.max_evidence_window_secs = 901;
+            }
+        }
+        assert_eq!(
+            rehydrate_record(record).err(),
+            Some(QuotaLedgerError::InvalidRecord)
+        );
+        // Chỉ fingerprint lên 901 (entry giữ 899): InvalidRecord.
+        let mut record = ledger.to_record();
+        if let Some(QuotaOperationFingerprint::Reserve { binding, .. }) = &mut record.last_operation
+        {
+            binding.max_evidence_window_secs = 901;
+        }
+        assert_eq!(
+            rehydrate_record(record).err(),
+            Some(QuotaLedgerError::InvalidRecord)
+        );
     }
 
     #[test]
@@ -10744,7 +10908,7 @@ mod tests {
                     max_assertion_window_seconds: 600,
                 },
                 backup_policy: VaultBackupPolicy {
-                    max_assertion_window_seconds: 600,
+                    max_assertion_window_seconds: 300,
                     min_retained_complete: 2,
                     max_tracked_snapshots: 6,
                     restore_pin_ttl_seconds: 3600,

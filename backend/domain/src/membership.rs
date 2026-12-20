@@ -265,16 +265,17 @@
 //!   của lỗi/aggregate/bản ghi/bằng chứng/hiệu ứng ra API hay log.
 //!   Rate-limit endpoint hoàn tất tham gia/thu hồi/rời/nộp bằng chứng.
 //! - Trần cửa sổ bằng chứng ([`MembershipPolicy`]) do tầng cấu hình
-//!   truyền tường minh, không `Default`/hằng số; chặn trên của trần
-//!   thuộc tầng cấu hình khi Smith chốt số, trần cực lớn là cấu hình
-//!   sai mở cửa sổ phát lại. Grant thu hồi còn qua trần
-//!   [`crate::sensitive_action::SensitiveActionPolicy`] lúc mint nên
-//!   trần hiệu dụng cho grant là trần nhỏ hơn trong hai trần.
+//!   truyền tường minh, không `Default`; chặn trên đã chốt CTO
+//!   [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`] 300 giây
+//!   (CTO bổ sung, constructor `MembershipPolicy::cto()`), `validate`
+//!   thực thi ở mọi mutation kể cả thử lại exact. Grant thu hồi còn
+//!   qua trần [`crate::sensitive_action::SensitiveActionPolicy`] lúc
+//!   mint nên trần hiệu dụng cho grant là trần nhỏ hơn trong hai trần.
 //!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
 //! Thời lượng chờ xác nhận sau tiêu hao lời mời (không TTL tự đặt);
-//! giá trị + chặn trên trần cửa sổ khẳng định/grant; thiết bị phụ
+//! thiết bị phụ
 //! thu hồi thành viên (hiện chỉ máy chính theo §4.4 đóng fail-closed
 //! ở [`crate::sensitive_action`]); thành viên rời/rút tệp trong các
 //! pha thừa hưởng bảng vòng đời nguyên trạng (rút tệp chỉ `Active` +
@@ -394,16 +395,15 @@ macro_rules! redacted_debug {
 
 /// Chính sách cửa sổ bằng chứng do tầng gọi truyền tường minh: trần độ
 /// dài cửa sổ (giây) của khẳng định cấp khóa khi tham gia và grant
-/// §4.4 khi thu hồi. Giá trị chưa chốt nên không có `Default` hay hằng
-/// số trong domain; mọi mutation kiểm tính dương. Domain cố ý không
-/// tự đặt chặn trên: tầng cấu hình chịu trách nhiệm chặn trên khi
-/// Smith chốt số. Trần cực lớn (ví dụ gần `i64::MAX`) là cấu hình
-/// sai, không phải lựa chọn hợp lệ: domain chỉ kiểm trần dương và cửa
-/// sổ bằng chứng không vượt trần, nên trần như vậy gần như bỏ giới
-/// hạn độ tươi. Trần này phối hợp với trần
-/// [`crate::sensitive_action::SensitiveActionPolicy`]: cửa sổ grant
-/// thu hồi phải qua cả hai nên trần hiệu dụng cho grant là trần nhỏ
-/// hơn; tầng cấu hình chốt chặn trên/giá trị cả hai cùng nhau.
+/// §4.4 khi thu hồi — trường dùng chung lấy trần nhỏ hơn, đã chốt
+/// [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`] 300 giây
+/// (CTO-AUTH-01, CTO bổ sung; constructor `MembershipPolicy::cto()`),
+/// không `Default`. Mọi mutation kiểm `1..=300` đầu tiên
+/// (`validate`), phủ struct-literal/gán lại trường `pub`/thử lại
+/// exact; vượt trần là `InvalidPolicy` không mutate. Trần này phối
+/// hợp với trần [`crate::sensitive_action::SensitiveActionPolicy`]:
+/// cửa sổ grant thu hồi phải qua cả hai nên trần hiệu dụng cho grant
+/// là trần nhỏ hơn.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MembershipPolicy {
     pub max_evidence_window_secs: i64,
@@ -411,7 +411,9 @@ pub struct MembershipPolicy {
 
 impl MembershipPolicy {
     fn validate(self) -> Result<(), MembershipError> {
-        if self.max_evidence_window_secs <= 0 {
+        if self.max_evidence_window_secs <= 0
+            || self.max_evidence_window_secs > crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS
+        {
             return Err(MembershipError::InvalidPolicy);
         }
         Ok(())
@@ -9356,6 +9358,196 @@ mod tests {
     }
 
     #[test]
+    fn cto_window_cap_matrix_entry_boundaries_and_exact_retry() {
+        // Ma trận trần CTO 300 qua entry thật complete_join (cửa sổ
+        // khẳng định dài 100): 299/300 qua, 301/0/-1/i64::MAX là
+        // InvalidPolicy không mutate; struct-literal và gán lại
+        // trường pub từ constructor cto() đều bị chặn.
+        let lifecycle = lifecycle_open(None);
+        let snapshot_value = owner_snapshot(None);
+        let invite = invite_pending();
+        let join = |membership: &mut SpaceMembership,
+                    observed: i64,
+                    valid: i64,
+                    now: i64,
+                    policy_value: MembershipPolicy| {
+            membership.complete_join(
+                op(900),
+                &lifecycle,
+                &snapshot_value,
+                member(),
+                AccountState::Active,
+                JoinEligibility::Eligible,
+                &invite,
+                alias(),
+                assertion_custom(
+                    space(),
+                    owner(),
+                    device(OWNER_DEVICE),
+                    member(),
+                    invite_id(),
+                    attempt_id(),
+                    epoch(5),
+                    PolicyVersion::new(7),
+                    op(900),
+                    at(observed),
+                    at(valid),
+                ),
+                policy_value,
+                at(now),
+            )
+        };
+        for cap in [299, 300] {
+            let mut membership = membership_empty();
+            assert!(
+                join(
+                    &mut membership,
+                    1000,
+                    1100,
+                    1000,
+                    MembershipPolicy {
+                        max_evidence_window_secs: cap,
+                    },
+                )
+                .is_ok(),
+                "cap={cap}"
+            );
+        }
+        let mut pub_policy = MembershipPolicy::cto();
+        pub_policy.max_evidence_window_secs = 301;
+        for policy_value in [
+            MembershipPolicy {
+                max_evidence_window_secs: 301,
+            },
+            MembershipPolicy {
+                max_evidence_window_secs: 0,
+            },
+            MembershipPolicy {
+                max_evidence_window_secs: -1,
+            },
+            MembershipPolicy {
+                max_evidence_window_secs: i64::MAX,
+            },
+            pub_policy,
+        ] {
+            let mut membership = membership_empty();
+            let state = membership_state(&membership);
+            assert_eq!(
+                join(&mut membership, 1000, 1100, 1000, policy_value),
+                Err(MembershipError::InvalidPolicy)
+            );
+            assert_eq!(membership_state(&membership), state);
+        }
+        // Biên độ dài đúng trần/quá 1, now = valid-1/valid,
+        // observed > now.
+        let mut membership = membership_empty();
+        assert!(join(&mut membership, 1000, 1300, 1000, policy()).is_ok());
+        let mut membership = membership_empty();
+        assert_eq!(
+            join(&mut membership, 1000, 1301, 1000, policy()),
+            Err(MembershipError::AssertionWindowTooLong)
+        );
+        let mut membership = membership_empty();
+        assert!(join(&mut membership, 1000, 1100, 1099, policy()).is_ok());
+        for (observed, valid, now) in [(1000, 1100, 1100), (1001, 1100, 1000)] {
+            let mut membership = membership_empty();
+            assert_eq!(
+                join(&mut membership, observed, valid, now, policy()),
+                Err(MembershipError::AssertionOutsideValidityWindow)
+            );
+        }
+        // Thử lại exact thu hồi: chính sách 301 bị InvalidPolicy
+        // không đổi trạng thái, chính sách đúng trần 300 nhận
+        // AlreadyApplied.
+        let mut membership = membership_joined();
+        let mut lifecycle = lifecycle_open(Some(member()));
+        membership
+            .revoke_member(
+                op(901),
+                &lifecycle,
+                &owner_snapshot(Some(member())),
+                grant(op(901)),
+                policy(),
+                at(1000),
+            )
+            .unwrap();
+        lifecycle
+            .observe_member_departure(
+                LifecycleOperationId::from_uuid(Uuid::from_u128(2901)).unwrap(),
+                member(),
+                at(1000),
+            )
+            .unwrap();
+        let mut current_snapshot = owner_snapshot(None);
+        current_snapshot.epoch = epoch(6);
+        current_snapshot.policy_version = PolicyVersion::new(8);
+        let state = membership_state(&membership);
+        assert_eq!(
+            membership.revoke_member(
+                op(901),
+                &lifecycle,
+                &current_snapshot,
+                grant_at(
+                    op(901),
+                    member(),
+                    ReauthenticationMethod::VaultPassword,
+                    at(1001),
+                    at(1101),
+                    at(1001),
+                ),
+                MembershipPolicy {
+                    max_evidence_window_secs: 301,
+                },
+                at(1001),
+            ),
+            Err(MembershipError::InvalidPolicy)
+        );
+        assert_eq!(membership_state(&membership), state);
+        // Chính sách chặt hơn (99 < cửa sổ grant 100) ở thử lại
+        // exact: lỗi cửa sổ trước AlreadyApplied.
+        assert_eq!(
+            membership.revoke_member(
+                op(901),
+                &lifecycle,
+                &current_snapshot,
+                grant_at(
+                    op(901),
+                    member(),
+                    ReauthenticationMethod::VaultPassword,
+                    at(1001),
+                    at(1101),
+                    at(1001),
+                ),
+                MembershipPolicy {
+                    max_evidence_window_secs: 99,
+                },
+                at(1001),
+            ),
+            Err(MembershipError::GrantWindowTooLong)
+        );
+        assert_eq!(membership_state(&membership), state);
+        assert_eq!(
+            membership.revoke_member(
+                op(901),
+                &lifecycle,
+                &current_snapshot,
+                grant_at(
+                    op(901),
+                    member(),
+                    ReauthenticationMethod::VaultPassword,
+                    at(1001),
+                    at(1101),
+                    at(1001),
+                ),
+                policy(),
+                at(1001),
+            ),
+            Ok(MembershipOutcome::AlreadyApplied)
+        );
+        assert_eq!(membership_state(&membership), state);
+    }
+
+    #[test]
     fn qa_window_cap_one_negative_zero_and_extreme_exact() {
         let lifecycle = lifecycle_open(None);
         let snapshot_value = owner_snapshot(None);
@@ -9440,23 +9632,39 @@ mod tests {
             );
             assert_eq!(membership_state(&membership), state);
         }
-        // Domain cố ý không đặt chặn trên cho cap (tầng cấu hình
-        // chịu trách nhiệm): cap i64::MAX + window hữu hạn lớn vẫn
-        // qua đúng hợp đồng đã ghi, observed đúng last_event_at.
+        // Cap đúng trần CTO 300 + window đúng 300 qua, observed
+        // đúng last_event_at; cap vượt trần (301/i64::MAX) là
+        // InvalidPolicy không mutate.
         let mut membership = membership_empty();
         assert!(
             join_with(
                 &mut membership,
                 900,
-                i64::MAX,
+                1200,
                 MembershipPolicy {
-                    max_evidence_window_secs: i64::MAX,
+                    max_evidence_window_secs: 300,
                 },
             )
             .is_ok()
         );
-        // Subtraction tràn (MIN..MAX) fail-closed là WindowTooLong,
-        // kể cả cap MAX, không panic/wrap thành window âm lọt cap.
+        for cap in [301, i64::MAX] {
+            let mut membership = membership_empty();
+            let state = membership_state(&membership);
+            assert_eq!(
+                join_with(
+                    &mut membership,
+                    900,
+                    1200,
+                    MembershipPolicy {
+                        max_evidence_window_secs: cap,
+                    },
+                ),
+                Err(MembershipError::InvalidPolicy)
+            );
+            assert_eq!(membership_state(&membership), state);
+        }
+        // Subtraction tràn (MIN..MAX) fail-closed là WindowTooLong
+        // ở cap CTO 300, không panic/wrap thành window âm lọt cap.
         let ancient_invite = Invite::rehydrate(InviteRecord {
             id: invite_id(),
             space_id: space(),
@@ -9495,7 +9703,7 @@ mod tests {
                     at(i64::MAX),
                 ),
                 MembershipPolicy {
-                    max_evidence_window_secs: i64::MAX,
+                    max_evidence_window_secs: 300,
                 },
                 at(1000),
             ),

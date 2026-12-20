@@ -179,8 +179,9 @@
 //! # Điểm chờ Smith, đóng fail-closed/tham số
 //!
 //! Mốc 30 ngày tính từ `closed_at`, không gia hạn (diễn giải hiện tại);
-//! giá trị + chặn trên trần chính sách (cửa sổ grant/bằng chứng, số
-//! hạng mục kế hoạch); thuê bao O12 không hủy/không hoàn/không chặn
+//! giá trị trần số hạng mục kế hoạch (cửa sổ grant 300/bằng chứng
+//! 900 đã chốt CTO, xem [`AccountClosurePolicy`]); thuê bao O12
+//! không hủy/không hoàn/không chặn
 //! đóng; danh tính email không giải phóng sau đóng; nội dung email kết
 //! quả; backoff job xóa nền; sao lưu không có kết nối server phải khai
 //! `DeleteOnDeviceOnly` (không khai `DeleteViaServer` thiếu kết nối).
@@ -326,11 +327,15 @@ macro_rules! redacted_debug {
 /// Chính sách đóng tài khoản do tầng gọi truyền tường minh: trần độ dài
 /// cửa sổ grant, trần độ dài cửa sổ bằng chứng hệ thống (giây) và trần
 /// tổng hạng mục kế hoạch + kết nối. Trần cửa sổ grant đã chốt ở
-/// [`crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS`] (CTO-AUTH-01,
-/// constructor [`AccountClosurePolicy::cto_with`]); trần cửa sổ bằng
-/// chứng và trần hạng mục kế hoạch chưa chốt nên tầng gọi truyền;
-/// không `Default`; mọi mutation kiểm tính dương đầu tiên và
-/// `validate` thực thi trần cửa sổ grant CTO. Trần cửa sổ grant
+/// [`crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS`] 300 giây và
+/// trần cửa sổ bằng chứng đã chốt
+/// [`crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS`] 900 giây
+/// (CTO-AUTH-01, CTO bổ sung bằng chứng hệ thống/broker; constructor
+/// [`AccountClosurePolicy::cto_with`] chỉ nhận `max_plan_items`);
+/// chỉ trần hạng mục kế hoạch chưa chốt nên tầng gọi truyền; không
+/// `Default`; mọi mutation kiểm tính dương đầu tiên và `validate`
+/// thực thi cả hai trần cửa sổ CTO (phủ struct-literal/gán lại
+/// trường `pub`/thử lại exact). Trần cửa sổ grant
 /// phối hợp với trần
 /// [`crate::sensitive_action::SensitiveActionPolicy`] lúc mint nên trần
 /// hiệu dụng cho grant là trần nhỏ hơn trong hai trần.
@@ -346,6 +351,7 @@ impl AccountClosurePolicy {
         if self.max_grant_window_secs <= 0
             || self.max_grant_window_secs > crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS
             || self.max_evidence_window_secs <= 0
+            || self.max_evidence_window_secs > crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS
             || self.max_plan_items == 0
         {
             return Err(AccountClosureError::InvalidPolicy);
@@ -3086,6 +3092,107 @@ mod tests {
             AccountClosureAuditKind::DeletionTaskFinished,
         ));
         effects
+    }
+
+    #[test]
+    fn cto_window_cap_matrix_entry_and_boundaries() {
+        // Ma trận trần bằng chứng CTO 900 qua entry thật
+        // confirm_closure (grant dài 100): 899/900 qua, 901/0/-1/
+        // i64::MAX InvalidPolicy không mutate; struct-literal và
+        // gán lại trường pub đều bị chặn.
+        let confirm = |agg: &mut AccountClosure, policy_value: AccountClosurePolicy| {
+            agg.confirm_closure(
+                &snapshot(),
+                op(1),
+                closure_id(),
+                vec![backup(BackupDisposition::NoBackup)],
+                vec![],
+                ClosureConfirmationEvidence::FreshGrant(grant(op(1), 1100)),
+                policy_value,
+                at(1100),
+            )
+        };
+        for cap in [899, 900] {
+            let mut agg = created();
+            assert!(
+                confirm(
+                    &mut agg,
+                    AccountClosurePolicy {
+                        max_evidence_window_secs: cap,
+                        ..policy()
+                    },
+                )
+                .is_ok(),
+                "cap={cap}"
+            );
+        }
+        let mut pub_policy = AccountClosurePolicy::cto_with(100);
+        pub_policy.max_evidence_window_secs = 901;
+        for policy_value in [
+            AccountClosurePolicy {
+                max_evidence_window_secs: 901,
+                ..policy()
+            },
+            AccountClosurePolicy {
+                max_evidence_window_secs: 0,
+                ..policy()
+            },
+            AccountClosurePolicy {
+                max_evidence_window_secs: -1,
+                ..policy()
+            },
+            AccountClosurePolicy {
+                max_evidence_window_secs: i64::MAX,
+                ..policy()
+            },
+            pub_policy,
+        ] {
+            let mut agg = created();
+            let generation = agg.generation();
+            assert_eq!(
+                confirm(&mut agg, policy_value),
+                Err(AccountClosureError::InvalidPolicy)
+            );
+            assert_eq!(agg.generation(), generation);
+            assert_eq!(agg.state(), AccountClosureState::Active);
+        }
+        // Biên cửa sổ bằng chứng ở trần 900: độ dài đúng trần qua,
+        // 901 quá dài, now = valid-1 qua, now = valid và
+        // observed > now ngoài cửa sổ, tràn MIN..MAX không panic.
+        let cap_policy = AccountClosurePolicy {
+            max_evidence_window_secs: 900,
+            ..policy()
+        };
+        let observe = |observed: i64, valid: i64, now: i64| {
+            let mut agg = closed_delete();
+            let ev = evidence_axes(
+                account(),
+                closure_id(),
+                op(2),
+                agg.generation(),
+                delete_confirmed(),
+                observed,
+                valid,
+            );
+            let generation = agg.generation();
+            let result = agg.observe_obligation_outcome(ev, cap_policy, at(now));
+            (result.map(|_| ()), agg.generation(), generation)
+        };
+        assert!(observe(1200, 2100, 1200).0.is_ok());
+        let (result, generation, before) = observe(1200, 2101, 1200);
+        assert_eq!(result, Err(AccountClosureError::EvidenceWindowTooLong));
+        assert_eq!(generation, before);
+        assert!(observe(1200, 1300, 1299).0.is_ok());
+        for (observed, valid, now) in [(1200, 1300, 1300), (1201, 1300, 1200)] {
+            assert_eq!(
+                observe(observed, valid, now).0,
+                Err(AccountClosureError::EvidenceOutsideValidityWindow)
+            );
+        }
+        assert_eq!(
+            observe(i64::MIN, i64::MAX, 1200).0,
+            Err(AccountClosureError::EvidenceWindowTooLong)
+        );
     }
 
     #[test]
@@ -8126,15 +8233,16 @@ mod tests {
         );
         agg.observe_obligation_outcome(ev, qa_policy(1, 1, 1), at(1200))
             .unwrap();
-        // Policy grant đúng trần CTO 300, evidence/plan MAX (chưa chốt
-        // trần CTO): grant cửa sổ 300, evidence cửa sổ tới i64::MAX qua.
+        // Policy grant đúng trần CTO 300, evidence đúng trần CTO
+        // 900, plan MAX (chưa chốt trần CTO): grant cửa sổ 300,
+        // evidence cửa sổ đúng 900 qua.
         let mut agg = created();
         qa_confirm(
             &mut agg,
             op(1),
             plan_delete(),
             vec![conn(1)],
-            qa_policy(300, i64::MAX, u64::MAX),
+            qa_policy(300, 900, u64::MAX),
             1100,
             1100,
             1400,
@@ -8147,11 +8255,11 @@ mod tests {
             agg.generation(),
             delete_confirmed(),
             1200,
-            i64::MAX,
+            2100,
         );
-        agg.observe_obligation_outcome(ev, qa_policy(300, i64::MAX, u64::MAX), at(1200))
+        agg.observe_obligation_outcome(ev, qa_policy(300, 900, u64::MAX), at(1200))
             .unwrap();
-        // Cửa sổ evidence tràn i64 (MIN..MAX) dài hơn cả trần MAX: TooLong.
+        // Cửa sổ evidence tràn i64 (MIN..MAX) dài hơn trần CTO 900: TooLong.
         let mut agg = closed_delete();
         let before = qa_state(&agg);
         let ev = evidence_axes(
@@ -8164,7 +8272,7 @@ mod tests {
             i64::MAX,
         );
         assert_eq!(
-            agg.observe_obligation_outcome(ev, qa_policy(300, i64::MAX, u64::MAX), at(1200),),
+            agg.observe_obligation_outcome(ev, qa_policy(300, 900, u64::MAX), at(1200),),
             Err(AccountClosureError::EvidenceWindowTooLong)
         );
         assert_eq!(qa_state(&agg), before);

@@ -1541,7 +1541,7 @@ mod tests {
                     ),
                 ),
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: 600,
+                    max_assertion_window_secs: 300,
                 },
                 at(-900),
             )
@@ -1575,7 +1575,7 @@ mod tests {
                     at(-800),
                 ),
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: 600,
+                    max_assertion_window_secs: 300,
                 },
                 at(-800),
             )
@@ -3092,7 +3092,7 @@ mod tests {
                 id(3003, WatermarkAliasId::from_uuid),
                 assertion,
                 MembershipPolicy {
-                    max_evidence_window_secs: 600,
+                    max_evidence_window_secs: 300,
                 },
                 at(20),
             )

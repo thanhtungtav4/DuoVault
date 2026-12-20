@@ -235,13 +235,12 @@
 //! valid_until` và không quan sát trước mốc sự kiện cuối → pha trạng
 //! thái. `generation`/sequence/độ dài cửa sổ đều checked, tràn
 //! fail-closed. [`VaultBackupPolicy`] truyền tường minh, không
-//! `Default`/hằng số: trần cửa sổ khẳng định dương,
+//! `Default`: trần cửa sổ khẳng định thuộc `1..=300`
+//! ([`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`], CTO bổ sung),
 //! `min_retained_complete >= 2`, `max_tracked_snapshots >= min + 1`,
 //! TTL pin dương; sàn bản/trần snapshot/TTL pin đã chốt CTO-BACKUP-01
-//! (hằng ở [`crate::cto_policy`], `validate` thực thi sàn/trần/pin
-//! ở mọi mutation + rehydrate), trần cửa sổ khẳng định chưa chốt
-//! nên tầng cấu hình chặn trên (trần cực lớn là cấu hình sai mở cửa
-//! sổ phát lại).
+//! (hằng ở [`crate::cto_policy`], `validate` thực thi mọi trần ở mọi
+//! mutation + rehydrate, trước hàng rào rehydrate).
 //!
 //! # Idempotency
 //!
@@ -404,12 +403,13 @@ use redacted_debug;
 /// Chính sách sao lưu két do tầng gọi truyền tường minh. Sàn bản
 /// hoàn chỉnh, trần snapshot theo dõi (cấu hình tối đa
 /// [`crate::cto_policy::BACKUP_MAX_CONFIGURED_COPIES`] bản hoàn
-/// chỉnh + 1 bản đang ghi) và TTL pin tối đa
-/// [`crate::cto_policy::BACKUP_PIN_MAX_SECS`] đã chốt
-/// (CTO-BACKUP-01, constructor [`VaultBackupPolicy::cto_with`] chặn
-/// trên fail-closed hai trần sau); chỉ trần cửa sổ khẳng định chưa
-/// chốt nên tầng gọi truyền tự do; không `Default`; mọi
-/// mutation kiểm hợp lệ đầu tiên: trần cửa sổ khẳng định dương, sàn
+/// chỉnh + 1 bản đang ghi), TTL pin tối đa
+/// [`crate::cto_policy::BACKUP_PIN_MAX_SECS`] và trần cửa sổ khẳng
+/// định [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`] 300 giây
+/// đã chốt (CTO-BACKUP-01/CTO-AUTH-01, CTO bổ sung; constructor
+/// [`VaultBackupPolicy::cto_with`] chỉ nhận snapshot/pin, điền trần
+/// khẳng định 300); không `Default`; mọi mutation kiểm hợp lệ đầu
+/// tiên: trần cửa sổ khẳng định thuộc `1..=300`, sàn
 /// retention `min_retained_complete >= 2` (sàn cứng: một bản duy nhất
 /// không bao giờ đủ để prune an toàn), trần theo dõi
 /// `max_tracked_snapshots >= min_retained_complete + 1` (còn chỗ ghi
@@ -418,8 +418,8 @@ use redacted_debug;
 /// module), `min_retained_complete` không vượt trần bản cấu hình
 /// CTO, `max_tracked_snapshots` không vượt trần đó + 1, TTL pin
 /// dương và không vượt trần CTO — `validate` thực thi ở mọi
-/// mutation; trần cửa sổ khẳng định chưa chốt là residual tầng
-/// cấu hình.
+/// mutation và rehydrate (trước hàng rào), phủ struct-literal/gán
+/// lại trường `pub`/thử lại exact.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VaultBackupPolicy {
     pub max_assertion_window_seconds: i64,
@@ -431,6 +431,7 @@ pub struct VaultBackupPolicy {
 impl VaultBackupPolicy {
     fn validate(self) -> Result<(), VaultBackupError> {
         if self.max_assertion_window_seconds <= 0
+            || self.max_assertion_window_seconds > crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS
             || self.min_retained_complete < crate::cto_policy::BACKUP_MIN_COMPLETE_COPIES
             || self.min_retained_complete > crate::cto_policy::BACKUP_MAX_CONFIGURED_COPIES
             || self
@@ -4320,6 +4321,127 @@ mod tests {
             VaultBackupOutcome::Applied { effects } => effects,
             _ => panic!("expected Applied"),
         }
+    }
+
+    #[test]
+    fn cto_window_cap_matrix_entry_boundaries_and_rehydrate() {
+        // Ma trận trần CTO 300 qua entry thật create: 299/300 qua,
+        // 301/0/-1/i64::MAX InvalidPolicy; struct-literal và gán
+        // lại trường pub đều bị chặn.
+        for cap in [299, 300] {
+            assert!(
+                AccountVaultBackup::create(
+                    op(1),
+                    &primary_snapshot(),
+                    VaultBackupPolicy {
+                        max_assertion_window_seconds: cap,
+                        ..policy()
+                    },
+                    at(1000),
+                )
+                .is_ok(),
+                "cap={cap}"
+            );
+        }
+        let mut pub_policy = VaultBackupPolicy::cto_with(6, 100).unwrap();
+        pub_policy.max_assertion_window_seconds = 301;
+        for policy_value in [
+            VaultBackupPolicy {
+                max_assertion_window_seconds: 301,
+                ..policy()
+            },
+            VaultBackupPolicy {
+                max_assertion_window_seconds: 0,
+                ..policy()
+            },
+            VaultBackupPolicy {
+                max_assertion_window_seconds: -1,
+                ..policy()
+            },
+            VaultBackupPolicy {
+                max_assertion_window_seconds: i64::MAX,
+                ..policy()
+            },
+            pub_policy,
+        ] {
+            assert_eq!(
+                AccountVaultBackup::create(op(1), &primary_snapshot(), policy_value, at(1000))
+                    .map(|_| ()),
+                Err(VaultBackupError::InvalidPolicy)
+            );
+        }
+        // Biên cửa sổ khẳng định hoàn tất: độ dài đúng trần 300
+        // qua, 301 quá dài, now = valid-1 qua, now = valid và
+        // observed > now ngoài cửa sổ, tràn MIN..MAX không panic.
+        let complete_with = |observed: i64, valid: i64, now: i64| {
+            let mut backup = enabled();
+            backup
+                .start(
+                    op(5),
+                    &primary_snapshot(),
+                    snap(1),
+                    BackupNetworkObservation::Wifi,
+                    policy(),
+                    at(1020),
+                )
+                .unwrap();
+            let sequence = backup.writing().unwrap().sequence();
+            let assertion = VerifiedBackupCompletionAssertion::from_server_verification(
+                account(),
+                primary(),
+                snap(1),
+                sequence,
+                4096,
+                1,
+                op(6),
+                backup.generation(),
+                UnixSeconds::new(observed),
+                UnixSeconds::new(valid),
+            );
+            let generation = backup.generation();
+            let result = backup.complete(
+                op(6),
+                &system_snapshot(),
+                assertion,
+                policy(),
+                UnixSeconds::new(now),
+            );
+            (result.map(|_| ()), backup.generation(), generation)
+        };
+        assert!(complete_with(1030, 1330, 1030).0.is_ok());
+        let (result, generation, before) = complete_with(1030, 1331, 1030);
+        assert_eq!(result, Err(VaultBackupError::AssertionWindowTooLong));
+        assert_eq!(generation, before);
+        assert!(complete_with(1030, 1130, 1129).0.is_ok());
+        for (observed, valid, now) in [(1030, 1130, 1130), (1031, 1130, 1030)] {
+            assert_eq!(
+                complete_with(observed, valid, now).0,
+                Err(VaultBackupError::AssertionOutsideValidityWindow)
+            );
+        }
+        assert_eq!(
+            complete_with(i64::MIN, i64::MAX, 1030).0,
+            Err(VaultBackupError::AssertionWindowTooLong)
+        );
+        // Rehydrate: chính sách 301 là InvalidPolicy ở đầu, thắng
+        // cả hàng rào lệch.
+        let backup = created();
+        let record = backup.to_record();
+        let mut expected = expected_of(&record);
+        expected.generation += 1;
+        assert_eq!(
+            AccountVaultBackup::rehydrate(
+                record,
+                &expected,
+                VaultBackupPolicy {
+                    max_assertion_window_seconds: 301,
+                    ..policy()
+                },
+                at(2000),
+            )
+            .map(|_| ()),
+            Err(VaultBackupError::InvalidPolicy)
+        );
     }
 
     #[test]
@@ -12129,8 +12251,8 @@ mod tests {
 
     #[test]
     fn qa_policy_and_numeric_extremes() {
-        // Biên chính sách: giá trị dương nhỏ nhất, min/cap/TTL đúng
-        // trần CTO, cửa sổ khẳng định i64::MAX (chưa chốt trần).
+        // Biên chính sách: giá trị dương nhỏ nhất, min/cap/TTL và
+        // cửa sổ khẳng định đúng trần CTO 300.
         for valid in [
             VaultBackupPolicy {
                 max_assertion_window_seconds: 1,
@@ -12139,7 +12261,7 @@ mod tests {
                 restore_pin_ttl_seconds: 1,
             },
             VaultBackupPolicy {
-                max_assertion_window_seconds: i64::MAX,
+                max_assertion_window_seconds: 300,
                 min_retained_complete: 5,
                 max_tracked_snapshots: 6,
                 restore_pin_ttl_seconds: 2_592_000,
@@ -14690,7 +14812,7 @@ mod tests {
                 restore_pin_ttl_seconds: 1,
             },
             VaultBackupPolicy {
-                max_assertion_window_seconds: i64::MAX,
+                max_assertion_window_seconds: 300,
                 min_retained_complete: 2,
                 max_tracked_snapshots: 3,
                 restore_pin_ttl_seconds: 2_592_000,

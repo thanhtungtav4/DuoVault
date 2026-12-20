@@ -239,9 +239,8 @@
 //! Thiết lập khôi phục FR-01 bước 3 hiện đóng fail-closed bắt buộc
 //! `File` hoặc `Phrase` (bỏ qua được như giới thiệu sao lưu hay
 //! không, và lựa chọn có cần lưu phía server ngoài fingerprint thao
-//! tác không, chờ Smith); giá trị + chặn trên trần cửa sổ khẳng định
-//! OTP/két genesis (tầng gọi truyền tường minh, domain không tự đặt
-//! số), cơ chế thẻ OTP B-S3, cơ chế xác minh nghi thức két/thiết bị
+//! tác không, chờ Smith); cơ chế thẻ OTP B-S3, cơ chế xác minh nghi
+//! thức két/thiết bị
 //! G2, chính sách độ mạnh mật khẩu két chuyên gia/G3; passkey tùy
 //! chọn FR-01 bước 1 đăng ký trong nghi thức genesis hay sau, sinh
 //! trắc học bước 4 là cài đặt cục bộ không điều kiện genesis (giả
@@ -462,11 +461,12 @@ macro_rules! field_getters {
 
 /// Chính sách tạo tài khoản do tầng gọi truyền tường minh: trần độ
 /// dài cửa sổ (giây) của hai khẳng định genesis (OTP email và nghi
-/// thức két). Giá trị sản phẩm chưa chốt nên không `Default`/hằng số
-/// trong domain; trần phải dương, kiểm ở bước cấu trúc của kế hoạch.
-/// Domain cố ý không tự đặt chặn trên: tầng cấu hình chịu trách nhiệm
-/// chặn trên khi Smith chốt số, trần cực lớn là cấu hình sai mở cửa
-/// sổ phát lại khẳng định.
+/// thức két) dùng chung một trường, đã chốt
+/// [`crate::cto_policy::OTP_ASSERTION_WINDOW_SECS`] 600 giây
+/// (CTO-AUTH-01; constructor `AccountCreationPolicy::cto()`), không
+/// `Default`. Trần phải thuộc `1..=600`, kiểm ở bước cấu trúc của
+/// kế hoạch (bước 1, trước gắn kết khẳng định, giữ nguyên vị trí/
+/// lỗi `InvalidPolicy`), phủ struct-literal/gán lại trường `pub`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AccountCreationPolicy {
     pub max_assertion_window_seconds: i64,
@@ -1069,7 +1069,10 @@ pub fn plan_account_creation(
     // fingerprint ý định khác 0, năm UUID đôi một khác nhau. Chính
     // sách/fingerprint hỏng thắng gắn kết khẳng định. Chính sách
     // sao lưu kiểm ở bước 5 qua chính constructor genesis sao lưu.
-    if request.policy.max_assertion_window_seconds <= 0 {
+    if request.policy.max_assertion_window_seconds <= 0
+        || request.policy.max_assertion_window_seconds
+            > crate::cto_policy::OTP_ASSERTION_WINDOW_SECS
+    {
         return Err(AccountCreationError::InvalidPolicy);
     }
     request
@@ -1599,7 +1602,7 @@ mod tests {
 
     fn backup_policy() -> VaultBackupPolicy {
         VaultBackupPolicy {
-            max_assertion_window_seconds: 600,
+            max_assertion_window_seconds: 300,
             min_retained_complete: 2,
             max_tracked_snapshots: 6,
             restore_pin_ttl_seconds: 3600,
@@ -1952,6 +1955,168 @@ mod tests {
         assert_eq!(vault.recovery_setup(), RecoverySetup::Phrase);
         assert_eq!(vault.observed_at(), at(-60));
         assert_eq!(vault.valid_until(), at(240));
+    }
+
+    #[test]
+    fn cto_window_cap_matrix_entry_boundaries_and_binding_precedence() {
+        // Ma trận trần CTO 600 qua entry thật plan_account_creation
+        // (cửa sổ khẳng định dài 300): 599/600 qua, 601/0/-1/
+        // i64::MAX InvalidPolicy ở bước cấu trúc; struct-literal
+        // và gán lại trường pub đều bị chặn, 601 thắng gắn kết lệch.
+        for cap in [599, 600] {
+            let mut req = request();
+            req.policy.max_assertion_window_seconds = cap;
+            assert!(
+                plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File),)
+                    .is_ok(),
+                "cap={cap}"
+            );
+        }
+        let mut pub_policy = AccountCreationPolicy::cto();
+        pub_policy.max_assertion_window_seconds = 601;
+        for policy_value in [
+            AccountCreationPolicy {
+                max_assertion_window_seconds: 601,
+            },
+            AccountCreationPolicy {
+                max_assertion_window_seconds: 0,
+            },
+            AccountCreationPolicy {
+                max_assertion_window_seconds: -1,
+            },
+            AccountCreationPolicy {
+                max_assertion_window_seconds: i64::MAX,
+            },
+            pub_policy,
+        ] {
+            let mut req = request();
+            req.policy = policy_value;
+            assert_eq!(
+                plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File),)
+                    .err(),
+                Some(AccountCreationError::InvalidPolicy)
+            );
+        }
+        // 601 thắng gắn kết OTP lệch (bước cấu trúc trước gắn kết).
+        let mut req = request();
+        req.policy.max_assertion_window_seconds = 601;
+        assert_eq!(
+            plan_account_creation(
+                req,
+                VerifiedAccountEmailOtpAssertion::from_server_verification(
+                    other_account(),
+                    operation(),
+                    email(),
+                    at(-60),
+                    at(240),
+                ),
+                vault_assertion(RecoverySetup::File),
+            )
+            .err(),
+            Some(AccountCreationError::InvalidPolicy)
+        );
+        // Biên độ dài đúng trần/quá 1, now = valid-1/valid,
+        // observed > now, tràn MIN..MAX không panic.
+        let plan_window = |now: i64, observed: i64, valid: i64| {
+            let mut req = request();
+            req.now = UnixSeconds::new(now);
+            plan_account_creation(
+                req,
+                qa_otp(
+                    account(),
+                    operation(),
+                    email(),
+                    UnixSeconds::new(observed),
+                    UnixSeconds::new(valid),
+                ),
+                qa_vault(
+                    account(),
+                    operation(),
+                    device(),
+                    UnixSeconds::new(observed),
+                    UnixSeconds::new(valid),
+                ),
+            )
+        };
+        assert!(plan_window(0, 0, 600).is_ok());
+        assert_eq!(
+            plan_window(0, 0, 601).err(),
+            Some(AccountCreationError::EmailOtpAssertionWindowTooLong)
+        );
+        assert!(plan_window(599, 0, 600).is_ok());
+        assert_eq!(
+            plan_window(600, 0, 600).err(),
+            Some(AccountCreationError::EmailOtpAssertionOutsideWindow)
+        );
+        assert_eq!(
+            plan_window(0, 1, 600).err(),
+            Some(AccountCreationError::EmailOtpAssertionOutsideWindow)
+        );
+        assert_eq!(
+            plan_window(0, i64::MIN, i64::MAX).err(),
+            Some(AccountCreationError::EmailOtpAssertionWindowTooLong)
+        );
+    }
+
+    /// QA bổ sung: trường trần dùng chung 600 áp cả khẳng định
+    /// nghi thức két — OTP đúng trần nhưng vault dài 601 là
+    /// `VaultGenesisAssertionWindowTooLong`; cả hai quá dài thì
+    /// OTP xét trước; cửa sổ vault rỗng/đảo là Outside.
+    #[test]
+    fn qa_vault_assertion_shares_600_cap_and_otp_order() {
+        let plan = |otp_valid: i64, vault_observed: i64, vault_valid: i64| {
+            let mut req = request();
+            req.now = at(0);
+            req.policy.max_assertion_window_seconds = 600;
+            plan_account_creation(
+                req,
+                qa_otp(account(), operation(), email(), at(0), at(otp_valid)),
+                qa_vault(
+                    account(),
+                    operation(),
+                    device(),
+                    at(vault_observed),
+                    at(vault_valid),
+                ),
+            )
+        };
+        assert!(plan(600, 0, 600).is_ok());
+        assert_eq!(
+            plan(600, 0, 601).err(),
+            Some(AccountCreationError::VaultGenesisAssertionWindowTooLong)
+        );
+        assert_eq!(
+            plan(601, 0, 601).err(),
+            Some(AccountCreationError::EmailOtpAssertionWindowTooLong)
+        );
+        assert_eq!(
+            plan(600, 0, 0).err(),
+            Some(AccountCreationError::VaultGenesisAssertionOutsideWindow)
+        );
+        assert_eq!(
+            plan(600, 10, 5).err(),
+            Some(AccountCreationError::VaultGenesisAssertionOutsideWindow)
+        );
+    }
+
+    /// QA bổ sung: policy con trong yêu cầu genesis cũng bị trần
+    /// cửa sổ của aggregate đích — directive 901 là
+    /// `InvalidDirectivePolicy` ở bước cấu trúc, backup 301 là
+    /// `InvalidBackupPolicy` ở bước bundle.
+    #[test]
+    fn qa_sub_policy_window_caps_in_genesis_request() {
+        let mut req = request();
+        req.directive_policy.max_assertion_window_seconds = 901;
+        assert_eq!(
+            plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File)).err(),
+            Some(AccountCreationError::InvalidDirectivePolicy)
+        );
+        let mut req = request();
+        req.backup_policy.max_assertion_window_seconds = 301;
+        assert_eq!(
+            plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File)).err(),
+            Some(AccountCreationError::InvalidBackupPolicy)
+        );
     }
 
     #[test]
@@ -2704,7 +2869,7 @@ mod tests {
             DeviceDirectivePolicy {
                 max_tracked_entries: 50_000,
                 terminal_retention_seconds: i64::MAX,
-                max_assertion_window_seconds: i64::MAX,
+                max_assertion_window_seconds: 900,
             },
             DeviceDirectivePolicy {
                 max_tracked_entries: 1,
@@ -2714,7 +2879,7 @@ mod tests {
             DeviceDirectivePolicy {
                 max_tracked_entries: 50_000,
                 terminal_retention_seconds: 1,
-                max_assertion_window_seconds: i64::MAX,
+                max_assertion_window_seconds: 900,
             },
         ] {
             let mut req = request();
@@ -3109,7 +3274,7 @@ mod tests {
                     ),
                 ),
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: 600,
+                    max_assertion_window_secs: 300,
                 },
                 at(100),
             )
@@ -4162,20 +4327,23 @@ mod tests {
             Some(AccountCreationError::EmailOtpAssertionOutsideWindow)
         );
 
-        // Trần i64::MAX: cửa sổ đúng i64::MAX qua được ở hai mốc.
-        let bundle = plan_window(0, i64::MAX, 0, i64::MAX).unwrap();
-        assert_eq!(bundle.account_closure().created_at(), UnixSeconds::new(0));
-        let bundle = plan_window(-1, i64::MAX, -1, i64::MAX - 1).unwrap();
-        assert_eq!(bundle.email_change().created_at(), UnixSeconds::new(-1));
-        // Nhưng cửa sổ tràn checked MIN..MAX vẫn quá dài kể cả trần
-        // i64::MAX (fail-closed, không wrap thành âm/nhỏ).
+        // Trần vượt CTO 600 (kể cả i64::MAX) bị InvalidPolicy ở
+        // bước cấu trúc, trước cửa sổ/gắn kết.
+        for cap in [601, i64::MAX] {
+            assert_eq!(
+                plan_window(0, cap, 0, cap.min(600)).err(),
+                Some(AccountCreationError::InvalidPolicy)
+            );
+        }
+        // Cửa sổ tràn checked MIN..MAX vẫn quá dài kể cả trần CTO
+        // 600 (fail-closed, không wrap thành âm/nhỏ).
         assert_eq!(
-            plan_window(0, i64::MAX, i64::MIN, i64::MAX).err(),
+            plan_window(0, 600, i64::MIN, i64::MAX).err(),
             Some(AccountCreationError::EmailOtpAssertionWindowTooLong)
         );
         // Cực trị két một mình tràn cũng bị bắt đúng biến thể két.
         let mut req = request();
-        req.policy.max_assertion_window_seconds = i64::MAX;
+        req.policy.max_assertion_window_seconds = 600;
         assert_eq!(
             plan_account_creation(
                 req,
@@ -4285,7 +4453,7 @@ mod tests {
         // được và không đổi fingerprint ý định.
         let mut req = request();
         req.backup_policy = VaultBackupPolicy {
-            max_assertion_window_seconds: i64::MAX,
+            max_assertion_window_seconds: 300,
             min_retained_complete: 5,
             max_tracked_snapshots: 6,
             restore_pin_ttl_seconds: 2_592_000,
@@ -4580,12 +4748,12 @@ mod tests {
         );
 
         // Xác định sâu: cùng ý định/now nhưng cửa sổ khẳng định, trần
-        // và chính sách sao lưu khác (kể cả cực trị hợp lệ) cho
+        // và chính sách sao lưu khác (kể cả đúng trần CTO) cho
         // aggregate + fingerprint + hiệu ứng giống hệt.
         let mut req = request();
-        req.policy.max_assertion_window_seconds = i64::MAX;
+        req.policy.max_assertion_window_seconds = 600;
         req.backup_policy = VaultBackupPolicy {
-            max_assertion_window_seconds: i64::MAX,
+            max_assertion_window_seconds: 300,
             min_retained_complete: 5,
             max_tracked_snapshots: 6,
             restore_pin_ttl_seconds: 2_592_000,
@@ -4740,7 +4908,7 @@ mod tests {
                     ),
                 ),
                 DeviceRegistryPolicy {
-                    max_assertion_window_secs: 600,
+                    max_assertion_window_secs: 300,
                 },
                 at(100),
             )

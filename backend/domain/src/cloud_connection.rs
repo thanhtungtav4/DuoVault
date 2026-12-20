@@ -111,10 +111,11 @@
 //! kết/cửa sổ trước, và `Unknown` qua được các bước trước vẫn bị từ
 //! chối không đổi trạng thái/không hiệu ứng. `generation`/độ dài cửa
 //! sổ đều checked, tràn fail-closed. [`CloudConnectionPolicy`] truyền
-//! tường minh dương,
-//! không `Default`/hằng số; trần áp khẳng định/sức khỏe/grant, riêng
-//! grant lấy trần nhỏ hơn với
-//! [`crate::sensitive_action::SensitiveActionPolicy`].
+//! tường minh, không `Default`; trần áp khẳng định/sức khỏe/grant
+//! không vượt [`crate::cto_policy::PROVIDER_ASSERTION_WINDOW_SECS`]
+//! 900 giây (constructor `CloudConnectionPolicy::cto()`, `validate`
+//! ở mọi mutation kể cả thử lại exact), riêng grant lấy trần nhỏ
+//! hơn với [`crate::sensitive_action::SensitiveActionPolicy`].
 //!
 //! # Idempotency và ngoại lệ tiêu hao thứ tư
 //!
@@ -253,8 +254,7 @@
 //! nối đó), diễn giải mốc 30 ngày từ `closed_at` không gia hạn chờ
 //! Smith; thu hồi
 //! access token proxy G1/G2 chỉ là nghĩa vụ broker hủy vật liệu; giá
-//! trị + chặn trên trần cửa sổ chờ Smith chốt (trần cực lớn là cấu hình
-//! sai mở cửa sổ phát lại).
+//! trị trần cửa sổ đã chốt CTO 900 giây (xem [`CloudConnectionPolicy`]).
 //!
 //!
 //! Liên aggregate chuyển cloud FR-12
@@ -473,13 +473,14 @@ macro_rules! binding_getters {
 }
 
 /// Chính sách cửa sổ khẳng định/bằng chứng/grant do tầng gọi truyền
-/// tường minh: trần độ dài cửa sổ (giây). Giá trị chưa chốt nên không
-/// `Default`/hằng số trong domain; mọi mutation kiểm tính dương đầu
-/// tiên. Domain cố ý không tự đặt chặn trên: tầng cấu hình chịu trách
-/// nhiệm chặn trên khi Smith chốt số; trần cực lớn (gần `i64::MAX`) là
-/// cấu hình sai mở cửa sổ phát lại. Trần này phối hợp với trần
-/// [`SensitiveActionPolicy`] ở grant ngắt: cửa sổ grant phải qua cả hai
-/// nên trần hiệu dụng là trần nhỏ hơn.
+/// tường minh: trần độ dài cửa sổ (giây) của khẳng định provider/
+/// sức khỏe/grant dùng chung một trường, đã chốt
+/// [`crate::cto_policy::PROVIDER_ASSERTION_WINDOW_SECS`] 900 giây
+/// (CTO-AUTH-01; constructor `CloudConnectionPolicy::cto()`), không
+/// `Default`. Mọi mutation kiểm `1..=900` đầu tiên (`validate`),
+/// phủ struct-literal/gán lại trường `pub`/thử lại exact. Trần này
+/// phối hợp với trần [`SensitiveActionPolicy`] ở grant ngắt: cửa sổ
+/// grant phải qua cả hai nên trần hiệu dụng là trần nhỏ hơn.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CloudConnectionPolicy {
     pub max_assertion_window_secs: i64,
@@ -487,7 +488,9 @@ pub struct CloudConnectionPolicy {
 
 impl CloudConnectionPolicy {
     fn validate(self) -> Result<(), CloudConnectionError> {
-        if self.max_assertion_window_secs <= 0 {
+        if self.max_assertion_window_secs <= 0
+            || self.max_assertion_window_secs > crate::cto_policy::PROVIDER_ASSERTION_WINDOW_SECS
+        {
             return Err(CloudConnectionError::InvalidPolicy);
         }
         Ok(())
@@ -3104,6 +3107,89 @@ mod tests {
     }
 
     #[test]
+    fn cto_window_cap_matrix_entry_and_boundaries() {
+        // Ma trận trần CTO 900 qua entry thật create (cửa sổ dài
+        // 100): 899/900 qua, 901/0/-1/i64::MAX InvalidPolicy;
+        // struct-literal và gán lại trường pub đều bị chặn.
+        let create = |observed: i64, valid: i64, now: i64, policy_value: CloudConnectionPolicy| {
+            AccountCloudConnection::create(
+                op(900),
+                &primary_snapshot(),
+                assertion_axes(
+                    op(900),
+                    owner(),
+                    primary(),
+                    cloud(),
+                    storage(),
+                    CloudProvider::GoogleDrive,
+                    provider_ref(),
+                    scope(),
+                    0,
+                    observed,
+                    valid,
+                ),
+                policy_value,
+                at(now),
+            )
+        };
+        for cap in [899, 900] {
+            assert!(
+                create(
+                    1000,
+                    1100,
+                    1000,
+                    CloudConnectionPolicy {
+                        max_assertion_window_secs: cap,
+                    },
+                )
+                .is_ok(),
+                "cap={cap}"
+            );
+        }
+        let mut pub_policy = CloudConnectionPolicy::cto();
+        pub_policy.max_assertion_window_secs = 901;
+        for policy_value in [
+            CloudConnectionPolicy {
+                max_assertion_window_secs: 901,
+            },
+            CloudConnectionPolicy {
+                max_assertion_window_secs: 0,
+            },
+            CloudConnectionPolicy {
+                max_assertion_window_secs: -1,
+            },
+            CloudConnectionPolicy {
+                max_assertion_window_secs: i64::MAX,
+            },
+            pub_policy,
+        ] {
+            assert_eq!(
+                create(1000, 1100, 1000, policy_value).err(),
+                Some(CloudConnectionError::InvalidPolicy)
+            );
+        }
+        // Biên độ dài đúng trần/quá 1, now = valid-1/valid,
+        // observed > now, tràn MIN..MAX không panic.
+        let cap_policy = CloudConnectionPolicy::cto();
+        assert!(create(1000, 1900, 1000, cap_policy).is_ok());
+        assert_eq!(
+            create(1000, 1901, 1000, cap_policy).err(),
+            Some(CloudConnectionError::AssertionWindowTooLong)
+        );
+        assert!(create(1000, 1100, 1099, cap_policy).is_ok());
+        for (observed, valid, now) in [(1000, 1100, 1100), (1001, 1100, 1000)] {
+            assert_eq!(
+                create(observed, valid, now, cap_policy).err(),
+                Some(CloudConnectionError::AssertionOutsideValidityWindow)
+            );
+        }
+        assert_eq!(
+            create(i64::MIN, i64::MAX, 1000, cap_policy).err(),
+            Some(CloudConnectionError::AssertionWindowTooLong)
+        );
+    }
+
+    #[test]
     fn policy_zero_negative_extreme_and_window_overflow() {
         for bad in [0, -1, i64::MIN] {
             assert_eq!(
@@ -3120,9 +3206,22 @@ mod tests {
                 Some(CloudConnectionError::InvalidPolicy)
             );
         }
-        // Trần cực lớn: cửa sổ cực lớn qua được độ dài (cấu hình sai
-        // thuộc tầng cấu hình), nhưng tràn độ dài checked vẫn fail.
-        assert!(
+        // Trần vượt CTO 900 (kể cả i64::MAX) bị InvalidPolicy;
+        // tràn độ dài checked MIN..MAX vẫn fail TooLong ở trần 900.
+        assert_eq!(
+            AccountCloudConnection::create(
+                op(1),
+                &primary_snapshot(),
+                assertion(op(1), 0, 1000),
+                CloudConnectionPolicy {
+                    max_assertion_window_secs: 901,
+                },
+                at(1000),
+            )
+            .err(),
+            Some(CloudConnectionError::InvalidPolicy)
+        );
+        assert_eq!(
             AccountCloudConnection::create(
                 op(1),
                 &primary_snapshot(),
@@ -3144,7 +3243,8 @@ mod tests {
                 },
                 at(1000),
             )
-            .is_ok()
+            .err(),
+            Some(CloudConnectionError::InvalidPolicy)
         );
         assert_eq!(
             AccountCloudConnection::create(
@@ -3164,7 +3264,7 @@ mod tests {
                     i64::MAX,
                 ),
                 CloudConnectionPolicy {
-                    max_assertion_window_secs: i64::MAX,
+                    max_assertion_window_secs: 900,
                 },
                 at(1000),
             )
@@ -8073,8 +8173,8 @@ mod tests {
         for (cloud_cap, sensitive_cap, window, ok) in [
             (1_i64, 300, 1_i64, true),
             (1, 300, 2, false),
-            (i64::MAX, 1, 1, true),
-            (i64::MAX, 1, 2, false),
+            (900, 1, 1, true),
+            (900, 1, 2, false),
             (50, 300, 50, true),
             (50, 300, 51, false),
             (300, 50, 50, true),
@@ -8111,12 +8211,12 @@ mod tests {
                 assert_eq!(qa_unchanged(&agg), before);
             }
         }
-        // Trần i64::MAX: cửa sổ đúng i64::MAX qua được độ dài (cấu
-        // hình sai thuộc tầng cấu hình, đã ghi ở doc), nhưng độ dài
-        // tràn checked (observed i64::MIN, valid i64::MAX) vẫn
-        // fail-closed quá trần ở mọi loại bằng chứng.
+        // Trần đúng CTO 900: cửa sổ đúng 900 qua được độ dài,
+        // nhưng độ dài tràn checked (observed i64::MIN, valid
+        // i64::MAX) vẫn fail-closed quá trần ở mọi loại bằng
+        // chứng; chính sách i64::MAX bị InvalidPolicy (xem trên).
         let max_policy = CloudConnectionPolicy {
-            max_assertion_window_secs: i64::MAX,
+            max_assertion_window_secs: 900,
         };
         let agg = AccountCloudConnection::create(
             op(105),
@@ -8132,7 +8232,7 @@ mod tests {
                 scope(),
                 0,
                 0,
-                i64::MAX,
+                900,
             ),
             max_policy,
             at(0),
@@ -8210,7 +8310,7 @@ mod tests {
         );
         assert_eq!(qa_unchanged(&agg), before);
         // Grant cửa sổ đúng trần CTO 300 mint thật và trình với trần
-        // cloud i64::MAX (chưa chốt trần CTO): qua.
+        // cloud đúng CTO 900: qua (trần nhỏ hơn 300).
         let context = SensitiveActionContext {
             account_id: owner(),
             account_state: AccountState::Active,
@@ -10946,7 +11046,7 @@ mod tests {
                 UploadPolicy {
                     reservation_ttl_secs: 3600,
                     max_reservation_ttl_secs: 3600,
-                    max_evidence_window_secs: 7200,
+                    max_evidence_window_secs: 900,
                 },
                 &UploadQuotaSnapshot {
                     owner: owner(),
@@ -10958,7 +11058,7 @@ mod tests {
                     provider_available: Some(ByteCount::new(1000)),
                     provider_reserved_other: ByteCount::ZERO,
                     observed_at: at(now),
-                    valid_until: at(now + 3600),
+                    valid_until: at(now + 300),
                 },
                 at(now),
             )

@@ -110,8 +110,8 @@
 //!    bằng chứng `ExactRetry` (token/khóa khôi phục trình cho thử
 //!    lại là lỗi), và `ExactRetry` trình cho thao tác mới là lỗi.
 //! 3. Ảnh chụp khớp + tài khoản `Active` + hạn chế (trên).
-//! 4. Chính sách hợp lệ (`max_assertion_window_secs` dương; không
-//!    `Default`, không hằng số — trần cửa sổ chưa chốt).
+//! 4. Chính sách hợp lệ (`max_assertion_window_secs` thuộc
+//!    `1..=300` trần CTO; không `Default`).
 //! 5. Gắn kết exact mọi bằng chứng (tài khoản, thao tác, ứng viên/
 //!    đích, thiết bị phê duyệt/trình grant, action, UUID, nghĩa vụ,
 //!    cờ thử lại, phương thức, tài khoản/nguồn/đích/ảnh chụp của
@@ -270,9 +270,9 @@
 //!   domain/log. Quan hệ [`VaultSnapshotId`] với manifest/phiên bản
 //!   két chưa chốt (G2): tầng gọi phải gắn biên nhận với đúng ảnh
 //!   chụp máy đích đã nhận và kiểm toàn vẹn trước khi mint.
-//! - Trần cửa sổ khẳng định do tầng cấu hình truyền phải có chặn
-//!   trên khi Smith chốt số; trần cực lớn là cấu hình sai mở cửa sổ
-//!   phát lại (xem [`DeviceRegistryPolicy`]). Grant thu hồi §4.4
+//! - Trần cửa sổ khẳng định do tầng cấu hình truyền bị chặn trên
+//!   [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`] 300 giây đã
+//!   chốt CTO (xem [`DeviceRegistryPolicy`]). Grant thu hồi §4.4
 //!   qua trần [`crate::sensitive_action::SensitiveActionPolicy`]
 //!   lúc mint rồi bị aggregate kiểm lại theo trần
 //!   [`DeviceRegistryPolicy`] này, nên trần hiệu dụng cho grant
@@ -281,8 +281,7 @@
 //!   kiểm lại theo trần
 //!   [`crate::vault_transfer::VaultTransferPolicy`]. Khẳng định
 //!   phê duyệt/khóa khôi phục/biên nhận chỉ theo trần sổ này;
-//!   token hoàn tất không cửa sổ. Tầng cấu hình chốt chặn trên và
-//!   giá trị các trần cùng nhau khi Smith chốt số.
+//!   token hoàn tất không cửa sổ.
 //!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
@@ -299,10 +298,10 @@
 //! chờ, tập người nhận thông báo (AC-28), xử lý cấp khóa thiết bị
 //! thất bại, đóng tài khoản với sổ thiết bị, quan hệ
 //! `VaultSnapshotId`/manifest (G2), cơ chế ack xóa két (G2) và giá
-//! trị/chặn trên hai trần cửa sổ
+//! trị hai trần cửa sổ
 //! ([`DeviceRegistryPolicy`]/[`crate::sensitive_action::SensitiveActionPolicy`])
-//! chưa chốt — domain không mã hóa hằng số hay mặc định nào cho
-//! chúng và không tự nới các đường đóng trên.
+//! đã chốt CTO 300 giây, không `Default` — domain không tự nới các
+//! đường đóng trên.
 //!
 //! ```compile_fail
 //! use duovault_domain::device_registry::AccountDeviceRegistry;
@@ -399,23 +398,18 @@ const PUBLIC_CODE: &str = "device_registry.not_available";
 
 /// Chính sách cửa sổ khẳng định do tầng gọi truyền tường minh: trần
 /// độ dài cửa sổ (giây) của mọi bằng chứng trình cho sổ (phê duyệt,
-/// khóa khôi phục, biên nhận nhận két, grant thu hồi §4.4; token hoàn tất chuyển két không cửa sổ). Giá trị chưa chốt
-/// nên không có `Default` hay hằng số trong domain; mọi thao tác kiểm
-/// tính dương. Domain cố ý không tự đặt chặn trên: tầng cấu hình chịu
-/// trách nhiệm chặn trên khi Smith chốt số, và cấu hình vượt chặn
-/// trên đã chốt phải bị từ chối ở tầng cấu hình trước khi truyền vào
-/// domain. Trần cực lớn (ví dụ gần `i64::MAX`) là cấu hình sai, không
-/// phải lựa chọn hợp lệ: domain chỉ kiểm trần dương và cửa sổ bằng
-/// chứng không vượt trần, nên trần như vậy gần như bỏ giới hạn độ
-/// tươi và mở cửa sổ phát lại bằng chứng. Trần này phối hợp với
-/// trần [`crate::sensitive_action::SensitiveActionPolicy`]: cửa sổ
-/// grant thu hồi §4.4 phải qua cả hai (mint theo trần §4.4,
-/// aggregate kiểm lại theo trần này) nên trần hiệu dụng cho grant
-/// thu hồi là trần nhỏ hơn; grant `TransferVault` kiểm ở
-/// [`crate::vault_transfer`] theo trần của nó;
-/// tầng cấu hình chốt chặn trên/giá trị cả hai cùng nhau, tránh
-/// grant mint được rồi bị sổ từ chối `GrantWindowTooLong` vì hai
-/// trần lệch nhau ngoài ý muốn.
+/// khóa khôi phục, biên nhận nhận két, grant thu hồi §4.4; token
+/// hoàn tất chuyển két không cửa sổ) — trường dùng chung lấy trần
+/// nhỏ hơn, đã chốt [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`]
+/// 300 giây (CTO-AUTH-01, CTO bổ sung; constructor
+/// `DeviceRegistryPolicy::cto()`), không `Default`. Mọi thao tác
+/// kiểm `1..=300` (`validate`), phủ struct-literal/gán lại trường
+/// `pub`/thử lại exact. Trần này phối hợp với trần
+/// [`crate::sensitive_action::SensitiveActionPolicy`]: cửa sổ grant
+/// thu hồi §4.4 phải qua cả hai (mint theo trần §4.4, aggregate kiểm
+/// lại theo trần này) nên trần hiệu dụng cho grant thu hồi là trần
+/// nhỏ hơn; grant `TransferVault` kiểm ở [`crate::vault_transfer`]
+/// theo trần nhỏ hơn của nó (không quá 300).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DeviceRegistryPolicy {
     pub max_assertion_window_secs: i64,
@@ -423,7 +417,9 @@ pub struct DeviceRegistryPolicy {
 
 impl DeviceRegistryPolicy {
     fn validate(self) -> Result<(), DeviceRegistryError> {
-        if self.max_assertion_window_secs <= 0 {
+        if self.max_assertion_window_secs <= 0
+            || self.max_assertion_window_secs > crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS
+        {
             return Err(DeviceRegistryError::InvalidPolicy);
         }
         Ok(())
@@ -2432,7 +2428,7 @@ mod tests {
     };
 
     const T0: UnixSeconds = UnixSeconds::new(1_700_000_000);
-    const CAP: i64 = 600;
+    const CAP: i64 = 300;
 
     fn at(offset_secs: i64) -> UnixSeconds {
         UnixSeconds::new(T0.get() + offset_secs)
@@ -3290,6 +3286,249 @@ mod tests {
         );
         assert_eq!(aggregate.generation(), 1);
         assert_eq!(aggregate.device(f.secondary), None);
+    }
+
+    #[test]
+    fn cto_window_cap_matrix_entry_and_exact_retry() {
+        // Ma trận trần CTO 300 (CAP) qua entry thật enroll_device
+        // (cửa sổ phê duyệt dài 100): 299/300 qua, 301/0/-1/
+        // i64::MAX InvalidPolicy không mutate; struct-literal và
+        // gán lại trường pub đều bị chặn. Biên độ dài/now/observed/
+        // tràn MIN..MAX ở enroll_window_boundaries_policy_and_extremes.
+        let f = fx();
+        let enroll = |aggregate: &mut AccountDeviceRegistry,
+                      operation: DeviceOperationId,
+                      policy_value: DeviceRegistryPolicy,
+                      now: UnixSeconds| {
+            let snap = snapshot(&f, aggregate);
+            let evidence = EnrollmentEvidence::TrustedDeviceApproval(
+                VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                    f.account,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    now,
+                    UnixSeconds::new(now.get() + 100),
+                ),
+            );
+            aggregate.enroll_device(operation, f.secondary, &snap, evidence, policy_value, now)
+        };
+        for cap in [299, 300] {
+            let mut aggregate = agg(&f);
+            assert!(
+                enroll(
+                    &mut aggregate,
+                    DeviceOperationId::new(),
+                    DeviceRegistryPolicy {
+                        max_assertion_window_secs: cap,
+                    },
+                    at(10),
+                )
+                .is_ok(),
+                "cap={cap}"
+            );
+        }
+        let mut pub_policy = DeviceRegistryPolicy::cto();
+        pub_policy.max_assertion_window_secs = 301;
+        for policy_value in [
+            DeviceRegistryPolicy {
+                max_assertion_window_secs: 301,
+            },
+            DeviceRegistryPolicy {
+                max_assertion_window_secs: 0,
+            },
+            DeviceRegistryPolicy {
+                max_assertion_window_secs: -1,
+            },
+            DeviceRegistryPolicy {
+                max_assertion_window_secs: i64::MAX,
+            },
+            pub_policy,
+        ] {
+            let mut aggregate = agg(&f);
+            let generation = aggregate.generation();
+            assert_eq!(
+                enroll(
+                    &mut aggregate,
+                    DeviceOperationId::new(),
+                    policy_value,
+                    at(10),
+                ),
+                Err(DeviceRegistryError::InvalidPolicy)
+            );
+            assert_eq!(aggregate.generation(), generation);
+            assert_eq!(aggregate.devices().len(), 1);
+        }
+        // now = valid-1 qua (độ dài đúng trần CAP).
+        let mut aggregate = agg(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let evidence = EnrollmentEvidence::TrustedDeviceApproval(
+            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.primary,
+                f.secondary,
+                at(10),
+                at(10 + CAP),
+            ),
+        );
+        assert!(
+            aggregate
+                .enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    evidence,
+                    policy(),
+                    at(9 + CAP)
+                )
+                .is_ok()
+        );
+        // Thử lại exact enroll: chính sách 301 bị InvalidPolicy
+        // không đổi trạng thái, đúng trần 300 nhận AlreadyApplied.
+        let mut aggregate = agg(&f);
+        let operation = DeviceOperationId::new();
+        enroll(&mut aggregate, operation, policy(), at(10)).unwrap();
+        let generation = aggregate.generation();
+        let last_event = aggregate.last_event_at();
+        assert_eq!(
+            enroll(
+                &mut aggregate,
+                operation,
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 301,
+                },
+                at(11),
+            ),
+            Err(DeviceRegistryError::InvalidPolicy)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.last_event_at(), last_event);
+        // Chính sách chặt hơn (99 < cửa sổ 100) ở thử lại exact:
+        // lỗi cửa sổ trước AlreadyApplied, không đổi trạng thái.
+        assert_eq!(
+            enroll(
+                &mut aggregate,
+                operation,
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 99,
+                },
+                at(11),
+            ),
+            Err(DeviceRegistryError::AssertionWindowTooLong)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(
+            enroll(&mut aggregate, operation, policy(), at(11)),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.last_event_at(), last_event);
+    }
+
+    /// QA bổ sung: thử lại exact thu hồi/chuyển máy chính với
+    /// chính sách 301 cũng `InvalidPolicy` không mutate (không chỉ
+    /// enroll); thứ tự lỗi đã đóng: đồng hồ (1) và ảnh chụp (3)
+    /// thắng chính sách (4).
+    #[test]
+    fn qa_revoke_promote_exact_retry_over_cap_and_error_order() {
+        let f = fx();
+        let over_cap = DeviceRegistryPolicy {
+            max_assertion_window_secs: 301,
+        };
+
+        // Thu hồi exact: 301 InvalidPolicy, 300 AlreadyApplied.
+        let mut aggregate = with_secondary(&f);
+        let operation = revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(21)),
+                over_cap,
+                at(21),
+            ),
+            Err(DeviceRegistryError::InvalidPolicy)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        // Đồng hồ lùi thắng chính sách vượt trần.
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(21)),
+                over_cap,
+                at(19),
+            ),
+            Err(DeviceRegistryError::ClockRollback)
+        );
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(21)),
+                policy(),
+                at(21),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), generation);
+
+        // Chuyển máy chính exact (ExactRetry): 301 InvalidPolicy
+        // sau ảnh chụp, 300 AlreadyApplied, không mutate.
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        let retry = |aggregate: &mut AccountDeviceRegistry, policy_value: DeviceRegistryPolicy| {
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::ExactRetry {
+                    receipt: receipt(
+                        &f,
+                        operation,
+                        PrimaryTransferPath::DirectTransfer,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        at(21),
+                    ),
+                },
+                policy_value,
+                at(21),
+            )
+        };
+        assert_eq!(
+            retry(&mut aggregate, over_cap),
+            Err(DeviceRegistryError::InvalidPolicy)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(
+            retry(&mut aggregate, policy()),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
     }
 
     #[test]

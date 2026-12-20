@@ -253,8 +253,8 @@
 //! treo/dọn không xong (hiện không tự hết hạn, ghi đóng băng tới khi
 //! dọn `Confirmed`); đích suy giảm, đích cùng tài khoản provider,
 //! dung lượng trống `Unknown`, chi phí provider khi chép/dọn; tập
-//! người nhận/nội dung thông báo; giá trị + chặn trên trần cửa sổ
-//! khẳng định (trần cực lớn là cấu hình sai mở cửa sổ phát lại).
+//! người nhận/nội dung thông báo. Trần cửa sổ khẳng định đã chốt
+//! CTO 300 giây (xem [`SpaceCloudMigrationPolicy`]).
 //!
 //! ```compile_fail
 //! use duovault_domain::space_cloud_migration::SpaceCloudStorage;
@@ -412,11 +412,14 @@ macro_rules! redacted_debug {
 
 /// Chính sách cửa sổ khẳng định do tầng gọi truyền tường minh: trần độ
 /// dài cửa sổ (giây) áp mọi khẳng định xác thực lại/đồng ý/kiểm kê/
-/// dung lượng trống/tiến trình/kiểm chứng/dọn/chuyển chủ. Giá trị
-/// chưa chốt nên không `Default`/hằng số trong domain; mọi mutation
-/// kiểm tính dương đầu tiên. Domain cố ý không tự đặt chặn trên: tầng
-/// cấu hình chịu trách nhiệm chặn trên khi Smith chốt số; trần cực
-/// lớn (gần `i64::MAX`) là cấu hình sai mở cửa sổ phát lại.
+/// dung lượng trống/tiến trình/kiểm chứng/dọn/chuyển chủ — trường
+/// dùng chung lấy trần nhỏ hơn, đã chốt
+/// [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`] 300 giây
+/// (CTO-AUTH-01, CTO bổ sung; constructor
+/// `SpaceCloudMigrationPolicy::cto()`), không `Default`. Mọi
+/// mutation và rehydrate kiểm `1..=300` đầu tiên (`validate`, trước
+/// hàng rào rehydrate), phủ struct-literal/gán lại trường `pub`/
+/// thử lại exact.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpaceCloudMigrationPolicy {
     pub max_assertion_window_secs: i64,
@@ -424,7 +427,9 @@ pub struct SpaceCloudMigrationPolicy {
 
 impl SpaceCloudMigrationPolicy {
     fn validate(self) -> Result<(), SpaceCloudMigrationError> {
-        if self.max_assertion_window_secs <= 0 {
+        if self.max_assertion_window_secs <= 0
+            || self.max_assertion_window_secs > crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS
+        {
             return Err(SpaceCloudMigrationError::InvalidPolicy);
         }
         Ok(())
@@ -5293,6 +5298,133 @@ mod tests {
     }
 
     #[test]
+    fn cto_window_cap_matrix_entry_boundaries_and_rehydrate() {
+        // Ma trận trần CTO 300 qua entry thật begin (các cửa sổ
+        // dài 100): 299/300 qua, 301/0/-1/i64::MAX InvalidPolicy
+        // không mutate; struct-literal và gán lại trường pub đều
+        // bị chặn.
+        let begin = |policy_value: SpaceCloudMigrationPolicy| {
+            let (mut agg, source, dest) = genesis();
+            let parts = begin_parts(op(1), &source, &dest, 1010);
+            let generation = agg.generation();
+            let result = agg.begin(
+                op(1),
+                mig(1),
+                &manual_snap(),
+                SpaceCloudMigrationBeginAuthority::Manual(parts.reauth),
+                parts.inventory,
+                parts.free,
+                &parts.quota,
+                &source,
+                &dest,
+                policy_value,
+                at(1010),
+            );
+            (result, agg.generation(), generation)
+        };
+        for cap in [299, 300] {
+            let (result, generation, before) = begin(SpaceCloudMigrationPolicy {
+                max_assertion_window_secs: cap,
+            });
+            assert!(result.is_ok(), "cap={cap}");
+            assert_eq!(generation, before + 1);
+        }
+        let mut pub_policy = SpaceCloudMigrationPolicy::cto();
+        pub_policy.max_assertion_window_secs = 301;
+        for policy_value in [
+            SpaceCloudMigrationPolicy {
+                max_assertion_window_secs: 301,
+            },
+            SpaceCloudMigrationPolicy {
+                max_assertion_window_secs: 0,
+            },
+            SpaceCloudMigrationPolicy {
+                max_assertion_window_secs: -1,
+            },
+            SpaceCloudMigrationPolicy {
+                max_assertion_window_secs: i64::MAX,
+            },
+            pub_policy,
+        ] {
+            let (result, generation, before) = begin(policy_value);
+            assert_eq!(result.unwrap_err(), SpaceCloudMigrationError::InvalidPolicy);
+            assert_eq!(generation, before);
+        }
+        // Biên: reauth dài đúng trần 300 qua, 301 quá dài; now =
+        // valid-1 qua, now = valid ngoài cửa sổ (các khẳng định
+        // còn lại cùng valid 1110).
+        let (mut agg, source, dest) = genesis();
+        let mut parts = begin_parts(op(1), &source, &dest, 1010);
+        parts.reauth = VerifiedMigrationReauthenticationAssertion::from_server_verification(
+            owner(),
+            primary(),
+            space(),
+            pair(&source),
+            pair(&dest),
+            epoch(),
+            pv(),
+            op(1),
+            ReauthenticationMethod::VaultPassword,
+            at(1010),
+            at(1310),
+        );
+        assert!(
+            begin_with_parts(
+                &mut agg,
+                op(1),
+                mig(1),
+                &manual_snap(),
+                parts,
+                &source,
+                &dest,
+                1010,
+            )
+            .is_ok()
+        );
+        for (now, expected) in [
+            (1109, None),
+            (
+                1110,
+                Some(SpaceCloudMigrationError::AssertionOutsideValidityWindow),
+            ),
+        ] {
+            let (mut agg, source, dest) = genesis();
+            let parts = begin_parts(op(1), &source, &dest, 1010);
+            let result = begin_with_parts(
+                &mut agg,
+                op(1),
+                mig(1),
+                &manual_snap(),
+                parts,
+                &source,
+                &dest,
+                now,
+            );
+            assert_eq!(result.err(), expected, "now={now}");
+        }
+        // Rehydrate: chính sách 301 là InvalidPolicy ở đầu, thắng
+        // cả hàng rào lệch (SnapshotMismatch).
+        let (agg, _source, _dest) = genesis();
+        let expected = ExpectedSpaceCloudStorageBinding {
+            space_id: space(),
+            owner: owner(),
+            destination: agg.destination(),
+            generation: agg.generation() + 1,
+        };
+        assert_eq!(
+            SpaceCloudStorage::rehydrate(
+                agg.to_record(),
+                &expected,
+                SpaceCloudMigrationPolicy {
+                    max_assertion_window_secs: 301,
+                },
+            )
+            .unwrap_err(),
+            SpaceCloudMigrationError::InvalidPolicy
+        );
+    }
+
+    #[test]
     fn begin_window_boundaries_and_policy_extremes() {
         // Biên cửa sổ: observed_at == now, valid_until == now + 1.
         let (mut agg, source, dest) = genesis();
@@ -5416,7 +5548,7 @@ mod tests {
                 &source,
                 &dest,
                 SpaceCloudMigrationPolicy {
-                    max_assertion_window_secs: i64::MAX,
+                    max_assertion_window_secs: 300,
                 },
                 at(1010),
             )
@@ -7225,7 +7357,7 @@ mod tests {
             UploadPolicy {
                 reservation_ttl_secs: 3600,
                 max_reservation_ttl_secs: 3600,
-                max_evidence_window_secs: 7200,
+                max_evidence_window_secs: 900,
             },
             &UploadQuotaSnapshot {
                 owner: owner(),
@@ -7237,7 +7369,7 @@ mod tests {
                 provider_available: Some(ByteCount::new(1000)),
                 provider_reserved_other: ByteCount::new(0),
                 observed_at: at(1050),
-                valid_until: at(4650),
+                valid_until: at(1350),
             },
             at(1060),
         )

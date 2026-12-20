@@ -27,6 +27,20 @@
 //!   trường `pub` sau khi dựng và record sửa policy lúc rehydrate.
 //!   Trần [`MAX_TRUSTED_DEVICES`] thiết bị `Active` thực thi ở
 //!   `enroll_device` + rehydrate của sổ thiết bị.
+//! - **Đã thực thi — trần cửa sổ assertion/evidence 10 aggregate**
+//!   (ánh xạ CTO mục 4, trường dùng chung lấy trần nhỏ hơn, không
+//!   dung sai đồng hồ): membership/device-registry/vault-backup/
+//!   space-cloud-migration [`AUTH_ASSERTION_WINDOW_SECS`] 300 giây
+//!   (CTO bổ sung cho khẳng định xác thực/cấp khóa), account-
+//!   creation [`OTP_ASSERTION_WINDOW_SECS`] 600, cloud-connection
+//!   [`PROVIDER_ASSERTION_WINDOW_SECS`] 900, device-directive/
+//!   upload/account-closure/vault-transfer
+//!   [`SYSTEM_EVIDENCE_WINDOW_SECS`] 900 (CTO bổ sung cho bằng
+//!   chứng hệ thống/broker/relay/thiết bị); grant chuyển két lấy
+//!   `min(max_evidence_window_secs, SENSITIVE_GRANT_WINDOW_SECS)`
+//!   nên ghép cặp 900 nhưng grant không quá 300, ảnh chụp quota
+//!   upload cũng bị trần độ dài `max_evidence_window_secs`. Reauth
+//!   300/grant 300/email OTP 600 đã đúng từ trước, không đổi.
 //! - Operation ledger bất biến, không purge/TTL/eviction: ghi
 //!   thường dừng ở `cap - reserve`, kind khẩn cấp đóng ghi tới
 //!   `cap` (reserve = 5% cap floor; cap < 20 reserve = 0). Làn
@@ -41,8 +55,7 @@
 //!   cặp/relay chuyển két (trường gộp bị chặn theo trần ghép cặp
 //!   ngắn hơn), tần suất đăng ký thiết bị 3 lần/24h.
 //! - **Trục chưa chốt trần CTO** (tầng cấu hình chịu trách nhiệm,
-//!   constructor giữ nguyên giá trị truyền): cửa sổ
-//!   bằng chứng/khẳng định còn lại của các aggregate,
+//!   constructor giữ nguyên giá trị truyền):
 //!   `AccountQuotaLedgerPolicy`, quota/suất gói trả phí O11/O12,
 //!   `max_plan_items`, retention terminal của directive/quota.
 //! - Hằng mồ côi (đã chốt số nhưng chưa có trường/cơ chế đích nào
@@ -70,13 +83,18 @@
 //!   [`VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`].
 use crate::account_audit_log::AccountAuditLogPolicy;
 use crate::account_closure::AccountClosurePolicy;
+use crate::account_creation::AccountCreationPolicy;
+use crate::cloud_connection::CloudConnectionPolicy;
 use crate::device_directive::DeviceDirectivePolicy;
+use crate::device_registry::DeviceRegistryPolicy;
 use crate::email_change::EmailChangePolicy;
 use crate::lease::{LeasePolicy, LeasePolicyError};
+use crate::membership::MembershipPolicy;
 use crate::notification_delivery::{NotificationDeliveryError, NotificationDeliveryPolicy};
 use crate::operation_ledger::AccountOperationLedgerPolicy;
 use crate::sensitive_action::SensitiveActionPolicy;
 use crate::space_audit_log::SpaceAuditLogPolicy;
+use crate::space_cloud_migration::SpaceCloudMigrationPolicy;
 use crate::space_operation_ledger::SpaceOperationLedgerPolicy;
 use crate::upload::UploadPolicy;
 use crate::vault_backup::{VaultBackupError, VaultBackupPolicy};
@@ -112,6 +130,25 @@ pub const REAUTHENTICATION_WINDOW_SECS: i64 = 300;
 pub const SENSITIVE_GRANT_WINDOW_SECS: i64 = 300;
 /// Cửa sổ khẳng định OTP tối đa: 600 giây (CTO-AUTH-01).
 pub const OTP_ASSERTION_WINDOW_SECS: i64 = 600;
+/// Cửa sổ khẳng định xác thực/cấp khóa tối đa: 300 giây
+/// (CTO-AUTH-01, CTO bổ sung 20/12/2026 khi ánh xạ trần cửa sổ
+/// từng aggregate). Hằng riêng, không alias
+/// [`REAUTHENTICATION_WINDOW_SECS`]/[`SENSITIVE_GRANT_WINDOW_SECS`]:
+/// trùng số hôm nay nhưng là quyết định độc lập. Áp trường dùng
+/// chung của membership/device-registry/vault-backup/
+/// space-cloud-migration (trường gộp nhiều loại khẳng định lấy
+/// trần nhỏ hơn).
+pub const AUTH_ASSERTION_WINDOW_SECS: i64 = 300;
+/// Cửa sổ khẳng định provider/cloud tối đa: 900 giây
+/// (CTO-AUTH-01, 15 phút). Hằng riêng, không alias
+/// [`SYSTEM_EVIDENCE_WINDOW_SECS`].
+pub const PROVIDER_ASSERTION_WINDOW_SECS: i64 = 900;
+/// Cửa sổ bằng chứng hệ thống/broker/relay/thiết bị tối đa: 900
+/// giây (CTO-AUTH-01, CTO bổ sung 20/12/2026). Hằng riêng, không
+/// alias [`PROVIDER_ASSERTION_WINDOW_SECS`]. Áp device-directive/
+/// upload/account-closure/vault-transfer; grant chuyển két vẫn
+/// bị trần nhỏ hơn [`SENSITIVE_GRANT_WINDOW_SECS`].
+pub const SYSTEM_EVIDENCE_WINDOW_SECS: i64 = 900;
 
 // --- CTO-EMAIL-01: đổi email ---
 
@@ -378,6 +415,90 @@ impl AccountAuditLogPolicy {
     }
 }
 
+impl MembershipPolicy {
+    /// Chính sách CTO-AUTH-01: trần cửa sổ bằng chứng
+    /// [`AUTH_ASSERTION_WINDOW_SECS`] (trường dùng chung cấp khóa
+    /// tham gia + grant thu hồi, lấy trần nhỏ hơn 300);
+    /// `validate` thực thi trần này ở mọi mutation.
+    #[must_use]
+    pub const fn cto() -> Self {
+        Self {
+            max_evidence_window_secs: AUTH_ASSERTION_WINDOW_SECS,
+        }
+    }
+}
+
+impl DeviceRegistryPolicy {
+    /// Chính sách CTO-AUTH-01: trần cửa sổ khẳng định
+    /// [`AUTH_ASSERTION_WINDOW_SECS`] (phê duyệt/khóa khôi phục/
+    /// biên nhận/grant thu hồi dùng chung một trường, lấy trần
+    /// nhỏ hơn 300); `validate` thực thi ở mọi mutation.
+    #[must_use]
+    pub const fn cto() -> Self {
+        Self {
+            max_assertion_window_secs: AUTH_ASSERTION_WINDOW_SECS,
+        }
+    }
+}
+
+impl SpaceCloudMigrationPolicy {
+    /// Chính sách CTO-AUTH-01: trần cửa sổ khẳng định
+    /// [`AUTH_ASSERTION_WINDOW_SECS`] (trường dùng chung khẳng
+    /// định xác thực lại/đồng ý/kiểm kê/dung lượng/tiến trình/
+    /// kiểm chứng/dọn/chuyển chủ, lấy trần nhỏ hơn 300);
+    /// `validate` thực thi ở mọi mutation và rehydrate.
+    #[must_use]
+    pub const fn cto() -> Self {
+        Self {
+            max_assertion_window_secs: AUTH_ASSERTION_WINDOW_SECS,
+        }
+    }
+}
+
+impl AccountCreationPolicy {
+    /// Chính sách CTO-AUTH-01: trần cửa sổ khẳng định genesis
+    /// [`OTP_ASSERTION_WINDOW_SECS`] (OTP email + nghi thức két
+    /// dùng chung một trường); bước cấu trúc của kế hoạch thực
+    /// thi trần này trước gắn kết khẳng định.
+    #[must_use]
+    pub const fn cto() -> Self {
+        Self {
+            max_assertion_window_seconds: OTP_ASSERTION_WINDOW_SECS,
+        }
+    }
+}
+
+impl CloudConnectionPolicy {
+    /// Chính sách CTO-AUTH-01: trần cửa sổ khẳng định
+    /// [`PROVIDER_ASSERTION_WINDOW_SECS`] (khẳng định provider/
+    /// sức khỏe/grant dùng chung một trường; riêng grant ngắt
+    /// còn lấy trần nhỏ hơn với reauth lúc mint/`validate` của
+    /// [`crate::sensitive_action::SensitiveActionPolicy`]);
+    /// `validate` thực thi ở mọi mutation.
+    #[must_use]
+    pub const fn cto() -> Self {
+        Self {
+            max_assertion_window_secs: PROVIDER_ASSERTION_WINDOW_SECS,
+        }
+    }
+}
+
+impl UploadPolicy {
+    /// Chính sách CTO-QUOTA-01/CTO-AUTH-01: TTL đặt chỗ và trần
+    /// của nó đều [`UPLOAD_RESERVATION_TTL_SECS`], trần cửa sổ
+    /// bằng chứng [`SYSTEM_EVIDENCE_WINDOW_SECS`]; `validate`
+    /// thực thi cả ba trần, trần bằng chứng lưu cùng bản ghi và
+    /// rehydrate từ chối giá trị lưu vượt trần.
+    #[must_use]
+    pub const fn cto() -> Self {
+        Self {
+            reservation_ttl_secs: UPLOAD_RESERVATION_TTL_SECS,
+            max_reservation_ttl_secs: UPLOAD_RESERVATION_TTL_SECS,
+            max_evidence_window_secs: SYSTEM_EVIDENCE_WINDOW_SECS,
+        }
+    }
+}
+
 // --- Constructor tầng B: phần đã chốt + tham số chưa chốt ---
 
 impl LeasePolicy {
@@ -396,20 +517,6 @@ impl LeasePolicy {
             LEASE_RENEW_BEFORE_EXPIRY_SECS,
             max_session_secs,
         )
-    }
-}
-
-impl UploadPolicy {
-    /// Chính sách CTO-QUOTA-01: TTL đặt chỗ và trần của nó đều
-    /// [`UPLOAD_RESERVATION_TTL_SECS`]; trần cửa sổ bằng chứng chưa
-    /// chốt nên tầng gọi truyền `max_evidence_window_secs`.
-    #[must_use]
-    pub const fn cto_with(max_evidence_window_secs: i64) -> Self {
-        Self {
-            reservation_ttl_secs: UPLOAD_RESERVATION_TTL_SECS,
-            max_reservation_ttl_secs: UPLOAD_RESERVATION_TTL_SECS,
-            max_evidence_window_secs,
-        }
     }
 }
 
@@ -443,28 +550,28 @@ impl NotificationDeliveryPolicy {
 }
 
 impl VaultTransferPolicy {
-    /// Chính sách CTO-TRANSFER-01: retention lưu tạm
-    /// [`VAULT_TRANSFER_STORE_FORWARD_TTL_SECS`] đã chốt; TTL phiên
-    /// cũng đã chốt nhưng trường `session_ttl_secs` hiện gộp cả pha
-    /// ghép cặp ([`VAULT_TRANSFER_PAIRING_TTL_SECS`]) lẫn pha
-    /// truyền/relay ([`VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`]) nên
-    /// bị chặn trên theo trần an toàn ghép cặp 900 giây cho tới khi
-    /// tách trường relay ở phần sau. Chỉ trần cửa sổ bằng chứng
-    /// chưa chốt nên tầng gọi truyền.
+    /// Chính sách CTO-TRANSFER-01/CTO-AUTH-01: retention lưu tạm
+    /// [`VAULT_TRANSFER_STORE_FORWARD_TTL_SECS`] và trần cửa sổ
+    /// bằng chứng [`SYSTEM_EVIDENCE_WINDOW_SECS`] đã chốt; TTL
+    /// phiên cũng đã chốt nhưng trường `session_ttl_secs` hiện
+    /// gộp cả pha ghép cặp ([`VAULT_TRANSFER_PAIRING_TTL_SECS`])
+    /// lẫn pha truyền/relay
+    /// ([`VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`]) nên bị chặn
+    /// trên theo trần an toàn ghép cặp 900 giây cho tới khi tách
+    /// trường relay ở phần sau. Khẳng định ghép cặp theo trần
+    /// bằng chứng 900, grant khởi tạo/thử lại theo trần nhỏ hơn
+    /// với [`SENSITIVE_GRANT_WINDOW_SECS`] (không quá 300).
     ///
     /// # Errors
     ///
     /// [`VaultTransferError::InvalidPolicy`] khi `session_ttl_secs`
     /// vượt [`VAULT_TRANSFER_PAIRING_TTL_SECS`] (fail-closed).
-    pub fn cto_with(
-        max_evidence_window_secs: i64,
-        session_ttl_secs: i64,
-    ) -> Result<Self, VaultTransferError> {
+    pub fn cto_with(session_ttl_secs: i64) -> Result<Self, VaultTransferError> {
         if session_ttl_secs > VAULT_TRANSFER_PAIRING_TTL_SECS {
             return Err(VaultTransferError::InvalidPolicy);
         }
         Ok(Self {
-            max_evidence_window_secs,
+            max_evidence_window_secs: SYSTEM_EVIDENCE_WINDOW_SECS,
             session_ttl_secs,
             store_forward_retention_secs: VAULT_TRANSFER_STORE_FORWARD_TTL_SECS,
         })
@@ -472,12 +579,12 @@ impl VaultTransferPolicy {
 }
 
 impl VaultBackupPolicy {
-    /// Chính sách CTO-BACKUP-01: sàn bản hoàn chỉnh
-    /// [`BACKUP_MIN_COMPLETE_COPIES`]; trần snapshot theo dõi và TTL
-    /// pin khôi phục cũng đã chốt nên bị chặn trên lần lượt ở
+    /// Chính sách CTO-BACKUP-01/CTO-AUTH-01: sàn bản hoàn chỉnh
+    /// [`BACKUP_MIN_COMPLETE_COPIES`], trần cửa sổ khẳng định
+    /// [`AUTH_ASSERTION_WINDOW_SECS`]; trần snapshot theo dõi và
+    /// TTL pin khôi phục cũng đã chốt nên bị chặn trên lần lượt ở
     /// [`BACKUP_MAX_CONFIGURED_COPIES`] + 1 bản đang ghi (= 6) và
-    /// [`BACKUP_PIN_MAX_SECS`]. Chỉ trần cửa sổ khẳng định chưa
-    /// chốt nên tầng gọi truyền tự do.
+    /// [`BACKUP_PIN_MAX_SECS`].
     ///
     /// # Errors
     ///
@@ -487,7 +594,6 @@ impl VaultBackupPolicy {
     /// `restore_pin_ttl_seconds` vượt [`BACKUP_PIN_MAX_SECS`]
     /// (fail-closed).
     pub fn cto_with(
-        max_assertion_window_seconds: i64,
         max_tracked_snapshots: u32,
         restore_pin_ttl_seconds: i64,
     ) -> Result<Self, VaultBackupError> {
@@ -497,7 +603,7 @@ impl VaultBackupPolicy {
             return Err(VaultBackupError::InvalidPolicy);
         }
         Ok(Self {
-            max_assertion_window_seconds,
+            max_assertion_window_seconds: AUTH_ASSERTION_WINDOW_SECS,
             min_retained_complete: BACKUP_MIN_COMPLETE_COPIES,
             max_tracked_snapshots,
             restore_pin_ttl_seconds,
@@ -507,31 +613,31 @@ impl VaultBackupPolicy {
 
 impl AccountClosurePolicy {
     /// Chính sách CTO-CLOSE-01/CTO-AUTH-01: trần cửa sổ grant
-    /// [`SENSITIVE_GRANT_WINDOW_SECS`]; trần cửa sổ bằng chứng và
-    /// trần hạng mục kế hoạch chưa chốt nên tầng gọi truyền.
+    /// [`SENSITIVE_GRANT_WINDOW_SECS`], trần cửa sổ bằng chứng
+    /// [`SYSTEM_EVIDENCE_WINDOW_SECS`]; chỉ trần hạng mục kế
+    /// hoạch chưa chốt nên tầng gọi truyền `max_plan_items`.
     #[must_use]
-    pub const fn cto_with(max_evidence_window_secs: i64, max_plan_items: u64) -> Self {
+    pub const fn cto_with(max_plan_items: u64) -> Self {
         Self {
             max_grant_window_secs: SENSITIVE_GRANT_WINDOW_SECS,
-            max_evidence_window_secs,
+            max_evidence_window_secs: SYSTEM_EVIDENCE_WINDOW_SECS,
             max_plan_items,
         }
     }
 }
 
 impl DeviceDirectivePolicy {
-    /// Chính sách CTO-LEDGER-01: chỉ trần
-    /// [`DEVICE_DIRECTIVE_MAX_ENTRIES`] đã chốt; retention terminal
-    /// và trần cửa sổ khẳng định chưa chốt nên tầng gọi truyền.
+    /// Chính sách CTO-LEDGER-01/CTO-AUTH-01: trần
+    /// [`DEVICE_DIRECTIVE_MAX_ENTRIES`] và trần cửa sổ khẳng định
+    /// [`SYSTEM_EVIDENCE_WINDOW_SECS`] đã chốt; chỉ retention
+    /// terminal chưa chốt nên tầng gọi truyền
+    /// `terminal_retention_seconds`.
     #[must_use]
-    pub const fn cto_with(
-        terminal_retention_seconds: i64,
-        max_assertion_window_seconds: i64,
-    ) -> Self {
+    pub const fn cto_with(terminal_retention_seconds: i64) -> Self {
         Self {
             max_tracked_entries: DEVICE_DIRECTIVE_MAX_ENTRIES,
             terminal_retention_seconds,
-            max_assertion_window_seconds,
+            max_assertion_window_seconds: SYSTEM_EVIDENCE_WINDOW_SECS,
         }
     }
 }
@@ -554,6 +660,11 @@ mod tests {
         assert_eq!(REAUTHENTICATION_WINDOW_SECS, 300);
         assert_eq!(SENSITIVE_GRANT_WINDOW_SECS, 300);
         assert_eq!(OTP_ASSERTION_WINDOW_SECS, 600);
+        // CTO bổ sung ánh xạ cửa sổ: auth/cấp khóa 300, provider
+        // 900, bằng chứng hệ thống/broker/relay/thiết bị 900.
+        assert_eq!(AUTH_ASSERTION_WINDOW_SECS, 300);
+        assert_eq!(PROVIDER_ASSERTION_WINDOW_SECS, 900);
+        assert_eq!(SYSTEM_EVIDENCE_WINDOW_SECS, 900);
         assert_eq!(EMAIL_CHANGE_SAFETY_WAIT_SECS, 259_200);
     }
 
@@ -675,6 +786,23 @@ mod tests {
         let audit = AccountAuditLogPolicy::cto();
         assert_eq!(audit.max_tracked_entries, 50_000);
         assert_eq!(audit.retention_seconds, 31_536_000);
+        // Ánh xạ cửa sổ assertion/evidence 10 aggregate (giá trị
+        // tuyệt đối): 300/300/300/600/900 + upload 900.
+        assert_eq!(MembershipPolicy::cto().max_evidence_window_secs, 300);
+        assert_eq!(DeviceRegistryPolicy::cto().max_assertion_window_secs, 300);
+        assert_eq!(
+            SpaceCloudMigrationPolicy::cto().max_assertion_window_secs,
+            300
+        );
+        assert_eq!(
+            AccountCreationPolicy::cto().max_assertion_window_seconds,
+            600
+        );
+        assert_eq!(CloudConnectionPolicy::cto().max_assertion_window_secs, 900);
+        let upload = UploadPolicy::cto();
+        assert_eq!(upload.reservation_ttl_secs, 86_400);
+        assert_eq!(upload.max_reservation_ttl_secs, 86_400);
+        assert_eq!(upload.max_evidence_window_secs, 900);
     }
 
     #[test]
@@ -686,11 +814,6 @@ mod tests {
         assert!(LeasePolicy::cto_with(299).is_err());
         assert!(LeasePolicy::cto_with(300).is_ok());
 
-        let upload = UploadPolicy::cto_with(1234);
-        assert_eq!(upload.reservation_ttl_secs, 86_400);
-        assert_eq!(upload.max_reservation_ttl_secs, 86_400);
-        assert_eq!(upload.max_evidence_window_secs, 1234);
-
         let notification = NotificationDeliveryPolicy::cto_with(45).expect("jitter within cap");
         assert_eq!(notification.max_attempts, 8);
         assert_eq!(notification.initial_backoff_seconds, 60);
@@ -700,26 +823,26 @@ mod tests {
         assert_eq!(notification.max_delivery_age_seconds, 259_200);
         assert_eq!(notification.terminal_retention_seconds, 7_776_000);
 
-        let transfer = VaultTransferPolicy::cto_with(111, 222).expect("session ttl within cap");
-        assert_eq!(transfer.max_evidence_window_secs, 111);
+        let transfer = VaultTransferPolicy::cto_with(222).expect("session ttl within cap");
+        assert_eq!(transfer.max_evidence_window_secs, 900);
         assert_eq!(transfer.session_ttl_secs, 222);
         assert_eq!(transfer.store_forward_retention_secs, 604_800);
 
-        let backup = VaultBackupPolicy::cto_with(333, 6, 444).expect("snapshots within cap");
-        assert_eq!(backup.max_assertion_window_seconds, 333);
+        let backup = VaultBackupPolicy::cto_with(6, 444).expect("snapshots within cap");
+        assert_eq!(backup.max_assertion_window_seconds, 300);
         assert_eq!(backup.min_retained_complete, 2);
         assert_eq!(backup.max_tracked_snapshots, 6);
         assert_eq!(backup.restore_pin_ttl_seconds, 444);
 
-        let closure = AccountClosurePolicy::cto_with(555, 77);
+        let closure = AccountClosurePolicy::cto_with(77);
         assert_eq!(closure.max_grant_window_secs, 300);
-        assert_eq!(closure.max_evidence_window_secs, 555);
+        assert_eq!(closure.max_evidence_window_secs, 900);
         assert_eq!(closure.max_plan_items, 77);
 
-        let directive = DeviceDirectivePolicy::cto_with(666, 777);
+        let directive = DeviceDirectivePolicy::cto_with(666);
         assert_eq!(directive.max_tracked_entries, 50_000);
         assert_eq!(directive.terminal_retention_seconds, 666);
-        assert_eq!(directive.max_assertion_window_seconds, 777);
+        assert_eq!(directive.max_assertion_window_seconds, 900);
     }
 
     /// BLOCK Security đã sửa: các tham số `cto_with` dưới đây từng
@@ -732,41 +855,41 @@ mod tests {
         // nên `max_tracked_snapshots` không vượt 5 + 1 = 6; pin một
         // bản tối đa 30 ngày tuyệt đối.
         assert_eq!(
-            VaultBackupPolicy::cto_with(900, 9, 444),
+            VaultBackupPolicy::cto_with(9, 444),
             Err(VaultBackupError::InvalidPolicy)
         );
         assert_eq!(
-            VaultBackupPolicy::cto_with(900, 7, 444),
+            VaultBackupPolicy::cto_with(7, 444),
             Err(VaultBackupError::InvalidPolicy)
         );
-        assert!(VaultBackupPolicy::cto_with(900, 6, 444).is_ok());
+        assert!(VaultBackupPolicy::cto_with(6, 444).is_ok());
         assert_eq!(
-            VaultBackupPolicy::cto_with(900, 6, 31 * 86_400),
+            VaultBackupPolicy::cto_with(6, 31 * 86_400),
             Err(VaultBackupError::InvalidPolicy)
         );
         assert_eq!(
-            VaultBackupPolicy::cto_with(900, 6, BACKUP_PIN_MAX_SECS + 1),
+            VaultBackupPolicy::cto_with(6, BACKUP_PIN_MAX_SECS + 1),
             Err(VaultBackupError::InvalidPolicy)
         );
-        assert!(VaultBackupPolicy::cto_with(900, 6, BACKUP_PIN_MAX_SECS).is_ok());
+        assert!(VaultBackupPolicy::cto_with(6, BACKUP_PIN_MAX_SECS).is_ok());
 
         // CTO-TRANSFER-01: ghép cặp 15 phút, phiên relay tối đa
         // 24 giờ; `session_ttl_secs` gộp cả hai pha nên bị chặn
         // theo trần an toàn ghép cặp 900 giây (tách relay là phần
         // sau), 7 ngày và cả 24 giờ đều bị từ chối hiện tại.
         assert_eq!(
-            VaultTransferPolicy::cto_with(900, 7 * 86_400),
+            VaultTransferPolicy::cto_with(7 * 86_400),
             Err(VaultTransferError::InvalidPolicy)
         );
         assert_eq!(
-            VaultTransferPolicy::cto_with(900, VAULT_TRANSFER_RELAY_SESSION_MAX_SECS),
+            VaultTransferPolicy::cto_with(VAULT_TRANSFER_RELAY_SESSION_MAX_SECS),
             Err(VaultTransferError::InvalidPolicy)
         );
         assert_eq!(
-            VaultTransferPolicy::cto_with(900, VAULT_TRANSFER_PAIRING_TTL_SECS + 1),
+            VaultTransferPolicy::cto_with(VAULT_TRANSFER_PAIRING_TTL_SECS + 1),
             Err(VaultTransferError::InvalidPolicy)
         );
-        assert!(VaultTransferPolicy::cto_with(900, VAULT_TRANSFER_PAIRING_TTL_SECS).is_ok());
+        assert!(VaultTransferPolicy::cto_with(VAULT_TRANSFER_PAIRING_TTL_SECS).is_ok());
 
         // CTO-NOTIFY-01: jitter ±20% của backoff, trần backoff
         // 6 giờ => jitter tuyệt đối tối đa 4_320 giây; vượt bị từ
@@ -830,7 +953,7 @@ mod tests {
             Err(SpaceAuditLogError::InvalidPolicy)
         );
 
-        let mut directive_policy = DeviceDirectivePolicy::cto_with(100, 600);
+        let mut directive_policy = DeviceDirectivePolicy::cto_with(100);
         directive_policy.max_tracked_entries = DEVICE_DIRECTIVE_MAX_ENTRIES + 1;
         assert_eq!(
             DeviceDirectiveLedger::create_genesis(account, directive_policy, UnixSeconds::new(0))
@@ -845,7 +968,7 @@ mod tests {
             DeviceTrustState::TrustedPrimary,
             AccountRestriction::None,
         );
-        let mut backup_policy = VaultBackupPolicy::cto_with(300, 6, 100).unwrap();
+        let mut backup_policy = VaultBackupPolicy::cto_with(6, 100).unwrap();
         backup_policy.max_tracked_snapshots = BACKUP_MAX_CONFIGURED_COPIES + 2;
         assert_eq!(
             AccountVaultBackup::create(
@@ -857,7 +980,7 @@ mod tests {
             .map(|_| ()),
             Err(VaultBackupError::InvalidPolicy)
         );
-        let mut backup_policy = VaultBackupPolicy::cto_with(300, 6, 100).unwrap();
+        let mut backup_policy = VaultBackupPolicy::cto_with(6, 100).unwrap();
         backup_policy.restore_pin_ttl_seconds = BACKUP_PIN_MAX_SECS + 1;
         assert_eq!(
             AccountVaultBackup::create(
@@ -903,46 +1026,47 @@ mod tests {
         );
 
         // TTL phiên chuyển két: trần ghép cặp 900.
-        assert!(VaultTransferPolicy::cto_with(900, VAULT_TRANSFER_PAIRING_TTL_SECS - 1).is_ok());
-        assert!(VaultTransferPolicy::cto_with(900, VAULT_TRANSFER_PAIRING_TTL_SECS).is_ok());
+        assert!(VaultTransferPolicy::cto_with(VAULT_TRANSFER_PAIRING_TTL_SECS - 1).is_ok());
+        assert!(VaultTransferPolicy::cto_with(VAULT_TRANSFER_PAIRING_TTL_SECS).is_ok());
         assert_eq!(
-            VaultTransferPolicy::cto_with(900, VAULT_TRANSFER_PAIRING_TTL_SECS + 1),
+            VaultTransferPolicy::cto_with(VAULT_TRANSFER_PAIRING_TTL_SECS + 1),
             Err(VaultTransferError::InvalidPolicy)
         );
         assert_eq!(
-            VaultTransferPolicy::cto_with(900, i64::MAX),
+            VaultTransferPolicy::cto_with(i64::MAX),
             Err(VaultTransferError::InvalidPolicy)
         );
 
         // Sao lưu: snapshot trần 5 + 1 đang ghi = 6; pin trần 30 ngày.
-        assert!(VaultBackupPolicy::cto_with(900, BACKUP_MAX_CONFIGURED_COPIES, 444).is_ok());
-        assert!(VaultBackupPolicy::cto_with(900, BACKUP_MAX_CONFIGURED_COPIES + 1, 444).is_ok());
+        assert!(VaultBackupPolicy::cto_with(BACKUP_MAX_CONFIGURED_COPIES, 444).is_ok());
+        assert!(VaultBackupPolicy::cto_with(BACKUP_MAX_CONFIGURED_COPIES + 1, 444).is_ok());
         assert_eq!(
-            VaultBackupPolicy::cto_with(900, BACKUP_MAX_CONFIGURED_COPIES + 2, 444),
+            VaultBackupPolicy::cto_with(BACKUP_MAX_CONFIGURED_COPIES + 2, 444),
             Err(VaultBackupError::InvalidPolicy)
         );
         assert_eq!(
-            VaultBackupPolicy::cto_with(900, u32::MAX, 444),
+            VaultBackupPolicy::cto_with(u32::MAX, 444),
             Err(VaultBackupError::InvalidPolicy)
         );
-        assert!(VaultBackupPolicy::cto_with(900, 6, BACKUP_PIN_MAX_SECS - 1).is_ok());
-        assert!(VaultBackupPolicy::cto_with(900, 6, BACKUP_PIN_MAX_SECS).is_ok());
+        assert!(VaultBackupPolicy::cto_with(6, BACKUP_PIN_MAX_SECS - 1).is_ok());
+        assert!(VaultBackupPolicy::cto_with(6, BACKUP_PIN_MAX_SECS).is_ok());
         assert_eq!(
-            VaultBackupPolicy::cto_with(900, 6, BACKUP_PIN_MAX_SECS + 1),
+            VaultBackupPolicy::cto_with(6, BACKUP_PIN_MAX_SECS + 1),
             Err(VaultBackupError::InvalidPolicy)
         );
         assert_eq!(
-            VaultBackupPolicy::cto_with(900, 6, i64::MAX),
+            VaultBackupPolicy::cto_with(6, i64::MAX),
             Err(VaultBackupError::InvalidPolicy)
         );
     }
 
     /// `cto_with` chỉ chặn trên tham số đã chốt; giá trị
     /// 0/âm của tham số đó đi qua constructor nhưng bị entry point
-    /// thật từ chối. Tham số chưa chốt trần CTO (cửa sổ bằng
-    /// chứng/khẳng định, `max_plan_items`, retention terminal của
-    /// directive) vẫn đi qua nguyên vẹn — residual thật, tầng cấu
-    /// hình chịu trách nhiệm các trục đó.
+    /// thật từ chối. Tham số chưa chốt trần CTO còn lại
+    /// (`max_plan_items`, retention terminal của directive) vẫn
+    /// đi qua nguyên vẹn — residual thật, tầng cấu hình chịu
+    /// trách nhiệm các trục đó. Trần cửa sổ assertion/evidence
+    /// đã chốt nên constructor điền hằng, không còn tham số.
     #[test]
     fn cto_with_nonpositive_params_rejected_at_entry_points_unset_axes_pass_through() {
         use crate::ids::{AccountId, DeviceId, VaultBackupOperationId};
@@ -987,9 +1111,9 @@ mod tests {
             AccountRestriction::None,
         );
         for policy in [
-            VaultBackupPolicy::cto_with(300, 0, 100).unwrap(),
-            VaultBackupPolicy::cto_with(300, 6, 0).unwrap(),
-            VaultBackupPolicy::cto_with(300, 6, -1).unwrap(),
+            VaultBackupPolicy::cto_with(0, 100).unwrap(),
+            VaultBackupPolicy::cto_with(6, 0).unwrap(),
+            VaultBackupPolicy::cto_with(6, -1).unwrap(),
         ] {
             assert_eq!(
                 AccountVaultBackup::create(
@@ -1003,22 +1127,29 @@ mod tests {
             );
         }
 
-        // Trục chưa chốt trần CTO: constructor giữ nguyên cực trị.
-        for evidence in [0, -1, i64::MIN, i64::MAX] {
-            let upload = UploadPolicy::cto_with(evidence);
-            assert_eq!(upload.max_evidence_window_secs, evidence);
-            assert_eq!(upload.reservation_ttl_secs, UPLOAD_RESERVATION_TTL_SECS);
-        }
-        let closure = AccountClosurePolicy::cto_with(i64::MIN, u64::MAX);
+        // Trục chưa chốt trần CTO còn lại: constructor giữ
+        // nguyên cực trị (`max_plan_items`, retention terminal
+        // directive). Trần cửa sổ assertion/evidence nay đã chốt
+        // nên constructor điền hằng CTO, không nhận tham số.
+        let closure = AccountClosurePolicy::cto_with(u64::MAX);
         assert_eq!(closure.max_grant_window_secs, SENSITIVE_GRANT_WINDOW_SECS);
-        assert_eq!(closure.max_evidence_window_secs, i64::MIN);
+        assert_eq!(
+            closure.max_evidence_window_secs,
+            SYSTEM_EVIDENCE_WINDOW_SECS
+        );
         assert_eq!(closure.max_plan_items, u64::MAX);
-        let directive = DeviceDirectivePolicy::cto_with(i64::MIN, i64::MAX);
+        let directive = DeviceDirectivePolicy::cto_with(i64::MIN);
         assert_eq!(directive.max_tracked_entries, DEVICE_DIRECTIVE_MAX_ENTRIES);
         assert_eq!(directive.terminal_retention_seconds, i64::MIN);
-        assert_eq!(directive.max_assertion_window_seconds, i64::MAX);
-        let transfer = VaultTransferPolicy::cto_with(i64::MAX, 900).unwrap();
-        assert_eq!(transfer.max_evidence_window_secs, i64::MAX);
+        assert_eq!(
+            directive.max_assertion_window_seconds,
+            SYSTEM_EVIDENCE_WINDOW_SECS
+        );
+        let transfer = VaultTransferPolicy::cto_with(900).unwrap();
+        assert_eq!(
+            transfer.max_evidence_window_secs,
+            SYSTEM_EVIDENCE_WINDOW_SECS
+        );
     }
 
     #[test]
