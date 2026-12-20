@@ -21,12 +21,17 @@
 //! - **Đã thực thi trong domain:** `validate()` của từng policy
 //!   chặn trần/sàn CTO đã chốt (reauth/OTP/email-wait, trần hai
 //!   operation ledger + làn khẩn cấp 5% theo kind đóng, audit,
-//!   lease TTL, upload TTL, notification 7 trục, transfer
-//!   session/retention, backup min/max/pin, closure grant,
-//!   directive entries) — điểm chặn phủ struct-literal, gán lại
-//!   trường `pub` sau khi dựng và record sửa policy lúc rehydrate.
-//!   Trần [`MAX_TRUSTED_DEVICES`] thiết bị `Active` thực thi ở
-//!   `enroll_device` + rehydrate của sổ thiết bị.
+//!   lease TTL, upload TTL, notification 7 trục (gồm jitter
+//!   ±[`NOTIFICATION_JITTER_PERCENT`]% backoff từng lần thử),
+//!   transfer pairing/relay/retention, backup min/max/pin,
+//!   closure grant, directive entries) — điểm chặn phủ
+//!   struct-literal, gán lại trường `pub` sau khi dựng và record
+//!   sửa policy lúc rehydrate. Trần [`MAX_TRUSTED_DEVICES`] thiết
+//!   bị `Active` và tần suất đăng ký thiết bị
+//!   [`DEVICE_ENROLLMENT_MAX_PER_WINDOW`] lần/
+//!   [`DEVICE_ENROLLMENT_WINDOW_SECS`] giây (cảnh báo ở lần thứ
+//!   [`DEVICE_ENROLLMENT_WARN_AT`]) thực thi ở `enroll_device` +
+//!   rehydrate của sổ thiết bị.
 //! - **Đã thực thi — trần cửa sổ assertion/evidence 10 aggregate**
 //!   (ánh xạ CTO mục 4, trường dùng chung lấy trần nhỏ hơn, không
 //!   dung sai đồng hồ): membership/device-registry/vault-backup/
@@ -50,10 +55,7 @@
 //!   mức phụ theo actor/loại sự kiện, trần byte mỗi bản ghi,
 //!   tombstone HMAC, vé (ticket)/proof-of-possession (hằng
 //!   `TICKET_*` chỉ là số đã chốt, Ed25519/PASETO chưa chọn, chờ
-//!   ADR G1/G2), jitter theo độ trễ từng lần thử (mới có trần giây
-//!   tuyệt đối [`NOTIFICATION_MAX_JITTER_SECS`]), tách TTL ghép
-//!   cặp/relay chuyển két (trường gộp bị chặn theo trần ghép cặp
-//!   ngắn hơn), tần suất đăng ký thiết bị 3 lần/24h.
+//!   ADR G1/G2).
 //! - **Trục chưa chốt trần CTO** (tầng cấu hình chịu trách nhiệm,
 //!   constructor giữ nguyên giá trị truyền):
 //!   `AccountQuotaLedgerPolicy`, quota/suất gói trả phí O11/O12,
@@ -79,8 +81,7 @@
 //!   [`TICKET_MAX_OUTSTANDING_PER_ACCOUNT`],
 //!   [`TICKET_MAX_ISSUED_PER_MINUTE_PER_ACCOUNT`],
 //!   [`TICKET_POST_REVOCATION_MAX_BYTES_PER_DEVICE_SPACE`],
-//!   [`TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT`] và
-//!   [`VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`].
+//!   [`TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT`].
 use crate::account_audit_log::AccountAuditLogPolicy;
 use crate::account_closure::AccountClosurePolicy;
 use crate::account_creation::AccountCreationPolicy;
@@ -90,7 +91,7 @@ use crate::device_registry::DeviceRegistryPolicy;
 use crate::email_change::EmailChangePolicy;
 use crate::lease::{LeasePolicy, LeasePolicyError};
 use crate::membership::MembershipPolicy;
-use crate::notification_delivery::{NotificationDeliveryError, NotificationDeliveryPolicy};
+use crate::notification_delivery::NotificationDeliveryPolicy;
 use crate::operation_ledger::AccountOperationLedgerPolicy;
 use crate::sensitive_action::SensitiveActionPolicy;
 use crate::space_audit_log::SpaceAuditLogPolicy;
@@ -98,7 +99,7 @@ use crate::space_cloud_migration::SpaceCloudMigrationPolicy;
 use crate::space_operation_ledger::SpaceOperationLedgerPolicy;
 use crate::upload::UploadPolicy;
 use crate::vault_backup::{VaultBackupError, VaultBackupPolicy};
-use crate::vault_transfer::{VaultTransferError, VaultTransferPolicy};
+use crate::vault_transfer::VaultTransferPolicy;
 
 const SECS_PER_HOUR: i64 = 60 * 60;
 const SECS_PER_DAY: i64 = 24 * SECS_PER_HOUR;
@@ -160,6 +161,22 @@ pub const EMAIL_CHANGE_SAFETY_WAIT_SECS: i64 = 72 * SECS_PER_HOUR;
 
 /// Trần thiết bị tin cậy mỗi tài khoản: 10 (CTO-DEVICE-01).
 pub const MAX_TRUSTED_DEVICES: u32 = 10;
+/// Tần suất đăng ký thiết bị thành công tối đa mỗi tài khoản
+/// trong một cửa sổ trượt (CTO-DEVICE-01): 3 lần, tính cả đường
+/// phê duyệt thiết bị tin cậy lẫn khóa khôi phục, thiết bị đã
+/// thu hồi vẫn tính, thiết bị genesis không tính. Không phải
+/// trường policy: hằng đóng thực thi ở `enroll_device` +
+/// rehydrate của sổ thiết bị.
+pub const DEVICE_ENROLLMENT_MAX_PER_WINDOW: u32 = 3;
+/// Độ dài cửa sổ trượt tần suất đăng ký thiết bị: 24 giờ
+/// (CTO-DEVICE-01), nửa mở `(now - 86_400, now]` theo giờ
+/// server, không theo ngày lịch.
+pub const DEVICE_ENROLLMENT_WINDOW_SECS: i64 = 24 * SECS_PER_HOUR;
+/// Ngưỡng cảnh báo gần trần tần suất đăng ký thiết bị
+/// (CTO-DEVICE-01): đăng ký thành công làm số đếm trong cửa sổ
+/// sau khi đăng ký bằng đúng 2 thì phát cảnh báo email + push
+/// máy chính; lần thứ 3 không cảnh báo lại.
+pub const DEVICE_ENROLLMENT_WARN_AT: u32 = 2;
 /// Sàn bản sao lưu két hoàn chỉnh giữ lại: 2 (CTO-BACKUP-01; khớp
 /// `VaultBackupPolicy::min_retained_complete: u32`).
 pub const BACKUP_MIN_COMPLETE_COPIES: u32 = 2;
@@ -176,14 +193,14 @@ pub const BACKUP_PIN_MAX_SECS: i64 = 30 * SECS_PER_DAY;
 // --- CTO-TRANSFER-01 / CTO-CLOSE-01 ---
 
 /// TTL ghép cặp chuyển két: 15 phút (CTO-TRANSFER-01; khớp
-/// `VaultTransferPolicy::session_ttl_secs: i64` — trường hiện gộp
-/// cả pha ghép cặp lẫn truyền nên `cto_with` chặn theo trần ngắn
-/// hơn này).
+/// `VaultTransferPolicy::pairing_ttl_secs: i64`, trần trên của
+/// trường đó trong `validate` + rehydrate).
 pub const VAULT_TRANSFER_PAIRING_TTL_SECS: i64 = 15 * 60;
 /// Phiên relay realtime chuyển két tối đa: 24 giờ
-/// (CTO-TRANSFER-01). Hằng mồ côi hiện tại: chưa có trường đích
-/// riêng, chỉ có đích khi tách TTL ghép cặp khỏi TTL relay ở phần
-/// sau (xem cảnh báo đầu module).
+/// (CTO-TRANSFER-01; khớp
+/// `VaultTransferPolicy::relay_session_ttl_secs: i64`, trần trên
+/// của trường đó trong `validate` + rehydrate; chỉ kênh
+/// `RealtimeRelay` hưởng hạn này, neo tại `created_at`).
 pub const VAULT_TRANSFER_RELAY_SESSION_MAX_SECS: i64 = 24 * SECS_PER_HOUR;
 /// Retention relay lưu tạm khi chuyển két: 7 ngày
 /// (CTO-TRANSFER-01).
@@ -292,18 +309,14 @@ pub const NOTIFICATION_CLAIM_TTL_SECS: i64 = 60;
 pub const NOTIFICATION_MAX_DELIVERY_AGE_SECS: i64 = 72 * SECS_PER_HOUR;
 /// TTL push: 24 giờ (CTO-NOTIFY-01).
 pub const PUSH_TTL_SECS: i64 = 24 * SECS_PER_HOUR;
-/// Jitter backoff: ±20% độ trễ từng lần thử (CTO-NOTIFY-01; phần
-/// trăm là `u32`). Code hiện chưa có cơ chế jitter theo độ trễ:
-/// hằng này mới suy trần giây tuyệt đối
-/// `NOTIFICATION_MAX_BACKOFF_SECS * 20 / 100 = 4_320` giây mà
-/// `NotificationDeliveryPolicy::cto_with` chặn trên
-/// `max_jitter_seconds`; trần tuyệt đối đó một mình không bảo đảm
-/// ±20% ở từng lần thử (phần cơ chế jitter là việc sau).
+/// Jitter backoff: ±20% backoff của từng lần thử (CTO-NOTIFY-01;
+/// phần trăm là `u32`, khớp
+/// `NotificationDeliveryPolicy::jitter_percent: u32`, trần trên
+/// của trường đó trong `validate` + rehydrate). Biên jitter của
+/// một lần thử là `floor(backoff * jitter_percent / 100)` giây
+/// (ở backoff trần 6 giờ biên là 4_320 giây); tầng gọi sinh
+/// ngẫu nhiên đều trong `[-bound, bound]`, domain kiểm biên.
 pub const NOTIFICATION_JITTER_PERCENT: u32 = 20;
-/// Trần giây tuyệt đối của jitter suy từ backoff trần và
-/// [`NOTIFICATION_JITTER_PERCENT`]: 4_320 giây.
-pub const NOTIFICATION_MAX_JITTER_SECS: i64 =
-    NOTIFICATION_MAX_BACKOFF_SECS * NOTIFICATION_JITTER_PERCENT as i64 / 100;
 
 // --- CTO-SLOT-01: suất space free ---
 
@@ -499,6 +512,53 @@ impl UploadPolicy {
     }
 }
 
+impl NotificationDeliveryPolicy {
+    /// Chính sách CTO-NOTIFY-01 tầng A, mọi trường đã chốt:
+    /// attempts [`NOTIFICATION_MAX_ATTEMPTS`], backoff đầu
+    /// [`NOTIFICATION_INITIAL_BACKOFF_SECS`]/trần
+    /// [`NOTIFICATION_MAX_BACKOFF_SECS`], jitter
+    /// ±[`NOTIFICATION_JITTER_PERCENT`]% backoff từng lần thử,
+    /// claim [`NOTIFICATION_CLAIM_TTL_SECS`], tuổi giao
+    /// [`NOTIFICATION_MAX_DELIVERY_AGE_SECS`], retention terminal
+    /// [`NOTIFICATION_TERMINAL_RETENTION_SECS`]; `validate` thực
+    /// thi mọi trần này ở enqueue + rehydrate.
+    #[must_use]
+    pub const fn cto() -> Self {
+        Self {
+            max_attempts: NOTIFICATION_MAX_ATTEMPTS,
+            initial_backoff_seconds: NOTIFICATION_INITIAL_BACKOFF_SECS,
+            max_backoff_seconds: NOTIFICATION_MAX_BACKOFF_SECS,
+            jitter_percent: NOTIFICATION_JITTER_PERCENT,
+            claim_ttl_seconds: NOTIFICATION_CLAIM_TTL_SECS,
+            max_delivery_age_seconds: NOTIFICATION_MAX_DELIVERY_AGE_SECS,
+            terminal_retention_seconds: NOTIFICATION_TERMINAL_RETENTION_SECS,
+        }
+    }
+}
+
+impl VaultTransferPolicy {
+    /// Chính sách CTO-TRANSFER-01/CTO-AUTH-01 tầng A, mọi trường
+    /// đã chốt: trần cửa sổ bằng chứng
+    /// [`SYSTEM_EVIDENCE_WINDOW_SECS`], TTL ghép cặp
+    /// [`VAULT_TRANSFER_PAIRING_TTL_SECS`], TTL phiên relay
+    /// realtime [`VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`] (chỉ
+    /// kênh `RealtimeRelay`, neo tại `created_at`), retention
+    /// lưu tạm [`VAULT_TRANSFER_STORE_FORWARD_TTL_SECS`];
+    /// `validate` thực thi mọi trần này. Khẳng định ghép cặp
+    /// theo trần bằng chứng 900, grant khởi tạo/thử lại theo
+    /// trần nhỏ hơn với [`SENSITIVE_GRANT_WINDOW_SECS`] (không
+    /// quá 300).
+    #[must_use]
+    pub const fn cto() -> Self {
+        Self {
+            max_evidence_window_secs: SYSTEM_EVIDENCE_WINDOW_SECS,
+            pairing_ttl_secs: VAULT_TRANSFER_PAIRING_TTL_SECS,
+            relay_session_ttl_secs: VAULT_TRANSFER_RELAY_SESSION_MAX_SECS,
+            store_forward_retention_secs: VAULT_TRANSFER_STORE_FORWARD_TTL_SECS,
+        }
+    }
+}
+
 // --- Constructor tầng B: phần đã chốt + tham số chưa chốt ---
 
 impl LeasePolicy {
@@ -517,64 +577,6 @@ impl LeasePolicy {
             LEASE_RENEW_BEFORE_EXPIRY_SECS,
             max_session_secs,
         )
-    }
-}
-
-impl NotificationDeliveryPolicy {
-    /// Chính sách CTO-NOTIFY-01: attempts/backoff/claim/tuổi
-    /// giao/retention terminal đã chốt; jitter đã chốt
-    /// ±[`NOTIFICATION_JITTER_PERCENT`]% độ trễ từng lần thử, và
-    /// `max_jitter_seconds` tầng gọi truyền bị chặn trên ở 20%
-    /// backoff trần (4_320 giây). Trần tuyệt đối này không tự bảo
-    /// đảm ±20% ở từng lần thử — cơ chế jitter theo độ trễ là phần
-    /// sau, chưa có trong code.
-    ///
-    /// # Errors
-    ///
-    /// [`NotificationDeliveryError::InvalidPolicy`] khi
-    /// `max_jitter_seconds` vượt 4_320 giây (fail-closed).
-    pub fn cto_with(max_jitter_seconds: i64) -> Result<Self, NotificationDeliveryError> {
-        if max_jitter_seconds > NOTIFICATION_MAX_JITTER_SECS {
-            return Err(NotificationDeliveryError::InvalidPolicy);
-        }
-        Ok(Self {
-            max_attempts: NOTIFICATION_MAX_ATTEMPTS,
-            initial_backoff_seconds: NOTIFICATION_INITIAL_BACKOFF_SECS,
-            max_backoff_seconds: NOTIFICATION_MAX_BACKOFF_SECS,
-            max_jitter_seconds,
-            claim_ttl_seconds: NOTIFICATION_CLAIM_TTL_SECS,
-            max_delivery_age_seconds: NOTIFICATION_MAX_DELIVERY_AGE_SECS,
-            terminal_retention_seconds: NOTIFICATION_TERMINAL_RETENTION_SECS,
-        })
-    }
-}
-
-impl VaultTransferPolicy {
-    /// Chính sách CTO-TRANSFER-01/CTO-AUTH-01: retention lưu tạm
-    /// [`VAULT_TRANSFER_STORE_FORWARD_TTL_SECS`] và trần cửa sổ
-    /// bằng chứng [`SYSTEM_EVIDENCE_WINDOW_SECS`] đã chốt; TTL
-    /// phiên cũng đã chốt nhưng trường `session_ttl_secs` hiện
-    /// gộp cả pha ghép cặp ([`VAULT_TRANSFER_PAIRING_TTL_SECS`])
-    /// lẫn pha truyền/relay
-    /// ([`VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`]) nên bị chặn
-    /// trên theo trần an toàn ghép cặp 900 giây cho tới khi tách
-    /// trường relay ở phần sau. Khẳng định ghép cặp theo trần
-    /// bằng chứng 900, grant khởi tạo/thử lại theo trần nhỏ hơn
-    /// với [`SENSITIVE_GRANT_WINDOW_SECS`] (không quá 300).
-    ///
-    /// # Errors
-    ///
-    /// [`VaultTransferError::InvalidPolicy`] khi `session_ttl_secs`
-    /// vượt [`VAULT_TRANSFER_PAIRING_TTL_SECS`] (fail-closed).
-    pub fn cto_with(session_ttl_secs: i64) -> Result<Self, VaultTransferError> {
-        if session_ttl_secs > VAULT_TRANSFER_PAIRING_TTL_SECS {
-            return Err(VaultTransferError::InvalidPolicy);
-        }
-        Ok(Self {
-            max_evidence_window_secs: SYSTEM_EVIDENCE_WINDOW_SECS,
-            session_ttl_secs,
-            store_forward_retention_secs: VAULT_TRANSFER_STORE_FORWARD_TTL_SECS,
-        })
     }
 }
 
@@ -671,6 +673,9 @@ mod tests {
     #[test]
     fn device_backup_transfer_close_constants_absolute_values() {
         assert_eq!(MAX_TRUSTED_DEVICES, 10);
+        assert_eq!(DEVICE_ENROLLMENT_MAX_PER_WINDOW, 3);
+        assert_eq!(DEVICE_ENROLLMENT_WINDOW_SECS, 86_400);
+        assert_eq!(DEVICE_ENROLLMENT_WARN_AT, 2);
         assert_eq!(BACKUP_MIN_COMPLETE_COPIES, 2);
         assert_eq!(BACKUP_MAX_CONFIGURED_COPIES, 5);
         assert_eq!(BACKUP_PIN_MAX_SECS, 2_592_000);
@@ -731,10 +736,10 @@ mod tests {
         assert_eq!(NOTIFICATION_MAX_DELIVERY_AGE_SECS, 259_200);
         assert_eq!(PUSH_TTL_SECS, 86_400);
         assert_eq!(NOTIFICATION_JITTER_PERCENT, 20);
-        assert_eq!(NOTIFICATION_MAX_JITTER_SECS, 4_320);
+        // Biên jitter ở backoff trần: floor(21_600 * 20 / 100).
         assert_eq!(
-            NOTIFICATION_MAX_JITTER_SECS,
-            NOTIFICATION_MAX_BACKOFF_SECS / 5
+            NOTIFICATION_MAX_BACKOFF_SECS * i64::from(NOTIFICATION_JITTER_PERCENT) / 100,
+            4_320
         );
         assert_eq!(FREE_OWNED_SPACES, 1);
         assert_eq!(FREE_JOINED_SPACES, 3);
@@ -803,6 +808,20 @@ mod tests {
         assert_eq!(upload.reservation_ttl_secs, 86_400);
         assert_eq!(upload.max_reservation_ttl_secs, 86_400);
         assert_eq!(upload.max_evidence_window_secs, 900);
+        // Notification + transfer nay tầng A: mọi trường đã chốt.
+        let notification = NotificationDeliveryPolicy::cto();
+        assert_eq!(notification.max_attempts, 8);
+        assert_eq!(notification.initial_backoff_seconds, 60);
+        assert_eq!(notification.max_backoff_seconds, 21_600);
+        assert_eq!(notification.jitter_percent, 20);
+        assert_eq!(notification.claim_ttl_seconds, 60);
+        assert_eq!(notification.max_delivery_age_seconds, 259_200);
+        assert_eq!(notification.terminal_retention_seconds, 7_776_000);
+        let transfer = VaultTransferPolicy::cto();
+        assert_eq!(transfer.max_evidence_window_secs, 900);
+        assert_eq!(transfer.pairing_ttl_secs, 900);
+        assert_eq!(transfer.relay_session_ttl_secs, 86_400);
+        assert_eq!(transfer.store_forward_retention_secs, 604_800);
     }
 
     #[test]
@@ -813,20 +832,6 @@ mod tests {
         assert_eq!(lease.max_session_secs(), 3600);
         assert!(LeasePolicy::cto_with(299).is_err());
         assert!(LeasePolicy::cto_with(300).is_ok());
-
-        let notification = NotificationDeliveryPolicy::cto_with(45).expect("jitter within cap");
-        assert_eq!(notification.max_attempts, 8);
-        assert_eq!(notification.initial_backoff_seconds, 60);
-        assert_eq!(notification.max_backoff_seconds, 21_600);
-        assert_eq!(notification.max_jitter_seconds, 45);
-        assert_eq!(notification.claim_ttl_seconds, 60);
-        assert_eq!(notification.max_delivery_age_seconds, 259_200);
-        assert_eq!(notification.terminal_retention_seconds, 7_776_000);
-
-        let transfer = VaultTransferPolicy::cto_with(222).expect("session ttl within cap");
-        assert_eq!(transfer.max_evidence_window_secs, 900);
-        assert_eq!(transfer.session_ttl_secs, 222);
-        assert_eq!(transfer.store_forward_retention_secs, 604_800);
 
         let backup = VaultBackupPolicy::cto_with(6, 444).expect("snapshots within cap");
         assert_eq!(backup.max_assertion_window_seconds, 300);
@@ -873,37 +878,9 @@ mod tests {
         );
         assert!(VaultBackupPolicy::cto_with(6, BACKUP_PIN_MAX_SECS).is_ok());
 
-        // CTO-TRANSFER-01: ghép cặp 15 phút, phiên relay tối đa
-        // 24 giờ; `session_ttl_secs` gộp cả hai pha nên bị chặn
-        // theo trần an toàn ghép cặp 900 giây (tách relay là phần
-        // sau), 7 ngày và cả 24 giờ đều bị từ chối hiện tại.
-        assert_eq!(
-            VaultTransferPolicy::cto_with(7 * 86_400),
-            Err(VaultTransferError::InvalidPolicy)
-        );
-        assert_eq!(
-            VaultTransferPolicy::cto_with(VAULT_TRANSFER_RELAY_SESSION_MAX_SECS),
-            Err(VaultTransferError::InvalidPolicy)
-        );
-        assert_eq!(
-            VaultTransferPolicy::cto_with(VAULT_TRANSFER_PAIRING_TTL_SECS + 1),
-            Err(VaultTransferError::InvalidPolicy)
-        );
-        assert!(VaultTransferPolicy::cto_with(VAULT_TRANSFER_PAIRING_TTL_SECS).is_ok());
-
-        // CTO-NOTIFY-01: jitter ±20% của backoff, trần backoff
-        // 6 giờ => jitter tuyệt đối tối đa 4_320 giây; vượt bị từ
-        // chối. (Trần tuyệt đối chưa bảo đảm ±20% từng lần thử —
-        // cơ chế jitter theo độ trễ là phần sau.)
-        assert_eq!(
-            NotificationDeliveryPolicy::cto_with(1_000_000),
-            Err(NotificationDeliveryError::InvalidPolicy)
-        );
-        assert_eq!(
-            NotificationDeliveryPolicy::cto_with(NOTIFICATION_MAX_JITTER_SECS + 1),
-            Err(NotificationDeliveryError::InvalidPolicy)
-        );
-        assert!(NotificationDeliveryPolicy::cto_with(NOTIFICATION_MAX_JITTER_SECS).is_ok());
+        // Notification/transfer nay tầng A `cto()`: trần jitter
+        // percent/TTL ghép cặp/relay thực thi ở `validate` của
+        // từng module (test biên ở đó), không còn `cto_with`.
     }
 
     /// Trường `pub` gán lại vượt trần CTO sau khi dựng bị entry
@@ -1013,30 +990,6 @@ mod tests {
             );
         }
 
-        // Jitter: trần tuyệt đối 4_320.
-        assert!(NotificationDeliveryPolicy::cto_with(NOTIFICATION_MAX_JITTER_SECS - 1).is_ok());
-        assert!(NotificationDeliveryPolicy::cto_with(NOTIFICATION_MAX_JITTER_SECS).is_ok());
-        assert_eq!(
-            NotificationDeliveryPolicy::cto_with(NOTIFICATION_MAX_JITTER_SECS + 1),
-            Err(NotificationDeliveryError::InvalidPolicy)
-        );
-        assert_eq!(
-            NotificationDeliveryPolicy::cto_with(i64::MAX),
-            Err(NotificationDeliveryError::InvalidPolicy)
-        );
-
-        // TTL phiên chuyển két: trần ghép cặp 900.
-        assert!(VaultTransferPolicy::cto_with(VAULT_TRANSFER_PAIRING_TTL_SECS - 1).is_ok());
-        assert!(VaultTransferPolicy::cto_with(VAULT_TRANSFER_PAIRING_TTL_SECS).is_ok());
-        assert_eq!(
-            VaultTransferPolicy::cto_with(VAULT_TRANSFER_PAIRING_TTL_SECS + 1),
-            Err(VaultTransferError::InvalidPolicy)
-        );
-        assert_eq!(
-            VaultTransferPolicy::cto_with(i64::MAX),
-            Err(VaultTransferError::InvalidPolicy)
-        );
-
         // Sao lưu: snapshot trần 5 + 1 đang ghi = 6; pin trần 30 ngày.
         assert!(VaultBackupPolicy::cto_with(BACKUP_MAX_CONFIGURED_COPIES, 444).is_ok());
         assert!(VaultBackupPolicy::cto_with(BACKUP_MAX_CONFIGURED_COPIES + 1, 444).is_ok());
@@ -1079,8 +1032,10 @@ mod tests {
         use crate::sensitive_action::{AccountRestriction, DeviceTrustState};
         use crate::vault_backup::{AccountVaultBackup, VaultBackupError, VaultBackupSnapshot};
 
-        // Jitter âm qua constructor, entry point từ chối.
-        let policy = NotificationDeliveryPolicy::cto_with(-1).unwrap();
+        // `jitter_percent` gán lại vượt trần CTO qua trường `pub`,
+        // entry point từ chối.
+        let mut policy = NotificationDeliveryPolicy::cto();
+        policy.jitter_percent = NOTIFICATION_JITTER_PERCENT + 1;
         let account = AccountId::new();
         let assertion = VerifiedNotificationEnqueueAssertion::from_server_verification(
             crate::ids::NotificationDeliveryId::new(),
@@ -1145,10 +1100,15 @@ mod tests {
             directive.max_assertion_window_seconds,
             SYSTEM_EVIDENCE_WINDOW_SECS
         );
-        let transfer = VaultTransferPolicy::cto_with(900).unwrap();
+        let transfer = VaultTransferPolicy::cto();
         assert_eq!(
             transfer.max_evidence_window_secs,
             SYSTEM_EVIDENCE_WINDOW_SECS
+        );
+        assert_eq!(transfer.pairing_ttl_secs, VAULT_TRANSFER_PAIRING_TTL_SECS);
+        assert_eq!(
+            transfer.relay_session_ttl_secs,
+            VAULT_TRANSFER_RELAY_SESSION_MAX_SECS
         );
     }
 

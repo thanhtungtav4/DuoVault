@@ -54,19 +54,16 @@
 //! trước khi nối hàng đợi thật; ngữ nghĩa claim/thử lại ở đây không
 //! chọn driver nào. Số liệu là tham số chính sách tầng gọi truyền
 //! tường minh ([`NotificationDeliveryPolicy`]: số lần thử tối đa,
-//! backoff đầu/trần, jitter tối đa, TTL claim, tuổi giao tối đa,
-//! retention bản ghi terminal), không `Default`; giá trị
-//! attempts/backoff/claim/tuổi giao/retention terminal và jitter đã
-//! chốt ±20% độ trễ từng lần thử (CTO-NOTIFY-01, hằng/constructor ở
-//! [`crate::cto_policy`],
-//! [`NotificationDeliveryPolicy::cto_with`]); `cto_with` chặn trên
-//! `max_jitter_seconds` ở 20% backoff trần (4_320 giây) fail-closed,
-//! nhưng trần tuyệt đối đó chưa bảo đảm ±20% từng lần thử — cơ chế
-//! jitter theo độ trễ là phần sau. `validate` thực thi mọi trần
-//! CTO đã chốt (attempts/backoff/jitter/claim/tuổi giao/retention)
-//! ở enqueue và rehydrate, phủ trường `pub` gán lại sau khi dựng.
-//! Chính sách là ảnh chụp lưu cùng bản ghi lúc enqueue: đổi cấu hình
-//! không đổi lịch thử lại của bản ghi đang bay.
+//! backoff đầu/trần, phần trăm jitter, TTL claim, tuổi giao tối đa,
+//! retention bản ghi terminal), không `Default`; mọi giá trị đã
+//! chốt CTO-NOTIFY-01 (attempts/backoff/claim/tuổi giao/retention
+//! terminal và jitter ±20% backoff từng lần thử, hằng/constructor
+//! tầng A [`NotificationDeliveryPolicy::cto`] ở
+//! [`crate::cto_policy`]). `validate` thực thi mọi trần CTO đã
+//! chốt (attempts/backoff/`jitter_percent`/claim/tuổi giao/
+//! retention) ở enqueue và rehydrate, phủ trường `pub` gán lại sau
+//! khi dựng. Chính sách là ảnh chụp lưu cùng bản ghi lúc enqueue:
+//! đổi cấu hình không đổi lịch thử lại của bản ghi đang bay.
 //!
 //! # Ma trận nguồn/kind/người nhận/ngữ cảnh/đủ điều kiện đóng
 //!
@@ -90,7 +87,8 @@
 //! | EmailChange `NewEmailAddress` | `EmailIdentity` (danh tính mới) | `Account` | còn đủ điều kiện |
 //! | EmailChange `AllTrustedDevices` | `PushDevice` từng thiết bị | `Account` | còn đủ điều kiện |
 //! | EmailChange `SpaceCounterparts…` | `PushDevice`/`EmailIdentity` phía còn lại, khác tài khoản ngữ cảnh | `Account` tài khoản đã đổi | còn đủ điều kiện |
-//! | Device (cả ba kind) | `PushDevice`/`EmailIdentity` | `Account` | còn đủ điều kiện |
+//! | Device (`Enrolled`/`Revoked`/`PrimaryTransferred`) | `PushDevice`/`EmailIdentity` | `Account` | còn đủ điều kiện |
+//! | Device `EnrollmentRateLimitWarning` | `EmailIdentity` của tài khoản, hoặc `PushDevice` đúng máy chính trong kind | `Account` đúng tài khoản | còn đủ điều kiện |
 //! | Cloud/Backup `Owner`/`OwnerSecurityEvent` | `PushDevice`/`EmailIdentity` | `Account` | còn đủ điều kiện |
 //! | VaultTransfer (mọi kind thông báo) | `PushDevice`/`EmailIdentity` | `Account` | còn đủ điều kiện |
 //! | SpaceCloudMigration | `PushDevice`/`EmailIdentity` | `Space` | còn đủ điều kiện |
@@ -203,18 +201,28 @@
 //!   `InvalidatePushToken` nếu push); `PermanentProvider` →
 //!   `DeadLetter` ngay bất kể số lần thử còn lại; lớp còn lại → nếu
 //!   `attempt == max_attempts` thì `DeadLetter`, ngược lại
-//!   `RetryScheduled` với `delay = min(max_backoff_seconds,
+//!   `RetryScheduled` với `backoff = min(max_backoff_seconds,
 //!   initial_backoff_seconds * 2^(attempt-1))` tính checked bão hòa
-//!   tại trần, `next_attempt_at = now + delay + jitter_seconds`
-//!   checked, trong đó `0 <= jitter_seconds <= max_jitter_seconds`
-//!   do tầng gọi sinh ngẫu nhiên trình vào (domain tất định, kiểm
-//!   biên); `RateLimited` có `retry_after_seconds` dương thì độ trễ
-//!   lấy max với giá trị đó (không bị trần backoff cắt, nhưng vẫn bị
-//!   tuổi giao chặn). Nếu `next_attempt_at` vượt tuổi giao thì
-//!   chuyển `Expired` thay vì hẹn thử lại quá tuổi. `jitter_seconds`
-//!   khác 0 ở kết cục không hẹn thử lại là lệch trục, bị từ chối.
-//!   Lớp `ClaimExpiredUnknownOutcome` chỉ domain tự ghi khi claim
-//!   hết hạn bị thu hồi, tầng gọi trình vào bị từ chối.
+//!   tại trần backoff, biên jitter `bound = floor(backoff *
+//!   jitter_percent / 100)` (floor, không ceil), `jitter_seconds`
+//!   có dấu trong `[-bound, bound]` do **tầng gọi sinh ngẫu nhiên
+//!   đều** trên khoảng đó rồi trình vào (domain tất định, chỉ kiểm
+//!   biên; nguồn ngẫu nhiên thuộc tầng gọi, residual ở hợp đồng
+//!   tầng gọi dưới), và `next_attempt_at = now +
+//!   max(retry_after_seconds || 0, backoff + jitter_seconds)`
+//!   checked: `retry_after_seconds` của `RateLimited` là **sàn**
+//!   độ trễ, không bị jitter cộng thêm, không tính phần trăm trên
+//!   nó và không bị trần backoff cắt, còn `backoff + jitter` được
+//!   vượt trần backoff tối đa `jitter_percent`% (không clamp về
+//!   trần). Nếu `next_attempt_at` vượt tuổi giao thì chuyển
+//!   `Expired` thay vì hẹn thử lại quá tuổi. Thứ tự kiểm của
+//!   `record_outcome`: exact-retry precheck → claim hiện hành →
+//!   lớp thất bại trình được → jitter (biên theo backoff của lần
+//!   thử đó); kết cục không hẹn thử lại đòi `jitter_seconds == 0`.
+//!   Lệch jitter là `AssertionMismatch`, không mutate, không tiêu
+//!   hao định danh thao tác. Lớp `ClaimExpiredUnknownOutcome` chỉ
+//!   domain tự ghi khi claim hết hạn bị thu hồi, tầng gọi trình vào
+//!   bị từ chối.
 //! - **Suppress** từ `Pending`/`RetryScheduled`/`Claimed` (claim
 //!   đang bay bị ức chế thì kết cục ghi sau của claim đó bị từ chối
 //!   sai trạng thái; tầng gọi phải ức chế trong giao dịch kiểm điều
@@ -295,13 +303,15 @@
 //! khớp, `Expired`/`Suppressed` không vượt `max_attempts`); mốc
 //! thời gian giảm/trước `occurred_at`/sau `now` hoặc sớm hơn mốc
 //! khả thi của số lần thử đã ghi (chuyển lần thử hoặc thu hồi sau
-//! `claim_ttl` hoặc chờ hết backoff exact của lần trước, claim theo
-//! đúng đường fingerprint đã ghi, dead-letter claim hết hạn sau
+//! `claim_ttl` hoặc chờ hết `backoff - bound` của lần trước —
+//! jitter âm rút ngắn được tới biên đó, claim theo đúng đường
+//! fingerprint đã ghi, dead-letter claim hết hạn sau
 //! `claim_expires_at` lần cuối, tombstone hết hạn chưa lần thử nào
 //! phải quá tuổi giao);
 //! `next_attempt_at`
-//! lệch lịch backoff exact suy từ fingerprint kết cục cuối (độ trễ +
-//! jitter đã áp); claim hết hạn trước khi claim; terminal còn claim
+//! lệch lịch exact suy từ fingerprint kết cục cuối (backoff đã áp,
+//! jitter có dấu, sàn `retry_after`); claim hết hạn trước khi
+//! claim; terminal còn claim
 //! sống; tombstone còn trạng thái giao chi tiết hoặc thao tác cuối
 //! không phải purge; fingerprint thao tác cuối lệch trạng
 //! thái/`generation`; `generation` ngoài khoảng khả thi exact suy
@@ -356,6 +366,17 @@
 //! Retention bản ghi terminal + số phận hàng tombstone ghi vào data
 //! map công bố trước G6 (metadata giao thông báo là dữ liệu cá nhân,
 //! §4.2); xóa hàng tombstone là quyết định vận hành/pháp lý sau.
+//!
+//! Jitter: tầng gọi sinh `jitter_seconds` ngẫu nhiên **đều** trên
+//! `[-bound, bound]` của lần thử đó (bound ở mục vòng đời trên)
+//! bằng nguồn ngẫu nhiên phía server và trình vào `record_outcome`;
+//! domain không tự sinh ngẫu nhiên và không kiểm được tính đều —
+//! nguồn ngẫu nhiên + phân phối đều là residual của tầng gọi,
+//! domain chỉ từ chối giá trị ngoài biên. Cảnh báo tần suất đăng
+//! ký thiết bị (`EnrollmentRateLimitWarning`): tầng gọi enqueue
+//! **email + push máy chính** trong cùng giao dịch với lần đăng ký
+//! phát hiệu ứng cảnh báo; máy chính đã `Revoked` thì chỉ enqueue
+//! email (không push tới máy đã thu hồi, không đổi sang máy phụ).
 //!
 //! # Điểm chờ Smith (đóng fail-closed / tham số hóa)
 //!
@@ -670,22 +691,22 @@ macro_rules! fingerprint_field {
 
 /// Chính sách giao do tầng gọi truyền tường minh và lưu cùng bản ghi
 /// lúc enqueue (ảnh chụp: đổi cấu hình không đổi lịch của bản ghi
-/// đang bay). Giá trị attempts/backoff/claim/tuổi giao/retention
-/// terminal đã chốt ở [`crate::cto_policy`] (CTO-NOTIFY-01,
-/// constructor [`NotificationDeliveryPolicy::cto_with`]); jitter đã
-/// chốt ±20% độ trễ từng lần thử (CTO-NOTIFY-01) và `cto_with` chặn
-/// trên `max_jitter_seconds` ở 4_320 giây (20% backoff trần)
-/// fail-closed — trần tuyệt đối chưa bảo đảm ±20% từng lần thử, cơ
-/// chế jitter theo độ trễ là phần sau; không `Default`. Hợp lệ khi
-/// `max_attempts >= 1`, mọi giây dương trừ `max_jitter_seconds >= 0`,
-/// `max_backoff_seconds >= initial_backoff_seconds`, và mọi trục
-/// không vượt trần CTO tương ứng trong `validate`.
+/// đang bay). Mọi giá trị đã chốt ở [`crate::cto_policy`]
+/// (CTO-NOTIFY-01, constructor tầng A
+/// [`NotificationDeliveryPolicy::cto`]): jitter là
+/// `jitter_percent` phần trăm của backoff từng lần thử, biên
+/// `floor(backoff * jitter_percent / 100)` giây, tầng gọi sinh
+/// ngẫu nhiên đều trong `[-bound, bound]`; không `Default`. Hợp lệ
+/// khi `max_attempts >= 1`, mọi giây dương, `jitter_percent` không
+/// vượt trần CTO, `max_backoff_seconds >=
+/// initial_backoff_seconds`, và mọi trục không vượt trần CTO tương
+/// ứng trong `validate`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NotificationDeliveryPolicy {
     pub max_attempts: u32,
     pub initial_backoff_seconds: i64,
     pub max_backoff_seconds: i64,
-    pub max_jitter_seconds: i64,
+    pub jitter_percent: u32,
     pub claim_ttl_seconds: i64,
     pub max_delivery_age_seconds: i64,
     pub terminal_retention_seconds: i64,
@@ -699,8 +720,7 @@ impl NotificationDeliveryPolicy {
             || self.initial_backoff_seconds > crate::cto_policy::NOTIFICATION_INITIAL_BACKOFF_SECS
             || self.max_backoff_seconds < self.initial_backoff_seconds
             || self.max_backoff_seconds > crate::cto_policy::NOTIFICATION_MAX_BACKOFF_SECS
-            || self.max_jitter_seconds < 0
-            || self.max_jitter_seconds > crate::cto_policy::NOTIFICATION_MAX_JITTER_SECS
+            || self.jitter_percent > crate::cto_policy::NOTIFICATION_JITTER_PERCENT
             || self.claim_ttl_seconds <= 0
             || self.claim_ttl_seconds > crate::cto_policy::NOTIFICATION_CLAIM_TTL_SECS
             || self.max_delivery_age_seconds <= 0
@@ -762,8 +782,9 @@ pub enum EmailChangeNotificationDeliveryKind {
     SpaceCounterpartsEmailDisplayChanged { to: EmailIdentityId },
 }
 
-/// Ba hiệu ứng thông báo sổ thiết bị; `device_id`/cặp máy là chủ thể
-/// sự kiện, **không phải người nhận**.
+/// Bốn hiệu ứng thông báo sổ thiết bị; `device_id`/cặp máy là chủ
+/// thể sự kiện, **không phải người nhận** (trừ ràng buộc người nhận
+/// của cảnh báo tần suất đăng ký ở biến thể đó).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeviceNotificationKind {
     Enrolled {
@@ -775,6 +796,18 @@ pub enum DeviceNotificationKind {
     PrimaryTransferred {
         from_device_id: DeviceId,
         to_device_id: DeviceId,
+    },
+    /// Cảnh báo gần trần tần suất đăng ký thiết bị (đăng ký thành
+    /// công làm số đếm cửa sổ bằng đúng ngưỡng cảnh báo CTO):
+    /// `device_id` là thiết bị vừa đăng ký, `primary_device_id` là
+    /// con trỏ máy chính lúc đăng ký, hai máy khác nhau. Người
+    /// nhận đóng theo ma trận: email của đúng tài khoản ngữ cảnh,
+    /// hoặc push đúng `primary_device_id` (push máy phụ bị từ
+    /// chối); tầng gọi enqueue email + push máy chính cùng giao
+    /// dịch, máy chính đã thu hồi thì chỉ email.
+    EnrollmentRateLimitWarning {
+        device_id: DeviceId,
+        primary_device_id: DeviceId,
     },
 }
 
@@ -1242,8 +1275,8 @@ pub enum NotificationDeliveryOutcome {
 
 /// Fingerprint thao tác cuối đã ghi, mọi trục trình bày +
 /// `resulting_generation`, cho idempotency thử lại ngay sau nó;
-/// kết cục thất bại mang độ trễ/jitter đã áp để rehydrate kiểm lịch
-/// exact. Tầng gọi vẫn khử trùng lặp vĩnh viễn theo khóa enqueue +
+/// kết cục thất bại mang backoff/jitter đã áp để rehydrate kiểm
+/// lịch exact. Tầng gọi vẫn khử trùng lặp vĩnh viễn theo khóa enqueue +
 /// định danh thao tác (A-B-A).
 #[derive(PartialEq, Eq)]
 pub enum NotificationOperationFingerprint {
@@ -1269,9 +1302,10 @@ pub enum NotificationOperationFingerprint {
         jitter_seconds: i64,
         now: UnixSeconds,
         attempt: u32,
-        /// Độ trễ backoff/retry-after đã áp trước jitter; chỉ có ở
-        /// kết cục hẹn thử lại hoặc hết tuổi giao vì lịch vượt tuổi.
-        applied_delay_seconds: Option<i64>,
+        /// Backoff đã áp của lần thử đó (trước jitter có dấu và
+        /// sàn `retry_after`); chỉ có ở kết cục hẹn thử lại hoặc
+        /// hết tuổi giao vì lịch vượt tuổi.
+        applied_backoff_seconds: Option<i64>,
         /// Mốc hẹn thử lại đã tính (kể cả khi vượt tuổi giao thành
         /// `Expired`); `None` khi không hẹn hoặc cộng tràn i64.
         next_attempt_at: Option<UnixSeconds>,
@@ -1343,7 +1377,7 @@ impl NotificationOperationFingerprint {
                 jitter_seconds,
                 now,
                 attempt,
-                applied_delay_seconds,
+                applied_backoff_seconds,
                 next_attempt_at,
                 resulting_generation,
             } => Self::RecordOutcome {
@@ -1353,7 +1387,7 @@ impl NotificationOperationFingerprint {
                 jitter_seconds,
                 now,
                 attempt,
-                applied_delay_seconds,
+                applied_backoff_seconds,
                 next_attempt_at,
                 resulting_generation,
             },
@@ -1597,15 +1631,36 @@ fn validate_matrix(
             }
         },
         (NotificationSource::DeviceRegistry(_), NotificationKind::Device(sub)) => {
-            let pair_distinct = match sub {
+            // Cảnh báo tần suất đăng ký: hai máy chủ thể khác nhau,
+            // ngữ cảnh đúng tài khoản người nhận, và người nhận là
+            // email của tài khoản đó hoặc push đúng máy chính
+            // trong kind — push máy phụ (kể cả thiết bị vừa đăng
+            // ký) là lệch ma trận.
+            let device_ok = match sub {
                 DeviceNotificationKind::PrimaryTransferred {
                     from_device_id,
                     to_device_id,
-                } => from_device_id != to_device_id,
+                } => from_device_id != to_device_id && account_recipient_ok,
                 DeviceNotificationKind::Enrolled { .. }
-                | DeviceNotificationKind::Revoked { .. } => true,
+                | DeviceNotificationKind::Revoked { .. } => account_recipient_ok,
+                DeviceNotificationKind::EnrollmentRateLimitWarning {
+                    device_id,
+                    primary_device_id,
+                } => {
+                    device_id != primary_device_id
+                        && account_recipient_ok
+                        && match recipient {
+                            NotificationRecipient::EmailIdentity { .. } => true,
+                            NotificationRecipient::PushDevice {
+                                device_id: recipient_device,
+                                ..
+                            } => recipient_device == *primary_device_id,
+                            NotificationRecipient::FormerOwnerEmail { .. }
+                            | NotificationRecipient::RetainedClosureContact { .. } => false,
+                        }
+                }
             };
-            if pair_distinct && account_recipient_ok {
+            if device_ok {
                 Ok(RecipientStillEligible)
             } else {
                 Err(mismatch)
@@ -1743,13 +1798,11 @@ fn presented_failure_valid(failure: NotificationFailureClass) -> bool {
     }
 }
 
-/// Độ trễ thử lại exact: backoff hàm mũ bão hòa tại trần, rồi max
-/// với `retry_after_seconds` của `RateLimited` (không bị trần cắt).
-fn retry_delay_seconds(
-    policy: NotificationDeliveryPolicy,
-    attempt: u32,
-    failure: NotificationFailureClass,
-) -> i64 {
+/// Backoff exact của lần thử `attempt`: hàm mũ bão hòa tại trần
+/// backoff, tách khỏi sàn `retry_after` (sàn không vào backoff,
+/// không tính jitter trên sàn). Không clamp phần vượt trần do
+/// jitter dương ở đây: trần chỉ chặn chính backoff.
+fn backoff_delay_seconds(policy: NotificationDeliveryPolicy, attempt: u32) -> i64 {
     let mut delay = policy.initial_backoff_seconds;
     // Nhân đôi số dương bão hòa trong tối đa 63 bước; attempt lớn
     // hơn vẫn dừng ở trần.
@@ -1759,14 +1812,57 @@ fn retry_delay_seconds(
         }
         delay = delay.saturating_mul(2);
     }
-    let mut delay = delay.min(policy.max_backoff_seconds);
-    if let NotificationFailureClass::RateLimited {
-        retry_after_seconds: Some(retry_after),
-    } = failure
-    {
-        delay = delay.max(retry_after);
+    delay.min(policy.max_backoff_seconds)
+}
+
+/// Biên jitter của một lần thử: `floor(backoff * jitter_percent /
+/// 100)` giây, tính i128 tràn-safe (chính sách đã qua `validate`
+/// nên phần trăm không vượt trần CTO và backoff dương bị trần
+/// backoff chặn; i128 giữ đúng floor kể cả giá trị cực trị).
+/// `jitter_seconds` hợp lệ đúng khi nằm trong `[-bound, bound]`.
+fn jitter_bound_seconds(policy: NotificationDeliveryPolicy, backoff_seconds: i64) -> i64 {
+    let bound = i128::from(backoff_seconds) * i128::from(policy.jitter_percent) / 100;
+    i64::try_from(bound).unwrap_or(if bound < 0 { i64::MIN } else { i64::MAX })
+}
+
+/// Độ trễ hẹn lại ngắn nhất khả thi của lần thử `attempt` khi
+/// jitter âm chạm biên: `backoff - bound` (sàn `retry_after` chỉ
+/// kéo dài thêm). Dùng cho feasibility khi dựng lại.
+fn min_retry_delay_seconds(policy: NotificationDeliveryPolicy, attempt: u32) -> i64 {
+    let backoff = backoff_delay_seconds(policy, attempt);
+    backoff - jitter_bound_seconds(policy, backoff)
+}
+
+/// Sàn độ trễ `retry_after_seconds` của `RateLimited`, tách khỏi
+/// backoff: jitter không cộng lên sàn, phần trăm không tính trên
+/// sàn.
+const fn retry_after_seconds(failure: NotificationFailureClass) -> Option<i64> {
+    match failure {
+        NotificationFailureClass::RateLimited {
+            retry_after_seconds,
+        } => retry_after_seconds,
+        NotificationFailureClass::TransientProvider
+        | NotificationFailureClass::PermanentProvider
+        | NotificationFailureClass::RecipientUnreachable
+        | NotificationFailureClass::UnknownOutcome
+        | NotificationFailureClass::ClaimExpiredUnknownOutcome => None,
     }
-    delay
+}
+
+/// Mốc hẹn thử lại exact dùng chung `record_outcome` + rehydrate:
+/// `now + max(retry_after || 0, backoff + jitter)` checked. `None`
+/// khi cộng tràn i64 — ngữ nghĩa tràn cũ giữ nguyên ở chỗ gọi
+/// (tuổi giao hữu hạn thì `Expired`, tuổi giao cũng tràn thì lỗi
+/// `Overflow`/bản ghi bất khả thi).
+fn retry_next_attempt_at(
+    now: UnixSeconds,
+    backoff_seconds: i64,
+    jitter_seconds: i64,
+    retry_after: Option<i64>,
+) -> Option<UnixSeconds> {
+    let jittered = backoff_seconds.checked_add(jitter_seconds)?;
+    let delay = jittered.max(retry_after.unwrap_or(0));
+    add_seconds(now, delay)
 }
 
 fn add_seconds(at: UnixSeconds, seconds: i64) -> Option<UnixSeconds> {
@@ -2239,12 +2335,10 @@ impl NotificationDelivery {
             }
             _ => return Err(NotificationDeliveryError::InvalidState),
         };
-        // Trục trình bày: lớp thất bại trình được, jitter trong
-        // biên chính sách và chỉ khác 0 khi hẹn thử lại/hết tuổi vì
-        // lịch vượt tuổi.
-        if jitter_seconds < 0 || jitter_seconds > self.policy.max_jitter_seconds {
-            return Err(NotificationDeliveryError::AssertionMismatch);
-        }
+        // Thứ tự cố định sau exact-retry precheck + claim hiện
+        // hành: lớp thất bại trình được trước, jitter sau. Lệch
+        // bất kỳ trục nào là `AssertionMismatch`, không mutate,
+        // không tiêu hao định danh thao tác.
         let failure = match outcome {
             NotificationAttemptOutcome::Delivered => None,
             NotificationAttemptOutcome::Failed(failure) => {
@@ -2262,11 +2356,21 @@ impl NotificationDelivery {
                     | NotificationFailureClass::UnknownOutcome
             )
         ) && attempt < self.policy.max_attempts;
-        if jitter_seconds != 0 && !schedules_retry {
+        // Jitter có dấu trong `[-bound, bound]` của backoff lần
+        // thử này khi hẹn thử lại/hết tuổi vì lịch vượt tuổi; kết
+        // cục không hẹn lại đòi jitter đúng 0.
+        let jitter_ok = if schedules_retry {
+            let bound =
+                jitter_bound_seconds(self.policy, backoff_delay_seconds(self.policy, attempt));
+            (-bound..=bound).contains(&jitter_seconds)
+        } else {
+            jitter_seconds == 0
+        };
+        if !jitter_ok {
             return Err(NotificationDeliveryError::AssertionMismatch);
         }
         let generation = self.next_generation()?;
-        let mut applied_delay_seconds = None;
+        let mut applied_backoff_seconds = None;
         let mut next_attempt_at = None;
         let (state, effects) = match failure {
             None => (
@@ -2314,9 +2418,14 @@ impl NotificationDelivery {
                 )
             }
             Some(failure) => {
-                let delay = retry_delay_seconds(self.policy, attempt, failure);
-                applied_delay_seconds = Some(delay);
-                let next = add_seconds(now, delay).and_then(|at| add_seconds(at, jitter_seconds));
+                let backoff = backoff_delay_seconds(self.policy, attempt);
+                applied_backoff_seconds = Some(backoff);
+                let next = retry_next_attempt_at(
+                    now,
+                    backoff,
+                    jitter_seconds,
+                    retry_after_seconds(failure),
+                );
                 next_attempt_at = next;
                 match next {
                     Some(next) if !self.past_age_deadline(next) => (
@@ -2361,7 +2470,7 @@ impl NotificationDelivery {
                 jitter_seconds,
                 now,
                 attempt,
-                applied_delay_seconds,
+                applied_backoff_seconds,
                 next_attempt_at,
                 resulting_generation: generation,
             },
@@ -2726,10 +2835,11 @@ fn dead_letter_failure_feasible(
 /// Mốc claim sớm nhất khả thi của lần thử `attempt`: claim lần 1
 /// không trước mốc tạo; chuyển sang lần thử kế tiếp hoặc thu hồi
 /// claim hết hạn (cách ít nhất `claim_ttl + 1` giây) hoặc hẹn thử
-/// lại (cách ít nhất backoff exact của lần trước, jitter không âm),
-/// mỗi bước lấy đường nhanh hơn. Backoff bão hòa tại trần sau tối
-/// đa 63 lần nhân đôi nên vòng lặp bị chặn kể cả `attempt` cực lớn.
-/// Tính i128 để chính sách cực lớn không tràn.
+/// lại (cách ít nhất `backoff - bound` của lần trước, jitter âm
+/// rút ngắn tới biên đó), mỗi bước lấy đường nhanh hơn. Backoff
+/// bão hòa tại trần sau tối đa 63 lần nhân đôi nên vòng lặp bị
+/// chặn kể cả `attempt` cực lớn. Tính i128 để chính sách cực lớn
+/// không tràn.
 fn earliest_attempt_event_at(
     policy: NotificationDeliveryPolicy,
     created_at: UnixSeconds,
@@ -2739,17 +2849,19 @@ fn earliest_attempt_event_at(
     let mut remaining = u64::from(attempt.saturating_sub(1));
     let reclaim_step = i128::from(policy.claim_ttl_seconds) + 1;
     let cap = i128::from(policy.max_backoff_seconds);
-    let mut delay = i128::from(policy.initial_backoff_seconds);
+    let mut backoff = i128::from(policy.initial_backoff_seconds);
     while remaining > 0 {
-        let step = reclaim_step.min(delay);
-        if delay >= cap {
+        // Hẹn lại nhanh nhất khi jitter âm chạm biên floor.
+        let min_delay = backoff - backoff * i128::from(policy.jitter_percent) / 100;
+        let step = reclaim_step.min(min_delay);
+        if backoff >= cap {
             // Backoff đã bão hòa: mọi bước còn lại cùng độ dài.
             at += i128::from(remaining) * step;
             break;
         }
         at += step;
         remaining -= 1;
-        delay = cap.min(delay * 2);
+        backoff = cap.min(backoff * 2);
     }
     at
 }
@@ -3032,7 +3144,7 @@ impl NotificationDelivery {
                 // mốc claim phải khả thi theo đúng đường đó, không
                 // chỉ theo đường nhanh nhất: thu hồi phải sau
                 // `claim_expires_at` của lần trước, sau retry phải
-                // chờ hết backoff exact của lần trước. Quan sát đủ
+                // chờ hết `backoff - bound` của lần trước. Quan sát đủ
                 // điều kiện không trước sự kiện cuối của lần trước.
                 let previous_earliest = if attempt >= 2 {
                     earliest_attempt_event_at(policy, record.created_at, attempt - 1)
@@ -3042,12 +3154,7 @@ impl NotificationDelivery {
                 let claimed_earliest = match reclaimed_attempt {
                     Some(_) => previous_earliest + i128::from(policy.claim_ttl_seconds) + 1,
                     None if attempt >= 2 => {
-                        previous_earliest
-                            + i128::from(retry_delay_seconds(
-                                policy,
-                                attempt - 1,
-                                NotificationFailureClass::TransientProvider,
-                            ))
+                        previous_earliest + i128::from(min_retry_delay_seconds(policy, attempt - 1))
                     }
                     None => i128::from(record.created_at.get()),
                 };
@@ -3108,7 +3215,7 @@ impl NotificationDelivery {
                     jitter_seconds,
                     now: recorded_now,
                     attempt,
-                    applied_delay_seconds,
+                    applied_backoff_seconds,
                     next_attempt_at,
                     ..
                 },
@@ -3127,11 +3234,11 @@ impl NotificationDelivery {
                 let attempt = *attempt;
                 let recorded_now = *recorded_now;
                 // Kết cục không hẹn thử lại: trạng thái exact tại
-                // mốc ghi, jitter/độ trễ/mốc hẹn đều vắng.
+                // mốc ghi, jitter/backoff đã áp/mốc hẹn đều vắng.
                 let exact_no_retry = |expected: NotificationDeliveryState| {
                     state == expected
                         && *jitter_seconds == 0
-                        && applied_delay_seconds.is_none()
+                        && applied_backoff_seconds.is_none()
                         && next_attempt_at.is_none()
                 };
                 match outcome {
@@ -3179,14 +3286,22 @@ impl NotificationDelivery {
                                         return Err(invalid);
                                     }
                                 } else {
-                                    // Lịch backoff exact từ độ trễ +
-                                    // jitter đã áp.
-                                    let delay = retry_delay_seconds(policy, attempt, failure);
-                                    let next = add_seconds(recorded_now, delay)
-                                        .and_then(|at| add_seconds(at, *jitter_seconds));
-                                    if *jitter_seconds < 0
-                                        || *jitter_seconds > policy.max_jitter_seconds
-                                        || *applied_delay_seconds != Some(delay)
+                                    // Lịch exact từ backoff đã áp +
+                                    // jitter có dấu + sàn
+                                    // `retry_after`: sửa bất kỳ trục
+                                    // nào (jitter ngoài biên, backoff
+                                    // đã áp lệch, mốc hẹn lệch) đều
+                                    // bất khả thi.
+                                    let backoff = backoff_delay_seconds(policy, attempt);
+                                    let bound = jitter_bound_seconds(policy, backoff);
+                                    let next = retry_next_attempt_at(
+                                        recorded_now,
+                                        backoff,
+                                        *jitter_seconds,
+                                        retry_after_seconds(failure),
+                                    );
+                                    if !(-bound..=bound).contains(jitter_seconds)
+                                        || *applied_backoff_seconds != Some(backoff)
                                         || *next_attempt_at != next
                                     {
                                         return Err(invalid);
@@ -3282,11 +3397,7 @@ impl NotificationDelivery {
                         earliest_attempt_event_at(policy, record.created_at, attempts_done);
                     let retry_path = deadline.is_some_and(|limit| {
                         attempt_earliest
-                            + i128::from(retry_delay_seconds(
-                                policy,
-                                attempts_done,
-                                NotificationFailureClass::TransientProvider,
-                            ))
+                            + i128::from(min_retry_delay_seconds(policy, attempts_done))
                             <= i128::from(limit.get())
                     });
                     let claimed_path = i128::from(expired_at.get())
@@ -3478,7 +3589,7 @@ mod tests {
             max_attempts: 3,
             initial_backoff_seconds: 10,
             max_backoff_seconds: 25,
-            max_jitter_seconds: 5,
+            jitter_percent: 20,
             claim_ttl_seconds: 60,
             max_delivery_age_seconds: 1_000,
             terminal_retention_seconds: 500,
@@ -3948,7 +4059,7 @@ mod tests {
             max_attempts: 8,
             initial_backoff_seconds: 60,
             max_backoff_seconds: 21_600,
-            max_jitter_seconds: 4_320,
+            jitter_percent: 20,
             claim_ttl_seconds: 60,
             max_delivery_age_seconds: 259_200,
             terminal_retention_seconds: 7_776_000,
@@ -3968,7 +4079,7 @@ mod tests {
                 ..at_caps
             },
             NotificationDeliveryPolicy {
-                max_jitter_seconds: 4_319,
+                jitter_percent: 19,
                 ..at_caps
             },
             NotificationDeliveryPolicy {
@@ -4004,7 +4115,7 @@ mod tests {
                 ..at_caps
             },
             NotificationDeliveryPolicy {
-                max_jitter_seconds: 4_321,
+                jitter_percent: 21,
                 ..at_caps
             },
             NotificationDeliveryPolicy {
@@ -4061,7 +4172,7 @@ mod tests {
             max_attempts: 8,
             initial_backoff_seconds: 60,
             max_backoff_seconds: 21_600,
-            max_jitter_seconds: 4_320,
+            jitter_percent: 20,
             claim_ttl_seconds: 60,
             max_delivery_age_seconds: 259_200,
             terminal_retention_seconds: 7_776_000,
@@ -4084,7 +4195,7 @@ mod tests {
                 ..at_caps
             },
             NotificationDeliveryPolicy {
-                max_jitter_seconds: 4_321,
+                jitter_percent: 21,
                 ..at_caps
             },
             NotificationDeliveryPolicy {
@@ -4420,7 +4531,7 @@ mod tests {
                 ..policy()
             },
             NotificationDeliveryPolicy {
-                max_jitter_seconds: -1,
+                jitter_percent: 21,
                 ..policy()
             },
             NotificationDeliveryPolicy {
@@ -4451,7 +4562,7 @@ mod tests {
                 NotificationDeliveryError::InvalidPolicy
             );
         }
-        // Jitter 0 hợp lệ; biên tuổi giao enqueue đúng hạn được,
+        // `jitter_percent` 0 hợp lệ; biên tuổi giao enqueue đúng hạn được,
         // quá một giây bị chối; occurred_at tương lai bị chối.
         let zero_jitter = VerifiedNotificationEnqueueAssertion::from_server_verification(
             delivery_id(101),
@@ -4461,7 +4572,7 @@ mod tests {
             NotificationContext::Space(space(3)),
             ts(OCC),
             NotificationDeliveryPolicy {
-                max_jitter_seconds: 0,
+                jitter_percent: 0,
                 ..policy()
             },
         );
@@ -4789,7 +4900,8 @@ mod tests {
             applied_effects(
                 claim_still(&mut delivery, 200 + index as u128, 300 + index as u128, now).unwrap(),
             );
-            let jitter = if attempt == 1 { 5 } else { 0 };
+            // Backoff lần 1 là 10, bound floor(10*20/100) = 2.
+            let jitter = if attempt == 1 { 2 } else { 0 };
             let effects = applied_effects(
                 fail(
                     &mut delivery,
@@ -4850,11 +4962,12 @@ mod tests {
             }
         }
 
-        // Jitter vượt trần / âm bị chối không mutate; jitter khác 0
-        // ở kết cục không hẹn thử lại bị chối.
+        // Jitter ngoài [-bound, bound] (bound lần 1 là 2) bị chối
+        // không mutate; jitter khác 0 ở kết cục không hẹn thử lại
+        // bị chối.
         let mut jitter_case = default_delivery();
         applied_effects(claim_still(&mut jitter_case, 200, 300, OCC).unwrap());
-        for bad_jitter in [-1, 6] {
+        for bad_jitter in [-3, 3] {
             assert_eq!(
                 fail(
                     &mut jitter_case,
@@ -5016,6 +5129,1094 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn jitter_signed_floor_bounds_retry_after_floor_and_exact_retry_sign() {
+        // Helper biên floor: backoff 60/61 bound 12 (không ceil),
+        // backoff trần 21_600 bound 4_320.
+        let cto = NotificationDeliveryPolicy::cto();
+        assert_eq!(jitter_bound_seconds(cto, 60), 12);
+        assert_eq!(jitter_bound_seconds(cto, 61), 12);
+        assert_eq!(jitter_bound_seconds(cto, 21_600), 4_320);
+        assert_eq!(min_retry_delay_seconds(cto, 1), 48);
+
+        // Backoff 60: -13/+13 bị chối không mutate/không tiêu hao
+        // định danh, -12 được và hẹn created+48.
+        let mut negative = delivery_with_policy(cto);
+        applied_effects(claim_still(&mut negative, 200, 300, OCC).unwrap());
+        for bad_jitter in [-13, 13] {
+            assert_eq!(
+                fail(
+                    &mut negative,
+                    201,
+                    300,
+                    NotificationFailureClass::TransientProvider,
+                    bad_jitter,
+                    OCC,
+                )
+                .unwrap_err(),
+                NotificationDeliveryError::AssertionMismatch
+            );
+        }
+        assert_eq!(negative.generation(), 2);
+        let effects = applied_effects(
+            fail(
+                &mut negative,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                -12,
+                OCC,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            effects,
+            vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                attempt: 1,
+                next_attempt_at: ts(OCC + 48),
+            }]
+        );
+        // Exact-retry gồm dấu: cùng jitter âm AlreadyApplied, đổi
+        // dấu cùng định danh là xung đột.
+        assert_eq!(
+            fail(
+                &mut negative,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                -12,
+                OCC,
+            )
+            .unwrap(),
+            NotificationDeliveryOutcome::AlreadyApplied
+        );
+        assert_eq!(
+            fail(
+                &mut negative,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                12,
+                OCC,
+            )
+            .unwrap_err(),
+            NotificationDeliveryError::OperationConflict
+        );
+        // Claim lần 2 tại created+48 khả thi và dựng lại được; sửa
+        // mốc claim xuống created+47 là bất khả thi.
+        applied_effects(claim_still(&mut negative, 202, 301, OCC + 48).unwrap());
+        let _ = rehydrate_ok(&negative, OCC + 48);
+        let mut early_record = negative.to_record();
+        if let NotificationDeliveryState::Claimed {
+            claimed_at,
+            claim_expires_at,
+            ..
+        } = &mut early_record.state
+        {
+            *claimed_at = ts(OCC + 47);
+            *claim_expires_at = ts(OCC + 47 + 60);
+        }
+        if let Some(NotificationOperationFingerprint::Claim {
+            observed_at,
+            now,
+            claim_expires_at,
+            ..
+        }) = &mut early_record.last_operation
+        {
+            *observed_at = ts(OCC + 47);
+            *now = ts(OCC + 47);
+            *claim_expires_at = Some(ts(OCC + 47 + 60));
+        }
+        assert_eq!(
+            NotificationDelivery::rehydrate(early_record, binding_of(&negative), ts(OCC + 48),)
+                .unwrap_err(),
+            NotificationDeliveryError::InvalidRecord
+        );
+
+        // +12 hẹn created+72; backoff+jitter vượt trần backoff
+        // không bị clamp (trần 50, hẹn +60).
+        let mut positive = delivery_with_policy(cto);
+        applied_effects(claim_still(&mut positive, 200, 300, OCC).unwrap());
+        let effects = applied_effects(
+            fail(
+                &mut positive,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                12,
+                OCC,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            effects,
+            vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                attempt: 1,
+                next_attempt_at: ts(OCC + 72),
+            }]
+        );
+        let mut over_cap = delivery_with_policy(NotificationDeliveryPolicy {
+            initial_backoff_seconds: 50,
+            max_backoff_seconds: 50,
+            ..cto
+        });
+        applied_effects(claim_still(&mut over_cap, 200, 300, OCC).unwrap());
+        let effects = applied_effects(
+            fail(
+                &mut over_cap,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                10,
+                OCC,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            effects,
+            vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                attempt: 1,
+                next_attempt_at: ts(OCC + 60),
+            }]
+        );
+
+        // Backoff 61 (trần 61 ở lần 2) bound vẫn 12: ±13 chối,
+        // +12 được.
+        let mut sixty_one = delivery_with_policy(NotificationDeliveryPolicy {
+            max_backoff_seconds: 61,
+            ..cto
+        });
+        applied_effects(claim_still(&mut sixty_one, 200, 300, OCC).unwrap());
+        applied_effects(
+            fail(
+                &mut sixty_one,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                0,
+                OCC,
+            )
+            .unwrap(),
+        );
+        applied_effects(claim_still(&mut sixty_one, 202, 301, OCC + 60).unwrap());
+        for bad_jitter in [-13, 13] {
+            assert_eq!(
+                fail(
+                    &mut sixty_one,
+                    203,
+                    301,
+                    NotificationFailureClass::TransientProvider,
+                    bad_jitter,
+                    OCC + 60,
+                )
+                .unwrap_err(),
+                NotificationDeliveryError::AssertionMismatch
+            );
+        }
+        let effects = applied_effects(
+            fail(
+                &mut sixty_one,
+                203,
+                301,
+                NotificationFailureClass::TransientProvider,
+                12,
+                OCC + 60,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            effects,
+            vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                attempt: 2,
+                next_attempt_at: ts(OCC + 60 + 73),
+            }]
+        );
+
+        // Retry-after là sàn: sàn trên thắng nguyên giá trị (jitter
+        // không cộng lên sàn), sàn giữa khoảng bị backoff+jitter
+        // thắng, jitter âm không kéo mốc xuống dưới sàn.
+        for (retry_after, jitter, expected_next) in [
+            (100_i64, 12_i64, OCC + 100),
+            (65, 12, OCC + 72),
+            (65, -12, OCC + 65),
+        ] {
+            let mut limited = delivery_with_policy(cto);
+            applied_effects(claim_still(&mut limited, 200, 300, OCC).unwrap());
+            let effects = applied_effects(
+                fail(
+                    &mut limited,
+                    201,
+                    300,
+                    NotificationFailureClass::RateLimited {
+                        retry_after_seconds: Some(retry_after),
+                    },
+                    jitter,
+                    OCC,
+                )
+                .unwrap(),
+            );
+            assert_eq!(
+                effects,
+                vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                    attempt: 1,
+                    next_attempt_at: ts(expected_next),
+                }],
+                "retry_after {retry_after} jitter {jitter}"
+            );
+        }
+
+        // Percent 21 struct-literal và gán lại trường `pub` đều bị
+        // chối; percent 0 thì jitter khác 0 bị chối.
+        for bad_policy in [
+            NotificationDeliveryPolicy {
+                jitter_percent: 21,
+                ..cto
+            },
+            {
+                let mut assigned = cto;
+                assigned.jitter_percent = 21;
+                assigned
+            },
+        ] {
+            let assertion = VerifiedNotificationEnqueueAssertion::from_server_verification(
+                delivery_id(101),
+                lifecycle_source(),
+                lifecycle_kind(),
+                push_recipient(),
+                NotificationContext::Space(space(3)),
+                ts(OCC),
+                bad_policy,
+            );
+            assert_eq!(
+                NotificationDelivery::create(assertion, ts(OCC)).unwrap_err(),
+                NotificationDeliveryError::InvalidPolicy
+            );
+        }
+        let mut zero_percent = delivery_with_policy(NotificationDeliveryPolicy {
+            jitter_percent: 0,
+            ..cto
+        });
+        applied_effects(claim_still(&mut zero_percent, 200, 300, OCC).unwrap());
+        assert_eq!(
+            fail(
+                &mut zero_percent,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                -1,
+                OCC,
+            )
+            .unwrap_err(),
+            NotificationDeliveryError::AssertionMismatch
+        );
+        applied_effects(
+            fail(
+                &mut zero_percent,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                0,
+                OCC,
+            )
+            .unwrap(),
+        );
+
+        // Jitter khác 0 ở kết cục không hẹn lại (không tới được,
+        // lần thử cuối) bị chối.
+        let mut unreachable = delivery_with_policy(cto);
+        applied_effects(claim_still(&mut unreachable, 200, 300, OCC).unwrap());
+        assert_eq!(
+            fail(
+                &mut unreachable,
+                201,
+                300,
+                NotificationFailureClass::RecipientUnreachable,
+                -1,
+                OCC,
+            )
+            .unwrap_err(),
+            NotificationDeliveryError::AssertionMismatch
+        );
+        let mut last_attempt = delivery_with_policy(NotificationDeliveryPolicy {
+            max_attempts: 1,
+            ..cto
+        });
+        applied_effects(claim_still(&mut last_attempt, 200, 300, OCC).unwrap());
+        assert_eq!(
+            fail(
+                &mut last_attempt,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                -12,
+                OCC,
+            )
+            .unwrap_err(),
+            NotificationDeliveryError::AssertionMismatch
+        );
+
+        // Rehydrate sửa jitter/next/applied đều InvalidRecord;
+        // percent sửa vượt trần InvalidPolicy kể cả binding khớp.
+        let mut scheduled = delivery_with_policy(cto);
+        applied_effects(claim_still(&mut scheduled, 200, 300, OCC).unwrap());
+        applied_effects(
+            fail(
+                &mut scheduled,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                -12,
+                OCC,
+            )
+            .unwrap(),
+        );
+        let _ = rehydrate_ok(&scheduled, OCC);
+        for mutate in [
+            (|record: &mut NotificationDeliveryRecord| {
+                if let Some(NotificationOperationFingerprint::RecordOutcome {
+                    jitter_seconds,
+                    ..
+                }) = &mut record.last_operation
+                {
+                    *jitter_seconds = -11;
+                }
+            }) as fn(&mut NotificationDeliveryRecord),
+            |record: &mut NotificationDeliveryRecord| {
+                if let Some(NotificationOperationFingerprint::RecordOutcome {
+                    jitter_seconds,
+                    ..
+                }) = &mut record.last_operation
+                {
+                    *jitter_seconds = 13;
+                }
+            },
+            |record: &mut NotificationDeliveryRecord| {
+                if let Some(NotificationOperationFingerprint::RecordOutcome {
+                    next_attempt_at,
+                    ..
+                }) = &mut record.last_operation
+                {
+                    *next_attempt_at = Some(ts(OCC + 49));
+                }
+            },
+            |record: &mut NotificationDeliveryRecord| {
+                if let Some(NotificationOperationFingerprint::RecordOutcome {
+                    applied_backoff_seconds,
+                    ..
+                }) = &mut record.last_operation
+                {
+                    *applied_backoff_seconds = Some(61);
+                }
+            },
+            |record: &mut NotificationDeliveryRecord| {
+                if let Some(NotificationOperationFingerprint::RecordOutcome {
+                    applied_backoff_seconds,
+                    ..
+                }) = &mut record.last_operation
+                {
+                    *applied_backoff_seconds = None;
+                }
+            },
+        ] {
+            let mut record = scheduled.to_record();
+            mutate(&mut record);
+            assert_eq!(
+                NotificationDelivery::rehydrate(record, binding_of(&scheduled), ts(OCC))
+                    .unwrap_err(),
+                NotificationDeliveryError::InvalidRecord
+            );
+        }
+        let mut bad_percent_record = scheduled.to_record();
+        bad_percent_record.policy.jitter_percent = 21;
+        let mut bad_percent_binding = binding_of(&scheduled);
+        bad_percent_binding.policy.jitter_percent = 21;
+        assert_eq!(
+            NotificationDelivery::rehydrate(bad_percent_record, bad_percent_binding, ts(OCC),)
+                .unwrap_err(),
+            NotificationDeliveryError::InvalidPolicy
+        );
+
+        // Rehydrate sàn retry-after: mốc hẹn đúng sàn (jitter
+        // không cộng lên sàn) dựng lại được; sửa mốc hẹn thành
+        // sàn + jitter là bất khả thi.
+        let mut floored = delivery_with_policy(cto);
+        applied_effects(claim_still(&mut floored, 200, 300, OCC).unwrap());
+        applied_effects(
+            fail(
+                &mut floored,
+                201,
+                300,
+                NotificationFailureClass::RateLimited {
+                    retry_after_seconds: Some(100),
+                },
+                12,
+                OCC,
+            )
+            .unwrap(),
+        );
+        let _ = rehydrate_ok(&floored, OCC);
+        let mut floored_record = floored.to_record();
+        if let NotificationDeliveryState::RetryScheduled {
+            next_attempt_at, ..
+        } = &mut floored_record.state
+        {
+            *next_attempt_at = ts(OCC + 112);
+        }
+        if let Some(NotificationOperationFingerprint::RecordOutcome {
+            next_attempt_at, ..
+        }) = &mut floored_record.last_operation
+        {
+            *next_attempt_at = Some(ts(OCC + 112));
+        }
+        assert_eq!(
+            NotificationDelivery::rehydrate(floored_record, binding_of(&floored), ts(OCC))
+                .unwrap_err(),
+            NotificationDeliveryError::InvalidRecord
+        );
+
+        // Feasibility Expired qua quan sát dùng delay-bound: tuổi
+        // giao 48 đúng bằng backoff-bound khả thi, 47 bất khả thi.
+        for (max_age, feasible) in [(48_i64, true), (47, false)] {
+            let delivery = delivery_with_policy(NotificationDeliveryPolicy {
+                max_delivery_age_seconds: max_age,
+                ..cto
+            });
+            let mut record = delivery.to_record();
+            record.state = NotificationDeliveryState::Expired {
+                attempts_done: 1,
+                expired_at: ts(OCC + 49),
+            };
+            record.generation = 3;
+            record.last_operation = Some(NotificationOperationFingerprint::ObserveTime {
+                operation_id: operation_id(201),
+                now: ts(OCC + 49),
+                attempts_done: 1,
+                resulting_generation: 3,
+            });
+            let result =
+                NotificationDelivery::rehydrate(record, binding_of(&delivery), ts(OCC + 49));
+            assert_eq!(result.is_ok(), feasible, "max_age {max_age}");
+        }
+    }
+
+    /// Security PoC (dữ liệu giả): jitter cực trị, phần trăm tính
+    /// trên sàn retry-after, sàn tràn số, đổi sàn ở exact-retry và
+    /// rehydrate giả mạo trục jitter/sàn đều fail-closed.
+    #[test]
+    fn security_poc_jitter_extremes_retry_after_overflow_and_forged_rehydrate() {
+        let cto = NotificationDeliveryPolicy::cto();
+        // Jitter i64::MIN/MAX và 20% của sàn retry-after (200 trên
+        // sàn 1_000, bound thật 12) bị chối, không mutate.
+        let mut extreme = delivery_with_policy(cto);
+        applied_effects(claim_still(&mut extreme, 200, 300, OCC).unwrap());
+        for bad_jitter in [i64::MIN, i64::MAX, -200, 200] {
+            assert_eq!(
+                fail(
+                    &mut extreme,
+                    201,
+                    300,
+                    NotificationFailureClass::RateLimited {
+                        retry_after_seconds: Some(1_000),
+                    },
+                    bad_jitter,
+                    OCC,
+                )
+                .unwrap_err(),
+                NotificationDeliveryError::AssertionMismatch,
+                "jitter {bad_jitter}"
+            );
+        }
+        assert_eq!(extreme.generation(), 2);
+        // Sàn retry-after tràn i64: Expired (tuổi giao hữu hạn),
+        // không wrap mốc hẹn về quá khứ; jitter âm chạm biên cũng
+        // không kéo sàn tràn xuống được. Bản ghi dựng lại được.
+        for jitter in [-12_i64, 0, 12] {
+            let mut overflow = delivery_with_policy(cto);
+            applied_effects(claim_still(&mut overflow, 200, 300, OCC).unwrap());
+            let effects = applied_effects(
+                fail(
+                    &mut overflow,
+                    201,
+                    300,
+                    NotificationFailureClass::RateLimited {
+                        retry_after_seconds: Some(i64::MAX),
+                    },
+                    jitter,
+                    OCC,
+                )
+                .unwrap(),
+            );
+            assert_eq!(
+                effects,
+                vec![NotificationDeliveryEffect::NotificationExpired { attempts_done: 1 }],
+                "jitter {jitter}"
+            );
+            let _ = rehydrate_ok(&overflow, OCC);
+        }
+        // Sàn đúng mốc tuổi giao thì hẹn được tại mốc đó, sàn qua
+        // mốc một giây thì Expired: jitter không cộng lên sàn ở
+        // cả hai phía biên.
+        for (retry_after, expired) in [(259_200_i64, false), (259_201, true)] {
+            let mut boundary = delivery_with_policy(cto);
+            applied_effects(claim_still(&mut boundary, 200, 300, OCC).unwrap());
+            let effects = applied_effects(
+                fail(
+                    &mut boundary,
+                    201,
+                    300,
+                    NotificationFailureClass::RateLimited {
+                        retry_after_seconds: Some(retry_after),
+                    },
+                    12,
+                    OCC,
+                )
+                .unwrap(),
+            );
+            assert_eq!(
+                effects,
+                if expired {
+                    vec![NotificationDeliveryEffect::NotificationExpired { attempts_done: 1 }]
+                } else {
+                    vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                        attempt: 1,
+                        next_attempt_at: ts(OCC + 259_200),
+                    }]
+                },
+                "retry_after {retry_after}"
+            );
+        }
+        // Exact-retry đổi riêng sàn retry-after (cùng định danh,
+        // cùng jitter) là xung đột, không phải AlreadyApplied.
+        let mut floored = delivery_with_policy(cto);
+        applied_effects(claim_still(&mut floored, 200, 300, OCC).unwrap());
+        applied_effects(
+            fail(
+                &mut floored,
+                201,
+                300,
+                NotificationFailureClass::RateLimited {
+                    retry_after_seconds: Some(100),
+                },
+                12,
+                OCC,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            fail(
+                &mut floored,
+                201,
+                300,
+                NotificationFailureClass::RateLimited {
+                    retry_after_seconds: Some(101),
+                },
+                12,
+                OCC,
+            )
+            .unwrap_err(),
+            NotificationDeliveryError::OperationConflict
+        );
+        // Claim trước mốc hẹn (jitter âm đã rút ngắn tới biên) là
+        // NoChange, đúng mốc mới claim được.
+        let mut early = delivery_with_policy(cto);
+        applied_effects(claim_still(&mut early, 200, 300, OCC).unwrap());
+        applied_effects(
+            fail(
+                &mut early,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                -12,
+                OCC,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            claim_still(&mut early, 202, 301, OCC + 47).unwrap(),
+            NotificationDeliveryOutcome::NoChange
+        );
+        applied_effects(claim_still(&mut early, 202, 301, OCC + 48).unwrap());
+        // Rehydrate giả mạo: sàn retry-after 0/âm trong fingerprint
+        // RetryScheduled, và jitter ngoài biên trong fingerprint
+        // Expired-vì-lịch-vượt-tuổi (mốc hẹn sửa nhất quán vẫn
+        // hỏng vì biên kiểm độc lập với mốc hẹn).
+        for bad_floor in [0_i64, -5] {
+            let mut record = floored.to_record();
+            if let Some(NotificationOperationFingerprint::RecordOutcome { outcome, .. }) =
+                &mut record.last_operation
+            {
+                *outcome =
+                    NotificationAttemptOutcome::Failed(NotificationFailureClass::RateLimited {
+                        retry_after_seconds: Some(bad_floor),
+                    });
+            }
+            if let NotificationDeliveryState::RetryScheduled { last_failure, .. } =
+                &mut record.state
+            {
+                *last_failure = NotificationFailureClass::RateLimited {
+                    retry_after_seconds: Some(bad_floor),
+                };
+            }
+            assert_eq!(
+                NotificationDelivery::rehydrate(record, binding_of(&floored), ts(OCC)).unwrap_err(),
+                NotificationDeliveryError::InvalidRecord,
+                "floor {bad_floor}"
+            );
+        }
+        let mut expired_by_schedule = delivery_with_policy(NotificationDeliveryPolicy {
+            max_delivery_age_seconds: 70,
+            ..cto
+        });
+        applied_effects(claim_still(&mut expired_by_schedule, 200, 300, OCC).unwrap());
+        applied_effects(
+            fail(
+                &mut expired_by_schedule,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                12,
+                OCC,
+            )
+            .unwrap(),
+        );
+        let _ = rehydrate_ok(&expired_by_schedule, OCC);
+        let mut forged = expired_by_schedule.to_record();
+        if let Some(NotificationOperationFingerprint::RecordOutcome {
+            jitter_seconds,
+            next_attempt_at,
+            ..
+        }) = &mut forged.last_operation
+        {
+            *jitter_seconds = 13;
+            *next_attempt_at = Some(ts(OCC + 73));
+        }
+        assert_eq!(
+            NotificationDelivery::rehydrate(forged, binding_of(&expired_by_schedule), ts(OCC))
+                .unwrap_err(),
+            NotificationDeliveryError::InvalidRecord
+        );
+    }
+
+    /// QA độc lập: floor ở backoff nhỏ, phần trăm dưới trần CTO,
+    /// sàn `retry_after` bằng đúng `backoff + jitter`, mốc hẹn
+    /// bằng đúng hạn tuổi giao, biên ở lần thử cuối theo CTO và
+    /// tràn mốc hẹn khi hạn tuổi giao cũng tràn.
+    #[test]
+    fn qa_jitter_floor_small_backoff_percent_age_equality_and_overflow() {
+        let cto = NotificationDeliveryPolicy::cto();
+        // Floor, không ceil/round: 4->0, 5->1, 9->1, 59->11,
+        // 64->12, 65->13.
+        for (backoff, bound) in [(4_i64, 0_i64), (5, 1), (9, 1), (59, 11), (64, 12), (65, 13)] {
+            assert_eq!(
+                jitter_bound_seconds(cto, backoff),
+                bound,
+                "backoff {backoff}"
+            );
+        }
+        // Backoff 4: bound 0 nên jitter ±1 đều bị chối, 0 hẹn +4.
+        let mut tiny = delivery_with_policy(NotificationDeliveryPolicy {
+            initial_backoff_seconds: 4,
+            max_backoff_seconds: 4,
+            ..cto
+        });
+        applied_effects(claim_still(&mut tiny, 200, 300, OCC).unwrap());
+        for bad_jitter in [-1_i64, 1] {
+            assert_eq!(
+                fail(
+                    &mut tiny,
+                    201,
+                    300,
+                    NotificationFailureClass::TransientProvider,
+                    bad_jitter,
+                    OCC,
+                )
+                .unwrap_err(),
+                NotificationDeliveryError::AssertionMismatch
+            );
+        }
+        assert_eq!(tiny.generation(), 2);
+        assert_eq!(
+            applied_effects(
+                fail(
+                    &mut tiny,
+                    201,
+                    300,
+                    NotificationFailureClass::TransientProvider,
+                    0,
+                    OCC,
+                )
+                .unwrap(),
+            ),
+            vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                attempt: 1,
+                next_attempt_at: ts(OCC + 4),
+            }]
+        );
+        // Phần trăm dưới trần CTO vẫn governing: 10% của 60 là 6
+        // (±7 chối dù trong 20%), 19% của 60 floor là 11 (+12 chối).
+        for (percent, bound) in [(10_u32, 6_i64), (19, 11)] {
+            let mut delivery = delivery_with_policy(NotificationDeliveryPolicy {
+                jitter_percent: percent,
+                ..cto
+            });
+            applied_effects(claim_still(&mut delivery, 200, 300, OCC).unwrap());
+            for bad_jitter in [-bound - 1, bound + 1] {
+                assert_eq!(
+                    fail(
+                        &mut delivery,
+                        201,
+                        300,
+                        NotificationFailureClass::TransientProvider,
+                        bad_jitter,
+                        OCC,
+                    )
+                    .unwrap_err(),
+                    NotificationDeliveryError::AssertionMismatch,
+                    "percent {percent} jitter {bad_jitter}"
+                );
+            }
+            assert_eq!(
+                applied_effects(
+                    fail(
+                        &mut delivery,
+                        201,
+                        300,
+                        NotificationFailureClass::TransientProvider,
+                        -bound,
+                        OCC,
+                    )
+                    .unwrap(),
+                ),
+                vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                    attempt: 1,
+                    next_attempt_at: ts(OCC + 60 - bound),
+                }]
+            );
+        }
+        // Sàn bằng đúng backoff+jitter ở cả hai dấu; sàn hơn một
+        // giây thắng jitter âm; `RateLimited` không sàn dùng
+        // backoff+jitter như thường.
+        for (retry_after, jitter, expected_next) in [
+            (Some(72_i64), 12_i64, OCC + 72),
+            (Some(48), -12, OCC + 48),
+            (Some(49), -12, OCC + 49),
+            (None, -12, OCC + 48),
+        ] {
+            let mut limited = delivery_with_policy(cto);
+            applied_effects(claim_still(&mut limited, 200, 300, OCC).unwrap());
+            assert_eq!(
+                applied_effects(
+                    fail(
+                        &mut limited,
+                        201,
+                        300,
+                        NotificationFailureClass::RateLimited {
+                            retry_after_seconds: retry_after,
+                        },
+                        jitter,
+                        OCC,
+                    )
+                    .unwrap(),
+                ),
+                vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                    attempt: 1,
+                    next_attempt_at: ts(expected_next),
+                }],
+                "retry_after {retry_after:?} jitter {jitter}"
+            );
+        }
+        // Mốc hẹn bằng đúng hạn tuổi giao thì hẹn được, qua một
+        // giây thì Expired — cả jitter dương lẫn âm chạm biên.
+        // Exact-retry Expired cùng jitter là AlreadyApplied, đổi
+        // jitter là xung đột; bản ghi Expired dựng lại được.
+        for (max_age, jitter, expired) in [
+            (72_i64, 12_i64, false),
+            (71, 12, true),
+            (48, -12, false),
+            (47, -12, true),
+        ] {
+            let mut delivery = delivery_with_policy(NotificationDeliveryPolicy {
+                max_delivery_age_seconds: max_age,
+                ..cto
+            });
+            applied_effects(claim_still(&mut delivery, 200, 300, OCC).unwrap());
+            let effects = applied_effects(
+                fail(
+                    &mut delivery,
+                    201,
+                    300,
+                    NotificationFailureClass::TransientProvider,
+                    jitter,
+                    OCC,
+                )
+                .unwrap(),
+            );
+            assert_eq!(
+                effects,
+                if expired {
+                    vec![NotificationDeliveryEffect::NotificationExpired { attempts_done: 1 }]
+                } else {
+                    vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                        attempt: 1,
+                        next_attempt_at: ts(OCC + max_age),
+                    }]
+                },
+                "max_age {max_age} jitter {jitter}"
+            );
+            let _ = rehydrate_ok(&delivery, OCC);
+            if expired {
+                assert_eq!(
+                    fail(
+                        &mut delivery,
+                        201,
+                        300,
+                        NotificationFailureClass::TransientProvider,
+                        jitter,
+                        OCC,
+                    )
+                    .unwrap(),
+                    NotificationDeliveryOutcome::AlreadyApplied
+                );
+                assert_eq!(
+                    fail(
+                        &mut delivery,
+                        201,
+                        300,
+                        NotificationFailureClass::TransientProvider,
+                        -jitter,
+                        OCC,
+                    )
+                    .unwrap_err(),
+                    NotificationDeliveryError::OperationConflict
+                );
+            }
+        }
+        // Rehydrate: sửa mốc hẹn ±1 quanh lịch jitter dương chạm
+        // biên (state + fingerprint nhất quán) đều bất khả thi.
+        let mut scheduled = delivery_with_policy(cto);
+        applied_effects(claim_still(&mut scheduled, 200, 300, OCC).unwrap());
+        applied_effects(
+            fail(
+                &mut scheduled,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                12,
+                OCC,
+            )
+            .unwrap(),
+        );
+        for delta in [-1_i64, 1] {
+            let mut record = scheduled.to_record();
+            if let NotificationDeliveryState::RetryScheduled {
+                next_attempt_at, ..
+            } = &mut record.state
+            {
+                *next_attempt_at = ts(OCC + 72 + delta);
+            }
+            if let Some(NotificationOperationFingerprint::RecordOutcome {
+                next_attempt_at, ..
+            }) = &mut record.last_operation
+            {
+                *next_attempt_at = Some(ts(OCC + 72 + delta));
+            }
+            assert_eq!(
+                NotificationDelivery::rehydrate(record, binding_of(&scheduled), ts(OCC))
+                    .unwrap_err(),
+                NotificationDeliveryError::InvalidRecord,
+                "delta {delta}"
+            );
+        }
+        // Lần thử 7 theo CTO: backoff 60*2^6 = 3_840, bound 768;
+        // ±769 chối, +768 hẹn vượt backoff đúng bound, không clamp.
+        let mut late_attempt = delivery_with_policy(cto);
+        let mut now = OCC;
+        for attempt in 1..7_u128 {
+            applied_effects(
+                claim_still(&mut late_attempt, 200 + attempt, 300 + attempt, now).unwrap(),
+            );
+            applied_effects(
+                fail(
+                    &mut late_attempt,
+                    210 + attempt,
+                    300 + attempt,
+                    NotificationFailureClass::TransientProvider,
+                    0,
+                    now,
+                )
+                .unwrap(),
+            );
+            now += 60_i64 << (attempt - 1);
+        }
+        applied_effects(claim_still(&mut late_attempt, 220, 320, now).unwrap());
+        for bad_jitter in [-769_i64, 769] {
+            assert_eq!(
+                fail(
+                    &mut late_attempt,
+                    221,
+                    320,
+                    NotificationFailureClass::TransientProvider,
+                    bad_jitter,
+                    now,
+                )
+                .unwrap_err(),
+                NotificationDeliveryError::AssertionMismatch
+            );
+        }
+        assert_eq!(
+            applied_effects(
+                fail(
+                    &mut late_attempt,
+                    221,
+                    320,
+                    NotificationFailureClass::TransientProvider,
+                    768,
+                    now,
+                )
+                .unwrap(),
+            ),
+            vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                attempt: 7,
+                next_attempt_at: ts(now + 3_840 + 768),
+            }]
+        );
+        // Tràn mốc hẹn + hạn tuổi giao cũng tràn: Overflow
+        // fail-closed, không mutate/không tiêu hao định danh —
+        // cùng định danh ghi lại kết cục thường vẫn được.
+        let near_max = i64::MAX - 100;
+        let mut overflow = delivery_with_policy_at(cto, near_max);
+        applied_effects(claim_still(&mut overflow, 200, 300, near_max).unwrap());
+        assert_eq!(
+            fail(
+                &mut overflow,
+                201,
+                300,
+                NotificationFailureClass::RateLimited {
+                    retry_after_seconds: Some(i64::MAX),
+                },
+                12,
+                near_max,
+            )
+            .unwrap_err(),
+            NotificationDeliveryError::Overflow
+        );
+        assert_eq!(overflow.generation(), 2);
+        assert_eq!(
+            applied_effects(
+                fail(
+                    &mut overflow,
+                    201,
+                    300,
+                    NotificationFailureClass::TransientProvider,
+                    0,
+                    near_max,
+                )
+                .unwrap(),
+            ),
+            vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                attempt: 1,
+                next_attempt_at: ts(near_max + 60),
+            }]
+        );
+    }
+
+    #[test]
+    fn enrollment_rate_limit_warning_matrix_push_primary_email_security() {
+        let source = NotificationSource::DeviceRegistry(
+            DeviceOperationId::from_uuid(Uuid::from_u128(100)).unwrap(),
+        );
+        let kind = NotificationKind::Device(DeviceNotificationKind::EnrollmentRateLimitWarning {
+            device_id: device(9),
+            primary_device_id: device(2),
+        });
+        let account_context = NotificationContext::Account(account(1));
+        // Push đúng máy chính + email đúng tài khoản đều được, ưu
+        // tiên Security, lớp còn đủ điều kiện.
+        for recipient in [
+            NotificationRecipient::PushDevice {
+                account_id: account(1),
+                device_id: device(2),
+            },
+            email_recipient(),
+        ] {
+            let mut delivery = create_ok(source, kind.clone(), recipient, account_context);
+            assert_eq!(delivery.priority(), NotificationPriority::Security);
+            let effects = applied_effects(
+                claim_as(
+                    &mut delivery,
+                    200,
+                    300,
+                    NotificationEligibilityClass::RecipientStillEligible,
+                    OCC,
+                )
+                .unwrap(),
+            );
+            assert!(matches!(
+                effects[0],
+                NotificationDeliveryEffect::Dispatch {
+                    priority: NotificationPriority::Security,
+                    ..
+                }
+            ));
+        }
+        // Push máy phụ/máy vừa đăng ký, email tài khoản khác, ngữ
+        // cảnh tài khoản khác, hai máy chủ thể trùng nhau đều lệch.
+        for (bad_kind, recipient, context) in [
+            (
+                kind.clone(),
+                NotificationRecipient::PushDevice {
+                    account_id: account(1),
+                    device_id: device(3),
+                },
+                account_context,
+            ),
+            (
+                kind.clone(),
+                NotificationRecipient::PushDevice {
+                    account_id: account(1),
+                    device_id: device(9),
+                },
+                account_context,
+            ),
+            (
+                kind.clone(),
+                NotificationRecipient::EmailIdentity {
+                    account_id: account(2),
+                    email_identity_id: email_identity(4),
+                },
+                account_context,
+            ),
+            (
+                kind.clone(),
+                NotificationRecipient::PushDevice {
+                    account_id: account(1),
+                    device_id: device(2),
+                },
+                NotificationContext::Account(account(2)),
+            ),
+            (
+                NotificationKind::Device(DeviceNotificationKind::EnrollmentRateLimitWarning {
+                    device_id: device(2),
+                    primary_device_id: device(2),
+                }),
+                NotificationRecipient::PushDevice {
+                    account_id: account(1),
+                    device_id: device(2),
+                },
+                account_context,
+            ),
+        ] {
+            assert_eq!(
+                NotificationDelivery::create(
+                    assertion(source, bad_kind, recipient, context),
+                    ts(OCC),
+                )
+                .unwrap_err(),
+                NotificationDeliveryError::AssertionMismatch
+            );
+        }
     }
 
     #[test]
@@ -5610,7 +6811,7 @@ mod tests {
             NotificationDeliveryPolicy {
                 initial_backoff_seconds: 60,
                 max_backoff_seconds: 21_600,
-                max_jitter_seconds: 4_320,
+                jitter_percent: 20,
                 max_delivery_age_seconds: 259_200,
                 ..policy()
             },
@@ -5625,7 +6826,9 @@ mod tests {
                 NotificationFailureClass::RateLimited {
                     retry_after_seconds: Some(i64::MAX),
                 },
-                4_320,
+                // Backoff lần 1 là 60, bound 12; sàn retry-after
+                // i64::MAX làm mốc hẹn tràn.
+                12,
                 i64::MAX - 1_000,
             )
             .unwrap_err(),
@@ -6048,11 +7251,11 @@ mod tests {
         assert_eq!(
             rejected(&retry, OCC, |record| {
                 if let Some(NotificationOperationFingerprint::RecordOutcome {
-                    applied_delay_seconds,
+                    applied_backoff_seconds,
                     ..
                 }) = &mut record.last_operation
                 {
-                    *applied_delay_seconds = Some(11);
+                    *applied_backoff_seconds = Some(11);
                 }
             }),
             invalid
@@ -6362,7 +7565,7 @@ mod tests {
             jitter_seconds: 0,
             now: ts(OCC),
             attempt: 3,
-            applied_delay_seconds: None,
+            applied_backoff_seconds: None,
             next_attempt_at: None,
             resulting_generation: 5,
         });
@@ -6762,7 +7965,7 @@ mod tests {
                 .unwrap(),
         );
         // Backoff chạm trần đúng giây: 13 -> 25 (trần, không 26) ->
-        // 25; jitter trần cộng trên retry-after thắng backoff.
+        // 25; retry-after là sàn của max(sàn, backoff + jitter).
         let mut capped = delivery_with_policy(NotificationDeliveryPolicy {
             max_attempts: 5,
             initial_backoff_seconds: 13,
@@ -6793,7 +7996,15 @@ mod tests {
             );
             now += delay;
         }
-        for (retry_after, expected_next) in [(9_i64, OCC + 15), (10, OCC + 15), (11, OCC + 16)] {
+        // Backoff 10 + jitter biên 2 = 12: sàn dưới/trong khoảng
+        // không đổi mốc, sàn trên thắng đúng giá trị sàn (jitter
+        // không cộng lên sàn).
+        for (retry_after, expected_next) in [
+            (9_i64, OCC + 12),
+            (11, OCC + 12),
+            (12, OCC + 12),
+            (13, OCC + 13),
+        ] {
             let mut limited = default_delivery();
             applied_effects(claim_still(&mut limited, 200, 300, OCC).unwrap());
             let effects = applied_effects(
@@ -6804,7 +8015,7 @@ mod tests {
                     NotificationFailureClass::RateLimited {
                         retry_after_seconds: Some(retry_after),
                     },
-                    5,
+                    2,
                     OCC,
                 )
                 .unwrap(),
@@ -6815,7 +8026,7 @@ mod tests {
                     attempt: 1,
                     next_attempt_at: ts(expected_next),
                 }],
-                "retry_after {retry_after} + jitter trần 5"
+                "retry_after {retry_after} là sàn, backoff+jitter 12"
             );
         }
         // Lịch hẹn đúng hạn tuổi giao còn RetryScheduled và claim
@@ -6865,28 +8076,31 @@ mod tests {
                 expired_at: ts(OCC + 41),
             }
         );
-        // Jitter trần đúng biên được, trần+1 bị chối không tiêu hao.
+        // Jitter đúng biên ±2 được, ngoài biên bị chối không tiêu
+        // hao định danh.
         let mut jitter_edge = default_delivery();
         applied_effects(claim_still(&mut jitter_edge, 200, 300, OCC).unwrap());
-        assert_eq!(
-            fail(
-                &mut jitter_edge,
-                201,
-                300,
-                NotificationFailureClass::TransientProvider,
-                6,
-                OCC,
-            )
-            .unwrap_err(),
-            NotificationDeliveryError::AssertionMismatch
-        );
+        for bad_jitter in [-3, 3] {
+            assert_eq!(
+                fail(
+                    &mut jitter_edge,
+                    201,
+                    300,
+                    NotificationFailureClass::TransientProvider,
+                    bad_jitter,
+                    OCC,
+                )
+                .unwrap_err(),
+                NotificationDeliveryError::AssertionMismatch
+            );
+        }
         applied_effects(
             fail(
                 &mut jitter_edge,
                 201,
                 300,
                 NotificationFailureClass::TransientProvider,
-                5,
+                2,
                 OCC,
             )
             .unwrap(),
@@ -6903,7 +8117,7 @@ mod tests {
             max_attempts: 8,
             initial_backoff_seconds: 3,
             max_backoff_seconds: 11,
-            max_jitter_seconds: 2,
+            jitter_percent: 20,
             claim_ttl_seconds: 7,
             max_delivery_age_seconds: 100_000,
             terminal_retention_seconds: 1_000,
@@ -6963,7 +8177,14 @@ mod tests {
                 );
                 now += 8;
             } else {
-                let jitter = i64::from(attempt % 3);
+                // Bound theo backoff 3/6/11/11/11 là 0/1/2/2/2.
+                let jitter = match attempt {
+                    1 => 0,
+                    2 => 1,
+                    4 => 2,
+                    5 => -1,
+                    _ => 0,
+                };
                 let delay = (3_i64 << (attempt - 1)).min(11);
                 let next = now + delay + jitter;
                 let effects = applied_effects(
@@ -7062,7 +8283,7 @@ mod tests {
             max_attempts: 8,
             initial_backoff_seconds: 1,
             max_backoff_seconds: 1,
-            max_jitter_seconds: 0,
+            jitter_percent: 0,
             claim_ttl_seconds: 1,
             max_delivery_age_seconds: 259_200,
             terminal_retention_seconds: 7_776_000,
@@ -7107,19 +8328,20 @@ mod tests {
         let extreme_backoff = NotificationDeliveryPolicy {
             initial_backoff_seconds: 60,
             max_backoff_seconds: 21_600,
-            max_jitter_seconds: 4_320,
+            jitter_percent: 20,
             ..policy()
         };
         let mut finite_age = delivery_with_policy(extreme_backoff);
-        applied_effects(claim_still(&mut finite_age, 200, 300, OCC).unwrap());
+        applied_effects(claim_still(&mut finite_age, 200, 300, OCC + 950).unwrap());
         applied_effects(
             fail(
                 &mut finite_age,
                 201,
                 300,
                 NotificationFailureClass::TransientProvider,
-                4_320,
-                OCC,
+                // Backoff 60 + jitter biên 12 vượt tuổi giao 1_000.
+                12,
+                OCC + 950,
             )
             .unwrap(),
         );
@@ -7130,7 +8352,7 @@ mod tests {
                 ..
             }
         ));
-        let finite_age = rehydrate_ok(&finite_age, OCC);
+        let finite_age = rehydrate_ok(&finite_age, OCC + 950);
         assert!(matches!(
             finite_age.state(),
             NotificationDeliveryState::Expired { .. }
@@ -7151,7 +8373,7 @@ mod tests {
                 NotificationFailureClass::RateLimited {
                     retry_after_seconds: Some(i64::MAX),
                 },
-                4_320,
+                12,
                 i64::MAX - 1_000,
             )
             .unwrap_err(),
@@ -7601,12 +8823,13 @@ mod tests {
             });
             NotificationDelivery::rehydrate(record, binding, ts(claimed_at))
         }
-        // Sau retry lần 2 sớm hơn backoff lần 1 (10s) bất khả thi.
+        // Sau retry lần 2 sớm hơn backoff-bound lần 1 (10-2=8s)
+        // bất khả thi; jitter âm tối đa tới đúng mốc đó.
         assert_eq!(
-            forged_claim(2, OCC + 9, OCC + 9, None, 4).unwrap_err(),
+            forged_claim(2, OCC + 7, OCC + 7, None, 4).unwrap_err(),
             invalid
         );
-        forged_claim(2, OCC + 10, OCC + 10, None, 4).unwrap();
+        forged_claim(2, OCC + 8, OCC + 8, None, 4).unwrap();
         // Thu hồi lần 2 trước khi claim lần 1 hết hạn (OCC+60) bất
         // khả thi dù đã qua backoff.
         assert_eq!(
@@ -7615,14 +8838,14 @@ mod tests {
         );
         forged_claim(2, OCC + 61, OCC + 61, Some(1), 3).unwrap();
         // Quan sát đủ điều kiện trước sự kiện cuối khả thi của lần
-        // trước (kết cục lần 2 sớm nhất OCC+10) bất khả thi.
+        // trước (kết cục lần 2 sớm nhất OCC+8) bất khả thi.
         assert_eq!(
-            forged_claim(3, OCC + 30, OCC + 9, None, 5).unwrap_err(),
+            forged_claim(3, OCC + 30, OCC + 7, None, 5).unwrap_err(),
             invalid
         );
-        forged_claim(3, OCC + 30, OCC + 10, None, 5).unwrap();
+        forged_claim(3, OCC + 30, OCC + 8, None, 5).unwrap();
         // Dead-letter thu hồi: quan sát trước claim lần cuối khả thi
-        // sớm nhất (OCC+30) bất khả thi; tại mốc đó được.
+        // sớm nhất (OCC+24 = 8 + (20-4)) bất khả thi; tại mốc đó được.
         fn forged_dead_letter_claim(
             observed_at: i64,
         ) -> Result<NotificationDelivery, NotificationDeliveryError> {
@@ -7648,10 +8871,10 @@ mod tests {
             });
             NotificationDelivery::rehydrate(record, binding, ts(OCC + 131))
         }
-        assert_eq!(forged_dead_letter_claim(OCC + 29).unwrap_err(), invalid);
-        forged_dead_letter_claim(OCC + 30).unwrap();
-        // Kết cục/ức chế lần 3 tại OCC+20 sớm hơn claim lần 3 khả
-        // thi sớm nhất OCC+30; tại OCC+30 được.
+        assert_eq!(forged_dead_letter_claim(OCC + 23).unwrap_err(), invalid);
+        forged_dead_letter_claim(OCC + 24).unwrap();
+        // Kết cục/ức chế lần 3 sớm hơn claim lần 3 khả thi sớm nhất
+        // OCC+24 bất khả thi; tại OCC+24 được.
         fn forged_outcome(at: i64) -> Result<NotificationDelivery, NotificationDeliveryError> {
             let base = default_delivery();
             let binding = binding_of(&base);
@@ -7668,14 +8891,14 @@ mod tests {
                 jitter_seconds: 0,
                 now: ts(at),
                 attempt: 3,
-                applied_delay_seconds: None,
+                applied_backoff_seconds: None,
                 next_attempt_at: None,
                 resulting_generation: 5,
             });
             NotificationDelivery::rehydrate(record, binding, ts(at))
         }
-        assert_eq!(forged_outcome(OCC + 29).unwrap_err(), invalid);
-        forged_outcome(OCC + 30).unwrap();
+        assert_eq!(forged_outcome(OCC + 23).unwrap_err(), invalid);
+        forged_outcome(OCC + 24).unwrap();
         fn forged_suppress(at: i64) -> Result<NotificationDelivery, NotificationDeliveryError> {
             let base = default_delivery();
             let binding = binding_of(&base);
@@ -7695,8 +8918,8 @@ mod tests {
             });
             NotificationDelivery::rehydrate(record, binding, ts(at))
         }
-        assert_eq!(forged_suppress(OCC + 29).unwrap_err(), invalid);
-        forged_suppress(OCC + 30).unwrap();
+        assert_eq!(forged_suppress(OCC + 23).unwrap_err(), invalid);
+        forged_suppress(OCC + 24).unwrap();
         // Hết hạn qua quan sát khi backoff và TTL đều vượt tuổi
         // giao: không đường RetryScheduled (lịch hẹn vượt tuổi) lẫn
         // claim hết hạn tới được tại OCC+31 (tuổi giao 30); sau TTL thì được.

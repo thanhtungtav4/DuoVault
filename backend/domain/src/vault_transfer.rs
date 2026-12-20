@@ -59,23 +59,42 @@
 //! là Wi-Fi, domain không tự bật), `total_bytes > 0` và **không**
 //! trần dung lượng/quota/số lần nào (AC-34: relay miễn phí, không
 //! tính quota space; chống lạm dụng là rate-limit tầng gọi, không
-//! phải hạn mức gói). Hạn phiên `session_deadline = now +
-//! session_ttl_secs` checked và retention đã áp được lưu cùng bản
-//! ghi; [`VaultTransferPolicy`] truyền tường minh mọi trường dương,
-//! không `Default`/hằng số (7 ngày lưu tạm chỉ là đề xuất spec,
-//! không mã hóa ở đây).
+//! phải hạn mức gói). Hai hạn tách riêng đã áp được lưu cùng bản
+//! ghi, checked tại khởi tạo (tràn là `Overflow`):
+//! `pairing_deadline = created_at + pairing_ttl_secs` cho mọi
+//! kênh, và `relay_deadline = created_at +
+//! relay_session_ttl_secs` **chỉ** kênh `RealtimeRelay`
+//! (`Some` đúng kênh đó, `None` kênh còn lại), neo tại
+//! `created_at` — không neo tại `begin_transfer`, không trượt
+//! theo tiến trình. [`VaultTransferPolicy`] truyền tường minh mọi
+//! trường, không `Default`; giá trị đã chốt CTO-TRANSFER-01
+//! (ghép cặp 15 phút, relay realtime 24 giờ, lưu tạm 7 ngày,
+//! constructor tầng A [`VaultTransferPolicy::cto`]).
 //!
 //! # Vòng đời và các cổng pha
 //!
+//! Hạn governing theo pha/kênh, `now == deadline` là đã hết hạn:
+//! `Paired` mọi kênh theo `pairing_deadline` (`begin_transfer`
+//! chỉ khi `now < pairing_deadline`, kể cả relay — không bắt đầu
+//! sau hạn ghép cặp); `Transferring` kênh `RealtimeRelay` theo
+//! `relay_deadline`, kênh `Local`/`StoreAndForward` theo
+//! `pairing_deadline` (local/lưu tạm **không** hưởng 24 giờ relay;
+//! truyền local quá 15 phút chết theo hạn ghép cặp — residual ở
+//! cuối module); `StoredOnRelay`/`Receiving` theo
+//! `retention_deadline`, với `mark_stored` bắt buộc trước
+//! `pairing_deadline`; `ReceivedVerified` không hết hạn theo đồng
+//! hồ như cũ (không gộp vào hạn nào ở phần này).
+//!
 //! `begin_transfer` `Paired -> Transferring` bởi máy nguồn
-//! `TrustedPrimary` trước hạn phiên. `report_progress` ở
+//! `TrustedPrimary` trước hạn ghép cặp. `report_progress` ở
 //! `Transferring` (máy nguồn, trục gửi) hoặc `Receiving` (máy đích,
 //! trục nhận), đơn điệu không vượt tổng; bằng giá trị cũ là
 //! `NoChange` **không ghi** (không tăng `generation`, không tiêu
 //! hao định danh, không hiệu ứng). `mark_stored` chỉ
 //! `StoreAndForward`, gửi đủ tổng, qua
 //! [`VerifiedRelayStoredAssertion`] exact (relay chỉ giữ
-//! ciphertext), vào `StoredOnRelay` với `retention_deadline = now +
+//! ciphertext), trước hạn ghép cặp, vào `StoredOnRelay` với
+//! `retention_deadline = now +
 //! retention` đã lưu, checked. `begin_receipt` `StoredOnRelay ->
 //! Receiving` bởi máy đích `TrustedSecondary` khi `now <
 //! retention_deadline`, đặt lại trục nhận về 0. `confirm_receipt`
@@ -108,10 +127,12 @@
 //! grant; nếu đã `ReceivedVerified` kèm
 //! `RequireVaultWipeOnDevice` — cờ bền vững giao dù phiên đã vô
 //! hiệu, chỉ xóa sau ack wipe G2, chưa ack không báo đã xóa.
-//! `observe_time`: `Paired`/`Transferring` quá hạn phiên,
-//! `StoredOnRelay`/`Receiving` quá hạn retention thì `Expired`
-//! (đúng mốc hạn là đã hết hạn); trước hạn `NoChange` không ghi;
-//! `ReceivedVerified` không hết hạn theo đồng hồ.
+//! `observe_time`: `Paired` quá hạn ghép cặp, `Transferring` quá
+//! hạn governing của kênh (relay realtime: hạn relay; local/lưu
+//! tạm chưa lưu: hạn ghép cặp), `StoredOnRelay`/`Receiving` quá
+//! hạn retention thì `Expired` (đúng mốc hạn là đã hết hạn, relay
+//! đã gửi byte thì cleanup `Pending`); trước hạn `NoChange` không
+//! ghi; `ReceivedVerified` không hết hạn theo đồng hồ.
 //! `confirm_relay_cleanup` qua [`VerifiedRelayCleanupAssertion`]
 //! exact (xóa vật lý gồm versions/delete markers/partial phía
 //! relay) đưa `Pending -> Confirmed` chỉ ở pha terminal/
@@ -207,7 +228,9 @@
 //!
 //! [`VaultTransfer::to_record`]/[`VaultTransfer::rehydrate`] đối
 //! chiếu hàng rào kỳ vọng độc lập [`ExpectedVaultTransferBinding`]
-//! (tài khoản, chuyển, `generation`, cặp máy) suy từ hàng chuyển
+//! (tài khoản, chuyển, `generation`, cặp máy, kênh, hai deadline
+//! ghép cặp/relay đã áp và deadline retention hiện tại) suy từ
+//! hàng chuyển
 //! trong CSDL, không chép từ bản ghi/request, kèm chính sách +
 //! `now`. Lệch hàng rào là `SnapshotMismatch`. Chính sách trình
 //! khi dựng lại chỉ kiểm hợp lệ nội tại, không phán lịch sử: TTL/
@@ -220,17 +243,24 @@
 //! `Pending` ở pha chưa terminal, cleanup `Confirmed` mà
 //! fingerprint thao tác cuối không phải `ConfirmRelayCleanup`,
 //! `Expired` mà `last_event_at` trước hạn governing — hạn
-//! retention khi đã lưu tạm (thiếu `retention_deadline` cũng
-//! bất khả thi), ngược lại hạn phiên — bất kể cleanup/
-//! fingerprint thao tác cuối, cleanup ghi đè không che được mốc
-//! hết hạn; observe đúng hạn rồi cleanup cùng giây vẫn hợp lệ),
-//! tiến trình vượt tổng hoặc trục nhận chưa đủ ở
-//! `ReceivedVerified`/`Completed`, `StoredOnRelay`
-//! thiếu `retention_deadline` hoặc lệch `stored_at + retention`
-//! đã lưu, hạn phiên lệch `created_at + ttl` đã lưu, mốc không đơn
-//! điệu/`last_event_at > now` khi active, phương thức ngoài mật
-//! khẩu két/sinh trắc, relay mà consent `false`, fingerprint lệch
-//! pha/cleanup/tiến trình/`generation`, `generation` dưới sàn số
+//! retention khi đã lưu tạm (thiếu `retention_deadline` cũng bất
+//! khả thi), hạn relay khi relay realtime đã gửi byte hoặc đã
+//! bắt đầu truyền (`generation >= 3`: create + begin + observe;
+//! hết hạn ở `Paired` chưa gửi là `generation == 2` theo hạn ghép
+//! cặp), ngược lại hạn ghép cặp — bất kể cleanup/fingerprint
+//! thao tác cuối, cleanup
+//! ghi đè không che được mốc hết hạn; observe đúng hạn rồi cleanup
+//! cùng giây vẫn hợp lệ), TTL đã lưu vượt trần CTO hoặc
+//! `relay < pairing`, `pairing_deadline`/`relay_deadline` lệch
+//! phương trình neo `created_at` exact, `relay_deadline`
+//! `Some`/`None` lệch kênh, `BeginTransfer` ghi tại/sau hạn ghép
+//! cặp, tiến trình vượt tổng hoặc trục nhận chưa đủ ở
+//! `ReceivedVerified`/`Completed`, `StoredOnRelay` thiếu
+//! `retention_deadline` hoặc lệch `stored_at + retention` đã lưu,
+//! mốc không đơn điệu/`last_event_at > now` khi active, phương
+//! thức ngoài mật khẩu két/sinh trắc, relay mà consent `false`,
+//! fingerprint lệch pha/cleanup/tiến trình/`generation`,
+//! `generation` dưới sàn số
 //! ghi tối thiểu suy từ pha + cleanup + thao tác cuối (nâng
 //! `generation` không lách được các kiểm còn lại). Sàn chỉ chứng
 //! minh số lần ghi tối thiểu, không toàn bộ lịch sử. Aggregate/
@@ -274,14 +304,17 @@
 //! khởi tạo/ghép cặp/relay/tiến trình/nộp khẳng định thuộc tầng
 //! gọi. Trần cửa sổ bằng chứng đã chốt CTO 900 giây, grant khởi tạo/
 //! thử lại theo trần nhỏ hơn 300 (xem [`VaultTransferPolicy`]).
-//! Điểm chờ Smith/G1/G2 đóng fail-closed: TTL phiên/retention đã
-//! chốt CTO-TRANSFER-01 nhưng trường phiên gộp bị chặn theo trần
-//! ghép cặp, tách relay là phần sau; công nghệ kết
-//! nối cục bộ chéo nền tảng, cơ chế ghép cặp/toàn vẹn/ack wipe,
-//! người nhận thông báo, cảnh báo nội dung chưa sao lưu/nội dung
-//! thêm sau ảnh chụp, kiểm bộ nhớ trống máy đích trước khi bắt
-//! đầu (thiếu bộ nhớ là nguyên nhân `fail` đóng, domain không tự
-//! đo), tiếp tục sau ngắt bằng ghép cặp lại trong cùng phiên/hạn.
+//! Điểm chờ Smith/G1/G2 đóng fail-closed: TTL ghép cặp/relay/lưu
+//! tạm đã chốt CTO-TRANSFER-01 và tách trường ở domain; residual
+//! còn lại là trần tần suất phiên relay/lưu tạm, trần byte gói
+//! theo két và promote/`ReceivedVerified` hết hạn (mục 16 #17,
+//! không đổi ở phần này), công nghệ kết nối cục bộ chéo nền tảng,
+//! cơ chế ghép cặp/toàn vẹn/ack wipe, người nhận thông báo, cảnh
+//! báo nội dung chưa sao lưu/nội dung thêm sau ảnh chụp, kiểm bộ
+//! nhớ trống máy đích trước khi bắt đầu (thiếu bộ nhớ là nguyên
+//! nhân `fail` đóng, domain không tự đo), tiếp tục sau ngắt bằng
+//! ghép cặp lại trong cùng phiên/hạn, và truyền `Local` kéo dài
+//! quá 15 phút chết theo hạn ghép cặp (không hưởng hạn relay).
 //!
 //! ```compile_fail
 //! use duovault_domain::vault_transfer::VaultTransferPolicy;
@@ -350,31 +383,34 @@ macro_rules! redacted_debug {
 use redacted_debug;
 
 /// Chính sách chuyển két do tầng gọi truyền tường minh: trần độ dài
-/// cửa sổ khẳng định/grant, TTL phiên ghép cặp/truyền và retention
-/// lưu tạm (giây). Retention lưu tạm, TTL phiên và trần cửa sổ bằng
-/// chứng [`crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS`] 900 giây
-/// đã chốt (CTO-TRANSFER-01/CTO-AUTH-01, CTO bổ sung bằng chứng
-/// relay/hệ thống; constructor [`VaultTransferPolicy::cto_with`]
-/// chỉ nhận `session_ttl_secs`, điền trần bằng chứng 900): trường
-/// `session_ttl_secs` hiện gộp pha ghép cặp
-/// ([`crate::cto_policy::VAULT_TRANSFER_PAIRING_TTL_SECS`]) lẫn pha
-/// truyền/relay
-/// ([`crate::cto_policy::VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`])
-/// nên `cto_with` chặn trên theo trần an toàn ghép cặp 900 giây;
-/// tách trường relay là phần sau. Khẳng định ghép cặp theo trần
-/// bằng chứng (tới 900), grant khởi tạo/thử lại exact theo trần nhỏ
-/// hơn `min(max_evidence_window_secs,
+/// cửa sổ khẳng định/grant, TTL ghép cặp, TTL phiên relay realtime
+/// và retention lưu tạm (giây), tách riêng từng hạn. Mọi giá trị đã
+/// chốt CTO-TRANSFER-01/CTO-AUTH-01 (ghép cặp
+/// [`crate::cto_policy::VAULT_TRANSFER_PAIRING_TTL_SECS`] 900 giây,
+/// relay realtime
+/// [`crate::cto_policy::VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`]
+/// 86_400 giây chỉ kênh `RealtimeRelay` neo tại `created_at`, lưu
+/// tạm [`crate::cto_policy::VAULT_TRANSFER_STORE_FORWARD_TTL_SECS`]
+/// 7 ngày, trần bằng chứng
+/// [`crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS`] 900 giây;
+/// constructor tầng A [`VaultTransferPolicy::cto`]). Khẳng định
+/// ghép cặp theo trần bằng chứng (tới 900), grant khởi tạo/thử lại
+/// exact theo trần nhỏ hơn `min(max_evidence_window_secs,
 /// SENSITIVE_GRANT_WINDOW_SECS)` (không quá 300). Không `Default`.
-/// Mọi mutation kiểm mọi trường dương đầu tiên và `validate` thực
-/// thi trần bằng chứng/session ghép cặp + retention lưu tạm CTO
-/// (kể cả chính sách trình lúc rehydrate, kiểm trước hàng rào; giá
-/// trị TTL/retention lưu trong record cũng bị trần). TTL/retention
-/// đã áp lúc khởi tạo được lưu vào bản ghi và governing lần chuyển
-/// đó kể cả khi chính sách server đổi sau.
+/// Hợp lệ khi mọi trường dương, `pairing_ttl_secs` không vượt trần
+/// ghép cặp, `relay_session_ttl_secs` không vượt trần relay và
+/// không nhỏ hơn `pairing_ttl_secs`, retention không vượt trần lưu
+/// tạm; `validate` thực thi ở mọi mutation + rehydrate (kể cả
+/// struct-literal/gán lại trường `pub`/chính sách trình lúc
+/// rehydrate, kiểm trước hàng rào; TTL/retention lưu trong record
+/// cũng bị trần). TTL/retention đã áp lúc khởi tạo được lưu vào
+/// bản ghi và governing lần chuyển đó kể cả khi chính sách server
+/// đổi sau.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VaultTransferPolicy {
     pub max_evidence_window_secs: i64,
-    pub session_ttl_secs: i64,
+    pub pairing_ttl_secs: i64,
+    pub relay_session_ttl_secs: i64,
     pub store_forward_retention_secs: i64,
 }
 
@@ -382,8 +418,12 @@ impl VaultTransferPolicy {
     fn validate(self) -> Result<(), VaultTransferError> {
         if self.max_evidence_window_secs <= 0
             || self.max_evidence_window_secs > crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS
-            || self.session_ttl_secs <= 0
-            || self.session_ttl_secs > crate::cto_policy::VAULT_TRANSFER_PAIRING_TTL_SECS
+            || self.pairing_ttl_secs <= 0
+            || self.pairing_ttl_secs > crate::cto_policy::VAULT_TRANSFER_PAIRING_TTL_SECS
+            || self.relay_session_ttl_secs <= 0
+            || self.relay_session_ttl_secs
+                > crate::cto_policy::VAULT_TRANSFER_RELAY_SESSION_MAX_SECS
+            || self.relay_session_ttl_secs < self.pairing_ttl_secs
             || self.store_forward_retention_secs <= 0
             || self.store_forward_retention_secs
                 > crate::cto_policy::VAULT_TRANSFER_STORE_FORWARD_TTL_SECS
@@ -1063,7 +1103,8 @@ pub enum VaultTransferFingerprintKind {
         cellular_allowed: bool,
         method: ReauthenticationMethod,
         actor_device_id: DeviceId,
-        session_ttl_secs: i64,
+        pairing_ttl_secs: i64,
+        relay_session_ttl_secs: i64,
         store_forward_retention_secs: i64,
     },
     BeginTransfer {
@@ -1259,10 +1300,12 @@ pub struct VaultTransfer {
     relay_consent: bool,
     cellular_allowed: bool,
     method: ReauthenticationMethod,
-    session_ttl_secs: i64,
+    pairing_ttl_secs: i64,
+    relay_session_ttl_secs: i64,
     store_forward_retention_secs: i64,
     created_at: UnixSeconds,
-    session_deadline: UnixSeconds,
+    pairing_deadline: UnixSeconds,
+    relay_deadline: Option<UnixSeconds>,
     stored_at: Option<UnixSeconds>,
     retention_deadline: Option<UnixSeconds>,
     generation: u64,
@@ -1278,8 +1321,15 @@ impl fmt::Debug for VaultTransfer {
 
 /// Hàng rào kỳ vọng độc lập khi dựng lại từ bản ghi, suy từ hàng
 /// chuyển trong CSDL (không chép từ bản ghi hay request): tài
-/// khoản, lần chuyển, `generation` và cặp máy nguồn/đích hiện tại
-/// của hàng.
+/// khoản, lần chuyển, `generation`, cặp máy nguồn/đích hiện tại,
+/// kênh bất biến, hai deadline ghép cặp/relay đã áp lúc khởi tạo
+/// và deadline retention lưu tạm hiện tại của hàng (`None` khi
+/// chưa lưu). Kênh + deadline nằm trong hàng rào để bản ghi bị
+/// sửa kênh `Local`/`StoreAndForward` thành `RealtimeRelay` (kèm
+/// consent/deadline/TTL sửa nhất quán) hoặc kéo dài
+/// `relay_deadline`/`retention_deadline` nhất quán TTL không tự
+/// hưởng hạn dài hơn: lệch bất kỳ trục nào là `SnapshotMismatch`
+/// trước mọi kiểm khả thi.
 #[derive(PartialEq, Eq)]
 pub struct ExpectedVaultTransferBinding {
     pub account_id: AccountId,
@@ -1287,6 +1337,10 @@ pub struct ExpectedVaultTransferBinding {
     pub generation: u64,
     pub source_device_id: DeviceId,
     pub destination_device_id: DeviceId,
+    pub channel: VaultTransferChannel,
+    pub pairing_deadline: UnixSeconds,
+    pub relay_deadline: Option<UnixSeconds>,
+    pub retention_deadline: Option<UnixSeconds>,
 }
 
 /// Đường thẩm quyền của một mutation: tài khoản/hạn chế được chấp
@@ -1414,9 +1468,20 @@ impl VaultTransfer {
         self.created_at
     }
 
+    /// Hạn ghép cặp `created_at + pairing_ttl_secs` đã áp: governing
+    /// `Paired` mọi kênh và `Transferring` kênh
+    /// `Local`/`StoreAndForward`.
     #[must_use]
-    pub const fn session_deadline(&self) -> UnixSeconds {
-        self.session_deadline
+    pub const fn pairing_deadline(&self) -> UnixSeconds {
+        self.pairing_deadline
+    }
+
+    /// Hạn phiên relay realtime `created_at +
+    /// relay_session_ttl_secs` đã áp, neo tại `created_at`: `Some`
+    /// đúng kênh `RealtimeRelay`, `None` kênh còn lại.
+    #[must_use]
+    pub const fn relay_deadline(&self) -> Option<UnixSeconds> {
+        self.relay_deadline
     }
 
     #[must_use]
@@ -1465,6 +1530,32 @@ impl VaultTransfer {
             ActiveVaultTransferState::Active
         } else {
             ActiveVaultTransferState::None
+        }
+    }
+
+    /// Hạn governing của pha/kênh hiện tại cho cổng hết hạn phiên
+    /// (không gồm retention, lỗi riêng): `Paired` mọi kênh hạn
+    /// ghép cặp; `Transferring` relay realtime hạn relay, local/
+    /// lưu tạm hạn ghép cặp; pha còn lại không cổng hạn phiên ở
+    /// đây (`StoredOnRelay`/`Receiving` theo retention,
+    /// `ReceivedVerified` không hết hạn đồng hồ).
+    const fn governing_session_deadline(&self) -> Option<UnixSeconds> {
+        match self.phase {
+            VaultTransferPhase::Paired => Some(self.pairing_deadline),
+            VaultTransferPhase::Transferring => match self.channel {
+                VaultTransferChannel::RealtimeRelay => self.relay_deadline,
+                VaultTransferChannel::Local | VaultTransferChannel::StoreAndForward => {
+                    Some(self.pairing_deadline)
+                }
+            },
+            VaultTransferPhase::StoredOnRelay
+            | VaultTransferPhase::Receiving
+            | VaultTransferPhase::ReceivedVerified
+            | VaultTransferPhase::Completed
+            | VaultTransferPhase::Cancelled
+            | VaultTransferPhase::Expired
+            | VaultTransferPhase::Invalidated
+            | VaultTransferPhase::Failed => None,
         }
     }
 
@@ -1852,11 +1943,23 @@ impl VaultTransfer {
         if pairing.total_bytes == 0 {
             return Err(VaultTransferError::InvalidTotalBytes);
         }
-        let session_deadline = now
+        // Hai hạn neo tại `created_at` (= `now` khởi tạo), checked:
+        // ghép cặp mọi kênh, relay chỉ kênh realtime.
+        let pairing_deadline = now
             .get()
-            .checked_add(policy.session_ttl_secs)
+            .checked_add(policy.pairing_ttl_secs)
             .map(UnixSeconds::new)
             .ok_or(VaultTransferError::Overflow)?;
+        let relay_deadline = if pairing.channel == VaultTransferChannel::RealtimeRelay {
+            Some(
+                now.get()
+                    .checked_add(policy.relay_session_ttl_secs)
+                    .map(UnixSeconds::new)
+                    .ok_or(VaultTransferError::Overflow)?,
+            )
+        } else {
+            None
+        };
         let kind = VaultTransferFingerprintKind::Create {
             channel: pairing.channel,
             source_device_id: source,
@@ -1867,7 +1970,8 @@ impl VaultTransfer {
             cellular_allowed: pairing.cellular_allowed,
             method: grant.method(),
             actor_device_id: source,
-            session_ttl_secs: policy.session_ttl_secs,
+            pairing_ttl_secs: policy.pairing_ttl_secs,
+            relay_session_ttl_secs: policy.relay_session_ttl_secs,
             store_forward_retention_secs: policy.store_forward_retention_secs,
         };
         let transfer = Self {
@@ -1885,10 +1989,12 @@ impl VaultTransfer {
             relay_consent: pairing.relay_consent,
             cellular_allowed: pairing.cellular_allowed,
             method: grant.method(),
-            session_ttl_secs: policy.session_ttl_secs,
+            pairing_ttl_secs: policy.pairing_ttl_secs,
+            relay_session_ttl_secs: policy.relay_session_ttl_secs,
             store_forward_retention_secs: policy.store_forward_retention_secs,
             created_at: now,
-            session_deadline,
+            pairing_deadline,
+            relay_deadline,
             stored_at: None,
             retention_deadline: None,
             generation: 1,
@@ -1967,7 +2073,8 @@ impl VaultTransfer {
             // thành xung đột. Chính sách hiện hành ở đây chỉ được
             // validate (đầu hàm) và làm trần cửa sổ grant/ghép cặp
             // tươi (check_window bên dưới).
-            session_ttl_secs: self.session_ttl_secs,
+            pairing_ttl_secs: self.pairing_ttl_secs,
+            relay_session_ttl_secs: self.relay_session_ttl_secs,
             store_forward_retention_secs: self.store_forward_retention_secs,
         };
         if !self.identify_retry(operation_id, &kind)? {
@@ -2005,7 +2112,9 @@ impl VaultTransfer {
     }
 
     /// Bắt đầu truyền `Paired -> Transferring` bởi máy nguồn
-    /// `TrustedPrimary` trước hạn phiên. Không audit/thông báo.
+    /// `TrustedPrimary` khi `now < pairing_deadline` mọi kênh (kể
+    /// cả relay realtime: không bắt đầu sau hạn ghép cặp). Không
+    /// audit/thông báo.
     ///
     /// # Errors
     ///
@@ -2033,7 +2142,7 @@ impl VaultTransfer {
         if self.phase != VaultTransferPhase::Paired {
             return Err(VaultTransferError::InvalidPhase);
         }
-        if now >= self.session_deadline {
+        if now >= self.pairing_deadline {
             return Err(VaultTransferError::SessionExpired);
         }
         let generation = self.next_generation()?;
@@ -2104,7 +2213,12 @@ impl VaultTransfer {
         }
         match self.phase {
             VaultTransferPhase::Transferring => {
-                if now >= self.session_deadline {
+                // Governing theo kênh: relay realtime hạn relay,
+                // local/lưu tạm hạn ghép cặp.
+                if self
+                    .governing_session_deadline()
+                    .is_some_and(|deadline| now >= deadline)
+                {
                     return Err(VaultTransferError::SessionExpired);
                 }
             }
@@ -2144,7 +2258,7 @@ impl VaultTransfer {
 
     /// Đánh dấu ciphertext đã lưu tạm ở relay: chỉ
     /// `StoreAndForward`, gửi đủ tổng, khẳng định exact, trước hạn
-    /// phiên; vào `StoredOnRelay` với hạn retention từ retention
+    /// ghép cặp; vào `StoredOnRelay` với hạn retention từ retention
     /// đã lưu lúc khởi tạo, checked.
     ///
     /// # Errors
@@ -2185,7 +2299,9 @@ impl VaultTransfer {
         {
             return Err(VaultTransferError::InvalidPhase);
         }
-        if now >= self.session_deadline {
+        // Lưu tạm phải xong trước hạn ghép cặp; sau đó retention
+        // governing, không hưởng hạn relay realtime.
+        if now >= self.pairing_deadline {
             return Err(VaultTransferError::SessionExpired);
         }
         if self.sent_bytes != self.total_bytes {
@@ -2312,7 +2428,11 @@ impl VaultTransfer {
                 VaultTransferChannel::Local | VaultTransferChannel::RealtimeRelay,
                 VaultTransferPhase::Transferring,
             ) => {
-                if now >= self.session_deadline {
+                // Local hạn ghép cặp, relay realtime hạn relay.
+                if self
+                    .governing_session_deadline()
+                    .is_some_and(|deadline| now >= deadline)
+                {
                     return Err(VaultTransferError::SessionExpired);
                 }
                 if self.sent_bytes != self.total_bytes {
@@ -2556,8 +2676,10 @@ impl VaultTransfer {
         )
     }
 
-    /// Quan sát đồng hồ: `Paired`/`Transferring` tại/sau hạn phiên
-    /// và `StoredOnRelay`/`Receiving` tại/sau hạn retention thì
+    /// Quan sát đồng hồ: `Paired` tại/sau hạn ghép cặp,
+    /// `Transferring` tại/sau hạn governing của kênh (relay
+    /// realtime hạn relay, local/lưu tạm hạn ghép cặp) và
+    /// `StoredOnRelay`/`Receiving` tại/sau hạn retention thì
     /// `Expired` (đúng mốc hạn là đã hết); trước hạn, ở
     /// `ReceivedVerified` (không hết hạn đồng hồ) và ở pha
     /// terminal/`Completed` là `NoChange` không ghi/không tiêu hao
@@ -2585,9 +2707,9 @@ impl VaultTransfer {
             return self.retry_outcome();
         }
         let expired = match self.phase {
-            VaultTransferPhase::Paired | VaultTransferPhase::Transferring => {
-                now >= self.session_deadline
-            }
+            VaultTransferPhase::Paired | VaultTransferPhase::Transferring => self
+                .governing_session_deadline()
+                .is_some_and(|deadline| now >= deadline),
             VaultTransferPhase::StoredOnRelay | VaultTransferPhase::Receiving => self
                 .retention_deadline
                 .is_some_and(|deadline| now >= deadline),
@@ -2692,10 +2814,12 @@ pub struct VaultTransferRecord {
     relay_consent: bool,
     cellular_allowed: bool,
     method: ReauthenticationMethod,
-    session_ttl_secs: i64,
+    pairing_ttl_secs: i64,
+    relay_session_ttl_secs: i64,
     store_forward_retention_secs: i64,
     created_at: UnixSeconds,
-    session_deadline: UnixSeconds,
+    pairing_deadline: UnixSeconds,
+    relay_deadline: Option<UnixSeconds>,
     stored_at: Option<UnixSeconds>,
     retention_deadline: Option<UnixSeconds>,
     generation: u64,
@@ -2723,10 +2847,12 @@ impl VaultTransferRecord {
         relay_consent: bool,
         cellular_allowed: bool,
         method: ReauthenticationMethod,
-        session_ttl_secs: i64,
+        pairing_ttl_secs: i64,
+        relay_session_ttl_secs: i64,
         store_forward_retention_secs: i64,
         created_at: UnixSeconds,
-        session_deadline: UnixSeconds,
+        pairing_deadline: UnixSeconds,
+        relay_deadline: Option<UnixSeconds>,
         stored_at: Option<UnixSeconds>,
         retention_deadline: Option<UnixSeconds>,
         generation: u64,
@@ -2748,10 +2874,12 @@ impl VaultTransferRecord {
             relay_consent,
             cellular_allowed,
             method,
-            session_ttl_secs,
+            pairing_ttl_secs,
+            relay_session_ttl_secs,
             store_forward_retention_secs,
             created_at,
-            session_deadline,
+            pairing_deadline,
+            relay_deadline,
             stored_at,
             retention_deadline,
             generation,
@@ -2828,7 +2956,8 @@ fn copy_fingerprint_kind(kind: &VaultTransferFingerprintKind) -> VaultTransferFi
             cellular_allowed,
             method,
             actor_device_id,
-            session_ttl_secs,
+            pairing_ttl_secs,
+            relay_session_ttl_secs,
             store_forward_retention_secs,
         } => VaultTransferFingerprintKind::Create {
             channel: *channel,
@@ -2840,7 +2969,8 @@ fn copy_fingerprint_kind(kind: &VaultTransferFingerprintKind) -> VaultTransferFi
             cellular_allowed: *cellular_allowed,
             method: *method,
             actor_device_id: *actor_device_id,
-            session_ttl_secs: *session_ttl_secs,
+            pairing_ttl_secs: *pairing_ttl_secs,
+            relay_session_ttl_secs: *relay_session_ttl_secs,
             store_forward_retention_secs: *store_forward_retention_secs,
         },
         VaultTransferFingerprintKind::BeginTransfer { actor_device_id } => {
@@ -3021,10 +3151,12 @@ impl VaultTransfer {
             relay_consent: self.relay_consent,
             cellular_allowed: self.cellular_allowed,
             method: self.method,
-            session_ttl_secs: self.session_ttl_secs,
+            pairing_ttl_secs: self.pairing_ttl_secs,
+            relay_session_ttl_secs: self.relay_session_ttl_secs,
             store_forward_retention_secs: self.store_forward_retention_secs,
             created_at: self.created_at,
-            session_deadline: self.session_deadline,
+            pairing_deadline: self.pairing_deadline,
+            relay_deadline: self.relay_deadline,
             stored_at: self.stored_at,
             retention_deadline: self.retention_deadline,
             generation: self.generation,
@@ -3059,6 +3191,10 @@ impl VaultTransfer {
             || record.generation != expected.generation
             || record.source_device_id != expected.source_device_id
             || record.destination_device_id != expected.destination_device_id
+            || record.channel != expected.channel
+            || record.pairing_deadline != expected.pairing_deadline
+            || record.relay_deadline != expected.relay_deadline
+            || record.retention_deadline != expected.retention_deadline
         {
             return Err(VaultTransferError::SnapshotMismatch);
         }
@@ -3076,8 +3212,12 @@ impl VaultTransfer {
             || record.sent_bytes > record.total_bytes
             || record.received_bytes > record.total_bytes
             || !method_allowed(record.method)
-            || record.session_ttl_secs <= 0
-            || record.session_ttl_secs > crate::cto_policy::VAULT_TRANSFER_PAIRING_TTL_SECS
+            || record.pairing_ttl_secs <= 0
+            || record.pairing_ttl_secs > crate::cto_policy::VAULT_TRANSFER_PAIRING_TTL_SECS
+            || record.relay_session_ttl_secs <= 0
+            || record.relay_session_ttl_secs
+                > crate::cto_policy::VAULT_TRANSFER_RELAY_SESSION_MAX_SECS
+            || record.relay_session_ttl_secs < record.pairing_ttl_secs
             || record.store_forward_retention_secs <= 0
             || record.store_forward_retention_secs
                 > crate::cto_policy::VAULT_TRANSFER_STORE_FORWARD_TTL_SECS
@@ -3095,14 +3235,31 @@ impl VaultTransfer {
         {
             return Err(invalid);
         }
-        // Hạn phiên đúng created + ttl đã lưu, checked.
-        if record
+        // Hai hạn đúng phương trình neo `created_at` exact, checked:
+        // ghép cặp mọi kênh; relay `Some` đúng kênh realtime với
+        // đúng `created_at + relay_session_ttl_secs`, `None` kênh
+        // còn lại. Sửa deadline/TTL/`Some`-`None` lệch kênh đều
+        // bất khả thi.
+        let pairing_deadline_ok = record
             .created_at
             .get()
-            .checked_add(record.session_ttl_secs)
+            .checked_add(record.pairing_ttl_secs)
             .map(UnixSeconds::new)
-            != Some(record.session_deadline)
-        {
+            == Some(record.pairing_deadline);
+        let relay_deadline_ok = match record.channel {
+            VaultTransferChannel::RealtimeRelay => {
+                record
+                    .created_at
+                    .get()
+                    .checked_add(record.relay_session_ttl_secs)
+                    .map(UnixSeconds::new)
+                    == record.relay_deadline
+            }
+            VaultTransferChannel::Local | VaultTransferChannel::StoreAndForward => {
+                record.relay_deadline.is_none()
+            }
+        };
+        if !pairing_deadline_ok || !relay_deadline_ok {
             return Err(invalid);
         }
         // Lưu tạm: stored/retention chỉ ở kênh lưu tạm, đi cặp và
@@ -3112,7 +3269,7 @@ impl VaultTransfer {
             (VaultTransferChannel::StoreAndForward, Some(stored_at), Some(deadline)) => {
                 if stored_at < record.created_at
                     || stored_at > record.last_event_at
-                    || stored_at >= record.session_deadline
+                    || stored_at >= record.pairing_deadline
                     || stored_at
                         .get()
                         .checked_add(record.store_forward_retention_secs)
@@ -3192,34 +3349,54 @@ impl VaultTransfer {
         // `ReceivedVerified` không hết hạn đồng hồ, nên sự kiện
         // cuối của chúng trước hay sau hạn đều là lịch sử thật.
         let clock_ok = match record.phase {
-            VaultTransferPhase::Paired | VaultTransferPhase::Transferring => {
-                record.last_event_at < record.session_deadline
-            }
+            // `Paired` mọi kênh trước hạn ghép cặp; `Transferring`
+            // relay realtime trước hạn relay, local/lưu tạm trước
+            // hạn ghép cặp.
+            VaultTransferPhase::Paired => record.last_event_at < record.pairing_deadline,
+            VaultTransferPhase::Transferring => match record.channel {
+                VaultTransferChannel::RealtimeRelay => record
+                    .relay_deadline
+                    .is_some_and(|deadline| record.last_event_at < deadline),
+                VaultTransferChannel::Local | VaultTransferChannel::StoreAndForward => {
+                    record.last_event_at < record.pairing_deadline
+                }
+            },
             VaultTransferPhase::StoredOnRelay | VaultTransferPhase::Receiving => record
                 .retention_deadline
                 .is_some_and(|deadline| record.last_event_at < deadline),
-            // Confirm ghi trước hạn governing của kênh: hạn phiên
-            // kênh trực tiếp, hạn retention đường lưu tạm. Pha sau
-            // confirm (complete/vô hiệu/dọn) không bị đồng hồ này.
-            VaultTransferPhase::ReceivedVerified => {
-                if record.channel == VaultTransferChannel::StoreAndForward {
-                    record
-                        .retention_deadline
-                        .is_some_and(|deadline| record.last_event_at < deadline)
-                } else {
-                    record.last_event_at < record.session_deadline
-                }
-            }
+            // Confirm ghi trước hạn governing của kênh: ghép cặp
+            // local, relay realtime, retention đường lưu tạm. Pha
+            // sau confirm (complete/vô hiệu/dọn) không bị đồng hồ
+            // này; `ReceivedVerified` tự nó không hết hạn đồng hồ.
+            VaultTransferPhase::ReceivedVerified => match record.channel {
+                VaultTransferChannel::Local => record.last_event_at < record.pairing_deadline,
+                VaultTransferChannel::RealtimeRelay => record
+                    .relay_deadline
+                    .is_some_and(|deadline| record.last_event_at < deadline),
+                VaultTransferChannel::StoreAndForward => record
+                    .retention_deadline
+                    .is_some_and(|deadline| record.last_event_at < deadline),
+            },
             // Đã lưu tạm thì retention governing (thiếu
-            // `retention_deadline` là bất khả thi, fail-closed),
-            // chưa lưu thì hạn phiên governing.
+            // `retention_deadline` là bất khả thi, fail-closed).
+            // Relay realtime đã gửi byte hoặc đã bắt đầu truyền
+            // (`generation >= 3` = create + begin + observe) thì
+            // mốc hết hạn tại/sau hạn relay; hết hạn ở `Paired`
+            // chưa gửi là `generation == 2` theo hạn ghép cặp.
+            // Kênh còn lại chưa lưu: hạn ghép cặp.
             VaultTransferPhase::Expired => {
                 if record.stored_at.is_some() {
                     record
                         .retention_deadline
                         .is_some_and(|deadline| record.last_event_at >= deadline)
+                } else if record.channel == VaultTransferChannel::RealtimeRelay
+                    && (record.sent_bytes > 0 || record.generation >= 3)
+                {
+                    record
+                        .relay_deadline
+                        .is_some_and(|deadline| record.last_event_at >= deadline)
                 } else {
-                    record.last_event_at >= record.session_deadline
+                    record.last_event_at >= record.pairing_deadline
                 }
             }
             VaultTransferPhase::Completed
@@ -3289,7 +3466,8 @@ impl VaultTransfer {
                 cellular_allowed,
                 method,
                 actor_device_id,
-                session_ttl_secs,
+                pairing_ttl_secs,
+                relay_session_ttl_secs,
                 store_forward_retention_secs,
             } => {
                 record.phase == VaultTransferPhase::Paired
@@ -3304,13 +3482,17 @@ impl VaultTransfer {
                     && *cellular_allowed == record.cellular_allowed
                     && *method == record.method
                     && *actor_device_id == source
-                    && *session_ttl_secs == record.session_ttl_secs
+                    && *pairing_ttl_secs == record.pairing_ttl_secs
+                    && *relay_session_ttl_secs == record.relay_session_ttl_secs
                     && *store_forward_retention_secs == record.store_forward_retention_secs
             }
             VaultTransferFingerprintKind::BeginTransfer { actor_device_id } => {
+                // Begin chỉ trước hạn ghép cặp mọi kênh, kể cả relay
+                // realtime mà clock `Transferring` cho tới hạn relay.
                 record.phase == VaultTransferPhase::Transferring
                     && record.sent_bytes == 0
                     && *actor_device_id == source
+                    && record.last_event_at < record.pairing_deadline
             }
             VaultTransferFingerprintKind::ReportProgress {
                 actor_device_id,
@@ -3409,10 +3591,12 @@ impl VaultTransfer {
             relay_consent: record.relay_consent,
             cellular_allowed: record.cellular_allowed,
             method: record.method,
-            session_ttl_secs: record.session_ttl_secs,
+            pairing_ttl_secs: record.pairing_ttl_secs,
+            relay_session_ttl_secs: record.relay_session_ttl_secs,
             store_forward_retention_secs: record.store_forward_retention_secs,
             created_at: record.created_at,
-            session_deadline: record.session_deadline,
+            pairing_deadline: record.pairing_deadline,
+            relay_deadline: record.relay_deadline,
             stored_at: record.stored_at,
             retention_deadline: record.retention_deadline,
             generation: record.generation,
@@ -3449,7 +3633,8 @@ mod tests {
     fn policy() -> VaultTransferPolicy {
         VaultTransferPolicy {
             max_evidence_window_secs: CAP,
-            session_ttl_secs: TTL,
+            pairing_ttl_secs: TTL,
+            relay_session_ttl_secs: TTL,
             store_forward_retention_secs: RETENTION,
         }
     }
@@ -4069,10 +4254,12 @@ mod tests {
             relay_consent: record.relay_consent,
             cellular_allowed: record.cellular_allowed,
             method: record.method,
-            session_ttl_secs: record.session_ttl_secs,
+            pairing_ttl_secs: record.pairing_ttl_secs,
+            relay_session_ttl_secs: record.relay_session_ttl_secs,
             store_forward_retention_secs: record.store_forward_retention_secs,
             created_at: record.created_at,
-            session_deadline: record.session_deadline,
+            pairing_deadline: record.pairing_deadline,
+            relay_deadline: record.relay_deadline,
             stored_at: record.stored_at,
             retention_deadline: record.retention_deadline,
             generation: record.generation,
@@ -4088,6 +4275,10 @@ mod tests {
             generation: record.generation,
             source_device_id: record.source_device_id,
             destination_device_id: record.destination_device_id,
+            channel: record.channel,
+            pairing_deadline: record.pairing_deadline,
+            relay_deadline: record.relay_deadline,
+            retention_deadline: record.retention_deadline,
         }
     }
 
@@ -4163,7 +4354,7 @@ mod tests {
                 "cap={cap}"
             );
         }
-        let mut pub_policy = VaultTransferPolicy::cto_with(900).unwrap();
+        let mut pub_policy = VaultTransferPolicy::cto();
         pub_policy.max_evidence_window_secs = 901;
         for policy_value in [
             VaultTransferPolicy {
@@ -4429,7 +4620,7 @@ mod tests {
         assert!(!t.cellular_allowed());
         assert_eq!(t.method(), ReauthenticationMethod::VaultPassword);
         assert_eq!(t.created_at(), at(100));
-        assert_eq!(t.session_deadline(), at(100 + TTL));
+        assert_eq!(t.pairing_deadline(), at(100 + TTL));
         assert_eq!(t.stored_at(), None);
         assert_eq!(t.retention_deadline(), None);
         assert_eq!(t.relay_cleanup_state(), RelayCleanupState::NotRequired);
@@ -4450,7 +4641,8 @@ mod tests {
                 cellular_allowed: false,
                 method: ReauthenticationMethod::VaultPassword,
                 actor_device_id: f.source,
-                session_ttl_secs: TTL,
+                pairing_ttl_secs: TTL,
+                relay_session_ttl_secs: TTL,
                 store_forward_retention_secs: RETENTION,
             }
         );
@@ -4475,7 +4667,8 @@ mod tests {
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
                 VaultTransferPolicy {
-                    session_ttl_secs: session_ttl,
+                    pairing_ttl_secs: session_ttl,
+                    relay_session_ttl_secs: session_ttl,
                     store_forward_retention_secs: retention,
                     ..policy()
                 },
@@ -4490,6 +4683,1375 @@ mod tests {
                 assert_eq!(result, Err(VaultTransferError::InvalidPolicy));
             }
         }
+    }
+
+    /// QA độc lập: biên -1/=/+1 của hạn governing từng pha/kênh
+    /// (ghép cặp, relay, retention), `ReceivedVerified` không hết
+    /// hạn đồng hồ, exact-retry qua hạn governing và tràn hai
+    /// deadline lúc khởi tạo.
+    #[test]
+    fn qa_governing_deadline_phase_channel_boundaries_and_exact_retry() {
+        let cto = VaultTransferPolicy::cto();
+        let f = fx();
+        // Paired mọi kênh: observe tại pairing-1 là NoChange
+        // (không tiêu hao), tại pairing là Expired, chưa gửi nên
+        // cleanup NotRequired kể cả kênh relay.
+        for channel in [
+            VaultTransferChannel::Local,
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferChannel::StoreAndForward,
+        ] {
+            let (mut t, _) = qa_create(
+                &f,
+                channel,
+                TOTAL,
+                channel.is_relay(),
+                false,
+                ReauthenticationMethod::VaultPassword,
+                cto,
+                100,
+            );
+            assert_eq!(
+                t.observe_time(
+                    VaultTransferOperationId::new(),
+                    &snap_system(&f),
+                    cto,
+                    at(999),
+                ),
+                Ok(VaultTransferOutcome::NoChange),
+                "channel {channel:?} paired observe at pairing-1"
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::Paired);
+            assert!(matches!(
+                t.observe_time(
+                    VaultTransferOperationId::new(),
+                    &snap_system(&f),
+                    cto,
+                    at(1_000),
+                )
+                .unwrap(),
+                VaultTransferOutcome::Applied { .. }
+            ));
+            assert_eq!(t.phase(), VaultTransferPhase::Expired);
+            assert_eq!(t.relay_cleanup_state(), RelayCleanupState::NotRequired);
+            assert!(rehydrate_record(t.to_record(), 1_000).is_ok());
+        }
+        // Transferring StoreAndForward theo hạn ghép cặp (không
+        // relay): progress tại pairing-1 được, tại pairing bị
+        // chối, observe tại pairing Expired + cleanup Pending vì
+        // đã gửi byte.
+        let (mut sf_transferring, _) = qa_create(
+            &f,
+            VaultTransferChannel::StoreAndForward,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        sf_transferring
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        sf_transferring
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL / 2,
+                cto,
+                at(999),
+            )
+            .unwrap();
+        assert_eq!(
+            sf_transferring.report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(1_000),
+            ),
+            Err(VaultTransferError::SessionExpired)
+        );
+        sf_transferring
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(1_000),
+            )
+            .unwrap();
+        assert_eq!(sf_transferring.phase(), VaultTransferPhase::Expired);
+        assert_eq!(
+            sf_transferring.relay_cleanup_state(),
+            RelayCleanupState::Pending
+        );
+        // mark_stored tại pairing-1 được, retention neo mốc lưu.
+        let (mut sf_stored_late, _) = qa_create(
+            &f,
+            VaultTransferChannel::StoreAndForward,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        sf_stored_late
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        sf_stored_late
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(120),
+            )
+            .unwrap();
+        let stored_op = VaultTransferOperationId::new();
+        sf_stored_late
+            .mark_stored(
+                stored_op,
+                stored_assertion(&f, stored_op, 999),
+                &snap_source(&f),
+                cto,
+                at(999),
+            )
+            .unwrap();
+        assert_eq!(sf_stored_late.retention_deadline(), Some(at(999 + 604_800)));
+
+        // StoredOnRelay/Receiving theo retention (lưu tại 130,
+        // hạn 604_930): begin_receipt/confirm tại hạn-1 được, tại
+        // hạn và hạn+1 RetentionExpired, observe tại hạn-1
+        // NoChange và tại hạn Expired + cleanup Pending.
+        let stored_sf = |f: &Fx| {
+            let (mut t, _) = qa_create(
+                f,
+                VaultTransferChannel::StoreAndForward,
+                TOTAL,
+                true,
+                false,
+                ReauthenticationMethod::VaultPassword,
+                cto,
+                100,
+            );
+            t.begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+            t.report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(f),
+                TOTAL,
+                cto,
+                at(120),
+            )
+            .unwrap();
+            let op = VaultTransferOperationId::new();
+            t.mark_stored(
+                op,
+                stored_assertion(f, op, 130),
+                &snap_source(f),
+                cto,
+                at(130),
+            )
+            .unwrap();
+            assert_eq!(t.retention_deadline(), Some(at(604_930)));
+            t
+        };
+        let mut receipt_boundary = stored_sf(&f);
+        receipt_boundary
+            .begin_receipt(
+                VaultTransferOperationId::new(),
+                &snap_destination(&f),
+                cto,
+                at(604_929),
+            )
+            .unwrap();
+        assert_eq!(receipt_boundary.phase(), VaultTransferPhase::Receiving);
+        let mut stored_expired = stored_sf(&f);
+        for now in [604_930_i64, 604_931] {
+            assert_eq!(
+                stored_expired.begin_receipt(
+                    VaultTransferOperationId::new(),
+                    &snap_destination(&f),
+                    cto,
+                    at(now),
+                ),
+                Err(VaultTransferError::RetentionExpired),
+                "begin_receipt at {now}"
+            );
+        }
+        assert_eq!(
+            stored_expired.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(604_929),
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        stored_expired
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(604_930),
+            )
+            .unwrap();
+        assert_eq!(stored_expired.phase(), VaultTransferPhase::Expired);
+        assert_eq!(
+            stored_expired.relay_cleanup_state(),
+            RelayCleanupState::Pending
+        );
+        // Rehydrate: Expired lưu tạm sửa mốc sự kiện xuống
+        // retention-1 là bản ghi hỏng, bản gốc dựng lại được.
+        let expired_record = stored_expired.to_record();
+        assert!(rehydrate_record(clone_record(&expired_record), 604_930).is_ok());
+        let mut early_expired = clone_record(&expired_record);
+        early_expired.last_event_at = at(604_929);
+        early_expired.last_operation.as_mut().unwrap().recorded_at = at(604_929);
+        assert_eq!(
+            rehydrate_record(early_expired, 604_930).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        // Rehydrate: relay đã begin nhưng chưa gửi byte
+        // (generation 3) mà Expired tại hạn ghép cặp là bất khả
+        // thi — governing của Transferring là hạn relay; hết hạn
+        // ở Paired (generation 2, ma trận trên) mới theo ghép cặp.
+        let (mut relay_unsent, _) = qa_create(
+            &f,
+            VaultTransferChannel::RealtimeRelay,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        relay_unsent
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        relay_unsent
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(86_500),
+            )
+            .unwrap();
+        assert_eq!(relay_unsent.generation(), 3);
+        let relay_expired_record = relay_unsent.to_record();
+        assert!(rehydrate_record(clone_record(&relay_expired_record), 86_500).is_ok());
+        let mut early_relay_expired = clone_record(&relay_expired_record);
+        early_relay_expired.last_event_at = at(1_000);
+        early_relay_expired
+            .last_operation
+            .as_mut()
+            .unwrap()
+            .recorded_at = at(1_000);
+        assert_eq!(
+            rehydrate_record(early_relay_expired, 86_500).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        let receiving_sf = |f: &Fx| {
+            let mut t = stored_sf(f);
+            t.begin_receipt(
+                VaultTransferOperationId::new(),
+                &snap_destination(f),
+                cto,
+                at(200),
+            )
+            .unwrap();
+            t.report_progress(
+                VaultTransferOperationId::new(),
+                &snap_destination(f),
+                TOTAL,
+                cto,
+                at(210),
+            )
+            .unwrap();
+            t
+        };
+        let mut confirm_boundary = receiving_sf(&f);
+        let confirm_op = VaultTransferOperationId::new();
+        assert!(matches!(
+            confirm_boundary
+                .confirm_receipt(
+                    confirm_op,
+                    receipt_assertion(&f, confirm_op, 604_929),
+                    &snap_destination(&f),
+                    cto,
+                    at(604_929),
+                )
+                .unwrap(),
+            VaultTransferOutcome::ReceiptVerified { .. }
+        ));
+        let mut receiving_expired = receiving_sf(&f);
+        assert_eq!(
+            receiving_expired.report_progress(
+                VaultTransferOperationId::new(),
+                &snap_destination(&f),
+                TOTAL,
+                cto,
+                at(604_930),
+            ),
+            Err(VaultTransferError::RetentionExpired)
+        );
+        let confirm_op = VaultTransferOperationId::new();
+        assert_eq!(
+            receiving_expired
+                .confirm_receipt(
+                    confirm_op,
+                    receipt_assertion(&f, confirm_op, 604_930),
+                    &snap_destination(&f),
+                    cto,
+                    at(604_930),
+                )
+                .map(|_| ()),
+            Err(VaultTransferError::RetentionExpired)
+        );
+        receiving_expired
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(604_930),
+            )
+            .unwrap();
+        assert_eq!(receiving_expired.phase(), VaultTransferPhase::Expired);
+
+        // ReceivedVerified không hết hạn đồng hồ ở mọi kênh:
+        // observe xa sau hạn governing là NoChange, rehydrate tại
+        // mốc xa vẫn được (mốc confirm trước hạn governing).
+        let (mut local_verified, _) = qa_create(
+            &f,
+            VaultTransferChannel::Local,
+            TOTAL,
+            false,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        local_verified
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        local_verified
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(120),
+            )
+            .unwrap();
+        let confirm_op = VaultTransferOperationId::new();
+        local_verified
+            .confirm_receipt(
+                confirm_op,
+                receipt_assertion(&f, confirm_op, 999),
+                &snap_destination(&f),
+                cto,
+                at(999),
+            )
+            .unwrap();
+        assert_eq!(
+            local_verified.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(10_000_000),
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        assert_eq!(local_verified.phase(), VaultTransferPhase::ReceivedVerified);
+        assert!(rehydrate_record(local_verified.to_record(), 10_000_000).is_ok());
+        // Exact-retry confirm tại/sau hạn ghép cặp: AlreadyApplied,
+        // không mint lại token, không đổi generation.
+        let generation = local_verified.generation();
+        assert!(matches!(
+            local_verified
+                .confirm_receipt(
+                    confirm_op,
+                    receipt_assertion(&f, confirm_op, 1_000),
+                    &snap_destination(&f),
+                    cto,
+                    at(1_000),
+                )
+                .unwrap(),
+            VaultTransferOutcome::AlreadyApplied
+        ));
+        assert_eq!(local_verified.generation(), generation);
+
+        // Relay TTL bằng đúng pairing TTL: relay_deadline trùng
+        // pairing_deadline và governing Transferring tại mốc đó.
+        let equal_ttl = VaultTransferPolicy {
+            relay_session_ttl_secs: 900,
+            ..cto
+        };
+        let (mut equal, _) = qa_create(
+            &f,
+            VaultTransferChannel::RealtimeRelay,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            equal_ttl,
+            100,
+        );
+        assert_eq!(equal.pairing_deadline(), at(1_000));
+        assert_eq!(equal.relay_deadline(), Some(at(1_000)));
+        equal
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                equal_ttl,
+                at(110),
+            )
+            .unwrap();
+        equal
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL / 2,
+                equal_ttl,
+                at(999),
+            )
+            .unwrap();
+        assert_eq!(
+            equal.report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                equal_ttl,
+                at(1_000),
+            ),
+            Err(VaultTransferError::SessionExpired)
+        );
+
+        // Exact-retry qua hạn governing không bị hạn chặn lại:
+        // begin/progress/mark_stored/begin_receipt trình lại đúng
+        // định danh tại hạn đều AlreadyApplied, generation giữ nguyên.
+        let (mut begin_retry, _) = qa_create(
+            &f,
+            VaultTransferChannel::RealtimeRelay,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        let begin_op = VaultTransferOperationId::new();
+        begin_retry
+            .begin_transfer(begin_op, &snap_source(&f), cto, at(999))
+            .unwrap();
+        assert_eq!(
+            begin_retry.begin_transfer(begin_op, &snap_source(&f), cto, at(1_000)),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(begin_retry.generation(), 2);
+        let progress_op = VaultTransferOperationId::new();
+        begin_retry
+            .report_progress(progress_op, &snap_source(&f), TOTAL, cto, at(999))
+            .unwrap();
+        assert_eq!(
+            begin_retry.report_progress(progress_op, &snap_source(&f), TOTAL, cto, at(86_500)),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        let mut stored_retry = stored_sf(&f);
+        let receipt_op = VaultTransferOperationId::new();
+        stored_retry
+            .begin_receipt(receipt_op, &snap_destination(&f), cto, at(604_929))
+            .unwrap();
+        assert_eq!(
+            stored_retry.begin_receipt(receipt_op, &snap_destination(&f), cto, at(604_930)),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+
+        // Tràn deadline lúc khởi tạo: pairing vừa biểu diễn được
+        // nhưng relay tràn thì Overflow; relay deadline đúng
+        // i64::MAX thì được; pairing tràn thì Overflow mọi kênh.
+        let create_at = |channel: VaultTransferChannel, now: i64| {
+            let operation = VaultTransferOperationId::new();
+            let snapshot = snap_custom(
+                &f,
+                AccountState::Active,
+                AccountRestriction::None,
+                f.source,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+                Some(f.source),
+                OtherActiveVaultTransfer::None,
+            );
+            VaultTransfer::create(
+                f.transfer,
+                operation,
+                transfer_grant(&f, operation, f.destination, at(now)),
+                VerifiedVaultPairingAssertion::from_server_verification(
+                    f.account,
+                    f.transfer,
+                    operation,
+                    f.source,
+                    f.destination,
+                    channel,
+                    f.vault_snapshot,
+                    TOTAL,
+                    channel.is_relay(),
+                    false,
+                    at(now),
+                    at(now + 300),
+                ),
+                &snapshot,
+                cto,
+                at(now),
+            )
+            .map(|outcome| outcome.transfer)
+        };
+        let local_max = create_at(VaultTransferChannel::Local, i64::MAX - 1_000).unwrap();
+        assert_eq!(local_max.pairing_deadline(), at(i64::MAX - 100));
+        assert_eq!(local_max.relay_deadline(), None);
+        assert_eq!(
+            create_at(VaultTransferChannel::RealtimeRelay, i64::MAX - 1_000).map(|_| ()),
+            Err(VaultTransferError::Overflow)
+        );
+        let relay_max = create_at(VaultTransferChannel::RealtimeRelay, i64::MAX - 86_400).unwrap();
+        assert_eq!(relay_max.relay_deadline(), Some(at(i64::MAX)));
+        assert_eq!(
+            create_at(VaultTransferChannel::Local, i64::MAX - 899).map(|_| ()),
+            Err(VaultTransferError::Overflow)
+        );
+        assert_eq!(
+            create_at(VaultTransferChannel::StoreAndForward, i64::MAX - 899).map(|_| ()),
+            Err(VaultTransferError::Overflow)
+        );
+    }
+
+    #[test]
+    fn split_pairing_relay_ttl_governing_deadlines_and_rehydrate() {
+        let cto = VaultTransferPolicy::cto();
+        assert_eq!(cto.max_evidence_window_secs, 900);
+        assert_eq!(cto.pairing_ttl_secs, 900);
+        assert_eq!(cto.relay_session_ttl_secs, 86_400);
+        assert_eq!(cto.store_forward_retention_secs, 604_800);
+        let f = fx();
+        // Begin mọi kênh: pairing-1 được, tại pairing bị chối kể
+        // cả RealtimeRelay; relay_deadline Some đúng kênh relay,
+        // neo created_at (100 + 86_400).
+        for channel in [
+            VaultTransferChannel::Local,
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferChannel::StoreAndForward,
+        ] {
+            let consent = channel.is_relay();
+            let (mut t, _) = qa_create(
+                &f,
+                channel,
+                TOTAL,
+                consent,
+                false,
+                ReauthenticationMethod::VaultPassword,
+                cto,
+                100,
+            );
+            assert_eq!(t.pairing_deadline(), at(1_000));
+            assert_eq!(
+                t.relay_deadline(),
+                if channel == VaultTransferChannel::RealtimeRelay {
+                    Some(at(86_500))
+                } else {
+                    None
+                }
+            );
+            assert_eq!(
+                t.begin_transfer(
+                    VaultTransferOperationId::new(),
+                    &snap_source(&f),
+                    cto,
+                    at(999),
+                ),
+                Ok(VaultTransferOutcome::Applied { effects: vec![] })
+            );
+            let (mut late, _) = qa_create(
+                &f,
+                channel,
+                TOTAL,
+                consent,
+                false,
+                ReauthenticationMethod::VaultPassword,
+                cto,
+                100,
+            );
+            assert_eq!(
+                late.begin_transfer(
+                    VaultTransferOperationId::new(),
+                    &snap_source(&f),
+                    cto,
+                    at(1_000),
+                ),
+                Err(VaultTransferError::SessionExpired)
+            );
+        }
+
+        // RealtimeRelay Transferring: progress + confirm sau
+        // pairing tới relay-1 được; tại relay SessionExpired;
+        // observe tại relay Expired + cleanup Pending khi đã gửi.
+        let (mut realtime, _) = qa_create(
+            &f,
+            VaultTransferChannel::RealtimeRelay,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        realtime
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        realtime
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(5_000),
+            )
+            .unwrap();
+        let confirm_op = VaultTransferOperationId::new();
+        assert!(matches!(
+            realtime
+                .confirm_receipt(
+                    confirm_op,
+                    receipt_assertion(&f, confirm_op, 86_499),
+                    &snap_destination(&f),
+                    cto,
+                    at(86_499),
+                )
+                .unwrap(),
+            VaultTransferOutcome::ReceiptVerified { .. }
+        ));
+        let (mut realtime_late, _) = qa_create(
+            &f,
+            VaultTransferChannel::RealtimeRelay,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        realtime_late
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        realtime_late
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(5_000),
+            )
+            .unwrap();
+        assert_eq!(
+            realtime_late.report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(86_500),
+            ),
+            Err(VaultTransferError::SessionExpired)
+        );
+        let outcome = realtime_late
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(86_500),
+            )
+            .unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(realtime_late.phase(), VaultTransferPhase::Expired);
+        assert_eq!(
+            realtime_late.relay_cleanup_state(),
+            RelayCleanupState::Pending
+        );
+        // Expired realtime đã gửi: sửa mốc sự kiện cuối xuống trước
+        // relay là bản ghi hỏng; bản gốc dựng lại được.
+        let expired_record = realtime_late.to_record();
+        assert!(rehydrate_record(clone_record(&expired_record), 86_500).is_ok());
+        let mut early_expired = clone_record(&expired_record);
+        early_expired.last_event_at = at(5_000);
+        early_expired.last_operation.as_mut().unwrap().recorded_at = at(5_000);
+        assert_eq!(
+            rehydrate_record(early_expired, 86_500).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        // Expired realtime ở Paired chưa gửi tại pairing
+        // (generation 2): chấp nhận theo hạn ghép cặp.
+        let (mut realtime_unsent, _) = qa_create(
+            &f,
+            VaultTransferChannel::RealtimeRelay,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        realtime_unsent
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(1_000),
+            )
+            .unwrap();
+        assert_eq!(realtime_unsent.phase(), VaultTransferPhase::Expired);
+        assert!(rehydrate_record(realtime_unsent.to_record(), 1_000).is_ok());
+        // Transferring relay chưa gửi byte: governing là hạn relay,
+        // không phải hạn ghép cặp — observe tại pairing là
+        // NoChange, tại relay mới Expired, chưa gửi nên cleanup
+        // NotRequired và bản ghi dựng lại được.
+        let (mut realtime_transferring_unsent, _) = qa_create(
+            &f,
+            VaultTransferChannel::RealtimeRelay,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        realtime_transferring_unsent
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        assert_eq!(
+            realtime_transferring_unsent.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(1_000),
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        assert_eq!(
+            realtime_transferring_unsent.phase(),
+            VaultTransferPhase::Transferring
+        );
+        realtime_transferring_unsent
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(86_500),
+            )
+            .unwrap();
+        assert_eq!(
+            realtime_transferring_unsent.phase(),
+            VaultTransferPhase::Expired
+        );
+        assert_eq!(
+            realtime_transferring_unsent.relay_cleanup_state(),
+            RelayCleanupState::NotRequired
+        );
+        assert!(rehydrate_record(realtime_transferring_unsent.to_record(), 86_500).is_ok());
+
+        // Local Transferring không hưởng relay: sau pairing mọi
+        // thao tác phiên bị chối, observe hết hạn tại pairing.
+        let (mut local, _) = qa_create(
+            &f,
+            VaultTransferChannel::Local,
+            TOTAL,
+            false,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        local
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        local
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(120),
+            )
+            .unwrap();
+        assert_eq!(
+            local.report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(1_000),
+            ),
+            Err(VaultTransferError::SessionExpired)
+        );
+        let confirm_op = VaultTransferOperationId::new();
+        assert_eq!(
+            local
+                .confirm_receipt(
+                    confirm_op,
+                    receipt_assertion(&f, confirm_op, 1_000),
+                    &snap_destination(&f),
+                    cto,
+                    at(1_000),
+                )
+                .map(|_| ()),
+            Err(VaultTransferError::SessionExpired)
+        );
+        local
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(1_000),
+            )
+            .unwrap();
+        assert_eq!(local.phase(), VaultTransferPhase::Expired);
+
+        // StoreAndForward: mark_stored tại/sau pairing bị chối;
+        // lưu trước pairing thì retention governing qua cả mốc
+        // relay (nhận + confirm sau 86_500 vẫn được).
+        let (mut sf_late, _) = qa_create(
+            &f,
+            VaultTransferChannel::StoreAndForward,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        sf_late
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        sf_late
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(120),
+            )
+            .unwrap();
+        let stored_op = VaultTransferOperationId::new();
+        assert_eq!(
+            sf_late
+                .mark_stored(
+                    stored_op,
+                    stored_assertion(&f, stored_op, 1_000),
+                    &snap_source(&f),
+                    cto,
+                    at(1_000),
+                )
+                .map(|_| ()),
+            Err(VaultTransferError::SessionExpired)
+        );
+        let (mut sf, _) = qa_create(
+            &f,
+            VaultTransferChannel::StoreAndForward,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        sf.begin_transfer(
+            VaultTransferOperationId::new(),
+            &snap_source(&f),
+            cto,
+            at(110),
+        )
+        .unwrap();
+        sf.report_progress(
+            VaultTransferOperationId::new(),
+            &snap_source(&f),
+            TOTAL,
+            cto,
+            at(120),
+        )
+        .unwrap();
+        let stored_op = VaultTransferOperationId::new();
+        sf.mark_stored(
+            stored_op,
+            stored_assertion(&f, stored_op, 130),
+            &snap_source(&f),
+            cto,
+            at(130),
+        )
+        .unwrap();
+        assert_eq!(sf.retention_deadline(), Some(at(130 + 604_800)));
+        sf.begin_receipt(
+            VaultTransferOperationId::new(),
+            &snap_destination(&f),
+            cto,
+            at(90_000),
+        )
+        .unwrap();
+        sf.report_progress(
+            VaultTransferOperationId::new(),
+            &snap_destination(&f),
+            TOTAL,
+            cto,
+            at(90_010),
+        )
+        .unwrap();
+        let confirm_op = VaultTransferOperationId::new();
+        assert!(matches!(
+            sf.confirm_receipt(
+                confirm_op,
+                receipt_assertion(&f, confirm_op, 90_020),
+                &snap_destination(&f),
+                cto,
+                at(90_020),
+            )
+            .unwrap(),
+            VaultTransferOutcome::ReceiptVerified { .. }
+        ));
+
+        // Chính sách từng trục invalid: pairing 901, relay 86_401,
+        // relay < pairing, 0/âm từng trường.
+        let mut policy_case = create_ok(&f, VaultTransferChannel::Local);
+        for bad_policy in [
+            VaultTransferPolicy {
+                pairing_ttl_secs: 901,
+                ..cto
+            },
+            VaultTransferPolicy {
+                relay_session_ttl_secs: 86_401,
+                ..cto
+            },
+            VaultTransferPolicy {
+                relay_session_ttl_secs: 899,
+                ..cto
+            },
+            VaultTransferPolicy {
+                pairing_ttl_secs: 0,
+                ..cto
+            },
+            VaultTransferPolicy {
+                relay_session_ttl_secs: 0,
+                ..cto
+            },
+            VaultTransferPolicy {
+                pairing_ttl_secs: -1,
+                ..cto
+            },
+            VaultTransferPolicy {
+                relay_session_ttl_secs: -1,
+                ..cto
+            },
+        ] {
+            assert_eq!(
+                policy_case.observe_time(
+                    VaultTransferOperationId::new(),
+                    &snap_system(&f),
+                    bad_policy,
+                    at(110),
+                ),
+                Err(VaultTransferError::InvalidPolicy)
+            );
+        }
+
+        // Rehydrate fail-closed: sửa từng deadline, Some/None lệch
+        // kênh, TTL vượt trần/relay<pairing (deadline + fingerprint
+        // sửa nhất quán vẫn hỏng).
+        let (mut realtime_record_case, _) = qa_create(
+            &f,
+            VaultTransferChannel::RealtimeRelay,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        realtime_record_case
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        let realtime_base = realtime_record_case.to_record();
+        assert!(rehydrate_record(clone_record(&realtime_base), 200).is_ok());
+        let mut corrupt: Vec<VaultTransferRecord> = Vec::new();
+        let mut push = |mutate: &dyn Fn(&mut VaultTransferRecord)| {
+            let mut record = clone_record(&realtime_base);
+            mutate(&mut record);
+            corrupt.push(record);
+        };
+        push(&|r| r.pairing_deadline = at(r.pairing_deadline.get() + 1));
+        push(&|r| r.relay_deadline = Some(at(r.relay_deadline.unwrap().get() + 1)));
+        push(&|r| r.relay_deadline = None);
+        push(&|r| {
+            r.pairing_ttl_secs = 901;
+            r.pairing_deadline = at(100 + 901);
+        });
+        push(&|r| {
+            r.relay_session_ttl_secs = 86_401;
+            r.relay_deadline = Some(at(100 + 86_401));
+        });
+        push(&|r| {
+            r.relay_session_ttl_secs = 899;
+            r.relay_deadline = Some(at(100 + 899));
+        });
+        for record in corrupt {
+            assert_eq!(
+                rehydrate_record(record, 200).err(),
+                Some(VaultTransferError::InvalidRecord)
+            );
+        }
+        let (local_case, _) = qa_create(
+            &f,
+            VaultTransferChannel::Local,
+            TOTAL,
+            false,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        let mut local_some = local_case.to_record();
+        local_some.relay_deadline = Some(at(86_500));
+        assert_eq!(
+            rehydrate_record(local_some, 200).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+
+        // Exact-retry: chính sách hiện hành đổi cả hai TTL vẫn
+        // AlreadyApplied theo giá trị đã áp; chính sách invalid bị
+        // chối trước.
+        let (mut retry_case, operation) = qa_create(
+            &f,
+            VaultTransferChannel::RealtimeRelay,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        let retry_snapshot = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.source),
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        assert_eq!(
+            retry_case.retry_create(
+                operation,
+                transfer_grant(&f, operation, f.destination, at(110)),
+                pairing(&f, operation, VaultTransferChannel::RealtimeRelay, at(110)),
+                &retry_snapshot,
+                VaultTransferPolicy {
+                    pairing_ttl_secs: 800,
+                    relay_session_ttl_secs: 80_000,
+                    ..cto
+                },
+                at(110),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(
+            retry_case.retry_create(
+                operation,
+                transfer_grant(&f, operation, f.destination, at(110)),
+                pairing(&f, operation, VaultTransferChannel::RealtimeRelay, at(110)),
+                &retry_snapshot,
+                VaultTransferPolicy {
+                    relay_session_ttl_secs: 899,
+                    ..cto
+                },
+                at(110),
+            ),
+            Err(VaultTransferError::InvalidPolicy)
+        );
+    }
+
+    /// Security PoC (dữ liệu giả): bản ghi Local/StoreAndForward
+    /// đang truyền bị sửa kênh thành RealtimeRelay (+ consent +
+    /// relay_deadline/TTL nhất quán) không được hưởng hạn relay;
+    /// relay_deadline bị kéo dài nhất quán TTL cũng vậy — hàng rào
+    /// kỳ vọng độc lập (kênh + hai deadline của hàng gốc) phải
+    /// chặn. Expired giả trước hạn governing và BeginTransfer ghi
+    /// tại/sau hạn ghép cặp là bản ghi hỏng.
+    #[test]
+    fn security_poc_channel_swap_and_relay_deadline_extension_rejected() {
+        let cto = VaultTransferPolicy::cto();
+        let f = fx();
+        for channel in [
+            VaultTransferChannel::Local,
+            VaultTransferChannel::StoreAndForward,
+        ] {
+            let (mut transfer, _) = qa_create(
+                &f,
+                channel,
+                TOTAL,
+                channel.is_relay(),
+                false,
+                ReauthenticationMethod::VaultPassword,
+                cto,
+                100,
+            );
+            transfer
+                .begin_transfer(
+                    VaultTransferOperationId::new(),
+                    &snap_source(&f),
+                    cto,
+                    at(110),
+                )
+                .unwrap();
+            transfer
+                .report_progress(
+                    VaultTransferOperationId::new(),
+                    &snap_source(&f),
+                    TOTAL,
+                    cto,
+                    at(120),
+                )
+                .unwrap();
+            let base = transfer.to_record();
+            let expected = binding_of(&base);
+            let mut swapped = clone_record(&base);
+            swapped.channel = VaultTransferChannel::RealtimeRelay;
+            swapped.relay_consent = true;
+            swapped.relay_session_ttl_secs = 86_400;
+            swapped.relay_deadline = Some(at(100 + 86_400));
+            assert_eq!(
+                VaultTransfer::rehydrate(swapped, &expected, cto, at(5_000)).err(),
+                Some(VaultTransferError::SnapshotMismatch),
+                "channel {channel:?} swapped to relay"
+            );
+        }
+        // Relay thật TTL 3_600 bị kéo thành 86_400 nhất quán
+        // deadline: hàng rào deadline gốc chặn.
+        let short_relay = VaultTransferPolicy {
+            relay_session_ttl_secs: 3_600,
+            ..cto
+        };
+        let (mut relay, _) = qa_create(
+            &f,
+            VaultTransferChannel::RealtimeRelay,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            short_relay,
+            100,
+        );
+        relay
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                short_relay,
+                at(110),
+            )
+            .unwrap();
+        relay
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                short_relay,
+                at(120),
+            )
+            .unwrap();
+        let base = relay.to_record();
+        let expected = binding_of(&base);
+        let mut extended = clone_record(&base);
+        extended.relay_session_ttl_secs = 86_400;
+        extended.relay_deadline = Some(at(100 + 86_400));
+        assert_eq!(
+            VaultTransfer::rehydrate(extended, &expected, cto, at(5_000)).err(),
+            Some(VaultTransferError::SnapshotMismatch)
+        );
+        // Retention lưu tạm ngắn bị kéo dài nhất quán
+        // retention_secs/deadline cũng bị hàng rào chặn.
+        let short_retention = VaultTransferPolicy {
+            store_forward_retention_secs: 7_200,
+            ..cto
+        };
+        let (mut stored, _) = qa_create(
+            &f,
+            VaultTransferChannel::StoreAndForward,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            short_retention,
+            100,
+        );
+        stored
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                short_retention,
+                at(110),
+            )
+            .unwrap();
+        stored
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                short_retention,
+                at(120),
+            )
+            .unwrap();
+        let stored_op = VaultTransferOperationId::new();
+        stored
+            .mark_stored(
+                stored_op,
+                stored_assertion(&f, stored_op, 130),
+                &snap_source(&f),
+                short_retention,
+                at(130),
+            )
+            .unwrap();
+        let base = stored.to_record();
+        let expected = binding_of(&base);
+        let mut extended = clone_record(&base);
+        extended.store_forward_retention_secs = 604_800;
+        extended.retention_deadline = Some(at(130 + 604_800));
+        assert_eq!(
+            VaultTransfer::rehydrate(extended, &expected, cto, at(5_000)).err(),
+            Some(VaultTransferError::SnapshotMismatch)
+        );
+        // BeginTransfer ghi tại/sau hạn ghép cặp (relay, chưa gửi
+        // byte, clock Transferring vẫn trong hạn relay) là hỏng.
+        let (mut begun, _) = qa_create(
+            &f,
+            VaultTransferChannel::RealtimeRelay,
+            TOTAL,
+            true,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        begun
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        for forged_begin in [1_000_i64, 5_000] {
+            let mut record = begun.to_record();
+            record.last_event_at = at(forged_begin);
+            record.last_operation.as_mut().unwrap().recorded_at = at(forged_begin);
+            assert_eq!(
+                rehydrate_record(record, forged_begin).err(),
+                Some(VaultTransferError::InvalidRecord),
+                "begin at {forged_begin}"
+            );
+        }
+        // Expired giả một giây trước hạn governing từng kênh/pha.
+        let (mut local, _) = qa_create(
+            &f,
+            VaultTransferChannel::Local,
+            TOTAL,
+            false,
+            false,
+            ReauthenticationMethod::VaultPassword,
+            cto,
+            100,
+        );
+        local
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                cto,
+                at(110),
+            )
+            .unwrap();
+        local
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(120),
+            )
+            .unwrap();
+        local
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(1_000),
+            )
+            .unwrap();
+        let mut early = local.to_record();
+        early.last_event_at = at(999);
+        early.last_operation.as_mut().unwrap().recorded_at = at(999);
+        assert_eq!(
+            rehydrate_record(early, 1_000).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
     }
 
     /// QA độc lập: record sửa TTL phiên/retention vượt trần CTO
@@ -4509,18 +6071,18 @@ mod tests {
             (899, 604_799, true),
         ] {
             let mut record = clone_record(&base);
-            record.session_ttl_secs = session_ttl;
+            record.pairing_ttl_secs = session_ttl;
             record.store_forward_retention_secs = retention;
-            record.session_deadline =
+            record.pairing_deadline =
                 UnixSeconds::new(record.created_at.get().saturating_add(session_ttl));
             if let Some(last) = &mut record.last_operation
                 && let VaultTransferFingerprintKind::Create {
-                    session_ttl_secs,
+                    pairing_ttl_secs,
                     store_forward_retention_secs,
                     ..
                 } = &mut last.fingerprint.kind
             {
-                *session_ttl_secs = session_ttl;
+                *pairing_ttl_secs = session_ttl;
                 *store_forward_retention_secs = retention;
             }
             let result = rehydrate_record(record, 200);
@@ -4535,7 +6097,8 @@ mod tests {
         }
         for bad_policy in [
             VaultTransferPolicy {
-                session_ttl_secs: 901,
+                pairing_ttl_secs: 901,
+                relay_session_ttl_secs: 901,
                 ..policy()
             },
             VaultTransferPolicy {
@@ -4543,7 +6106,8 @@ mod tests {
                 ..policy()
             },
             VaultTransferPolicy {
-                session_ttl_secs: i64::MAX,
+                pairing_ttl_secs: i64::MAX,
+                relay_session_ttl_secs: i64::MAX,
                 store_forward_retention_secs: i64::MAX,
                 ..policy()
             },
@@ -4717,11 +6281,13 @@ mod tests {
                 ..policy()
             },
             VaultTransferPolicy {
-                session_ttl_secs: 0,
+                pairing_ttl_secs: 0,
+                relay_session_ttl_secs: 0,
                 ..policy()
             },
             VaultTransferPolicy {
-                session_ttl_secs: -5,
+                pairing_ttl_secs: -5,
+                relay_session_ttl_secs: -5,
                 ..policy()
             },
             VaultTransferPolicy {
@@ -5562,7 +7128,7 @@ mod tests {
     }
 
     #[test]
-    fn create_session_deadline_overflow() {
+    fn create_pairing_and_relay_deadline_overflow() {
         let f = fx();
         let operation = VaultTransferOperationId::new();
         let now = i64::MAX - 10;
@@ -5600,6 +7166,49 @@ mod tests {
                 pairing,
                 &create_snapshot_none(&f),
                 policy(),
+                at(now)
+            )
+            .err(),
+            Some(VaultTransferError::Overflow)
+        );
+        // Pairing deadline biểu diễn được nhưng relay deadline
+        // (86_400) tràn cũng Overflow tại create.
+        let operation = VaultTransferOperationId::new();
+        let now = i64::MAX - 1_000;
+        let grant = mint_grant(
+            f.account,
+            SensitiveAction::TransferVault {
+                destination_device: f.destination,
+            },
+            operation.as_uuid(),
+            ReauthenticationMethod::VaultPassword,
+            Some(f.source),
+            at(now - 100),
+            at(now + 5),
+            at(now),
+        );
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+            f.account,
+            f.transfer,
+            operation,
+            f.source,
+            f.destination,
+            VaultTransferChannel::RealtimeRelay,
+            f.vault_snapshot,
+            TOTAL,
+            true,
+            false,
+            at(now - 100),
+            at(now + 5),
+        );
+        assert_eq!(
+            VaultTransfer::create(
+                f.transfer,
+                operation,
+                grant,
+                pairing,
+                &create_snapshot_none(&f),
+                VaultTransferPolicy::cto(),
                 at(now)
             )
             .err(),
@@ -7608,7 +9217,8 @@ mod tests {
         // AlreadyApplied, không ghi/không hiệu ứng.
         for changed_policy in [
             VaultTransferPolicy {
-                session_ttl_secs: TTL - 1,
+                pairing_ttl_secs: TTL - 1,
+                relay_session_ttl_secs: TTL - 1,
                 ..policy()
             },
             VaultTransferPolicy {
@@ -7616,7 +9226,8 @@ mod tests {
                 ..policy()
             },
             VaultTransferPolicy {
-                session_ttl_secs: TTL - 1,
+                pairing_ttl_secs: TTL - 1,
+                relay_session_ttl_secs: TTL - 1,
                 store_forward_retention_secs: RETENTION - 1,
                 ..policy()
             },
@@ -8164,7 +9775,8 @@ mod tests {
                 &expected,
                 VaultTransferPolicy {
                     max_evidence_window_secs: 60,
-                    session_ttl_secs: 60,
+                    pairing_ttl_secs: 60,
+                    relay_session_ttl_secs: 60,
                     store_forward_retention_secs: 60,
                 },
                 at(100 + TTL + RETENTION),
@@ -8205,6 +9817,22 @@ mod tests {
                 destination_device_id: f.third,
                 ..binding_of(&base)
             },
+            ExpectedVaultTransferBinding {
+                channel: VaultTransferChannel::RealtimeRelay,
+                ..binding_of(&base)
+            },
+            ExpectedVaultTransferBinding {
+                pairing_deadline: at(base.pairing_deadline.get() + 1),
+                ..binding_of(&base)
+            },
+            ExpectedVaultTransferBinding {
+                relay_deadline: Some(at(86_500)),
+                ..binding_of(&base)
+            },
+            ExpectedVaultTransferBinding {
+                retention_deadline: Some(at(86_500)),
+                ..binding_of(&base)
+            },
         ] {
             assert_eq!(
                 VaultTransfer::rehydrate(clone_record(&base), &expected, policy(), at(200)).err(),
@@ -8217,7 +9845,8 @@ mod tests {
                 clone_record(&base),
                 &binding_of(&base),
                 VaultTransferPolicy {
-                    session_ttl_secs: 0,
+                    pairing_ttl_secs: 0,
+                    relay_session_ttl_secs: 0,
                     ..policy()
                 },
                 at(200),
@@ -8254,10 +9883,10 @@ mod tests {
         push(&|r| r.received_bytes = TOTAL + 1);
         push(&|r| r.method = ReauthenticationMethod::RecoveryKey);
         push(&|r| r.method = ReauthenticationMethod::Unknown);
-        push(&|r| r.session_ttl_secs = 0);
+        push(&|r| r.pairing_ttl_secs = 0);
         push(&|r| r.store_forward_retention_secs = -1);
         push(&|r| r.relay_consent = false);
-        push(&|r| r.session_deadline = at(r.session_deadline.get() + 1));
+        push(&|r| r.pairing_deadline = at(r.pairing_deadline.get() + 1));
         push(&|r| r.retention_deadline = None);
         push(&|r| r.stored_at = None);
         push(&|r| r.retention_deadline = Some(at(r.retention_deadline.unwrap().get() + 1)));
@@ -8382,8 +10011,8 @@ mod tests {
             Some(VaultTransferError::InvalidRecord)
         );
         let mut record = clone_record(&base);
-        record.last_event_at = record.session_deadline;
-        record.last_operation.as_mut().unwrap().recorded_at = record.session_deadline;
+        record.last_event_at = record.pairing_deadline;
+        record.last_operation.as_mut().unwrap().recorded_at = record.pairing_deadline;
         assert_eq!(
             rehydrate_record(record, 100 + TTL).err(),
             Some(VaultTransferError::InvalidRecord)
@@ -9155,7 +10784,7 @@ mod tests {
             let (f, mut t) = advance(channel, phase);
             let deadline = t
                 .retention_deadline()
-                .unwrap_or_else(|| t.session_deadline());
+                .unwrap_or_else(|| t.pairing_deadline());
             t.observe_time(
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
@@ -9470,7 +11099,7 @@ mod tests {
             let (f, mut t) = advance(channel, phase);
             let deadline = t
                 .retention_deadline()
-                .unwrap_or_else(|| t.session_deadline());
+                .unwrap_or_else(|| t.pairing_deadline());
             t.observe_time(
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
@@ -9794,7 +11423,8 @@ mod tests {
                         cellular_allowed: record.cellular_allowed,
                         method: record.method,
                         actor_device_id: f.source,
-                        session_ttl_secs: record.session_ttl_secs,
+                        pairing_ttl_secs: record.pairing_ttl_secs,
+                        relay_session_ttl_secs: record.pairing_ttl_secs,
                         store_forward_retention_secs: record.store_forward_retention_secs,
                     },
                 ),
@@ -10104,7 +11734,7 @@ mod tests {
             policy(),
             100,
         );
-        assert_eq!(t.session_deadline(), at(100 + TTL));
+        assert_eq!(t.pairing_deadline(), at(100 + TTL));
         for now in [100 + TTL, 100 + TTL + 1] {
             assert_eq!(
                 t.begin_transfer(
@@ -10259,12 +11889,14 @@ mod tests {
     fn qa_policy_change_governs_only_next_window_not_stored_deadlines() {
         let small = VaultTransferPolicy {
             max_evidence_window_secs: 600,
-            session_ttl_secs: 100,
+            pairing_ttl_secs: 100,
+            relay_session_ttl_secs: 100,
             store_forward_retention_secs: 200,
         };
         let huge = VaultTransferPolicy {
             max_evidence_window_secs: 600,
-            session_ttl_secs: 900,
+            pairing_ttl_secs: 900,
+            relay_session_ttl_secs: 900,
             store_forward_retention_secs: 604_800,
         };
         // TTL đã áp lúc khởi tạo governing dù chính sách sau phình to.
@@ -10279,7 +11911,7 @@ mod tests {
             small,
             100,
         );
-        assert_eq!(t.session_deadline(), at(200));
+        assert_eq!(t.pairing_deadline(), at(200));
         assert_eq!(
             t.begin_transfer(
                 VaultTransferOperationId::new(),
@@ -10430,7 +12062,8 @@ mod tests {
                 ..policy()
             },
             VaultTransferPolicy {
-                session_ttl_secs: -1,
+                pairing_ttl_secs: -1,
+                relay_session_ttl_secs: -1,
                 ..policy()
             },
             VaultTransferPolicy {
@@ -10506,7 +12139,8 @@ mod tests {
         );
         let extreme = VaultTransferPolicy {
             max_evidence_window_secs: 600,
-            session_ttl_secs: 10,
+            pairing_ttl_secs: 10,
+            relay_session_ttl_secs: 10,
             store_forward_retention_secs: 604_800,
         };
         let mut t = VaultTransfer::create(
@@ -10529,7 +12163,7 @@ mod tests {
         )
         .unwrap()
         .transfer;
-        assert_eq!(t.session_deadline(), at(i64::MAX - 10));
+        assert_eq!(t.pairing_deadline(), at(i64::MAX - 10));
         assert_eq!(
             t.begin_transfer(
                 VaultTransferOperationId::new(),
@@ -10592,12 +12226,13 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
             VaultTransferPolicy {
                 max_evidence_window_secs: 600,
-                session_ttl_secs: 900,
+                pairing_ttl_secs: 900,
+                relay_session_ttl_secs: 900,
                 store_forward_retention_secs: 1,
             },
             i64::MAX - 1000,
         );
-        assert_eq!(t.session_deadline(), at(i64::MAX - 100));
+        assert_eq!(t.pairing_deadline(), at(i64::MAX - 100));
         assert!(
             t.begin_transfer(
                 VaultTransferOperationId::new(),
@@ -10750,7 +12385,8 @@ mod tests {
                 ),
                 VaultTransferPolicy {
                     max_evidence_window_secs: 1,
-                    session_ttl_secs: 1,
+                    pairing_ttl_secs: 1,
+                    relay_session_ttl_secs: 1,
                     store_forward_retention_secs: 1,
                 },
                 at(100),
@@ -10880,12 +12516,13 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
             VaultTransferPolicy {
                 max_evidence_window_secs: 600,
-                session_ttl_secs: 100,
+                pairing_ttl_secs: 100,
+                relay_session_ttl_secs: 100,
                 store_forward_retention_secs: 100,
             },
             -1_000,
         );
-        assert_eq!(t.session_deadline(), at(-900));
+        assert_eq!(t.pairing_deadline(), at(-900));
         begin_ok(&mut t, &f, -999);
         progress_ok(&mut t, &f, f.source, TOTAL, -950);
         let _ = confirm_ok(&mut t, &f, -901);
@@ -10899,7 +12536,8 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
             VaultTransferPolicy {
                 max_evidence_window_secs: 600,
-                session_ttl_secs: 100,
+                pairing_ttl_secs: 100,
+                relay_session_ttl_secs: 100,
                 store_forward_retention_secs: 100,
             },
             -1_000,
@@ -13406,7 +15044,8 @@ mod tests {
                 cellular_allowed: record.cellular_allowed,
                 method: record.method,
                 actor_device_id: record.source_device_id,
-                session_ttl_secs: record.session_ttl_secs,
+                pairing_ttl_secs: record.pairing_ttl_secs,
+                relay_session_ttl_secs: record.pairing_ttl_secs,
                 store_forward_retention_secs: record.store_forward_retention_secs,
             };
         qa_expect_invalid(record, 200, "transferring-create-kind");
@@ -13660,7 +15299,7 @@ mod tests {
             let mut record = t.to_record();
             let governing = match phase {
                 VaultTransferPhase::Paired | VaultTransferPhase::Transferring => {
-                    record.session_deadline
+                    record.pairing_deadline
                 }
                 _ => record.retention_deadline.unwrap(),
             };
@@ -13775,13 +15414,13 @@ mod tests {
         record.retention_deadline = Some(at(record.retention_deadline.unwrap().get() - 1));
         qa_expect_invalid(record, 200, "retention-deadline-minus-one");
         let mut record = clone_record(&base);
-        record.session_deadline = at(record.session_deadline.get() - 1);
+        record.pairing_deadline = at(record.pairing_deadline.get() - 1);
         qa_expect_invalid(record, 200, "session-deadline-minus-one");
         let mut record = clone_record(&base);
-        record.stored_at = Some(record.session_deadline);
-        record.retention_deadline = Some(at(record.session_deadline.get() + RETENTION));
-        record.last_event_at = record.session_deadline;
-        record.last_operation.as_mut().unwrap().recorded_at = record.session_deadline;
+        record.stored_at = Some(record.pairing_deadline);
+        record.retention_deadline = Some(at(record.pairing_deadline.get() + RETENTION));
+        record.last_event_at = record.pairing_deadline;
+        record.last_operation.as_mut().unwrap().recorded_at = record.pairing_deadline;
         qa_expect_invalid(record, 100 + TTL, "stored-at-session-deadline");
         let mut record = clone_record(&base);
         record.stored_at = Some(at(record.last_event_at.get() + 1));
@@ -13800,7 +15439,8 @@ mod tests {
                 ..policy()
             },
             VaultTransferPolicy {
-                session_ttl_secs: -1,
+                pairing_ttl_secs: -1,
+                relay_session_ttl_secs: -1,
                 ..policy()
             },
             VaultTransferPolicy {
@@ -13844,7 +15484,8 @@ mod tests {
         // dưới chính sách hiện hành khác hẳn giá trị đã áp.
         let changed = VaultTransferPolicy {
             max_evidence_window_secs: 60,
-            session_ttl_secs: 60,
+            pairing_ttl_secs: 60,
+            relay_session_ttl_secs: 60,
             store_forward_retention_secs: 60,
         };
         let restore = |t: &VaultTransfer, now: i64| {
@@ -14123,10 +15764,12 @@ mod tests {
             base.relay_consent,
             base.cellular_allowed,
             base.method,
-            base.session_ttl_secs,
+            base.pairing_ttl_secs,
+            base.relay_session_ttl_secs,
             base.store_forward_retention_secs,
             base.created_at,
-            base.session_deadline,
+            base.pairing_deadline,
+            base.relay_deadline,
             base.stored_at,
             base.retention_deadline,
             base.generation,
@@ -15098,7 +16741,7 @@ mod tests {
             let before_cleanup = t.relay_cleanup_state();
             let before_last_event = t.last_event_at();
             let before_channel = t.channel();
-            let before_deadline = t.session_deadline();
+            let before_deadline = t.pairing_deadline();
             let before_stored = t.stored_at();
             let before_retention = t.retention_deadline();
             let action = next() % 14;
@@ -15168,7 +16811,8 @@ mod tests {
             let action_policy = if next() % 11 == 0 {
                 VaultTransferPolicy {
                     max_evidence_window_secs: 60,
-                    session_ttl_secs: 60,
+                    pairing_ttl_secs: 60,
+                    relay_session_ttl_secs: 60,
                     store_forward_retention_secs: 60,
                 }
             } else {
@@ -15371,7 +17015,7 @@ mod tests {
             }
             // Bất biến trạng thái sau mỗi bước.
             assert_eq!(t.channel(), before_channel, "step {step}");
-            assert_eq!(t.session_deadline(), before_deadline, "step {step}");
+            assert_eq!(t.pairing_deadline(), before_deadline, "step {step}");
             if before_stored.is_some() {
                 assert_eq!(t.stored_at(), before_stored, "step {step}");
                 assert_eq!(t.retention_deadline(), before_retention, "step {step}");
@@ -15483,7 +17127,8 @@ mod tests {
                 &expected,
                 VaultTransferPolicy {
                     max_evidence_window_secs: 60,
-                    session_ttl_secs: 60,
+                    pairing_ttl_secs: 60,
+                    relay_session_ttl_secs: 60,
                     store_forward_retention_secs: 60,
                 },
                 at(now),
