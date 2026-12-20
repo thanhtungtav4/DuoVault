@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
-0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013 and
-0014.
+0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013,
+0014 and 0015.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -36,8 +36,10 @@ inventories, hashes, markers and fixtures and alters nothing;
 slice 0013 (space cloud storage) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing;
 slice 0014 (notification delivery) likewise carries its own
+inventories, hashes, markers and fixtures and alters nothing;
+slice 0015 (account closure) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing
--- every other ALTER is rejected in all fourteen files.
+-- every other ALTER is rejected in all fifteen files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -120,6 +122,7 @@ MIGRATION_0011 = MIGRATIONS_DIR / "0011_account_cloud_connection.sql"
 MIGRATION_0012 = MIGRATIONS_DIR / "0012_account_email_change.sql"
 MIGRATION_0013 = MIGRATIONS_DIR / "0013_space_cloud_storage.sql"
 MIGRATION_0014 = MIGRATIONS_DIR / "0014_notification_delivery.sql"
+MIGRATION_0015 = MIGRATIONS_DIR / "0015_account_closure.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -10551,6 +10554,1133 @@ def mutation_fixtures_0014(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+EXPECTED_COLUMNS_0015 = {'account_closure_connections': [('account_id', 'uuid', True),
+                                 ('connection_id', 'uuid', True),
+                                 ('retained', 'boolean', True)],
+ 'account_closure_obligations': [('account_id', 'uuid', True),
+                                 ('item_kind', 'text', True),
+                                 ('space_id', 'uuid', False),
+                                 ('connection_id', 'uuid', False),
+                                 ('transfer_id', 'uuid', False),
+                                 ('leave_choice', 'text', False),
+                                 ('backup_disposition', 'text', False),
+                                 ('status_kind', 'text', True),
+                                 ('completed_kind', 'text', False),
+                                 ('failed_kind', 'text', False)],
+ 'account_closures': [('account_id', 'uuid', True),
+                      ('generation', 'bigint', True),
+                      ('created_at', 'timestamptz', True),
+                      ('last_event_at', 'timestamptz', True),
+                      ('state_kind', 'text', True),
+                      ('closure_id', 'uuid', False),
+                      ('closed_at', 'timestamptz', False),
+                      ('deletion_deadline', 'timestamptz', False),
+                      ('contact_identity_id', 'uuid', False),
+                      ('task_kind', 'text', True),
+                      ('finished_at', 'timestamptz', False),
+                      ('task_outcome', 'text', False),
+                      ('last_operation_id', 'uuid', False),
+                      ('last_operation_kind', 'text', False),
+                      ('last_operation_device_id', 'uuid', False),
+                      ('last_operation_method', 'text', False),
+                      ('last_operation_contact_identity_id', 'uuid', False),
+                      ('last_operation_obligation_kind', 'text', False),
+                      ('last_operation_target_space_id', 'uuid', False),
+                      ('last_operation_target_backup', 'boolean', False),
+                      ('last_operation_connection_id', 'uuid', False)]}
+EXPECTED_CONSTRAINTS_0015 = {'account_closure_connections': ['pk_account_closure_connections',
+                                 'fk_account_closure_connections_head',
+                                 'fk_account_closure_connections_connection',
+                                 'ck_account_closure_connections_ids_not_nil'],
+ 'account_closure_obligations': ['fk_account_closure_obligations_head',
+                                 'fk_account_closure_obligations_space',
+                                 'fk_account_closure_obligations_connection',
+                                 'ck_account_closure_obligations_ids_not_nil',
+                                 'ck_account_closure_obligations_closed_sets',
+                                 'ck_account_closure_obligations_item_matrix',
+                                 'ck_account_closure_obligations_status_matrix'],
+ 'account_closures': ['pk_account_closures',
+                      'fk_account_closures_account',
+                      'ck_account_closures_ids_not_nil',
+                      'ck_account_closures_generation',
+                      'ck_account_closures_closed_sets',
+                      'ck_account_closures_whole_seconds',
+                      'ck_account_closures_state_matrix',
+                      'ck_account_closures_operation_matrix']}
+EXPECTED_HASHES_0015 = {'constraint:account_closure_connections.ck_account_closure_connections_ids_not_nil': '8487c146acb732fe',
+ 'constraint:account_closure_connections.fk_account_closure_connections_connection': 'dd55ad574d9489f6',
+ 'constraint:account_closure_connections.fk_account_closure_connections_head': '5ee07d4082815a85',
+ 'constraint:account_closure_connections.pk_account_closure_connections': '46042166e8931a4f',
+ 'constraint:account_closure_obligations.ck_account_closure_obligations_closed_sets': '70bf47704c1da73a',
+ 'constraint:account_closure_obligations.ck_account_closure_obligations_ids_not_nil': 'fe8b01ddc95f9b9d',
+ 'constraint:account_closure_obligations.ck_account_closure_obligations_item_matrix': '764d0724e20f4089',
+ 'constraint:account_closure_obligations.ck_account_closure_obligations_status_matrix': '8fcd437cbfd3c474',
+ 'constraint:account_closure_obligations.fk_account_closure_obligations_connection': 'f20ccc74e292a3c3',
+ 'constraint:account_closure_obligations.fk_account_closure_obligations_head': '4065a14b886fa691',
+ 'constraint:account_closure_obligations.fk_account_closure_obligations_space': '8c5200a1767f4420',
+ 'constraint:account_closures.ck_account_closures_closed_sets': 'f8057b12132818a6',
+ 'constraint:account_closures.ck_account_closures_generation': '8b98a74c0a7f7611',
+ 'constraint:account_closures.ck_account_closures_ids_not_nil': '2e2ee2265fb6800b',
+ 'constraint:account_closures.ck_account_closures_operation_matrix': 'ec57b9c75732da36',
+ 'constraint:account_closures.ck_account_closures_state_matrix': 'ab6eddf8a49c1363',
+ 'constraint:account_closures.ck_account_closures_whole_seconds': '2c0d21a00691a74f',
+ 'constraint:account_closures.fk_account_closures_account': '6555cec021c31b7a',
+ 'constraint:account_closures.pk_account_closures': '157688506bb60ffe',
+ 'function-body:guard_account_closure_connections': '6133961398f5e60f',
+ 'function-body:guard_account_closure_obligations': '8a9ef9a4ccc53577',
+ 'function-body:guard_account_closures': '47069bd625662af9',
+ 'function-body:validate_account_closure': '183aff1db4e65c9b',
+ 'function:guard_account_closure_connections': 'b3de5f3cccc22b6a',
+ 'function:guard_account_closure_obligations': 'ebee8b83b826f677',
+ 'function:guard_account_closures': 'c242aabb2d94d957',
+ 'function:validate_account_closure': 'bf453e27a1ecacbe',
+ 'index:uq_account_closure_obligations_backup': '253507b63c61888f',
+ 'index:uq_account_closure_obligations_space': 'b5c33ffbec8cad84',
+ 'index:uq_account_closure_obligations_transfer': '532fd3ec9800613d',
+ 'migration:normalized': '9db44383877a718a',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:account_closure_connections': '3a3a462480cc99d6',
+ 'table:account_closure_obligations': '8d85b1d5dcd119d0',
+ 'table:account_closures': '47d035ba69867334',
+ 'trigger:trg_account_closure_connections_guard': '3db9df43ca0144e2',
+ 'trigger:trg_account_closure_connections_valid': 'adcbcb06f31dd574',
+ 'trigger:trg_account_closure_obligations_guard': '985932132d2e7cf2',
+ 'trigger:trg_account_closure_obligations_valid': 'f427025eab1511eb',
+ 'trigger:trg_account_closures_guard': '51c361990f8491a9',
+ 'trigger:trg_account_closures_valid': '19882be1f781fa3e'}
+EXPECTED_INDEXES_0015 = {'uq_account_closure_obligations_backup',
+ 'uq_account_closure_obligations_space',
+ 'uq_account_closure_obligations_transfer'}
+EXPECTED_FUNCTIONS_0015 = ['guard_account_closures',
+ 'guard_account_closure_obligations',
+ 'guard_account_closure_connections',
+ 'validate_account_closure']
+EXPECTED_TRIGGERS_0015 = {'trg_account_closure_connections_guard': (False,
+                                           'BEFORE INSERT OR UPDATE OR '
+                                           'DELETE',
+                                           'account_closure_connections',
+                                           False,
+                                           'guard_account_closure_connections'),
+ 'trg_account_closure_connections_valid': (True,
+                                           'AFTER INSERT OR UPDATE',
+                                           'account_closure_connections',
+                                           True,
+                                           'validate_account_closure'),
+ 'trg_account_closure_obligations_guard': (False,
+                                           'BEFORE INSERT OR UPDATE OR '
+                                           'DELETE',
+                                           'account_closure_obligations',
+                                           False,
+                                           'guard_account_closure_obligations'),
+ 'trg_account_closure_obligations_valid': (True,
+                                           'AFTER INSERT OR UPDATE',
+                                           'account_closure_obligations',
+                                           True,
+                                           'validate_account_closure'),
+ 'trg_account_closures_guard': (False,
+                                'BEFORE INSERT OR UPDATE OR DELETE',
+                                'account_closures',
+                                False,
+                                'guard_account_closures'),
+ 'trg_account_closures_valid': (True,
+                                'AFTER INSERT OR UPDATE',
+                                'account_closures',
+                                True,
+                                'validate_account_closure')}
+EXPECTED_KINDS_0015 = ['begin',
+ 'table',
+ 'table',
+ 'table',
+ 'index',
+ 'index',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'trigger',
+ 'trigger',
+ 'commit']
+EXPECTED_TABLES_0015 = set(EXPECTED_COLUMNS_0015)
+EXPECTED_RETURN_COUNTS_0015 = {
+    'guard_account_closures': 1,
+    'guard_account_closure_obligations': 1,
+    'guard_account_closure_connections': 1,
+    'validate_account_closure': 1,
+}
+
+# Slice 0015 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and evidence axes the closure rows
+# must never carry. The base list already covers secret,
+# plaintext, token, email, filename and password as standalone
+# words; the closed method literal carrying one of those words
+# is stripped with the string literals, and the prefixed and
+# suffixed variants are asserted separately in validate_0015.
+# The retained contact is one opaque identity identifier, so
+# the contact axis itself is allowed; the plan size ceiling is
+# not ratified, so no policy axis exists at all.
+FORBIDDEN_WORDS_0015 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "path", "wipe", "evidence", "otp",
+]
+MARKERS_0015 = [
+    ('ACL-B1 genesis active', "NEW.state_kind <> 'active'", 1),
+    ('ACL-B1 genesis generation 1', 'NEW.generation <> 1', 1),
+    ('ACL-B1 genesis accounts share lock',
+     'FROM app.accounts WHERE account_id = NEW.account_id '
+     'FOR SHARE', 1),
+    ('ACL-B1 genesis created equals account created',
+     'NEW.created_at <> account_created_at', 1),
+    ('ACL-B2 CAS exactly +1',
+     'NEW.generation <> OLD.generation + 1', 1),
+    ('ACL-B2 operation identifier fresh against recorded',
+     'NEW.last_operation_id IS NOT DISTINCT FROM '
+     'OLD.last_operation_id', 2),
+    ('ACL-B2 confirm from active only',
+     "OLD.state_kind <> 'active'", 1),
+    ('ACL-B2 confirm generation 2', 'NEW.generation <> 2', 1),
+    ('ACL-B2 observe and expiry from pending only',
+     "OLD.task_kind <> 'pending'", 2),
+    ('ACL-B2 observe before deletion deadline',
+     'NEW.last_event_at >= OLD.deletion_deadline', 1),
+    ('ACL-B2 expiry at or after deletion deadline',
+     'NEW.last_event_at < OLD.deletion_deadline', 1),
+    ('ACL-B2 expiry outcome some undeleted',
+     "NEW.task_outcome IS DISTINCT FROM "
+     "'some_objects_undeleted'", 1),
+    ('ACL-B2 closed axes immutable',
+     'NEW.closure_id IS DISTINCT FROM OLD.closure_id', 1),
+    ('ACL-B2 phantom observe target share lock',
+     'FROM app.account_closure_obligations WHERE '
+     'account_id = NEW.account_id AND '
+     '((NEW.last_operation_target_space_id IS NOT NULL', 1),
+    ('ACL-B2 phantom provider source phase',
+     "NEW.last_operation_obligation_kind = "
+     "'provider_deletion_confirmed' AND target_status_kind = "
+     "'pending_deletion'", 1),
+    ('ACL-B2 phantom transfer commit source phase',
+     "NEW.last_operation_obligation_kind = "
+     "'transfer_committed' AND target_item_kind = "
+     "'owned_space_transfer' AND target_status_kind = "
+     "'pending_transfer'", 1),
+    ('ACL-B2 phantom source deletion source phase',
+     "NEW.last_operation_obligation_kind = "
+     "'source_deletion_confirmed' AND target_item_kind = "
+     "'owned_space_transfer' AND target_status_kind = "
+     "'pending_source_deletion'", 1),
+    ('ACL-B2 phantom transfer timeout source phase',
+     "NEW.last_operation_obligation_kind = "
+     "'transfer_timed_out' AND target_item_kind = "
+     "'owned_space_transfer' AND target_status_kind = "
+     "'pending_transfer'", 1),
+    ('ACL-B2 phantom backup target obligation',
+     'NEW.last_operation_target_backup IS TRUE AND '
+     "item_kind = 'backup'", 1),
+    ('ACL-B2 phantom revoked pending share lock order',
+     "ORDER BY (item_kind = 'backup'), space_id FOR SHARE", 2),
+    ('ACL-B2 phantom revoked at least one pending',
+     'revoked_pending_total >= 1', 1),
+    ('ACL-B2 phantom revoked connection in plan set',
+     'FROM app.account_closure_connections WHERE '
+     'account_id = NEW.account_id AND connection_id = '
+     'NEW.last_operation_connection_id FOR SHARE', 1),
+    ('ACL-B2 previous operation trace gate',
+     'IF OLD.last_operation_kind IS NOT NULL THEN', 1),
+    ('ACL-B2 previous trace obligations then connections '
+     'share lock order',
+     "ORDER BY (item_kind = 'backup'), space_id FOR SHARE; "
+     'PERFORM 1 FROM app.account_closure_connections WHERE '
+     'account_id = OLD.account_id ORDER BY connection_id '
+     'FOR SHARE;', 1),
+    ('ACL-B2 previous confirm trace backup and initial',
+     'trace_ok := trace_backup_total >= 1 AND '
+     'trace_noninitial_total = 0', 1),
+    ('ACL-B2 previous confirm trace initial matrix',
+     "count(*) FILTER ( WHERE NOT (( (item_kind = "
+     "'owned_space_delete' AND status_kind = "
+     "'pending_deletion') OR (item_kind = "
+     "'owned_space_transfer' AND status_kind = "
+     "'pending_transfer') OR (item_kind = "
+     "'joined_space_departure' AND status_kind = 'completed' "
+     "AND completed_kind = 'departed')", 1),
+    ('ACL-B2 previous provider trace completed deleted',
+     "OLD.last_operation_obligation_kind = "
+     "'provider_deletion_confirmed' AND trace_status_kind = "
+     "'completed' AND trace_completed_kind = 'deleted'", 1),
+    ('ACL-B2 previous transfer committed trace pending source',
+     "OLD.last_operation_obligation_kind = "
+     "'transfer_committed' AND trace_item_kind = "
+     "'owned_space_transfer' AND trace_status_kind = "
+     "'pending_source_deletion'", 1),
+    ('ACL-B2 previous source deletion trace transferred',
+     "OLD.last_operation_obligation_kind = "
+     "'source_deletion_confirmed' AND trace_item_kind = "
+     "'owned_space_transfer' AND trace_status_kind = "
+     "'completed' AND trace_completed_kind = 'transferred'",
+     1),
+    ('ACL-B2 previous transfer timeout trace pending deletion',
+     "OLD.last_operation_obligation_kind = "
+     "'transfer_timed_out' AND trace_item_kind = "
+     "'owned_space_transfer' AND trace_status_kind = "
+     "'pending_deletion'", 1),
+    ('ACL-B2 previous revoked trace mark and no pending',
+     'trace_ok := trace_connection_id IS NOT NULL AND '
+     'trace_mark_total >= 1 AND trace_pending_total = 0', 1),
+    ('ACL-B2 previous revoked trace mark kind',
+     "count(*) FILTER ( WHERE failed_kind = "
+     "'authorization_revoked' )", 1),
+    ('ACL-B2 previous revoked trace connection in plan set',
+     'FROM app.account_closure_connections WHERE '
+     'account_id = OLD.account_id AND connection_id = '
+     'OLD.last_operation_connection_id FOR SHARE', 1),
+    ('ACL-B2 previous trace failure generic guard error',
+     'IF NOT trace_ok THEN PERFORM app.guard_fail(); END IF;',
+     1),
+    ('ACL-B3 child insert head generation 2 null-safe',
+     'head_generation IS DISTINCT FROM 2', 2),
+    ('ACL-B3 child insert head confirm null-safe',
+     "head_kind IS DISTINCT FROM 'confirm_closure'", 2),
+    ('ACL-B3 child guards head share lock',
+     'FROM app.account_closures WHERE account_id = '
+     'NEW.account_id FOR SHARE', 3),
+    ('ACL-B3 obligation plan kind immutable',
+     'NEW.item_kind IS DISTINCT FROM OLD.item_kind', 1),
+    ('ACL-B3 obligation status tuple moves',
+     'IS NOT DISTINCT FROM (OLD.status_kind, '
+     'OLD.completed_kind, OLD.failed_kind)', 1),
+    ('ACL-B3 retained releases true only',
+     'OLD.retained IS DISTINCT FROM TRUE', 1),
+    ('ACL-B3 retained releases to false only',
+     'NEW.retained IS DISTINCT FROM FALSE', 1),
+    ('ACL-B3 DELETE banned all guards', "TG_OP = 'DELETE'", 3),
+    ('ACL-B5 validator exactly one backup',
+     'backup_total <> 1', 1),
+    ('ACL-B5 validator minimum generation',
+     'h.generation < minimum_generation', 1),
+    ('ACL-B5 validator ledger snapshot entry',
+     'FROM app.account_operation_ledger_entries WHERE '
+     'account_id = NEW.account_id AND operation_id = '
+     'NEW.last_operation_id', 1),
+    ('ACL-B5 validator connection owner exact',
+     'cc.owner_account_id <> NEW.account_id', 1),
+    ('ACL-B2 deletion deadline exact thirty days',
+     'EXTRACT(EPOCH FROM deletion_deadline) = '
+     'EXTRACT(EPOCH FROM closed_at) + 2592000', 1),
+    ('ACL-B2 head primary key', 'PRIMARY KEY (account_id)', 1),
+    ('ACL-B3 connection primary key',
+     'PRIMARY KEY (account_id, connection_id)', 1),
+    ('ACL-B3 space unique partial predicate',
+     'WHERE space_id IS NOT NULL', 1),
+    ('ACL-B3 backup unique partial predicate',
+     "ON app.account_closure_obligations (account_id) "
+     "WHERE item_kind = 'backup'", 1),
+    ('ACL-B3 transfer unique partial predicate',
+     'WHERE transfer_id IS NOT NULL', 1),
+    ('ACL-B2 confirm fingerprint axes exact',
+     'num_nonnulls( last_operation_device_id, '
+     'last_operation_method, '
+     'last_operation_contact_identity_id ) = 3', 1),
+    ('ACL-B2 observe target backup flag true',
+     'last_operation_target_backup IS TRUE', 4),
+    ('ACL-B2 matrices demand true', 'CHECK ((', 4),
+    ('ACL-B2 matrices and guard shapes demand true total',
+     'IS TRUE', 15),
+]
+BOUND_MARKERS_0015 = [
+    ('deletion deadline 2592000 seconds', '2592000', 1),
+    ('transfer deadline 604800 seconds', '604800', 9),
+    ('generation ceiling 1000000000',
+     'generation BETWEEN 1 AND 1000000000', 1),
+    ('clock future bound 60s',
+     "clock_timestamp\\(\\) \\+ interval '60 seconds'", 4),
+    ('clock backdating bound 300s',
+     "clock_timestamp\\(\\) - interval '300 seconds'", 4),
+    ('nil uuid literal',
+     '00000000-0000-0000-0000-000000000000', 14),
+    ('whole second floors', 'FLOOR\\(EXTRACT\\(EPOCH FROM', 5),
+]
+
+
+def validate_0015(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0015."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0015 no ALTER in slice 0015 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0015 ")
+    check("after slice 0001" in lower and "slice 0011" in lower,
+          "0015 header states the slice dependencies")
+    _check_guard_markers(
+        check, sql, "0015",
+        ("ACL-B1", "ACL-B2", "ACL-B3", "ACL-B4", "ACL-B5",
+         "ACL-B6"))
+
+    check(kinds == EXPECTED_KINDS_0015,
+          f"0015 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0015, "0015 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0015, EXPECTED_COLUMNS_0015,
+        EXPECTED_CONSTRAINTS_0015, "0015 ",
+        f"0015 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "base_generation",
+                   "resulting_generation", "recorded_at",
+                   "policy", "transfer_deadline"):
+        check(absent not in scan,
+              f"0015 has no {absent} column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0015,
+          "0015 three unique partial indexes exact "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0015,
+        "0015 ", "0015 no SET other than search_path pins")
+    _check_guard_errors(check, flat, code, "0015", 19)
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0015,
+                    "0015 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 3,
+          "0015 deferred: the three bundle-validator constraint "
+          "triggers only")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0015,
+        EXPECTED_RETURN_COUNTS_0015, len(EXPECTED_TRIGGERS_0015),
+        "0015 ", "0015 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0015, BOUND_MARKERS_0015,
+                   "0015 ")
+    head_body = strip_sql(function_bodies.get(
+        "guard_account_closures", ""), strip_strings=False)
+    obligation_body = strip_sql(function_bodies.get(
+        "guard_account_closure_obligations", ""),
+        strip_strings=False)
+    connection_body = strip_sql(function_bodies.get(
+        "guard_account_closure_connections", ""),
+        strip_strings=False)
+    validator_body = strip_sql(function_bodies.get(
+        "validate_account_closure", ""), strip_strings=False)
+    check(head_body.count("FROM app.accounts") == 1
+          and head_body.count(
+              "FROM app.account_closure_obligations") == 7
+          and head_body.count(
+              "FROM app.account_closure_connections") == 3
+          and "operation_ledger" not in head_body
+          and obligation_body.count(
+              "FROM app.account_closures") == 2
+          and connection_body.count(
+              "FROM app.account_closures") == 1
+          and connection_body.count(
+              "FROM app.account_closure_obligations") == 1
+          and "app.account_closures" in validator_body
+          and "app.account_closure_obligations" in validator_body
+          and "app.account_closure_connections" in validator_body
+          and "app.account_cloud_connections" in validator_body
+          and "app.account_operation_ledger_entries"
+              in validator_body,
+          "0015 ACL-B2/B3 head guard reads accounts at genesis, "
+          "the previous operation trace obligations then "
+          "connections and the observe target under share lock, "
+          "child guards the head "
+          "under share lock, validator all three tables plus "
+          "cloud connections and the ledger")
+
+    _check_references_and_instants(check, scan, "0015 ",
+                                   expected_references=6)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0015, "0015 ")
+    for fragment in ("secret", "plaintext", "token", "email",
+                     "filename", "push", "public",
+                     "attestation", "assertion", "digest",
+                     "password", "pii", "wipe", "evidence",
+                     "grant", "otp"):
+        check(re.search(rf"\b\w*{fragment}\w*\b", scan) is None,
+              f"0015 absent in code: identifier carrying "
+              f"{fragment!r}")
+    name_tokens = [
+        token for token in re.findall(r"[a-z][a-z0-9_]*", scan)
+        if "name" in token]
+    check(all(token == "tg_table_name" for token in name_tokens)
+          and len(name_tokens) == 1,
+          "0015 name only inside the tg_table_name snapshot "
+          f"discriminator (found {sorted(set(name_tokens))})")
+    path_tokens = [
+        token for token in re.findall(r"[a-z][a-z0-9_]*", scan)
+        if "path" in token]
+    check(all(token == "search_path" for token in path_tokens),
+          "0015 path only inside search_path pins "
+          f"(found {sorted(set(path_tokens))})")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0015, EXPECTED_INDEXES_0015,
+        EXPECTED_TRIGGERS_0015, EXPECTED_TABLES_0015,
+        EXPECTED_FUNCTIONS_0015,
+        "0015 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0015 identifiers fit the 63-byte PostgreSQL limit",
+        "0015 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0015, "0015 ",
+                   "0015 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0015(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0015."""
+    once = _fixture_once(sql, "0015 ")
+    nth = _fixture_nth(sql, "0015 ")
+
+    def add_column(column: str) -> str:
+        return once(
+            "    account_id uuid NOT NULL,\n"
+            "    generation bigint NOT NULL,",
+            "    account_id uuid NOT NULL,\n"
+            f"    {column} text,\n"
+            "    generation bigint NOT NULL,")
+
+    def nested_comment_wrap(start_anchor: str,
+                            end_anchor: str) -> str:
+        """Wrap one object in ``/* /* */ <object> -- */``:
+        PostgreSQL nests block comments, so the first */ only
+        closes the inner comment, the object stays inside the
+        outer comment (the -- ends nothing there) and the
+        trailing */ closes it -- the object never exists. A
+        checker that ends a block comment at the first */
+        instead sees the live object plus a line comment and
+        accepts, which is exactly the weakening rejected
+        here. ``end_anchor`` is the first occurrence at or
+        after ``start_anchor`` and is wrapped inclusive."""
+        assert start_anchor in sql, (
+            f"0015 fixture anchor missing: {start_anchor[:60]}")
+        start = sql.index(start_anchor)
+        end = sql.index(end_anchor, start) + len(end_anchor)
+        return (sql[:start] + "/* /* */\n" + sql[start:end]
+                + "\n-- */" + sql[end:])
+
+    fixtures = [
+        # Genesis: every axis wrong.
+        ("0015 genesis closed allowed rejected",
+         once("IF NEW.state_kind <> 'active'",
+              "IF NEW.state_kind <> 'closed'"), True),
+        ("0015 genesis generation 2 allowed rejected",
+         once("OR NEW.generation <> 1",
+              "OR NEW.generation <> 2"), True),
+        ("0015 genesis created apart from event allowed "
+         "rejected",
+         once("OR NEW.created_at <> NEW.last_event_at",
+              "OR NEW.created_at = NEW.last_event_at"), True),
+        ("0015 genesis created apart from account allowed "
+         "rejected",
+         once("OR NEW.created_at <> account_created_at",
+              "OR NEW.created_at = account_created_at"), True),
+        ("0015 genesis account read without share lock "
+         "rejected",
+         nth("        FOR SHARE;", ";", 1), True),
+        ("0015 genesis backdating window widened rejected",
+         nth("interval '300 seconds'",
+             "interval '3000 seconds'", 1), True),
+        ("0015 genesis future window widened rejected",
+         nth("interval '60 seconds'",
+             "interval '600 seconds'", 1), True),
+        # Head state and operation matrices.
+        ("0015 deletion deadline one second late rejected",
+         once("+ 2592000", "+ 2592001"), True),
+        ("0015 deletion deadline one second early rejected",
+         once("+ 2592000", "+ 2591999"), True),
+        ("0015 contact retained when finished rejected",
+         once("(task_kind = 'finished'\n"
+              "                    AND contact_identity_id "
+              "IS NULL",
+              "(task_kind = 'finished'\n"
+              "                    AND contact_identity_id "
+              "IS NOT NULL"), True),
+        ("0015 contact retained when not required rejected",
+         once("OR (task_kind = 'not_required'\n"
+              "                    AND num_nonnulls(\n"
+              "                        contact_identity_id, "
+              "finished_at,\n"
+              "                        task_outcome\n"
+              "                    ) = 0",
+              "OR (task_kind = 'not_required'\n"
+              "                    AND num_nonnulls(\n"
+              "                        contact_identity_id, "
+              "finished_at,\n"
+              "                        task_outcome\n"
+              "                    ) = 1"), True),
+        ("0015 contact dropped while pending rejected",
+         once("AND ((task_kind = 'pending'\n"
+              "                    AND contact_identity_id "
+              "IS NOT NULL",
+              "AND ((task_kind = 'pending'\n"
+              "                    AND contact_identity_id "
+              "IS NULL"), True),
+        ("0015 confirm fingerprint axis dropped rejected",
+         once("            AND num_nonnulls(\n"
+              "                last_operation_device_id, "
+              "last_operation_method,\n"
+              "                "
+              "last_operation_contact_identity_id\n"
+              "            ) = 3",
+              "            AND num_nonnulls(\n"
+              "                last_operation_device_id, "
+              "last_operation_method,\n"
+              "                "
+              "last_operation_contact_identity_id\n"
+              "            ) = 2"), True),
+        ("0015 observe both targets allowed rejected",
+         once("(last_operation_target_space_id IS NOT NULL\n"
+              "                    AND "
+              "last_operation_target_backup IS NULL)",
+              "(last_operation_target_space_id IS NOT NULL\n"
+              "                    AND "
+              "last_operation_target_backup IS NOT NULL)"),
+         True),
+        ("0015 last operation null before deadline rejected",
+         once("AND finished_at >= deletion_deadline",
+              "AND finished_at < deletion_deadline"), True),
+        ("0015 generation ceiling widened rejected",
+         once("generation BETWEEN 1 AND 1000000000",
+              "generation BETWEEN 1 AND 1000000001"), True),
+        # CAS and the four transitions.
+        ("0015 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0015 operation identifier reuse allowed rejected",
+         nth("IS NOT DISTINCT FROM OLD.last_operation_id",
+             "IS DISTINCT FROM OLD.last_operation_id", 1), True),
+        ("0015 reclosure allowed rejected",
+         once("IF OLD.state_kind <> 'active'",
+              "IF OLD.state_kind <> 'closed'"), True),
+        ("0015 observe from finished allowed rejected",
+         nth("OR OLD.task_kind <> 'pending'",
+             "OR OLD.task_kind <> 'finished'", 1), True),
+        ("0015 observe at deletion deadline allowed rejected",
+         once("OR NEW.last_event_at >= OLD.deletion_deadline",
+              "OR NEW.last_event_at > OLD.deletion_deadline"),
+         True),
+        ("0015 observe time early allowed rejected",
+         once("OR NEW.last_event_at < OLD.deletion_deadline",
+              "OR NEW.last_event_at < OLD.closed_at"), True),
+        ("0015 transfer commit at transfer deadline allowed "
+         "rejected",
+         once("AND EXTRACT(EPOCH FROM NEW.last_event_at)\n"
+              "                        >= EXTRACT(EPOCH FROM "
+              "OLD.closed_at)",
+              "AND EXTRACT(EPOCH FROM NEW.last_event_at)\n"
+              "                        > EXTRACT(EPOCH FROM "
+              "OLD.closed_at)"), True),
+        ("0015 transfer timeout before transfer deadline "
+         "allowed rejected",
+         once("AND EXTRACT(EPOCH FROM NEW.last_event_at)\n"
+              "                        < EXTRACT(EPOCH FROM "
+              "OLD.closed_at)",
+              "AND EXTRACT(EPOCH FROM NEW.last_event_at)\n"
+              "                        <= EXTRACT(EPOCH FROM "
+              "OLD.closed_at)"), True),
+        ("0015 closure identifier rewrite allowed rejected",
+         once("NEW.closure_id IS DISTINCT FROM OLD.closure_id",
+              "NEW.closure_id = OLD.closure_id"), True),
+        # Phantom observe: target already in the recorded
+        # result, no child update, fresh operation identifier.
+        ("0015 phantom provider deletion confirmed rejected",
+         once("'provider_deletion_confirmed'\n"
+              "                        AND target_status_kind\n"
+              "                            = 'pending_deletion'",
+              "'provider_deletion_confirmed'\n"
+              "                        AND target_status_kind\n"
+              "                            = 'completed'"), True),
+        ("0015 phantom transfer committed rejected",
+         once("'transfer_committed'\n"
+              "                        AND target_item_kind\n"
+              "                            = 'owned_space_transfer'\n"
+              "                        AND target_status_kind\n"
+              "                            = 'pending_transfer'",
+              "'transfer_committed'\n"
+              "                        AND target_item_kind\n"
+              "                            = 'owned_space_transfer'\n"
+              "                        AND target_status_kind\n"
+              "                            = "
+              "'pending_source_deletion'"), True),
+        ("0015 phantom source deletion confirmed rejected",
+         once("'source_deletion_confirmed'\n"
+              "                        AND target_item_kind\n"
+              "                            = 'owned_space_transfer'\n"
+              "                        AND target_status_kind\n"
+              "                            = "
+              "'pending_source_deletion'",
+              "'source_deletion_confirmed'\n"
+              "                        AND target_item_kind\n"
+              "                            = 'owned_space_transfer'\n"
+              "                        AND target_status_kind\n"
+              "                            = 'completed'"), True),
+        ("0015 phantom transfer timed out rejected",
+         once("'transfer_timed_out'\n"
+              "                        AND target_item_kind\n"
+              "                            = 'owned_space_transfer'\n"
+              "                        AND target_status_kind\n"
+              "                            = 'pending_transfer'",
+              "'transfer_timed_out'\n"
+              "                        AND target_item_kind\n"
+              "                            = 'owned_space_transfer'\n"
+              "                        AND target_status_kind\n"
+              "                            = 'pending_deletion'"), True),
+        ("0015 phantom revoked without pending rejected",
+         once("revoked_pending_total >= 1",
+              "revoked_pending_total >= 0"), True),
+        ("0015 phantom revoked connection outside plan set "
+         "rejected",
+         once("SELECT connection_id INTO plan_connection_id\n"
+              "                FROM "
+              "app.account_closure_connections\n"
+              "                WHERE account_id = NEW.account_id\n"
+              "                    AND connection_id\n"
+              "                        = "
+              "NEW.last_operation_connection_id\n"
+              "                FOR SHARE;",
+              "SELECT connection_id INTO plan_connection_id\n"
+              "                FROM "
+              "app.account_closure_connections\n"
+              "                WHERE account_id = NEW.account_id\n"
+              "                    AND connection_id\n"
+              "                        <> "
+              "NEW.last_operation_connection_id\n"
+              "                FOR SHARE;"), True),
+        ("0015 phantom observe target without share lock "
+         "rejected",
+         nth("                            AND item_kind = "
+             "'backup'))\n"
+             "                FOR SHARE;",
+             "                            AND item_kind = "
+             "'backup'));", 2), True),
+        ("0015 phantom revoked pending lock order reversed "
+         "rejected",
+         nth("ORDER BY (item_kind = 'backup'), space_id",
+             "ORDER BY space_id, (item_kind = 'backup')", 2),
+         True),
+        # Previous operation trace: a head observe or expiry
+        # step must not overwrite the recorded fingerprint
+        # until the child trace of that operation exists, so
+        # consecutive head observes with no child write between
+        # them cannot inflate the generation or mask a phantom
+        # intermediate operation behind the final one.
+        ("0015 masking previous trace gate inverted rejected",
+         once("IF OLD.last_operation_kind IS NOT NULL THEN",
+              "IF OLD.last_operation_kind IS NULL THEN"), True),
+        ("0015 masking previous trace failure inverted "
+         "rejected",
+         once("IF NOT trace_ok THEN",
+              "IF trace_ok THEN"), True),
+        ("0015 previous trace lock order connections first "
+         "rejected",
+         once("            PERFORM 1\n"
+              "            FROM "
+              "app.account_closure_obligations\n"
+              "            WHERE account_id = OLD.account_id\n"
+              "            ORDER BY (item_kind = 'backup'), "
+              "space_id\n"
+              "            FOR SHARE;\n"
+              "            PERFORM 1\n"
+              "            FROM "
+              "app.account_closure_connections\n"
+              "            WHERE account_id = OLD.account_id\n"
+              "            ORDER BY connection_id\n"
+              "            FOR SHARE;",
+              "            PERFORM 1\n"
+              "            FROM "
+              "app.account_closure_connections\n"
+              "            WHERE account_id = OLD.account_id\n"
+              "            ORDER BY connection_id\n"
+              "            FOR SHARE;\n"
+              "            PERFORM 1\n"
+              "            FROM "
+              "app.account_closure_obligations\n"
+              "            WHERE account_id = OLD.account_id\n"
+              "            ORDER BY (item_kind = 'backup'), "
+              "space_id\n"
+              "            FOR SHARE;"), True),
+        ("0015 previous trace obligations lock order reversed "
+         "rejected",
+         nth("ORDER BY (item_kind = 'backup'), space_id",
+             "ORDER BY space_id, (item_kind = 'backup')", 1),
+         True),
+        ("0015 previous trace target without share lock "
+         "rejected",
+         nth("                            AND item_kind = "
+             "'backup'))\n"
+             "                FOR SHARE;",
+             "                            AND item_kind = "
+             "'backup'));", 1), True),
+        ("0015 previous confirm trace before plan insert "
+         "rejected",
+         once("trace_backup_total >= 1",
+              "trace_backup_total >= 0"), True),
+        ("0015 previous confirm trace noninitial allowed "
+         "rejected",
+         once("trace_noninitial_total = 0",
+              "trace_noninitial_total >= 0"), True),
+        ("0015 previous confirm trace initial status widened "
+         "rejected",
+         once("WHERE NOT ((\n"
+              "                            (item_kind = "
+              "'owned_space_delete'\n"
+              "                                AND status_kind\n"
+              "                                    = "
+              "'pending_deletion')",
+              "WHERE NOT ((\n"
+              "                            (item_kind = "
+              "'owned_space_delete'\n"
+              "                                AND status_kind\n"
+              "                                    = "
+              "'completed')"), True),
+        ("0015 previous provider trace without child rejected",
+         once("'provider_deletion_confirmed'\n"
+              "                        AND trace_status_kind "
+              "= 'completed'\n"
+              "                        AND trace_completed_kind "
+              "= 'deleted'",
+              "'provider_deletion_confirmed'\n"
+              "                        AND trace_status_kind "
+              "= 'pending_deletion'\n"
+              "                        AND trace_completed_kind "
+              "= 'deleted'"), True),
+        ("0015 previous transfer committed trace without child "
+         "rejected",
+         once("'transfer_committed'\n"
+              "                        AND trace_item_kind\n"
+              "                            = "
+              "'owned_space_transfer'\n"
+              "                        AND trace_status_kind\n"
+              "                            = "
+              "'pending_source_deletion'",
+              "'transfer_committed'\n"
+              "                        AND trace_item_kind\n"
+              "                            = "
+              "'owned_space_transfer'\n"
+              "                        AND trace_status_kind\n"
+              "                            = "
+              "'pending_transfer'"), True),
+        ("0015 previous source deletion trace without child "
+         "rejected",
+         once("'source_deletion_confirmed'\n"
+              "                        AND trace_item_kind\n"
+              "                            = "
+              "'owned_space_transfer'\n"
+              "                        AND trace_status_kind "
+              "= 'completed'\n"
+              "                        AND trace_completed_kind\n"
+              "                            = 'transferred'",
+              "'source_deletion_confirmed'\n"
+              "                        AND trace_item_kind\n"
+              "                            = "
+              "'owned_space_transfer'\n"
+              "                        AND trace_status_kind "
+              "= 'pending_source_deletion'\n"
+              "                        AND trace_completed_kind\n"
+              "                            = 'transferred'"), True),
+        ("0015 previous transfer timeout trace without child "
+         "rejected",
+         once("'transfer_timed_out'\n"
+              "                        AND trace_item_kind\n"
+              "                            = "
+              "'owned_space_transfer'\n"
+              "                        AND trace_status_kind\n"
+              "                            = 'pending_deletion'",
+              "'transfer_timed_out'\n"
+              "                        AND trace_item_kind\n"
+              "                            = "
+              "'owned_space_transfer'\n"
+              "                        AND trace_status_kind\n"
+              "                            = 'pending_transfer'"),
+         True),
+        ("0015 previous trace backup target dropped rejected",
+         once("(OLD.last_operation_target_backup\n"
+              "                                IS TRUE",
+              "(OLD.last_operation_target_backup\n"
+              "                                IS NULL"), True),
+        ("0015 previous revoked trace none marked rejected",
+         once("trace_mark_total >= 1",
+              "trace_mark_total >= 0"), True),
+        ("0015 previous revoked trace partial pending rejected",
+         once("trace_pending_total = 0",
+              "trace_pending_total >= 0"), True),
+        ("0015 previous revoked trace mark kind wrong rejected",
+         once("WHERE failed_kind\n"
+              "                            = "
+              "'authorization_revoked'",
+              "WHERE failed_kind\n"
+              "                            = "
+              "'deadline_expired'"), True),
+        ("0015 previous revoked trace connection outside plan "
+         "rejected",
+         once("SELECT connection_id INTO "
+              "trace_connection_id\n"
+              "                FROM "
+              "app.account_closure_connections\n"
+              "                WHERE account_id = OLD.account_id\n"
+              "                    AND connection_id\n"
+              "                        = "
+              "OLD.last_operation_connection_id\n"
+              "                FOR SHARE;",
+              "SELECT connection_id INTO "
+              "trace_connection_id\n"
+              "                FROM "
+              "app.account_closure_connections\n"
+              "                WHERE account_id = OLD.account_id\n"
+              "                    AND connection_id\n"
+              "                        <> "
+              "OLD.last_operation_connection_id\n"
+              "                FOR SHARE;"), True),
+        # Obligation matrices, initial statuses and uniques.
+        ("0015 joined status incompatible rejected",
+         once("AND completed_kind = 'departed')",
+              "AND completed_kind = 'kept')"), True),
+        ("0015 backup keep status incompatible rejected",
+         once("AND completed_kind = 'kept')",
+              "AND completed_kind = 'deleted')"), True),
+        ("0015 owned delete status incompatible rejected",
+         once("OR (item_kind = 'owned_space_delete'\n"
+              "                AND (status_kind = "
+              "'pending_deletion'\n"
+              "                    OR (status_kind = 'completed'\n"
+              "                        AND completed_kind = "
+              "'deleted')",
+              "OR (item_kind = 'owned_space_delete'\n"
+              "                AND (status_kind = "
+              "'pending_deletion'\n"
+              "                    OR (status_kind = 'completed'\n"
+              "                        AND completed_kind = "
+              "'transferred')"), True),
+        ("0015 transfer status incompatible rejected",
+         once("AND completed_kind IN (\n"
+              "                            'deleted', "
+              "'transferred'\n"
+              "                        )",
+              "AND completed_kind IN (\n"
+              "                            'deleted', "
+              "'transferred', 'departed'\n"
+              "                        )"), True),
+        ("0015 backup server connection dropped rejected",
+         once("AND ((backup_disposition = 'delete_via_server'\n"
+              "                    AND connection_id IS NOT NULL)",
+              "AND ((backup_disposition = 'delete_via_server'\n"
+              "                    AND connection_id IS NULL)"),
+         True),
+        ("0015 second backup allowed rejected",
+         once("WHERE item_kind = 'backup'",
+              "WHERE item_kind = 'owned_space_delete'"), True),
+        ("0015 duplicate space roles allowed rejected",
+         once("    WHERE space_id IS NOT NULL;",
+              "    WHERE space_id IS NULL;"), True),
+        ("0015 duplicate transfer allowed rejected",
+         once("    WHERE transfer_id IS NOT NULL;",
+              "    WHERE transfer_id IS NULL;"), True),
+        ("0015 obligation insert after confirm allowed "
+         "rejected",
+         nth("head_generation IS DISTINCT FROM 2",
+             "head_generation IS DISTINCT FROM 3", 1), True),
+        ("0015 obligation initial status wrong rejected",
+         once("(NEW.item_kind = 'owned_space_delete'\n"
+              "                    AND NEW.status_kind = "
+              "'pending_deletion')",
+              "(NEW.item_kind = 'owned_space_delete'\n"
+              "                    AND NEW.status_kind = "
+              "'completed')"), True),
+        ("0015 plan axis edit allowed rejected",
+         once("OR NEW.item_kind IS DISTINCT FROM OLD.item_kind",
+              "OR NEW.item_kind = OLD.item_kind"), True),
+        ("0015 provider outcome wrong completed kind rejected",
+         once("AND NEW.completed_kind = 'deleted')\n"
+              "                        OR (head_obligation_kind",
+              "AND NEW.completed_kind = 'transferred')\n"
+              "                        OR (head_obligation_kind"),
+         True),
+        ("0015 revoked wrong connection allowed rejected",
+         once("AND OLD.connection_id = head_connection",
+              "AND OLD.connection_id <> head_connection"), True),
+        ("0015 expiry obligation early allowed rejected",
+         once("AND head_finished_at >= head_deadline",
+              "AND head_finished_at >= head_closed_at"), True),
+        # Connection rows and the retained flag.
+        ("0015 retained mismatch at insert allowed rejected",
+         once("OR NEW.retained IS DISTINCT FROM EXISTS (",
+              "OR NEW.retained IS NOT DISTINCT FROM EXISTS ("),
+         True),
+        ("0015 retained false to true allowed rejected",
+         once("OR OLD.retained IS DISTINCT FROM TRUE",
+              "OR OLD.retained IS DISTINCT FROM FALSE"), True),
+        ("0015 connection insert after confirm allowed "
+         "rejected",
+         nth("head_generation IS DISTINCT FROM 2",
+             "head_generation IS DISTINCT FROM 3", 2), True),
+        # The deferred validator.
+        ("0015 validator zero backup allowed rejected",
+         once("IF backup_total <> 1", "IF backup_total > 1"),
+         True),
+        ("0015 validator referenced connection outside set "
+         "allowed rejected",
+         once("AND NOT EXISTS (\n"
+              "                        SELECT 1\n"
+              "                        FROM "
+              "app.account_closure_connections AS c",
+              "AND EXISTS (\n"
+              "                        SELECT 1\n"
+              "                        FROM "
+              "app.account_closure_connections AS c"), True),
+        ("0015 validator connection owner mismatch allowed "
+         "rejected",
+         once("AND cc.owner_account_id <> NEW.account_id",
+              "AND cc.owner_account_id = NEW.account_id"), True),
+        ("0015 validator retained mismatch allowed rejected",
+         once("AND c.retained IS DISTINCT FROM EXISTS (",
+              "AND c.retained IS NOT DISTINCT FROM EXISTS ("),
+         True),
+        ("0015 validator pending task without pending "
+         "allowed rejected",
+         once("(h.task_kind = 'pending' AND pending_total = 0)",
+              "(h.task_kind = 'pending' AND pending_total < 0)"),
+         True),
+        ("0015 validator finished outcome against failed "
+         "inverted rejected",
+         once("= (failed_total > 0))", "= (failed_total = 0))"),
+         True),
+        ("0015 validator minimum generation lowered rejected",
+         once("2 + COALESCE(sum(CASE",
+              "1 + COALESCE(sum(CASE"), True),
+        ("0015 validator revoked mutations ungrouped rejected",
+         once("count(DISTINCT connection_id)",
+              "count(connection_id)"), True),
+        ("0015 validator pending on revoked connection "
+         "allowed rejected",
+         once("AND marked.failed_kind\n"
+              "                        = 'authorization_revoked'",
+              "AND marked.failed_kind\n"
+              "                        = 'deadline_expired'"), True),
+        ("0015 validator transfer deletion early allowed "
+         "rejected",
+         once("AND EXTRACT(EPOCH FROM h.last_event_at)\n"
+              "                    < EXTRACT(EPOCH FROM "
+              "h.closed_at) + 604800)",
+              "AND EXTRACT(EPOCH FROM h.last_event_at)\n"
+              "                    < EXTRACT(EPOCH FROM "
+              "h.closed_at))"), True),
+        ("0015 validator ledger entry dropped rejected",
+         once("AND operation_id = NEW.last_operation_id",
+              "AND operation_id = NEW.account_id"), True),
+        ("0015 validator confirm generation widened rejected",
+         once("(h.last_operation_kind = 'confirm_closure'\n"
+              "                AND (h.generation <> 2",
+              "(h.last_operation_kind = 'confirm_closure'\n"
+              "                AND (h.generation <> 3"), True),
+        ("0015 validator made immediate rejected",
+         nth("    DEFERRABLE INITIALLY DEFERRED\n"
+             "    FOR EACH ROW\n"
+             "    EXECUTE FUNCTION "
+             "app.validate_account_closure();",
+             "    FOR EACH ROW\n"
+             "    EXECUTE FUNCTION "
+             "app.validate_account_closure();", 1), True),
+        # DELETE on each table, forbidden columns and lexing.
+        ("0015 head DELETE allowed rejected",
+         nth("    IF TG_OP = 'DELETE' THEN\n"
+             "        PERFORM app.guard_fail();",
+             "    IF TG_OP = 'DELETE' THEN\n"
+             "        RETURN OLD;", 1), True),
+        ("0015 obligation DELETE allowed rejected",
+         nth("    IF TG_OP = 'DELETE' THEN\n"
+             "        PERFORM app.guard_fail();",
+             "    IF TG_OP = 'DELETE' THEN\n"
+             "        RETURN OLD;", 2), True),
+        ("0015 connection DELETE allowed rejected",
+         nth("    IF TG_OP = 'DELETE' THEN\n"
+             "        PERFORM app.guard_fail();",
+             "    IF TG_OP = 'DELETE' THEN\n"
+             "        RETURN OLD;", 3), True),
+        ("0015 access token column rejected",
+         add_column("access_token"), True),
+        ("0015 address column rejected",
+         add_column("email_address"), True),
+        ("0015 password column rejected",
+         add_column("password_hash"), True),
+        ("0015 digest column rejected",
+         add_column("digest"), True),
+        ("0015 otp column rejected",
+         add_column("otp_code"), True),
+        ("0015 push token column rejected",
+         add_column("push_token"), True),
+        ("0015 ALTER adding a spaces foreign key rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.spaces ADD CONSTRAINT "
+              "fk_spaces_closure FOREIGN KEY "
+              "(space_id) REFERENCES "
+              "app.account_closures (account_id);"
+              "\n\nCOMMIT;"), True),
+        ("0015 quoted mixed-case identifier rejected",
+         once("    account_id uuid NOT NULL,\n"
+              "    generation bigint NOT NULL,",
+              '    "Account_Id" uuid NOT NULL,\n'
+              "    generation bigint NOT NULL,"), True),
+        ("0015 non-breaking space separator rejected",
+         once("NEW.state_kind <> 'active'",
+              "NEW.state_kind\u00a0<>\u00a0'active'"), True),
+        ("0015 vertical tab separator rejected",
+         once("NEW.state_kind <> 'active'",
+              "NEW.state_kind\v<>\v'active'"), True),
+        ("0015 Kelvin sign identifier lookalike rejected",
+         once("    account_id uuid NOT NULL,\n"
+              "    generation bigint NOT NULL,",
+              "    account_id uuid NOT NULL,\n"
+              "    \u212aey text,\n"
+              "    generation bigint NOT NULL,"), True),
+        ("0015 backup unique index hidden in nested block "
+         "comment rejected",
+         nested_comment_wrap(
+             "CREATE UNIQUE INDEX "
+             "uq_account_closure_obligations_backup",
+             "WHERE item_kind = 'backup';"), True),
+        ("0015 guard trigger hidden in nested block comment "
+         "rejected",
+         nested_comment_wrap(
+             "CREATE TRIGGER trg_account_closures_guard",
+             "EXECUTE FUNCTION app.guard_account_closures();"),
+         True),
+        ("0015 state matrix constraint hidden in nested "
+         "block comment rejected",
+         nested_comment_wrap(
+             "    CONSTRAINT ck_account_closures_state_matrix "
+             "CHECK ((",
+             "    ) IS TRUE),"), True),
+        ("0015 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email assertion evidence "
+              "'vault_password'\n"
+              "\nCOMMIT;"), False),
+        ("0015 reformat-only accepted",
+         once("CREATE TABLE app.account_closures (\n"
+              "    account_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"account_closures" (\n'
+              '        "account_id"   uuid   NOT NULL,'),
+         False),
+    ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0015 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0015 ")
+    _assert_fixtures_mutated(sql, fixtures, "0015 ")
+    return fixtures
+
+
 
 def main() -> int:
     suites = [
@@ -10581,6 +11711,8 @@ def main() -> int:
          validate_0013, mutation_fixtures_0013),
         ("0014_notification_delivery", MIGRATION_0014,
          validate_0014, mutation_fixtures_0014),
+        ("0015_account_closure", MIGRATION_0015,
+         validate_0015, mutation_fixtures_0015),
     ]
     total_checks = 0
     total_fixtures = 0

@@ -1,7 +1,7 @@
 # backend/db — PostgreSQL schema (nháp)
 
 Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
-này chứa mười bốn slice đầu của schema PostgreSQL 17 cho DuetVault.
+này chứa mười lăm slice đầu của schema PostgreSQL 17 cho DuetVault.
 Chưa có DB thật nào chạy các file này, và chúng không phải bằng
 chứng cho bất kỳ gate nào (không tick G0/G1).
 
@@ -388,11 +388,72 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   wipe/evidence/grant/payload/body/template/provider-message/
   IP/channel/priority (tên cột tránh push/email/token, literal
   đóng đã strip, eligibility chỉ trục fingerprint).
+- `migrations/0015_account_closure.sql` — slice đóng tài
+  khoản + tác vụ xóa nền, áp dụng chỉ sau 0001 và 0011, không
+  ALTER nào: ba bảng `account_closures` (một hàng mỗi tài
+  khoản, trải phẳng `AccountClosureRecord` + fingerprint ba
+  kind confirm/observe outcome/revoked, trục suy
+  recorded/resulting/base/outcome/closure fingerprint không
+  nhân đôi cột, ma trận trạng thái hai chiều active gen 1 /
+  closed deadline exact `closed_at + 2592000` tác vụ
+  pending-liên hệ/finished/not_required, ma trận thao tác cuối
+  hai chiều confirm chỉ thiết bị-phương thức-liên hệ gen 2 /
+  observe chỉ loại nghĩa vụ + đúng một đích space-hoặc-sao-lưu
+  `true` / revoked chỉ kết nối / không thao tác cuối chỉ
+  genesis hoặc kết thúc hết hạn, không `updated_at`, không cột
+  policy vì trần kế hoạch chưa ratify),
+  `account_closure_obligations` (một hàng mỗi hạng mục kế
+  hoạch, ma trận hạng mục bốn kind + trạng thái tương thích
+  exact domain rời chỉ departed/sao lưu theo disposition/xóa
+  họ chờ xóa/chuyển đủ pha, không cột thứ tự/deadline hạn
+  chuyển suy `closed_at + 604800`, ba unique partial
+  space-một-hàng-cả-hai-vai/sao-lưu-một/transfer-một) và
+  `account_closure_connections` (PK tài khoản + kết nối FK
+  0011, `retained` exact nghĩa vụ chờ trên kết nối); genesis
+  active gen 1 bằng `accounts.created_at` `FOR SHARE` cửa sổ
+  đồng hồ, CAS bốn chuyển đóng confirm active→closed gen 2 /
+  observe outcome + revoked pending→pending|finished trước
+  deadline biên commit-timeout quanh hạn chuyển, guard đầu sổ
+  đọc pre-state đích `FOR SHARE` đòi pha nguồn exact từng kind
+  (revoked: kết nối trong tập + ≥1 nghĩa vụ chờ share-lock
+  space tăng dần sao lưu cuối) chặn observe phantom đích đã ở
+  kết quả không UPDATE con, kiểm dấu vết con của thao tác trước
+  ở mọi bước đầu sổ observe/expiry kế tiếp (share-lock nghĩa vụ
+  space tăng dần sao lưu cuối rồi kết nối id tăng dần; confirm
+  sao lưu tồn tại + mọi nghĩa vụ hiện có trạng thái ban đầu,
+  provider completed/deleted, transfer committed
+  pending_source_deletion, source completed/transferred,
+  timeout pending_deletion, revoked kết nối trong tập + ≥1 dấu
+  + không còn chờ) chặn hai observe liên tiếp không ghi con ở
+  giữa phình generation/che phantom trung gian bằng fingerprint
+  ghi đè — validator chỉ xét dấu vết thao tác cuối / observe
+  time pending→finished
+  tại/sau deadline xóa thao tác cuối, cấm đóng lại/rời
+  closed/ghi NoChange-AlreadyApplied/DELETE ba bảng, INSERT
+  con chỉ khi đầu sổ closed gen 2 confirm trong cửa sổ đồng hồ
+  trạng thái ban đầu exact + retained exact (giao dịch riêng
+  trong cửa sổ sau confirm vẫn mở rộng được kế hoạch —
+  residual tường minh, validator chỉ giữ tập nhất quán nội bộ
+  exact), UPDATE nghĩa vụ chỉ trạng thái theo kind/đích thao
+  tác cuối đầu sổ revoked đúng kết nối/hết hạn mọi chờ, UPDATE
+  kết nối chỉ retained true→false, validator deferred ba bảng
+  đúng một sao lưu/kết nối tham chiếu trong tập + đúng chủ
+  0011/retained exact/tác vụ exact tập chờ-thất bại/sàn
+  `minimum_generation` exact revoked gộp kết nối + hết hạn một
+  chung/dấu revoked không còn chờ/chuyển xóa chỉ tại/sau hạn
+  chuyển/khả thi thao tác cuối từng kind + mục sổ thao tác
+  snapshot đầu sổ genesis-hết hạn bỏ qua không so
+  fingerprint/family/kind/outcome. Không cột
+  secret/plaintext/token/email/name/filename/push/public/
+  attestation/assertion/digest/password/OTP/PII/path/wipe/
+  evidence/grant (liên hệ chỉ định danh mờ, literal phương
+  thức đóng đã strip, `name` chỉ `tg_table_name`, `path` chỉ
+  `search_path`).
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
-  slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012
-  0013 và 0014 có inventory/hash/marker/fixture riêng (0006 mở rộng
+  slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
+  0013, 0014 và 0015 có inventory/hash/marker/fixture riêng (0006 mở rộng
   `COLUMN_SEGMENT` nhận kiểu `numeric`; thêm slice mới không
   đổi inventory của các slice trước). Riêng sửa lexing
   dollar-quote ở vòng 0013 — thân hàm lấy verbatim tới `$$`
@@ -549,7 +610,30 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   fan-out/đủ điều kiện thật/địa chỉ dispatch ngoài schema/
   jitter đều/A-B-A/rate-limit/lỗi generic duy nhất
   `notification.delivery_not_available` redact
-  SQLSTATE-constraint-DETAIL-định danh).
+  SQLSTATE-constraint-DETAIL-định danh)
+  và `docs/design-notes/postgres-schema-account-closure.md`
+  (slice 0015, guard ACL-B1..ACL-B6, đầu sổ lớp 1/2/4/4b/4c/4d
+  khóa trước lớp 5, trong lớp 5 mọi bundle chạm đóng tài khoản
+  cùng đổi email/lưu trữ space theo thứ tự 0015: đầu sổ đóng
+  tài khoản → nghĩa vụ space tăng dần sao lưu cuối → kết nối
+  id tăng dần → đổi email → kết nối cloud → space → lưu trữ
+  cloud → membership → cấu hình → lời mời → upload → xóa tệp
+  (sau space đúng thứ tự 0013), mục audit/outbox/sổ thao tác
+  ghi sau lớp 5, CAS bốn chuyển đóng + pre-state đích observe
+  `FOR SHARE` pha nguồn exact chặn phantom + dấu vết con thao
+  tác trước kiểm ở bước đầu sổ kế tiếp chặn masking phantom
+  trung gian/phình generation + INSERT con trong
+  cửa sổ confirm (giao dịch riêng trong cửa sổ mở rộng được kế
+  hoạch, residual), validator deferred ba bảng tập nghĩa vụ/kết
+  nối exact + sàn generation + mục sổ snapshot, bảng dựng lại
+  trục domain kể cả trục suy, nghĩa vụ tầng gọi inventory kế
+  hoạch đầy đủ/trần chưa ratify + grant 300-bằng chứng
+  900/thẩm quyền Active-máy chính-không chuyển két
+  active/hiệu ứng đúng một lần thu hồi phiên-thiết bị-passkey
+  hủy vật liệu broker email kết quả 0014 audit 0004/khử trùng
+  A-B-A/registry liên hệ không giải phóng/lỗi generic duy nhất
+  `account.closure_not_available` redact
+  SQLSTATE-constraint-DETAIL-định danh rate-limit).
 
 ## Chạy kiểm tra tĩnh
 
@@ -557,8 +641,9 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra của cả mười bốn file đạt. Riêng
-slice 0014 có 197 kiểm tra và 126 fixture đột biến. Checker khẳng
+Mã thoát 0 khi mọi kiểm tra của cả mười lăm file đạt. Riêng
+slice 0014 có 197 kiểm tra và 126 fixture đột biến, slice
+0015 có 191 kiểm tra và 105 fixture đột biến. Checker khẳng
 định, trong số khác: header nháp/chưa áp dụng/chưa
 parser-verified; mọi statement/segment phân loại được bất kể
 indent/xuống dòng/quoted identifier và inventory chính xác
@@ -582,7 +667,8 @@ M-B1..M-B6 của 0007, SC-B1..SC-B6 của 0008,
 UP-B1..UP-B6 của 0009, DEL-B1..DEL-B6 của 0010,
 CC-B1..CC-B6 của 0011, EC-B1..EC-B6 của 0012 và
 SCM-B1..SCM-B6 của 0013 và
-ND-B1..ND-B6 của 0014 cùng mọi trần
+ND-B1..ND-B6 của 0014 và
+ACL-B1..ACL-B6 của 0015 cùng mọi trần
 số với số lần xuất hiện chính xác (genesis, `generation` +1 và
 trần 1000000000, ma trận chuyển đóng, mốc sự kiện trong cửa sổ
 đồng hồ DB [−300 giây, +60 giây] chống backdate, cấm DELETE;
@@ -895,7 +981,7 @@ giây nguyên mọi mốc, không `updated_at`/fence owner/cleanup
 destination/outcome/recorded_at nhân đôi;
 whitelist đúng hai ALTER FK composite của 0002 và không ALTER
 nào trong 0001/0003/0004/0005/0006/0007/0008/0009/0010/0011/
-0012/0013/0014 (ALTER khác bị từ chối ở cả mười bốn file); cấm EXECUTE
+0012/0013/0014/0015 (ALTER khác bị từ chối ở cả mười lăm file); cấm EXECUTE
 động/early RETURN/`OR TRUE` và vắng
 DISABLE/RULE/GRANT/DROP/TRUNCATE/CASCADE/`ON CONFLICT`/
 `gen_random_uuid`/cột password/token (0002 cấm thêm
@@ -944,7 +1030,13 @@ filename/push/public/attestation/assertion/digest/password/
 pii/wipe/evidence/grant/verification/name/otp/channel/
 priority, `path` chỉ trong `search_path`, eligibility chỉ
 trục fingerprint, literal đóng mang push/email/token đã
-strip)
+strip; 0015 cấm thêm name/push/public/attestation/assertion/
+digest/pii/path/wipe/evidence/otp dạng từ độc lập cùng
+identifier mang mảnh secret/plaintext/token/email/filename/
+push/public/attestation/assertion/digest/password/pii/wipe/
+evidence/grant/otp, `name` chỉ trong `tg_table_name`, `path`
+chỉ trong `search_path`, liên hệ chỉ trục định danh mờ,
+literal phương thức đóng đã strip)
 trong code. Mutation fixtures tự kiểm checker từ
 chối biến thể yếu đi (trần ×10, đổi loại PK/UNIQUE/FK giữ tên,
 FK đổi đích, GRANT động, bảng/cột quoted-indent lạ, nới
@@ -1141,6 +1233,33 @@ token/địa chỉ/push/channel/priority/digest/OTP, ALTER, quoted
 lẫn hoa/thường, khoảng trắng non-breaking/vertical-tab, ký tự
 Kelvin giống `k`, index khử trùng/trigger guard/constraint
 ma trận kind bọc nested block comment
+`/* /* */ … -- */`; riêng 0015: genesis sai mọi trục/lệch
+`accounts.created_at`/bỏ `FOR SHARE`, deadline ±1, liên hệ ở
+finished/not_required/thiếu khi pending, fingerprint confirm
+thiếu trục/đích observe cả hai/thao tác cuối null trước
+deadline, CAS +2/tái dùng id/đóng lại/observe từ
+finished-tại deadline/observe time sớm/commit-timeout sai biên
+hạn chuyển/sửa trục đóng, phantom observe từng kind pha nguồn
+nới thành kết quả/revoked 0 pending-kết nối ngoài tập/bỏ
+share-lock đích/đảo thứ tự share-lock pending, dấu vết thao
+tác trước từng kind đảo cổng-fail che phantom-trùng lặp/đảo
+thứ tự share-lock nghĩa vụ-kết nối/confirm trước INSERT kế
+hoạch-thiếu sao lưu-trạng thái ban đầu nới/provider-commit-
+source-timeout thiếu ghi con/revoked không dấu-thiếu một phần
+còn chờ-dấu sai kind-kết nối ngoài tập, trạng thái
+không tương thích từng hạng mục/sao lưu thứ hai/trùng space
+hai vai/trùng
+transfer/INSERT con sau confirm/trạng thái ban đầu sai/sửa trục
+kế hoạch/kết cục sai kind/revoked sai kết nối/hết hạn sớm,
+retained lệch insert-validator/false→true, validator không sao
+lưu/kết nối tham chiếu ngoài tập/sai chủ/tác vụ pending không
+chờ/outcome finished ngược dấu thất bại/sàn generation
+hạ-revoked không gộp/còn chờ trên kết nối revoked/chuyển xóa
+sớm/bỏ mục sổ/confirm gen widened/validator immediate, DELETE
+từng bảng, cột token/địa chỉ/password/digest/OTP/push, ALTER,
+quoted lẫn hoa/thường, khoảng trắng non-breaking/vertical-tab,
+ký tự Kelvin giống `k`, index sao lưu/trigger guard/constraint
+ma trận trạng thái bọc nested block comment
 `/* /* */ … -- */`) và chấp nhận từ cấm
 cùng `$$` chỉ trong comment ngoài dollar-quote và reformat
 thuần túy.
@@ -1288,14 +1407,26 @@ thuần túy.
   được ở PostgreSQL 17 chờ Tech Lead xác nhận, chưa
   parse/EXPLAIN chờ PostgreSQL 17 thật G1 dữ liệu giả — xem
   residual design note 0014.
+- Đóng tài khoản 0015: tính đầy đủ inventory kế hoạch + chủ
+  space sở hữu lúc đóng, INSERT con giao dịch riêng trong cửa
+  sổ đồng hồ sau confirm mở rộng được kế hoạch (validator chỉ
+  giữ tập nhất quán nội bộ exact), trần `max_plan_items` chưa
+  ratify + cửa sổ grant-bằng chứng/thẩm quyền Active-máy
+  chính-không
+  chuyển két active/hiệu ứng đúng một lần + khử trùng
+  A-B-A/registry liên hệ không giải phóng/lỗi generic +
+  rate-limit thuộc tầng gọi, thứ tự chuẩn kế hoạch không lưu,
+  không index worker job nền, backfill genesis + purge hàng
+  đóng chưa thiết kế, trần `generation` 1000000000 nháp, chi
+  phí validator/khóa lớp 5 vị trí đầu chưa đo, chờ PostgreSQL
+  17 thật G1 dữ liệu giả — xem residual design note 0015.
 - Ánh xạ các aggregate còn lại (danh tính tạo tài khoản/đặt
-  chỗ danh tính, vòng đời space, sao lưu két/đóng
-  tài khoản, vé truy cập) — xem bảng ánh xạ trong các design
-  note.
+  chỗ danh tính, vòng đời space, sao lưu két, vé truy cập) —
+  xem bảng ánh xạ trong các design note.
 - Thuật toán digest và vật liệu mật mã — chờ G2. Digest trong
   schema là `bytea` mờ, tên cột không gợi thuật toán; slice
   0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011,
-  0012, 0013 và 0014 không có cột digest nào.
+  0012, 0013, 0014 và 0015 không có cột digest nào.
 
 Không áp dụng các file migration này vào bất kỳ môi trường nào
 có dữ liệu thật. Khi G1 có DB thật, việc áp dụng đầu tiên phải
