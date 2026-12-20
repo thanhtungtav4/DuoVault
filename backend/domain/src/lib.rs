@@ -912,6 +912,39 @@
 //!   aggregate bằng hàng rào kỳ vọng độc lập fail-closed, `Debug` che,
 //!   ra ngoài chỉ `public_code` generic trừ vượt hạn mức sở hữu, không
 //!   tuyên bố AC đạt; điểm chờ Smith trong doc của [`space_creation`].
+//! - **Tạo tài khoản FR-01** ([`account_creation::plan_account_creation`]):
+//!   kế hoạch genesis nguyên tử duy nhất xét hai khẳng định server đã
+//!   xác minh trình theo giá trị (OTP email đúng danh tính đích, nghi
+//!   thức tạo két trên thiết bị đầu tiên hoàn tất kèm lựa chọn khôi
+//!   phục đóng tệp/cụm từ — không boolean/ảnh chụp tự khai, không
+//!   vật liệu mật mã trước G2), thứ tự kiểm cố định cấu trúc (trần
+//!   cửa sổ dương, năm UUID đôi một khác nhau) → gắn kết exact trước
+//!   cửa sổ → cửa sổ chứa `now`/không vượt trần → khả dụng danh tính
+//!   email chỉ `Available` → dựng bundle bốn aggregate genesis exact
+//!   (sổ thiết bị máy chính duy nhất, đổi email `Idle`, đóng tài
+//!   khoản `Active`, sao lưu `NotConfigured` với ảnh chụp suy tại chỗ
+//!   từ bundle) + fingerprint chỉ trục ý định (không khả dụng/`now`/
+//!   cửa sổ/chính sách) + hiệu ứng đóng duy nhất audit genesis, không
+//!   phiên/passkey/gói/quota/space/cloud/thông báo. Một giao dịch duy
+//!   nhất ở tầng gọi: kiểm khả dụng trong chỉ mục duy nhất email
+//!   chuẩn hóa + ghi bốn bản ghi + đặt chỗ danh tính + fingerprint
+//!   vào sổ khử trùng lặp vĩnh viễn khóa `operation_id` (A-B-A, UUID
+//!   không tái dùng trong mọi không gian định danh thao tác của tài
+//!   khoản sau genesis) + audit genesis, lỗi rollback toàn bộ; thử
+//!   lại sau commit tra sổ + phân loại fingerprint exact/xung đột
+//!   trước khi gọi kế hoạch, exact chỉ trả trong cùng phiên nghi thức
+//!   genesis đã xác thực phía server và không cấp phiên, hàng sổ
+//!   fingerprint hỏng (năm UUID va nhau) bị từ chối khi đọc sổ và
+//!   không bao giờ exact-retry. Trần cửa sổ tường minh không mặc định
+//!   (giá trị/chặn trên chờ Smith), định danh server sinh bằng CSPRNG,
+//!   tạo tài khoản không thêm thao tác nhạy cảm §4.4/grant. Bundle/
+//!   yêu cầu/khẳng định/fingerprint không
+//!   `Clone`/`Copy`/`Default`/`Serialize`/cache, dựng lại từng
+//!   aggregate bằng hàng rào kỳ vọng độc lập fail-closed, `Debug` che,
+//!   ra ngoài chỉ `public_code` generic duy nhất
+//!   `account.creation_not_available` kể cả email không khả dụng
+//!   (không oracle tồn tại email), không tuyên bố AC đạt; điểm chờ
+//!   Smith trong doc của [`account_creation`].
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -923,6 +956,7 @@
 #![forbid(unsafe_code)]
 
 pub mod account_closure;
+pub mod account_creation;
 pub mod cloud_connection;
 pub mod device_registry;
 pub mod email_change;

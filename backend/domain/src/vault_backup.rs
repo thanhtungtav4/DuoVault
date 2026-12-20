@@ -1396,10 +1396,13 @@ impl AccountVaultBackup {
     /// Genesis `NotConfigured`, `generation` 1, chưa cấu hình/ảnh
     /// chụp/pin, sequence kế 1, watermark 0. Chỉ máy chính tin cậy +
     /// tài khoản `Active` (sổ thiết bị + két đã sinh nguyên tử phía
-    /// tầng gọi); chờ đổi email mất email cũ chặn fail-closed. Tầng
-    /// gọi chặn thử lại genesis trước khi gọi (sổ khử trùng lặp +
-    /// ràng buộc duy nhất một hàng sao lưu mỗi tài khoản) và audit
-    /// genesis cùng giao dịch; domain không phát hiệu ứng genesis.
+    /// tầng gọi qua kế hoạch genesis
+    /// [`crate::account_creation::plan_account_creation`], ảnh chụp
+    /// thẩm quyền suy từ bundle genesis đó); chờ đổi email mất email
+    /// cũ chặn fail-closed. Tầng gọi chặn thử lại genesis trước khi
+    /// gọi (sổ khử trùng lặp + ràng buộc duy nhất một hàng sao lưu
+    /// mỗi tài khoản) và audit genesis cùng giao dịch; domain không
+    /// phát hiệu ứng genesis.
     ///
     /// # Errors
     ///

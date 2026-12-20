@@ -108,6 +108,11 @@
 //! use duovault_domain::ids::SpaceCreationOperationId;
 //! let _id = SpaceCreationOperationId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::AccountCreationOperationId;
+//! let _id = AccountCreationOperationId::default();
+//! ```
 
 use std::fmt;
 
@@ -606,6 +611,25 @@ id_types!(
     /// cùng lần tạo, để không va khóa khử trùng lặp nguồn audit.
     /// Không phải bí mật và tự nó không cấp quyền gì.
     SpaceCreationOperationId,
+    /// Khóa idempotency của một lần tạo tài khoản FR-01 (xem
+    /// [`crate::account_creation`]): tầng gọi khử trùng lặp vĩnh viễn
+    /// theo khóa `operation_id` kèm fingerprint mọi trục ý định
+    /// genesis, bao cả A-B-A (tài khoản chưa tồn tại nên khóa không
+    /// kèm `account_id`); thử lại exact sau commit nhận tài khoản đã
+    /// tạo mà không dựng/ghi bundle genesis mới và không đòi khẳng
+    /// định tươi, lệch bất kỳ trục ý định nào là xung đột generic.
+    /// UUID của nó phải khác UUID của tài khoản/danh tính
+    /// email/thiết bị đầu tiên/thao tác sao lưu genesis trong cùng
+    /// lần tạo, và sau genesis không tái dùng trong mọi không gian
+    /// định danh thao tác của cùng tài khoản
+    /// ([`SensitiveOperationId`], [`DeviceOperationId`],
+    /// [`EmailChangeOperationId`], [`MembershipOperationId`],
+    /// [`CloudConnectionOperationId`], [`AccountClosureOperationId`],
+    /// [`VaultBackupOperationId`], [`VaultTransferOperationId`],
+    /// [`SpaceCreationOperationId`] và các định danh thao tác space
+    /// khác) cho thao tác khác. Không phải bí mật và tự nó không cấp
+    /// quyền gì.
+    AccountCreationOperationId,
 );
 
 #[cfg(test)]
@@ -676,7 +700,8 @@ mod tests {
             SpaceCloudMigrationId,
             SpaceCloudMigrationOperationId,
             SpaceAuditOperationId,
-            SpaceCreationOperationId
+            SpaceCreationOperationId,
+            AccountCreationOperationId
         );
     }
 

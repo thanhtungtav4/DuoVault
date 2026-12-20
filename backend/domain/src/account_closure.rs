@@ -1001,8 +1001,10 @@ pub struct ExpectedAccountClosureBinding {
 
 impl AccountClosure {
     /// Genesis `Active`, `generation` 1, nguyên tử cùng tài khoản ở
-    /// tầng gọi. Không phát hiệu ứng genesis; tầng gọi audit genesis
-    /// cùng giao dịch tạo tài khoản.
+    /// tầng gọi qua kế hoạch genesis
+    /// [`crate::account_creation::plan_account_creation`]. Không phát
+    /// hiệu ứng genesis; tầng gọi audit genesis cùng giao dịch tạo
+    /// tài khoản.
     #[must_use]
     pub const fn create(account_id: AccountId, now: UnixSeconds) -> Self {
         Self {

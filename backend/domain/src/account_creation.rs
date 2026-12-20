@@ -1,0 +1,3670 @@
+//! Tạo tài khoản FR-01: kế hoạch genesis nguyên tử
+//! [`plan_account_creation`] là nơi duy nhất sở hữu câu hỏi "danh tính
+//! email này, trên thiết bị đầu tiên này, với bằng chứng này, có được
+//! sinh tài khoản này không, và bundle genesis đúng gồm những gì". Kế
+//! hoạch thuần nhận yêu cầu genesis tường minh cùng hai khẳng định
+//! server đã xác minh (OTP email đúng danh tính đích; nghi thức tạo
+//! két trên thiết bị đầu tiên đã hoàn tất), xét điều kiện theo thứ tự
+//! kiểm cố định, rồi dựng một bundle genesis nhất quán gồm sổ thiết bị
+//! (thiết bị đầu tiên là máy chính), vòng đời đổi email (`Idle`), đóng
+//! tài khoản (`Active`) và sao lưu két (`NotConfigured`), kèm
+//! fingerprint thao tác tạo cho khử trùng lặp phía tầng gọi.
+//!
+//! Phạm vi thu hẹp có chủ đích: chỉ kế hoạch domain thuần của một lần
+//! tạo tài khoản. Module này **không** tuyên bố AC nào đạt; gửi/xác
+//! minh OTP thật, chuẩn hóa email, chỉ mục duy nhất email thật,
+//! passkey (đăng ký là thao tác riêng sau genesis, không điều kiện
+//! genesis), sinh trắc học, mật khẩu két/chính sách độ mạnh mật khẩu,
+//! sinh khóa/vật liệu khôi phục/định dạng két (G2), giới thiệu/bật sao
+//! lưu (genesis luôn `NotConfigured`; cấu hình đi đường FR-13 thường),
+//! phiên đăng nhập/token, gói thuê bao/giá (O12), quota, space đầu
+//! tiên, kết nối cloud, thông báo chào mừng, DB/schema/migration,
+//! HTTP/OpenAPI, hàng đợi/job, giao dịch thật và mật mã sản phẩm
+//! trước G2 đều ngoài phạm vi. Tạo tài khoản không nằm trong danh
+//! sách thao tác nhạy cảm §4.4: module này không thêm
+//! `SensitiveAction`, không đòi grant xác thực lại và không tiêu hao
+//! `SensitiveOperationId`. Không tên hiển thị/avatar/metadata hồ sơ:
+//! spec §16 không có, thêm là quyết định sản phẩm mới.
+//!
+//! Domain **cấm** nhận địa chỉ email, mật khẩu két, khóa/cụm khôi
+//! phục, khóa thiết bị, passkey, sinh trắc học, mã OTP, token hay PII
+//! vào yêu cầu, khẳng định, bundle, fingerprint, hiệu ứng, lỗi hay
+//! log. Mọi định danh trong yêu cầu do server sinh bằng CSPRNG, không
+//! nhận từ request của client; domain chỉ giữ định danh danh tính
+//! email, không địa chỉ.
+//!
+//! # Khẳng định server đã xác minh, không boolean tự khai
+//!
+//! Hai khẳng định là biên nhận server đã xác minh theo đúng mẫu
+//! `from_server_verification` của mọi aggregate hiện có, trình theo
+//! giá trị và tiêu hao kể cả khi bị từ chối:
+//! [`VerifiedAccountEmailOtpAssertion`] gắn exact tài khoản/thao
+//! tác/danh tính email, chỉ mint sau khi server xác minh OTP đúng hộp
+//! thư của danh tính đó cho mục đích tạo tài khoản (kiểu riêng, không
+//! tái dùng khẳng định/mục đích OTP đổi email — khẳng định dùng lẫn
+//! mục đích không trình được); [`VerifiedVaultGenesisAssertion`] gắn
+//! exact tài khoản/thao tác/thiết bị đầu tiên + lựa chọn khôi phục
+//! đóng [`RecoverySetup`] (`File`/`Phrase`, không vật liệu), chỉ mint
+//! sau khi server xác minh nghi thức tạo két trên đúng thiết bị đó đã
+//! hoàn tất gồm đặt mật khẩu két và thiết lập khôi phục theo lựa chọn.
+//! Không nhận `otp_verified: bool`, `AccountState`,
+//! `DeviceTrustState` hay ảnh chụp sao lưu dựng sẵn từ tầng gọi: ảnh
+//! chụp thẩm quyền cho sao lưu genesis suy tại chỗ từ chính bundle
+//! vừa dựng. Cơ chế xác minh thật (thẻ OTP B-S3, nghi thức két/thiết
+//! bị G2, chính sách độ mạnh mật khẩu chuyên gia/G3) ngoài phạm vi;
+//! rủi ro tồn dư: khẳng định tự thân không chứng minh OTP/két thật
+//! tồn tại, nó là khẳng định của tầng gọi sau xác minh thật ở server.
+//!
+//! # Thứ tự kiểm cố định
+//!
+//! Kiểm theo đúng thứ tự, lỗi ở bước nào dừng ở đó, không dựng bundle
+//! dở, không trả bundle một phần:
+//!
+//! 1. **Cấu trúc:** trần cửa sổ khẳng định
+//!    ([`AccountCreationPolicy`]) dương; năm UUID (`operation_id`,
+//!    `account_id`, `email_identity`, `device_id`,
+//!    `backup_operation_id`) đôi một khác nhau để không va khóa khử
+//!    trùng lặp/transplant giữa không gian định danh. Chính sách sao
+//!    lưu kiểm ở bước 5 qua chính constructor genesis sao lưu.
+//! 2. **Gắn kết khẳng định exact, trước cửa sổ:** OTP đúng
+//!    tài khoản/thao tác/danh tính email; két đúng tài khoản/thao
+//!    tác/thiết bị; lệch gắn kết báo lỗi gắn kết kể cả khi khẳng định
+//!    cũng đã quá hạn.
+//! 3. **Cửa sổ khẳng định:** độ dài checked `valid_until -
+//!    observed_at` không vượt trần chính sách (đúng trần qua được),
+//!    `observed_at <= now < valid_until` cho cả hai khẳng định,
+//!    không dung sai đồng hồ.
+//! 4. **Khả dụng danh tính email:** chỉ `Available` qua được;
+//!    `Unavailable`/`Unknown` từ chối generic, không dựng gì, không
+//!    lộ email có tồn tại hay không (§4.4).
+//! 5. **Dựng bundle** bằng chính constructor genesis hiện có, cùng
+//!    `account_id`/`now`: sổ thiết bị, đổi email, đóng tài khoản, rồi
+//!    sao lưu với ảnh chụp suy tại chỗ từ bundle vừa dựng (trạng thái
+//!    tài khoản từ đóng tài khoản, độ tin cậy qua sổ thiết bị genesis
+//!    phải là máy chính tin cậy, hạn chế từ đổi email phải là không
+//!    hạn chế). Lỗi sao lưu (chính sách hỏng) làm cả kế hoạch thất
+//!    bại, không trả bundle một phần.
+//!
+//! Bất biến bundle trả ra: bốn aggregate cùng `account_id`,
+//! `created_at = now`, `generation = 1`; sổ đúng một thiết bị
+//! `Active` là máy chính `enrolled_at = now`, chưa thao tác cuối; đổi
+//! email `Idle`, danh tính hiện tại đúng danh tính genesis, hạn chế
+//! không, chưa thao tác cuối; đóng tài khoản `Active`, không nghĩa
+//! vụ/kết nối, chưa thao tác cuối; sao lưu `NotConfigured`, chưa cấu
+//! hình/ảnh chụp/pin, sequence kế 1, watermark 0, thao tác cuối đúng
+//! thao tác sao lưu genesis loại `Create { device_id }`; fingerprint
+//! khớp mọi trục ý định; đúng một hiệu ứng genesis. Sau genesis, mọi
+//! đường thường vẫn đi qua aggregate hiện có (đăng ký thiết bị phụ,
+//! đổi email, cấu hình sao lưu, tạo space, đóng tài khoản) — kế hoạch
+//! không mở đường tắt nào. Bundle không `Clone`; tầng gọi truy cập
+//! qua getter hoặc tiêu hao theo giá trị
+//! ([`AccountCreationBundle::into_parts`]), không cache bundle/yêu
+//! cầu qua request.
+//!
+//! # Fingerprint ý định và idempotency
+//!
+//! [`AccountCreationFingerprint`] chỉ giữ trục **ý định**:
+//! `operation_id`, `account_id`, `email_identity`, `device_id`,
+//! `backup_operation_id`, `recovery_setup`. Cố ý không chứa khả dụng
+//! email, `now`, mốc/cửa sổ khẳng định, trần chính sách hay chính
+//! sách sao lưu: đó là ảnh chụp tại lần xét đầu, không phải ý định
+//! (không aggregate nào lưu chúng ở genesis; thao tác cuối sao lưu đã
+//! mang `backup_operation_id` + `device_id`), thử lại exact sau
+//! commit phải khớp dù các giá trị đó đã đổi.
+//! [`AccountCreationFingerprint::classify_retry`] phân loại
+//! fingerprint đã lưu so với fingerprint trình lại: exact mọi trục là
+//! `ExactRetry`, lệch bất kỳ trục nào là `Conflict`. Hàng sổ hỏng
+//! (năm UUID không đôi một khác nhau — không bao giờ sinh ra từ kế
+//! hoạch này) bị [`AccountCreationFingerprint::from_storage`] từ chối
+//! ngay khi đọc sổ, và phân loại thử lại cũng kiểm cấu trúc cả hai
+//! phía nên trình lại y hệt trục hỏng vẫn `Conflict`, không bao giờ
+//! `ExactRetry` trên một hàng sổ không thể tin.
+//!
+//! Thử lại **sau** commit: tầng gọi tra sổ khử trùng lặp vĩnh viễn
+//! theo `operation_id` **trước khi** gọi kế hoạch và phân loại
+//! fingerprint trình lại; exact trả tài khoản đã tạo, không dựng
+//! bundle genesis thứ hai, không đòi OTP/khẳng định két tươi (nghi
+//! thức genesis không chạy lại); khác bất kỳ trục nào là xung đột
+//! generic. `classify_retry` tự nó không cấp phiên và không chứng
+//! minh người trình là chủ tài khoản: tầng gọi chỉ trả kết cục exact
+//! trong cùng phiên nghi thức genesis đã xác thực phía server, ngoài
+//! ngữ cảnh đó trả generic như email không khả dụng. Phần này không
+//! thêm đường rehydrate mới: từng aggregate dựng lại bằng `rehydrate`
+//! kèm hàng rào kỳ vọng độc lập hiện có; bundle genesis đã ghi mà một
+//! aggregate lệch hàng rào là lỗi dữ liệu fail-closed ở tầng gọi,
+//! không "sửa" thành genesis và không chạy lại kế hoạch để ghi đè.
+//!
+//! # Hiệu ứng đóng, phi-hiệu-ứng, lỗi
+//!
+//! Hiệu ứng duy nhất của kế hoạch là
+//! [`AccountCreationEffect::RecordAccountGenesisAudit`]: nghĩa vụ
+//! audit genesis mà doc của đóng tài khoản/sao lưu két đã ghi cho
+//! tầng gọi, thực thi đúng một lần trong cùng giao dịch ghi bundle;
+//! payload chỉ định danh, không email/lựa chọn khôi phục/nội dung.
+//! Đích lưu/retention/người xem của nhật ký cấp tài khoản chưa chốt:
+//! hiệu ứng chỉ chốt nghĩa vụ ghi tại sự kiện, không quyết định sổ.
+//! Phi-hiệu-ứng tường minh: không phiên/token, không passkey/sinh
+//! trắc học, không cấu hình/bật sao lưu, không gói thuê bao/quota,
+//! không space/cloud, không thông báo chào mừng, không cấp khóa cho
+//! thiết bị nào khác.
+//!
+//! `Debug` của yêu cầu, chính sách, lựa chọn khôi phục, khẳng định,
+//! bundle, phần tiêu hao, fingerprint, hiệu ứng, phân loại thử lại và
+//! lỗi đều che; không `Display` nào chứa định danh. Cấm đưa
+//! `Debug`/`Display` nội bộ ra API hay log; ra ngoài chỉ
+//! [`AccountCreationError::public_code`]: generic duy nhất
+//! `account.creation_not_available` cho mọi lý do, kể cả email không
+//! khả dụng — không oracle tồn tại email, cả ở thông báo lỗi lẫn
+//! (thuộc tầng gọi) thời gian phản hồi.
+//!
+//! # Hợp đồng tầng gọi / DB
+//!
+//! Một giao dịch duy nhất: kiểm khả dụng danh tính email trong chỉ
+//! mục duy nhất (chuẩn hóa email một hàm canonical duy nhất dùng
+//! chung đăng ký/đổi/đăng nhập/lời mời) + ghi bốn bản ghi genesis +
+//! đặt chỗ danh tính email cho đúng tài khoản + fingerprint vào sổ
+//! khử trùng lặp vĩnh viễn khóa `operation_id` (A-B-A; tài khoản chưa
+//! tồn tại nên khóa không kèm `account_id`, nhưng UUID thao tác không
+//! tái dùng trong mọi không gian định danh thao tác của tài khoản sau
+//! genesis — xem [`crate::ids::AccountCreationOperationId`]) + hiệu
+//! ứng audit genesis; lỗi bất kỳ bước nào rollback toàn bộ, không để
+//! tài khoản nửa vời (có sổ thiết bị mà không có đổi email/đóng tài
+//! khoản/sao lưu, hoặc danh tính email bị giữ bởi tài khoản không tồn
+//! tại). Ràng buộc duy nhất vĩnh viễn: `account_id`,
+//! `email_identity` (mỗi địa chỉ chuẩn hóa đúng một danh tính toàn
+//! cục), `device_id` toàn cục gắn danh tính khóa thiết bị trong CSDL,
+//! một hàng cho mỗi aggregate theo tài khoản. Mọi giá trị thẩm quyền
+//! (khả dụng, khẳng định, `now`) suy từ CSDL/server trong cùng giao
+//! dịch, không từ request/đồng hồ máy khách; chỉ mint khẳng định sau
+//! xác minh thật phía server; rate-limit endpoint tạo tài khoản/OTP
+//! thuộc tầng gọi (§4.4). Nghi thức genesis bị bỏ dở trước commit
+//! không giữ danh tính email: đặt chỗ chỉ sinh trong giao dịch commit
+//! ở trên; OTP đã xác minh mà không commit thì khẳng định cháy theo
+//! giá trị, lần thử sau xác minh tươi với thao tác mới. Giải phóng
+//! danh tính của tài khoản đã đóng không thuộc phần này.
+//!
+//! # Điểm chờ Smith, đóng fail-closed / tham số hóa
+//!
+//! Thiết lập khôi phục FR-01 bước 3 hiện đóng fail-closed bắt buộc
+//! `File` hoặc `Phrase` (bỏ qua được như giới thiệu sao lưu hay
+//! không, và lựa chọn có cần lưu phía server ngoài fingerprint thao
+//! tác không, chờ Smith); giá trị + chặn trên trần cửa sổ khẳng định
+//! OTP/két genesis (tầng gọi truyền tường minh, domain không tự đặt
+//! số), cơ chế thẻ OTP B-S3, cơ chế xác minh nghi thức két/thiết bị
+//! G2, chính sách độ mạnh mật khẩu két chuyên gia/G3; passkey tùy
+//! chọn FR-01 bước 1 đăng ký trong nghi thức genesis hay sau, sinh
+//! trắc học bước 4 là cài đặt cục bộ không điều kiện genesis (giả
+//! định hiện tại, chờ xác nhận khi nối endpoint); đích
+//! lưu/retention/người xem của audit genesis cấp tài khoản, nội dung
+//! thông báo chào mừng nếu có; gói thuê bao mặc định khi tạo tài
+//! khoản (O12 — bundle cố ý không chứa gói, tầng gọi gán theo quyết
+//! định sau); kết cục thử lại exact được trả trong ngữ cảnh phiên
+//! nghi thức nào, và danh tính email của tài khoản đã đóng có được
+//! giải phóng cho đăng ký mới không.
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationRequest;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<AccountCreationRequest>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationRequest;
+//! let _request = AccountCreationRequest::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationRequest;
+//! fn needs_serialize<T: serde::Serialize>() {}
+//! needs_serialize::<AccountCreationRequest>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationPolicy;
+//! let _policy = AccountCreationPolicy::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationPolicy;
+//! fn needs_serialize<T: serde::Serialize>() {}
+//! needs_serialize::<AccountCreationPolicy>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::RecoverySetup;
+//! let _setup = RecoverySetup::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::RecoverySetup;
+//! fn needs_serialize<T: serde::Serialize>() {}
+//! needs_serialize::<RecoverySetup>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::VerifiedAccountEmailOtpAssertion;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<VerifiedAccountEmailOtpAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::VerifiedAccountEmailOtpAssertion;
+//! let _assertion = VerifiedAccountEmailOtpAssertion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::VerifiedAccountEmailOtpAssertion;
+//! fn needs_serialize<T: serde::Serialize>() {}
+//! needs_serialize::<VerifiedAccountEmailOtpAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::VerifiedVaultGenesisAssertion;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<VerifiedVaultGenesisAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::VerifiedVaultGenesisAssertion;
+//! let _assertion = VerifiedVaultGenesisAssertion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::VerifiedVaultGenesisAssertion;
+//! fn needs_serialize<T: serde::Serialize>() {}
+//! needs_serialize::<VerifiedVaultGenesisAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationBundle;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<AccountCreationBundle>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationBundle;
+//! let _bundle = AccountCreationBundle::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationBundle;
+//! fn needs_serialize<T: serde::Serialize>() {}
+//! needs_serialize::<AccountCreationBundle>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationParts;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<AccountCreationParts>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationFingerprint;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<AccountCreationFingerprint>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationFingerprint;
+//! let _fingerprint = AccountCreationFingerprint::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationFingerprint;
+//! fn needs_serialize<T: serde::Serialize>() {}
+//! needs_serialize::<AccountCreationFingerprint>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationEffect;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<AccountCreationEffect>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationEffect;
+//! let _effect = AccountCreationEffect::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationRetryClassification;
+//! let _classification = AccountCreationRetryClassification::default();
+//! ```
+
+use std::fmt;
+
+use thiserror::Error;
+
+use crate::account_closure::{AccountClosure, AccountClosureState};
+use crate::device_registry::{AccountDeviceRegistry, DeviceStatus};
+use crate::email_change::{AccountEmailChange, EmailChangeState, EmailIdentityAvailability};
+use crate::ids::{
+    AccountCreationOperationId, AccountId, DeviceId, EmailIdentityId, VaultBackupOperationId,
+};
+use crate::invite::UnixSeconds;
+use crate::lease::AccountState;
+use crate::sensitive_action::{AccountRestriction, DeviceTrustState};
+use crate::vault_backup::{
+    AccountVaultBackup, VaultBackupError, VaultBackupFingerprintKind,
+    VaultBackupOperationFingerprint, VaultBackupPolicy, VaultBackupRecordedOutcome,
+    VaultBackupSnapshot, VaultBackupState,
+};
+
+const PUBLIC_CODE: &str = "account.creation_not_available";
+
+macro_rules! redacted_debug {
+    ($($name:ident),+ $(,)?) => {$(
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($name), "(..)"))
+            }
+        }
+    )+};
+}
+
+/// Getter của trường riêng tư, hai dạng: `copy` trả giá trị cho trục
+/// định danh/lựa chọn `Copy`, `ref` trả tham chiếu cho aggregate/
+/// fingerprint trong bundle. Định nghĩa trường vẫn tường minh ở từng
+/// struct và danh sách trường ở từng lời gọi; chữ ký/`must_use`/
+/// `const` giữ nguyên như getter viết tay, một nguồn duy nhất để các
+/// phía không lệch nhau.
+macro_rules! field_getters {
+    (copy $name:ident; $($field:ident: $ty:ty),+ $(,)?) => {
+        impl $name {
+            $(
+                #[must_use]
+                pub const fn $field(&self) -> $ty {
+                    self.$field
+                }
+            )+
+        }
+    };
+    (ref $name:ident; $($field:ident: $ty:ty),+ $(,)?) => {
+        impl $name {
+            $(
+                #[must_use]
+                pub const fn $field(&self) -> &$ty {
+                    &self.$field
+                }
+            )+
+        }
+    };
+}
+
+/// Chính sách tạo tài khoản do tầng gọi truyền tường minh: trần độ
+/// dài cửa sổ (giây) của hai khẳng định genesis (OTP email và nghi
+/// thức két). Giá trị sản phẩm chưa chốt nên không `Default`/hằng số
+/// trong domain; trần phải dương, kiểm ở bước cấu trúc của kế hoạch.
+/// Domain cố ý không tự đặt chặn trên: tầng cấu hình chịu trách nhiệm
+/// chặn trên khi Smith chốt số, trần cực lớn là cấu hình sai mở cửa
+/// sổ phát lại khẳng định.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AccountCreationPolicy {
+    pub max_assertion_window_seconds: i64,
+}
+
+/// Lựa chọn thiết lập khôi phục đóng ở FR-01 bước 3: tệp khôi phục
+/// hoặc cụm từ khôi phục. Chỉ lựa chọn, không vật liệu: domain không
+/// nhận/lưu khóa, cụm từ hay tệp khôi phục nào. Hiện đóng fail-closed
+/// bắt buộc một trong hai (bỏ qua được hay không chờ Smith, xem doc
+/// module).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecoverySetup {
+    /// Tệp khôi phục.
+    File,
+    /// Cụm từ khôi phục.
+    Phrase,
+}
+
+/// Yêu cầu tạo một tài khoản, tường minh mọi trục. Không `Default`,
+/// không `Clone`/`Copy`/`Serialize`, không cache qua request: một yêu
+/// cầu dùng cho đúng một lần xét kế hoạch, thử lại trình lại ý định
+/// qua sổ khử trùng lặp của tầng gọi (doc module).
+///
+/// Mọi định danh do server sinh bằng CSPRNG, không nhận từ request
+/// của client. `availability` và `now` là giá trị thẩm quyền do tầng
+/// gọi suy từ CSDL/server trong cùng giao dịch tạo, không bao giờ từ
+/// request hay đồng hồ máy khách; ngữ nghĩa genesis của khả dụng:
+/// chỉ `Available` (danh tính trống) qua được. `policy`/
+/// `backup_policy` truyền tường minh, không mặc định. Domain không
+/// chứa địa chỉ email: chỉ `email_identity`.
+pub struct AccountCreationRequest {
+    pub operation_id: AccountCreationOperationId,
+    pub account_id: AccountId,
+    pub email_identity: EmailIdentityId,
+    pub device_id: DeviceId,
+    pub backup_operation_id: VaultBackupOperationId,
+    pub availability: EmailIdentityAvailability,
+    pub policy: AccountCreationPolicy,
+    pub backup_policy: VaultBackupPolicy,
+    pub now: UnixSeconds,
+}
+
+/// Khẳng định OTP email tạo tài khoản đã được **server xác minh**,
+/// gắn chặt tài khoản/thao tác/danh tính email trong cửa sổ
+/// `observed_at <= now < valid_until`.
+///
+/// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che,
+/// đường dựng duy nhất
+/// [`VerifiedAccountEmailOtpAssertion::from_server_verification`]:
+/// chỉ gọi sau khi server xác minh mã OTP đúng hộp thư của danh tính
+/// đó cho mục đích tạo tài khoản, `observed_at` là giờ server xác
+/// minh. Kiểu riêng cho genesis: khẳng định OTP đổi email không trình
+/// được cho tạo tài khoản và ngược lại. Bí mật OTP không chạm domain;
+/// cơ chế/thẻ OTP thuộc B-S3/G2, rủi ro tồn dư ở doc module. Khẳng
+/// định tiêu hao theo giá trị khi trình, kể cả khi bị từ chối; thử
+/// lại phải xác minh OTP tươi với thao tác mới.
+pub struct VerifiedAccountEmailOtpAssertion {
+    account_id: AccountId,
+    operation_id: AccountCreationOperationId,
+    email_identity: EmailIdentityId,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl VerifiedAccountEmailOtpAssertion {
+    /// Dựng khẳng định từ kết quả **server đã xác minh** OTP tạo tài
+    /// khoản. Đây là khẳng định của tầng gọi, không phải kiểm chứng
+    /// của domain: cấm dựng từ cờ/bool máy khách hay OTP chưa xác
+    /// minh. Kế hoạch vẫn kiểm gắn kết và cửa sổ.
+    #[must_use]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        operation_id: AccountCreationOperationId,
+        email_identity: EmailIdentityId,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            operation_id,
+            email_identity,
+            observed_at,
+            valid_until,
+        }
+    }
+}
+
+field_getters!(
+    copy VerifiedAccountEmailOtpAssertion;
+    account_id: AccountId,
+    operation_id: AccountCreationOperationId,
+    email_identity: EmailIdentityId,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds
+);
+
+/// Khẳng định nghi thức tạo két genesis đã được **server xác minh**
+/// hoàn tất trên thiết bị đầu tiên, gắn chặt tài khoản/thao tác/thiết
+/// bị + lựa chọn khôi phục trong cửa sổ `observed_at <= now <
+/// valid_until`.
+///
+/// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che,
+/// đường dựng duy nhất
+/// [`VerifiedVaultGenesisAssertion::from_server_verification`]: chỉ
+/// gọi sau khi server xác minh nghi thức tạo két trên đúng thiết bị
+/// đầu tiên đã hoàn tất gồm đặt mật khẩu két và thiết lập khôi phục
+/// theo `recovery_setup`. Kiểu riêng cho genesis: khẳng định khôi
+/// phục/chuyển két không trình được thay khẳng định này. Mật khẩu
+/// két, khóa/cụm khôi phục và vật liệu bọc khóa không chạm domain;
+/// cơ chế xác minh thuộc G2, chính sách độ mạnh mật khẩu chuyên
+/// gia/G3, rủi ro tồn dư ở doc module — khẳng định tự thân không
+/// chứng minh két thật tồn tại. Khẳng định tiêu hao theo giá trị khi
+/// trình, kể cả khi bị từ chối.
+pub struct VerifiedVaultGenesisAssertion {
+    account_id: AccountId,
+    operation_id: AccountCreationOperationId,
+    device_id: DeviceId,
+    recovery_setup: RecoverySetup,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl VerifiedVaultGenesisAssertion {
+    /// Dựng khẳng định từ kết quả **server đã xác minh** nghi thức tạo
+    /// két genesis hoàn tất. Đây là khẳng định của tầng gọi, không
+    /// phải kiểm chứng của domain: cấm dựng từ cờ/bool máy khách.
+    /// Kế hoạch vẫn kiểm gắn kết và cửa sổ.
+    #[must_use]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        operation_id: AccountCreationOperationId,
+        device_id: DeviceId,
+        recovery_setup: RecoverySetup,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            operation_id,
+            device_id,
+            recovery_setup,
+            observed_at,
+            valid_until,
+        }
+    }
+}
+
+field_getters!(
+    copy VerifiedVaultGenesisAssertion;
+    account_id: AccountId,
+    operation_id: AccountCreationOperationId,
+    device_id: DeviceId,
+    recovery_setup: RecoverySetup,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds
+);
+
+/// Fingerprint mọi trục ý định của một lần tạo tài khoản, cho sổ khử
+/// trùng lặp vĩnh viễn khóa `operation_id` của tầng gọi. Cố ý không
+/// chứa ảnh chụp nhất thời (khả dụng email, `now`, mốc/cửa sổ khẳng
+/// định, trần chính sách, chính sách sao lưu): thử lại exact sau
+/// commit khớp dù các giá trị đó đã đổi. Không
+/// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che; tầng gọi
+/// ánh xạ từng trục qua getter khi ghi sổ và dựng lại bằng
+/// [`AccountCreationFingerprint::from_storage`] khi đọc sổ (hàng hỏng
+/// bị từ chối, xem doc hàm đó).
+#[derive(PartialEq, Eq)]
+pub struct AccountCreationFingerprint {
+    operation_id: AccountCreationOperationId,
+    account_id: AccountId,
+    email_identity: EmailIdentityId,
+    device_id: DeviceId,
+    backup_operation_id: VaultBackupOperationId,
+    recovery_setup: RecoverySetup,
+}
+
+impl AccountCreationFingerprint {
+    /// Dựng lại fingerprint từ một hàng sổ khử trùng lặp CSDL. Chỉ đến
+    /// từ CSDL, không bao giờ nhận từ request: fingerprint trình lại
+    /// của một lần thử lại phải suy từ chính ý định genesis hiện hành
+    /// ở tầng gọi, không chép từ hàng sổ đã lưu.
+    ///
+    /// `None` khi hàng cấu trúc bất khả thi — năm UUID không đôi một
+    /// khác nhau: các trục đó không bao giờ sinh ra từ
+    /// [`plan_account_creation`], nên hàng như vậy là sổ hỏng và tầng
+    /// gọi phải từ chối generic, không "sửa" thành fingerprint tin
+    /// được. UUID nil đã bị kiểu định danh chặn và `recovery_setup`
+    /// ngoài enum đóng bị chặn khi ánh xạ lưu trữ. Không phân biệt lý
+    /// do nào hỏng ra ngoài hàm này.
+    #[must_use]
+    pub fn from_storage(
+        operation_id: AccountCreationOperationId,
+        account_id: AccountId,
+        email_identity: EmailIdentityId,
+        device_id: DeviceId,
+        backup_operation_id: VaultBackupOperationId,
+        recovery_setup: RecoverySetup,
+    ) -> Option<Self> {
+        let fingerprint = Self {
+            operation_id,
+            account_id,
+            email_identity,
+            device_id,
+            backup_operation_id,
+            recovery_setup,
+        };
+        fingerprint.is_structurally_valid().then_some(fingerprint)
+    }
+
+    /// Cấu trúc ý định khả thi duy nhất mà [`plan_account_creation`]
+    /// có thể sinh: năm UUID đôi một khác nhau
+    /// ([`identity_uuids_distinct`]). Các định danh đã tự từ chối
+    /// UUID nil ở kiểu của chúng và `recovery_setup` là enum đóng.
+    fn is_structurally_valid(&self) -> bool {
+        identity_uuids_distinct(
+            self.operation_id,
+            self.account_id,
+            self.email_identity,
+            self.device_id,
+            self.backup_operation_id,
+        )
+    }
+
+    /// Fingerprint ý định của yêu cầu đã qua kiểm + lựa chọn khôi
+    /// phục của khẳng định két: chỉ trục ý định, cố ý loại ảnh chụp
+    /// nhất thời (khả dụng, `now`, cửa sổ khẳng định, chính sách)
+    /// theo doc của struct.
+    fn from_intent(request: &AccountCreationRequest, recovery_setup: RecoverySetup) -> Self {
+        Self {
+            operation_id: request.operation_id,
+            account_id: request.account_id,
+            email_identity: request.email_identity,
+            device_id: request.device_id,
+            backup_operation_id: request.backup_operation_id,
+            recovery_setup,
+        }
+    }
+
+    /// Phân loại một lần trình lại so với fingerprint đã lưu này:
+    /// exact mọi trục ý định là
+    /// [`AccountCreationRetryClassification::ExactRetry`] (tầng gọi
+    /// trả tài khoản đã tạo, không dựng/ghi bundle mới, không đòi
+    /// khẳng định tươi), lệch bất kỳ trục nào là
+    /// [`AccountCreationRetryClassification::Conflict`] (từ chối
+    /// generic), không nới theo loại trục. Cả hai phía đều phải cấu
+    /// trúc khả thi (cùng kiểm như
+    /// [`AccountCreationFingerprint::from_storage`]): fingerprint
+    /// hỏng trình lại y hệt chính nó vẫn `Conflict`, không bao giờ
+    /// exact trên hàng sổ không thể tin — lớp phòng thủ thứ hai nếu
+    /// một fingerprint hỏng lọt vào bộ nhớ bằng đường khác. Phân loại
+    /// tự nó không cấp phiên và không chứng minh người trình là chủ
+    /// tài khoản (hợp đồng tầng gọi ở doc module).
+    #[must_use]
+    pub fn classify_retry(
+        &self,
+        presented: &AccountCreationFingerprint,
+    ) -> AccountCreationRetryClassification {
+        if self.is_structurally_valid() && presented.is_structurally_valid() && self == presented {
+            AccountCreationRetryClassification::ExactRetry
+        } else {
+            AccountCreationRetryClassification::Conflict
+        }
+    }
+}
+
+field_getters!(
+    copy AccountCreationFingerprint;
+    operation_id: AccountCreationOperationId,
+    account_id: AccountId,
+    email_identity: EmailIdentityId,
+    device_id: DeviceId,
+    backup_operation_id: VaultBackupOperationId,
+    recovery_setup: RecoverySetup
+);
+
+/// Kết quả phân loại thử lại tạo tài khoản trên fingerprint đã lưu
+/// (xem [`AccountCreationFingerprint::classify_retry`]). Không
+/// `Default`: tầng gọi phải phân loại tường minh, không mặc định
+/// exact.
+#[derive(PartialEq, Eq)]
+pub enum AccountCreationRetryClassification {
+    /// Trình lại exact mọi trục ý định: trả tài khoản đã tạo, không
+    /// dựng/ghi bundle genesis mới, không hiệu ứng mới.
+    ExactRetry,
+    /// Lệch ít nhất một trục ý định: từ chối generic, không tạo tài
+    /// khoản thứ hai dưới cùng `operation_id`.
+    Conflict,
+}
+
+/// Hiệu ứng đóng duy nhất của kế hoạch tạo tài khoản: nghĩa vụ tầng
+/// gọi thực thi đúng một lần trong cùng giao dịch ghi bundle (hợp
+/// đồng ở doc module). Không `Clone`/`Copy`/`Default`/`Serialize`,
+/// `Debug` đã che.
+#[derive(PartialEq, Eq)]
+pub enum AccountCreationEffect {
+    /// Ghi audit genesis của tài khoản trên thiết bị đầu tiên. Payload
+    /// chỉ định danh, không email/lựa chọn khôi phục/nội dung; đích
+    /// lưu/retention/người xem của nhật ký cấp tài khoản chưa chốt
+    /// (doc module).
+    RecordAccountGenesisAudit {
+        account_id: AccountId,
+        device_id: DeviceId,
+    },
+}
+
+/// Bundle genesis của một tài khoản mới tạo: bốn aggregate nhất quán
+/// kèm fingerprint ý định và hiệu ứng đóng, sở hữu theo giá trị. Không
+/// `Clone`/`Copy`/`Default`/`Serialize`, không cache qua request:
+/// tầng gọi ghi bản ghi từng aggregate + fingerprint + hiệu ứng trong
+/// một giao dịch duy nhất (doc module), truy cập qua getter hoặc
+/// tiêu hao bằng [`AccountCreationBundle::into_parts`].
+pub struct AccountCreationBundle {
+    device_registry: AccountDeviceRegistry,
+    email_change: AccountEmailChange,
+    account_closure: AccountClosure,
+    vault_backup: AccountVaultBackup,
+    fingerprint: AccountCreationFingerprint,
+    effects: Vec<AccountCreationEffect>,
+}
+
+field_getters!(
+    ref AccountCreationBundle;
+    device_registry: AccountDeviceRegistry,
+    email_change: AccountEmailChange,
+    account_closure: AccountClosure,
+    vault_backup: AccountVaultBackup,
+    fingerprint: AccountCreationFingerprint
+);
+
+impl AccountCreationBundle {
+    /// Hiệu ứng đóng của kế hoạch: đúng một
+    /// [`AccountCreationEffect::RecordAccountGenesisAudit`] cho tầng
+    /// gọi thực thi đúng một lần trong giao dịch ghi bundle.
+    #[must_use]
+    pub fn effects(&self) -> &[AccountCreationEffect] {
+        &self.effects
+    }
+
+    /// Tiêu hao bundle thành từng aggregate để tầng gọi ghi bản ghi
+    /// của chúng trong giao dịch tạo. Sau khi tiêu hao không còn
+    /// bundle song song nào trong bộ nhớ.
+    #[must_use]
+    pub fn into_parts(self) -> AccountCreationParts {
+        AccountCreationParts {
+            device_registry: self.device_registry,
+            email_change: self.email_change,
+            account_closure: self.account_closure,
+            vault_backup: self.vault_backup,
+            fingerprint: self.fingerprint,
+            effects: self.effects,
+        }
+    }
+}
+
+/// Các phần của bundle genesis sau khi tiêu hao theo giá trị (xem
+/// [`AccountCreationBundle::into_parts`]). Không
+/// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che.
+pub struct AccountCreationParts {
+    pub device_registry: AccountDeviceRegistry,
+    pub email_change: AccountEmailChange,
+    pub account_closure: AccountClosure,
+    pub vault_backup: AccountVaultBackup,
+    pub fingerprint: AccountCreationFingerprint,
+    pub effects: Vec<AccountCreationEffect>,
+}
+
+/// Lỗi kế hoạch tạo tài khoản phía server. Phân biệt lý do cho nội
+/// bộ/test; ra ngoài chỉ có [`AccountCreationError::public_code`]
+/// (generic duy nhất cho mọi lý do, kể cả email không khả dụng) và
+/// `Display`/`Debug` đã che, cấm đưa ra API hay log.
+#[derive(Clone, Copy, PartialEq, Eq, Error)]
+pub enum AccountCreationError {
+    #[error("account creation not available")]
+    InvalidPolicy,
+    #[error("account creation not available")]
+    IdentityCollision,
+    #[error("account creation not available")]
+    EmailOtpAssertionMismatch,
+    #[error("account creation not available")]
+    VaultGenesisAssertionMismatch,
+    #[error("account creation not available")]
+    EmailOtpAssertionWindowTooLong,
+    #[error("account creation not available")]
+    EmailOtpAssertionOutsideWindow,
+    #[error("account creation not available")]
+    VaultGenesisAssertionWindowTooLong,
+    #[error("account creation not available")]
+    VaultGenesisAssertionOutsideWindow,
+    #[error("account creation not available")]
+    EmailIdentityUnavailable,
+    #[error("account creation not available")]
+    EmailIdentityAvailabilityUnknown,
+    #[error("account creation not available")]
+    InvalidBackupPolicy,
+    /// Constructor genesis/hiệu ứng genesis không cho đúng hình dạng
+    /// genesis đã đóng: fail-closed, không trả bundle một phần.
+    #[error("account creation not available")]
+    GenesisRejected,
+}
+
+impl AccountCreationError {
+    /// Mã lỗi công khai được phép trả ra ngoài: generic duy nhất
+    /// `account.creation_not_available` cho mọi lý do, kể cả danh
+    /// tính email không khả dụng/không rõ. Không mã nào phân biệt lý
+    /// do từ chối, để không lộ email/tài khoản có tồn tại hay không
+    /// (§4.4).
+    #[must_use]
+    pub const fn public_code(self) -> &'static str {
+        PUBLIC_CODE
+    }
+}
+
+redacted_debug!(
+    AccountCreationPolicy,
+    RecoverySetup,
+    AccountCreationRequest,
+    VerifiedAccountEmailOtpAssertion,
+    VerifiedVaultGenesisAssertion,
+    AccountCreationFingerprint,
+    AccountCreationRetryClassification,
+    AccountCreationEffect,
+    AccountCreationBundle,
+    AccountCreationParts,
+    AccountCreationError,
+);
+
+/// Năm UUID genesis đôi một khác nhau, để không va khóa khử trùng
+/// lặp/transplant giữa không gian định danh: một nguồn duy nhất cho
+/// kiểm cấu trúc bước 1 của kế hoạch và cấu trúc fingerprint, hai
+/// phía không lệch nhau.
+fn identity_uuids_distinct(
+    operation_id: AccountCreationOperationId,
+    account_id: AccountId,
+    email_identity: EmailIdentityId,
+    device_id: DeviceId,
+    backup_operation_id: VaultBackupOperationId,
+) -> bool {
+    let uuids = [
+        operation_id.as_uuid(),
+        account_id.as_uuid(),
+        email_identity.as_uuid(),
+        device_id.as_uuid(),
+        backup_operation_id.as_uuid(),
+    ];
+    uuids
+        .iter()
+        .enumerate()
+        .all(|(index, uuid)| !uuids[index + 1..].contains(uuid))
+}
+
+/// Cửa sổ khẳng định genesis dùng chung: độ dài checked không vượt
+/// trần (đúng trần được chấp nhận, tràn checked là quá dài), chứa
+/// `now` theo `observed_at <= now < valid_until`, không dung sai
+/// đồng hồ. Chỉ biến thể lỗi khác nhau theo loại khẳng định.
+fn check_assertion_window(
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+    cap_seconds: i64,
+    now: UnixSeconds,
+    too_long: AccountCreationError,
+    outside: AccountCreationError,
+) -> Result<(), AccountCreationError> {
+    match valid_until.get().checked_sub(observed_at.get()) {
+        Some(window) if window <= cap_seconds => {}
+        Some(_) | None => return Err(too_long),
+    }
+    if !(observed_at <= now && now < valid_until) {
+        return Err(outside);
+    }
+    Ok(())
+}
+
+/// Pha gắn kết khẳng định exact (bước 2 của kế hoạch): OTP đúng
+/// tài khoản/thao tác/danh tính email, két đúng tài khoản/thao
+/// tác/thiết bị. Cả hai gắn kết xét trước mọi cửa sổ, nên lệch gắn
+/// kết báo lỗi gắn kết kể cả khi khẳng định cũng đã quá hạn; OTP xét
+/// trước két.
+fn check_assertion_bindings(
+    request: &AccountCreationRequest,
+    email_otp_assertion: &VerifiedAccountEmailOtpAssertion,
+    vault_assertion: &VerifiedVaultGenesisAssertion,
+) -> Result<(), AccountCreationError> {
+    if email_otp_assertion.account_id != request.account_id
+        || email_otp_assertion.operation_id != request.operation_id
+        || email_otp_assertion.email_identity != request.email_identity
+    {
+        return Err(AccountCreationError::EmailOtpAssertionMismatch);
+    }
+    if vault_assertion.account_id != request.account_id
+        || vault_assertion.operation_id != request.operation_id
+        || vault_assertion.device_id != request.device_id
+    {
+        return Err(AccountCreationError::VaultGenesisAssertionMismatch);
+    }
+    Ok(())
+}
+
+/// Pha cửa sổ khẳng định (bước 3 của kế hoạch): cả hai cửa sổ qua
+/// [`check_assertion_window`] với cùng trần chính sách và `now`, OTP
+/// xét trước két, chỉ biến thể lỗi khác nhau theo loại khẳng định.
+fn check_assertion_windows(
+    request: &AccountCreationRequest,
+    email_otp_assertion: &VerifiedAccountEmailOtpAssertion,
+    vault_assertion: &VerifiedVaultGenesisAssertion,
+) -> Result<(), AccountCreationError> {
+    check_assertion_window(
+        email_otp_assertion.observed_at,
+        email_otp_assertion.valid_until,
+        request.policy.max_assertion_window_seconds,
+        request.now,
+        AccountCreationError::EmailOtpAssertionWindowTooLong,
+        AccountCreationError::EmailOtpAssertionOutsideWindow,
+    )?;
+    check_assertion_window(
+        vault_assertion.observed_at,
+        vault_assertion.valid_until,
+        request.policy.max_assertion_window_seconds,
+        request.now,
+        AccountCreationError::VaultGenesisAssertionWindowTooLong,
+        AccountCreationError::VaultGenesisAssertionOutsideWindow,
+    )
+}
+
+/// Ánh xạ lỗi constructor genesis sao lưu: chính sách hỏng phân biệt
+/// nội bộ, còn lại fail-closed generic genesis.
+fn map_vault_backup_create_error(error: VaultBackupError) -> AccountCreationError {
+    match error {
+        VaultBackupError::InvalidPolicy => AccountCreationError::InvalidBackupPolicy,
+        _ => AccountCreationError::GenesisRejected,
+    }
+}
+
+/// Lập kế hoạch tạo một tài khoản: xét hai khẳng định genesis đã xác
+/// minh rồi dựng bundle genesis nguyên tử, theo đúng thứ tự kiểm cố
+/// định và hợp đồng tầng gọi ở doc module. Thuần và xác định, không
+/// tự sinh định danh, không tự nhớ lần thử trước: thử lại sau commit
+/// do tầng gọi tra sổ khử trùng lặp + phân loại fingerprint trước khi
+/// gọi hàm này. Hai khẳng định tiêu hao theo giá trị kể cả khi bị từ
+/// chối.
+///
+/// # Errors
+///
+/// [`AccountCreationError`] phân biệt lý do cho phía server theo thứ
+/// tự kiểm ở doc module; ra ngoài chỉ trả `public_code`. Mọi lỗi đều
+/// không trả bundle một phần.
+pub fn plan_account_creation(
+    request: AccountCreationRequest,
+    email_otp_assertion: VerifiedAccountEmailOtpAssertion,
+    vault_assertion: VerifiedVaultGenesisAssertion,
+) -> Result<AccountCreationBundle, AccountCreationError> {
+    // 1. Cấu trúc: trần cửa sổ dương, năm UUID đôi một khác nhau.
+    // Chính sách sao lưu kiểm ở bước 5 qua chính constructor genesis
+    // sao lưu.
+    if request.policy.max_assertion_window_seconds <= 0 {
+        return Err(AccountCreationError::InvalidPolicy);
+    }
+    if !identity_uuids_distinct(
+        request.operation_id,
+        request.account_id,
+        request.email_identity,
+        request.device_id,
+        request.backup_operation_id,
+    ) {
+        return Err(AccountCreationError::IdentityCollision);
+    }
+
+    // 2. Gắn kết khẳng định exact, trước cửa sổ.
+    check_assertion_bindings(&request, &email_otp_assertion, &vault_assertion)?;
+
+    // 3. Cửa sổ khẳng định: độ dài checked không vượt trần, chứa
+    // `now`, không dung sai đồng hồ.
+    check_assertion_windows(&request, &email_otp_assertion, &vault_assertion)?;
+
+    // 4. Khả dụng danh tính email: chỉ `Available` qua được, lỗi
+    // generic không lộ email tồn tại.
+    match request.availability {
+        EmailIdentityAvailability::Available => {}
+        EmailIdentityAvailability::Unavailable => {
+            return Err(AccountCreationError::EmailIdentityUnavailable);
+        }
+        EmailIdentityAvailability::Unknown => {
+            return Err(AccountCreationError::EmailIdentityAvailabilityUnknown);
+        }
+    }
+
+    // 5. Dựng bundle bằng constructor genesis hiện có, cùng
+    // tài khoản/mốc. Ảnh chụp sao lưu suy tại chỗ từ bundle vừa
+    // dựng, không nhận từ tầng gọi. Lỗi bất kỳ bước nào hủy cả kế
+    // hoạch.
+    let device_registry =
+        AccountDeviceRegistry::create(request.account_id, request.device_id, request.now);
+    let email_change =
+        AccountEmailChange::create(request.account_id, request.email_identity, request.now);
+    let account_closure = AccountClosure::create(request.account_id, request.now);
+    let backup_snapshot = VaultBackupSnapshot::new(
+        request.account_id,
+        account_closure.account_state(),
+        Some(request.device_id),
+        device_registry.trust_state(Some(request.device_id)),
+        email_change.restriction(),
+    );
+    let vault_backup = AccountVaultBackup::create(
+        request.backup_operation_id,
+        &backup_snapshot,
+        request.backup_policy,
+        request.now,
+    )
+    .map_err(map_vault_backup_create_error)?;
+
+    let fingerprint =
+        AccountCreationFingerprint::from_intent(&request, vault_assertion.recovery_setup);
+    let effects = vec![AccountCreationEffect::RecordAccountGenesisAudit {
+        account_id: request.account_id,
+        device_id: request.device_id,
+    }];
+
+    // Bất biến bundle genesis exact, kiểm lại trên chính aggregate đã
+    // dựng trước khi trả, phủ mọi trục genesis công khai qua getter/
+    // bản ghi: bốn aggregate cùng tài khoản/mốc tạo/`generation` 1,
+    // thiết bị đầu tiên là máy chính `Active` duy nhất, đổi email
+    // `Idle` đúng danh tính không hạn chế, đóng tài khoản `Active`
+    // không nghĩa vụ/kết nối, sao lưu `NotConfigured` chưa cấu
+    // hình/ảnh chụp/pin với thao tác cuối genesis exact, fingerprint
+    // khớp mọi trục ý định + cấu trúc khả thi, hiệu ứng đóng duy
+    // nhất. Constructor đổi hình dạng genesis thì kế hoạch
+    // fail-closed thay vì trả bundle lệch brief.
+    let genesis_exact = device_registry_genesis_exact(&device_registry, &request)
+        && email_change_genesis_exact(&email_change, &request)
+        && account_closure_genesis_exact(&account_closure, &request)
+        && vault_backup_genesis_exact(&vault_backup, &request)
+        && fingerprint_matches_intent(&fingerprint, &request, vault_assertion.recovery_setup)
+        && effects
+            == [AccountCreationEffect::RecordAccountGenesisAudit {
+                account_id: request.account_id,
+                device_id: request.device_id,
+            }];
+    if !genesis_exact {
+        return Err(AccountCreationError::GenesisRejected);
+    }
+
+    Ok(AccountCreationBundle {
+        device_registry,
+        email_change,
+        account_closure,
+        vault_backup,
+        fingerprint,
+        effects,
+    })
+}
+
+/// Kiểm bất biến genesis exact từng aggregate trên chính aggregate đã
+/// dựng, phủ mọi trục genesis công khai qua getter/bản ghi (xem
+/// comment ở bước kiểm trong [`plan_account_creation`]). Constructor
+/// đổi hình dạng genesis thì kế hoạch fail-closed thay vì trả bundle
+/// lệch brief.
+fn device_registry_genesis_exact(
+    device_registry: &AccountDeviceRegistry,
+    request: &AccountCreationRequest,
+) -> bool {
+    let genesis_entry_exact = match device_registry.devices() {
+        [entry] => {
+            entry.device_id == request.device_id
+                && entry.status == DeviceStatus::Active
+                && entry.enrolled_at == request.now
+                && entry.revoked_at.is_none()
+        }
+        _ => false,
+    };
+    device_registry.account_id() == request.account_id
+        && device_registry.primary_device_id() == request.device_id
+        && device_registry.active_primary_device_id() == Some(request.device_id)
+        && device_registry.trust_state(Some(request.device_id)) == DeviceTrustState::TrustedPrimary
+        && device_registry.generation() == 1
+        && device_registry.created_at() == request.now
+        && device_registry.last_event_at() == request.now
+        && device_registry.last_operation().is_none()
+        && genesis_entry_exact
+}
+
+fn email_change_genesis_exact(
+    email_change: &AccountEmailChange,
+    request: &AccountCreationRequest,
+) -> bool {
+    email_change.account_id() == request.account_id
+        && email_change.current_email_identity() == request.email_identity
+        && email_change.to_record().state() == EmailChangeState::Idle
+        && email_change.pending_change().is_none()
+        && email_change.restriction() == AccountRestriction::None
+        && email_change.generation() == 1
+        && email_change.created_at() == request.now
+        && email_change.last_event_at() == request.now
+        && email_change.last_operation().is_none()
+}
+
+fn account_closure_genesis_exact(
+    account_closure: &AccountClosure,
+    request: &AccountCreationRequest,
+) -> bool {
+    account_closure.account_id() == request.account_id
+        && account_closure.state() == AccountClosureState::Active
+        && account_closure.account_state() == AccountState::Active
+        && account_closure.obligations().is_empty()
+        && account_closure.connections().is_empty()
+        && account_closure.retained_connections().is_empty()
+        && account_closure.generation() == 1
+        && account_closure.created_at() == request.now
+        && account_closure.last_event_at() == request.now
+        && account_closure.last_operation().is_none()
+}
+
+fn vault_backup_genesis_exact(
+    vault_backup: &AccountVaultBackup,
+    request: &AccountCreationRequest,
+) -> bool {
+    let last_operation = vault_backup.last_operation();
+    vault_backup.account_id() == request.account_id
+        && vault_backup.state() == VaultBackupState::NotConfigured
+        && vault_backup.settings().is_none()
+        && vault_backup.snapshots().is_empty()
+        && vault_backup.restore_pin().is_none()
+        && vault_backup.next_sequence() == 1
+        && vault_backup.pruned_through_sequence() == 0
+        && vault_backup.generation() == 1
+        && vault_backup.created_at() == request.now
+        && vault_backup.last_event_at() == request.now
+        && last_operation.id == request.backup_operation_id
+        && last_operation.recorded_at == request.now
+        && last_operation.outcome == VaultBackupRecordedOutcome::Applied
+        && last_operation.fingerprint
+            == VaultBackupOperationFingerprint {
+                kind: VaultBackupFingerprintKind::Create {
+                    device_id: request.device_id,
+                },
+                base_generation: 0,
+                resulting_generation: 1,
+                resulting_state: VaultBackupState::NotConfigured,
+                resulting_settings: None,
+                resulting_next_sequence: 1,
+                resulting_pruned_through_sequence: 0,
+            }
+}
+
+/// Fingerprint khớp mọi trục ý định của yêu cầu + lựa chọn khôi phục
+/// và cấu trúc khả thi: kiểm tường minh từng trục thay vì so với
+/// fingerprint dựng lại bằng cùng constructor, để trục bị gán nhầm
+/// khi dựng vẫn bị bắt.
+fn fingerprint_matches_intent(
+    fingerprint: &AccountCreationFingerprint,
+    request: &AccountCreationRequest,
+    recovery_setup: RecoverySetup,
+) -> bool {
+    fingerprint.is_structurally_valid()
+        && fingerprint.operation_id() == request.operation_id
+        && fingerprint.account_id() == request.account_id
+        && fingerprint.email_identity() == request.email_identity
+        && fingerprint.device_id() == request.device_id
+        && fingerprint.backup_operation_id() == request.backup_operation_id
+        && fingerprint.recovery_setup() == recovery_setup
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account_closure::{
+        AccountClosurePolicy, AccountClosureSnapshot, ActiveVaultTransferState, BackupDisposition,
+        ClosureConfirmationEvidence, PlanItem,
+    };
+    use crate::cloud_connection::{
+        AccountCloudConnection, CloudConnectionPolicy, CloudConnectionSnapshot, CloudProvider,
+        VerifiedCloudConnectAssertion,
+    };
+    use crate::device_registry::{
+        DeviceRegistryOutcome, DeviceRegistryPolicy, DeviceRegistrySnapshot, EnrollmentEvidence,
+        VerifiedTrustedDeviceApprovalAssertion,
+    };
+    use crate::email_change::{
+        EmailChangeOutcome, EmailChangePolicy, EmailChangeSnapshot, EmailOtpPurpose,
+        VerifiedEmailOtpAssertion,
+    };
+    use crate::ids::{
+        AccountClosureId, AccountClosureOperationId, BackupDestinationId,
+        CloudConnectionOperationId, DeviceOperationId, EmailChangeId, EmailChangeOperationId,
+        OAuthScopeBindingId, ProviderAccountRefId, SensitiveOperationId,
+        SpaceCloudMigrationOperationId, SpaceConfigOperationId, SpaceCreationOperationId, SpaceId,
+        StorageConnectionId,
+    };
+    use crate::lease::AccessMode;
+    use crate::lifecycle::DeleteMode;
+    use crate::permission::MemberPermissions;
+    use crate::sensitive_action::{
+        EmailChangeVariant, ReauthenticationMethod, SensitiveAction, SensitiveActionContext,
+        SensitiveActionGrant, SensitiveActionPolicy, SessionAuthentication,
+        VerifiedReauthentication, authorize_sensitive_action,
+    };
+    use crate::space_audit_log::SpaceAuditLogPolicy;
+    use crate::space_config::{SpaceConfig, UnknownDevicePolicy};
+    use crate::space_creation::{
+        SpaceCreationAuthority, SpaceCreationRequest, plan_space_creation,
+    };
+    use crate::vault_backup::{
+        BackupDestinationKind, BackupMode, BackupNetworkPolicy, BackupSettings, VaultBackupOutcome,
+    };
+    use uuid::Uuid;
+
+    const T0: i64 = 1_700_000_000;
+
+    fn at(offset_secs: i64) -> UnixSeconds {
+        UnixSeconds::new(T0 + offset_secs)
+    }
+
+    fn id<T>(raw: u128, from: fn(Uuid) -> Option<T>) -> T {
+        from(Uuid::from_u128(raw)).unwrap()
+    }
+
+    fn operation() -> AccountCreationOperationId {
+        id(1000, AccountCreationOperationId::from_uuid)
+    }
+    fn account() -> AccountId {
+        id(1, AccountId::from_uuid)
+    }
+    fn other_account() -> AccountId {
+        id(2, AccountId::from_uuid)
+    }
+    fn email() -> EmailIdentityId {
+        id(300, EmailIdentityId::from_uuid)
+    }
+    fn other_email() -> EmailIdentityId {
+        id(301, EmailIdentityId::from_uuid)
+    }
+    fn device() -> DeviceId {
+        id(10, DeviceId::from_uuid)
+    }
+    fn other_device() -> DeviceId {
+        id(11, DeviceId::from_uuid)
+    }
+    fn backup_operation() -> VaultBackupOperationId {
+        id(1001, VaultBackupOperationId::from_uuid)
+    }
+
+    fn backup_policy() -> VaultBackupPolicy {
+        VaultBackupPolicy {
+            max_assertion_window_seconds: 600,
+            min_retained_complete: 2,
+            max_tracked_snapshots: 10,
+            restore_pin_ttl_seconds: 3600,
+        }
+    }
+
+    fn request() -> AccountCreationRequest {
+        AccountCreationRequest {
+            operation_id: operation(),
+            account_id: account(),
+            email_identity: email(),
+            device_id: device(),
+            backup_operation_id: backup_operation(),
+            availability: EmailIdentityAvailability::Available,
+            policy: AccountCreationPolicy {
+                max_assertion_window_seconds: 600,
+            },
+            backup_policy: backup_policy(),
+            now: at(0),
+        }
+    }
+
+    fn otp_assertion() -> VerifiedAccountEmailOtpAssertion {
+        VerifiedAccountEmailOtpAssertion::from_server_verification(
+            account(),
+            operation(),
+            email(),
+            at(-60),
+            at(240),
+        )
+    }
+
+    fn vault_assertion(setup: RecoverySetup) -> VerifiedVaultGenesisAssertion {
+        VerifiedVaultGenesisAssertion::from_server_verification(
+            account(),
+            operation(),
+            device(),
+            setup,
+            at(-60),
+            at(240),
+        )
+    }
+
+    fn plan_default(setup: RecoverySetup) -> AccountCreationBundle {
+        plan_account_creation(request(), otp_assertion(), vault_assertion(setup)).unwrap()
+    }
+
+    fn assert_genesis_exact(bundle: &AccountCreationBundle, setup: RecoverySetup) {
+        let registry = bundle.device_registry();
+        assert_eq!(registry.account_id(), account());
+        assert_eq!(registry.primary_device_id(), device());
+        assert_eq!(registry.active_primary_device_id(), Some(device()));
+        assert_eq!(
+            registry.trust_state(Some(device())),
+            DeviceTrustState::TrustedPrimary
+        );
+        assert_eq!(registry.generation(), 1);
+        assert_eq!(registry.created_at(), at(0));
+        assert_eq!(registry.last_event_at(), at(0));
+        assert_eq!(registry.last_operation(), None);
+        let entries = registry.devices();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].device_id, device());
+        assert_eq!(entries[0].status, DeviceStatus::Active);
+        assert_eq!(entries[0].enrolled_at, at(0));
+        assert_eq!(entries[0].revoked_at, None);
+
+        let email_change = bundle.email_change();
+        assert_eq!(email_change.account_id(), account());
+        assert_eq!(email_change.current_email_identity(), email());
+        assert_eq!(email_change.to_record().state(), EmailChangeState::Idle);
+        assert_eq!(email_change.pending_change(), None);
+        assert_eq!(email_change.restriction(), AccountRestriction::None);
+        assert_eq!(email_change.generation(), 1);
+        assert_eq!(email_change.created_at(), at(0));
+        assert_eq!(email_change.last_event_at(), at(0));
+        assert_eq!(email_change.last_operation(), None);
+
+        let closure = bundle.account_closure();
+        assert_eq!(closure.account_id(), account());
+        assert_eq!(closure.state(), AccountClosureState::Active);
+        assert_eq!(closure.account_state(), AccountState::Active);
+        assert!(closure.obligations().is_empty());
+        assert!(closure.connections().is_empty());
+        assert!(closure.retained_connections().is_empty());
+        assert_eq!(closure.generation(), 1);
+        assert_eq!(closure.created_at(), at(0));
+        assert_eq!(closure.last_event_at(), at(0));
+        assert_eq!(closure.last_operation(), None);
+
+        let backup = bundle.vault_backup();
+        assert_eq!(backup.account_id(), account());
+        assert_eq!(backup.state(), VaultBackupState::NotConfigured);
+        assert_eq!(backup.settings(), None);
+        assert!(backup.snapshots().is_empty());
+        assert!(backup.restore_pin().is_none());
+        assert_eq!(backup.next_sequence(), 1);
+        assert_eq!(backup.pruned_through_sequence(), 0);
+        assert_eq!(backup.generation(), 1);
+        assert_eq!(backup.created_at(), at(0));
+        assert_eq!(backup.last_event_at(), at(0));
+        let last = backup.last_operation();
+        assert_eq!(last.id, backup_operation());
+        assert_eq!(last.recorded_at, at(0));
+        assert_eq!(last.outcome, VaultBackupRecordedOutcome::Applied);
+        assert_eq!(
+            last.fingerprint,
+            VaultBackupOperationFingerprint {
+                kind: VaultBackupFingerprintKind::Create {
+                    device_id: device(),
+                },
+                base_generation: 0,
+                resulting_generation: 1,
+                resulting_state: VaultBackupState::NotConfigured,
+                resulting_settings: None,
+                resulting_next_sequence: 1,
+                resulting_pruned_through_sequence: 0,
+            }
+        );
+
+        let fingerprint = bundle.fingerprint();
+        assert_eq!(fingerprint.operation_id(), operation());
+        assert_eq!(fingerprint.account_id(), account());
+        assert_eq!(fingerprint.email_identity(), email());
+        assert_eq!(fingerprint.device_id(), device());
+        assert_eq!(fingerprint.backup_operation_id(), backup_operation());
+        assert_eq!(fingerprint.recovery_setup(), setup);
+
+        assert_eq!(
+            bundle.effects(),
+            [AccountCreationEffect::RecordAccountGenesisAudit {
+                account_id: account(),
+                device_id: device(),
+            }]
+        );
+    }
+
+    #[test]
+    fn success_file_recovery_bundle_genesis_exact() {
+        let bundle = plan_default(RecoverySetup::File);
+        assert_genesis_exact(&bundle, RecoverySetup::File);
+    }
+
+    #[test]
+    fn success_phrase_recovery_bundle_genesis_exact() {
+        let bundle = plan_default(RecoverySetup::Phrase);
+        assert_genesis_exact(&bundle, RecoverySetup::Phrase);
+    }
+
+    #[test]
+    fn success_into_parts_consumes_bundle() {
+        let parts = plan_default(RecoverySetup::File).into_parts();
+        assert_eq!(parts.device_registry.account_id(), account());
+        assert_eq!(parts.email_change.current_email_identity(), email());
+        assert_eq!(parts.account_closure.state(), AccountClosureState::Active);
+        assert_eq!(parts.vault_backup.state(), VaultBackupState::NotConfigured);
+        assert_eq!(parts.fingerprint.account_id(), account());
+        assert_eq!(
+            parts.effects,
+            [AccountCreationEffect::RecordAccountGenesisAudit {
+                account_id: account(),
+                device_id: device(),
+            }]
+        );
+    }
+
+    #[test]
+    fn plan_is_deterministic_same_intent_same_fingerprint_and_effects() {
+        let first = plan_default(RecoverySetup::Phrase);
+        let second = plan_default(RecoverySetup::Phrase);
+        assert_eq!(first.fingerprint(), second.fingerprint());
+        assert_eq!(first.effects(), second.effects());
+    }
+
+    #[test]
+    fn fingerprint_ignores_now_window_cap_and_backup_policy() {
+        // Khả dụng không phải trục fingerprint (chỉ `Available` qua
+        // được nên không dựng được bundle với khả dụng khác); các
+        // trục ảnh chụp còn lại đổi mà ý định giữ nguyên thì
+        // fingerprint không đổi.
+        let baseline = plan_default(RecoverySetup::File);
+        let mut shifted = request();
+        shifted.now = at(120);
+        shifted.policy = AccountCreationPolicy {
+            max_assertion_window_seconds: 60,
+        };
+        shifted.backup_policy = VaultBackupPolicy {
+            max_assertion_window_seconds: 60,
+            min_retained_complete: 3,
+            max_tracked_snapshots: 20,
+            restore_pin_ttl_seconds: 60,
+        };
+        let bundle = plan_account_creation(
+            shifted,
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                account(),
+                operation(),
+                email(),
+                at(90),
+                at(150),
+            ),
+            VerifiedVaultGenesisAssertion::from_server_verification(
+                account(),
+                operation(),
+                device(),
+                RecoverySetup::File,
+                at(90),
+                at(150),
+            ),
+        )
+        .unwrap();
+        assert_eq!(bundle.fingerprint(), baseline.fingerprint());
+        assert_eq!(
+            bundle.fingerprint().classify_retry(baseline.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+    }
+
+    #[test]
+    fn assertion_getters_expose_exact_binding() {
+        let otp = otp_assertion();
+        assert_eq!(otp.account_id(), account());
+        assert_eq!(otp.operation_id(), operation());
+        assert_eq!(otp.email_identity(), email());
+        assert_eq!(otp.observed_at(), at(-60));
+        assert_eq!(otp.valid_until(), at(240));
+
+        let vault = vault_assertion(RecoverySetup::Phrase);
+        assert_eq!(vault.account_id(), account());
+        assert_eq!(vault.operation_id(), operation());
+        assert_eq!(vault.device_id(), device());
+        assert_eq!(vault.recovery_setup(), RecoverySetup::Phrase);
+        assert_eq!(vault.observed_at(), at(-60));
+        assert_eq!(vault.valid_until(), at(240));
+    }
+
+    #[test]
+    fn structure_invalid_cap_wins_over_binding_mismatch() {
+        for cap in [0, -1, i64::MIN] {
+            let mut req = request();
+            req.policy.max_assertion_window_seconds = cap;
+            let result = plan_account_creation(
+                req,
+                VerifiedAccountEmailOtpAssertion::from_server_verification(
+                    other_account(),
+                    operation(),
+                    email(),
+                    at(-60),
+                    at(240),
+                ),
+                vault_assertion(RecoverySetup::File),
+            );
+            assert_eq!(result.err(), Some(AccountCreationError::InvalidPolicy));
+        }
+    }
+
+    #[test]
+    fn structure_each_uuid_pair_collision_wins_over_binding() {
+        // Mười cặp va nhau của năm UUID genesis; khẳng định gắn kết
+        // lệch cố ý để chứng minh cấu trúc thắng gắn kết.
+        let uuids = [1000_u128, 1, 300, 10, 1001];
+        for first in 0..uuids.len() {
+            for second in (first + 1)..uuids.len() {
+                let mut values = uuids;
+                values[second] = values[first];
+                let req = AccountCreationRequest {
+                    operation_id: id(values[0], AccountCreationOperationId::from_uuid),
+                    account_id: id(values[1], AccountId::from_uuid),
+                    email_identity: id(values[2], EmailIdentityId::from_uuid),
+                    device_id: id(values[3], DeviceId::from_uuid),
+                    backup_operation_id: id(values[4], VaultBackupOperationId::from_uuid),
+                    availability: EmailIdentityAvailability::Available,
+                    policy: AccountCreationPolicy {
+                        max_assertion_window_seconds: 600,
+                    },
+                    backup_policy: backup_policy(),
+                    now: at(0),
+                };
+                let result = plan_account_creation(
+                    req,
+                    VerifiedAccountEmailOtpAssertion::from_server_verification(
+                        other_account(),
+                        operation(),
+                        email(),
+                        at(-60),
+                        at(240),
+                    ),
+                    vault_assertion(RecoverySetup::File),
+                );
+                assert_eq!(
+                    result.err(),
+                    Some(AccountCreationError::IdentityCollision),
+                    "pair {first}/{second}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn binding_mismatch_each_axis_wins_over_window() {
+        // Cửa sổ khẳng định cũng hỏng (quá hạn + quá dài): lỗi gắn
+        // kết vẫn thắng.
+        let expired_otp = |account_id, operation_id, email_identity| {
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                account_id,
+                operation_id,
+                email_identity,
+                at(-10_000),
+                at(-1),
+            )
+        };
+        let other_operation = id(1002, AccountCreationOperationId::from_uuid);
+        for otp in [
+            expired_otp(other_account(), operation(), email()),
+            expired_otp(account(), other_operation, email()),
+            expired_otp(account(), operation(), other_email()),
+        ] {
+            let result =
+                plan_account_creation(request(), otp, vault_assertion(RecoverySetup::File));
+            assert_eq!(
+                result.err(),
+                Some(AccountCreationError::EmailOtpAssertionMismatch)
+            );
+        }
+
+        let expired_vault = |account_id, operation_id, device_id| {
+            VerifiedVaultGenesisAssertion::from_server_verification(
+                account_id,
+                operation_id,
+                device_id,
+                RecoverySetup::File,
+                at(-10_000),
+                at(-1),
+            )
+        };
+        for vault in [
+            expired_vault(other_account(), operation(), device()),
+            expired_vault(account(), other_operation, device()),
+            expired_vault(account(), operation(), other_device()),
+        ] {
+            let result = plan_account_creation(request(), otp_assertion(), vault);
+            assert_eq!(
+                result.err(),
+                Some(AccountCreationError::VaultGenesisAssertionMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn window_exact_cap_and_observed_at_now_pass() {
+        let bundle = plan_account_creation(
+            request(),
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                account(),
+                operation(),
+                email(),
+                at(-300),
+                at(300),
+            ),
+            VerifiedVaultGenesisAssertion::from_server_verification(
+                account(),
+                operation(),
+                device(),
+                RecoverySetup::File,
+                at(0),
+                at(600),
+            ),
+        )
+        .unwrap();
+        assert_genesis_exact(&bundle, RecoverySetup::File);
+    }
+
+    #[test]
+    fn window_boundaries_and_overflow_are_rejected_per_assertion() {
+        let otp_window = |observed: UnixSeconds, valid: UnixSeconds| {
+            plan_account_creation(
+                request(),
+                VerifiedAccountEmailOtpAssertion::from_server_verification(
+                    account(),
+                    operation(),
+                    email(),
+                    observed,
+                    valid,
+                ),
+                vault_assertion(RecoverySetup::File),
+            )
+            .err()
+        };
+        let vault_window = |observed: UnixSeconds, valid: UnixSeconds| {
+            plan_account_creation(
+                request(),
+                otp_assertion(),
+                VerifiedVaultGenesisAssertion::from_server_verification(
+                    account(),
+                    operation(),
+                    device(),
+                    RecoverySetup::File,
+                    observed,
+                    valid,
+                ),
+            )
+            .err()
+        };
+
+        // now = valid_until: ngoài cửa sổ. observed_at > now: ngoài
+        // cửa sổ. Cửa sổ âm/rỗng: ngoài cửa sổ.
+        for (observed, valid) in [
+            (at(-60), at(0)),
+            (at(1), at(300)),
+            (at(0), at(0)),
+            (at(60), at(-60)),
+        ] {
+            assert_eq!(
+                otp_window(observed, valid),
+                Some(AccountCreationError::EmailOtpAssertionOutsideWindow)
+            );
+            assert_eq!(
+                vault_window(observed, valid),
+                Some(AccountCreationError::VaultGenesisAssertionOutsideWindow)
+            );
+        }
+        // Vượt trần một giây và tràn checked ở mốc cực trị: quá dài.
+        for (observed, valid) in [
+            (at(-301), at(300)),
+            (UnixSeconds::new(i64::MIN), UnixSeconds::new(i64::MAX)),
+            (UnixSeconds::new(i64::MAX), UnixSeconds::new(i64::MIN)),
+        ] {
+            assert_eq!(
+                otp_window(observed, valid),
+                Some(AccountCreationError::EmailOtpAssertionWindowTooLong)
+            );
+            assert_eq!(
+                vault_window(observed, valid),
+                Some(AccountCreationError::VaultGenesisAssertionWindowTooLong)
+            );
+        }
+        // Cả hai cửa sổ hỏng: khẳng định OTP xét trước.
+        let result = plan_account_creation(
+            request(),
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                account(),
+                operation(),
+                email(),
+                at(-60),
+                at(0),
+            ),
+            VerifiedVaultGenesisAssertion::from_server_verification(
+                account(),
+                operation(),
+                device(),
+                RecoverySetup::File,
+                at(-60),
+                at(0),
+            ),
+        );
+        assert_eq!(
+            result.err(),
+            Some(AccountCreationError::EmailOtpAssertionOutsideWindow)
+        );
+    }
+
+    #[test]
+    fn availability_rejected_after_window_with_generic_public_code() {
+        for (availability, expected) in [
+            (
+                EmailIdentityAvailability::Unavailable,
+                AccountCreationError::EmailIdentityUnavailable,
+            ),
+            (
+                EmailIdentityAvailability::Unknown,
+                AccountCreationError::EmailIdentityAvailabilityUnknown,
+            ),
+        ] {
+            let mut req = request();
+            req.availability = availability;
+            let result =
+                plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File));
+            assert_eq!(result.err(), Some(expected));
+            assert_eq!(expected.public_code(), "account.creation_not_available");
+
+            // Cửa sổ hỏng thắng khả dụng.
+            let mut req = request();
+            req.availability = availability;
+            let result = plan_account_creation(
+                req,
+                VerifiedAccountEmailOtpAssertion::from_server_verification(
+                    account(),
+                    operation(),
+                    email(),
+                    at(-60),
+                    at(0),
+                ),
+                vault_assertion(RecoverySetup::File),
+            );
+            assert_eq!(
+                result.err(),
+                Some(AccountCreationError::EmailOtpAssertionOutsideWindow)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_backup_policy_fails_at_bundle_step_after_availability() {
+        for policy in [
+            VaultBackupPolicy {
+                max_assertion_window_seconds: 0,
+                ..backup_policy()
+            },
+            VaultBackupPolicy {
+                min_retained_complete: 1,
+                ..backup_policy()
+            },
+            VaultBackupPolicy {
+                max_tracked_snapshots: 2,
+                ..backup_policy()
+            },
+            VaultBackupPolicy {
+                restore_pin_ttl_seconds: 0,
+                ..backup_policy()
+            },
+        ] {
+            let mut req = request();
+            req.backup_policy = policy;
+            let result =
+                plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File));
+            assert_eq!(
+                result.err(),
+                Some(AccountCreationError::InvalidBackupPolicy)
+            );
+        }
+
+        // Khả dụng hỏng thắng chính sách sao lưu hỏng (bước 4 trước 5).
+        let mut req = request();
+        req.availability = EmailIdentityAvailability::Unavailable;
+        req.backup_policy = VaultBackupPolicy {
+            min_retained_complete: 1,
+            ..backup_policy()
+        };
+        let result =
+            plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File));
+        assert_eq!(
+            result.err(),
+            Some(AccountCreationError::EmailIdentityUnavailable)
+        );
+    }
+
+    fn stored_fingerprint() -> AccountCreationFingerprint {
+        AccountCreationFingerprint::from_storage(
+            operation(),
+            account(),
+            email(),
+            device(),
+            backup_operation(),
+            RecoverySetup::File,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn fingerprint_from_storage_getters_and_exact_retry() {
+        let stored = stored_fingerprint();
+        assert_eq!(stored.operation_id(), operation());
+        assert_eq!(stored.account_id(), account());
+        assert_eq!(stored.email_identity(), email());
+        assert_eq!(stored.device_id(), device());
+        assert_eq!(stored.backup_operation_id(), backup_operation());
+        assert_eq!(stored.recovery_setup(), RecoverySetup::File);
+        assert_eq!(
+            stored.classify_retry(&stored_fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+        // Fingerprint của bundle genesis khớp hàng sổ cùng ý định.
+        let bundle = plan_default(RecoverySetup::File);
+        assert_eq!(
+            stored.classify_retry(bundle.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+    }
+
+    #[test]
+    fn fingerprint_each_intent_axis_change_is_conflict() {
+        let stored = stored_fingerprint();
+        let variants = [
+            AccountCreationFingerprint::from_storage(
+                id(1002, AccountCreationOperationId::from_uuid),
+                account(),
+                email(),
+                device(),
+                backup_operation(),
+                RecoverySetup::File,
+            ),
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                other_account(),
+                email(),
+                device(),
+                backup_operation(),
+                RecoverySetup::File,
+            ),
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                account(),
+                other_email(),
+                device(),
+                backup_operation(),
+                RecoverySetup::File,
+            ),
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                account(),
+                email(),
+                other_device(),
+                backup_operation(),
+                RecoverySetup::File,
+            ),
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                account(),
+                email(),
+                device(),
+                id(1003, VaultBackupOperationId::from_uuid),
+                RecoverySetup::File,
+            ),
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                account(),
+                email(),
+                device(),
+                backup_operation(),
+                RecoverySetup::Phrase,
+            ),
+        ];
+        for presented in variants {
+            let presented = presented.unwrap();
+            assert_eq!(
+                stored.classify_retry(&presented),
+                AccountCreationRetryClassification::Conflict
+            );
+        }
+    }
+
+    #[test]
+    fn fingerprint_corrupt_storage_row_rejected_and_never_exact_retry() {
+        // Hàng sổ hỏng: năm UUID va nhau từng cặp bị from_storage từ
+        // chối.
+        let uuids = [1000_u128, 1, 300, 10, 1001];
+        for first in 0..uuids.len() {
+            for second in (first + 1)..uuids.len() {
+                let mut values = uuids;
+                values[second] = values[first];
+                assert!(
+                    AccountCreationFingerprint::from_storage(
+                        id(values[0], AccountCreationOperationId::from_uuid),
+                        id(values[1], AccountId::from_uuid),
+                        id(values[2], EmailIdentityId::from_uuid),
+                        id(values[3], DeviceId::from_uuid),
+                        id(values[4], VaultBackupOperationId::from_uuid),
+                        RecoverySetup::File,
+                    )
+                    .is_none(),
+                    "pair {first}/{second}"
+                );
+            }
+        }
+
+        // Fingerprint hỏng lọt vào bộ nhớ bằng đường khác (dựng trực
+        // tiếp trong module): trình lại y hệt vẫn Conflict cả hai
+        // phía.
+        let corrupt = || AccountCreationFingerprint {
+            operation_id: operation(),
+            account_id: id(1000, AccountId::from_uuid),
+            email_identity: email(),
+            device_id: device(),
+            backup_operation_id: backup_operation(),
+            recovery_setup: RecoverySetup::File,
+        };
+        assert_eq!(
+            corrupt().classify_retry(&corrupt()),
+            AccountCreationRetryClassification::Conflict
+        );
+        assert_eq!(
+            corrupt().classify_retry(&stored_fingerprint()),
+            AccountCreationRetryClassification::Conflict
+        );
+        assert_eq!(
+            stored_fingerprint().classify_retry(&corrupt()),
+            AccountCreationRetryClassification::Conflict
+        );
+    }
+
+    #[test]
+    fn debug_redacts_every_new_type_and_public_code_is_single_generic() {
+        let bundle = plan_default(RecoverySetup::File);
+        let rendered = [
+            format!("{:?}", request().policy),
+            format!("{:?}", RecoverySetup::File),
+            format!("{:?}", request()),
+            format!("{:?}", otp_assertion()),
+            format!("{:?}", vault_assertion(RecoverySetup::File)),
+            format!("{:?}", bundle.fingerprint()),
+            format!("{:?}", bundle.effects()[0]),
+            format!("{:?}", bundle),
+            format!("{:?}", AccountCreationRetryClassification::ExactRetry),
+        ];
+        for text in &rendered {
+            assert!(text.ends_with("(..)"), "{text}");
+            assert!(!text.contains(&account().to_string()), "{text}");
+            assert!(!text.contains(&device().to_string()), "{text}");
+            assert!(!text.contains(&email().to_string()), "{text}");
+        }
+        let parts = bundle.into_parts();
+        assert_eq!(format!("{parts:?}"), "AccountCreationParts(..)");
+
+        for error in [
+            AccountCreationError::InvalidPolicy,
+            AccountCreationError::IdentityCollision,
+            AccountCreationError::EmailOtpAssertionMismatch,
+            AccountCreationError::VaultGenesisAssertionMismatch,
+            AccountCreationError::EmailOtpAssertionWindowTooLong,
+            AccountCreationError::EmailOtpAssertionOutsideWindow,
+            AccountCreationError::VaultGenesisAssertionWindowTooLong,
+            AccountCreationError::VaultGenesisAssertionOutsideWindow,
+            AccountCreationError::EmailIdentityUnavailable,
+            AccountCreationError::EmailIdentityAvailabilityUnknown,
+            AccountCreationError::InvalidBackupPolicy,
+            AccountCreationError::GenesisRejected,
+        ] {
+            assert_eq!(error.public_code(), "account.creation_not_available");
+            assert_eq!(format!("{error:?}"), "AccountCreationError(..)");
+            assert_eq!(error.to_string(), "account creation not available");
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mint_grant(
+        action: SensitiveAction,
+        operation_uuid: u128,
+        now: UnixSeconds,
+    ) -> SensitiveActionGrant {
+        let context = SensitiveActionContext {
+            account_id: account(),
+            account_state: AccountState::Active,
+            device_id: Some(device()),
+            device_trust: DeviceTrustState::TrustedPrimary,
+            session_authentication: SessionAuthentication::TrustedDevice,
+            restriction: AccountRestriction::None,
+        };
+        let evidence = VerifiedReauthentication::from_server_verification(
+            account(),
+            Some(device()),
+            id(operation_uuid, SensitiveOperationId::from_uuid),
+            action,
+            ReauthenticationMethod::VaultPassword,
+            now,
+            UnixSeconds::new(now.get() + 300),
+        );
+        authorize_sensitive_action(
+            context,
+            action,
+            Some(evidence),
+            SensitiveActionPolicy {
+                max_reauthentication_window_secs: 100_000,
+            },
+            now,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn after_genesis_enroll_secondary_device_by_approval() {
+        let mut parts = plan_default(RecoverySetup::File).into_parts();
+        let operation = id(2000, DeviceOperationId::from_uuid);
+        let snapshot = DeviceRegistrySnapshot {
+            account_id: account(),
+            account_state: parts.account_closure.account_state(),
+            restriction: parts.email_change.restriction(),
+            primary_device_id: parts.device_registry.primary_device_id(),
+        };
+        let outcome = parts
+            .device_registry
+            .enroll_device(
+                operation,
+                other_device(),
+                &snapshot,
+                EnrollmentEvidence::TrustedDeviceApproval(
+                    VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                        account(),
+                        operation,
+                        device(),
+                        other_device(),
+                        at(100),
+                        at(400),
+                    ),
+                ),
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 600,
+                },
+                at(100),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+        assert_eq!(
+            parts.device_registry.trust_state(Some(other_device())),
+            DeviceTrustState::TrustedSecondary
+        );
+        assert_eq!(parts.device_registry.primary_device_id(), device());
+    }
+
+    #[test]
+    fn after_genesis_initiate_email_change_without_old_email() {
+        let mut parts = plan_default(RecoverySetup::Phrase).into_parts();
+        let operation = id(2200, EmailChangeOperationId::from_uuid);
+        let outcome = parts
+            .email_change
+            .initiate_without_old_email_access(
+                operation,
+                id(2201, EmailChangeId::from_uuid),
+                other_email(),
+                &EmailChangeSnapshot {
+                    account_id: account(),
+                    account_state: parts.account_closure.account_state(),
+                    current_email: parts.email_change.current_email_identity(),
+                    restriction: parts.email_change.restriction(),
+                },
+                EmailIdentityAvailability::Available,
+                mint_grant(
+                    SensitiveAction::ChangeEmail {
+                        variant: EmailChangeVariant::WithoutOldEmailAccess,
+                        current_email: email(),
+                        new_email: other_email(),
+                    },
+                    2200,
+                    at(100),
+                ),
+                VerifiedEmailOtpAssertion::from_server_verification(
+                    account(),
+                    operation,
+                    EmailOtpPurpose::NewEmailForChange,
+                    other_email(),
+                    at(100),
+                    at(400),
+                ),
+                EmailChangePolicy {
+                    safety_wait_secs: 3600,
+                    max_otp_assertion_window_secs: 600,
+                },
+                at(100),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            EmailChangeOutcome::PendingInitiated { .. }
+        ));
+        assert_eq!(parts.email_change.current_email_identity(), email());
+        assert_eq!(
+            parts.email_change.restriction(),
+            AccountRestriction::PendingEmailChangeWithoutOldEmail
+        );
+    }
+
+    #[test]
+    fn after_genesis_configure_vault_backup() {
+        let mut parts = plan_default(RecoverySetup::File).into_parts();
+        let snapshot = VaultBackupSnapshot::new(
+            account(),
+            parts.account_closure.account_state(),
+            Some(device()),
+            parts.device_registry.trust_state(Some(device())),
+            parts.email_change.restriction(),
+        );
+        let settings = BackupSettings {
+            mode: BackupMode::Manual,
+            network: BackupNetworkPolicy::WifiOnly,
+            destination: id(400, BackupDestinationId::from_uuid),
+            destination_kind: BackupDestinationKind::GoogleDrive,
+        };
+        let outcome = parts
+            .vault_backup
+            .configure(
+                id(3000, VaultBackupOperationId::from_uuid),
+                &snapshot,
+                settings,
+                backup_policy(),
+                at(100),
+            )
+            .unwrap();
+        assert!(matches!(outcome, VaultBackupOutcome::Applied { .. }));
+        assert_eq!(
+            parts.vault_backup.state(),
+            VaultBackupState::Enabled { since: at(100) }
+        );
+        assert_eq!(parts.vault_backup.settings(), Some(settings));
+    }
+
+    #[test]
+    fn after_genesis_create_space_through_space_creation_plan() {
+        let parts = plan_default(RecoverySetup::File).into_parts();
+        let cloud_operation = id(2300, CloudConnectionOperationId::from_uuid);
+        let cloud = AccountCloudConnection::create(
+            cloud_operation,
+            &CloudConnectionSnapshot::new(
+                account(),
+                parts.account_closure.account_state(),
+                Some(device()),
+                parts.device_registry.trust_state(Some(device())),
+                parts.email_change.restriction(),
+            ),
+            VerifiedCloudConnectAssertion::from_server_verification(
+                account(),
+                device(),
+                id(200, crate::ids::CloudConnectionId::from_uuid),
+                id(201, StorageConnectionId::from_uuid),
+                CloudProvider::GoogleDrive,
+                id(202, ProviderAccountRefId::from_uuid),
+                id(203, OAuthScopeBindingId::from_uuid),
+                cloud_operation,
+                0,
+                at(100),
+                at(400),
+            ),
+            CloudConnectionPolicy {
+                max_assertion_window_secs: 300,
+            },
+            at(100),
+        )
+        .unwrap();
+
+        let config = SpaceConfig::new(
+            MemberPermissions {
+                can_view: true,
+                can_add: true,
+                can_delete_own_items: true,
+                can_delete_space: false,
+            },
+            AccessMode::Free,
+            None,
+            true,
+            false,
+            UnknownDevicePolicy::Block,
+        )
+        .unwrap();
+        let bundle = plan_space_creation(
+            SpaceCreationRequest {
+                operation_id: id(4000, SpaceCreationOperationId::from_uuid),
+                space_id: id(100, SpaceId::from_uuid),
+                owner: account(),
+                device_id: device(),
+                config,
+                delete_mode: DeleteMode::Recovery24h,
+                owned_spaces: 0,
+                max_owned_spaces: 1,
+                audit_policy: SpaceAuditLogPolicy {
+                    max_tracked_entries: 100,
+                },
+                storage_operation_id: id(4001, SpaceCloudMigrationOperationId::from_uuid),
+                config_operation_id: id(4002, SpaceConfigOperationId::from_uuid),
+                now: at(200),
+            },
+            SpaceCreationAuthority {
+                device_registry: &parts.device_registry,
+                account_closure: &parts.account_closure,
+                email_change: &parts.email_change,
+                cloud_connection: &cloud,
+            },
+        )
+        .unwrap();
+        assert_eq!(bundle.lifecycle().owner(), account());
+        assert_eq!(bundle.audit_log().last_sequence(), 1);
+    }
+
+    #[test]
+    fn after_genesis_close_account() {
+        let mut parts = plan_default(RecoverySetup::File).into_parts();
+        let outcome = parts
+            .account_closure
+            .confirm_closure(
+                &AccountClosureSnapshot::new(
+                    account(),
+                    parts.account_closure.account_state(),
+                    parts.email_change.restriction(),
+                    parts.email_change.current_email_identity(),
+                    ActiveVaultTransferState::None,
+                    Some(device()),
+                    parts.device_registry.trust_state(Some(device())),
+                ),
+                id(2100, AccountClosureOperationId::from_uuid),
+                id(2101, AccountClosureId::from_uuid),
+                vec![PlanItem::Backup {
+                    disposition: BackupDisposition::NoBackup,
+                }],
+                vec![],
+                ClosureConfirmationEvidence::FreshGrant(mint_grant(
+                    SensitiveAction::DeleteAccount,
+                    2100,
+                    at(100),
+                )),
+                AccountClosurePolicy {
+                    max_grant_window_secs: 300,
+                    max_evidence_window_secs: 300,
+                    max_plan_items: 100,
+                },
+                at(100),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            crate::account_closure::AccountClosureOutcome::Applied { .. }
+        ));
+        assert_eq!(
+            parts.account_closure.account_state(),
+            AccountState::Inactive
+        );
+    }
+
+    #[test]
+    fn security_poc_cross_ceremony_assertion_transplant_is_rejected() {
+        // Hai nghi thức genesis độc lập A/B: ghép khẳng định OTP của
+        // nghi thức này với khẳng định két của nghi thức kia (và
+        // ngược lại, trên cả yêu cầu A lẫn B) đều lệch gắn kết, vì
+        // mỗi khẳng định gắn exact tài khoản/thao tác của nghi thức
+        // đã mint nó. Bề mặt công khai của mọi lần từ chối giống hệt
+        // nhau nên không phân biệt được trục nào lệch.
+        let operation_b = id(5000, AccountCreationOperationId::from_uuid);
+        let otp_b = || {
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                other_account(),
+                operation_b,
+                other_email(),
+                at(-60),
+                at(240),
+            )
+        };
+        let vault_b = || {
+            VerifiedVaultGenesisAssertion::from_server_verification(
+                other_account(),
+                operation_b,
+                other_device(),
+                RecoverySetup::Phrase,
+                at(-60),
+                at(240),
+            )
+        };
+        let request_b = || AccountCreationRequest {
+            operation_id: operation_b,
+            account_id: other_account(),
+            email_identity: other_email(),
+            device_id: other_device(),
+            backup_operation_id: id(5001, VaultBackupOperationId::from_uuid),
+            ..request()
+        };
+
+        let errors = [
+            plan_account_creation(request(), otp_b(), vault_assertion(RecoverySetup::File))
+                .err()
+                .unwrap(),
+            plan_account_creation(request(), otp_assertion(), vault_b())
+                .err()
+                .unwrap(),
+            plan_account_creation(request_b(), otp_assertion(), vault_b())
+                .err()
+                .unwrap(),
+            plan_account_creation(request_b(), otp_b(), vault_assertion(RecoverySetup::File))
+                .err()
+                .unwrap(),
+        ];
+        assert_eq!(
+            errors,
+            [
+                AccountCreationError::EmailOtpAssertionMismatch,
+                AccountCreationError::VaultGenesisAssertionMismatch,
+                AccountCreationError::EmailOtpAssertionMismatch,
+                AccountCreationError::VaultGenesisAssertionMismatch,
+            ]
+        );
+        for error in errors {
+            assert_eq!(error.public_code(), "account.creation_not_available");
+            assert_eq!(error.to_string(), "account creation not available");
+            assert_eq!(format!("{error:?}"), "AccountCreationError(..)");
+        }
+    }
+
+    #[test]
+    fn security_poc_combined_faults_mask_in_fixed_order_without_email_oracle() {
+        // Mọi lỗi chồng nhau cùng lúc: bước sớm nhất thắng, và lỗi
+        // khả dụng email không bao giờ lộ ra trước lỗi cấu trúc/gắn
+        // kết/cửa sổ. Kẻ dò email tồn tại bằng khẳng định transplant
+        // hay quá hạn chỉ nhận cùng một bề mặt công khai generic như
+        // email không khả dụng thật.
+        let invalid_backup = VaultBackupPolicy {
+            min_retained_complete: 1,
+            ..backup_policy()
+        };
+        let mismatched_otp = || {
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                other_account(),
+                operation(),
+                other_email(),
+                at(-10_000),
+                at(-1),
+            )
+        };
+        let expired_otp = || {
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                account(),
+                operation(),
+                email(),
+                at(-60),
+                at(0),
+            )
+        };
+
+        // Cấu trúc (trần hỏng) thắng gắn kết + cửa sổ + khả dụng.
+        let mut req = request();
+        req.policy.max_assertion_window_seconds = 0;
+        req.availability = EmailIdentityAvailability::Unavailable;
+        req.backup_policy = invalid_backup;
+        let structure =
+            plan_account_creation(req, mismatched_otp(), vault_assertion(RecoverySetup::File))
+                .err()
+                .unwrap();
+        assert_eq!(structure, AccountCreationError::InvalidPolicy);
+
+        // Va UUID thắng gắn kết + khả dụng.
+        let mut req = request();
+        req.device_id = id(1, DeviceId::from_uuid);
+        req.availability = EmailIdentityAvailability::Unavailable;
+        let collision =
+            plan_account_creation(req, mismatched_otp(), vault_assertion(RecoverySetup::File))
+                .err()
+                .unwrap();
+        assert_eq!(collision, AccountCreationError::IdentityCollision);
+
+        // Gắn kết thắng cửa sổ + khả dụng + chính sách sao lưu.
+        let mut req = request();
+        req.availability = EmailIdentityAvailability::Unavailable;
+        req.backup_policy = invalid_backup;
+        let binding =
+            plan_account_creation(req, mismatched_otp(), vault_assertion(RecoverySetup::File))
+                .err()
+                .unwrap();
+        assert_eq!(binding, AccountCreationError::EmailOtpAssertionMismatch);
+
+        // Cửa sổ thắng khả dụng + chính sách sao lưu.
+        let mut req = request();
+        req.availability = EmailIdentityAvailability::Unavailable;
+        req.backup_policy = invalid_backup;
+        let window =
+            plan_account_creation(req, expired_otp(), vault_assertion(RecoverySetup::File))
+                .err()
+                .unwrap();
+        assert_eq!(window, AccountCreationError::EmailOtpAssertionOutsideWindow);
+
+        // Khả dụng thắng chính sách sao lưu, cả Unavailable lẫn
+        // Unknown.
+        let mut req = request();
+        req.availability = EmailIdentityAvailability::Unavailable;
+        req.backup_policy = invalid_backup;
+        let unavailable =
+            plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File))
+                .err()
+                .unwrap();
+        assert_eq!(unavailable, AccountCreationError::EmailIdentityUnavailable);
+        let mut req = request();
+        req.availability = EmailIdentityAvailability::Unknown;
+        req.backup_policy = invalid_backup;
+        let unknown =
+            plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File))
+                .err()
+                .unwrap();
+        assert_eq!(
+            unknown,
+            AccountCreationError::EmailIdentityAvailabilityUnknown
+        );
+
+        for error in [structure, collision, binding, window, unavailable, unknown] {
+            assert_eq!(error.public_code(), "account.creation_not_available");
+            assert_eq!(error.to_string(), "account creation not available");
+            assert_eq!(format!("{error:?}"), "AccountCreationError(..)");
+        }
+    }
+
+    #[test]
+    fn security_poc_fingerprint_a_b_a_and_second_genesis_classification() {
+        // A-B-A trên sổ khử trùng lặp: trình B xung đột không ghi đè
+        // dấu A, trình lại A vẫn exact. Một bundle genesis thứ hai
+        // dựng lại cùng ý định (kế hoạch thuần, tầng gọi phải tra sổ
+        // trước) phân loại exact so với hàng đã lưu để tầng gọi trả
+        // tài khoản đã tạo thay vì ghi bundle mới; đổi thiết bị hay
+        // lựa chọn khôi phục dưới cùng thao tác là xung đột.
+        let stored = stored_fingerprint();
+        let presented_b = AccountCreationFingerprint::from_storage(
+            operation(),
+            other_account(),
+            other_email(),
+            other_device(),
+            id(5003, VaultBackupOperationId::from_uuid),
+            RecoverySetup::Phrase,
+        )
+        .unwrap();
+        assert_eq!(
+            stored.classify_retry(&presented_b),
+            AccountCreationRetryClassification::Conflict
+        );
+        assert_eq!(
+            stored.classify_retry(&stored_fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+
+        let second_same_intent = plan_default(RecoverySetup::File);
+        assert_eq!(
+            stored.classify_retry(second_same_intent.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+
+        let changed_recovery = plan_default(RecoverySetup::Phrase);
+        assert_eq!(
+            stored.classify_retry(changed_recovery.fingerprint()),
+            AccountCreationRetryClassification::Conflict
+        );
+
+        let mut changed_device_request = request();
+        changed_device_request.device_id = other_device();
+        let changed_device = plan_account_creation(
+            changed_device_request,
+            otp_assertion(),
+            VerifiedVaultGenesisAssertion::from_server_verification(
+                account(),
+                operation(),
+                other_device(),
+                RecoverySetup::File,
+                at(-60),
+                at(240),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            stored.classify_retry(changed_device.fingerprint()),
+            AccountCreationRetryClassification::Conflict
+        );
+    }
+
+    #[test]
+    fn security_poc_debug_of_bundle_aggregates_leaks_no_identifier() {
+        // Debug của bundle, từng aggregate genesis, fingerprint,
+        // hiệu ứng và phần tiêu hao không chứa UUID của bất kỳ trục
+        // nào (thao tác/tài khoản/email/thiết bị/sao lưu).
+        let bundle = plan_default(RecoverySetup::File);
+        let mut rendered = vec![
+            format!("{bundle:?}"),
+            format!("{:?}", bundle.device_registry()),
+            format!("{:?}", bundle.email_change()),
+            format!("{:?}", bundle.account_closure()),
+            format!("{:?}", bundle.vault_backup()),
+            format!("{:?}", bundle.fingerprint()),
+            format!("{:?}", bundle.effects()[0]),
+        ];
+        let parts = bundle.into_parts();
+        rendered.push(format!("{parts:?}"));
+        rendered.push(format!("{:?}", parts.device_registry));
+        rendered.push(format!("{:?}", parts.email_change));
+        rendered.push(format!("{:?}", parts.account_closure));
+        rendered.push(format!("{:?}", parts.vault_backup));
+        rendered.push(format!("{:?}", parts.fingerprint));
+        rendered.push(format!("{:?}", parts.effects[0]));
+
+        let identifiers = [
+            operation().to_string(),
+            account().to_string(),
+            email().to_string(),
+            device().to_string(),
+            backup_operation().to_string(),
+        ];
+        for text in &rendered {
+            for identifier in &identifiers {
+                assert!(!text.contains(identifier), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn security_poc_window_age_bounded_and_expiry_instant_rejected() {
+        // Cả hai khẳng định phải chứa `now` với độ dài không vượt
+        // trần, nên tuổi khẳng định tại lúc xét bị chặn bởi trần:
+        // OTP quan sát cách đây trần-1 giây còn qua, nhưng đúng mốc
+        // hết hạn `now == valid_until` bị từ chối kể cả khi độ dài
+        // cửa sổ đúng trần; khẳng định từ tương lai và `now` ở cực
+        // trị i64::MAX (không cửa sổ nào chứa được) đều bị từ chối.
+        let bundle = plan_account_creation(
+            request(),
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                account(),
+                operation(),
+                email(),
+                at(-599),
+                at(1),
+            ),
+            VerifiedVaultGenesisAssertion::from_server_verification(
+                account(),
+                operation(),
+                device(),
+                RecoverySetup::File,
+                at(0),
+                at(600),
+            ),
+        )
+        .unwrap();
+        assert_genesis_exact(&bundle, RecoverySetup::File);
+
+        let expiry_instant = plan_account_creation(
+            request(),
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                account(),
+                operation(),
+                email(),
+                at(-600),
+                at(0),
+            ),
+            vault_assertion(RecoverySetup::File),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            expiry_instant,
+            AccountCreationError::EmailOtpAssertionOutsideWindow
+        );
+
+        let future_vault = plan_account_creation(
+            request(),
+            otp_assertion(),
+            VerifiedVaultGenesisAssertion::from_server_verification(
+                account(),
+                operation(),
+                device(),
+                RecoverySetup::File,
+                at(1),
+                at(601),
+            ),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            future_vault,
+            AccountCreationError::VaultGenesisAssertionOutsideWindow
+        );
+
+        let mut req = request();
+        req.now = UnixSeconds::new(i64::MAX);
+        let extreme_now = plan_account_creation(
+            req,
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                account(),
+                operation(),
+                email(),
+                UnixSeconds::new(i64::MAX - 600),
+                UnixSeconds::new(i64::MAX),
+            ),
+            VerifiedVaultGenesisAssertion::from_server_verification(
+                account(),
+                operation(),
+                device(),
+                RecoverySetup::File,
+                UnixSeconds::new(i64::MAX - 600),
+                UnixSeconds::new(i64::MAX),
+            ),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            extreme_now,
+            AccountCreationError::EmailOtpAssertionOutsideWindow
+        );
+    }
+
+    // ---- QA biên độc lập (Tester/QA): ma trận thứ tự chéo hai khẳng
+    // định, cực trị thời gian/trần/UUID/chính sách sao lưu,
+    // fingerprint từng trục hai chiều + hoán vị trục + mọi cặp hỏng,
+    // genesis hai RecoverySetup, đường thường chuỗi trên cùng bundle,
+    // Debug alternate/public_code, tính xác định. Chỉ dữ liệu giả.
+
+    fn qa_otp(
+        account_id: AccountId,
+        operation_id: AccountCreationOperationId,
+        email_identity: EmailIdentityId,
+        observed: UnixSeconds,
+        valid: UnixSeconds,
+    ) -> VerifiedAccountEmailOtpAssertion {
+        VerifiedAccountEmailOtpAssertion::from_server_verification(
+            account_id,
+            operation_id,
+            email_identity,
+            observed,
+            valid,
+        )
+    }
+
+    fn qa_vault(
+        account_id: AccountId,
+        operation_id: AccountCreationOperationId,
+        device_id: DeviceId,
+        observed: UnixSeconds,
+        valid: UnixSeconds,
+    ) -> VerifiedVaultGenesisAssertion {
+        VerifiedVaultGenesisAssertion::from_server_verification(
+            account_id,
+            operation_id,
+            device_id,
+            RecoverySetup::File,
+            observed,
+            valid,
+        )
+    }
+
+    fn qa_assert_same_genesis_aggregates(a: &AccountCreationBundle, b: &AccountCreationBundle) {
+        assert_eq!(a.device_registry().devices(), b.device_registry().devices());
+        assert_eq!(
+            a.device_registry().primary_device_id(),
+            b.device_registry().primary_device_id()
+        );
+        assert_eq!(
+            a.device_registry().generation(),
+            b.device_registry().generation()
+        );
+        assert_eq!(
+            a.device_registry().created_at(),
+            b.device_registry().created_at()
+        );
+        assert_eq!(
+            a.device_registry().last_operation(),
+            b.device_registry().last_operation()
+        );
+        assert_eq!(
+            a.email_change().current_email_identity(),
+            b.email_change().current_email_identity()
+        );
+        assert_eq!(
+            a.email_change().to_record().state(),
+            b.email_change().to_record().state()
+        );
+        assert_eq!(
+            a.email_change().restriction(),
+            b.email_change().restriction()
+        );
+        assert_eq!(a.email_change().generation(), b.email_change().generation());
+        assert_eq!(a.email_change().created_at(), b.email_change().created_at());
+        assert_eq!(a.account_closure().state(), b.account_closure().state());
+        assert_eq!(
+            a.account_closure().account_state(),
+            b.account_closure().account_state()
+        );
+        assert_eq!(
+            a.account_closure().obligations(),
+            b.account_closure().obligations()
+        );
+        assert_eq!(
+            a.account_closure().connections(),
+            b.account_closure().connections()
+        );
+        assert_eq!(
+            a.account_closure().generation(),
+            b.account_closure().generation()
+        );
+        assert_eq!(
+            a.account_closure().created_at(),
+            b.account_closure().created_at()
+        );
+        assert_eq!(a.vault_backup().state(), b.vault_backup().state());
+        assert_eq!(a.vault_backup().settings(), b.vault_backup().settings());
+        assert!(a.vault_backup().snapshots().is_empty());
+        assert!(b.vault_backup().snapshots().is_empty());
+        assert_eq!(
+            a.vault_backup().next_sequence(),
+            b.vault_backup().next_sequence()
+        );
+        assert_eq!(
+            a.vault_backup().pruned_through_sequence(),
+            b.vault_backup().pruned_through_sequence()
+        );
+        assert_eq!(a.vault_backup().generation(), b.vault_backup().generation());
+        assert_eq!(a.vault_backup().created_at(), b.vault_backup().created_at());
+        assert_eq!(
+            a.vault_backup().last_operation().id,
+            b.vault_backup().last_operation().id
+        );
+        assert_eq!(
+            a.vault_backup().last_operation().recorded_at,
+            b.vault_backup().last_operation().recorded_at
+        );
+        assert_eq!(
+            a.vault_backup().last_operation().outcome,
+            b.vault_backup().last_operation().outcome
+        );
+        assert_eq!(
+            a.vault_backup().last_operation().fingerprint,
+            b.vault_backup().last_operation().fingerprint
+        );
+        assert_eq!(a.effects(), b.effects());
+    }
+
+    #[test]
+    fn qa_order_precedence_cross_assertion_matrix() {
+        let invalid_backup = VaultBackupPolicy {
+            min_retained_complete: 1,
+            ..backup_policy()
+        };
+        let other_operation = id(1002, AccountCreationOperationId::from_uuid);
+
+        // Trần hỏng thắng va UUID + gắn kết + khả dụng + sao lưu.
+        let mut req = request();
+        req.policy.max_assertion_window_seconds = 0;
+        req.device_id = id(1, DeviceId::from_uuid);
+        req.availability = EmailIdentityAvailability::Unavailable;
+        req.backup_policy = invalid_backup;
+        assert_eq!(
+            plan_account_creation(
+                req,
+                qa_otp(
+                    other_account(),
+                    other_operation,
+                    other_email(),
+                    at(-60),
+                    at(240)
+                ),
+                qa_vault(
+                    other_account(),
+                    other_operation,
+                    other_device(),
+                    at(-60),
+                    at(240)
+                ),
+            )
+            .err(),
+            Some(AccountCreationError::InvalidPolicy)
+        );
+
+        // Va UUID thắng gắn kết cả hai khẳng định + khả dụng.
+        let mut req = request();
+        req.backup_operation_id = id(1000, VaultBackupOperationId::from_uuid);
+        req.availability = EmailIdentityAvailability::Unknown;
+        assert_eq!(
+            plan_account_creation(
+                req,
+                qa_otp(other_account(), operation(), email(), at(-60), at(240)),
+                qa_vault(account(), operation(), other_device(), at(-60), at(240)),
+            )
+            .err(),
+            Some(AccountCreationError::IdentityCollision)
+        );
+
+        // Cả hai gắn kết lệch: OTP xét trước két.
+        assert_eq!(
+            plan_account_creation(
+                request(),
+                qa_otp(account(), operation(), other_email(), at(-10_000), at(-1)),
+                qa_vault(account(), operation(), other_device(), at(-10_000), at(-1)),
+            )
+            .err(),
+            Some(AccountCreationError::EmailOtpAssertionMismatch)
+        );
+
+        // Gắn kết két lệch thắng cửa sổ OTP quá dài + khả dụng:
+        // bước gắn kết (2) xét cả hai khẳng định trước cửa sổ (3).
+        let mut req = request();
+        req.availability = EmailIdentityAvailability::Unavailable;
+        assert_eq!(
+            plan_account_creation(
+                req,
+                qa_otp(account(), operation(), email(), at(-10_000), at(10_000)),
+                qa_vault(other_account(), operation(), device(), at(-60), at(240)),
+            )
+            .err(),
+            Some(AccountCreationError::VaultGenesisAssertionMismatch)
+        );
+
+        // Trong một khẳng định: độ dài quá trần thắng ngoài cửa sổ.
+        assert_eq!(
+            plan_account_creation(
+                request(),
+                qa_otp(account(), operation(), email(), at(-1000), at(-1)),
+                qa_vault(account(), operation(), device(), at(-60), at(0)),
+            )
+            .err(),
+            Some(AccountCreationError::EmailOtpAssertionWindowTooLong)
+        );
+        // Cửa sổ OTP ngoài thắng cửa sổ két quá dài (OTP xét trước).
+        assert_eq!(
+            plan_account_creation(
+                request(),
+                qa_otp(account(), operation(), email(), at(-60), at(0)),
+                qa_vault(account(), operation(), device(), at(-1000), at(1000)),
+            )
+            .err(),
+            Some(AccountCreationError::EmailOtpAssertionOutsideWindow)
+        );
+        // Cửa sổ két quá dài + ngoài thắng khả dụng + sao lưu hỏng.
+        let mut req = request();
+        req.availability = EmailIdentityAvailability::Unavailable;
+        req.backup_policy = invalid_backup;
+        assert_eq!(
+            plan_account_creation(
+                req,
+                otp_assertion(),
+                qa_vault(account(), operation(), device(), at(-1000), at(-1)),
+            )
+            .err(),
+            Some(AccountCreationError::VaultGenesisAssertionWindowTooLong)
+        );
+        // Cửa sổ két ngoài (từ tương lai) thắng khả dụng + sao lưu.
+        let mut req = request();
+        req.availability = EmailIdentityAvailability::Unknown;
+        req.backup_policy = invalid_backup;
+        assert_eq!(
+            plan_account_creation(
+                req,
+                otp_assertion(),
+                qa_vault(account(), operation(), device(), at(1), at(300)),
+            )
+            .err(),
+            Some(AccountCreationError::VaultGenesisAssertionOutsideWindow)
+        );
+        // Cuối chuỗi: khả dụng thắng sao lưu, sao lưu hỏng một mình
+        // là lỗi bước dựng bundle.
+        let mut req = request();
+        req.availability = EmailIdentityAvailability::Unknown;
+        req.backup_policy = invalid_backup;
+        assert_eq!(
+            plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File)).err(),
+            Some(AccountCreationError::EmailIdentityAvailabilityUnknown)
+        );
+        let mut req = request();
+        req.backup_policy = invalid_backup;
+        assert_eq!(
+            plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File)).err(),
+            Some(AccountCreationError::InvalidBackupPolicy)
+        );
+    }
+
+    #[test]
+    fn qa_time_window_and_cap_extremes() {
+        let plan_window = |now: i64, cap: i64, observed: i64, valid: i64| {
+            let mut req = request();
+            req.now = UnixSeconds::new(now);
+            req.policy.max_assertion_window_seconds = cap;
+            plan_account_creation(
+                req,
+                qa_otp(
+                    account(),
+                    operation(),
+                    email(),
+                    UnixSeconds::new(observed),
+                    UnixSeconds::new(valid),
+                ),
+                qa_vault(
+                    account(),
+                    operation(),
+                    device(),
+                    UnixSeconds::new(observed),
+                    UnixSeconds::new(valid),
+                ),
+            )
+        };
+
+        // Trần tối thiểu 1: cửa sổ đúng 1 giây, now = observed_at.
+        let bundle = plan_window(T0, 1, T0, T0 + 1).unwrap();
+        assert_eq!(bundle.device_registry().created_at(), at(0));
+        assert_eq!(bundle.vault_backup().created_at(), at(0));
+        // Trần 1: dài 2 giây quá trần; hết hạn đúng now là ngoài.
+        assert_eq!(
+            plan_window(T0, 1, T0, T0 + 2).err(),
+            Some(AccountCreationError::EmailOtpAssertionWindowTooLong)
+        );
+        assert_eq!(
+            plan_window(T0, 1, T0 - 1, T0).err(),
+            Some(AccountCreationError::EmailOtpAssertionOutsideWindow)
+        );
+
+        // Trần i64::MAX: cửa sổ đúng i64::MAX qua được ở hai mốc.
+        let bundle = plan_window(0, i64::MAX, 0, i64::MAX).unwrap();
+        assert_eq!(bundle.account_closure().created_at(), UnixSeconds::new(0));
+        let bundle = plan_window(-1, i64::MAX, -1, i64::MAX - 1).unwrap();
+        assert_eq!(bundle.email_change().created_at(), UnixSeconds::new(-1));
+        // Nhưng cửa sổ tràn checked MIN..MAX vẫn quá dài kể cả trần
+        // i64::MAX (fail-closed, không wrap thành âm/nhỏ).
+        assert_eq!(
+            plan_window(0, i64::MAX, i64::MIN, i64::MAX).err(),
+            Some(AccountCreationError::EmailOtpAssertionWindowTooLong)
+        );
+        // Cực trị két một mình tràn cũng bị bắt đúng biến thể két.
+        let mut req = request();
+        req.policy.max_assertion_window_seconds = i64::MAX;
+        assert_eq!(
+            plan_account_creation(
+                req,
+                otp_assertion(),
+                qa_vault(
+                    account(),
+                    operation(),
+                    device(),
+                    UnixSeconds::new(i64::MIN),
+                    UnixSeconds::new(i64::MAX),
+                ),
+            )
+            .err(),
+            Some(AccountCreationError::VaultGenesisAssertionWindowTooLong)
+        );
+
+        // Genesis ở hai đầu dải thời gian chứa được now.
+        let bundle = plan_window(i64::MIN, 600, i64::MIN, i64::MIN + 600).unwrap();
+        assert_eq!(
+            bundle.device_registry().created_at(),
+            UnixSeconds::new(i64::MIN)
+        );
+        assert_eq!(
+            bundle.device_registry().devices()[0].enrolled_at,
+            UnixSeconds::new(i64::MIN)
+        );
+        assert_eq!(
+            bundle.vault_backup().last_operation().recorded_at,
+            UnixSeconds::new(i64::MIN)
+        );
+        let bundle = plan_window(i64::MAX - 1, 600, i64::MAX - 600, i64::MAX).unwrap();
+        assert_eq!(
+            bundle.account_closure().created_at(),
+            UnixSeconds::new(i64::MAX - 1)
+        );
+        // Vượt trần một giây sát hai đầu dải vẫn quá dài.
+        assert_eq!(
+            plan_window(i64::MIN, 600, i64::MIN, i64::MIN + 601).err(),
+            Some(AccountCreationError::EmailOtpAssertionWindowTooLong)
+        );
+        assert_eq!(
+            plan_window(i64::MAX - 1, 600, i64::MAX - 601, i64::MAX).err(),
+            Some(AccountCreationError::EmailOtpAssertionWindowTooLong)
+        );
+        // now âm thường và now = i64::MAX (không cửa sổ nào chứa
+        // được; lỗi OTP che lỗi két theo thứ tự).
+        let bundle = plan_window(-100, 600, -160, 140).unwrap();
+        assert_eq!(bundle.email_change().created_at(), UnixSeconds::new(-100));
+        assert_eq!(
+            plan_window(i64::MAX, 600, i64::MAX - 600, i64::MAX).err(),
+            Some(AccountCreationError::EmailOtpAssertionOutsideWindow)
+        );
+    }
+
+    #[test]
+    fn qa_uuid_and_backup_policy_extremes() {
+        // UUID nil bị chặn ở kiểu cho cả hai không gian thao tác mới.
+        assert!(AccountCreationOperationId::from_uuid(Uuid::nil()).is_none());
+        assert!(VaultBackupOperationId::from_uuid(Uuid::nil()).is_none());
+
+        // Năm UUID sát u128::MAX, đôi một khác nhau: genesis qua,
+        // fingerprint/hiệu ứng mang đúng từng trục cực trị.
+        let max_id = |offset: u128| Uuid::from_u128(u128::MAX - offset);
+        let req = AccountCreationRequest {
+            operation_id: AccountCreationOperationId::from_uuid(max_id(0)).unwrap(),
+            account_id: AccountId::from_uuid(max_id(1)).unwrap(),
+            email_identity: EmailIdentityId::from_uuid(max_id(2)).unwrap(),
+            device_id: DeviceId::from_uuid(max_id(3)).unwrap(),
+            backup_operation_id: VaultBackupOperationId::from_uuid(max_id(4)).unwrap(),
+            ..request()
+        };
+        let bundle = plan_account_creation(
+            req,
+            qa_otp(
+                AccountId::from_uuid(max_id(1)).unwrap(),
+                AccountCreationOperationId::from_uuid(max_id(0)).unwrap(),
+                EmailIdentityId::from_uuid(max_id(2)).unwrap(),
+                at(-60),
+                at(240),
+            ),
+            qa_vault(
+                AccountId::from_uuid(max_id(1)).unwrap(),
+                AccountCreationOperationId::from_uuid(max_id(0)).unwrap(),
+                DeviceId::from_uuid(max_id(3)).unwrap(),
+                at(-60),
+                at(240),
+            ),
+        )
+        .unwrap();
+        assert_eq!(bundle.fingerprint().operation_id().as_uuid(), max_id(0));
+        assert_eq!(bundle.fingerprint().account_id().as_uuid(), max_id(1));
+        assert_eq!(bundle.fingerprint().email_identity().as_uuid(), max_id(2));
+        assert_eq!(bundle.fingerprint().device_id().as_uuid(), max_id(3));
+        assert_eq!(
+            bundle.fingerprint().backup_operation_id().as_uuid(),
+            max_id(4)
+        );
+        assert_eq!(
+            bundle.effects(),
+            [AccountCreationEffect::RecordAccountGenesisAudit {
+                account_id: AccountId::from_uuid(max_id(1)).unwrap(),
+                device_id: DeviceId::from_uuid(max_id(3)).unwrap(),
+            }]
+        );
+
+        // Chính sách sao lưu cực trị hợp lệ (sàn sát trần u32) qua
+        // được và không đổi fingerprint ý định.
+        let mut req = request();
+        req.backup_policy = VaultBackupPolicy {
+            max_assertion_window_seconds: i64::MAX,
+            min_retained_complete: u32::MAX - 1,
+            max_tracked_snapshots: u32::MAX,
+            restore_pin_ttl_seconds: i64::MAX,
+        };
+        let bundle =
+            plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File))
+                .unwrap();
+        assert_eq!(
+            bundle.fingerprint().classify_retry(&stored_fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+
+        // Từng trục chính sách sao lưu ở cực trị hỏng đều bị từ chối
+        // ở bước dựng bundle, không tràn/panic: gồm sàn u32::MAX
+        // (sàn+1 không biểu diễn được nên không trần theo dõi nào đủ).
+        for policy in [
+            VaultBackupPolicy {
+                max_assertion_window_seconds: i64::MIN,
+                ..backup_policy()
+            },
+            VaultBackupPolicy {
+                max_assertion_window_seconds: -1,
+                ..backup_policy()
+            },
+            VaultBackupPolicy {
+                min_retained_complete: 0,
+                max_tracked_snapshots: u32::MAX,
+                ..backup_policy()
+            },
+            VaultBackupPolicy {
+                min_retained_complete: u32::MAX,
+                max_tracked_snapshots: u32::MAX,
+                ..backup_policy()
+            },
+            VaultBackupPolicy {
+                min_retained_complete: u32::MAX - 1,
+                max_tracked_snapshots: u32::MAX - 1,
+                ..backup_policy()
+            },
+            VaultBackupPolicy {
+                restore_pin_ttl_seconds: i64::MIN,
+                ..backup_policy()
+            },
+            VaultBackupPolicy {
+                restore_pin_ttl_seconds: -1,
+                ..backup_policy()
+            },
+        ] {
+            let mut req = request();
+            req.backup_policy = policy;
+            assert_eq!(
+                plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File))
+                    .err(),
+                Some(AccountCreationError::InvalidBackupPolicy)
+            );
+        }
+    }
+
+    #[test]
+    fn qa_fingerprint_axis_symmetry_swaps_and_all_corrupt_pairs() {
+        let stored = stored_fingerprint();
+        // Exact tự phân loại và hai chiều.
+        assert_eq!(
+            stored.classify_retry(&stored),
+            AccountCreationRetryClassification::ExactRetry
+        );
+        assert_eq!(
+            stored_fingerprint().classify_retry(&stored),
+            AccountCreationRetryClassification::ExactRetry
+        );
+
+        // Đổi từng trục ý định: Conflict cả hai chiều phân loại.
+        let variants = [
+            AccountCreationFingerprint::from_storage(
+                id(1002, AccountCreationOperationId::from_uuid),
+                account(),
+                email(),
+                device(),
+                backup_operation(),
+                RecoverySetup::File,
+            )
+            .unwrap(),
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                other_account(),
+                email(),
+                device(),
+                backup_operation(),
+                RecoverySetup::File,
+            )
+            .unwrap(),
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                account(),
+                other_email(),
+                device(),
+                backup_operation(),
+                RecoverySetup::File,
+            )
+            .unwrap(),
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                account(),
+                email(),
+                other_device(),
+                backup_operation(),
+                RecoverySetup::File,
+            )
+            .unwrap(),
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                account(),
+                email(),
+                device(),
+                id(1003, VaultBackupOperationId::from_uuid),
+                RecoverySetup::File,
+            )
+            .unwrap(),
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                account(),
+                email(),
+                device(),
+                backup_operation(),
+                RecoverySetup::Phrase,
+            )
+            .unwrap(),
+        ];
+        for presented in &variants {
+            assert_eq!(
+                stored.classify_retry(presented),
+                AccountCreationRetryClassification::Conflict
+            );
+            assert_eq!(
+                presented.classify_retry(&stored),
+                AccountCreationRetryClassification::Conflict
+            );
+        }
+
+        // Hoán vị giá trị giữa hai trục (cấu trúc vẫn khả thi, cùng
+        // tập UUID) không giả được exact-retry.
+        let swaps = [
+            // operation <-> account
+            AccountCreationFingerprint::from_storage(
+                id(1, AccountCreationOperationId::from_uuid),
+                id(1000, AccountId::from_uuid),
+                email(),
+                device(),
+                backup_operation(),
+                RecoverySetup::File,
+            )
+            .unwrap(),
+            // email <-> device
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                account(),
+                id(10, EmailIdentityId::from_uuid),
+                id(300, DeviceId::from_uuid),
+                backup_operation(),
+                RecoverySetup::File,
+            )
+            .unwrap(),
+            // device <-> backup_operation
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                account(),
+                email(),
+                id(1001, DeviceId::from_uuid),
+                id(10, VaultBackupOperationId::from_uuid),
+                RecoverySetup::File,
+            )
+            .unwrap(),
+            // operation <-> backup_operation
+            AccountCreationFingerprint::from_storage(
+                id(1001, AccountCreationOperationId::from_uuid),
+                account(),
+                email(),
+                device(),
+                id(1000, VaultBackupOperationId::from_uuid),
+                RecoverySetup::File,
+            )
+            .unwrap(),
+        ];
+        for presented in &swaps {
+            assert_eq!(
+                stored.classify_retry(presented),
+                AccountCreationRetryClassification::Conflict
+            );
+            assert_eq!(
+                presented.classify_retry(&stored),
+                AccountCreationRetryClassification::Conflict
+            );
+        }
+
+        // Mọi cặp UUID va nhau (10 cặp) dựng trực tiếp trong module:
+        // tự trình lại, trình cho hàng đúng, và hàng đúng trình cho
+        // nó đều Conflict — hàng hỏng không bao giờ exact.
+        let uuids = [1000_u128, 1, 300, 10, 1001];
+        for first in 0..uuids.len() {
+            for second in (first + 1)..uuids.len() {
+                let mut values = uuids;
+                values[second] = values[first];
+                let corrupt = || AccountCreationFingerprint {
+                    operation_id: id(values[0], AccountCreationOperationId::from_uuid),
+                    account_id: id(values[1], AccountId::from_uuid),
+                    email_identity: id(values[2], EmailIdentityId::from_uuid),
+                    device_id: id(values[3], DeviceId::from_uuid),
+                    backup_operation_id: id(values[4], VaultBackupOperationId::from_uuid),
+                    recovery_setup: RecoverySetup::File,
+                };
+                assert_eq!(
+                    corrupt().classify_retry(&corrupt()),
+                    AccountCreationRetryClassification::Conflict,
+                    "pair {first}/{second}"
+                );
+                assert_eq!(
+                    corrupt().classify_retry(&stored),
+                    AccountCreationRetryClassification::Conflict,
+                    "pair {first}/{second}"
+                );
+                assert_eq!(
+                    stored.classify_retry(&corrupt()),
+                    AccountCreationRetryClassification::Conflict,
+                    "pair {first}/{second}"
+                );
+            }
+        }
+
+        // Hàng Phrase: exact với Phrase, Conflict với File hai chiều.
+        let phrase = AccountCreationFingerprint::from_storage(
+            operation(),
+            account(),
+            email(),
+            device(),
+            backup_operation(),
+            RecoverySetup::Phrase,
+        )
+        .unwrap();
+        let phrase_bundle = plan_default(RecoverySetup::Phrase);
+        assert_eq!(
+            phrase.classify_retry(phrase_bundle.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+        assert_eq!(
+            phrase.classify_retry(&stored),
+            AccountCreationRetryClassification::Conflict
+        );
+        assert_eq!(
+            stored.classify_retry(&phrase),
+            AccountCreationRetryClassification::Conflict
+        );
+    }
+
+    #[test]
+    fn qa_recovery_setup_and_determinism_only_fingerprint_differs() {
+        // Hai RecoverySetup: bốn aggregate + hiệu ứng giống hệt,
+        // fingerprint chỉ khác trục recovery_setup.
+        let file = plan_default(RecoverySetup::File);
+        let phrase = plan_default(RecoverySetup::Phrase);
+        qa_assert_same_genesis_aggregates(&file, &phrase);
+        assert_eq!(
+            file.fingerprint().operation_id(),
+            phrase.fingerprint().operation_id()
+        );
+        assert_eq!(
+            file.fingerprint().account_id(),
+            phrase.fingerprint().account_id()
+        );
+        assert_eq!(
+            file.fingerprint().email_identity(),
+            phrase.fingerprint().email_identity()
+        );
+        assert_eq!(
+            file.fingerprint().device_id(),
+            phrase.fingerprint().device_id()
+        );
+        assert_eq!(
+            file.fingerprint().backup_operation_id(),
+            phrase.fingerprint().backup_operation_id()
+        );
+        assert_ne!(
+            file.fingerprint().recovery_setup(),
+            phrase.fingerprint().recovery_setup()
+        );
+        assert_eq!(
+            file.fingerprint().classify_retry(phrase.fingerprint()),
+            AccountCreationRetryClassification::Conflict
+        );
+        assert_eq!(
+            phrase.fingerprint().classify_retry(file.fingerprint()),
+            AccountCreationRetryClassification::Conflict
+        );
+
+        // Xác định sâu: cùng ý định/now nhưng cửa sổ khẳng định, trần
+        // và chính sách sao lưu khác (kể cả cực trị hợp lệ) cho
+        // aggregate + fingerprint + hiệu ứng giống hệt.
+        let mut req = request();
+        req.policy.max_assertion_window_seconds = i64::MAX;
+        req.backup_policy = VaultBackupPolicy {
+            max_assertion_window_seconds: i64::MAX,
+            min_retained_complete: u32::MAX - 1,
+            max_tracked_snapshots: u32::MAX,
+            restore_pin_ttl_seconds: i64::MAX,
+        };
+        let shifted_windows = plan_account_creation(
+            req,
+            qa_otp(account(), operation(), email(), at(-1), at(1)),
+            qa_vault(account(), operation(), device(), at(0), at(1)),
+        )
+        .unwrap();
+        qa_assert_same_genesis_aggregates(&file, &shifted_windows);
+        assert_eq!(file.fingerprint(), shifted_windows.fingerprint());
+
+        // now khác: fingerprint vẫn exact (now không phải trục ý
+        // định) nhưng mốc genesis của aggregate đi theo now mới.
+        let mut req = request();
+        req.now = at(120);
+        let later = plan_account_creation(
+            req,
+            qa_otp(account(), operation(), email(), at(90), at(150)),
+            qa_vault(account(), operation(), device(), at(90), at(150)),
+        )
+        .unwrap();
+        assert_eq!(
+            file.fingerprint().classify_retry(later.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+        assert_eq!(later.device_registry().created_at(), at(120));
+        assert_ne!(
+            file.device_registry().created_at(),
+            later.device_registry().created_at()
+        );
+    }
+
+    #[test]
+    fn qa_debug_alternate_and_public_code_no_leak() {
+        let bundle = plan_default(RecoverySetup::Phrase);
+        let rendered = [
+            (
+                format!(
+                    "{:#?}",
+                    AccountCreationPolicy {
+                        max_assertion_window_seconds: i64::MAX
+                    }
+                ),
+                "AccountCreationPolicy(..)",
+            ),
+            (format!("{:#?}", RecoverySetup::File), "RecoverySetup(..)"),
+            (format!("{:#?}", RecoverySetup::Phrase), "RecoverySetup(..)"),
+            (format!("{:#?}", request()), "AccountCreationRequest(..)"),
+            (
+                format!("{:#?}", otp_assertion()),
+                "VerifiedAccountEmailOtpAssertion(..)",
+            ),
+            (
+                format!("{:#?}", vault_assertion(RecoverySetup::Phrase)),
+                "VerifiedVaultGenesisAssertion(..)",
+            ),
+            (
+                format!("{:#?}", bundle.fingerprint()),
+                "AccountCreationFingerprint(..)",
+            ),
+            (
+                format!("{:#?}", AccountCreationRetryClassification::ExactRetry),
+                "AccountCreationRetryClassification(..)",
+            ),
+            (
+                format!("{:#?}", AccountCreationRetryClassification::Conflict),
+                "AccountCreationRetryClassification(..)",
+            ),
+            (
+                format!("{:#?}", bundle.effects()[0]),
+                "AccountCreationEffect(..)",
+            ),
+            (format!("{bundle:#?}"), "AccountCreationBundle(..)"),
+        ];
+        let secrets = [
+            operation().to_string(),
+            account().to_string(),
+            email().to_string(),
+            device().to_string(),
+            backup_operation().to_string(),
+            i64::MAX.to_string(),
+            "File".to_string(),
+            "Phrase".to_string(),
+            "ExactRetry".to_string(),
+            "Conflict".to_string(),
+        ];
+        for (text, expected) in &rendered {
+            assert_eq!(text, expected);
+            for secret in &secrets {
+                assert!(!text.contains(secret.as_str()), "{text}");
+            }
+        }
+        let parts = bundle.into_parts();
+        assert_eq!(format!("{parts:#?}"), "AccountCreationParts(..)");
+
+        // Mọi biến thể lỗi: alternate Debug, Display và public_code
+        // đều generic duy nhất, không tên biến thể nào lộ ra.
+        for error in [
+            AccountCreationError::InvalidPolicy,
+            AccountCreationError::IdentityCollision,
+            AccountCreationError::EmailOtpAssertionMismatch,
+            AccountCreationError::VaultGenesisAssertionMismatch,
+            AccountCreationError::EmailOtpAssertionWindowTooLong,
+            AccountCreationError::EmailOtpAssertionOutsideWindow,
+            AccountCreationError::VaultGenesisAssertionWindowTooLong,
+            AccountCreationError::VaultGenesisAssertionOutsideWindow,
+            AccountCreationError::EmailIdentityUnavailable,
+            AccountCreationError::EmailIdentityAvailabilityUnknown,
+            AccountCreationError::InvalidBackupPolicy,
+            AccountCreationError::GenesisRejected,
+        ] {
+            assert_eq!(format!("{error:#?}"), "AccountCreationError(..)");
+            assert_eq!(error.to_string(), "account creation not available");
+            assert_eq!(error.public_code(), "account.creation_not_available");
+        }
+    }
+
+    #[test]
+    fn qa_after_genesis_chained_normal_paths_same_bundle() {
+        // Chuỗi đường thường trên CÙNG một bundle genesis (không
+        // bundle tươi từng đường): đăng ký thiết bị phụ -> cấu hình
+        // sao lưu -> kết nối cloud + tạo space -> khởi tạo đổi email.
+        // Mọi UUID thao tác sau genesis khác UUID thao tác genesis
+        // (grant §4.4 của đổi email gắn cùng UUID với thao tác đổi
+        // email theo hợp đồng của aggregate đó).
+        let mut parts = plan_default(RecoverySetup::File).into_parts();
+
+        let enroll_operation = id(2000, DeviceOperationId::from_uuid);
+        let outcome = parts
+            .device_registry
+            .enroll_device(
+                enroll_operation,
+                other_device(),
+                &DeviceRegistrySnapshot {
+                    account_id: account(),
+                    account_state: parts.account_closure.account_state(),
+                    restriction: parts.email_change.restriction(),
+                    primary_device_id: parts.device_registry.primary_device_id(),
+                },
+                EnrollmentEvidence::TrustedDeviceApproval(
+                    VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                        account(),
+                        enroll_operation,
+                        device(),
+                        other_device(),
+                        at(100),
+                        at(400),
+                    ),
+                ),
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 600,
+                },
+                at(100),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+
+        let backup_snapshot = VaultBackupSnapshot::new(
+            account(),
+            parts.account_closure.account_state(),
+            Some(device()),
+            parts.device_registry.trust_state(Some(device())),
+            parts.email_change.restriction(),
+        );
+        let settings = BackupSettings {
+            mode: BackupMode::Manual,
+            network: BackupNetworkPolicy::WifiOnly,
+            destination: id(400, BackupDestinationId::from_uuid),
+            destination_kind: BackupDestinationKind::GoogleDrive,
+        };
+        let outcome = parts
+            .vault_backup
+            .configure(
+                id(3000, VaultBackupOperationId::from_uuid),
+                &backup_snapshot,
+                settings,
+                backup_policy(),
+                at(110),
+            )
+            .unwrap();
+        assert!(matches!(outcome, VaultBackupOutcome::Applied { .. }));
+
+        let cloud_operation = id(2300, CloudConnectionOperationId::from_uuid);
+        let cloud = AccountCloudConnection::create(
+            cloud_operation,
+            &CloudConnectionSnapshot::new(
+                account(),
+                parts.account_closure.account_state(),
+                Some(device()),
+                parts.device_registry.trust_state(Some(device())),
+                parts.email_change.restriction(),
+            ),
+            VerifiedCloudConnectAssertion::from_server_verification(
+                account(),
+                device(),
+                id(200, crate::ids::CloudConnectionId::from_uuid),
+                id(201, StorageConnectionId::from_uuid),
+                CloudProvider::GoogleDrive,
+                id(202, ProviderAccountRefId::from_uuid),
+                id(203, OAuthScopeBindingId::from_uuid),
+                cloud_operation,
+                0,
+                at(120),
+                at(420),
+            ),
+            CloudConnectionPolicy {
+                max_assertion_window_secs: 300,
+            },
+            at(120),
+        )
+        .unwrap();
+        let config = SpaceConfig::new(
+            MemberPermissions {
+                can_view: true,
+                can_add: true,
+                can_delete_own_items: true,
+                can_delete_space: false,
+            },
+            AccessMode::Free,
+            None,
+            true,
+            false,
+            UnknownDevicePolicy::Block,
+        )
+        .unwrap();
+        let space_bundle = plan_space_creation(
+            SpaceCreationRequest {
+                operation_id: id(4000, SpaceCreationOperationId::from_uuid),
+                space_id: id(100, SpaceId::from_uuid),
+                owner: account(),
+                device_id: device(),
+                config,
+                delete_mode: DeleteMode::Recovery24h,
+                owned_spaces: 0,
+                max_owned_spaces: 1,
+                audit_policy: SpaceAuditLogPolicy {
+                    max_tracked_entries: 100,
+                },
+                storage_operation_id: id(4001, SpaceCloudMigrationOperationId::from_uuid),
+                config_operation_id: id(4002, SpaceConfigOperationId::from_uuid),
+                now: at(130),
+            },
+            SpaceCreationAuthority {
+                device_registry: &parts.device_registry,
+                account_closure: &parts.account_closure,
+                email_change: &parts.email_change,
+                cloud_connection: &cloud,
+            },
+        )
+        .unwrap();
+        assert_eq!(space_bundle.lifecycle().owner(), account());
+        assert_eq!(space_bundle.audit_log().last_sequence(), 1);
+
+        let email_operation = id(2200, EmailChangeOperationId::from_uuid);
+        let outcome = parts
+            .email_change
+            .initiate_without_old_email_access(
+                email_operation,
+                id(2201, EmailChangeId::from_uuid),
+                other_email(),
+                &EmailChangeSnapshot {
+                    account_id: account(),
+                    account_state: parts.account_closure.account_state(),
+                    current_email: parts.email_change.current_email_identity(),
+                    restriction: parts.email_change.restriction(),
+                },
+                EmailIdentityAvailability::Available,
+                mint_grant(
+                    SensitiveAction::ChangeEmail {
+                        variant: EmailChangeVariant::WithoutOldEmailAccess,
+                        current_email: email(),
+                        new_email: other_email(),
+                    },
+                    2200,
+                    at(140),
+                ),
+                VerifiedEmailOtpAssertion::from_server_verification(
+                    account(),
+                    email_operation,
+                    EmailOtpPurpose::NewEmailForChange,
+                    other_email(),
+                    at(140),
+                    at(440),
+                ),
+                EmailChangePolicy {
+                    safety_wait_secs: 3600,
+                    max_otp_assertion_window_secs: 600,
+                },
+                at(140),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            EmailChangeOutcome::PendingInitiated { .. }
+        ));
+
+        // Trạng thái cuối chuỗi: máy chính genesis không đổi, thiết
+        // bị phụ tin cậy, sao lưu đã bật, email hiện tại chưa đổi
+        // nhưng đang hạn chế chờ, tài khoản vẫn Active, fingerprint
+        // genesis vẫn exact với hàng sổ.
+        assert_eq!(parts.device_registry.primary_device_id(), device());
+        assert_eq!(
+            parts.device_registry.trust_state(Some(device())),
+            DeviceTrustState::TrustedPrimary
+        );
+        assert_eq!(
+            parts.device_registry.trust_state(Some(other_device())),
+            DeviceTrustState::TrustedSecondary
+        );
+        assert_eq!(
+            parts.vault_backup.state(),
+            VaultBackupState::Enabled { since: at(110) }
+        );
+        assert_eq!(parts.vault_backup.settings(), Some(settings));
+        assert_eq!(parts.email_change.current_email_identity(), email());
+        assert_eq!(
+            parts.email_change.restriction(),
+            AccountRestriction::PendingEmailChangeWithoutOldEmail
+        );
+        assert_eq!(parts.account_closure.account_state(), AccountState::Active);
+        assert_eq!(
+            parts.fingerprint.classify_retry(&stored_fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+        assert_eq!(parts.effects.len(), 1);
+    }
+}

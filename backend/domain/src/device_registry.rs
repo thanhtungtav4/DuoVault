@@ -1282,8 +1282,10 @@ pub struct ExpectedDeviceBinding {
 impl AccountDeviceRegistry {
     /// Dựng sổ cho tài khoản mới: thiết bị đầu tiên `Active` và là
     /// máy chính, `generation = 1`, chưa thao tác nào. Chỉ gọi trong
-    /// giao dịch nguyên tử tạo tài khoản + két (FR-01); không tự cấp
-    /// quyền tạo tài khoản và không bootstrap sổ rỗng bằng OTP.
+    /// giao dịch nguyên tử tạo tài khoản + két (FR-01) qua kế hoạch
+    /// genesis [`crate::account_creation::plan_account_creation`];
+    /// không tự cấp quyền tạo tài khoản và không bootstrap sổ rỗng
+    /// bằng OTP.
     #[must_use]
     pub fn create(account_id: AccountId, initial_device_id: DeviceId, now: UnixSeconds) -> Self {
         Self {

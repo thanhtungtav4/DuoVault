@@ -1123,8 +1123,10 @@ pub struct ExpectedEmailChangeBinding {
 impl AccountEmailChange {
     /// Dựng aggregate cho tài khoản mới: `generation = 1`, `Idle`,
     /// chưa thao tác nào. Không tự cấp quyền tạo tài khoản: tầng gọi
-    /// tạo tài khoản + đặt chỗ danh tính email đầu tiên trong chỉ mục
-    /// duy nhất + bản ghi này trong một giao dịch nguyên tử.
+    /// tạo tài khoản qua kế hoạch genesis
+    /// [`crate::account_creation::plan_account_creation`] + đặt chỗ
+    /// danh tính email đầu tiên trong chỉ mục duy nhất + bản ghi này
+    /// trong một giao dịch nguyên tử.
     #[must_use]
     pub const fn create(
         account_id: AccountId,
