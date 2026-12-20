@@ -178,6 +178,16 @@
 //! `DeleteOnDeviceOnly` (không khai `DeleteViaServer` thiếu kết nối).
 //! Các điểm này chưa phải quyết định sản phẩm đã thống nhất.
 //!
+//!
+//! Liên aggregate chuyển cloud FR-12
+//! ([`crate::space_cloud_migration::SpaceCloudStorage`]): khi
+//! `write_freeze` của aggregate chuyển bật, tầng gọi đóng băng bắt
+//! đầu đóng tài khoản cho space đó; `referenced_connections` của
+//! aggregate chuyển (nguồn + đích khi đang chuyển) là tập kết nối
+//! còn tham chiếu mà nghĩa vụ hủy token/vật liệu broker của đóng
+//! tài khoản không được hủy trước khi lần chuyển terminal/dọn
+//! xong. Đóng tài khoản không tự hủy lần chuyển cloud; thứ tự
+//! đóng băng/hủy thuộc điểm chờ Smith ở doc aggregate chuyển.
 //! ```compile_fail
 //! use duovault_domain::account_closure::AccountClosure;
 //! fn needs_clone<T: Clone>() {}

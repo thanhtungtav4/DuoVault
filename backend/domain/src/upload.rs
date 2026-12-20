@@ -193,6 +193,17 @@
 //! module chọn hướng đóng ghi ở trên, không trình bày như đã thống
 //! nhất.
 //!
+//!
+//! Liên aggregate chuyển cloud FR-12
+//! ([`crate::space_cloud_migration::SpaceCloudStorage`]): đích đặt
+//! chỗ/commit upload là `storage_connection_id` của con trỏ đích
+//! hiện tại của aggregate chuyển; khi `write_freeze` bật (lần
+//! chuyển chưa terminal, kể cả chờ dọn) tầng gọi đóng băng đặt
+//! chỗ/commit upload mới, và con trỏ chỉ đổi tại commit đã kiểm
+//! chứng nên upload không bao giờ ghi vào đích dự phòng trước
+//! commit. Upload chưa đóng vẫn chặn bắt đầu chép chuyển chủ như
+//! trên; quota bản sao di chuyển thuộc aggregate chuyển, không sổ
+//! quota upload.
 //! ```compile_fail
 //! use duovault_domain::upload::SpaceItemUpload;
 //! fn needs_clone<T: Clone>() {}

@@ -41,6 +41,17 @@
 //! (`used`, `reserved`, số space, loại dữ liệu, hạn mức) suy từ CSDL/server
 //! theo actor + space + `policy_version`, không bao giờ lấy từ request.
 
+//!
+//! Liên aggregate chuyển cloud FR-12
+//! ([`crate::space_cloud_migration::SpaceCloudStorage`]): bản sao
+//! di chuyển là [`UsageCategory::MigrationCopy`] với
+//! [`QuotaTreatment::Undecided`]; aggregate chuyển đóng bảo thủ
+//! tính đủ `total_bytes` vào hạn mức tại bắt đầu
+//! (`used + reserved + total_bytes <= limit`, arithmetic checked,
+//! không chốt GB/GiB) và không hiệu ứng nào của lần chuyển giải
+//! phóng quota. Chốt mức tính bản sao thuộc Smith; tới lúc đó tầng
+//! gọi không tự suy tính/không tính từ module này.
+
 use crate::invite::JoinEligibility;
 
 /// Số space tối đa người dùng gói miễn phí được sở hữu (§10, đã chốt).

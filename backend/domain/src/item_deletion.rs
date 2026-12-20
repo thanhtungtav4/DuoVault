@@ -156,6 +156,16 @@
 //!   chủ hiện tại xóa/khôi phục được nhưng không báo người đã rời; chủ
 //!   mới thừa hưởng quyền khôi phục của chủ, chi tiết chờ chốt.
 //!
+//!
+//! Liên aggregate chuyển cloud FR-12
+//! ([`crate::space_cloud_migration::SpaceCloudStorage`]): khi
+//! `write_freeze` của aggregate chuyển bật (lần chuyển chưa
+//! terminal, kể cả chờ dọn), tầng gọi đóng băng yêu cầu xóa/khôi
+//! phục tệp mới để kiểm kê nguồn neo tại bắt đầu không đổi giữa
+//! chừng; tệp đang chờ xóa/xác nhận provider vẫn phải đóng trước
+//! khi bắt đầu chuyển (đóng fail-closed chờ Smith ở doc aggregate
+//! chuyển). Dọn bản đích dở/bản nguồn của lần chuyển không đi qua
+//! aggregate xóa tệp và không giải phóng quota theo `item_id`.
 //! ```compile_fail
 //! use duovault_domain::item_deletion::ItemDeletion;
 //! fn needs_clone<T: Clone>() {}

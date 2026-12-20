@@ -185,6 +185,19 @@
 //! - Các ô quyền mà [`crate::permission::authorize`] đóng fail-closed
 //!   chờ Smith được thừa hưởng nguyên trạng, không nới ở module này.
 //!
+//!
+//! Liên aggregate chuyển cloud FR-12
+//! ([`crate::space_cloud_migration::SpaceCloudStorage`]): bắt đầu/
+//! commit chuyển cloud đòi pha `Open` + trạng thái hiệu lực
+//! `Active` hoặc `Locked(Cloud)` nguồn còn phục vụ, khóa bảo mật/
+//! hết hạn/vượt hạn mức/chuyển chủ/xóa chặn; khi `write_freeze`
+//! của aggregate chuyển bật, tầng gọi đóng băng chuyển chủ/xóa
+//! space/đổi cấu hình/thành viên. Commit chuyển chủ của vòng đời
+//! khi aggregate chuyển đang `Idle` phải quan sát qua
+//! `observe_ownership_transfer_commit` trong cùng giao dịch để đổi
+//! chủ + con trỏ đích, không audit/thông báo trùng; epoch/
+//! `policy_version` đổi giữa lần chuyển làm khẳng định lệch hàng
+//! rào bị từ chối, đường thoát hủy + dọn + bắt đầu lại.
 //! ```compile_fail
 //! use duovault_domain::lifecycle::SpaceLifecycle;
 //! fn needs_clone<T: Clone>() {}

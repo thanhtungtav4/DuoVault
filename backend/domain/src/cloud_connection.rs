@@ -248,6 +248,18 @@
 //! trị + chặn trên trần cửa sổ chờ Smith chốt (trần cực lớn là cấu hình
 //! sai mở cửa sổ phát lại).
 //!
+//!
+//! Liên aggregate chuyển cloud FR-12
+//! ([`crate::space_cloud_migration::SpaceCloudStorage`]): cặp đích
+//! bất biến + [`AccountCloudConnection::destination_serving_state`]
+//! của aggregate này là nguồn duy nhất cho sẵn sàng nguồn/đích khi
+//! bắt đầu/commit/quan sát chuyển chủ; nguồn suy giảm kích hoạt
+//! đường tự động (đồng ý dự phòng exact), nguồn/đích mất ủy quyền
+//! giữa lần chuyển đưa lần chuyển vào chờ dọn bản đích dở không đổi
+//! con trỏ, và `referenced_connections` của aggregate chuyển giữ
+//! kết nối nguồn + đích khỏi hủy vật liệu broker khi còn tham
+//! chiếu. Ngắt kết nối đang được tham chiếu phải qua cùng giao dịch
+//! với quan sát mất ủy quyền của lần chuyển, không ngắt mù.
 //! ```compile_fail
 //! use duovault_domain::cloud_connection::AccountCloudConnection;
 //! fn needs_clone<T: Clone>() {}

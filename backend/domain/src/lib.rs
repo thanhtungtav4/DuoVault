@@ -778,6 +778,46 @@
 //!   cục bộ chéo nền tảng, người nhận thông báo, cảnh báo chưa sao
 //!   lưu/thêm nội dung sau ảnh chụp, kiểm bộ nhớ đích, tiếp tục sau
 //!   ngắt).
+//! - **Chuyển cloud của space FR-12**
+//!   ([`space_cloud_migration::SpaceCloudStorage`], biên AC-14/AC-18,
+//!   không tuyên bố AC đạt): phạm vi thu hẹp chuyển hoàn chỉnh cloud
+//!   cá nhân → cloud cá nhân cùng chủ, nguồn còn đọc được; con trỏ
+//!   đích là cặp bất biến của aggregate kết nối cloud hiện hành, sẵn
+//!   sàng suy qua `destination_serving_state` không boolean tự khai,
+//!   con trỏ chỉ đổi tại commit đã kiểm chứng hoặc quan sát commit
+//!   chuyển chủ khi `Idle` (không audit/thông báo trùng vòng đời).
+//!   Tối đa một lần chuyển chưa terminal/space; ghi đóng băng
+//!   (`write_freeze`: upload reserve/commit, xóa/khôi phục tệp, đổi
+//!   cấu hình, thành viên, chuyển chủ, xóa space, đóng tài khoản) trừ
+//!   chính lần chuyển + xem từ nguồn, `referenced_connections` giữ
+//!   nguồn + đích khỏi hủy vật liệu broker khi còn tham chiếu. Bắt
+//!   đầu thủ công chủ + máy chính + xác thực lại cục bộ (không phải
+//!   §4.4, không tiêu hao `SensitiveOperationId`) hoặc tự động đồng ý
+//!   dự phòng exact + nguồn `UsableDegraded`; đích `Usable` thuộc
+//!   chủ, kiểm kê/dung lượng trống/quota bản sao
+//!   (`MigrationCopy` `Undecided`, đóng bảo thủ) qua khẳng định broker
+//!   trường riêng tư gắn exact hàng rào chủ/epoch/`policy_version`;
+//!   tiến trình đơn điệu hai trục không tự hoàn tất, kiểm chứng/dọn
+//!   chỉ kết luận broker đóng, mất ủy quyền giữa chừng chờ dọn bản
+//!   đích dở không đổi con trỏ/không xóa nguồn, chỉ dọn `Confirmed`
+//!   mới terminal hóa/mở băng. Hiệu ứng đóng thứ tự cố định audit đầu
+//!   đúng một lần, phi-hiệu-ứng không xoay epoch/hủy
+//!   lease/lời mời/thiết bị/passkey/gói, không đụng sao lưu két/ngắt
+//!   kết nối/giải phóng quota; ghi bản ghi CAS `generation` + audit +
+//!   outbox + con trỏ hàng space cùng một giao dịch, thử lại exact
+//!   thao tác cuối `AlreadyApplied` sau ảnh chụp + khẳng định tươi,
+//!   tầng gọi khử trùng lặp vĩnh viễn `(space_id, UUID)` A-B-A, bị từ
+//!   chối không tiêu hao định danh nhưng khẳng định cháy, `NoChange`
+//!   không ghi. Aggregate/bản ghi/khẳng định/fingerprint/hiệu ứng
+//!   không `Clone`/`Copy`/`Default`/`Serialize`/cache, dựng lại đối
+//!   chiếu hàng rào kỳ vọng độc lập + chính sách chỉ kiểm nội tại;
+//!   `Debug` che, ra ngoài chỉ `public_code` generic duy nhất
+//!   `space.cloud_migration_not_available`. Điểm chờ Smith đóng
+//!   fail-closed trong doc của [`space_cloud_migration`] (quota bản
+//!   sao, khôi phục một phần, đồng ý dự phòng + ngưỡng suy giảm, xác
+//!   thực lại/máy chính, phạm vi đóng băng + epoch đổi, TTL treo/dọn,
+//!   đích suy giảm/cùng tài khoản provider/free `Unknown`/chi phí,
+//!   thông báo, trần cửa sổ).
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -802,6 +842,7 @@ pub mod permission;
 pub mod quota;
 pub mod sensitive_action;
 pub mod space;
+pub mod space_cloud_migration;
 pub mod space_config;
 pub mod status;
 pub mod upload;

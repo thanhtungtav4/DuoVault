@@ -88,6 +88,16 @@
 //! use duovault_domain::ids::VaultTransferOperationId;
 //! let _id = VaultTransferOperationId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::SpaceCloudMigrationId;
+//! let _id = SpaceCloudMigrationId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::SpaceCloudMigrationOperationId;
+//! let _id = SpaceCloudMigrationOperationId::default();
+//! ```
 
 use std::fmt;
 
@@ -530,6 +540,31 @@ id_types!(
     /// chứng/khẳng định/grant đã trình bị cháy. Không phải bí mật
     /// và tự nó không cấp quyền gì.
     VaultTransferOperationId,
+    /// Một lần chuyển cloud của space sang cloud cá nhân dự phòng
+    /// FR-12 (xem [`crate::space_cloud_migration`]). Định danh bản
+    /// ghi phía server, không phải token cloud, khóa đối tượng,
+    /// đường dẫn provider hay bí mật nào; sinh mới cho mỗi lần
+    /// chuyển, không tái dùng kể cả sau khi lần chuyển terminal/dọn
+    /// xong — tầng gọi khử trùng lặp định danh chuyển vĩnh viễn
+    /// theo space — và tự nó không cấp quyền gì.
+    SpaceCloudMigrationId,
+    /// Khóa idempotency của một thao tác chuyển cloud của space
+    /// FR-12 (bắt đầu/tiến trình/kiểm chứng/hủy/commit/xác nhận
+    /// dọn/quan sát mất ủy quyền/quan sát commit chuyển chủ —
+    /// tiến trình bằng cũ và quan sát mất ủy quyền khi đã chờ dọn
+    /// là `NoChange` không ghi/không tiêu hao định danh, xem
+    /// [`crate::space_cloud_migration`]): thử lại ngay sau thao
+    /// tác cuối với cùng định danh + fingerprint mọi trục nhận lại
+    /// kết cục đã ghi (`AlreadyApplied`), khác fingerprint là xung
+    /// đột; tầng gọi khử trùng lặp định danh vĩnh viễn (A-B-A)
+    /// theo khóa `(space_id, operation UUID)`. Thao tác này
+    /// **không** dùng [`SensitiveOperationId`] và không tiêu hao
+    /// định danh nhạy cảm §4.4 nào (xác thực lại cục bộ của lần
+    /// chuyển đóng fail-closed chờ Smith, không trình bày như
+    /// §4.4). Bị từ chối không tiêu hao định danh nhưng
+    /// khẳng định/bằng chứng đã trình bị cháy. Không phải bí mật
+    /// và tự nó không cấp quyền gì.
+    SpaceCloudMigrationOperationId,
 );
 
 #[cfg(test)]
@@ -596,7 +631,9 @@ mod tests {
             VaultBackupOperationId,
             BackupDestinationId,
             VaultTransferId,
-            VaultTransferOperationId
+            VaultTransferOperationId,
+            SpaceCloudMigrationId,
+            SpaceCloudMigrationOperationId
         );
     }
 
