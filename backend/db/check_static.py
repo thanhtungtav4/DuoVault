@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
-0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012 and
-0013.
+0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013 and
+0014.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -34,14 +34,19 @@ inventories, hashes, markers and fixtures and alters nothing;
 slice 0012 (account email change) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing;
 slice 0013 (space cloud storage) likewise carries its own
+inventories, hashes, markers and fixtures and alters nothing;
+slice 0014 (notification delivery) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing
--- every other ALTER is rejected in all thirteen files.
+-- every other ALTER is rejected in all fourteen files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
-or message cannot fake or trip a check). Dollar-quoted function
-bodies are the exception that proves the lexing: to PostgreSQL a
-body is one string literal ending at the first occurrence of its
+or message cannot fake or trip a check; block comments nest by
+depth exactly as PostgreSQL lexes them, so an object wrapped in
+``/* /* */ ... -- */`` is comment text, never a live object).
+Dollar-quoted function bodies are the exception that proves
+the lexing: to PostgreSQL a body is one string literal ending
+at the first occurrence of its
 tag, even when that tag sits inside what looks like a comment or
 string within the body, so bodies are extracted verbatim to their
 true closing tag before any comment/string stripping, and only
@@ -114,6 +119,7 @@ MIGRATION_0010 = MIGRATIONS_DIR / "0010_space_item_deletion.sql"
 MIGRATION_0011 = MIGRATIONS_DIR / "0011_account_cloud_connection.sql"
 MIGRATION_0012 = MIGRATIONS_DIR / "0012_account_email_change.sql"
 MIGRATION_0013 = MIGRATIONS_DIR / "0013_space_cloud_storage.sql"
+MIGRATION_0014 = MIGRATIONS_DIR / "0014_notification_delivery.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -616,6 +622,12 @@ ALTER_STMT = re.compile(
 # likewise re-froze exactly those 67 hashes -- the 27
 # comment-carrying bodies, their 27 function statements and the
 # 13 migration hashes -- and no other hash in any slice.
+# The slice-0014 nested-block-comment lexing fix (_scan_comment
+# now nests /* */ by depth as PostgreSQL does, shared by
+# strip_sql and _lex_sql) re-froze nothing in slices 0001-0013:
+# no migration in any slice carries a /* at all, and every
+# object hash of 0001-0013 was verified identical before and
+# after the fix, inventories unchanged.
 EXPECTED_HASHES = {'constraint:account_operation_ledger_entries.ck_account_operation_ledger_entries_family': '9c504258778a510a',
  'constraint:account_operation_ledger_entries.ck_account_operation_ledger_entries_fingerprint_length': 'cb7c6d940cf38a64',
  'constraint:account_operation_ledger_entries.ck_account_operation_ledger_entries_fingerprint_nonzero': '7aa1e360ea0f2c88',
@@ -1061,13 +1073,30 @@ def _scan_string(text: str, i: int, escape: bool) -> int:
 
 def _scan_comment(text: str, i: int) -> int:
     """End index (exclusive) of the comment opening at ``i``:
-    -- to the newline (not consumed), /* */ to the first close.
-    Unterminated comments scan to the end of the text."""
+    -- to the newline (not consumed), /* */ nested by depth
+    exactly as PostgreSQL lexes it -- an inner /* raises the
+    depth and only the */ that returns it to zero closes the
+    comment, so ``/* /* */ <object> -- */`` is one comment
+    hiding the object, never a closed comment followed by the
+    object and a line comment. A -- inside a block comment is
+    comment text and ends nothing. Unterminated comments scan
+    to the end of the text."""
     if text.startswith("--", i):
         end = text.find("\n", i)
         return len(text) if end == -1 else end
-    end = text.find("*/", i + 2)
-    return len(text) if end == -1 else end + 2
+    depth, j, n = 1, i + 2, len(text)
+    while j < n:
+        if text.startswith("/*", j):
+            depth += 1
+            j += 2
+        elif text.startswith("*/", j):
+            depth -= 1
+            j += 2
+            if depth == 0:
+                return j
+        else:
+            j += 1
+    return n
 
 
 def strip_sql(sql: str, strip_strings: bool,
@@ -1155,8 +1184,9 @@ def norm(text: str) -> str:
 
 def _lex_sql(text: str):
     """Yield (kind, start, end) tokens with strip_sql's lexing
-    boundaries: ``comment`` (-- to end of line, /* */ to the
-    first close), ``string`` ('...' with '' doubling, plus
+    boundaries: ``comment`` (-- to end of line, /* */ nested
+    by depth as PostgreSQL lexes it, via the shared
+    _scan_comment), ``string`` ('...' with '' doubling, plus
     backslash escapes in E'...' exactly as strip_sql detects
     them), ``quoted_ident`` ("..." with "" doubling),
     ``dollar`` (a dollar-quoted segment to the first repeat of
@@ -9470,6 +9500,1058 @@ def mutation_fixtures_0013(sql: str) -> list[tuple[str, str, bool]]:
 
 
 
+
+EXPECTED_COLUMNS_0014 = {'notification_deliveries': [('delivery_id', 'uuid', True),
+                             ('source_kind', 'text', True),
+                             ('source_operation_id', 'uuid', True),
+                             ('notify_target', 'text', False),
+                             ('variant_kind', 'text', False),
+                             ('subkind', 'text', False),
+                             ('kind_subject_device_id', 'uuid', False),
+                             ('kind_from_device_id', 'uuid', False),
+                             ('kind_to_device_id', 'uuid', False),
+                             ('kind_primary_device_id', 'uuid', False),
+                             ('kind_to_identity_id', 'uuid', False),
+                             ('closure_outcome', 'text', False),
+                             ('recipient_kind', 'text', True),
+                             ('recipient_account_id', 'uuid', True),
+                             ('recipient_device_id', 'uuid', False),
+                             ('recipient_identity_id', 'uuid', False),
+                             ('recipient_closure_id', 'uuid', False),
+                             ('context_kind', 'text', True),
+                             ('context_space_id', 'uuid', False),
+                             ('context_account_id', 'uuid', False),
+                             ('policy_max_attempts', 'bigint', True),
+                             ('policy_initial_backoff_seconds',
+                              'bigint',
+                              True),
+                             ('policy_max_backoff_seconds',
+                              'bigint',
+                              True),
+                             ('policy_jitter_percent', 'bigint', True),
+                             ('policy_claim_ttl_seconds',
+                              'bigint',
+                              True),
+                             ('policy_max_delivery_age_seconds',
+                              'bigint',
+                              True),
+                             ('policy_terminal_retention_seconds',
+                              'bigint',
+                              True),
+                             ('occurred_at', 'timestamptz', True),
+                             ('created_at', 'timestamptz', True),
+                             ('state_kind', 'text', True),
+                             ('attempt_count', 'bigint', True),
+                             ('next_attempt_at', 'timestamptz', False),
+                             ('claim_id', 'uuid', False),
+                             ('claimed_at', 'timestamptz', False),
+                             ('claim_expires_at', 'timestamptz', False),
+                             ('failure_kind', 'text', False),
+                             ('failure_retry_after_seconds',
+                              'bigint',
+                              False),
+                             ('suppression_reason', 'text', False),
+                             ('terminal_at', 'timestamptz', False),
+                             ('terminal_kind', 'text', False),
+                             ('generation', 'bigint', True),
+                             ('last_operation_id', 'uuid', False),
+                             ('last_operation_kind', 'text', False),
+                             ('last_operation_at',
+                              'timestamptz',
+                              False),
+                             ('last_claim_id', 'uuid', False),
+                             ('last_eligibility_class', 'text', False),
+                             ('last_observed_at', 'timestamptz', False),
+                             ('last_attempt', 'bigint', False),
+                             ('last_claim_expires_at',
+                              'timestamptz',
+                              False),
+                             ('last_reclaimed_attempt',
+                              'bigint',
+                              False),
+                             ('last_outcome_kind', 'text', False),
+                             ('last_failure_kind', 'text', False),
+                             ('last_failure_retry_after_seconds',
+                              'bigint',
+                              False),
+                             ('last_jitter_seconds', 'bigint', False),
+                             ('last_applied_backoff_seconds',
+                              'bigint',
+                              False),
+                             ('last_next_attempt_at',
+                              'timestamptz',
+                              False),
+                             ('last_reason', 'text', False),
+                             ('last_attempts_done', 'bigint', False),
+                             ('resulting_generation', 'bigint', False)],
+ 'notification_delivery_undeleted_refs': [('delivery_id', 'uuid', True),
+                                          ('ref_kind', 'text', True),
+                                          ('ref_space_id',
+                                           'uuid',
+                                           False)]}
+EXPECTED_CONSTRAINTS_0014 = {'notification_deliveries': ['pk_notification_deliveries',
+                             'fk_notification_deliveries_recipient_account',
+                             'fk_notification_deliveries_context_space',
+                             'fk_notification_deliveries_context_account',
+                             'ck_notification_deliveries_ids_not_nil',
+                             'ck_notification_deliveries_policy',
+                             'ck_notification_deliveries_closed_sets',
+                             'ck_notification_deliveries_kind_matrix',
+                             'ck_notification_deliveries_state_matrix',
+                             'ck_notification_deliveries_whole_seconds',
+                             'ck_notification_deliveries_instant_order',
+                             'ck_notification_deliveries_operation_matrix',
+                             'ck_notification_deliveries_feasible_generation'],
+ 'notification_delivery_undeleted_refs': ['uq_notification_delivery_undeleted_refs_key',
+                                          'fk_notification_delivery_undeleted_refs_delivery',
+                                          'fk_notification_delivery_undeleted_refs_space',
+                                          'ck_notification_delivery_undeleted_refs_ids',
+                                          'ck_notification_delivery_undeleted_refs_matrix']}
+EXPECTED_HASHES_0014 = {'constraint:notification_deliveries.ck_notification_deliveries_closed_sets': '226b164451837679',
+ 'constraint:notification_deliveries.ck_notification_deliveries_feasible_generation': 'e66f3f2f96484b62',
+ 'constraint:notification_deliveries.ck_notification_deliveries_ids_not_nil': '41aef9103a7fc6bb',
+ 'constraint:notification_deliveries.ck_notification_deliveries_instant_order': 'e9400b2f434775e9',
+ 'constraint:notification_deliveries.ck_notification_deliveries_kind_matrix': '1a0ee1cd6ffec0e9',
+ 'constraint:notification_deliveries.ck_notification_deliveries_operation_matrix': '2292608448a5a936',
+ 'constraint:notification_deliveries.ck_notification_deliveries_policy': '5600b79e72748b89',
+ 'constraint:notification_deliveries.ck_notification_deliveries_state_matrix': 'cabb820d6b565e82',
+ 'constraint:notification_deliveries.ck_notification_deliveries_whole_seconds': 'b5e309ac44dba57f',
+ 'constraint:notification_deliveries.fk_notification_deliveries_context_account': 'f34c10a4a5a97b05',
+ 'constraint:notification_deliveries.fk_notification_deliveries_context_space': 'e1a2a507036f597e',
+ 'constraint:notification_deliveries.fk_notification_deliveries_recipient_account': '27e413cb8124b709',
+ 'constraint:notification_deliveries.pk_notification_deliveries': 'c636cbdc6738ed72',
+ 'constraint:notification_delivery_undeleted_refs.ck_notification_delivery_undeleted_refs_ids': 'ffafa32a6f5ac06c',
+ 'constraint:notification_delivery_undeleted_refs.ck_notification_delivery_undeleted_refs_matrix': 'be625556442b5da0',
+ 'constraint:notification_delivery_undeleted_refs.fk_notification_delivery_undeleted_refs_delivery': '728612bf25512c49',
+ 'constraint:notification_delivery_undeleted_refs.fk_notification_delivery_undeleted_refs_space': 'de726708e7a96e82',
+ 'constraint:notification_delivery_undeleted_refs.uq_notification_delivery_undeleted_refs_key': 'a17e8227f9811556',
+ 'function-body:guard_notification_deliveries': 'b009a03927060477',
+ 'function-body:guard_notification_delivery_undeleted_refs': '2f7843c3eb4f8c41',
+ 'function-body:validate_notification_delivery': '0b4aaeaaa9122a41',
+ 'function:guard_notification_deliveries': '363110a8b3f19b12',
+ 'function:guard_notification_delivery_undeleted_refs': '13f024547a6f1b18',
+ 'function:validate_notification_delivery': '5a53cb745a90a122',
+ 'index:ix_notification_deliveries_claim_expiry': '3d1aca33ed06b7c7',
+ 'index:ix_notification_deliveries_due': 'ef69d7e6f9acc091',
+ 'index:ix_notification_deliveries_terminal_purge': '6f5dc8d4f3075cfc',
+ 'index:uq_notification_deliveries_dedupe': '0ac4a790b4613909',
+ 'migration:normalized': '0a06d7c11b373ccf',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:notification_deliveries': 'bf722a84b7d125fb',
+ 'table:notification_delivery_undeleted_refs': '403f481b3f6ada17',
+ 'trigger:trg_notification_deliveries_guard': '15ea8fe3300e2131',
+ 'trigger:trg_notification_deliveries_valid': '648866f4d04c12a6',
+ 'trigger:trg_notification_delivery_undeleted_refs_guard': '509c3d1d82da5536',
+ 'trigger:trg_notification_delivery_undeleted_refs_valid': '9490cf772f6a959b'}
+EXPECTED_TABLES_0014 = set(EXPECTED_COLUMNS_0014)
+EXPECTED_INDEXES_0014 = {'ix_notification_deliveries_claim_expiry',
+ 'ix_notification_deliveries_due',
+ 'ix_notification_deliveries_terminal_purge',
+ 'uq_notification_deliveries_dedupe'}
+EXPECTED_FUNCTIONS_0014 = ['guard_notification_deliveries',
+ 'guard_notification_delivery_undeleted_refs',
+ 'validate_notification_delivery']
+EXPECTED_TRIGGERS_0014 = {'trg_notification_deliveries_guard': (False,
+                                       'BEFORE INSERT OR UPDATE OR '
+                                       'DELETE',
+                                       'notification_deliveries',
+                                       False,
+                                       'guard_notification_deliveries'),
+ 'trg_notification_deliveries_valid': (True,
+                                       'AFTER INSERT OR UPDATE',
+                                       'notification_deliveries',
+                                       True,
+                                       'validate_notification_delivery'),
+ 'trg_notification_delivery_undeleted_refs_guard': (False,
+                                                    'BEFORE INSERT OR '
+                                                    'UPDATE OR DELETE',
+                                                    'notification_delivery_undeleted_refs',
+                                                    False,
+                                                    'guard_notification_delivery_undeleted_refs'),
+ 'trg_notification_delivery_undeleted_refs_valid': (True,
+                                                    'AFTER INSERT',
+                                                    'notification_delivery_undeleted_refs',
+                                                    True,
+                                                    'validate_notification_delivery')}
+EXPECTED_KINDS_0014 = ['begin',
+ 'table',
+ 'table',
+ 'index',
+ 'index',
+ 'index',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'trigger',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0014 = {
+    'guard_notification_deliveries': 1,
+    'guard_notification_delivery_undeleted_refs': 1,
+    'validate_notification_delivery': 1,
+}
+
+# Slice 0014 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and evidence axes the delivery row
+# must never carry. The base list already covers secret,
+# plaintext, token, email, filename and password as standalone
+# words; the closed recipient and reason literals carrying
+# those words are stripped with the string literals, and the
+# prefixed and suffixed variants are asserted separately in
+# validate_0014. The channel and priority axes are derived and
+# never stored, so both words are absent from the code; the
+# eligibility word rides only the fingerprint axis the domain
+# records.
+FORBIDDEN_WORDS_0014 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "path", "wipe", "evidence",
+    "verification", "channel", "priority", "otp",
+]
+MARKERS_0014 = [('ND-B1 genesis pending', "NEW.state_kind <> 'pending'", 1),
+ ('ND-B1 genesis generation 1', 'NEW.generation <> 1', 1),
+ ('ND-B1 genesis attempt 0', 'NEW.attempt_count <> 0', 1),
+ ('ND-B1 genesis next at occurred null-safe',
+  'NEW.next_attempt_at IS DISTINCT FROM NEW.occurred_at',
+  1),
+ ('ND-B1 genesis no last operation',
+  'NEW.last_operation_id IS NOT NULL',
+  1),
+ ('ND-B2 CAS exactly +1', 'NEW.generation <> OLD.generation + 1', 1),
+ ('ND-B2 operation identifier fresh against recorded',
+  'NEW.last_operation_id IS NOT DISTINCT FROM OLD.last_operation_id',
+  1),
+ ('ND-B2 operation identifier distinct from source null-safe',
+  'NEW.last_operation_id IS NOT DISTINCT FROM '
+  'NEW.source_operation_id',
+  1),
+ ('ND-B2 operation identifier distinct from current claim '
+  'null-safe',
+  'NEW.last_operation_id IS NOT DISTINCT FROM OLD.claim_id',
+  1),
+ ('ND-B2 operation identifier distinct from recorded claim '
+  'null-safe',
+  'NEW.last_operation_id IS NOT DISTINCT FROM OLD.last_claim_id',
+  1),
+ ('ND-B2 record fingerprint carries no claim expiry',
+  'num_nonnulls(last_eligibility_class, last_observed_at, '
+  'last_claim_expires_at, last_reclaimed_attempt, last_reason, '
+  'last_attempts_done) = 0',
+  1),
+ ('ND-B2 operation instant never backwards',
+  'NEW.last_operation_at < COALESCE(OLD.last_operation_at, '
+  'OLD.created_at)',
+  1),
+ ('ND-B2 claim eligibility exact derived',
+  'NEW.last_eligibility_class IS DISTINCT FROM (CASE WHEN',
+  1),
+ ('ND-B2 claim observed not before previous event',
+  'NEW.last_observed_at < COALESCE(OLD.last_operation_at, '
+  'OLD.created_at)',
+  1),
+ ('ND-B2 claim due pending or retry',
+  "OLD.state_kind IN ('pending', 'retry_scheduled') AND NEW.state_kind "
+  "= 'claimed'",
+  1),
+ ('ND-B2 reclaim expired claim only',
+  'NEW.last_operation_at > OLD.claim_expires_at',
+  2),
+ ('ND-B2 reclaim final attempt dead-letters',
+  'OLD.attempt_count = OLD.policy_max_attempts AND NEW.state_kind = '
+  "'dead_letter'",
+  2),
+ ('ND-B2 record current claim only',
+  'NEW.last_claim_id IS DISTINCT FROM OLD.claim_id',
+  1),
+ ('ND-B2 record attempt exact null-safe',
+  'NEW.last_attempt IS DISTINCT FROM OLD.attempt_count',
+  1),
+ ('ND-B2 suppress non-terminal only',
+  "OLD.state_kind NOT IN ( 'pending', 'retry_scheduled', 'claimed' )",
+  1),
+ ('ND-B2 suppress unreachable never direct null-safe',
+  "NEW.last_reason IS NOT DISTINCT FROM 'recipient_unreachable'",
+  1),
+ ('ND-B2 suppress reason pinned not null',
+  'NEW.last_reason IS NULL',
+  1),
+ ('ND-B2 observe expiry past age',
+  "OLD.state_kind IN ('pending', 'retry_scheduled') AND NEW.state_kind "
+  "= 'expired'",
+  1),
+ ('ND-B2 purge terminal only',
+  "OLD.state_kind NOT IN ( 'delivered', 'dead_letter', 'suppressed', "
+  "'expired' )",
+  1),
+ ('ND-B2 purge summary kind retained null-safe',
+  'NEW.terminal_kind IS DISTINCT FROM OLD.state_kind',
+  1),
+ ('ND-B2 purge terminal instant retained',
+  'NEW.terminal_at IS DISTINCT FROM OLD.terminal_at',
+  1),
+ ('ND-B2 DELETE banned both guards', "TG_OP = 'DELETE'", 2),
+ ('ND-B2 child immutable', "TG_OP = 'DELETE' OR TG_OP = 'UPDATE'", 1),
+ ('ND-B2 child genesis parent pending null-safe',
+  "parent_state IS DISTINCT FROM 'pending'", 1),
+ ('ND-B2 child genesis parent generation 1 null-safe',
+  'parent_generation IS DISTINCT FROM 1',
+  1),
+ ('ND-B2 child parent share lock',
+  'FROM app.notification_deliveries WHERE delivery_id = '
+  'NEW.delivery_id FOR SHARE',
+  1),
+ ('ND-B5 validator child count',
+  'SELECT COUNT(*) INTO child_count FROM '
+  'app.notification_delivery_undeleted_refs',
+  1),
+ ('ND-B5 validator outcome exact',
+  "COALESCE(parent_outcome = 'some_objects_undeleted', false)",
+  1),
+ ('ND-B2 primary key delivery', 'PRIMARY KEY (delivery_id)', 1),
+ ('ND-B2 child key nulls not distinct',
+  'UNIQUE NULLS NOT DISTINCT (delivery_id, ref_kind, ref_space_id)',
+  1),
+ ('ND-B2 dedupe key nulls not distinct', ') NULLS NOT DISTINCT;', 1),
+ ('ND-B2 due worker predicate',
+  "WHERE state_kind IN ('pending', 'retry_scheduled')",
+  1),
+ ('ND-B2 claim expiry worker predicate',
+  "WHERE state_kind = 'claimed'",
+  1),
+ ('ND-B2 terminal purge worker predicate',
+  "WHERE state_kind IN ( 'delivered', 'dead_letter', 'suppressed', "
+  "'expired' )",
+  1),
+ ('ND-B2 resulting generation exact',
+  'resulting_generation = generation',
+  1),
+ ('ND-B2 core axes all-or-none',
+  'num_nonnulls(last_operation_id, last_operation_kind, '
+  'last_operation_at, resulting_generation) IN (0, 4)',
+  1),
+ ('ND-B2 generation ceiling 19', 'generation BETWEEN 1 AND 19', 1),
+ ('ND-B2 pending next equals occurred',
+  'next_attempt_at = occurred_at',
+  1),
+ ('ND-B2 claim expiry ttl exact',
+  'EXTRACT(EPOCH FROM claim_expires_at) - EXTRACT(EPOCH FROM '
+  'claimed_at) = policy_claim_ttl_seconds',
+  1),
+ ('ND-B2 backoff ceiling least',
+  'last_applied_backoff_seconds = LEAST(policy_max_backoff_seconds,',
+  1),
+ ('ND-B2 chosen schedule ceiling end of 9999', '253402300799', 1),
+ ('ND-B2 closure outcome closed set',
+  "'all_obligations_completed', 'some_objects_undeleted'",
+  1),
+ ('ND-B2 recipient closed set',
+  "'push_device', 'email_identity', 'former_owner_email', "
+  "'retained_closure_contact'",
+  1),
+ ('ND-B2 state closed set',
+  "'pending', 'claimed', 'retry_scheduled', 'delivered', "
+  "'dead_letter', 'suppressed', 'expired', 'deleted'",
+  1),
+ ('ND-B2 kind state operation feasible matrices demand true',
+  'CHECK ((', 4),
+ ('ND-B2 matrices and guard shapes demand true total',
+  'IS TRUE', 6),
+ ('ND-B2 claim observe guard shapes demand true',
+  'NOT ((', 2),
+ ('ND-B2 claim identifier distinct from current claim null-safe',
+  'NEW.last_claim_id IS NOT DISTINCT FROM OLD.claim_id', 1),
+ ('ND-B2 operation instant pinned not null',
+  'NEW.last_operation_at IS NULL', 1),
+ ('ND-B2 claim observed instant pinned not null',
+  'NEW.last_observed_at IS NULL', 1),
+ ('ND-B2 claim identifier pinned not null both branches',
+  'NEW.last_claim_id IS NULL', 2),
+ ('ND-B2 purge old terminal instant pinned not null',
+  'OLD.terminal_at IS NULL', 1),
+ ('ND-B2 child parent created instant pinned not null',
+  'parent_created_at IS NULL', 1)]
+BOUND_MARKERS_0014 = [('attempts ceiling 8', 'policy_max_attempts BETWEEN 1 AND 8', 1),
+ ('initial backoff ceiling 60',
+  'policy_initial_backoff_seconds BETWEEN 1 AND 60',
+  1),
+ ('max backoff ceiling 21600',
+  'policy_max_backoff_seconds BETWEEN policy_initial_backoff_seconds '
+  'AND 21600',
+  1),
+ ('jitter ceiling 20', 'policy_jitter_percent BETWEEN 0 AND 20', 1),
+ ('claim ttl ceiling 60',
+  'policy_claim_ttl_seconds BETWEEN 1 AND 60',
+  1),
+ ('delivery age ceiling 259200',
+  'policy_max_delivery_age_seconds BETWEEN 1 AND 259200',
+  1),
+ ('retention ceiling 7776000',
+  'policy_terminal_retention_seconds BETWEEN 1 AND 7776000',
+  1),
+ ('clock future bound 60s',
+  "clock_timestamp\\(\\) \\+ interval '60 seconds'",
+  3),
+ ('clock backdating bound 300s',
+  "clock_timestamp\\(\\) - interval '300 seconds'",
+  3),
+ ('nil uuid literal', '00000000-0000-0000-0000-000000000000', 18),
+ ('nulls not distinct twice', 'NULLS NOT DISTINCT', 2),
+ ('whole second floors', 'FLOOR\\(EXTRACT\\(EPOCH FROM', 10)]
+
+
+def validate_0014(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0014."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0014 no ALTER in slice 0014 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0014 ")
+    check("after slice 0001" in lower,
+          "0014 header states the slice dependency")
+    _check_guard_markers(
+        check, sql, "0014",
+        ("ND-B1", "ND-B2", "ND-B3", "ND-B4", "ND-B5",
+         "ND-B6"))
+
+    check(kinds == EXPECTED_KINDS_0014,
+          f"0014 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0014, "0014 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0014, EXPECTED_COLUMNS_0014,
+        EXPECTED_CONSTRAINTS_0014, "0014 ",
+        f"0014 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "channel", "priority",
+                   "base_generation"):
+        check(absent not in scan,
+              f"0014 has no {absent} column or axis")
+    check(set(re.findall(r"\b\w*eligibility\w*\b", scan))
+          == {"last_eligibility_class"},
+          "0014 eligibility rides only the fingerprint axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0014,
+          "0014 dedupe plus three worker indexes exact "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0014,
+        "0014 ", "0014 no SET other than search_path pins")
+    _check_guard_errors(check, flat, code, "0014", 12)
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0014,
+                    "0014 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
+          "0014 deferred: the two bundle-validator constraint "
+          "triggers only")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0014,
+        EXPECTED_RETURN_COUNTS_0014, len(EXPECTED_TRIGGERS_0014),
+        "0014 ", "0014 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0014, BOUND_MARKERS_0014,
+                   "0014 ")
+    guard_body = strip_sql(function_bodies.get(
+        "guard_notification_deliveries", ""), strip_strings=False)
+    child_body = strip_sql(function_bodies.get(
+        "guard_notification_delivery_undeleted_refs", ""),
+        strip_strings=False)
+    validator_body = strip_sql(function_bodies.get(
+        "validate_notification_delivery", ""),
+        strip_strings=False)
+    check("FROM app." not in guard_body
+          and child_body.count("FROM app.notification_deliveries")
+              == 1
+          and "FOR SHARE" in child_body
+          and "app.notification_deliveries" in validator_body
+          and "app.notification_delivery_undeleted_refs"
+              in validator_body
+          and "operation_ledger" not in flat,
+          "0014 ND-B3 delivery guard reads no other table, "
+          "child guard only its parent under share lock, "
+          "validator both tables and no operation ledger")
+
+    _check_references_and_instants(check, scan, "0014 ",
+                                   expected_references=5)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0014, "0014 ")
+    for fragment in ("secret", "plaintext", "token", "email",
+                     "filename", "push", "public",
+                     "attestation", "assertion", "digest",
+                     "password", "pii", "wipe", "evidence",
+                     "grant", "verification", "name", "otp",
+                     "channel", "priority"):
+        check(re.search(rf"\b\w*{fragment}\w*\b", scan) is None,
+              f"0014 absent in code: identifier carrying "
+              f"{fragment!r}")
+    path_tokens = [
+        token for token in re.findall(r"[a-z][a-z0-9_]*", scan)
+        if "path" in token]
+    check(all(token == "search_path" for token in path_tokens),
+          "0014 path only inside search_path pins "
+          f"(found {sorted(set(path_tokens))})")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0014, EXPECTED_INDEXES_0014,
+        EXPECTED_TRIGGERS_0014, EXPECTED_TABLES_0014,
+        EXPECTED_FUNCTIONS_0014,
+        "0014 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0014 identifiers fit the 63-byte PostgreSQL limit",
+        "0014 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0014, "0014 ",
+                   "0014 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0014(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0014."""
+    once = _fixture_once(sql, "0014 ")
+    nth = _fixture_nth(sql, "0014 ")
+
+    def add_column(column: str) -> str:
+        return once(
+            "    delivery_id uuid NOT NULL,",
+            f"    delivery_id uuid NOT NULL,\n"
+            f"    {column} text,")
+
+    def nested_comment_wrap(start_anchor: str,
+                            end_anchor: str) -> str:
+        """Wrap one object in ``/* /* */ <object> -- */``:
+        PostgreSQL nests block comments, so the first */ only
+        closes the inner comment, the object stays inside the
+        outer comment (the -- ends nothing there) and the
+        trailing */ closes it -- the object never exists. A
+        checker that ends a block comment at the first */
+        instead sees the live object plus a line comment and
+        accepts, which is exactly the weakening rejected
+        here. ``end_anchor`` is the first occurrence at or
+        after ``start_anchor`` and is wrapped inclusive."""
+        assert start_anchor in sql, (
+            f"0014 fixture anchor missing: {start_anchor[:60]}")
+        start = sql.index(start_anchor)
+        end = sql.index(end_anchor, start) + len(end_anchor)
+        return (sql[:start] + "/* /* */\n" + sql[start:end]
+                + "\n-- */" + sql[end:])
+
+    fixtures = [
+        # Genesis: every axis wrong.
+        ("0014 genesis claimed allowed rejected",
+         once("IF NEW.state_kind <> 'pending'",
+              "IF NEW.state_kind <> 'claimed'"), True),
+        ("0014 genesis generation 2 allowed rejected",
+         once("OR NEW.generation <> 1",
+              "OR NEW.generation <> 2"), True),
+        ("0014 genesis attempt spent allowed rejected",
+         once("OR NEW.attempt_count <> 0",
+              "OR NEW.attempt_count <> 1"), True),
+        ("0014 genesis next null leak rejected",
+         once("OR NEW.next_attempt_at IS DISTINCT FROM\n"
+              "                NEW.occurred_at",
+              "OR NEW.next_attempt_at <> NEW.occurred_at"), True),
+        ("0014 genesis with last operation allowed rejected",
+         once("OR NEW.last_operation_id IS NOT NULL",
+              "OR NEW.last_operation_id IS NULL"), True),
+        ("0014 genesis backdating window widened rejected",
+         nth("interval '300 seconds'",
+             "interval '3000 seconds'", 1), True),
+        ("0014 genesis future window widened rejected",
+         nth("interval '60 seconds'",
+             "interval '600 seconds'", 1), True),
+        # Kind matrix: one family at a time.
+        ("0014 lifecycle former owner recipient widened rejected",
+         once("AND recipient_kind = 'former_owner_email')))",
+              "AND recipient_kind = 'push_device')))"), True),
+        ("0014 item progress subkind allowed rejected",
+         once("AND subkind IN ('deletion_requested', 'restored',",
+              "AND subkind IN ('deletion_requested', 'restored', "
+              "'provider_deletion_started',"), True),
+        ("0014 upload other subkind allowed rejected",
+         once("AND subkind = 'item_added'",
+              "AND subkind = 'item_removed'"), True),
+        ("0014 new address initiated allowed rejected",
+         once("subkind IN ('pending_change_cancelled', "
+              "'change_completed')",
+              "subkind IN ('pending_change_initiated', "
+              "'pending_change_cancelled', 'change_completed')"),
+         True),
+        ("0014 counterparts same account allowed rejected",
+         once("AND context_account_id <>\n"
+              "                recipient_account_id",
+              "AND context_account_id =\n"
+              "                recipient_account_id"), True),
+        ("0014 counterparts destination identity allowed rejected",
+         once("FROM kind_to_identity_id)))",
+              "FROM kind_subject_device_id)))"), True),
+        ("0014 device rate warning subject push allowed rejected",
+         once("OR recipient_device_id =\n"
+              "                kind_primary_device_id",
+              "OR recipient_device_id =\n"
+              "                kind_subject_device_id"), True),
+        ("0014 device primary pair equal allowed rejected",
+         nth("kind_from_device_id <> kind_to_device_id",
+             "kind_from_device_id = kind_to_device_id", 1), True),
+        ("0014 cloud owner security subkind allowed rejected",
+         once("AND subkind =\n"
+              "                'disconnected_by_owner'",
+              "AND subkind =\n"
+              "                'connection_lost'"), True),
+        ("0014 backup security other subkind allowed rejected",
+         once("AND subkind = 'backup_disabled')))",
+              "AND subkind = 'backup_failed')))"), True),
+        ("0014 transfer pair equal allowed rejected",
+         nth("kind_from_device_id <> kind_to_device_id",
+             "kind_from_device_id = kind_to_device_id", 2), True),
+        ("0014 migration account context allowed rejected",
+         nth("AND context_kind = 'space'",
+             "AND context_kind = 'account'", 4), True),
+        ("0014 closure push recipient allowed rejected",
+         once("AND recipient_kind = 'retained_closure_contact')",
+              "AND recipient_kind = 'push_device')"), True),
+        ("0014 recipient axes half null allowed rejected",
+         once("AND recipient_device_id IS NOT NULL",
+              "AND recipient_device_id IS NULL"), True),
+        ("0014 context both axes allowed rejected",
+         once("AND context_account_id IS NULL)",
+              "AND context_account_id IS NOT NULL)"), True),
+        # Policy ceilings.
+        ("0014 attempts ceiling widened rejected",
+         once("policy_max_attempts BETWEEN 1 AND 8",
+              "policy_max_attempts BETWEEN 1 AND 9"), True),
+        ("0014 initial backoff ceiling widened rejected",
+         once("policy_initial_backoff_seconds BETWEEN 1 AND 60",
+              "policy_initial_backoff_seconds BETWEEN 1 AND 61"),
+         True),
+        ("0014 max backoff below initial allowed rejected",
+         once("BETWEEN policy_initial_backoff_seconds AND 21600",
+              "BETWEEN 1 AND 21600"), True),
+        ("0014 max backoff ceiling widened rejected",
+         once("AND 21600", "AND 21601"), True),
+        ("0014 jitter ceiling widened rejected",
+         once("policy_jitter_percent BETWEEN 0 AND 20",
+              "policy_jitter_percent BETWEEN 0 AND 21"), True),
+        ("0014 claim ttl ceiling widened rejected",
+         once("policy_claim_ttl_seconds BETWEEN 1 AND 60",
+              "policy_claim_ttl_seconds BETWEEN 1 AND 61"), True),
+        ("0014 delivery age ceiling widened rejected",
+         once("policy_max_delivery_age_seconds BETWEEN 1 "
+              "AND 259200",
+              "policy_max_delivery_age_seconds BETWEEN 1 "
+              "AND 259201"), True),
+        ("0014 retention ceiling widened rejected",
+         once("AND 7776000", "AND 7776001"), True),
+        # State and operation matrices.
+        ("0014 pending attempt spent allowed rejected",
+         once("AND attempt_count = 0",
+              "AND attempt_count = 1"), True),
+        ("0014 dead letter unreachable allowed rejected",
+         once("AND (failure_kind = 'permanent_provider'",
+              "AND (failure_kind = 'recipient_unreachable' "
+              "OR failure_kind = 'permanent_provider'"), True),
+        ("0014 suppressed unreachable attempt zero allowed "
+         "rejected",
+         once("AND attempt_count >= 1)\n"
+              "                    OR ((suppression_reason",
+              "AND attempt_count >= 0)\n"
+              "                    OR ((suppression_reason"), True),
+        ("0014 expired final attempt allowed rejected",
+         nth("AND attempt_count < policy_max_attempts",
+             "AND attempt_count <= policy_max_attempts", 1), True),
+        ("0014 deleted summary kind dropped rejected",
+         once("AND terminal_kind IS NOT NULL",
+              "AND terminal_kind IS NULL"), True),
+        ("0014 retry after on other failure allowed rejected",
+         once("AND failure_retry_after_seconds IS NULL)",
+              "AND failure_retry_after_seconds IS NOT NULL)"),
+         True),
+        ("0014 core axes half null allowed rejected",
+         once("resulting_generation) IN (0, 4)",
+              "resulting_generation) IN (0, 1, 4)"), True),
+        ("0014 resulting generation apart rejected",
+         once("resulting_generation = generation",
+              "resulting_generation <> generation"), True),
+        ("0014 unknown failure literal allowed rejected",
+         once("'recipient_unreachable', 'unknown_outcome',",
+              "'recipient_unreachable', 'unknown_outcome', "
+              "'unknown',"), True),
+        ("0014 generation ceiling widened rejected",
+         once("generation BETWEEN 1 AND 19",
+              "generation BETWEEN 1 AND 20"), True),
+        ("0014 feasible claim floor lowered rejected",
+         once("AND generation - 1 BETWEEN attempt_count\n"
+              "                            AND 2 * attempt_count - 2)",
+              "AND generation - 1 BETWEEN attempt_count - 1\n"
+              "                            AND 2 * attempt_count - 2)"),
+         True),
+        ("0014 feasible deleted ceiling widened rejected",
+         once("AND 2 * attempt_count + 2)))))",
+              "AND 2 * attempt_count + 3)))))"), True),
+        # CAS and the five transitions.
+        ("0014 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0014 operation identifier reuse allowed rejected",
+         once("IS NOT DISTINCT FROM OLD.last_operation_id",
+              "IS DISTINCT FROM OLD.last_operation_id"), True),
+        ("0014 operation identifier reusing current claim "
+         "allowed rejected",
+         once("OR NEW.last_operation_id\n"
+              "                IS NOT DISTINCT FROM OLD.claim_id",
+              "OR NEW.last_operation_id\n"
+              "                IS DISTINCT FROM OLD.claim_id"),
+         True),
+        ("0014 operation identifier reusing recorded claim "
+         "allowed rejected",
+         once("OR NEW.last_operation_id\n"
+              "                IS NOT DISTINCT FROM "
+              "OLD.last_claim_id",
+              "OR NEW.last_operation_id\n"
+              "                IS DISTINCT FROM OLD.last_claim_id"),
+         True),
+        ("0014 genesis axis rewrite allowed rejected",
+         once("OR NEW.policy_max_attempts IS DISTINCT FROM\n"
+              "                OLD.policy_max_attempts",
+              "OR NEW.policy_max_attempts =\n"
+              "                OLD.policy_max_attempts"), True),
+        ("0014 operation instant moving backwards allowed "
+         "rejected",
+         once("OR NEW.last_operation_at\n"
+              "                < COALESCE(OLD.last_operation_at, "
+              "OLD.created_at)",
+              "OR NEW.last_operation_at\n"
+              "                < COALESCE(OLD.last_operation_at, "
+              "OLD.created_at) - interval '1 second'"), True),
+        ("0014 update future window widened rejected",
+         nth("interval '60 seconds'",
+             "interval '600 seconds'", 2), True),
+        ("0014 claim before due allowed rejected",
+         once("AND OLD.next_attempt_at\n"
+              "                            <= NEW.last_operation_at",
+              "AND OLD.next_attempt_at\n"
+              "                            < NEW.last_operation_at"),
+         True),
+        ("0014 claim eligibility apart from derived rejected",
+         once("IF NEW.last_eligibility_class\n"
+              "                    IS DISTINCT FROM (CASE WHEN",
+              "IF NEW.last_eligibility_class\n"
+              "                    IS NOT DISTINCT FROM (CASE WHEN"),
+         True),
+        ("0014 claim observed after operation allowed rejected",
+         once("OR NEW.last_observed_at > NEW.last_operation_at",
+              "OR NEW.last_observed_at < NEW.last_operation_at"),
+         True),
+        ("0014 reclaim live claim allowed rejected",
+         nth("AND NEW.last_operation_at\n"
+             "                            > OLD.claim_expires_at",
+             "AND NEW.last_operation_at\n"
+             "                            >= OLD.claim_expires_at", 1),
+         True),
+        ("0014 reclaim wrong attempt recorded rejected",
+         once("AND NEW.last_reclaimed_attempt\n"
+              "                                    = OLD.attempt_count",
+              "AND NEW.last_reclaimed_attempt\n"
+              "                                    = OLD.attempt_count + 1"),
+         True),
+        ("0014 record from pending allowed rejected",
+         once("IF OLD.state_kind <> 'claimed'",
+              "IF OLD.state_kind <> 'pending'"), True),
+        ("0014 record wrong claim allowed rejected",
+         once("OR NEW.last_claim_id IS DISTINCT FROM OLD.claim_id",
+              "OR NEW.last_claim_id IS NOT DISTINCT FROM "
+              "OLD.claim_id"), True),
+        ("0014 record attempt apart rejected",
+         once("OR NEW.last_attempt IS DISTINCT FROM\n"
+              "                    OLD.attempt_count",
+              "OR NEW.last_attempt = OLD.attempt_count"), True),
+        ("0014 record fingerprint claim expiry allowed rejected",
+         once("AND num_nonnulls(last_eligibility_class, "
+              "last_observed_at,\n"
+              "                    last_claim_expires_at, "
+              "last_reclaimed_attempt,\n"
+              "                    last_reason, last_attempts_done) "
+              "= 0",
+              "AND num_nonnulls(last_eligibility_class, "
+              "last_observed_at,\n"
+              "                    last_reclaimed_attempt, "
+              "last_reason, last_attempts_done)\n"
+              "                    = 0"), True),
+        ("0014 backoff doubling weakened rejected",
+         once("WHEN 7 THEN 64 ELSE 128 END",
+              "WHEN 7 THEN 32 ELSE 128 END"), True),
+        ("0014 jitter bound widened rejected",
+         once("* policy_jitter_percent / 100)",
+              "* policy_jitter_percent / 10)"), True),
+        ("0014 retry schedule floor dropped rejected",
+         once("last_failure_retry_after_seconds,\n"
+              "                                                0),",
+              "last_failure_retry_after_seconds,\n"
+              "                                                1),"),
+         True),
+        ("0014 chosen schedule ceiling widened rejected",
+         once("> 253402300799", "> 253402300800"), True),
+        ("0014 suppress terminal allowed rejected",
+         once("OLD.state_kind NOT IN (\n"
+              "                    'pending', 'retry_scheduled', "
+              "'claimed'\n                )",
+              "OLD.state_kind NOT IN (\n"
+              "                    'pending', 'retry_scheduled', "
+              "'claimed', 'delivered'\n                )"), True),
+        ("0014 suppress unreachable direct allowed rejected",
+         once("OR NEW.last_reason\n"
+              "                    IS NOT DISTINCT FROM "
+              "'recipient_unreachable'",
+              "OR NEW.last_reason <> 'recipient_unreachable'"),
+         True),
+        ("0014 observe before age allowed rejected",
+         once("AND NEW.state_kind = 'expired'\n"
+              "                        AND EXTRACT(EPOCH FROM "
+              "NEW.last_operation_at)\n"
+              "                            > EXTRACT(EPOCH FROM "
+              "NEW.occurred_at)",
+              "AND NEW.state_kind = 'expired'\n"
+              "                        AND EXTRACT(EPOCH FROM "
+              "NEW.last_operation_at)\n"
+              "                            >= EXTRACT(EPOCH FROM "
+              "NEW.occurred_at)"), True),
+        ("0014 purge before retention allowed rejected",
+         once("OR EXTRACT(EPOCH FROM OLD.terminal_at)\n"
+              "                    + OLD.policy_terminal_retention_seconds\n"
+              "                    > EXTRACT(EPOCH FROM "
+              "NEW.last_operation_at)",
+              "OR EXTRACT(EPOCH FROM OLD.terminal_at)\n"
+              "                    + OLD.policy_terminal_retention_seconds\n"
+              "                    < EXTRACT(EPOCH FROM "
+              "NEW.last_operation_at)"), True),
+        ("0014 purge summary rewritten rejected",
+         once("OR NEW.terminal_kind IS DISTINCT FROM\n"
+              "                    OLD.state_kind",
+              "OR NEW.terminal_kind = OLD.state_kind"), True),
+        ("0014 purge failure dropped rejected",
+         once("OR NEW.failure_kind IS DISTINCT FROM "
+              "OLD.failure_kind",
+              "OR NEW.failure_kind IS NOT DISTINCT FROM "
+              "OLD.failure_kind"), True),
+        # Undeleted child rows and the validator.
+        ("0014 child insert after genesis allowed rejected",
+         once("OR parent_state IS DISTINCT FROM 'pending'",
+              "OR parent_state IS DISTINCT FROM 'claimed'"), True),
+        ("0014 child insert later generation allowed rejected",
+         once("OR parent_generation IS DISTINCT FROM 1",
+              "OR parent_generation IS DISTINCT FROM 2"), True),
+        ("0014 child insert completed closure allowed rejected",
+         once("'some_objects_undeleted'\n"
+              "            OR parent_created_at",
+              "'all_obligations_completed'\n"
+              "            OR parent_created_at"), True),
+        ("0014 child parent read without share lock rejected",
+         once("        FOR SHARE;", ";"), True),
+        ("0014 child backup with space allowed rejected",
+         once("OR (ref_kind = 'backup' AND ref_space_id IS NULL)",
+              "OR (ref_kind = 'backup' "
+              "AND ref_space_id IS NOT NULL)"), True),
+        ("0014 child duplicate backup allowed rejected",
+         nth("NULLS NOT DISTINCT", "NULLS DISTINCT", 1), True),
+        ("0014 validator empty undeleted allowed rejected",
+         once("IF (child_count > 0)",
+              "IF (child_count >= 0)"), True),
+        ("0014 validator surplus undeleted allowed rejected",
+         once("COALESCE(parent_outcome = "
+              "'some_objects_undeleted',",
+              "COALESCE(parent_outcome = "
+              "'all_obligations_completed',"), True),
+        ("0014 validator made immediate rejected",
+         nth("    DEFERRABLE INITIALLY DEFERRED\n"
+             "    FOR EACH ROW\n"
+             "    EXECUTE FUNCTION "
+             "app.validate_notification_delivery();",
+             "    FOR EACH ROW\n"
+             "    EXECUTE FUNCTION "
+             "app.validate_notification_delivery();", 1), True),
+        # NULL leak: removing the exactly-true demand from a
+        # matrix or guard shape, or reverting a nullable guard
+        # comparison to a plain equality or inequality, lets a
+        # null axis pass a CHECK or an IF branch.
+        ("0014 kind matrix true demand removed null leak rejected",
+         nth(") IS TRUE", ")", 1), True),
+        ("0014 state matrix true demand removed null leak rejected",
+         nth(") IS TRUE", ")", 2), True),
+        ("0014 operation matrix true demand removed null leak "
+         "rejected",
+         nth(") IS TRUE", ")", 3), True),
+        ("0014 feasible matrix true demand removed null leak "
+         "rejected",
+         nth(") IS TRUE", ")", 4), True),
+        ("0014 claim guard true demand removed null leak rejected",
+         nth(") IS TRUE", ")", 5), True),
+        ("0014 observe guard true demand removed null leak "
+         "rejected",
+         nth(") IS TRUE", ")", 6), True),
+        ("0014 operation identifier source equality null leak "
+         "rejected",
+         once("OR NEW.last_operation_id\n"
+              "                IS NOT DISTINCT FROM "
+              "NEW.source_operation_id",
+              "OR NEW.last_operation_id = "
+              "NEW.source_operation_id"), True),
+        ("0014 operation instant null pin dropped rejected",
+         once("OR NEW.last_operation_at IS NULL\n            ", ""),
+         True),
+        ("0014 claim identifier current claim equality null leak "
+         "rejected",
+         once("OR NEW.last_claim_id\n"
+              "                    IS NOT DISTINCT FROM OLD.claim_id",
+              "OR NEW.last_claim_id = OLD.claim_id"), True),
+        ("0014 claim identifier null pin dropped rejected",
+         nth("OR NEW.last_claim_id IS NULL\n                ", "",
+             1), True),
+        ("0014 claim observed null pin dropped rejected",
+         once("OR NEW.last_observed_at IS NULL\n                ",
+              ""), True),
+        ("0014 record attempt inequality null leak rejected",
+         once("OR NEW.last_attempt IS DISTINCT FROM\n"
+              "                    OLD.attempt_count",
+              "OR NEW.last_attempt <> OLD.attempt_count"), True),
+        ("0014 record claim identifier null pin dropped rejected",
+         nth("OR NEW.last_claim_id IS NULL\n                ", "",
+             2), True),
+        ("0014 suppress reason equality null leak rejected",
+         once("OR NEW.last_reason IS NULL\n"
+              "                OR NEW.last_reason\n"
+              "                    IS NOT DISTINCT FROM "
+              "'recipient_unreachable'",
+              "OR NEW.last_reason = 'recipient_unreachable'"),
+         True),
+        ("0014 purge summary kind inequality null leak rejected",
+         once("OR NEW.terminal_kind IS DISTINCT FROM\n"
+              "                    OLD.state_kind",
+              "OR NEW.terminal_kind <> OLD.state_kind"), True),
+        ("0014 purge old terminal null pin dropped rejected",
+         once("OR OLD.terminal_at IS NULL\n                ", ""),
+         True),
+        ("0014 child parent state inequality null leak rejected",
+         once("OR parent_state IS DISTINCT FROM 'pending'",
+              "OR parent_state <> 'pending'"), True),
+        ("0014 child parent generation inequality null leak "
+         "rejected",
+         once("OR parent_generation IS DISTINCT FROM 1",
+              "OR parent_generation <> 1"), True),
+        ("0014 child parent created null pin dropped rejected",
+         once("OR parent_created_at IS NULL\n            ", ""),
+         True),
+        # Dedupe and worker indexes.
+        ("0014 dedupe duplicate through nulls allowed rejected",
+         nth("NULLS NOT DISTINCT", "NULLS DISTINCT", 2), True),
+        ("0014 dedupe context in key rejected",
+         once("        recipient_closure_id\n"
+              "    ) NULLS NOT DISTINCT;",
+              "        recipient_closure_id, context_space_id\n"
+              "    ) NULLS NOT DISTINCT;"), True),
+        ("0014 due index predicate dropped rejected",
+         once("    WHERE state_kind IN ('pending', "
+              "'retry_scheduled');",
+              "    WHERE state_kind IN ('pending');"), True),
+        ("0014 claim expiry predicate dropped rejected",
+         once("    WHERE state_kind = 'claimed';",
+              "    WHERE state_kind = 'pending';"), True),
+        ("0014 terminal purge predicate widened rejected",
+         once("        'delivered', 'dead_letter', 'suppressed', "
+              "'expired'\n    );",
+              "        'delivered', 'dead_letter', 'suppressed', "
+              "'expired', 'deleted'\n    );"), True),
+        # DELETE, forbidden columns and lexing.
+        ("0014 delivery DELETE allowed rejected",
+         nth("    IF TG_OP = 'DELETE' THEN\n"
+             "        PERFORM app.guard_fail();",
+             "    IF TG_OP = 'DELETE' THEN\n"
+             "        RETURN OLD;", 1), True),
+        ("0014 child DELETE allowed rejected",
+         once("    IF TG_OP = 'DELETE' OR TG_OP = 'UPDATE' THEN\n"
+              "        PERFORM app.guard_fail();",
+              "    IF TG_OP = 'DELETE' OR TG_OP = 'UPDATE' THEN\n"
+              "        RETURN OLD;"), True),
+        ("0014 access token column rejected",
+         add_column("access_token"), True),
+        ("0014 address column rejected",
+         add_column("email_address"), True),
+        ("0014 push token column rejected",
+         add_column("push_token"), True),
+        ("0014 channel column rejected",
+         add_column("channel"), True),
+        ("0014 priority column rejected",
+         add_column("priority"), True),
+        ("0014 digest column rejected",
+         add_column("digest"), True),
+        ("0014 otp column rejected",
+         add_column("otp_code"), True),
+        ("0014 ALTER adding a spaces foreign key rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.spaces ADD CONSTRAINT "
+              "fk_spaces_delivery FOREIGN KEY "
+              "(space_id) REFERENCES "
+              "app.notification_deliveries (context_space_id);"
+              "\n\nCOMMIT;"), True),
+        ("0014 quoted mixed-case identifier rejected",
+         once("    delivery_id uuid NOT NULL,",
+              '    "Delivery_Id" uuid NOT NULL,'), True),
+        ("0014 non-breaking space separator rejected",
+         once("NEW.state_kind <> 'pending'",
+              "NEW.state_kind\u00a0<>\u00a0'pending'"), True),
+        ("0014 vertical tab separator rejected",
+         once("NEW.state_kind <> 'pending'",
+              "NEW.state_kind\v<>\v'pending'"), True),
+        ("0014 Kelvin sign identifier lookalike rejected",
+         once("    delivery_id uuid NOT NULL,",
+              "    delivery_id uuid NOT NULL,\n"
+              "    \u212aey text,"), True),
+        ("0014 dedupe index hidden in nested block comment "
+         "rejected",
+         nested_comment_wrap(
+             "CREATE UNIQUE INDEX "
+             "uq_notification_deliveries_dedupe",
+             ") NULLS NOT DISTINCT;"), True),
+        ("0014 guard trigger hidden in nested block comment "
+         "rejected",
+         nested_comment_wrap(
+             "CREATE TRIGGER trg_notification_deliveries_guard",
+             "EXECUTE FUNCTION "
+             "app.guard_notification_deliveries();"), True),
+        ("0014 kind matrix constraint hidden in nested block "
+         "comment rejected",
+         nested_comment_wrap(
+             "    CONSTRAINT "
+             "ck_notification_deliveries_kind_matrix CHECK ((",
+             "    ) IS TRUE),"), True),
+        ("0014 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email assertion evidence "
+              "'push_token_missing'\n"
+              "\nCOMMIT;"), False),
+        ("0014 reformat-only accepted",
+         once("CREATE TABLE app.notification_deliveries (\n"
+              "    delivery_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"notification_deliveries" (\n'
+              '        "delivery_id"   uuid   NOT NULL,'),
+         False),
+    ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0014 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0014 ")
+    _assert_fixtures_mutated(sql, fixtures, "0014 ")
+    return fixtures
+
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -9497,6 +10579,8 @@ def main() -> int:
          validate_0012, mutation_fixtures_0012),
         ("0013_space_cloud_storage", MIGRATION_0013,
          validate_0013, mutation_fixtures_0013),
+        ("0014_notification_delivery", MIGRATION_0014,
+         validate_0014, mutation_fixtures_0014),
     ]
     total_checks = 0
     total_fixtures = 0
