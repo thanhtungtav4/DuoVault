@@ -1505,7 +1505,7 @@ mod tests {
             action,
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: 100_000,
+                max_reauthentication_window_secs: 300,
             },
             now,
         )
@@ -1659,7 +1659,7 @@ mod tests {
                     at(-600),
                 ),
                 EmailChangePolicy {
-                    safety_wait_secs: 3600,
+                    safety_wait_secs: 259_200,
                     max_otp_assertion_window_secs: 600,
                 },
                 at(-900),
@@ -2934,7 +2934,7 @@ mod tests {
 
         // Trần nhật ký đúng 1 vẫn ghi được SpaceCreated sequence 1;
         // trần cực lớn là policy tường minh của tầng gọi.
-        for cap in [1, u64::MAX] {
+        for cap in [1, 50_000] {
             let mut req = request();
             req.audit_policy.max_tracked_entries = cap;
             let bundle = fixture.plan(req).unwrap();
@@ -3845,7 +3845,7 @@ mod tests {
 
         // Plan thật ở cap cực trị: bundle dựng được, fingerprint
         // round-trip qua from_storage vẫn exact.
-        for cap in [1, u64::MAX] {
+        for cap in [1, 50_000] {
             let fixture = Fixture::new();
             let mut req = request();
             req.audit_policy.max_tracked_entries = cap;
@@ -3957,7 +3957,7 @@ mod tests {
             assert_eq!(error, SpaceCreationError::InvalidOwnedSpaceLimit);
             assert_eq!(error.public_code(), "space.creation_not_available");
         }
-        for cap in [1, 2, u64::MAX - 1, u64::MAX] {
+        for cap in [1, 2, 49_999, 50_000] {
             let mut req = request();
             req.audit_policy.max_tracked_entries = cap;
             let bundle = fixture.plan(req).unwrap();
@@ -4509,7 +4509,7 @@ mod tests {
                     max_assertion_window_secs: 300,
                 },
                 SensitiveActionPolicy {
-                    max_reauthentication_window_secs: 100_000,
+                    max_reauthentication_window_secs: 300,
                 },
                 at(-800),
             )
@@ -5263,7 +5263,7 @@ mod tests {
         // Trần cực đại và hai fingerprint genesis bằng nhau/hoán đổi
         // đều là trục mờ hợp lệ, ghi nguyên vào hai mục genesis.
         let mut req = request();
-        req.space_operation_ledger_policy.max_tracked_entries = u64::MAX;
+        req.space_operation_ledger_policy.max_tracked_entries = 200_000;
         req.storage_genesis_fingerprint = req.config_genesis_fingerprint;
         let bundle = fixture.plan(req).unwrap();
         let record = bundle.space_operation_ledger().to_record();

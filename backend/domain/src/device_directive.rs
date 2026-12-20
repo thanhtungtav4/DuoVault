@@ -492,13 +492,11 @@ macro_rules! copy_getters {
 /// mục đã chốt ở [`crate::cto_policy::DEVICE_DIRECTIVE_MAX_ENTRIES`]
 /// (CTO-LEDGER-01, constructor [`DeviceDirectivePolicy::cto_with`]);
 /// retention terminal và trần cửa sổ khẳng định chưa chốt nên tầng
-/// gọi truyền; không `Default`; mọi trường dương mới hợp lệ, kiểm ở
-/// genesis, mọi lần ghi và dựng lại. Domain cố ý không tự đặt chặn
-/// trên/dưới trong `validate` (doc module): trần cực lớn là cấu hình
-/// sai (sổ phình không chặn), trần nhỏ là brick ghi cache mới khi
-/// đầy (giao dịch nguồn phải hủy cùng lúc, wipe vẫn ghi được),
-/// retention/cửa sổ cực lớn giữ metadata lâu/mở cửa sổ phát lại
-/// khẳng định — tầng cấu hình chịu trách nhiệm theo hằng CTO.
+/// gọi truyền; không `Default`; mọi trường dương mới hợp lệ và
+/// trần mục không vượt hằng CTO trong `validate`, kiểm ở genesis,
+/// mọi lần ghi và dựng lại. Trần nhỏ là brick ghi cache mới khi
+/// đầy (giao dịch nguồn phải hủy cùng lúc, wipe vẫn ghi được);
+/// retention/cửa sổ chưa chốt là residual tầng cấu hình.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DeviceDirectivePolicy {
     pub max_tracked_entries: u64,
@@ -509,6 +507,7 @@ pub struct DeviceDirectivePolicy {
 impl DeviceDirectivePolicy {
     pub(crate) fn validate(self) -> Result<(), DeviceDirectiveLedgerError> {
         if self.max_tracked_entries == 0
+            || self.max_tracked_entries > crate::cto_policy::DEVICE_DIRECTIVE_MAX_ENTRIES
             || self.terminal_retention_seconds <= 0
             || self.max_assertion_window_seconds <= 0
         {
@@ -2364,11 +2363,12 @@ mod tests {
                 Some(DeviceDirectiveLedgerError::InvalidPolicy)
             );
         }
-        // Cực trị hợp lệ không bị chặn trên tự chế.
+        // Entries đúng trần CTO; retention/assertion cực trị chưa
+        // chốt trần CTO nên vẫn hợp lệ.
         let extreme = DeviceDirectiveLedger::create_genesis(
             account(),
             DeviceDirectivePolicy {
-                max_tracked_entries: u64::MAX,
+                max_tracked_entries: 50_000,
                 terminal_retention_seconds: i64::MAX,
                 max_assertion_window_seconds: i64::MAX,
             },
@@ -2376,6 +2376,78 @@ mod tests {
         )
         .unwrap();
         assert_eq!(extreme.generation(), 1);
+    }
+
+    #[test]
+    fn cto_policy_bound_entries_cap_plus_minus_one_extreme() {
+        for (cap, ok) in [
+            (49_999_u64, true),
+            (50_000, true),
+            (50_001, false),
+            (u64::MAX, false),
+        ] {
+            let result = DeviceDirectiveLedger::create_genesis(
+                account(),
+                DeviceDirectivePolicy {
+                    max_tracked_entries: cap,
+                    ..policy()
+                },
+                at(0),
+            );
+            assert_eq!(result.is_ok(), ok, "cap={cap}");
+            if !ok {
+                assert_eq!(
+                    result.map(|_| ()),
+                    Err(DeviceDirectiveLedgerError::InvalidPolicy)
+                );
+            }
+        }
+    }
+
+    /// QA độc lập: record sửa policy vượt trần CTO bị rehydrate
+    /// từ chối `InvalidPolicy` kể cả khi binding kỳ vọng cũng bị
+    /// sửa khớp; đúng trần dựng lại được.
+    #[test]
+    fn qa_rehydrate_record_policy_above_cto_cap_rejected_even_if_binding_matches() {
+        let ledger = empty_ledger();
+        for cap in [50_001_u64, u64::MAX] {
+            let bad = DeviceDirectivePolicy {
+                max_tracked_entries: cap,
+                ..policy()
+            };
+            let mut record = ledger.to_record();
+            record.policy = bad;
+            assert_eq!(
+                DeviceDirectiveLedger::rehydrate(
+                    record,
+                    ExpectedDeviceDirectiveLedgerBinding {
+                        account_id: account(),
+                        policy: bad,
+                        generation: ledger.generation(),
+                    },
+                )
+                .map(|_| ()),
+                Err(DeviceDirectiveLedgerError::InvalidPolicy),
+                "cap={cap}"
+            );
+        }
+        let at_cap = DeviceDirectivePolicy {
+            max_tracked_entries: 50_000,
+            ..policy()
+        };
+        let mut record = ledger.to_record();
+        record.policy = at_cap;
+        assert!(
+            DeviceDirectiveLedger::rehydrate(
+                record,
+                ExpectedDeviceDirectiveLedgerBinding {
+                    account_id: account(),
+                    policy: at_cap,
+                    generation: ledger.generation(),
+                },
+            )
+            .is_ok()
+        );
     }
 
     #[test]

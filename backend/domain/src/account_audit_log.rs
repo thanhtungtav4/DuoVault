@@ -139,10 +139,8 @@
 //! [`crate::cto_policy::SECURITY_AUDIT_MAX_ENTRIES`] /
 //! [`crate::cto_policy::SECURITY_AUDIT_RETENTION_SECS`]
 //! (CTO-LEDGER-01/CTO-LOG-01, constructor
-//! [`AccountAuditLogPolicy::cto`]), không `Default`. Trần/retention
-//! cực lớn là cấu hình sai phía tầng gọi (sổ phình, metadata nhật ký
-//! giữ lâu); hằng CTO không tự thực thi trần — domain cố ý không tự
-//! đặt chặn trên trong `validate`, tầng cấu hình chặn theo hằng CTO.
+//! [`AccountAuditLogPolicy::cto`]), không `Default`. `validate`
+//! thực thi cả hai trần CTO ở genesis/dựng lại/mọi mutation.
 //! Đổi chính sách là ghi lại bản ghi + binding kỳ vọng mới cùng giao
 //! dịch ở tầng gọi; domain không tự nới trần/kéo dài retention và
 //! không tự xóa trong append/xem. **Hợp đồng cấu hình:** tầng gọi
@@ -565,10 +563,7 @@ macro_rules! copy_getters {
 /// (CTO-LEDGER-01/CTO-LOG-01, constructor
 /// [`AccountAuditLogPolicy::cto`]); không `Default`; cả hai dương
 /// mới hợp lệ (trần ít nhất 1 để genesis vừa), genesis/dựng lại/mọi
-/// mutation kiểm tính dương. Trần/retention cực lớn là cấu hình sai
-/// phía tầng gọi (sổ phình không chặn, metadata nhật ký giữ lâu),
-/// domain cố ý không tự đặt chặn trên trong `validate` — tầng cấu
-/// hình chặn theo hằng CTO. Không kéo dài
+/// mutation kiểm tính dương và không vượt hằng CTO. Không kéo dài
 /// `retention_seconds` trên sổ đang mang fingerprint purge làm
 /// thao tác cuối (brick rehydrate) — di trú chính sách theo giai
 /// đoạn như hợp đồng cấu hình ở doc module.
@@ -583,7 +578,11 @@ impl AccountAuditLogPolicy {
     /// và kiểm cấu trúc chính sách audit trong kế hoạch tạo tài
     /// khoản (một định nghĩa duy nhất, không chép trục kiểm).
     pub(crate) fn validate(self) -> Result<(), AccountAuditLogError> {
-        if self.max_tracked_entries == 0 || self.retention_seconds <= 0 {
+        if self.max_tracked_entries == 0
+            || self.max_tracked_entries > crate::cto_policy::SECURITY_AUDIT_MAX_ENTRIES
+            || self.retention_seconds <= 0
+            || self.retention_seconds > crate::cto_policy::SECURITY_AUDIT_RETENTION_SECS
+        {
             return Err(AccountAuditLogError::InvalidPolicy);
         }
         Ok(())
@@ -2401,6 +2400,69 @@ mod tests {
     }
 
     #[test]
+    fn cto_policy_bounds_entries_and_retention_plus_minus_one_extremes() {
+        for (cap, retention, ok) in [
+            (49_999_u64, 31_536_000_i64, true),
+            (50_000, 31_536_000, true),
+            (50_001, 31_536_000, false),
+            (u64::MAX, 31_536_000, false),
+            (50_000, 31_535_999, true),
+            (50_000, 31_536_001, false),
+            (50_000, i64::MAX, false),
+        ] {
+            let result = AccountAuditLog::create(account(), policy(cap, retention), at(0));
+            assert_eq!(result.is_ok(), ok, "cap={cap} retention={retention}");
+            if !ok {
+                assert_eq!(result.map(|_| ()), Err(AccountAuditLogError::InvalidPolicy));
+            }
+        }
+    }
+
+    /// QA độc lập: record sửa policy vượt trần CTO (entries hoặc
+    /// retention) bị rehydrate từ chối `InvalidPolicy` kể cả khi
+    /// binding kỳ vọng cũng bị sửa khớp; đúng cả hai trần qua.
+    #[test]
+    fn qa_rehydrate_record_policy_above_cto_cap_rejected_even_if_binding_matches() {
+        let log = genesis_log_with(default_policy());
+        for bad in [
+            policy(50_001, 31_536_000),
+            policy(u64::MAX, 31_536_000),
+            policy(50_000, 31_536_001),
+            policy(50_000, i64::MAX),
+        ] {
+            let mut record = log.to_record();
+            record.policy = bad;
+            assert_eq!(
+                AccountAuditLog::rehydrate(
+                    record,
+                    ExpectedAccountAuditLogBinding {
+                        account_id: account(),
+                        policy: bad,
+                    },
+                    at(0),
+                )
+                .map(|_| ()),
+                Err(AccountAuditLogError::InvalidPolicy),
+                "policy={bad:?}"
+            );
+        }
+        let at_caps = policy(50_000, 31_536_000);
+        let mut record = log.to_record();
+        record.policy = at_caps;
+        assert!(
+            AccountAuditLog::rehydrate(
+                record,
+                ExpectedAccountAuditLogBinding {
+                    account_id: account(),
+                    policy: at_caps,
+                },
+                at(0),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn genesis_must_be_first_and_only_at_sequence_one() {
         let mut log = empty_log_with(default_policy());
         // Append đầu tiên khác AccountCreated bị từ chối, không mutate.
@@ -2995,7 +3057,7 @@ mod tests {
             action,
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: 100_000,
+                max_reauthentication_window_secs: 300,
             },
             now,
         )
@@ -4923,7 +4985,7 @@ mod tests {
                 Some(AccountAuditLogError::InvalidPolicy)
             );
         }
-        assert!(AccountAuditLog::create(account(), policy(u64::MAX, i64::MAX), at(0)).is_ok());
+        assert!(AccountAuditLog::create(account(), policy(50_000, 31_536_000), at(0)).is_ok());
         // Mốc i64::MIN: genesis + append cùng mốc, purge +1 giây.
         let min = UnixSeconds::new(i64::MIN);
         let mut log = AccountAuditLog::create(account(), policy(100, 1), min).unwrap();
@@ -4959,10 +5021,10 @@ mod tests {
                 .len(),
             1
         );
-        // Retention i64::MAX: mốc 0 hết hạn đúng tại i64::MAX,
-        // mốc 1 cộng tràn nên giữ lại kể cả tại i64::MAX.
-        let zero = UnixSeconds::new(0);
-        let mut log = AccountAuditLog::create(account(), policy(100, i64::MAX), zero).unwrap();
+        // Retention đúng trần CTO: mốc MAX-retention hết hạn đúng
+        // tại i64::MAX; mốc +1 cộng tràn nên giữ lại kể cả tại MAX.
+        let zero = UnixSeconds::new(i64::MAX - 31_536_000);
+        let mut log = AccountAuditLog::create(account(), policy(100, 31_536_000), zero).unwrap();
         log.append(qa_assertion_at(genesis_axes(), zero), zero)
             .unwrap();
         assert_eq!(
@@ -4974,8 +5036,8 @@ mod tests {
             log.purge_expired(purge_id(3000), max).unwrap(),
             AccountAuditOutcome::Applied { .. }
         ));
-        let one = UnixSeconds::new(1);
-        let mut log = AccountAuditLog::create(account(), policy(100, i64::MAX), one).unwrap();
+        let one = UnixSeconds::new(i64::MAX - 31_536_000 + 1);
+        let mut log = AccountAuditLog::create(account(), policy(100, 31_536_000), one).unwrap();
         log.append(qa_assertion_at(genesis_axes(), one), one)
             .unwrap();
         assert_eq!(

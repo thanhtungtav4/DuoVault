@@ -19,9 +19,11 @@
 //! (CTO-BS2-01, constructor [`LeasePolicy::cto_with`]); thời lượng
 //! phiên tối đa và dung sai lệch đồng hồ (phần còn lại của O8) chưa
 //! chốt, không hằng số/`Default` cho chúng — tầng gọi truyền
-//! `max_session_secs` tường minh trong [`LeasePolicy`]. Hằng CTO
-//! không tự thực thi trần: domain chỉ kiểm nhất quán nội tại của
-//! chính sách, tầng cấu hình chặn cấu hình vượt số CTO. Hằng số duy
+//! `max_session_secs` tường minh trong [`LeasePolicy`].
+//! [`LeasePolicy::new`] thực thi trần TTL CTO
+//! ([`crate::cto_policy::LEASE_TTL_SECS`], lỗi
+//! `TtlExceedsCtoCap`) cộng nhất quán nội tại; renew vẫn phải nhỏ
+//! hơn TTL. Hằng số duy
 //! nhất trong module này là ân hạn 30 giây sau mất kết nối của FR-09
 //! ([`CONTINUATION_GRACE_SECS`]), đã chốt trong spec.
 //!
@@ -189,8 +191,8 @@ impl PolicyVersion {
 /// [`crate::cto_policy::LEASE_RENEW_BEFORE_EXPIRY_SECS`]
 /// (CTO-BS2-01, constructor [`LeasePolicy::cto_with`]); thời lượng
 /// phiên tối đa chưa chốt nên tầng gọi truyền tường minh. **Không có
-/// mặc định** (`Default`): mọi lease đều nhận chính sách từ tầng gọi,
-/// và tầng cấu hình chịu trách nhiệm chặn trên (cap) các giá trị này.
+/// mặc định** (`Default`): mọi lease đều nhận chính sách từ tầng gọi;
+/// [`LeasePolicy::new`] chặn TTL vượt trần CTO.
 ///
 /// ```compile_fail
 /// use duovault_domain::lease::LeasePolicy;
@@ -210,6 +212,10 @@ pub enum LeasePolicyError {
     /// Thời lượng lease phải dương.
     #[error("lease ttl must be positive")]
     NonPositiveTtl,
+    /// Thời lượng lease vượt trần CTO-BS2-01
+    /// [`crate::cto_policy::LEASE_TTL_SECS`].
+    #[error("lease ttl exceeds CTO cap")]
+    TtlExceedsCtoCap,
     /// Mốc làm mới trước hạn không được âm.
     #[error("lease renew-before must not be negative")]
     NegativeRenewBefore,
@@ -231,8 +237,9 @@ pub enum LeasePolicyError {
 impl LeasePolicy {
     /// Dựng chính sách: `ttl_secs > 0`,
     /// `0 <= renew_before_expiry_secs < ttl_secs` và
-    /// `max_session_secs >= ttl_secs` (do đó cũng dương). Quan hệ duy nhất
-    /// bị khóa là tính nhất quán nội tại này; con số TTL/làm mới đã
+    /// `max_session_secs >= ttl_secs` (do đó cũng dương), và TTL không
+    /// vượt trần CTO [`crate::cto_policy::LEASE_TTL_SECS`]
+    /// ([`LeasePolicyError::TtlExceedsCtoCap`]); con số TTL/làm mới đã
     /// chốt ở [`crate::cto_policy`] (CTO-BS2-01), thời lượng phiên
     /// tối đa vẫn thuộc tầng cấu hình.
     ///
@@ -246,6 +253,9 @@ impl LeasePolicy {
     ) -> Result<Self, LeasePolicyError> {
         if ttl_secs <= 0 {
             return Err(LeasePolicyError::NonPositiveTtl);
+        }
+        if ttl_secs > crate::cto_policy::LEASE_TTL_SECS {
+            return Err(LeasePolicyError::TtlExceedsCtoCap);
         }
         if renew_before_expiry_secs < 0 {
             return Err(LeasePolicyError::NegativeRenewBefore);
@@ -2274,11 +2284,10 @@ mod tests {
         OwnerApprovalId::from_uuid(Uuid::from_u128(5)).unwrap()
     }
 
-    /// Chính sách giả cho test: lease 600 giây, cửa sổ làm mới 120 giây
-    /// cuối, phiên tối đa 3600 giây. Đây là dữ liệu test, không phải giá
-    /// trị O8.
+    /// Chính sách giả cho test: lease 300 giây (đúng trần CTO), cửa sổ
+    /// làm mới 60 giây cuối, phiên tối đa 1800 giây.
     fn policy() -> LeasePolicy {
-        LeasePolicy::new(600, 120, 3600).unwrap()
+        LeasePolicy::new(300, 60, 1800).unwrap()
     }
 
     fn counterpart_account_id() -> AccountId {
@@ -2438,46 +2447,79 @@ mod tests {
     #[test]
     fn policy_validation_bounds() {
         assert_eq!(
-            LeasePolicy::new(0, 0, 3600),
+            LeasePolicy::new(0, 0, 1800),
             Err(LeasePolicyError::NonPositiveTtl)
         );
         assert_eq!(
-            LeasePolicy::new(-600, 0, 3600),
+            LeasePolicy::new(-300, 0, 1800),
             Err(LeasePolicyError::NonPositiveTtl)
         );
         assert_eq!(
-            LeasePolicy::new(600, -1, 3600),
+            LeasePolicy::new(i64::MIN, 0, 1800),
+            Err(LeasePolicyError::NonPositiveTtl)
+        );
+        // Trần CTO-BS2-01: biên 299/300 qua, 301 và cực trị bị chặn
+        // bằng biến thể riêng (renew/max hợp lệ để tách trục trần).
+        assert!(LeasePolicy::new(299, 60, 1800).is_ok());
+        assert!(LeasePolicy::new(300, 60, 1800).is_ok());
+        assert_eq!(
+            LeasePolicy::new(301, 60, 1800),
+            Err(LeasePolicyError::TtlExceedsCtoCap)
+        );
+        assert_eq!(
+            LeasePolicy::new(i64::MAX, 60, i64::MAX),
+            Err(LeasePolicyError::TtlExceedsCtoCap)
+        );
+        assert_eq!(
+            LeasePolicy::new(300, -1, 1800),
             Err(LeasePolicyError::NegativeRenewBefore)
         );
         assert_eq!(
-            LeasePolicy::new(600, 600, 3600),
+            LeasePolicy::new(300, 300, 1800),
             Err(LeasePolicyError::RenewBeforeNotLessThanTtl)
         );
         assert_eq!(
-            LeasePolicy::new(600, 601, 3600),
+            LeasePolicy::new(300, 301, 1800),
             Err(LeasePolicyError::RenewBeforeNotLessThanTtl)
         );
         assert_eq!(
-            LeasePolicy::new(600, 120, 0),
+            LeasePolicy::new(300, 60, 0),
             Err(LeasePolicyError::NonPositiveMaxSession)
         );
         assert_eq!(
-            LeasePolicy::new(600, 120, -1),
+            LeasePolicy::new(300, 60, -1),
             Err(LeasePolicyError::NonPositiveMaxSession)
         );
         // Phiên tối đa ngắn hơn một lease là cấu hình sai.
         assert_eq!(
-            LeasePolicy::new(600, 120, 599),
+            LeasePolicy::new(300, 60, 299),
             Err(LeasePolicyError::MaxSessionLessThanTtl)
         );
         // Các biên hợp lệ: mốc làm mới 0, ttl - 1, phiên tối đa bằng ttl.
-        let zero = LeasePolicy::new(600, 0, 3600).unwrap();
-        assert_eq!(zero.ttl_secs(), 600);
+        let zero = LeasePolicy::new(300, 0, 1800).unwrap();
+        assert_eq!(zero.ttl_secs(), 300);
         assert_eq!(zero.renew_before_expiry_secs(), 0);
-        assert_eq!(zero.max_session_secs(), 3600);
-        assert!(LeasePolicy::new(600, 599, 3600).is_ok());
-        assert!(LeasePolicy::new(600, 120, 600).is_ok());
+        assert_eq!(zero.max_session_secs(), 1800);
+        assert!(LeasePolicy::new(300, 299, 1800).is_ok());
+        assert!(LeasePolicy::new(300, 60, 300).is_ok());
         assert!(LeasePolicy::new(1, 0, 1).is_ok());
+    }
+
+    /// QA độc lập: record sửa hạn lease dài hơn trần TTL CTO một
+    /// cách nhất quán (renew_after sửa theo công thức) vẫn bị
+    /// rehydrate từ chối; 299/300 giây qua.
+    #[test]
+    fn qa_rehydrate_record_lease_duration_above_cto_cap_tampered() {
+        for (duration, ok) in [(299_i64, true), (300, true), (301, false)] {
+            let mut record = base_record();
+            record.expires_at = at(duration);
+            record.renew_after = at(duration - 60);
+            let result = rehydrate_default(record);
+            assert_eq!(result.is_ok(), ok, "duration={duration}");
+            if !ok {
+                assert_eq!(result.map(|_| ()), Err(LeaseRehydrateError::InvalidRecord));
+            }
+        }
     }
 
     #[test]
@@ -2497,8 +2539,8 @@ mod tests {
         assert_eq!(lease.account_id(), account_id());
         assert_eq!(lease.device_id(), device_id());
         assert_eq!(lease.issued_at(), T0);
-        assert_eq!(lease.expires_at(), at(600));
-        assert_eq!(lease.renew_after(), at(480));
+        assert_eq!(lease.expires_at(), at(300));
+        assert_eq!(lease.renew_after(), at(240));
         assert_eq!(lease.epoch(), Epoch::INITIAL);
         assert_eq!(lease.policy_version(), PolicyVersion::new(1));
         assert_eq!(lease.access_mode(), AccessMode::Free);
@@ -2506,15 +2548,15 @@ mod tests {
         assert_eq!(lease.presence(), PresenceEvidence::NotRequired);
         assert_eq!(lease.state(), LeaseState::Active);
         assert_eq!(lease.generation(), 1);
-        assert_eq!(lease.absolute_deadline(), at(3600));
+        assert_eq!(lease.absolute_deadline(), at(1800));
         assert!(lease.previous_lease_ids().is_empty());
         // Dùng được trong [issued_at, expires_at), không ngoài khoảng đó.
         assert!(!lease.is_usable_at(at(-1)));
         assert!(lease.is_usable_at(T0));
-        assert!(lease.is_usable_at(at(599)));
-        assert!(!lease.is_usable_at(at(600)));
-        assert_eq!(lease.state_at(at(599)), LeaseState::Active);
-        assert_eq!(lease.state_at(at(600)), LeaseState::Expired);
+        assert!(lease.is_usable_at(at(299)));
+        assert!(!lease.is_usable_at(at(300)));
+        assert_eq!(lease.state_at(at(299)), LeaseState::Active);
+        assert_eq!(lease.state_at(at(300)), LeaseState::Expired);
     }
 
     #[test]
@@ -2530,7 +2572,7 @@ mod tests {
             PresenceEvidence::NotRequired,
             both_apps_presence(),
             both_in_space_presence(),
-            owner_approved_presence(at(3600)),
+            owner_approved_presence(at(1800)),
             PresenceEvidence::NotSatisfied,
             PresenceEvidence::Unknown,
         ];
@@ -2540,7 +2582,7 @@ mod tests {
             for (presence_index, presence) in presences.into_iter().enumerate() {
                 let snap = LeaseAuthorizationSnapshot {
                     access_mode: mode,
-                    space_deadline: Some(at(3600)),
+                    space_deadline: Some(at(1800)),
                     presence,
                     ..snapshot()
                 };
@@ -2586,21 +2628,21 @@ mod tests {
         ] {
             let lease = issue_ok(LeaseAuthorizationSnapshot {
                 access_mode: mode,
-                space_deadline: Some(at(300)),
+                space_deadline: Some(at(150)),
                 presence,
                 ..snapshot()
             });
-            assert_eq!(lease.expires_at(), at(300), "{mode:?}");
-            assert_eq!(lease.renew_after(), at(180), "{mode:?}");
-            assert_eq!(lease.space_deadline(), Some(at(300)));
+            assert_eq!(lease.expires_at(), at(150), "{mode:?}");
+            assert_eq!(lease.renew_after(), at(90), "{mode:?}");
+            assert_eq!(lease.space_deadline(), Some(at(150)));
         }
         // ttl sớm hơn hạn space thì ttl thắng.
         let lease = issue_ok(LeaseAuthorizationSnapshot {
             access_mode: AccessMode::TimeLimited,
-            space_deadline: Some(at(3600)),
+            space_deadline: Some(at(1800)),
             ..snapshot()
         });
-        assert_eq!(lease.expires_at(), at(600));
+        assert_eq!(lease.expires_at(), at(300));
         // Hạn space rất gần: renew_after bị kéo về issued_at, cửa sổ làm
         // mới mở ngay.
         let lease = issue_ok(LeaseAuthorizationSnapshot {
@@ -2623,14 +2665,14 @@ mod tests {
             };
         let lease = issue_ok(approved(at(200), None));
         assert_eq!(lease.expires_at(), at(200));
-        assert_eq!(lease.renew_after(), at(80));
+        assert_eq!(lease.renew_after(), at(140));
         // Mốc sớm nhất trong ttl/hạn space/hạn phê duyệt thắng.
-        let lease = issue_ok(approved(at(500), Some(at(300))));
-        assert_eq!(lease.expires_at(), at(300));
+        let lease = issue_ok(approved(at(250), Some(at(150))));
+        assert_eq!(lease.expires_at(), at(150));
         let lease = issue_ok(approved(at(200), Some(at(300))));
         assert_eq!(lease.expires_at(), at(200));
-        let lease = issue_ok(approved(at(3600), Some(at(3600))));
-        assert_eq!(lease.expires_at(), at(600));
+        let lease = issue_ok(approved(at(1800), Some(at(1800))));
+        assert_eq!(lease.expires_at(), at(300));
     }
 
     #[test]
@@ -2804,15 +2846,14 @@ mod tests {
             space_deadline: Some(UnixSeconds::new(i64::MIN + 15)),
             ..snapshot()
         };
-        let lease =
-            issue_with(snap, LeasePolicy::new(10_000, 9_999, 10_000).unwrap(), now).unwrap();
+        let lease = issue_with(snap, LeasePolicy::new(300, 299, 300).unwrap(), now).unwrap();
         assert_eq!(lease.expires_at(), UnixSeconds::new(i64::MIN + 15));
         assert_eq!(lease.renew_after(), now);
     }
 
     #[test]
     fn zero_renew_before_means_empty_window_but_fence_renew_works() {
-        let zero = LeasePolicy::new(600, 0, 3600).unwrap();
+        let zero = LeasePolicy::new(300, 0, 1800).unwrap();
         let mut lease = issue_with(snapshot(), zero, T0).unwrap();
         assert_eq!(lease.renew_after(), lease.expires_at());
         // Bản ghi của lease này dựng lại được dù renew_after == expires_at,
@@ -2823,17 +2864,17 @@ mod tests {
         );
         // Trong hạn nhưng chưa đổi hàng rào: quá sớm, lease cũ giữ nguyên.
         assert_eq!(
-            lease.renew(lease_id(2), snapshot(), zero, at(599)),
+            lease.renew(lease_id(2), snapshot(), zero, at(299)),
             Err(LeaseRenewError::TooEarly {
-                renew_after: at(600)
+                renew_after: at(300)
             })
         );
-        assert!(lease.is_usable_at(at(599)));
+        assert!(lease.is_usable_at(at(299)));
         // Hàng rào đổi thì làm mới sớm được ngay cả với cửa sổ rỗng.
         let mut changed = snapshot();
         changed.policy_version = PolicyVersion::new(2);
-        let renewed = lease.renew(lease_id(2), changed, zero, at(599)).unwrap();
-        assert_eq!(renewed.issued_at(), at(599));
+        let renewed = lease.renew(lease_id(2), changed, zero, at(299)).unwrap();
+        assert_eq!(renewed.issued_at(), at(299));
         assert_eq!(lease.state(), LeaseState::Superseded);
     }
 
@@ -2842,13 +2883,13 @@ mod tests {
         // Quá sớm: lỗi kèm renew_after, lease cũ nguyên trạng và dùng được.
         let mut lease = issue_ok(snapshot());
         assert_eq!(
-            lease.renew(lease_id(2), snapshot(), policy(), at(479)),
+            lease.renew(lease_id(2), snapshot(), policy(), at(239)),
             Err(LeaseRenewError::TooEarly {
-                renew_after: at(480)
+                renew_after: at(240)
             })
         );
         assert_eq!(lease.state(), LeaseState::Active);
-        assert!(lease.is_usable_at(at(479)));
+        assert!(lease.is_usable_at(at(239)));
 
         // Đúng mốc renew_after: đạt. Lease cũ bị thay, lease mới cùng phiên
         // và chủ thể, định danh/hàng rào/chế độ/hạn theo ảnh chụp mới.
@@ -2859,18 +2900,18 @@ mod tests {
         next_snapshot.presence = both_in_space_presence();
         next_snapshot.space_deadline = Some(at(5000));
         let renewed = lease
-            .renew(lease_id(2), next_snapshot, policy(), at(480))
+            .renew(lease_id(2), next_snapshot, policy(), at(240))
             .unwrap();
         assert_eq!(lease.state(), LeaseState::Superseded);
-        assert!(!lease.is_usable_at(at(480)));
+        assert!(!lease.is_usable_at(at(240)));
         assert_eq!(renewed.id(), lease_id(2));
         assert_eq!(renewed.session_id(), session_id());
         assert_eq!(renewed.space_id(), space_id());
         assert_eq!(renewed.account_id(), account_id());
         assert_eq!(renewed.device_id(), device_id());
-        assert_eq!(renewed.issued_at(), at(480));
-        assert_eq!(renewed.expires_at(), at(1080));
-        assert_eq!(renewed.renew_after(), at(960));
+        assert_eq!(renewed.issued_at(), at(240));
+        assert_eq!(renewed.expires_at(), at(540));
+        assert_eq!(renewed.renew_after(), at(480));
         assert_eq!(renewed.epoch(), Epoch::INITIAL.next().unwrap());
         assert_eq!(renewed.policy_version(), PolicyVersion::new(2));
         assert_eq!(
@@ -2879,13 +2920,13 @@ mod tests {
         );
         assert_eq!(renewed.presence(), both_in_space_presence());
         assert_eq!(renewed.space_deadline(), Some(at(5000)));
-        assert!(renewed.is_usable_at(at(480)));
+        assert!(renewed.is_usable_at(at(240)));
 
         // Giây cuối trước hạn vẫn làm mới được.
         let mut lease = issue_ok(snapshot());
         assert!(
             lease
-                .renew(lease_id(2), snapshot(), policy(), at(599))
+                .renew(lease_id(2), snapshot(), policy(), at(299))
                 .is_ok()
         );
     }
@@ -2951,7 +2992,7 @@ mod tests {
 
     #[test]
     fn expired_lease_cannot_renew_even_on_fence_change() {
-        for now in [at(600), at(601), at(3599)] {
+        for now in [at(300), at(301), at(1799)] {
             let mut lease = issue_ok(snapshot());
             let mut changed = snapshot();
             changed.epoch = Epoch::INITIAL.next().unwrap();
@@ -2984,11 +3025,11 @@ mod tests {
             // quyền, lease cũ vẫn nguyên trạng.
             snap.account = AccountState::Inactive;
             assert_eq!(
-                lease.renew(lease_id(2), snap, policy(), at(480)),
+                lease.renew(lease_id(2), snap, policy(), at(240)),
                 Err(LeaseRenewError::SubjectMismatch)
             );
             assert_eq!(lease.state(), LeaseState::Active);
-            assert!(lease.is_usable_at(at(480)));
+            assert!(lease.is_usable_at(at(240)));
         }
     }
 
@@ -2996,10 +3037,10 @@ mod tests {
     fn renew_duplicate_id_and_clock_errors_leave_old_lease() {
         let mut lease = issue_ok(snapshot());
         assert_eq!(
-            lease.renew(lease_id(1), snapshot(), policy(), at(480)),
+            lease.renew(lease_id(1), snapshot(), policy(), at(240)),
             Err(LeaseRenewError::DuplicateLeaseId)
         );
-        assert!(lease.is_usable_at(at(480)));
+        assert!(lease.is_usable_at(at(240)));
 
         // Đồng hồ lùi trước issued_at, kể cả khi hàng rào đổi.
         let mut changed = snapshot();
@@ -3014,15 +3055,18 @@ mod tests {
 
     #[test]
     fn renew_timestamp_overflow_leaves_old_lease_usable() {
-        let issued = UnixSeconds::new(i64::MAX - 1000);
+        // issued + ttl/max còn trong miền, nhưng renew_at + ttl tràn:
+        // hạn tuyệt đối (issued + 400) vẫn sau renew_at nên tràn ttl
+        // là lỗi được xét.
+        let issued = UnixSeconds::new(i64::MAX - 500);
         let mut lease =
-            issue_with(snapshot(), LeasePolicy::new(600, 120, 600).unwrap(), issued).unwrap();
-        let renew_at = UnixSeconds::new(i64::MAX - 500);
+            issue_with(snapshot(), LeasePolicy::new(300, 299, 400).unwrap(), issued).unwrap();
+        let renew_at = UnixSeconds::new(i64::MAX - 250);
         assert_eq!(
             lease.renew(
                 lease_id(2),
                 snapshot(),
-                LeasePolicy::new(10_000, 9_999, 10_000).unwrap(),
+                LeasePolicy::new(300, 60, 400).unwrap(),
                 renew_at,
             ),
             Err(LeaseRenewError::Denied(LeaseDenial::TimestampOutOfRange))
@@ -3036,15 +3080,15 @@ mod tests {
         fn case(snap: LeaseAuthorizationSnapshot, denial: LeaseDenial, expected_state: LeaseState) {
             let mut lease = issue_ok(snapshot());
             assert_eq!(
-                lease.renew(lease_id(2), snap, policy(), at(480)),
+                lease.renew(lease_id(2), snap, policy(), at(240)),
                 Err(LeaseRenewError::Denied(denial)),
                 "{denial:?}"
             );
             assert_eq!(lease.state(), expected_state, "{denial:?}");
-            assert!(!lease.is_usable_at(at(480)), "{denial:?}");
+            assert!(!lease.is_usable_at(at(240)), "{denial:?}");
             // Đã kết thúc thì không làm mới/hồi sinh được nữa.
             assert_eq!(
-                lease.renew(lease_id(3), snapshot(), policy(), at(480)),
+                lease.renew(lease_id(3), snapshot(), policy(), at(240)),
                 Err(LeaseRenewError::AlreadyTerminated(expected_state)),
                 "{denial:?}"
             );
@@ -3136,7 +3180,7 @@ mod tests {
             LeaseState::Ended(EndReason::SpaceDeadlineUnavailable),
         );
         snap = snapshot();
-        snap.space_deadline = Some(at(480));
+        snap.space_deadline = Some(at(240));
         case(
             snap,
             LeaseDenial::SpaceDeadlineReached,
@@ -3144,7 +3188,7 @@ mod tests {
         );
         snap = snapshot();
         snap.access_mode = AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession);
-        snap.presence = owner_approved_presence(at(480));
+        snap.presence = owner_approved_presence(at(240));
         case(
             snap,
             LeaseDenial::OwnerApprovalExpired,
@@ -3158,7 +3202,7 @@ mod tests {
         // ảnh chụp đều xét lại: ở đây quyền xem bị rút giữa chừng.
         let mut lease = issue_ok(member_snapshot(true));
         assert_eq!(
-            lease.renew(lease_id(2), member_snapshot(false), policy(), at(480)),
+            lease.renew(lease_id(2), member_snapshot(false), policy(), at(240)),
             Err(LeaseRenewError::Denied(LeaseDenial::ViewNotAuthorized))
         );
         assert_eq!(
@@ -3170,7 +3214,7 @@ mod tests {
         let mut lease = issue_ok(member_snapshot(true));
         assert!(
             lease
-                .renew(lease_id(2), member_snapshot(true), policy(), at(480))
+                .renew(lease_id(2), member_snapshot(true), policy(), at(240))
                 .is_ok()
         );
     }
@@ -3180,7 +3224,7 @@ mod tests {
         let mut revoked = issue_ok(snapshot());
         assert!(revoked.revoke(RevocationReason::Explicit));
         assert_eq!(
-            revoked.renew(lease_id(2), snapshot(), policy(), at(480)),
+            revoked.renew(lease_id(2), snapshot(), policy(), at(240)),
             Err(LeaseRenewError::AlreadyTerminated(LeaseState::Revoked(
                 RevocationReason::Explicit
             )))
@@ -3189,7 +3233,7 @@ mod tests {
         let mut ended = issue_ok(snapshot());
         assert!(ended.end());
         assert_eq!(
-            ended.renew(lease_id(2), snapshot(), policy(), at(480)),
+            ended.renew(lease_id(2), snapshot(), policy(), at(240)),
             Err(LeaseRenewError::AlreadyTerminated(LeaseState::Ended(
                 EndReason::SessionEnded
             )))
@@ -3197,10 +3241,10 @@ mod tests {
 
         let mut superseded = issue_ok(snapshot());
         let _renewed = superseded
-            .renew(lease_id(2), snapshot(), policy(), at(480))
+            .renew(lease_id(2), snapshot(), policy(), at(240))
             .unwrap();
         assert_eq!(
-            superseded.renew(lease_id(3), snapshot(), policy(), at(480)),
+            superseded.renew(lease_id(3), snapshot(), policy(), at(240)),
             Err(LeaseRenewError::AlreadyTerminated(LeaseState::Superseded))
         );
 
@@ -3210,7 +3254,7 @@ mod tests {
         record.generation = 2;
         let mut expired = rehydrate_default(record).unwrap();
         assert_eq!(
-            expired.renew(lease_id(2), snapshot(), policy(), at(480)),
+            expired.renew(lease_id(2), snapshot(), policy(), at(240)),
             Err(LeaseRenewError::AlreadyTerminated(LeaseState::Expired))
         );
     }
@@ -3227,7 +3271,7 @@ mod tests {
             lease.state(),
             LeaseState::Revoked(RevocationReason::DeviceUnavailable)
         );
-        assert_eq!(lease.state_at(at(3600)), lease.state());
+        assert_eq!(lease.state_at(at(1800)), lease.state());
 
         let mut lease = issue_ok(snapshot());
         assert!(lease.end());
@@ -3240,7 +3284,7 @@ mod tests {
         // (trạng thái lưu trữ còn Active), lease vẫn không dùng được.
         let mut lease = issue_ok(snapshot());
         assert!(lease.revoke(RevocationReason::Explicit));
-        assert_eq!(lease.state_at(at(3600)), lease.state());
+        assert_eq!(lease.state_at(at(1800)), lease.state());
     }
 
     fn base_record() -> LeaseRecord {
@@ -3289,17 +3333,17 @@ mod tests {
             (
                 AccessMode::CoOnline(CoOnlineRequirement::BothInSpace),
                 both_in_space_presence(),
-                Some(at(3600)),
+                Some(at(1800)),
             ),
             (
                 AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
-                owner_approved_presence(at(3600)),
+                owner_approved_presence(at(1800)),
                 None,
             ),
             (
                 AccessMode::TimeLimited,
                 PresenceEvidence::NotRequired,
-                Some(at(3600)),
+                Some(at(1800)),
             ),
         ] {
             let lease = issue_ok(LeaseAuthorizationSnapshot {
@@ -3327,7 +3371,7 @@ mod tests {
         assert_invalid(|record| record.expires_at = record.issued_at);
         assert_invalid(|record| record.expires_at = at(-1));
         assert_invalid(|record| record.renew_after = at(-1));
-        assert_invalid(|record| record.renew_after = at(601));
+        assert_invalid(|record| record.renew_after = at(301));
         // renew_after == expires_at chỉ hợp lệ khi chính sách lúc cấp có
         // mốc làm mới trước hạn bằng 0; với chính sách thường nó lệch công
         // thức renew_after và bị từ chối.
@@ -3343,7 +3387,7 @@ mod tests {
             Lease::rehydrate(
                 record,
                 &expected_binding(),
-                LeasePolicy::new(600, 0, 3600).unwrap(),
+                LeasePolicy::new(300, 0, 1800).unwrap(),
                 T0,
             )
             .is_ok()
@@ -3353,7 +3397,7 @@ mod tests {
         // Cùng online phê duyệt và bằng chứng không thỏa/không rõ.
         assert_invalid(|record| record.presence = both_apps_presence());
         assert_invalid(|record| {
-            record.presence = owner_approved_presence(at(3600));
+            record.presence = owner_approved_presence(at(1800));
         });
         assert_invalid(|record| record.presence = PresenceEvidence::NotSatisfied);
         assert_invalid(|record| record.presence = PresenceEvidence::Unknown);
@@ -3363,10 +3407,10 @@ mod tests {
 
         // Giới hạn thời gian thiếu hạn; hạn lease vượt hạn space/phê duyệt.
         assert_invalid(|record| record.access_mode = AccessMode::TimeLimited);
-        assert_invalid(|record| record.space_deadline = Some(at(599)));
+        assert_invalid(|record| record.space_deadline = Some(at(299)));
         assert_invalid(|record| {
             record.access_mode = AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession);
-            record.presence = owner_approved_presence(at(599));
+            record.presence = owner_approved_presence(at(299));
         });
 
         // Bất biến áp cả ở trạng thái cuối, không chỉ Active.
@@ -3389,11 +3433,11 @@ mod tests {
         // Biên chốt: mất kết nối đúng lúc cấp hợp lệ; đúng `now` hợp lệ.
         assert_eq!(lease.continuation_deadline(T0, T0), Some(at(30)));
         // Ân hạn chạm/vượt hạn lease: hạn lease thắng.
-        assert_eq!(lease.continuation_deadline(at(570), at(570)), Some(at(600)));
-        assert_eq!(lease.continuation_deadline(at(599), at(590)), Some(at(600)));
+        assert_eq!(lease.continuation_deadline(at(270), at(270)), Some(at(300)));
+        assert_eq!(lease.continuation_deadline(at(299), at(290)), Some(at(300)));
         // `now` chạm hạn lease, mốc mất kết nối trong tương lai, trước lúc
         // cấp: không ân hạn.
-        assert_eq!(lease.continuation_deadline(at(600), at(590)), None);
+        assert_eq!(lease.continuation_deadline(at(300), at(290)), None);
         assert_eq!(lease.continuation_deadline(at(100), at(500)), None);
         assert_eq!(lease.continuation_deadline(at(100), at(-1)), None);
 
@@ -3421,11 +3465,11 @@ mod tests {
         assert_eq!(ended.continuation_deadline(at(100), at(100)), None);
         let mut superseded = issue_ok(snapshot());
         let _renewed = superseded
-            .renew(lease_id(2), snapshot(), policy(), at(480))
+            .renew(lease_id(2), snapshot(), policy(), at(240))
             .unwrap();
-        assert_eq!(superseded.continuation_deadline(at(480), at(480)), None);
+        assert_eq!(superseded.continuation_deadline(at(240), at(240)), None);
         let mut expired = issue_ok(snapshot());
-        assert!(expired.observe_expiry(at(600)));
+        assert!(expired.observe_expiry(at(300)));
         assert_eq!(expired.continuation_deadline(at(500), at(500)), None);
     }
 
@@ -3450,7 +3494,7 @@ mod tests {
             LeaseRenewError::NotYetValid,
             LeaseRenewError::Expired,
             LeaseRenewError::TooEarly {
-                renew_after: at(480),
+                renew_after: at(240),
             },
             LeaseRenewError::GenerationExhausted,
             LeaseRenewError::Denied(LeaseDenial::DeviceRevoked),
@@ -3491,7 +3535,7 @@ mod tests {
         let mut lease = issue_ok(snapshot());
         assert_eq!(lease.generation(), 1);
         let mut renewed = lease
-            .renew(lease_id(2), snapshot(), policy(), at(480))
+            .renew(lease_id(2), snapshot(), policy(), at(240))
             .unwrap();
         assert_eq!(lease.state(), LeaseState::Superseded);
         assert_eq!(lease.generation(), 2);
@@ -3499,7 +3543,7 @@ mod tests {
         assert_eq!(renewed.previous_lease_ids(), &[lease_id(1)]);
         // Làm mới tiếp: 3, lineage nối dài theo thứ tự.
         let renewed2 = renewed
-            .renew(lease_id(3), snapshot(), policy(), at(960))
+            .renew(lease_id(3), snapshot(), policy(), at(480))
             .unwrap();
         assert_eq!(renewed.generation(), 3);
         assert_eq!(renewed2.generation(), 3);
@@ -3519,9 +3563,9 @@ mod tests {
         assert_eq!(ended.generation(), 2);
 
         let mut expired = issue_ok(snapshot());
-        assert!(!expired.observe_expiry(at(599)));
+        assert!(!expired.observe_expiry(at(299)));
         assert_eq!(expired.generation(), 1);
-        assert!(expired.observe_expiry(at(600)));
+        assert!(expired.observe_expiry(at(300)));
         assert_eq!(expired.state(), LeaseState::Expired);
         assert_eq!(expired.generation(), 2);
         assert!(!expired.observe_expiry(at(700)));
@@ -3538,7 +3582,7 @@ mod tests {
         assert_eq!(
             early.renew(lease_id(2), snapshot(), policy(), at(100)),
             Err(LeaseRenewError::TooEarly {
-                renew_after: at(480)
+                renew_after: at(240)
             })
         );
         assert_eq!(early.generation(), 1);
@@ -3548,35 +3592,35 @@ mod tests {
     #[test]
     fn absolute_deadline_caps_issue_and_renew() {
         // Phiên tối đa bằng ttl: hạn lease đầu tiên chạm hạn tuyệt đối.
-        let tight = LeasePolicy::new(600, 120, 600).unwrap();
+        let tight = LeasePolicy::new(300, 60, 300).unwrap();
         let mut lease = issue_with(snapshot(), tight, T0).unwrap();
-        assert_eq!(lease.absolute_deadline(), at(600));
-        assert_eq!(lease.expires_at(), at(600));
+        assert_eq!(lease.absolute_deadline(), at(300));
+        assert_eq!(lease.expires_at(), at(300));
         // Làm mới trong cửa sổ với chính sách nới hơn vẫn bị hạn tuyệt đối
         // của phiên chặn, không kéo dài được.
         let renewed = lease
-            .renew(lease_id(2), snapshot(), policy(), at(480))
+            .renew(lease_id(2), snapshot(), policy(), at(240))
             .unwrap();
-        assert_eq!(renewed.absolute_deadline(), at(600));
-        assert_eq!(renewed.expires_at(), at(600));
-        assert_eq!(renewed.renew_after(), at(480));
+        assert_eq!(renewed.absolute_deadline(), at(300));
+        assert_eq!(renewed.expires_at(), at(300));
+        assert_eq!(renewed.renew_after(), at(240));
 
         // Tới hạn tuyệt đối: denial kết thúc lease, không làm mới thêm.
         let mut lease =
-            issue_with(snapshot(), LeasePolicy::new(600, 599, 900).unwrap(), T0).unwrap();
-        assert_eq!(lease.absolute_deadline(), at(900));
+            issue_with(snapshot(), LeasePolicy::new(300, 299, 450).unwrap(), T0).unwrap();
+        assert_eq!(lease.absolute_deadline(), at(450));
         let mut renewed = lease
-            .renew(lease_id(2), snapshot(), policy(), at(500))
+            .renew(lease_id(2), snapshot(), policy(), at(250))
             .unwrap();
-        assert_eq!(renewed.expires_at(), at(900));
+        assert_eq!(renewed.expires_at(), at(450));
         // Giây cuối trước hạn tuyệt đối vẫn làm mới được nhưng hạn lease
         // mới vẫn bị trần tuyệt đối chặn; chạm trần là hết hạn tường minh.
         let mut renewed2 = renewed
-            .renew(lease_id(3), snapshot(), policy(), at(899))
+            .renew(lease_id(3), snapshot(), policy(), at(449))
             .unwrap();
-        assert_eq!(renewed2.expires_at(), at(900));
+        assert_eq!(renewed2.expires_at(), at(450));
         assert_eq!(
-            renewed2.renew(lease_id(4), snapshot(), policy(), at(900)),
+            renewed2.renew(lease_id(4), snapshot(), policy(), at(450)),
             Err(LeaseRenewError::Denied(LeaseDenial::SessionDeadlineReached))
         );
         assert_eq!(
@@ -3590,16 +3634,16 @@ mod tests {
         // Cửa sổ làm mới mở (renew_after bị kéo về lúc cấp bởi trần hạn
         // tuyệt đối gần), làm mới đúng hạn tuyệt đối bị denial.
         let mut lease =
-            issue_with(snapshot(), LeasePolicy::new(600, 599, 600).unwrap(), T0).unwrap();
+            issue_with(snapshot(), LeasePolicy::new(300, 299, 300).unwrap(), T0).unwrap();
         assert_eq!(lease.renew_after(), at(1));
         let mut renewed = lease
             .renew(lease_id(2), snapshot(), policy(), at(100))
             .unwrap();
-        assert_eq!(renewed.expires_at(), at(600));
-        assert_eq!(renewed.renew_after(), at(480));
+        assert_eq!(renewed.expires_at(), at(300));
+        assert_eq!(renewed.renew_after(), at(240));
         // Tại hạn tuyệt đối: denial kết thúc phiên tường minh.
         assert_eq!(
-            renewed.renew(lease_id(3), snapshot(), policy(), at(600)),
+            renewed.renew(lease_id(3), snapshot(), policy(), at(300)),
             Err(LeaseRenewError::Denied(LeaseDenial::SessionDeadlineReached))
         );
         assert_eq!(
@@ -3645,7 +3689,7 @@ mod tests {
                 counterpart_account_id(),
                 counterpart_device_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 account_id(),
@@ -3654,7 +3698,7 @@ mod tests {
                 counterpart_account_id(),
                 counterpart_device_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 account_id(),
@@ -3663,7 +3707,7 @@ mod tests {
                 counterpart_account_id(),
                 counterpart_device_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 account_id(),
@@ -3672,7 +3716,7 @@ mod tests {
                 account_id(),
                 counterpart_device_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 account_id(),
@@ -3681,7 +3725,7 @@ mod tests {
                 counterpart_account_id(),
                 device_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
         ] {
             assert_issue_denied(co_online(presence), LeaseDenial::PresenceEvidenceMismatch);
@@ -3695,7 +3739,7 @@ mod tests {
                 counterpart_account_id(),
                 counterpart_device_id(),
                 at(1),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 account_id(),
@@ -3720,7 +3764,7 @@ mod tests {
             at(200),
         )));
         assert_eq!(lease.expires_at(), at(200));
-        assert_eq!(lease.renew_after(), at(80));
+        assert_eq!(lease.renew_after(), at(140));
     }
 
     #[test]
@@ -3759,7 +3803,7 @@ mod tests {
                 device_id(),
                 approver_account_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 session_id(),
@@ -3768,7 +3812,7 @@ mod tests {
                 device_id(),
                 approver_account_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 session_id(),
@@ -3777,7 +3821,7 @@ mod tests {
                 device_id(),
                 account_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
         ] {
             assert_issue_denied(approved(ev), LeaseDenial::OwnerApprovalMismatch);
@@ -3791,7 +3835,7 @@ mod tests {
                 device_id(),
                 approver_account_id(),
                 at(1),
-                at(3600),
+                at(1800),
             )),
             LeaseDenial::PresenceEvidenceStale,
         );
@@ -3818,10 +3862,10 @@ mod tests {
                     at(2000),
                 )),
                 policy(),
-                at(480),
+                at(240),
             )
             .unwrap();
-        assert_eq!(renewed.expires_at(), at(1080));
+        assert_eq!(renewed.expires_at(), at(540));
     }
 
     #[test]
@@ -3848,7 +3892,7 @@ mod tests {
                 space_id(),
                 session_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 account_id(),
@@ -3856,7 +3900,7 @@ mod tests {
                 space_id(),
                 other_session,
                 at(-60),
-                at(3600),
+                at(1800),
             ),
         ] {
             assert_eq!(
@@ -3871,7 +3915,7 @@ mod tests {
                 space_id(),
                 session_id(),
                 at(1),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 account_id(),
@@ -3914,17 +3958,17 @@ mod tests {
                 ..snapshot()
             };
             if deadline == Some(at(5000)) {
-                assert!(lease.renew(lease_id(2), snap, policy(), at(480)).is_ok());
+                assert!(lease.renew(lease_id(2), snap, policy(), at(240)).is_ok());
             } else {
                 assert_eq!(
-                    lease.renew(lease_id(2), snap, policy(), at(480)),
+                    lease.renew(lease_id(2), snap, policy(), at(240)),
                     Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
                 );
                 assert_eq!(
                     lease.state(),
                     LeaseState::Revoked(RevocationReason::AuthorizationWithdrawn)
                 );
-                assert!(!lease.is_usable_at(at(480)));
+                assert!(!lease.is_usable_at(at(240)));
             }
         }
         // Đổi chế độ kèm hàng rào tiến thì hợp lệ; không tiến thì trôi lệch
@@ -3934,10 +3978,10 @@ mod tests {
         upgraded.access_mode = AccessMode::CoOnline(CoOnlineRequirement::BothInSpace);
         upgraded.presence = both_in_space_presence();
         assert_eq!(
-            lease.renew(lease_id(2), upgraded, policy(), at(480)),
+            lease.renew(lease_id(2), upgraded, policy(), at(240)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
         );
-        assert!(!lease.is_usable_at(at(480)));
+        assert!(!lease.is_usable_at(at(240)));
 
         // policy_version rollback: denial + kết thúc, không mở làm mới sớm.
         let mut issued = snapshot();
@@ -3975,15 +4019,15 @@ mod tests {
         ] {
             let mut lease = issue_ok(approved_snap(approval_id(), approver_account_id()));
             assert_eq!(
-                lease.renew(lease_id(2), snap, policy(), at(480)),
+                lease.renew(lease_id(2), snap, policy(), at(240)),
                 Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
             );
-            assert!(!lease.is_usable_at(at(480)));
+            assert!(!lease.is_usable_at(at(240)));
         }
         let mut lease = issue_ok(approved_snap(approval_id(), approver_account_id()));
         let mut snap = approved_snap(other_approval, approver_account_id());
         snap.policy_version = PolicyVersion::new(2);
-        assert!(lease.renew(lease_id(2), snap, policy(), at(480)).is_ok());
+        assert!(lease.renew(lease_id(2), snap, policy(), at(240)).is_ok());
     }
 
     #[test]
@@ -4093,7 +4137,7 @@ mod tests {
         );
         assert_eq!(lease.state(), LeaseState::Active);
         assert_eq!(
-            authorize_lease_request(&mut lease, &snapshot(), session_id(), at(600)),
+            authorize_lease_request(&mut lease, &snapshot(), session_id(), at(300)),
             Err(LeaseRequestError::Expired)
         );
         assert_eq!(lease.state(), LeaseState::Expired);
@@ -4145,26 +4189,26 @@ mod tests {
             Err(LeaseRehydrateError::InvalidRecord)
         );
         let mut long = base_record();
-        long.expires_at = at(601);
-        long.renew_after = at(481);
+        long.expires_at = at(301);
+        long.renew_after = at(241);
         assert_eq!(
             rehydrate_default(long),
             Err(LeaseRehydrateError::InvalidRecord)
         );
         let mut wrong_renew = base_record();
-        wrong_renew.renew_after = at(479);
+        wrong_renew.renew_after = at(239);
         assert_eq!(
             rehydrate_default(wrong_renew),
             Err(LeaseRehydrateError::InvalidRecord)
         );
         let mut far_absolute = base_record();
-        far_absolute.absolute_deadline = at(3601);
+        far_absolute.absolute_deadline = at(1801);
         assert_eq!(
             rehydrate_default(far_absolute),
             Err(LeaseRehydrateError::InvalidRecord)
         );
         let mut early_absolute = base_record();
-        early_absolute.absolute_deadline = at(599);
+        early_absolute.absolute_deadline = at(299);
         assert_eq!(
             rehydrate_default(early_absolute),
             Err(LeaseRehydrateError::InvalidRecord)
@@ -4244,7 +4288,7 @@ mod tests {
             counterpart_account_id(),
             counterpart_device_id(),
             at(-60),
-            at(599),
+            at(299),
         ));
         assert_eq!(
             rehydrate_default(record),
@@ -4275,9 +4319,9 @@ mod tests {
         assert_eq!(record.account_id(), account_id());
         assert_eq!(record.device_id(), device_id());
         assert_eq!(record.issued_at(), T0);
-        assert_eq!(record.expires_at(), at(600));
-        assert_eq!(record.renew_after(), at(480));
-        assert_eq!(record.absolute_deadline(), at(3600));
+        assert_eq!(record.expires_at(), at(300));
+        assert_eq!(record.renew_after(), at(240));
+        assert_eq!(record.absolute_deadline(), at(1800));
         assert_eq!(record.epoch(), Epoch::INITIAL);
         assert_eq!(record.policy_version(), PolicyVersion::new(1));
         assert_eq!(record.access_mode(), AccessMode::Free);
@@ -4314,7 +4358,7 @@ mod tests {
     fn debug_redacts_lease_record_snapshot_evidence_and_errors() {
         let lease = issue_ok(LeaseAuthorizationSnapshot {
             access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
-            presence: owner_approved_presence(at(3600)),
+            presence: owner_approved_presence(at(1800)),
             ..snapshot()
         });
         let secrets = [
@@ -4330,7 +4374,7 @@ mod tests {
             format!("{lease:?}"),
             format!("{:?}", lease.to_record()),
             format!("{:?}", snapshot()),
-            format!("{:?}", owner_approved_presence(at(3600))),
+            format!("{:?}", owner_approved_presence(at(1800))),
             format!("{:?}", both_in_space_presence()),
             format!("{:?}", entry_auth_at(T0)),
             format!("{:?}", LeaseDenial::NotMember),
@@ -4338,7 +4382,7 @@ mod tests {
             format!(
                 "{:?}",
                 LeaseRenewError::TooEarly {
-                    renew_after: at(480)
+                    renew_after: at(240)
                 }
             ),
             format!("{:?}", LeaseRequestError::FenceChanged),
@@ -4360,7 +4404,7 @@ mod tests {
 
     #[test]
     fn security_poc_too_early_renew_masks_presence_denial() {
-        // Hiện diện mất ở at(100), trước cửa sổ làm mới at(480), hàng rào
+        // Hiện diện mất ở at(100), trước cửa sổ làm mới at(240), hàng rào
         // không đổi: lần xét đã biết denial thì lease cũ phải kết thúc
         // ngay, không được sống tiếp tới hạn nhờ TooEarly.
         let mut lease = issue_ok(LeaseAuthorizationSnapshot {
@@ -4391,10 +4435,10 @@ mod tests {
         let mut denied = snapshot();
         denied.membership = MembershipState::NotMember;
         assert_eq!(
-            lease.renew(lease_id(1), denied, policy(), at(480)),
+            lease.renew(lease_id(1), denied, policy(), at(240)),
             Err(LeaseRenewError::Denied(LeaseDenial::NotMember))
         );
-        assert!(!lease.is_usable_at(at(480)));
+        assert!(!lease.is_usable_at(at(240)));
         assert_eq!(lease.generation(), 2);
     }
 
@@ -4424,7 +4468,7 @@ mod tests {
         // cho phiên, tài khoản, thiết bị và space khác: bằng chứng gắn chặt
         // phiên/chủ thể/space/thiết bị, dùng lại nguyên văn bị từ chối kể
         // cả khi xác thực vào phiên của chủ thể kia đạt.
-        let approval = owner_approved_presence(at(3600));
+        let approval = owner_approved_presence(at(1800));
         let first = LeaseAuthorizationSnapshot {
             access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
             presence: approval,
@@ -4449,7 +4493,7 @@ mod tests {
             other_space,
             other_session,
             T0,
-            at(3600),
+            at(1800),
         ));
         assert_eq!(
             Lease::issue(lease_id(2), other_session, other, other_entry, policy(), T0,),
@@ -4461,10 +4505,10 @@ mod tests {
     fn security_poc_owner_approval_valid_until_extended_under_same_id() {
         // Cùng approval_id nhưng valid_until bị kéo dài và hàng rào không
         // đổi: trôi lệch cấu hình, denial + kết thúc lease cũ, hạn lease
-        // mới không vượt hạn phê duyệt gốc at(900).
+        // mới không vượt hạn phê duyệt gốc at(450).
         let mut lease = issue_ok(LeaseAuthorizationSnapshot {
             access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
-            presence: owner_approved_presence(at(900)),
+            presence: owner_approved_presence(at(450)),
             ..snapshot()
         });
         let extended = LeaseAuthorizationSnapshot {
@@ -4473,10 +4517,10 @@ mod tests {
             ..snapshot()
         };
         assert_eq!(
-            lease.renew(lease_id(2), extended, policy(), at(480)),
+            lease.renew(lease_id(2), extended, policy(), at(240)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
         );
-        assert!(!lease.is_usable_at(at(480)));
+        assert!(!lease.is_usable_at(at(240)));
     }
 
     #[test]
@@ -4491,10 +4535,10 @@ mod tests {
         let mut copy_a = rehydrate_default(lease.to_record()).unwrap();
         let mut copy_b = rehydrate_default(lease.to_record()).unwrap();
         let renewed_a = copy_a
-            .renew(lease_id(2), snapshot(), policy(), at(480))
+            .renew(lease_id(2), snapshot(), policy(), at(240))
             .unwrap();
         let renewed_b = copy_b
-            .renew(lease_id(3), snapshot(), policy(), at(480))
+            .renew(lease_id(3), snapshot(), policy(), at(240))
             .unwrap();
         assert_eq!(copy_a.generation(), 2);
         assert_eq!(copy_b.generation(), 2);
@@ -4545,10 +4589,10 @@ mod tests {
             ..snapshot()
         });
         assert_eq!(
-            lease.renew(lease_id(2), snapshot(), policy(), at(480)),
+            lease.renew(lease_id(2), snapshot(), policy(), at(240)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
         );
-        assert!(!lease.is_usable_at(at(480)));
+        assert!(!lease.is_usable_at(at(240)));
     }
 
     #[test]
@@ -4573,30 +4617,30 @@ mod tests {
         // chụp đạt nên lease hiện tại giữ nguyên.
         let mut lease = issue_ok(snapshot());
         let mut renewed = lease
-            .renew(lease_id(2), snapshot(), policy(), at(480))
+            .renew(lease_id(2), snapshot(), policy(), at(240))
             .unwrap();
         assert_eq!(
-            renewed.renew(lease_id(1), snapshot(), policy(), at(960)),
+            renewed.renew(lease_id(1), snapshot(), policy(), at(480)),
             Err(LeaseRenewError::DuplicateLeaseId)
         );
-        assert!(renewed.is_usable_at(at(960)));
+        assert!(renewed.is_usable_at(at(480)));
         assert_eq!(renewed.generation(), 2);
     }
 
     #[test]
     fn security_poc_expired_lease_revives_on_clock_rollback() {
-        // Lease đã bị xét hết hạn ở at(600) không được sống lại nếu đồng
+        // Lease đã bị xét hết hạn ở at(300) không được sống lại nếu đồng
         // hồ lùi về at(500): hết hạn ghi tường minh + tăng generation.
         let mut lease = issue_ok(snapshot());
         assert_eq!(
-            lease.renew(lease_id(2), snapshot(), policy(), at(600)),
+            lease.renew(lease_id(2), snapshot(), policy(), at(300)),
             Err(LeaseRenewError::Expired)
         );
         assert_eq!(lease.state(), LeaseState::Expired);
         assert_eq!(lease.generation(), 2);
         assert!(!lease.is_usable_at(at(500)));
         assert_eq!(
-            lease.renew(lease_id(2), snapshot(), policy(), at(500)),
+            lease.renew(lease_id(2), snapshot(), policy(), at(250)),
             Err(LeaseRenewError::AlreadyTerminated(LeaseState::Expired))
         );
     }
@@ -4702,7 +4746,7 @@ mod tests {
         ));
         let lease =
             Lease::issue(lease_id(1), session_id(), snapshot(), entry, policy(), T0).unwrap();
-        assert_eq!(lease.expires_at(), at(600));
+        assert_eq!(lease.expires_at(), at(300));
     }
 
     #[test]
@@ -4759,7 +4803,7 @@ mod tests {
                     counterpart_account,
                     counterpart_device,
                     at(-60),
-                    at(3600),
+                    at(1800),
                 ),
                 LeaseDenial::PresenceEvidenceMismatch,
             );
@@ -4779,7 +4823,7 @@ mod tests {
                     device,
                     approver_account_id(),
                     at(-60),
-                    at(3600),
+                    at(1800),
                 )),
                 ..snapshot()
             };
@@ -4793,7 +4837,7 @@ mod tests {
                 space,
                 session_id(),
                 T0,
-                at(3600),
+                at(1800),
             ));
             assert_eq!(
                 Lease::issue(lease_id(1), session_id(), snapshot(), entry, policy(), T0),
@@ -4808,7 +4852,7 @@ mod tests {
             counterpart_account_id(),
             counterpart_device_id(),
             at(-60),
-            at(3600),
+            at(1800),
         );
         assert_eq!(co.account_id(), account_id());
         assert_eq!(co.device_id(), device_id());
@@ -4816,7 +4860,7 @@ mod tests {
         assert_eq!(co.counterpart_account_id(), counterpart_account_id());
         assert_eq!(co.counterpart_device_id(), counterpart_device_id());
         assert_eq!(co.observed_at(), at(-60));
-        assert_eq!(co.valid_until(), at(3600));
+        assert_eq!(co.valid_until(), at(1800));
         let approval = OwnerApprovalEvidence::new(
             approval_id(),
             session_id(),
@@ -4825,7 +4869,7 @@ mod tests {
             device_id(),
             approver_account_id(),
             at(-60),
-            at(3600),
+            at(1800),
         );
         assert_eq!(approval.approval_id(), approval_id());
         assert_eq!(approval.session_id(), session_id());
@@ -4834,7 +4878,7 @@ mod tests {
         assert_eq!(approval.device_id(), device_id());
         assert_eq!(approval.approver_account_id(), approver_account_id());
         assert_eq!(approval.observed_at(), at(-60));
-        assert_eq!(approval.valid_until(), at(3600));
+        assert_eq!(approval.valid_until(), at(1800));
         let entry = EntryAuthenticationEvidence::new(
             account_id(),
             device_id(),
@@ -4851,15 +4895,15 @@ mod tests {
         assert_eq!(entry.valid_until(), at(60));
         assert_eq!(
             PresenceEvidence::BothAppsOnline(co).valid_until(),
-            Some(at(3600))
+            Some(at(1800))
         );
         assert_eq!(
             PresenceEvidence::BothInSpace(co).valid_until(),
-            Some(at(3600))
+            Some(at(1800))
         );
         assert_eq!(
             PresenceEvidence::OwnerApproved(approval).valid_until(),
-            Some(at(3600))
+            Some(at(1800))
         );
         assert_eq!(PresenceEvidence::NotRequired.valid_until(), None);
         assert_eq!(PresenceEvidence::NotSatisfied.valid_until(), None);
@@ -4877,7 +4921,7 @@ mod tests {
             account_id(),
             counterpart_device_id(),
             at(-60),
-            at(3600),
+            at(1800),
         );
         snap.space_deadline = Some(at(-5));
         assert_issue_denied(snap, LeaseDenial::PresenceEvidenceMismatch);
@@ -4947,7 +4991,7 @@ mod tests {
             counterpart_account_id(),
             counterpart_device_id(),
             at(101),
-            at(3600),
+            at(1800),
         );
         assert_eq!(
             authorize_lease_request(&mut lease, &future, session_id(), at(100)),
@@ -5217,14 +5261,14 @@ mod tests {
     fn qa_renew_approval_change_requires_policy_version_advance() {
         // Cùng approval_id kéo dài valid_until khi epoch tiến (hàng rào đã
         // đổi): hợp lệ theo quy tắc trôi lệch chung.
-        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(900));
+        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(450));
         let mut lease = issue_ok(held);
         let mut extended =
             qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(100_000));
         extended.epoch = Epoch::INITIAL.next().unwrap();
         assert!(
             lease
-                .renew(lease_id(2), extended, policy(), at(480))
+                .renew(lease_id(2), extended, policy(), at(240))
                 .is_ok()
         );
 
@@ -5238,14 +5282,14 @@ mod tests {
             qa_approved_snapshot(other_approval, approver_account_id(), at(-60), at(3000));
         fresh.epoch = Epoch::INITIAL.next().unwrap();
         assert_eq!(
-            lease.renew(lease_id(2), fresh, policy(), at(480)),
+            lease.renew(lease_id(2), fresh, policy(), at(240)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
         );
         assert_eq!(
             lease.state(),
             LeaseState::Revoked(RevocationReason::AuthorizationWithdrawn)
         );
-        assert!(!lease.is_usable_at(at(480)));
+        assert!(!lease.is_usable_at(at(240)));
     }
 
     #[test]
@@ -5313,7 +5357,7 @@ mod tests {
         // ở cả làm mới lẫn request.
         let mut lease = issue_ok(held);
         assert_eq!(
-            lease.renew(lease_id(2), changed_account, policy(), at(480)),
+            lease.renew(lease_id(2), changed_account, policy(), at(240)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
         );
         assert_eq!(
@@ -5321,7 +5365,7 @@ mod tests {
             LeaseState::Revoked(RevocationReason::AuthorizationWithdrawn)
         );
         assert_eq!(lease.generation(), 2);
-        assert!(!lease.is_usable_at(at(480)));
+        assert!(!lease.is_usable_at(at(240)));
 
         let mut lease = issue_ok(held);
         assert_eq!(
@@ -5350,7 +5394,7 @@ mod tests {
         );
         assert_eq!(lease.state(), LeaseState::Active);
         let renewed = lease
-            .renew(lease_id(2), changed_device, policy(), at(480))
+            .renew(lease_id(2), changed_device, policy(), at(240))
             .unwrap();
         match renewed.presence() {
             PresenceEvidence::BothAppsOnline(evidence) => {
@@ -5389,10 +5433,10 @@ mod tests {
                 ..snapshot()
             };
             assert_eq!(
-                lease.renew(lease_id(2), snap, policy(), at(480)),
+                lease.renew(lease_id(2), snap, policy(), at(240)),
                 Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
             );
-            assert!(!lease.is_usable_at(at(480)));
+            assert!(!lease.is_usable_at(at(240)));
         }
         // Cùng approval_id rút ngắn valid_until khi hàng rào không đổi
         // cũng là trôi lệch (không chỉ kéo dài như PoC hiện có).
@@ -5401,10 +5445,10 @@ mod tests {
         let shortened =
             qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(1500));
         assert_eq!(
-            lease.renew(lease_id(2), shortened, policy(), at(480)),
+            lease.renew(lease_id(2), shortened, policy(), at(240)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
         );
-        assert!(!lease.is_usable_at(at(480)));
+        assert!(!lease.is_usable_at(at(240)));
 
         // Bằng chứng cùng online tươi (observed/valid_until mới) không
         // trôi lệch; valid_until mới chặn hạn lease mới.
@@ -5420,12 +5464,12 @@ mod tests {
             CoOnlineRequirement::BothAppsOnline,
             counterpart_account_id(),
             counterpart_device_id(),
-            at(400),
-            at(900),
+            at(200),
+            at(450),
         );
-        let renewed = lease.renew(lease_id(2), fresh, policy(), at(480)).unwrap();
-        assert_eq!(renewed.expires_at(), at(900));
-        assert_eq!(renewed.renew_after(), at(780));
+        let renewed = lease.renew(lease_id(2), fresh, policy(), at(240)).unwrap();
+        assert_eq!(renewed.expires_at(), at(450));
+        assert_eq!(renewed.renew_after(), at(390));
     }
 
     #[test]
@@ -5436,7 +5480,7 @@ mod tests {
         let mut other = snapshot();
         other.account_id = AccountId::from_uuid(Uuid::from_u128(81)).unwrap();
         assert_eq!(
-            lease.renew(lease_id(2), other, policy(), at(480)),
+            lease.renew(lease_id(2), other, policy(), at(240)),
             Err(LeaseRenewError::SubjectMismatch)
         );
         assert_eq!(
@@ -5444,34 +5488,34 @@ mod tests {
             Err(LeaseRenewError::NotYetValid)
         );
         assert_eq!(
-            lease.renew(lease_id(2), snapshot(), policy(), at(479)),
+            lease.renew(lease_id(2), snapshot(), policy(), at(239)),
             Err(LeaseRenewError::TooEarly {
-                renew_after: at(480)
+                renew_after: at(240)
             })
         );
         assert_eq!(
-            lease.renew(lease_id(1), snapshot(), policy(), at(480)),
+            lease.renew(lease_id(1), snapshot(), policy(), at(240)),
             Err(LeaseRenewError::DuplicateLeaseId)
         );
         assert_eq!(lease.state(), LeaseState::Active);
         assert_eq!(lease.generation(), 1);
         assert!(lease.previous_lease_ids().is_empty());
-        assert!(lease.is_usable_at(at(480)));
+        assert!(lease.is_usable_at(at(240)));
 
         let mut renewed = lease
-            .renew(lease_id(2), snapshot(), policy(), at(480))
+            .renew(lease_id(2), snapshot(), policy(), at(240))
             .unwrap();
         assert_eq!(renewed.generation(), 2);
         // Denial kết thúc tăng đúng một; lần làm mới sau đó không tăng nữa.
         let mut denied = snapshot();
         denied.account = AccountState::Inactive;
         assert_eq!(
-            renewed.renew(lease_id(3), denied, policy(), at(960)),
+            renewed.renew(lease_id(3), denied, policy(), at(480)),
             Err(LeaseRenewError::Denied(LeaseDenial::AccountNotActive))
         );
         assert_eq!(renewed.generation(), 3);
         assert_eq!(
-            renewed.renew(lease_id(3), snapshot(), policy(), at(960)),
+            renewed.renew(lease_id(3), snapshot(), policy(), at(480)),
             Err(LeaseRenewError::AlreadyTerminated(LeaseState::Revoked(
                 RevocationReason::AccountUnavailable
             )))
@@ -5490,20 +5534,20 @@ mod tests {
         assert_eq!(
             lease.renew(lease_id(2), snapshot(), policy(), at(100)),
             Err(LeaseRenewError::TooEarly {
-                renew_after: at(480)
+                renew_after: at(240)
             })
         );
         assert_eq!(
-            lease.renew(lease_id(1), snapshot(), policy(), at(480)),
+            lease.renew(lease_id(1), snapshot(), policy(), at(240)),
             Err(LeaseRenewError::DuplicateLeaseId)
         );
         assert_eq!(
-            lease.renew(lease_id(2), snapshot(), policy(), at(480)),
+            lease.renew(lease_id(2), snapshot(), policy(), at(240)),
             Err(LeaseRenewError::GenerationExhausted)
         );
         assert_eq!(lease.state(), LeaseState::Active);
         assert_eq!(lease.generation(), u64::MAX);
-        assert!(lease.is_usable_at(at(480)));
+        assert!(lease.is_usable_at(at(240)));
         // Thu hồi vẫn ghi được, generation bão hòa không tràn/quay vòng.
         assert!(lease.revoke(RevocationReason::Explicit));
         assert_eq!(lease.generation(), u64::MAX);
@@ -5516,7 +5560,7 @@ mod tests {
         let mut denied = snapshot();
         denied.membership = MembershipState::NotMember;
         assert_eq!(
-            lease.renew(lease_id(2), denied, policy(), at(480)),
+            lease.renew(lease_id(2), denied, policy(), at(240)),
             Err(LeaseRenewError::Denied(LeaseDenial::NotMember))
         );
         assert_eq!(
@@ -5529,7 +5573,7 @@ mod tests {
     #[test]
     fn qa_generation_long_chain_lineage_and_idempotent_terminal_ops() {
         let mut lease = issue_ok(snapshot());
-        let mut now = 480;
+        let mut now = 240;
         for n in 2..=5_u128 {
             let renewed = lease
                 .renew(lease_id(n), snapshot(), policy(), at(now))
@@ -5543,7 +5587,7 @@ mod tests {
             assert_eq!(lease.state(), LeaseState::Superseded);
             assert_eq!(lease.generation(), n as u64);
             lease = renewed;
-            now += 480;
+            now += 240;
         }
         assert_eq!(lease.generation(), 5);
         assert_eq!(
@@ -5562,8 +5606,8 @@ mod tests {
 
         // observe_expiry/end lặp lại không tăng generation.
         let mut expired = issue_ok(snapshot());
-        assert!(expired.observe_expiry(at(600)));
-        assert!(!expired.observe_expiry(at(600)));
+        assert!(expired.observe_expiry(at(300)));
+        assert!(!expired.observe_expiry(at(300)));
         assert!(!expired.end());
         assert!(!expired.revoke(RevocationReason::Explicit));
         assert_eq!(expired.state(), LeaseState::Expired);
@@ -5571,24 +5615,24 @@ mod tests {
         let mut ended = issue_ok(snapshot());
         assert!(ended.end());
         assert!(!ended.end());
-        assert!(!ended.observe_expiry(at(600)));
+        assert!(!ended.observe_expiry(at(300)));
         assert_eq!(ended.generation(), 2);
     }
 
     #[test]
     fn qa_absolute_deadline_boundaries_across_operations() {
-        let tight = LeasePolicy::new(600, 120, 600).unwrap();
+        let tight = LeasePolicy::new(300, 60, 300).unwrap();
         // Giây cuối trước hạn tuyệt đối: request đạt; đúng hạn tuyệt đối
         // (== expires_at) request ghi Expired.
         let mut lease = issue_with(snapshot(), tight, T0).unwrap();
-        assert_eq!(lease.absolute_deadline(), at(600));
+        assert_eq!(lease.absolute_deadline(), at(300));
         assert_eq!(
-            authorize_lease_request(&mut lease, &snapshot(), session_id(), at(599)),
+            authorize_lease_request(&mut lease, &snapshot(), session_id(), at(299)),
             Ok(())
         );
-        assert_eq!(lease.continuation_deadline(at(599), at(599)), Some(at(600)));
+        assert_eq!(lease.continuation_deadline(at(299), at(299)), Some(at(300)));
         assert_eq!(
-            authorize_lease_request(&mut lease, &snapshot(), session_id(), at(600)),
+            authorize_lease_request(&mut lease, &snapshot(), session_id(), at(300)),
             Err(LeaseRequestError::Expired)
         );
         assert_eq!(lease.state(), LeaseState::Expired);
@@ -5597,16 +5641,16 @@ mod tests {
         // Làm mới ở giây cuối trước hạn tuyệt đối: hạn mới chạm trần,
         // renew_after kéo về đúng now.
         let mut lease =
-            issue_with(snapshot(), LeasePolicy::new(600, 599, 900).unwrap(), T0).unwrap();
+            issue_with(snapshot(), LeasePolicy::new(300, 299, 450).unwrap(), T0).unwrap();
         let mut renewed = lease
-            .renew(lease_id(2), snapshot(), policy(), at(500))
+            .renew(lease_id(2), snapshot(), policy(), at(250))
             .unwrap();
-        assert_eq!(renewed.expires_at(), at(900));
+        assert_eq!(renewed.expires_at(), at(450));
         let renewed2 = renewed
-            .renew(lease_id(3), snapshot(), policy(), at(899))
+            .renew(lease_id(3), snapshot(), policy(), at(449))
             .unwrap();
-        assert_eq!(renewed2.expires_at(), at(900));
-        assert_eq!(renewed2.renew_after(), at(899));
+        assert_eq!(renewed2.expires_at(), at(450));
+        assert_eq!(renewed2.renew_after(), at(449));
 
         // Tại/sau hạn tuyệt đối, SessionDeadlineReached thắng cả denial
         // thẩm quyền trong ảnh chụp (phiên đã dừng cứng).
@@ -5614,7 +5658,7 @@ mod tests {
         let mut denied = snapshot();
         denied.membership = MembershipState::NotMember;
         assert_eq!(
-            lease.renew(lease_id(2), denied, policy(), at(601)),
+            lease.renew(lease_id(2), denied, policy(), at(301)),
             Err(LeaseRenewError::Denied(LeaseDenial::SessionDeadlineReached))
         );
         assert_eq!(
@@ -5627,7 +5671,7 @@ mod tests {
         let mut other = snapshot();
         other.device_id = DeviceId::from_uuid(Uuid::from_u128(82)).unwrap();
         assert_eq!(
-            lease.renew(lease_id(2), other, policy(), at(600)),
+            lease.renew(lease_id(2), other, policy(), at(300)),
             Err(LeaseRenewError::SubjectMismatch)
         );
         assert_eq!(lease.state(), LeaseState::Active);
@@ -5638,7 +5682,7 @@ mod tests {
         let mut lease = issue_with(snapshot(), tight, T0).unwrap();
         assert!(lease.end());
         assert_eq!(
-            lease.renew(lease_id(2), snapshot(), policy(), at(600)),
+            lease.renew(lease_id(2), snapshot(), policy(), at(300)),
             Err(LeaseRenewError::AlreadyTerminated(LeaseState::Ended(
                 EndReason::SessionEnded
             )))
@@ -5651,11 +5695,11 @@ mod tests {
         // Cửa sổ làm mới thuộc lease cũ: chính sách mới có renew_before
         // lớn không mở cửa sổ sớm khi hàng rào không đổi.
         let mut lease = issue_ok(snapshot());
-        let eager = LeasePolicy::new(600, 599, 3600).unwrap();
+        let eager = LeasePolicy::new(300, 299, 1800).unwrap();
         assert_eq!(
             lease.renew(lease_id(2), snapshot(), eager, at(100)),
             Err(LeaseRenewError::TooEarly {
-                renew_after: at(480)
+                renew_after: at(240)
             })
         );
         assert_eq!(lease.generation(), 1);
@@ -5665,25 +5709,28 @@ mod tests {
         // (max_session chỉ chốt lúc cấp phiên mới).
         let short = LeasePolicy::new(60, 59, 60).unwrap();
         let renewed = lease
-            .renew(lease_id(2), snapshot(), short, at(480))
+            .renew(lease_id(2), snapshot(), short, at(240))
             .unwrap();
-        assert_eq!(renewed.expires_at(), at(540));
-        assert_eq!(renewed.renew_after(), at(481));
-        assert_eq!(renewed.absolute_deadline(), at(3600));
+        assert_eq!(renewed.expires_at(), at(300));
+        assert_eq!(renewed.renew_after(), at(241));
+        assert_eq!(renewed.absolute_deadline(), at(1800));
 
-        // Chính sách nới ttl/max khi làm mới cũng không kéo dài hạn tuyệt đối.
-        let mut lease = issue_ok(snapshot());
-        let loose = LeasePolicy::new(10_000, 120, 10_000).unwrap();
+        // Chính sách nới max khi làm mới cũng không kéo dài hạn tuyệt
+        // đối đã chốt lúc cấp (ttl trần CTO nên hạn mới chạm trần
+        // tuyệt đối 500 trước ttl 250 + 300).
+        let mut lease =
+            issue_with(snapshot(), LeasePolicy::new(300, 299, 500).unwrap(), T0).unwrap();
+        let loose = LeasePolicy::new(300, 60, 10_000).unwrap();
         let renewed = lease
-            .renew(lease_id(2), snapshot(), loose, at(480))
+            .renew(lease_id(2), snapshot(), loose, at(250))
             .unwrap();
-        assert_eq!(renewed.expires_at(), at(3600));
-        assert_eq!(renewed.absolute_deadline(), at(3600));
+        assert_eq!(renewed.expires_at(), at(500));
+        assert_eq!(renewed.absolute_deadline(), at(500));
 
         // Nhưng bản ghi cũ dựng lại dưới chính sách max_session đã siết
         // ngắn hơn khoảng issued->absolute thì fail-closed ngay ở
         // rehydrate, trước khi tới renew.
-        let tightened = LeasePolicy::new(600, 120, 600).unwrap();
+        let tightened = LeasePolicy::new(300, 60, 300).unwrap();
         assert_eq!(
             Lease::rehydrate(base_record(), &expected_binding(), tightened, T0),
             Err(LeaseRehydrateError::InvalidRecord)
@@ -5700,13 +5747,13 @@ mod tests {
         assert_eq!(lease.continuation_deadline(at(130), at(100)), Some(at(130)));
         assert_eq!(lease.continuation_deadline(at(131), at(100)), Some(at(130)));
         // Mất kết nối ở giây cuối của lease; now trước lúc cấp: không ân hạn.
-        assert_eq!(lease.continuation_deadline(at(599), at(599)), Some(at(600)));
+        assert_eq!(lease.continuation_deadline(at(299), at(299)), Some(at(300)));
         assert_eq!(lease.continuation_deadline(at(-1), at(-1)), None);
         assert_eq!(lease.continuation_deadline(T0, at(-1)), None);
 
         // disconnected + 30 tràn miền thời gian: trần hạn lease thắng.
-        let issued = UnixSeconds::new(i64::MAX - 600);
-        let lease = issue_with(snapshot(), LeasePolicy::new(600, 0, 600).unwrap(), issued).unwrap();
+        let issued = UnixSeconds::new(i64::MAX - 300);
+        let lease = issue_with(snapshot(), LeasePolicy::new(300, 0, 300).unwrap(), issued).unwrap();
         assert_eq!(lease.expires_at(), UnixSeconds::new(i64::MAX));
         let near_max = UnixSeconds::new(i64::MAX - 10);
         assert_eq!(
@@ -5778,10 +5825,10 @@ mod tests {
         // Bản ghi lease đã làm mới vòng qua rehydrate giữ lineage/generation.
         let mut lease = issue_ok(snapshot());
         let renewed = lease
-            .renew(lease_id(2), snapshot(), policy(), at(480))
+            .renew(lease_id(2), snapshot(), policy(), at(240))
             .unwrap();
         let restored =
-            Lease::rehydrate(renewed.to_record(), &expected_binding(), policy(), at(480)).unwrap();
+            Lease::rehydrate(renewed.to_record(), &expected_binding(), policy(), at(240)).unwrap();
         assert_eq!(restored, renewed);
     }
 
@@ -5804,14 +5851,14 @@ mod tests {
 
         // now đúng issued/expires/sau hạn tuyệt đối: dựng lại được, chỉ
         // không dùng được ngoài [issued, expires).
-        for now in [T0, at(600), at(3600), at(3601)] {
+        for now in [T0, at(300), at(1800), at(1801)] {
             let lease =
                 Lease::rehydrate(base_record(), &expected_binding(), policy(), now).unwrap();
             assert_eq!(lease.is_usable_at(now), now == T0, "now={now:?}");
         }
 
         // Biên đúng bằng: duration == ttl, span == max, absolute == expires.
-        let tight = LeasePolicy::new(600, 120, 600).unwrap();
+        let tight = LeasePolicy::new(300, 60, 300).unwrap();
         let lease = issue_with(snapshot(), tight, T0).unwrap();
         assert_eq!(
             Lease::rehydrate(lease.to_record(), &expected_binding(), tight, T0).unwrap(),
@@ -5835,10 +5882,10 @@ mod tests {
         // lệch công thức (cả hai phía), max ngắn hơn span đều fail-closed;
         // ttl/max nới hơn mà renew_before giữ nguyên thì đạt.
         for changed in [
-            LeasePolicy::new(599, 120, 3600).unwrap(),
-            LeasePolicy::new(600, 119, 3600).unwrap(),
-            LeasePolicy::new(600, 121, 3600).unwrap(),
-            LeasePolicy::new(600, 120, 3599).unwrap(),
+            LeasePolicy::new(299, 60, 1800).unwrap(),
+            LeasePolicy::new(300, 59, 1800).unwrap(),
+            LeasePolicy::new(300, 61, 1800).unwrap(),
+            LeasePolicy::new(300, 60, 1799).unwrap(),
         ] {
             assert_eq!(
                 Lease::rehydrate(base_record(), &expected_binding(), changed, T0),
@@ -5846,7 +5893,7 @@ mod tests {
                 "{changed:?}"
             );
         }
-        let looser = LeasePolicy::new(601, 120, 3601).unwrap();
+        let looser = LeasePolicy::new(300, 60, 1801).unwrap();
         assert!(Lease::rehydrate(base_record(), &expected_binding(), looser, T0).is_ok());
     }
 
@@ -5884,7 +5931,7 @@ mod tests {
                 device_id(),
                 approver_account_id(),
                 T0,
-                at(600),
+                at(300),
             )))
             .is_ok()
         );
@@ -5898,7 +5945,7 @@ mod tests {
                 device_id(),
                 approver_account_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 session_id(),
@@ -5906,7 +5953,7 @@ mod tests {
                 device_id(),
                 approver_account_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 session_id(),
@@ -5914,7 +5961,7 @@ mod tests {
                 other_device,
                 approver_account_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 session_id(),
@@ -5922,7 +5969,7 @@ mod tests {
                 device_id(),
                 account_id(),
                 at(-60),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 session_id(),
@@ -5930,7 +5977,7 @@ mod tests {
                 device_id(),
                 approver_account_id(),
                 at(1),
-                at(3600),
+                at(1800),
             ),
             evidence(
                 session_id(),
@@ -5938,7 +5985,7 @@ mod tests {
                 device_id(),
                 approver_account_id(),
                 at(-60),
-                at(599),
+                at(299),
             ),
         ] {
             assert_eq!(
@@ -5966,7 +6013,7 @@ mod tests {
                 counterpart_account,
                 counterpart_device,
                 T0,
-                at(600),
+                at(300),
             )
         };
         assert!(
@@ -6013,7 +6060,7 @@ mod tests {
         // Hạn space đúng bằng hạn lease ở chế độ giới hạn thời gian: đạt.
         let mut record = base_record();
         record.access_mode = AccessMode::TimeLimited;
-        record.space_deadline = Some(at(600));
+        record.space_deadline = Some(at(300));
         assert!(rehydrate_default(record).is_ok());
     }
 
@@ -6044,7 +6091,7 @@ mod tests {
         // Đã ghi Expired rồi đồng hồ lùi: request/làm mới đều
         // AlreadyTerminated, không hồi sinh, generation không tăng.
         let mut lease = issue_ok(snapshot());
-        assert!(lease.observe_expiry(at(600)));
+        assert!(lease.observe_expiry(at(300)));
         assert_eq!(
             authorize_lease_request(&mut lease, &snapshot(), session_id(), at(500)),
             Err(LeaseRequestError::AlreadyTerminated(LeaseState::Expired))
@@ -6091,7 +6138,7 @@ mod tests {
         let mut denied = snapshot();
         denied.membership = MembershipState::NotMember;
         assert_eq!(
-            lease.renew(lease_id(2), denied, policy(), at(600)),
+            lease.renew(lease_id(2), denied, policy(), at(300)),
             Err(LeaseRenewError::Expired)
         );
         assert_eq!(lease.state(), LeaseState::Expired);
@@ -6103,7 +6150,7 @@ mod tests {
         assert_eq!(
             lease.renew(lease_id(1), snapshot(), policy(), at(100)),
             Err(LeaseRenewError::TooEarly {
-                renew_after: at(480)
+                renew_after: at(240)
             })
         );
         assert_eq!(lease.state(), LeaseState::Active);
@@ -6114,7 +6161,7 @@ mod tests {
         let mut advanced = snapshot();
         advanced.policy_version = PolicyVersion::new(2);
         assert_eq!(
-            authorize_lease_request(&mut lease, &advanced, session_id(), at(600)),
+            authorize_lease_request(&mut lease, &advanced, session_id(), at(300)),
             Err(LeaseRequestError::Expired)
         );
         assert_eq!(lease.state(), LeaseState::Expired);
@@ -6165,7 +6212,7 @@ mod tests {
         );
         assert!(
             lease
-                .renew(lease_id(2), zero_version, policy(), at(480))
+                .renew(lease_id(2), zero_version, policy(), at(240))
                 .is_ok()
         );
     }
@@ -6259,7 +6306,7 @@ mod tests {
             counterpart_account_id(),
             counterpart_device_id(),
             at(-60),
-            at(3600),
+            at(1800),
         );
         let approval = OwnerApprovalEvidence::new(
             approval_id(),
@@ -6269,7 +6316,7 @@ mod tests {
             device_id(),
             approver_account_id(),
             at(-60),
-            at(3600),
+            at(1800),
         );
         let entry = EntryAuthenticationEvidence::new(
             account_id(),
@@ -6330,7 +6377,7 @@ mod tests {
             format!(
                 "{:?}",
                 LeaseRenewError::TooEarly {
-                    renew_after: at(480)
+                    renew_after: at(240)
                 }
             ),
             "LeaseRenewError(..)"

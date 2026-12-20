@@ -62,10 +62,9 @@
 //! [`NotificationDeliveryPolicy::cto_with`]); `cto_with` chặn trên
 //! `max_jitter_seconds` ở 20% backoff trần (4_320 giây) fail-closed,
 //! nhưng trần tuyệt đối đó chưa bảo đảm ±20% từng lần thử — cơ chế
-//! jitter theo độ trễ là phần sau. Ngoài trần đó hằng CTO không tự
-//! thực thi: `validate` chỉ kiểm tính dương/nhất quán, trường `pub`
-//! gán lại sau khi dựng vẫn lách được, tầng cấu hình chặn cấu hình
-//! vượt số CTO còn lại.
+//! jitter theo độ trễ là phần sau. `validate` thực thi mọi trần
+//! CTO đã chốt (attempts/backoff/jitter/claim/tuổi giao/retention)
+//! ở enqueue và rehydrate, phủ trường `pub` gán lại sau khi dựng.
 //! Chính sách là ảnh chụp lưu cùng bản ghi lúc enqueue: đổi cấu hình
 //! không đổi lịch thử lại của bản ghi đang bay.
 //!
@@ -679,11 +678,8 @@ macro_rules! fingerprint_field {
 /// fail-closed — trần tuyệt đối chưa bảo đảm ±20% từng lần thử, cơ
 /// chế jitter theo độ trễ là phần sau; không `Default`. Hợp lệ khi
 /// `max_attempts >= 1`, mọi giây dương trừ `max_jitter_seconds >= 0`,
-/// `max_backoff_seconds >= initial_backoff_seconds`. Giá trị cực
-/// lớn là cấu hình sai phía tầng gọi (giữ metadata lâu, gửi thông
-/// báo quá cũ, claim giữ quá lâu), domain cố ý không tự đặt chặn
-/// trên trong `validate` (trần jitter chỉ chặn ở `cto_with`, trường
-/// `pub` gán lại vẫn lách được) — tầng cấu hình chặn theo hằng CTO.
+/// `max_backoff_seconds >= initial_backoff_seconds`, và mọi trục
+/// không vượt trần CTO tương ứng trong `validate`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NotificationDeliveryPolicy {
     pub max_attempts: u32,
@@ -698,12 +694,20 @@ pub struct NotificationDeliveryPolicy {
 impl NotificationDeliveryPolicy {
     fn validate(self) -> Result<(), NotificationDeliveryError> {
         if self.max_attempts == 0
+            || self.max_attempts > crate::cto_policy::NOTIFICATION_MAX_ATTEMPTS
             || self.initial_backoff_seconds <= 0
+            || self.initial_backoff_seconds > crate::cto_policy::NOTIFICATION_INITIAL_BACKOFF_SECS
             || self.max_backoff_seconds < self.initial_backoff_seconds
+            || self.max_backoff_seconds > crate::cto_policy::NOTIFICATION_MAX_BACKOFF_SECS
             || self.max_jitter_seconds < 0
+            || self.max_jitter_seconds > crate::cto_policy::NOTIFICATION_MAX_JITTER_SECS
             || self.claim_ttl_seconds <= 0
+            || self.claim_ttl_seconds > crate::cto_policy::NOTIFICATION_CLAIM_TTL_SECS
             || self.max_delivery_age_seconds <= 0
+            || self.max_delivery_age_seconds > crate::cto_policy::NOTIFICATION_MAX_DELIVERY_AGE_SECS
             || self.terminal_retention_seconds <= 0
+            || self.terminal_retention_seconds
+                > crate::cto_policy::NOTIFICATION_TERMINAL_RETENTION_SECS
         {
             return Err(NotificationDeliveryError::InvalidPolicy);
         }
@@ -3475,7 +3479,7 @@ mod tests {
             initial_backoff_seconds: 10,
             max_backoff_seconds: 25,
             max_jitter_seconds: 5,
-            claim_ttl_seconds: 100,
+            claim_ttl_seconds: 60,
             max_delivery_age_seconds: 1_000,
             terminal_retention_seconds: 500,
         }
@@ -3931,11 +3935,190 @@ mod tests {
                 vec![NotificationDeliveryEffect::Dispatch {
                     attempt: 1,
                     claim_id: claim_id(300),
-                    claim_expires_at: ts(OCC + 100),
+                    claim_expires_at: ts(OCC + 60),
                     priority,
                 }]
             );
         }
+    }
+
+    #[test]
+    fn cto_policy_bounds_every_axis_plus_minus_one_extremes() {
+        let at_caps = NotificationDeliveryPolicy {
+            max_attempts: 8,
+            initial_backoff_seconds: 60,
+            max_backoff_seconds: 21_600,
+            max_jitter_seconds: 4_320,
+            claim_ttl_seconds: 60,
+            max_delivery_age_seconds: 259_200,
+            terminal_retention_seconds: 7_776_000,
+        };
+        let mut variants = vec![(at_caps, true)];
+        for variant in [
+            NotificationDeliveryPolicy {
+                max_attempts: 7,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                initial_backoff_seconds: 59,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_backoff_seconds: 21_599,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_jitter_seconds: 4_319,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                claim_ttl_seconds: 59,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_delivery_age_seconds: 259_199,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                terminal_retention_seconds: 7_775_999,
+                ..at_caps
+            },
+        ] {
+            variants.push((variant, true));
+        }
+        for variant in [
+            NotificationDeliveryPolicy {
+                max_attempts: 9,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_attempts: u32::MAX,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                initial_backoff_seconds: 61,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_backoff_seconds: 21_601,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_jitter_seconds: 4_321,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                claim_ttl_seconds: 61,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_delivery_age_seconds: 259_201,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                terminal_retention_seconds: 7_776_001,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_backoff_seconds: i64::MAX,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                terminal_retention_seconds: i64::MAX,
+                ..at_caps
+            },
+        ] {
+            variants.push((variant, false));
+        }
+        for (variant, ok) in variants {
+            let assertion = VerifiedNotificationEnqueueAssertion::from_server_verification(
+                delivery_id(101),
+                lifecycle_source(),
+                lifecycle_kind(),
+                push_recipient(),
+                NotificationContext::Space(space(3)),
+                ts(OCC),
+                variant,
+            );
+            let result = NotificationDelivery::create(assertion, ts(OCC));
+            assert_eq!(result.is_ok(), ok, "{variant:?}");
+            if !ok {
+                assert_eq!(
+                    result.map(|_| ()),
+                    Err(NotificationDeliveryError::InvalidPolicy)
+                );
+            }
+        }
+    }
+
+    /// QA độc lập: record sửa policy vượt trần CTO ở từng trục bị
+    /// rehydrate từ chối `InvalidPolicy` kể cả khi binding kỳ vọng
+    /// cũng bị sửa khớp; policy đúng mọi trần dựng lại được.
+    #[test]
+    fn qa_rehydrate_record_policy_above_cto_cap_rejected_even_if_binding_matches() {
+        let delivery = default_delivery();
+        let at_caps = NotificationDeliveryPolicy {
+            max_attempts: 8,
+            initial_backoff_seconds: 60,
+            max_backoff_seconds: 21_600,
+            max_jitter_seconds: 4_320,
+            claim_ttl_seconds: 60,
+            max_delivery_age_seconds: 259_200,
+            terminal_retention_seconds: 7_776_000,
+        };
+        for bad in [
+            NotificationDeliveryPolicy {
+                max_attempts: 9,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_attempts: u32::MAX,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                initial_backoff_seconds: 61,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_backoff_seconds: 21_601,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_jitter_seconds: 4_321,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                claim_ttl_seconds: 61,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                max_delivery_age_seconds: 259_201,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                terminal_retention_seconds: 7_776_001,
+                ..at_caps
+            },
+            NotificationDeliveryPolicy {
+                terminal_retention_seconds: i64::MAX,
+                ..at_caps
+            },
+        ] {
+            let mut record = delivery.to_record();
+            record.policy = bad;
+            let mut binding = binding_of(&delivery);
+            binding.policy = bad;
+            assert_eq!(
+                NotificationDelivery::rehydrate(record, binding, ts(OCC)).map(|_| ()),
+                Err(NotificationDeliveryError::InvalidPolicy),
+                "policy={bad:?}"
+            );
+        }
+        let mut record = delivery.to_record();
+        record.policy = at_caps;
+        let mut binding = binding_of(&delivery);
+        binding.policy = at_caps;
+        assert!(NotificationDelivery::rehydrate(record, binding, ts(OCC)).is_ok());
     }
 
     #[test]
@@ -4422,10 +4605,10 @@ mod tests {
         // Đúng mốc hết hạn claim vẫn còn sống; sau đó thu hồi cấp
         // lần thử 2, lần thử 1 tính đã tiêu hao.
         assert_eq!(
-            claim_still(&mut delivery, 201, 301, OCC + 100).unwrap_err(),
+            claim_still(&mut delivery, 201, 301, OCC + 60).unwrap_err(),
             NotificationDeliveryError::InvalidState
         );
-        let effects = applied_effects(claim_still(&mut delivery, 201, 301, OCC + 101).unwrap());
+        let effects = applied_effects(claim_still(&mut delivery, 201, 301, OCC + 61).unwrap());
         assert!(matches!(
             effects[0],
             NotificationDeliveryEffect::Dispatch { attempt: 2, .. }
@@ -4557,16 +4740,23 @@ mod tests {
     }
 
     fn delivery_with_policy(policy: NotificationDeliveryPolicy) -> NotificationDelivery {
+        delivery_with_policy_at(policy, OCC)
+    }
+
+    fn delivery_with_policy_at(
+        policy: NotificationDeliveryPolicy,
+        occurred_at: i64,
+    ) -> NotificationDelivery {
         let assertion = VerifiedNotificationEnqueueAssertion::from_server_verification(
             delivery_id(101),
             lifecycle_source(),
             lifecycle_kind(),
             push_recipient(),
             NotificationContext::Space(space(3)),
-            ts(OCC),
+            ts(occurred_at),
             policy,
         );
-        NotificationDelivery::create(assertion, ts(OCC)).unwrap()
+        NotificationDelivery::create(assertion, ts(occurred_at)).unwrap()
     }
 
     fn fail(
@@ -5171,10 +5361,10 @@ mod tests {
         });
         applied_effects(claim_still(&mut last, 200, 300, OCC).unwrap());
         assert_eq!(
-            last.observe_time(operation_id(201), ts(OCC + 100)).unwrap(),
+            last.observe_time(operation_id(201), ts(OCC + 60)).unwrap(),
             NotificationDeliveryOutcome::NoChange
         );
-        let effects = applied_effects(last.observe_time(operation_id(201), ts(OCC + 101)).unwrap());
+        let effects = applied_effects(last.observe_time(operation_id(201), ts(OCC + 61)).unwrap());
         assert_eq!(effects.len(), 2);
         assert!(matches!(
             last.state(),
@@ -5405,33 +5595,38 @@ mod tests {
 
     #[test]
     fn extreme_policy_overflow_fails_closed_without_mutation() {
-        // Claim TTL tràn mốc hết hạn claim.
-        let mut ttl_overflow = delivery_with_policy(NotificationDeliveryPolicy {
-            claim_ttl_seconds: i64::MAX,
-            ..policy()
-        });
+        // Chính sách trong trần CTO nhưng mốc thời gian gần cực trị:
+        // claim TTL tràn mốc hết hạn claim.
+        let mut ttl_overflow = delivery_with_policy_at(policy(), i64::MAX - 1_000);
         assert_eq!(
-            claim_still(&mut ttl_overflow, 200, 300, OCC).unwrap_err(),
+            claim_still(&mut ttl_overflow, 200, 300, i64::MAX - 30).unwrap_err(),
             NotificationDeliveryError::Overflow
         );
         assert_eq!(ttl_overflow.generation(), 1);
-        // Backoff bão hòa tại trần cực lớn; mốc hẹn tràn trong khi
-        // tuổi giao cũng tràn -> Overflow không mutate.
-        let mut backoff = delivery_with_policy(NotificationDeliveryPolicy {
-            initial_backoff_seconds: i64::MAX,
-            max_backoff_seconds: i64::MAX,
-            max_delivery_age_seconds: i64::MAX,
-            ..policy()
-        });
-        applied_effects(claim_still(&mut backoff, 200, 300, OCC).unwrap());
+        // Mốc hẹn thử lại tràn trong khi hạn tuổi giao cũng tràn
+        // (occurred + tuổi giao trần không biểu diễn được) ->
+        // Overflow không mutate.
+        let mut backoff = delivery_with_policy_at(
+            NotificationDeliveryPolicy {
+                initial_backoff_seconds: 60,
+                max_backoff_seconds: 21_600,
+                max_jitter_seconds: 4_320,
+                max_delivery_age_seconds: 259_200,
+                ..policy()
+            },
+            i64::MAX - 1_000,
+        );
+        applied_effects(claim_still(&mut backoff, 200, 300, i64::MAX - 1_000).unwrap());
         assert_eq!(
             fail(
                 &mut backoff,
                 201,
                 300,
-                NotificationFailureClass::TransientProvider,
-                0,
-                OCC,
+                NotificationFailureClass::RateLimited {
+                    retry_after_seconds: Some(i64::MAX),
+                },
+                4_320,
+                i64::MAX - 1_000,
             )
             .unwrap_err(),
             NotificationDeliveryError::Overflow
@@ -6120,7 +6315,7 @@ mod tests {
 
     #[test]
     fn security_poc_rehydrate_rejects_time_infeasible_attempt_history() {
-        // Chính sách test: backoff đầu 10s, TTL claim 100s. Tới lần
+        // Chính sách test: backoff đầu 10s, TTL claim 60s. Tới lần
         // thử 3 cần ít nhất hai khoảng cách lần thử, mỗi khoảng
         // >= min(TTL+1, backoff đầu) = 10s, nên claim/kết cục lần 3
         // tại đúng mốc tạo là lịch sử bất khả thi dù generation và
@@ -6195,7 +6390,7 @@ mod tests {
             observed_at: ts(OCC + 20),
             now: ts(OCC + 20),
             attempt: 3,
-            claim_expires_at: Some(ts(OCC + 120)),
+            claim_expires_at: Some(ts(OCC + 80)),
             reclaimed_attempt: None,
             resulting_generation: 5,
         });
@@ -6210,7 +6405,7 @@ mod tests {
             attempt: 3,
             claim_id: claim_id(300),
             claimed_at: ts(OCC + 30),
-            claim_expires_at: ts(OCC + 130),
+            claim_expires_at: ts(OCC + 90),
         };
         record.last_operation = Some(NotificationOperationFingerprint::Claim {
             operation_id: operation_id(200),
@@ -6219,7 +6414,7 @@ mod tests {
             observed_at: ts(OCC + 30),
             now: ts(OCC + 30),
             attempt: 3,
-            claim_expires_at: Some(ts(OCC + 130)),
+            claim_expires_at: Some(ts(OCC + 90)),
             reclaimed_attempt: None,
             resulting_generation: 5,
         });
@@ -6465,10 +6660,10 @@ mod tests {
         applied_effects(claim_still(&mut retry, 900, 901, OCC + 10).unwrap());
         let (mut claimed_live, _) = claimed();
         assert_eq!(
-            claim_still(&mut claimed_live, 900, 901, OCC + 100).unwrap_err(),
+            claim_still(&mut claimed_live, 900, 901, OCC + 60).unwrap_err(),
             NotificationDeliveryError::InvalidState
         );
-        let effects = applied_effects(claim_still(&mut claimed_live, 900, 901, OCC + 101).unwrap());
+        let effects = applied_effects(claim_still(&mut claimed_live, 900, 901, OCC + 61).unwrap());
         assert!(matches!(
             effects[0],
             NotificationDeliveryEffect::Dispatch { attempt: 2, .. }
@@ -6700,12 +6895,12 @@ mod tests {
 
     #[test]
     fn qa_long_chain_alternating_reclaim_retry_rehydrate_exact_symmetry() {
-        // 12 lần thử: đường retry (backoff 3/6/11 trần + jitter) xen
+        // 8 lần thử (trần CTO): đường retry (backoff 3/6/11 trần + jitter) xen
         // thu hồi claim hết hạn; mỗi bước thử lại exact là
         // AlreadyApplied, cùng UUID khác trục là xung đột, dựng lại
         // từ bản ghi rồi đi tiếp; generation đếm đúng số lần ghi.
         let mut delivery = delivery_with_policy(NotificationDeliveryPolicy {
-            max_attempts: 30,
+            max_attempts: 8,
             initial_backoff_seconds: 3,
             max_backoff_seconds: 11,
             max_jitter_seconds: 2,
@@ -6715,7 +6910,7 @@ mod tests {
         });
         let mut now = OCC;
         let mut writes = 0_u64;
-        for attempt in 1_u32..=12 {
+        for attempt in 1_u32..=8 {
             let claim_op = 1_000 + u128::from(attempt) * 10;
             let claim = 2_000 + u128::from(attempt);
             let effects =
@@ -6742,7 +6937,7 @@ mod tests {
             );
             assert_eq!(delivery.generation(), 1 + writes);
             delivery = rehydrate_ok(&delivery, now);
-            if attempt == 12 {
+            if attempt == 8 {
                 applied_effects(
                     delivery
                         .record_outcome(
@@ -6828,7 +7023,7 @@ mod tests {
         assert_eq!(
             delivery.state(),
             NotificationDeliveryState::Delivered {
-                attempts: 12,
+                attempts: 8,
                 delivered_at: ts(now),
             }
         );
@@ -6860,19 +7055,20 @@ mod tests {
 
     #[test]
     fn qa_extreme_policy_overflow_matrix_no_mutation_no_consume() {
-        // Trần lần thử cực đại + mọi giây cực đại: vẫn giao/thử lại
-        // được, retention tràn thì purge mãi NoChange kể cả tại
+        // Chính sách đúng trần CTO + mốc gần cực trị: vẫn giao/thử
+        // lại được, retention tràn thì purge mãi NoChange kể cả tại
         // mốc thời gian lớn nhất biểu diễn được.
-        let mut huge = delivery_with_policy(NotificationDeliveryPolicy {
-            max_attempts: u32::MAX,
+        let cap_policy = NotificationDeliveryPolicy {
+            max_attempts: 8,
             initial_backoff_seconds: 1,
             max_backoff_seconds: 1,
             max_jitter_seconds: 0,
             claim_ttl_seconds: 1,
-            max_delivery_age_seconds: i64::MAX,
-            terminal_retention_seconds: i64::MAX,
-        });
-        applied_effects(claim_still(&mut huge, 200, 300, OCC).unwrap());
+            max_delivery_age_seconds: 259_200,
+            terminal_retention_seconds: 7_776_000,
+        };
+        let mut huge = delivery_with_policy_at(cap_policy, i64::MAX - 1_000);
+        applied_effects(claim_still(&mut huge, 200, 300, i64::MAX - 1_000).unwrap());
         applied_effects(
             fail(
                 &mut huge,
@@ -6880,18 +7076,18 @@ mod tests {
                 300,
                 NotificationFailureClass::TransientProvider,
                 0,
-                OCC,
+                i64::MAX - 1_000,
             )
             .unwrap(),
         );
-        applied_effects(claim_still(&mut huge, 202, 301, OCC + 1).unwrap());
+        applied_effects(claim_still(&mut huge, 202, 301, i64::MAX - 999).unwrap());
         applied_effects(
             huge.record_outcome(
                 operation_id(203),
                 claim_id(301),
                 NotificationAttemptOutcome::Delivered,
                 0,
-                ts(OCC + 1),
+                ts(i64::MAX - 999),
             )
             .unwrap(),
         );
@@ -6900,18 +7096,18 @@ mod tests {
                 .unwrap(),
             NotificationDeliveryOutcome::NoChange
         );
-        let mut huge = rehydrate_ok(&huge, OCC + 1);
+        let mut huge = rehydrate_ok(&huge, i64::MAX - 999);
         assert_eq!(
             huge.observe_time(operation_id(204), ts(i64::MAX)).unwrap(),
             NotificationDeliveryOutcome::NoChange
         );
-        // Backoff + jitter tràn mốc hẹn: tuổi giao hữu hạn thành
-        // Expired (dựng lại được), tuổi giao cũng tràn là Overflow
-        // không mutate/không tiêu hao định danh.
+        // Backoff + jitter vượt tuổi giao hữu hạn thành Expired
+        // (dựng lại được); mốc hẹn tràn + hạn tuổi giao tràn là
+        // Overflow không mutate/không tiêu hao định danh.
         let extreme_backoff = NotificationDeliveryPolicy {
-            initial_backoff_seconds: i64::MAX,
-            max_backoff_seconds: i64::MAX,
-            max_jitter_seconds: i64::MAX,
+            initial_backoff_seconds: 60,
+            max_backoff_seconds: 21_600,
+            max_jitter_seconds: 4_320,
             ..policy()
         };
         let mut finite_age = delivery_with_policy(extreme_backoff);
@@ -6922,7 +7118,7 @@ mod tests {
                 201,
                 300,
                 NotificationFailureClass::TransientProvider,
-                i64::MAX,
+                4_320,
                 OCC,
             )
             .unwrap(),
@@ -6939,11 +7135,14 @@ mod tests {
             finite_age.state(),
             NotificationDeliveryState::Expired { .. }
         ));
-        let mut infinite_age = delivery_with_policy(NotificationDeliveryPolicy {
-            max_delivery_age_seconds: i64::MAX,
-            ..extreme_backoff
-        });
-        applied_effects(claim_still(&mut infinite_age, 200, 300, OCC).unwrap());
+        let mut infinite_age = delivery_with_policy_at(
+            NotificationDeliveryPolicy {
+                max_delivery_age_seconds: 259_200,
+                ..extreme_backoff
+            },
+            i64::MAX - 1_000,
+        );
+        applied_effects(claim_still(&mut infinite_age, 200, 300, i64::MAX - 1_000).unwrap());
         assert_eq!(
             fail(
                 &mut infinite_age,
@@ -6952,8 +7151,8 @@ mod tests {
                 NotificationFailureClass::RateLimited {
                     retry_after_seconds: Some(i64::MAX),
                 },
-                i64::MAX,
-                OCC,
+                4_320,
+                i64::MAX - 1_000,
             )
             .unwrap_err(),
             NotificationDeliveryError::Overflow
@@ -6967,18 +7166,15 @@ mod tests {
                 300,
                 NotificationFailureClass::PermanentProvider,
                 0,
-                OCC,
+                i64::MAX - 1_000,
             )
             .unwrap(),
         );
-        // TTL tràn lúc claim: Overflow, ức chế bằng cùng định danh
-        // thao tác sau đó được.
-        let mut ttl_huge = delivery_with_policy(NotificationDeliveryPolicy {
-            claim_ttl_seconds: i64::MAX,
-            ..policy()
-        });
+        // TTL claim tràn lúc claim gần mốc cực trị: Overflow, ức
+        // chế bằng cùng định danh thao tác sau đó được.
+        let mut ttl_huge = delivery_with_policy_at(policy(), i64::MAX - 1_000);
         assert_eq!(
-            claim_still(&mut ttl_huge, 200, 300, OCC).unwrap_err(),
+            claim_still(&mut ttl_huge, 200, 300, i64::MAX - 30).unwrap_err(),
             NotificationDeliveryError::Overflow
         );
         applied_effects(
@@ -6986,21 +7182,22 @@ mod tests {
                 .suppress(
                     operation_id(200),
                     NotificationSuppressionReason::AccountClosed,
-                    ts(OCC),
+                    ts(i64::MAX - 30),
                 )
                 .unwrap(),
         );
-        // Enqueue tại mốc lớn nhất với tuổi giao tràn: tạo được,
-        // claim tràn mốc hết hạn, quan sát NoChange, ức chế được.
+        // Enqueue gần mốc lớn nhất với hạn tuổi giao tràn: tạo
+        // được, claim tràn mốc hết hạn, quan sát NoChange, ức chế
+        // được.
         let assertion = VerifiedNotificationEnqueueAssertion::from_server_verification(
             delivery_id(101),
             lifecycle_source(),
             lifecycle_kind(),
             push_recipient(),
             NotificationContext::Space(space(3)),
-            ts(OCC),
+            ts(i64::MAX - 1_000),
             NotificationDeliveryPolicy {
-                max_delivery_age_seconds: i64::MAX,
+                max_delivery_age_seconds: 259_200,
                 ..policy()
             },
         );
@@ -7052,15 +7249,19 @@ mod tests {
             NotificationDeliveryError::InvalidState
         );
         applied_effects(negative.observe_time(operation_id(200), ts(1)).unwrap());
-        // Backoff bão hòa không tràn trung gian: lần 2 độ trễ trần
-        // i64::MAX, mốc hẹn tràn + tuổi giao tràn là Overflow.
-        let mut saturating = delivery_with_policy(NotificationDeliveryPolicy {
-            initial_backoff_seconds: i64::MAX / 2 + 1,
-            max_backoff_seconds: i64::MAX,
-            max_delivery_age_seconds: i64::MAX,
-            ..policy()
-        });
-        applied_effects(claim_still(&mut saturating, 200, 300, OCC).unwrap());
+        // Backoff lần 2 gần mốc cực trị: mốc hẹn tràn + hạn tuổi
+        // giao tràn là Overflow, claim lần 2 giữ nguyên.
+        let mut saturating = delivery_with_policy_at(
+            NotificationDeliveryPolicy {
+                initial_backoff_seconds: 60,
+                max_backoff_seconds: 21_600,
+                claim_ttl_seconds: 1,
+                max_delivery_age_seconds: 259_200,
+                ..policy()
+            },
+            i64::MAX - 1_000,
+        );
+        applied_effects(claim_still(&mut saturating, 200, 300, i64::MAX - 100).unwrap());
         applied_effects(
             fail(
                 &mut saturating,
@@ -7068,12 +7269,11 @@ mod tests {
                 300,
                 NotificationFailureClass::TransientProvider,
                 0,
-                OCC,
+                i64::MAX - 100,
             )
             .unwrap(),
         );
-        let next = OCC + i64::MAX / 2 + 1;
-        applied_effects(claim_still(&mut saturating, 202, 301, next).unwrap());
+        applied_effects(claim_still(&mut saturating, 202, 301, i64::MAX - 40).unwrap());
         assert_eq!(
             fail(
                 &mut saturating,
@@ -7081,7 +7281,7 @@ mod tests {
                 301,
                 NotificationFailureClass::TransientProvider,
                 0,
-                next,
+                i64::MAX - 40,
             )
             .unwrap_err(),
             NotificationDeliveryError::Overflow
@@ -7369,7 +7569,7 @@ mod tests {
         // Bản ghi chế tự nhất quán generation/fingerprint nhưng mốc
         // thời gian bất khả thi theo đúng đường đã ghi phải bị chối;
         // đối chứng tại mốc khả thi sớm nhất dựng lại được. Chính
-        // sách mặc định: backoff 10/20/25, TTL claim 100, tuổi 1000.
+        // sách mặc định: backoff 10/20/25, TTL claim 60, tuổi 1000.
         let invalid = NotificationDeliveryError::InvalidRecord;
         fn forged_claim(
             attempt: u32,
@@ -7386,7 +7586,7 @@ mod tests {
                 attempt,
                 claim_id: claim_id(300),
                 claimed_at: ts(claimed_at),
-                claim_expires_at: ts(claimed_at + 100),
+                claim_expires_at: ts(claimed_at + 60),
             };
             record.last_operation = Some(NotificationOperationFingerprint::Claim {
                 operation_id: operation_id(200),
@@ -7395,7 +7595,7 @@ mod tests {
                 observed_at: ts(observed_at),
                 now: ts(claimed_at),
                 attempt,
-                claim_expires_at: Some(ts(claimed_at + 100)),
+                claim_expires_at: Some(ts(claimed_at + 60)),
                 reclaimed_attempt: reclaimed,
                 resulting_generation: generation,
             });
@@ -7407,13 +7607,13 @@ mod tests {
             invalid
         );
         forged_claim(2, OCC + 10, OCC + 10, None, 4).unwrap();
-        // Thu hồi lần 2 trước khi claim lần 1 hết hạn (OCC+100) bất
+        // Thu hồi lần 2 trước khi claim lần 1 hết hạn (OCC+60) bất
         // khả thi dù đã qua backoff.
         assert_eq!(
-            forged_claim(2, OCC + 100, OCC + 100, Some(1), 3).unwrap_err(),
+            forged_claim(2, OCC + 60, OCC + 60, Some(1), 3).unwrap_err(),
             invalid
         );
-        forged_claim(2, OCC + 101, OCC + 101, Some(1), 3).unwrap();
+        forged_claim(2, OCC + 61, OCC + 61, Some(1), 3).unwrap();
         // Quan sát đủ điều kiện trước sự kiện cuối khả thi của lần
         // trước (kết cục lần 2 sớm nhất OCC+10) bất khả thi.
         assert_eq!(
@@ -7499,7 +7699,7 @@ mod tests {
         forged_suppress(OCC + 30).unwrap();
         // Hết hạn qua quan sát khi backoff và TTL đều vượt tuổi
         // giao: không đường RetryScheduled (lịch hẹn vượt tuổi) lẫn
-        // claim hết hạn tới được tại OCC+1001; sau TTL thì được.
+        // claim hết hạn tới được tại OCC+31 (tuổi giao 30); sau TTL thì được.
         fn forged_observe_expired(
             initial_backoff: i64,
             claim_ttl: i64,
@@ -7510,6 +7710,7 @@ mod tests {
                 initial_backoff_seconds: initial_backoff,
                 max_backoff_seconds: initial_backoff,
                 claim_ttl_seconds: claim_ttl,
+                max_delivery_age_seconds: 30,
                 ..policy()
             });
             let binding = binding_of(&base);
@@ -7528,11 +7729,11 @@ mod tests {
             NotificationDelivery::rehydrate(record, binding, ts(expired_at))
         }
         assert_eq!(
-            forged_observe_expired(2_000, 10_000, OCC + 1_001, 3).unwrap_err(),
+            forged_observe_expired(60, 60, OCC + 31, 3).unwrap_err(),
             invalid
         );
-        forged_observe_expired(10, 10_000, OCC + 1_001, 3).unwrap();
-        forged_observe_expired(2_000, 10_000, OCC + 10_001, 3).unwrap();
+        forged_observe_expired(10, 60, OCC + 31, 3).unwrap();
+        forged_observe_expired(60, 60, OCC + 61, 3).unwrap();
         // Tombstone hết hạn chưa lần thử nào mà mốc terminal chưa
         // quá tuổi giao là bất khả thi; quá một giây thì được.
         fn forged_tombstone_expired(

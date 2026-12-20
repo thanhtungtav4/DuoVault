@@ -475,10 +475,11 @@ macro_rules! redacted_debug {
 /// [`crate::cto_policy::ACCOUNT_OPERATION_LEDGER_MAX_ENTRIES`]
 /// (CTO-LEDGER-01, constructor
 /// [`AccountOperationLedgerPolicy::cto`]); không `Default`; trần
-/// phải dương, kiểm ở genesis, mọi lần ghi và dựng lại. Domain cố ý
-/// không tự đặt chặn trên/dưới trong `validate` (doc module): tầng
-/// cấu hình chịu trách nhiệm theo hằng CTO. Sổ bất biến, đầy chặn
-/// mọi ghi kể cả khẩn cấp — chưa có làn khẩn cấp trong code.
+/// phải dương và không vượt hằng CTO, kiểm ở genesis, mọi lần ghi
+/// và dựng lại. Sổ bất biến; làn khẩn cấp CTO dành
+/// [`crate::cto_policy::LEDGER_EMERGENCY_LANE_TARGET_PERCENT`]% cuối
+/// trần cho sáu kind khẩn cấp đóng (ghi thường dừng ở
+/// `cap - reserve`, khẩn cấp ghi tới `cap`; cap < 20 reserve = 0).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AccountOperationLedgerPolicy {
     pub max_tracked_entries: u64,
@@ -486,7 +487,10 @@ pub struct AccountOperationLedgerPolicy {
 
 impl AccountOperationLedgerPolicy {
     pub(crate) fn validate(self) -> Result<(), AccountOperationLedgerError> {
-        if self.max_tracked_entries == 0 {
+        if !crate::cto_policy::ledger_cap_within_cto(
+            self.max_tracked_entries,
+            crate::cto_policy::ACCOUNT_OPERATION_LEDGER_MAX_ENTRIES,
+        ) {
             return Err(AccountOperationLedgerError::InvalidPolicy);
         }
         Ok(())
@@ -719,6 +723,86 @@ impl OperationKind {
             Self::Sensitive(_) => OperationFamily::Sensitive,
         }
     }
+}
+
+/// Phân loại làn khẩn cấp đóng theo kind (CTO): đúng sáu kind
+/// khẩn cấp, mọi kind còn lại là thường. `match` exhaustive không
+/// wildcard để thêm kind mới buộc xét lại phân loại; tầng gọi không
+/// truyền cờ emergency.
+const fn is_emergency_kind(kind: OperationKind) -> bool {
+    match kind {
+        OperationKind::AccountCreation(AccountCreationOperationKind::Create) => false,
+        OperationKind::SpaceCreation(SpaceCreationOperationKind::Create) => false,
+        OperationKind::Device(DeviceOperationKind::Enroll) => false,
+        OperationKind::Device(DeviceOperationKind::Revoke) => true,
+        OperationKind::Device(DeviceOperationKind::Promote) => false,
+        OperationKind::EmailChange(EmailChangeOperationKind::ApplyWithOldEmailAccess) => false,
+        OperationKind::EmailChange(EmailChangeOperationKind::InitiateWithoutOldEmailAccess) => {
+            false
+        }
+        OperationKind::EmailChange(EmailChangeOperationKind::CancelPending) => true,
+        OperationKind::EmailChange(EmailChangeOperationKind::CompletePending) => false,
+        OperationKind::Membership(MembershipOperationKind::Join) => false,
+        OperationKind::Membership(MembershipOperationKind::Revoke) => true,
+        OperationKind::Membership(MembershipOperationKind::Leave) => false,
+        OperationKind::CloudConnection(CloudConnectionOperationKind::Create) => false,
+        OperationKind::CloudConnection(CloudConnectionOperationKind::Health) => false,
+        OperationKind::CloudConnection(CloudConnectionOperationKind::Disconnect) => false,
+        OperationKind::CloudConnection(CloudConnectionOperationKind::Reconnect) => false,
+        OperationKind::AccountClosure(AccountClosureOperationKind::ConfirmClosure) => true,
+        OperationKind::AccountClosure(AccountClosureOperationKind::ObserveOutcome) => false,
+        OperationKind::AccountClosure(AccountClosureOperationKind::ObserveAuthorizationRevoked) => {
+            false
+        }
+        OperationKind::AccountClosure(AccountClosureOperationKind::ObserveTime) => false,
+        OperationKind::VaultBackup(VaultBackupOperationKind::Configure) => false,
+        OperationKind::VaultBackup(VaultBackupOperationKind::Disable) => false,
+        OperationKind::VaultBackup(VaultBackupOperationKind::Start) => false,
+        OperationKind::VaultBackup(VaultBackupOperationKind::Complete) => false,
+        OperationKind::VaultBackup(VaultBackupOperationKind::Fail) => false,
+        OperationKind::VaultBackup(VaultBackupOperationKind::Abort) => false,
+        OperationKind::VaultBackup(VaultBackupOperationKind::ConfirmCleanup) => false,
+        OperationKind::VaultBackup(VaultBackupOperationKind::BeginRestore) => false,
+        OperationKind::VaultBackup(VaultBackupOperationKind::CompleteRestore) => false,
+        OperationKind::VaultBackup(VaultBackupOperationKind::AbortRestore) => false,
+        OperationKind::VaultBackup(VaultBackupOperationKind::ObserveTime) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::Create) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::BeginTransfer) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::ReportProgress) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::MarkStored) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::BeginReceipt) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::ConfirmReceipt) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::CompletePromotion) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::Cancel) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::Fail) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::InvalidateDestinationRevoked) => {
+            false
+        }
+        OperationKind::VaultTransfer(VaultTransferOperationKind::ObserveTime) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::ConfirmRelayCleanup) => false,
+        OperationKind::AccountAudit(AccountAuditOperationKind::Purge) => false,
+        OperationKind::Quota(QuotaOperationKind::Reserve) => false,
+        OperationKind::Quota(QuotaOperationKind::Convert) => false,
+        OperationKind::Quota(QuotaOperationKind::ReleaseItem) => false,
+        OperationKind::Quota(QuotaOperationKind::HoldMigration) => false,
+        OperationKind::Quota(QuotaOperationKind::ReleaseMigration) => false,
+        OperationKind::Quota(QuotaOperationKind::ReleaseSpace) => false,
+        OperationKind::Quota(QuotaOperationKind::Transfer) => false,
+        OperationKind::Quota(QuotaOperationKind::Purge) => false,
+        OperationKind::Quota(QuotaOperationKind::Close) => false,
+        OperationKind::Quota(QuotaOperationKind::Delete) => false,
+        OperationKind::Sensitive(SensitiveOperationKind::DeleteSpace) => true,
+        OperationKind::Sensitive(SensitiveOperationKind::DeleteItem) => true,
+        OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration) => false,
+        OperationKind::Sensitive(SensitiveOperationKind::TransferOwnership) => false,
+    }
+}
+
+/// Giới hạn ghi mới theo làn của sổ này: ủy quyền phép tính dùng
+/// chung `crate::cto_policy::ledger_record_limit` (khẩn cấp tới
+/// `cap`, thường tới `cap - reserve`).
+const fn record_limit(policy: AccountOperationLedgerPolicy, kind: OperationKind) -> u64 {
+    crate::cto_policy::ledger_record_limit(policy.max_tracked_entries, is_emergency_kind(kind))
 }
 
 /// Đích quota đóng theo kind quota (doc module).
@@ -1927,8 +2011,12 @@ impl AccountOperationLedger {
                 return Err(AccountOperationLedgerError::OperationConflict);
             }
         }
-        // 6. Trần: đầy chặn ghi mới, không purge/evict/ghi đè.
-        if self.entry_count() >= self.policy.max_tracked_entries {
+        // 6. Trần + làn khẩn cấp CTO: ghi thường dừng ở
+        // cap - reserve, kind khẩn cấp (phân loại đóng theo kind,
+        // không cờ từ tầng gọi) ghi tới cap. Dedupe/xung đột bước 4
+        // đã xét trước nên retry khi đầy vẫn AlreadyApplied/xung đột.
+        // cap < 20 thì reserve = 0 (floor), hành vi như cũ.
+        if self.entry_count() >= record_limit(self.policy, assertion.kind) {
             return Err(AccountOperationLedgerError::LedgerFull);
         }
         // 7. Mutate: sequence/generation cùng tăng 1 checked trước
@@ -2682,6 +2770,76 @@ mod tests {
             )
             .map(|_| ()),
             Err(AccountOperationLedgerError::InvalidFingerprint)
+        );
+    }
+
+    #[test]
+    fn cto_policy_bound_entries_cap_plus_minus_one_extreme() {
+        for (cap, ok) in [
+            (199_999_u64, true),
+            (200_000, true),
+            (200_001, false),
+            (u64::MAX, false),
+        ] {
+            let result = AccountOperationLedger::create_genesis(
+                account(),
+                AccountOperationLedgerPolicy {
+                    max_tracked_entries: cap,
+                },
+                uuid(1),
+                fp(1),
+                at(100),
+            );
+            assert_eq!(result.is_ok(), ok, "cap={cap}");
+            if !ok {
+                assert_eq!(
+                    result.map(|_| ()),
+                    Err(AccountOperationLedgerError::InvalidPolicy)
+                );
+            }
+        }
+    }
+
+    /// QA độc lập: record sửa policy vượt trần CTO bị rehydrate
+    /// từ chối `InvalidPolicy` kể cả khi binding kỳ vọng cũng bị
+    /// sửa khớp (validate chạy trước đối chiếu binding); đúng trần
+    /// dựng lại được.
+    #[test]
+    fn qa_rehydrate_record_policy_above_cto_cap_rejected_even_if_binding_matches() {
+        let ledger = fixture(10);
+        for cap in [200_001_u64, u64::MAX] {
+            let mut record = ledger.to_record();
+            record.policy.max_tracked_entries = cap;
+            assert_eq!(
+                AccountOperationLedger::rehydrate(
+                    record,
+                    ExpectedAccountOperationLedgerBinding {
+                        account_id: account(),
+                        policy: AccountOperationLedgerPolicy {
+                            max_tracked_entries: cap,
+                        },
+                        generation: ledger.generation(),
+                    },
+                )
+                .map(|_| ()),
+                Err(AccountOperationLedgerError::InvalidPolicy),
+                "cap={cap}"
+            );
+        }
+        let mut record = ledger.to_record();
+        record.policy.max_tracked_entries = 200_000;
+        assert!(
+            AccountOperationLedger::rehydrate(
+                record,
+                ExpectedAccountOperationLedgerBinding {
+                    account_id: account(),
+                    policy: AccountOperationLedgerPolicy {
+                        max_tracked_entries: 200_000,
+                    },
+                    generation: ledger.generation(),
+                },
+            )
+            .is_ok()
         );
     }
 
@@ -3673,7 +3831,7 @@ mod tests {
             let mut ledger = AccountOperationLedger {
                 account_id: account(),
                 policy: AccountOperationLedgerPolicy {
-                    max_tracked_entries: u64::MAX,
+                    max_tracked_entries: 200_000,
                 },
                 generation,
                 entries: vec![LedgerEntry {
@@ -4689,6 +4847,236 @@ mod tests {
         assert_eq!(ledger.entry_count(), 2);
         assert_eq!(ledger.generation(), 3);
     }
+    /// PoC Security Bug Hunter: `record_limit` tính
+    /// `cap * 5 / 100` trực tiếp — cap cực trị tràn `u64` (panic
+    /// debug/wrap release) nếu hằng trần CTO đổi hoặc đường gọi
+    /// tương lai quên validate trước. Công thức phải an toàn với
+    /// mọi cap, không dựa vào thứ tự validate ở caller.
+    #[test]
+    fn security_poc_record_limit_extreme_cap_no_overflow() {
+        let ordinary = OperationKind::SpaceCreation(SpaceCreationOperationKind::Create);
+        for cap in [0_u64, 19, 20, 99, 100, 101, 200_000, u64::MAX - 1, u64::MAX] {
+            let expected = cap - u64::try_from(u128::from(cap) * 5 / 100).unwrap();
+            assert_eq!(
+                record_limit(
+                    AccountOperationLedgerPolicy {
+                        max_tracked_entries: cap,
+                    },
+                    ordinary,
+                ),
+                expected,
+                "cap={cap}"
+            );
+        }
+    }
+
+    #[test]
+    fn emergency_lane_cap100_ordinary95_emergency100_retry_conflict_and_small_cap() {
+        let cases = valid_cases();
+        let find = |kind: OperationKind| *cases.iter().find(|case| case.kind == kind).unwrap();
+        let ordinary = find(OperationKind::SpaceCreation(
+            SpaceCreationOperationKind::Create,
+        ));
+        let emergency_kinds = [
+            OperationKind::Device(DeviceOperationKind::Revoke),
+            OperationKind::Membership(MembershipOperationKind::Revoke),
+            OperationKind::EmailChange(EmailChangeOperationKind::CancelPending),
+            OperationKind::AccountClosure(AccountClosureOperationKind::ConfirmClosure),
+            OperationKind::Sensitive(SensitiveOperationKind::DeleteSpace),
+        ];
+        let fill_to = |ledger: &mut AccountOperationLedger, target: u64, base: u128| {
+            while ledger.entry_count() < target {
+                let n = ledger.entry_count();
+                ledger
+                    .record(
+                        assertion(ordinary, uuid(base + u128::from(n)), fp(10_000 + n as u32)),
+                        at(100),
+                    )
+                    .unwrap();
+            }
+        };
+        // Cap 100: thường dừng 95, khẩn cấp ghi tới 100, mục 101
+        // LedgerFull không mutate; retry/xung đột khi đầy xét trước.
+        let mut ledger = fixture(100);
+        fill_to(&mut ledger, 95, 500_000);
+        assert_eq!(
+            ledger.record(assertion(ordinary, uuid(600_000), fp(20_000)), at(100)),
+            Err(AccountOperationLedgerError::LedgerFull)
+        );
+        assert_eq!(ledger.entry_count(), 95);
+        let mut last_emergency = None;
+        for (index, kind) in emergency_kinds.into_iter().enumerate() {
+            let case = find(kind);
+            let operation_uuid = uuid(601_000 + index as u128);
+            let fingerprint = fp(21_000 + index as u32);
+            ledger
+                .record(assertion(case, operation_uuid, fingerprint), at(100))
+                .unwrap();
+            last_emergency = Some((case, operation_uuid, fingerprint));
+        }
+        assert_eq!(ledger.entry_count(), 100);
+        let generation = ledger.generation();
+        let delete_item = find(OperationKind::Sensitive(SensitiveOperationKind::DeleteItem));
+        assert_eq!(
+            ledger.record(assertion(delete_item, uuid(602_000), fp(22_000)), at(100)),
+            Err(AccountOperationLedgerError::LedgerFull)
+        );
+        assert_eq!(ledger.entry_count(), 100);
+        assert_eq!(ledger.generation(), generation);
+        let (case, operation_uuid, fingerprint) = last_emergency.unwrap();
+        assert_eq!(
+            ledger.record(assertion(case, operation_uuid, fingerprint), at(100)),
+            Ok(AccountOperationLedgerOutcome::AlreadyApplied)
+        );
+        assert_eq!(
+            ledger.record(assertion(case, operation_uuid, fp(99_999)), at(100)),
+            Err(AccountOperationLedgerError::OperationConflict)
+        );
+        // Kind thường gần khẩn cấp đều bị chặn ở 95 trong khi khẩn
+        // cấp vẫn ghi được (phân loại đúng sáu kind).
+        for kind in [
+            OperationKind::Device(DeviceOperationKind::Enroll),
+            OperationKind::Device(DeviceOperationKind::Promote),
+            OperationKind::EmailChange(EmailChangeOperationKind::ApplyWithOldEmailAccess),
+            OperationKind::EmailChange(EmailChangeOperationKind::InitiateWithoutOldEmailAccess),
+            OperationKind::EmailChange(EmailChangeOperationKind::CompletePending),
+            OperationKind::Membership(MembershipOperationKind::Join),
+            OperationKind::Membership(MembershipOperationKind::Leave),
+            OperationKind::AccountClosure(AccountClosureOperationKind::ObserveOutcome),
+            OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration),
+            OperationKind::Sensitive(SensitiveOperationKind::TransferOwnership),
+        ] {
+            let mut ledger = fixture(100);
+            fill_to(&mut ledger, 95, 510_000);
+            assert_eq!(
+                ledger.record(assertion(find(kind), uuid(603_000), fp(23_000)), at(100)),
+                Err(AccountOperationLedgerError::LedgerFull),
+                "{kind:?} phải là thường"
+            );
+            ledger
+                .record(
+                    assertion(find(emergency_kinds[0]), uuid(603_001), fp(23_001)),
+                    at(100),
+                )
+                .unwrap();
+            assert_eq!(ledger.entry_count(), 96);
+        }
+        // DeleteItem cũng khẩn cấp ở 95.
+        let mut ledger = fixture(100);
+        fill_to(&mut ledger, 95, 520_000);
+        ledger
+            .record(assertion(delete_item, uuid(604_000), fp(24_000)), at(100))
+            .unwrap();
+        // Cap 19: reserve 0, thường/khẩn cấp cùng dừng ở 19.
+        let mut ledger = fixture(19);
+        fill_to(&mut ledger, 19, 530_000);
+        assert_eq!(
+            ledger.record(assertion(ordinary, uuid(605_000), fp(25_000)), at(100)),
+            Err(AccountOperationLedgerError::LedgerFull)
+        );
+        assert_eq!(
+            ledger.record(
+                assertion(find(emergency_kinds[0]), uuid(605_001), fp(25_001)),
+                at(100)
+            ),
+            Err(AccountOperationLedgerError::LedgerFull)
+        );
+        // Cap 20: reserve 1, thường dừng 19, khẩn cấp tới 20.
+        let mut ledger = fixture(20);
+        fill_to(&mut ledger, 19, 540_000);
+        assert_eq!(
+            ledger.record(assertion(ordinary, uuid(606_000), fp(26_000)), at(100)),
+            Err(AccountOperationLedgerError::LedgerFull)
+        );
+        ledger
+            .record(
+                assertion(find(emergency_kinds[0]), uuid(606_001), fp(26_001)),
+                at(100),
+            )
+            .unwrap();
+        assert_eq!(ledger.entry_count(), 20);
+    }
+
+    /// QA độc lập: ma trận cap quanh ngưỡng reserve qua `record`
+    /// thật (không chỉ `record_limit`): thường dừng đúng
+    /// `cap - floor(5% cap)`, khẩn cấp lấp đúng phần reserve tới
+    /// `cap`, đầy hẳn thì cả hai làn `LedgerFull` không mutate,
+    /// exact-retry/xung đột vẫn xét trước trần.
+    #[test]
+    fn qa_emergency_lane_cap_matrix_19_20_21_99_100_101_entry_point() {
+        let cases = valid_cases();
+        let find = |kind: OperationKind| *cases.iter().find(|case| case.kind == kind).unwrap();
+        let ordinary = find(OperationKind::SpaceCreation(
+            SpaceCreationOperationKind::Create,
+        ));
+        let emergency = find(OperationKind::Sensitive(SensitiveOperationKind::DeleteItem));
+        for (cap, ordinary_limit) in [
+            (19_u64, 19_u64),
+            (20, 19),
+            (21, 20),
+            (99, 95),
+            (100, 95),
+            (101, 96),
+        ] {
+            let base = 900_000_u128 + u128::from(cap) * 10_000;
+            let mut ledger = fixture(cap);
+            while ledger.entry_count() < ordinary_limit {
+                let n = ledger.entry_count();
+                ledger
+                    .record(
+                        assertion(ordinary, uuid(base + u128::from(n)), fp(30_000 + n as u32)),
+                        at(100),
+                    )
+                    .unwrap();
+            }
+            let generation = ledger.generation();
+            assert_eq!(
+                ledger.record(assertion(ordinary, uuid(base + 500), fp(31_000)), at(100)),
+                Err(AccountOperationLedgerError::LedgerFull),
+                "cap={cap} thường phải dừng ở {ordinary_limit}"
+            );
+            assert_eq!(ledger.entry_count(), ordinary_limit, "cap={cap}");
+            assert_eq!(ledger.generation(), generation, "cap={cap}");
+            // Khẩn cấp lấp đúng reserve (0 ở cap 19) tới cap.
+            let mut last = None;
+            while ledger.entry_count() < cap {
+                let n = ledger.entry_count();
+                let operation_uuid = uuid(base + 600 + u128::from(n));
+                let fingerprint = fp(32_000 + n as u32);
+                ledger
+                    .record(assertion(emergency, operation_uuid, fingerprint), at(100))
+                    .unwrap();
+                last = Some((operation_uuid, fingerprint));
+            }
+            assert_eq!(ledger.entry_count(), cap, "cap={cap}");
+            let generation = ledger.generation();
+            for (index, case) in [ordinary, emergency].into_iter().enumerate() {
+                assert_eq!(
+                    ledger.record(
+                        assertion(case, uuid(base + 900 + index as u128), fp(33_000)),
+                        at(100)
+                    ),
+                    Err(AccountOperationLedgerError::LedgerFull),
+                    "cap={cap} đầy hẳn"
+                );
+            }
+            assert_eq!(ledger.entry_count(), cap, "cap={cap}");
+            assert_eq!(ledger.generation(), generation, "cap={cap}");
+            if let Some((operation_uuid, fingerprint)) = last {
+                assert_eq!(
+                    ledger.record(assertion(emergency, operation_uuid, fingerprint), at(100)),
+                    Ok(AccountOperationLedgerOutcome::AlreadyApplied),
+                    "cap={cap} retry khi đầy"
+                );
+                assert_eq!(
+                    ledger.record(assertion(emergency, operation_uuid, fp(34_000)), at(100)),
+                    Err(AccountOperationLedgerError::OperationConflict),
+                    "cap={cap} xung đột khi đầy"
+                );
+            }
+        }
+    }
+
     #[test]
     fn qa_cap_exact_fill_full_precedence_and_failed_uuid_reusable_after_migration() {
         let cases = valid_cases();
@@ -4792,14 +5180,14 @@ mod tests {
             3,
         );
         assert_eq!(migrated.generation(), 4);
-        // Trần cực đại không tràn ở genesis/ghi thường.
-        let mut huge = fixture(u64::MAX);
+        // Trần đúng trần CTO không tràn ở genesis/ghi thường.
+        let mut huge = fixture(200_000);
         assert_applied(
             huge.record(assertion(cases[1], uuid(300_003), fp(504)), at(100))
                 .unwrap(),
             2,
         );
-        assert_eq!(huge.policy().max_tracked_entries, u64::MAX);
+        assert_eq!(huge.policy().max_tracked_entries, 200_000);
     }
 
     #[test]
@@ -5706,7 +6094,8 @@ mod tests {
             (2, false),
             (1, false),
             (4, true),
-            (u64::MAX, true),
+            (200_000, true),
+            (200_001, false),
         ] {
             let ledger = build();
             let mut record = ledger.to_record();
@@ -5783,25 +6172,25 @@ mod tests {
             (
                 u64::MAX - 1,
                 u64::MAX,
-                u64::MAX,
+                200_000,
                 AccountOperationLedgerError::GenerationExhausted,
             ),
             (
                 u64::MAX,
                 u64::MAX,
-                u64::MAX,
+                200_000,
                 AccountOperationLedgerError::GenerationExhausted,
             ),
             (
                 1,
                 u64::MAX,
-                u64::MAX,
+                200_000,
                 AccountOperationLedgerError::GenerationExhausted,
             ),
             (
                 u64::MAX,
                 2,
-                u64::MAX,
+                200_000,
                 AccountOperationLedgerError::GenerationExhausted,
             ),
             (
@@ -5931,9 +6320,10 @@ mod tests {
     #[test]
     fn qa_mixed_model_failures_retries_rehydrate_checkpoints_to_exact_cap() {
         let cases = valid_cases();
-        let steps = 180_u64;
-        // Trần exact genesis + steps: cuối chuỗi đầy đúng trần.
-        let mut ledger = fixture(steps + 1);
+        let steps = 94_u64;
+        // Cap 100, reserve 5: genesis + steps = 95 đúng giới hạn
+        // ghi thường của làn khẩn cấp.
+        let mut ledger = fixture(100);
         let mut model: HashMap<Uuid, (Case, OperationIntentFingerprint, u64)> = HashMap::new();
         let mut state: u64 = 0x1234_5678_9ABC_DEF1;
         let mut next_random = move || {
@@ -6035,8 +6425,8 @@ mod tests {
                 assert_eq!(ledger.generation(), step + 3);
             }
         }
-        // Đầy exact trần: ghi mới LedgerFull, exact/conflict/lookup
-        // vẫn đúng, genesis exact vẫn sequence 1.
+        // Đầy giới hạn thường: ghi thường mới LedgerFull,
+        // exact/conflict/lookup vẫn đúng, genesis exact sequence 1.
         assert_eq!(ledger.entry_count(), steps + 1);
         let mut extra = cases[1];
         extra.resulting = Some(10_000);

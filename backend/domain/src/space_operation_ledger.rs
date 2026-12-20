@@ -514,10 +514,11 @@ macro_rules! copy_getters {
 /// [`crate::cto_policy::SPACE_OPERATION_LEDGER_MAX_ENTRIES`]
 /// (CTO-LEDGER-01, constructor
 /// [`SpaceOperationLedgerPolicy::cto`]); không `Default`; trần phải
-/// dương (genesis `>= 2`), kiểm ở genesis, mọi lần ghi và dựng lại.
-/// Domain cố ý không tự đặt chặn trên/dưới trong `validate` (doc
-/// module): tầng cấu hình chịu trách nhiệm theo hằng CTO. Sổ bất
-/// biến, đầy chặn mọi ghi kể cả khẩn cấp — chưa có làn khẩn cấp.
+/// dương (genesis `>= 2`) và không vượt hằng CTO, kiểm ở genesis,
+/// mọi lần ghi và dựng lại. Sổ bất biến; làn khẩn cấp CTO dành
+/// [`crate::cto_policy::LEDGER_EMERGENCY_LANE_TARGET_PERCENT`]% cuối
+/// trần cho năm nhóm kind khẩn cấp đóng (ghi thường dừng ở
+/// `cap - reserve`, khẩn cấp ghi tới `cap`; cap < 20 reserve = 0).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpaceOperationLedgerPolicy {
     pub max_tracked_entries: u64,
@@ -525,7 +526,10 @@ pub struct SpaceOperationLedgerPolicy {
 
 impl SpaceOperationLedgerPolicy {
     pub(crate) fn validate(self) -> Result<(), SpaceOperationLedgerError> {
-        if self.max_tracked_entries == 0 {
+        if !crate::cto_policy::ledger_cap_within_cto(
+            self.max_tracked_entries,
+            crate::cto_policy::SPACE_OPERATION_LEDGER_MAX_ENTRIES,
+        ) {
             return Err(SpaceOperationLedgerError::InvalidPolicy);
         }
         Ok(())
@@ -677,6 +681,80 @@ impl SpaceOperationKind {
                 | Self::SpaceCloudMigration(SpaceCloudMigrationOperationKind::Genesis)
         )
     }
+}
+
+/// Phân loại làn khẩn cấp đóng theo kind (CTO): đúng năm nhóm
+/// khẩn cấp, mọi kind còn lại là thường. `match` exhaustive không
+/// wildcard để thêm kind mới buộc xét lại phân loại; tầng gọi không
+/// truyền cờ emergency.
+const fn is_emergency_kind(kind: SpaceOperationKind) -> bool {
+    match kind {
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::RequestDelete) => true,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::Recover) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::RequestTransfer) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::CancelTransfer) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::BeginTransferCopy) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::CommitTransfer) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::BeginAccountClosureTransfer) => {
+            false
+        }
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::CloseAccountDeleteSpace) => true,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::ObserveSpaceExpiry) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::ExtendSpace) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::ResolveOverLimit) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::SetSecurityLock) => true,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::ClearSecurityLock) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::SetCloudLock) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::ClearCloudLock) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::MemberJoined) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::MemberDeparted) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::ChangeDeleteMode) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::ObserveTime) => false,
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::ConfirmProviderDeletion) => {
+            false
+        }
+        SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::ConfirmSourceDeletion) => false,
+        SpaceOperationKind::Item(ItemSpaceOperationKind::RequestDeletion { cause: _ }) => true,
+        SpaceOperationKind::Item(ItemSpaceOperationKind::Restore) => false,
+        SpaceOperationKind::Item(ItemSpaceOperationKind::ObserveTime) => false,
+        SpaceOperationKind::Item(ItemSpaceOperationKind::ConfirmProviderDeletion) => false,
+        SpaceOperationKind::Upload(UploadSpaceOperationKind::Reserve) => false,
+        SpaceOperationKind::Upload(UploadSpaceOperationKind::Commit) => false,
+        SpaceOperationKind::Upload(UploadSpaceOperationKind::CancelByActor) => false,
+        SpaceOperationKind::Upload(UploadSpaceOperationKind::AbortBySystem) => false,
+        SpaceOperationKind::Upload(UploadSpaceOperationKind::ObserveTime) => false,
+        SpaceOperationKind::Upload(UploadSpaceOperationKind::ConfirmCleanup) => false,
+        SpaceOperationKind::SpaceConfig(SpaceConfigurationOperationKind::Genesis) => false,
+        SpaceOperationKind::SpaceConfig(SpaceConfigurationOperationKind::Change) => false,
+        SpaceOperationKind::SpaceCloudMigration(SpaceCloudMigrationOperationKind::Genesis) => false,
+        SpaceOperationKind::SpaceCloudMigration(SpaceCloudMigrationOperationKind::Begin) => false,
+        SpaceOperationKind::SpaceCloudMigration(SpaceCloudMigrationOperationKind::Progress) => {
+            false
+        }
+        SpaceOperationKind::SpaceCloudMigration(SpaceCloudMigrationOperationKind::Verify) => false,
+        SpaceOperationKind::SpaceCloudMigration(SpaceCloudMigrationOperationKind::Abort) => false,
+        SpaceOperationKind::SpaceCloudMigration(SpaceCloudMigrationOperationKind::Commit) => false,
+        SpaceOperationKind::SpaceCloudMigration(
+            SpaceCloudMigrationOperationKind::ConfirmCleanup,
+        ) => false,
+        SpaceOperationKind::SpaceCloudMigration(
+            SpaceCloudMigrationOperationKind::ObserveAuthorizationLost,
+        ) => false,
+        SpaceOperationKind::SpaceCloudMigration(
+            SpaceCloudMigrationOperationKind::ObserveOwnershipTransfer,
+        ) => false,
+        SpaceOperationKind::MembershipSystemDeparture(
+            MembershipSpaceOperationKind::SystemDeparture { cause: _ },
+        ) => true,
+        SpaceOperationKind::SpaceAudit(SpaceAuditSpaceOperationKind::Purge) => false,
+    }
+}
+
+/// Giới hạn ghi mới theo làn của sổ này: ủy quyền phép tính dùng
+/// chung `crate::cto_policy::ledger_record_limit` (khẩn cấp tới
+/// `cap`, thường tới `cap - reserve`).
+const fn record_limit(policy: SpaceOperationLedgerPolicy, kind: SpaceOperationKind) -> u64 {
+    crate::cto_policy::ledger_record_limit(policy.max_tracked_entries, is_emergency_kind(kind))
 }
 
 /// Đích đóng của một mục theo họ/kind (bảng ở doc module). Chỉ định
@@ -1779,8 +1857,12 @@ impl SpaceOperationLedger {
         }) {
             return Err(SpaceOperationLedgerError::OperationConflict);
         }
-        // 6. Trần: đầy chặn ghi mới, không purge/evict/ghi đè.
-        if self.tracked_count() >= self.policy.max_tracked_entries {
+        // 6. Trần + làn khẩn cấp CTO: ghi thường dừng ở
+        // cap - reserve, kind khẩn cấp (phân loại đóng theo kind,
+        // không cờ từ tầng gọi) ghi tới cap. Dedupe/xung đột bước 4
+        // đã xét trước nên retry khi đầy vẫn AlreadyApplied/xung đột.
+        // cap < 20 thì reserve = 0 (floor), hành vi như cũ.
+        if self.tracked_count() >= record_limit(self.policy, assertion.axes.kind) {
             return Err(SpaceOperationLedgerError::LedgerFull);
         }
         // 7. Mutate: sequence/generation cùng tăng 1 checked trước
@@ -2425,6 +2507,75 @@ mod tests {
             );
             assert_eq!(result.err(), Some(expected));
         }
+    }
+
+    #[test]
+    fn cto_policy_bound_entries_cap_plus_minus_one_extreme() {
+        for (cap, ok) in [
+            (199_999_u64, true),
+            (200_000, true),
+            (200_001, false),
+            (u64::MAX, false),
+        ] {
+            let result = SpaceOperationLedger::create_genesis(
+                space(),
+                owner(),
+                policy(cap),
+                Uuid::from_u128(1001),
+                fp(11),
+                Uuid::from_u128(1002),
+                fp(12),
+                id(200, CloudConnectionId::from_uuid),
+                id(201, StorageConnectionId::from_uuid),
+                at(0),
+            );
+            assert_eq!(result.is_ok(), ok, "cap={cap}");
+            if !ok {
+                assert_eq!(
+                    result.map(|_| ()),
+                    Err(SpaceOperationLedgerError::InvalidPolicy)
+                );
+            }
+        }
+    }
+
+    /// QA độc lập: record sửa policy vượt trần CTO bị rehydrate
+    /// từ chối `InvalidPolicy` kể cả khi binding kỳ vọng cũng bị
+    /// sửa khớp (validate chạy trước đối chiếu binding); đúng trần
+    /// dựng lại được.
+    #[test]
+    fn qa_rehydrate_record_policy_above_cto_cap_rejected_even_if_binding_matches() {
+        let ledger = genesis_ledger(10);
+        for cap in [200_001_u64, u64::MAX] {
+            let mut record = ledger.to_record();
+            record.policy.max_tracked_entries = cap;
+            assert_eq!(
+                SpaceOperationLedger::rehydrate(
+                    record,
+                    ExpectedSpaceOperationLedgerBinding {
+                        space_id: space(),
+                        policy: policy(cap),
+                        generation: ledger.generation(),
+                    },
+                )
+                .map(|_| ()),
+                Err(SpaceOperationLedgerError::InvalidPolicy),
+                "cap={cap}"
+            );
+        }
+        let mut record = ledger.to_record();
+        record.policy.max_tracked_entries = 200_000;
+        assert!(
+            SpaceOperationLedger::rehydrate(
+                record,
+                ExpectedSpaceOperationLedgerBinding {
+                    space_id: space(),
+                    policy: policy(200_000),
+                    generation: ledger.generation(),
+                },
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -3355,7 +3506,9 @@ mod tests {
         // Chuỗi trộn xác định (LCG) nhiều họ/instance đối chiếu
         // model độc lập: sequence/generation/tracked, lookup exact
         // và xung đột, tới đầy exact.
+        // Cap 62, reserve 3: chuỗi thường dừng ở 59.
         let cap = 62_u64;
+        let ordinary_limit = cap - cap * 5 / 100;
         let mut ledger = genesis_ledger(cap);
         let mut model: HashMap<u128, Axes> = HashMap::new();
         let mut generations: HashMap<&'static str, u64> = HashMap::new();
@@ -3373,7 +3526,7 @@ mod tests {
         };
         let mut uuid = 20_000_u128;
         let mut now = 0_i64;
-        while ledger.tracked_count() < cap {
+        while ledger.tracked_count() < ordinary_limit {
             uuid += 1;
             now += 1;
             let axes = match next_rand() % 7 {
@@ -3457,8 +3610,8 @@ mod tests {
                 _ => panic!("model exact phải ExactRetry"),
             }
         }
-        assert_eq!(ledger.tracked_count(), cap);
-        // Đầy exact: ghi mới chặn, mọi mục model vẫn exact.
+        assert_eq!(ledger.tracked_count(), ordinary_limit);
+        // Đầy giới hạn thường: ghi thường mới chặn, mục model exact.
         let generation = generations["lifecycle"] + 1;
         assert_eq!(
             ledger
@@ -4399,6 +4552,258 @@ mod tests {
         }
     }
 
+    /// PoC Security Bug Hunter: như sổ tài khoản,
+    /// `record_limit` không được tràn ở cap cực trị.
+    #[test]
+    fn security_poc_record_limit_extreme_cap_no_overflow() {
+        let ordinary = SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::ExtendSpace);
+        for cap in [0_u64, 19, 20, 99, 100, 101, 200_000, u64::MAX - 1, u64::MAX] {
+            let expected = cap - u64::try_from(u128::from(cap) * 5 / 100).unwrap();
+            assert_eq!(
+                record_limit(
+                    SpaceOperationLedgerPolicy {
+                        max_tracked_entries: cap,
+                    },
+                    ordinary,
+                ),
+                expected,
+                "cap={cap}"
+            );
+        }
+    }
+
+    #[test]
+    fn emergency_lane_cap100_ordinary95_emergency100_retry_conflict_and_small_cap() {
+        use LifecycleSpaceOperationKind as Life;
+        let fill_to = |ledger: &mut SpaceOperationLedger, target: u64, base: u128| {
+            while ledger.tracked_count() < target {
+                let n = ledger.tracked_count();
+                record_ok(
+                    ledger,
+                    lifecycle_axes(base + u128::from(n), Life::ExtendSpace, n),
+                    at(1),
+                );
+            }
+        };
+        // Cap 100: thường dừng 95, khẩn cấp ghi tới 100, mục 101
+        // LedgerFull không mutate; retry/xung đột khi đầy xét trước.
+        let mut ledger = genesis_ledger(100);
+        fill_to(&mut ledger, 95, 700_000);
+        qa_record_err(
+            &mut ledger,
+            lifecycle_axes(800_000, Life::ExtendSpace, 200),
+            at(1),
+            SpaceOperationLedgerError::LedgerFull,
+        );
+        assert_eq!(ledger.tracked_count(), 95);
+        record_ok(
+            &mut ledger,
+            lifecycle_axes(800_001, Life::RequestDelete, 201),
+            at(1),
+        );
+        record_ok(
+            &mut ledger,
+            lifecycle_axes(800_002, Life::CloseAccountDeleteSpace, 202),
+            at(1),
+        );
+        record_ok(
+            &mut ledger,
+            lifecycle_axes(800_003, Life::SetSecurityLock, 203),
+            at(1),
+        );
+        record_ok(
+            &mut ledger,
+            item_axes(
+                800_004,
+                ItemSpaceOperationKind::RequestDeletion {
+                    cause: ItemDeletionCause::Ordinary,
+                },
+                item(777),
+                1,
+            ),
+            at(1),
+        );
+        let departure = departure_axes(800_005, 10);
+        record_ok(&mut ledger, departure, at(1));
+        assert_eq!(ledger.tracked_count(), 100);
+        let generation = ledger.generation();
+        qa_record_err(
+            &mut ledger,
+            item_axes(
+                800_006,
+                ItemSpaceOperationKind::RequestDeletion {
+                    cause: ItemDeletionCause::WithdrawOnLeave,
+                },
+                item(778),
+                1,
+            ),
+            at(1),
+            SpaceOperationLedgerError::LedgerFull,
+        );
+        assert_eq!(ledger.tracked_count(), 100);
+        assert_eq!(ledger.generation(), generation);
+        assert_eq!(
+            ledger.record(departure.record_assertion(), at(1)).unwrap(),
+            SpaceOperationLedgerOutcome::AlreadyApplied
+        );
+        let mut conflict = departure;
+        conflict.fingerprint = 99;
+        qa_record_err(
+            &mut ledger,
+            conflict,
+            at(1),
+            SpaceOperationLedgerError::OperationConflict,
+        );
+        // Kind thường gần khẩn cấp đều bị chặn ở 95 trong khi khẩn
+        // cấp vẫn ghi được (phân loại đúng năm nhóm).
+        for ordinary in [
+            lifecycle_axes(801_000, Life::Recover, 200),
+            lifecycle_axes(801_001, Life::ClearSecurityLock, 200),
+            lifecycle_axes(801_002, Life::ObserveSpaceExpiry, 200),
+            item_axes(801_003, ItemSpaceOperationKind::Restore, item(779), 1),
+            item_axes(801_004, ItemSpaceOperationKind::ObserveTime, item(780), 1),
+            upload_axes(
+                801_005,
+                UploadSpaceOperationKind::Reserve,
+                upload(781),
+                item(782),
+            ),
+            config_change_axes(801_006, 200),
+            migration_axes(801_007, SpaceCloudMigrationOperationKind::Begin, 200),
+            purge_axes(801_008, 200),
+        ] {
+            let mut ledger = genesis_ledger(100);
+            fill_to(&mut ledger, 95, 710_000);
+            qa_record_err(
+                &mut ledger,
+                ordinary,
+                at(1),
+                SpaceOperationLedgerError::LedgerFull,
+            );
+            record_ok(
+                &mut ledger,
+                lifecycle_axes(801_100, Life::RequestDelete, 201),
+                at(1),
+            );
+            assert_eq!(ledger.tracked_count(), 96);
+        }
+        // Cap 19: reserve 0, thường/khẩn cấp cùng dừng ở 19.
+        let mut ledger = genesis_ledger(19);
+        fill_to(&mut ledger, 19, 720_000);
+        qa_record_err(
+            &mut ledger,
+            lifecycle_axes(802_000, Life::ExtendSpace, 200),
+            at(1),
+            SpaceOperationLedgerError::LedgerFull,
+        );
+        qa_record_err(
+            &mut ledger,
+            lifecycle_axes(802_001, Life::RequestDelete, 201),
+            at(1),
+            SpaceOperationLedgerError::LedgerFull,
+        );
+        // Cap 20: reserve 1, thường dừng 19, khẩn cấp tới 20.
+        let mut ledger = genesis_ledger(20);
+        fill_to(&mut ledger, 19, 730_000);
+        qa_record_err(
+            &mut ledger,
+            lifecycle_axes(803_000, Life::ExtendSpace, 200),
+            at(1),
+            SpaceOperationLedgerError::LedgerFull,
+        );
+        record_ok(
+            &mut ledger,
+            lifecycle_axes(803_001, Life::RequestDelete, 201),
+            at(1),
+        );
+        assert_eq!(ledger.tracked_count(), 20);
+    }
+
+    /// QA độc lập: ma trận cap quanh ngưỡng reserve qua `record`
+    /// thật (không chỉ `record_limit`): thường dừng đúng
+    /// `cap - floor(5% cap)`, khẩn cấp lấp đúng phần reserve tới
+    /// `cap`, đầy hẳn thì cả hai làn `LedgerFull` không mutate,
+    /// exact-retry/xung đột vẫn xét trước trần.
+    #[test]
+    fn qa_emergency_lane_cap_matrix_19_20_21_99_100_101_entry_point() {
+        use LifecycleSpaceOperationKind as Life;
+        for (cap, ordinary_limit) in [
+            (19_u64, 19_u64),
+            (20, 19),
+            (21, 20),
+            (99, 95),
+            (100, 95),
+            (101, 96),
+        ] {
+            let base = 900_000_u128 + u128::from(cap) * 10_000;
+            let mut ledger = genesis_ledger(cap);
+            while ledger.tracked_count() < ordinary_limit {
+                let n = ledger.tracked_count();
+                record_ok(
+                    &mut ledger,
+                    lifecycle_axes(base + u128::from(n), Life::ExtendSpace, n),
+                    at(1),
+                );
+            }
+            let generation = ledger.generation();
+            assert_eq!(
+                ledger
+                    .record(
+                        lifecycle_axes(base + 500, Life::ExtendSpace, 200).record_assertion(),
+                        at(1)
+                    )
+                    .err(),
+                Some(SpaceOperationLedgerError::LedgerFull),
+                "cap={cap} thường phải dừng ở {ordinary_limit}"
+            );
+            assert_eq!(ledger.tracked_count(), ordinary_limit, "cap={cap}");
+            assert_eq!(ledger.generation(), generation, "cap={cap}");
+            // Khẩn cấp lấp đúng reserve (0 ở cap 19) tới cap.
+            let mut last = None;
+            while ledger.tracked_count() < cap {
+                let n = ledger.tracked_count();
+                let axes = lifecycle_axes(base + 600 + u128::from(n), Life::RequestDelete, 200 + n);
+                record_ok(&mut ledger, axes, at(1));
+                last = Some(axes);
+            }
+            assert_eq!(ledger.tracked_count(), cap, "cap={cap}");
+            let generation = ledger.generation();
+            for (index, kind) in [Life::ExtendSpace, Life::RequestDelete]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(
+                    ledger
+                        .record(
+                            lifecycle_axes(base + 900 + index as u128, kind, 400)
+                                .record_assertion(),
+                            at(1),
+                        )
+                        .err(),
+                    Some(SpaceOperationLedgerError::LedgerFull),
+                    "cap={cap} đầy hẳn kind={kind:?}"
+                );
+            }
+            assert_eq!(ledger.tracked_count(), cap, "cap={cap}");
+            assert_eq!(ledger.generation(), generation, "cap={cap}");
+            if let Some(axes) = last {
+                assert_eq!(
+                    ledger.record(axes.record_assertion(), at(1)).unwrap(),
+                    SpaceOperationLedgerOutcome::AlreadyApplied,
+                    "cap={cap} retry khi đầy"
+                );
+                let mut conflict = axes;
+                conflict.fingerprint = 99;
+                qa_record_err(
+                    &mut ledger,
+                    conflict,
+                    at(1),
+                    SpaceOperationLedgerError::OperationConflict,
+                );
+            }
+        }
+    }
+
     #[test]
     fn qa_cap_two_exact_full_lookup_record_ordering_and_policy_migration() {
         use LifecycleSpaceOperationKind as Life;
@@ -4542,10 +4947,10 @@ mod tests {
             at(2),
             SpaceOperationLedgerError::LedgerFull,
         );
-        // Trần cực đại không tràn/không tự chặn.
-        let mut huge = genesis_ledger(u64::MAX);
+        // Trần đúng trần CTO không tràn/không tự chặn.
+        let mut huge = genesis_ledger(200_000);
         record_ok(&mut huge, new_axes, at(1));
-        assert_eq!(huge.policy().max_tracked_entries, u64::MAX);
+        assert_eq!(huge.policy().max_tracked_entries, 200_000);
     }
 
     #[test]
@@ -5714,7 +6119,7 @@ mod tests {
         let mut attempt = 0_u64;
         let mut last_now = at(0);
         for axes in &planned {
-            if ledger.tracked_count() >= cap {
+            if ledger.tracked_count() >= cap - cap * 5 / 100 {
                 break;
             }
             attempt += 1;
@@ -5785,11 +6190,11 @@ mod tests {
             model.push((*axes, sequence));
             last_now = now;
         }
-        assert_eq!(ledger.tracked_count(), cap);
-        assert_eq!(model.len() as u64, cap - 2);
+        assert_eq!(ledger.tracked_count(), cap - cap * 5 / 100);
+        assert_eq!(model.len() as u64, cap - cap * 5 / 100 - 2);
         // Đầy exact: thao tác hợp lệ tiếp theo trong kế hoạch bị
         // LedgerFull, lookup vẫn Unseen; mọi mục model exact.
-        let overflow_axes = planned[model.len()];
+        let overflow_axes = lifecycle_axes(69_999, Life::Recover, 10_000);
         assert_eq!(
             ledger.lookup(&overflow_axes.lookup_assertion()),
             SpaceOperationLookupOutcome::Unseen
@@ -5811,7 +6216,7 @@ mod tests {
         // Rehydrate sổ đầy: exact/conflict/full giữ nguyên.
         let expected = expected_binding(&ledger);
         let mut restored = SpaceOperationLedger::rehydrate(ledger.to_record(), expected).unwrap();
-        assert_eq!(restored.tracked_count(), cap);
+        assert_eq!(restored.tracked_count(), cap - cap * 5 / 100);
         for (axes, sequence) in &model {
             assert!(matches!(
                 restored.lookup(&axes.lookup_assertion()),

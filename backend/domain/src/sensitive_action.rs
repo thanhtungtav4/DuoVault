@@ -546,18 +546,29 @@ pub enum SensitiveActionObligation {
 /// Chính sách cửa sổ xác thực lại do tầng gọi truyền tường minh. Giá
 /// trị đã chốt ở [`crate::cto_policy::REAUTHENTICATION_WINDOW_SECS`]
 /// (CTO-AUTH-01, constructor [`SensitiveActionPolicy::cto`]); không
-/// `Default`. [`authorize_sensitive_action`] kiểm tính dương và trần
-/// này ở bước đầu tiên. Domain cố ý không tự đặt chặn trên cho trần
-/// trong `validate`: tầng cấu hình chịu trách nhiệm chặn trên theo
-/// hằng CTO, và cấu hình vượt trần phải bị từ chối ở tầng cấu hình
-/// trước khi truyền vào domain. Trần cực lớn (ví dụ gần `i64::MAX`) là
-/// cấu hình sai, không phải lựa chọn hợp lệ: domain chỉ kiểm trần
-/// dương và cửa sổ bằng chứng không vượt trần, nên trần như vậy gần
-/// như bỏ giới hạn độ tươi và mở cửa sổ phát lại bằng chứng xác thực
-/// lại.
+/// `Default`. [`authorize_sensitive_action`] kiểm
+/// `0 < trần <= hằng CTO` trong `validate` ở bước đầu tiên — điểm
+/// chặn phủ struct-literal/gán lại trường sau khi dựng; trần vượt
+/// hằng CTO (kể cả gần `i64::MAX`) bị từ chối `InvalidPolicy`, không
+/// mở cửa sổ phát lại bằng chứng xác thực lại.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SensitiveActionPolicy {
     pub max_reauthentication_window_secs: i64,
+}
+
+impl SensitiveActionPolicy {
+    /// Trần CTO-AUTH-01: `0 < max_reauthentication_window_secs <=`
+    /// [`crate::cto_policy::REAUTHENTICATION_WINDOW_SECS`]. Điểm chặn
+    /// duy nhất phủ struct-literal/gán lại trường sau khi dựng.
+    pub(crate) fn validate(self) -> Result<(), SensitiveActionDenial> {
+        if self.max_reauthentication_window_secs <= 0
+            || self.max_reauthentication_window_secs
+                > crate::cto_policy::REAUTHENTICATION_WINDOW_SECS
+        {
+            return Err(SensitiveActionDenial::InvalidPolicy);
+        }
+        Ok(())
+    }
 }
 
 /// Gắn kết exact của thử lại khởi tạo đổi email mất email cũ đang chờ
@@ -1125,9 +1136,7 @@ fn authorize_inner(
     now: UnixSeconds,
     mode: AuthorizeMode,
 ) -> Result<SensitiveActionGrant, SensitiveActionDenial> {
-    if policy.max_reauthentication_window_secs <= 0 {
-        return Err(SensitiveActionDenial::InvalidPolicy);
-    }
+    policy.validate()?;
     match context.account_state {
         AccountState::Active => {}
         AccountState::Inactive => return Err(SensitiveActionDenial::AccountNotActive),
@@ -1708,6 +1717,53 @@ mod tests {
         }
     }
 
+    /// QA độc lập: biên ±1/cực trị trần cửa sổ xác thực lại CTO
+    /// qua cả hai entry point cấp grant (thường + retry đổi email).
+    #[test]
+    fn qa_reauthentication_window_cto_cap_plus_minus_one_extremes_both_entry_points() {
+        let f = fixture();
+        for (cap, ok) in [
+            (299_i64, true),
+            (300, true),
+            (301, false),
+            (i64::MAX, false),
+        ] {
+            let policy = SensitiveActionPolicy {
+                max_reauthentication_window_secs: cap,
+            };
+            let ctx = context(&f, DeviceTrustState::TrustedPrimary);
+            let action = SensitiveAction::DeleteSpace { space: f.space };
+            let result = authorize_sensitive_action(
+                ctx,
+                action,
+                Some(evidence(
+                    &f,
+                    ctx,
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+                policy,
+                UnixSeconds::new(NOW),
+            );
+            assert_eq!(result.is_ok(), ok, "cap={cap}");
+            if !ok {
+                assert_eq!(result.err(), Some(SensitiveActionDenial::InvalidPolicy));
+            }
+            let binding = retry_binding(&f);
+            let result = authorize_pending_email_change_retry(
+                pending_context(&f),
+                binding,
+                Some(retry_evidence(binding)),
+                policy,
+                UnixSeconds::new(NOW),
+            );
+            assert_eq!(result.is_ok(), ok, "retry cap={cap}");
+            if !ok {
+                assert_eq!(result.err(), Some(SensitiveActionDenial::InvalidPolicy));
+            }
+        }
+    }
+
     #[test]
     fn exhaustive_action_trust_method_matrix() {
         let f = fixture();
@@ -2272,12 +2328,23 @@ mod tests {
             authorize_window(&f, NOW + 10, NOW, CAP, NOW).err(),
             Some(SensitiveActionDenial::EvidenceOutsideValidityWindow)
         );
-        // Độ dài tràn miền thời gian là quá dài, kể cả trần i64::MAX.
+        // Độ dài tràn miền thời gian là quá dài ở trần CTO; trần
+        // vượt CTO (301/i64::MAX) là InvalidPolicy trước mọi kiểm.
         assert_eq!(
-            authorize_window(&f, i64::MIN, i64::MAX, i64::MAX, 0).err(),
+            authorize_window(&f, i64::MIN, i64::MAX, 300, 0).err(),
             Some(SensitiveActionDenial::EvidenceWindowTooLong)
         );
-        assert!(authorize_window(&f, 0, i64::MAX, i64::MAX, 0).is_ok());
+        assert!(authorize_window(&f, 0, 300, 300, 0).is_ok());
+        assert_eq!(
+            authorize_window(&f, 0, 301, 300, 0).err(),
+            Some(SensitiveActionDenial::EvidenceWindowTooLong)
+        );
+        for cap in [301, i64::MAX] {
+            assert_eq!(
+                authorize_window(&f, 0, 300, cap, 0).err(),
+                Some(SensitiveActionDenial::InvalidPolicy)
+            );
+        }
         // Chính sách không dương bị từ chối trước mọi kiểm khác.
         for cap in [0, -1, i64::MIN] {
             assert_eq!(
@@ -4373,7 +4440,7 @@ mod tests {
                     i64::MAX,
                 )),
                 SensitiveActionPolicy {
-                    max_reauthentication_window_secs: i64::MAX,
+                    max_reauthentication_window_secs: 300,
                 },
                 UnixSeconds::new(0),
             )

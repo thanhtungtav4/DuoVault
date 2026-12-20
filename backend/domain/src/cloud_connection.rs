@@ -1649,9 +1649,9 @@ impl AccountCloudConnection {
         now: UnixSeconds,
     ) -> Result<CloudConnectionOutcome, CloudConnectionError> {
         policy.validate()?;
-        if sensitive_policy.max_reauthentication_window_secs <= 0 {
-            return Err(CloudConnectionError::InvalidPolicy);
-        }
+        sensitive_policy
+            .validate()
+            .map_err(|_| CloudConnectionError::InvalidPolicy)?;
         self.check_clock_and_snapshot(snapshot, now)?;
         Self::check_authority(snapshot, AuthorityPath::Disconnect)?;
         let target = match grant.action() {
@@ -2679,7 +2679,7 @@ mod tests {
             action,
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: 10_000,
+                max_reauthentication_window_secs: 300,
             },
             at(observed_at),
         )
@@ -3817,6 +3817,49 @@ mod tests {
                 effects: disconnect_effects(),
             })
         );
+    }
+
+    /// PoC Security Bug Hunter: `disconnect` kiểm tay
+    /// `sensitive_policy` chỉ chặn `<= 0` nên trần vượt CTO
+    /// (301/i64::MAX) qua được entry point dù mọi đường mint grant
+    /// và `VaultBackup::disable` đều dùng `validate()`. Trần hiệu
+    /// dụng phải bị từ chối `InvalidPolicy` trước mọi mutate, kể cả
+    /// khi grant trình bày có cửa sổ hợp lệ.
+    #[test]
+    fn security_poc_disconnect_sensitive_policy_above_cto_cap_rejected() {
+        for cap in [301_i64, i64::MAX] {
+            let mut agg = created();
+            let generation = agg.generation();
+            assert_eq!(
+                agg.disconnect(
+                    op(3),
+                    &primary_snapshot(),
+                    grant(op(3), 1020),
+                    policy(),
+                    SensitiveActionPolicy {
+                        max_reauthentication_window_secs: cap,
+                    },
+                    at(1020),
+                ),
+                Err(CloudConnectionError::InvalidPolicy),
+                "cap={cap}"
+            );
+            assert_eq!(agg.generation(), generation);
+            assert_eq!(agg.state(), CloudConnectionState::Connected);
+        }
+        // Biên đúng trần CTO vẫn ngắt được.
+        let mut agg = created();
+        assert!(matches!(
+            agg.disconnect(
+                op(3),
+                &primary_snapshot(),
+                grant(op(3), 1020),
+                policy(),
+                sensitive_policy(),
+                at(1020),
+            ),
+            Ok(CloudConnectionOutcome::Applied { .. })
+        ));
     }
 
     #[test]
@@ -7705,31 +7748,35 @@ mod tests {
         // Grant ngắt: đúng trần nhỏ hơn, trần+1, dưới sàn, now ==
         // valid_until, observed tương lai; cửa sổ 0/âm không mint
         // được grant ở cổng §4.4 thật nên không có grant để trình.
-        for (observed, valid, now, expected) in [
-            (1010, 1310, 1010, Ok(())),
+        for (observed, valid, now, cap, expected) in [
+            (1010, 1310, 1010, 300, Ok(())),
             (
                 1010,
-                1311,
+                1111,
                 1010,
+                100,
                 Err(CloudConnectionError::GrantWindowTooLong),
             ),
             (
                 1009,
                 1109,
                 1010,
+                300,
                 Err(CloudConnectionError::GrantOutsideValidityWindow),
             ),
             (
                 1010,
                 1020,
                 1020,
+                300,
                 Err(CloudConnectionError::GrantOutsideValidityWindow),
             ),
-            (1010, 1021, 1020, Ok(())),
+            (1010, 1021, 1020, 300, Ok(())),
             (
                 1100,
                 1200,
                 1010,
+                300,
                 Err(CloudConnectionError::GrantOutsideValidityWindow),
             ),
         ] {
@@ -7749,7 +7796,9 @@ mod tests {
                     observed,
                     valid,
                 ),
-                policy(),
+                CloudConnectionPolicy {
+                    max_assertion_window_secs: cap,
+                },
                 sensitive_policy(),
                 at(now),
             );
@@ -8018,10 +8067,12 @@ mod tests {
             assert_eq!(qa_unchanged(&agg), before);
         }
         // Trần grant là trần nhỏ hơn hai phía, đúng trần được, trần+1
-        // bị GrantWindowTooLong (kể cả 1 so với i64::MAX).
+        // bị GrantWindowTooLong (kể cả 1 so với trần CTO 300 phía
+        // nhạy cảm; trần nhạy cảm vượt CTO bị InvalidPolicy, xem
+        // PoC disconnect riêng).
         for (cloud_cap, sensitive_cap, window, ok) in [
-            (1_i64, i64::MAX, 1_i64, true),
-            (1, i64::MAX, 2, false),
+            (1_i64, 300, 1_i64, true),
+            (1, 300, 2, false),
             (i64::MAX, 1, 1, true),
             (i64::MAX, 1, 2, false),
             (50, 300, 50, true),
@@ -8158,8 +8209,8 @@ mod tests {
             Err(CloudConnectionError::AssertionWindowTooLong)
         );
         assert_eq!(qa_unchanged(&agg), before);
-        // Grant cửa sổ cực lớn mint thật với trần nhạy cảm i64::MAX
-        // và trình với hai trần i64::MAX: qua (giới hạn là cấu hình).
+        // Grant cửa sổ đúng trần CTO 300 mint thật và trình với trần
+        // cloud i64::MAX (chưa chốt trần CTO): qua.
         let context = SensitiveActionContext {
             account_id: owner(),
             account_state: AccountState::Active,
@@ -8177,7 +8228,7 @@ mod tests {
             },
             ReauthenticationMethod::VaultPassword,
             at(1010),
-            at(i64::MAX),
+            at(1310),
         );
         let big_grant = authorize_sensitive_action(
             context,
@@ -8186,7 +8237,7 @@ mod tests {
             },
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: i64::MAX,
+                max_reauthentication_window_secs: 300,
             },
             at(1010),
         )
@@ -8199,7 +8250,7 @@ mod tests {
                 big_grant,
                 max_policy,
                 SensitiveActionPolicy {
-                    max_reauthentication_window_secs: i64::MAX,
+                    max_reauthentication_window_secs: 300,
                 },
                 at(1010),
             ),

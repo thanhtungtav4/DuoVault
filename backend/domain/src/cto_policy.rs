@@ -5,7 +5,9 @@
 //! CTO-EMAIL-01, CTO-DEVICE-01, CTO-BACKUP-01, CTO-TRANSFER-01,
 //! CTO-CLOSE-01, CTO-LEDGER-01, CTO-NOTIFY-01, CTO-SLOT-01,
 //! CTO-LOG-01, CTO-BS2-01). Module này chỉ tập trung các con số đã
-//! chốt và constructor điền sẵn phần đã chốt của các `*Policy`;
+//! chốt, constructor điền sẵn phần đã chốt của các `*Policy` và
+//! hai helper `pub(crate)` dùng chung cho hai operation ledger
+//! (kiểm trần, giới hạn làn khẩn cấp);
 //! nó **không** phải bằng chứng cổng (gate) nào đã đạt, **không**
 //! khóa lựa chọn crypto G2, và **không** chứa giá/hạn mức gói trả
 //! phí O11/O12 (vẫn thuộc Smith).
@@ -14,37 +16,41 @@
 //! `_SECS`, byte là `u64` hậu tố `_BYTES`, đếm theo đúng kiểu trường
 //! đích, phần trăm là `u32`; không dùng `Duration`.
 //!
-//! # Cảnh báo bắt buộc — hằng số chưa phải cơ chế
+//! # Cảnh báo bắt buộc — phần đã thực thi và residual
 //!
-//! - Code hiện tại **không** hỗ trợ làn khẩn cấp (emergency lane),
-//!   checkpoint, compaction, archival, hạn mức phụ theo actor/loại
-//!   sự kiện, trần byte mỗi bản ghi, hay tombstone HMAC. Các hằng
-//!   `*_TARGET_PERCENT`, `*_RECORD_MAX_BYTES`,
-//!   [`TOMBSTONE_RETENTION_SECS`] và
-//!   [`EPOCH_CHECKPOINT_MIN_RETENTION_SECS`] là mục tiêu/chính sách
-//!   đã chốt để tầng sau triển khai, không phải hành vi đang chạy.
-//! - Operation ledger là bất biến: khi đầy trần, nó chặn **mọi**
-//!   ghi, kể cả ghi khẩn cấp; chưa có làn khẩn cấp nào được dành
-//!   sẵn trong code.
-//! - Chưa có code vé (ticket) nào: các hằng `TICKET_*` và
-//!   `TICKET_POST_REVOCATION_*` chỉ là số đã chốt; Ed25519/PASETO
-//!   và cơ chế proof-of-possession chưa được chọn, chờ ADR G1/G2.
-//! - Ba constructor có tham số đã có trần CTO —
-//!   `VaultBackupPolicy::cto_with`, `VaultTransferPolicy::cto_with`,
-//!   `NotificationDeliveryPolicy::cto_with` — trả `Result` và từ
-//!   chối fail-closed giá trị vượt trần (xem doc từng constructor).
-//!   Ngoài các trần đó, constructor `cto()`/`cto_with(..)` chưa phải
-//!   thực thi trần toàn diện: hầu hết trường `*Policy` là `pub` (gán
-//!   lại sau khi dựng vẫn lách được) và `validate` hiện chỉ kiểm
-//!   tính dương/nhất quán nội tại, chưa chặn trên theo các hằng ở
-//!   đây. Tầng cấu hình vẫn phải từ chối cấu hình vượt trần còn lại
-//!   trước khi truyền vào domain.
+//! - **Đã thực thi trong domain:** `validate()` của từng policy
+//!   chặn trần/sàn CTO đã chốt (reauth/OTP/email-wait, trần hai
+//!   operation ledger + làn khẩn cấp 5% theo kind đóng, audit,
+//!   lease TTL, upload TTL, notification 7 trục, transfer
+//!   session/retention, backup min/max/pin, closure grant,
+//!   directive entries) — điểm chặn phủ struct-literal, gán lại
+//!   trường `pub` sau khi dựng và record sửa policy lúc rehydrate.
+//!   Trần [`MAX_TRUSTED_DEVICES`] thiết bị `Active` thực thi ở
+//!   `enroll_device` + rehydrate của sổ thiết bị.
+//! - Operation ledger bất biến, không purge/TTL/eviction: ghi
+//!   thường dừng ở `cap - reserve`, kind khẩn cấp đóng ghi tới
+//!   `cap` (reserve = 5% cap floor; cap < 20 reserve = 0). Làn
+//!   khẩn cấp chỉ áp hai operation ledger, không áp
+//!   directive/audit/notification/quota.
+//! - **Chưa có cơ chế:** checkpoint, compaction, archival, hạn
+//!   mức phụ theo actor/loại sự kiện, trần byte mỗi bản ghi,
+//!   tombstone HMAC, vé (ticket)/proof-of-possession (hằng
+//!   `TICKET_*` chỉ là số đã chốt, Ed25519/PASETO chưa chọn, chờ
+//!   ADR G1/G2), jitter theo độ trễ từng lần thử (mới có trần giây
+//!   tuyệt đối [`NOTIFICATION_MAX_JITTER_SECS`]), tách TTL ghép
+//!   cặp/relay chuyển két (trường gộp bị chặn theo trần ghép cặp
+//!   ngắn hơn), tần suất đăng ký thiết bị 3 lần/24h.
+//! - **Trục chưa chốt trần CTO** (tầng cấu hình chịu trách nhiệm,
+//!   constructor giữ nguyên giá trị truyền): cửa sổ
+//!   bằng chứng/khẳng định còn lại của các aggregate,
+//!   `AccountQuotaLedgerPolicy`, quota/suất gói trả phí O11/O12,
+//!   `max_plan_items`, retention terminal của directive/quota.
 //! - Hằng mồ côi (đã chốt số nhưng chưa có trường/cơ chế đích nào
 //!   trong domain tiêu thụ; chỉ là chính sách cho tầng sau, không
 //!   phải hành vi đang chạy): [`FREE_STORAGE_BYTES`] (chưa code nào
 //!   đổi thành `limit` của gói hiện hành),
 //!   [`DEVICE_CACHE_BUFFER_BYTES`],
-//!   [`MEMBER_CONTRIBUTION_SUBCAP_BYTES`], [`MAX_TRUSTED_DEVICES`],
+//!   [`MEMBER_CONTRIBUTION_SUBCAP_BYTES`],
 //!   [`CLOSED_ACCOUNT_EMAIL_QUARANTINE_SECS`],
 //!   [`TOMBSTONE_RETENTION_SECS`],
 //!   [`EPOCH_CHECKPOINT_MIN_RETENTION_SECS`],
@@ -52,7 +58,6 @@
 //!   [`SECURITY_AUDIT_RECORD_MAX_BYTES`],
 //!   [`SPACE_AUDIT_RECORD_MAX_BYTES`],
 //!   [`DEVICE_DIRECTIVE_RECORD_MAX_BYTES`],
-//!   [`LEDGER_EMERGENCY_LANE_TARGET_PERCENT`],
 //!   [`LEDGER_ACTOR_SUBCAP_TARGET_PERCENT`],
 //!   [`LEDGER_EVENT_TYPE_SUBCAP_TARGET_PERCENT`],
 //!   [`LEDGER_CHECKPOINT_WARN_TARGET_PERCENT`], [`PUSH_TTL_SECS`],
@@ -62,13 +67,7 @@
 //!   [`TICKET_MAX_ISSUED_PER_MINUTE_PER_ACCOUNT`],
 //!   [`TICKET_POST_REVOCATION_MAX_BYTES_PER_DEVICE_SPACE`],
 //!   [`TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT`] và
-//!   [`VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`] (trường phiên chuyển
-//!   két hiện gộp ghép cặp/truyền nên bị chặn theo trần ghép cặp
-//!   ngắn hơn; trần relay chỉ có đích khi tách trường ở phần sau).
-//!   [`NOTIFICATION_JITTER_PERCENT`] mới được dùng để suy trần giây
-//!   tuyệt đối trong `NotificationDeliveryPolicy::cto_with`; cơ chế
-//!   jitter theo độ trễ từng lần thử chưa có đích trong code.
-
+//!   [`VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`].
 use crate::account_audit_log::AccountAuditLogPolicy;
 use crate::account_closure::AccountClosurePolicy;
 use crate::device_directive::DeviceDirectivePolicy;
@@ -205,8 +204,8 @@ pub const SPACE_AUDIT_RECORD_MAX_BYTES: u64 = 2048;
 /// Trần byte mỗi bản ghi chỉ thị thiết bị: 2048 (CTO-LEDGER-01).
 /// Mục tiêu; code chưa thực thi trần byte-bản-ghi.
 pub const DEVICE_DIRECTIVE_RECORD_MAX_BYTES: u64 = 2048;
-/// Mục tiêu làn khẩn cấp của sổ: 5% trần (CTO-LEDGER-01). Code
-/// chưa hỗ trợ làn khẩn cấp — sổ đầy chặn mọi ghi.
+/// Làn khẩn cấp của hai operation ledger: 5% trần
+/// (CTO-LEDGER-01), thực thi trong `record` của hai sổ đó.
 pub const LEDGER_EMERGENCY_LANE_TARGET_PERCENT: u32 = 5;
 /// Mục tiêu hạn mức phụ theo actor: 10% trần (CTO-LEDGER-01).
 /// Code chưa hỗ trợ hạn mức phụ.
@@ -217,6 +216,29 @@ pub const LEDGER_EVENT_TYPE_SUBCAP_TARGET_PERCENT: u32 = 25;
 /// Mục tiêu ngưỡng cảnh báo checkpoint: 80% trần
 /// (CTO-LEDGER-01). Code chưa hỗ trợ checkpoint.
 pub const LEDGER_CHECKPOINT_WARN_TARGET_PERCENT: u32 = 80;
+
+/// Trần sổ dùng chung hai operation ledger có hợp lệ không: phải
+/// dương và không vượt trần CTO của sổ đó. Mỗi sổ tự ánh xạ
+/// `false` sang lỗi `InvalidPolicy` của mình.
+pub(crate) const fn ledger_cap_within_cto(cap: u64, cto_max: u64) -> bool {
+    cap != 0 && cap <= cto_max
+}
+
+/// Giới hạn ghi mới theo làn dùng chung hai operation ledger:
+/// khẩn cấp tới `cap`, thường tới `cap - reserve` với
+/// `reserve = cap * 5 / 100` floor (phần trăm từ
+/// [`LEDGER_EMERGENCY_LANE_TARGET_PERCENT`]; cap < 20 cho reserve
+/// 0). Tính theo `cap / 100 * 5 + (cap % 100) * 5 / 100` để không
+/// tràn `u64` ở cap cực trị, không dựa vào validate chạy trước ở
+/// caller.
+pub(crate) const fn ledger_record_limit(cap: u64, emergency: bool) -> u64 {
+    if emergency {
+        cap
+    } else {
+        let percent = LEDGER_EMERGENCY_LANE_TARGET_PERCENT as u64;
+        cap - (cap / 100 * percent + cap % 100 * percent / 100)
+    }
+}
 
 // --- CTO-NOTIFY-01: thông báo ---
 
@@ -243,7 +265,7 @@ pub const PUSH_TTL_SECS: i64 = 24 * SECS_PER_HOUR;
 pub const NOTIFICATION_JITTER_PERCENT: u32 = 20;
 /// Trần giây tuyệt đối của jitter suy từ backoff trần và
 /// [`NOTIFICATION_JITTER_PERCENT`]: 4_320 giây.
-const NOTIFICATION_MAX_JITTER_SECS: i64 =
+pub const NOTIFICATION_MAX_JITTER_SECS: i64 =
     NOTIFICATION_MAX_BACKOFF_SECS * NOTIFICATION_JITTER_PERCENT as i64 / 100;
 
 // --- CTO-SLOT-01: suất space free ---
@@ -283,8 +305,8 @@ pub const TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT: u64 = 20 * TICKET_MAX_RA
 
 impl SensitiveActionPolicy {
     /// Chính sách CTO-AUTH-01: cửa sổ xác thực lại
-    /// [`REAUTHENTICATION_WINDOW_SECS`]. Không phải thực thi trần
-    /// (trường `pub`, `validate` chưa chặn trên).
+    /// [`REAUTHENTICATION_WINDOW_SECS`]; `validate` thực thi trần
+    /// này ở cổng §4.4.
     #[must_use]
     pub const fn cto() -> Self {
         Self {
@@ -296,7 +318,7 @@ impl SensitiveActionPolicy {
 impl EmailChangePolicy {
     /// Chính sách CTO-EMAIL-01/CTO-AUTH-01: chờ an toàn
     /// [`EMAIL_CHANGE_SAFETY_WAIT_SECS`], trần khẳng định OTP
-    /// [`OTP_ASSERTION_WINDOW_SECS`]. Không phải thực thi trần.
+    /// [`OTP_ASSERTION_WINDOW_SECS`]; `validate` thực thi sàn/trần.
     #[must_use]
     pub const fn cto() -> Self {
         Self {
@@ -308,8 +330,8 @@ impl EmailChangePolicy {
 
 impl AccountOperationLedgerPolicy {
     /// Chính sách CTO-LEDGER-01: trần
-    /// [`ACCOUNT_OPERATION_LEDGER_MAX_ENTRIES`]. Sổ đầy chặn mọi
-    /// ghi kể cả khẩn cấp (chưa có làn khẩn cấp trong code).
+    /// [`ACCOUNT_OPERATION_LEDGER_MAX_ENTRIES`], kèm làn khẩn cấp
+    /// 5% theo kind đóng trong `record`.
     #[must_use]
     pub const fn cto() -> Self {
         Self {
@@ -320,8 +342,8 @@ impl AccountOperationLedgerPolicy {
 
 impl SpaceOperationLedgerPolicy {
     /// Chính sách CTO-LEDGER-01: trần
-    /// [`SPACE_OPERATION_LEDGER_MAX_ENTRIES`]. Sổ đầy chặn mọi ghi
-    /// kể cả khẩn cấp (chưa có làn khẩn cấp trong code).
+    /// [`SPACE_OPERATION_LEDGER_MAX_ENTRIES`], kèm làn khẩn cấp
+    /// 5% theo kind đóng trong `record`.
     #[must_use]
     pub const fn cto() -> Self {
         Self {
@@ -761,17 +783,92 @@ mod tests {
         assert!(NotificationDeliveryPolicy::cto_with(NOTIFICATION_MAX_JITTER_SECS).is_ok());
     }
 
-    /// Residual chưa sửa ở phần này: trường `pub` vẫn cho phép nới
-    /// giá trị sau khi dựng (ở đây TTL đặt chỗ CTO-QUOTA-01), và
-    /// `validate` chỉ kiểm TTL <= trần tự khai. Tầng cấu hình vẫn
-    /// phải chặn; xem cảnh báo đầu module.
+    /// Trường `pub` gán lại vượt trần CTO sau khi dựng bị entry
+    /// point thật từ chối `InvalidPolicy` (validate là điểm chặn,
+    /// không phải constructor).
     #[test]
-    fn residual_pub_fields_can_still_exceed_cto_caps() {
-        let mut upload = UploadPolicy::cto_with(900);
-        upload.max_reservation_ttl_secs = 30 * 86_400;
-        upload.reservation_ttl_secs = 30 * 86_400;
-        assert!(upload.reservation_ttl_secs > UPLOAD_RESERVATION_TTL_SECS);
-        assert!(upload.max_reservation_ttl_secs > UPLOAD_RESERVATION_TTL_SECS);
+    fn pub_fields_exceeding_cto_caps_rejected_at_entry_points() {
+        use crate::account_audit_log::{AccountAuditLog, AccountAuditLogError};
+        use crate::device_directive::{DeviceDirectiveLedger, DeviceDirectiveLedgerError};
+        use crate::ids::{AccountId, DeviceId, SpaceId, VaultBackupOperationId};
+        use crate::invite::UnixSeconds;
+        use crate::lease::AccountState;
+        use crate::operation_ledger::{
+            AccountOperationLedger, AccountOperationLedgerError, OperationIntentFingerprint,
+        };
+        use crate::sensitive_action::{AccountRestriction, DeviceTrustState};
+        use crate::space_audit_log::{SpaceAuditLog, SpaceAuditLogError};
+        use crate::vault_backup::{AccountVaultBackup, VaultBackupError, VaultBackupSnapshot};
+
+        let account = AccountId::new();
+        let mut ledger_policy = AccountOperationLedgerPolicy::cto();
+        ledger_policy.max_tracked_entries = ACCOUNT_OPERATION_LEDGER_MAX_ENTRIES + 1;
+        assert_eq!(
+            AccountOperationLedger::create_genesis(
+                account,
+                ledger_policy,
+                uuid::Uuid::from_u128(1),
+                OperationIntentFingerprint::from_bytes([1; 32]),
+                UnixSeconds::new(0),
+            )
+            .map(|_| ()),
+            Err(AccountOperationLedgerError::InvalidPolicy)
+        );
+
+        let mut audit_policy = AccountAuditLogPolicy::cto();
+        audit_policy.retention_seconds = SECURITY_AUDIT_RETENTION_SECS + 1;
+        assert_eq!(
+            AccountAuditLog::create(account, audit_policy, UnixSeconds::new(0)).map(|_| ()),
+            Err(AccountAuditLogError::InvalidPolicy)
+        );
+
+        let mut space_audit_policy = SpaceAuditLogPolicy::cto();
+        space_audit_policy.max_tracked_entries = SPACE_AUDIT_MAX_ENTRIES + 1;
+        assert_eq!(
+            SpaceAuditLog::create(SpaceId::new(), space_audit_policy, UnixSeconds::new(0))
+                .map(|_| ()),
+            Err(SpaceAuditLogError::InvalidPolicy)
+        );
+
+        let mut directive_policy = DeviceDirectivePolicy::cto_with(100, 600);
+        directive_policy.max_tracked_entries = DEVICE_DIRECTIVE_MAX_ENTRIES + 1;
+        assert_eq!(
+            DeviceDirectiveLedger::create_genesis(account, directive_policy, UnixSeconds::new(0))
+                .map(|_| ()),
+            Err(DeviceDirectiveLedgerError::InvalidPolicy)
+        );
+
+        let snapshot = VaultBackupSnapshot::new(
+            account,
+            AccountState::Active,
+            Some(DeviceId::new()),
+            DeviceTrustState::TrustedPrimary,
+            AccountRestriction::None,
+        );
+        let mut backup_policy = VaultBackupPolicy::cto_with(300, 6, 100).unwrap();
+        backup_policy.max_tracked_snapshots = BACKUP_MAX_CONFIGURED_COPIES + 2;
+        assert_eq!(
+            AccountVaultBackup::create(
+                VaultBackupOperationId::new(),
+                &snapshot,
+                backup_policy,
+                UnixSeconds::new(0),
+            )
+            .map(|_| ()),
+            Err(VaultBackupError::InvalidPolicy)
+        );
+        let mut backup_policy = VaultBackupPolicy::cto_with(300, 6, 100).unwrap();
+        backup_policy.restore_pin_ttl_seconds = BACKUP_PIN_MAX_SECS + 1;
+        assert_eq!(
+            AccountVaultBackup::create(
+                VaultBackupOperationId::new(),
+                &snapshot,
+                backup_policy,
+                UnixSeconds::new(0),
+            )
+            .map(|_| ()),
+            Err(VaultBackupError::InvalidPolicy)
+        );
     }
 
     /// Biên ±1 quanh mọi trần CTO của constructor `cto_with` trả
@@ -840,67 +937,88 @@ mod tests {
         );
     }
 
-    /// Residual đã ghi ở doc đầu module, ghim bằng test để không
-    /// ai đọc nhầm constructor là thực thi toàn diện: ngoài trần
-    /// trên đã chốt, `cto_with` không kiểm tính dương — giá trị
-    /// 0/âm/cực trị của tham số chưa chốt (và cả phía dưới của
-    /// tham số có trần trên) đi qua nguyên vẹn; `validate` riêng
-    /// của từng policy ở tầng mutation mới chặn tính dương, tầng
-    /// cấu hình vẫn phải chặn trước khi truyền vào domain.
-    /// Ngoại lệ: `LeasePolicy::cto_with` qua `LeasePolicy::new`
-    /// nên chặn 0/âm ngay (xem test biên trên).
+    /// `cto_with` chỉ chặn trên tham số đã chốt; giá trị
+    /// 0/âm của tham số đó đi qua constructor nhưng bị entry point
+    /// thật từ chối. Tham số chưa chốt trần CTO (cửa sổ bằng
+    /// chứng/khẳng định, `max_plan_items`, retention terminal của
+    /// directive) vẫn đi qua nguyên vẹn — residual thật, tầng cấu
+    /// hình chịu trách nhiệm các trục đó.
     #[test]
-    fn residual_cto_with_nonpositive_and_extreme_params_pass_through() {
-        for jitter in [0, -1, i64::MIN] {
-            let policy = NotificationDeliveryPolicy::cto_with(jitter)
-                .expect("constructor only caps jitter above");
-            assert_eq!(policy.max_jitter_seconds, jitter);
+    fn cto_with_nonpositive_params_rejected_at_entry_points_unset_axes_pass_through() {
+        use crate::ids::{AccountId, DeviceId, VaultBackupOperationId};
+        use crate::invite::UnixSeconds;
+        use crate::lease::AccountState;
+        use crate::notification_delivery::{
+            NotificationContext, NotificationDelivery, NotificationDeliveryError, NotificationKind,
+            NotificationRecipient, NotificationSource, VerifiedNotificationEnqueueAssertion,
+        };
+        use crate::sensitive_action::{AccountRestriction, DeviceTrustState};
+        use crate::vault_backup::{AccountVaultBackup, VaultBackupError, VaultBackupSnapshot};
+
+        // Jitter âm qua constructor, entry point từ chối.
+        let policy = NotificationDeliveryPolicy::cto_with(-1).unwrap();
+        let account = AccountId::new();
+        let assertion = VerifiedNotificationEnqueueAssertion::from_server_verification(
+            crate::ids::NotificationDeliveryId::new(),
+            NotificationSource::Lifecycle(crate::ids::LifecycleOperationId::new()),
+            NotificationKind::Lifecycle {
+                target: crate::lifecycle::NotifyTarget::Owner,
+                kind: crate::lifecycle::LifecycleEventKind::DeleteRequested,
+            },
+            NotificationRecipient::PushDevice {
+                account_id: account,
+                device_id: DeviceId::new(),
+            },
+            NotificationContext::Account(account),
+            UnixSeconds::new(0),
+            policy,
+        );
+        assert_eq!(
+            NotificationDelivery::create(assertion, UnixSeconds::new(0)).map(|_| ()),
+            Err(NotificationDeliveryError::InvalidPolicy)
+        );
+
+        // Pin/snapshot 0 qua constructor, entry point từ chối.
+        let snapshot = VaultBackupSnapshot::new(
+            account,
+            AccountState::Active,
+            Some(DeviceId::new()),
+            DeviceTrustState::TrustedPrimary,
+            AccountRestriction::None,
+        );
+        for policy in [
+            VaultBackupPolicy::cto_with(300, 0, 100).unwrap(),
+            VaultBackupPolicy::cto_with(300, 6, 0).unwrap(),
+            VaultBackupPolicy::cto_with(300, 6, -1).unwrap(),
+        ] {
+            assert_eq!(
+                AccountVaultBackup::create(
+                    VaultBackupOperationId::new(),
+                    &snapshot,
+                    policy,
+                    UnixSeconds::new(0),
+                )
+                .map(|_| ()),
+                Err(VaultBackupError::InvalidPolicy)
+            );
         }
 
-        for session_ttl in [0, -1, i64::MIN] {
-            let policy = VaultTransferPolicy::cto_with(i64::MAX, session_ttl)
-                .expect("constructor only caps session ttl above");
-            assert_eq!(policy.max_evidence_window_secs, i64::MAX);
-            assert_eq!(policy.session_ttl_secs, session_ttl);
-        }
-        let transfer = VaultTransferPolicy::cto_with(i64::MIN, 900)
-            .expect("evidence window is caller-supplied");
-        assert_eq!(transfer.max_evidence_window_secs, i64::MIN);
-
-        for pin_ttl in [0, -1, i64::MIN] {
-            let policy = VaultBackupPolicy::cto_with(i64::MAX, 0, pin_ttl)
-                .expect("constructor only caps snapshots/pin above");
-            assert_eq!(policy.max_assertion_window_seconds, i64::MAX);
-            assert_eq!(policy.max_tracked_snapshots, 0);
-            assert_eq!(policy.restore_pin_ttl_seconds, pin_ttl);
-        }
-        let backup = VaultBackupPolicy::cto_with(i64::MIN, 6, 444)
-            .expect("assertion window is caller-supplied");
-        assert_eq!(backup.max_assertion_window_seconds, i64::MIN);
-
-        // Constructor không trả Result: tham số chưa chốt đi qua
-        // nguyên vẹn kể cả cực trị, trường CTO vẫn cố định.
+        // Trục chưa chốt trần CTO: constructor giữ nguyên cực trị.
         for evidence in [0, -1, i64::MIN, i64::MAX] {
             let upload = UploadPolicy::cto_with(evidence);
             assert_eq!(upload.max_evidence_window_secs, evidence);
             assert_eq!(upload.reservation_ttl_secs, UPLOAD_RESERVATION_TTL_SECS);
-            assert_eq!(upload.max_reservation_ttl_secs, UPLOAD_RESERVATION_TTL_SECS);
         }
         let closure = AccountClosurePolicy::cto_with(i64::MIN, u64::MAX);
         assert_eq!(closure.max_grant_window_secs, SENSITIVE_GRANT_WINDOW_SECS);
         assert_eq!(closure.max_evidence_window_secs, i64::MIN);
         assert_eq!(closure.max_plan_items, u64::MAX);
-        let closure = AccountClosurePolicy::cto_with(i64::MAX, 0);
-        assert_eq!(closure.max_evidence_window_secs, i64::MAX);
-        assert_eq!(closure.max_plan_items, 0);
-
         let directive = DeviceDirectivePolicy::cto_with(i64::MIN, i64::MAX);
         assert_eq!(directive.max_tracked_entries, DEVICE_DIRECTIVE_MAX_ENTRIES);
         assert_eq!(directive.terminal_retention_seconds, i64::MIN);
         assert_eq!(directive.max_assertion_window_seconds, i64::MAX);
-        let directive = DeviceDirectivePolicy::cto_with(0, -1);
-        assert_eq!(directive.terminal_retention_seconds, 0);
-        assert_eq!(directive.max_assertion_window_seconds, -1);
+        let transfer = VaultTransferPolicy::cto_with(i64::MAX, 900).unwrap();
+        assert_eq!(transfer.max_evidence_window_secs, i64::MAX);
     }
 
     #[test]

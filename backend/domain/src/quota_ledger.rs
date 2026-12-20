@@ -10746,7 +10746,7 @@ mod tests {
                 backup_policy: VaultBackupPolicy {
                     max_assertion_window_seconds: 600,
                     min_retained_complete: 2,
-                    max_tracked_snapshots: 10,
+                    max_tracked_snapshots: 6,
                     restore_pin_ttl_seconds: 3600,
                 },
                 audit_policy: AccountAuditLogPolicy {

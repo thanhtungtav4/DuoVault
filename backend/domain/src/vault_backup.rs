@@ -238,8 +238,8 @@
 //! `Default`/hằng số: trần cửa sổ khẳng định dương,
 //! `min_retained_complete >= 2`, `max_tracked_snapshots >= min + 1`,
 //! TTL pin dương; sàn bản/trần snapshot/TTL pin đã chốt CTO-BACKUP-01
-//! (hằng + chặn trên ở [`crate::cto_policy`],
-//! [`VaultBackupPolicy::cto_with`]), trần cửa sổ khẳng định chưa chốt
+//! (hằng ở [`crate::cto_policy`], `validate` thực thi sàn/trần/pin
+//! ở mọi mutation + rehydrate), trần cửa sổ khẳng định chưa chốt
 //! nên tầng cấu hình chặn trên (trần cực lớn là cấu hình sai mở cửa
 //! sổ phát lại).
 //!
@@ -415,11 +415,11 @@ use redacted_debug;
 /// `max_tracked_snapshots >= min_retained_complete + 1` (còn chỗ ghi
 /// bản mới trước khi prune ở trạng thái thường; lịch sử `Complete`
 /// thuần trên sàn sau khi hạ trần dùng đường thoát bounded ở doc
-/// module), TTL pin khôi phục dương. Domain cố
-/// ý không tự đặt chặn trên trong `validate` (trần snapshot/pin chỉ
-/// được chặn ở constructor `cto_with`, trường `pub` gán lại sau khi
-/// dựng vẫn lách được): tầng cấu hình chịu trách nhiệm chặn trên
-/// còn lại; trần cửa sổ cực lớn là cấu hình sai mở cửa sổ phát lại.
+/// module), `min_retained_complete` không vượt trần bản cấu hình
+/// CTO, `max_tracked_snapshots` không vượt trần đó + 1, TTL pin
+/// dương và không vượt trần CTO — `validate` thực thi ở mọi
+/// mutation; trần cửa sổ khẳng định chưa chốt là residual tầng
+/// cấu hình.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VaultBackupPolicy {
     pub max_assertion_window_seconds: i64,
@@ -431,12 +431,15 @@ pub struct VaultBackupPolicy {
 impl VaultBackupPolicy {
     fn validate(self) -> Result<(), VaultBackupError> {
         if self.max_assertion_window_seconds <= 0
-            || self.min_retained_complete < 2
+            || self.min_retained_complete < crate::cto_policy::BACKUP_MIN_COMPLETE_COPIES
+            || self.min_retained_complete > crate::cto_policy::BACKUP_MAX_CONFIGURED_COPIES
             || self
                 .min_retained_complete
                 .checked_add(1)
                 .is_none_or(|floor| self.max_tracked_snapshots < floor)
+            || self.max_tracked_snapshots > crate::cto_policy::BACKUP_MAX_CONFIGURED_COPIES + 1
             || self.restore_pin_ttl_seconds <= 0
+            || self.restore_pin_ttl_seconds > crate::cto_policy::BACKUP_PIN_MAX_SECS
         {
             return Err(VaultBackupError::InvalidPolicy);
         }
@@ -1869,9 +1872,9 @@ impl AccountVaultBackup {
         now: UnixSeconds,
     ) -> Result<VaultBackupOutcome, VaultBackupError> {
         policy.validate()?;
-        if sensitive_policy.max_reauthentication_window_secs <= 0 {
-            return Err(VaultBackupError::InvalidPolicy);
-        }
+        sensitive_policy
+            .validate()
+            .map_err(|_| VaultBackupError::InvalidPolicy)?;
         self.check_clock_and_snapshot(snapshot, now)?;
         Self::check_authority(snapshot, AuthorityPath::PrimaryAllowPending)?;
         let device_id = snapshot.device_id.expect("primary checked");
@@ -4317,6 +4320,90 @@ mod tests {
             VaultBackupOutcome::Applied { effects } => effects,
             _ => panic!("expected Applied"),
         }
+    }
+
+    #[test]
+    fn cto_policy_bounds_min_max_pin_plus_minus_one_extremes() {
+        for (min, max, pin, ok) in [
+            (1_u32, 6_u32, 2_592_000_i64, false),
+            (2, 6, 2_592_000, true),
+            (5, 6, 2_592_000, true),
+            (6, 7, 2_592_000, false),
+            (2, 7, 2_592_000, false),
+            (2, u32::MAX, 2_592_000, false),
+            (2, 6, 2_591_999, true),
+            (2, 6, 2_592_001, false),
+            (2, 6, i64::MAX, false),
+        ] {
+            let result = AccountVaultBackup::create(
+                op(1),
+                &primary_snapshot(),
+                VaultBackupPolicy {
+                    min_retained_complete: min,
+                    max_tracked_snapshots: max,
+                    restore_pin_ttl_seconds: pin,
+                    ..policy()
+                },
+                at(1000),
+            );
+            assert_eq!(result.is_ok(), ok, "min={min} max={max} pin={pin}");
+            if !ok {
+                assert_eq!(result.map(|_| ()), Err(VaultBackupError::InvalidPolicy));
+            }
+        }
+    }
+
+    /// QA độc lập: policy truyền vào rehydrate vượt trần/sàn CTO
+    /// ở từng trục bị từ chối `InvalidPolicy` trước khi xét record;
+    /// policy đúng mọi biên qua.
+    #[test]
+    fn qa_rehydrate_policy_above_cto_caps_rejected() {
+        let backup = created();
+        let record = backup.to_record();
+        let expected = expected_of(&record);
+        for bad in [
+            VaultBackupPolicy {
+                min_retained_complete: 1,
+                ..policy()
+            },
+            VaultBackupPolicy {
+                min_retained_complete: 6,
+                ..policy()
+            },
+            VaultBackupPolicy {
+                min_retained_complete: u32::MAX,
+                max_tracked_snapshots: u32::MAX,
+                ..policy()
+            },
+            VaultBackupPolicy {
+                max_tracked_snapshots: 7,
+                ..policy()
+            },
+            VaultBackupPolicy {
+                restore_pin_ttl_seconds: 2_592_001,
+                ..policy()
+            },
+            VaultBackupPolicy {
+                restore_pin_ttl_seconds: i64::MAX,
+                ..policy()
+            },
+        ] {
+            assert_eq!(
+                AccountVaultBackup::rehydrate(backup.to_record(), &expected, bad, at(2000),)
+                    .map(|_| ()),
+                Err(VaultBackupError::InvalidPolicy),
+                "policy={bad:?}"
+            );
+        }
+        let at_caps = VaultBackupPolicy {
+            min_retained_complete: 5,
+            max_tracked_snapshots: 6,
+            restore_pin_ttl_seconds: 2_592_000,
+            ..policy()
+        };
+        assert!(
+            AccountVaultBackup::rehydrate(backup.to_record(), &expected, at_caps, at(2000)).is_ok()
+        );
     }
 
     #[test]
@@ -6812,7 +6899,7 @@ mod tests {
             },
             VaultBackupPolicy {
                 min_retained_complete: 5,
-                max_tracked_snapshots: 100,
+                max_tracked_snapshots: 6,
                 ..policy()
             },
             VaultBackupPolicy {
@@ -6834,7 +6921,7 @@ mod tests {
         // chưa vượt sàn 5 nên không prune.
         let min5 = VaultBackupPolicy {
             min_retained_complete: 5,
-            max_tracked_snapshots: 10,
+            max_tracked_snapshots: 6,
             ..policy()
         };
         let mut restored = rehydrate_ok(&backup, min5);
@@ -7329,7 +7416,7 @@ mod tests {
             VaultBackupPolicy {
                 max_assertion_window_seconds: 300,
                 min_retained_complete: min,
-                max_tracked_snapshots: min + 1 + ((rand >> 8) % 5) as u32,
+                max_tracked_snapshots: min + 1 + ((rand >> 8) % u64::from(6 - min)) as u32,
                 restore_pin_ttl_seconds: 100,
             }
         };
@@ -7649,7 +7736,7 @@ mod tests {
         // trên sàn) để complete prune xuống sàn 2.
         let min5 = VaultBackupPolicy {
             min_retained_complete: 5,
-            max_tracked_snapshots: 10,
+            max_tracked_snapshots: 6,
             ..policy()
         };
         let mut backup = enabled();
@@ -7701,14 +7788,14 @@ mod tests {
         // số Complete lịch sử.
         for (floor, cap, history_complete) in [
             (2_u32, 3_u32, 3_u128),
-            (2, 3, 7),
+            (2, 3, 5),
             (3, 4, 4),
-            (4, 5, 9),
-            (2, 6, 8),
+            (3, 4, 5),
+            (4, 5, 5),
         ] {
             let history_policy = VaultBackupPolicy {
                 min_retained_complete: history_complete as u32,
-                max_tracked_snapshots: history_complete as u32 + 10,
+                max_tracked_snapshots: 6,
                 ..policy()
             };
             let lowered = VaultBackupPolicy {
@@ -7866,7 +7953,7 @@ mod tests {
         };
         let min5 = VaultBackupPolicy {
             min_retained_complete: 5,
-            max_tracked_snapshots: 10,
+            max_tracked_snapshots: 6,
             ..policy()
         };
 
@@ -7990,7 +8077,7 @@ mod tests {
         let mut backup = complete_history(4, min5);
         let min3 = VaultBackupPolicy {
             min_retained_complete: 3,
-            max_tracked_snapshots: 10,
+            max_tracked_snapshots: 6,
             ..policy()
         };
         complete_one_with_policy(&mut backup, 20, 5, 1100, 1, min3);
@@ -8139,7 +8226,7 @@ mod tests {
         };
         let min5 = VaultBackupPolicy {
             min_retained_complete: 5,
-            max_tracked_snapshots: 10,
+            max_tracked_snapshots: 6,
             ..policy()
         };
         // Ghim bản cũ nhất (bị prune bỏ qua) và ghim bản mới nhất
@@ -8240,7 +8327,7 @@ mod tests {
         };
         let min5 = VaultBackupPolicy {
             min_retained_complete: 5,
-            max_tracked_snapshots: 10,
+            max_tracked_snapshots: 6,
             ..policy()
         };
         let backup = complete_history(3, min5);
@@ -8443,7 +8530,7 @@ mod tests {
         };
         let min5 = VaultBackupPolicy {
             min_retained_complete: 5,
-            max_tracked_snapshots: 10,
+            max_tracked_snapshots: 6,
             ..policy()
         };
         let backup = complete_history(3, min5);
@@ -10437,7 +10524,7 @@ mod tests {
         };
         let min5 = VaultBackupPolicy {
             min_retained_complete: 5,
-            max_tracked_snapshots: 10,
+            max_tracked_snapshots: 6,
             ..policy()
         };
         let backup = complete_history(3, min5);
@@ -11732,12 +11819,24 @@ mod tests {
             (-1000, -50, 100, 50, true),
             (i64::MIN, i64::MIN + 50, 100, i64::MIN + 149, false),
             (i64::MIN, i64::MIN + 50, 100, i64::MIN + 150, true),
-            (i64::MIN, i64::MIN + 50, i64::MAX, 48, false),
-            (i64::MIN, i64::MIN + 50, i64::MAX, 49, true),
+            (
+                i64::MIN,
+                i64::MIN + 50,
+                2_592_000,
+                i64::MIN + 2_592_049,
+                false,
+            ),
+            (
+                i64::MIN,
+                i64::MIN + 50,
+                2_592_000,
+                i64::MIN + 2_592_050,
+                true,
+            ),
             (-1000, -1, 1, -1, false),
             (-1000, -1, 1, 0, true),
-            (-1000, 0, i64::MAX, i64::MAX - 1, false),
-            (-1000, 0, i64::MAX, i64::MAX, true),
+            (-1000, 0, 2_592_000, 2_591_999, false),
+            (-1000, 0, 2_592_000, 2_592_000, true),
             (i64::MAX - 1000, i64::MAX - 100, 100, i64::MAX - 1, false),
             (i64::MAX - 1000, i64::MAX - 100, 100, i64::MAX, true),
             (i64::MAX - 1000, i64::MAX - 50, 100, i64::MAX, false),
@@ -12030,9 +12129,8 @@ mod tests {
 
     #[test]
     fn qa_policy_and_numeric_extremes() {
-        // Biên chính sách: giá trị dương nhỏ nhất, min/cap cực đại hợp
-        // lệ (min = u32::MAX - 1, cap = u32::MAX), min = u32::MAX vỡ
-        // checked_add, cửa sổ/TTL i64::MAX hợp lệ nội tại.
+        // Biên chính sách: giá trị dương nhỏ nhất, min/cap/TTL đúng
+        // trần CTO, cửa sổ khẳng định i64::MAX (chưa chốt trần).
         for valid in [
             VaultBackupPolicy {
                 max_assertion_window_seconds: 1,
@@ -12042,9 +12140,9 @@ mod tests {
             },
             VaultBackupPolicy {
                 max_assertion_window_seconds: i64::MAX,
-                min_retained_complete: u32::MAX - 1,
-                max_tracked_snapshots: u32::MAX,
-                restore_pin_ttl_seconds: i64::MAX,
+                min_retained_complete: 5,
+                max_tracked_snapshots: 6,
+                restore_pin_ttl_seconds: 2_592_000,
             },
         ] {
             assert!(
@@ -13038,7 +13136,7 @@ mod tests {
     fn qa_lowered_cap_escape_boundary_matrix() {
         let history_policy = VaultBackupPolicy {
             min_retained_complete: 4,
-            max_tracked_snapshots: 8,
+            max_tracked_snapshots: 6,
             ..policy()
         };
         let lowered = VaultBackupPolicy {
@@ -14587,15 +14685,15 @@ mod tests {
         let extreme_policies = [
             VaultBackupPolicy {
                 max_assertion_window_seconds: 1,
-                min_retained_complete: u32::MAX - 1,
-                max_tracked_snapshots: u32::MAX,
+                min_retained_complete: 5,
+                max_tracked_snapshots: 6,
                 restore_pin_ttl_seconds: 1,
             },
             VaultBackupPolicy {
                 max_assertion_window_seconds: i64::MAX,
                 min_retained_complete: 2,
                 max_tracked_snapshots: 3,
-                restore_pin_ttl_seconds: i64::MAX,
+                restore_pin_ttl_seconds: 2_592_000,
             },
             policy(),
         ];
@@ -14819,7 +14917,7 @@ mod tests {
         // đa một): lịch sử 4 Complete rồi sửa entry seq3 thành pending.
         let history_policy = VaultBackupPolicy {
             min_retained_complete: 4,
-            max_tracked_snapshots: 8,
+            max_tracked_snapshots: 6,
             ..policy()
         };
         let backup = complete_history(4, history_policy);

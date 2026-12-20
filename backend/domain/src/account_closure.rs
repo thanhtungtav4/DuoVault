@@ -329,11 +329,9 @@ macro_rules! redacted_debug {
 /// [`crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS`] (CTO-AUTH-01,
 /// constructor [`AccountClosurePolicy::cto_with`]); trần cửa sổ bằng
 /// chứng và trần hạng mục kế hoạch chưa chốt nên tầng gọi truyền;
-/// không `Default`; mọi mutation kiểm tính dương đầu tiên. Domain cố
-/// ý không tự đặt chặn trên trong `validate`: tầng cấu hình chịu
-/// trách nhiệm chặn trên theo hằng CTO; trần cực lớn là cấu hình sai
-/// mở
-/// cửa sổ phát lại. Trần cửa sổ grant phối hợp với trần
+/// không `Default`; mọi mutation kiểm tính dương đầu tiên và
+/// `validate` thực thi trần cửa sổ grant CTO. Trần cửa sổ grant
+/// phối hợp với trần
 /// [`crate::sensitive_action::SensitiveActionPolicy`] lúc mint nên trần
 /// hiệu dụng cho grant là trần nhỏ hơn trong hai trần.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -346,6 +344,7 @@ pub struct AccountClosurePolicy {
 impl AccountClosurePolicy {
     fn validate(self) -> Result<(), AccountClosureError> {
         if self.max_grant_window_secs <= 0
+            || self.max_grant_window_secs > crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS
             || self.max_evidence_window_secs <= 0
             || self.max_plan_items == 0
         {
@@ -2922,7 +2921,7 @@ mod tests {
             action,
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: 100_000,
+                max_reauthentication_window_secs: 300,
             },
             at(observed_at),
         )
@@ -3144,6 +3143,33 @@ mod tests {
             Ok(AccountClosureOutcome::NoChange)
         );
         assert_eq!(agg.generation(), 2);
+    }
+
+    #[test]
+    fn cto_policy_bound_grant_window_plus_minus_one_extreme() {
+        for (cap, ok) in [
+            (299_i64, true),
+            (300, true),
+            (301, false),
+            (i64::MAX, false),
+        ] {
+            let mut agg = created();
+            let result = qa_confirm(
+                &mut agg,
+                op(1),
+                plan_delete(),
+                vec![conn(1)],
+                qa_policy(cap, 300, 100),
+                1100,
+                1100,
+                1100 + cap.min(300),
+            );
+            assert_eq!(result.is_ok(), ok, "cap={cap}");
+            if !ok {
+                assert_eq!(result, Err(AccountClosureError::InvalidPolicy));
+                assert_eq!(agg.state(), AccountClosureState::Active);
+            }
+        }
     }
 
     #[test]
@@ -3633,9 +3659,9 @@ mod tests {
                     SensitiveAction::DeleteAccount,
                     ReauthenticationMethod::VaultPassword,
                     1100,
-                    9999,
+                    1201,
                 )),
-                policy(),
+                qa_policy(100, 300, 100),
                 at(1100),
             ),
             Err(mismatch)
@@ -3678,9 +3704,9 @@ mod tests {
                     SensitiveAction::DeleteAccount,
                     ReauthenticationMethod::VaultPassword,
                     1100,
-                    1401,
+                    1201,
                 )),
-                policy(),
+                qa_policy(100, 300, 100),
                 at(1100),
             ),
             Err(AccountClosureError::GrantWindowTooLong)
@@ -8100,18 +8126,18 @@ mod tests {
         );
         agg.observe_obligation_outcome(ev, qa_policy(1, 1, 1), at(1200))
             .unwrap();
-        // Policy MAX/MAX/MAX: grant cửa sổ 100_000 (trần mint §4.4 trong
-        // helper), evidence cửa sổ tới i64::MAX đều qua.
+        // Policy grant đúng trần CTO 300, evidence/plan MAX (chưa chốt
+        // trần CTO): grant cửa sổ 300, evidence cửa sổ tới i64::MAX qua.
         let mut agg = created();
         qa_confirm(
             &mut agg,
             op(1),
             plan_delete(),
             vec![conn(1)],
-            qa_policy(i64::MAX, i64::MAX, u64::MAX),
+            qa_policy(300, i64::MAX, u64::MAX),
             1100,
             1100,
-            101_100,
+            1400,
         )
         .unwrap();
         let ev = evidence_axes(
@@ -8123,7 +8149,7 @@ mod tests {
             1200,
             i64::MAX,
         );
-        agg.observe_obligation_outcome(ev, qa_policy(i64::MAX, i64::MAX, u64::MAX), at(1200))
+        agg.observe_obligation_outcome(ev, qa_policy(300, i64::MAX, u64::MAX), at(1200))
             .unwrap();
         // Cửa sổ evidence tràn i64 (MIN..MAX) dài hơn cả trần MAX: TooLong.
         let mut agg = closed_delete();
@@ -8138,7 +8164,7 @@ mod tests {
             i64::MAX,
         );
         assert_eq!(
-            agg.observe_obligation_outcome(ev, qa_policy(i64::MAX, i64::MAX, u64::MAX), at(1200),),
+            agg.observe_obligation_outcome(ev, qa_policy(300, i64::MAX, u64::MAX), at(1200),),
             Err(AccountClosureError::EvidenceWindowTooLong)
         );
         assert_eq!(qa_state(&agg), before);
@@ -8614,12 +8640,12 @@ mod tests {
         // (observed, valid, cap, kết quả kỳ vọng None = qua)
         let grant_cases: [(i64, i64, i64, Option<AccountClosureError>); 8] = [
             (1100, 1101, 1, None),
-            (1000, 1300, 300, None), // đúng trần, observed = floor
-            (1000, 1301, 301, None),
+            (1000, 1300, 300, None), // đúng trần CTO, observed = floor
+            (1000, 1201, 201, None),
             (
                 1000,
-                1301,
-                300,
+                1201,
+                200,
                 Some(AccountClosureError::GrantWindowTooLong),
             ),
             (
@@ -8643,8 +8669,8 @@ mod tests {
             // Quá dài thắng cả khi now cũng ngoài cửa sổ.
             (
                 1000,
-                2000,
-                300,
+                1300,
+                100,
                 Some(AccountClosureError::GrantWindowTooLong),
             ),
         ];
@@ -8687,9 +8713,9 @@ mod tests {
                     SensitiveAction::DeleteAccount,
                     ReauthenticationMethod::VaultPassword,
                     1000,
-                    2000,
+                    1300,
                 )),
-                policy(),
+                qa_policy(100, 300, 100),
                 at(1100),
             ),
             Err(AccountClosureError::GrantMismatch)

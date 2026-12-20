@@ -391,9 +391,10 @@ const PUBLIC_CODE: &str = "email_change.not_available";
 /// Thử lại khởi tạo trình lại
 /// `safety_wait_secs = pending_change().safety_wait_secs` gốc (khác là
 /// xung đột fingerprint) và `max_otp_assertion_window_secs` hiện hành
-/// lúc thử lại. Domain cố ý không tự đặt chặn trên trong `validate`:
-/// tầng cấu hình chịu trách nhiệm chặn trên theo hằng CTO, trần cực
-/// lớn là cấu hình sai mở cửa sổ phát lại khẳng định.
+/// lúc thử lại. `validate` thực thi sàn chờ
+/// [`crate::cto_policy::EMAIL_CHANGE_SAFETY_WAIT_SECS`] và trần OTP
+/// [`crate::cto_policy::OTP_ASSERTION_WINDOW_SECS`] ở mọi chuyển
+/// nhận chính sách (kể cả record sửa policy lúc rehydrate).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EmailChangePolicy {
     /// Thời gian chờ an toàn (giây) áp cho lần khởi tạo mất email cũ;
@@ -406,7 +407,10 @@ pub struct EmailChangePolicy {
 
 impl EmailChangePolicy {
     fn validate(self) -> Result<(), EmailChangeError> {
-        if self.safety_wait_secs <= 0 || self.max_otp_assertion_window_secs <= 0 {
+        if self.safety_wait_secs < crate::cto_policy::EMAIL_CHANGE_SAFETY_WAIT_SECS
+            || self.max_otp_assertion_window_secs <= 0
+            || self.max_otp_assertion_window_secs > crate::cto_policy::OTP_ASSERTION_WINDOW_SECS
+        {
             return Err(EmailChangeError::InvalidPolicy);
         }
         Ok(())
@@ -2034,7 +2038,7 @@ impl AccountEmailChange {
                 );
                 if pending.from != record.current_email
                     || pending.to == pending.from
-                    || pending.safety_wait_secs <= 0
+                    || pending.safety_wait_secs < crate::cto_policy::EMAIL_CHANGE_SAFETY_WAIT_SECS
                     || pending
                         .initiated_at
                         .get()
@@ -2168,7 +2172,7 @@ mod tests {
     };
 
     const T0: UnixSeconds = UnixSeconds::new(1_700_000_000);
-    const WAIT: i64 = 3600;
+    const WAIT: i64 = 259_200;
     const OTP_CAP: i64 = 600;
 
     fn at(offset_secs: i64) -> UnixSeconds {
@@ -2274,7 +2278,7 @@ mod tests {
             action,
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: 100_000,
+                max_reauthentication_window_secs: 300,
             },
             mint_now,
         )
@@ -2384,7 +2388,7 @@ mod tests {
             binding,
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: 100_000,
+                max_reauthentication_window_secs: 300,
             },
             now,
         )
@@ -2648,6 +2652,75 @@ mod tests {
         assert_eq!(aggregate.pending_change(), None);
         assert_eq!(aggregate.restriction(), AccountRestriction::None);
         assert_eq!(aggregate.last_operation(), None);
+    }
+
+    #[test]
+    fn cto_policy_bounds_wait_floor_and_otp_cap_plus_minus_one_extremes() {
+        let f = fx();
+        for (wait, otp_cap, ok) in [
+            (WAIT - 1, OTP_CAP, false),
+            (WAIT, OTP_CAP, true),
+            (WAIT + 1, OTP_CAP, true),
+            (i64::MAX, OTP_CAP, true),
+            (WAIT, OTP_CAP - 1, true),
+            (WAIT, OTP_CAP + 1, false),
+            (WAIT, i64::MAX, false),
+        ] {
+            let (mut aggregate, _op, change) = pending_agg(&f);
+            let cancel_op = EmailChangeOperationId::new();
+            let snap = snapshot(&f, &aggregate);
+            let result = aggregate.cancel_pending(
+                cancel_op,
+                change,
+                &snap,
+                old_email_cancel(&f, cancel_op, change, f.current, at(20)),
+                EmailChangePolicy {
+                    safety_wait_secs: wait,
+                    max_otp_assertion_window_secs: otp_cap,
+                },
+                at(20),
+            );
+            assert_eq!(result.is_ok(), ok, "wait={wait} otp_cap={otp_cap}");
+            if !ok {
+                assert_eq!(result, Err(EmailChangeError::InvalidPolicy));
+                assert!(aggregate.pending_change().is_some());
+            }
+        }
+    }
+
+    /// QA độc lập: record sửa `safety_wait_secs` xuống dưới sàn
+    /// CTO một cách nhất quán (effective_at + fingerprint cùng
+    /// sửa theo) vẫn bị rehydrate từ chối; đúng sàn và trên sàn qua.
+    #[test]
+    fn qa_rehydrate_record_safety_wait_below_cto_floor_consistently_tampered() {
+        let f = fx();
+        let (pending, _op, _change) = pending_agg(&f);
+        for (wait, ok) in [(WAIT - 1, false), (WAIT, true), (WAIT + 1, true)] {
+            let mut record = pending.to_record();
+            let effective = at(10 + wait);
+            if let EmailChangeState::PendingSafetyWait(change) = &mut record.state {
+                change.safety_wait_secs = wait;
+                change.effective_at = effective;
+            }
+            if let Some(last) = &mut record.last_operation
+                && let EmailChangeOperationFingerprint::InitiateWithoutOldEmailAccess {
+                    effective_at,
+                    ..
+                } = &mut last.fingerprint
+            {
+                *effective_at = effective;
+            }
+            let expected = ExpectedEmailChangeBinding {
+                account_id: f.account,
+                current_email: f.current,
+                generation: record.generation,
+            };
+            let result = AccountEmailChange::rehydrate(record, &expected, at(100));
+            assert_eq!(result.is_ok(), ok, "wait={wait}");
+            if !ok {
+                assert_eq!(result.map(|_| ()), Err(EmailChangeError::InvalidRecord));
+            }
+        }
     }
 
     #[test]
@@ -3084,7 +3157,7 @@ mod tests {
                 action,
                 Some(evidence),
                 SensitiveActionPolicy {
-                    max_reauthentication_window_secs: 600,
+                    max_reauthentication_window_secs: 300,
                 },
                 at(20),
             );
@@ -3522,7 +3595,7 @@ mod tests {
             Some(f.device),
             SessionAuthentication::TrustedDevice,
             at(50),
-            at(500),
+            at(350),
             at(50),
         )
         .unwrap();
@@ -3846,7 +3919,7 @@ mod tests {
                     UnixSeconds::new(i64::MAX - 5)
                 ),
                 EmailChangePolicy {
-                    safety_wait_secs: 100,
+                    safety_wait_secs: WAIT,
                     max_otp_assertion_window_secs: OTP_CAP
                 },
                 late,
@@ -6982,8 +7055,8 @@ mod tests {
             ),
             Err(EmailChangeError::AssertionWindowTooLong)
         );
-        // Trần hiện hành lớn hơn gốc: khẳng định cửa sổ 900 trong
-        // trần 1000 qua dù vượt trần lúc khởi tạo.
+        // Trần hiện hành đúng trần CTO 600: khẳng định cửa sổ 600
+        // qua dù vượt trần nhỏ hơn ở đoạn trên.
         let grant = mint_pending_retry(&aggregate, binding, at(20));
         assert_eq!(
             initiate_with(
@@ -7000,11 +7073,11 @@ mod tests {
                     EmailOtpPurpose::NewEmailForChange,
                     f.new_email,
                     at(20),
-                    at(920),
+                    at(620),
                 ),
                 EmailChangePolicy {
                     safety_wait_secs: WAIT,
-                    max_otp_assertion_window_secs: 1_000,
+                    max_otp_assertion_window_secs: 600,
                 },
                 at(20),
             ),
@@ -7867,7 +7940,7 @@ mod tests {
     fn qa_time_boundaries_deadline_race_and_window_edges() {
         let f = fx();
         let wait_one = EmailChangePolicy {
-            safety_wait_secs: 1,
+            safety_wait_secs: WAIT,
             max_otp_assertion_window_secs: OTP_CAP,
         };
         let initiate_wait_one = |aggregate: &mut AccountEmailChange| {
@@ -7908,7 +7981,7 @@ mod tests {
         // không còn lần chờ.
         let mut aggregate = agg(&f);
         let change = initiate_wait_one(&mut aggregate);
-        assert_eq!(aggregate.pending_change().unwrap().effective_at, at(1));
+        assert_eq!(aggregate.pending_change().unwrap().effective_at, at(WAIT));
         let before = state(&aggregate);
         let snap = snapshot(&f, &aggregate);
         assert_eq!(
@@ -7929,7 +8002,7 @@ mod tests {
                 change,
                 &snap,
                 EmailIdentityAvailability::Available,
-                at(1),
+                at(WAIT),
             ),
             Ok(EmailChangeOutcome::PendingCompleted { .. })
         ));
@@ -7943,12 +8016,12 @@ mod tests {
                 &snap,
                 old_email_cancel(&f, cancel_op, change, f.current, at(1)),
                 policy(),
-                at(1),
+                at(WAIT),
             ),
             Err(EmailChangeError::NoPendingChange)
         );
         // Thử lại hoàn tất cùng giây mốc cuối qua; deadline + 1 vẫn qua.
-        for now in [at(1), at(2)] {
+        for now in [at(WAIT), at(WAIT + 1)] {
             assert_eq!(
                 aggregate.complete_pending(
                     complete_op,
@@ -7978,10 +8051,10 @@ mod tests {
                     f.other_device,
                     DeviceTrustState::TrustedSecondary,
                     SessionAuthentication::TrustedDevice,
-                    at(1),
+                    at(WAIT),
                 ),
                 policy(),
-                at(1),
+                at(WAIT),
             ),
             Ok(EmailChangeOutcome::PendingCancelled { .. })
         ));
@@ -7992,7 +8065,7 @@ mod tests {
                 change,
                 &snap,
                 EmailIdentityAvailability::Available,
-                at(1),
+                at(WAIT),
             ),
             Err(EmailChangeError::NoPendingChange)
         );
@@ -8008,10 +8081,10 @@ mod tests {
                     f.other_device,
                     DeviceTrustState::TrustedSecondary,
                     SessionAuthentication::TrustedDevice,
-                    at(1),
+                    at(WAIT),
                 ),
                 policy(),
-                at(1),
+                at(WAIT),
             ),
             Ok(EmailChangeOutcome::AlreadyCancelled)
         );
@@ -8649,7 +8722,7 @@ mod tests {
             )
             .unwrap()
         };
-        // Trần OTP i64::MAX: cửa sổ [0, i64::MAX) dài đúng trần qua.
+        // Trần OTP đúng trần CTO 600, chờ i64::MAX (sàn): qua.
         let mut aggregate = AccountEmailChange::create(f.account, f.current, zero);
         let operation = EmailChangeOperationId::new();
         let snap = snapshot(&f, &aggregate);
@@ -8668,7 +8741,7 @@ mod tests {
                     EmailOtpPurpose::OldEmailForChange,
                     f.current,
                     zero,
-                    UnixSeconds::new(i64::MAX),
+                    UnixSeconds::new(600),
                 ),
                 otp(
                     &f,
@@ -8676,11 +8749,11 @@ mod tests {
                     EmailOtpPurpose::NewEmailForChange,
                     f.new_email,
                     zero,
-                    UnixSeconds::new(i64::MAX),
+                    UnixSeconds::new(600),
                 ),
                 EmailChangePolicy {
                     safety_wait_secs: i64::MAX,
-                    max_otp_assertion_window_secs: i64::MAX,
+                    max_otp_assertion_window_secs: 600,
                 },
                 zero,
             ),
@@ -8951,7 +9024,7 @@ mod tests {
                 UnixSeconds::new(i64::MIN + 300),
             ),
             EmailChangePolicy {
-                safety_wait_secs: 1,
+                safety_wait_secs: WAIT,
                 max_otp_assertion_window_secs: OTP_CAP,
             },
             min,
@@ -8975,7 +9048,7 @@ mod tests {
                     change,
                     &snap,
                     EmailIdentityAvailability::Available,
-                    UnixSeconds::new(i64::MIN + 1),
+                    UnixSeconds::new(i64::MIN + WAIT),
                 )
                 .is_ok()
         );
@@ -9028,7 +9101,7 @@ mod tests {
                 ),
                 EmailChangePolicy {
                     safety_wait_secs: WAIT,
-                    max_otp_assertion_window_secs: i64::MAX,
+                    max_otp_assertion_window_secs: OTP_CAP,
                 },
                 min,
             ),
@@ -10884,7 +10957,7 @@ mod tests {
                     UnixSeconds::new(now.get() + 300),
                 )),
                 SensitiveActionPolicy {
-                    max_reauthentication_window_secs: 600,
+                    max_reauthentication_window_secs: 300,
                 },
                 now,
             )

@@ -3107,7 +3107,7 @@ mod tests {
             },
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: 100_000,
+                max_reauthentication_window_secs: 300,
             },
             mint_now,
         )
@@ -4167,7 +4167,7 @@ mod tests {
                 at(1100),
             )),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: 100_000,
+                max_reauthentication_window_secs: 300,
             },
             at(1000),
         )
@@ -4229,7 +4229,7 @@ mod tests {
                     },
                     evidence,
                     SensitiveActionPolicy {
-                        max_reauthentication_window_secs: 100_000,
+                        max_reauthentication_window_secs: 300,
                     },
                     at(1000),
                 )
@@ -4242,17 +4242,30 @@ mod tests {
     fn revoke_window_boundaries() {
         let lifecycle = lifecycle_open(Some(member()));
         let snapshot_value = owner_snapshot(Some(member()));
-        for (observed, valid, mint_now, expected) in [
-            (1000, 1301, 1000, MembershipError::GrantWindowTooLong),
-            (900, 1000, 950, MembershipError::GrantOutsideValidityWindow),
+        for (observed, valid, mint_now, cap, expected) in [
+            (1000, 1101, 1000, 100, MembershipError::GrantWindowTooLong),
+            (
+                900,
+                1000,
+                950,
+                300,
+                MembershipError::GrantOutsideValidityWindow,
+            ),
             (
                 1001,
                 1100,
                 1001,
+                300,
                 MembershipError::GrantOutsideValidityWindow,
             ),
             // observed trước mốc sự kiện cuối (900) dù chứa now.
-            (899, 1100, 1000, MembershipError::GrantOutsideValidityWindow),
+            (
+                899,
+                1100,
+                1000,
+                300,
+                MembershipError::GrantOutsideValidityWindow,
+            ),
         ] {
             let mut membership = membership_joined();
             let result = membership.revoke_member(
@@ -4267,7 +4280,9 @@ mod tests {
                     at(valid),
                     at(mint_now),
                 ),
-                policy(),
+                MembershipPolicy {
+                    max_evidence_window_secs: cap,
+                },
                 at(1000),
             );
             assert_eq!(result, Err(expected), "{observed} {valid}");
@@ -11423,7 +11438,7 @@ mod tests {
                 at(1101),
             )),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: 100_000,
+                max_reauthentication_window_secs: 300,
             },
             at(1001),
         )

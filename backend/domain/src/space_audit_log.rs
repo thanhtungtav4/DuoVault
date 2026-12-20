@@ -464,10 +464,8 @@ macro_rules! redacted_debug {
 /// (CTO-LEDGER-01/CTO-LOG-01, constructor
 /// [`SpaceAuditLogPolicy::cto`]; retention
 /// [`crate::cto_policy::SPACE_AUDIT_RETENTION_SECS`]); không
-/// `Default`; genesis/dựng lại/mọi mutation kiểm tính dương. Trần cực
-/// lớn là cấu hình sai phía tầng gọi (sổ phình không chặn), domain cố
-/// ý không tự đặt chặn trên trong `validate` — tầng cấu hình chặn
-/// theo hằng CTO.
+/// `Default`; genesis/dựng lại/mọi mutation kiểm
+/// `0 < trần <= hằng CTO` trong `validate`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpaceAuditLogPolicy {
     pub max_tracked_entries: u64,
@@ -475,7 +473,9 @@ pub struct SpaceAuditLogPolicy {
 
 impl SpaceAuditLogPolicy {
     fn validate(self) -> Result<(), SpaceAuditLogError> {
-        if self.max_tracked_entries == 0 {
+        if self.max_tracked_entries == 0
+            || self.max_tracked_entries > crate::cto_policy::SPACE_AUDIT_MAX_ENTRIES
+        {
             return Err(SpaceAuditLogError::InvalidPolicy);
         }
         Ok(())
@@ -2300,6 +2300,60 @@ mod tests {
         assert_eq!(
             SpaceAuditLog::create(space(), policy(0), at(0)).err(),
             Some(SpaceAuditLogError::InvalidPolicy)
+        );
+    }
+
+    #[test]
+    fn cto_policy_bound_entries_cap_plus_minus_one_extreme() {
+        for (cap, ok) in [
+            (49_999_u64, true),
+            (50_000, true),
+            (50_001, false),
+            (u64::MAX, false),
+        ] {
+            let result = SpaceAuditLog::create(space(), policy(cap), at(0));
+            assert_eq!(result.is_ok(), ok, "cap={cap}");
+            if !ok {
+                assert_eq!(result.map(|_| ()), Err(SpaceAuditLogError::InvalidPolicy));
+            }
+        }
+    }
+
+    /// QA độc lập: record sửa policy vượt trần CTO bị rehydrate
+    /// từ chối `InvalidPolicy` kể cả khi binding kỳ vọng cũng bị
+    /// sửa khớp; đúng trần dựng lại được.
+    #[test]
+    fn qa_rehydrate_record_policy_above_cto_cap_rejected_even_if_binding_matches() {
+        let log = created_log(10);
+        for cap in [50_001_u64, u64::MAX] {
+            let mut record = log.to_record();
+            record.policy = policy(cap);
+            assert_eq!(
+                SpaceAuditLog::rehydrate(
+                    record,
+                    ExpectedSpaceAuditLogBinding {
+                        space_id: space(),
+                        policy: policy(cap),
+                    },
+                    at(0),
+                )
+                .map(|_| ()),
+                Err(SpaceAuditLogError::InvalidPolicy),
+                "cap={cap}"
+            );
+        }
+        let mut record = log.to_record();
+        record.policy = policy(50_000);
+        assert!(
+            SpaceAuditLog::rehydrate(
+                record,
+                ExpectedSpaceAuditLogBinding {
+                    space_id: space(),
+                    policy: policy(50_000),
+                },
+                at(0),
+            )
+            .is_ok()
         );
     }
 
@@ -6155,11 +6209,10 @@ mod tests {
         assert_eq!(log.tracked_count(), 1);
         log.close_with_final_entry(close_assertion(2000, i64::MAX), at(i64::MAX))
             .unwrap();
-        // Trần cực đại u64::MAX là cấu hình tầng gọi: genesis/append
-        // thường, không tràn khi so trần.
-        let mut log = SpaceAuditLog::create(space(), policy(u64::MAX), at(0)).unwrap();
+        // Trần đúng trần CTO: genesis/append thường.
+        let mut log = SpaceAuditLog::create(space(), policy(50_000), at(0)).unwrap();
         log.append(space_created_assertion(), at(0)).unwrap();
         assert_eq!(log.tracked_count(), 1);
-        assert_eq!(log.policy().max_tracked_entries, u64::MAX);
+        assert_eq!(log.policy().max_tracked_entries, 50_000);
     }
 }

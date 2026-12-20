@@ -1601,7 +1601,7 @@ mod tests {
         VaultBackupPolicy {
             max_assertion_window_seconds: 600,
             min_retained_complete: 2,
-            max_tracked_snapshots: 10,
+            max_tracked_snapshots: 6,
             restore_pin_ttl_seconds: 3600,
         }
     }
@@ -1907,7 +1907,7 @@ mod tests {
         shifted.backup_policy = VaultBackupPolicy {
             max_assertion_window_seconds: 60,
             min_retained_complete: 3,
-            max_tracked_snapshots: 20,
+            max_tracked_snapshots: 6,
             restore_pin_ttl_seconds: 60,
         };
         let bundle = plan_account_creation(
@@ -2487,7 +2487,7 @@ mod tests {
             action,
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: 100_000,
+                max_reauthentication_window_secs: 300,
             },
             now,
         )
@@ -2702,7 +2702,7 @@ mod tests {
                 max_assertion_window_seconds: 1,
             },
             DeviceDirectivePolicy {
-                max_tracked_entries: u64::MAX,
+                max_tracked_entries: 50_000,
                 terminal_retention_seconds: i64::MAX,
                 max_assertion_window_seconds: i64::MAX,
             },
@@ -2712,7 +2712,7 @@ mod tests {
                 max_assertion_window_seconds: 1,
             },
             DeviceDirectivePolicy {
-                max_tracked_entries: u64::MAX,
+                max_tracked_entries: 50_000,
                 terminal_retention_seconds: 1,
                 max_assertion_window_seconds: i64::MAX,
             },
@@ -2798,9 +2798,9 @@ mod tests {
         let baseline = plan_default(RecoverySetup::File);
         for (cap, retention) in [
             (1_u64, 1_i64),
-            (u64::MAX, i64::MAX),
-            (u64::MAX, 1),
-            (1, i64::MAX),
+            (50_000, 31_536_000),
+            (50_000, 1),
+            (1, 31_536_000),
         ] {
             let mut req = request();
             req.audit_policy = AccountAuditLogPolicy {
@@ -3157,7 +3157,7 @@ mod tests {
                     at(400),
                 ),
                 EmailChangePolicy {
-                    safety_wait_secs: 3600,
+                    safety_wait_secs: 259_200,
                     max_otp_assertion_window_secs: 600,
                 },
                 at(100),
@@ -4281,14 +4281,14 @@ mod tests {
             ]
         );
 
-        // Chính sách sao lưu cực trị hợp lệ (sàn sát trần u32) qua
+        // Chính sách sao lưu đúng trần CTO qua
         // được và không đổi fingerprint ý định.
         let mut req = request();
         req.backup_policy = VaultBackupPolicy {
             max_assertion_window_seconds: i64::MAX,
-            min_retained_complete: u32::MAX - 1,
-            max_tracked_snapshots: u32::MAX,
-            restore_pin_ttl_seconds: i64::MAX,
+            min_retained_complete: 5,
+            max_tracked_snapshots: 6,
+            restore_pin_ttl_seconds: 2_592_000,
         };
         let bundle =
             plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File))
@@ -4586,9 +4586,9 @@ mod tests {
         req.policy.max_assertion_window_seconds = i64::MAX;
         req.backup_policy = VaultBackupPolicy {
             max_assertion_window_seconds: i64::MAX,
-            min_retained_complete: u32::MAX - 1,
-            max_tracked_snapshots: u32::MAX,
-            restore_pin_ttl_seconds: i64::MAX,
+            min_retained_complete: 5,
+            max_tracked_snapshots: 6,
+            restore_pin_ttl_seconds: 2_592_000,
         };
         let shifted_windows = plan_account_creation(
             req,
@@ -4883,7 +4883,7 @@ mod tests {
                     at(440),
                 ),
                 EmailChangePolicy {
-                    safety_wait_secs: 3600,
+                    safety_wait_secs: 259_200,
                     max_otp_assertion_window_secs: 600,
                 },
                 at(140),

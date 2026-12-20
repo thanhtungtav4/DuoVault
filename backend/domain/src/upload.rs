@@ -52,9 +52,8 @@
 //! (CTO-QUOTA-01, constructor [`UploadPolicy::cto_with`]), trần cửa
 //! sổ bằng chứng chưa chốt nên tầng gọi truyền. TTL đặt chỗ dương và
 //! không vượt trần `max_reservation_ttl_secs` (cũng dương) để một TTL
-//! cực lớn không khóa quota vô hạn, deadline tính checked; hằng CTO
-//! không tự thực thi trần — domain chỉ kiểm các quan hệ này, tầng cấu
-//! hình chặn TTL/trần vượt số CTO. Trần độ dài cửa sổ bằng
+//! cực lớn không khóa quota vô hạn, deadline tính checked; `validate`
+//! thực thi cả hai TTL không vượt hằng CTO. Trần độ dài cửa sổ bằng
 //! chứng `max_evidence_window_secs` dương được **lưu cùng bản ghi** để
 //! commit/hủy hệ thống kiểm cửa sổ bằng chứng không dài hơn trần đã
 //! chốt lúc đặt chỗ. Xét quota qua
@@ -203,9 +202,8 @@
 //! # Điểm chưa chốt, đóng fail-closed chờ Smith
 //!
 //! TTL đặt chỗ/trần của nó và đơn vị GiB byte canonical đã chốt ở
-//! [`crate::cto_policy`] (CTO-QUOTA-01); hằng/constructor
-//! `cto_with` chưa tự thực thi trần — tầng cấu hình phải chặn cấu
-//! hình vượt số CTO trước khi truyền vào domain. Phần còn lại chưa
+//! [`crate::cto_policy`] (CTO-QUOTA-01); `validate` thực thi trần
+//! TTL CTO ở `reserve` và rehydrate. Phần còn lại chưa
 //! chốt: B-S2 (vé proxy, hàng rào epoch khi commit, upload mắc kẹt
 //! khi hàng rào đổi), trần cửa sổ bằng chứng/gia hạn/resume, hạn
 //! mức gói trả phí (O12), định nghĩa đếm quota, quy tắc downgrade,
@@ -365,6 +363,25 @@ pub struct UploadPolicy {
     /// Độ dài tối đa của cửa sổ bằng chứng kiểm chứng/hủy hệ thống
     /// (`valid_until - observed_at`), lưu cùng bản ghi.
     pub max_evidence_window_secs: i64,
+}
+
+impl UploadPolicy {
+    /// Tính dương/nhất quán cũ cộng trần CTO-QUOTA-01: cả TTL đặt
+    /// chỗ lẫn trần của nó không vượt
+    /// [`crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS`]. Điểm chặn
+    /// phủ struct-literal/gán lại trường sau khi dựng.
+    fn validate(self) -> Result<(), UploadError> {
+        if self.reservation_ttl_secs <= 0
+            || self.max_reservation_ttl_secs <= 0
+            || self.reservation_ttl_secs > self.max_reservation_ttl_secs
+            || self.reservation_ttl_secs > crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS
+            || self.max_reservation_ttl_secs > crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS
+            || self.max_evidence_window_secs <= 0
+        {
+            return Err(UploadError::InvalidPolicy);
+        }
+        Ok(())
+    }
 }
 
 /// Ảnh chụp quota tại thời điểm đặt chỗ, do tầng gọi đọc từ CSDL/server
@@ -1051,13 +1068,7 @@ impl SpaceItemUpload {
         now: UnixSeconds,
     ) -> Result<(Self, UploadOutcome), UploadError> {
         let total = bundle.validated_total().ok_or(UploadError::InvalidBundle)?;
-        if policy.reservation_ttl_secs <= 0
-            || policy.max_reservation_ttl_secs <= 0
-            || policy.reservation_ttl_secs > policy.max_reservation_ttl_secs
-            || policy.max_evidence_window_secs <= 0
-        {
-            return Err(UploadError::InvalidPolicy);
-        }
+        policy.validate()?;
         let deadline = now
             .get()
             .checked_add(policy.reservation_ttl_secs)
@@ -1780,6 +1791,11 @@ impl SpaceItemUpload {
         if record.bundle.validated_total() != Some(record.quota_bytes)
             || record.max_evidence_window_secs <= 0
             || record.deadline <= record.reserved_at
+            || record
+                .deadline
+                .get()
+                .checked_sub(record.reserved_at.get())
+                .is_none_or(|ttl| ttl > crate::cto_policy::UPLOAD_RESERVATION_TTL_SECS)
             || record.last_event_at > now
         {
             return Err(invalid);
@@ -2548,6 +2564,69 @@ mod tests {
     }
 
     #[test]
+    fn cto_policy_bounds_reservation_ttl_plus_minus_one_extremes() {
+        let f = fx();
+        let space = lc_active(&f);
+        let snapshot = snap(&f, &space, f.owner);
+        for (ttl, max_ttl, ok) in [
+            (86_399_i64, 86_400_i64, true),
+            (86_400, 86_400, true),
+            (86_401, 86_401, false),
+            (i64::MAX, i64::MAX, false),
+            (3_600, 86_401, false),
+            (3_600, i64::MAX, false),
+        ] {
+            let result = SpaceItemUpload::reserve(
+                &space,
+                &snapshot,
+                op(1),
+                f.upload,
+                f.item,
+                f.destination,
+                bundle(),
+                UploadPolicy {
+                    reservation_ttl_secs: ttl,
+                    max_reservation_ttl_secs: max_ttl,
+                    ..policy()
+                },
+                &quota(&f, at(0)),
+                at(0),
+            );
+            assert_eq!(result.is_ok(), ok, "ttl={ttl} max_ttl={max_ttl}");
+            if !ok {
+                assert_eq!(result.map(|_| ()), Err(UploadError::InvalidPolicy));
+            }
+        }
+    }
+
+    /// QA độc lập: record sửa deadline đặt chỗ vượt trần TTL CTO
+    /// bị rehydrate từ chối kể cả khi binding lịch sử cũng khai
+    /// cùng deadline; đúng trần 86_400 giây qua.
+    #[test]
+    fn qa_rehydrate_record_reservation_deadline_above_cto_cap_tampered() {
+        let f = fx();
+        let space = lc_active(&f);
+        let base = reserved(&f, &space, f.owner);
+        let binding = expected(&base);
+        for (deadline, ok) in [
+            (at(86_399), true),
+            (at(86_400), true),
+            (at(86_401), false),
+            (UnixSeconds::new(i64::MAX), false),
+        ] {
+            let mut record = base.to_record();
+            record.deadline = deadline;
+            let mut same = binding;
+            same.deadline = deadline;
+            let result = SpaceItemUpload::rehydrate(record, &same, at(10));
+            assert_eq!(result.is_ok(), ok, "deadline={deadline:?}");
+            if !ok {
+                assert_eq!(result.map(|_| ()), Err(UploadError::InvalidRecord));
+            }
+        }
+    }
+
+    #[test]
     fn reserve_authorization_states_roles_devices() {
         let f = fx();
         let space = lc_active(&f);
@@ -2898,8 +2977,7 @@ mod tests {
             );
             assert_eq!(result.err(), Some(UploadError::InvalidPolicy));
         }
-        // TTL bằng đúng trần được phép; TTL trong trần nhưng deadline
-        // tràn vẫn là Overflow.
+        // TTL đúng trần CTO nhưng deadline tràn vẫn là Overflow.
         let result = SpaceItemUpload::reserve(
             &space,
             &snapshot,
@@ -2909,12 +2987,12 @@ mod tests {
             f.destination,
             bundle(),
             UploadPolicy {
-                reservation_ttl_secs: i64::MAX,
-                max_reservation_ttl_secs: i64::MAX,
+                reservation_ttl_secs: 86_400,
+                max_reservation_ttl_secs: 86_400,
                 max_evidence_window_secs: MAX_EVIDENCE_WINDOW,
             },
             &quota(&f, at(0)),
-            at(0),
+            UnixSeconds::new(i64::MAX - 100),
         );
         assert_eq!(result.err(), Some(UploadError::Overflow));
     }
@@ -5624,15 +5702,21 @@ mod tests {
         let mut wrong_space = snapshot;
         wrong_space.space_id = SpaceId::from_uuid(Uuid::from_u128(101)).unwrap();
         assert_eq!(
-            reserve_with(
+            SpaceItemUpload::reserve(
+                &space,
                 &wrong_space,
+                op(1),
+                f.upload,
+                f.item,
+                f.destination,
                 bundle(),
                 UploadPolicy {
-                    reservation_ttl_secs: i64::MAX,
-                    max_reservation_ttl_secs: i64::MAX,
+                    reservation_ttl_secs: 86_400,
+                    max_reservation_ttl_secs: 86_400,
                     max_evidence_window_secs: MAX_EVIDENCE_WINDOW,
                 },
                 &quota(&f, at(0)),
+                UnixSeconds::new(i64::MAX - 100),
             )
             .err(),
             Some(UploadError::Overflow)

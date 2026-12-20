@@ -1163,6 +1163,13 @@ pub enum DeviceRegistryError {
     /// hoặc trùng ứng viên.
     #[error("device registry not available")]
     ApproverNotTrusted,
+    /// Số thiết bị `Active` đã đạt trần CTO
+    /// [`crate::cto_policy::MAX_TRUSTED_DEVICES`] (máy chính tính,
+    /// `Revoked` không tính): đăng ký mới bị từ chối không mutate;
+    /// thu hồi một thiết bị rồi đăng ký lại được. Tần suất đăng ký
+    /// (3 lần/24h) chưa thực thi ở domain.
+    #[error("device registry not available")]
+    TrustedDeviceLimitReached,
     #[error("device registry not available")]
     AssertionMismatch,
     #[error("device registry not available")]
@@ -1598,7 +1605,13 @@ impl AccountDeviceRegistry {
 
 impl AccountDeviceRegistry {
     /// Đăng ký thiết bị tin cậy mới (FR-02): ứng viên chưa từng có
-    /// trong sổ thành thiết bị phụ, bằng phê duyệt của thiết bị tin
+    /// trong sổ thành thiết bị phụ, tối đa
+    /// [`crate::cto_policy::MAX_TRUSTED_DEVICES`] thiết bị `Active`
+    /// (máy chính tính, `Revoked` không tính; vượt trần là
+    /// [`DeviceRegistryError::TrustedDeviceLimitReached`] không
+    /// mutate, exact-retry khi đủ trần vẫn `AlreadyApplied`; tần
+    /// suất đăng ký 3 lần/24h chưa thực thi), bằng phê duyệt của
+    /// thiết bị tin
     /// cậy đang `Active` khác ứng viên hoặc khóa khôi phục (kể cả khi
     /// vẫn còn thiết bị tin cậy). Không biến thể OTP/passkey. Thử lại
     /// exact thao tác cuối nhận `AlreadyApplied` sau kiểm ảnh chụp +
@@ -1650,6 +1663,16 @@ impl AccountDeviceRegistry {
             && !self.is_trusted(approver)
         {
             return Err(DeviceRegistryError::ApproverNotTrusted);
+        }
+        let active_count = self
+            .devices
+            .iter()
+            .filter(|entry| entry.status == DeviceStatus::Active)
+            .count();
+        if active_count
+            >= usize::try_from(crate::cto_policy::MAX_TRUSTED_DEVICES).unwrap_or(usize::MAX)
+        {
+            return Err(DeviceRegistryError::TrustedDeviceLimitReached);
         }
         let generation = self.next_generation()?;
         let method = evidence.method();
@@ -2217,6 +2240,16 @@ impl AccountDeviceRegistry {
         // vẫn chỉ tính một lần chuyển, vì lần chuyển cuối đó có
         // thể chính là lần đã đưa thiết bị non-genesis lên máy
         // chính. Con trỏ máy chính có trong sổ đã kiểm ở trên.
+        let active_count = record
+            .devices
+            .iter()
+            .filter(|entry| entry.status == DeviceStatus::Active)
+            .count();
+        if active_count
+            > usize::try_from(crate::cto_policy::MAX_TRUSTED_DEVICES).unwrap_or(usize::MAX)
+        {
+            return Err(invalid);
+        }
         let non_enroll_operations = record.generation - device_count;
         let revoked_count = u64::try_from(
             record
@@ -2583,7 +2616,7 @@ mod tests {
             action,
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: 1_000_000,
+                max_reauthentication_window_secs: 300,
             },
             mint_now,
         )
@@ -2729,6 +2762,256 @@ mod tests {
             DeviceStatus::Active
         );
         assert_eq!(aggregate.device(f.stranger), None);
+    }
+
+    #[test]
+    fn trusted_device_limit_tenth_ok_eleventh_rejected_retry_and_revoke_reenroll() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        // Máy chính + 8 phụ = 9 Active; thiết bị thứ 10 được đăng ký.
+        let mut candidates = vec![f.secondary, f.third, f.fourth];
+        for _ in 0..6 {
+            candidates.push(DeviceId::new());
+        }
+        let mut last_operation = None;
+        let mut tenth = None;
+        for (index, candidate) in candidates.into_iter().enumerate() {
+            let operation = enroll_ok(&f, &mut aggregate, candidate, at(10 + index as i64));
+            last_operation = Some(operation);
+            tenth = Some(candidate);
+        }
+        assert_eq!(aggregate.devices().len(), 10);
+        assert_eq!(
+            aggregate
+                .devices()
+                .iter()
+                .filter(|entry| entry.status == DeviceStatus::Active)
+                .count(),
+            10
+        );
+        // Exact-retry lần đăng ký thứ 10 khi đã đủ trần: AlreadyApplied.
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                last_operation.unwrap(),
+                tenth.unwrap(),
+                &snap,
+                approval(
+                    &f,
+                    last_operation.unwrap(),
+                    f.primary,
+                    tenth.unwrap(),
+                    at(30)
+                ),
+                policy(),
+                at(30),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        // Thứ 11 bị từ chối, không mutate.
+        let generation = aggregate.generation();
+        let eleventh = DeviceId::new();
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                eleventh,
+                &snap,
+                approval(&f, operation, f.primary, eleventh, at(40)),
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::TrustedDeviceLimitReached)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.devices().len(), 10);
+        assert_eq!(aggregate.device(eleventh), None);
+        // Thu hồi một phụ (Revoked không tính trần) rồi đăng ký lại được:
+        // 11 entry, 10 Active, 1 Revoked và rehydrate hợp lệ.
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(50));
+        enroll_ok(&f, &mut aggregate, eleventh, at(60));
+        assert_eq!(aggregate.devices().len(), 11);
+        let expected = ExpectedDeviceBinding {
+            account_id: f.account,
+            generation: aggregate.generation(),
+            primary_device_id: aggregate.primary_device_id(),
+        };
+        let restored =
+            AccountDeviceRegistry::rehydrate(aggregate.to_record(), &expected, at(60)).unwrap();
+        assert_eq!(restored.devices().len(), 11);
+        // Record chế 11 Active: InvalidRecord.
+        let mut record = aggregate.to_record();
+        let extra = DeviceId::new();
+        let index = match record
+            .devices
+            .binary_search_by_key(&extra, |entry| entry.device_id)
+        {
+            Ok(index) | Err(index) => index,
+        };
+        record.devices.insert(
+            index,
+            DeviceEntry {
+                device_id: extra,
+                status: DeviceStatus::Active,
+                enrolled_at: at(60),
+                revoked_at: None,
+            },
+        );
+        // Giữ nguyên mục Revoked, thêm một Active nữa thành 11 Active.
+        record.generation += 1;
+        record.last_operation = Some(DeviceLastOperation {
+            id: DeviceOperationId::new(),
+            fingerprint: DeviceOperationFingerprint::Enroll {
+                candidate_device_id: extra,
+                method: EnrollmentMethod::TrustedDeviceApproval,
+                approver_device_id: Some(f.primary),
+            },
+            outcome: DeviceRecordedOutcome::Enrolled,
+            recorded_at: at(60),
+            resulting_primary_device_id: f.primary,
+        });
+        let expected = ExpectedDeviceBinding {
+            account_id: f.account,
+            generation: record.generation,
+            primary_device_id: f.primary,
+        };
+        assert_eq!(
+            AccountDeviceRegistry::rehydrate(record, &expected, at(60)).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+    }
+
+    /// QA độc lập: chuỗi revoke/enroll/retry quanh trần 10 —
+    /// thao tác bị trần từ chối không tiêu hao operation id (dùng
+    /// lại sau khi thu hồi thì đăng ký được), đường khóa khôi phục
+    /// cũng bị trần chặn, và mỗi vòng thu hồi/đăng ký lại giữ đúng
+    /// 10 `Active` + rehydrate hợp lệ.
+    #[test]
+    fn qa_trusted_device_limit_revoke_enroll_retry_chain_and_rejected_op_reuse() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let mut actives = vec![f.primary];
+        for index in 0..9 {
+            let candidate = DeviceId::new();
+            enroll_ok(&f, &mut aggregate, candidate, at(10 + index));
+            actives.push(candidate);
+        }
+        let active_count = |aggregate: &AccountDeviceRegistry| {
+            aggregate
+                .devices()
+                .iter()
+                .filter(|entry| entry.status == DeviceStatus::Active)
+                .count()
+        };
+        assert_eq!(active_count(&aggregate), 10);
+
+        // Thứ 11 qua phê duyệt bị từ chối hai lần cùng operation id
+        // (không tiêu hao, không xung đột), qua khóa khôi phục cũng vậy.
+        let candidate = DeviceId::new();
+        let operation = DeviceOperationId::new();
+        for now in [at(30), at(31)] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.enroll_device(
+                    operation,
+                    candidate,
+                    &snap,
+                    approval(&f, operation, f.primary, candidate, now),
+                    policy(),
+                    now,
+                ),
+                Err(DeviceRegistryError::TrustedDeviceLimitReached)
+            );
+        }
+        let recovery_operation = DeviceOperationId::new();
+        let recovery_candidate = DeviceId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                recovery_operation,
+                recovery_candidate,
+                &snap,
+                recovery_enroll(&f, recovery_operation, recovery_candidate, at(32)),
+                policy(),
+                at(32),
+            ),
+            Err(DeviceRegistryError::TrustedDeviceLimitReached)
+        );
+        assert_eq!(active_count(&aggregate), 10);
+
+        // Thu hồi một phụ rồi dùng lại đúng operation id/candidate
+        // từng bị từ chối: đăng ký được, retry exact khi đủ trần là
+        // AlreadyApplied.
+        let revoked = actives.remove(1);
+        revoke_ok(&f, &mut aggregate, f.primary, revoked, at(40));
+        assert_eq!(active_count(&aggregate), 9);
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate.enroll_device(
+                operation,
+                candidate,
+                &snap,
+                approval(&f, operation, f.primary, candidate, at(41)),
+                policy(),
+                at(41),
+            ),
+            Ok(DeviceRegistryOutcome::Enrolled { .. })
+        ));
+        actives.push(candidate);
+        assert_eq!(active_count(&aggregate), 10);
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                candidate,
+                &snap,
+                approval(&f, operation, f.primary, candidate, at(42)),
+                policy(),
+                at(42),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+
+        // Ba vòng revoke/enroll/retry tiếp: trần giữ nguyên, entry
+        // Revoked tích lũy không tính trần, rehydrate mỗi vòng.
+        for round in 0..3_i64 {
+            let target = actives.remove(1);
+            revoke_ok(&f, &mut aggregate, f.primary, target, at(50 + round * 10));
+            assert_eq!(active_count(&aggregate), 9, "round={round}");
+            let fresh = DeviceId::new();
+            let enroll_operation = enroll_ok(&f, &mut aggregate, fresh, at(51 + round * 10));
+            actives.push(fresh);
+            assert_eq!(active_count(&aggregate), 10, "round={round}");
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.enroll_device(
+                    enroll_operation,
+                    fresh,
+                    &snap,
+                    approval(&f, enroll_operation, f.primary, fresh, at(52 + round * 10)),
+                    policy(),
+                    at(52 + round * 10),
+                ),
+                Ok(DeviceRegistryOutcome::AlreadyApplied),
+                "round={round}"
+            );
+            let expected = ExpectedDeviceBinding {
+                account_id: f.account,
+                generation: aggregate.generation(),
+                primary_device_id: aggregate.primary_device_id(),
+            };
+            let restored = AccountDeviceRegistry::rehydrate(
+                aggregate.to_record(),
+                &expected,
+                at(52 + round * 10),
+            )
+            .unwrap();
+            assert_eq!(active_count(&restored), 10, "round={round}");
+            assert_eq!(restored.devices().len(), aggregate.devices().len());
+        }
+        // 10 Active + 4 Revoked (1 vòng đầu + 3 vòng sau).
+        assert_eq!(aggregate.devices().len(), 14);
     }
 
     #[test]
@@ -3292,7 +3575,7 @@ mod tests {
             DeviceTrustState::TrustedPrimary,
             Some(f.primary),
             at(10),
-            at(400),
+            at(310),
             at(30),
         );
         assert_eq!(
@@ -3310,11 +3593,20 @@ mod tests {
             DeviceTrustState::TrustedPrimary,
             Some(f.primary),
             at(30),
-            at(30 + CAP + 1),
+            at(131),
             at(30),
         );
         assert_eq!(
-            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                grant,
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 100,
+                },
+                at(30)
+            ),
             Err(DeviceRegistryError::GrantWindowTooLong)
         );
         assert_eq!(
@@ -3469,7 +3761,7 @@ mod tests {
         };
         let transfer_policy = VaultTransferPolicy {
             max_evidence_window_secs: CAP,
-            session_ttl_secs: 3_600,
+            session_ttl_secs: 900,
             store_forward_retention_secs: 3_600,
         };
         let mut transfer = VaultTransfer::create(
@@ -4081,7 +4373,8 @@ mod tests {
         // valid_until - 1 là giây cuối còn hiệu lực. Bằng chứng còn
         // lại trong mỗi thao tác dùng cửa sổ 300 giây kết thúc cùng
         // mốc để biên được cô lập đúng loại đang xét.
-        // Grant thu hồi đúng trần.
+        // Grant thu hồi đúng trần CTO 300 (trần khẳng định của sổ
+        // đặt 300 cho đoạn này; biên nhận/khôi phục dưới giữ CAP).
         let f = fx();
         let mut aggregate = with_secondary(&f);
         let operation = DeviceOperationId::new();
@@ -4097,7 +4390,7 @@ mod tests {
             DeviceTrustState::TrustedPrimary,
             Some(f.primary),
             at(20),
-            at(20 + CAP),
+            at(320),
             at(20),
         );
         let outcome = aggregate
@@ -4106,15 +4399,17 @@ mod tests {
                 f.secondary,
                 &snap,
                 grant,
-                policy(),
-                at(20 + CAP - 1),
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 300,
+                },
+                at(319),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
-        assert_eq!(aggregate.last_event_at(), at(20 + CAP - 1));
+        assert_eq!(aggregate.last_event_at(), at(319));
         assert_eq!(
             aggregate.device(f.secondary).unwrap().revoked_at,
-            Some(at(20 + CAP - 1))
+            Some(at(319))
         );
 
         // Biên nhận ExactRetry (thử lại chuyển trực tiếp) đúng

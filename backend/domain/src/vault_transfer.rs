@@ -359,12 +359,11 @@ use redacted_debug;
 /// nên `cto_with` chặn trên theo trần an toàn ghép cặp 900 giây;
 /// tách trường relay là phần sau. Chỉ trần cửa sổ bằng chứng chưa
 /// chốt nên tầng gọi truyền tự do; không `Default`. Mọi mutation
-/// kiểm mọi trường dương đầu tiên. Domain cố ý không tự đặt chặn
-/// trên trong `validate` (trường `pub` gán lại sau khi dựng vẫn
-/// lách được): tầng cấu hình chịu trách nhiệm chặn trên còn lại
-/// theo hằng CTO; trần cửa sổ cực lớn là cấu hình sai mở cửa sổ
-/// phát lại, TTL/retention cực lớn giữ phiên/ciphertext relay quá
-/// lâu. TTL/retention đã áp lúc khởi tạo được lưu vào bản ghi và
+/// kiểm mọi trường dương đầu tiên và `validate` thực thi trần
+/// session ghép cặp + retention lưu tạm CTO (kể cả giá trị lưu
+/// trong record lúc rehydrate); trần cửa sổ bằng chứng chưa chốt
+/// vẫn là residual tầng cấu hình. TTL/retention đã áp lúc khởi tạo
+/// được lưu vào bản ghi và
 /// governing lần chuyển đó kể cả khi chính sách server đổi sau.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VaultTransferPolicy {
@@ -377,7 +376,10 @@ impl VaultTransferPolicy {
     fn validate(self) -> Result<(), VaultTransferError> {
         if self.max_evidence_window_secs <= 0
             || self.session_ttl_secs <= 0
+            || self.session_ttl_secs > crate::cto_policy::VAULT_TRANSFER_PAIRING_TTL_SECS
             || self.store_forward_retention_secs <= 0
+            || self.store_forward_retention_secs
+                > crate::cto_policy::VAULT_TRANSFER_STORE_FORWARD_TTL_SECS
         {
             return Err(VaultTransferError::InvalidPolicy);
         }
@@ -3058,7 +3060,10 @@ impl VaultTransfer {
             || record.received_bytes > record.total_bytes
             || !method_allowed(record.method)
             || record.session_ttl_secs <= 0
+            || record.session_ttl_secs > crate::cto_policy::VAULT_TRANSFER_PAIRING_TTL_SECS
             || record.store_forward_retention_secs <= 0
+            || record.store_forward_retention_secs
+                > crate::cto_policy::VAULT_TRANSFER_STORE_FORWARD_TTL_SECS
             || (record.channel.is_relay() && !record.relay_consent)
             || record.created_at > record.last_event_at
             || (is_active && record.last_event_at > now)
@@ -3416,7 +3421,7 @@ mod tests {
     };
 
     const CAP: i64 = 600;
-    const TTL: i64 = 3_600;
+    const TTL: i64 = 900;
     const RETENTION: i64 = 7_200;
     const TOTAL: u64 = 100;
 
@@ -3537,7 +3542,7 @@ mod tests {
             action,
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: CAP * 4,
+                max_reauthentication_window_secs: 300,
             },
             mint_now,
         )
@@ -4136,6 +4141,109 @@ mod tests {
     }
 
     #[test]
+    fn cto_policy_bounds_session_and_retention_plus_minus_one_extremes() {
+        let f = fx();
+        for (session_ttl, retention, ok) in [
+            (899_i64, 604_800_i64, true),
+            (900, 604_800, true),
+            (901, 604_800, false),
+            (i64::MAX, 604_800, false),
+            (900, 604_799, true),
+            (900, 604_801, false),
+            (900, i64::MAX, false),
+        ] {
+            let mut transfer = create_ok(&f, VaultTransferChannel::Local);
+            let result = transfer.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                VaultTransferPolicy {
+                    session_ttl_secs: session_ttl,
+                    store_forward_retention_secs: retention,
+                    ..policy()
+                },
+                at(110),
+            );
+            assert_eq!(
+                result.is_ok(),
+                ok,
+                "session={session_ttl} retention={retention}"
+            );
+            if !ok {
+                assert_eq!(result, Err(VaultTransferError::InvalidPolicy));
+            }
+        }
+    }
+
+    /// QA độc lập: record sửa TTL phiên/retention vượt trần CTO
+    /// (deadline sửa nhất quán theo) và policy truyền vào rehydrate
+    /// vượt trần đều bị từ chối; đúng cả hai trần qua.
+    #[test]
+    fn qa_rehydrate_record_session_retention_above_cto_caps_tampered() {
+        let f = fx();
+        let transfer = create_ok(&f, VaultTransferChannel::Local);
+        let base = transfer.to_record();
+        for (session_ttl, retention, ok) in [
+            (901_i64, 604_800_i64, false),
+            (i64::MAX, 604_800, false),
+            (900, 604_801, false),
+            (900, i64::MAX, false),
+            (900, 604_800, true),
+            (899, 604_799, true),
+        ] {
+            let mut record = clone_record(&base);
+            record.session_ttl_secs = session_ttl;
+            record.store_forward_retention_secs = retention;
+            record.session_deadline =
+                UnixSeconds::new(record.created_at.get().saturating_add(session_ttl));
+            if let Some(last) = &mut record.last_operation
+                && let VaultTransferFingerprintKind::Create {
+                    session_ttl_secs,
+                    store_forward_retention_secs,
+                    ..
+                } = &mut last.fingerprint.kind
+            {
+                *session_ttl_secs = session_ttl;
+                *store_forward_retention_secs = retention;
+            }
+            let result = rehydrate_record(record, 200);
+            assert_eq!(
+                result.is_ok(),
+                ok,
+                "ttl={session_ttl} retention={retention}"
+            );
+            if !ok {
+                assert_eq!(result.map(|_| ()), Err(VaultTransferError::InvalidRecord));
+            }
+        }
+        for bad_policy in [
+            VaultTransferPolicy {
+                session_ttl_secs: 901,
+                ..policy()
+            },
+            VaultTransferPolicy {
+                store_forward_retention_secs: 604_801,
+                ..policy()
+            },
+            VaultTransferPolicy {
+                session_ttl_secs: i64::MAX,
+                store_forward_retention_secs: i64::MAX,
+                ..policy()
+            },
+        ] {
+            assert_eq!(
+                VaultTransfer::rehydrate(
+                    clone_record(&base),
+                    &binding_of(&base),
+                    bad_policy,
+                    at(200),
+                )
+                .map(|_| ()),
+                Err(VaultTransferError::InvalidPolicy)
+            );
+        }
+    }
+
+    #[test]
     fn create_relay_consent_cellular_biometric_and_no_quota() {
         // Relay đòi consent tường minh; di động chỉ khi đồng ý.
         for channel in [
@@ -4726,7 +4834,7 @@ mod tests {
             binding,
             Some(evidence),
             SensitiveActionPolicy {
-                max_reauthentication_window_secs: CAP * 4,
+                max_reauthentication_window_secs: 300,
             },
             at(100),
         )
@@ -4780,15 +4888,35 @@ mod tests {
                     action,
                     Some(evidence),
                     SensitiveActionPolicy {
-                        max_reauthentication_window_secs: CAP * 4,
+                        max_reauthentication_window_secs: 300,
                     },
                     at(100),
                 )
                 .is_err()
             );
         }
-        // Cửa sổ grant dài hơn trần chuyển két đúng 1 giây; đúng
-        // trần được chấp nhận; hết hiệu lực tại valid_until.
+        // Cửa sổ grant dài hơn trần bằng chứng chuyển két đúng 1
+        // giây (trần 100 cho đoạn này); đúng trần được chấp nhận.
+        let cap100 = VaultTransferPolicy {
+            max_evidence_window_secs: 100,
+            ..policy()
+        };
+        let pairing100 = |operation| {
+            VerifiedVaultPairingAssertion::from_server_verification(
+                f.account,
+                f.transfer,
+                operation,
+                f.source,
+                f.destination,
+                VaultTransferChannel::Local,
+                f.vault_snapshot,
+                TOTAL,
+                false,
+                false,
+                at(100),
+                at(200),
+            )
+        };
         let operation = VaultTransferOperationId::new();
         let grant = mint_grant(
             f.account,
@@ -4799,7 +4927,7 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
             Some(f.source),
             at(100),
-            at(100 + CAP + 1),
+            at(201),
             at(100),
         );
         assert_eq!(
@@ -4807,9 +4935,9 @@ mod tests {
                 f.transfer,
                 operation,
                 grant,
-                pairing(&f, operation, VaultTransferChannel::Local, at(100)),
+                pairing100(operation),
                 &snapshot,
-                policy(),
+                cap100,
                 at(100)
             )
             .err(),
@@ -4825,7 +4953,7 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
             Some(f.source),
             at(100),
-            at(100 + CAP),
+            at(200),
             at(100),
         );
         assert!(
@@ -4833,9 +4961,9 @@ mod tests {
                 f.transfer,
                 operation,
                 grant,
-                pairing(&f, operation, VaultTransferChannel::Local, at(100)),
+                pairing100(operation),
                 &snapshot,
-                policy(),
+                cap100,
                 at(100)
             )
             .is_ok()
@@ -5044,9 +5172,9 @@ mod tests {
             operation.as_uuid(),
             ReauthenticationMethod::VaultPassword,
             Some(f.source),
-            at(100),
-            at(700),
-            at(100),
+            at(300),
+            at(600),
+            at(300),
         );
         assert_eq!(
             VaultTransfer::create(
@@ -7162,16 +7290,16 @@ mod tests {
         // AlreadyApplied, không ghi/không hiệu ứng.
         for changed_policy in [
             VaultTransferPolicy {
-                session_ttl_secs: TTL + 1,
+                session_ttl_secs: TTL - 1,
                 ..policy()
             },
             VaultTransferPolicy {
-                store_forward_retention_secs: RETENTION + 1,
+                store_forward_retention_secs: RETENTION - 1,
                 ..policy()
             },
             VaultTransferPolicy {
-                session_ttl_secs: TTL + 1,
-                store_forward_retention_secs: RETENTION + 1,
+                session_ttl_secs: TTL - 1,
+                store_forward_retention_secs: RETENTION - 1,
                 ..policy()
             },
         ] {
@@ -9818,8 +9946,8 @@ mod tests {
         };
         let huge = VaultTransferPolicy {
             max_evidence_window_secs: 600,
-            session_ttl_secs: 999_999,
-            store_forward_retention_secs: 999_999,
+            session_ttl_secs: 900,
+            store_forward_retention_secs: 604_800,
         };
         // TTL đã áp lúc khởi tạo governing dù chính sách sau phình to.
         let f = fx();
@@ -10061,7 +10189,7 @@ mod tests {
         let extreme = VaultTransferPolicy {
             max_evidence_window_secs: 600,
             session_ttl_secs: 10,
-            store_forward_retention_secs: i64::MAX,
+            store_forward_retention_secs: 604_800,
         };
         let mut t = VaultTransfer::create(
             f.transfer,
@@ -10134,8 +10262,8 @@ mod tests {
         );
         assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
 
-        // TTL i64::MAX từ 0: hạn đúng i64::MAX, begin tại MAX-1
-        // qua, observe tại MAX hết hạn.
+        // TTL đúng trần CTO sát cực trị: hạn MAX-100, begin tại
+        // hạn-1 qua, observe tại hạn hết hạn.
         let f = fx();
         let (mut t, _) = qa_create(
             &f,
@@ -10146,18 +10274,18 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
             VaultTransferPolicy {
                 max_evidence_window_secs: 600,
-                session_ttl_secs: i64::MAX,
+                session_ttl_secs: 900,
                 store_forward_retention_secs: 1,
             },
-            0,
+            i64::MAX - 1000,
         );
-        assert_eq!(t.session_deadline(), at(i64::MAX));
+        assert_eq!(t.session_deadline(), at(i64::MAX - 100));
         assert!(
             t.begin_transfer(
                 VaultTransferOperationId::new(),
                 &snap_source(&f),
                 policy(),
-                at(i64::MAX - 1)
+                at(i64::MAX - 101)
             )
             .is_ok()
         );
@@ -10166,7 +10294,7 @@ mod tests {
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
                 policy(),
-                at(i64::MAX)
+                at(i64::MAX - 100)
             ),
             Ok(VaultTransferOutcome::Applied { .. })
         ));
@@ -14426,7 +14554,7 @@ mod tests {
 
         let mut closure = AccountClosure::create(f.account, at(0));
         let closure_policy = AccountClosurePolicy {
-            max_grant_window_secs: CAP,
+            max_grant_window_secs: 300,
             max_evidence_window_secs: CAP,
             max_plan_items: 100,
         };
