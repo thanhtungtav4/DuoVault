@@ -224,6 +224,14 @@
 //! space trong **cùng một giao dịch**, rate-limit endpoint bắt đầu/
 //! hủy và nộp khẳng định broker.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::space_operation_ledger::SpaceOperationLedger`] của
+//! space, khóa `(space_id, operation UUID)` — genesis đích cloud
+//! là mục sequence 2 trong bundle tạo space, 8 kind fingerprint
+//! còn lại ghi sổ sau kết cục `Applied` trong cùng giao dịch;
+//! `NoChange` không ghi phía nguồn không ghi sổ. Module này không
+//! đổi hành vi/API vì đích đó.
+//!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
 //! Quota bản sao di chuyển tính hay không

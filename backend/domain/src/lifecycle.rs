@@ -127,6 +127,13 @@
 //!   aggregate đó, chỉ diễn giải mốc 30 ngày từ `closed_at` không
 //!   gia hạn còn chờ Smith.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::space_operation_ledger::SpaceOperationLedger`] của
+//! space, khóa `(space_id, operation UUID)` — tra trước thao tác,
+//! ghi sau kết cục đã ghi trong cùng giao dịch; thử lại exact nhận
+//! `ExactRetry` từ sổ, không ghi lại. Module này không đổi hành
+//! vi/API vì đích đó.
+//!
 //! # Điểm chưa chốt, đóng fail-closed chờ Smith
 //!
 //! Các điểm sau **chưa** phải quyết định sản phẩm đã thống nhất; module

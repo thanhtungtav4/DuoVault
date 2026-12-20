@@ -3013,6 +3013,14 @@ mod tests {
                 },
                 storage_operation_id: id(4001, SpaceCloudMigrationOperationId::from_uuid),
                 config_operation_id: id(4002, SpaceConfigOperationId::from_uuid),
+                space_operation_ledger_policy:
+                    crate::space_operation_ledger::SpaceOperationLedgerPolicy {
+                        max_tracked_entries: 100,
+                    },
+                config_genesis_fingerprint:
+                    crate::operation_ledger::OperationIntentFingerprint::from_bytes([41; 32]),
+                storage_genesis_fingerprint:
+                    crate::operation_ledger::OperationIntentFingerprint::from_bytes([42; 32]),
                 now: at(200),
             },
             SpaceCreationAuthority {
@@ -3025,6 +3033,107 @@ mod tests {
         .unwrap();
         assert_eq!(bundle.lifecycle().owner(), account());
         assert_eq!(bundle.audit_log().last_sequence(), 1);
+    }
+
+    #[test]
+    fn qa_account_creation_then_space_creation_ledger_genesis_cap_two() {
+        // Hồi quy ghép aggregate nguồn: genesis tài khoản -> kết
+        // nối cloud -> kế hoạch tạo space với trần sổ space đúng 2
+        // (đầy exact ngay sau hai mục genesis), bundle bảy
+        // aggregate nhất quán, không đổi hành vi phía tài khoản.
+        let parts = plan_default(RecoverySetup::File).into_parts();
+        let cloud_operation = id(2300, CloudConnectionOperationId::from_uuid);
+        let cloud = AccountCloudConnection::create(
+            cloud_operation,
+            &CloudConnectionSnapshot::new(
+                account(),
+                parts.account_closure.account_state(),
+                Some(device()),
+                parts.device_registry.trust_state(Some(device())),
+                parts.email_change.restriction(),
+            ),
+            VerifiedCloudConnectAssertion::from_server_verification(
+                account(),
+                device(),
+                id(200, crate::ids::CloudConnectionId::from_uuid),
+                id(201, StorageConnectionId::from_uuid),
+                CloudProvider::GoogleDrive,
+                id(202, ProviderAccountRefId::from_uuid),
+                id(203, OAuthScopeBindingId::from_uuid),
+                cloud_operation,
+                0,
+                at(100),
+                at(400),
+            ),
+            CloudConnectionPolicy {
+                max_assertion_window_secs: 300,
+            },
+            at(100),
+        )
+        .unwrap();
+        let config = SpaceConfig::new(
+            MemberPermissions {
+                can_view: true,
+                can_add: true,
+                can_delete_own_items: true,
+                can_delete_space: false,
+            },
+            AccessMode::Free,
+            None,
+            true,
+            false,
+            UnknownDevicePolicy::Block,
+        )
+        .unwrap();
+        let bundle = plan_space_creation(
+            SpaceCreationRequest {
+                operation_id: id(4000, SpaceCreationOperationId::from_uuid),
+                space_id: id(100, SpaceId::from_uuid),
+                owner: account(),
+                device_id: device(),
+                config,
+                delete_mode: DeleteMode::Recovery24h,
+                owned_spaces: 0,
+                max_owned_spaces: 1,
+                audit_policy: SpaceAuditLogPolicy {
+                    max_tracked_entries: 100,
+                },
+                storage_operation_id: id(4001, SpaceCloudMigrationOperationId::from_uuid),
+                config_operation_id: id(4002, SpaceConfigOperationId::from_uuid),
+                space_operation_ledger_policy:
+                    crate::space_operation_ledger::SpaceOperationLedgerPolicy {
+                        max_tracked_entries: 2,
+                    },
+                config_genesis_fingerprint:
+                    crate::operation_ledger::OperationIntentFingerprint::from_bytes([41; 32]),
+                storage_genesis_fingerprint:
+                    crate::operation_ledger::OperationIntentFingerprint::from_bytes([42; 32]),
+                now: at(200),
+            },
+            SpaceCreationAuthority {
+                device_registry: &parts.device_registry,
+                account_closure: &parts.account_closure,
+                email_change: &parts.email_change,
+                cloud_connection: &cloud,
+            },
+        )
+        .unwrap();
+        assert_eq!(bundle.lifecycle().owner(), account());
+        assert_eq!(bundle.configuration().generation(), 1);
+        assert_eq!(bundle.membership().generation(), 1);
+        assert_eq!(bundle.audit_log().last_sequence(), 1);
+        assert_eq!(bundle.effects().len(), 3);
+        let ledger = bundle.space_operation_ledger();
+        assert_eq!(ledger.space_id(), id(100, SpaceId::from_uuid));
+        assert_eq!(ledger.policy().max_tracked_entries, 2);
+        assert_eq!(ledger.generation(), 3);
+        assert_eq!(ledger.last_sequence(), 2);
+        assert_eq!(ledger.tracked_count(), 2);
+        let parts = bundle.into_parts();
+        assert_eq!(
+            parts.space_operation_ledger.tracked_count(),
+            parts.space_operation_ledger.policy().max_tracked_entries
+        );
     }
 
     #[test]
@@ -4433,6 +4542,14 @@ mod tests {
                 },
                 storage_operation_id: id(4001, SpaceCloudMigrationOperationId::from_uuid),
                 config_operation_id: id(4002, SpaceConfigOperationId::from_uuid),
+                space_operation_ledger_policy:
+                    crate::space_operation_ledger::SpaceOperationLedgerPolicy {
+                        max_tracked_entries: 100,
+                    },
+                config_genesis_fingerprint:
+                    crate::operation_ledger::OperationIntentFingerprint::from_bytes([41; 32]),
+                storage_genesis_fingerprint:
+                    crate::operation_ledger::OperationIntentFingerprint::from_bytes([42; 32]),
                 now: at(130),
             },
             SpaceCreationAuthority {

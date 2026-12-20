@@ -21,10 +21,11 @@
 //! [`AccountOperationLedgerEffect::OperationRecorded`].
 //!
 //! Module này **không** tuyên bố AC nào đạt. Sổ khử trùng lặp phía
-//! space (lifecycle/item/upload/space-config/migration/membership
-//! rời hệ thống khóa `(space_id, operation UUID)`), thuật toán
-//! fingerprint, schema DB, rate-limit, UI/HTTP và mật mã sản phẩm
-//! đều ngoài phạm vi.
+//! space là [`crate::space_operation_ledger::SpaceOperationLedger`]
+//! (lifecycle/item/upload/space-config/migration/membership rời hệ
+//! thống/audit purge khóa `(space_id, operation UUID)`); thuật
+//! toán fingerprint, schema DB, rate-limit, UI/HTTP và mật mã sản
+//! phẩm đều ngoài phạm vi.
 //!
 //! # Họ, kind, đích, cặp nhạy cảm, kết cục đã ghi
 //!
@@ -328,9 +329,10 @@
 //! tài khoản + thao tác cuối sao lưu, tầng gọi cấm tái dùng — nếu
 //! Smith muốn mục riêng sequence 2 thì `generation` genesis đổi);
 //! UUID đã trình cho `NoChange` không ghi không tái dùng chéo kind
-//! (sổ không quan sát được, nghĩa vụ tầng gọi); sổ phía space và
-//! thứ tự khóa hai sổ khi chuyển hạch toán quota/chuyển chủ;
-//! di trú sổ cho tài khoản tạo trước module này; retention lưu trữ
+//! (sổ không quan sát được, nghĩa vụ tầng gọi); thứ tự khóa nhiều
+//! sổ khi chuyển hạch toán quota/chuyển chủ đã chốt ở doc
+//! [`crate::space_operation_ledger`]; di trú sổ cho tài khoản tạo
+//! trước module này; retention lưu trữ
 //! vật lý của mục vĩnh viễn (nén/lưu trữ lạnh không được phá tra
 //! cứu exact/conflict).
 //!

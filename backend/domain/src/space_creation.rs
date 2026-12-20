@@ -5,7 +5,10 @@
 //! tường minh cùng các aggregate thẩm quyền hiện có theo tham chiếu,
 //! xét quyền tạo theo thứ tự kiểm cố định, rồi dựng một bundle genesis
 //! nhất quán gồm vòng đời, cấu hình, tư cách thành viên rỗng, ô lời
-//! mời rỗng, con trỏ cloud và sổ nhật ký đã ghi `SpaceCreated`, kèm
+//! mời rỗng, con trỏ cloud, sổ nhật ký đã ghi `SpaceCreated` và sổ
+//! khử trùng lặp thao tác phía space
+//! ([`crate::space_operation_ledger::SpaceOperationLedger`],
+//! aggregate thứ bảy, hai mục genesis config→storage), kèm
 //! fingerprint thao tác tạo cho khử trùng lặp phía tầng gọi.
 //!
 //! Phạm vi thu hẹp có chủ đích: chỉ kế hoạch domain thuần của một lần
@@ -57,9 +60,13 @@
 //! dở, không trả bundle một phần:
 //!
 //! 1. **Cấu trúc:** `max_owned_spaces > 0`, audit policy hợp lệ (trần
-//!    entry theo dõi dương, qua [`SpaceAuditLogPolicy`] hiện có), ba
-//!    UUID thao tác (tạo/storage/config) đôi một khác nhau để không
-//!    va khóa khử trùng lặp nguồn audit.
+//!    entry theo dõi dương, qua [`SpaceAuditLogPolicy`] hiện có),
+//!    chính sách sổ khử trùng lặp phía space trần `>= 2` (hai mục
+//!    genesis) + hai fingerprint genesis config/storage khác 0
+//!    (chính sách/fingerprint hỏng thắng gắn kết thẩm quyền, như sổ
+//!    tài khoản; fingerprint không gồm chính sách), ba UUID thao tác
+//!    (tạo/storage/config) đôi một khác nhau để không va khóa khử
+//!    trùng lặp nguồn audit/sổ space.
 //! 2. **Gắn kết thẩm quyền:** sổ thiết bị, đóng tài khoản, đổi email
 //!    và kết nối cloud đều thuộc đúng `owner` của yêu cầu; lệch là
 //!    lỗi generic, không lộ kết nối cloud của tài khoản khác tồn tại
@@ -95,16 +102,21 @@
 //!    rồi append ngay `SpaceCreated` ở sequence 1, actor là chủ,
 //!    `occurred_at = now`, nguồn
 //!    `SpaceAuditSource::Config(config_operation_id)`, không
-//!    `item_id`/`recovery_deadline`. Cấu hình không nhất quán, thời
+//!    `item_id`/`recovery_deadline`; sổ khử trùng lặp phía space
+//!    genesis hai mục sequence 1–2 config→storage (`generation` 3,
+//!    actor chủ, `resulting_generation` 1 cả hai, đích storage là
+//!    cặp kết nối đích). Cấu hình không nhất quán, thời
 //!    hạn đếm từ lúc tạo tràn deadline, đích sai chủ/provider
 //!    `Unknown`/không phục vụ (`LockedCloud`) hay append bị từ chối
 //!    đều làm cả kế hoạch thất bại.
 //!
-//! Bất biến bundle trả ra: sáu aggregate cùng space/chủ/mốc tạo (ô
+//! Bất biến bundle trả ra: bảy aggregate cùng space/chủ/mốc tạo (ô
 //! lời mời không mang mốc riêng, rỗng đúng space/chủ); chưa thành
 //! viên, chưa lời mời, chưa nội dung; epoch/`policy_version`/
 //! `generation` genesis như trên; sổ nhật ký `Open`, đúng một entry
-//! `SpaceCreated` ở sequence 1; fingerprint khớp mọi trục ý định của
+//! `SpaceCreated` ở sequence 1, sổ khử trùng lặp phía space đúng hai
+//! mục genesis config→storage `generation` 3; fingerprint khớp mọi
+//! trục ý định của
 //! yêu cầu và đích cloud đã chọn. Bundle không `Clone`; tầng gọi truy
 //! cập qua getter hoặc tiêu hao theo giá trị
 //! ([`SpaceCreationBundle::into_parts`]) để ghi bản ghi từng
@@ -156,12 +168,14 @@
 //!
 //! # Hiệu ứng đóng, phi-hiệu-ứng, lỗi
 //!
-//! Hiệu ứng duy nhất của kế hoạch là
-//! [`SpaceCreationEffect::AuditEntryRecorded`] `sequence: 1`: entry
-//! `SpaceCreated` đã append trong bundle (qua outcome của sổ nhật
-//! ký), hiệu ứng `RecordAudit{SpaceCreated}` của cấu hình bị tiêu
-//! thụ tại chỗ và không phát lại cho tầng gọi thực thi lần hai. Nghĩa
-//! vụ ghi sáu bản ghi + fingerprint là hợp đồng giao dịch của tầng
+//! Hiệu ứng đóng của kế hoạch là
+//! [`SpaceCreationEffect::AuditEntryRecorded`] `sequence: 1` (entry
+//! `SpaceCreated` đã append trong bundle qua outcome của sổ nhật
+//! ký) cộng hai [`SpaceCreationEffect::SpaceOperationRecorded`]
+//! sequence 1–2 (hai mục genesis sổ khử trùng lặp phía space):
+//! hiệu ứng `RecordAudit{SpaceCreated}` của cấu hình bị tiêu thụ
+//! tại chỗ và không phát lại cho tầng gọi thực thi lần hai. Nghĩa
+//! vụ ghi bảy bản ghi + fingerprint là hợp đồng giao dịch của tầng
 //! gọi (dưới), không ngụy trang thành hiệu ứng rời rạc có thể thực
 //! thi một phần. Phi-hiệu-ứng tường minh: không thông báo (chưa thành
 //! viên), không phát hành lời mời, không xoay epoch, không đặt chỗ
@@ -183,7 +197,7 @@
 //! Một giao dịch duy nhất: đọc lại mọi aggregate thẩm quyền trong
 //! giao dịch đó (sổ thiết bị, đóng tài khoản, đổi email, kết nối
 //! cloud, số space sở hữu), đếm `owned_spaces` + xét hạn mức + ghi
-//! sáu bản ghi genesis + ghi fingerprint vào sổ khử trùng lặp
+//! bảy bản ghi genesis + ghi fingerprint vào sổ khử trùng lặp
 //! `(owner, operation_id)`; ràng buộc duy nhất `space_id` vĩnh viễn
 //! và một bundle genesis cho mỗi space. Không xét trên ảnh chụp cũ
 //! ngoài giao dịch, lỗi bất kỳ bước nào rollback toàn bộ, không để
@@ -194,9 +208,13 @@
 //! Đích tiêu thụ khử trùng lặp: sổ
 //! [`crate::operation_ledger::AccountOperationLedger`] của chủ,
 //! họ `SpaceCreation` khóa `(owner, operation_id)` — tra trước kế
-//! hoạch, ghi sau commit trong cùng giao dịch; `storage_operation_id`/
-//! `config_operation_id` thuộc sổ space, ràng buộc trong fingerprint
-//! ý định. Module này không đổi hành vi/API vì đích đó.
+//! hoạch, ghi sau commit trong cùng giao dịch, không mục ở sổ
+//! space; `storage_operation_id`/`config_operation_id` là hai mục
+//! genesis sequence 2/1 của sổ
+//! [`crate::space_operation_ledger::SpaceOperationLedger`] trong
+//! chính bundle này, ràng buộc trong fingerprint ý định. Thử lại
+//! tạo space sau commit không ghi lại genesis. Module này không đổi
+//! hành vi xét quyền còn lại vì đích đó.
 //!
 //! # Điểm chờ Smith, đóng fail-closed / tham số hóa
 //!
@@ -209,7 +227,10 @@
 //! `UsableDegraded` làm đích ban đầu (hiện cho phép theo genesis
 //! `SpaceCloudStorage`, ngưỡng suy giảm thuộc broker/S1–S2); giá trị
 //! và chặn trên trần nhật ký `max_tracked_entries` (hiện tầng gọi cấp
-//! policy tường minh); preselect mặc định cấu hình, hiển thị cảnh báo
+//! policy tường minh), giá trị + chặn trên/dưới trần sổ khử trùng
+//! lặp phía space và chuẩn hóa hai fingerprint genesis (hiện tầng
+//! gọi cấp tường minh, fingerprint không gồm chính sách); preselect
+//! mặc định cấu hình, hiển thị cảnh báo
 //! trước xác nhận, tên space/metadata hiển thị nếu sản phẩm muốn thêm
 //! (quyết định UX/sản phẩm, ngoài domain phần này).
 //!
@@ -308,6 +329,7 @@ use crate::invite::{SpaceInviteSlot, UnixSeconds};
 use crate::lease::{AccountState, PolicyVersion};
 use crate::lifecycle::{DeleteMode, LifecyclePhase, SpaceLifecycle};
 use crate::membership::SpaceMembership;
+use crate::operation_ledger::OperationIntentFingerprint;
 use crate::quota::{OwnershipAdmission, OwnershipSource, ownership_admission};
 use crate::sensitive_action::DeviceTrustState;
 use crate::space::Epoch;
@@ -322,6 +344,11 @@ use crate::space_cloud_migration::{
 };
 use crate::space_config::{
     SpaceConfig, SpaceConfigAuditKind, SpaceConfigEffect, SpaceConfigError, SpaceConfiguration,
+};
+use crate::space_operation_ledger::{
+    SpaceOperationFamily, SpaceOperationLedger, SpaceOperationLedgerEffect,
+    SpaceOperationLedgerError, SpaceOperationLedgerPolicy, SpaceOperationLookupAssertion,
+    SpaceOperationLookupOutcome, SpaceOperationTarget,
 };
 
 const PUBLIC_CODE: &str = "space.creation_not_available";
@@ -342,9 +369,11 @@ macro_rules! redacted_debug {
 /// cầu dùng cho đúng một lần xét kế hoạch, thử lại trình lại ý định
 /// qua sổ khử trùng lặp của tầng gọi (doc module).
 ///
-/// `owned_spaces`, `max_owned_spaces` và `audit_policy` là giá trị
-/// thẩm quyền do tầng gọi suy từ CSDL/cấu hình trong cùng giao dịch
-/// tạo, không bao giờ từ request của client. `config`/`delete_mode`
+/// `owned_spaces`, `max_owned_spaces`, `audit_policy`,
+/// `space_operation_ledger_policy` và hai fingerprint genesis là
+/// giá trị thẩm quyền do tầng gọi suy từ CSDL/cấu hình trong cùng
+/// giao dịch tạo, không bao giờ từ request của client (fingerprint
+/// genesis không gồm chính sách sổ). `config`/`delete_mode`
 /// là lựa chọn tường minh của chủ (tầng tạo/UI preselect mặc định
 /// FR-04 rồi truyền vào); `space_id`/`operation_id`/
 /// `storage_operation_id`/`config_operation_id` do server sinh bằng
@@ -362,6 +391,9 @@ pub struct SpaceCreationRequest {
     pub audit_policy: SpaceAuditLogPolicy,
     pub storage_operation_id: SpaceCloudMigrationOperationId,
     pub config_operation_id: SpaceConfigOperationId,
+    pub space_operation_ledger_policy: SpaceOperationLedgerPolicy,
+    pub config_genesis_fingerprint: OperationIntentFingerprint,
+    pub storage_genesis_fingerprint: OperationIntentFingerprint,
     pub now: UnixSeconds,
 }
 
@@ -380,8 +412,12 @@ pub struct SpaceCreationAuthority<'a> {
 /// Fingerprint mọi trục ý định của một lần tạo space, cho sổ khử
 /// trùng lặp vĩnh viễn `(owner, operation_id)` của tầng gọi. Cố ý
 /// không chứa ảnh chụp thẩm quyền nhất thời (`owned_spaces`,
-/// `max_owned_spaces`, trạng thái phục vụ cloud, `now`): thử lại
-/// exact sau commit khớp dù các giá trị đó đã đổi. Không
+/// `max_owned_spaces`, trạng thái phục vụ cloud, `now`) và không
+/// chứa chính sách sổ khử trùng lặp phía space hay hai fingerprint
+/// genesis của sổ đó (chính sách là giá trị cấu hình thẩm quyền,
+/// fingerprint genesis suy từ các trục ý định đã có ở đây; hai mục
+/// genesis đã ghi trong sổ space là nơi đối chiếu exact của chúng):
+/// thử lại exact sau commit khớp dù các giá trị đó đã đổi. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che; tầng gọi
 /// ánh xạ từng trục qua getter khi ghi sổ và dựng lại bằng
 /// [`SpaceCreationFingerprint::from_storage`] khi đọc sổ (hàng hỏng
@@ -577,9 +613,9 @@ pub enum SpaceCreationRetryClassification {
     Conflict,
 }
 
-/// Hiệu ứng đóng duy nhất của kế hoạch tạo space. Entry đã append
+/// Hiệu ứng đóng của kế hoạch tạo space. Entry/mục đã append/ghi
 /// trong bundle; đây là biên nhận đã ghi, **không** phải nghĩa vụ
-/// tầng gọi thực thi lần hai. Nghĩa vụ ghi sáu bản ghi + fingerprint
+/// tầng gọi thực thi lần hai. Nghĩa vụ ghi bảy bản ghi + fingerprint
 /// là hợp đồng giao dịch ở doc module. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che.
 #[derive(PartialEq, Eq)]
@@ -587,9 +623,13 @@ pub enum SpaceCreationEffect {
     /// Entry `SpaceCreated` đã ghi vào sổ nhật ký của bundle ở
     /// sequence này (luôn 1 ở genesis).
     AuditEntryRecorded { sequence: u64 },
+    /// Mục genesis đã ghi vào sổ khử trùng lặp phía space của
+    /// bundle ở sequence này (1 config, 2 storage), tiêu thụ tại
+    /// chỗ không thực thi lần hai.
+    SpaceOperationRecorded { sequence: u64 },
 }
 
-/// Bundle genesis của một space mới tạo: sáu aggregate nhất quán +
+/// Bundle genesis của một space mới tạo: bảy aggregate nhất quán +
 /// fingerprint ý định + hiệu ứng đóng, sở hữu theo giá trị. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, không cache qua request:
 /// tầng gọi ghi bản ghi từng aggregate + fingerprint trong một giao
@@ -602,6 +642,7 @@ pub struct SpaceCreationBundle {
     invite_slot: SpaceInviteSlot,
     cloud_storage: SpaceCloudStorage,
     audit_log: SpaceAuditLog,
+    space_operation_ledger: SpaceOperationLedger,
     fingerprint: SpaceCreationFingerprint,
     effects: Vec<SpaceCreationEffect>,
 }
@@ -638,13 +679,19 @@ impl SpaceCreationBundle {
     }
 
     #[must_use]
+    pub const fn space_operation_ledger(&self) -> &SpaceOperationLedger {
+        &self.space_operation_ledger
+    }
+
+    #[must_use]
     pub const fn fingerprint(&self) -> &SpaceCreationFingerprint {
         &self.fingerprint
     }
 
     /// Hiệu ứng đóng của kế hoạch: đúng một
-    /// [`SpaceCreationEffect::AuditEntryRecorded`] sequence 1 đã tiêu
-    /// thụ trong bundle, không thực thi lần hai.
+    /// [`SpaceCreationEffect::AuditEntryRecorded`] sequence 1 cộng
+    /// hai [`SpaceCreationEffect::SpaceOperationRecorded`] sequence
+    /// 1–2 đã tiêu thụ trong bundle, không thực thi lần hai.
     #[must_use]
     pub fn effects(&self) -> &[SpaceCreationEffect] {
         &self.effects
@@ -662,6 +709,7 @@ impl SpaceCreationBundle {
             invite_slot: self.invite_slot,
             cloud_storage: self.cloud_storage,
             audit_log: self.audit_log,
+            space_operation_ledger: self.space_operation_ledger,
             fingerprint: self.fingerprint,
             effects: self.effects,
         }
@@ -678,6 +726,7 @@ pub struct SpaceCreationParts {
     pub invite_slot: SpaceInviteSlot,
     pub cloud_storage: SpaceCloudStorage,
     pub audit_log: SpaceAuditLog,
+    pub space_operation_ledger: SpaceOperationLedger,
     pub fingerprint: SpaceCreationFingerprint,
     pub effects: Vec<SpaceCreationEffect>,
 }
@@ -692,6 +741,10 @@ pub enum SpaceCreationError {
     InvalidOwnedSpaceLimit,
     #[error("space creation not available")]
     InvalidAuditPolicy,
+    #[error("space creation not available")]
+    InvalidSpaceOperationLedgerPolicy,
+    #[error("space creation not available")]
+    InvalidSpaceOperationLedgerFingerprint,
     #[error("space creation not available")]
     OperationIdCollision,
     #[error("space creation not available")]
@@ -821,6 +874,21 @@ fn map_audit_log_create_error(error: SpaceAuditLogError) -> SpaceCreationError {
     }
 }
 
+/// Ánh xạ lỗi constructor genesis sổ khử trùng lặp phía space:
+/// chính sách/fingerprint hỏng phân biệt nội bộ (đã kiểm ở bước cấu
+/// trúc), còn lại fail-closed generic genesis.
+fn map_space_operation_ledger_create_error(error: SpaceOperationLedgerError) -> SpaceCreationError {
+    match error {
+        SpaceOperationLedgerError::InvalidPolicy => {
+            SpaceCreationError::InvalidSpaceOperationLedgerPolicy
+        }
+        SpaceOperationLedgerError::InvalidFingerprint => {
+            SpaceCreationError::InvalidSpaceOperationLedgerFingerprint
+        }
+        _ => SpaceCreationError::GenesisRejected,
+    }
+}
+
 /// Lập kế hoạch tạo một space: xét quyền tạo trên aggregate thẩm
 /// quyền thật rồi dựng bundle genesis nguyên tử, theo đúng thứ tự
 /// kiểm cố định và hợp đồng tầng gọi ở doc module. Thuần và xác
@@ -837,13 +905,22 @@ pub fn plan_space_creation(
     request: SpaceCreationRequest,
     authority: SpaceCreationAuthority<'_>,
 ) -> Result<SpaceCreationBundle, SpaceCreationError> {
-    // 1. Cấu trúc: hạn mức dương, audit policy hợp lệ, ba UUID thao
-    // tác đôi một khác nhau.
+    // 1. Cấu trúc: hạn mức dương, audit policy hợp lệ, chính sách
+    // sổ khử trùng lặp phía space trần >= 2 + hai fingerprint
+    // genesis khác 0 (thắng gắn kết thẩm quyền), ba UUID thao tác
+    // đôi một khác nhau.
     if request.max_owned_spaces == 0 {
         return Err(SpaceCreationError::InvalidOwnedSpaceLimit);
     }
     if request.audit_policy.max_tracked_entries == 0 {
         return Err(SpaceCreationError::InvalidAuditPolicy);
+    }
+    if request.space_operation_ledger_policy.max_tracked_entries < 2 {
+        return Err(SpaceCreationError::InvalidSpaceOperationLedgerPolicy);
+    }
+    if request.config_genesis_fingerprint.is_zero() || request.storage_genesis_fingerprint.is_zero()
+    {
+        return Err(SpaceCreationError::InvalidSpaceOperationLedgerFingerprint);
     }
     if !operation_ids_distinct(
         request.operation_id,
@@ -952,7 +1029,7 @@ pub fn plan_space_creation(
         None,
         None,
     );
-    let effects = match audit_log.append(assertion, request.now) {
+    let mut effects = match audit_log.append(assertion, request.now) {
         Ok(SpaceAuditOutcome::Applied { effects })
             if effects == [SpaceAuditEffect::AuditEntryRecorded { sequence: 1 }] =>
         {
@@ -960,6 +1037,30 @@ pub fn plan_space_creation(
         }
         Ok(_) | Err(_) => return Err(SpaceCreationError::AuditAppendRejected),
     };
+
+    let (space_operation_ledger, ledger_effects) = SpaceOperationLedger::create_genesis(
+        request.space_id,
+        request.owner,
+        request.space_operation_ledger_policy,
+        request.config_operation_id.as_uuid(),
+        request.config_genesis_fingerprint,
+        request.storage_operation_id.as_uuid(),
+        request.storage_genesis_fingerprint,
+        authority.cloud_connection.cloud_connection_id(),
+        authority.cloud_connection.storage_connection_id(),
+        request.now,
+    )
+    .map_err(map_space_operation_ledger_create_error)?;
+    match ledger_effects.as_slice() {
+        [
+            SpaceOperationLedgerEffect::OperationRecorded { sequence: 1 },
+            SpaceOperationLedgerEffect::OperationRecorded { sequence: 2 },
+        ] => {
+            effects.push(SpaceCreationEffect::SpaceOperationRecorded { sequence: 1 });
+            effects.push(SpaceCreationEffect::SpaceOperationRecorded { sequence: 2 });
+        }
+        _ => return Err(SpaceCreationError::GenesisRejected),
+    }
 
     let fingerprint = SpaceCreationFingerprint::from_intent(&request, authority.cloud_connection);
 
@@ -977,8 +1078,18 @@ pub fn plan_space_creation(
         && invite_slot_genesis_exact(&invite_slot, &request)
         && cloud_storage_genesis_exact(&cloud_storage, &request, authority.cloud_connection)
         && audit_log_genesis_exact(&audit_log, &request)
+        && space_operation_ledger_genesis_exact(
+            &space_operation_ledger,
+            &request,
+            authority.cloud_connection,
+        )
         && fingerprint_matches_intent(&fingerprint, &request, authority.cloud_connection)
-        && effects == [SpaceCreationEffect::AuditEntryRecorded { sequence: 1 }];
+        && effects
+            == [
+                SpaceCreationEffect::AuditEntryRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 2 },
+            ];
     if !genesis_exact {
         return Err(SpaceCreationError::GenesisRejected);
     }
@@ -990,6 +1101,7 @@ pub fn plan_space_creation(
         invite_slot,
         cloud_storage,
         audit_log,
+        space_operation_ledger,
         fingerprint,
         effects,
     })
@@ -1135,6 +1247,63 @@ fn audit_log_genesis_exact(audit_log: &SpaceAuditLog, request: &SpaceCreationReq
                 resulting_generation: 2,
             })
         && genesis_entry_exact
+}
+
+/// Sổ khử trùng lặp phía space genesis exact: hai mục config→storage
+/// sequence 1–2 đúng UUID/actor/đích/fingerprint/`resulting_generation`
+/// 1/cùng mốc tạo, `generation` 3, chính sách khớp yêu cầu.
+fn space_operation_ledger_genesis_exact(
+    ledger: &SpaceOperationLedger,
+    request: &SpaceCreationRequest,
+    cloud_connection: &AccountCloudConnection,
+) -> bool {
+    use crate::space_operation_ledger::{
+        SpaceCloudMigrationOperationKind, SpaceConfigurationOperationKind, SpaceOperationKind,
+    };
+    let config_lookup = SpaceOperationLookupAssertion::from_server_verification(
+        request.space_id,
+        request.config_operation_id.as_uuid(),
+        SpaceOperationFamily::SpaceConfig,
+        SpaceOperationKind::SpaceConfig(SpaceConfigurationOperationKind::Genesis),
+        SpaceOperationTarget::Space(request.space_id),
+        Some(request.owner),
+        None,
+        request.config_genesis_fingerprint,
+    );
+    let storage_lookup = SpaceOperationLookupAssertion::from_server_verification(
+        request.space_id,
+        request.storage_operation_id.as_uuid(),
+        SpaceOperationFamily::SpaceCloudMigration,
+        SpaceOperationKind::SpaceCloudMigration(SpaceCloudMigrationOperationKind::Genesis),
+        SpaceOperationTarget::MigrationGenesis {
+            cloud_connection_id: cloud_connection.cloud_connection_id(),
+            storage_connection_id: cloud_connection.storage_connection_id(),
+        },
+        Some(request.owner),
+        None,
+        request.storage_genesis_fingerprint,
+    );
+    let config_exact = matches!(
+        ledger.lookup(&config_lookup),
+        SpaceOperationLookupOutcome::ExactRetry(summary)
+            if summary.sequence() == 1
+                && summary.resulting_generation() == 1
+                && summary.recorded_at() == request.now
+    );
+    let storage_exact = matches!(
+        ledger.lookup(&storage_lookup),
+        SpaceOperationLookupOutcome::ExactRetry(summary)
+            if summary.sequence() == 2
+                && summary.resulting_generation() == 1
+                && summary.recorded_at() == request.now
+    );
+    ledger.space_id() == request.space_id
+        && ledger.policy() == request.space_operation_ledger_policy
+        && ledger.generation() == 3
+        && ledger.last_sequence() == 2
+        && ledger.tracked_count() == 2
+        && config_exact
+        && storage_exact
 }
 
 /// Fingerprint khớp mọi trục ý định của yêu cầu + đích cloud đã chọn
@@ -1295,6 +1464,11 @@ mod tests {
             },
             storage_operation_id: id(1001, SpaceCloudMigrationOperationId::from_uuid),
             config_operation_id: id(1002, SpaceConfigOperationId::from_uuid),
+            space_operation_ledger_policy: SpaceOperationLedgerPolicy {
+                max_tracked_entries: 100,
+            },
+            config_genesis_fingerprint: OperationIntentFingerprint::from_bytes([41; 32]),
+            storage_genesis_fingerprint: OperationIntentFingerprint::from_bytes([42; 32]),
             now: at(0),
         }
     }
@@ -1696,6 +1870,33 @@ mod tests {
         assert_eq!(entry.recovery_deadline, None);
         assert_eq!(entry.occurred_at, at(0));
 
+        // Aggregate thứ bảy: sổ khử trùng lặp phía space genesis
+        // hai mục config→storage, generation 3.
+        let ledger = bundle.space_operation_ledger();
+        assert_eq!(ledger.space_id(), space());
+        assert_eq!(ledger.policy().max_tracked_entries, 100);
+        assert_eq!(ledger.generation(), 3);
+        assert_eq!(ledger.last_sequence(), 2);
+        assert_eq!(ledger.tracked_count(), 2);
+        let ledger_record = ledger.to_record();
+        assert_eq!(ledger_record.entries.len(), 2);
+        assert_eq!(ledger_record.entries[0].sequence, 1);
+        assert_eq!(
+            ledger_record.entries[0].operation_uuid,
+            id(1002, SpaceConfigOperationId::from_uuid).as_uuid()
+        );
+        assert_eq!(ledger_record.entries[0].actor, Some(owner()));
+        assert_eq!(ledger_record.entries[0].resulting_generation, 1);
+        assert_eq!(ledger_record.entries[0].recorded_at, at(0));
+        assert_eq!(ledger_record.entries[1].sequence, 2);
+        assert_eq!(
+            ledger_record.entries[1].operation_uuid,
+            id(1001, SpaceCloudMigrationOperationId::from_uuid).as_uuid()
+        );
+        assert_eq!(ledger_record.entries[1].actor, Some(owner()));
+        assert_eq!(ledger_record.entries[1].resulting_generation, 1);
+        assert_eq!(ledger_record.entries[1].recorded_at, at(0));
+
         let fingerprint = bundle.fingerprint();
         assert_eq!(
             fingerprint.operation_id(),
@@ -1720,7 +1921,11 @@ mod tests {
 
         assert_eq!(
             bundle.effects(),
-            [SpaceCreationEffect::AuditEntryRecorded { sequence: 1 }]
+            [
+                SpaceCreationEffect::AuditEntryRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 2 },
+            ]
         );
     }
 
@@ -1741,10 +1946,62 @@ mod tests {
         assert_eq!(parts.invite_slot.current(), None);
         assert_eq!(parts.cloud_storage.generation(), 1);
         assert_eq!(parts.audit_log.last_sequence(), 1);
+        assert_eq!(parts.space_operation_ledger.space_id(), space());
+        assert_eq!(parts.space_operation_ledger.generation(), 3);
+        assert_eq!(parts.space_operation_ledger.tracked_count(), 2);
         assert_eq!(parts.fingerprint.space_id(), space());
         assert_eq!(
             parts.effects,
-            [SpaceCreationEffect::AuditEntryRecorded { sequence: 1 }]
+            [
+                SpaceCreationEffect::AuditEntryRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 2 },
+            ]
+        );
+    }
+
+    #[test]
+    fn space_operation_ledger_policy_and_fingerprints_structural_first() {
+        // Chính sách/fingerprint hỏng ở bước cấu trúc thắng gắn kết
+        // thẩm quyền lệch và va UUID; trần genesis đúng 2 vẫn tạo
+        // được bundle bảy aggregate.
+        let mut fixture = Fixture::new();
+        fixture.registry = AccountDeviceRegistry::create(other(), primary(), at(-1000));
+        for cap in [0, 1] {
+            let mut req = request();
+            req.space_operation_ledger_policy.max_tracked_entries = cap;
+            req.config_operation_id = id(1000, SpaceConfigOperationId::from_uuid);
+            assert_eq!(
+                fixture.plan(req).unwrap_err(),
+                SpaceCreationError::InvalidSpaceOperationLedgerPolicy
+            );
+        }
+        for zero_config in [true, false] {
+            let mut req = request();
+            if zero_config {
+                req.config_genesis_fingerprint = OperationIntentFingerprint::from_bytes([0; 32]);
+            } else {
+                req.storage_genesis_fingerprint = OperationIntentFingerprint::from_bytes([0; 32]);
+            }
+            req.config_operation_id = id(1000, SpaceConfigOperationId::from_uuid);
+            assert_eq!(
+                fixture.plan(req).unwrap_err(),
+                SpaceCreationError::InvalidSpaceOperationLedgerFingerprint
+            );
+        }
+        let fixture = Fixture::new();
+        let mut req = request();
+        req.space_operation_ledger_policy.max_tracked_entries = 2;
+        let bundle = fixture.plan(req).unwrap();
+        assert_eq!(bundle.space_operation_ledger().tracked_count(), 2);
+        assert_eq!(bundle.space_operation_ledger().generation(), 3);
+        assert_eq!(
+            SpaceCreationError::InvalidSpaceOperationLedgerPolicy.public_code(),
+            "space.creation_not_available"
+        );
+        assert_eq!(
+            SpaceCreationError::InvalidSpaceOperationLedgerFingerprint.public_code(),
+            "space.creation_not_available"
         );
     }
 
@@ -2207,6 +2464,14 @@ mod tests {
         retry_request.owned_spaces = 1;
         retry_request.max_owned_spaces = 2;
         retry_request.now = at(3600);
+        // Chính sách + fingerprint genesis sổ space cũng không phải
+        // trục fingerprint tạo space (doc struct fingerprint).
+        retry_request
+            .space_operation_ledger_policy
+            .max_tracked_entries = 200;
+        retry_request.config_genesis_fingerprint = OperationIntentFingerprint::from_bytes([43; 32]);
+        retry_request.storage_genesis_fingerprint =
+            OperationIntentFingerprint::from_bytes([44; 32]);
         let retry = retry_fixture.plan(retry_request).unwrap();
         assert_eq!(first.fingerprint(), retry.fingerprint());
         assert_eq!(
@@ -3740,7 +4005,11 @@ mod tests {
             assert_eq!(bundle.fingerprint(), reference.fingerprint());
             assert_eq!(
                 bundle.effects(),
-                [SpaceCreationEffect::AuditEntryRecorded { sequence: 1 }]
+                [
+                    SpaceCreationEffect::AuditEntryRecorded { sequence: 1 },
+                    SpaceCreationEffect::SpaceOperationRecorded { sequence: 1 },
+                    SpaceCreationEffect::SpaceOperationRecorded { sequence: 2 },
+                ]
             );
 
             let parts = bundle.into_parts();
@@ -4533,7 +4802,11 @@ mod tests {
         );
         assert_eq!(
             bundle.effects(),
-            [SpaceCreationEffect::AuditEntryRecorded { sequence: 1 }]
+            [
+                SpaceCreationEffect::AuditEntryRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 2 },
+            ]
         );
         let parts = bundle.into_parts();
         assert_eq!(
@@ -4552,7 +4825,11 @@ mod tests {
         );
         assert_eq!(
             parts.effects,
-            [SpaceCreationEffect::AuditEntryRecorded { sequence: 1 }]
+            [
+                SpaceCreationEffect::AuditEntryRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 2 },
+            ]
         );
         assert_eq!(parts.invite_slot.current(), None);
         assert_eq!(parts.membership.current_member(), None);
@@ -4868,5 +5145,173 @@ mod tests {
         let invite = parts.invite_slot.current().unwrap();
         assert_eq!(invite.expires_at(), at(10 + 72 * 60 * 60));
         assert_eq!(invite.state_at(at(3600)), InviteState::Active);
+    }
+
+    #[test]
+    fn qa_space_creation_structural_precedence_ledger_cap_and_retry_axes() {
+        use crate::space_operation_ledger::{
+            LifecycleSpaceOperationKind, LifecycleSpaceRecordedOutcome, SpaceOperationKind,
+            SpaceOperationLedgerError, SpaceOperationRecordedOutcome,
+            VerifiedSpaceOperationRecordAssertion,
+        };
+        // Thứ tự cấu trúc đầy đủ: hạn mức -> audit policy -> chính
+        // sách sổ space -> fingerprint genesis -> va UUID ba phía.
+        let fixture = Fixture::new();
+        type QaCase = (fn(&mut SpaceCreationRequest), SpaceCreationError);
+        let cases: Vec<QaCase> = vec![
+            (
+                |req| {
+                    req.max_owned_spaces = 0;
+                    req.audit_policy.max_tracked_entries = 0;
+                    req.space_operation_ledger_policy.max_tracked_entries = 1;
+                    req.config_genesis_fingerprint =
+                        OperationIntentFingerprint::from_bytes([0; 32]);
+                    req.config_operation_id = id(1000, SpaceConfigOperationId::from_uuid);
+                },
+                SpaceCreationError::InvalidOwnedSpaceLimit,
+            ),
+            (
+                |req| {
+                    req.audit_policy.max_tracked_entries = 0;
+                    req.space_operation_ledger_policy.max_tracked_entries = 1;
+                    req.storage_genesis_fingerprint =
+                        OperationIntentFingerprint::from_bytes([0; 32]);
+                },
+                SpaceCreationError::InvalidAuditPolicy,
+            ),
+            (
+                |req| {
+                    req.space_operation_ledger_policy.max_tracked_entries = 1;
+                    req.config_genesis_fingerprint =
+                        OperationIntentFingerprint::from_bytes([0; 32]);
+                },
+                SpaceCreationError::InvalidSpaceOperationLedgerPolicy,
+            ),
+            (
+                |req| {
+                    req.space_operation_ledger_policy.max_tracked_entries = 0;
+                    req.storage_genesis_fingerprint =
+                        OperationIntentFingerprint::from_bytes([0; 32]);
+                },
+                SpaceCreationError::InvalidSpaceOperationLedgerPolicy,
+            ),
+            (
+                |req| {
+                    req.config_genesis_fingerprint =
+                        OperationIntentFingerprint::from_bytes([0; 32]);
+                    req.config_operation_id = id(1000, SpaceConfigOperationId::from_uuid);
+                },
+                SpaceCreationError::InvalidSpaceOperationLedgerFingerprint,
+            ),
+            (
+                |req| {
+                    req.storage_genesis_fingerprint =
+                        OperationIntentFingerprint::from_bytes([0; 32]);
+                    req.storage_operation_id = id(1002, SpaceCloudMigrationOperationId::from_uuid);
+                },
+                SpaceCreationError::InvalidSpaceOperationLedgerFingerprint,
+            ),
+            (
+                |req| {
+                    req.storage_operation_id = id(1000, SpaceCloudMigrationOperationId::from_uuid);
+                },
+                SpaceCreationError::OperationIdCollision,
+            ),
+            (
+                |req| {
+                    req.config_operation_id = id(1000, SpaceConfigOperationId::from_uuid);
+                },
+                SpaceCreationError::OperationIdCollision,
+            ),
+            (
+                |req| {
+                    req.storage_operation_id = id(1002, SpaceCloudMigrationOperationId::from_uuid);
+                },
+                SpaceCreationError::OperationIdCollision,
+            ),
+        ];
+        for (mutate, expected) in cases {
+            let mut req = request();
+            mutate(&mut req);
+            assert_eq!(fixture.plan(req).unwrap_err(), expected);
+        }
+        // Trần đúng 2: bundle genesis thành công, sổ đầy exact ngay
+        // khi tách parts, ghi mới LedgerFull còn lookup Unseen.
+        let mut req = request();
+        req.space_operation_ledger_policy.max_tracked_entries = 2;
+        let bundle = fixture.plan(req).unwrap();
+        assert_eq!(bundle.effects().len(), 3);
+        let mut parts = bundle.into_parts();
+        assert_eq!(parts.space_operation_ledger.tracked_count(), 2);
+        assert_eq!(parts.space_operation_ledger.generation(), 3);
+        let assertion = VerifiedSpaceOperationRecordAssertion::from_server_verification(
+            space(),
+            Uuid::from_u128(70_001),
+            SpaceOperationFamily::Lifecycle,
+            SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::Recover),
+            SpaceOperationTarget::Space(space()),
+            Some(owner()),
+            None,
+            OperationIntentFingerprint::from_bytes([51; 32]),
+            SpaceOperationRecordedOutcome::Lifecycle(LifecycleSpaceRecordedOutcome::Applied),
+            1,
+        );
+        assert_eq!(
+            parts.space_operation_ledger.record(assertion, at(1)).err(),
+            Some(SpaceOperationLedgerError::LedgerFull)
+        );
+        // Trần cực đại và hai fingerprint genesis bằng nhau/hoán đổi
+        // đều là trục mờ hợp lệ, ghi nguyên vào hai mục genesis.
+        let mut req = request();
+        req.space_operation_ledger_policy.max_tracked_entries = u64::MAX;
+        req.storage_genesis_fingerprint = req.config_genesis_fingerprint;
+        let bundle = fixture.plan(req).unwrap();
+        let record = bundle.space_operation_ledger().to_record();
+        assert_eq!(record.entries[0].fingerprint, record.entries[1].fingerprint);
+        assert_eq!(bundle.space_operation_ledger().tracked_count(), 2);
+        let mut req = request();
+        req.config_genesis_fingerprint = OperationIntentFingerprint::from_bytes([42; 32]);
+        req.storage_genesis_fingerprint = OperationIntentFingerprint::from_bytes([41; 32]);
+        let bundle = fixture.plan(req).unwrap();
+        let record = bundle.space_operation_ledger().to_record();
+        assert_eq!(
+            record.entries[0].fingerprint,
+            OperationIntentFingerprint::from_bytes([42; 32])
+        );
+        assert_eq!(
+            record.entries[1].fingerprint,
+            OperationIntentFingerprint::from_bytes([41; 32])
+        );
+        // Thử lại tạo space: chính sách/fingerprint genesis sổ
+        // space, mốc giờ và ảnh chụp sở hữu không phải trục
+        // fingerprint tạo space (ExactRetry, không ghi lại genesis);
+        // đổi UUID config/storage là Conflict.
+        let first = fixture.plan_default();
+        let mut retry_req = request();
+        retry_req.space_operation_ledger_policy.max_tracked_entries = 999;
+        retry_req.config_genesis_fingerprint = OperationIntentFingerprint::from_bytes([43; 32]);
+        retry_req.storage_genesis_fingerprint = OperationIntentFingerprint::from_bytes([44; 32]);
+        retry_req.now = at(3600);
+        retry_req.owned_spaces = 1;
+        retry_req.max_owned_spaces = 2;
+        let retry = fixture.plan(retry_req).unwrap();
+        assert_eq!(
+            first.fingerprint().classify_retry(retry.fingerprint()),
+            SpaceCreationRetryClassification::ExactRetry
+        );
+        let mut conflict_req = request();
+        conflict_req.config_operation_id = id(1003, SpaceConfigOperationId::from_uuid);
+        let conflict = fixture.plan(conflict_req).unwrap();
+        assert_eq!(
+            first.fingerprint().classify_retry(conflict.fingerprint()),
+            SpaceCreationRetryClassification::Conflict
+        );
+        let mut conflict_req = request();
+        conflict_req.storage_operation_id = id(1004, SpaceCloudMigrationOperationId::from_uuid);
+        let conflict = fixture.plan(conflict_req).unwrap();
+        assert_eq!(
+            first.fingerprint().classify_retry(conflict.fingerprint()),
+            SpaceCreationRetryClassification::Conflict
+        );
     }
 }

@@ -180,6 +180,13 @@
 //!   thực hiện vẫn hợp lệ khi dựng lại, nhưng thử lại nó sau chuyển chủ
 //!   sẽ lệch `policy_version` kết cục đã ghi nên bị từ chối fail-closed.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::space_operation_ledger::SpaceOperationLedger`] của
+//! space, khóa `(space_id, operation UUID)` — genesis cấu hình là
+//! mục sequence 1 trong bundle tạo space, đổi cấu hình kể cả
+//! `NoChange` có ghi phía nguồn đều ghi sổ sau kết cục trong cùng
+//! giao dịch. Module này không đổi hành vi/API vì đích đó.
+//!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
 //! - Thông báo thành viên: FR-04 liệt kê quyền/chế độ truy cập/thời

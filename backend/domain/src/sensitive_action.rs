@@ -181,8 +181,13 @@
 //! họ chính + `sensitive_action` (sáu ngoại lệ tiêu hao cộng
 //! `DeleteAccount` cặp đóng tài khoản); Sensitive đứng một mình
 //! chỉ `DeleteSpace`/`DeleteItem`/`ChangeSpaceConfiguration`/
-//! `TransferOwnership`. Sổ không cấp grant, không thay cổng §4.4
-//! này. Module này không đổi hành vi/API vì đích đó.
+//! `TransferOwnership`. Nửa thao tác chính phía space của bốn thao
+//! tác đó (cộng grant `DeleteAccount` từng space) là mục mang cả
+//! `sensitive_action` ở sổ
+//! [`crate::space_operation_ledger::SpaceOperationLedger`] của
+//! space, cùng UUID, ghi cùng giao dịch. Hai sổ không cấp grant,
+//! không thay cổng §4.4 này. Module này không đổi hành vi/API vì
+//! đích đó.
 //!
 //! # Bất biến phía tầng gọi
 //!

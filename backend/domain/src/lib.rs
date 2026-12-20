@@ -1137,6 +1137,39 @@
 //!   đầy trần ghi mới bị chặn), `Debug` che, ra
 //!   ngoài chỉ `operation.ledger_not_available`, không tuyên bố AC
 //!   đạt; điểm chờ Smith trong doc của [`operation_ledger`].
+//! - **Sổ khử trùng lặp thao tác phía space**
+//!   ([`space_operation_ledger::SpaceOperationLedger`]): một sổ/
+//!   space sở hữu nghĩa vụ khử trùng lặp vĩnh viễn
+//!   `(space_id, operation UUID)` A-B-A cho bảy họ đóng (vòng đời
+//!   18 kind + 3 mint hệ thống, tệp + 2 mint, upload gồm đặt chỗ +
+//!   2 mint, cấu hình, chuyển cloud, rời hệ thống, purge nhật ký);
+//!   genesis hai mục sequence 1–2 config→storage trong bundle tạo
+//!   space aggregate thứ bảy (`generation` 3, trần `>= 2`), cặp
+//!   nhạy cảm §4.4 đóng sáu tổ hợp gồm `DeleteAccount` từng space
+//!   (một UUID hai sổ), thao tác phụ cùng giao dịch UUID đôi một
+//!   khác nhau ràng buộc trong fingerprint. Không outbox/job:
+//!   không claim/lease/worker/dispatch/backoff/dead-letter/purge/
+//!   TTL/eviction/blob/PII/token, chỉ ghi kind/kết cục nguồn đã
+//!   tiêu hao UUID (`NoChange` có ghi phía nguồn bắt buộc ghi,
+//!   `NoChange` không ghi không ghi, mint chỉ khi `Applied`), ghi
+//!   sau kết cục nguồn trong cùng giao dịch/CAS, đầy trần
+//!   `LedgerFull` fail-closed hủy giao dịch nguồn còn lookup/exact
+//!   vẫn được, mục bất biến vĩnh viễn kể cả sau space `Deleted`/
+//!   đóng tài khoản (không pha đóng, chờ R15), thứ tự khóa nhiều sổ
+//!   xác định ở doc module. `sequence` từ 1 liên tục, `generation`
+//!   = `last_sequence + 1` exact, `recorded_at` đơn điệu, chính
+//!   sách trần dương tầng gọi truyền tường minh lưu cùng bản ghi
+//!   không `Default`/hằng số, fingerprint ý định mờ 32 byte
+//!   so-bằng tái dùng của sổ tài khoản (toàn 0 từ chối), trục kết
+//!   quả exact riêng, generation nguồn tăng nghiêm ngặt theo
+//!   instance, đúng một hiệu ứng `OperationRecorded` mỗi
+//!   `Applied`. Aggregate/bản ghi/khẳng định/hiệu ứng/kết cục/tóm
+//!   tắt không `Clone`/`Copy`/`Default`/`Serialize`, trục giá trị
+//!   không `Default`/`Serialize`, không cache, dựng lại đối chiếu
+//!   binding space/chính sách/`generation` exact độc lập
+//!   fail-closed, `Debug` che, ra ngoài chỉ
+//!   `space.operation_ledger_not_available`, không tuyên bố AC
+//!   đạt; điểm chờ Smith trong doc của [`space_operation_ledger`].
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -1170,6 +1203,7 @@ pub mod space_audit_log;
 pub mod space_cloud_migration;
 pub mod space_config;
 pub mod space_creation;
+pub mod space_operation_ledger;
 pub mod status;
 pub mod upload;
 pub mod vault_backup;

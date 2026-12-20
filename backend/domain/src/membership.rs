@@ -186,8 +186,10 @@
 //! thu hồi cặp `RevokeMember` ở sổ chủ) — tra trước thao tác, ghi
 //! sau kết cục đã ghi trong cùng giao dịch; ngoại lệ thu hồi exact
 //! trình grant tươi nhận `ExactRetry` từ sổ, không ghi lại. Rời hệ
-//! thống khóa `(space_id, operation UUID)` thuộc sổ space. Module
-//! này không đổi hành vi/API vì đích đó.
+//! thống khóa `(space_id, operation UUID)` thuộc sổ
+//! [`crate::space_operation_ledger::SpaceOperationLedger`] của
+//! space (họ `MembershipSystemDeparture`). Module này không đổi
+//! hành vi/API vì đích đó.
 //!
 //! # Bất biến phía tầng gọi
 //!

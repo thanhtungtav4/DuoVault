@@ -224,6 +224,13 @@
 //! thao tác, lỗi ra ngoài chỉ `public_code` generic duy nhất
 //! `space.audit_log_not_available`.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::space_operation_ledger::SpaceOperationLedger`] của
+//! space, khóa `(space_id, operation UUID)` — chỉ purge ghi mục
+//! riêng; append/đóng sổ không mục riêng vì UUID nguồn của chúng
+//! chính là UUID thao tác chính đã có mục ở họ của nó. Module này
+//! không đổi hành vi/API vì đích đó.
+//!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
 //! Chống sửa/hash-chain/chữ ký và hiển thị phân biệt sự kiện hệ thống

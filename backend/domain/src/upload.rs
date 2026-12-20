@@ -187,6 +187,14 @@
 //! cấm đưa `Display`/`Debug` của lỗi/aggregate/bản ghi/bằng chứng ra
 //! API hay log.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::space_operation_ledger::SpaceOperationLedger`] của
+//! space, khóa `(space_id, operation UUID)` gồm cả đặt chỗ
+//! (`reserve_operation_id`) — tra trước `reserve`/thao tác, ghi sau
+//! kết cục đã ghi trong cùng giao dịch; thử lại đặt chỗ exact nhận
+//! `ExactRetry` từ sổ, không phát lại hiệu ứng đặt chỗ. Module này
+//! không đổi hành vi/API vì đích đó.
+//!
 //! # Điểm chưa chốt, đóng fail-closed chờ Smith
 //!
 //! B-S2 (vé proxy, hàng rào epoch khi commit, upload mắc kẹt khi hàng

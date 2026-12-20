@@ -220,8 +220,10 @@ id_types!(
     /// Khóa idempotency của một thao tác vòng đời space (FR-14/FR-15, xem
     /// [`crate::lifecycle`]): thử lại ngay sau thao tác cuối với cùng
     /// định danh + tham số nhận lại kết cục đã ghi, khác tham số là xung
-    /// đột; tầng gọi khử trùng lặp định danh vĩnh viễn (A-B-A). Không
-    /// phải bí mật và tự nó không cấp quyền gì.
+    /// đột; tầng gọi khử trùng lặp định danh vĩnh viễn (A-B-A) ở sổ
+    /// [`crate::space_operation_ledger::SpaceOperationLedger`] khóa
+    /// `(space_id, operation UUID)`. Không phải bí mật và tự nó
+    /// không cấp quyền gì.
     LifecycleOperationId,
     /// Một tệp (bản space của ảnh/video) trong space (xem
     /// [`crate::item_deletion`]). Định danh bản ghi tệp, không phải khóa
@@ -230,8 +232,10 @@ id_types!(
     /// Khóa idempotency của một thao tác xóa/khôi phục từng tệp (xem
     /// [`crate::item_deletion`]): thử lại ngay sau thao tác cuối với cùng
     /// định danh + tham số nhận lại kết cục đã ghi, khác tham số là xung
-    /// đột; tầng gọi khử trùng lặp định danh vĩnh viễn (A-B-A). Không
-    /// phải bí mật và tự nó không cấp quyền gì.
+    /// đột; tầng gọi khử trùng lặp định danh vĩnh viễn (A-B-A) ở sổ
+    /// [`crate::space_operation_ledger::SpaceOperationLedger`] khóa
+    /// `(space_id, operation UUID)`. Không phải bí mật và tự nó
+    /// không cấp quyền gì.
     ItemOperationId,
     /// Một lần tải lên một tệp vào space (xem [`crate::upload`]). Định
     /// danh bản ghi đặt chỗ upload, không phải khóa đối tượng ở provider,
@@ -250,7 +254,10 @@ id_types!(
     /// `rehydrate` đối chiếu, lệch là `SnapshotMismatch`, nên bản ghi
     /// bị sửa trường này không mở đường tái dùng định danh đặt chỗ gốc
     /// cho commit/hủy/hủy hệ thống. Tầng gọi khử trùng lặp định danh
-    /// vĩnh viễn (A-B-A). Không phải bí mật và tự nó không cấp quyền gì.
+    /// vĩnh viễn (A-B-A) ở sổ
+    /// [`crate::space_operation_ledger::SpaceOperationLedger`] khóa
+    /// `(space_id, operation UUID)`, gồm cả đặt chỗ. Không phải bí
+    /// mật và tự nó không cấp quyền gì.
     UploadOperationId,
     /// Một kết nối lưu trữ (cloud của chủ) mà upload ghi đích tới (xem
     /// [`crate::upload`]). Định danh bản ghi kết nối phía server, không
@@ -319,7 +326,11 @@ id_types!(
     /// đó, khác bất kỳ yếu tố nào là xung đột; cả hai bằng chứng ủy
     /// quyền vòng đời và xác thực lại §4.4 gắn đúng định danh này +
     /// fingerprint cấu hình đề xuất. Tầng gọi khử trùng lặp định danh
-    /// vĩnh viễn (A-B-A). Không phải bí mật và tự nó không cấp quyền gì.
+    /// vĩnh viễn (A-B-A) ở sổ
+    /// [`crate::space_operation_ledger::SpaceOperationLedger`] khóa
+    /// `(space_id, operation UUID)`; genesis cấu hình là mục
+    /// sequence 1 của sổ đó. Không phải bí mật và tự nó không cấp
+    /// quyền gì.
     SpaceConfigOperationId,
     /// Một danh tính email của tài khoản (FR-02b, xem
     /// [`crate::email_change`]): định danh bản ghi phía server gắn với
@@ -432,9 +443,12 @@ id_types!(
     /// UUID nhận `AlreadyApplied` không tiêu hao lại/không hiệu
     /// ứng. Hoàn tất tham gia, tự rời và rời hệ thống không dùng
     /// [`SensitiveOperationId`] (UUID của chúng vẫn chiếm khóa khử
-    /// trùng lặp). Bị từ chối không tiêu hao nhưng bằng chứng/grant
-    /// đã trình bị cháy. Không phải bí mật và tự nó không cấp quyền
-    /// gì.
+    /// trùng lặp). Riêng rời hệ thống ghi ở sổ
+    /// [`crate::space_operation_ledger::SpaceOperationLedger`] khóa
+    /// `(space_id, operation UUID)`, các kind còn lại ở sổ tài
+    /// khoản phía chủ thể. Bị từ chối không tiêu hao nhưng bằng
+    /// chứng/grant đã trình bị cháy. Không phải bí mật và tự nó
+    /// không cấp quyền gì.
     MembershipOperationId,
     /// Bí danh watermark mờ của một lần thành viên tham gia space
     /// (FR-05/FR-10, xem [`crate::membership`]): định danh bản ghi
@@ -621,7 +635,9 @@ id_types!(
     /// tác cuối với cùng định danh + fingerprint mọi trục nhận lại
     /// kết cục đã ghi (`AlreadyApplied`), khác fingerprint là xung
     /// đột; tầng gọi khử trùng lặp định danh vĩnh viễn (A-B-A)
-    /// theo khóa `(space_id, operation UUID)`. Thao tác này
+    /// theo khóa `(space_id, operation UUID)` ở sổ
+    /// [`crate::space_operation_ledger::SpaceOperationLedger`];
+    /// genesis đích cloud là mục sequence 2 của sổ đó. Thao tác này
     /// **không** dùng [`SensitiveOperationId`] và không tiêu hao
     /// định danh nhạy cảm §4.4 nào (xác thực lại cục bộ của lần
     /// chuyển đóng fail-closed chờ Smith, không trình bày như
@@ -646,8 +662,10 @@ id_types!(
     /// [`SpaceConfigOperationId`],
     /// [`SpaceCloudMigrationOperationId`]) cho thao tác khác. Append/
     /// đóng sổ không dùng định danh này: binding của chúng là chính
-    /// định danh thao tác nguồn. Không phải bí mật và tự nó không cấp
-    /// quyền gì.
+    /// định danh thao tác nguồn. Purge ghi ở sổ
+    /// [`crate::space_operation_ledger::SpaceOperationLedger`] khóa
+    /// `(space_id, operation UUID)`. Không phải bí mật và tự nó
+    /// không cấp quyền gì.
     SpaceAuditOperationId,
     /// Khóa idempotency của một lần tạo space FR-04 (xem
     /// [`crate::space_creation`]): tầng gọi khử trùng lặp vĩnh viễn
