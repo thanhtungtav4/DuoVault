@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013,
-0014 and 0015.
+0014, 0015 and 0016.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -38,8 +38,10 @@ inventories, hashes, markers and fixtures and alters nothing;
 slice 0014 (notification delivery) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing;
 slice 0015 (account closure) likewise carries its own
+inventories, hashes, markers and fixtures and alters nothing;
+slice 0016 (account vault backup) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing
--- every other ALTER is rejected in all fifteen files.
+-- every other ALTER is rejected in all sixteen files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -123,6 +125,7 @@ MIGRATION_0012 = MIGRATIONS_DIR / "0012_account_email_change.sql"
 MIGRATION_0013 = MIGRATIONS_DIR / "0013_space_cloud_storage.sql"
 MIGRATION_0014 = MIGRATIONS_DIR / "0014_notification_delivery.sql"
 MIGRATION_0015 = MIGRATIONS_DIR / "0015_account_closure.sql"
+MIGRATION_0016 = MIGRATIONS_DIR / "0016_account_vault_backup.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -11682,6 +11685,1128 @@ def mutation_fixtures_0015(sql: str) -> list[tuple[str, str, bool]]:
 
 
 
+EXPECTED_COLUMNS_0016 = {'account_vault_backup_pruned_marks': [('account_id', 'uuid', True),
+                                       ('snapshot_id', 'uuid', True),
+                                       ('sequence', 'bigint', True),
+                                       ('marked_at',
+                                        'timestamptz',
+                                        True),
+                                       ('operation_id', 'uuid', True)],
+ 'account_vault_backup_snapshots': [('account_id', 'uuid', True),
+                                    ('snapshot_id', 'uuid', True),
+                                    ('sequence', 'bigint', True),
+                                    ('started_at', 'timestamptz', True),
+                                    ('device_id', 'uuid', False),
+                                    ('completed_at',
+                                     'timestamptz',
+                                     False),
+                                    ('ciphertext_bytes',
+                                     'bigint',
+                                     False),
+                                    ('format_version', 'bigint', False),
+                                    ('failed_at', 'timestamptz', False),
+                                    ('failure_cause', 'text', False),
+                                    ('marked_at',
+                                     'timestamptz',
+                                     False)],
+ 'account_vault_backups': [('account_id', 'uuid', True),
+                           ('generation', 'bigint', True),
+                           ('created_at', 'timestamptz', True),
+                           ('last_event_at', 'timestamptz', True),
+                           ('state_kind', 'text', True),
+                           ('state_since', 'timestamptz', False),
+                           ('settings_mode', 'text', False),
+                           ('settings_network', 'text', False),
+                           ('destination_id', 'uuid', False),
+                           ('destination_kind', 'text', False),
+                           ('next_sequence', 'bigint', True),
+                           ('pruned_through_sequence', 'bigint', True),
+                           ('pin_snapshot_id', 'uuid', False),
+                           ('pin_sequence', 'bigint', False),
+                           ('pin_device_id', 'uuid', False),
+                           ('pin_operation_id', 'uuid', False),
+                           ('pin_started_at', 'timestamptz', False),
+                           ('last_operation_id', 'uuid', True),
+                           ('last_operation_kind', 'text', True),
+                           ('last_operation_outcome', 'text', True),
+                           ('last_operation_device_id', 'uuid', False),
+                           ('last_operation_method', 'text', False),
+                           ('last_operation_snapshot_id',
+                            'uuid',
+                            False),
+                           ('last_operation_sequence', 'bigint', False),
+                           ('last_operation_network', 'text', False),
+                           ('last_operation_ciphertext_bytes',
+                            'bigint',
+                            False),
+                           ('last_operation_format_version',
+                            'bigint',
+                            False),
+                           ('last_operation_failure_cause',
+                            'text',
+                            False),
+                           ('last_operation_cleanup_kind',
+                            'text',
+                            False),
+                           ('last_operation_key_kind', 'text', False),
+                           ('last_operation_app_max_format_version',
+                            'bigint',
+                            False)]}
+EXPECTED_CONSTRAINTS_0016 = {'account_vault_backup_pruned_marks': ['pk_account_vault_backup_pruned_marks',
+                                       'fk_account_vault_backup_pruned_marks_head',
+                                       'ck_account_vault_backup_pruned_marks_ids_not_nil',
+                                       'ck_account_vault_backup_pruned_marks_bounds',
+                                       'ck_account_vault_backup_pruned_marks_whole_seconds'],
+ 'account_vault_backup_snapshots': ['pk_account_vault_backup_snapshots',
+                                    'fk_account_vault_backup_snapshots_head',
+                                    'ck_account_vault_backup_snapshots_ids_not_nil',
+                                    'ck_account_vault_backup_snapshots_bounds',
+                                    'ck_account_vault_backup_snapshots_closed_sets',
+                                    'ck_account_vault_backup_snapshots_whole_seconds',
+                                    'ck_account_vault_backup_snapshots_state_matrix'],
+ 'account_vault_backups': ['pk_account_vault_backups',
+                           'fk_account_vault_backups_account',
+                           'ck_account_vault_backups_ids_not_nil',
+                           'ck_account_vault_backups_generation',
+                           'ck_account_vault_backups_sequence_bounds',
+                           'ck_account_vault_backups_closed_sets',
+                           'ck_account_vault_backups_whole_seconds',
+                           'ck_account_vault_backups_state_matrix',
+                           'ck_account_vault_backups_pin_matrix',
+                           'ck_account_vault_backups_operation_matrix']}
+EXPECTED_HASHES_0016 = {'constraint:account_vault_backup_pruned_marks.ck_account_vault_backup_pruned_marks_bounds': '757a75f38cfd1842',
+ 'constraint:account_vault_backup_pruned_marks.ck_account_vault_backup_pruned_marks_ids_not_nil': 'f781afc4027ad06b',
+ 'constraint:account_vault_backup_pruned_marks.ck_account_vault_backup_pruned_marks_whole_seconds': '58992bd0c427e1e6',
+ 'constraint:account_vault_backup_pruned_marks.fk_account_vault_backup_pruned_marks_head': 'b75f28cfba9eec8e',
+ 'constraint:account_vault_backup_pruned_marks.pk_account_vault_backup_pruned_marks': '652f72c4badbdb35',
+ 'constraint:account_vault_backup_snapshots.ck_account_vault_backup_snapshots_bounds': '9ed059f2c60cf8b5',
+ 'constraint:account_vault_backup_snapshots.ck_account_vault_backup_snapshots_closed_sets': '3f95c12d4677f7ab',
+ 'constraint:account_vault_backup_snapshots.ck_account_vault_backup_snapshots_ids_not_nil': '310845e82b652c92',
+ 'constraint:account_vault_backup_snapshots.ck_account_vault_backup_snapshots_state_matrix': 'fde4fa5e0f1b1fe5',
+ 'constraint:account_vault_backup_snapshots.ck_account_vault_backup_snapshots_whole_seconds': 'bc35873bdf37856d',
+ 'constraint:account_vault_backup_snapshots.fk_account_vault_backup_snapshots_head': '89ac081e5f46e047',
+ 'constraint:account_vault_backup_snapshots.pk_account_vault_backup_snapshots': 'e3b7eff6013e275b',
+ 'constraint:account_vault_backups.ck_account_vault_backups_closed_sets': '4b601064f5c7c3c8',
+ 'constraint:account_vault_backups.ck_account_vault_backups_generation': '254c33f148d2b11c',
+ 'constraint:account_vault_backups.ck_account_vault_backups_ids_not_nil': 'a7a8f11a199ff5b6',
+ 'constraint:account_vault_backups.ck_account_vault_backups_operation_matrix': '2919dcd6b033a7ab',
+ 'constraint:account_vault_backups.ck_account_vault_backups_pin_matrix': '236df44d4bba16fc',
+ 'constraint:account_vault_backups.ck_account_vault_backups_sequence_bounds': 'ab027a6f0ed7c271',
+ 'constraint:account_vault_backups.ck_account_vault_backups_state_matrix': '0f659018d744a8d1',
+ 'constraint:account_vault_backups.ck_account_vault_backups_whole_seconds': '8298592238851202',
+ 'constraint:account_vault_backups.fk_account_vault_backups_account': '73756ed8a3c8c581',
+ 'constraint:account_vault_backups.pk_account_vault_backups': '632fc600db2137f7',
+ 'function-body:guard_account_vault_backup_pruned_marks': '552e470334ee858b',
+ 'function-body:guard_account_vault_backup_snapshots': '61735fedb402e500',
+ 'function-body:guard_account_vault_backups': '4140c48ce3e9b1e3',
+ 'function-body:validate_account_vault_backup': '14f497eb56a6b847',
+ 'function:guard_account_vault_backup_pruned_marks': '68a8032bfdfb0933',
+ 'function:guard_account_vault_backup_snapshots': '08d414c7b9fef08f',
+ 'function:guard_account_vault_backups': 'fb61eb2f43588b10',
+ 'function:validate_account_vault_backup': '60032a1aca7d97d9',
+ 'index:uq_account_vault_backup_snapshots_snapshot': 'd6e98493f371ea1c',
+ 'migration:normalized': 'd279ded1263aadd4',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:account_vault_backup_pruned_marks': '84531ed6fef6113c',
+ 'table:account_vault_backup_snapshots': '5d2aca682b9d9cde',
+ 'table:account_vault_backups': '1900ef0e0d224e98',
+ 'trigger:trg_account_vault_backup_pruned_marks_guard': 'ccb59abcf61851b7',
+ 'trigger:trg_account_vault_backup_pruned_marks_valid': '4dbbd0b1ddd0e61b',
+ 'trigger:trg_account_vault_backup_snapshots_guard': '52f8682f131ce6fb',
+ 'trigger:trg_account_vault_backup_snapshots_valid': '4e01404a1be7fe78',
+ 'trigger:trg_account_vault_backups_guard': 'a05c5a77ae080d88',
+ 'trigger:trg_account_vault_backups_valid': '8a29736d4cecf68e'}
+EXPECTED_INDEXES_0016 = {'uq_account_vault_backup_snapshots_snapshot'}
+EXPECTED_FUNCTIONS_0016 = ['guard_account_vault_backups',
+ 'guard_account_vault_backup_snapshots',
+ 'guard_account_vault_backup_pruned_marks',
+ 'validate_account_vault_backup']
+EXPECTED_TRIGGERS_0016 = {'trg_account_vault_backup_pruned_marks_guard': (False,
+                                                 'BEFORE INSERT OR '
+                                                 'UPDATE OR DELETE',
+                                                 'account_vault_backup_pruned_marks',
+                                                 False,
+                                                 'guard_account_vault_backup_pruned_marks'),
+ 'trg_account_vault_backup_pruned_marks_valid': (True,
+                                                 'AFTER INSERT',
+                                                 'account_vault_backup_pruned_marks',
+                                                 True,
+                                                 'validate_account_vault_backup'),
+ 'trg_account_vault_backup_snapshots_guard': (False,
+                                              'BEFORE INSERT OR UPDATE '
+                                              'OR DELETE',
+                                              'account_vault_backup_snapshots',
+                                              False,
+                                              'guard_account_vault_backup_snapshots'),
+ 'trg_account_vault_backup_snapshots_valid': (True,
+                                              'AFTER INSERT OR UPDATE '
+                                              'OR DELETE',
+                                              'account_vault_backup_snapshots',
+                                              True,
+                                              'validate_account_vault_backup'),
+ 'trg_account_vault_backups_guard': (False,
+                                     'BEFORE INSERT OR UPDATE OR '
+                                     'DELETE',
+                                     'account_vault_backups',
+                                     False,
+                                     'guard_account_vault_backups'),
+ 'trg_account_vault_backups_valid': (True,
+                                     'AFTER INSERT OR UPDATE',
+                                     'account_vault_backups',
+                                     True,
+                                     'validate_account_vault_backup')}
+EXPECTED_KINDS_0016 = ['begin',
+ 'table',
+ 'table',
+ 'table',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'trigger',
+ 'trigger',
+ 'commit']
+EXPECTED_TABLES_0016 = set(EXPECTED_COLUMNS_0016)
+EXPECTED_RETURN_COUNTS_0016 = {'guard_account_vault_backup_pruned_marks': 1,
+ 'guard_account_vault_backup_snapshots': 2,
+ 'guard_account_vault_backups': 1,
+ 'validate_account_vault_backup': 1}
+
+# Slice 0016 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and evidence axes the vault backup
+# rows must never carry. The base list already covers secret,
+# plaintext, token, email, filename and password as standalone
+# words; the closed method and key-kind literals carrying one
+# of those words are stripped with the string literals, and
+# the prefixed and suffixed variants, plus the address,
+# provider, content, credential, session, key-material and
+# contact axes, are asserted separately as identifier
+# fragments in validate_0016. The destination, device and
+# snapshot axes are opaque identifiers, the ciphertext axis a
+# byte size only, and no policy axis exists at all, so the
+# bare fragments "key" and "ciphertext" are deliberately not
+# scanned: last_operation_key_kind and ciphertext_bytes are
+# legitimate axes, and only the compound key-material forms
+# (key_material, master_key, wrapped_key, private_key,
+# api_key) are forbidden.
+FORBIDDEN_WORDS_0016 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "path", "wipe", "evidence", "otp",
+    "manifest",
+]
+MARKERS_0016 = [('VB-B1 genesis not configured',
+  "NEW.state_kind <> 'not_configured'",
+  1),
+ ('VB-B1 genesis generation 1', 'NEW.generation <> 1', 1),
+ ('VB-B1 genesis accounts share lock',
+  'FROM app.accounts WHERE account_id = NEW.account_id FOR SHARE',
+  1),
+ ('VB-B1 genesis created equals account created',
+  'NEW.created_at <> account_created_at',
+  1),
+ ('VB-B1/B5 create kind genesis and ledger exception',
+  "NEW.last_operation_kind <> 'create'",
+  2),
+ ('VB-B2 CAS exactly +1', 'NEW.generation <> OLD.generation + 1', 1),
+ ('VB-B2 operation identifier fresh',
+  'NEW.last_operation_id IS NOT DISTINCT FROM OLD.last_operation_id',
+  1),
+ ('VB-B2 destination immutable after first snapshot',
+  'OLD.next_sequence > 1 AND (NEW.destination_id IS DISTINCT FROM '
+  'OLD.destination_id',
+  1),
+ ('VB-B2 configure no-change exact',
+  "NEW.last_operation_outcome = 'no_change'",
+  1),
+ ('VB-B2 disable from enabled only', "OLD.state_kind <> 'enabled'", 4),
+ ('VB-B2 start no writing row', 'pre_state_ok := writing_total = 0', 1),
+ ('VB-B2 start tracked ceiling escape',
+  'present_total < 6 OR (complete_total = present_total AND '
+  'complete_total >= 3)',
+  1),
+ ('VB-B2 start network allowed',
+  "OLD.settings_network = 'wifi_only' AND NEW.last_operation_network = "
+  "'wifi'",
+  1),
+ ('VB-B2 start next sequence advances',
+  'NEW.next_sequence <> OLD.next_sequence + 1',
+  1),
+ ('VB-B2 complete format not downgraded',
+  'NEW.last_operation_format_version >= highest_format',
+  1),
+ ('VB-B2 confirm oldest prune-pending',
+  'oldest_prune_pending_sequence = NEW.last_operation_sequence',
+  1),
+ ('VB-B2 watermark exact prefix',
+  'NEW.pruned_through_sequence IS DISTINCT FROM expected_watermark',
+  1),
+ ('VB-B2 begin restore no pin held',
+  'OLD.pin_snapshot_id IS NOT NULL',
+  1),
+ ('VB-B2 begin restore format ceiling',
+  'target_format <= NEW.last_operation_app_max_format_version',
+  1),
+ ('VB-B2 restore finish pin ceiling',
+  'EXTRACT(EPOCH FROM OLD.pin_started_at) >= 2592000',
+  1),
+ ('VB-B2 observe time pin elapsed',
+  'EXTRACT(EPOCH FROM OLD.pin_started_at) < 1',
+  1),
+ ('VB-B2 child share lock order',
+  'ORDER BY sequence FOR SHARE; PERFORM 1 FROM '
+  'app.account_vault_backup_pruned_marks WHERE account_id = '
+  'OLD.account_id ORDER BY sequence FOR SHARE;',
+  1),
+ ('VB-B2 previous trace failure generic',
+  'IF NOT trace_ok THEN PERFORM app.guard_fail(); END IF;',
+  1),
+ ('VB-B2 previous create trace empty',
+  'trace_ok := present_total = 0 AND mark_total = 0',
+  1),
+ ('VB-B2 previous disable trace no writing',
+  'trace_ok := writing_total = 0',
+  1),
+ ('VB-B2 previous start trace writing',
+  'trace_target_device = OLD.last_operation_device_id',
+  1),
+ ('VB-B2 previous complete trace retention',
+  'trace_mark_total = 0 OR complete_total BETWEEN 2 AND 5',
+  1),
+ ('VB-B2 previous confirm trace mark',
+  "OLD.last_operation_cleanup_kind = 'pruned_snapshot_deletion' AND "
+  'EXISTS ( SELECT 1 FROM app.account_vault_backup_pruned_marks',
+  1),
+ ('VB-B3 snapshot insert at start only',
+  "head_kind IS DISTINCT FROM 'start'",
+  1),
+ ('VB-B3 snapshot prune update pin skipped',
+  'OLD.sequence IS DISTINCT FROM head_pin_sequence',
+  1),
+ ('VB-B3 snapshot delete at confirm only',
+  "head_kind IS DISTINCT FROM 'confirm_cleanup'",
+  1),
+ ('VB-B3 mark insert at complete only',
+  "head_kind IS DISTINCT FROM 'complete'",
+  1),
+ ('VB-B3 mark insert-only', "IF TG_OP <> 'INSERT' THEN", 1),
+ ('VB-B3 DELETE banned guards and validator branch',
+  "TG_OP = 'DELETE'",
+  3),
+ ('VB-B5 validator ledger snapshot entry',
+  'FROM app.account_operation_ledger_entries WHERE account_id = '
+  'NEW.account_id AND operation_id = NEW.last_operation_id',
+  1),
+ ('VB-B5 validator ledger create excepted',
+  "NEW.last_operation_kind <> 'create'",
+  2),
+ ('VB-B5 validator retention complete at least two',
+  'complete_total < 2',
+  1),
+ ('VB-B5 validator complete ceiling five', 'complete_total > 5', 1),
+ ('VB-B5 validator tracked ceiling six', 'present_total > 6', 1),
+ ('VB-B5 validator floor missing sequences', '2 * missing_total', 1),
+ ('VB-B5 validator floor generation', 'h.generation < floor_total', 1),
+ ('VB-B5 validator skipped complete at most one',
+  'skipped_total > 1',
+  1),
+ ('VB-B5 validator mark operation last complete',
+  'm.operation_id = h.last_operation_id AND h.last_operation_kind <> '
+  "'complete'",
+  1),
+ ('VB-B2 head primary key', 'PRIMARY KEY (account_id)', 1),
+ ('VB-B3 snapshot primary key',
+  'PRIMARY KEY (account_id, sequence)',
+  2),
+ ('VB-B3 snapshot identifier unique index',
+  'ON app.account_vault_backup_snapshots (account_id, snapshot_id)',
+  1),
+ ('VB-B2 matrices demand true', 'CHECK ((', 4),
+ ('VB-B2 matrices and guard shapes demand true total', 'IS TRUE', 23)]
+BOUND_MARKERS_0016 = [
+    ('pin ceiling 2592000 seconds', '2592000', 1),
+    ('generation ceiling 1000000000',
+     'generation BETWEEN 1 AND 1000000000', 1),
+    ('next sequence ceiling 1000000001', '1000000001', 1),
+    ('format version ceiling 4294967295', '4294967295', 3),
+    ('clock future bound 60s',
+     "clock_timestamp\\(\\) \\+ interval '60 seconds'", 6),
+    ('clock backdating bound 300s',
+     "clock_timestamp\\(\\) - interval '300 seconds'", 6),
+    ('nil uuid literal',
+     '00000000-0000-0000-0000-000000000000', 14),
+    ('whole second floors', 'FLOOR\\(EXTRACT\\(EPOCH FROM', 9),
+]
+
+
+def validate_0016(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0016."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0016 no ALTER in slice 0016 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0016 ")
+    check("after slice 0001" in lower,
+          "0016 header states the slice dependency")
+    _check_guard_markers(
+        check, sql, "0016",
+        ("VB-B1", "VB-B2", "VB-B3", "VB-B4", "VB-B5",
+         "VB-B6"))
+
+    check(kinds == EXPECTED_KINDS_0016,
+          f"0016 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0016, "0016 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0016, EXPECTED_COLUMNS_0016,
+        EXPECTED_CONSTRAINTS_0016, "0016 ",
+        f"0016 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "base_generation",
+                   "resulting_generation", "resulting_state",
+                   "resulting_settings", "resulting_next_sequence",
+                   "recorded_at", "policy",
+                   "snapshot_state_kind"):
+        check(absent not in scan,
+              f"0016 has no {absent} column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0016,
+          "0016 one unique index exact "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0016,
+        "0016 ", "0016 no SET other than search_path pins")
+    _check_guard_errors(check, flat, code, "0016", 38)
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0016,
+                    "0016 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 3,
+          "0016 deferred: the three bundle-validator constraint "
+          "triggers only")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0016,
+        EXPECTED_RETURN_COUNTS_0016, len(EXPECTED_TRIGGERS_0016),
+        "0016 ", "0016 EXECUTE only as trigger EXECUTE FUNCTION",
+        early_return_function=
+            "guard_account_vault_backup_snapshots",
+        early_return_marker="return old;",
+        early_label_suffix=" beyond the frozen delete return")
+
+    _check_markers(check, flat, MARKERS_0016, BOUND_MARKERS_0016,
+                   "0016 ")
+    head_body = strip_sql(function_bodies.get(
+        "guard_account_vault_backups", ""), strip_strings=False)
+    snapshot_body = strip_sql(function_bodies.get(
+        "guard_account_vault_backup_snapshots", ""),
+        strip_strings=False)
+    mark_body = strip_sql(function_bodies.get(
+        "guard_account_vault_backup_pruned_marks", ""),
+        strip_strings=False)
+    validator_body = strip_sql(function_bodies.get(
+        "validate_account_vault_backup", ""),
+        strip_strings=False)
+    check(head_body.count("FROM app.accounts") == 1
+          and head_body.count(
+              "FROM app.account_vault_backup_snapshots") == 13
+          and head_body.count(
+              "FROM app.account_vault_backup_pruned_marks") == 7
+          and "operation_ledger" not in head_body
+          and snapshot_body.count(
+              "FROM app.account_vault_backups") == 2
+          and mark_body.count(
+              "FROM app.account_vault_backups") == 1
+          and mark_body.count(
+              "FROM app.account_vault_backup_snapshots") == 1
+          and "app.account_vault_backups" in validator_body
+          and "app.account_vault_backup_snapshots"
+              in validator_body
+          and "app.account_vault_backup_pruned_marks"
+              in validator_body
+          and "app.account_operation_ledger_entries"
+              in validator_body,
+          "0016 VB-B2/B3 head guard reads accounts at genesis, "
+          "the previous operation trace and the target "
+          "pre-state snapshots then marks under share lock, "
+          "child guards the head under share lock, validator "
+          "all three tables plus the ledger")
+
+    _check_references_and_instants(check, scan, "0016 ",
+                                   expected_references=3)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0016, "0016 ")
+    for fragment in ("secret", "plaintext", "token", "email",
+                     "filename", "push", "public",
+                     "attestation", "assertion", "digest",
+                     "password", "pii", "wipe", "evidence",
+                     "grant", "otp", "manifest",
+                     "address", "provider", "content",
+                     "payload", "credential", "session",
+                     "cookie", "seed", "mnemonic", "auth",
+                     "bearer", "jwt", "salt", "nonce",
+                     "endpoint", "url", "phone", "location",
+                     "private", "label", "material", "blob",
+                     "key_material", "master_key",
+                     "wrapped_key", "private_key", "api_key"):
+        check(re.search(rf"\b\w*{fragment}\w*\b", scan) is None,
+              f"0016 absent in code: identifier carrying "
+              f"{fragment!r}")
+    name_tokens = [
+        token for token in re.findall(r"[a-z][a-z0-9_]*", scan)
+        if "name" in token]
+    check(all(token == "tg_table_name" for token in name_tokens)
+          and len(name_tokens) == 1,
+          "0016 name only inside the tg_table_name snapshot "
+          f"discriminator (found {sorted(set(name_tokens))})")
+    path_tokens = [
+        token for token in re.findall(r"[a-z][a-z0-9_]*", scan)
+        if "path" in token]
+    check(all(token == "search_path" for token in path_tokens),
+          "0016 path only inside search_path pins "
+          f"(found {sorted(set(path_tokens))})")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0016, EXPECTED_INDEXES_0016,
+        EXPECTED_TRIGGERS_0016, EXPECTED_TABLES_0016,
+        EXPECTED_FUNCTIONS_0016,
+        "0016 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0016 identifiers fit the 63-byte PostgreSQL limit",
+        "0016 ")
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0016, "0016 ",
+                   "0016 dollar-quote markers pair with "
+                   "function bodies")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0016(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0016."""
+    once = _fixture_once(sql, "0016 ")
+    nth = _fixture_nth(sql, "0016 ")
+
+    def add_column(column: str) -> str:
+        return once(
+            "    account_id uuid NOT NULL,\n"
+            "    generation bigint NOT NULL,",
+            "    account_id uuid NOT NULL,\n"
+            f"    {column} text,\n"
+            "    generation bigint NOT NULL,")
+
+    def nested_comment_wrap(start_anchor: str,
+                            end_anchor: str) -> str:
+        """Wrap one object in ``/* /* */ <object> -- */``:
+        PostgreSQL nests block comments, so the first */ only
+        closes the inner comment, the object stays inside the
+        outer comment (the -- ends nothing there) and the
+        trailing */ closes it -- the object never exists."""
+        assert start_anchor in sql, (
+            f"0016 fixture anchor missing: {start_anchor[:60]}")
+        start = sql.index(start_anchor)
+        end = sql.index(end_anchor, start) + len(end_anchor)
+        return (sql[:start] + "/* /* */\n" + sql[start:end]
+                + "\n-- */" + sql[end:])
+
+    fixtures = [
+        # Genesis: every axis wrong.
+        ("0016 genesis enabled allowed rejected",
+         once("IF NEW.state_kind <> 'not_configured'",
+              "IF NEW.state_kind <> 'enabled'"), True),
+        ("0016 genesis generation 2 allowed rejected",
+         once("OR NEW.generation <> 1",
+              "OR NEW.generation <> 2"), True),
+        ("0016 genesis next sequence 2 allowed rejected",
+         once("OR NEW.next_sequence <> 1",
+              "OR NEW.next_sequence <> 2"), True),
+        ("0016 genesis configure kind allowed rejected",
+         once("OR NEW.last_operation_kind <> 'create'",
+              "OR NEW.last_operation_kind <> 'configure'"), True),
+        ("0016 genesis created apart from event allowed "
+         "rejected",
+         once("OR NEW.created_at <> NEW.last_event_at",
+              "OR NEW.created_at > NEW.last_event_at"), True),
+        ("0016 genesis created apart from account allowed "
+         "rejected",
+         once("OR NEW.created_at <> account_created_at",
+              "OR NEW.created_at > account_created_at"), True),
+        ("0016 genesis account read without share lock "
+         "rejected",
+         once("        FROM app.accounts\n"
+              "        WHERE account_id = NEW.account_id\n"
+              "        FOR SHARE;",
+              "        FROM app.accounts\n"
+              "        WHERE account_id = NEW.account_id;"),
+         True),
+        ("0016 genesis future window widened rejected",
+         nth("interval '60 seconds'", "interval '61 seconds'",
+             1), True),
+        ("0016 genesis backdating window widened rejected",
+         nth("interval '300 seconds'", "interval '301 seconds'",
+             1), True),
+        # Head matrices and bounds.
+        ("0016 generation ceiling widened rejected",
+         once("generation BETWEEN 1 AND 1000000000",
+              "generation BETWEEN 1 AND 1000000001"), True),
+        ("0016 watermark at next sequence allowed rejected",
+         once("AND pruned_through_sequence < next_sequence",
+              "AND pruned_through_sequence <= next_sequence"),
+         True),
+        ("0016 unknown destination kind allowed rejected",
+         once("'icloud_device_only'\n            ))",
+              "'icloud_device_only', 'unknown'\n            ))"),
+         True),
+        ("0016 unknown network observation allowed rejected",
+         once("OR last_operation_network IN ('wifi', 'cellular')",
+              "OR last_operation_network IN "
+              "('wifi', 'cellular', 'unknown')"), True),
+        ("0016 unknown failure cause allowed rejected",
+         once("'cancelled_by_disable', 'aborted_by_owner'",
+              "'cancelled_by_disable', 'aborted_by_owner', "
+              "'unknown'"), True),
+        ("0016 no-change outcome beyond configure rejected",
+         once("(last_operation_outcome = 'applied'\n"
+              "            OR last_operation_kind = 'configure')",
+              "(last_operation_outcome = 'applied'\n"
+              "            OR last_operation_kind IN "
+              "('configure', 'disable'))"), True),
+        ("0016 pin operation relation inverted rejected",
+         once("AND pin_operation_id <> last_operation_id",
+              "AND pin_operation_id = last_operation_id"), True),
+        ("0016 observe time device axis allowed rejected",
+         once("AND num_nonnulls(\n"
+              "                    last_operation_snapshot_id,\n"
+              "                    last_operation_sequence\n"
+              "                ) = 2",
+              "AND num_nonnulls(\n"
+              "                    last_operation_device_id,\n"
+              "                    last_operation_snapshot_id,\n"
+              "                    last_operation_sequence\n"
+              "                ) = 3"), True),
+        ("0016 snapshot writing with completion allowed "
+         "rejected",
+         once("        (device_id IS NOT NULL\n"
+              "            AND num_nonnulls(\n"
+              "                completed_at, ciphertext_bytes, "
+              "format_version,\n"
+              "                failed_at, failure_cause, "
+              "marked_at\n"
+              "            ) = 0)",
+              "        (device_id IS NOT NULL\n"
+              "            AND num_nonnulls(\n"
+              "                ciphertext_bytes, format_version,\n"
+              "                failed_at, failure_cause, "
+              "marked_at\n"
+              "            ) = 0)"), True),
+        ("0016 mark sequence zero allowed rejected",
+         once("        CHECK (sequence >= 1)",
+              "        CHECK (sequence >= 0)"), True),
+        ("0016 snapshot identifier duplicate allowed rejected",
+         once("CREATE UNIQUE INDEX "
+              "uq_account_vault_backup_snapshots_snapshot",
+              "CREATE INDEX "
+              "uq_account_vault_backup_snapshots_snapshot"),
+         True),
+        # CAS and the eleven transitions.
+        ("0016 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0016 operation identifier reuse allowed rejected",
+         once("OR NEW.last_operation_id\n"
+              "                IS NOT DISTINCT FROM "
+              "OLD.last_operation_id",
+              "OR NEW.last_operation_id\n"
+              "                IS DISTINCT FROM "
+              "OLD.last_operation_id"), True),
+        ("0016 event instant backwards allowed rejected",
+         once("OR NEW.last_event_at < OLD.last_event_at",
+              "OR NEW.last_event_at > OLD.last_event_at"), True),
+        ("0016 destination change after snapshot allowed "
+         "rejected",
+         once("OR (OLD.next_sequence > 1",
+              "OR (OLD.next_sequence > 2"), True),
+        ("0016 configure no-change outcome inverted rejected",
+         once("= 'no_change'))", "= 'applied'))"), True),
+        ("0016 configure state instant moved in enabled "
+         "rejected",
+         once("OR (OLD.state_kind = 'enabled'\n"
+              "                    AND NEW.state_since\n"
+              "                        IS DISTINCT FROM "
+              "OLD.state_since)",
+              "OR (OLD.state_kind = 'enabled'\n"
+              "                    AND NEW.state_since\n"
+              "                        IS DISTINCT FROM "
+              "NEW.last_event_at)"), True),
+        ("0016 disable from disabled allowed rejected",
+         nth("IF OLD.state_kind <> 'enabled'",
+             "IF OLD.state_kind <> 'disabled'", 1), True),
+        ("0016 start with writing row allowed rejected",
+         once("pre_state_ok := writing_total = 0",
+              "pre_state_ok := writing_total >= 0"), True),
+        ("0016 start tracked ceiling widened rejected",
+         once("AND (present_total < 6",
+              "AND (present_total < 7"), True),
+        ("0016 start network policy widened rejected",
+         once("AND NEW.last_operation_network = 'wifi')",
+              "AND NEW.last_operation_network "
+              "IN ('wifi', 'cellular'))"), True),
+        ("0016 start snapshot identifier reuse allowed "
+         "rejected",
+         once("AND NEW.last_operation_snapshot_id\n"
+              "                    IS DISTINCT FROM\n"
+              "                        "
+              "OLD.last_operation_snapshot_id;",
+              "AND NEW.last_operation_snapshot_id\n"
+              "                    IS NOT DISTINCT FROM\n"
+              "                        "
+              "OLD.last_operation_snapshot_id;"), True),
+        ("0016 start next sequence step widened rejected",
+         once("OR NEW.next_sequence <> OLD.next_sequence + 1",
+              "OR NEW.next_sequence <> OLD.next_sequence + 2"),
+         True),
+        ("0016 complete format downgrade allowed rejected",
+         once("OR NEW.last_operation_format_version\n"
+              "                                >= highest_format",
+              "OR NEW.last_operation_format_version\n"
+              "                                >= 0"), True),
+        ("0016 complete writing device mismatch allowed "
+         "rejected",
+         once("OR (target_device\n"
+              "                            = "
+              "NEW.last_operation_device_id",
+              "OR (target_device\n"
+              "                            IS DISTINCT FROM "
+              "NEW.last_operation_device_id"), True),
+        ("0016 phantom complete target complete allowed "
+         "rejected",
+         once("AND target_completed IS NULL\n"
+              "                AND target_failed IS NULL\n"
+              "                AND target_marked IS NULL\n"
+              "                AND (NEW.last_operation_kind "
+              "<> 'complete'",
+              "AND target_failed IS NULL\n"
+              "                AND target_marked IS NULL\n"
+              "                AND (NEW.last_operation_kind "
+              "<> 'complete'"), True),
+        ("0016 confirm cleanup younger prune-pending allowed "
+         "rejected",
+         once("AND oldest_prune_pending_sequence\n"
+              "                            = "
+              "NEW.last_operation_sequence",
+              "AND oldest_prune_pending_sequence\n"
+              "                            <= "
+              "NEW.last_operation_sequence"), True),
+        ("0016 watermark advance inexact rejected",
+         once("AND NEW.pruned_through_sequence\n"
+              "                        IS DISTINCT FROM "
+              "expected_watermark",
+              "AND NEW.pruned_through_sequence\n"
+              "                        IS DISTINCT FROM "
+              "OLD.pruned_through_sequence"), True),
+        ("0016 watermark moves at incomplete cleanup rejected",
+         once("AND NEW.pruned_through_sequence\n"
+              "                        <> "
+              "OLD.pruned_through_sequence)\n"
+              "                OR (NEW.last_operation_cleanup_kind",
+              "AND NEW.pruned_through_sequence\n"
+              "                        <= "
+              "OLD.pruned_through_sequence)\n"
+              "                OR (NEW.last_operation_cleanup_kind"),
+         True),
+        ("0016 begin restore with pin held allowed rejected",
+         once("OR OLD.pin_snapshot_id IS NOT NULL",
+              "OR OLD.pin_snapshot_id IS NULL"), True),
+        ("0016 begin restore format above ceiling allowed "
+         "rejected",
+         once("AND target_format\n"
+              "                    <= "
+              "NEW.last_operation_app_max_format_version",
+              "AND target_format\n"
+              "                    >= "
+              "NEW.last_operation_app_max_format_version"),
+         True),
+        ("0016 restore finish wrong pin device allowed "
+         "rejected",
+         once("OR OLD.pin_device_id\n"
+              "                    IS DISTINCT FROM "
+              "NEW.last_operation_device_id",
+              "OR OLD.pin_device_id\n"
+              "                    IS NOT DISTINCT FROM "
+              "NEW.last_operation_device_id"), True),
+        ("0016 restore finish expired pin ceiling widened "
+         "rejected",
+         once(">= 2592000", ">= 2592001"), True),
+        ("0016 observe time unexpired pin allowed rejected",
+         once("                    < 1\n"
+              "                OR NEW.state_kind",
+              "                    < 0\n"
+              "                OR NEW.state_kind"), True),
+        ("0016 create as update transition allowed rejected",
+         once("        ELSE\n"
+              "            PERFORM app.guard_fail();\n"
+              "        END IF;\n"
+              "    END IF;\n"
+              "    RETURN NEW;",
+              "        ELSIF NEW.last_operation_kind = 'create' "
+              "THEN\n"
+              "            NULL;\n"
+              "        ELSE\n"
+              "            PERFORM app.guard_fail();\n"
+              "        END IF;\n"
+              "    END IF;\n"
+              "    RETURN NEW;"), True),
+        # Previous operation trace.
+        ("0016 previous trace gate inverted rejected",
+         once("IF NOT trace_ok THEN",
+              "IF trace_ok THEN"), True),
+        ("0016 previous trace lock order marks first rejected",
+         once("        PERFORM 1\n"
+              "        FROM app.account_vault_backup_snapshots\n"
+              "        WHERE account_id = OLD.account_id\n"
+              "        ORDER BY sequence\n"
+              "        FOR SHARE;\n"
+              "        PERFORM 1\n"
+              "        FROM "
+              "app.account_vault_backup_pruned_marks\n"
+              "        WHERE account_id = OLD.account_id\n"
+              "        ORDER BY sequence\n"
+              "        FOR SHARE;",
+              "        PERFORM 1\n"
+              "        FROM "
+              "app.account_vault_backup_pruned_marks\n"
+              "        WHERE account_id = OLD.account_id\n"
+              "        ORDER BY sequence\n"
+              "        FOR SHARE;\n"
+              "        PERFORM 1\n"
+              "        FROM app.account_vault_backup_snapshots\n"
+              "        WHERE account_id = OLD.account_id\n"
+              "        ORDER BY sequence\n"
+              "        FOR SHARE;"), True),
+        ("0016 previous create trace child allowed rejected",
+         once("trace_ok := present_total = 0 AND mark_total = 0;",
+              "trace_ok := present_total >= 0;"), True),
+        ("0016 previous disable trace writing allowed rejected",
+         once("trace_ok := writing_total = 0;",
+              "trace_ok := writing_total >= 0;"), True),
+        ("0016 previous start trace device mismatch rejected",
+         once("AND trace_target_device\n"
+              "                    = OLD.last_operation_device_id",
+              "AND trace_target_device\n"
+              "                    IS DISTINCT FROM "
+              "OLD.last_operation_device_id"), True),
+        ("0016 previous complete trace retention lowered "
+         "rejected",
+         once("OR complete_total BETWEEN 2 AND 5)",
+              "OR complete_total BETWEEN 1 AND 5)"), True),
+        ("0016 previous complete trace bad mark allowed "
+         "rejected",
+         once("AND trace_bad_total = 0",
+              "AND trace_bad_total >= 0"), True),
+        ("0016 previous fail trace cause mismatch rejected",
+         once("AND trace_target_cause\n"
+              "                    = "
+              "OLD.last_operation_failure_cause",
+              "AND trace_target_cause\n"
+              "                    IS DISTINCT FROM "
+              "OLD.last_operation_failure_cause"), True),
+        ("0016 previous confirm trace entry present allowed "
+         "rejected",
+         once("trace_ok := trace_target_id IS NULL",
+              "trace_ok := trace_target_id IS NOT NULL"), True),
+        ("0016 previous restore trace target prune-pending "
+         "allowed rejected",
+         once("AND trace_target_completed IS NOT NULL\n"
+              "                AND trace_target_marked IS NULL",
+              "AND trace_target_completed IS NOT NULL"), True),
+        # Child rows.
+        ("0016 snapshot insert at complete allowed rejected",
+         once("IF head_kind IS DISTINCT FROM 'start'",
+              "IF head_kind IS DISTINCT FROM 'complete'"), True),
+        ("0016 snapshot insert complete row allowed rejected",
+         once("OR NEW.device_id IS NULL\n"
+              "            OR num_nonnulls(\n"
+              "                NEW.completed_at, "
+              "NEW.ciphertext_bytes,",
+              "OR num_nonnulls(\n"
+              "                NEW.ciphertext_bytes,"), True),
+        ("0016 snapshot insert window widened rejected",
+         nth("interval '60 seconds'", "interval '61 seconds'",
+             4), True),
+        ("0016 snapshot update window widened rejected",
+         nth("interval '60 seconds'", "interval '61 seconds'",
+             5), True),
+        ("0016 snapshot axis edit allowed rejected",
+         once("OR NEW.sequence IS DISTINCT FROM OLD.sequence",
+              "OR NEW.sequence = OLD.sequence"), True),
+        ("0016 snapshot complete bytes mismatch allowed "
+         "rejected",
+         once("AND NEW.ciphertext_bytes = head_bytes",
+              "AND NEW.ciphertext_bytes > head_bytes"), True),
+        ("0016 snapshot prune pinned row allowed rejected",
+         once("AND OLD.sequence\n"
+              "                        IS DISTINCT FROM "
+              "head_pin_sequence",
+              "AND OLD.sequence\n"
+              "                        IS NOT DISTINCT FROM "
+              "head_pin_sequence"), True),
+        ("0016 snapshot disable cause wrong rejected",
+         once("AND NEW.failure_cause\n"
+              "                        = 'cancelled_by_disable'",
+              "AND NEW.failure_cause\n"
+              "                        = 'aborted_by_owner'"),
+         True),
+        ("0016 snapshot fail cause mismatch allowed rejected",
+         once("AND NEW.failure_cause = head_cause",
+              "AND NEW.failure_cause IS DISTINCT FROM "
+              "head_cause"), True),
+        ("0016 snapshot delete at complete allowed rejected",
+         once("IF head_kind IS DISTINCT FROM 'confirm_cleanup'",
+              "IF head_kind IS DISTINCT FROM 'complete'"), True),
+        ("0016 snapshot delete wrong phase allowed rejected",
+         once("AND OLD.failed_at IS NOT NULL)",
+              "AND OLD.completed_at IS NOT NULL)"), True),
+        ("0016 mark insert at start allowed rejected",
+         once("IF head_kind IS DISTINCT FROM 'complete'",
+              "IF head_kind IS DISTINCT FROM 'start'"), True),
+        ("0016 mark insert wrong operation allowed rejected",
+         once("OR head_operation_id IS DISTINCT FROM "
+              "NEW.operation_id",
+              "OR head_operation_id IS NOT DISTINCT FROM "
+              "NEW.operation_id"), True),
+        ("0016 mark insert completed sequence allowed rejected",
+         once("OR NEW.sequence >= head_sequence",
+              "OR NEW.sequence > head_sequence"), True),
+        ("0016 mark update allowed rejected",
+         once("IF TG_OP <> 'INSERT' THEN",
+              "IF TG_OP = 'DELETE' THEN"), True),
+        # The deferred validator.
+        ("0016 validator ledger create demanded rejected",
+         once("IF NEW.last_operation_kind <> 'create'",
+              "IF NEW.last_operation_kind = 'create'"), True),
+        ("0016 validator ledger entry dropped rejected",
+         once("AND operation_id = NEW.last_operation_id",
+              "AND operation_id = NEW.account_id"), True),
+        ("0016 validator tracked ceiling widened rejected",
+         once("OR present_total > 6", "OR present_total > 7"),
+         True),
+        ("0016 validator complete ceiling widened rejected",
+         once("OR complete_total > 5", "OR complete_total > 6"),
+         True),
+        ("0016 validator two writing rows allowed rejected",
+         once("OR writing_total > 1", "OR writing_total > 2"),
+         True),
+        ("0016 validator entry at watermark allowed rejected",
+         once("AND (s.sequence <= h.pruned_through_sequence",
+              "AND (s.sequence < h.pruned_through_sequence"),
+         True),
+        ("0016 validator format downgrade allowed rejected",
+         once("AND a.format_version > b.format_version",
+              "AND a.format_version < b.format_version"), True),
+        ("0016 validator pin on prune-pending allowed rejected",
+         once("AND s.completed_at IS NOT NULL\n"
+              "                AND s.marked_at IS NULL\n"
+              "                AND h.pin_started_at "
+              ">= s.completed_at",
+              "AND s.completed_at IS NOT NULL\n"
+              "                AND h.pin_started_at "
+              ">= s.completed_at"), True),
+        ("0016 validator mark without retained row match "
+         "rejected",
+         once("OR s.marked_at <> m.marked_at",
+              "OR s.marked_at = m.marked_at"), True),
+        ("0016 validator prune-pending without mark allowed "
+         "rejected",
+         nth("AND NOT EXISTS (\n"
+             "                    SELECT 1\n"
+             "                    FROM "
+             "app.account_vault_backup_pruned_marks",
+             "AND EXISTS (\n"
+             "                    SELECT 1\n"
+             "                    FROM "
+             "app.account_vault_backup_pruned_marks", 1),
+         True),
+        ("0016 validator complete pruned set inexact rejected",
+         once("AND s.sequence\n"
+              "                                < "
+              "h.last_operation_sequence",
+              "AND s.sequence\n"
+              "                                <= "
+              "h.last_operation_sequence"), True),
+        ("0016 validator retention floor lowered rejected",
+         once("AND complete_total < 2",
+              "AND complete_total < 1"), True),
+        ("0016 validator skipped complete two allowed rejected",
+         once("IF skipped_total > 1 THEN",
+              "IF skipped_total > 2 THEN"), True),
+        ("0016 validator floor missing sequences lowered "
+         "rejected",
+         once("+ 2 * missing_total;", "+ missing_total;"),
+         True),
+        ("0016 validator floor configure no-change dropped "
+         "rejected",
+         once("        floor_total := floor_total + 1;\n"
+              "    END IF;\n"
+              "    floor_total := floor_total + (CASE",
+              "        floor_total := floor_total + 0;\n"
+              "    END IF;\n"
+              "    floor_total := floor_total + (CASE"), True),
+        ("0016 validator floor restore cycle lowered rejected",
+         once("            THEN 3\n"
+              "        WHEN h.pin_snapshot_id IS NOT NULL THEN 1",
+              "            THEN 2\n"
+              "        WHEN h.pin_snapshot_id IS NOT NULL THEN 1"),
+         True),
+        ("0016 validator floor generation lowered rejected",
+         once("IF h.generation < floor_total THEN",
+              "IF h.generation < floor_total - 1 THEN"), True),
+        ("0016 validator made immediate rejected",
+         nth("    DEFERRABLE INITIALLY DEFERRED\n"
+             "    FOR EACH ROW\n"
+             "    EXECUTE FUNCTION "
+             "app.validate_account_vault_backup();",
+             "    FOR EACH ROW\n"
+             "    EXECUTE FUNCTION "
+             "app.validate_account_vault_backup();", 1), True),
+        # DELETE, forbidden columns and lexing.
+        ("0016 head DELETE allowed rejected",
+         nth("    IF TG_OP = 'DELETE' THEN\n"
+             "        PERFORM app.guard_fail();",
+             "    IF TG_OP = 'DELETE' THEN\n"
+             "        RETURN OLD;", 1), True),
+        ("0016 mark DELETE allowed rejected",
+         once("    IF TG_OP <> 'INSERT' THEN\n"
+              "        PERFORM app.guard_fail();\n"
+              "    END IF;",
+              "    IF TG_OP = 'UPDATE' THEN\n"
+              "        PERFORM app.guard_fail();\n"
+              "    END IF;"), True),
+        ("0016 secret column rejected",
+         add_column("vault_secret"), True),
+        ("0016 plaintext column rejected",
+         add_column("plaintext"), True),
+        ("0016 token column rejected",
+         add_column("access_token"), True),
+        ("0016 address column rejected",
+         add_column("email_address"), True),
+        ("0016 digest column rejected",
+         add_column("digest"), True),
+        ("0016 manifest column rejected",
+         add_column("manifest"), True),
+        ("0016 path column rejected",
+         add_column("provider_path"), True),
+        ("0016 provider endpoint column rejected",
+         add_column("provider_endpoint"), True),
+        ("0016 destination url column rejected",
+         add_column("destination_url"), True),
+        ("0016 content payload column rejected",
+         add_column("content_payload"), True),
+        ("0016 session cookie column rejected",
+         add_column("session_cookie"), True),
+        ("0016 mnemonic seed column rejected",
+         add_column("mnemonic_seed"), True),
+        ("0016 key material column rejected",
+         add_column("key_material"), True),
+        ("0016 master key column rejected",
+         add_column("master_key"), True),
+        ("0016 default value rejected",
+         once("    generation bigint NOT NULL,",
+              "    generation bigint NOT NULL DEFAULT 1,"),
+         True),
+        ("0016 ALTER adding a spaces foreign key rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.spaces ADD CONSTRAINT "
+              "fk_spaces_vault_backup FOREIGN KEY "
+              "(space_id) REFERENCES "
+              "app.account_vault_backups (account_id);"
+              "\n\nCOMMIT;"), True),
+        ("0016 security definer rejected",
+         once("    LANGUAGE plpgsql\n"
+              "    SET search_path = ''\n"
+              "AS $$\n"
+              "DECLARE\n"
+              "    account_created_at timestamptz;",
+              "    LANGUAGE plpgsql\n"
+              "    SECURITY DEFINER\n"
+              "    SET search_path = ''\n"
+              "AS $$\n"
+              "DECLARE\n"
+              "    account_created_at timestamptz;"), True),
+        ("0016 dynamic execute rejected",
+         once("    RETURN NEW;\n"
+              "END;\n"
+              "$$;\n"
+              "\n"
+              "CREATE TRIGGER trg_account_vault_backups_guard",
+              "    EXECUTE 'SELECT 1';\n"
+              "    RETURN NEW;\n"
+              "END;\n"
+              "$$;\n"
+              "\n"
+              "CREATE TRIGGER trg_account_vault_backups_guard"),
+         True),
+        ("0016 cascade delete rejected",
+         nth("ON DELETE RESTRICT ON UPDATE NO ACTION",
+             "ON DELETE CASCADE ON UPDATE NO ACTION", 1), True),
+        ("0016 quoted mixed-case identifier rejected",
+         once("    account_id uuid NOT NULL,\n"
+              "    generation bigint NOT NULL,",
+              '    "Account_Id" uuid NOT NULL,\n'
+              "    generation bigint NOT NULL,"), True),
+        ("0016 non-breaking space separator rejected",
+         once("NEW.state_kind <> 'not_configured'",
+              "NEW.state_kind\u00a0<>\u00a0'not_configured'"),
+         True),
+        ("0016 Kelvin sign identifier lookalike rejected",
+         once("    account_id uuid NOT NULL,\n"
+              "    generation bigint NOT NULL,",
+              "    account_id uuid NOT NULL,\n"
+              "    \u212aey text,\n"
+              "    generation bigint NOT NULL,"), True),
+        ("0016 snapshot unique index hidden in nested block "
+         "comment rejected",
+         nested_comment_wrap(
+             "CREATE UNIQUE INDEX "
+             "uq_account_vault_backup_snapshots_snapshot",
+             "(account_id, snapshot_id);"), True),
+        ("0016 guard trigger hidden in nested block comment "
+         "rejected",
+         nested_comment_wrap(
+             "CREATE TRIGGER trg_account_vault_backups_guard",
+             "EXECUTE FUNCTION "
+             "app.guard_account_vault_backups();"), True),
+        ("0016 state matrix constraint hidden in nested "
+         "block comment rejected",
+         nested_comment_wrap(
+             "    CONSTRAINT ck_account_vault_backups_state_matrix"
+             " CHECK ((",
+             "    ) IS TRUE),"), True),
+        ("0016 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email assertion evidence "
+              "manifest 'vault_password'\n"
+              "\nCOMMIT;"), False),
+        ("0016 reformat-only accepted",
+         once("CREATE TABLE app.account_vault_backups (\n"
+              "    account_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"account_vault_backups" (\n'
+              '        "account_id"   uuid   NOT NULL,'),
+         False),
+    ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0016 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0016 ")
+    _assert_fixtures_mutated(sql, fixtures, "0016 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -11713,6 +12838,8 @@ def main() -> int:
          validate_0014, mutation_fixtures_0014),
         ("0015_account_closure", MIGRATION_0015,
          validate_0015, mutation_fixtures_0015),
+        ("0016_account_vault_backup", MIGRATION_0016,
+         validate_0016, mutation_fixtures_0016),
     ]
     total_checks = 0
     total_fixtures = 0
