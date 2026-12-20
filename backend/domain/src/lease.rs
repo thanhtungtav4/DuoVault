@@ -41,8 +41,20 @@
 //!   ([`PresenceEvidence`], [`EntryAuthentication`]) phải là kết quả server
 //!   tự xác minh và **gắn chặt** với chủ thể/phiên/space/thiết bị của nó
 //!   (xem [`CoPresenceEvidence`], [`OwnerApprovalEvidence`],
-//!   [`EntryAuthenticationEvidence`]); domain kiểm tra sự gắn chặt đó và
-//!   cửa sổ `observed_at <= now < valid_until`, nhưng không tự xác minh
+//!   [`EntryAuthenticationEvidence`]); domain kiểm tra sự gắn chặt đó,
+//!   cửa sổ `observed_at <= now < valid_until` và độ dài cửa sổ theo
+//!   trần đóng từ [`crate::cto_policy`] tại điểm tiêu thụ (không
+//!   trường policy): đồng hiện diện
+//!   [`crate::cto_policy::CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS`] 60
+//!   giây, phê duyệt của chủ
+//!   [`crate::cto_policy::OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS`]
+//!   300 giây (F9, bổ sung domain bên cạnh `caller_guard` tầng gọi,
+//!   không nới/xóa guard đó), xác thực vào phiên khi cấp mới
+//!   [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`] 300 giây.
+//!   Thứ tự kiểm của lease: gắn kết lệch trước, độ tươi (stale) trước
+//!   độ dài cửa sổ như `caller_guard`, kể cả ở làm mới/request; dựng
+//!   lại bản ghi kiểm độ dài cùng các bất biến bản ghi (không xét độ
+//!   tươi theo `now`). Domain không tự xác minh
 //!   được phía kia thật sự đang online hay phê duyệt thật sự do chủ hiện tại
 //!   cấp — tầng gọi phải suy các giá trị đó từ bản ghi phía server.
 //!   `now` là giờ server.
@@ -793,6 +805,12 @@ pub enum LeaseDenial {
     /// valid_until` (quan sát trong tương lai hoặc đã hết hiệu lực).
     #[error("presence evidence stale")]
     PresenceEvidenceStale,
+    /// Cửa sổ bằng chứng đồng hiện diện còn tươi nhưng dài hơn trần
+    /// F9 [`crate::cto_policy::CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS`]
+    /// giây (tràn miền tính là quá dài; cửa sổ không dương đã bị báo
+    /// stale trước).
+    #[error("presence evidence window too long")]
+    PresenceEvidenceWindowTooLong,
     /// Phê duyệt của chủ gắn sai phiên/chủ thể/space/thiết bị, hoặc người
     /// phê duyệt trùng người xem.
     #[error("owner approval bound to another session or subject")]
@@ -804,6 +822,12 @@ pub enum LeaseDenial {
     SpaceDeadlineReached,
     #[error("owner approval expired")]
     OwnerApprovalExpired,
+    /// Cửa sổ phê duyệt của chủ còn tươi nhưng dài hơn trần F9
+    /// [`crate::cto_policy::OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS`]
+    /// giây (tràn miền tính là quá dài; cửa sổ không dương đã bị báo
+    /// hết hạn trước).
+    #[error("owner approval window too long")]
+    OwnerApprovalWindowTooLong,
     /// Hạn tuyệt đối của phiên đã tới tại lần làm mới.
     #[error("session absolute deadline reached")]
     SessionDeadlineReached,
@@ -861,13 +885,16 @@ impl LeaseDenial {
             | Self::PresenceUnknown
             | Self::PresenceModeMismatch
             | Self::PresenceEvidenceMismatch
-            | Self::PresenceEvidenceStale => {
+            | Self::PresenceEvidenceStale
+            | Self::PresenceEvidenceWindowTooLong => {
                 Some(LeaseState::Ended(EndReason::PresenceUnavailable))
             }
             Self::MissingSpaceDeadline | Self::SpaceDeadlineReached => {
                 Some(LeaseState::Ended(EndReason::SpaceDeadlineUnavailable))
             }
-            Self::OwnerApprovalMismatch | Self::OwnerApprovalExpired => {
+            Self::OwnerApprovalMismatch
+            | Self::OwnerApprovalExpired
+            | Self::OwnerApprovalWindowTooLong => {
                 Some(LeaseState::Ended(EndReason::OwnerApprovalExpired))
             }
             Self::SessionDeadlineReached => {
@@ -895,6 +922,12 @@ pub enum LeaseIssueError {
     /// valid_until`.
     #[error("entry authentication stale")]
     EntryAuthenticationStale,
+    /// Cửa sổ bằng chứng xác thực vào phiên còn tươi nhưng dài hơn
+    /// trần [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`] giây
+    /// (tràn miền tính là quá dài; cửa sổ không dương đã bị báo stale
+    /// trước); chỉ xét khi cấp mới.
+    #[error("entry authentication window too long")]
+    EntryAuthenticationWindowTooLong,
     /// Ảnh chụp thẩm quyền bị từ chối.
     #[error("{0}")]
     Denied(#[from] LeaseDenial),
@@ -1434,6 +1467,33 @@ fn validate_authorization(
         | PresenceEvidence::NotSatisfied
         | PresenceEvidence::Unknown => {}
     }
+    // Trần độ dài cửa sổ F9 xét sau độ tươi như `caller_guard`: bằng
+    // chứng vừa cũ vừa dài cửa sổ báo stale/hết hạn như cũ, bằng
+    // chứng còn tươi nhưng cửa sổ quá dài bị từ chối tại domain ở cả
+    // cấp/làm mới/request (guard tầng gọi giữ nguyên, không nới).
+    match snapshot.presence {
+        PresenceEvidence::BothAppsOnline(evidence) | PresenceEvidence::BothInSpace(evidence) => {
+            if crate::cto_policy::evidence_window_too_long(
+                evidence.observed_at,
+                evidence.valid_until,
+                crate::cto_policy::CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS,
+            ) {
+                return Err(LeaseDenial::PresenceEvidenceWindowTooLong);
+            }
+        }
+        PresenceEvidence::OwnerApproved(evidence) => {
+            if crate::cto_policy::evidence_window_too_long(
+                evidence.observed_at,
+                evidence.valid_until,
+                crate::cto_policy::OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS,
+            ) {
+                return Err(LeaseDenial::OwnerApprovalWindowTooLong);
+            }
+        }
+        PresenceEvidence::NotRequired
+        | PresenceEvidence::NotSatisfied
+        | PresenceEvidence::Unknown => {}
+    }
     Ok(())
 }
 
@@ -1586,6 +1646,13 @@ impl Lease {
                 }
                 if evidence.observed_at > now || evidence.valid_until <= now {
                     return Err(LeaseIssueError::EntryAuthenticationStale);
+                }
+                if crate::cto_policy::evidence_window_too_long(
+                    evidence.observed_at,
+                    evidence.valid_until,
+                    crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS,
+                ) {
+                    return Err(LeaseIssueError::EntryAuthenticationWindowTooLong);
                 }
             }
             EntryAuthentication::NotSatisfied => {
@@ -2050,6 +2117,11 @@ impl Lease {
                     record.space_id,
                 ) || evidence.observed_at > record.issued_at
                     || evidence.valid_until < record.expires_at
+                    || crate::cto_policy::evidence_window_too_long(
+                        evidence.observed_at,
+                        evidence.valid_until,
+                        crate::cto_policy::CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS,
+                    )
                 {
                     return Err(invalid);
                 }
@@ -2063,6 +2135,11 @@ impl Lease {
                     record.device_id,
                 ) || evidence.observed_at > record.issued_at
                     || evidence.valid_until < record.expires_at
+                    || crate::cto_policy::evidence_window_too_long(
+                        evidence.observed_at,
+                        evidence.valid_until,
+                        crate::cto_policy::OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS,
+                    )
                 {
                     return Err(invalid);
                 }
@@ -2323,8 +2400,8 @@ mod tests {
         AccountId::from_uuid(Uuid::from_u128(33)).unwrap()
     }
 
-    /// Bằng chứng cả hai app online gắn đúng chủ thể mặc định, quan sát
-    /// trước T0 và còn hiệu lực dài: dùng cho cấp/làm mới/request trong
+    /// Bằng chứng cả hai app online gắn đúng chủ thể mặc định, cửa sổ
+    /// đúng trần F9 60 giây từ T0: dùng cho cấp/làm mới/request trong
     /// các test không xét riêng cửa sổ bằng chứng.
     fn co_presence_evidence() -> CoPresenceEvidence {
         CoPresenceEvidence::new(
@@ -2333,8 +2410,22 @@ mod tests {
             space_id(),
             counterpart_account_id(),
             counterpart_device_id(),
-            at(-60),
-            at(100_000),
+            at(0),
+            at(60),
+        )
+    }
+
+    /// Bằng chứng đồng hiện diện tươi cửa sổ đúng trần 60 giây từ
+    /// `start`, gắn đúng chủ thể mặc định.
+    fn co_presence_evidence_at(start: UnixSeconds) -> CoPresenceEvidence {
+        CoPresenceEvidence::new(
+            account_id(),
+            device_id(),
+            space_id(),
+            counterpart_account_id(),
+            counterpart_device_id(),
+            start,
+            UnixSeconds::new(start.get() + 60),
         )
     }
 
@@ -2346,7 +2437,8 @@ mod tests {
         PresenceEvidence::BothInSpace(co_presence_evidence())
     }
 
-    /// Phê duyệt của chủ gắn đúng phiên/chủ thể mặc định, hạn cho trước.
+    /// Phê duyệt của chủ gắn đúng phiên/chủ thể mặc định, quan sát tại
+    /// T0, hạn cho trước (cửa sổ = `valid_until - T0`, trần F9 300).
     fn owner_approved_presence(valid_until: UnixSeconds) -> PresenceEvidence {
         PresenceEvidence::OwnerApproved(OwnerApprovalEvidence::new(
             approval_id(),
@@ -2355,13 +2447,13 @@ mod tests {
             account_id(),
             device_id(),
             approver_account_id(),
-            at(-60),
+            at(0),
             valid_until,
         ))
     }
 
     /// Bằng chứng xác thực vào phiên gắn đúng chủ thể/phiên mặc định, quan
-    /// sát đúng `now` và còn hiệu lực một giờ sau đó (bão hòa ở biên miền).
+    /// sát đúng `now`, cửa sổ đúng trần 300 giây (bão hòa ở biên miền).
     fn entry_auth_at(now: UnixSeconds) -> EntryAuthentication {
         EntryAuthentication::Satisfied(EntryAuthenticationEvidence::new(
             account_id(),
@@ -2369,7 +2461,7 @@ mod tests {
             space_id(),
             session_id(),
             now,
-            UnixSeconds::new(now.get().saturating_add(3600)),
+            UnixSeconds::new(now.get().saturating_add(300)),
         ))
     }
 
@@ -2595,7 +2687,7 @@ mod tests {
             PresenceEvidence::NotRequired,
             both_apps_presence(),
             both_in_space_presence(),
-            owner_approved_presence(at(1800)),
+            owner_approved_presence(at(300)),
             PresenceEvidence::NotSatisfied,
             PresenceEvidence::Unknown,
         ];
@@ -2641,23 +2733,40 @@ mod tests {
         );
         // Hạn space chặn hạn lease ở mọi chế độ khi sớm hơn ttl, và
         // renew_after tính từ hạn đã bị chặn.
-        for (mode, presence) in [
-            (AccessMode::Free, PresenceEvidence::NotRequired),
+        // Đồng hiện diện cửa sổ tối đa 60 giây nên hạn space phải sớm
+        // hơn mốc đó mới là trần binding ở chế độ Cùng online.
+        for (mode, presence, deadline, expires, renew_after) in [
+            (
+                AccessMode::Free,
+                PresenceEvidence::NotRequired,
+                at(150),
+                at(150),
+                at(90),
+            ),
             (
                 AccessMode::CoOnline(CoOnlineRequirement::BothAppsOnline),
                 both_apps_presence(),
+                at(50),
+                at(50),
+                T0,
             ),
-            (AccessMode::TimeLimited, PresenceEvidence::NotRequired),
+            (
+                AccessMode::TimeLimited,
+                PresenceEvidence::NotRequired,
+                at(150),
+                at(150),
+                at(90),
+            ),
         ] {
             let lease = issue_ok(LeaseAuthorizationSnapshot {
                 access_mode: mode,
-                space_deadline: Some(at(150)),
+                space_deadline: Some(deadline),
                 presence,
                 ..snapshot()
             });
-            assert_eq!(lease.expires_at(), at(150), "{mode:?}");
-            assert_eq!(lease.renew_after(), at(90), "{mode:?}");
-            assert_eq!(lease.space_deadline(), Some(at(150)));
+            assert_eq!(lease.expires_at(), expires, "{mode:?}");
+            assert_eq!(lease.renew_after(), renew_after, "{mode:?}");
+            assert_eq!(lease.space_deadline(), Some(deadline));
         }
         // ttl sớm hơn hạn space thì ttl thắng.
         let lease = issue_ok(LeaseAuthorizationSnapshot {
@@ -2694,8 +2803,15 @@ mod tests {
         assert_eq!(lease.expires_at(), at(150));
         let lease = issue_ok(approved(at(200), Some(at(300))));
         assert_eq!(lease.expires_at(), at(200));
-        let lease = issue_ok(approved(at(1800), Some(at(1800))));
-        assert_eq!(lease.expires_at(), at(300));
+        // Phê duyệt cửa sổ tối đa 300 giây: ttl ngắn hơn trần phê
+        // duyệt/hạn space thì ttl thắng.
+        let lease = issue_with(
+            approved(at(300), Some(at(1800))),
+            LeasePolicy::new(120, 60, 1800).unwrap(),
+            T0,
+        )
+        .unwrap();
+        assert_eq!(lease.expires_at(), at(120));
     }
 
     #[test]
@@ -2920,7 +3036,7 @@ mod tests {
         next_snapshot.epoch = Epoch::INITIAL.next().unwrap();
         next_snapshot.policy_version = PolicyVersion::new(2);
         next_snapshot.access_mode = AccessMode::CoOnline(CoOnlineRequirement::BothInSpace);
-        next_snapshot.presence = both_in_space_presence();
+        next_snapshot.presence = PresenceEvidence::BothInSpace(co_presence_evidence_at(at(240)));
         next_snapshot.space_deadline = Some(at(5000));
         let renewed = lease
             .renew(lease_id(2), next_snapshot, policy(), at(240))
@@ -2933,15 +3049,20 @@ mod tests {
         assert_eq!(renewed.account_id(), account_id());
         assert_eq!(renewed.device_id(), device_id());
         assert_eq!(renewed.issued_at(), at(240));
-        assert_eq!(renewed.expires_at(), at(540));
-        assert_eq!(renewed.renew_after(), at(480));
+        // Hạn bị chặn bởi valid_until của bằng chứng đồng hiện diện
+        // (cửa sổ 60 giây), sớm hơn ttl/hạn space.
+        assert_eq!(renewed.expires_at(), at(300));
+        assert_eq!(renewed.renew_after(), at(240));
         assert_eq!(renewed.epoch(), Epoch::INITIAL.next().unwrap());
         assert_eq!(renewed.policy_version(), PolicyVersion::new(2));
         assert_eq!(
             renewed.access_mode(),
             AccessMode::CoOnline(CoOnlineRequirement::BothInSpace)
         );
-        assert_eq!(renewed.presence(), both_in_space_presence());
+        assert_eq!(
+            renewed.presence(),
+            PresenceEvidence::BothInSpace(co_presence_evidence_at(at(240)))
+        );
         assert_eq!(renewed.space_deadline(), Some(at(5000)));
         assert!(renewed.is_usable_at(at(240)));
 
@@ -3360,7 +3481,7 @@ mod tests {
             ),
             (
                 AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
-                owner_approved_presence(at(1800)),
+                owner_approved_presence(at(300)),
                 None,
             ),
             (
@@ -3420,7 +3541,7 @@ mod tests {
         // Cùng online phê duyệt và bằng chứng không thỏa/không rõ.
         assert_invalid(|record| record.presence = both_apps_presence());
         assert_invalid(|record| {
-            record.presence = owner_approved_presence(at(1800));
+            record.presence = owner_approved_presence(at(300));
         });
         assert_invalid(|record| record.presence = PresenceEvidence::NotSatisfied);
         assert_invalid(|record| record.presence = PresenceEvidence::Unknown);
@@ -3784,10 +3905,10 @@ mod tests {
             counterpart_account_id(),
             counterpart_device_id(),
             T0,
-            at(200),
+            at(60),
         )));
-        assert_eq!(lease.expires_at(), at(200));
-        assert_eq!(lease.renew_after(), at(140));
+        assert_eq!(lease.expires_at(), at(60));
+        assert_eq!(lease.renew_after(), T0);
     }
 
     #[test]
@@ -3869,8 +3990,8 @@ mod tests {
             account_id(),
             device_id(),
             approver_account_id(),
-            at(-60),
-            at(2000),
+            at(0),
+            at(300),
         )));
         let renewed = lease
             .renew(
@@ -3881,14 +4002,16 @@ mod tests {
                     account_id(),
                     device_id(),
                     approver_account_id(),
-                    at(-60),
-                    at(2000),
+                    at(0),
+                    at(300),
                 )),
                 policy(),
                 at(240),
             )
             .unwrap();
-        assert_eq!(renewed.expires_at(), at(540));
+        // Cửa sổ phê duyệt tối đa 300 giây: hạn lease mới bị chặn đúng
+        // valid_until của phê duyệt dùng tiếp.
+        assert_eq!(renewed.expires_at(), at(300));
     }
 
     #[test]
@@ -3999,7 +4122,7 @@ mod tests {
         let mut lease = issue_ok(snapshot());
         let mut upgraded = snapshot();
         upgraded.access_mode = AccessMode::CoOnline(CoOnlineRequirement::BothInSpace);
-        upgraded.presence = both_in_space_presence();
+        upgraded.presence = PresenceEvidence::BothInSpace(co_presence_evidence_at(at(240)));
         assert_eq!(
             lease.renew(lease_id(2), upgraded, policy(), at(240)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
@@ -4029,8 +4152,8 @@ mod tests {
                     account_id(),
                     device_id(),
                     approver,
-                    at(-60),
-                    at(2000),
+                    at(0),
+                    at(300),
                 )),
                 ..snapshot()
             };
@@ -4126,7 +4249,7 @@ mod tests {
         let mut gone = co_online;
         gone.presence = PresenceEvidence::NotSatisfied;
         assert_eq!(
-            authorize_lease_request(&mut lease, &gone, session_id(), at(100)),
+            authorize_lease_request(&mut lease, &gone, session_id(), at(30)),
             Err(LeaseRequestError::Denied(LeaseDenial::PresenceNotSatisfied))
         );
         assert_eq!(
@@ -4137,10 +4260,10 @@ mod tests {
         // Trôi lệch chế độ khi hàng rào không đổi, và rollback: kết thúc.
         let mut lease = issue_ok(co_online);
         assert_eq!(
-            authorize_lease_request(&mut lease, &snapshot(), session_id(), at(100)),
+            authorize_lease_request(&mut lease, &snapshot(), session_id(), at(30)),
             Err(LeaseRequestError::Denied(LeaseDenial::ConfigurationDrift))
         );
-        assert!(!lease.is_usable_at(at(100)));
+        assert!(!lease.is_usable_at(at(30)));
 
         let mut issued = snapshot();
         issued.epoch = Epoch::INITIAL.next().unwrap();
@@ -4381,7 +4504,7 @@ mod tests {
     fn debug_redacts_lease_record_snapshot_evidence_and_errors() {
         let lease = issue_ok(LeaseAuthorizationSnapshot {
             access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
-            presence: owner_approved_presence(at(1800)),
+            presence: owner_approved_presence(at(300)),
             ..snapshot()
         });
         let secrets = [
@@ -4397,7 +4520,7 @@ mod tests {
             format!("{lease:?}"),
             format!("{:?}", lease.to_record()),
             format!("{:?}", snapshot()),
-            format!("{:?}", owner_approved_presence(at(1800))),
+            format!("{:?}", owner_approved_presence(at(300))),
             format!("{:?}", both_in_space_presence()),
             format!("{:?}", entry_auth_at(T0)),
             format!("{:?}", LeaseDenial::NotMember),
@@ -4431,12 +4554,12 @@ mod tests {
         // không đổi: lần xét đã biết denial thì lease cũ phải kết thúc
         // ngay, không được sống tiếp tới hạn nhờ TooEarly.
         let mut lease = issue_ok(LeaseAuthorizationSnapshot {
-            access_mode: AccessMode::CoOnline(CoOnlineRequirement::BothInSpace),
-            presence: both_in_space_presence(),
+            access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
+            presence: owner_approved_presence(at(300)),
             ..snapshot()
         });
         let mut denied = snapshot();
-        denied.access_mode = AccessMode::CoOnline(CoOnlineRequirement::BothInSpace);
+        denied.access_mode = AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession);
         denied.presence = PresenceEvidence::NotSatisfied;
         assert_eq!(
             lease.renew(lease_id(2), denied, policy(), at(100)),
@@ -4491,7 +4614,7 @@ mod tests {
         // cho phiên, tài khoản, thiết bị và space khác: bằng chứng gắn chặt
         // phiên/chủ thể/space/thiết bị, dùng lại nguyên văn bị từ chối kể
         // cả khi xác thực vào phiên của chủ thể kia đạt.
-        let approval = owner_approved_presence(at(1800));
+        let approval = owner_approved_presence(at(300));
         let first = LeaseAuthorizationSnapshot {
             access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
             presence: approval,
@@ -4516,7 +4639,7 @@ mod tests {
             other_space,
             other_session,
             T0,
-            at(1800),
+            at(300),
         ));
         assert_eq!(
             Lease::issue(lease_id(2), other_session, other, other_entry, policy(), T0,),
@@ -4528,22 +4651,22 @@ mod tests {
     fn security_poc_owner_approval_valid_until_extended_under_same_id() {
         // Cùng approval_id nhưng valid_until bị kéo dài và hàng rào không
         // đổi: trôi lệch cấu hình, denial + kết thúc lease cũ, hạn lease
-        // mới không vượt hạn phê duyệt gốc at(450).
+        // mới không vượt hạn phê duyệt gốc at(200).
         let mut lease = issue_ok(LeaseAuthorizationSnapshot {
             access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
-            presence: owner_approved_presence(at(450)),
+            presence: owner_approved_presence(at(200)),
             ..snapshot()
         });
         let extended = LeaseAuthorizationSnapshot {
             access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
-            presence: owner_approved_presence(at(100_000)),
+            presence: owner_approved_presence(at(300)),
             ..snapshot()
         };
         assert_eq!(
-            lease.renew(lease_id(2), extended, policy(), at(240)),
+            lease.renew(lease_id(2), extended, policy(), at(140)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
         );
-        assert!(!lease.is_usable_at(at(240)));
+        assert!(!lease.is_usable_at(at(140)));
     }
 
     #[test]
@@ -4657,10 +4780,10 @@ mod tests {
             ..snapshot()
         });
         assert_eq!(
-            lease.renew(lease_id(2), snapshot(), policy(), at(240)),
+            lease.renew(lease_id(2), snapshot(), policy(), at(30)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
         );
-        assert!(!lease.is_usable_at(at(240)));
+        assert!(!lease.is_usable_at(at(30)));
     }
 
     #[test]
@@ -5014,8 +5137,8 @@ mod tests {
             CoOnlineRequirement::BothInSpace,
             counterpart_account_id(),
             counterpart_device_id(),
-            at(-60),
-            at(100_000),
+            at(0),
+            at(60),
         );
         // Bằng chứng tươi observed == now, valid_until == now + 1: đạt,
         // lease không bị đụng (generation giữ nguyên).
@@ -5024,11 +5147,11 @@ mod tests {
             CoOnlineRequirement::BothInSpace,
             counterpart_account_id(),
             counterpart_device_id(),
-            at(100),
-            at(101),
+            at(30),
+            at(31),
         );
         assert_eq!(
-            authorize_lease_request(&mut lease, &fresh, session_id(), at(100)),
+            authorize_lease_request(&mut lease, &fresh, session_id(), at(30)),
             Ok(())
         );
         assert_eq!(lease.generation(), 1);
@@ -5037,11 +5160,11 @@ mod tests {
             CoOnlineRequirement::BothInSpace,
             counterpart_account_id(),
             counterpart_device_id(),
-            at(50),
-            at(100),
+            at(0),
+            at(30),
         );
         assert_eq!(
-            authorize_lease_request(&mut lease, &stale, session_id(), at(100)),
+            authorize_lease_request(&mut lease, &stale, session_id(), at(30)),
             Err(LeaseRequestError::Denied(
                 LeaseDenial::PresenceEvidenceStale
             ))
@@ -5058,23 +5181,22 @@ mod tests {
             CoOnlineRequirement::BothInSpace,
             counterpart_account_id(),
             counterpart_device_id(),
-            at(101),
-            at(1800),
+            at(31),
+            at(60),
         );
         assert_eq!(
-            authorize_lease_request(&mut lease, &future, session_id(), at(100)),
+            authorize_lease_request(&mut lease, &future, session_id(), at(30)),
             Err(LeaseRequestError::Denied(
                 LeaseDenial::PresenceEvidenceStale
             ))
         );
-        assert!(!lease.is_usable_at(at(100)));
+        assert!(!lease.is_usable_at(at(30)));
 
         // Phê duyệt hết hạn đúng now tại request: Ended(OwnerApprovalExpired).
-        let approved =
-            qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(2000));
+        let approved = qa_approved_snapshot(approval_id(), approver_account_id(), at(0), at(300));
         let mut lease = issue_ok(approved);
         let expired_approval =
-            qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(100));
+            qa_approved_snapshot(approval_id(), approver_account_id(), at(0), at(100));
         assert_eq!(
             authorize_lease_request(&mut lease, &expired_approval, session_id(), at(100)),
             Err(LeaseRequestError::Denied(LeaseDenial::OwnerApprovalExpired))
@@ -5151,8 +5273,8 @@ mod tests {
             CoOnlineRequirement::BothInSpace,
             counterpart_account_id(),
             counterpart_device_id(),
-            at(-60),
-            at(100_000),
+            at(100),
+            at(160),
         );
         changed.epoch = Epoch::INITIAL.next().unwrap();
         changed.space_deadline = Some(at(5000));
@@ -5215,14 +5337,14 @@ mod tests {
         }
         // Phê duyệt đổi định danh/valid_until/người phê duyệt khi hàng rào
         // không đổi tại request: trôi lệch + kết thúc.
-        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(2000));
+        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(0), at(300));
         let other_approval = OwnerApprovalId::from_uuid(Uuid::from_u128(74)).unwrap();
         let other_approver = AccountId::from_uuid(Uuid::from_u128(75)).unwrap();
         for fresh in [
-            qa_approved_snapshot(other_approval, approver_account_id(), at(-60), at(2000)),
-            qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(2001)),
-            qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(1999)),
-            qa_approved_snapshot(approval_id(), other_approver, at(-60), at(2000)),
+            qa_approved_snapshot(other_approval, approver_account_id(), at(0), at(300)),
+            qa_approved_snapshot(approval_id(), approver_account_id(), at(1), at(301)),
+            qa_approved_snapshot(approval_id(), approver_account_id(), at(0), at(299)),
+            qa_approved_snapshot(approval_id(), other_approver, at(0), at(300)),
         ] {
             let mut lease = issue_ok(held);
             assert_eq!(
@@ -5234,7 +5356,7 @@ mod tests {
         // Cùng phê duyệt, observed tươi hơn: không trôi lệch, request đạt.
         let mut lease = issue_ok(held);
         let fresh_observed =
-            qa_approved_snapshot(approval_id(), approver_account_id(), at(50), at(2000));
+            qa_approved_snapshot(approval_id(), approver_account_id(), at(50), at(300));
         assert_eq!(
             authorize_lease_request(&mut lease, &fresh_observed, session_id(), at(100)),
             Ok(())
@@ -5245,8 +5367,8 @@ mod tests {
             CoOnlineRequirement::BothInSpace,
             counterpart_account_id(),
             counterpart_device_id(),
-            at(-60),
-            at(100_000),
+            at(0),
+            at(60),
         );
         let mut lease = issue_ok(co);
         let new_device = DeviceId::from_uuid(Uuid::from_u128(76)).unwrap();
@@ -5255,10 +5377,10 @@ mod tests {
             counterpart_account_id(),
             new_device,
             at(50),
-            at(100_000),
+            at(110),
         );
         assert_eq!(
-            authorize_lease_request(&mut lease, &fresh, session_id(), at(100)),
+            authorize_lease_request(&mut lease, &fresh, session_id(), at(55)),
             Ok(())
         );
     }
@@ -5295,8 +5417,8 @@ mod tests {
             CoOnlineRequirement::BothAppsOnline,
             counterpart_account_id(),
             counterpart_device_id(),
-            at(-60),
-            at(100_000),
+            at(100),
+            at(160),
         );
         changed.epoch = Epoch::INITIAL.next().unwrap();
         changed.policy_version = PolicyVersion::new(2);
@@ -5315,11 +5437,11 @@ mod tests {
 
         // policy_version tiến kèm phê duyệt mới: hợp lệ (đúng bất biến
         // "phê duyệt mới đi kèm tăng policy_version").
-        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(2000));
+        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(0), at(300));
         let mut lease = issue_ok(held);
         let other_approval = OwnerApprovalId::from_uuid(Uuid::from_u128(77)).unwrap();
         let mut fresh =
-            qa_approved_snapshot(other_approval, approver_account_id(), at(-60), at(3000));
+            qa_approved_snapshot(other_approval, approver_account_id(), at(100), at(400));
         fresh.policy_version = PolicyVersion::new(2);
         let renewed = lease.renew(lease_id(2), fresh, policy(), at(100)).unwrap();
         assert_eq!(renewed.policy_version(), PolicyVersion::new(2));
@@ -5329,14 +5451,14 @@ mod tests {
     fn qa_renew_approval_change_requires_policy_version_advance() {
         // Cùng approval_id kéo dài valid_until khi epoch tiến (hàng rào đã
         // đổi): hợp lệ theo quy tắc trôi lệch chung.
-        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(450));
+        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(0), at(200));
         let mut lease = issue_ok(held);
         let mut extended =
-            qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(100_000));
+            qa_approved_snapshot(approval_id(), approver_account_id(), at(0), at(300));
         extended.epoch = Epoch::INITIAL.next().unwrap();
         assert!(
             lease
-                .renew(lease_id(2), extended, policy(), at(240))
+                .renew(lease_id(2), extended, policy(), at(140))
                 .is_ok()
         );
 
@@ -5347,17 +5469,17 @@ mod tests {
         let mut lease = issue_ok(held);
         let other_approval = OwnerApprovalId::from_uuid(Uuid::from_u128(78)).unwrap();
         let mut fresh =
-            qa_approved_snapshot(other_approval, approver_account_id(), at(-60), at(3000));
+            qa_approved_snapshot(other_approval, approver_account_id(), at(140), at(440));
         fresh.epoch = Epoch::INITIAL.next().unwrap();
         assert_eq!(
-            lease.renew(lease_id(2), fresh, policy(), at(240)),
+            lease.renew(lease_id(2), fresh, policy(), at(140)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
         );
         assert_eq!(
             lease.state(),
             LeaseState::Revoked(RevocationReason::AuthorizationWithdrawn)
         );
-        assert!(!lease.is_usable_at(at(240)));
+        assert!(!lease.is_usable_at(at(140)));
     }
 
     #[test]
@@ -5365,11 +5487,11 @@ mod tests {
         // Cùng quy tắc phê duyệt mới ở request: approval_id đổi + epoch
         // tiến nhưng policy_version không đổi là trôi lệch kết thúc lease,
         // không phải FenceChanged chờ làm mới.
-        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(2000));
+        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(0), at(300));
         let other_approval = OwnerApprovalId::from_uuid(Uuid::from_u128(90)).unwrap();
         let mut lease = issue_ok(held);
         let mut fresh =
-            qa_approved_snapshot(other_approval, approver_account_id(), at(-60), at(3000));
+            qa_approved_snapshot(other_approval, approver_account_id(), at(100), at(400));
         fresh.epoch = Epoch::INITIAL.next().unwrap();
         assert_eq!(
             authorize_lease_request(&mut lease, &fresh, session_id(), at(100)),
@@ -5386,7 +5508,7 @@ mod tests {
         // làm mới, lease giữ nguyên; làm mới xong request đạt.
         let mut lease = issue_ok(held);
         let mut fresh =
-            qa_approved_snapshot(other_approval, approver_account_id(), at(-60), at(3000));
+            qa_approved_snapshot(other_approval, approver_account_id(), at(100), at(400));
         fresh.policy_version = PolicyVersion::new(2);
         assert_eq!(
             authorize_lease_request(&mut lease, &fresh, session_id(), at(100)),
@@ -5410,22 +5532,22 @@ mod tests {
             CoOnlineRequirement::BothAppsOnline,
             counterpart_account_id(),
             counterpart_device_id(),
-            at(-60),
-            at(100_000),
+            at(0),
+            at(60),
         );
         let changed_account = qa_co_snapshot(
             CoOnlineRequirement::BothAppsOnline,
             other_counterpart_account,
             counterpart_device_id(),
-            at(-60),
-            at(100_000),
+            at(30),
+            at(90),
         );
 
         // Đổi tài khoản phía kia, hàng rào không đổi: trôi lệch + kết thúc
         // ở cả làm mới lẫn request.
         let mut lease = issue_ok(held);
         assert_eq!(
-            lease.renew(lease_id(2), changed_account, policy(), at(240)),
+            lease.renew(lease_id(2), changed_account, policy(), at(30)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
         );
         assert_eq!(
@@ -5433,18 +5555,18 @@ mod tests {
             LeaseState::Revoked(RevocationReason::AuthorizationWithdrawn)
         );
         assert_eq!(lease.generation(), 2);
-        assert!(!lease.is_usable_at(at(240)));
+        assert!(!lease.is_usable_at(at(30)));
 
         let mut lease = issue_ok(held);
         assert_eq!(
-            authorize_lease_request(&mut lease, &changed_account, session_id(), at(100)),
+            authorize_lease_request(&mut lease, &changed_account, session_id(), at(30)),
             Err(LeaseRequestError::Denied(LeaseDenial::ConfigurationDrift))
         );
         assert_eq!(
             lease.state(),
             LeaseState::Revoked(RevocationReason::AuthorizationWithdrawn)
         );
-        assert!(!lease.is_usable_at(at(100)));
+        assert!(!lease.is_usable_at(at(30)));
 
         // Đổi thiết bị phía kia (cùng tài khoản), hàng rào không đổi: hợp
         // lệ ở cả request lẫn làm mới.
@@ -5452,17 +5574,17 @@ mod tests {
             CoOnlineRequirement::BothAppsOnline,
             counterpart_account_id(),
             other_counterpart_device,
-            at(-60),
-            at(100_000),
+            at(30),
+            at(90),
         );
         let mut lease = issue_ok(held);
         assert_eq!(
-            authorize_lease_request(&mut lease, &changed_device, session_id(), at(100)),
+            authorize_lease_request(&mut lease, &changed_device, session_id(), at(30)),
             Ok(())
         );
         assert_eq!(lease.state(), LeaseState::Active);
         let renewed = lease
-            .renew(lease_id(2), changed_device, policy(), at(240))
+            .renew(lease_id(2), changed_device, policy(), at(30))
             .unwrap();
         match renewed.presence() {
             PresenceEvidence::BothAppsOnline(evidence) => {
@@ -5478,15 +5600,11 @@ mod tests {
         let mut advanced = changed_account;
         advanced.epoch = Epoch::INITIAL.next().unwrap();
         assert_eq!(
-            authorize_lease_request(&mut lease, &advanced, session_id(), at(100)),
+            authorize_lease_request(&mut lease, &advanced, session_id(), at(30)),
             Err(LeaseRequestError::FenceChanged)
         );
         assert_eq!(lease.state(), LeaseState::Active);
-        assert!(
-            lease
-                .renew(lease_id(2), advanced, policy(), at(100))
-                .is_ok()
-        );
+        assert!(lease.renew(lease_id(2), advanced, policy(), at(30)).is_ok());
     }
 
     #[test]
@@ -5508,15 +5626,14 @@ mod tests {
         }
         // Cùng approval_id rút ngắn valid_until khi hàng rào không đổi
         // cũng là trôi lệch (không chỉ kéo dài như PoC hiện có).
-        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(2000));
+        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(0), at(300));
         let mut lease = issue_ok(held);
-        let shortened =
-            qa_approved_snapshot(approval_id(), approver_account_id(), at(-60), at(1500));
+        let shortened = qa_approved_snapshot(approval_id(), approver_account_id(), at(0), at(200));
         assert_eq!(
-            lease.renew(lease_id(2), shortened, policy(), at(240)),
+            lease.renew(lease_id(2), shortened, policy(), at(150)),
             Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
         );
-        assert!(!lease.is_usable_at(at(240)));
+        assert!(!lease.is_usable_at(at(150)));
 
         // Bằng chứng cùng online tươi (observed/valid_until mới) không
         // trôi lệch; valid_until mới chặn hạn lease mới.
@@ -5524,20 +5641,20 @@ mod tests {
             CoOnlineRequirement::BothAppsOnline,
             counterpart_account_id(),
             counterpart_device_id(),
-            at(-60),
-            at(100_000),
+            at(0),
+            at(60),
         );
         let mut lease = issue_ok(co);
         let fresh = qa_co_snapshot(
             CoOnlineRequirement::BothAppsOnline,
             counterpart_account_id(),
             counterpart_device_id(),
-            at(200),
-            at(450),
+            at(30),
+            at(90),
         );
-        let renewed = lease.renew(lease_id(2), fresh, policy(), at(240)).unwrap();
-        assert_eq!(renewed.expires_at(), at(450));
-        assert_eq!(renewed.renew_after(), at(390));
+        let renewed = lease.renew(lease_id(2), fresh, policy(), at(30)).unwrap();
+        assert_eq!(renewed.expires_at(), at(90));
+        assert_eq!(renewed.renew_after(), at(30));
     }
 
     #[test]
@@ -6069,6 +6186,10 @@ mod tests {
         let co_record = |evidence: CoPresenceEvidence| {
             let mut record = base_record();
             record.access_mode = AccessMode::CoOnline(CoOnlineRequirement::BothAppsOnline);
+            // Cửa sổ đồng hiện diện tối đa 60 giây: hạn lease trong bản
+            // ghi co lại đúng valid_until của bằng chứng.
+            record.expires_at = at(60);
+            record.renew_after = T0;
             record.presence = PresenceEvidence::BothAppsOnline(evidence);
             record
         };
@@ -6083,7 +6204,7 @@ mod tests {
                 counterpart_account,
                 counterpart_device,
                 T0,
-                at(300),
+                at(60),
             )
         };
         assert!(
@@ -6470,6 +6591,560 @@ mod tests {
         assert_eq!(
             format!("{:?}", LeaseRehydrateError::InvalidRecord),
             "LeaseRehydrateError(..)"
+        );
+    }
+
+    #[test]
+    fn evidence_window_caps_lease_issue_renew_request_rehydrate() {
+        // Đồng hiện diện trần F9 60: đúng trần cấp được, 61 bị từ chối
+        // tại domain; cửa sổ rỗng/ngược báo stale trước (thứ tự như
+        // caller_guard), cực trị i64 còn tươi thì quá dài.
+        let co_snapshot =
+            |observed: UnixSeconds, valid_until: UnixSeconds| LeaseAuthorizationSnapshot {
+                access_mode: AccessMode::CoOnline(CoOnlineRequirement::BothAppsOnline),
+                presence: PresenceEvidence::BothAppsOnline(CoPresenceEvidence::new(
+                    account_id(),
+                    device_id(),
+                    space_id(),
+                    counterpart_account_id(),
+                    counterpart_device_id(),
+                    observed,
+                    valid_until,
+                )),
+                ..snapshot()
+            };
+        assert!(issue_with(co_snapshot(at(0), at(60)), policy(), T0).is_ok());
+        assert_issue_denied(
+            co_snapshot(at(0), at(61)),
+            LeaseDenial::PresenceEvidenceWindowTooLong,
+        );
+        assert_issue_denied(
+            co_snapshot(at(0), at(0)),
+            LeaseDenial::PresenceEvidenceStale,
+        );
+        assert_issue_denied(
+            co_snapshot(at(0), at(-1)),
+            LeaseDenial::PresenceEvidenceStale,
+        );
+        assert_issue_denied(
+            co_snapshot(UnixSeconds::new(i64::MIN), UnixSeconds::new(i64::MAX)),
+            LeaseDenial::PresenceEvidenceWindowTooLong,
+        );
+        // Binding mismatch + cửa sổ 61 vẫn mismatch.
+        let mut mismatched = co_snapshot(at(0), at(61));
+        mismatched.presence = PresenceEvidence::BothAppsOnline(CoPresenceEvidence::new(
+            counterpart_account_id(),
+            device_id(),
+            space_id(),
+            counterpart_account_id(),
+            counterpart_device_id(),
+            at(0),
+            at(61),
+        ));
+        assert_issue_denied(mismatched, LeaseDenial::PresenceEvidenceMismatch);
+        // Phê duyệt chủ trần F9 300: trong trần qua, 301 bị từ chối,
+        // rỗng/ngược báo hết hạn trước, cực trị quá dài, mismatch trước.
+        let approved_snapshot =
+            |observed: UnixSeconds, valid_until: UnixSeconds| LeaseAuthorizationSnapshot {
+                access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
+                presence: PresenceEvidence::OwnerApproved(OwnerApprovalEvidence::new(
+                    approval_id(),
+                    session_id(),
+                    space_id(),
+                    account_id(),
+                    device_id(),
+                    approver_account_id(),
+                    observed,
+                    valid_until,
+                )),
+                ..snapshot()
+            };
+        assert!(issue_with(approved_snapshot(at(0), at(300)), policy(), T0).is_ok());
+        assert_issue_denied(
+            approved_snapshot(at(0), at(301)),
+            LeaseDenial::OwnerApprovalWindowTooLong,
+        );
+        assert_issue_denied(
+            approved_snapshot(at(0), at(0)),
+            LeaseDenial::OwnerApprovalExpired,
+        );
+        assert_issue_denied(
+            approved_snapshot(at(0), at(-1)),
+            LeaseDenial::OwnerApprovalExpired,
+        );
+        assert_issue_denied(
+            approved_snapshot(UnixSeconds::new(i64::MIN), UnixSeconds::new(i64::MAX)),
+            LeaseDenial::OwnerApprovalWindowTooLong,
+        );
+        let mut mismatched = approved_snapshot(at(0), at(301));
+        mismatched.presence = PresenceEvidence::OwnerApproved(OwnerApprovalEvidence::new(
+            approval_id(),
+            SessionId::from_uuid(Uuid::from_u128(999)).unwrap(),
+            space_id(),
+            account_id(),
+            device_id(),
+            approver_account_id(),
+            at(0),
+            at(301),
+        ));
+        assert_issue_denied(mismatched, LeaseDenial::OwnerApprovalMismatch);
+        // Xác thực vào phiên trần 300 chỉ khi cấp: 301 bị từ chối,
+        // rỗng/ngược báo stale, cực trị quá dài, mismatch trước độ dài.
+        let entry_issue = |observed: UnixSeconds, valid_until: UnixSeconds| {
+            Lease::issue(
+                lease_id(1),
+                session_id(),
+                snapshot(),
+                EntryAuthentication::Satisfied(EntryAuthenticationEvidence::new(
+                    account_id(),
+                    device_id(),
+                    space_id(),
+                    session_id(),
+                    observed,
+                    valid_until,
+                )),
+                policy(),
+                T0,
+            )
+        };
+        assert!(entry_issue(at(0), at(300)).is_ok());
+        assert_eq!(
+            entry_issue(at(0), at(301)).err(),
+            Some(LeaseIssueError::EntryAuthenticationWindowTooLong)
+        );
+        assert_eq!(
+            entry_issue(at(0), at(0)).err(),
+            Some(LeaseIssueError::EntryAuthenticationStale)
+        );
+        assert_eq!(
+            entry_issue(at(0), at(-1)).err(),
+            Some(LeaseIssueError::EntryAuthenticationStale)
+        );
+        assert_eq!(
+            entry_issue(UnixSeconds::new(i64::MIN), UnixSeconds::new(i64::MAX)).err(),
+            Some(LeaseIssueError::EntryAuthenticationWindowTooLong)
+        );
+        assert_eq!(
+            Lease::issue(
+                lease_id(1),
+                session_id(),
+                snapshot(),
+                EntryAuthentication::Satisfied(EntryAuthenticationEvidence::new(
+                    counterpart_account_id(),
+                    device_id(),
+                    space_id(),
+                    session_id(),
+                    at(0),
+                    at(301),
+                )),
+                policy(),
+                T0,
+            )
+            .err(),
+            Some(LeaseIssueError::EntryAuthenticationMismatch)
+        );
+        // Renew/request đồng hiện diện quá dài: denial đúng và lease
+        // kết thúc PresenceUnavailable.
+        let mut lease = issue_ok(co_snapshot(at(0), at(60)));
+        assert_eq!(
+            lease.renew(lease_id(2), co_snapshot(at(30), at(91)), policy(), at(30)),
+            Err(LeaseRenewError::Denied(
+                LeaseDenial::PresenceEvidenceWindowTooLong
+            ))
+        );
+        assert_eq!(
+            lease.state(),
+            LeaseState::Ended(EndReason::PresenceUnavailable)
+        );
+        assert!(!lease.is_usable_at(at(30)));
+        let mut lease = issue_ok(co_snapshot(at(0), at(60)));
+        assert_eq!(
+            authorize_lease_request(
+                &mut lease,
+                &co_snapshot(at(30), at(91)),
+                session_id(),
+                at(30)
+            ),
+            Err(LeaseRequestError::Denied(
+                LeaseDenial::PresenceEvidenceWindowTooLong
+            ))
+        );
+        assert_eq!(
+            lease.state(),
+            LeaseState::Ended(EndReason::PresenceUnavailable)
+        );
+        // Renew/request phê duyệt quá dài: OwnerApprovalExpired.
+        let mut lease = issue_ok(approved_snapshot(at(0), at(300)));
+        assert_eq!(
+            lease.renew(
+                lease_id(2),
+                approved_snapshot(at(0), at(301)),
+                policy(),
+                at(240)
+            ),
+            Err(LeaseRenewError::Denied(
+                LeaseDenial::OwnerApprovalWindowTooLong
+            ))
+        );
+        assert_eq!(
+            lease.state(),
+            LeaseState::Ended(EndReason::OwnerApprovalExpired)
+        );
+        let mut lease = issue_ok(approved_snapshot(at(0), at(300)));
+        assert_eq!(
+            authorize_lease_request(
+                &mut lease,
+                &approved_snapshot(at(0), at(301)),
+                session_id(),
+                at(100)
+            ),
+            Err(LeaseRequestError::Denied(
+                LeaseDenial::OwnerApprovalWindowTooLong
+            ))
+        );
+        assert_eq!(
+            lease.state(),
+            LeaseState::Ended(EndReason::OwnerApprovalExpired)
+        );
+        // Rehydrate presence quá dài: InvalidRecord (cả hai loại).
+        let mut record = issue_ok(co_snapshot(at(0), at(60))).to_record();
+        record.presence = PresenceEvidence::BothAppsOnline(CoPresenceEvidence::new(
+            account_id(),
+            device_id(),
+            space_id(),
+            counterpart_account_id(),
+            counterpart_device_id(),
+            at(0),
+            at(61),
+        ));
+        assert_eq!(
+            rehydrate_default(record).err(),
+            Some(LeaseRehydrateError::InvalidRecord)
+        );
+        let mut record = issue_ok(approved_snapshot(at(0), at(300))).to_record();
+        record.presence = PresenceEvidence::OwnerApproved(OwnerApprovalEvidence::new(
+            approval_id(),
+            session_id(),
+            space_id(),
+            account_id(),
+            device_id(),
+            approver_account_id(),
+            at(0),
+            at(301),
+        ));
+        assert_eq!(
+            rehydrate_default(record).err(),
+            Some(LeaseRehydrateError::InvalidRecord)
+        );
+        // Mã công khai vẫn generic duy nhất cho lỗi mới.
+        assert_eq!(
+            LeaseDenial::PresenceEvidenceWindowTooLong.public_code(),
+            LeaseDenial::OwnerApprovalWindowTooLong.public_code()
+        );
+        assert_eq!(
+            LeaseIssueError::EntryAuthenticationWindowTooLong.public_code(),
+            LeaseDenial::PresenceEvidenceWindowTooLong.public_code()
+        );
+    }
+
+    #[test]
+    fn security_poc_evidence_window_mode_widening_and_denial_precedence() {
+        // Nới qua mode: phê duyệt chủ cửa sổ 300 (hợp lệ ở mode của nó)
+        // trình ở mode đồng hiện diện/tự do, và đồng hiện diện trình ở
+        // mode phê duyệt chủ, đều là mode mismatch — không mượn trần
+        // của mode khác. Cả hai dạng đồng hiện diện cùng trần 60.
+        assert_issue_denied(
+            LeaseAuthorizationSnapshot {
+                access_mode: AccessMode::CoOnline(CoOnlineRequirement::BothAppsOnline),
+                presence: owner_approved_presence(at(300)),
+                ..snapshot()
+            },
+            LeaseDenial::PresenceModeMismatch,
+        );
+        assert_issue_denied(
+            LeaseAuthorizationSnapshot {
+                access_mode: AccessMode::Free,
+                presence: owner_approved_presence(at(100_000)),
+                ..snapshot()
+            },
+            LeaseDenial::PresenceModeMismatch,
+        );
+        assert_issue_denied(
+            LeaseAuthorizationSnapshot {
+                access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
+                presence: both_apps_presence(),
+                ..snapshot()
+            },
+            LeaseDenial::PresenceModeMismatch,
+        );
+        assert_issue_denied(
+            LeaseAuthorizationSnapshot {
+                access_mode: AccessMode::CoOnline(CoOnlineRequirement::BothInSpace),
+                presence: PresenceEvidence::BothInSpace(CoPresenceEvidence::new(
+                    account_id(),
+                    device_id(),
+                    space_id(),
+                    counterpart_account_id(),
+                    counterpart_device_id(),
+                    at(0),
+                    at(61),
+                )),
+                ..snapshot()
+            },
+            LeaseDenial::PresenceEvidenceWindowTooLong,
+        );
+        // Renew quá sớm + phê duyệt quá dài: denial đã biết thắng
+        // TooEarly, lease cũ kết thúc ngay thay vì sống tiếp tới hạn.
+        let mut lease = issue_ok(LeaseAuthorizationSnapshot {
+            access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
+            presence: owner_approved_presence(at(300)),
+            ..snapshot()
+        });
+        assert_eq!(lease.renew_after(), at(240));
+        assert_eq!(
+            lease.renew(
+                lease_id(2),
+                LeaseAuthorizationSnapshot {
+                    access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
+                    presence: owner_approved_presence(at(301)),
+                    ..snapshot()
+                },
+                policy(),
+                at(100),
+            ),
+            Err(LeaseRenewError::Denied(
+                LeaseDenial::OwnerApprovalWindowTooLong
+            ))
+        );
+        assert_eq!(
+            lease.state(),
+            LeaseState::Ended(EndReason::OwnerApprovalExpired)
+        );
+        assert_eq!(lease.generation(), 2);
+        // Request với fence đã tiến + đồng hiện diện quá dài: denial
+        // thắng FenceChanged (đường giữ lease sống chờ làm mới).
+        let mut lease = issue_ok(LeaseAuthorizationSnapshot {
+            access_mode: AccessMode::CoOnline(CoOnlineRequirement::BothAppsOnline),
+            presence: both_apps_presence(),
+            ..snapshot()
+        });
+        let mut fenced = LeaseAuthorizationSnapshot {
+            access_mode: AccessMode::CoOnline(CoOnlineRequirement::BothAppsOnline),
+            presence: PresenceEvidence::BothAppsOnline(CoPresenceEvidence::new(
+                account_id(),
+                device_id(),
+                space_id(),
+                counterpart_account_id(),
+                counterpart_device_id(),
+                at(30),
+                at(91),
+            )),
+            ..snapshot()
+        };
+        fenced.epoch = Epoch::INITIAL.next().unwrap();
+        assert_eq!(
+            authorize_lease_request(&mut lease, &fenced, session_id(), at(30)),
+            Err(LeaseRequestError::Denied(
+                LeaseDenial::PresenceEvidenceWindowTooLong
+            ))
+        );
+        assert_eq!(
+            lease.state(),
+            LeaseState::Ended(EndReason::PresenceUnavailable)
+        );
+        // Rehydrate bản ghi presence cực trị i64 (trừ tràn miền):
+        // InvalidRecord, không panic/wrap thành cửa sổ nhỏ.
+        let mut record = issue_ok(LeaseAuthorizationSnapshot {
+            access_mode: AccessMode::CoOnline(CoOnlineRequirement::BothAppsOnline),
+            presence: both_apps_presence(),
+            ..snapshot()
+        })
+        .to_record();
+        record.presence = PresenceEvidence::BothAppsOnline(CoPresenceEvidence::new(
+            account_id(),
+            device_id(),
+            space_id(),
+            counterpart_account_id(),
+            counterpart_device_id(),
+            UnixSeconds::new(i64::MIN),
+            UnixSeconds::new(i64::MAX),
+        ));
+        assert_eq!(
+            rehydrate_default(record).err(),
+            Some(LeaseRehydrateError::InvalidRecord)
+        );
+    }
+
+    /// QA độc lập: cap-1 và biên tuổi bằng chứng (quan sát cách `now`
+    /// đúng cap-1 còn tươi, đúng cap thì `valid_until == now` đã cũ),
+    /// cực trị i64 với cửa sổ đúng trần nhưng ngoài miền tươi, deadline
+    /// nghiệp vụ xa không bị trần cửa sổ, thứ tự entry/deadline/binding,
+    /// và rehydrate bản ghi đã ở trạng thái cuối.
+    #[test]
+    fn qa_evidence_window_age_edges_business_deadline_terminal_rehydrate() {
+        let co = |observed: UnixSeconds, valid_until: UnixSeconds| LeaseAuthorizationSnapshot {
+            access_mode: AccessMode::CoOnline(CoOnlineRequirement::BothAppsOnline),
+            presence: PresenceEvidence::BothAppsOnline(CoPresenceEvidence::new(
+                account_id(),
+                device_id(),
+                space_id(),
+                counterpart_account_id(),
+                counterpart_device_id(),
+                observed,
+                valid_until,
+            )),
+            ..snapshot()
+        };
+        let approved =
+            |observed: UnixSeconds, valid_until: UnixSeconds| LeaseAuthorizationSnapshot {
+                access_mode: AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession),
+                presence: PresenceEvidence::OwnerApproved(OwnerApprovalEvidence::new(
+                    approval_id(),
+                    session_id(),
+                    space_id(),
+                    account_id(),
+                    device_id(),
+                    approver_account_id(),
+                    observed,
+                    valid_until,
+                )),
+                ..snapshot()
+            };
+        // Cap-1 qua; tuổi cap-1 (cửa sổ đúng trần, còn 1 giây) qua và
+        // hạn lease bị cắt đúng valid_until; tuổi đúng cap là stale/hết hạn.
+        assert_eq!(issue_ok(co(at(0), at(59))).expires_at(), at(59));
+        assert_eq!(issue_ok(co(at(-59), at(1))).expires_at(), at(1));
+        assert_issue_denied(co(at(-60), at(0)), LeaseDenial::PresenceEvidenceStale);
+        assert_eq!(issue_ok(approved(at(0), at(299))).expires_at(), at(299));
+        assert_eq!(issue_ok(approved(at(-299), at(1))).expires_at(), at(1));
+        assert_issue_denied(approved(at(-300), at(0)), LeaseDenial::OwnerApprovalExpired);
+        // Cửa sổ đúng trần ở cực trị i64 nhưng ngoài miền tươi: stale,
+        // không phải quá dài, không panic/wrap.
+        assert_issue_denied(
+            co(UnixSeconds::new(i64::MAX - 60), UnixSeconds::new(i64::MAX)),
+            LeaseDenial::PresenceEvidenceStale,
+        );
+        assert_issue_denied(
+            co(UnixSeconds::new(i64::MIN), UnixSeconds::new(i64::MIN + 60)),
+            LeaseDenial::PresenceEvidenceStale,
+        );
+        // Entry cap-1 và tuổi cap-1 qua; tuổi đúng cap là stale.
+        let entry_issue = |observed: UnixSeconds, valid_until: UnixSeconds| {
+            Lease::issue(
+                lease_id(1),
+                session_id(),
+                snapshot(),
+                EntryAuthentication::Satisfied(EntryAuthenticationEvidence::new(
+                    account_id(),
+                    device_id(),
+                    space_id(),
+                    session_id(),
+                    observed,
+                    valid_until,
+                )),
+                policy(),
+                T0,
+            )
+        };
+        assert!(entry_issue(at(0), at(299)).is_ok());
+        assert!(entry_issue(at(-299), at(1)).is_ok());
+        assert_eq!(
+            entry_issue(at(-300), at(0)).err(),
+            Some(LeaseIssueError::EntryAuthenticationStale)
+        );
+        // Deadline nghiệp vụ xa (hạn space) không bị trần cửa sổ:
+        // lease đồng hiện diện vẫn hết hạn theo bằng chứng 60 giây và
+        // giữ nguyên hạn space; TimeLimited hạn xa hết hạn theo TTL.
+        let mut far_deadline = co(at(0), at(60));
+        far_deadline.space_deadline = Some(at(100_000));
+        let lease = issue_ok(far_deadline);
+        assert_eq!(lease.expires_at(), at(60));
+        assert_eq!(lease.space_deadline(), Some(at(100_000)));
+        let lease = issue_ok(LeaseAuthorizationSnapshot {
+            access_mode: AccessMode::TimeLimited,
+            space_deadline: Some(at(100_000)),
+            ..snapshot()
+        });
+        assert_eq!(lease.expires_at(), at(300));
+        assert_eq!(lease.space_deadline(), Some(at(100_000)));
+        // Hạn space đã tới xét trước độ dài cửa sổ, nhưng binding lệch
+        // xét trước hạn space.
+        let mut reached = co(at(0), at(61));
+        reached.space_deadline = Some(T0);
+        assert_issue_denied(reached, LeaseDenial::SpaceDeadlineReached);
+        let mut mismatched_reached = co(at(0), at(61));
+        mismatched_reached.space_deadline = Some(T0);
+        mismatched_reached.presence = PresenceEvidence::BothAppsOnline(CoPresenceEvidence::new(
+            counterpart_account_id(),
+            device_id(),
+            space_id(),
+            counterpart_account_id(),
+            counterpart_device_id(),
+            at(0),
+            at(61),
+        ));
+        assert_issue_denied(mismatched_reached, LeaseDenial::PresenceEvidenceMismatch);
+        // Entry xét trọn trước ảnh chụp: entry quá dài thắng presence
+        // lệch; entry lệch thắng presence quá dài.
+        assert_eq!(
+            Lease::issue(
+                lease_id(1),
+                session_id(),
+                mismatched_reached,
+                EntryAuthentication::Satisfied(EntryAuthenticationEvidence::new(
+                    account_id(),
+                    device_id(),
+                    space_id(),
+                    session_id(),
+                    at(0),
+                    at(301),
+                )),
+                policy(),
+                T0,
+            )
+            .err(),
+            Some(LeaseIssueError::EntryAuthenticationWindowTooLong)
+        );
+        assert_eq!(
+            Lease::issue(
+                lease_id(1),
+                session_id(),
+                co(at(0), at(61)),
+                EntryAuthentication::Satisfied(EntryAuthenticationEvidence::new(
+                    counterpart_account_id(),
+                    device_id(),
+                    space_id(),
+                    session_id(),
+                    at(0),
+                    at(300),
+                )),
+                policy(),
+                T0,
+            )
+            .err(),
+            Some(LeaseIssueError::EntryAuthenticationMismatch)
+        );
+        // Rehydrate trạng thái cuối: cap-1 nhất quán qua, cap+1 bị từ
+        // chối cả khi lease đã thu hồi (bất biến mọi trạng thái).
+        let mut lease = issue_ok(co(at(0), at(59)));
+        assert!(lease.revoke(RevocationReason::MembershipUnavailable));
+        assert!(rehydrate_default(lease.to_record()).is_ok());
+        let mut lease = issue_ok(approved(at(0), at(300)));
+        assert!(lease.revoke(RevocationReason::MembershipUnavailable));
+        let mut record = lease.to_record();
+        record.presence = PresenceEvidence::OwnerApproved(OwnerApprovalEvidence::new(
+            approval_id(),
+            session_id(),
+            space_id(),
+            account_id(),
+            device_id(),
+            approver_account_id(),
+            at(0),
+            at(301),
+        ));
+        assert_eq!(
+            rehydrate_default(record).err(),
+            Some(LeaseRehydrateError::InvalidRecord)
         );
     }
 }

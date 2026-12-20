@@ -56,7 +56,13 @@
 //! lực trong `observed_at <= now < valid_until`: tráo đối tượng là
 //! [`ItemDeletionError::EvidenceMismatch`] kể cả khi cũng quá cửa sổ,
 //! đúng đối tượng ngoài cửa sổ là
-//! [`ItemDeletionError::EvidenceExpired`]. Bằng chứng provider gắn
+//! [`ItemDeletionError::EvidenceExpired`]. Độ dài cửa sổ bị trần đóng
+//! từ [`crate::cto_policy`] kiểm tại điểm tiêu thụ (không trường
+//! policy): bằng chứng nhạy cảm
+//! [`crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS`] 300 giây, bằng
+//! chứng provider [`crate::cto_policy::PROVIDER_ASSERTION_WINDOW_SECS`]
+//! 900 giây; thứ tự kiểm gắn kết lệch trước, rồi độ dài cửa sổ, rồi độ
+//! tươi, kể cả ở thử lại exact. Bằng chứng provider gắn
 //! space + tệp, tổng phải bằng đúng `quota_bytes` (thu/phình tổng đều
 //! bị từ chối), phần đã xóa không lùi, lỗi tạm thời không hạ cấp lỗi
 //! vĩnh viễn và lỗi vĩnh viễn không phải ngõ cụt (tiến triển thật hoặc
@@ -169,8 +175,9 @@
 //! - Các đường audit-only không thông báo (chủ/thành viên xóa tệp của
 //!   mình, hết hold, tiến độ, lỗi tạm thời, hoàn tất) chờ chốt có báo
 //!   hay không.
-//! - Bằng chứng nhạy cảm cho khôi phục và TTL chính xác của mọi bằng
-//!   chứng chờ chốt; domain chỉ kiểm cửa sổ được cấp.
+//! - Bằng chứng nhạy cảm cho khôi phục chờ chốt mức bảo đảm; độ dài
+//!   cửa sổ mọi bằng chứng đã bị trần đóng tại điểm tiêu thụ (nhạy
+//!   cảm 300 giây, provider 900 giây, xem mục Ủy quyền và bằng chứng).
 //! - Yêu cầu xóa/khôi phục offline không chờ gửi: không có hàng đợi
 //!   nộp sau ở domain, nộp khi đã online và xét lại toàn bộ tại đó.
 //! - Người đã rời/đổi chủ: tệp của người đã rời vẫn theo `added_by` cũ,
@@ -283,7 +290,8 @@ pub enum ItemProviderOutcome {
 
 /// Bằng chứng tiến độ xóa ở provider, gắn chặt space + tệp. Tổng phải
 /// bằng đúng `quota_bytes` của tệp; cửa sổ `observed_at <= now <
-/// valid_until` do tầng gọi cấp.
+/// valid_until` với độ dài không vượt
+/// [`crate::cto_policy::PROVIDER_ASSERTION_WINDOW_SECS`] 900 giây.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ItemProviderEvidence {
     pub space_id: SpaceId,
@@ -307,7 +315,8 @@ pub enum ItemSensitiveKind {
 
 /// Biên nhận gắn kết xác thực lại, gắn chặt chủ thể/thiết bị/space/tệp/
 /// thao tác/loại, chỉ hiệu lực trong cửa sổ `observed_at <= now <
-/// valid_until` (TTL chính xác chờ Smith; domain không tự nới cửa sổ).
+/// valid_until` với độ dài không vượt
+/// [`crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS`] 300 giây.
 ///
 /// Nguồn sự thật về yêu cầu bảo đảm §4.4 (thiết bị tin cậy/máy chính,
 /// phương thức xác thực lại, cửa sổ tươi) là cổng
@@ -469,6 +478,8 @@ pub enum ItemDeletionError {
     EvidenceMismatch,
     #[error("evidence outside validity window")]
     EvidenceExpired,
+    #[error("evidence window too long")]
+    EvidenceWindowTooLong,
     #[error("invalid state for operation")]
     InvalidState,
     #[error("deadline passed")]
@@ -579,14 +590,23 @@ fn hold_deadline(requested_at: UnixSeconds) -> Option<UnixSeconds> {
         .map(UnixSeconds::new)
 }
 
-/// Cửa sổ hiệu lực của bằng chứng: `observed_at <= now < valid_until`.
-/// Chỉ gọi sau khi đã kiểm gắn đối tượng, để tráo đối tượng luôn là
-/// `EvidenceMismatch` kể cả khi cũng quá cửa sổ.
+/// Cửa sổ hiệu lực của bằng chứng: độ dài dương, không vượt trần đóng
+/// `max_window_secs` theo loại bằng chứng (hằng
+/// [`crate::cto_policy`]; đúng trần được chấp nhận), và
+/// `observed_at <= now < valid_until`. Chỉ gọi sau khi đã kiểm gắn đối
+/// tượng, để tráo đối tượng luôn là `EvidenceMismatch` kể cả khi cửa
+/// sổ cũng quá dài; độ dài xét trước độ tươi nên cửa sổ không
+/// dương/tràn miền/trên trần là `EvidenceWindowTooLong` kể cả khi
+/// cũng ngoài cửa sổ hiệu lực.
 fn check_evidence_window(
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    max_window_secs: i64,
     now: UnixSeconds,
 ) -> Result<(), ItemDeletionError> {
+    if crate::cto_policy::evidence_window_too_long(observed_at, valid_until, max_window_secs) {
+        return Err(ItemDeletionError::EvidenceWindowTooLong);
+    }
     if observed_at <= now && now < valid_until {
         Ok(())
     } else {
@@ -721,7 +741,12 @@ impl ItemDeletion {
         if !bound {
             return Err(ItemDeletionError::EvidenceMismatch);
         }
-        check_evidence_window(evidence.observed_at, evidence.valid_until, now)
+        check_evidence_window(
+            evidence.observed_at,
+            evidence.valid_until,
+            crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS,
+            now,
+        )
     }
 
     /// Bằng chứng provider: gắn đúng space + tệp trước, rồi cửa sổ
@@ -735,7 +760,12 @@ impl ItemDeletion {
         if evidence.space_id != self.space_id || evidence.item_id != self.item_id {
             return Err(ItemDeletionError::EvidenceMismatch);
         }
-        check_evidence_window(evidence.observed_at, evidence.valid_until, now)?;
+        check_evidence_window(
+            evidence.observed_at,
+            evidence.valid_until,
+            crate::cto_policy::PROVIDER_ASSERTION_WINDOW_SECS,
+            now,
+        )?;
         if evidence.outcome == ItemProviderOutcome::Unknown
             || evidence.total != self.quota_bytes
             || evidence.deleted > evidence.total
@@ -1590,7 +1620,7 @@ mod tests {
     fn window(now: UnixSeconds) -> (UnixSeconds, UnixSeconds) {
         (
             UnixSeconds::new(now.get() - 10),
-            UnixSeconds::new(now.get().saturating_add(3600)),
+            UnixSeconds::new(now.get().saturating_add(290)),
         )
     }
 
@@ -4352,16 +4382,19 @@ mod tests {
     fn security_poc_provider_future_window_deleted_replay_and_rollback() {
         let f = fx();
         let (_, mut pending) = item_pending(&f);
-        // Bằng chứng provider từ tương lai / cửa sổ rỗng: hết hiệu lực.
-        for (observed_at, valid_until) in
-            [(at(300), at(400)), (at(200), at(200)), (at(250), at(200))]
-        {
+        // Bằng chứng provider từ tương lai là hết hiệu lực; cửa sổ
+        // rỗng/ngược là độ dài không dương (EvidenceWindowTooLong).
+        for (observed_at, valid_until, expected) in [
+            (at(300), at(400), ItemDeletionError::EvidenceExpired),
+            (at(200), at(200), ItemDeletionError::EvidenceWindowTooLong),
+            (at(250), at(200), ItemDeletionError::EvidenceWindowTooLong),
+        ] {
             let mut evidence = prov(&f, 100, 100, ItemProviderOutcome::Complete, at(200));
             evidence.observed_at = observed_at;
             evidence.valid_until = valid_until;
             assert_eq!(
                 pending.confirm_provider_deletion(&evidence, at(200)),
-                Err(ItemDeletionError::EvidenceExpired)
+                Err(expected)
             );
         }
         assert!(matches!(
@@ -4842,7 +4875,12 @@ mod tests {
             );
             assert_eq!(result.is_ok(), ok, "delete {observed} {valid} {now}");
             if !ok {
-                assert_eq!(result, Err(ItemDeletionError::EvidenceExpired));
+                let expected = if valid <= observed {
+                    ItemDeletionError::EvidenceWindowTooLong
+                } else {
+                    ItemDeletionError::EvidenceExpired
+                };
+                assert_eq!(result, Err(expected));
                 assert!(deleted.is_visible() && deleted.generation() == 0);
             }
             // Rút tệp khi rời.
@@ -4901,7 +4939,12 @@ mod tests {
             let result = pending.confirm_provider_deletion(&evidence, at(now));
             assert_eq!(result.is_ok(), ok, "provider {observed} {valid} {now}");
             if !ok {
-                assert_eq!(result, Err(ItemDeletionError::EvidenceExpired));
+                let expected = if valid <= observed {
+                    ItemDeletionError::EvidenceWindowTooLong
+                } else {
+                    ItemDeletionError::EvidenceExpired
+                };
+                assert_eq!(result, Err(expected));
                 assert_eq!(pending.generation(), 1);
             }
         }
@@ -7258,7 +7301,7 @@ mod tests {
                     op,
                     ItemSensitiveKind::DeleteItem,
                     i64::MAX - HOLD,
-                    i64::MAX,
+                    i64::MAX - HOLD + 300,
                 ),
                 ItemDeletionCause::Ordinary,
                 requested_at,
@@ -7289,8 +7332,8 @@ mod tests {
         );
         assert!(held.is_visible());
         // Observe tại MAX chuyển chờ provider; provider tại MAX không
-        // có cửa sổ hợp lệ (valid_until > MAX không tồn tại) nên
-        // EvidenceExpired, quota không giải phóng.
+        // có cửa sổ hợp lệ (valid_until > MAX không tồn tại, cửa sổ
+        // rỗng) nên EvidenceWindowTooLong, quota không giải phóng.
         let mut held2 =
             ItemDeletion::new_present(f.space, f.item, f.member, ByteCount::new(100), requested_at);
         let op = ItemOperationId::new();
@@ -7304,7 +7347,7 @@ mod tests {
                     op,
                     ItemSensitiveKind::DeleteItem,
                     i64::MAX - HOLD,
-                    i64::MAX,
+                    i64::MAX - HOLD + 300,
                 ),
                 ItemDeletionCause::Ordinary,
                 requested_at,
@@ -7329,7 +7372,7 @@ mod tests {
         };
         assert_eq!(
             held2.confirm_provider_deletion(&evidence, UnixSeconds::new(i64::MAX)),
-            Err(ItemDeletionError::EvidenceExpired)
+            Err(ItemDeletionError::EvidenceWindowTooLong)
         );
         assert!(matches!(
             held2.state(),
@@ -7351,7 +7394,7 @@ mod tests {
                     op,
                     ItemSensitiveKind::DeleteItem,
                     i64::MAX - HOLD + 1,
-                    i64::MAX
+                    i64::MAX - HOLD + 301
                 ),
                 ItemDeletionCause::Ordinary,
                 late,
@@ -7380,7 +7423,7 @@ mod tests {
                     op,
                     ItemSensitiveKind::DeleteItem,
                     i64::MAX - HOLD + 1,
-                    i64::MAX,
+                    i64::MAX - HOLD + 301,
                 ),
                 ItemDeletionCause::Ordinary,
                 late,
@@ -7432,5 +7475,277 @@ mod tests {
             UnixSeconds::new(i64::MAX),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn evidence_window_caps_sensitive_and_provider() {
+        let f = fx();
+        let space = lc_active(&f, DeleteMode::Recovery24h);
+        let now = at(1000);
+        // Sensitive trần 300: đúng trần qua; trần + 1 / rỗng / ngược /
+        // cực trị i64 đều EvidenceWindowTooLong, không mutate.
+        for (observed, valid_until, ok) in [
+            (at(1000), at(1300), true),
+            (at(1000), at(1301), false),
+            (at(1000), at(1000), false),
+            (at(1000), at(999), false),
+            (
+                UnixSeconds::new(i64::MIN),
+                UnixSeconds::new(i64::MAX),
+                false,
+            ),
+        ] {
+            let mut item = item(&f, f.owner, 100);
+            let op = ItemOperationId::new();
+            let mut evidence = ev(&f, f.owner, op, ItemSensitiveKind::DeleteItem, now);
+            evidence.observed_at = observed;
+            evidence.valid_until = valid_until;
+            let generation = item.generation();
+            let result = item.request_deletion(
+                &space,
+                &snap(&f, &space, f.owner),
+                op,
+                &evidence,
+                ItemDeletionCause::Ordinary,
+                now,
+            );
+            assert_eq!(result.is_ok(), ok, "sensitive {observed:?} {valid_until:?}");
+            if !ok {
+                assert_eq!(result.err(), Some(ItemDeletionError::EvidenceWindowTooLong));
+                assert_eq!(item.generation(), generation);
+                assert!(item.is_visible());
+            }
+        }
+        // Provider trần 900 qua confirm_provider_deletion thật.
+        for (observed, valid_until, ok) in [
+            (at(1000), at(1900), true),
+            (at(1000), at(1901), false),
+            (at(1000), at(1000), false),
+            (at(1000), at(999), false),
+            (
+                UnixSeconds::new(i64::MIN),
+                UnixSeconds::new(i64::MAX),
+                false,
+            ),
+        ] {
+            let (_, mut pending) = item_pending(&f);
+            let mut evidence = prov(&f, 100, 40, ItemProviderOutcome::Progress, now);
+            evidence.observed_at = observed;
+            evidence.valid_until = valid_until;
+            let generation = pending.generation();
+            let result = pending.confirm_provider_deletion(&evidence, now);
+            assert_eq!(result.is_ok(), ok, "provider {observed:?} {valid_until:?}");
+            if !ok {
+                assert_eq!(result.err(), Some(ItemDeletionError::EvidenceWindowTooLong));
+                assert_eq!(pending.generation(), generation);
+            }
+        }
+        // Binding mismatch + quá dài vẫn EvidenceMismatch (cả hai loại).
+        let mut mismatch_item = item(&f, f.owner, 100);
+        let op = ItemOperationId::new();
+        let mut evidence = ev(&f, f.owner, op, ItemSensitiveKind::DeleteItem, now);
+        evidence.actor = account(9);
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1301);
+        assert_eq!(
+            mismatch_item
+                .request_deletion(
+                    &space,
+                    &snap(&f, &space, f.owner),
+                    op,
+                    &evidence,
+                    ItemDeletionCause::Ordinary,
+                    now,
+                )
+                .err(),
+            Some(ItemDeletionError::EvidenceMismatch)
+        );
+        let (_, mut pending) = item_pending(&f);
+        let mut evidence = prov(&f, 100, 40, ItemProviderOutcome::Progress, now);
+        evidence.item_id = ItemId::from_uuid(Uuid::from_u128(301)).unwrap();
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1901);
+        assert_eq!(
+            pending.confirm_provider_deletion(&evidence, now).err(),
+            Some(ItemDeletionError::EvidenceMismatch)
+        );
+        // Exact-retry bằng chứng quá dài: lỗi, không AlreadyApplied,
+        // state/generation không đổi.
+        let mut agg_item = item(&f, f.owner, 100);
+        let op = ItemOperationId::new();
+        let evidence = ev(&f, f.owner, op, ItemSensitiveKind::DeleteItem, at(100));
+        agg_item
+            .request_deletion(
+                &space,
+                &snap(&f, &space, f.owner),
+                op,
+                &evidence,
+                ItemDeletionCause::Ordinary,
+                at(100),
+            )
+            .unwrap();
+        let generation = agg_item.generation();
+        let state = agg_item.state();
+        let mut retry_evidence = evidence;
+        retry_evidence.observed_at = at(100);
+        retry_evidence.valid_until = at(401);
+        assert_eq!(
+            agg_item
+                .request_deletion(
+                    &space,
+                    &snap(&f, &space, f.owner),
+                    op,
+                    &retry_evidence,
+                    ItemDeletionCause::Ordinary,
+                    at(100),
+                )
+                .err(),
+            Some(ItemDeletionError::EvidenceWindowTooLong)
+        );
+        assert_eq!(agg_item.generation(), generation);
+        assert_eq!(agg_item.state(), state);
+    }
+
+    /// QA độc lập: cap-1/biên tuổi qua restore, độ dài trước độ tươi,
+    /// lặp Complete ở Deleted với cửa sổ quá dài, thứ tự cửa sổ trước
+    /// ngữ nghĩa provider và ủy quyền trước bằng chứng, deadline hold
+    /// 24 giờ không bị trần cửa sổ.
+    #[test]
+    fn qa_evidence_window_age_edges_deleted_repeat_and_precedence() {
+        let f = fx();
+        let now = at(1000);
+        for (observed, valid_until, expected) in [
+            (at(701), at(1001), None),
+            (at(702), at(1001), None),
+            (at(700), at(1000), Some(ItemDeletionError::EvidenceExpired)),
+            (
+                at(0),
+                at(301),
+                Some(ItemDeletionError::EvidenceWindowTooLong),
+            ),
+        ] {
+            let (space, mut hold_item) = item_in_hold(&f);
+            let op = ItemOperationId::new();
+            let mut evidence = ev(&f, f.owner, op, ItemSensitiveKind::RestoreItem, now);
+            evidence.observed_at = observed;
+            evidence.valid_until = valid_until;
+            let generation = hold_item.generation();
+            let result = hold_item.restore(&space, &snap(&f, &space, f.owner), op, &evidence, now);
+            assert_eq!(
+                result.err(),
+                expected,
+                "restore {observed:?} {valid_until:?}"
+            );
+            if expected.is_some() {
+                assert_eq!(hold_item.generation(), generation);
+                assert!(!hold_item.is_visible());
+            } else {
+                assert!(hold_item.is_visible());
+            }
+        }
+        // Lặp Complete ở Deleted: 901 bị từ chối trước NoChange quan
+        // sát (generation không tiến), 900 là NoChange tiến mốc.
+        let (_, mut deleted_item) = item_pending(&f);
+        deleted_item
+            .confirm_provider_deletion(
+                &prov(&f, 100, 100, ItemProviderOutcome::Complete, at(200)),
+                at(200),
+            )
+            .unwrap();
+        let generation = deleted_item.generation();
+        let mut evidence = prov(&f, 100, 100, ItemProviderOutcome::Complete, now);
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1901);
+        assert_eq!(
+            deleted_item.confirm_provider_deletion(&evidence, now).err(),
+            Some(ItemDeletionError::EvidenceWindowTooLong)
+        );
+        assert_eq!(deleted_item.generation(), generation);
+        evidence.valid_until = at(1900);
+        assert_eq!(
+            deleted_item.confirm_provider_deletion(&evidence, now),
+            Ok(ItemDeletionOutcome::NoChange)
+        );
+        assert_eq!(deleted_item.generation(), generation + 1);
+        // Cửa sổ trước ngữ nghĩa provider: tổng lệch quota/Unknown với
+        // 901 là quá dài, 900 mới là EvidenceMismatch.
+        for (total, outcome, valid_until, expected) in [
+            (
+                99,
+                ItemProviderOutcome::Progress,
+                at(1901),
+                ItemDeletionError::EvidenceWindowTooLong,
+            ),
+            (
+                99,
+                ItemProviderOutcome::Progress,
+                at(1900),
+                ItemDeletionError::EvidenceMismatch,
+            ),
+            (
+                100,
+                ItemProviderOutcome::Unknown,
+                at(1901),
+                ItemDeletionError::EvidenceWindowTooLong,
+            ),
+            (
+                100,
+                ItemProviderOutcome::Unknown,
+                at(1900),
+                ItemDeletionError::EvidenceMismatch,
+            ),
+        ] {
+            let (_, mut pending) = item_pending(&f);
+            let mut evidence = prov(&f, total, 40, outcome, now);
+            evidence.observed_at = at(1000);
+            evidence.valid_until = valid_until;
+            assert_eq!(
+                pending.confirm_provider_deletion(&evidence, now).err(),
+                Some(expected),
+                "provider {total} {outcome:?} {valid_until:?}"
+            );
+        }
+        // Ủy quyền xét trước bằng chứng: người ngoài + cửa sổ 301 là
+        // NotAuthorized, không lộ lỗi cửa sổ, tệp giữ nguyên.
+        let space = lc_active(&f, DeleteMode::Recovery24h);
+        let mut agg_item = item(&f, f.owner, 100);
+        let op = ItemOperationId::new();
+        let mut evidence = ev(&f, f.outsider, op, ItemSensitiveKind::DeleteItem, now);
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1301);
+        assert_eq!(
+            agg_item
+                .request_deletion(
+                    &space,
+                    &snap(&f, &space, f.outsider),
+                    op,
+                    &evidence,
+                    ItemDeletionCause::Ordinary,
+                    now,
+                )
+                .err(),
+            Some(ItemDeletionError::NotAuthorized)
+        );
+        assert!(agg_item.is_visible());
+        // Deadline hold 24 giờ là deadline nghiệp vụ: bằng chứng đúng
+        // trần 300 vẫn đặt deadline now + 24 giờ.
+        let op = ItemOperationId::new();
+        let mut evidence = ev(&f, f.owner, op, ItemSensitiveKind::DeleteItem, now);
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1300);
+        agg_item
+            .request_deletion(
+                &space,
+                &snap(&f, &space, f.owner),
+                op,
+                &evidence,
+                ItemDeletionCause::Ordinary,
+                now,
+            )
+            .unwrap();
+        assert!(matches!(
+            agg_item.state(),
+            ItemDeletionState::RecoveryHold { deadline, .. } if deadline == at(1000 + HOLD)
+        ));
     }
 }

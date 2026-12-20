@@ -551,8 +551,10 @@ const fn is_presence_denial(error: LeaseRequestError) -> bool {
                 | LeaseDenial::PresenceModeMismatch
                 | LeaseDenial::PresenceEvidenceMismatch
                 | LeaseDenial::PresenceEvidenceStale
+                | LeaseDenial::PresenceEvidenceWindowTooLong
                 | LeaseDenial::OwnerApprovalMismatch
                 | LeaseDenial::OwnerApprovalExpired
+                | LeaseDenial::OwnerApprovalWindowTooLong
         )
     )
 }
@@ -1526,7 +1528,7 @@ mod tests {
             space(),
             session(),
             at(0),
-            at(3_600),
+            at(300),
         ))
     }
 

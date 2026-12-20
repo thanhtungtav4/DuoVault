@@ -2271,7 +2271,7 @@ mod tests {
             operation_id,
             kind,
             observed_at: UnixSeconds::new(now.get().saturating_sub(10)),
-            valid_until: UnixSeconds::new(now.get().saturating_add(300)),
+            valid_until: UnixSeconds::new(now.get().saturating_add(290)),
         }
     }
 
@@ -2324,7 +2324,7 @@ mod tests {
                         required: ByteCount::new(0),
                     },
                     observed_at: at(0),
-                    valid_until: at(3600),
+                    valid_until: at(900),
                 },
                 at(2),
             )
@@ -2348,7 +2348,7 @@ mod tests {
                     verified: ByteCount::ZERO,
                     destination_still_connected: true,
                     observed_at: at(0),
-                    valid_until: at(3600),
+                    valid_until: at(900),
                 },
                 &RecipientCapacityEvidence {
                     space_id: f.space,
@@ -2356,7 +2356,7 @@ mod tests {
                     used_after: ByteCount::ZERO,
                     limit: ByteCount::new(1000),
                     observed_at: at(0),
-                    valid_until: at(3600),
+                    valid_until: at(900),
                 },
                 &RecipientOwnershipEvidence {
                     space_id: f.space,
@@ -2364,7 +2364,7 @@ mod tests {
                     owned_spaces_before_transfer: 0,
                     max_owned_spaces: 5,
                     observed_at: at(0),
-                    valid_until: at(3600),
+                    valid_until: at(900),
                 },
                 at(3),
             )
@@ -2399,7 +2399,7 @@ mod tests {
                     deleted: ByteCount::ZERO,
                     outcome: ProviderDeletionOutcome::Complete,
                     observed_at: at(0),
-                    valid_until: at(3600),
+                    valid_until: at(900),
                 },
                 at(2),
             )
@@ -2484,7 +2484,7 @@ mod tests {
                     owner: f.owner,
                     state: CloudPolicyState::Locked,
                     observed_at: at(0),
-                    valid_until: at(3600),
+                    valid_until: at(900),
                 },
                 at(1),
             )
@@ -2502,7 +2502,7 @@ mod tests {
                     deadline: at(1),
                     behavior: ExpiryBehavior::CeaseAccess,
                     observed_at: at(0),
-                    valid_until: at(3600),
+                    valid_until: at(900),
                 },
                 at(1),
             )
@@ -2549,7 +2549,7 @@ mod tests {
                         required: ByteCount::new(0),
                     },
                     observed_at: at(0),
-                    valid_until: at(3600),
+                    valid_until: at(900),
                 },
                 at(2),
             )
@@ -2756,7 +2756,7 @@ mod tests {
             operation_id: transfer_op,
             kind: SensitiveOperationKind::TransferOwnership,
             observed_at: at(-10),
-            valid_until: at(3600),
+            valid_until: at(290),
         };
         space
             .request_transfer(
@@ -2776,7 +2776,7 @@ mod tests {
             operation_id: copy_op,
             kind: SensitiveOperationKind::BeginTransferCopy,
             observed_at: at(-10),
-            valid_until: at(3600),
+            valid_until: at(290),
         };
         let readiness = RecipientCloudReadinessEvidence {
             space_id: f.space,
@@ -2786,7 +2786,7 @@ mod tests {
                 required: ByteCount::new(0),
             },
             observed_at: at(-10),
-            valid_until: at(3600),
+            valid_until: at(890),
         };
         space
             .begin_transfer_copy(&member_snap, copy_op, &copy_evidence, &readiness, at(0))

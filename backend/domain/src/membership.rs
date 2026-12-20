@@ -7327,7 +7327,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(1001),
-                at(1601),
+                at(1301),
             );
             let reauthentication = ConfigurationReauthenticationEvidence::new(
                 space(),
@@ -7336,7 +7336,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(1001),
-                at(1601),
+                at(1301),
             );
             configuration.change_configuration(
                 operation_id,
@@ -11899,7 +11899,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(1001),
-                at(1601),
+                at(1301),
             );
             let reauthentication = ConfigurationReauthenticationEvidence::new(
                 space(),
@@ -11908,7 +11908,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(1001),
-                at(1601),
+                at(1301),
             );
             configuration.change_configuration(
                 operation_id,

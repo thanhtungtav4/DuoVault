@@ -47,8 +47,17 @@
 //!   sát khi giờ mới hơn.
 //! - Biên thời gian: còn hạn khi `now < deadline`, `now == deadline` là
 //!   hết hạn. Mọi bằng chứng chỉ hiệu lực trong cửa sổ
-//!   `observed_at <= now < valid_until` ngắn do tầng gọi cấp (TTL chính
-//!   xác chờ Smith; domain không tự nới cửa sổ). Thời gian đơn điệu: `now` nhỏ hơn mốc sự kiện cuối bị từ
+//!   `observed_at <= now < valid_until` và độ dài cửa sổ bị trần đóng
+//!   từ [`crate::cto_policy`] kiểm tại điểm tiêu thụ (không trường
+//!   policy): bằng chứng nhạy cảm
+//!   [`crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS`] 300 giây; sẵn
+//!   sàng cloud/cloud-policy/xóa provider/xóa nguồn
+//!   [`crate::cto_policy::PROVIDER_ASSERTION_WINDOW_SECS`] 900 giây;
+//!   dung lượng/sở hữu/trong hạn mức/kiểm chứng bản chép/hết hạn
+//!   [`crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS`] 900 giây (chỉ
+//!   trần cửa sổ quan sát của bằng chứng hết hạn, không trần
+//!   `deadline` nghiệp vụ). Thứ tự kiểm: gắn kết lệch trước, rồi độ
+//!   dài cửa sổ, rồi độ tươi. Thời gian đơn điệu: `now` nhỏ hơn mốc sự kiện cuối bị từ
 //!   chối (clock rollback). Mọi phép cộng epoch/`policy_version`/
 //!   `generation`/deadline đều checked, tràn là fail-closed.
 //! - Aggregate và bản ghi không `Clone`/cache qua request; dựng lại bằng
@@ -507,8 +516,9 @@ pub struct RecipientCapacityEvidence {
 }
 
 /// Bằng chứng số space người nhận đang sở hữu **trước** chuyển chủ, gắn
-/// space + người nhận, trong cửa sổ hiệu lực ngắn do tầng gọi cấp (TTL
-/// chính xác chờ Smith; domain chỉ kiểm cửa sổ chứa `now`). Tầng gọi
+/// space + người nhận, trong cửa sổ hiệu lực bị trần độ dài
+/// [`crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS`] 900 giây (xem
+/// doc module). Tầng gọi
 /// phải khóa hàng quota của người nhận và tính lại trong cùng giao dịch
 /// commit, không dùng số đếm trần từ request.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -924,6 +934,8 @@ pub enum LifecycleError {
     EvidenceMismatch,
     #[error("evidence outside validity window")]
     EvidenceExpired,
+    #[error("evidence window too long")]
+    EvidenceWindowTooLong,
     #[error("invalid phase for operation")]
     InvalidPhase,
     #[error("deadline passed")]
@@ -1543,11 +1555,21 @@ impl SpaceLifecycle {
         Ok(TransitionOutcome::NoChange)
     }
 
+    /// Độ dài cửa sổ phải dương và không vượt trần đóng `max_window_secs`
+    /// theo loại bằng chứng (hằng [`crate::cto_policy`], kiểm tại điểm
+    /// tiêu thụ; đúng trần được chấp nhận), xét **trước** độ tươi:
+    /// cửa sổ không dương/tràn miền/trên trần là
+    /// [`LifecycleError::EvidenceWindowTooLong`] kể cả khi cũng ngoài
+    /// cửa sổ hiệu lực.
     fn check_window(
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
+        max_window_secs: i64,
         now: UnixSeconds,
     ) -> Result<(), LifecycleError> {
+        if crate::cto_policy::evidence_window_too_long(observed_at, valid_until, max_window_secs) {
+            return Err(LifecycleError::EvidenceWindowTooLong);
+        }
         if observed_at <= now && now < valid_until {
             Ok(())
         } else {
@@ -1556,18 +1578,20 @@ impl SpaceLifecycle {
     }
 
     /// Bằng chứng phải gắn đúng đối tượng của nó (`bound`, xét tường
-    /// minh tại nơi gọi) **trước khi** xét cửa sổ hiệu lực: bằng chứng
-    /// tráo đối tượng là `EvidenceMismatch` kể cả khi cũng quá cửa sổ.
+    /// minh tại nơi gọi) **trước khi** xét độ dài cửa sổ rồi độ tươi:
+    /// bằng chứng tráo đối tượng là `EvidenceMismatch` kể cả khi cửa
+    /// sổ cũng quá dài.
     fn check_bound_window(
         bound: bool,
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
+        max_window_secs: i64,
         now: UnixSeconds,
     ) -> Result<(), LifecycleError> {
         if !bound {
             return Err(LifecycleError::EvidenceMismatch);
         }
-        Self::check_window(observed_at, valid_until, now)
+        Self::check_window(observed_at, valid_until, max_window_secs, now)
     }
 
     fn check_sensitive(
@@ -1586,6 +1610,7 @@ impl SpaceLifecycle {
                 && evidence.kind == kind,
             evidence.observed_at,
             evidence.valid_until,
+            crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS,
             now,
         )
     }
@@ -1614,6 +1639,7 @@ impl SpaceLifecycle {
             readiness.space_id == self.space_id && readiness.recipient == snapshot.actor,
             readiness.observed_at,
             readiness.valid_until,
+            crate::cto_policy::PROVIDER_ASSERTION_WINDOW_SECS,
             now,
         )?;
         match readiness.state {
@@ -1689,6 +1715,7 @@ impl SpaceLifecycle {
                 && expected.is_none_or(|(expected_id, _)| copy_transfer_id == expected_id),
             copy_observed_at,
             copy_valid_until,
+            crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS,
             now,
         )?;
         match *verification {
@@ -1715,12 +1742,14 @@ impl SpaceLifecycle {
             capacity.space_id == self.space_id && capacity.recipient == snapshot.actor,
             capacity.observed_at,
             capacity.valid_until,
+            crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS,
             now,
         )?;
         Self::check_bound_window(
             ownership.space_id == self.space_id && ownership.recipient == snapshot.actor,
             ownership.observed_at,
             ownership.valid_until,
+            crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS,
             now,
         )
     }
@@ -1731,10 +1760,12 @@ impl SpaceLifecycle {
         evidence: &ExpiryEvidence,
         now: UnixSeconds,
     ) -> Result<(), LifecycleError> {
+        // Chỉ trần cửa sổ quan sát; `deadline` nghiệp vụ không bị trần.
         Self::check_bound_window(
             evidence.space_id == self.space_id,
             evidence.observed_at,
             evidence.valid_until,
+            crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS,
             now,
         )?;
         if now < evidence.deadline {
@@ -1763,6 +1794,7 @@ impl SpaceLifecycle {
             within.space_id == self.space_id && within.owner == self.owner,
             within.observed_at,
             within.valid_until,
+            crate::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS,
             now,
         )?;
         if within.owned_spaces > within.max_owned_spaces || within.used > within.limit {
@@ -2466,6 +2498,7 @@ impl SpaceLifecycle {
             evidence.space_id == self.space_id,
             evidence.observed_at,
             evidence.valid_until,
+            crate::cto_policy::PROVIDER_ASSERTION_WINDOW_SECS,
             now,
         )?;
         if evidence.deleted > evidence.total
@@ -3026,24 +3059,36 @@ impl SpaceLifecycle {
         now: UnixSeconds,
     ) -> Result<TransitionOutcome, LifecycleError> {
         self.check_clock(now)?;
-        Self::check_bound_window(
-            evidence.space_id == self.space_id,
-            evidence.observed_at,
-            evidence.valid_until,
-            now,
-        )?;
-        let Some(pending) = self.pending_source_deletion else {
-            return if evidence.outcome == SourceDeletionOutcome::Complete
-                && self.last_source_deletion_confirmed == Some(evidence.transfer_id)
-            {
-                self.record_observation(now)
-            } else {
-                Err(LifecycleError::InvalidPhase)
-            };
-        };
-        if evidence.transfer_id != pending.transfer_id {
+        // Thứ tự kiểm: gắn kết space -> pending/`transfer_id` -> độ
+        // dài/độ tươi cửa sổ -> outcome. `transfer_id` là một phần của
+        // gắn kết nên lệch transfer (hay không còn pending, trừ lặp
+        // lại lần đã xác nhận) phải thắng cửa sổ quá dài/hết hạn.
+        if evidence.space_id != self.space_id {
             return Err(LifecycleError::EvidenceMismatch);
         }
+        let pending = self.pending_source_deletion;
+        match pending {
+            None if !(evidence.outcome == SourceDeletionOutcome::Complete
+                && self.last_source_deletion_confirmed == Some(evidence.transfer_id)) =>
+            {
+                return Err(LifecycleError::InvalidPhase);
+            }
+            Some(pending) if evidence.transfer_id != pending.transfer_id => {
+                return Err(LifecycleError::EvidenceMismatch);
+            }
+            None | Some(_) => {}
+        }
+        Self::check_window(
+            evidence.observed_at,
+            evidence.valid_until,
+            crate::cto_policy::PROVIDER_ASSERTION_WINDOW_SECS,
+            now,
+        )?;
+        let Some(pending) = pending else {
+            // Lặp lại lần xóa nguồn đã xác nhận: idempotent, nhưng chỉ
+            // sau khi cửa sổ bằng chứng đã qua kiểm ở trên.
+            return self.record_observation(now);
+        };
         let former_target = if self
             .retained_token(RetainedTokenPurpose::SourceDeletion {
                 transfer_id: pending.transfer_id,
@@ -3551,6 +3596,7 @@ impl SpaceLifecycle {
             evidence.space_id == self.space_id && evidence.owner == self.owner,
             evidence.observed_at,
             evidence.valid_until,
+            crate::cto_policy::PROVIDER_ASSERTION_WINDOW_SECS,
             now,
         )?;
         if evidence.state != state {
@@ -5000,11 +5046,12 @@ mod tests {
     }
 
     /// Cửa sổ hiệu lực mặc định của bằng chứng trong test: quan sát
-    /// trước `now` 10 giây, hiệu lực thêm một giờ.
+    /// trước `now` 10 giây, tổng độ dài 300 giây (đúng trần nhạy cảm,
+    /// trong trần 900 của các loại còn lại).
     fn window(now: UnixSeconds) -> (UnixSeconds, UnixSeconds) {
         (
             UnixSeconds::new(now.get() - 10),
-            UnixSeconds::new(now.get().saturating_add(3600)),
+            UnixSeconds::new(now.get().saturating_add(290)),
         )
     }
 
@@ -6305,7 +6352,7 @@ mod tests {
             transfer_id: tid,
             outcome: SourceDeletionOutcome::Failed,
             observed_at: at(310),
-            valid_until: at(4000),
+            valid_until: at(1210),
         };
         lc.confirm_source_deletion(&failed, at(320)).unwrap();
         assert_eq!(lc.owner(), f.member);
@@ -6334,7 +6381,7 @@ mod tests {
             total: ByteCount::new(500),
             verified: ByteCount::new(499),
             observed_at: at(290),
-            valid_until: at(4000),
+            valid_until: at(1190),
         };
         assert_eq!(
             commit_with(
@@ -6459,7 +6506,7 @@ mod tests {
             used: ByteCount::new(500),
             limit: ByteCount::new(1000),
             observed_at: at(after.get() - T0 - 10),
-            valid_until: at(after.get() - T0 + 3600),
+            valid_until: at(after.get() - T0 + 890),
         };
         lc.resolve_over_limit(
             &snap(&f, &lc, f.member),
@@ -6502,7 +6549,7 @@ mod tests {
             used: ByteCount::new(1500),
             limit: ByteCount::new(1000),
             observed_at: at(390),
-            valid_until: at(4000),
+            valid_until: at(1290),
         };
         assert_eq!(
             lc.resolve_over_limit(
@@ -6579,7 +6626,7 @@ mod tests {
             transfer_id: tid,
             outcome: SourceDeletionOutcome::Complete,
             observed_at: at(490),
-            valid_until: at(4000),
+            valid_until: at(1390),
         };
         let fx2 = effects(lc.confirm_source_deletion(&done, at(500)).unwrap());
         assert!(has(
@@ -6877,7 +6924,7 @@ mod tests {
             owner: f.owner,
             state: CloudPolicyState::Locked,
             observed_at: at(0),
-            valid_until: at(4000),
+            valid_until: at(900),
         };
         lc.set_cloud_quota_policy_lock(op(), &cloud, at(10))
             .unwrap();
@@ -6978,7 +7025,7 @@ mod tests {
             owner: f.owner,
             state: CloudPolicyState::Unknown,
             observed_at: at(0),
-            valid_until: at(4000),
+            valid_until: at(900),
         };
         assert!(
             lc.set_cloud_quota_policy_lock(op(), &unknown, at(20))
@@ -7027,8 +7074,8 @@ mod tests {
             space_id: f.space,
             deadline: at(1000),
             behavior: ExpiryBehavior::CeaseAccess,
-            observed_at: at(0),
-            valid_until: at(4000),
+            observed_at: at(200),
+            valid_until: at(1100),
         };
         // Chưa tới hạn bị từ chối.
         assert_eq!(
@@ -7094,8 +7141,8 @@ mod tests {
             space_id: f.space,
             deadline: at(1000),
             behavior: ExpiryBehavior::DeleteSpace,
-            observed_at: at(0),
-            valid_until: at(4000),
+            observed_at: at(200),
+            valid_until: at(1100),
         };
         lc.observe_space_expiry(op(), &evidence, at(1000)).unwrap();
         assert_eq!(lc.effective_status(), Some(SpaceStatus::RecoveryHold));
@@ -7867,7 +7914,7 @@ mod tests {
             owner: f.member,
             state: CloudPolicyState::Locked,
             observed_at: at(310),
-            valid_until: at(4000),
+            valid_until: at(1210),
         };
         lc.set_cloud_quota_policy_lock(op(), &locked, at(320))
             .unwrap();
@@ -7894,7 +7941,7 @@ mod tests {
             used: ByteCount::new(500),
             limit: ByteCount::new(1000),
             observed_at: at(340),
-            valid_until: at(4000),
+            valid_until: at(1240),
         };
         lc.resolve_over_limit(
             &snap(&f, &lc, f.member),
@@ -7939,8 +7986,8 @@ mod tests {
             space_id: f.space,
             deadline: at(1000),
             behavior: ExpiryBehavior::CeaseAccess,
-            observed_at: at(0),
-            valid_until: at(4000),
+            observed_at: at(200),
+            valid_until: at(1100),
         };
         lc.observe_space_expiry(op(), &evidence, at(1000)).unwrap();
         lc.observe_member_departure(op(), f.member, at(1001))
@@ -8514,7 +8561,7 @@ mod tests {
                 deadline: at(50),
                 behavior: ExpiryBehavior::CeaseAccess,
                 observed_at: at(90),
-                valid_until: at(4000),
+                valid_until: at(990),
             },
             at(100),
         )
@@ -8900,7 +8947,7 @@ mod tests {
                     owner: f.owner,
                     state: CloudPolicyState::Locked,
                     observed_at: at(90),
-                    valid_until: at(4000),
+                    valid_until: at(990),
                 },
                 at(100),
             )
@@ -8924,7 +8971,7 @@ mod tests {
                     deadline: at(50),
                     behavior: ExpiryBehavior::CeaseAccess,
                     observed_at: at(90),
-                    valid_until: at(4000),
+                    valid_until: at(990),
                 },
                 at(100),
             )
@@ -9618,7 +9665,7 @@ mod tests {
             verified: ByteCount::new(verified),
             destination_still_connected: connected,
             observed_at: at(390),
-            valid_until: at(4000),
+            valid_until: at(1290),
         };
         for verification in [
             complete(f.space, tid, 501, true),
@@ -10348,7 +10395,7 @@ mod tests {
                 owner: f.owner,
                 state: CloudPolicyState::Locked,
                 observed_at: at(90),
-                valid_until: at(4000),
+                valid_until: at(990),
             },
             at(100),
         )
@@ -10594,7 +10641,7 @@ mod tests {
                     owner: f.owner,
                     state: CloudPolicyState::Locked,
                     observed_at: at(90),
-                    valid_until: at(4000),
+                    valid_until: at(990),
                 },
                 at(100),
             )
@@ -10646,7 +10693,7 @@ mod tests {
             deadline: at(50),
             behavior: ExpiryBehavior::CeaseAccess,
             observed_at: at(90),
-            valid_until: at(4000),
+            valid_until: at(990),
         };
         lc.observe_space_expiry(op(), &expiry, at(100)).unwrap();
         let operation = op();
@@ -11545,7 +11592,7 @@ mod tests {
             (1000_i64, 1001_i64, true), // observed == now
             (999, 1001, true),          // now == valid_until - 1
             (999, 1000, false),         // now == valid_until
-            (1001, 2000, false),        // observed trong tương lai
+            (1001, 1100, false),        // observed trong tương lai
             (1000, 1000, false),        // cửa sổ rỗng
             (2000, 1000, false),        // cửa sổ ngược
         ];
@@ -11566,7 +11613,15 @@ mod tests {
             let result = lc.request_delete(&snap(&f, &lc, f.owner), operation, &evidence, now);
             assert_eq!(result.is_ok(), ok, "sensitive {observed} {valid_until}");
             if !ok {
-                assert_eq!(result.err(), Some(LifecycleError::EvidenceExpired));
+                // Cửa sổ rỗng/ngược là độ dài không dương
+                // (EvidenceWindowTooLong, xét trước độ tươi); còn lại
+                // là ngoài cửa sổ hiệu lực.
+                let expected = if valid_until <= observed {
+                    LifecycleError::EvidenceWindowTooLong
+                } else {
+                    LifecycleError::EvidenceExpired
+                };
+                assert_eq!(result.err(), Some(expected));
             }
             // Readiness (begin copy).
             let (mut lc, _tid) = to_waiting(&f);
@@ -11700,7 +11755,7 @@ mod tests {
             UnixSeconds::new(-999_999),
         );
         evidence.observed_at = UnixSeconds::new(-999_999);
-        evidence.valid_until = UnixSeconds::new(-999_000);
+        evidence.valid_until = UnixSeconds::new(-999_699);
         lc.request_delete(
             &snap(&f, &lc, f.owner),
             operation,
@@ -11785,7 +11840,7 @@ mod tests {
             };
             let mut evidence = ev(&f, f.owner, operation, kind, start);
             evidence.observed_at = start;
-            evidence.valid_until = UnixSeconds::new(i64::MAX);
+            evidence.valid_until = UnixSeconds::new(start.get() + 300);
             let snapshot = snap(&f, &lc, f.owner);
             let result = if closure {
                 lc.begin_account_closure_transfer(
@@ -11825,7 +11880,7 @@ mod tests {
             UnixSeconds::new(base),
         );
         evidence.observed_at = UnixSeconds::new(base);
-        evidence.valid_until = UnixSeconds::new(i64::MAX);
+        evidence.valid_until = UnixSeconds::new(base + 300);
         lc.request_transfer(
             &snap(&f, &lc, f.owner),
             operation,
@@ -11836,7 +11891,7 @@ mod tests {
         .unwrap();
         let mut readiness = ready(&f, f.member, UnixSeconds::new(base + 10));
         readiness.observed_at = UnixSeconds::new(base + 10);
-        readiness.valid_until = UnixSeconds::new(i64::MAX);
+        readiness.valid_until = UnixSeconds::new(base + 910);
         let operation = op();
         let mut evidence = ev(
             &f,
@@ -11846,7 +11901,7 @@ mod tests {
             UnixSeconds::new(base + 10),
         );
         evidence.observed_at = UnixSeconds::new(base + 10);
-        evidence.valid_until = UnixSeconds::new(i64::MAX);
+        evidence.valid_until = UnixSeconds::new(base + 310);
         lc.begin_transfer_copy(
             &snap(&f, &lc, f.member),
             operation,
@@ -11865,7 +11920,7 @@ mod tests {
             commit_now,
         );
         evidence.observed_at = commit_now;
-        evidence.valid_until = UnixSeconds::new(i64::MAX);
+        evidence.valid_until = UnixSeconds::new(commit_now.get() + 300);
         let mut verification = copy_complete(&f, tid, 500, commit_now);
         if let CopyVerification::Complete {
             observed_at,
@@ -11874,14 +11929,14 @@ mod tests {
         } = &mut verification
         {
             *observed_at = commit_now;
-            *valid_until = UnixSeconds::new(i64::MAX);
+            *valid_until = UnixSeconds::new(commit_now.get() + 900);
         }
         let mut capacity_ev = capacity(&f, f.member, 500, 1000, commit_now);
         capacity_ev.observed_at = commit_now;
-        capacity_ev.valid_until = UnixSeconds::new(i64::MAX);
+        capacity_ev.valid_until = UnixSeconds::new(commit_now.get() + 900);
         let mut ownership_ev = ownership(&f, f.member, 1, 1, commit_now);
         ownership_ev.observed_at = commit_now;
-        ownership_ev.valid_until = UnixSeconds::new(i64::MAX);
+        ownership_ev.valid_until = UnixSeconds::new(commit_now.get() + 900);
         assert_eq!(
             lc.commit_transfer(
                 &snap(&f, &lc, f.member),
@@ -14041,7 +14096,7 @@ mod tests {
                 verified: ByteCount::new(verified),
                 destination_still_connected: true,
                 observed_at: at(290),
-                valid_until: at(3900),
+                valid_until: at(1190),
             };
             assert_eq!(
                 commit_with(
@@ -14067,7 +14122,7 @@ mod tests {
             verified: ByteCount::new(500),
             destination_still_connected: false,
             observed_at: at(290),
-            valid_until: at(3900),
+            valid_until: at(1190),
         };
         assert_eq!(
             commit_with(
@@ -14090,13 +14145,13 @@ mod tests {
                 total: ByteCount::new(500),
                 verified: ByteCount::new(500),
                 observed_at: at(290),
-                valid_until: at(3900),
+                valid_until: at(1190),
             },
             CopyVerification::Unknown {
                 space_id: f.space,
                 transfer_id: tid,
                 observed_at: at(290),
-                valid_until: at(3900),
+                valid_until: at(1190),
             },
         ] {
             assert_eq!(
@@ -18545,5 +18600,829 @@ mod tests {
             Some(LifecycleError::Overflow)
         );
         assert!(!lc.security_lock());
+    }
+
+    #[test]
+    fn evidence_window_caps_each_type_exact_over_zero_negative_overflow() {
+        let f = fx();
+        // (observed, valid) theo trần của từng loại: đúng trần qua,
+        // trần + 1 / rỗng / ngược / cực trị i64 đều
+        // EvidenceWindowTooLong. now = at(1000).
+        let cases = |cap: i64| {
+            [
+                (at(1000), at(1000 + cap), true),
+                (at(1000), at(1001 + cap), false),
+                (at(1000), at(1000), false),
+                (at(1000), at(999), false),
+                (
+                    UnixSeconds::new(i64::MIN),
+                    UnixSeconds::new(i64::MAX),
+                    false,
+                ),
+            ]
+        };
+        let now = at(1000);
+        for (observed, valid_until, ok) in cases(300) {
+            // Sensitive (trần 300).
+            let mut lc = agg(&f, DeleteMode::Recovery24h);
+            let operation = op();
+            let mut evidence = ev(
+                &f,
+                f.owner,
+                operation,
+                SensitiveOperationKind::DeleteSpace,
+                now,
+            );
+            evidence.observed_at = observed;
+            evidence.valid_until = valid_until;
+            let generation = lc.generation();
+            let result = lc.request_delete(&snap(&f, &lc, f.owner), operation, &evidence, now);
+            assert_eq!(result.is_ok(), ok, "sensitive {observed:?} {valid_until:?}");
+            if !ok {
+                assert_eq!(result.err(), Some(LifecycleError::EvidenceWindowTooLong));
+                assert_eq!(lc.generation(), generation);
+            }
+        }
+        for (observed, valid_until, ok) in cases(900) {
+            // Readiness (trần 900).
+            let (mut lc, _tid) = to_waiting(&f);
+            let mut readiness = ready(&f, f.member, now);
+            readiness.observed_at = observed;
+            readiness.valid_until = valid_until;
+            let result = begin_copy_with(&mut lc, &f, f.member, &readiness, now);
+            assert_eq!(result.is_ok(), ok, "readiness {observed:?} {valid_until:?}");
+            if !ok {
+                assert_eq!(result.err(), Some(LifecycleError::EvidenceWindowTooLong));
+            }
+            // Copy / capacity / ownership (trần 900) từng cái một.
+            for which in 0..3 {
+                let (mut lc, tid) = to_copying(&f);
+                let mut verification = copy_complete(&f, tid, 500, now);
+                let mut capacity_ev = capacity(&f, f.member, 500, 1000, now);
+                let mut ownership_ev = ownership(&f, f.member, 0, 1, now);
+                match which {
+                    0 => {
+                        if let CopyVerification::Complete {
+                            observed_at,
+                            valid_until: until,
+                            ..
+                        } = &mut verification
+                        {
+                            *observed_at = observed;
+                            *until = valid_until;
+                        }
+                    }
+                    1 => {
+                        capacity_ev.observed_at = observed;
+                        capacity_ev.valid_until = valid_until;
+                    }
+                    _ => {
+                        ownership_ev.observed_at = observed;
+                        ownership_ev.valid_until = valid_until;
+                    }
+                }
+                let operation = op();
+                let result = lc.commit_transfer(
+                    &snap(&f, &lc, f.member),
+                    operation,
+                    &ev(
+                        &f,
+                        f.member,
+                        operation,
+                        SensitiveOperationKind::CommitTransfer,
+                        now,
+                    ),
+                    &verification,
+                    &capacity_ev,
+                    &ownership_ev,
+                    now,
+                );
+                assert_eq!(
+                    result.is_ok(),
+                    ok,
+                    "commit {which} {observed:?} {valid_until:?}"
+                );
+                if !ok {
+                    assert_eq!(result.err(), Some(LifecycleError::EvidenceWindowTooLong));
+                }
+            }
+            // Provider deletion (trần 900).
+            let mut lc = qa_to_provider(&f);
+            let mut evidence = provider_ev(&f, 10, 5, ProviderDeletionOutcome::Progress, now);
+            evidence.observed_at = observed;
+            evidence.valid_until = valid_until;
+            let result = lc.confirm_provider_deletion(&evidence, now);
+            assert_eq!(result.is_ok(), ok, "provider {observed:?} {valid_until:?}");
+            if !ok {
+                assert_eq!(result.err(), Some(LifecycleError::EvidenceWindowTooLong));
+            }
+            // Source deletion (trần 900).
+            let (mut lc, tid) = closure_committed(&f);
+            let mut evidence = source_ev(&f, tid, SourceDeletionOutcome::Complete, now);
+            evidence.observed_at = observed;
+            evidence.valid_until = valid_until;
+            let result = lc.confirm_source_deletion(&evidence, now);
+            assert_eq!(result.is_ok(), ok, "source {observed:?} {valid_until:?}");
+            if !ok {
+                assert_eq!(result.err(), Some(LifecycleError::EvidenceWindowTooLong));
+            }
+            // Expiry: chỉ trần cửa sổ quan sát, deadline at(900) giữ nguyên.
+            let mut lc = agg(&f, DeleteMode::Recovery24h);
+            let mut evidence = qa_expiry(&f, at(900), ExpiryBehavior::CeaseAccess, now);
+            evidence.observed_at = observed;
+            evidence.valid_until = valid_until;
+            let result = lc.observe_space_expiry(op(), &evidence, now);
+            assert_eq!(result.is_ok(), ok, "expiry {observed:?} {valid_until:?}");
+            if !ok {
+                assert_eq!(result.err(), Some(LifecycleError::EvidenceWindowTooLong));
+            }
+            // Within-limit (trần 900).
+            let (mut lc, _tid) = qa_over_limit(&f);
+            let operation = op();
+            let mut within = qa_within(&f, f.member, 1, 1, 500, 1000, now);
+            within.observed_at = observed;
+            within.valid_until = valid_until;
+            let result = lc.resolve_over_limit(
+                &snap(&f, &lc, f.member),
+                operation,
+                &ev(
+                    &f,
+                    f.member,
+                    operation,
+                    SensitiveOperationKind::ResolveOverLimit,
+                    now,
+                ),
+                &within,
+                now,
+            );
+            assert_eq!(result.is_ok(), ok, "within {observed:?} {valid_until:?}");
+            if !ok {
+                assert_eq!(result.err(), Some(LifecycleError::EvidenceWindowTooLong));
+            }
+            // Cloud policy (trần 900).
+            let mut lc = agg(&f, DeleteMode::Recovery24h);
+            let mut evidence = qa_cloud(&f, f.owner, CloudPolicyState::Locked, now);
+            evidence.observed_at = observed;
+            evidence.valid_until = valid_until;
+            let result = lc.set_cloud_quota_policy_lock(op(), &evidence, now);
+            assert_eq!(result.is_ok(), ok, "cloud {observed:?} {valid_until:?}");
+            if !ok {
+                assert_eq!(result.err(), Some(LifecycleError::EvidenceWindowTooLong));
+            }
+        }
+        // Commit: sensitive 301 bị từ chối trong khi capacity/ownership
+        // đúng trần 900; cả ba đúng trần thì qua.
+        let (mut lc, tid) = to_copying(&f);
+        let mut verification = copy_complete(&f, tid, 500, now);
+        if let CopyVerification::Complete {
+            observed_at,
+            valid_until,
+            ..
+        } = &mut verification
+        {
+            *observed_at = at(1000);
+            *valid_until = at(1900);
+        }
+        let mut capacity_ev = capacity(&f, f.member, 500, 1000, now);
+        capacity_ev.observed_at = at(1000);
+        capacity_ev.valid_until = at(1900);
+        let mut ownership_ev = ownership(&f, f.member, 0, 1, now);
+        ownership_ev.observed_at = at(1000);
+        ownership_ev.valid_until = at(1900);
+        let operation = op();
+        let mut sensitive = ev(
+            &f,
+            f.member,
+            operation,
+            SensitiveOperationKind::CommitTransfer,
+            now,
+        );
+        sensitive.observed_at = at(1000);
+        sensitive.valid_until = at(1301);
+        let generation = lc.generation();
+        assert_eq!(
+            lc.commit_transfer(
+                &snap(&f, &lc, f.member),
+                operation,
+                &sensitive,
+                &verification,
+                &capacity_ev,
+                &ownership_ev,
+                now,
+            )
+            .err(),
+            Some(LifecycleError::EvidenceWindowTooLong)
+        );
+        assert_eq!(lc.generation(), generation);
+        sensitive.valid_until = at(1300);
+        assert!(
+            lc.commit_transfer(
+                &snap(&f, &lc, f.member),
+                operation,
+                &sensitive,
+                &verification,
+                &capacity_ev,
+                &ownership_ev,
+                now,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn evidence_window_mismatch_precedence_and_exact_retry_too_long() {
+        let f = fx();
+        let now = at(1000);
+        // Binding mismatch + cửa sổ quá dài: vẫn EvidenceMismatch,
+        // từng loại bằng chứng.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let operation = op();
+        let mut evidence = ev(
+            &f,
+            f.member,
+            operation,
+            SensitiveOperationKind::DeleteSpace,
+            now,
+        );
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1301);
+        assert_eq!(
+            lc.request_delete(&snap(&f, &lc, f.owner), operation, &evidence, now)
+                .err(),
+            Some(LifecycleError::EvidenceMismatch)
+        );
+        let (mut lc, _tid) = to_waiting(&f);
+        let mut readiness = ready(&f, f.owner, now);
+        readiness.observed_at = at(1000);
+        readiness.valid_until = at(1901);
+        assert_eq!(
+            begin_copy_with(&mut lc, &f, f.member, &readiness, now).err(),
+            Some(LifecycleError::EvidenceMismatch)
+        );
+        for which in 0..3 {
+            let (mut lc, tid) = to_copying(&f);
+            let mut verification = copy_complete(&f, tid, 500, now);
+            let mut capacity_ev = capacity(&f, f.member, 500, 1000, now);
+            let mut ownership_ev = ownership(&f, f.member, 0, 1, now);
+            match which {
+                0 => {
+                    if let CopyVerification::Complete {
+                        transfer_id,
+                        observed_at,
+                        valid_until,
+                        ..
+                    } = &mut verification
+                    {
+                        *transfer_id = TransferId::new();
+                        *observed_at = at(1000);
+                        *valid_until = at(1901);
+                    }
+                }
+                1 => {
+                    capacity_ev.recipient = f.owner;
+                    capacity_ev.observed_at = at(1000);
+                    capacity_ev.valid_until = at(1901);
+                }
+                _ => {
+                    ownership_ev.recipient = f.owner;
+                    ownership_ev.observed_at = at(1000);
+                    ownership_ev.valid_until = at(1901);
+                }
+            }
+            let operation = op();
+            assert_eq!(
+                lc.commit_transfer(
+                    &snap(&f, &lc, f.member),
+                    operation,
+                    &ev(
+                        &f,
+                        f.member,
+                        operation,
+                        SensitiveOperationKind::CommitTransfer,
+                        now,
+                    ),
+                    &verification,
+                    &capacity_ev,
+                    &ownership_ev,
+                    now,
+                )
+                .err(),
+                Some(LifecycleError::EvidenceMismatch),
+                "commit {which}"
+            );
+        }
+        let other_space = SpaceId::from_uuid(Uuid::from_u128(999)).unwrap();
+        let mut lc = qa_to_provider(&f);
+        let mut evidence = provider_ev(&f, 10, 5, ProviderDeletionOutcome::Progress, now);
+        evidence.space_id = other_space;
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1901);
+        assert_eq!(
+            lc.confirm_provider_deletion(&evidence, now).err(),
+            Some(LifecycleError::EvidenceMismatch)
+        );
+        let (mut lc, tid) = closure_committed(&f);
+        let mut evidence = source_ev(&f, tid, SourceDeletionOutcome::Complete, now);
+        evidence.space_id = other_space;
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1901);
+        assert_eq!(
+            lc.confirm_source_deletion(&evidence, now).err(),
+            Some(LifecycleError::EvidenceMismatch)
+        );
+        // Xóa nguồn: space đúng nhưng `transfer_id` sai + cửa sổ 901
+        // giây vẫn là EvidenceMismatch (gắn kết transfer xét trước độ
+        // dài cửa sổ), không mutate/generation/effects (lỗi không
+        // mang effects, pending/token/pha giữ nguyên).
+        let generation = lc.generation();
+        let phase = lc.phase();
+        let pending = lc.pending_source_deletion();
+        let retained = lc.retained_tokens().len();
+        let mut evidence = source_ev(&f, TransferId::new(), SourceDeletionOutcome::Complete, now);
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1901);
+        assert_eq!(
+            lc.confirm_source_deletion(&evidence, now).err(),
+            Some(LifecycleError::EvidenceMismatch)
+        );
+        assert_eq!(lc.generation(), generation);
+        assert_eq!(lc.phase(), phase);
+        assert_eq!(lc.pending_source_deletion(), pending);
+        assert_eq!(lc.retained_tokens().len(), retained);
+        // Không có pending (và không phải lặp lại lần đã xác nhận) +
+        // cửa sổ 901 giây: InvalidPhase xét trước độ dài cửa sổ,
+        // cũng không mutate.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let generation = lc.generation();
+        let phase = lc.phase();
+        let mut evidence = source_ev(&f, TransferId::new(), SourceDeletionOutcome::Complete, now);
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1901);
+        assert_eq!(
+            lc.confirm_source_deletion(&evidence, now).err(),
+            Some(LifecycleError::InvalidPhase)
+        );
+        assert_eq!(lc.generation(), generation);
+        assert_eq!(lc.phase(), phase);
+        assert!(lc.pending_source_deletion().is_none());
+        // Lặp lại lần đã xác nhận (không còn pending, đúng transfer)
+        // với cửa sổ 901 giây: vẫn EvidenceWindowTooLong trước
+        // NoChange idempotent, như trước khi đổi thứ tự gắn kết.
+        let (mut lc, tid) = closure_committed(&f);
+        lc.confirm_source_deletion(
+            &source_ev(&f, tid, SourceDeletionOutcome::Complete, now),
+            now,
+        )
+        .unwrap();
+        let generation = lc.generation();
+        let mut evidence = source_ev(&f, tid, SourceDeletionOutcome::Complete, now);
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1901);
+        assert_eq!(
+            lc.confirm_source_deletion(&evidence, now).err(),
+            Some(LifecycleError::EvidenceWindowTooLong)
+        );
+        assert_eq!(lc.generation(), generation);
+        assert!(lc.pending_source_deletion().is_none());
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let mut evidence = qa_expiry(&f, at(900), ExpiryBehavior::CeaseAccess, now);
+        evidence.space_id = other_space;
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1901);
+        assert_eq!(
+            lc.observe_space_expiry(op(), &evidence, now).err(),
+            Some(LifecycleError::EvidenceMismatch)
+        );
+        let (mut lc, _tid) = qa_over_limit(&f);
+        let operation = op();
+        let mut within = qa_within(&f, f.owner, 1, 1, 500, 1000, now);
+        within.observed_at = at(1000);
+        within.valid_until = at(1901);
+        assert_eq!(
+            lc.resolve_over_limit(
+                &snap(&f, &lc, f.member),
+                operation,
+                &ev(
+                    &f,
+                    f.member,
+                    operation,
+                    SensitiveOperationKind::ResolveOverLimit,
+                    now,
+                ),
+                &within,
+                now,
+            )
+            .err(),
+            Some(LifecycleError::EvidenceMismatch)
+        );
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let mut evidence = qa_cloud(&f, f.member, CloudPolicyState::Locked, now);
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1901);
+        assert_eq!(
+            lc.set_cloud_quota_policy_lock(op(), &evidence, now).err(),
+            Some(LifecycleError::EvidenceMismatch)
+        );
+        // Exact-retry với bằng chứng quá dài: lỗi, không AlreadyApplied,
+        // phase/generation không đổi.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let operation = op();
+        let snapshot = snap(&f, &lc, f.owner);
+        let evidence = ev(
+            &f,
+            f.owner,
+            operation,
+            SensitiveOperationKind::DeleteSpace,
+            at(100),
+        );
+        lc.request_delete(&snapshot, operation, &evidence, at(100))
+            .unwrap();
+        let generation = lc.generation();
+        let phase = lc.phase();
+        let mut retry_evidence = evidence;
+        retry_evidence.observed_at = at(100);
+        retry_evidence.valid_until = at(401);
+        // Ảnh chụp thử lại mang epoch/policy sau lần áp dụng đầu.
+        let retry_snapshot = snap(&f, &lc, f.owner);
+        assert_eq!(
+            lc.request_delete(&retry_snapshot, operation, &retry_evidence, at(100))
+                .err(),
+            Some(LifecycleError::EvidenceWindowTooLong)
+        );
+        assert_eq!(lc.generation(), generation);
+        assert_eq!(lc.phase(), phase);
+    }
+
+    #[test]
+    fn security_poc_multi_evidence_too_long_no_partial_mutation_or_retry() {
+        let f = fx();
+        let now = at(1000);
+        // Commit nhiều bằng chứng, riêng ownership 901 giây (gán trường
+        // pub sau khi dựng): lỗi và không mutate một phần — chủ/thành
+        // viên/pha/generation nguyên vẹn, cùng operation_id nộp lại
+        // bằng chứng đúng trần vẫn áp dụng thật (không bị ghi kết cục).
+        let (mut lc, tid) = to_copying(&f);
+        let operation = op();
+        let mut ownership_ev = ownership(&f, f.member, 0, 1, now);
+        ownership_ev.observed_at = at(1000);
+        ownership_ev.valid_until = at(1901);
+        let generation = lc.generation();
+        let phase = lc.phase();
+        assert_eq!(
+            lc.commit_transfer(
+                &snap(&f, &lc, f.member),
+                operation,
+                &ev(
+                    &f,
+                    f.member,
+                    operation,
+                    SensitiveOperationKind::CommitTransfer,
+                    now,
+                ),
+                &copy_complete(&f, tid, 500, now),
+                &capacity(&f, f.member, 500, 1000, now),
+                &ownership_ev,
+                now,
+            )
+            .err(),
+            Some(LifecycleError::EvidenceWindowTooLong)
+        );
+        assert_eq!(lc.generation(), generation);
+        assert_eq!(lc.phase(), phase);
+        assert_eq!(lc.owner(), f.owner);
+        assert_eq!(lc.member(), Some(f.member));
+        ownership_ev.valid_until = at(1900);
+        assert!(matches!(
+            lc.commit_transfer(
+                &snap(&f, &lc, f.member),
+                operation,
+                &ev(
+                    &f,
+                    f.member,
+                    operation,
+                    SensitiveOperationKind::CommitTransfer,
+                    now,
+                ),
+                &copy_complete(&f, tid, 500, now),
+                &capacity(&f, f.member, 500, 1000, now),
+                &ownership_ev,
+                now,
+            ),
+            Ok(TransitionOutcome::Applied { .. })
+        ));
+        assert_eq!(lc.owner(), f.member);
+        // Exact-retry commit với capacity 901 giây: lỗi, không
+        // AlreadyApplied, generation không đổi.
+        let generation = lc.generation();
+        let mut capacity_ev = capacity(&f, f.member, 500, 1000, now);
+        capacity_ev.observed_at = at(1000);
+        capacity_ev.valid_until = at(1901);
+        assert_eq!(
+            lc.commit_transfer(
+                &snap(&f, &lc, f.member),
+                operation,
+                &ev(
+                    &f,
+                    f.member,
+                    operation,
+                    SensitiveOperationKind::CommitTransfer,
+                    now,
+                ),
+                &copy_complete(&f, tid, 500, now),
+                &capacity_ev,
+                &ownership_ev,
+                now,
+            )
+            .err(),
+            Some(LifecycleError::EvidenceWindowTooLong)
+        );
+        assert_eq!(lc.generation(), generation);
+        // Exact-retry begin-copy với readiness 901 giây: lỗi, không
+        // AlreadyApplied, generation/pha không đổi.
+        let (mut lc, _tid) = to_waiting(&f);
+        let operation = op();
+        let readiness = ready(&f, f.member, now);
+        lc.begin_transfer_copy(
+            &snap(&f, &lc, f.member),
+            operation,
+            &ev(
+                &f,
+                f.member,
+                operation,
+                SensitiveOperationKind::BeginTransferCopy,
+                now,
+            ),
+            &readiness,
+            now,
+        )
+        .unwrap();
+        let generation = lc.generation();
+        let phase = lc.phase();
+        let mut readiness = readiness;
+        readiness.observed_at = at(1000);
+        readiness.valid_until = at(1901);
+        assert_eq!(
+            lc.begin_transfer_copy(
+                &snap(&f, &lc, f.member),
+                operation,
+                &ev(
+                    &f,
+                    f.member,
+                    operation,
+                    SensitiveOperationKind::BeginTransferCopy,
+                    now,
+                ),
+                &readiness,
+                now,
+            )
+            .err(),
+            Some(LifecycleError::EvidenceWindowTooLong)
+        );
+        assert_eq!(lc.generation(), generation);
+        assert_eq!(lc.phase(), phase);
+        // Lặp Complete ở Deleted với cửa sổ 901 giây: lỗi trước
+        // NoChange quan sát, generation không tiến.
+        let mut lc = qa_to_deleted(&f);
+        let generation = lc.generation();
+        let mut evidence = provider_ev(&f, 10, 10, ProviderDeletionOutcome::Complete, now);
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1901);
+        assert_eq!(
+            lc.confirm_provider_deletion(&evidence, now).err(),
+            Some(LifecycleError::EvidenceWindowTooLong)
+        );
+        assert_eq!(lc.generation(), generation);
+    }
+
+    /// QA độc lập: cap-1/biên tuổi qua entry point khác Dev
+    /// (recover/provider), độ dài xét trước độ tươi (khác lease),
+    /// cực trị i64 cửa sổ đúng trần nhưng ngoài miền tươi, deadline
+    /// nghiệp vụ cực trị không bị trần, thứ tự cửa sổ trước ngữ nghĩa
+    /// bằng chứng, và multi-evidence clear-cloud không mutate một phần
+    /// + exact-retry quá dài.
+    #[test]
+    fn qa_evidence_window_age_edges_deadline_semantic_and_multi() {
+        let f = fx();
+        let now = at(1000);
+        // Sensitive qua recover: tuổi 299 (cửa sổ 300) và cap-1 qua;
+        // tuổi đúng 300 là EvidenceExpired; vừa cũ vừa dài là
+        // EvidenceWindowTooLong (độ dài trước độ tươi).
+        for (observed, valid_until, expected) in [
+            (at(701), at(1001), None),
+            (at(702), at(1001), None),
+            (at(700), at(1000), Some(LifecycleError::EvidenceExpired)),
+            (at(0), at(301), Some(LifecycleError::EvidenceWindowTooLong)),
+        ] {
+            let mut lc = to_hold(&f);
+            let operation = op();
+            let mut evidence = ev(&f, f.owner, operation, SensitiveOperationKind::Recover, now);
+            evidence.observed_at = observed;
+            evidence.valid_until = valid_until;
+            let generation = lc.generation();
+            let result = lc.recover(&snap(&f, &lc, f.owner), operation, &evidence, now);
+            assert_eq!(
+                result.err(),
+                expected,
+                "recover {observed:?} {valid_until:?}"
+            );
+            if expected.is_some() {
+                assert_eq!(lc.generation(), generation);
+            }
+        }
+        // Provider: tuổi 899/cap-1 qua; tuổi 900 hết hạn; cũ+dài quá
+        // dài; cửa sổ đúng trần ở cực trị i64 ngoài miền tươi là hết hạn.
+        for (observed, valid_until, expected) in [
+            (at(101), at(1001), None),
+            (at(102), at(1001), None),
+            (at(100), at(1000), Some(LifecycleError::EvidenceExpired)),
+            (at(0), at(901), Some(LifecycleError::EvidenceWindowTooLong)),
+            (
+                UnixSeconds::new(i64::MAX - 900),
+                UnixSeconds::new(i64::MAX),
+                Some(LifecycleError::EvidenceExpired),
+            ),
+            (
+                UnixSeconds::new(i64::MIN),
+                UnixSeconds::new(i64::MIN + 900),
+                Some(LifecycleError::EvidenceExpired),
+            ),
+        ] {
+            let mut lc = qa_to_provider(&f);
+            let mut evidence = provider_ev(&f, 10, 5, ProviderDeletionOutcome::Progress, now);
+            evidence.observed_at = observed;
+            evidence.valid_until = valid_until;
+            let generation = lc.generation();
+            let result = lc.confirm_provider_deletion(&evidence, now);
+            assert_eq!(
+                result.err(),
+                expected,
+                "provider {observed:?} {valid_until:?}"
+            );
+            if expected.is_some() {
+                assert_eq!(lc.generation(), generation);
+            }
+        }
+        // Deadline nghiệp vụ cực trị không bị trần cửa sổ quan sát:
+        // deadline i64::MAX chưa tới; deadline xa trong quá khứ đã tới.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let generation = lc.generation();
+        let mut evidence = qa_expiry(
+            &f,
+            UnixSeconds::new(i64::MAX),
+            ExpiryBehavior::CeaseAccess,
+            now,
+        );
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1900);
+        assert_eq!(
+            lc.observe_space_expiry(op(), &evidence, now).err(),
+            Some(LifecycleError::DeadlineNotReached)
+        );
+        assert_eq!(lc.generation(), generation);
+        let mut evidence = qa_expiry(&f, at(10), ExpiryBehavior::CeaseAccess, now);
+        evidence.observed_at = at(1000);
+        evidence.valid_until = at(1900);
+        assert!(lc.observe_space_expiry(op(), &evidence, now).is_ok());
+        // Cửa sổ xét trước ngữ nghĩa bằng chứng: cloud sai trạng thái,
+        // copy Incomplete, provider Complete thiếu byte — 901 là quá
+        // dài, 900 mới lộ lỗi ngữ nghĩa.
+        for (valid_until, expected) in [
+            (at(1901), LifecycleError::EvidenceWindowTooLong),
+            (at(1900), LifecycleError::EvidenceMismatch),
+        ] {
+            let mut lc = agg(&f, DeleteMode::Recovery24h);
+            let mut evidence = qa_cloud(&f, f.owner, CloudPolicyState::Restored, now);
+            evidence.observed_at = at(1000);
+            evidence.valid_until = valid_until;
+            assert_eq!(
+                lc.set_cloud_quota_policy_lock(op(), &evidence, now).err(),
+                Some(expected),
+                "cloud {valid_until:?}"
+            );
+        }
+        for (valid_until, expected) in [
+            (at(1901), LifecycleError::EvidenceWindowTooLong),
+            (at(1900), LifecycleError::CopyIncomplete),
+        ] {
+            let (mut lc, tid) = to_copying(&f);
+            let verification = CopyVerification::Incomplete {
+                space_id: f.space,
+                transfer_id: tid,
+                total: ByteCount::new(500),
+                verified: ByteCount::new(499),
+                observed_at: at(1000),
+                valid_until,
+            };
+            let operation = op();
+            assert_eq!(
+                lc.commit_transfer(
+                    &snap(&f, &lc, f.member),
+                    operation,
+                    &ev(
+                        &f,
+                        f.member,
+                        operation,
+                        SensitiveOperationKind::CommitTransfer,
+                        now,
+                    ),
+                    &verification,
+                    &capacity(&f, f.member, 500, 1000, now),
+                    &ownership(&f, f.member, 0, 1, now),
+                    now,
+                )
+                .err(),
+                Some(expected),
+                "copy {valid_until:?}"
+            );
+        }
+        for (valid_until, expected) in [
+            (at(1901), LifecycleError::EvidenceWindowTooLong),
+            (at(1900), LifecycleError::EvidenceMismatch),
+        ] {
+            let mut lc = qa_to_provider(&f);
+            let mut evidence = provider_ev(&f, 10, 5, ProviderDeletionOutcome::Complete, now);
+            evidence.observed_at = at(1000);
+            evidence.valid_until = valid_until;
+            assert_eq!(
+                lc.confirm_provider_deletion(&evidence, now).err(),
+                Some(expected),
+                "provider-complete {valid_until:?}"
+            );
+        }
+        // Multi-evidence clear-cloud bởi chủ: cloud 901 không mutate
+        // (khóa/generation giữ nguyên), cùng operation nộp đúng trần
+        // áp dụng thật; exact-retry sensitive 301 bị từ chối.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        lc.set_cloud_quota_policy_lock(
+            op(),
+            &qa_cloud(&f, f.owner, CloudPolicyState::Locked, at(100)),
+            at(100),
+        )
+        .unwrap();
+        assert!(lc.cloud_quota_policy_lock());
+        let operation = op();
+        let mut cloud = qa_cloud(&f, f.owner, CloudPolicyState::Restored, now);
+        cloud.observed_at = at(1000);
+        cloud.valid_until = at(1901);
+        let generation = lc.generation();
+        assert_eq!(
+            lc.clear_cloud_quota_policy_lock_by_owner(
+                &snap(&f, &lc, f.owner),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::ClearCloudLock,
+                    now,
+                ),
+                &cloud,
+                now,
+            )
+            .err(),
+            Some(LifecycleError::EvidenceWindowTooLong)
+        );
+        assert!(lc.cloud_quota_policy_lock());
+        assert_eq!(lc.generation(), generation);
+        cloud.valid_until = at(1900);
+        assert!(
+            lc.clear_cloud_quota_policy_lock_by_owner(
+                &snap(&f, &lc, f.owner),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::ClearCloudLock,
+                    now,
+                ),
+                &cloud,
+                now,
+            )
+            .is_ok()
+        );
+        assert!(!lc.cloud_quota_policy_lock());
+        let generation = lc.generation();
+        let mut retry_sensitive = ev(
+            &f,
+            f.owner,
+            operation,
+            SensitiveOperationKind::ClearCloudLock,
+            now,
+        );
+        retry_sensitive.observed_at = at(1000);
+        retry_sensitive.valid_until = at(1301);
+        assert_eq!(
+            lc.clear_cloud_quota_policy_lock_by_owner(
+                &snap(&f, &lc, f.owner),
+                operation,
+                &retry_sensitive,
+                &cloud,
+                now,
+            )
+            .err(),
+            Some(LifecycleError::EvidenceWindowTooLong)
+        );
+        assert_eq!(lc.generation(), generation);
     }
 }

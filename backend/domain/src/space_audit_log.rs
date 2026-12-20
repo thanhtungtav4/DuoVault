@@ -2895,7 +2895,7 @@ mod tests {
             operation_id: lifecycle_op(9000),
             kind: SensitiveOperationKind::DeleteSpace,
             observed_at: at(0),
-            valid_until: at(3600),
+            valid_until: at(300),
         };
         lc.request_delete(&snap, lifecycle_op(9000), &evidence, at(10))
             .unwrap();
@@ -3183,7 +3183,7 @@ mod tests {
             deleted: ByteCount::new(10),
             outcome: ProviderDeletionOutcome::Complete,
             observed_at: at(20 + DAY),
-            valid_until: at(20 + DAY + 3600),
+            valid_until: at(20 + DAY + 900),
         };
         lc.confirm_provider_deletion(&evidence, at(20 + DAY))
             .unwrap();
@@ -5583,7 +5583,7 @@ mod tests {
             operation_id: lifecycle_op(9001),
             kind: SensitiveOperationKind::TransferOwnership,
             observed_at: at(10),
-            valid_until: at(3610),
+            valid_until: at(310),
         };
         lc.request_transfer(
             &snap,
@@ -5603,7 +5603,7 @@ mod tests {
             operation_id: lifecycle_op(9002),
             kind: SensitiveOperationKind::BeginTransferCopy,
             observed_at: at(20),
-            valid_until: at(3620),
+            valid_until: at(320),
         };
         let readiness = RecipientCloudReadinessEvidence {
             space_id: space(),
@@ -5613,7 +5613,7 @@ mod tests {
                 required: ByteCount::new(500),
             },
             observed_at: at(20),
-            valid_until: at(3620),
+            valid_until: at(920),
         };
         lc.begin_transfer_copy(&snap, lifecycle_op(9002), &evidence, &readiness, at(20))
             .unwrap();
@@ -5629,7 +5629,7 @@ mod tests {
             operation_id: lifecycle_op(9003),
             kind: SensitiveOperationKind::AccountClosureTransfer,
             observed_at: at(10),
-            valid_until: at(3610),
+            valid_until: at(310),
         };
         lc.begin_account_closure_transfer(
             &snap,
@@ -5662,7 +5662,7 @@ mod tests {
             deleted: ByteCount::new(10),
             outcome: ProviderDeletionOutcome::Complete,
             observed_at: at(20 + DAY),
-            valid_until: at(20 + DAY + 3600),
+            valid_until: at(20 + DAY + 900),
         };
         lc.confirm_provider_deletion(&evidence, at(20 + DAY))
             .unwrap();

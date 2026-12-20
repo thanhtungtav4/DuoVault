@@ -3,8 +3,8 @@
 //! `s10_security_hunt.rs` (17 test) chưa phủ — trần byte hậu-thu-hồi
 //! ở phạm vi tài khoản (không chỉ thiết bị/space), giải phóng slot
 //! outstanding phạm vi tài khoản, biên cửa sổ `valid_until` của bằng
-//! chứng hiện diện (bổ trợ phát hiện F9: domain không trần tuổi bằng
-//! chứng nhưng vẫn thực thi đầu cuối cửa sổ), và chunk 0 byte / phục
+//! chứng hiện diện (bổ trợ F9: domain trần cửa sổ đồng hiện diện
+//! 60 giây và thực thi đầu cuối cửa sổ), và chunk 0 byte / phục
 //! vụ sau khi phiên truyền đã hoàn tất. Mọi số là số **giả lập** trên
 //! logic thuần.
 
@@ -12,9 +12,8 @@ use duovault_domain::access_ticket::{
     AccessTicketError, RevocationScope, TicketFinishEnd, TicketOperation, TicketPurpose,
 };
 use duovault_domain::cto_policy::{
-    CLOCK_SKEW_TOLERANCE_SECS, LEASE_TTL_SECS, MAX_SESSION_SECS,
-    TICKET_MAX_OUTSTANDING_PER_ACCOUNT, TICKET_MAX_RANGE_BYTES,
-    TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT,
+    CLOCK_SKEW_TOLERANCE_SECS, MAX_SESSION_SECS, TICKET_MAX_OUTSTANDING_PER_ACCOUNT,
+    TICKET_MAX_RANGE_BYTES, TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT,
     TICKET_POST_REVOCATION_MAX_BYTES_PER_DEVICE_SPACE,
 };
 use duovault_domain::lease::{LeaseDenial, LeaseRenewError};
@@ -150,13 +149,14 @@ fn qa_account_outstanding_slot_released_by_finish_not_consume() {
 
 #[test]
 fn qa_presence_evidence_valid_until_boundary_at_renewal() {
-    // Bổ trợ F9 (domain không trần tuổi/độ dài cửa sổ bằng chứng):
-    // đầu cuối cửa sổ vẫn bị thực thi — `valid_until == now` khi làm
-    // mới bị từ chối `PresenceEvidenceStale`; `valid_until == now + 1`
-    // làm mới được nhưng hạn lease bị cắt đúng `valid_until`.
+    // Bổ trợ F9 (domain trần cửa sổ đồng hiện diện 60 giây nên lease
+    // cấp tại 0 hết hạn tại 60): đầu cuối cửa sổ vẫn bị thực thi —
+    // `valid_until == now` khi làm mới bị từ chối
+    // `PresenceEvidenceStale`; `valid_until == now + 1` làm mới được
+    // nhưng hạn lease bị cắt đúng `valid_until`.
     let mut world = new_world();
     world.issue_lease().expect("cấp lease");
-    world.advance_to_offset(LEASE_TTL_SECS / 2);
+    world.advance_to_offset(30);
     let mut snapshot = world.snapshot();
     snapshot.presence = world.presence_until(world.now());
     assert_eq!(
@@ -167,8 +167,8 @@ fn qa_presence_evidence_valid_until_boundary_at_renewal() {
 
     let mut world = new_world();
     world.issue_lease().expect("cấp lease");
-    world.advance_to_offset(LEASE_TTL_SECS / 2);
-    let valid_until = world.at(LEASE_TTL_SECS / 2 + 1);
+    world.advance_to_offset(30);
+    let valid_until = world.at(31);
     let mut snapshot = world.snapshot();
     snapshot.presence = world.presence_until(valid_until);
     world
@@ -179,7 +179,7 @@ fn qa_presence_evidence_valid_until_boundary_at_renewal() {
         valid_until,
         "hạn lease bị cắt bởi valid_until của bằng chứng"
     );
-    world.advance_to_offset(LEASE_TTL_SECS / 2 + 1);
+    world.advance_to_offset(31);
     let snapshot = world.snapshot();
     assert!(
         world.authorize_request(&snapshot).is_err(),
@@ -223,4 +223,44 @@ fn qa_transfer_zero_chunk_rejected_and_serve_after_complete_terminal() {
         Err(TransferGuardError::AlreadyTerminal),
         "phiên đã hoàn tất không phục vụ thêm dù chưa tới deadline"
     );
+}
+
+#[test]
+fn qa_co_presence_heartbeat_chain_and_mode_timelines() {
+    // Trần 60 là trần cửa sổ bằng chứng, không phải trần phiên:
+    // heartbeat tươi mỗi 30 giây làm mới nối tiếp qua mốc 60/120,
+    // hạn lease luôn cắt đúng valid_until của bằng chứng hiện hành.
+    let mut world = new_world();
+    world.issue_lease().expect("cấp lease đồng hiện diện");
+    assert_eq!(world.lease().expires_at(), world.at(60));
+    assert_eq!(world.lease().renew_after(), world.at(0));
+    world.advance_to_offset(30);
+    world.renew_lease().expect("heartbeat tại 30");
+    assert_eq!(world.lease().expires_at(), world.at(90));
+    world.advance_to_offset(80);
+    world.renew_lease().expect("heartbeat tại 80");
+    assert_eq!(world.lease().expires_at(), world.at(140));
+    world.advance_to_offset(139);
+    let snapshot = world.snapshot();
+    world
+        .authorize_request(&snapshot)
+        .expect("request tại 139 với bằng chứng tươi");
+    // Phê duyệt chủ cửa sổ 300 giữ timeline TTL/renew 300/150;
+    // chế độ tự do cũng vậy (timeline worst-case không bị rút ngắn).
+    let mut world = World::with_mode(
+        ScenarioInputs::simulated(),
+        duovault_domain::lease::AccessMode::CoOnline(
+            duovault_domain::lease::CoOnlineRequirement::OwnerApprovedSession,
+        ),
+    );
+    world.issue_lease().expect("cấp lease phê duyệt chủ");
+    assert_eq!(world.lease().expires_at(), world.at(300));
+    assert_eq!(world.lease().renew_after(), world.at(150));
+    let mut world = World::with_mode(
+        ScenarioInputs::simulated(),
+        duovault_domain::lease::AccessMode::Free,
+    );
+    world.issue_lease().expect("cấp lease tự do");
+    assert_eq!(world.lease().expires_at(), world.at(300));
+    assert_eq!(world.lease().renew_after(), world.at(150));
 }

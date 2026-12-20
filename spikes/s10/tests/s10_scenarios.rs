@@ -44,7 +44,10 @@ use common::{MIB, issue_prefetch_max, new_world, range, ticket_state};
 /// giây, thứ tự sequence sau cấp vé). Trả về world + 4 binding + mốc
 /// thu hồi (offset giây từ t0).
 fn worst_case_revocation() -> (World, Vec<TicketBinding>, i64) {
-    let mut world = new_world();
+    // Chế độ tự do: hiện diện không cắt hạn lease, timeline TTL
+    // 300/150 đo được nguyên vẹn (đồng hiện diện trần 60 cắt hạn
+    // lease tại 60, xét riêng ở nhóm 5).
+    let mut world = World::with_mode(ScenarioInputs::simulated(), AccessMode::Free);
     world.issue_lease().expect("cấp lease t0");
     assert_eq!(world.lease().issued_at(), world.at(0));
     assert_eq!(world.lease().expires_at(), world.at(LEASE_TTL_SECS));
@@ -250,7 +253,7 @@ fn g1_revocation_detected_at_renewal_terminates_lease() {
     // Đường phát hiện qua làm mới (không thu hồi tường minh trước):
     // ảnh chụp mất tư cách thành viên tại mốc làm mới làm lease cũ kết
     // thúc ngay trong lần xét đó, không sống tới hạn lease.
-    let mut world = new_world();
+    let mut world = World::with_mode(ScenarioInputs::simulated(), AccessMode::Free);
     world.issue_lease().expect("cấp lease");
     world.advance_to_offset(LEASE_TTL_SECS - LEASE_RENEW_BEFORE_EXPIRY_SECS);
     let mut snapshot = world.snapshot();
@@ -274,7 +277,8 @@ fn g1_revocation_detected_at_renewal_terminates_lease() {
 fn g2_clock_skew_never_changes_server_deadlines() {
     let tolerance = ScenarioInputs::simulated().clock_tolerance_secs;
     for skew_secs in [-600_i64, -120, 0, 120, 600] {
-        let mut world = new_world();
+        // Chế độ tự do để đo timeline TTL server không bị hiện diện cắt.
+        let mut world = World::with_mode(ScenarioInputs::simulated(), AccessMode::Free);
         // Đồng hồ máy lệch skew_secs so với server tại mọi mốc; domain
         // chỉ nhận giờ server nên hạn không đổi theo lệch.
         let assessment = assess_clock_skew(
@@ -1203,7 +1207,15 @@ fn g5_presence_loss_at_renewal_rejected_lease_ends_no_new_tickets() {
                 AccessMode::CoOnline(requirement),
             );
             world.issue_lease().expect("cấp lease Cùng online");
-            world.advance_to_offset(LEASE_TTL_SECS - LEASE_RENEW_BEFORE_EXPIRY_SECS);
+            // Đồng hiện diện trần 60 cắt hạn lease tại 60 (làm mới
+            // tại 30); phê duyệt chủ 300 giữ mốc làm mới 150.
+            let renew_offset = match requirement {
+                CoOnlineRequirement::OwnerApprovedSession => {
+                    LEASE_TTL_SECS - LEASE_RENEW_BEFORE_EXPIRY_SECS
+                }
+                _ => 30,
+            };
+            world.advance_to_offset(renew_offset);
             let mut snapshot = world.snapshot();
             snapshot.presence = presence;
             let expected_denial = match presence {
@@ -1251,7 +1263,7 @@ fn g5_presence_loss_at_request_terminates_lease() {
     // request bị từ chối và lease kết thúc ngay.
     let mut world = new_world();
     world.issue_lease().expect("cấp lease");
-    world.advance_to_offset(60);
+    world.advance_to_offset(30);
     let mut snapshot = world.snapshot();
     snapshot.presence = PresenceEvidence::NotSatisfied;
     assert_eq!(
@@ -1302,7 +1314,7 @@ fn g5_counterpart_account_change_is_drift_device_change_ok() {
     // hình, lease kết thúc.
     let mut world = new_world();
     world.issue_lease().expect("cấp lease");
-    world.advance_to_offset(LEASE_TTL_SECS - LEASE_RENEW_BEFORE_EXPIRY_SECS);
+    world.advance_to_offset(30);
     let mut snapshot = world.snapshot();
     let counterpart_new_device =
         duovault_domain::ids::DeviceId::from_uuid(Uuid::from_u128(33_001)).expect("id giả");
@@ -1314,7 +1326,7 @@ fn g5_counterpart_account_change_is_drift_device_change_ok() {
             world.owner,
             counterpart_new_device,
             world.now(),
-            UnixSeconds::new(world.now().get() + 100_000),
+            UnixSeconds::new(world.now().get() + 60),
         ));
     world
         .renew_lease_with(snapshot)
@@ -1322,7 +1334,7 @@ fn g5_counterpart_account_change_is_drift_device_change_ok() {
 
     let mut world = new_world();
     world.issue_lease().expect("cấp lease");
-    world.advance_to_offset(LEASE_TTL_SECS - LEASE_RENEW_BEFORE_EXPIRY_SECS);
+    world.advance_to_offset(30);
     let mut snapshot = world.snapshot();
     let stranger = AccountId::from_uuid(Uuid::from_u128(77_001)).expect("id giả");
     snapshot.presence =
@@ -1333,7 +1345,7 @@ fn g5_counterpart_account_change_is_drift_device_change_ok() {
             stranger,
             world.other_device,
             world.now(),
-            UnixSeconds::new(world.now().get() + 100_000),
+            UnixSeconds::new(world.now().get() + 60),
         ));
     assert_eq!(
         world.renew_lease_with(snapshot),

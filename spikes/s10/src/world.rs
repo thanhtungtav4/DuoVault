@@ -19,7 +19,8 @@ use duovault_domain::access_ticket::{
     VerifiedDestructiveExecutionAssertion, VerifiedProofOfPossessionAssertion,
 };
 use duovault_domain::cto_policy::{
-    CLOCK_SKEW_TOLERANCE_SECS, MAX_SESSION_SECS, TICKET_MAX_RANGE_BYTES,
+    AUTH_ASSERTION_WINDOW_SECS, CLOCK_SKEW_TOLERANCE_SECS, CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS,
+    MAX_SESSION_SECS, OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS, TICKET_MAX_RANGE_BYTES,
 };
 use duovault_domain::ids::{
     AccountId, DeviceId, ItemId, LeaseId, OwnerApprovalId, SessionId, SpaceId, TicketId,
@@ -311,11 +312,18 @@ impl World {
     }
 
     /// Bằng chứng hiện diện hợp lệ cho chế độ hiện tại, quan sát tại
-    /// `now`, hiệu lực dài để không cắt hạn lease (trừ ca xét riêng
-    /// dùng [`World::presence_until`]).
+    /// `now`, cửa sổ đúng trần F9 của chế độ (đồng hiện diện 60 giây,
+    /// phê duyệt chủ 300 giây; trừ ca xét riêng dùng
+    /// [`World::presence_until`]).
     #[must_use]
     pub fn presence(&self) -> PresenceEvidence {
-        self.presence_until(UnixSeconds::new(self.now().get() + 100_000))
+        let window = match self.access_mode {
+            AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession) => {
+                OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS
+            }
+            _ => CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS,
+        };
+        self.presence_until(UnixSeconds::new(self.now().get() + window))
     }
 
     /// Bằng chứng hiện diện hợp lệ cho chế độ hiện tại với hạn cho trước.
@@ -390,7 +398,7 @@ impl World {
             self.space,
             self.session,
             self.now(),
-            UnixSeconds::new(self.now().get() + 3_600),
+            UnixSeconds::new(self.now().get() + AUTH_ASSERTION_WINDOW_SECS),
         ))
     }
 

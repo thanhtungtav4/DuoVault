@@ -8,14 +8,13 @@
 //! hồi ghi muộn, chéo chủ thể lease, hạn tuyệt đối phiên, đồng hồ máy
 //! đổi chiều giữa lease).
 //!
-//! Năm test ghi nhận residual tầng gọi theo đúng tiền lệ F1 (test
+//! Bốn test ghi nhận residual tầng gọi theo đúng tiền lệ F1 (test
 //! xanh ghi nhận hành vi, không sửa chính sách để test xanh), ghi
 //! trong báo cáo spike là F6–F10: cấp vé mới sau mất hiện diện phụ
 //! thuộc ảnh chụp phiên tầng gọi suy ra (F6); nhãn `purpose`/đối
 //! tượng vé do tầng gọi chốt nên relabel prefetch→interactive và đối
 //! tượng lạ qua được domain (F7, siết F3); body digest kỳ vọng thuộc
-//! tầng xác minh (F8, siết F4); bằng chứng hiện diện cửa sổ dài/cũ
-//! vẫn được domain chấp nhận, không trần tuổi (F9); permit trọn range
+//! tầng xác minh (F8, siết F4); permit trọn range
 //! tại deadline − 1 giây — "0 byte tại/sau deadline" của guard là
 //! thời điểm cấp phép, việc cắt socket khi giao byte thật thuộc tầng
 //! gọi (F10). Mọi số là số **giả lập** trên logic thuần.
@@ -32,8 +31,9 @@ use duovault_domain::cto_policy::{
 };
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::lease::{
-    AccountState, CoPresenceEvidence, DeviceState, EndReason, LeaseDenial, LeaseRenewError,
-    LeaseRequestError, LeaseState, MembershipState, PresenceEvidence,
+    AccessMode, AccountState, CoPresenceEvidence, DeviceState, EndReason, LeaseDenial,
+    LeaseIssueError, LeaseRenewError, LeaseRequestError, LeaseState, MembershipState,
+    PresenceEvidence,
 };
 use duovault_domain::permission::DeviceContext;
 use duovault_spike_s10::clock::assess_clock_skew;
@@ -568,7 +568,7 @@ fn hunt_lease_subject_mismatch_cross_device_account_space() {
         Err(LeaseRequestError::SubjectMismatch)
     );
     assert_eq!(world.lease().state(), LeaseState::Active);
-    world.advance_to_offset(LEASE_TTL_SECS / 2);
+    world.advance_to_offset(30);
     world.renew_lease().expect("lease gốc vẫn làm mới được");
 }
 
@@ -582,7 +582,7 @@ fn hunt_max_session_absolute_deadline_caps_renewal_chain() {
         max_session_secs: LEASE_TTL_SECS,
         ..ScenarioInputs::simulated()
     };
-    let mut world = World::new(inputs);
+    let mut world = World::with_mode(inputs, AccessMode::Free);
     world.issue_lease().expect("cấp lease");
     assert_eq!(world.lease().absolute_deadline(), world.at(LEASE_TTL_SECS));
     world.advance_to_offset(LEASE_TTL_SECS / 2);
@@ -617,7 +617,8 @@ fn hunt_clock_skew_flip_mid_lease_and_tolerance_boundary() {
     // Đồng hồ máy đổi chiều giữa lease (−10 phút → +10 phút → −10
     // phút) không đổi mốc làm mới/hạn theo giờ server.
     let tolerance = ScenarioInputs::simulated().clock_tolerance_secs;
-    let mut world = new_world();
+    // Chế độ tự do: đo timeline TTL server không bị hiện diện cắt.
+    let mut world = World::with_mode(ScenarioInputs::simulated(), AccessMode::Free);
     for (skew, flagged) in [(-121_i64, true), (-120, false), (120, false), (121, true)] {
         let assessment = assess_clock_skew(
             world.now(),
@@ -799,15 +800,12 @@ fn hunt_record_prefetch_relabel_interactive_and_foreign_item_domain_issues() {
 }
 
 #[test]
-fn hunt_record_stale_co_presence_evidence_window_unbounded() {
-    // GHI NHẬN PHÁT HIỆN F9 của báo cáo spike: domain không chặn tuổi/
-    // độ dài cửa sổ bằng chứng hiện diện Cùng online. Bằng chứng quan
-    // sát tại t0 với valid_until rất xa vẫn thỏa làm mới/request hàng
-    // trăm giây sau; hạn lease bị cắt bởi valid_until nhưng valid_until
-    // tự nó không có trần domain. Độ tươi bằng chứng (heartbeat ngắn)
-    // là residual tầng gọi suy ảnh chụp mới mỗi request.
+fn hunt_co_presence_evidence_window_capped_f9() {
+    // F9 đã đóng ở domain: cửa sổ đồng hiện diện quá 60 giây bị từ
+    // chối tại cấp/làm mới/request dù còn tươi, lease kết thúc
+    // PresenceUnavailable ở làm mới/request.
     let mut world = new_world();
-    let stale_presence = PresenceEvidence::BothAppsOnline(CoPresenceEvidence::new(
+    let long_presence = PresenceEvidence::BothAppsOnline(CoPresenceEvidence::new(
         world.viewer,
         world.device,
         world.space,
@@ -817,20 +815,35 @@ fn hunt_record_stale_co_presence_evidence_window_unbounded() {
         world.at(100_000),
     ));
     let mut snapshot = world.snapshot();
-    snapshot.presence = stale_presence;
-    world.issue_lease_with(snapshot).expect("cấp lease");
-    world.advance_to_offset(LEASE_TTL_SECS / 2);
+    snapshot.presence = long_presence;
+    assert_eq!(
+        world.issue_lease_with(snapshot),
+        Err(LeaseIssueError::Denied(
+            LeaseDenial::PresenceEvidenceWindowTooLong
+        ))
+    );
+    world.issue_lease().expect("cấp lease cửa sổ đúng trần");
+    world.advance_to_offset(30);
     let mut snapshot = world.snapshot();
-    snapshot.presence = stale_presence;
-    world
-        .renew_lease_with(snapshot)
-        .expect("làm mới bằng bằng chứng quan sát từ t0");
-    world.advance_to_offset(LEASE_TTL_SECS / 2 + 60);
-    let mut snapshot = world.snapshot();
-    snapshot.presence = stale_presence;
-    world
-        .authorize_request(&snapshot)
-        .expect("request bằng bằng chứng quan sát từ t0");
+    snapshot.presence = PresenceEvidence::BothAppsOnline(CoPresenceEvidence::new(
+        world.viewer,
+        world.device,
+        world.space,
+        world.owner,
+        world.other_device,
+        world.now(),
+        UnixSeconds::new(world.now().get() + 61),
+    ));
+    assert_eq!(
+        world.renew_lease_with(snapshot),
+        Err(LeaseRenewError::Denied(
+            LeaseDenial::PresenceEvidenceWindowTooLong
+        ))
+    );
+    assert_eq!(
+        world.lease().state(),
+        LeaseState::Ended(EndReason::PresenceUnavailable)
+    );
 }
 
 #[test]

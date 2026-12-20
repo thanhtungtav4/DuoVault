@@ -102,7 +102,13 @@
 //!   `observed_at <= now < valid_until` với `valid_until > observed_at`
 //!   và `observed_at` không trước mốc sự kiện cuối đã ghi (cả hai bằng
 //!   chứng: quan sát trước thao tác trung gian là bằng chứng trạng
-//!   thái cũ, phát lại bị chặn kể cả cửa sổ còn dài).
+//!   thái cũ, phát lại bị chặn kể cả cửa sổ còn dài). Độ dài cửa sổ cả
+//!   hai bằng chứng bị trần đóng 300 giây từ [`crate::cto_policy`]
+//!   kiểm tại điểm tiêu thụ (không trường policy): ủy quyền
+//!   [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`], xác thực lại
+//!   [`crate::cto_policy::REAUTHENTICATION_WINDOW_SECS`]; thứ tự kiểm
+//!   gắn kết lệch trước, rồi độ dài cửa sổ, rồi độ tươi, kể cả ở thử
+//!   lại exact. `create` không mang bằng chứng nên không đổi.
 //!   Chỉ mint sau khi cổng thao tác nhạy cảm
 //!   ([`crate::sensitive_action`]) với `ChangeSpaceConfiguration` thật
 //!   đã qua — máy chính + mật khẩu két/sinh trắc — trong cùng giao
@@ -677,20 +683,28 @@ impl EvidenceBinding {
             && self.proposed == proposed
     }
 
-    /// Bằng chứng mint trong cùng giao dịch với lần đổi nên không
-    /// quan sát trước mốc sự kiện cuối đã ghi; cũ hơn là bằng chứng
-    /// của trạng thái trước thao tác trung gian, phát lại bị chặn kể
-    /// cả cửa sổ còn dài.
+    /// Độ dài cửa sổ phải dương và không vượt trần đóng
+    /// `max_window_secs` theo loại bằng chứng (hằng
+    /// [`crate::cto_policy`]; đúng trần được chấp nhận), xét trước độ
+    /// tươi: cửa sổ không dương/tràn miền/trên trần là
+    /// [`SpaceConfigError::EvidenceWindowTooLong`]. Bằng chứng mint
+    /// trong cùng giao dịch với lần đổi nên không quan sát trước mốc
+    /// sự kiện cuối đã ghi; cũ hơn là bằng chứng của trạng thái trước
+    /// thao tác trung gian, phát lại bị chặn kể cả cửa sổ còn dài.
     fn check_window(
         &self,
         last_event_at: UnixSeconds,
+        max_window_secs: i64,
         now: UnixSeconds,
     ) -> Result<(), SpaceConfigError> {
-        if last_event_at <= self.observed_at
-            && self.observed_at <= now
-            && now < self.valid_until
-            && self.valid_until > self.observed_at
-        {
+        if crate::cto_policy::evidence_window_too_long(
+            self.observed_at,
+            self.valid_until,
+            max_window_secs,
+        ) {
+            return Err(SpaceConfigError::EvidenceWindowTooLong);
+        }
+        if last_event_at <= self.observed_at && self.observed_at <= now && now < self.valid_until {
             Ok(())
         } else {
             Err(SpaceConfigError::EvidenceExpired)
@@ -930,6 +944,8 @@ pub enum SpaceConfigError {
     EvidenceMismatch,
     #[error("space configuration not available")]
     EvidenceExpired,
+    #[error("space configuration not available")]
+    EvidenceWindowTooLong,
     #[error("space configuration not available")]
     ClockRollback,
     #[error("space configuration not available")]
@@ -1196,16 +1212,22 @@ impl SpaceConfiguration {
         {
             return Err(SpaceConfigError::EvidenceMismatch);
         }
-        evidence.binding.check_window(self.last_event_at, now)?;
+        evidence.binding.check_window(
+            self.last_event_at,
+            crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS,
+            now,
+        )?;
         if !reauthentication
             .binding
             .matches(self.space_id, snapshot, operation_id, proposed)
         {
             return Err(SpaceConfigError::EvidenceMismatch);
         }
-        reauthentication
-            .binding
-            .check_window(self.last_event_at, now)
+        reauthentication.binding.check_window(
+            self.last_event_at,
+            crate::cto_policy::REAUTHENTICATION_WINDOW_SECS,
+            now,
+        )
     }
 
     /// Ghi kết cục một thao tác đã qua mọi cổng: tăng `generation` đã
@@ -1738,7 +1760,7 @@ mod tests {
             operation_id,
             proposed,
             now,
-            UnixSeconds::new(now.get() + 600),
+            UnixSeconds::new(now.get() + 300),
         )
     }
 
@@ -1755,7 +1777,7 @@ mod tests {
             operation_id,
             proposed,
             now,
-            UnixSeconds::new(now.get() + 600),
+            UnixSeconds::new(now.get() + 300),
         )
     }
 
@@ -2292,7 +2314,7 @@ mod tests {
             operation_id,
             proposed,
             at(21),
-            at(621),
+            at(321),
         );
         let reauth = reauthentication(&f, operation_id, proposed, at(21));
         assert_eq!(
@@ -2313,7 +2335,7 @@ mod tests {
             operation_id,
             proposed,
             at(21),
-            at(621),
+            at(321),
         );
         let reauth = reauthentication(&f, operation_id, proposed, at(21));
         assert_eq!(
@@ -2512,7 +2534,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             ),
             ConfigureAuthorizationEvidence::new(
                 f.space,
@@ -2525,7 +2547,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             ),
             ConfigureAuthorizationEvidence::new(
                 f.space,
@@ -2538,7 +2560,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             ),
             ConfigureAuthorizationEvidence::new(
                 f.space,
@@ -2551,7 +2573,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             ),
             ConfigureAuthorizationEvidence::new(
                 f.space,
@@ -2564,7 +2586,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             ),
             ConfigureAuthorizationEvidence::new(
                 f.space,
@@ -2577,7 +2599,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             ),
             ConfigureAuthorizationEvidence::new(
                 f.space,
@@ -2590,7 +2612,7 @@ mod tests {
                 SpaceConfigOperationId::new(),
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             ),
             ConfigureAuthorizationEvidence::new(
                 f.space,
@@ -2603,7 +2625,7 @@ mod tests {
                 operation_id,
                 base(),
                 at(20),
-                at(620),
+                at(320),
             ),
         ];
         for ev in mismatched {
@@ -2615,11 +2637,11 @@ mod tests {
         }
         // Ngoài cửa sổ: quan sát trong tương lai, now == valid_until,
         // valid_until <= observed_at.
-        for (observed_at, valid_until) in [
-            (at(21), at(620)),
-            (at(0), at(20)),
-            (at(20), at(20)),
-            (at(20), at(19)),
+        for (observed_at, valid_until, expected) in [
+            (at(21), at(320), SpaceConfigError::EvidenceExpired),
+            (at(0), at(20), SpaceConfigError::EvidenceExpired),
+            (at(20), at(20), SpaceConfigError::EvidenceWindowTooLong),
+            (at(20), at(19), SpaceConfigError::EvidenceWindowTooLong),
         ] {
             let ev = ConfigureAuthorizationEvidence::new(
                 f.space,
@@ -2637,7 +2659,7 @@ mod tests {
             let reauth = reauthentication(&f, operation_id, proposed, at(20));
             assert_eq!(
                 aggregate.change_configuration(operation_id, &snap, ev, reauth, proposed, at(20)),
-                Err(SpaceConfigError::EvidenceExpired)
+                Err(expected)
             );
         }
         assert_eq!(state(&aggregate), before);
@@ -2690,7 +2712,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             ),
             ConfigurationReauthenticationEvidence::new(
                 f.space,
@@ -2699,7 +2721,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             ),
             ConfigurationReauthenticationEvidence::new(
                 f.space,
@@ -2708,7 +2730,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             ),
             ConfigurationReauthenticationEvidence::new(
                 f.space,
@@ -2717,7 +2739,7 @@ mod tests {
                 SpaceConfigOperationId::new(),
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             ),
             ConfigurationReauthenticationEvidence::new(
                 f.space,
@@ -2726,7 +2748,7 @@ mod tests {
                 operation_id,
                 base(),
                 at(20),
-                at(620),
+                at(320),
             ),
         ];
         for reauth in mismatched {
@@ -2737,11 +2759,11 @@ mod tests {
             );
         }
         // Ngoài cửa sổ observed_at <= now < valid_until, valid > observed.
-        for (observed_at, valid_until) in [
-            (at(21), at(620)),
-            (at(0), at(20)),
-            (at(20), at(20)),
-            (at(20), at(19)),
+        for (observed_at, valid_until, expected) in [
+            (at(21), at(320), SpaceConfigError::EvidenceExpired),
+            (at(0), at(20), SpaceConfigError::EvidenceExpired),
+            (at(20), at(20), SpaceConfigError::EvidenceWindowTooLong),
+            (at(20), at(19), SpaceConfigError::EvidenceWindowTooLong),
         ] {
             let ev = evidence(&f, &aggregate, operation_id, proposed, false, at(20));
             let reauth = ConfigurationReauthenticationEvidence::new(
@@ -2755,7 +2777,7 @@ mod tests {
             );
             assert_eq!(
                 aggregate.change_configuration(operation_id, &snap, ev, reauth, proposed, at(20)),
-                Err(SpaceConfigError::EvidenceExpired)
+                Err(expected)
             );
         }
         assert_eq!(state(&aggregate), before);
@@ -2813,7 +2835,7 @@ mod tests {
             operation_id,
             proposed,
             at(21),
-            at(621),
+            at(321),
         );
         let reauth = reauthentication(&f, operation_id, proposed, at(21));
         assert_eq!(
@@ -2845,7 +2867,7 @@ mod tests {
             operation_id,
             base(),
             at(21),
-            at(621),
+            at(321),
         );
         let reauth = reauthentication(&f, operation_id, base(), at(21));
         assert_eq!(
@@ -3164,7 +3186,7 @@ mod tests {
             operation_id,
             base(),
             at(21),
-            at(621),
+            at(321),
         );
         let reauth = ConfigurationReauthenticationEvidence::new(
             f.space,
@@ -3173,7 +3195,7 @@ mod tests {
             operation_id,
             base(),
             at(21),
-            at(621),
+            at(321),
         );
         let effects = applied_effects(
             restored
@@ -3832,7 +3854,7 @@ mod tests {
             operation_id,
             base(),
             at(21),
-            at(621),
+            at(321),
         );
         let reauth = reauthentication(&f, operation_id, base(), at(21));
         assert_eq!(
@@ -3858,7 +3880,7 @@ mod tests {
             operation_id,
             proposed,
             at(21),
-            at(621),
+            at(321),
         );
         let reauth = reauthentication(&f, operation_id, proposed, at(21));
         assert_eq!(
@@ -3885,7 +3907,7 @@ mod tests {
             operation_id,
             proposed,
             at(22),
-            at(622),
+            at(322),
         );
         let reauth = reauthentication(&f, operation_id, proposed, at(22));
         assert_eq!(
@@ -3912,7 +3934,7 @@ mod tests {
             operation_id,
             base(),
             at(23),
-            at(623),
+            at(323),
         );
         let reauth = reauthentication(&f, operation_id, base(), at(23));
         assert_eq!(
@@ -4053,7 +4075,7 @@ mod tests {
             operation_id,
             base(),
             at(10),
-            at(630),
+            at(310),
         );
         let reauth = ConfigurationReauthenticationEvidence::new(
             f.space,
@@ -4062,7 +4084,7 @@ mod tests {
             operation_id,
             base(),
             at(10),
-            at(630),
+            at(310),
         );
         assert_eq!(
             aggregate.change_configuration(operation_id, &snap, ev, reauth, base(), at(30)),
@@ -4082,7 +4104,7 @@ mod tests {
             operation_id,
             base(),
             at(10),
-            at(630),
+            at(310),
         );
         assert_eq!(
             aggregate.change_configuration(operation_id, &snap, ev, reauth, base(), at(30)),
@@ -4635,7 +4657,7 @@ mod tests {
                 next_id,
                 base(),
                 ev_observed,
-                at(630),
+                UnixSeconds::new(ev_observed.get() + 300),
             );
             let reauth = ConfigurationReauthenticationEvidence::new(
                 f.space,
@@ -4644,7 +4666,7 @@ mod tests {
                 next_id,
                 base(),
                 reauth_observed,
-                at(630),
+                UnixSeconds::new(reauth_observed.get() + 300),
             );
             assert_eq!(
                 aggregate.change_configuration(next_id, &snap, ev, reauth, base(), at(30)),
@@ -4704,7 +4726,7 @@ mod tests {
                 operation_id,
                 watermark_off,
                 at(20),
-                at(620),
+                at(320),
             );
             let reauth = reauthentication(&f, operation_id, watermark_off, at(20));
             let _ = applied_effects(
@@ -4740,7 +4762,7 @@ mod tests {
                 operation_id,
                 watermark_off,
                 at(20),
-                at(620),
+                at(320),
             );
             let reauth = reauthentication(&f, operation_id, watermark_off, at(20));
             assert_eq!(
@@ -4794,7 +4816,7 @@ mod tests {
                 operation_id,
                 proposed,
                 at(20),
-                at(620),
+                at(320),
             );
             let reauth = reauthentication(&f, operation_id, proposed, at(20));
             let outcome = aggregate
@@ -4847,7 +4869,7 @@ mod tests {
             operation_id,
             watermark_off,
             at(21),
-            at(621),
+            at(321),
         );
         let reauth = reauthentication(&f, operation_id, watermark_off, at(21));
         assert_eq!(
@@ -4874,7 +4896,7 @@ mod tests {
             operation_id,
             watermark_off,
             at(22),
-            at(622),
+            at(322),
         );
         let reauth = reauthentication(&f, operation_id, watermark_off, at(22));
         assert_eq!(
@@ -5043,7 +5065,7 @@ mod tests {
             operation_id,
             watermark_off,
             at(21),
-            at(621),
+            at(321),
         );
         let reauth = ConfigurationReauthenticationEvidence::new(
             f.space,
@@ -5052,7 +5074,7 @@ mod tests {
             operation_id,
             watermark_off,
             at(21),
-            at(621),
+            at(321),
         );
         assert_eq!(
             restored.change_configuration(operation_id, &snap, ev, reauth, watermark_off, at(21)),
@@ -5074,7 +5096,7 @@ mod tests {
             operation_id,
             watermark_off,
             at(21),
-            at(621),
+            at(321),
         );
         let reauth = reauthentication(&f, operation_id, watermark_off, at(21));
         assert_eq!(
@@ -5682,5 +5704,373 @@ mod tests {
         let debug = format!("{aggregate:?}");
         assert!(debug.contains("generation: 2"), "{debug}");
         assert!(!debug.contains(&f.owner.to_string()), "{debug}");
+    }
+
+    #[test]
+    fn evidence_window_caps_each_evidence_independently() {
+        let f = fx();
+        let proposed = cfg(
+            perms(true, false),
+            AccessMode::Free,
+            None,
+            false,
+            true,
+            UnknownDevicePolicy::Block,
+        );
+        // Từng bằng chứng mang cửa sổ biên, bằng chứng còn lại đúng
+        // trần 300: đúng trần qua; 301/rỗng/ngược/cực trị đều
+        // EvidenceWindowTooLong và trạng thái không đổi.
+        for which in 0..2 {
+            for (observed, valid_until, ok) in [
+                (at(20), at(320), true),
+                (at(20), at(321), false),
+                (at(20), at(20), false),
+                (at(20), at(19), false),
+                (
+                    UnixSeconds::new(i64::MIN),
+                    UnixSeconds::new(i64::MAX),
+                    false,
+                ),
+            ] {
+                let mut aggregate = agg(&f);
+                let before = state(&aggregate);
+                let snap = snapshot(&f, &aggregate, false);
+                let operation_id = SpaceConfigOperationId::new();
+                let (auth_observed, auth_valid) = if which == 0 {
+                    (observed, valid_until)
+                } else {
+                    (at(20), at(320))
+                };
+                let (reauth_observed, reauth_valid) = if which == 1 {
+                    (observed, valid_until)
+                } else {
+                    (at(20), at(320))
+                };
+                let ev = ConfigureAuthorizationEvidence::new(
+                    f.space,
+                    f.owner,
+                    f.device,
+                    Epoch::INITIAL,
+                    PolicyVersion::new(1),
+                    None,
+                    None,
+                    operation_id,
+                    proposed,
+                    auth_observed,
+                    auth_valid,
+                );
+                let reauth = ConfigurationReauthenticationEvidence::new(
+                    f.space,
+                    f.owner,
+                    f.device,
+                    operation_id,
+                    proposed,
+                    reauth_observed,
+                    reauth_valid,
+                );
+                let result = aggregate.change_configuration(
+                    operation_id,
+                    &snap,
+                    ev,
+                    reauth,
+                    proposed,
+                    at(20),
+                );
+                assert_eq!(
+                    result.is_ok(),
+                    ok,
+                    "evidence {which} {observed:?} {valid_until:?}"
+                );
+                if !ok {
+                    assert_eq!(result.err(), Some(SpaceConfigError::EvidenceWindowTooLong));
+                    assert_eq!(state(&aggregate), before);
+                }
+            }
+        }
+        // Binding mismatch + cửa sổ 301 vẫn là lỗi gắn kết của chính
+        // bằng chứng đó.
+        let mut aggregate = agg(&f);
+        let snap = snapshot(&f, &aggregate, false);
+        let operation_id = SpaceConfigOperationId::new();
+        let ev = ConfigureAuthorizationEvidence::new(
+            SpaceId::new(),
+            f.owner,
+            f.device,
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            None,
+            None,
+            operation_id,
+            proposed,
+            at(20),
+            at(321),
+        );
+        let reauth = reauthentication(&f, operation_id, proposed, at(20));
+        assert_eq!(
+            aggregate
+                .change_configuration(operation_id, &snap, ev, reauth, proposed, at(20))
+                .err(),
+            Some(SpaceConfigError::EvidenceMismatch)
+        );
+        let operation_id = SpaceConfigOperationId::new();
+        let ev = evidence(&f, &aggregate, operation_id, proposed, false, at(20));
+        let reauth = ConfigurationReauthenticationEvidence::new(
+            f.space,
+            f.owner,
+            f.other_device,
+            operation_id,
+            proposed,
+            at(20),
+            at(321),
+        );
+        assert_eq!(
+            aggregate
+                .change_configuration(operation_id, &snap, ev, reauth, proposed, at(20))
+                .err(),
+            Some(SpaceConfigError::EvidenceMismatch)
+        );
+        // Exact-retry với một bằng chứng quá dài: lỗi, không
+        // AlreadyApplied, trạng thái không đổi.
+        let mut aggregate = agg(&f);
+        let operation_id = SpaceConfigOperationId::new();
+        applied_effects(
+            change_with_id(&f, &mut aggregate, operation_id, proposed, at(20), false).unwrap(),
+        );
+        let before = state(&aggregate);
+        for which in 0..2 {
+            let snap = snapshot(&f, &aggregate, false);
+            let (auth_valid, reauth_valid) = if which == 0 {
+                (at(322), at(321))
+            } else {
+                (at(321), at(322))
+            };
+            let ev = ConfigureAuthorizationEvidence::new(
+                f.space,
+                f.owner,
+                f.device,
+                Epoch::INITIAL,
+                current_policy_version(&aggregate),
+                None,
+                None,
+                operation_id,
+                proposed,
+                at(21),
+                auth_valid,
+            );
+            let reauth = ConfigurationReauthenticationEvidence::new(
+                f.space,
+                f.owner,
+                f.device,
+                operation_id,
+                proposed,
+                at(21),
+                reauth_valid,
+            );
+            assert_eq!(
+                aggregate
+                    .change_configuration(operation_id, &snap, ev, reauth, proposed, at(21))
+                    .err(),
+                Some(SpaceConfigError::EvidenceWindowTooLong),
+                "retry evidence {which}"
+            );
+            assert_eq!(state(&aggregate), before);
+        }
+    }
+
+    /// QA độc lập: biên tuổi/cap-1 hai bằng chứng, phát lại quan sát
+    /// trước mốc sự kiện cuối (độ dài xét trước độ tươi/phát lại),
+    /// thứ tự chéo hai bằng chứng, deadline expiry nghiệp vụ dài
+    /// không bị trần, và cửa sổ đúng trần ở cực trị i64 ngoài miền tươi.
+    #[test]
+    fn qa_evidence_window_age_replay_cross_precedence_and_expiry_deadline() {
+        let f = fx();
+        let proposed = cfg(
+            perms(true, false),
+            AccessMode::Free,
+            None,
+            false,
+            true,
+            UnknownDevicePolicy::Block,
+        );
+        // Tuổi 299 (auth cửa sổ 300) + reauth cap-1 299 tại now=1000.
+        let mut aggregate = agg(&f);
+        let snap = snapshot(&f, &aggregate, false);
+        let operation_id = SpaceConfigOperationId::new();
+        let ev = ConfigureAuthorizationEvidence::new(
+            f.space,
+            f.owner,
+            f.device,
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            None,
+            None,
+            operation_id,
+            proposed,
+            at(701),
+            at(1001),
+        );
+        let reauth = ConfigurationReauthenticationEvidence::new(
+            f.space,
+            f.owner,
+            f.device,
+            operation_id,
+            proposed,
+            at(702),
+            at(1001),
+        );
+        assert!(
+            aggregate
+                .change_configuration(operation_id, &snap, ev, reauth, proposed, at(1000))
+                .is_ok()
+        );
+        // Sau thao tác tại at(20): bằng chứng quan sát at(19) cửa sổ
+        // 300 còn tươi nhưng trước mốc sự kiện cuối là EvidenceExpired
+        // (phát lại); cửa sổ 301 là EvidenceWindowTooLong trước.
+        for (valid_until, expected) in [
+            (at(319), SpaceConfigError::EvidenceExpired),
+            (at(320), SpaceConfigError::EvidenceWindowTooLong),
+        ] {
+            let mut aggregate = agg(&f);
+            change(&f, &mut aggregate, proposed, at(20), false).unwrap();
+            let before = state(&aggregate);
+            let snap = snapshot(&f, &aggregate, false);
+            let operation_id = SpaceConfigOperationId::new();
+            let ev = ConfigureAuthorizationEvidence::new(
+                f.space,
+                f.owner,
+                f.device,
+                Epoch::INITIAL,
+                current_policy_version(&aggregate),
+                None,
+                None,
+                operation_id,
+                proposed,
+                at(19),
+                valid_until,
+            );
+            let reauth = reauthentication(&f, operation_id, proposed, at(21));
+            assert_eq!(
+                aggregate
+                    .change_configuration(operation_id, &snap, ev, reauth, proposed, at(21))
+                    .err(),
+                Some(expected),
+                "replay {valid_until:?}"
+            );
+            assert_eq!(state(&aggregate), before);
+        }
+        // Thứ tự chéo: auth xét trọn (binding rồi cửa sổ) trước reauth
+        // — auth quá dài thắng reauth lệch; auth lệch thắng reauth quá dài.
+        let mut aggregate = agg(&f);
+        let snap = snapshot(&f, &aggregate, false);
+        let operation_id = SpaceConfigOperationId::new();
+        let ev = ConfigureAuthorizationEvidence::new(
+            f.space,
+            f.owner,
+            f.device,
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            None,
+            None,
+            operation_id,
+            proposed,
+            at(20),
+            at(321),
+        );
+        let reauth = ConfigurationReauthenticationEvidence::new(
+            f.space,
+            f.owner,
+            f.other_device,
+            operation_id,
+            proposed,
+            at(20),
+            at(320),
+        );
+        assert_eq!(
+            aggregate
+                .change_configuration(operation_id, &snap, ev, reauth, proposed, at(20))
+                .err(),
+            Some(SpaceConfigError::EvidenceWindowTooLong)
+        );
+        let operation_id = SpaceConfigOperationId::new();
+        let ev = ConfigureAuthorizationEvidence::new(
+            SpaceId::new(),
+            f.owner,
+            f.device,
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            None,
+            None,
+            operation_id,
+            proposed,
+            at(20),
+            at(320),
+        );
+        let reauth = ConfigurationReauthenticationEvidence::new(
+            f.space,
+            f.owner,
+            f.device,
+            operation_id,
+            proposed,
+            at(20),
+            at(321),
+        );
+        assert_eq!(
+            aggregate
+                .change_configuration(operation_id, &snap, ev, reauth, proposed, at(20))
+                .err(),
+            Some(SpaceConfigError::EvidenceMismatch)
+        );
+        // Deadline expiry nghiệp vụ 30 ngày không bị trần cửa sổ 300:
+        // đổi sang TimeLimited bằng bằng chứng đúng trần vẫn đạt và
+        // deadline giữ nguyên 30 ngày từ lúc tạo.
+        let mut aggregate = agg(&f);
+        let timed = cfg(
+            perms(true, false),
+            AccessMode::TimeLimited,
+            Some(expiry(
+                30 * 24 * 3600,
+                ExpiryStart::FromCreation,
+                ExpiryBehavior::CeaseAccess,
+            )),
+            true,
+            true,
+            UnknownDevicePolicy::Block,
+        );
+        change(&f, &mut aggregate, timed, at(20), false).unwrap();
+        assert_eq!(
+            aggregate.expiry_deadline(None).unwrap(),
+            Some(at(30 * 24 * 3600))
+        );
+        // Cửa sổ đúng trần ở cực trị i64 nhưng ngoài miền tươi/phát lại
+        // là EvidenceExpired, không panic/wrap thành quá dài.
+        for (observed, valid_until) in [
+            (UnixSeconds::new(i64::MAX - 300), UnixSeconds::new(i64::MAX)),
+            (UnixSeconds::new(i64::MIN), UnixSeconds::new(i64::MIN + 300)),
+        ] {
+            let mut aggregate = agg(&f);
+            let snap = snapshot(&f, &aggregate, false);
+            let operation_id = SpaceConfigOperationId::new();
+            let ev = ConfigureAuthorizationEvidence::new(
+                f.space,
+                f.owner,
+                f.device,
+                Epoch::INITIAL,
+                PolicyVersion::new(1),
+                None,
+                None,
+                operation_id,
+                proposed,
+                observed,
+                valid_until,
+            );
+            let reauth = reauthentication(&f, operation_id, proposed, at(20));
+            assert_eq!(
+                aggregate
+                    .change_configuration(operation_id, &snap, ev, reauth, proposed, at(20))
+                    .err(),
+                Some(SpaceConfigError::EvidenceExpired),
+                "extremes {observed:?} {valid_until:?}"
+            );
+        }
     }
 }

@@ -7,7 +7,9 @@
 //! CTO-LOG-01, CTO-BS2-01). Module này chỉ tập trung các con số đã
 //! chốt, constructor điền sẵn phần đã chốt của các `*Policy` và
 //! hai helper `pub(crate)` dùng chung cho hai operation ledger
-//! (kiểm trần, giới hạn làn khẩn cấp);
+//! (kiểm trần, giới hạn làn khẩn cấp) và một helper `pub(crate)`
+//! kiểm độ dài cửa sổ bằng chứng cho bốn aggregate không trường
+//! policy cửa sổ (lease/lifecycle/item-deletion/space-config);
 //! nó **không** phải bằng chứng cổng (gate) nào đã đạt, **không**
 //! khóa lựa chọn crypto G2, và **không** chứa giá/hạn mức gói trả
 //! phí O11/O12 (vẫn thuộc Smith).
@@ -39,7 +41,7 @@
 //!   (admission/hold/rehydrate, sàn purge mục di chuyển
 //!   `held_at + 30 ngày`); residual xóa bản sao provider thuộc
 //!   tầng gọi.
-//! - **Đã thực thi — trần cửa sổ assertion/evidence 10 aggregate**
+//! - **Đã thực thi — trần cửa sổ assertion/evidence 14 aggregate**
 //!   (ánh xạ CTO mục 4, trường dùng chung lấy trần nhỏ hơn, không
 //!   dung sai đồng hồ): membership/device-registry/vault-backup/
 //!   space-cloud-migration [`AUTH_ASSERTION_WINDOW_SECS`] 300 giây
@@ -53,6 +55,19 @@
 //!   nên ghép cặp 900 nhưng grant không quá 300, ảnh chụp quota
 //!   upload cũng bị trần độ dài `max_evidence_window_secs`. Reauth
 //!   300/grant 300/email OTP 600 đã đúng từ trước, không đổi.
+//!   Bốn aggregate không trường policy cửa sổ (lease/lifecycle/
+//!   item-deletion/space-config) kiểm hằng đóng tại điểm tiêu thụ,
+//!   không thêm trường/tham số policy: lease đồng hiện diện
+//!   [`CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS`] 60 + phê duyệt chủ
+//!   [`OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS`] 300 (F9, domain bổ
+//!   sung cho `caller_guard` chứ không thay) + xác thực vào phiên
+//!   [`AUTH_ASSERTION_WINDOW_SECS`] 300 khi cấp; lifecycle nhạy cảm
+//!   [`SENSITIVE_GRANT_WINDOW_SECS`] 300, provider/cloud
+//!   [`PROVIDER_ASSERTION_WINDOW_SECS`] 900, hệ thống
+//!   [`SYSTEM_EVIDENCE_WINDOW_SECS`] 900; item nhạy cảm 300/provider
+//!   900; space-config xác thực [`AUTH_ASSERTION_WINDOW_SECS`] 300 +
+//!   reauth [`REAUTHENTICATION_WINDOW_SECS`] 300. Trần chỉ áp độ dài
+//!   cửa sổ quan sát, không áp deadline nghiệp vụ.
 //! - Operation ledger bất biến, không purge/TTL/eviction: ghi
 //!   thường dừng ở `cap - reserve`, kind khẩn cấp đóng ghi tới
 //!   `cap` (reserve = 5% cap floor; cap < 20 reserve = 0). Làn
@@ -72,7 +87,9 @@
 //!   [`CLOCK_SKEW_TOLERANCE_SECS`] (chỉ hiển thị/cảnh báo),
 //!   trần cửa sổ bằng chứng hiện diện
 //!   [`CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS`] /
-//!   [`OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS`], trần permit
+//!   [`OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS`] (domain lease nay
+//!   bổ sung cùng trần F9 tại cấp/làm mới/request/rehydrate, guard
+//!   tầng gọi giữ nguyên không nới), trần permit
 //!   chunk [`TRANSFER_CHUNK_PERMIT_MAX_BYTES`]. Độ trễ lan
 //!   truyền thu hồi thật (F5) và byte giao qua socket thật
 //!   (F10) vẫn là số đo staging còn thiếu.
@@ -110,6 +127,7 @@ use crate::cloud_connection::CloudConnectionPolicy;
 use crate::device_directive::DeviceDirectivePolicy;
 use crate::device_registry::DeviceRegistryPolicy;
 use crate::email_change::EmailChangePolicy;
+use crate::invite::UnixSeconds;
 use crate::lease::{LeasePolicy, LeasePolicyError};
 use crate::membership::MembershipPolicy;
 use crate::notification_delivery::NotificationDeliveryPolicy;
@@ -188,6 +206,25 @@ pub const PROVIDER_ASSERTION_WINDOW_SECS: i64 = 900;
 /// upload/account-closure/vault-transfer; grant chuyển két vẫn
 /// bị trần nhỏ hơn [`SENSITIVE_GRANT_WINDOW_SECS`].
 pub const SYSTEM_EVIDENCE_WINDOW_SECS: i64 = 900;
+
+/// Độ dài cửa sổ bằng chứng có vượt trần đóng `max_window_secs`
+/// không: cửa sổ không dương hoặc tràn miền (`valid_until -
+/// observed_at` không biểu diễn được) đều tính là quá dài,
+/// fail-closed; đúng trần được chấp nhận. Dùng chung cho bốn
+/// aggregate không trường policy cửa sổ (lease/lifecycle/
+/// item-deletion/space-config), mỗi aggregate tự ánh xạ `true`
+/// sang lỗi cửa sổ quá dài của mình và tự chốt thứ tự kiểm
+/// (gắn kết/độ dài/độ tươi) tại điểm tiêu thụ.
+pub(crate) fn evidence_window_too_long(
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+    max_window_secs: i64,
+) -> bool {
+    match valid_until.get().checked_sub(observed_at.get()) {
+        Some(window) => !(1..=max_window_secs).contains(&window),
+        None => true,
+    }
+}
 
 // --- CTO-EMAIL-01: đổi email ---
 
