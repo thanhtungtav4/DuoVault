@@ -22,11 +22,11 @@ Xcode cài từ App Store (cần cho iOS). Chi tiết từng phần: `core/READM
 
 | Câu hỏi | Xem ở đâu |
 |---|---|
-| Sản phẩm phải làm gì | `spec/spec-ung-dung-ket-anh-video.md` bản 1.18 (FR, AC, O, R) |
+| Sản phẩm phải làm gì | `spec/spec-ung-dung-ket-anh-video.md` bản 1.20 (FR, AC, O, R) |
 | Số chuẩn kỹ thuật/chính sách sản phẩm | `docs/process/cto-decisions-2026-12-20.md` (mã CTO-…); spec §14.2 là bảng chỉ mục trỏ về nguồn đó |
-| Dùng công nghệ gì, làm theo thứ tự nào | `docs/plan/ke-hoach-trien-khai-va-cong-nghe.md` bản 1.7 |
+| Dùng công nghệ gì, làm theo thứ tự nào | `docs/plan/ke-hoach-trien-khai-va-cong-nghe.md` bản 1.9 |
 | Vì sao đã chọn như vậy | `docs/adr/` |
-| Màn hình trông thế nào | `design/mockup/` (sinh từ `design/tools/build_mockup.py`; chưa đồng bộ tên DuetVault/spec 1.18/quyết định CTO) |
+| Màn hình trông thế nào | `design/mockup/` (sinh từ `design/tools/build_mockup.py`; chưa đồng bộ tên DuetVault/spec 1.20/plan 1.9/quyết định CTO) |
 
 - Tên công khai là **DuetVault**; DuoVault là codename nội bộ/tên repo hiện tại, không đổi tên repo/package nếu chưa có quyết định riêng. Kỹ thuật/chính sách sản phẩm do Ember CTO duyệt/ghi nhận; chi tiền/pháp lý/phát hành cho người dùng thật thuộc Smith.
 - Khi spec/code lệch quyết định CTO thì **quyết định CTO thắng** và phải sửa cả hai trong cùng một PR (kèm mã CTO); không sửa một phía rồi để phía kia lệch, không tự đặt hằng số số chuẩn ngoài spec §14.2/quyết định CTO.

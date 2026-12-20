@@ -48,4 +48,5 @@ Thư viện ứng viên: `aws-lc-rs` (ưu tiên cho AES-GCM: có tăng tốc ph�
 - Benchmark G3 đo cả hai thuật toán trên máy tầm trung đại diện và một máy Android không có lệnh AES; nếu kết quả đảo ngược giả định, sửa ADR này trước G2.
 - Mọi định dạng mang số phiên bản và mã thuật toán để đổi thuật toán mà không phá dữ liệu cũ.
 - Bắt buộc vector kiểm thử, fuzz, mô hình Tamarin/ProVerif cho ghép cặp và cấp khóa space, kiểm toán hai lần (G2, G5).
+- Nghi lộ VMK/khóa bọc: VMK/khóa bọc nghi lộ áp F3 xoay epoch/DEK + mã hóa lại, cấm chỉ bọc lại trừ chứng minh G2 DEK không thể đã mở (quyết định CTO mục 7/14); ADR này không khóa thuật toán/chứng minh trước G2.
 - Quy tắc viết code ở `docs/standards/security-rules.md`.

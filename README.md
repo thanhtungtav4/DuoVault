@@ -1,14 +1,14 @@
 # DuetVault
 
-Két ảnh/video riêng tư mã hóa đầu cuối, kèm space chia sẻ có kiểm soát cho hai người (iOS + Android). Tên công khai là **DuetVault**; **DuoVault** chỉ còn là codename nội bộ và tên repo hiện tại (không đổi tên repo/package trong đợt đồng bộ docs này; mockup chưa đồng bộ tên/spec 1.18/quyết định CTO).
+Két ảnh/video riêng tư mã hóa đầu cuối, kèm space chia sẻ có kiểm soát cho hai người (iOS + Android). Tên công khai là **DuetVault**; **DuoVault** chỉ còn là codename nội bộ và tên repo hiện tại (không đổi tên repo/package trong đợt đồng bộ docs này; mockup chưa đồng bộ tên/spec 1.20/quyết định CTO).
 
 ## Tài liệu
 
 | Thư mục | Nội dung |
 |---|---|
-| `spec/` | Đặc tả sản phẩm và nghiệp vụ — bản hiện hành **v1.18** (`.md` là bản gốc, `.docx` xuất từ đó). `spec/archive/` giữ bản v1.0 ban đầu. |
-| `docs/plan/` | Kế hoạch triển khai và lựa chọn công nghệ — **v1.7**, dựa trên spec 1.18 (Laravel Rust, lõi Rust + Swift/Kotlin, Docker cục bộ G0, staging VPS Oracle ARM Singapore từ đầu G1). |
-| `design/mockup/` | Mockup v2 (tối sang trọng, 38 màn): `mockup-app.html` xem toàn bộ, `prototype.html` bấm chuyển màn, `flow-audit.md` danh sách luồng so với spec. `v1/` là bản sáng đầu tiên. **Chưa đồng bộ** tên DuetVault/spec 1.18/quyết định CTO — đợt riêng. |
+| `spec/` | Đặc tả sản phẩm và nghiệp vụ — bản hiện hành **v1.20** (`.md` là bản gốc, `.docx` xuất từ đó). `spec/archive/` giữ bản v1.0 ban đầu. |
+| `docs/plan/` | Kế hoạch triển khai và lựa chọn công nghệ — **v1.9**, dựa trên spec 1.20 (Laravel Rust, lõi Rust + Swift/Kotlin, Docker cục bộ G0, staging VPS Oracle ARM Singapore từ đầu G1). |
+| `design/mockup/` | Mockup v2 (tối sang trọng, 38 màn): `mockup-app.html` xem toàn bộ, `prototype.html` bấm chuyển màn, `flow-audit.md` danh sách luồng so với spec. `v1/` là bản sáng đầu tiên. **Chưa đồng bộ** tên DuetVault/spec 1.20/quyết định CTO — đợt riêng. |
 | `design/tools/` | `build_mockup.py` sinh lại cả hai file mockup từ một nguồn; `icons.svg` là bộ icon. |
 | `tools/docs/` | `md2docx.js` xuất `.md` sang `.docx`. |
 | `docs/standards/` | Quy chuẩn code (`coding-standards.md`) và quy tắc bảo mật/mật mã bắt buộc (`security-rules.md`). |
