@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
-0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011 and 0012.
+0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012 and
+0013.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -31,12 +32,29 @@ hashes, markers and fixtures and alters nothing; slice 0011
 (account cloud connection) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing;
 slice 0012 (account email change) likewise carries its own
+inventories, hashes, markers and fixtures and alters nothing;
+slice 0013 (space cloud storage) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing
--- every other ALTER is rejected in all twelve files.
+-- every other ALTER is rejected in all thirteen files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
-or message cannot fake or trip a check):
+or message cannot fake or trip a check). Dollar-quoted function
+bodies are the exception that proves the lexing: to PostgreSQL a
+body is one string literal ending at the first occurrence of its
+tag, even when that tag sits inside what looks like a comment or
+string within the body, so bodies are extracted verbatim to their
+true closing tag before any comment/string stripping, and only
+the extracted body interior is stripped (in a separate pass) for
+marker/forbidden scans. Anything after the true closing tag is
+outer code, never body text. Body comments therefore enter the
+frozen hashes below; comment-only noise outside a dollar-quoted
+body is still stripped and accepted. Normalization is lex-aware
+the same way (comment/string/quoted-identifier tokens inside a
+body, comment and string literal verbatim, only code outside
+them folded), so an apostrophe inside a body comment -- the
+caller's side -- cannot shift string pairing and let a
+case-flipped guard literal hash as unchanged:
 
 - exact inventories: tables, columns (type + nullability),
   constraints, indexes, functions, triggers (timing/events/table/
@@ -49,11 +67,12 @@ or message cannot fake or trip a check):
 - frozen normalized hashes (truncated SHA-256, drift detection
   only) of every table block, constraint body, function statement
   and body, index statement, trigger statement and the whole
-  normalized migration. Normalization lowercases unquoted text
-  and unquotes only simple lowercase quoted identifiers outside
-  string literals (a quoted identifier with any other case is a
-  different PostgreSQL identifier and is preserved verbatim) and
-  collapses whitespace, so reformatting passes but any semantic
+  normalized migration. Normalization keeps comments and string
+  literals verbatim, lowercases only code outside them and
+  unquotes only simple lowercase quoted identifiers (a quoted
+  identifier with any other case is a different PostgreSQL
+  identifier and is preserved verbatim) and collapses
+  whitespace, so reformatting passes but any semantic
   edit -- a widened
   ceiling, an added OR TRUE, a PK/UNIQUE/FK swapped under the
   same name, an FK retargeted, a widened enum/regex -- fails
@@ -94,6 +113,7 @@ MIGRATION_0009 = MIGRATIONS_DIR / "0009_space_item_upload.sql"
 MIGRATION_0010 = MIGRATIONS_DIR / "0010_space_item_deletion.sql"
 MIGRATION_0011 = MIGRATIONS_DIR / "0011_account_cloud_connection.sql"
 MIGRATION_0012 = MIGRATIONS_DIR / "0012_account_email_change.sql"
+MIGRATION_0013 = MIGRATIONS_DIR / "0013_space_cloud_storage.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -585,6 +605,17 @@ ALTER_STMT = re.compile(
 
 # Frozen truncated SHA-256 of each normalized object (see module
 # docstring). Update only in reviewed changes to the migration.
+# The slice-0013 dollar-quote lexing fix re-froze only the
+# function/function-body/migration hashes whose bodies carry
+# comments (now verbatim frozen text) across slices 0001-0013;
+# every inventory and every other hash is unchanged, and the
+# interior-stripped semantic text still hashes to the old values.
+# The follow-up lex-aware normalize() fix (an apostrophe inside
+# a body comment no longer shifts string pairing, so a
+# case-flipped guard literal after it hashes differently)
+# likewise re-froze exactly those 67 hashes -- the 27
+# comment-carrying bodies, their 27 function statements and the
+# 13 migration hashes -- and no other hash in any slice.
 EXPECTED_HASHES = {'constraint:account_operation_ledger_entries.ck_account_operation_ledger_entries_family': '9c504258778a510a',
  'constraint:account_operation_ledger_entries.ck_account_operation_ledger_entries_fingerprint_length': 'cb7c6d940cf38a64',
  'constraint:account_operation_ledger_entries.ck_account_operation_ledger_entries_fingerprint_nonzero': '7aa1e360ea0f2c88',
@@ -732,18 +763,18 @@ EXPECTED_HASHES = {'constraint:account_operation_ledger_entries.ck_account_opera
  'function-body:guard_accounts': '21379dfa5b84d2dc',
  'function-body:guard_fail': '700ea5c18516d1b0',
  'function-body:guard_lease_lineage': '817738cc40f63c8f',
- 'function-body:guard_leases': '21cb276a905f3d5b',
- 'function-body:guard_outbox_events': 'c29b64c92a644ffc',
+ 'function-body:guard_leases': '220e1ef244b10f08',
+ 'function-body:guard_outbox_events': '12ebfd7560c94301',
  'function-body:guard_owner_approval_consumptions': '85c8c4301c9a08d5',
  'function-body:guard_space_invite_slots': '6827a995988aa094',
- 'function-body:guard_space_invites': '68882168c74cbad2',
+ 'function-body:guard_space_invites': '357ed41f5d4becc8',
  'function-body:guard_space_operation_ledger_entries': '13381b02d5d025b0',
  'function-body:guard_space_operation_ledgers': 'bb637c5c31201bbb',
- 'function-body:guard_spaces': 'a17a32f4fb296cd1',
+ 'function-body:guard_spaces': 'f0c1c8f8b184554a',
  'function-body:guard_tombstones': '58392614546d4818',
  'function-body:reject_ledger_mutation': '700ea5c18516d1b0',
  'function-body:validate_account_ledger': '4624cec80008022a',
- 'function-body:validate_invite_slot': '0a69523d9f566c62',
+ 'function-body:validate_invite_slot': 'd68d95e4e31e0241',
  'function-body:validate_lease_session': '009925f13c96e884',
  'function-body:validate_space_ledger': '611b7e3e37b5e7a8',
  'function:guard_account_operation_ledger_entries': 'fc341f55ef5fff3e',
@@ -751,18 +782,18 @@ EXPECTED_HASHES = {'constraint:account_operation_ledger_entries.ck_account_opera
  'function:guard_accounts': '774b5985bf4b6c3d',
  'function:guard_fail': '04757a0cf01cfb2c',
  'function:guard_lease_lineage': '85a03d16e625a785',
- 'function:guard_leases': '15f99189358c8dcf',
- 'function:guard_outbox_events': '0416eacb86053903',
+ 'function:guard_leases': 'bb943dc1f3b944f4',
+ 'function:guard_outbox_events': 'c737bb12869c3ab0',
  'function:guard_owner_approval_consumptions': 'b2ae7b122d3da6c1',
  'function:guard_space_invite_slots': 'bde2ab2af21cea57',
- 'function:guard_space_invites': '7a1af43de17bd2aa',
+ 'function:guard_space_invites': '2814f48d6d97794a',
  'function:guard_space_operation_ledger_entries': 'b7ec0197cb4eed65',
  'function:guard_space_operation_ledgers': '776273329ce98890',
- 'function:guard_spaces': '1878345530a34598',
+ 'function:guard_spaces': '7e353cb081046a47',
  'function:guard_tombstones': '490f82c174db18fb',
  'function:reject_ledger_mutation': 'c8521a2085aaf444',
  'function:validate_account_ledger': 'af4d7467e5cc5029',
- 'function:validate_invite_slot': '01841b389a804de8',
+ 'function:validate_invite_slot': '9542975407019027',
  'function:validate_lease_session': '13649de069667b43',
  'function:validate_space_ledger': 'bfbd9ae70dd63eba',
  'index:ix_lease_lineage_lease': '54bcbf6c5e563262',
@@ -789,7 +820,7 @@ EXPECTED_HASHES = {'constraint:account_operation_ledger_entries.ck_account_opera
  'index:uq_leases_one_active_per_session': 'cf2feb4949f31f9c',
  'index:uq_space_invites_active_code_digest': '0dce82588e182cd3',
  'index:uq_space_invites_one_active_per_space': 'c7e212b3614293c2',
- 'migration:normalized': '9a63eede9bb5974b',
+ 'migration:normalized': '918be96426582346',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'statement:create-schema-app': 'a76ed893c646c572',
@@ -997,58 +1028,110 @@ BOUND_MARKERS = [('generation ceiling 1000000000', 'generation BETWEEN 1 AND 100
  ('nil uuid literal', '00000000-0000-0000-0000-000000000000', 35)]
 
 
-def strip_sql(sql: str, strip_strings: bool) -> str:
+_DOLLAR_TAG = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$")
+
+
+def _is_escape_string(text: str, i: int) -> bool:
+    """True when the quote at ``i`` opens an E'...' literal."""
+    return i > 0 and text[i - 1] in "eE" and (
+        i < 2 or not (text[i - 2].isalnum() or text[i - 2] == "_"))
+
+
+def _scan_string(text: str, i: int, escape: bool) -> int:
+    """End index (exclusive) of the '...' literal opening at
+    ``i``: '' doubling always, backslash escapes only with
+    ``escape`` (E'...' in strip_sql/_lex_sql; the statement and
+    segment splitters pass False, as they always have). An
+    unterminated literal scans to the end of the text, or one
+    past it when a trailing backslash escape overshoots."""
+    j, n = i + 1, len(text)
+    while j < n:
+        if escape and text[j] == "\\":
+            j += 2
+            continue
+        if text[j] == "'":
+            if j + 1 < n and text[j + 1] == "'":
+                j += 2
+                continue
+            j += 1
+            break
+        j += 1
+    return j
+
+
+def _scan_comment(text: str, i: int) -> int:
+    """End index (exclusive) of the comment opening at ``i``:
+    -- to the newline (not consumed), /* */ to the first close.
+    Unterminated comments scan to the end of the text."""
+    if text.startswith("--", i):
+        end = text.find("\n", i)
+        return len(text) if end == -1 else end
+    end = text.find("*/", i + 2)
+    return len(text) if end == -1 else end + 2
+
+
+def strip_sql(sql: str, strip_strings: bool,
+              strip_dollar_interior: bool = False,
+              blank_quoted_idents: bool | None = None) -> str:
     """Remove -- and /* */ comments; optionally blank '...' and
-    "..." literals. Dollar-quoted bodies stay as code (their inner
-    comments/strings are stripped by the same scan), so a banned
-    construct hidden in a function body is still seen."""
+    "..." literals. ``blank_quoted_idents`` defaults to
+    ``strip_strings``; the forbidden-scan text passes False so a
+    forbidden word inside a quoted identifier stays visible to
+    normalize()'s unquoting instead of being blanked away.
+
+    A dollar-quoted body is a single string literal to
+    PostgreSQL: it ends at the first occurrence of its tag, even
+    when that tag appears inside what looks like a comment or a
+    string within the body (``-- $$; DROP ...; SELECT $$`` ends
+    the body at the comment's ``$$`` and the DROP is outer code).
+    The body is therefore copied verbatim to its true closing
+    tag; comments/strings are never stripped across that
+    boundary, so nothing after the tag can hide as body text and
+    body comments enter the frozen hashes.
+
+    ``strip_dollar_interior`` is only for derived scan/flat/bare
+    texts: the body is still extracted verbatim to its true
+    closing tag first, then a separate pass strips comments (and,
+    with ``strip_strings``, literals) inside that extracted body
+    alone, so plpgsql comment text cannot fake or trip a marker
+    or forbidden-construct count while outer code after the tag
+    stays fully visible."""
+    if blank_quoted_idents is None:
+        blank_quoted_idents = strip_strings
     out: list[str] = []
     i, n = 0, len(sql)
-    dollar: str | None = None
     while i < n:
-        if dollar is not None and sql.startswith(dollar, i):
-            out.append(dollar)
-            i += len(dollar)
-            dollar = None
-        elif sql.startswith("--", i):
-            end = sql.find("\n", i)
-            i = n if end == -1 else end
-        elif sql.startswith("/*", i):
-            end = sql.find("*/", i + 2)
-            i = n if end == -1 else end + 2
-            out.append(" ")
+        if sql.startswith(("--", "/*"), i):
+            if sql.startswith("/*", i):
+                out.append(" ")
+            i = _scan_comment(sql, i)
         elif sql[i] == "'":
-            escape = i > 0 and sql[i - 1] in "eE" and (
-                i < 2 or not (sql[i - 2].isalnum() or sql[i - 2] == "_")
-            )
-            j = i + 1
-            while j < n:
-                if escape and sql[j] == "\\":
-                    j += 2
-                    continue
-                if sql[j] == "'":
-                    if j + 1 < n and sql[j + 1] == "'":
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
+            j = _scan_string(sql, i, _is_escape_string(sql, i))
             out.append("''" if strip_strings else sql[i:j])
             i = j
         elif sql[i] == '"':
             j = sql.find('"', i + 1)
             j = n if j == -1 else j + 1
-            out.append('""' if strip_strings else sql[i:j])
+            out.append('""' if blank_quoted_idents else sql[i:j])
             i = j
-        elif dollar is None and sql[i] == "$":
-            match = re.match(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$", sql[i:])
-            if match:
-                dollar = match.group(0)
-                out.append(dollar)
-                i += len(dollar)
-            else:
-                out.append(sql[i])
-                i += 1
+        elif sql[i] == "$" and (match := _DOLLAR_TAG.match(sql, i)):
+            tag = match.group(0)
+            end = sql.find(tag, match.end())
+            if end == -1:
+                # Unterminated dollar quote: copy the rest
+                # verbatim; statement classification, the hash
+                # freeze and the dollar-marker balance reject it.
+                out.append(sql[i:])
+                break
+            body = sql[match.end():end]
+            if strip_dollar_interior:
+                body = strip_sql(
+                    body, strip_strings, strip_dollar_interior=True,
+                    blank_quoted_idents=blank_quoted_idents)
+            out.append(tag)
+            out.append(body)
+            out.append(tag)
+            i = end + len(tag)
         else:
             out.append(sql[i])
             i += 1
@@ -1057,6 +1140,8 @@ def strip_sql(sql: str, strip_strings: bool) -> str:
 
 _ASCII_LOWER = str.maketrans(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+_ASCII_UPPER = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 # PostgreSQL whitespace only: a non-breaking space or vertical
 # tab is an identifier character there, never a separator, and
 # Unicode lowercasing (Kelvin sign to k) would equate distinct
@@ -1068,32 +1153,128 @@ def norm(text: str) -> str:
     return _PG_WHITESPACE.sub(" ", text)
 
 
+def _lex_sql(text: str):
+    """Yield (kind, start, end) tokens with strip_sql's lexing
+    boundaries: ``comment`` (-- to end of line, /* */ to the
+    first close), ``string`` ('...' with '' doubling, plus
+    backslash escapes in E'...' exactly as strip_sql detects
+    them), ``quoted_ident`` ("..." with "" doubling),
+    ``dollar`` (a dollar-quoted segment to the first repeat of
+    its tag, unterminated to end of text) and maximal ``code``
+    runs of everything else. An apostrophe inside a comment or
+    quoted identifier is part of that token and can never open
+    a string, so it cannot shift the pairing of the literals
+    that follow it."""
+    i, n = 0, len(text)
+    while i < n:
+        if text.startswith(("--", "/*"), i):
+            end = _scan_comment(text, i)
+            yield "comment", i, end
+            i = end
+        elif text[i] == "'":
+            j = _scan_string(text, i, _is_escape_string(text, i))
+            yield "string", i, min(j, n)
+            i = j
+        elif text[i] == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == '"':
+                    if j + 1 < n and text[j + 1] == '"':
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            yield "quoted_ident", i, j
+            i = j
+        elif text[i] == "$" and (match := _DOLLAR_TAG.match(text, i)):
+            tag = match.group(0)
+            end = text.find(tag, match.end())
+            end = n if end == -1 else end + len(tag)
+            yield "dollar", i, end
+            i = end
+        else:
+            j = i + 1
+            while j < n:
+                if (text.startswith(("--", "/*"), j)
+                        or text[j] in "'\""):
+                    break
+                if text[j] == "$" and _DOLLAR_TAG.match(text, j):
+                    break
+                j += 1
+            yield "code", i, j
+            i = j
+
+
 def normalize(text: str) -> str:
-    """Canonical form for hashing: string literals verbatim;
-    outside them, ASCII-lowercase unquoted text, unquote only
-    simple lowercase quoted identifiers, collapse PostgreSQL
-    whitespace (never Unicode whitespace or case folding, which
-    PostgreSQL treats as identifier characters) and tighten
-    punctuation. A quoted identifier that is not simple lowercase
-    (``"Status"``, ``"ACCOUNT_DEVICES"``) is a different identifier
-    in PostgreSQL, so it is preserved verbatim and hashes
-    differently. Reformatting (indent, line breaks, keyword case,
-    simple quoted identifiers) is invariant; any semantic token
-    change is not."""
-    parts = re.split(r"('(?:[^']|'')*')", text)
+    """Canonical form for hashing, lex-aware like strip_sql:
+    comments and string literals verbatim (body comments are
+    frozen text, and an apostrophe inside one -- ``caller's``
+    -- is comment text, never a string opener that shifts the
+    pairing of later literals and lets a case-flipped guard
+    literal such as 'idle' -> 'IDLE' hash as unchanged); only
+    code outside them is ASCII-lowercased, with PostgreSQL
+    whitespace collapsed (never Unicode whitespace or case
+    folding, which PostgreSQL treats as identifier characters)
+    and punctuation tightened. A dollar-quoted segment after AS
+    (a function body) or DO is tokenized the same way inside,
+    so its comments/strings stay verbatim while its code folds;
+    a dollar-quoted segment anywhere else is a string literal
+    and stays verbatim whole. Only simple lowercase quoted
+    identifiers unquote; a quoted identifier that is not simple
+    lowercase (``"Status"``, ``"ACCOUNT_DEVICES"``) is a
+    different identifier in PostgreSQL, so it is preserved
+    verbatim and hashes differently. Reformatting (indent,
+    line breaks, keyword case, simple quoted identifiers) is
+    invariant; any semantic token change is not."""
     out = []
-    for idx, part in enumerate(parts):
-        if idx % 2 == 1:
-            out.append(part)
-            continue
-        for jdx, segment in enumerate(
-                re.split(r'("(?:[^"]|"")*")', part)):
-            if jdx % 2 == 1:
-                inner = segment[1:-1]
-                out.append(inner if re.fullmatch(
-                    r"[a-z][a-z0-9_]*", inner) else segment)
-                continue
-            segment = segment.translate(_ASCII_LOWER)
+    # Last code token seen (comments do not reset it, so
+    # AS /* note */ $$ still reads as a body; a string, quoted
+    # identifier or dollar segment does). The AS/DO must be in
+    # that code token, never in a preceding comment.
+    prev_code = ""
+    for kind, start, end in _lex_sql(text):
+        token = text[start:end]
+        if kind in ("comment", "string"):
+            out.append(token)
+            if kind == "string":
+                prev_code = ""
+        elif kind == "quoted_ident":
+            inner = (token[1:-1] if len(token) >= 2
+                     and token.endswith('"') else token[1:])
+            out.append(inner if re.fullmatch(
+                r"[a-z][a-z0-9_]*", inner) else token)
+            prev_code = ""
+        elif kind == "dollar":
+            tag = _DOLLAR_TAG.match(text, start).group(0)
+            closed = (len(token) >= 2 * len(tag)
+                      and token.endswith(tag))
+            body = (token[len(tag):-len(tag)] if closed
+                    else token[len(tag):])
+            if re.search(r"(?<![A-Za-z0-9_])(?:as|do)"
+                         r"[ \t\n\r\f]*$", prev_code,
+                         re.IGNORECASE):
+                inner = normalize(body)
+                # Preserve the body's edge spacing as one space
+                # where the pre-lex-aware form had it, so a body
+                # without comments hashes exactly as before; the
+                # trailing space is dropped after punctuation,
+                # whose tightening already ate it.
+                lead = (" " if inner and body[:1]
+                        and body[0] in " \t\n\r\f" else "")
+                trail = (" " if inner and body[-1:]
+                         and body[-1] in " \t\n\r\f"
+                         and inner[-1] not in "(),;." else "")
+                if not inner and body and not body.strip(
+                        " \t\n\r\f"):
+                    lead = " "
+                out.append(tag + lead + inner + trail
+                           + (tag if closed else ""))
+            else:
+                out.append(token)
+            prev_code = ""
+        else:
+            segment = token.translate(_ASCII_LOWER)
             segment = _PG_WHITESPACE.sub(" ", segment)
             # Punctuation tightening and the final strip must
             # fold PostgreSQL whitespace only: Python \s and
@@ -1107,6 +1288,7 @@ def normalize(text: str) -> str:
             segment = re.sub(r"[ \t\n\r\f]*::[ \t\n\r\f]*",
                              "::", segment)
             out.append(segment)
+            prev_code = token
     return "".join(out).strip(" \t\n\r\f")
 
 
@@ -1116,25 +1298,24 @@ def digest(text: str) -> str:
 
 def split_statements(code: str) -> list[str]:
     """Top-level statements split on ';' outside string literals,
-    quoted identifiers and dollar-quoted bodies."""
+    quoted identifiers and dollar-quoted bodies. Inside a
+    dollar-quoted body only the closing tag is significant (a
+    quote or comment marker there cannot extend the body past
+    the tag PostgreSQL would close it at)."""
     statements, buf = [], []
     i, n = 0, len(code)
     dollar = None
     while i < n:
-        if dollar is not None and code.startswith(dollar, i):
-            buf.append(dollar)
-            i += len(dollar)
-            dollar = None
+        if dollar is not None:
+            if code.startswith(dollar, i):
+                buf.append(dollar)
+                i += len(dollar)
+                dollar = None
+            else:
+                buf.append(code[i])
+                i += 1
         elif code[i] == "'":
-            j = i + 1
-            while j < n:
-                if code[j] == "'":
-                    if j + 1 < n and code[j + 1] == "'":
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
+            j = _scan_string(code, i, escape=False)
             buf.append(code[i:j])
             i = j
         elif code[i] == '"':
@@ -1142,16 +1323,11 @@ def split_statements(code: str) -> list[str]:
             j = n if j == -1 else j + 1
             buf.append(code[i:j])
             i = j
-        elif dollar is None and code[i] == "$":
-            match = re.match(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$", code[i:])
-            if match:
-                dollar = match.group(0)
-                buf.append(dollar)
-                i += len(dollar)
-            else:
-                buf.append(code[i])
-                i += 1
-        elif dollar is None and code[i] == ";":
+        elif code[i] == "$" and (match := _DOLLAR_TAG.match(code, i)):
+            dollar = match.group(0)
+            buf.append(dollar)
+            i += len(dollar)
+        elif code[i] == ";":
             statements.append("".join(buf))
             buf = []
             i += 1
@@ -1171,15 +1347,7 @@ def split_segments(body: str) -> list[str]:
     while i < n:
         char = body[i]
         if char == "'":
-            j = i + 1
-            while j < n:
-                if body[j] == "'":
-                    if j + 1 < n and body[j + 1] == "'":
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
+            j = _scan_string(body, i, escape=False)
             buf.append(body[i:j])
             i = j
             continue
@@ -1251,9 +1419,14 @@ def classify(code: str):
             kinds.append("function")
             functions.append(name)
             objects[f"function:{name}"] = stmt
-            tags = list(re.finditer(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$", stmt))
-            if len(tags) >= 2 and tags[0].group(0) == tags[-1].group(0):
-                body = stmt[tags[0].end():tags[-1].start()]
+            # The body ends at the first repeat of its opening
+            # tag, exactly where PostgreSQL closes it; a later
+            # tag in the statement is outer code, not body text.
+            opening = _DOLLAR_TAG.search(stmt)
+            closing = (stmt.find(opening.group(0), opening.end())
+                       if opening else -1)
+            if opening and closing != -1:
+                body = stmt[opening.end():closing]
             else:
                 body = ""
                 failures.append(f"function {name} body not dollar-quoted")
@@ -1319,15 +1492,32 @@ class _Checker:
 
 
 def _prepare(sql: str):
-    """Derived scan texts plus the classify() inventories."""
+    """Derived scan texts plus the classify() inventories.
+
+    ``verbatim`` (outer comments stripped, dollar-quoted bodies
+    byte-for-byte to their true closing tag) feeds statement
+    classification and the frozen hashes, so a body comment is
+    frozen text and code after a tag hidden in a body comment
+    classifies as the outer statement PostgreSQL would run.
+    ``code``/``bare``/``scan``/``flat`` are the semantic texts:
+    the same extraction, then a separate pass strips comments
+    (and literals for ``bare``) inside each extracted body, so
+    plpgsql comment text cannot fake or trip a count."""
     lower = sql.lower()
-    code = strip_sql(sql, strip_strings=False)
-    bare = strip_sql(sql, strip_strings=True)
-    # Forbidden-scan text: string literals blanked, quoted
-    # identifiers unquoted, whitespace collapsed, lowercased.
-    scan = normalize(re.sub(r"'(?:[^']|'')*'", "''", code))
+    verbatim = strip_sql(sql, strip_strings=False)
+    code = strip_sql(sql, strip_strings=False,
+                     strip_dollar_interior=True)
+    bare = strip_sql(sql, strip_strings=True,
+                     strip_dollar_interior=True)
+    # Forbidden-scan text: string literals blanked lex-aware
+    # (never a naive quote-pairing regex, which an apostrophe
+    # could shift), quoted identifiers kept for normalize() to
+    # unquote, whitespace collapsed, code lowercased.
+    scan = normalize(strip_sql(
+        sql, strip_strings=True, strip_dollar_interior=True,
+        blank_quoted_idents=False))
     flat = norm(code)
-    return lower, code, bare, scan, flat, classify(code)
+    return lower, code, bare, scan, flat, classify(verbatim)
 
 
 def _check_header(check: Check, lower: str, prefix: str) -> None:
@@ -1445,9 +1635,12 @@ def _check_execute_and_returns(
           == expected_execute_count,
           execute_label)
     for name in expected_functions:
-        body_scan = normalize(
-            re.sub(r"'(?:[^']|'')*'", "''",
-                   function_bodies.get(name, "")))
+        # Bodies arrive verbatim (comments included); strip the
+        # extracted body's own comments/literals in this separate
+        # pass so a RETURN in a comment or message cannot count.
+        body_scan = normalize(strip_sql(
+            function_bodies.get(name, ""), strip_strings=True,
+            strip_dollar_interior=True))
         returns = len(re.findall(r"\breturn\b", body_scan))
         if return_label_with_expected:
             return_label = (
@@ -1558,6 +1751,88 @@ def _assert_fixtures_mutated(sql: str, fixtures: list,
                              prefix: str = "") -> None:
     for label, mutated, _ in fixtures:
         assert mutated != sql, f"{prefix}fixture did not mutate: {label}"
+
+
+def _dollar_quote_comment_fixtures(
+        sql: str, prefix: str = "") -> list[tuple[str, str, bool]]:
+    """Dollar-quote lexing fixtures shared by every slice.
+
+    PostgreSQL ends a dollar-quoted body at the first ``$$``,
+    even inside what looks like a comment in the body, so a
+    line/block comment carrying ``$$; DROP ...; SELECT $$``
+    after ``END;`` or mid-body puts the DROP in outer code and
+    must be rejected (the checker once stripped that comment
+    and saw an unchanged body). The same ``$$`` and forbidden
+    words in a comment outside any dollar-quoted body are pure
+    comment noise and stay accepted."""
+    drop = "DROP TABLE app.accounts"
+    end_head, end_sep, end_tail = sql.rpartition("\nEND;\n$$;")
+    begin_head, begin_sep, begin_tail = sql.rpartition("\nBEGIN\n")
+    commit_head, commit_sep, commit_tail = sql.rpartition(
+        "\nCOMMIT;")
+    assert end_sep and begin_sep and commit_sep, (
+        f"{prefix}fixture anchor missing: dollar-quote body")
+    variants = [
+        ("line comment after END hiding DROP rejected",
+         end_head + f"\nEND;\n-- $$; {drop}; SELECT $$\n$$;"
+         + end_tail, True),
+        ("block comment after END hiding DROP rejected",
+         end_head + f"\nEND;\n/* $$; {drop}; SELECT $$ */\n$$;"
+         + end_tail, True),
+        ("line comment mid-body hiding DROP rejected",
+         begin_head + f"\nBEGIN\n-- $$; {drop}; SELECT $$\n"
+         + begin_tail, True),
+        ("block comment mid-body hiding DROP rejected",
+         begin_head + f"\nBEGIN\n/* $$; {drop}; SELECT $$ */\n"
+         + begin_tail, True),
+        ("dollar tag and forbidden words in comment outside "
+         "dollar-quote accepted",
+         commit_head + "\n-- $$ drop grant token\n"
+         "/* $$ drop grant token */\nCOMMIT;" + commit_tail,
+         False),
+    ]
+    return [(f"{prefix}dollar-quote {label}", mutated, rejected)
+            for label, mutated, rejected in variants]
+
+
+def _apostrophe_comment_case_flip_fixtures(
+        sql: str, prefix: str = "") -> list[tuple[str, str, bool]]:
+    """Case-flip fixture shared by every slice whose body
+    carries an apostrophe comment.
+
+    A body comment with an odd number of apostrophes (the
+    caller's side) once shifted the naive string pairing in
+    normalize(), so the next guard literal in that body could
+    be case-flipped ('idle' -> 'IDLE') and still hash as
+    unchanged. Flip the first closed-set literal after such a
+    comment, inside the same dollar-quoted body, and require
+    rejection. Slices with no such comment/literal pair return
+    no fixture: inserting an apostrophe comment would change
+    the frozen body comment itself, so it could not isolate
+    the literal flip."""
+    for kind, start, end in _lex_sql(sql):
+        if kind != "dollar":
+            continue
+        tag = _DOLLAR_TAG.match(sql, start).group(0)
+        if (end - start < 2 * len(tag)
+                or not sql[start:end].endswith(tag)):
+            continue
+        body_start = start + len(tag)
+        body = sql[body_start:end - len(tag)]
+        pairing_shifted = False
+        for bkind, bstart, bend in _lex_sql(body):
+            token = body[bstart:bend]
+            if bkind == "comment" and token.count("'") % 2 == 1:
+                pairing_shifted = not pairing_shifted
+            elif (pairing_shifted and bkind == "string"
+                    and re.fullmatch(r"'[a-z][a-z0-9_]*'", token)):
+                flipped = token.translate(_ASCII_UPPER)
+                mutated = (sql[:body_start + bstart] + flipped
+                           + sql[body_start + bend:])
+                return [(f"{prefix}case-flipped literal after "
+                         "apostrophe body comment rejected",
+                         mutated, True)]
+    return []
 
 
 def validate(sql: str) -> tuple[int, list[str]]:
@@ -1834,6 +2109,8 @@ def mutation_fixtures(sql: str) -> list[tuple[str, str, bool]]:
               'create\n    table "app"."accounts" (\n'
               '        "account_id"   uuid   NOT NULL,'), False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql)
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql)
     _assert_fixtures_mutated(sql, fixtures)
     return fixtures
 
@@ -1949,17 +2226,17 @@ EXPECTED_HASHES_0002 = {'alter:fk_leases_account_device': 'd001bb0351d67ea8',
  'constraint:account_devices.fk_account_devices_registry': '525f905eeb77ebdf',
  'constraint:account_devices.pk_account_devices': 'fae9703f668d9ccb',
  'constraint:account_devices.uq_account_devices_device_id': '015491596ef2acc2',
- 'function-body:guard_account_device_registries': 'bf4daf76cd132875',
- 'function-body:guard_account_devices': 'b197025d6be4ccac',
- 'function-body:validate_account_device_registry': '2011b177ccd321a2',
- 'function:guard_account_device_registries': 'a1c07229750370ef',
- 'function:guard_account_devices': '9a309bd5e732ed16',
- 'function:validate_account_device_registry': '46cf1434bb43efbb',
+ 'function-body:guard_account_device_registries': 'bbe13b98a72f7650',
+ 'function-body:guard_account_devices': '8e70894ea97e1974',
+ 'function-body:validate_account_device_registry': '62c212f8e2c21b26',
+ 'function:guard_account_device_registries': '6e9d4f17a3c51652',
+ 'function:guard_account_devices': '00ddd38a7492267a',
+ 'function:validate_account_device_registry': '7b3e61c3ffa96f20',
  'index:ix_account_devices_active': '7b1703948fe23560',
  'index:ix_account_devices_enrolled': 'ac4e8472df52ac67',
  'index:ix_leases_account_device': '96b2e2c6b570bf8b',
  'index:ix_owner_approval_consumptions_account_device': '8214920ebcab200d',
- 'migration:normalized': 'd8b5a1b37250ba4d',
+ 'migration:normalized': 'dbfbdd683119f303',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:account_device_registries': '7f71f942059fea4e',
@@ -2310,6 +2587,8 @@ def mutation_fixtures_0002(sql: str) -> list[tuple[str, str, bool]]:
               'create\n    table "app"."account_devices" (\n'
               '        "account_id"   uuid   NOT NULL,'), False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0002 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0002 ")
     _assert_fixtures_mutated(sql, fixtures, "0002 ")
     return fixtures
 
@@ -2433,19 +2712,19 @@ EXPECTED_HASHES_0003 = {'constraint:account_device_directive_entries.ck_account_
  'constraint:account_device_directive_ledgers.ck_account_device_directive_ledgers_sequences': '6843b0bd26568dc8',
  'constraint:account_device_directive_ledgers.fk_account_device_directive_ledgers_account': '9959a9a12eccc76e',
  'constraint:account_device_directive_ledgers.pk_account_device_directive_ledgers': 'cc34f05a65aa81a1',
- 'function-body:guard_account_device_directive_entries': '63d91f9972a0eece',
- 'function-body:guard_account_device_directive_ledgers': 'bb9dcc8df8503a1f',
- 'function-body:validate_account_device_directive_ledger': '6b0d900bab67a8bf',
- 'function:guard_account_device_directive_entries': 'd021a1410d31f6d2',
- 'function:guard_account_device_directive_ledgers': '50b7ca8f114e54ad',
- 'function:validate_account_device_directive_ledger': '95034dc56dec8cfe',
+ 'function-body:guard_account_device_directive_entries': '9476eec18708f14b',
+ 'function-body:guard_account_device_directive_ledgers': '706402b643dcf005',
+ 'function-body:validate_account_device_directive_ledger': 'fee0997e47d8838e',
+ 'function:guard_account_device_directive_entries': '6f95f9a1bf9758d4',
+ 'function:guard_account_device_directive_ledgers': '6f72c1fe6a363c1b',
+ 'function:validate_account_device_directive_ledger': '0d36d351241848d2',
  'index:ix_account_device_directive_entries_delivery': 'b7edff30425ec143',
  'index:ix_account_device_directive_entries_device': 'c978ef4f0d8a8d67',
  'index:ix_account_device_directive_entries_purge': '4a1e6fc0e62e281b',
  'index:ix_account_device_directive_entries_space': 'a86839218390f636',
  'index:uq_account_device_directive_entries_pending_axis': '3e08f85b6bec3e4e',
  'index:uq_account_device_directive_entries_source_tuple': '2b2da3c2552f7ee0',
- 'migration:normalized': '3c8c11b1fe151c0b',
+ 'migration:normalized': '36b3d59e94998adc',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:account_device_directive_entries': '05cdf8f20b3e9280',
@@ -2902,6 +3181,8 @@ def mutation_fixtures_0003(sql: str) -> list[tuple[str, str, bool]]:
               '"account_device_directive_entries" (\n'
               '        "account_id"   uuid   NOT NULL,'), False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0003 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0003 ")
     _assert_fixtures_mutated(sql, fixtures, "0003 ")
     return fixtures
 
@@ -3080,17 +3361,17 @@ EXPECTED_HASHES_0004 = {'constraint:account_audit_log_entries.ck_account_audit_l
  'constraint:account_audit_logs.ck_account_audit_logs_sequences': '03823320d6b32a92',
  'constraint:account_audit_logs.fk_account_audit_logs_account': '09de29a45a371dbe',
  'constraint:account_audit_logs.pk_account_audit_logs': '6b7028c80fd50e27',
- 'function-body:guard_account_audit_log_entries': '4e85a57091b29fc4',
- 'function-body:guard_account_audit_logs': '8f743ab52a0519ca',
- 'function-body:validate_account_audit_log': 'e7d96da1346ef3f0',
- 'function:guard_account_audit_log_entries': 'c226f732a8105e95',
- 'function:guard_account_audit_logs': 'ae6db97bc861e0a9',
- 'function:validate_account_audit_log': '41c6762d35278829',
+ 'function-body:guard_account_audit_log_entries': '4b0176396b33b8d1',
+ 'function-body:guard_account_audit_logs': 'd7fa654e53464da6',
+ 'function-body:validate_account_audit_log': '40ee8b0f1e15b548',
+ 'function:guard_account_audit_log_entries': '6544dfaa570a9d0e',
+ 'function:guard_account_audit_logs': '351926bdb922b7c9',
+ 'function:validate_account_audit_log': '1ce59354e1fda8f9',
  'index:ix_account_audit_log_entries_actor_device': 'edddd7a310c53e06',
  'index:ix_account_audit_log_entries_subject_device': '3a19ccb9862df663',
  'index:uq_account_audit_log_entries_account_closed': '70d9fee3859d6240',
  'index:uq_account_audit_log_entries_deletion_finished': '1d3d630d9f9e2eea',
- 'migration:normalized': '8db41f1c18f8979c',
+ 'migration:normalized': '2ccb50424dcdd176',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:account_audit_log_entries': 'da130703a4916adb',
@@ -3522,6 +3803,8 @@ def mutation_fixtures_0004(sql: str) -> list[tuple[str, str, bool]]:
               '"account_audit_log_entries" (\n'
               '        "account_id"   uuid   NOT NULL,'), False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0004 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0004 ")
     _assert_fixtures_mutated(sql, fixtures, "0004 ")
     return fixtures
 
@@ -3693,15 +3976,15 @@ EXPECTED_HASHES_0005 = {'constraint:space_audit_log_entries.ck_space_audit_log_e
  'constraint:space_audit_logs.fk_space_audit_logs_actor_account': '795402a6e083b83b',
  'constraint:space_audit_logs.fk_space_audit_logs_space': '7eb90dc1b793e008',
  'constraint:space_audit_logs.pk_space_audit_logs': 'e5d7157a6cb72b0c',
- 'function-body:guard_space_audit_log_entries': 'c5e792255132794e',
- 'function-body:guard_space_audit_logs': '86ff1a3b3c770ee2',
- 'function-body:validate_space_audit_log': '52c341c72df4c335',
- 'function:guard_space_audit_log_entries': '1ca906bc85788629',
- 'function:guard_space_audit_logs': '0519246622a127d6',
- 'function:validate_space_audit_log': 'd90f29385c8bb3e2',
+ 'function-body:guard_space_audit_log_entries': '8c73db2dc4b3db42',
+ 'function-body:guard_space_audit_logs': '7afcbbd98cc52830',
+ 'function-body:validate_space_audit_log': 'c4ec2e21600309fa',
+ 'function:guard_space_audit_log_entries': '3dd56824a76994fb',
+ 'function:guard_space_audit_logs': '9c342fa5c2b08762',
+ 'function:validate_space_audit_log': '87af01af670c83d7',
  'index:ix_space_audit_log_entries_actor_account': 'c2d2902378262519',
  'index:ix_space_audit_log_entries_item': 'a1a0c04c57755b73',
- 'migration:normalized': '70b852e85fa42e2f',
+ 'migration:normalized': 'ecc0184d6058dd16',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:space_audit_log_entries': '3508cb00874d5a87',
@@ -4151,6 +4434,8 @@ def mutation_fixtures_0005(sql: str) -> list[tuple[str, str, bool]]:
               '"space_audit_log_entries" (\n'
               '        "space_id"   uuid   NOT NULL,'), False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0005 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0005 ")
     _assert_fixtures_mutated(sql, fixtures, "0005 ")
     return fixtures
 
@@ -4461,13 +4746,13 @@ EXPECTED_HASHES_0006 = {'constraint:account_quota_ledger_entries.ck_account_quot
  'constraint:account_quota_ledgers.fk_account_quota_ledgers_space': '168f6ca2640e03f1',
  'constraint:account_quota_ledgers.fk_account_quota_ledgers_to_owner_account': '74a6f629f31420fe',
  'constraint:account_quota_ledgers.pk_account_quota_ledgers': '24792fffdd3bdf8f',
- 'function-body:guard_account_quota_ledger_entries': '8348b3b58745713e',
- 'function-body:guard_account_quota_ledger_markers': 'afd5082e3faaa3b0',
- 'function-body:guard_account_quota_ledgers': 'dbb2e90c16f7eb8e',
+ 'function-body:guard_account_quota_ledger_entries': '47ecaaa33500aad2',
+ 'function-body:guard_account_quota_ledger_markers': 'c7abf67ddcc4e89e',
+ 'function-body:guard_account_quota_ledgers': 'a9a37dbf9d8cf193',
  'function-body:validate_account_quota_ledger': '914720d41e788610',
- 'function:guard_account_quota_ledger_entries': '64a2abed2f7159c6',
- 'function:guard_account_quota_ledger_markers': '4299ab4bc7002721',
- 'function:guard_account_quota_ledgers': '4b5fd6ebac13d52c',
+ 'function:guard_account_quota_ledger_entries': 'bd02eb9b288b2a09',
+ 'function:guard_account_quota_ledger_markers': '4c9b234ba304bd75',
+ 'function:guard_account_quota_ledgers': 'f738e2935394c9ef',
  'function:validate_account_quota_ledger': 'a80affea5c1a03a0',
  'index:ix_account_quota_ledger_entries_released': 'd9f243550217999d',
  'index:ix_account_quota_ledger_entries_space_state': 'f3b47ae0ed820353',
@@ -4476,7 +4761,7 @@ EXPECTED_HASHES_0006 = {'constraint:account_quota_ledger_entries.ck_account_quot
  'index:uq_account_quota_ledger_entries_reserve_op': 'd7f5c80e467dcc17',
  'index:uq_account_quota_ledger_entries_upload': '2e98df0350a8764d',
  'index:uq_account_quota_ledger_markers_transfer': 'fcbee6e20174d9e5',
- 'migration:normalized': '183fb90268680eaa',
+ 'migration:normalized': 'bdc8022501941b07',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:account_quota_ledger_entries': '4c6561e140d5261b',
@@ -4865,6 +5150,8 @@ def mutation_fixtures_0006(sql: str) -> list[tuple[str, str, bool]]:
               '"account_quota_ledgers" (\n'
               '        "account_id"   uuid   NOT NULL,'), False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0006 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0006 ")
     _assert_fixtures_mutated(sql, fixtures, "0006 ")
     return fixtures
 
@@ -4975,14 +5262,14 @@ EXPECTED_HASHES_0007 = {'constraint:space_memberships.ck_space_memberships_curre
  'constraint:space_memberships.fk_space_memberships_last_operation_owner_account': '44d05de62463fe9e',
  'constraint:space_memberships.fk_space_memberships_space': '063759988a16b1b1',
  'constraint:space_memberships.pk_space_memberships': 'a058f691cf73f790',
- 'function-body:guard_space_memberships': '68a80a5982a62fd1',
+ 'function-body:guard_space_memberships': '42f30f1d1e4a0d47',
  'function-body:validate_space_membership': 'cc70b74af837a3ed',
- 'function:guard_space_memberships': '480c2d94b24428f7',
+ 'function:guard_space_memberships': '8661b5346d73e2de',
  'function:validate_space_membership': 'ce5fc659d45fb23d',
  'index:ix_space_memberships_current_account': 'c1bbbc2cac0bbc9f',
  'index:uq_space_memberships_current_invite': 'df0602852c2fd001',
  'index:uq_space_memberships_last_departure_invite': '0803e10717dcae5d',
- 'migration:normalized': '261c8a90becec838',
+ 'migration:normalized': 'd2fbdcb1e3ccc2e2',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:space_memberships': '475efc31673dc6f3',
@@ -5310,6 +5597,8 @@ def mutation_fixtures_0007(sql: str) -> list[tuple[str, str, bool]]:
               '"space_memberships" (\n'
               '        "space_id"   uuid   NOT NULL,'), False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0007 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0007 ")
     _assert_fixtures_mutated(sql, fixtures, "0007 ")
     return fixtures
 
@@ -5386,11 +5675,11 @@ EXPECTED_HASHES_0008 = {'constraint:space_configurations.ck_space_configurations
  'constraint:space_configurations.fk_space_configurations_owner': 'c6f96f029164f544',
  'constraint:space_configurations.fk_space_configurations_space': '459d74a1234375da',
  'constraint:space_configurations.pk_space_configurations': 'a36c627031836c7f',
- 'function-body:guard_space_configurations': 'a07c0e8b990561aa',
+ 'function-body:guard_space_configurations': '5e55c035c0331237',
  'function-body:validate_space_configuration': '6390496dcf91e658',
- 'function:guard_space_configurations': '79ee4e35a59679be',
+ 'function:guard_space_configurations': 'd19ecb1e3620da90',
  'function:validate_space_configuration': 'a25813d0f2242a93',
- 'migration:normalized': '2e13db990dd04ba7',
+ 'migration:normalized': '3b6d03fffcd6f499',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:space_configurations': 'e6e93fff5c96056f',
@@ -5806,6 +6095,8 @@ def mutation_fixtures_0008(sql: str) -> list[tuple[str, str, bool]]:
               '"space_configurations" (\n'
               '        "space_id"   uuid   NOT NULL,'), False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0008 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0008 ")
     _assert_fixtures_mutated(sql, fixtures, "0008 ")
     return fixtures
 
@@ -5904,13 +6195,13 @@ EXPECTED_HASHES_0009 = {'constraint:space_item_uploads.ck_space_item_uploads_bun
  'constraint:space_item_uploads.fk_space_item_uploads_space': '58fc2ade897a4ff5',
  'constraint:space_item_uploads.pk_space_item_uploads': '5ed117e6ebe97ce6',
  'constraint:space_item_uploads.uq_space_item_uploads_space_reserve_operation': '48a58ab811445dd1',
- 'function-body:guard_space_item_uploads': '81be149cfde22099',
+ 'function-body:guard_space_item_uploads': 'b6a5df3e6e18b73e',
  'function-body:validate_space_item_upload': '0e63d0f083ac1167',
- 'function:guard_space_item_uploads': '6e1a08b389a517bc',
+ 'function:guard_space_item_uploads': '142c4306e6342f04',
  'function:validate_space_item_upload': '354c309f9b4c4bec',
  'index:ix_space_item_uploads_reserved_deadline': '6ff9a2c9b76a69af',
  'index:uq_space_item_uploads_committed_item': '40b2f64b80de0c17',
- 'migration:normalized': '362fe49495f3d4a1',
+ 'migration:normalized': '9cf1e76ff9de8f3b',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:space_item_uploads': '1e4b60a2a1c42c97',
@@ -6421,6 +6712,8 @@ def mutation_fixtures_0009(sql: str) -> list[tuple[str, str, bool]]:
               '"space_item_uploads" (\n'
               '        "upload_id"   uuid   NOT NULL,'), False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0009 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0009 ")
     _assert_fixtures_mutated(sql, fixtures, "0009 ")
     return fixtures
 
@@ -6505,13 +6798,13 @@ EXPECTED_HASHES_0010 = {'constraint:space_item_deletions.ck_space_item_deletions
  'constraint:space_item_deletions.fk_space_item_deletions_requested_by': 'e882470d836069b9',
  'constraint:space_item_deletions.fk_space_item_deletions_space': '83f6186b4119c191',
  'constraint:space_item_deletions.pk_space_item_deletions': '5e3cc60223f74825',
- 'function-body:guard_space_item_deletions': '52186890e1f4240f',
+ 'function-body:guard_space_item_deletions': '8d914149bb780695',
  'function-body:validate_space_item_deletion': '1128f9f83b988dd5',
- 'function:guard_space_item_deletions': 'ebb5005b93628218',
+ 'function:guard_space_item_deletions': 'af4be2ce41ed2652',
  'function:validate_space_item_deletion': 'b80fabdfdb4aeeed',
  'index:ix_space_item_deletions_hold_deadline': 'a61f2142b13b3e57',
  'index:ix_space_item_deletions_pending_event': 'cd8d57c3090d2088',
- 'migration:normalized': 'b6d8eed11a6fa88d',
+ 'migration:normalized': '692c96f2f6e01cef',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:space_item_deletions': '900fbc75074dac2f',
@@ -7066,6 +7359,8 @@ def mutation_fixtures_0010(sql: str) -> list[tuple[str, str, bool]]:
               '"space_item_deletions" (\n'
               '        "space_id"   uuid   NOT NULL,'), False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0010 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0010 ")
     _assert_fixtures_mutated(sql, fixtures, "0010 ")
     return fixtures
 
@@ -7181,18 +7476,18 @@ EXPECTED_HASHES_0011 = {
     'constraint:account_cloud_connections.'
     'uq_account_cloud_connections_storage': '2510244d6a4b2f8b',
     'function-body:guard_account_cloud_connections':
-        '8a3b064b4416b7e0',
+        'f2e6c0d8ad91a97b',
     'function-body:validate_account_cloud_connection':
         '942a588440c045cd',
     'function:guard_account_cloud_connections':
-        '1e50a600344a28e8',
+        'f9d403dfc33f0113',
     'function:validate_account_cloud_connection':
         '8cfbf99c23b76fbc',
     'index:ix_account_cloud_connections_owner':
         '6f58bbbe9bfd655c',
     'index:uq_account_cloud_connections_effective':
         '4529ab1309c813eb',
-    'migration:normalized': '496886011e78085a',
+    'migration:normalized': '55efd957176e2f1f',
     'statement:begin': 'e6f07d43b5c21db0',
     'statement:commit': '9505cacb7c710ed1',
     'table:account_cloud_connections': '1b1396befdeb96d0',
@@ -7742,6 +8037,8 @@ def mutation_fixtures_0011(sql: str) -> list[tuple[str, str, bool]]:
               '        "cloud_connection_id"   uuid   '
               'NOT NULL,'), False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0011 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0011 ")
     _assert_fixtures_mutated(sql, fixtures, "0011 ")
     return fixtures
 
@@ -7840,13 +8137,13 @@ EXPECTED_HASHES_0012 = {'constraint:account_email_changes.ck_account_email_chang
  'constraint:account_email_changes.fk_account_email_changes_account': '4bf1fc9f7f0c1d23',
  'constraint:account_email_changes.pk_account_email_changes': '3cfb99bbe5be30e0',
  'constraint:account_email_changes.uq_account_email_changes_current': '936b087dde3b36b0',
- 'function-body:guard_account_email_changes': 'd685e958602a679a',
+ 'function-body:guard_account_email_changes': '8c074fc2e9975790',
  'function-body:validate_account_email_change': '9382c1915a43e43e',
- 'function:guard_account_email_changes': '986174ac37b167ba',
+ 'function:guard_account_email_changes': 'e4c58aa97ea3a509',
  'function:validate_account_email_change': '2dd4a2eb02cfe6b1',
  'index:ix_account_email_changes_pending_effective': '8dd2eb5ab909ed45',
  'index:uq_account_email_changes_pending_to': 'cee0360f2e7f3e3f',
- 'migration:normalized': '7ded5b61c5637462',
+ 'migration:normalized': '5100b43242608b92',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:account_email_changes': 'bd4ae1072fc23b59',
@@ -8038,10 +8335,10 @@ def validate_0012(sql: str) -> tuple[int, list[str]]:
 
     _check_markers(check, flat, MARKERS_0012, BOUND_MARKERS_0012,
                    "0012 ")
-    guard_body = function_bodies.get(
-        "guard_account_email_changes", "")
-    validator_body = function_bodies.get(
-        "validate_account_email_change", "")
+    guard_body = strip_sql(function_bodies.get(
+        "guard_account_email_changes", ""), strip_strings=False)
+    validator_body = strip_sql(function_bodies.get(
+        "validate_account_email_change", ""), strip_strings=False)
     check(flat.count("FOR SHARE") == 1
           and flat.count("FROM app.accounts") == 1
           and "FROM app.accounts" in guard_body
@@ -8396,7 +8693,779 @@ def mutation_fixtures_0012(sql: str) -> list[tuple[str, str, bool]]:
               '        "account_id"   uuid   NOT NULL,'),
          False),
     ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0012 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0012 ")
     _assert_fixtures_mutated(sql, fixtures, "0012 ")
+    return fixtures
+
+
+EXPECTED_COLUMNS_0013 = {'space_cloud_storages': [('space_id', 'uuid', True),
+ ('owner_account_id', 'uuid', True),
+ ('destination_cloud_connection_id', 'uuid', True),
+ ('destination_storage_connection_id', 'uuid', True),
+ ('phase', 'text', True),
+ ('migration_id', 'uuid', False),
+ ('from_cloud_connection_id', 'uuid', False),
+ ('from_storage_connection_id', 'uuid', False),
+ ('to_cloud_connection_id', 'uuid', False),
+ ('to_storage_connection_id', 'uuid', False),
+ ('total_objects', 'numeric', False),
+ ('total_bytes', 'numeric', False),
+ ('copied_objects', 'numeric', False),
+ ('copied_bytes', 'numeric', False),
+ ('fence_epoch', 'bigint', False),
+ ('fence_policy_version', 'bigint', False),
+ ('last_migration_id', 'uuid', False),
+ ('created_at', 'timestamptz', True),
+ ('generation', 'bigint', True),
+ ('last_event_at', 'timestamptz', True),
+ ('last_operation_id', 'uuid', True),
+ ('last_operation_kind', 'text', True),
+ ('base_generation', 'bigint', True),
+ ('resulting_generation', 'bigint', True),
+ ('resulting_phase', 'text', True),
+ ('resulting_destination_cloud_connection_id', 'uuid', True),
+ ('resulting_destination_storage_connection_id', 'uuid', True),
+ ('resulting_copied_objects', 'numeric', True),
+ ('resulting_copied_bytes', 'numeric', True),
+ ('operation_epoch', 'bigint', False),
+ ('operation_policy_version', 'bigint', False),
+ ('actor_account_id', 'uuid', False),
+ ('device_id', 'uuid', False),
+ ('method', 'text', False),
+ ('mode', 'text', False),
+ ('old_owner_account_id', 'uuid', False),
+ ('source_provider', 'text', False),
+ ('destination_provider', 'text', False),
+ ('source_provider_account_ref_id', 'uuid', False),
+ ('destination_provider_account_ref_id', 'uuid', False),
+ ('source_oauth_scope_binding_id', 'uuid', False),
+ ('destination_oauth_scope_binding_id', 'uuid', False),
+ ('source_serving', 'text', False),
+ ('destination_serving', 'text', False),
+ ('free_space_bytes', 'numeric', False),
+ ('quota_used_bytes', 'numeric', False),
+ ('quota_reserved_bytes', 'numeric', False),
+ ('quota_limit_bytes', 'numeric', False),
+ ('verify_conclusion', 'text', False),
+ ('aborter', 'text', False),
+ ('cleanup_kind', 'text', False),
+ ('cleanup_conclusion', 'text', False),
+ ('authorization_lost_side', 'text', False)]}
+EXPECTED_CONSTRAINTS_0013 = {'space_cloud_storages': ['pk_space_cloud_storages',
+ 'fk_space_cloud_storages_space',
+ 'fk_space_cloud_storages_space_owner',
+ 'fk_space_cloud_storages_destination_cloud',
+ 'fk_space_cloud_storages_destination_storage',
+ 'fk_space_cloud_storages_from_cloud',
+ 'fk_space_cloud_storages_from_storage',
+ 'fk_space_cloud_storages_to_cloud',
+ 'fk_space_cloud_storages_to_storage',
+ 'fk_space_cloud_storages_actor',
+ 'fk_space_cloud_storages_old_owner',
+ 'ck_space_cloud_storages_ids_not_nil',
+ 'ck_space_cloud_storages_generation',
+ 'ck_space_cloud_storages_phase',
+ 'ck_space_cloud_storages_operation_kind',
+ 'ck_space_cloud_storages_closed_sets',
+ 'ck_space_cloud_storages_numeric_u64',
+ 'ck_space_cloud_storages_fence_ranges',
+ 'ck_space_cloud_storages_whole_seconds',
+ 'ck_space_cloud_storages_instant_order',
+ 'ck_space_cloud_storages_phase_matrix',
+ 'ck_space_cloud_storages_destination_pointer',
+ 'ck_space_cloud_storages_resulting_exact',
+ 'ck_space_cloud_storages_operation_matrix',
+ 'ck_space_cloud_storages_operation_fence',
+ 'ck_space_cloud_storages_recorded_floor']}
+EXPECTED_HASHES_0013 = {'constraint:space_cloud_storages.ck_space_cloud_storages_closed_sets': 'fb11b987e61d65cd',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_destination_pointer': '44aa485783cb6c21',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_fence_ranges': 'd2a5c25a4d40df2f',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_generation': 'fd46dae256781fdf',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_ids_not_nil': '10985fd0dfe936ae',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_instant_order': '375ee55dbbe21a53',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_numeric_u64': '53b2dc9663f82612',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_operation_fence': 'a4d594b1269a5b55',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_operation_kind': 'ffd23d448023c13d',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_operation_matrix': '80dcbc899e7aa8ae',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_phase': '562017eb04dda570',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_phase_matrix': '61eb1795c66adbc8',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_recorded_floor': '90e79fa51842f729',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_resulting_exact': '0697e0e07fff1f8c',
+ 'constraint:space_cloud_storages.ck_space_cloud_storages_whole_seconds': 'd0645e1a23cca2d4',
+ 'constraint:space_cloud_storages.fk_space_cloud_storages_actor': '811b89cb24600903',
+ 'constraint:space_cloud_storages.fk_space_cloud_storages_destination_cloud': '2086bdd70c84b24b',
+ 'constraint:space_cloud_storages.fk_space_cloud_storages_destination_storage': '8ce6f643f1e67ed7',
+ 'constraint:space_cloud_storages.fk_space_cloud_storages_from_cloud': '219890e3693d6ede',
+ 'constraint:space_cloud_storages.fk_space_cloud_storages_from_storage': '1c255fed6dd6396b',
+ 'constraint:space_cloud_storages.fk_space_cloud_storages_old_owner': '4e841ab13f868954',
+ 'constraint:space_cloud_storages.fk_space_cloud_storages_space': 'bc418d7de40dece8',
+ 'constraint:space_cloud_storages.fk_space_cloud_storages_space_owner': '2fca001e94f39367',
+ 'constraint:space_cloud_storages.fk_space_cloud_storages_to_cloud': '831ebd74e89b18e0',
+ 'constraint:space_cloud_storages.fk_space_cloud_storages_to_storage': '817fc3a7015d2dd5',
+ 'constraint:space_cloud_storages.pk_space_cloud_storages': 'c55b53cfdd9cde91',
+ 'function-body:guard_space_cloud_storages': '573d840799233b19',
+ 'function-body:validate_space_cloud_storage': '28a4184bb13be40a',
+ 'function:guard_space_cloud_storages': 'db0a0e2a05ad52d2',
+ 'function:validate_space_cloud_storage': 'd16cecb2ac64b139',
+ 'migration:normalized': 'cd03a11f30792225',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:space_cloud_storages': '25dfcbf5b10f12aa',
+ 'trigger:trg_space_cloud_storages_guard': 'ec03bb58f5c2ea7a',
+ 'trigger:trg_space_cloud_storages_valid': '5da4bba50883a43e'}
+EXPECTED_TABLES_0013 = set(EXPECTED_COLUMNS_0013)
+EXPECTED_INDEXES_0013 = set()
+EXPECTED_FUNCTIONS_0013 = ['guard_space_cloud_storages',
+                           'validate_space_cloud_storage']
+EXPECTED_TRIGGERS_0013 = {
+    'trg_space_cloud_storages_guard': (
+        False, 'BEFORE INSERT OR UPDATE OR DELETE',
+        'space_cloud_storages', False,
+        'guard_space_cloud_storages'),
+    'trg_space_cloud_storages_valid': (
+        True, 'AFTER INSERT OR UPDATE',
+        'space_cloud_storages', True,
+        'validate_space_cloud_storage')}
+EXPECTED_KINDS_0013 = ['begin',
+ 'table',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0013 = {
+    'guard_space_cloud_storages': 1,
+    'validate_space_cloud_storage': 1,
+}
+
+# Slice 0013 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and evidence axes the storage row
+# must never carry. The base list already covers secret,
+# plaintext, token, email, filename and password as standalone
+# words; the closed method literal carrying "password" is
+# stripped with the string literals, and the provider and oauth
+# axes are the recorded binding axes of the domain, asserted
+# separately in validate_0013 together with the prefixed and
+# suffixed variants. The verify conclusion axis is named to
+# keep "verification" out of the code entirely.
+FORBIDDEN_WORDS_0013 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "path", "wipe", "evidence",
+    "verification",
+]
+MARKERS_0013 = [
+    ("SCM-B1 genesis generation 1", "NEW.generation <> 1", 1),
+    ("SCM-B1 genesis base generation 0",
+     "NEW.base_generation <> 0", 1),
+    ("SCM-B1 genesis kind only",
+     "NEW.last_operation_kind <> 'genesis'", 1),
+    ("SCM-B1 genesis no last migration",
+     "NEW.last_migration_id IS NOT NULL", 1),
+    ("SCM-B1 genesis created equals event instant",
+     "NEW.created_at <> NEW.last_event_at", 1),
+    ("SCM-B1 genesis created equals space created instant",
+     "NEW.created_at <> space_created_at", 1),
+    ("SCM-B1/B2/B3 spaces read under share lock three times",
+     "FROM app.spaces WHERE space_id = NEW.space_id "
+     "FOR SHARE", 3),
+    ("SCM-B2 CAS exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("SCM-B2 operation identifier fresh",
+     "NEW.last_operation_id = OLD.last_operation_id", 1),
+    ("SCM-B2 space immutable",
+     "NEW.space_id <> OLD.space_id", 1),
+    ("SCM-B2 created instant immutable",
+     "NEW.created_at <> OLD.created_at", 1),
+    ("SCM-B2 event instant never moves backwards",
+     "NEW.last_event_at < OLD.last_event_at", 1),
+    ("SCM-B2 begin idle to copying transition",
+     "OLD.phase <> 'idle' OR NEW.phase <> 'copying'", 1),
+    ("SCM-B2 begin migration identifier never reused",
+     "NEW.migration_id IS NOT DISTINCT FROM "
+     "OLD.last_migration_id", 1),
+    ("SCM-B2 begin fence epoch exact against spaces row",
+     "NEW.fence_epoch IS DISTINCT FROM space_epoch", 1),
+    ("SCM-B2 begin fence policy exact against spaces row",
+     "NEW.fence_policy_version IS DISTINCT FROM "
+     "space_policy_version", 1),
+    ("SCM-B2 begin source is the previous destination",
+     "NEW.from_cloud_connection_id "
+     "<> OLD.destination_cloud_connection_id", 1),
+    ("SCM-B2 progress copying to copying transition",
+     "OLD.phase <> 'copying' OR NEW.phase <> 'copying'", 1),
+    ("SCM-B2 progress copied objects monotone",
+     "NEW.copied_objects < OLD.copied_objects", 1),
+    ("SCM-B2 progress copied bytes monotone",
+     "NEW.copied_bytes < OLD.copied_bytes", 1),
+    ("SCM-B2 progress pair must change",
+     "NEW.copied_objects = OLD.copied_objects AND "
+     "NEW.copied_bytes = OLD.copied_bytes", 1),
+    ("SCM-B2 verify from copying only",
+     "OLD.phase <> 'copying' OR NEW.phase NOT IN "
+     "( 'verified', 'failed_cleanup_pending' )", 1),
+    ("SCM-B2 abort copying or verified to aborted",
+     "OLD.phase NOT IN ('copying', 'verified') OR "
+     "NEW.phase <> 'aborted_cleanup_pending'", 1),
+    ("SCM-B2 observe authorization lost to failed",
+     "OLD.phase NOT IN ('copying', 'verified') OR "
+     "NEW.phase <> 'failed_cleanup_pending'", 1),
+    ("SCM-B2 commit verified to source cleanup pending",
+     "OLD.phase <> 'verified' OR "
+     "NEW.phase <> 'source_cleanup_pending'", 1),
+    ("SCM-B2 commit pointer moves to the route target",
+     "NEW.destination_cloud_connection_id IS DISTINCT FROM "
+     "OLD.to_cloud_connection_id", 1),
+    ("SCM-B2 confirm cleanup from a cleanup-pending phase",
+     "OLD.phase NOT IN ( 'failed_cleanup_pending', "
+     "'aborted_cleanup_pending', "
+     "'source_cleanup_pending' )", 1),
+    ("SCM-B2 confirm confirmed lands idle",
+     "NEW.cleanup_conclusion = 'confirmed' AND "
+     "NEW.phase <> 'idle'", 1),
+    ("SCM-B2 confirm authorization lost keeps the phase",
+     "NEW.phase <> OLD.phase", 1),
+    ("SCM-B2 confirm operation epoch exact previous fence",
+     "NEW.operation_epoch IS DISTINCT FROM OLD.fence_epoch",
+     1),
+    ("SCM-B2 confirm operation policy exact previous fence",
+     "NEW.operation_policy_version IS DISTINCT FROM "
+     "OLD.fence_policy_version", 1),
+    ("SCM-B2 observe ownership idle to idle transition",
+     "OLD.phase <> 'idle' OR NEW.phase <> 'idle'", 1),
+    ("SCM-B2 observe ownership old owner exact",
+     "NEW.old_owner_account_id IS DISTINCT FROM "
+     "OLD.owner_account_id", 1),
+    ("SCM-B2 last migration exact on six transitions",
+     "NEW.last_migration_id IS DISTINCT FROM "
+     "OLD.last_migration_id", 6),
+    ("SCM-B2 owner exact against spaces row three reads",
+     "NEW.owner_account_id <> space_owner", 3),
+    ("SCM-B2 DELETE banned", "TG_OP = 'DELETE'", 1),
+    ("SCM-B5 ledger entry for every last operation",
+     "FROM app.space_operation_ledger_entries "
+     "WHERE space_id = NEW.space_id "
+     "AND operation_id = NEW.last_operation_id", 1),
+    ("SCM-B5 pair owner exact three route ends",
+     "owner_account_id = NEW.owner_account_id", 3),
+    ("SCM-B2 primary key space", "PRIMARY KEY (space_id)", 1),
+    ("SCM-B2 composite space owner foreign key deferred",
+     "FOREIGN KEY (space_id, owner_account_id) "
+     "REFERENCES app.spaces (space_id, owner_account_id) "
+     "ON DELETE RESTRICT ON UPDATE NO ACTION "
+     "DEFERRABLE INITIALLY DEFERRED", 1),
+    ("SCM-B2 copied never above total objects",
+     "copied_objects <= total_objects", 1),
+    ("SCM-B2 copied never above total bytes",
+     "copied_bytes <= total_bytes", 1),
+    ("SCM-B2 route ends differ on both axes",
+     "from_cloud_connection_id <> to_cloud_connection_id", 2),
+    ("SCM-B2 last migration exact while active",
+     "last_migration_id = migration_id", 1),
+    ("SCM-B2 resulting phase exact", "resulting_phase = phase",
+     1),
+    ("SCM-B2 resulting copied zero on idle",
+     "resulting_copied_objects = 0", 1),
+    ("SCM-B2 begin free space covers the total",
+     "free_space_bytes >= total_bytes", 1),
+    ("SCM-B2 begin quota snapshot within limit",
+     "quota_used_bytes + quota_reserved_bytes "
+     "<= quota_limit_bytes", 1),
+    ("SCM-B2 automatic begin source degraded",
+     "source_serving = 'usable_degraded'", 1),
+    ("SCM-B2 destination usable at begin and commit",
+     "destination_serving = 'usable'", 2),
+    ("SCM-B2 destination never locked at genesis or transfer",
+     "destination_serving <> 'locked_cloud'", 2),
+    ("SCM-B2 actor is the owner where present",
+     "actor_account_id = owner_account_id", 3),
+    ("SCM-B2 old owner differs from new owner",
+     "old_owner_account_id <> owner_account_id", 1),
+    ("SCM-B2 genesis generation floor shape",
+     "generation = 1", 1),
+    ("SCM-B2 generation floor 2 shape", "generation >= 2", 1),
+    ("SCM-B2 generation floor 3 shapes", "generation >= 3", 4),
+    ("SCM-B2 generation floor 4 shape", "generation >= 4", 1),
+    ("SCM-B2 closed provider set",
+     "'google_drive', 'one_drive'", 2),
+    ("SCM-B2 closed verify conclusion set",
+     "'verified', 'missing', 'mismatch'", 1),
+    ("SCM-B2 closed cleanup conclusion set",
+     "'confirmed', 'authorization_lost'", 1),
+]
+BOUND_MARKERS_0013 = [
+    ("generation range 1..1000000000",
+     r"generation BETWEEN 1 AND 1000000000", 1),
+    ("base generation range 0..999999999",
+     r"base_generation BETWEEN 0 AND 999999999", 1),
+    ("epoch range 1..4294967295 twice",
+     r"BETWEEN 1 AND 4294967295", 2),
+    ("policy and generation ceilings 1000000000",
+     r"BETWEEN 1 AND 1000000000", 3),
+    ("u64 ceiling on ten numeric axes",
+     r"18446744073709551615", 10),
+    ("numeric infinity bound on ten axes",
+     r"'Infinity'::numeric", 10),
+    ("trunc integer check on ten axes", r"trunc\(", 10),
+    ("clock future bound 60s",
+     r"clock_timestamp\(\) \+ interval '60 seconds'", 2),
+    ("clock backdating bound 300s",
+     r"clock_timestamp\(\) - interval '300 seconds'", 2),
+    ("nil uuid literal",
+     r"00000000-0000-0000-0000-000000000000", 20),
+]
+
+
+def validate_0013(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0013."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0013 no ALTER in slice 0013 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0013 ")
+    check("after slices 0001, 0011 and 0012" in lower,
+          "0013 header states the slice dependencies")
+    _check_guard_markers(
+        check, sql, "0013",
+        ("SCM-B1", "SCM-B2", "SCM-B3", "SCM-B4", "SCM-B5",
+         "SCM-B6"))
+
+    check(kinds == EXPECTED_KINDS_0013,
+          f"0013 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0013, "0013 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0013, EXPECTED_COLUMNS_0013,
+        EXPECTED_CONSTRAINTS_0013, "0013 ",
+        f"0013 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "fence_owner",
+                   "cleanup_destination", "source_owner",
+                   "destination_owner", "outcome",
+                   "recorded_at", "manifest"):
+        check(absent not in scan,
+              f"0013 has no {absent} column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0013,
+          "0013 primary key only, no secondary index "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0013,
+        "0013 ", "0013 no SET other than search_path pins")
+    _check_guard_errors(check, flat, code, "0013", 13)
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0013,
+                    "0013 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
+          "0013 deferred: composite space owner foreign key "
+          "plus bundle-validator constraint trigger only")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0013,
+        EXPECTED_RETURN_COUNTS_0013, len(EXPECTED_TRIGGERS_0013),
+        "0013 ", "0013 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0013, BOUND_MARKERS_0013,
+                   "0013 ")
+    guard_body = strip_sql(function_bodies.get(
+        "guard_space_cloud_storages", ""), strip_strings=False)
+    validator_body = strip_sql(function_bodies.get(
+        "validate_space_cloud_storage", ""), strip_strings=False)
+    check(flat.count("FOR SHARE") == 3
+          and flat.count("FROM app.spaces") == 3
+          and "FROM app.spaces" in guard_body
+          and "space_operation_ledger_entries"
+          not in guard_body
+          and "account_cloud_connections" not in guard_body
+          and "space_operation_ledger_entries"
+          in validator_body
+          and "account_cloud_connections" in validator_body
+          and "FROM app.accounts" not in flat,
+          "0013 SCM-B3 guard reads only the spaces row at "
+          "genesis, begin and observe ownership transfer "
+          "(authority is the caller's side)")
+
+    _check_references_and_instants(check, scan, "0013 ",
+                                   expected_references=10)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0013, "0013 ")
+    check(re.search(r"\bpublic_\w+", scan) is None,
+          "0013 absent in code: 'public_*' identifier")
+    check(re.search(r"\b\w+_token\b", scan) is None,
+          "0013 absent in code: '*_token' identifier")
+    for fragment in ("secret", "plaintext", "token", "email",
+                     "filename", "push", "public",
+                     "attestation", "assertion", "digest",
+                     "password", "pii", "wipe", "evidence",
+                     "grant", "verification", "name"):
+        check(re.search(rf"\b\w*{fragment}\w*\b", scan) is None,
+              f"0013 absent in code: identifier carrying "
+              f"{fragment!r}")
+    path_tokens = [
+        token for token in re.findall(r"[a-z][a-z0-9_]*", scan)
+        if "path" in token]
+    check(all(token == "search_path" for token in path_tokens),
+          "0013 path only inside search_path pins "
+          f"(found {sorted(set(path_tokens))})")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0013, EXPECTED_INDEXES_0013,
+        EXPECTED_TRIGGERS_0013, EXPECTED_TABLES_0013,
+        EXPECTED_FUNCTIONS_0013,
+        "0013 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0013 identifiers fit the 63-byte PostgreSQL limit",
+        "0013 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0013, "0013 ",
+                   "0013 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0013(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0013."""
+    once = _fixture_once(sql, "0013 ")
+    nth = _fixture_nth(sql, "0013 ")
+
+    def add_column(column: str) -> str:
+        return once(
+            "    space_id uuid NOT NULL,",
+            f"    space_id uuid NOT NULL,\n"
+            f"    {column} text,")
+
+    fixtures = [
+        ("0013 genesis generation 2 allowed rejected",
+         once("NEW.generation <> 1", "NEW.generation <> 2"),
+         True),
+        ("0013 genesis with a last migration allowed rejected",
+         once("OR NEW.last_migration_id IS NOT NULL",
+              "OR NEW.last_migration_id IS NULL"), True),
+        ("0013 genesis created apart from space rejected",
+         once("OR NEW.created_at <> space_created_at",
+              "OR NEW.created_at < space_created_at"), True),
+        ("0013 genesis owner apart from space rejected",
+         nth("OR NEW.owner_account_id <> space_owner",
+             "OR NEW.owner_account_id = space_owner", 1), True),
+        ("0013 genesis space read without share lock rejected",
+         nth("        FOR SHARE;", ";", 1), True),
+        ("0013 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0013 operation identifier reuse allowed rejected",
+         once("OR NEW.last_operation_id = OLD.last_operation_id",
+              "OR NEW.last_operation_id "
+              "<> OLD.last_operation_id"), True),
+        ("0013 event instant moving backwards allowed rejected",
+         once("OR NEW.last_event_at < OLD.last_event_at",
+              "OR NEW.last_event_at < OLD.last_event_at "
+              "- interval '1 second'"), True),
+        ("0013 begin from copying allowed rejected",
+         once("IF OLD.phase <> 'idle'\n"
+              "                OR NEW.phase <> 'copying'",
+              "IF OLD.phase <> 'copying'\n"
+              "                OR NEW.phase <> 'copying'"),
+         True),
+        ("0013 begin reusing the last migration rejected",
+         once("OR NEW.migration_id\n"
+              "                    IS NOT DISTINCT FROM "
+              "OLD.last_migration_id",
+              "OR NEW.migration_id\n"
+              "                    IS DISTINCT FROM "
+              "OLD.last_migration_id"), True),
+        ("0013 begin fence epoch apart from spaces rejected",
+         once("OR NEW.fence_epoch IS DISTINCT FROM space_epoch",
+              "OR NEW.fence_epoch "
+              "IS NOT DISTINCT FROM space_epoch"), True),
+        ("0013 begin automatic carrying an actor rejected",
+         once("mode = 'automatic'\n"
+              "                    AND num_nonnulls(\n"
+              "                        actor_account_id, "
+              "device_id, method\n"
+              "                    ) = 0",
+              "mode = 'automatic'\n"
+              "                    AND num_nonnulls(\n"
+              "                        actor_account_id, "
+              "device_id, method\n"
+              "                    ) <= 3"), True),
+        ("0013 begin manual actor not the owner rejected",
+         nth("AND actor_account_id = owner_account_id",
+             "AND actor_account_id <> owner_account_id", 1),
+         True),
+        ("0013 begin free space below the total rejected",
+         once("AND free_space_bytes >= total_bytes",
+              "AND free_space_bytes < total_bytes"), True),
+        ("0013 begin quota adding the total rejected",
+         once("AND quota_used_bytes + quota_reserved_bytes\n"
+              "                <= quota_limit_bytes",
+              "AND quota_used_bytes + quota_reserved_bytes\n"
+              "                + total_bytes "
+              "<= quota_limit_bytes"), True),
+        ("0013 begin same provider account allowed rejected",
+         once("AND NOT (\n"
+              "                source_provider "
+              "= destination_provider",
+              "AND NOT (\n"
+              "                source_provider "
+              "<> destination_provider"), True),
+        ("0013 progress copied objects regression rejected",
+         once("OR NEW.copied_objects < OLD.copied_objects",
+              "OR NEW.copied_objects > OLD.copied_objects"),
+         True),
+        ("0013 progress unchanged pair allowed rejected",
+         once("NEW.copied_objects = OLD.copied_objects\n"
+              "                    AND NEW.copied_bytes "
+              "= OLD.copied_bytes",
+              "NEW.copied_objects <> OLD.copied_objects\n"
+              "                    AND NEW.copied_bytes "
+              "= OLD.copied_bytes"), True),
+        ("0013 progress copied above total allowed rejected",
+         once("AND copied_objects <= total_objects",
+              "AND copied_objects >= total_objects"), True),
+        ("0013 verify verified before full copy rejected",
+         once("AND phase = 'verified'\n"
+              "                    AND copied_objects "
+              "= total_objects",
+              "AND phase = 'verified'\n"
+              "                    AND copied_objects "
+              "<= total_objects"), True),
+        ("0013 verify missing landing verified rejected",
+         once("verify_conclusion IN (\n"
+              "                        'missing', 'mismatch'\n"
+              "                    )\n"
+              "                    AND phase "
+              "= 'failed_cleanup_pending'",
+              "verify_conclusion IN (\n"
+              "                        'missing', 'mismatch'\n"
+              "                    )\n"
+              "                    AND phase = 'verified'"),
+         True),
+        ("0013 abort from idle allowed rejected",
+         nth("IF OLD.phase NOT IN ('copying', 'verified')",
+             "IF OLD.phase NOT IN ('idle', 'copying', "
+             "'verified')", 1), True),
+        ("0013 abort from cleanup pending allowed rejected",
+         once("OR NEW.phase <> 'aborted_cleanup_pending'",
+              "OR NEW.phase = 'aborted_cleanup_pending'"),
+         True),
+        ("0013 observe authorization lost from pending "
+         "rejected",
+         nth("IF OLD.phase NOT IN ('copying', 'verified')",
+             "IF OLD.phase NOT IN ('copying', 'verified', "
+             "'failed_cleanup_pending')", 2), True),
+        ("0013 commit from copying allowed rejected",
+         once("IF OLD.phase <> 'verified'",
+              "IF OLD.phase <> 'copying'"), True),
+        ("0013 commit pointer staying at source rejected",
+         once("OR NEW.destination_cloud_connection_id\n"
+              "                    IS DISTINCT FROM "
+              "OLD.to_cloud_connection_id",
+              "OR NEW.destination_cloud_connection_id\n"
+              "                    IS NOT DISTINCT FROM "
+              "OLD.to_cloud_connection_id"), True),
+        ("0013 confirm confirmed keeping an active phase "
+         "rejected",
+         once("NEW.cleanup_conclusion = 'confirmed'\n"
+              "                    AND NEW.phase <> 'idle'",
+              "NEW.cleanup_conclusion = 'confirmed'\n"
+              "                    AND NEW.phase "
+              "<> 'failed_cleanup_pending'"), True),
+        ("0013 confirm wrong cleanup kind rejected",
+         once("AND NEW.cleanup_kind\n"
+              "                        <> "
+              "'partial_destination_copy'",
+              "AND NEW.cleanup_kind\n"
+              "                        <> 'source_copy'"),
+         True),
+        ("0013 confirm confirmed operation epoch apart from "
+         "previous fence rejected",
+         once("OR NEW.operation_epoch\n"
+              "                    IS DISTINCT FROM "
+              "OLD.fence_epoch",
+              "OR NEW.operation_epoch\n"
+              "                    IS NOT DISTINCT FROM "
+              "OLD.fence_epoch"), True),
+        ("0013 confirm authorization lost changing phase "
+         "rejected",
+         once("= 'authorization_lost'\n"
+              "                    AND (\n"
+              "                        NEW.phase "
+              "<> OLD.phase",
+              "= 'authorization_lost'\n"
+              "                    AND (\n"
+              "                        NEW.phase "
+              "= OLD.phase"), True),
+        ("0013 observe ownership from active allowed rejected",
+         once("IF OLD.phase <> 'idle'\n"
+              "                OR NEW.phase <> 'idle'",
+              "IF OLD.phase <> 'copying'\n"
+              "                OR NEW.phase <> 'idle'"),
+         True),
+        ("0013 observe ownership old equals new rejected",
+         once("AND old_owner_account_id <> owner_account_id",
+              "AND old_owner_account_id = owner_account_id"),
+         True),
+        ("0013 destination pointer wrong phase rejected",
+         once("phase IN (\n"
+              "                'copying', 'verified',\n"
+              "                'failed_cleanup_pending',\n"
+              "                'aborted_cleanup_pending'\n"
+              "            )\n"
+              "            AND destination_cloud_connection_id\n"
+              "                = from_cloud_connection_id",
+              "phase IN (\n"
+              "                'copying', 'verified',\n"
+              "                'failed_cleanup_pending',\n"
+              "                'aborted_cleanup_pending'\n"
+              "            )\n"
+              "            AND destination_cloud_connection_id\n"
+              "                = to_cloud_connection_id"),
+         True),
+        ("0013 resulting phase apart from row rejected",
+         once("resulting_phase = phase",
+              "resulting_phase <> phase"), True),
+        ("0013 genesis floor weakened rejected",
+         once("AND generation = 1", "AND generation >= 1"),
+         True),
+        ("0013 begin floor lowered to 1 rejected",
+         once("AND generation >= 2", "AND generation >= 1"),
+         True),
+        ("0013 progress floor lowered to 2 rejected",
+         once("AND phase = 'copying'\n"
+              "            AND generation >= 3",
+              "AND phase = 'copying'\n"
+              "            AND generation >= 2"), True),
+        ("0013 verify floor lowered rejected",
+         nth("AND generation >= 3 + CASE",
+             "AND generation >= 2 + CASE", 1), True),
+        ("0013 abort floor lowered rejected",
+         nth("AND generation >= 3 + CASE",
+             "AND generation >= 2 + CASE", 2), True),
+        ("0013 observe authorization lost floor lowered "
+         "rejected",
+         nth("AND generation >= 3 + CASE",
+             "AND generation >= 2 + CASE", 3), True),
+        ("0013 commit floor lowered rejected",
+         once("AND generation >= 4 + CASE",
+              "AND generation >= 3 + CASE"), True),
+        ("0013 confirm confirmed floor lowered rejected",
+         nth("WHEN cleanup_kind = 'source_copy' THEN 5\n"
+             "                ELSE 4",
+             "WHEN cleanup_kind = 'source_copy' THEN 5\n"
+             "                ELSE 3", 1), True),
+        ("0013 confirm authorization lost floor lowered "
+         "rejected",
+         nth("WHEN cleanup_kind = 'source_copy' THEN 5\n"
+             "                ELSE 4",
+             "WHEN cleanup_kind = 'source_copy' THEN 5\n"
+             "                ELSE 3", 2), True),
+        ("0013 observe ownership floor lowered rejected",
+         once("WHEN last_migration_id IS NULL THEN 2\n"
+              "                ELSE 5",
+              "WHEN last_migration_id IS NULL THEN 1\n"
+              "                ELSE 5"), True),
+        ("0013 unknown verify conclusion allowed rejected",
+         once("'verified', 'missing', 'mismatch'",
+              "'verified', 'missing', 'mismatch', 'unknown'"),
+         True),
+        ("0013 unknown provider allowed rejected",
+         nth("'google_drive', 'one_drive'",
+             "'google_drive', 'one_drive', 'unknown'", 1),
+         True),
+        ("0013 unknown method allowed rejected",
+         once("'vault_password', 'biometric_current_set'",
+              "'vault_password', 'biometric_current_set', "
+              "'recovery_key'"), True),
+        ("0013 validator ledger check dropped rejected",
+         once("AND operation_id = NEW.last_operation_id",
+              "AND operation_id <> NEW.last_operation_id"),
+         True),
+        ("0013 validator exempting genesis rejected",
+         once("    IF (NOT EXISTS (\n"
+              "            SELECT 1\n"
+              "            FROM "
+              "app.space_operation_ledger_entries",
+              "    IF NEW.last_operation_kind <> 'genesis'\n"
+              "        AND NOT EXISTS (\n"
+              "            SELECT 1\n"
+              "            FROM "
+              "app.space_operation_ledger_entries"), True),
+        ("0013 validator cross-paired route end rejected",
+         once("AND owner_account_id = NEW.owner_account_id\n"
+              "        )\n"
+              "        OR (\n"
+              "            NEW.from_cloud_connection_id "
+              "IS NOT NULL",
+              "AND owner_account_id <> NEW.owner_account_id\n"
+              "        )\n"
+              "        OR (\n"
+              "            NEW.from_cloud_connection_id "
+              "IS NOT NULL"), True),
+        ("0013 deferred validator made immediate rejected",
+         once("    DEFERRABLE INITIALLY DEFERRED\n"
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_space_cloud_storage();",
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_space_cloud_storage();"),
+         True),
+        ("0013 DELETE allowed rejected",
+         once("    IF TG_OP = 'DELETE' THEN\n"
+              "        PERFORM app.guard_fail();",
+              "    IF TG_OP = 'DELETE' THEN\n"
+              "        RETURN OLD;"), True),
+        ("0013 genesis backdating window widened rejected",
+         nth("interval '300 seconds'",
+             "interval '3000 seconds'", 1), True),
+        ("0013 update future window widened rejected",
+         nth("interval '60 seconds'",
+             "interval '600 seconds'", 2), True),
+        ("0013 access token column rejected",
+         add_column("access_token"), True),
+        ("0013 email address column rejected",
+         add_column("email_address"), True),
+        ("0013 ALTER adding a spaces foreign key rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.spaces ADD CONSTRAINT "
+              "fk_spaces_storage FOREIGN KEY "
+              "(space_id) REFERENCES "
+              "app.space_cloud_storages (space_id);"
+              "\n\nCOMMIT;"), True),
+        ("0013 quoted mixed-case identifier rejected",
+         once("    space_id uuid NOT NULL,",
+              '    "Space_Id" uuid NOT NULL,'), True),
+        ("0013 non-breaking space separator rejected",
+         once("NEW.phase <> 'idle'",
+              "NEW.phase\u00a0<>\u00a0'idle'"), True),
+        ("0013 vertical tab separator rejected",
+         once("NEW.phase <> 'idle'",
+              "NEW.phase\v<>\v'idle'"), True),
+        ("0013 Kelvin sign identifier lookalike rejected",
+         once("    space_id uuid NOT NULL,",
+              "    space_id uuid NOT NULL,\n"
+              "    \u212aey text,"), True),
+        ("0013 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email assertion evidence\n"
+              "\nCOMMIT;"), False),
+        ("0013 reformat-only accepted",
+         once("CREATE TABLE app.space_cloud_storages (\n"
+              "    space_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"space_cloud_storages" (\n'
+              '        "space_id"   uuid   NOT NULL,'),
+         False),
+    ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0013 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0013 ")
+    _assert_fixtures_mutated(sql, fixtures, "0013 ")
     return fixtures
 
 
@@ -8426,6 +9495,8 @@ def main() -> int:
          validate_0011, mutation_fixtures_0011),
         ("0012_account_email_change", MIGRATION_0012,
          validate_0012, mutation_fixtures_0012),
+        ("0013_space_cloud_storage", MIGRATION_0013,
+         validate_0013, mutation_fixtures_0013),
     ]
     total_checks = 0
     total_fixtures = 0

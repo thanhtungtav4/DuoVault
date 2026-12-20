@@ -1,7 +1,7 @@
 # backend/db — PostgreSQL schema (nháp)
 
 Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
-này chứa mười hai slice đầu của schema PostgreSQL 17 cho DuetVault.
+này chứa mười ba slice đầu của schema PostgreSQL 17 cho DuetVault.
 Chưa có DB thật nào chạy các file này, và chúng không phải bằng
 chứng cho bất kỳ gate nào (không tick G0/G1).
 
@@ -269,15 +269,96 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   public/attestation/assertion/digest/password/OTP/path/grant/
   wipe/evidence (`email` chỉ trong gốc `account_email_change*`,
   literal đóng đã strip, trục danh tính `*_identity_id`).
+- `migrations/0013_space_cloud_storage.sql` — slice lưu trữ
+  cloud của space, áp dụng chỉ sau 0001, 0011 và 0012, không
+  ALTER nào: một bảng `space_cloud_storages` (một hàng mỗi
+  space, trải phẳng `SpaceCloudStorageRecord` + fingerprint
+  thao tác cuối chín kind genesis/begin/progress/verify/abort/
+  commit/confirm_cleanup/observe_authorization_lost/
+  observe_ownership_transfer: genesis idle `generation = 1`
+  base 0 không last migration `created_at = last_event_at`
+  bằng `spaces.created_at` + chủ khớp hàng `spaces` dưới
+  `FOR SHARE` trong cửa sổ đồng hồ, FK space + FK composite
+  deferrable `(space_id, owner_account_id)` tới `spaces` +
+  FK từng trục đích/nguồn/đích chuyển tới PK/UNIQUE 0011 +
+  actor/chủ cũ FK `accounts`, thiết bị/tham chiếu/gắn kết
+  provider UUID mờ không FK, pha đóng sáu giá trị ma trận
+  active đủ 11 trục route khác cả hai định danh chép không
+  vượt tổng verified/source_cleanup chép đủ last migration
+  exact, idle null trừ route giữ khi confirm confirmed, con
+  trỏ đích theo pha/kind, số đếm `numeric` nguyên u64
+  trunc + chặn Infinity, hàng rào epoch 1..4294967295/
+  policy 1..1000000000, resulting generation = generation =
+  base + 1 resulting phase/destination/copied exact idle
+  0/0, ma trận thao tác cuối hai chiều theo kind mode chỉ
+  begin manual actor là chủ + thiết bị + method/automatic
+  actor-thiết bị-method null nguồn usable_degraded, trục
+  nguồn + free/quota chỉ begin free ≥ total quota
+  used + reserved ≤ limit không cộng total cấm cùng
+  provider + cùng tham chiếu, trục đích chỉ genesis/begin/
+  commit/observe ownership, operation epoch/policy null đúng
+  genesis bằng hàng rào begin/progress/verify/commit/confirm
+  (guard trói confirm cả hai kết luận vào hàng rào cũ) ảnh
+  chụp tự do abort/observe, trục suy không nhân đôi cột
+  (fence owner/fingerprint owner = chủ hàng, fingerprint
+  migration = migration active hoặc last migration khi
+  confirmed, route fingerprint = cột route, totals/copied
+  begin-progress-verify = cột hàng, cleanup destination suy
+  từ kind + route, recorded = last_event, provider genesis/
+  observe đi trục đích), sàn `recorded_floor` exact genesis
+  1/begin 2/progress 3/verify-abort-observe-auth 3 + progress
+  khi chép khác 0/commit 4 + progress/confirm confirmed 4
+  partial-5 source/confirm auth-lost 4-5 + progress/observe
+  ownership 2 chưa chuyển-5 còn dấu, chỉ PK unique không
+  index phụ, không `updated_at`); CAS tám chuyển đóng (begin
+  idle→copying migration mới khác last cũ hàng rào khớp
+  `spaces` `FOR SHARE`, progress copying→copying đơn điệu
+  từng trục cặp khác cũ, verify copying→verified/failed,
+  abort/observe-auth copying|verified→aborted/failed, commit
+  verified→source_cleanup con trỏ nguồn→đích, confirm từ ba
+  pha chờ epoch/policy exact hàng rào cũ cả hai kết luận
+  confirmed→idle xóa active giữ route + last migration hoặc
+  auth-lost tự vòng exact, observe ownership
+  idle→idle chủ cũ exact chủ mới khớp `spaces` `FOR SHARE`
+  last migration/created exact; cấm DELETE/NoChange/
+  AlreadyApplied ghi), guard chỉ đọc `spaces` genesis/begin/
+  observe ownership (thẩm quyền tầng gọi), validator deferred
+  mục sổ thao tác space từng snapshot kể cả genesis sequence
+  2 không so family/kind/fingerprint + cặp đích/nguồn/đích
+  chuyển tồn tại exact một hàng kết nối thuộc chủ hàng.
+  Không cột secret/plaintext/token/email/name/filename/push/
+  public/attestation/assertion/digest/password/PII/path/
+  wipe/evidence/grant độc lập (`provider`/`oauth` được phép
+  trong trục bản ghi, `verify_conclusion` tránh
+  `verification`).
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
-  SQL). Slice 0001/0002/0003 giữ nguyên inventory/hash đóng
-  băng; slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011 và
-  0012 có inventory/hash/marker/fixture riêng (0006 mở rộng
-  `COLUMN_SEGMENT` nhận kiểu `numeric`; inventory/hash
-  0001–0008 không đổi khi thêm 0009, 0001–0009 không đổi
-  khi thêm 0010, 0001–0010 không đổi khi thêm 0011 và
-  0001–0011 không đổi khi thêm 0012).
+  SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
+  slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012
+  và 0013 có inventory/hash/marker/fixture riêng (0006 mở rộng
+  `COLUMN_SEGMENT` nhận kiểu `numeric`; thêm slice mới không
+  đổi inventory của các slice trước). Riêng sửa lexing
+  dollar-quote ở vòng 0013 — thân hàm lấy verbatim tới `$$`
+  đóng đầu tiên đúng như PostgreSQL, kể cả khi `$$` nằm trong
+  comment/string trong thân, rồi mới strip comment/string ở
+  pass riêng trên thân đã trích cho marker/forbidden-scan —
+  buộc re-freeze 67 hash function/function-body/migration của
+  các thân có comment trên 0001–0013 (64 hash của 0001–0012);
+  đó là thay đổi hash cũ duy nhất và chỉ do chuẩn hoá đúng
+  hơn: inventory, mọi hash còn lại và text ngữ nghĩa sau khi
+  strip interior thân hàm đều không đổi so với trước. Sửa
+  tiếp `normalize()` lex-aware như `strip_sql` — trong thân
+  dollar-quote tokenize comment/string/quoted identifier,
+  comment và string literal verbatim, chỉ code ngoài string
+  mới lowercase/collapse, dollar-quote ngoài vị trí thân hàm
+  là string literal verbatim nguyên khối — để apostrophe lẻ
+  trong comment thân (`caller's`) không lệch pairing và
+  literal guard đổi hoa/thường (`'idle'`→`'IDLE'`) không qua
+  mặt hash; re-freeze đúng 67 hash đó (27 thân có comment +
+  27 function + 13 migration), không hash nào khác, và
+  fixture dùng chung case-flip literal sau comment
+  apostrophe trong thân chạy ở 8 slice có cặp comment/literal
+  lệch pairing (0004, 0005, 0007, 0009–0013).
 - Thiết kế và giao thức CAS/giao dịch/thứ tự khóa:
   `docs/design-notes/postgres-schema-foundation.md` (slice 0001)
   `docs/design-notes/postgres-schema-device-registry.md`
@@ -375,7 +456,24 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   không hủy mời-thu hồi thiết bị-passkey-đổi khóa-gói-cloud/
   khử trùng A-B-A + ngoại lệ thử lại exact/lỗi ngoài duy nhất
   `email_change.not_available` redact SQLSTATE-constraint-
-  DETAIL-định danh rate-limit không lộ tồn tại).
+  DETAIL-định danh rate-limit không lộ tồn tại)
+  và `docs/design-notes/postgres-schema-space-cloud-storage.md`
+  (slice 0013, guard SCM-B1..SCM-B6, đầu sổ lớp 1/2/4/4b/4c/4d
+  khóa trước lớp 5, trong lớp 5 hàng đổi email → kết nối
+  cloud id tăng dần → space → lưu trữ cloud → membership →
+  cấu hình → lời mời → upload → xóa tệp, mục audit/outbox/sổ
+  thao tác ghi sau lớp 5, CAS tám chuyển đóng + guard chỉ đọc
+  `spaces` genesis/begin/observe ownership, validator
+  deferred mục sổ thao tác space từng snapshot kể cả genesis
+  sequence 2 sau genesis cấu hình sequence 1 của sổ thao tác
+  space + cặp route exact một hàng kết nối thuộc chủ,
+  bảng dựng lại trục domain kể cả trục suy, nghĩa vụ tầng gọi
+  ảnh chụp thẩm quyền/khẳng định broker/serving/lifecycle/
+  hạn chế/quota hold-release/đóng băng ghi chưa
+  terminal/hiệu ứng đúng một lần/khử trùng A-B-A migration +
+  operation/rate-limit/lỗi generic duy nhất
+  `space.cloud_migration_not_available` redact
+  SQLSTATE-constraint-DETAIL-định danh).
 
 ## Chạy kiểm tra tĩnh
 
@@ -383,20 +481,27 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra của cả mười hai file đạt. Checker khẳng
+Mã thoát 0 khi mọi kiểm tra của cả mười ba file đạt. Checker khẳng
 định, trong số khác: header nháp/chưa áp dụng/chưa
 parser-verified; mọi statement/segment phân loại được bất kể
 indent/xuống dòng/quoted identifier và inventory chính xác
 bảng/cột (kiểu + nullability)/constraint/index/function/trigger
-(kể cả deferred) trên SQL đã strip comment/string; **hash chuẩn
+(kể cả deferred) trên SQL đã strip comment/string — riêng
+thân dollar-quote lấy verbatim tới tag đóng đầu tiên trước khi
+strip interior ở pass riêng, nên `$$` trong comment trong thân
+kết thúc thân và code sau nó là statement ngoài; **hash chuẩn
 hoá đóng băng** từng table/constraint/function/index/trigger/
-alter và toàn file (reformat qua, sửa ngữ nghĩa fail); marker
+alter và toàn file, comment trong thân hàm là text đóng băng
+và normalize lex-aware nên apostrophe trong comment thân
+không lệch pairing literal (reformat và comment ngoài
+dollar-quote qua, sửa ngữ nghĩa fail); marker
 guard S-B1..S-B6 của 0001, D-B1..D-B6 của 0002,
 DD-B1..DD-B6 của 0003, AA-B1..AA-B6 của 0004 và
 SA-B1..SA-B6 của 0005, Q-B1..Q-B6 của 0006 và
 M-B1..M-B6 của 0007, SC-B1..SC-B6 của 0008,
 UP-B1..UP-B6 của 0009, DEL-B1..DEL-B6 của 0010,
-CC-B1..CC-B6 của 0011 và EC-B1..EC-B6 của 0012 cùng mọi trần
+CC-B1..CC-B6 của 0011, EC-B1..EC-B6 của 0012 và
+SCM-B1..SCM-B6 của 0013 cùng mọi trần
 số với số lần xuất hiện chính xác (genesis, `generation` +1 và
 trần 1000000000, ma trận chuyển đóng, mốc sự kiện trong cửa sổ
 đồng hồ DB [−300 giây, +60 giây] chống backdate, cấm DELETE;
@@ -670,10 +775,46 @@ thao tác genesis bỏ qua không so fingerprint/family/kind/
 outcome/resulting generation/recorded instant, guard chỉ đọc
 `accounts.created_at` genesis, cửa sổ đồng hồ đúng 2 điểm
 genesis/UPDATE, giây nguyên mọi mốc, không
-`updated_at`/base-resulting generation bịa;
+`updated_at`/base-resulting generation bịa; riêng 0013:
+genesis idle `generation = 1` base 0 kind genesis không last
+migration `created_at = last_event_at` bằng
+`spaces.created_at` + chủ khớp `spaces` dưới `FOR SHARE`
+trong cửa sổ đồng hồ, CAS +1 id thao tác mới mốc sự kiện
+không lùi trong cửa sổ đồng hồ space/`created_at` bất biến
+đúng một trong tám chuyển đóng (begin idle→copying migration
+mới khác last cũ hàng rào epoch/policy khớp `spaces` `FOR
+SHARE` nguồn bằng đích cũ, progress copying→copying đơn điệu
+từng trục cặp khác cũ, verify copying→verified/failed chép
+exact, abort/observe-auth copying|verified→aborted/failed,
+commit verified→source_cleanup con trỏ sang đích chuyển,
+confirm ba pha chờ confirmed→idle xóa active giữ route +
+last migration loại dọn khớp pha cũ hoặc auth-lost tự vòng
+exact, observe ownership idle→idle chủ cũ exact chủ mới khớp
+`spaces` `FOR SHARE` last migration exact; cấm DELETE/ghi
+NoChange-AlreadyApplied), ma trận CHECK UUID non-nil kể cả
+nullable/giây nguyên/created≤last_event/pha active đủ 11
+trục route khác cả hai định danh chép ≤ tổng verified/
+source_cleanup chép đủ last migration exact/idle null trừ
+route confirm confirmed/con trỏ đích theo pha-kind/
+resulting exact idle copied 0/0/`numeric` nguyên u64 trunc +
+chặn Infinity/hàng rào epoch-policy khoảng đóng/ma trận
+thao tác cuối theo kind mode-method-actor-device-source-
+destination-conclusion-aborter-cleanup-side all-or-none/
+begin free ≥ total quota không cộng total cấm cùng
+provider-account/operation epoch-policy bằng hàng rào hoặc
+ảnh chụp tự do đúng kind/sàn `recorded_floor` exact từng
+kind kể cả cộng progress khi chép khác 0, PK `space_id` chỉ
+unique duy nhất không index phụ, FK composite deferrable
+(space, owner), không `ON CONFLICT`/upsert, validator
+deferred mục sổ thao tác space từng snapshot kể cả genesis
+không so family/kind/fingerprint + cặp đích/nguồn/đích
+chuyển exact một hàng kết nối thuộc chủ, guard chỉ đọc
+`spaces` ba điểm, cửa sổ đồng hồ đúng 2 điểm genesis/UPDATE,
+giây nguyên mọi mốc, không `updated_at`/fence owner/cleanup
+destination/outcome/recorded_at nhân đôi;
 whitelist đúng hai ALTER FK composite của 0002 và không ALTER
-nào trong 0001/0003/0004/0005/0006/0007/0008/0009/0010/0011/0012
-(ALTER khác bị từ chối ở cả mười hai file); cấm EXECUTE
+nào trong 0001/0003/0004/0005/0006/0007/0008/0009/0010/0011/
+0012/0013 (ALTER khác bị từ chối ở cả mười ba file); cấm EXECUTE
 động/early RETURN/`OR TRUE` và vắng
 DISABLE/RULE/GRANT/DROP/TRUNCATE/CASCADE/`ON CONFLICT`/
 `gen_random_uuid`/cột password/token (0002 cấm thêm
@@ -707,7 +848,14 @@ cùng dạng `public_*`/`*_token` và identifier mang mảnh
 secret/plaintext/token/password/digest/otp/address/
 attestation/assertion/evidence/filename/name/push/wipe/pii/
 grant, `email` chỉ trong gốc `account_email_change*` và
-literal đóng đã strip)
+literal đóng đã strip; 0013 cấm thêm
+name/push/public/attestation/assertion/digest/pii/path/wipe/
+evidence/verification dạng từ độc lập cùng dạng
+`public_*`/`*_token` và identifier mang mảnh
+secret/plaintext/token/email/filename/push/public/
+attestation/assertion/digest/password/pii/wipe/evidence/
+grant/verification/name, `path` chỉ trong `search_path`,
+`provider`/`oauth` được phép trong trục bản ghi)
 trong code. Mutation fixtures tự kiểm checker từ
 chối biến thể yếu đi (trần ×10, đổi loại PK/UNIQUE/FK giữ tên,
 FK đổi đích, GRANT động, bảng/cột quoted-indent lạ, nới
@@ -867,9 +1015,25 @@ lệch đích, idle mang sàn khởi tạo, hoàn tất mang method, cột
 `email_address`/`otp_code`/`password`/`access_token`/
 `public_key`/`digest`, ALTER, quoted lẫn hoa/thường, khoảng
 trắng non-breaking/vertical-tab/em-space kể cả cạnh dấu
-câu/`::`/cuối file, ký tự Kelvin giống `k`)
-và chấp nhận từ cấm
-chỉ trong comment cùng reformat thuần túy.
+câu/`::`/cuối file, ký tự Kelvin giống `k`; riêng 0013:
+genesis sai generation/có last migration/lệch mốc-lệch chủ/bỏ
+`FOR SHARE`, CAS +2, tái dùng id thao tác, mốc sự kiện lùi,
+begin từ copying/tái dùng migration/hàng rào lệch/automatic
+mang actor/manual actor không phải chủ/free dưới tổng/quota
+cộng total/cùng provider-account, progress lùi/bằng cũ/vượt
+tổng, verify chưa đủ/missing về verified, abort từ idle/từ
+chờ dọn, observe-auth từ chờ dọn, commit từ copying/con trỏ
+sai, confirm còn active/sai loại dọn/auth-lost đổi pha,
+observe ownership khi active/chủ cũ bằng chủ mới, con trỏ
+đích sai pha, resulting lệch, sàn yếu từng kind, conclusion/
+provider/method ngoài tập đóng, validator immediate/bỏ mục
+sổ/miễn genesis/ghép chéo cặp, DELETE, nới cửa sổ đồng hồ,
+cột token/email, ALTER, quoted lẫn hoa/thường, khoảng trắng
+non-breaking/vertical-tab, ký tự Kelvin giống `k`, comment
+dòng/block chứa `$$; DROP …; SELECT $$` sau `END;` hoặc giữa
+thân hàm, fixture dùng chung mọi slice) và chấp nhận từ cấm
+cùng `$$` chỉ trong comment ngoài dollar-quote và reformat
+thuần túy.
 
 ## Chưa làm (cố ý)
 
@@ -994,14 +1158,23 @@ chỉ trong comment cùng reformat thuần túy.
   validator/khóa lớp 5 vị trí đầu/va unique chưa đo, chờ
   PostgreSQL 17 thật G1 dữ liệu giả — xem residual design note
   0012.
+- Lưu trữ cloud 0013: A-B-A migration/operation thuộc sổ
+  tầng gọi, quota binding không validator, thẩm quyền/
+  serving/lifecycle/đóng băng ghi thuộc tầng gọi (guard chỉ
+  đọc `spaces` ba điểm, trục provider không so hàng kết
+  nối), lần chuyển treo không TTL chờ Smith, family/kind/
+  fingerprint mục sổ không so ở validator, backfill space có
+  trước 0013 chưa thiết kế, trần `generation` 1000000000
+  nháp, chi phí validator/khóa lớp 5 chưa đo, chờ PostgreSQL
+  17 thật G1 dữ liệu giả — xem residual design note 0013.
 - Ánh xạ các aggregate còn lại (danh tính tạo tài khoản/đặt
-  chỗ danh tính, vòng đời space, thông báo, sao lưu két/chuyển
-  cloud/đóng tài khoản, vé truy cập) — xem bảng ánh xạ trong
-  các design note.
+  chỗ danh tính, vòng đời space, thông báo, sao lưu két/đóng
+  tài khoản, vé truy cập) — xem bảng ánh xạ trong các design
+  note.
 - Thuật toán digest và vật liệu mật mã — chờ G2. Digest trong
   schema là `bytea` mờ, tên cột không gợi thuật toán; slice
-  0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011 và
-  0012 không có cột digest nào.
+  0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011,
+  0012 và 0013 không có cột digest nào.
 
 Không áp dụng các file migration này vào bất kỳ môi trường nào
 có dữ liệu thật. Khi G1 có DB thật, việc áp dụng đầu tiên phải
