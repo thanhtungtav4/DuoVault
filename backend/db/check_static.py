@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
-0004 and 0005.
+0004, 0005 and 0006.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -17,8 +17,10 @@ hashes, markers and fixtures and alters nothing; slice 0004
 (account audit log) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing; slice 0005
 (space audit log) likewise carries its own inventories,
+hashes, markers and fixtures and alters nothing; slice 0006
+(account quota ledger) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing -- every other
-ALTER is rejected in all five files.
+ALTER is rejected in all six files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -73,6 +75,7 @@ MIGRATION_0002 = MIGRATIONS_DIR / "0002_device_registry.sql"
 MIGRATION_0003 = MIGRATIONS_DIR / "0003_device_directive.sql"
 MIGRATION_0004 = MIGRATIONS_DIR / "0004_account_audit_log.sql"
 MIGRATION_0005 = MIGRATIONS_DIR / "0005_space_audit_log.sql"
+MIGRATION_0006 = MIGRATIONS_DIR / "0006_account_quota_ledger.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -526,7 +529,7 @@ SNAKE_CASE = re.compile(r"^[a-z][a-z0-9_]*$")
 NAMED_OBJECT = re.compile(r"^(pk|uq|ck|fk|ix|trg)_[a-z0-9_]+$")
 COLUMN_SEGMENT = re.compile(
     r'^"?([a-z][a-z0-9_]*)"?\s+'
-    r"(uuid|bigint|text|bytea|timestamptz|jsonb|integer|boolean)"
+    r"(uuid|bigint|text|bytea|timestamptz|jsonb|integer|boolean|numeric)"
     r"(\s+not\s+null)?$",
     re.IGNORECASE,
 )
@@ -1396,7 +1399,7 @@ def _check_execute_and_returns(
             return_label = (
                 f"{prefix}{name} RETURN count frozen ({returns})")
         check(returns == expected_return_counts.get(name), return_label)
-        tail = re.sub(r"return (new|null); ?end; ?$", "end;", body_scan)
+        tail = re.sub(r"return (new|null|result_row); ?end; ?$", "end;", body_scan)
         early = len(re.findall(r"\breturn\b", tail))
         allowed = 1 if name == early_return_function else 0
         check(early == allowed
@@ -4113,6 +4116,726 @@ def mutation_fixtures_0005(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Slice 0006 (account quota ledger). Same machinery as the
+# earlier slices, its own frozen inventories and hashes, and no
+# ALTER at all: the slice only adds its three tables, indexes,
+# guard functions and triggers on top of slice 0001. Byte
+# columns are numeric, so COLUMN_SEGMENT above also admits
+# numeric; no earlier slice has a numeric column, so their
+# inventories and hashes are unchanged.
+# ---------------------------------------------------------------------
+EXPECTED_COLUMNS_0006 = {'account_quota_ledger_entries': [('account_id', 'uuid', True),
+                                  ('entry_kind', 'text', True),
+                                  ('entry_id', 'uuid', True),
+                                  ('space_id', 'uuid', True),
+                                  ('state', 'text', True),
+                                  ('release_cause', 'text', False),
+                                  ('bytes', 'numeric', True),
+                                  ('converted_at',
+                                   'timestamptz',
+                                   False),
+                                  ('released_at', 'timestamptz', False),
+                                  ('upload_id', 'uuid', False),
+                                  ('reserve_operation_id',
+                                   'uuid',
+                                   False),
+                                  ('actor_account_id', 'uuid', False),
+                                  ('device_id', 'uuid', False),
+                                  ('owner_at_reserve_account_id',
+                                   'uuid',
+                                   False),
+                                  ('destination_connection_id',
+                                   'uuid',
+                                   False),
+                                  ('epoch', 'bigint', False),
+                                  ('policy_version', 'bigint', False),
+                                  ('bundle_original_bytes',
+                                   'numeric',
+                                   False),
+                                  ('bundle_optimized_bytes',
+                                   'numeric',
+                                   False),
+                                  ('bundle_preview_bytes',
+                                   'numeric',
+                                   False),
+                                  ('provider_reserved',
+                                   'boolean',
+                                   False),
+                                  ('reserved_at', 'timestamptz', False),
+                                  ('deadline_at', 'timestamptz', False),
+                                  ('max_evidence_window_secs',
+                                   'bigint',
+                                   False),
+                                  ('from_connection_id', 'uuid', False),
+                                  ('to_connection_id', 'uuid', False),
+                                  ('held_at', 'timestamptz', False)],
+ 'account_quota_ledger_markers': [('account_id', 'uuid', True),
+                                  ('space_id', 'uuid', True),
+                                  ('marker_kind', 'text', True),
+                                  ('other_owner_account_id',
+                                   'uuid',
+                                   False),
+                                  ('transfer_id', 'uuid', False),
+                                  ('entry_count', 'bigint', True),
+                                  ('bytes', 'numeric', True),
+                                  ('at', 'timestamptz', True)],
+ 'account_quota_ledgers': [('account_id', 'uuid', True),
+                           ('phase', 'text', True),
+                           ('max_tracked_entries', 'bigint', True),
+                           ('terminal_retention_seconds',
+                            'bigint',
+                            True),
+                           ('generation', 'bigint', True),
+                           ('entries_created', 'bigint', True),
+                           ('entries_purged', 'bigint', True),
+                           ('entries_transferred_in', 'bigint', True),
+                           ('entries_transferred_out', 'bigint', True),
+                           ('markers_purged', 'bigint', True),
+                           ('reserve_writes', 'bigint', True),
+                           ('convert_writes', 'bigint', True),
+                           ('release_writes', 'bigint', True),
+                           ('hold_writes', 'bigint', True),
+                           ('migration_release_writes', 'bigint', True),
+                           ('space_release_writes', 'bigint', True),
+                           ('transfer_writes', 'bigint', True),
+                           ('purge_writes', 'bigint', True),
+                           ('close_writes', 'bigint', True),
+                           ('delete_writes', 'bigint', True),
+                           ('created_at', 'timestamptz', True),
+                           ('closed_at', 'timestamptz', False),
+                           ('last_occurred_at', 'timestamptz', False),
+                           ('last_operation_at', 'timestamptz', True),
+                           ('last_operation_kind', 'text', False),
+                           ('last_operation_id', 'uuid', False),
+                           ('last_operation_occurred_at',
+                            'timestamptz',
+                            False),
+                           ('last_operation_space_id', 'uuid', False),
+                           ('last_operation_item_id', 'uuid', False),
+                           ('last_operation_migration_id',
+                            'uuid',
+                            False),
+                           ('last_operation_owner_account_id',
+                            'uuid',
+                            False),
+                           ('last_operation_added_by_account_id',
+                            'uuid',
+                            False),
+                           ('last_operation_release_cause',
+                            'text',
+                            False),
+                           ('last_operation_bytes', 'numeric', False),
+                           ('last_operation_entry_count',
+                            'bigint',
+                            False),
+                           ('last_operation_purged_count',
+                            'bigint',
+                            False),
+                           ('last_operation_entries_purged',
+                            'bigint',
+                            False),
+                           ('last_operation_markers_purged',
+                            'bigint',
+                            False),
+                           ('last_operation_from_owner_account_id',
+                            'uuid',
+                            False),
+                           ('last_operation_to_owner_account_id',
+                            'uuid',
+                            False),
+                           ('last_operation_transfer_id',
+                            'uuid',
+                            False),
+                           ('last_operation_from_connection_id',
+                            'uuid',
+                            False),
+                           ('last_operation_to_connection_id',
+                            'uuid',
+                            False),
+                           ('last_operation_upload_id', 'uuid', False),
+                           ('last_operation_reserve_operation_id',
+                            'uuid',
+                            False),
+                           ('last_operation_actor_account_id',
+                            'uuid',
+                            False),
+                           ('last_operation_device_id', 'uuid', False),
+                           ('last_operation_owner_at_reserve_account_id',
+                            'uuid',
+                            False),
+                           ('last_operation_destination_connection_id',
+                            'uuid',
+                            False),
+                           ('last_operation_epoch', 'bigint', False),
+                           ('last_operation_policy_version',
+                            'bigint',
+                            False),
+                           ('last_operation_bundle_original_bytes',
+                            'numeric',
+                            False),
+                           ('last_operation_bundle_optimized_bytes',
+                            'numeric',
+                            False),
+                           ('last_operation_bundle_preview_bytes',
+                            'numeric',
+                            False),
+                           ('last_operation_provider_reserved',
+                            'boolean',
+                            False),
+                           ('last_operation_deadline_at',
+                            'timestamptz',
+                            False),
+                           ('last_operation_max_evidence_window_secs',
+                            'bigint',
+                            False),
+                           ('last_operation_limit_bytes',
+                            'numeric',
+                            False),
+                           ('last_operation_provider_available_bytes',
+                            'numeric',
+                            False)]}
+EXPECTED_CONSTRAINTS_0006 = {'account_quota_ledger_entries': ['pk_account_quota_ledger_entries',
+                                  'fk_account_quota_ledger_entries_ledger',
+                                  'fk_account_quota_ledger_entries_space',
+                                  'fk_account_quota_ledger_entries_actor_account',
+                                  'fk_account_quota_ledger_entries_reserve_owner',
+                                  'ck_account_quota_ledger_entries_ids_not_nil',
+                                  'ck_account_quota_ledger_entries_kind',
+                                  'ck_account_quota_ledger_entries_bytes',
+                                  'ck_account_quota_ledger_entries_bytes_integer',
+                                  'ck_account_quota_ledger_entries_whole_seconds',
+                                  'ck_account_quota_ledger_entries_matrix'],
+ 'account_quota_ledger_markers': ['pk_account_quota_ledger_markers',
+                                  'fk_account_quota_ledger_markers_ledger',
+                                  'fk_account_quota_ledger_markers_space',
+                                  'fk_account_quota_ledger_markers_other_owner',
+                                  'ck_account_quota_ledger_markers_ids_not_nil',
+                                  'ck_account_quota_ledger_markers_kind',
+                                  'ck_account_quota_ledger_markers_counts',
+                                  'ck_account_quota_ledger_markers_bytes_integer',
+                                  'ck_account_quota_ledger_markers_whole_seconds',
+                                  'ck_account_quota_ledger_markers_matrix'],
+ 'account_quota_ledgers': ['pk_account_quota_ledgers',
+                           'fk_account_quota_ledgers_account',
+                           'fk_account_quota_ledgers_space',
+                           'fk_account_quota_ledgers_owner_account',
+                           'fk_account_quota_ledgers_added_by_account',
+                           'fk_account_quota_ledgers_from_owner_account',
+                           'fk_account_quota_ledgers_to_owner_account',
+                           'fk_account_quota_ledgers_actor_account',
+                           'fk_account_quota_ledgers_reserve_owner_account',
+                           'ck_account_quota_ledgers_ids_not_nil',
+                           'ck_account_quota_ledgers_phase',
+                           'ck_account_quota_ledgers_policy',
+                           'ck_account_quota_ledgers_generation',
+                           'ck_account_quota_ledgers_counters',
+                           'ck_account_quota_ledgers_bytes_integer',
+                           'ck_account_quota_ledgers_instants',
+                           'ck_account_quota_ledgers_whole_seconds',
+                           'ck_account_quota_ledgers_operation_kind',
+                           'ck_account_quota_ledgers_operation_matrix']}
+EXPECTED_TABLES_0006 = set(EXPECTED_COLUMNS_0006)
+EXPECTED_INDEXES_0006 = {'ix_account_quota_ledger_entries_released',
+ 'ix_account_quota_ledger_entries_space_state',
+ 'ix_account_quota_ledger_markers_space',
+ 'uq_account_quota_ledger_entries_held_space',
+ 'uq_account_quota_ledger_entries_reserve_op',
+ 'uq_account_quota_ledger_entries_upload',
+ 'uq_account_quota_ledger_markers_transfer'}
+EXPECTED_FUNCTIONS_0006 = ['guard_account_quota_ledgers',
+ 'guard_account_quota_ledger_entries',
+ 'guard_account_quota_ledger_markers',
+ 'validate_account_quota_ledger']
+EXPECTED_TRIGGERS_0006 = {'trg_account_quota_ledger_entries_guard': (False,
+                                            'BEFORE INSERT OR UPDATE '
+                                            'OR DELETE',
+                                            'account_quota_ledger_entries',
+                                            False,
+                                            'guard_account_quota_ledger_entries'),
+ 'trg_account_quota_ledger_entries_valid': (True,
+                                            'AFTER INSERT OR UPDATE OR '
+                                            'DELETE',
+                                            'account_quota_ledger_entries',
+                                            True,
+                                            'validate_account_quota_ledger'),
+ 'trg_account_quota_ledger_markers_guard': (False,
+                                            'BEFORE INSERT OR UPDATE '
+                                            'OR DELETE',
+                                            'account_quota_ledger_markers',
+                                            False,
+                                            'guard_account_quota_ledger_markers'),
+ 'trg_account_quota_ledger_markers_valid': (True,
+                                            'AFTER INSERT OR UPDATE OR '
+                                            'DELETE',
+                                            'account_quota_ledger_markers',
+                                            True,
+                                            'validate_account_quota_ledger'),
+ 'trg_account_quota_ledgers_guard': (False,
+                                     'BEFORE INSERT OR UPDATE OR '
+                                     'DELETE',
+                                     'account_quota_ledgers',
+                                     False,
+                                     'guard_account_quota_ledgers'),
+ 'trg_account_quota_ledgers_valid': (True,
+                                     'AFTER INSERT OR UPDATE',
+                                     'account_quota_ledgers',
+                                     True,
+                                     'validate_account_quota_ledger')}
+EXPECTED_HASHES_0006 = {'constraint:account_quota_ledger_entries.ck_account_quota_ledger_entries_bytes': 'aec2d805ecc6c765',
+ 'constraint:account_quota_ledger_entries.ck_account_quota_ledger_entries_bytes_integer': '234833041b11abbe',
+ 'constraint:account_quota_ledger_entries.ck_account_quota_ledger_entries_ids_not_nil': 'fdaff6859f124040',
+ 'constraint:account_quota_ledger_entries.ck_account_quota_ledger_entries_kind': '804c26f40dd5b4a4',
+ 'constraint:account_quota_ledger_entries.ck_account_quota_ledger_entries_matrix': '1de18531ffbc626a',
+ 'constraint:account_quota_ledger_entries.ck_account_quota_ledger_entries_whole_seconds': '90924c4bb6b5d3d8',
+ 'constraint:account_quota_ledger_entries.fk_account_quota_ledger_entries_actor_account': '0cd58d9410198762',
+ 'constraint:account_quota_ledger_entries.fk_account_quota_ledger_entries_ledger': '168488ce028b706d',
+ 'constraint:account_quota_ledger_entries.fk_account_quota_ledger_entries_reserve_owner': 'de1813dadd2c271d',
+ 'constraint:account_quota_ledger_entries.fk_account_quota_ledger_entries_space': '6d2cd7ad97ace538',
+ 'constraint:account_quota_ledger_entries.pk_account_quota_ledger_entries': '2e0e0a5371765316',
+ 'constraint:account_quota_ledger_markers.ck_account_quota_ledger_markers_counts': 'e788c80fd9d1ca1d',
+ 'constraint:account_quota_ledger_markers.ck_account_quota_ledger_markers_bytes_integer': '97d34ebda02fd386',
+ 'constraint:account_quota_ledger_markers.ck_account_quota_ledger_markers_ids_not_nil': 'c8977b7f7507c613',
+ 'constraint:account_quota_ledger_markers.ck_account_quota_ledger_markers_kind': 'a30db62dc9654161',
+ 'constraint:account_quota_ledger_markers.ck_account_quota_ledger_markers_matrix': 'e75f823b2f07dd75',
+ 'constraint:account_quota_ledger_markers.ck_account_quota_ledger_markers_whole_seconds': 'f7555b7039b1a97f',
+ 'constraint:account_quota_ledger_markers.fk_account_quota_ledger_markers_ledger': '774da97572efa933',
+ 'constraint:account_quota_ledger_markers.fk_account_quota_ledger_markers_other_owner': 'd53024cec40a0ad0',
+ 'constraint:account_quota_ledger_markers.fk_account_quota_ledger_markers_space': 'ed9807a02fd76bc7',
+ 'constraint:account_quota_ledger_markers.pk_account_quota_ledger_markers': 'c6b79b5342c41fd2',
+ 'constraint:account_quota_ledgers.ck_account_quota_ledgers_counters': '586662ac9618be9a',
+ 'constraint:account_quota_ledgers.ck_account_quota_ledgers_bytes_integer': '1216202275ad04e6',
+ 'constraint:account_quota_ledgers.ck_account_quota_ledgers_generation': 'd91e4f7bed9419b3',
+ 'constraint:account_quota_ledgers.ck_account_quota_ledgers_ids_not_nil': 'd4cc22b1e7253fcb',
+ 'constraint:account_quota_ledgers.ck_account_quota_ledgers_instants': '3e33e6e806bc0e7c',
+ 'constraint:account_quota_ledgers.ck_account_quota_ledgers_operation_kind': '10e6eb7cb1d0768c',
+ 'constraint:account_quota_ledgers.ck_account_quota_ledgers_operation_matrix': 'c70c398d97bb4f10',
+ 'constraint:account_quota_ledgers.ck_account_quota_ledgers_phase': '6f81fa07dbb67a1f',
+ 'constraint:account_quota_ledgers.ck_account_quota_ledgers_policy': 'be9e5a346495ee97',
+ 'constraint:account_quota_ledgers.ck_account_quota_ledgers_whole_seconds': '06a0ccdf65df70b6',
+ 'constraint:account_quota_ledgers.fk_account_quota_ledgers_account': 'ea1906d46ad6ac77',
+ 'constraint:account_quota_ledgers.fk_account_quota_ledgers_actor_account': 'a684fe69af988002',
+ 'constraint:account_quota_ledgers.fk_account_quota_ledgers_added_by_account': '7057fc06b175d237',
+ 'constraint:account_quota_ledgers.fk_account_quota_ledgers_from_owner_account': 'e5e260467f7f5935',
+ 'constraint:account_quota_ledgers.fk_account_quota_ledgers_owner_account': 'fae11b489c84493a',
+ 'constraint:account_quota_ledgers.fk_account_quota_ledgers_reserve_owner_account': '137662f46622ed41',
+ 'constraint:account_quota_ledgers.fk_account_quota_ledgers_space': '168f6ca2640e03f1',
+ 'constraint:account_quota_ledgers.fk_account_quota_ledgers_to_owner_account': '74a6f629f31420fe',
+ 'constraint:account_quota_ledgers.pk_account_quota_ledgers': '24792fffdd3bdf8f',
+ 'function-body:guard_account_quota_ledger_entries': '8348b3b58745713e',
+ 'function-body:guard_account_quota_ledger_markers': 'afd5082e3faaa3b0',
+ 'function-body:guard_account_quota_ledgers': 'dbb2e90c16f7eb8e',
+ 'function-body:validate_account_quota_ledger': '914720d41e788610',
+ 'function:guard_account_quota_ledger_entries': '64a2abed2f7159c6',
+ 'function:guard_account_quota_ledger_markers': '4299ab4bc7002721',
+ 'function:guard_account_quota_ledgers': '4b5fd6ebac13d52c',
+ 'function:validate_account_quota_ledger': 'a80affea5c1a03a0',
+ 'index:ix_account_quota_ledger_entries_released': 'd9f243550217999d',
+ 'index:ix_account_quota_ledger_entries_space_state': 'f3b47ae0ed820353',
+ 'index:ix_account_quota_ledger_markers_space': '66858a9ed4a68d6f',
+ 'index:uq_account_quota_ledger_entries_held_space': '78a51af67d4832b9',
+ 'index:uq_account_quota_ledger_entries_reserve_op': 'd7f5c80e467dcc17',
+ 'index:uq_account_quota_ledger_entries_upload': '2e98df0350a8764d',
+ 'index:uq_account_quota_ledger_markers_transfer': 'fcbee6e20174d9e5',
+ 'migration:normalized': '183fb90268680eaa',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:account_quota_ledger_entries': '4c6561e140d5261b',
+ 'table:account_quota_ledger_markers': '8fbe03b77010544a',
+ 'table:account_quota_ledgers': 'bf57ed925b8bd800',
+ 'trigger:trg_account_quota_ledger_entries_guard': '3e934a44425f8747',
+ 'trigger:trg_account_quota_ledger_entries_valid': 'd4c06ba2e412d822',
+ 'trigger:trg_account_quota_ledger_markers_guard': '4521e9003cd2e93b',
+ 'trigger:trg_account_quota_ledger_markers_valid': 'e925e7315e1c1aaf',
+ 'trigger:trg_account_quota_ledgers_guard': 'ab642dd847e6b14e',
+ 'trigger:trg_account_quota_ledgers_valid': 'b4e32bbfeb9152b3'}
+EXPECTED_KINDS_0006 = ['begin',
+ 'table',
+ 'table',
+ 'index',
+ 'index',
+ 'index',
+ 'index',
+ 'index',
+ 'table',
+ 'index',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'trigger',
+ 'trigger',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0006 = {'guard_account_quota_ledger_entries': 1,
+ 'guard_account_quota_ledger_markers': 1,
+ 'guard_account_quota_ledgers': 1,
+ 'validate_account_quota_ledger': 1}
+
+# Slice 0006 forbids the 0001 list (including "alter": this
+# slice alters nothing) plus the content and billing axes the
+# quota ledger must never carry.
+FORBIDDEN_WORDS_0006 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "plan", "price", "path",
+]
+MARKERS_0006 = [
+    ("Q-B1 genesis generation 1", "NEW.generation <> 1", 1),
+    ("Q-B1 genesis instant equals account creation instant",
+     "account_created IS DISTINCT FROM NEW.created_at", 1),
+    ("Q-B1 CAS head exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("Q-B1 tracked-entry ceiling at record time",
+     "tracked_total >= OLD.max_tracked_entries", 1),
+    ("Q-B1 reserve admission exact numeric with bytes",
+     "used_total + reserved_total + held_expired_total "
+     "+ NEW.last_operation_bytes "
+     "> NEW.last_operation_limit_bytes", 1),
+    ("Q-B1 provider admission exact numeric",
+     "provider_reserved_total + NEW.last_operation_bytes "
+     "> NEW.last_operation_provider_available_bytes", 1),
+    ("Q-B1 hold admission without adding its bytes",
+     "used_total + reserved_total + held_expired_total "
+     "> NEW.last_operation_limit_bytes", 1),
+    ("Q-B1 space fence share locks", "FOR SHARE", 2),
+    ("Q-B1 transfer lower account records first",
+     "NEW.account_id < other_account", 1),
+    ("Q-B1 transfer higher account needs the lower record",
+     "NEW.account_id > other_account", 1),
+    ("Q-B2/Q-B3 both heads locked in ascending order",
+     "ORDER BY account_id", 2),
+    ("Q-B5 generation counter equation",
+     "h.generation <> 1 + h.reserve_writes", 1),
+    ("Q-B5 entry counter equation",
+     "entry_total <> h.entries_created", 1),
+    ("Q-B5 marker counter equation",
+     "marker_total <> h.space_release_writes", 1),
+    ("Q-B1 no operation after delete in previous bundle",
+     "OLD.last_operation_kind = 'delete'", 1),
+    ("Q-B2/Q-B3 delete returns the old row",
+     "result_row := OLD", 2),
+    ("Q-B4 byte axes integer-valued numeric", "trunc(", 11),
+    ("Q-B4 byte axes reject NaN and infinity",
+     "< 'Infinity'::numeric", 11),
+    ("Q-B1 purge/delete occurrence equals write instant",
+     "NEW.last_operation_kind IN ('purge', 'delete')", 2),
+]
+BOUND_MARKERS_0006 = [
+    ("tracked-entry policy ceiling 200000",
+     r"max_tracked_entries BETWEEN 1 AND 200000", 1),
+    ("retention policy ceiling 315360000",
+     r"terminal_retention_seconds BETWEEN 1 AND 315360000", 1),
+    ("u64 byte ceiling", r"18446744073709551615", 15),
+    ("migration exemption window 604800",
+     r">= 604800", 1),
+    ("migration start window and purge floor 2592000",
+     r"2592000", 6),
+    ("migration start rate ceiling 3", r">= 3\b", 1),
+    ("validator start-rate group of 4", r">= 4\b", 1),
+    ("clock future bound 60s",
+     r"clock_timestamp\(\) \+ interval '60 seconds'", 3),
+    ("clock backdating bound 300s",
+     r"clock_timestamp\(\) - interval '300 seconds'", 3),
+    ("generation ceiling 1000000000",
+     r"generation BETWEEN 1 AND 1000000000", 1),
+    ("evidence window ceiling 900",
+     r"\bmax_evidence_window_secs BETWEEN 1 AND 900", 1),
+    ("head evidence window ceiling 900",
+     r"last_operation_max_evidence_window_secs\s+BETWEEN 1 AND 900",
+     1),
+]
+
+
+def validate_0006(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0006."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0006 no ALTER in slice 0006 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0006 ")
+    check("after slice 0001" in lower,
+          "0006 header states the slice 0001 dependency")
+    for marker in ("Q-B1", "Q-B2", "Q-B3", "Q-B4", "Q-B5",
+                   "Q-B6"):
+        check(sql.count(marker) == 1,
+              f"0006 guard marker {marker} exactly once "
+              f"(found {sql.count(marker)})")
+
+    check(kinds == EXPECTED_KINDS_0006,
+          f"0006 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0006, "0006 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0006, EXPECTED_COLUMNS_0006,
+        EXPECTED_CONSTRAINTS_0006, "0006 ",
+        f"0006 table set exact (found {sorted(tables)})")
+    check("updated_at" not in scan,
+          "0006 has no updated_at column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0006,
+          f"0006 index set exact (found {sorted(indexes)})")
+    for label, pattern in [
+        ("0006 upload partial unique index predicate",
+         r"CREATE UNIQUE INDEX uq_account_quota_ledger_entries_upload "
+         r"ON app\.account_quota_ledger_entries "
+         r"\(account_id, upload_id\) "
+         r"WHERE upload_id IS NOT NULL;"),
+        ("0006 reserve operation partial unique index predicate",
+         r"CREATE UNIQUE INDEX "
+         r"uq_account_quota_ledger_entries_reserve_op "
+         r"ON app\.account_quota_ledger_entries "
+         r"\(account_id, reserve_operation_id\) "
+         r"WHERE reserve_operation_id IS NOT NULL;"),
+        ("0006 held per space partial unique index predicate",
+         r"CREATE UNIQUE INDEX "
+         r"uq_account_quota_ledger_entries_held_space "
+         r"ON app\.account_quota_ledger_entries "
+         r"\(account_id, space_id\) "
+         r"WHERE entry_kind = 'migration_copy' "
+         r"AND state = 'held';"),
+        ("0006 transfer marker partial unique index predicate",
+         r"CREATE UNIQUE INDEX uq_account_quota_ledger_markers_transfer "
+         r"ON app\.account_quota_ledger_markers "
+         r"\(account_id, transfer_id\) "
+         r"WHERE transfer_id IS NOT NULL;"),
+    ]:
+        check(re.search(pattern, flat) is not None, label)
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0006,
+        "0006 ", "0006 no SET other than search_path pins")
+    check(flat.count("RAISE EXCEPTION") == 0
+          and flat.count("PERFORM app.guard_fail()") == 25,
+          "0006 guard errors reuse the one generic guard_fail")
+    check("DETAIL" not in code, "0006 no DETAIL in guard errors")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0006, "0006 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 3,
+          "0006 deferred: 3 bundle-validator constraint triggers")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0006,
+        EXPECTED_RETURN_COUNTS_0006, len(EXPECTED_TRIGGERS_0006),
+        "0006 ", "0006 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0006, BOUND_MARKERS_0006,
+                   "0006 ")
+
+    _check_references_and_instants(check, scan, "0006 ",
+                                   expected_references=15)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0006, "0006 ")
+
+    named = [name for names in EXPECTED_CONSTRAINTS_0006.values()
+             for name in names]
+    named += sorted(EXPECTED_INDEXES_0006)
+    named += list(EXPECTED_TRIGGERS_0006)
+    _check_naming(
+        check, named, EXPECTED_TABLES_0006, EXPECTED_FUNCTIONS_0006,
+        "0006 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0006 identifiers fit the 63-byte PostgreSQL limit", "0006 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0006, "0006 ",
+                   "0006 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0006(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0006."""
+    once = _fixture_once(sql, "0006 ")
+
+    fixtures = [
+        ("0006 tracked-entry ceiling 200000 widened rejected",
+         once("max_tracked_entries BETWEEN 1 AND 200000",
+              "max_tracked_entries BETWEEN 1 AND 2000000"), True),
+        ("0006 retention ceiling 315360000 widened rejected",
+         once("terminal_retention_seconds BETWEEN 1 AND 315360000",
+              "terminal_retention_seconds BETWEEN 1 AND 3153600000"),
+         True),
+        ("0006 genesis generation 2 allowed rejected",
+         once("NEW.generation <> 1", "NEW.generation <> 2"), True),
+        ("0006 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0006 reserve admission without its bytes rejected",
+         once("used_total + reserved_total + held_expired_total\n"
+              "                    + NEW.last_operation_bytes",
+              "used_total + reserved_total + held_expired_total"),
+         True),
+        ("0006 provider admission without its bytes rejected",
+         once("provider_reserved_total\n"
+              "                        + NEW.last_operation_bytes",
+              "provider_reserved_total"), True),
+        ("0006 hold admission adding its bytes rejected",
+         once("used_total + reserved_total + held_expired_total\n"
+              "                    > NEW.last_operation_limit_bytes",
+              "used_total + reserved_total + held_expired_total\n"
+              "                    + NEW.last_operation_bytes\n"
+              "                    > NEW.last_operation_limit_bytes"),
+         True),
+        ("0006 migration start rate 3 widened rejected",
+         once("                    >= 3", "                    >= 4"),
+         True),
+        ("0006 exemption window 604800 widened rejected",
+         once(">= 604800", ">= 6048000"), True),
+        ("0006 purge migration floor weakened rejected",
+         once(">= 2592000", ">= 259200"), True),
+        ("0006 held per space predicate dropped rejected",
+         once("WHERE entry_kind = 'migration_copy' "
+              "AND state = 'held';",
+              "WHERE entry_kind = 'migration_copy';"), True),
+        ("0006 upload unique predicate dropped rejected",
+         once("    WHERE upload_id IS NOT NULL;",
+              "    WHERE upload_id IS NULL;"), True),
+        ("0006 reserve operation unique predicate dropped rejected",
+         once("    WHERE reserve_operation_id IS NOT NULL;",
+              "    WHERE reserve_operation_id IS NULL;"), True),
+        ("0006 marker primary key kind dropped rejected",
+         once("PRIMARY KEY (account_id, space_id, marker_kind)",
+              "PRIMARY KEY (account_id, space_id)"), True),
+        ("0006 entry byte ceiling widened rejected",
+         once("bytes BETWEEN 0 AND 18446744073709551615",
+              "bytes BETWEEN 0 AND 184467440737095516150"), True),
+        ("0006 upload-closed converted axis allowed rejected",
+         once("AND release_cause = 'upload_closed'\n"
+              "                    AND converted_at IS NULL",
+              "AND release_cause = 'upload_closed'\n"
+              "                    AND converted_at IS NOT NULL"),
+         True),
+        ("0006 transfer ascending record order dropped rejected",
+         once("NEW.account_id < other_account",
+              "NEW.account_id > other_account"), True),
+        ("0006 transfer of reserved entry allowed rejected",
+         once("OR OLD.state <> 'used'", "OR OLD.state <> 'reserved'"),
+         True),
+        ("0006 transfer after source space release allowed rejected",
+         once("FROM app.account_quota_ledger_markers\n"
+              "                    WHERE account_id\n"
+              "                            = "
+              "NEW.last_operation_from_owner_account_id\n"
+              "                        AND space_id = "
+              "NEW.last_operation_space_id\n"
+              "                        AND marker_kind IN (",
+              "FROM app.account_quota_ledger_markers\n"
+              "                    WHERE account_id\n"
+              "                            = "
+              "NEW.last_operation_from_owner_account_id\n"
+              "                        AND space_id = "
+              "NEW.last_operation_space_id\n"
+              "                        AND marker_kind NOT IN ("),
+         True),
+        ("0006 transfer cross-axis key collision dropped rejected",
+         once("OR held.upload_id IN (",
+              "OR held.upload_id = moving.upload_id "
+              "AND held.upload_id IN ("),
+         True),
+        ("0006 marker update allowed rejected",
+         once("        PERFORM app.guard_fail();\n"
+              "    ELSE\n"
+              "    IF NEW.marker_kind",
+              "        result_row := NEW;\n"
+              "    ELSE\n"
+              "    IF NEW.marker_kind"), True),
+        ("0006 entry delete inside retention rejected",
+         once("                < head_retention",
+              "                < 0"), True),
+        ("0006 deferred validator made immediate rejected",
+         once("DEFERRABLE INITIALLY DEFERRED", ""), True),
+        ("0006 backdating window widened rejected",
+         once("interval '300 seconds'", "interval '3000 seconds'"),
+         True),
+        ("0006 policy mutation allowed rejected",
+         once("OR NEW.max_tracked_entries "
+              "<> OLD.max_tracked_entries",
+              "OR NEW.max_tracked_entries < 0"), True),
+        ("0006 delete from open allowed rejected",
+         once("(OLD.phase = 'closed' AND NEW.phase = 'deleted'",
+              "(OLD.phase = 'open' AND NEW.phase = 'deleted'"),
+         True),
+        ("0006 previous bundle delete check dropped rejected",
+         once("OR OLD.last_operation_kind = 'delete'",
+              "OR OLD.last_operation_kind = 'purge'"), True),
+        ("0006 space fence share lock dropped rejected",
+         once("                FOR SHARE;", "                ;"),
+         True),
+        ("0006 counter delta reserve dropped rejected",
+         once("OR NEW.reserve_writes <> OLD.reserve_writes",
+              "OR NEW.reserve_writes < OLD.reserve_writes"), True),
+        ("0006 fractional entry bytes allowed rejected",
+         once("ck_account_quota_ledger_entries_bytes_integer "
+              "CHECK (\n        bytes = trunc(bytes)",
+              "ck_account_quota_ledger_entries_bytes_integer "
+              "CHECK (\n        bytes >= trunc(bytes)"), True),
+        ("0006 occurred backdating bound widened rejected",
+         once("NEW.last_operation_occurred_at\n"
+              "                < clock_timestamp() "
+              "- interval '300 seconds'",
+              "NEW.last_operation_occurred_at\n"
+              "                < clock_timestamp() "
+              "- interval '3000 seconds'"), True),
+        ("0006 purge/delete occurrence equality dropped rejected",
+         once("AND NEW.last_operation_occurred_at\n"
+              "                    IS DISTINCT FROM "
+              "NEW.last_operation_at",
+              "AND NEW.last_operation_occurred_at\n"
+              "                    IS DISTINCT FROM "
+              "OLD.last_operation_at"), True),
+        ("0006 aggregate byte infinity allowed rejected",
+         once("ck_account_quota_ledger_markers_bytes_integer "
+              "CHECK (\n        bytes = trunc(bytes)\n"
+              "        AND bytes < 'Infinity'::numeric",
+              "ck_account_quota_ledger_markers_bytes_integer "
+              "CHECK (\n        bytes = trunc(bytes)\n"
+              "        AND bytes < 'NaN'::numeric"), True),
+        ("0006 email column rejected",
+         once("    account_id uuid NOT NULL,",
+              "    account_id uuid NOT NULL,\n    email text,"),
+         True),
+        ("0006 token column rejected",
+         once("    account_id uuid NOT NULL,",
+              "    account_id uuid NOT NULL,\n    token text,"),
+         True),
+        ("0006 plan column rejected",
+         once("    account_id uuid NOT NULL,",
+              "    account_id uuid NOT NULL,\n    plan text,"),
+         True),
+        ("0006 price column rejected",
+         once("    account_id uuid NOT NULL,",
+              "    account_id uuid NOT NULL,\n    price numeric,"),
+         True),
+        ("0006 ALTER added rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_quota_ledgers "
+              "ADD COLUMN extra bigint;\n\nCOMMIT;"), True),
+        ("0006 quoted mixed-case identifier rejected",
+         once("    account_id uuid NOT NULL,",
+              '    "Account_Id" uuid NOT NULL,'), True),
+        ("0006 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email plan price pii\n"
+              "\nCOMMIT;"), False),
+        ("0006 reformat-only accepted",
+         once("CREATE TABLE app.account_quota_ledgers (\n"
+              "    account_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"account_quota_ledgers" (\n'
+              '        "account_id"   uuid   NOT NULL,'), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0006 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -4124,6 +4847,8 @@ def main() -> int:
          mutation_fixtures_0004),
         ("0005_space_audit_log", MIGRATION_0005, validate_0005,
          mutation_fixtures_0005),
+        ("0006_account_quota_ledger", MIGRATION_0006, validate_0006,
+         mutation_fixtures_0006),
     ]
     total_checks = 0
     total_fixtures = 0
