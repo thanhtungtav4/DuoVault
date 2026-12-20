@@ -1,7 +1,7 @@
 # backend/db — PostgreSQL schema (nháp)
 
 Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
-này chứa tám slice đầu của schema PostgreSQL 17 cho DuetVault.
+này chứa chín slice đầu của schema PostgreSQL 17 cho DuetVault.
 Chưa có DB thật nào chạy các file này, và chúng không phải bằng
 chứng cho bất kỳ gate nào (không tick G0/G1).
 
@@ -133,12 +133,38 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   secret/plaintext/token/email/name/filename/push/public/
   attestation/assertion/digest/password/PII/path/grant/wipe
   (`policy` được phép trong trục kết cục).
+- `migrations/0009_space_item_upload.sql` — slice upload tệp
+  vào space, áp dụng chỉ sau 0001 và 0006, không ALTER nào:
+  một bảng `space_item_uploads` (một hàng mỗi upload, trải
+  phẳng `SpaceItemUploadRecord`: genesis `reserved`
+  `generation = 0` — phá lệ generation từ 1 tường minh, không
+  dịch +1 — snapshot chủ/epoch/`policy_version` khớp hàng
+  `spaces` sống dưới `FOR SHARE`, bundle ba trục `numeric`
+  ít nhất original/optimized + `quota_bytes` bằng đúng tổng
+  trong miền `u64`, cửa sổ đặt chỗ 1..86400 không cột TTL,
+  trần cửa sổ bằng chứng 900, trạng thái đóng
+  reserved/committed/cleanup_pending/closed với `generation`
+  chính xác 0/1/1/2, ma trận trạng thái/cause/thao tác cuối
+  hai chiều, unique `(space_id, reserve_operation_id)` +
+  partial unique `(space_id, item_id)` khi committed + index
+  partial deadline khi reserved, không `updated_at`/tham số
+  commit/verification/integrity/evidence); item/thiết bị/đích
+  là UUID mờ không FK, hàng rào sống chỉ đòi lại tại commit,
+  validator deferred đối chiếu mục sổ thao tác từng snapshot
+  + binding mục quota 0006 exact từng trục + hàng rào sống
+  đòi lại cho snapshot committed tại commit + tương ứng
+  trạng thái quota chỉ ở hàng cuối. Không cột
+  secret/plaintext/token/email/name/filename/push/public/
+  attestation/assertion/digest/password/PII/path/grant/wipe
+  (`provider`/`destination` được phép trong trục bản ghi,
+  `evidence` chỉ bên trong `max_evidence_window_secs`).
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory/hash đóng
-  băng; slice 0004, 0005, 0006, 0007 và 0008 có inventory/hash/
-  marker/fixture riêng (0006 mở rộng `COLUMN_SEGMENT` nhận kiểu
-  `numeric`, inventory/hash 0001–0006 không đổi).
+  băng; slice 0004, 0005, 0006, 0007, 0008 và 0009 có
+  inventory/hash/marker/fixture riêng (0006 mở rộng
+  `COLUMN_SEGMENT` nhận kiểu `numeric`, inventory/hash
+  0001–0008 không đổi khi thêm 0009).
 - Thiết kế và giao thức CAS/giao dịch/thứ tự khóa:
   `docs/design-notes/postgres-schema-foundation.md` (slice 0001)
   `docs/design-notes/postgres-schema-device-registry.md`
@@ -181,7 +207,17 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   audit/outbox/sổ thao tác ghi sau lớp 5, CAS hai chuyển đổi
   cấu hình/chuyển chủ thuần + cổng thời hạn fail-closed,
   nghĩa vụ tầng gọi bundle `policy_version` +1/hiệu ứng đúng
-  một lần/bằng chứng/khử trùng vĩnh viễn A-B-A/rate-limit).
+  một lần/bằng chứng/khử trùng vĩnh viễn A-B-A/rate-limit)
+  và `docs/design-notes/postgres-schema-space-item-upload.md`
+  (slice 0009, guard UP-B1..UP-B6, đầu sổ lớp 1/2/4/4b/4c/4d
+  khóa trước lớp 5, trong lớp 5 hàng space → membership →
+  cấu hình → lời mời → upload thứ năm, mục audit/outbox/sổ
+  thao tác ghi sau lớp 5, CAS ba chuyển đóng + hàng rào sống
+  chỉ tại commit, validator deferred binding quota exact +
+  hàng rào sống snapshot committed tại commit + tương ứng
+  trạng thái quota hàng cuối, nghĩa vụ tầng gọi
+  thẩm quyền/bằng chứng/hiệu ứng đúng một lần/khử trùng vĩnh
+  viễn A-B-A/rate-limit).
 
 ## Chạy kiểm tra tĩnh
 
@@ -189,7 +225,7 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra của cả tám file đạt. Checker khẳng
+Mã thoát 0 khi mọi kiểm tra của cả chín file đạt. Checker khẳng
 định, trong số khác: header nháp/chưa áp dụng/chưa
 parser-verified; mọi statement/segment phân loại được bất kể
 indent/xuống dòng/quoted identifier và inventory chính xác
@@ -200,7 +236,8 @@ alter và toàn file (reformat qua, sửa ngữ nghĩa fail); marker
 guard S-B1..S-B6 của 0001, D-B1..D-B6 của 0002,
 DD-B1..DD-B6 của 0003, AA-B1..AA-B6 của 0004 và
 SA-B1..SA-B6 của 0005, Q-B1..Q-B6 của 0006 và
-M-B1..M-B6 của 0007 và SC-B1..SC-B6 của 0008 cùng mọi trần
+M-B1..M-B6 của 0007, SC-B1..SC-B6 của 0008 và
+UP-B1..UP-B6 của 0009 cùng mọi trần
 số với số lần xuất hiện chính xác (genesis, `generation` +1 và
 trần 1000000000, ma trận chuyển đóng, mốc sự kiện trong cửa sổ
 đồng hồ DB [−300 giây, +60 giây] chống backdate, cấm DELETE;
@@ -352,10 +389,36 @@ outcome/resulting generation/recorded instant, không so actor
 với chủ hiện tại), FK composite
 chủ deferrable, cửa sổ đồng hồ đúng 2 điểm genesis/đổi cấu
 hình, giây nguyên mọi mốc, không `updated_at`/`delete_mode`/
-`changed_fields`/evidence/index phụ);
+`changed_fields`/evidence/index phụ); riêng 0009: genesis
+reserved `generation = 0` snapshot chủ/epoch/`policy_version`
+khớp hàng `spaces` sống dưới `FOR SHARE` trong cửa sổ đồng
+hồ, CAS +1 đúng một trong ba chuyển đóng (reserved→committed,
+reserved→cleanup_pending bốn cause, cleanup_pending→closed
+giữ cause/mốc dọn/thao tác cuối exact) với mọi trục
+định danh/bundle/quota/hàng rào snapshot bất biến, hàng rào
+sống chỉ đòi lại tại commit (hủy/abort/hết hạn/đóng không
+đòi), ma trận CHECK bundle ít nhất original/optimized + tổng
+bằng `quota_bytes` miền `u64` nguyên (`trunc` + chặn
+`Infinity`)/cửa sổ đặt chỗ 1..86400/trần bằng chứng 900/
+`generation` chính xác 0/1/1/2/trạng thái-cause-thao tác
+cuối hai chiều `num_nonnulls` + `last_operation_id` khác
+`reserve_operation_id`, unique đặt chỗ theo space + partial
+unique committed + partial index reserved deadline,
+validator deferred mục sổ thao tác của reserve và thao tác
+cuối từng snapshot (không so fingerprint) + binding mục
+quota 0006 exact từng trục + hàng rào sống đòi lại cho
+snapshot committed tại commit (chặn commit rồi chuyển
+chủ/tiến policy cùng giao dịch) + tương ứng trạng thái
+quota chỉ xét hàng cuối khi `generation` đọc lại bằng
+snapshot
+(reserved/cleanup_pending→quota reserved, committed→used
+hoặc released đã converted, closed→released/upload_closed,
+không so `converted_at`/`released_at`), không FK deferred,
+cửa sổ đồng hồ đúng 2 điểm genesis/UPDATE, giây nguyên mọi
+mốc, không `updated_at`/`reservation_ttl`/tham số commit;
 whitelist đúng hai ALTER FK composite của 0002 và không ALTER
-nào trong 0001/0003/0004/0005/0006/0007/0008 (ALTER khác bị
-từ chối ở cả tám file); cấm EXECUTE động/early RETURN/`OR TRUE` và vắng
+nào trong 0001/0003/0004/0005/0006/0007/0008/0009 (ALTER
+khác bị từ chối ở cả chín file); cấm EXECUTE động/early RETURN/`OR TRUE` và vắng
 DISABLE/RULE/GRANT/DROP/TRUNCATE/CASCADE/`ON CONFLICT`/
 `gen_random_uuid`/cột password/token (0002 cấm thêm
 email/name/digest/wipe/attestation/assertion/vai/model/nền
@@ -368,7 +431,11 @@ price/path; 0007 cấm thêm
 name/push/public/attestation/assertion/digest/pii/policy/
 path/wipe, literal phương thức xác thực lại chỉ trong CHECK;
 0008 cấm thêm name/push/public/attestation/assertion/digest/
-pii/path/wipe, `policy` được phép trong trục kết cục)
+pii/path/wipe, `policy` được phép trong trục kết cục; 0009
+cấm thêm name/push/public/attestation/assertion/digest/pii/
+path/wipe/evidence/verification/integrity dạng từ độc lập
+cùng dạng `public_*`/`*_token`, `provider`/`destination`
+được phép trong trục bản ghi)
 trong code. Mutation fixtures tự kiểm checker từ
 chối biến thể yếu đi (trần ×10, đổi loại PK/UNIQUE/FK giữ tên,
 FK đổi đích, GRANT động, bảng/cột quoted-indent lạ, nới
@@ -457,7 +524,27 @@ bỏ kiểm mục sổ validator, mục sổ trung gian nấp sau hàng cuối,
 bỏ khóa `FOR SHARE` đọc policy version sống, no_change lệch
 bản sống, applied nhảy qua một lần tăng/stale dưới bản sống,
 FK chủ thành tức thời, validator
-immediate, cột email/token/name, ALTER, quoted lẫn hoa/thường)
+immediate, cột email/token/name, ALTER, quoted lẫn hoa/thường;
+riêng 0009: genesis `generation` 1/có thao tác cuối/lệch hàng
+rào sống/lệch chủ, CAS +2, reserved nhảy thẳng closed,
+commit tại/sau deadline, commit lệch hàng rào sống, đòi hàng
+rào sống ở hủy/abort/đóng, hết hạn trước deadline, đóng
+trước mốc dọn/đổi cause/đổi thao tác cuối, sửa trục
+bundle/quota/epoch/đích sau genesis, tổng bundle lệch quota,
+bundle chỉ preview, trục bundle 0/phân số/vô cực, trần bằng
+chứng 901, cửa sổ đặt chỗ 86401, trần generation/epoch/
+policy nới, `last_operation_id` trùng reserve, abort mang
+actor, abort cause lệch cause, expired mang thao tác cuối,
+actor commit lệch, bỏ predicate partial unique committed/
+partial index reserved, bỏ kiểm mục quota/mục sổ validator,
+validator xét snapshot trung gian, đảo kiểm hàng rào sống
+validator tại commit, committed quota released
+chưa converted, closed quota released sai cause, validator
+immediate, DELETE, backdate nới, cột email/token/filename/
+`public_key`/`access_token`, ALTER thêm FK quota→upload,
+quoted lẫn hoa/thường, khoảng trắng non-breaking/
+vertical-tab/em-space kể cả cạnh dấu câu/`::`/cuối file,
+ký tự Kelvin giống `k`)
 và chấp nhận từ cấm
 chỉ trong comment cùng reformat thuần túy.
 
@@ -531,13 +618,25 @@ chỉ trong comment cùng reformat thuần túy.
   chủ/born-expired trong cửa sổ 300 giây không bị DB phân biệt,
   trần duration 315360000 nháp chưa ratify, backfill space có
   trước 0008 chưa thiết kế — xem residual design note 0008.
+- Upload tệp 0009: thẩm quyền reserve/commit + bằng chứng
+  kiểm chứng/dọn + ảnh chụp quota/admission/provider không
+  kiểm ở DB, hiệu ứng quota/provider/audit/outbox/
+  `manifest_version` đúng một lần + khử trùng A-B-A thuộc
+  tầng gọi, fingerprint mục sổ không so ở validator, cấm
+  `SET CONSTRAINTS ... IMMEDIATE` rồi sửa quota/sổ/`spaces`
+  cùng giao dịch (tương ứng validator chỉ xét khi trigger
+  chạy), backfill
+  upload có trước 0009 + purge hàng closed/retention mục
+  quota-mục sổ + đẳng thức `converted_at`/`released_at` chưa
+  chốt, chi phí validator và tranh chấp khóa lớp 5 chưa đo —
+  xem residual design note 0009.
 - Ánh xạ các aggregate còn lại (danh tính, vòng đời space,
-  mục/upload, thông báo, cloud/backup/transfer, vé truy
+  tệp/xóa tệp, thông báo, cloud/backup/transfer, vé truy
   cập) — xem bảng ánh xạ trong các design note.
 - Thuật toán digest và vật liệu mật mã — chờ G2. Digest trong
   schema là `bytea` mờ, tên cột không gợi thuật toán; slice
-  0002, 0003, 0004, 0005, 0006, 0007 và 0008 không có cột
-  digest nào.
+  0002, 0003, 0004, 0005, 0006, 0007, 0008 và 0009 không có
+  cột digest nào.
 
 Không áp dụng các file migration này vào bất kỳ môi trường nào
 có dữ liệu thật. Khi G1 có DB thật, việc áp dụng đầu tiên phải

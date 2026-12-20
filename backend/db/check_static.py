@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
-0004, 0005, 0006, 0007 and 0008.
+0004, 0005, 0006, 0007, 0008 and 0009.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -23,8 +23,10 @@ hashes, markers and fixtures and alters nothing; slice 0007
 (space membership) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing; slice 0008
 (space configuration) likewise carries its own inventories,
+hashes, markers and fixtures and alters nothing; slice 0009
+(space item upload) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing -- every other
-ALTER is rejected in all eight files.
+ALTER is rejected in all nine files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -82,6 +84,7 @@ MIGRATION_0005 = MIGRATIONS_DIR / "0005_space_audit_log.sql"
 MIGRATION_0006 = MIGRATIONS_DIR / "0006_account_quota_ledger.sql"
 MIGRATION_0007 = MIGRATIONS_DIR / "0007_space_membership.sql"
 MIGRATION_0008 = MIGRATIONS_DIR / "0008_space_configuration.sql"
+MIGRATION_0009 = MIGRATIONS_DIR / "0009_space_item_upload.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -1043,14 +1046,25 @@ def strip_sql(sql: str, strip_strings: bool) -> str:
     return "".join(out)
 
 
+_ASCII_LOWER = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+# PostgreSQL whitespace only: a non-breaking space or vertical
+# tab is an identifier character there, never a separator, and
+# Unicode lowercasing (Kelvin sign to k) would equate distinct
+# identifiers, so neither may fold in normalization.
+_PG_WHITESPACE = re.compile(r"[ \t\n\r\f]+")
+
+
 def norm(text: str) -> str:
-    return re.sub(r"\s+", " ", text)
+    return _PG_WHITESPACE.sub(" ", text)
 
 
 def normalize(text: str) -> str:
     """Canonical form for hashing: string literals verbatim;
-    outside them, lowercase unquoted text, unquote only simple
-    lowercase quoted identifiers, collapse whitespace and tighten
+    outside them, ASCII-lowercase unquoted text, unquote only
+    simple lowercase quoted identifiers, collapse PostgreSQL
+    whitespace (never Unicode whitespace or case folding, which
+    PostgreSQL treats as identifier characters) and tighten
     punctuation. A quoted identifier that is not simple lowercase
     (``"Status"``, ``"ACCOUNT_DEVICES"``) is a different identifier
     in PostgreSQL, so it is preserved verbatim and hashes
@@ -1070,12 +1084,21 @@ def normalize(text: str) -> str:
                 out.append(inner if re.fullmatch(
                     r"[a-z][a-z0-9_]*", inner) else segment)
                 continue
-            segment = segment.lower()
-            segment = re.sub(r"\s+", " ", segment)
-            segment = re.sub(r"\s*([(),;.])\s*", r"\1", segment)
-            segment = re.sub(r"\s*::\s*", "::", segment)
+            segment = segment.translate(_ASCII_LOWER)
+            segment = _PG_WHITESPACE.sub(" ", segment)
+            # Punctuation tightening and the final strip must
+            # fold PostgreSQL whitespace only: Python \s and
+            # str.strip() also fold Unicode whitespace (NBSP,
+            # vertical tab, em space, ...), which would equate
+            # e.g. "guard_fail()\u00a0;" with the frozen text
+            # even though PostgreSQL does not treat that
+            # character as a separator.
+            segment = re.sub(r"[ \t\n\r\f]*([(),;.])[ \t\n\r\f]*",
+                             r"\1", segment)
+            segment = re.sub(r"[ \t\n\r\f]*::[ \t\n\r\f]*",
+                             "::", segment)
             out.append(segment)
-    return "".join(out).strip()
+    return "".join(out).strip(" \t\n\r\f")
 
 
 def digest(text: str) -> str:
@@ -5778,6 +5801,621 @@ def mutation_fixtures_0008(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+
+EXPECTED_COLUMNS_0009 = {'space_item_uploads': [('upload_id', 'uuid', True),
+                        ('space_id', 'uuid', True),
+                        ('item_id', 'uuid', True),
+                        ('reserve_operation_id', 'uuid', True),
+                        ('actor_account_id', 'uuid', True),
+                        ('device_id', 'uuid', True),
+                        ('owner_at_reserve_account_id', 'uuid', True),
+                        ('destination_connection_id', 'uuid', True),
+                        ('epoch', 'bigint', True),
+                        ('policy_version', 'bigint', True),
+                        ('bundle_original_bytes', 'numeric', False),
+                        ('bundle_optimized_bytes', 'numeric', False),
+                        ('bundle_preview_bytes', 'numeric', False),
+                        ('quota_bytes', 'numeric', True),
+                        ('provider_reserved', 'boolean', True),
+                        ('reserved_at', 'timestamptz', True),
+                        ('deadline_at', 'timestamptz', True),
+                        ('max_evidence_window_secs', 'bigint', True),
+                        ('state', 'text', True),
+                        ('generation', 'bigint', True),
+                        ('committed_at', 'timestamptz', False),
+                        ('cleanup_cause', 'text', False),
+                        ('cleanup_since_at', 'timestamptz', False),
+                        ('closed_at', 'timestamptz', False),
+                        ('last_event_at', 'timestamptz', True),
+                        ('last_operation_id', 'uuid', False),
+                        ('last_operation_kind', 'text', False),
+                        ('last_operation_actor_account_id',
+                         'uuid',
+                         False),
+                        ('last_operation_abort_cause', 'text', False)]}
+EXPECTED_CONSTRAINTS_0009 = {'space_item_uploads': ['pk_space_item_uploads',
+                        'uq_space_item_uploads_space_reserve_operation',
+                        'fk_space_item_uploads_space',
+                        'fk_space_item_uploads_actor',
+                        'fk_space_item_uploads_owner_at_reserve',
+                        'fk_space_item_uploads_last_operation_actor',
+                        'ck_space_item_uploads_ids_not_nil',
+                        'ck_space_item_uploads_epoch',
+                        'ck_space_item_uploads_policy_version',
+                        'ck_space_item_uploads_generation',
+                        'ck_space_item_uploads_bundle',
+                        'ck_space_item_uploads_bundle_integer',
+                        'ck_space_item_uploads_whole_seconds',
+                        'ck_space_item_uploads_reservation_window',
+                        'ck_space_item_uploads_max_evidence_window',
+                        'ck_space_item_uploads_state',
+                        'ck_space_item_uploads_cleanup_cause',
+                        'ck_space_item_uploads_last_operation_kind',
+                        'ck_space_item_uploads_last_operation_abort_cause',
+                        'ck_space_item_uploads_generation_state',
+                        'ck_space_item_uploads_state_matrix',
+                        'ck_space_item_uploads_cleanup_window',
+                        'ck_space_item_uploads_last_operation_matrix']}
+EXPECTED_TABLES_0009 = set(EXPECTED_COLUMNS_0009)
+EXPECTED_INDEXES_0009 = {'ix_space_item_uploads_reserved_deadline',
+                         'uq_space_item_uploads_committed_item'}
+EXPECTED_FUNCTIONS_0009 = ['guard_space_item_uploads',
+                           'validate_space_item_upload']
+EXPECTED_TRIGGERS_0009 = {'trg_space_item_uploads_guard': (False,
+                                    'BEFORE INSERT OR UPDATE OR '
+                                    'DELETE',
+                                    'space_item_uploads',
+                                    False,
+                                    'guard_space_item_uploads'),
+ 'trg_space_item_uploads_valid': (True,
+                                    'AFTER INSERT OR UPDATE',
+                                    'space_item_uploads',
+                                    True,
+                                    'validate_space_item_upload')}
+EXPECTED_HASHES_0009 = {'constraint:space_item_uploads.ck_space_item_uploads_bundle': '992ea0a1f80d83f9',
+ 'constraint:space_item_uploads.ck_space_item_uploads_bundle_integer': 'b2120592f9022742',
+ 'constraint:space_item_uploads.ck_space_item_uploads_cleanup_cause': '2d56c842cd8e3898',
+ 'constraint:space_item_uploads.ck_space_item_uploads_cleanup_window': '5e7995796cafcaca',
+ 'constraint:space_item_uploads.ck_space_item_uploads_epoch': 'fdbe487665a27544',
+ 'constraint:space_item_uploads.ck_space_item_uploads_generation': '6220cfc006a27c41',
+ 'constraint:space_item_uploads.ck_space_item_uploads_generation_state': '50b9950ce91cab09',
+ 'constraint:space_item_uploads.ck_space_item_uploads_ids_not_nil': 'd8e35949caf428a0',
+ 'constraint:space_item_uploads.ck_space_item_uploads_last_operation_abort_cause': 'd116c76c1a897890',
+ 'constraint:space_item_uploads.ck_space_item_uploads_last_operation_kind': 'e7dc48630284e074',
+ 'constraint:space_item_uploads.ck_space_item_uploads_last_operation_matrix': '86f3e7c7c2e1c22a',
+ 'constraint:space_item_uploads.ck_space_item_uploads_max_evidence_window': '01b95e474f61171d',
+ 'constraint:space_item_uploads.ck_space_item_uploads_policy_version': '2007fabab6edb524',
+ 'constraint:space_item_uploads.ck_space_item_uploads_reservation_window': '800143967115a1a3',
+ 'constraint:space_item_uploads.ck_space_item_uploads_state': '34b51a71b2984d23',
+ 'constraint:space_item_uploads.ck_space_item_uploads_state_matrix': '5e6e810440b1a257',
+ 'constraint:space_item_uploads.ck_space_item_uploads_whole_seconds': '45e6ba1492cc2de9',
+ 'constraint:space_item_uploads.fk_space_item_uploads_actor': 'be11c529aa5e15c9',
+ 'constraint:space_item_uploads.fk_space_item_uploads_last_operation_actor': '4464b07b7352e861',
+ 'constraint:space_item_uploads.fk_space_item_uploads_owner_at_reserve': '8ad2371662c305ae',
+ 'constraint:space_item_uploads.fk_space_item_uploads_space': '58fc2ade897a4ff5',
+ 'constraint:space_item_uploads.pk_space_item_uploads': '5ed117e6ebe97ce6',
+ 'constraint:space_item_uploads.uq_space_item_uploads_space_reserve_operation': '48a58ab811445dd1',
+ 'function-body:guard_space_item_uploads': '81be149cfde22099',
+ 'function-body:validate_space_item_upload': '0e63d0f083ac1167',
+ 'function:guard_space_item_uploads': '6e1a08b389a517bc',
+ 'function:validate_space_item_upload': '354c309f9b4c4bec',
+ 'index:ix_space_item_uploads_reserved_deadline': '6ff9a2c9b76a69af',
+ 'index:uq_space_item_uploads_committed_item': '40b2f64b80de0c17',
+ 'migration:normalized': '362fe49495f3d4a1',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:space_item_uploads': '1e4b60a2a1c42c97',
+ 'trigger:trg_space_item_uploads_guard': '934244b046447545',
+ 'trigger:trg_space_item_uploads_valid': '53451a8a43265e87'}
+EXPECTED_KINDS_0009 = ['begin',
+ 'table',
+ 'index',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0009 = {
+    'guard_space_item_uploads': 1,
+    'validate_space_item_upload': 1,
+}
+
+# Slice 0009 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and evidence axes the upload row
+# must never carry. The base list already covers secret,
+# plaintext, token, email, filename and password; "evidence"
+# is forbidden as a standalone word only, because the
+# max_evidence_window_secs axis of the domain record carries
+# it inside a longer identifier, and "provider" and
+# "destination" stay allowed because the provider_reserved
+# flag and the destination connection axis are part of the
+# record. Prefixed or suffixed variants are asserted absent
+# separately in validate_0009.
+FORBIDDEN_WORDS_0009 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "path", "wipe", "evidence",
+    "verification", "integrity",
+]
+MARKERS_0009 = [
+    ("UP-B1 genesis reserved only", "NEW.state <> 'reserved'", 1),
+    ("UP-B1 genesis generation 0", "NEW.generation <> 0", 1),
+    ("UP-B1 genesis event instant equals reserve instant",
+     "NEW.last_event_at <> NEW.reserved_at", 1),
+    ("UP-B1/UP-B3/UP-B5 snapshot owner matches the live owner",
+     "space_owner <> NEW.owner_at_reserve_account_id", 3),
+    ("UP-B1/UP-B3/UP-B5 snapshot epoch matches the live epoch",
+     "space_epoch <> NEW.epoch", 3),
+    ("UP-B1/UP-B3/UP-B5 snapshot policy version matches live",
+     "space_policy <> NEW.policy_version", 3),
+    ("UP-B1/UP-B3/UP-B5 spaces share lock genesis/commit/valid",
+     "FROM app.spaces WHERE space_id = NEW.space_id FOR SHARE",
+     3),
+    ("UP-B2 CAS exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("UP-B2 event instant never moves backwards",
+     "NEW.last_event_at < OLD.last_event_at", 1),
+    ("UP-B2 bundle axis immutable",
+     "NEW.bundle_original_bytes IS DISTINCT FROM "
+     "OLD.bundle_original_bytes", 1),
+    ("UP-B2 quota total immutable",
+     "NEW.quota_bytes <> OLD.quota_bytes", 1),
+    ("UP-B2 fence epoch immutable", "NEW.epoch <> OLD.epoch", 1),
+    ("UP-B2 destination immutable",
+     "NEW.destination_connection_id "
+     "<> OLD.destination_connection_id", 1),
+    ("UP-B2 reserved to committed transition",
+     "OLD.state = 'reserved' AND NEW.state = 'committed'", 1),
+    ("UP-B2 reserved to cleanup_pending transition",
+     "OLD.state = 'reserved' AND NEW.state = 'cleanup_pending'",
+     1),
+    ("UP-B2 cleanup_pending to closed transition",
+     "OLD.state = 'cleanup_pending' AND NEW.state = 'closed'",
+     1),
+    ("UP-B2 close keeps the cleanup cause exact",
+     "NEW.cleanup_cause = OLD.cleanup_cause", 1),
+    ("UP-B2 close keeps the cleanup instant exact",
+     "NEW.cleanup_since_at = OLD.cleanup_since_at", 1),
+    ("UP-B2 close keeps the last operation exact",
+     "NEW.last_operation_id IS NOT DISTINCT FROM "
+     "OLD.last_operation_id", 1),
+    ("UP-B3/UP-B5 live fence on commit guard and validator",
+     "IF NEW.state = 'committed' THEN", 2),
+    ("UP-B2 DELETE banned", "TG_OP = 'DELETE'", 1),
+    ("UP-B5 ledger entry for the reserve operation",
+     "AND operation_id = NEW.reserve_operation_id", 1),
+    ("UP-B5 ledger entry for the snapshot last operation",
+     "operation_id = NEW.last_operation_id", 1),
+    ("UP-B5 space operation ledger read per snapshot",
+     "FROM app.space_operation_ledger_entries", 2),
+    ("UP-B5 quota binding and correspondence read",
+     "FROM app.account_quota_ledger_entries", 2),
+    ("UP-B5 quota binding is the item entry",
+     "entry_kind = 'item'", 1),
+    ("UP-B5 quota entry of this item", "entry_id = NEW.item_id",
+     2),
+    ("UP-B5 quota binding bytes equal the quota total",
+     "bytes = NEW.quota_bytes", 1),
+    ("UP-B5 quota binding bundle axis exact",
+     "bundle_original_bytes IS NOT DISTINCT FROM "
+     "NEW.bundle_original_bytes", 1),
+    ("UP-B5 quota binding provider flag exact",
+     "provider_reserved = NEW.provider_reserved", 1),
+    ("UP-B5 correspondence judged on the final row only",
+     "c_generation = NEW.generation", 1),
+    ("UP-B5 reserved and cleanup keep the quota reserved",
+     "c_state IN ( 'reserved', 'cleanup_pending' ) "
+     "AND state = 'reserved'", 1),
+    ("UP-B5 committed quota used", "state = 'used'", 1),
+    ("UP-B5 committed quota released only after conversion",
+     "converted_at IS NOT NULL", 1),
+    ("UP-B5 closed quota released by upload close",
+     "release_cause = 'upload_closed'", 1),
+    ("UP-B3 commit before the deadline",
+     "committed_at < deadline_at", 1),
+    ("UP-B3 expiry at or after the deadline",
+     "cleanup_cause = 'expired' "
+     "AND cleanup_since_at >= deadline_at", 1),
+    ("UP-B2 close never before the cleanup instant",
+     "closed_at >= cleanup_since_at", 1),
+    ("UP-B2 last operation never reuses the reserve operation",
+     "last_operation_id <> reserve_operation_id", 1),
+    ("UP-B2 system abort carries no actor",
+     "last_operation_actor_account_id IS NULL", 1),
+    ("UP-B2 abort cause equals the cleanup cause",
+     "last_operation_abort_cause = cleanup_cause", 1),
+    ("UP-B2 commit and cancel actor is the actor",
+     "last_operation_actor_account_id = actor_account_id", 2),
+    ("UP-B2 partial unique committed item",
+     "WHERE state = 'committed'", 1),
+    ("UP-B2 partial index reserved deadline",
+     "WHERE state = 'reserved'", 1),
+    ("UP-B2 unique reserve operation per space",
+     "UNIQUE (space_id, reserve_operation_id)", 1),
+    ("UP-B2 primary key upload", "PRIMARY KEY (upload_id)", 1),
+]
+BOUND_MARKERS_0009 = [
+    ("generation range 0..2", r"generation BETWEEN 0 AND 2", 1),
+    ("epoch ceiling 4294967295",
+     r"epoch BETWEEN 1 AND 4294967295", 1),
+    ("policy_version ceiling 1000000000",
+     r"policy_version BETWEEN 1 AND 1000000000", 1),
+    ("evidence window ceiling 900",
+     r"max_evidence_window_secs BETWEEN 1 AND 900", 1),
+    ("reservation window ceiling 86400",
+     r"BETWEEN 1 AND 86400", 1),
+    ("byte ceiling 2^64-1 on bundle and quota axes",
+     r"18446744073709551615", 4),
+    ("clock future bound 60s",
+     r"clock_timestamp\(\) \+ interval '60 seconds'", 2),
+    ("clock backdating bound 300s",
+     r"clock_timestamp\(\) - interval '300 seconds'", 2),
+]
+
+
+def validate_0009(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0009."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0009 no ALTER in slice 0009 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0009 ")
+    check("after slice 0001" in lower
+          and "slice 0006" in lower,
+          "0009 header states the slice 0001 and 0006 "
+          "dependencies")
+    _check_guard_markers(
+        check, sql, "0009",
+        ("UP-B1", "UP-B2", "UP-B3", "UP-B4", "UP-B5",
+         "UP-B6"))
+
+    check(kinds == EXPECTED_KINDS_0009,
+          f"0009 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0009, "0009 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0009, EXPECTED_COLUMNS_0009,
+        EXPECTED_CONSTRAINTS_0009, "0009 ",
+        f"0009 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "reservation_ttl"):
+        check(absent not in scan,
+              f"0009 has no {absent} column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0009,
+          "0009 partial unique committed item plus partial "
+          "reserved deadline index only "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0009,
+        "0009 ", "0009 no SET other than search_path pins")
+    _check_guard_errors(check, flat, code, "0009", 10)
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0009, "0009 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 1,
+          "0009 deferred: bundle-validator constraint trigger "
+          "only, no deferred foreign key")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0009,
+        EXPECTED_RETURN_COUNTS_0009, len(EXPECTED_TRIGGERS_0009),
+        "0009 ", "0009 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0009, BOUND_MARKERS_0009,
+                   "0009 ")
+
+    _check_references_and_instants(check, scan, "0009 ",
+                                   expected_references=4)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0009, "0009 ")
+    check(re.search(r"\bpublic_\w+", scan) is None,
+          "0009 absent in code: 'public_*' identifier")
+    check(re.search(r"\b\w+_token\b", scan) is None,
+          "0009 absent in code: '*_token' identifier")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0009, EXPECTED_INDEXES_0009,
+        EXPECTED_TRIGGERS_0009, EXPECTED_TABLES_0009,
+        EXPECTED_FUNCTIONS_0009,
+        "0009 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0009 identifiers fit the 63-byte PostgreSQL limit",
+        "0009 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0009, "0009 ",
+                   "0009 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0009(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0009."""
+    once = _fixture_once(sql, "0009 ")
+    nth = _fixture_nth(sql, "0009 ")
+
+    def add_column(column: str) -> str:
+        return once(
+            "    upload_id uuid NOT NULL,",
+            f"    upload_id uuid NOT NULL,\n    {column} text,")
+
+    fixtures = [
+        ("0009 genesis generation 1 allowed rejected",
+         once("NEW.generation <> 0", "NEW.generation <> 1"), True),
+        ("0009 genesis committed allowed rejected",
+         once("NEW.state <> 'reserved'",
+              "NEW.state = 'reserved'"), True),
+        ("0009 genesis with a last operation allowed rejected",
+         once("            ) <> 0\n"
+              "            OR NEW.last_event_at <> NEW.reserved_at",
+              "            ) < 0\n"
+              "            OR NEW.last_event_at <> NEW.reserved_at"),
+         True),
+        ("0009 genesis fence epoch off the live epoch rejected",
+         nth("space_epoch <> NEW.epoch",
+             "space_epoch = NEW.epoch", 1), True),
+        ("0009 genesis policy version off the live one rejected",
+         nth("space_policy <> NEW.policy_version",
+             "space_policy = NEW.policy_version", 1), True),
+        ("0009 genesis owner off the live owner rejected",
+         nth("space_owner <> NEW.owner_at_reserve_account_id",
+             "space_owner = NEW.owner_at_reserve_account_id", 1),
+         True),
+        ("0009 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0009 reserved jumps straight to closed rejected",
+         once("OLD.state = 'cleanup_pending'\n"
+              "                AND NEW.state = 'closed'",
+              "OLD.state = 'reserved'\n"
+              "                AND NEW.state = 'closed'"), True),
+        ("0009 commit at the deadline allowed rejected",
+         once("AND committed_at < deadline_at",
+              "AND committed_at <= deadline_at"), True),
+        ("0009 commit fence epoch off the live epoch rejected",
+         nth("space_epoch <> NEW.epoch",
+             "space_epoch = NEW.epoch", 2), True),
+        ("0009 commit owner off the live owner rejected",
+         nth("space_owner <> NEW.owner_at_reserve_account_id",
+             "space_owner = NEW.owner_at_reserve_account_id", 2),
+         True),
+        ("0009 live fence demanded on cancel abort close "
+         "rejected",
+         once("IF NEW.state = 'committed' THEN",
+              "IF NEW.state <> 'reserved' THEN"), True),
+        ("0009 expiry before the deadline allowed rejected",
+         once("cleanup_cause = 'expired'\n"
+              "                    AND cleanup_since_at "
+              ">= deadline_at",
+              "cleanup_cause = 'expired'\n"
+              "                    AND cleanup_since_at "
+              ">= reserved_at"), True),
+        ("0009 close before the cleanup instant allowed "
+         "rejected",
+         once("AND closed_at >= cleanup_since_at",
+              "AND closed_at >= reserved_at"), True),
+        ("0009 close changing the cleanup cause rejected",
+         once("AND NEW.cleanup_cause = OLD.cleanup_cause",
+              "AND NEW.cleanup_cause <> OLD.cleanup_cause"), True),
+        ("0009 close changing the last operation rejected",
+         once("AND NEW.last_operation_id\n"
+              "                    IS NOT DISTINCT FROM "
+              "OLD.last_operation_id",
+              "AND NEW.last_operation_id\n"
+              "                    IS DISTINCT FROM "
+              "OLD.last_operation_id"), True),
+        ("0009 bundle axis edited after genesis rejected",
+         once("OR NEW.bundle_original_bytes\n"
+              "                IS DISTINCT FROM "
+              "OLD.bundle_original_bytes",
+              "OR NEW.bundle_original_bytes\n"
+              "                IS NOT DISTINCT FROM "
+              "OLD.bundle_original_bytes"), True),
+        ("0009 quota total edited after genesis rejected",
+         once("OR NEW.quota_bytes <> OLD.quota_bytes",
+              "OR NEW.quota_bytes = OLD.quota_bytes"), True),
+        ("0009 fence epoch edited after genesis rejected",
+         once("OR NEW.epoch <> OLD.epoch",
+              "OR NEW.epoch = OLD.epoch"), True),
+        ("0009 destination edited after genesis rejected",
+         once("OR NEW.destination_connection_id\n"
+              "                <> OLD.destination_connection_id",
+              "OR NEW.destination_connection_id\n"
+              "                = OLD.destination_connection_id"),
+         True),
+        ("0009 bundle sum off the quota total rejected",
+         once("            + COALESCE(bundle_preview_bytes, 0) "
+              "= quota_bytes",
+              "            + COALESCE(bundle_preview_bytes, 0) "
+              ">= quota_bytes"), True),
+        ("0009 preview-only bundle allowed rejected",
+         once("(bundle_original_bytes IS NOT NULL\n"
+              "            OR bundle_optimized_bytes IS NOT NULL)",
+              "(bundle_original_bytes IS NOT NULL\n"
+              "            OR bundle_optimized_bytes IS NOT NULL\n"
+              "            OR bundle_preview_bytes IS NOT NULL)"),
+         True),
+        ("0009 bundle axis zero allowed rejected",
+         once("OR bundle_original_bytes\n"
+              "                BETWEEN 1 AND 18446744073709551615",
+              "OR bundle_original_bytes\n"
+              "                BETWEEN 0 AND 18446744073709551615"),
+         True),
+        ("0009 bundle axis fraction allowed rejected",
+         once("OR (bundle_original_bytes\n"
+              "                    = trunc(bundle_original_bytes)",
+              "OR (bundle_original_bytes\n"
+              "                    >= trunc(bundle_original_bytes)"),
+         True),
+        ("0009 bundle axis infinity allowed rejected",
+         once("AND bundle_original_bytes < 'Infinity'::numeric",
+              "AND bundle_original_bytes <= 'Infinity'::numeric"),
+         True),
+        ("0009 evidence window ceiling widened to 901 rejected",
+         once("max_evidence_window_secs BETWEEN 1 AND 900",
+              "max_evidence_window_secs BETWEEN 1 AND 901"), True),
+        ("0009 reservation window widened to 86401 rejected",
+         once("BETWEEN 1 AND 86400", "BETWEEN 1 AND 86401"), True),
+        ("0009 generation ceiling widened rejected",
+         once("generation BETWEEN 0 AND 2",
+              "generation BETWEEN 0 AND 3"), True),
+        ("0009 epoch ceiling widened rejected",
+         once("epoch BETWEEN 1 AND 4294967295",
+              "epoch BETWEEN 1 AND 4294967296"), True),
+        ("0009 policy version ceiling widened rejected",
+         once("policy_version BETWEEN 1 AND 1000000000",
+              "policy_version BETWEEN 1 AND 10000000000"), True),
+        ("0009 last operation reusing the reserve operation "
+         "rejected",
+         once("OR last_operation_id <> reserve_operation_id",
+              "OR last_operation_id = reserve_operation_id"), True),
+        ("0009 system abort carrying an actor rejected",
+         once("AND last_operation_actor_account_id IS NULL",
+              "AND last_operation_actor_account_id IS NOT NULL"),
+         True),
+        ("0009 abort cause off the cleanup cause rejected",
+         once("AND last_operation_abort_cause = cleanup_cause",
+              "AND last_operation_abort_cause <> cleanup_cause"),
+         True),
+        ("0009 expired carrying a last operation rejected",
+         once("AND cleanup_cause = 'expired'\n"
+              "                AND num_nonnulls(\n"
+              "                    last_operation_id, "
+              "last_operation_kind,\n"
+              "                    last_operation_actor_account_id,\n"
+              "                    last_operation_abort_cause\n"
+              "                ) = 0",
+              "AND cleanup_cause = 'expired'\n"
+              "                AND num_nonnulls(\n"
+              "                    last_operation_id, "
+              "last_operation_kind,\n"
+              "                    last_operation_actor_account_id,\n"
+              "                    last_operation_abort_cause\n"
+              "                ) = 4"), True),
+        ("0009 commit actor off the actor rejected",
+         nth("last_operation_actor_account_id\n"
+             "                    = actor_account_id",
+             "last_operation_actor_account_id\n"
+             "                    <> actor_account_id", 1), True),
+        ("0009 partial unique committed predicate dropped "
+         "rejected",
+         once("    WHERE state = 'committed';", ";"), True),
+        ("0009 partial index reserved predicate dropped "
+         "rejected",
+         once("    WHERE state = 'reserved';", ";"), True),
+        ("0009 quota binding entry check dropped rejected",
+         once("AND entry_kind = 'item'",
+              "AND entry_kind = 'migration_copy'"), True),
+        ("0009 quota binding bytes check dropped rejected",
+         once("AND bytes = NEW.quota_bytes",
+              "AND bytes <> NEW.quota_bytes"), True),
+        ("0009 reserve ledger entry check dropped rejected",
+         once("AND operation_id = NEW.reserve_operation_id",
+              "AND operation_id <> NEW.reserve_operation_id"),
+         True),
+        ("0009 last operation ledger entry check dropped "
+         "rejected",
+         once("AND operation_id = NEW.last_operation_id",
+              "AND operation_id <> NEW.last_operation_id"), True),
+        ("0009 validator judging intermediate snapshots "
+         "rejected",
+         once("c_generation = NEW.generation",
+              "c_generation >= NEW.generation"), True),
+        ("0009 committed quota released without conversion "
+         "rejected",
+         once("AND converted_at IS NOT NULL",
+              "AND converted_at IS NULL"), True),
+        ("0009 closed quota released by item deletion rejected",
+         once("AND release_cause = 'upload_closed'",
+              "AND release_cause = 'item_deleted'"), True),
+        ("0009 deferred validator made immediate rejected",
+         once("    DEFERRABLE INITIALLY DEFERRED\n"
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_space_item_upload();",
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_space_item_upload();"), True),
+        ("0009 DELETE allowed rejected",
+         once("    IF TG_OP = 'DELETE' THEN\n"
+              "        PERFORM app.guard_fail();",
+              "    IF TG_OP = 'DELETE' THEN\n"
+              "        RETURN OLD;"), True),
+        ("0009 backdating window widened rejected",
+         once("interval '300 seconds'",
+              "interval '3000 seconds'"), True),
+        ("0009 email column rejected", add_column("email"), True),
+        ("0009 token column rejected", add_column("token"), True),
+        ("0009 filename column rejected",
+         add_column("filename"), True),
+        ("0009 public key column rejected",
+         add_column("public_key"), True),
+        ("0009 access token column rejected",
+         add_column("access_token"), True),
+        ("0009 ALTER adding quota to upload foreign key "
+         "rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_quota_ledger_entries "
+              "ADD CONSTRAINT fk_quota_upload FOREIGN KEY "
+              "(upload_id) REFERENCES app.space_item_uploads "
+              "(upload_id);\n\nCOMMIT;"), True),
+        ("0009 quoted mixed-case identifier rejected",
+         once("    upload_id uuid NOT NULL,",
+              '    "Upload_Id" uuid NOT NULL,'), True),
+        ("0009 validator committed fence owner inverted "
+         "rejected",
+         nth("space_owner <> NEW.owner_at_reserve_account_id",
+             "space_owner = NEW.owner_at_reserve_account_id", 3),
+         True),
+        ("0009 validator committed fence epoch inverted "
+         "rejected",
+         nth("space_epoch <> NEW.epoch",
+             "space_epoch = NEW.epoch", 3), True),
+        ("0009 validator committed fence policy inverted "
+         "rejected",
+         nth("space_policy <> NEW.policy_version",
+             "space_policy = NEW.policy_version", 3), True),
+        ("0009 non-breaking space separator rejected",
+         once("NEW.state <> 'reserved'",
+              "NEW.state\u00a0<>\u00a0'reserved'"), True),
+        ("0009 vertical tab separator rejected",
+         once("NEW.state <> 'reserved'",
+              "NEW.state\v<>\v'reserved'"), True),
+        ("0009 Kelvin sign identifier lookalike rejected",
+         once("upload_key := NEW.upload_id;",
+              "upload_\u212aey := NEW.upload_id;"), True),
+        ("0009 non-breaking space before semicolon rejected",
+         once("PERFORM app.guard_fail();",
+              "PERFORM app.guard_fail()\u00a0;"), True),
+        ("0009 vertical tab around comma rejected",
+         once("NEW.committed_at, NEW.cleanup_cause,",
+              "NEW.committed_at\v,\vNEW.cleanup_cause,"), True),
+        ("0009 em space around cast rejected",
+         once("'00000000-0000-0000-0000-000000000000'::uuid",
+              "'00000000-0000-0000-0000-000000000000'"
+              "\u2003::\u2003uuid"), True),
+        ("0009 non-breaking space at file end rejected",
+         sql + "\u00a0", True),
+        ("0009 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email filename evidence\n"
+              "\nCOMMIT;"), False),
+        ("0009 reformat-only accepted",
+         once("CREATE TABLE app.space_item_uploads (\n"
+              "    upload_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"space_item_uploads" (\n'
+              '        "upload_id"   uuid   NOT NULL,'), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0009 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -5795,6 +6433,8 @@ def main() -> int:
          mutation_fixtures_0007),
         ("0008_space_configuration", MIGRATION_0008, validate_0008,
          mutation_fixtures_0008),
+        ("0009_space_item_upload", MIGRATION_0009, validate_0009,
+         mutation_fixtures_0009),
     ]
     total_checks = 0
     total_fixtures = 0
