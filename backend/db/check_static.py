@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
-0004, 0005, 0006, 0007, 0008 and 0009.
+0004, 0005, 0006, 0007, 0008, 0009 and 0010.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -25,8 +25,10 @@ hashes, markers and fixtures and alters nothing; slice 0008
 (space configuration) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing; slice 0009
 (space item upload) likewise carries its own inventories,
+hashes, markers and fixtures and alters nothing; slice 0010
+(space item deletion) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing -- every other
-ALTER is rejected in all nine files.
+ALTER is rejected in all ten files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -85,6 +87,7 @@ MIGRATION_0006 = MIGRATIONS_DIR / "0006_account_quota_ledger.sql"
 MIGRATION_0007 = MIGRATIONS_DIR / "0007_space_membership.sql"
 MIGRATION_0008 = MIGRATIONS_DIR / "0008_space_configuration.sql"
 MIGRATION_0009 = MIGRATIONS_DIR / "0009_space_item_upload.sql"
+MIGRATION_0010 = MIGRATIONS_DIR / "0010_space_item_deletion.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -6416,6 +6419,651 @@ def mutation_fixtures_0009(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+EXPECTED_COLUMNS_0010 = {'space_item_deletions': [('space_id', 'uuid', True),
+                        ('item_id', 'uuid', True),
+                        ('added_by_account_id', 'uuid', True),
+                        ('quota_bytes', 'numeric', True),
+                        ('state', 'text', True),
+                        ('generation', 'bigint', True),
+                        ('last_event_at', 'timestamptz', True),
+                        ('requested_by_account_id', 'uuid', False),
+                        ('deletion_cause', 'text', False),
+                        ('delete_mode', 'text', False),
+                        ('requested_at', 'timestamptz', False),
+                        ('recovery_deadline_at', 'timestamptz', False),
+                        ('provider_deleted_bytes', 'numeric', False),
+                        ('provider_failure', 'text', False),
+                        ('deleted_at', 'timestamptz', False),
+                        ('last_operation_id', 'uuid', False),
+                        ('last_operation_kind', 'text', False),
+                        ('last_operation_cause', 'text', False),
+                        ('last_operation_actor_account_id',
+                         'uuid',
+                         False)]}
+EXPECTED_CONSTRAINTS_0010 = {'space_item_deletions': [
+                        'pk_space_item_deletions',
+                        'fk_space_item_deletions_space',
+                        'fk_space_item_deletions_added_by',
+                        'fk_space_item_deletions_requested_by',
+                        'fk_space_item_deletions_last_operation_actor',
+                        'ck_space_item_deletions_ids_not_nil',
+                        'ck_space_item_deletions_generation',
+                        'ck_space_item_deletions_quota_bytes',
+                        'ck_space_item_deletions_provider_bytes',
+                        'ck_space_item_deletions_whole_seconds',
+                        'ck_space_item_deletions_state',
+                        'ck_space_item_deletions_deletion_cause',
+                        'ck_space_item_deletions_delete_mode',
+                        'ck_space_item_deletions_provider_failure',
+                        'ck_space_item_deletions_last_operation_kind',
+                        'ck_space_item_deletions_last_operation_cause',
+                        'ck_space_item_deletions_state_matrix',
+                        'ck_space_item_deletions_failure_progress',
+                        'ck_space_item_deletions_withdraw_actor',
+                        'ck_space_item_deletions_generation_floor',
+                        'ck_space_item_deletions_last_operation_matrix']}
+EXPECTED_TABLES_0010 = set(EXPECTED_COLUMNS_0010)
+EXPECTED_INDEXES_0010 = {'ix_space_item_deletions_hold_deadline',
+                         'ix_space_item_deletions_pending_event'}
+EXPECTED_FUNCTIONS_0010 = ['guard_space_item_deletions',
+                           'validate_space_item_deletion']
+EXPECTED_TRIGGERS_0010 = {'trg_space_item_deletions_guard': (False,
+                                    'BEFORE INSERT OR UPDATE OR '
+                                    'DELETE',
+                                    'space_item_deletions',
+                                    False,
+                                    'guard_space_item_deletions'),
+ 'trg_space_item_deletions_valid': (True,
+                                    'AFTER INSERT OR UPDATE',
+                                    'space_item_deletions',
+                                    True,
+                                    'validate_space_item_deletion')}
+EXPECTED_HASHES_0010 = {'constraint:space_item_deletions.ck_space_item_deletions_delete_mode': '3e0a8a2bff5fdab2',
+ 'constraint:space_item_deletions.ck_space_item_deletions_deletion_cause': '7780460e954c3792',
+ 'constraint:space_item_deletions.ck_space_item_deletions_failure_progress': '9608d3aa2e2dce3a',
+ 'constraint:space_item_deletions.ck_space_item_deletions_generation': '2d82a7930c9c0555',
+ 'constraint:space_item_deletions.ck_space_item_deletions_generation_floor': '256ef6cb103626ba',
+ 'constraint:space_item_deletions.ck_space_item_deletions_ids_not_nil': 'fee8b7f07df5c2ce',
+ 'constraint:space_item_deletions.ck_space_item_deletions_last_operation_cause': '47eabc0a83e5d3d6',
+ 'constraint:space_item_deletions.ck_space_item_deletions_last_operation_kind': '265a4757526487e7',
+ 'constraint:space_item_deletions.ck_space_item_deletions_last_operation_matrix': 'c9c6c287e965b652',
+ 'constraint:space_item_deletions.ck_space_item_deletions_provider_bytes': '1e65fa5ac2e79e06',
+ 'constraint:space_item_deletions.ck_space_item_deletions_provider_failure': '5f5f903ce3009cf7',
+ 'constraint:space_item_deletions.ck_space_item_deletions_quota_bytes': '0c0780cd760dfcd1',
+ 'constraint:space_item_deletions.ck_space_item_deletions_state': '52ab819fb55edf5a',
+ 'constraint:space_item_deletions.ck_space_item_deletions_state_matrix': 'e02c4cab47405a1c',
+ 'constraint:space_item_deletions.ck_space_item_deletions_whole_seconds': '2354c88e42691c5b',
+ 'constraint:space_item_deletions.ck_space_item_deletions_withdraw_actor': '328bbd3a1f14a4b0',
+ 'constraint:space_item_deletions.fk_space_item_deletions_added_by': '7289f81a08173074',
+ 'constraint:space_item_deletions.fk_space_item_deletions_last_operation_actor': '1e8956ee9e82e3ca',
+ 'constraint:space_item_deletions.fk_space_item_deletions_requested_by': 'e882470d836069b9',
+ 'constraint:space_item_deletions.fk_space_item_deletions_space': '83f6186b4119c191',
+ 'constraint:space_item_deletions.pk_space_item_deletions': '5e3cc60223f74825',
+ 'function-body:guard_space_item_deletions': '52186890e1f4240f',
+ 'function-body:validate_space_item_deletion': '1128f9f83b988dd5',
+ 'function:guard_space_item_deletions': 'ebb5005b93628218',
+ 'function:validate_space_item_deletion': 'b80fabdfdb4aeeed',
+ 'index:ix_space_item_deletions_hold_deadline': 'a61f2142b13b3e57',
+ 'index:ix_space_item_deletions_pending_event': 'cd8d57c3090d2088',
+ 'migration:normalized': 'b6d8eed11a6fa88d',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:space_item_deletions': '900fbc75074dac2f',
+ 'trigger:trg_space_item_deletions_guard': '5ac9dc8270c06a1a',
+ 'trigger:trg_space_item_deletions_valid': '7726e9c8523f0e58'}
+EXPECTED_KINDS_0010 = ['begin',
+ 'table',
+ 'index',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0010 = {
+    'guard_space_item_deletions': 1,
+    'validate_space_item_deletion': 1,
+}
+
+# Slice 0010 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and evidence axes the deletion row
+# must never carry. The base list already covers secret,
+# plaintext, token, email, filename and password; "provider"
+# stays allowed because the provider progress and failure axes
+# are part of the record. Prefixed or suffixed variants are
+# asserted absent separately in validate_0010.
+FORBIDDEN_WORDS_0010 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "path", "wipe", "evidence",
+    "verification", "integrity",
+]
+MARKERS_0010 = [
+    ("DEL-B1 genesis present only", "NEW.state <> 'present'", 1),
+    ("DEL-B1 genesis generation 0", "NEW.generation <> 0", 1),
+    ("DEL-B1 genesis committed upload binding share lock",
+     "FROM app.space_item_uploads WHERE space_id = NEW.space_id "
+     "AND item_id = NEW.item_id AND state = 'committed' "
+     "AND actor_account_id = NEW.added_by_account_id "
+     "AND quota_bytes = NEW.quota_bytes "
+     "AND committed_at = NEW.last_event_at FOR SHARE", 1),
+    ("DEL-B2 CAS exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("DEL-B2 event instant never moves backwards",
+     "NEW.last_event_at < OLD.last_event_at", 1),
+    ("DEL-B2 adding actor immutable",
+     "NEW.added_by_account_id <> OLD.added_by_account_id", 1),
+    ("DEL-B2 quota total immutable",
+     "NEW.quota_bytes <> OLD.quota_bytes", 1),
+    ("DEL-B2 present to recovery hold transition",
+     "OLD.state = 'present' AND NEW.state = 'recovery_hold'", 1),
+    ("DEL-B2 present to pending immediate transition",
+     "OLD.state = 'present' "
+     "AND NEW.state = 'delete_pending_provider'", 1),
+    ("DEL-B2/B3 recovery hold to present restore transition",
+     "OLD.state = 'recovery_hold' AND NEW.state = 'present'", 2),
+    ("DEL-B2 recovery hold to pending transition",
+     "OLD.state = 'recovery_hold' "
+     "AND NEW.state = 'delete_pending_provider'", 1),
+    ("DEL-B2 pending provider write transition",
+     "OLD.state = 'delete_pending_provider' "
+     "AND NEW.state = 'delete_pending_provider'", 1),
+    ("DEL-B2 pending to deleted transition",
+     "OLD.state = 'delete_pending_provider' "
+     "AND NEW.state = 'deleted'", 1),
+    ("DEL-B2 observation self-loop strictly later",
+     "NEW.state = OLD.state "
+     "AND NEW.last_event_at > OLD.last_event_at", 1),
+    ("DEL-B2 restore before the deadline",
+     "NEW.last_event_at < OLD.recovery_deadline_at", 1),
+    ("DEL-B2 hold expiry at or after the deadline",
+     "NEW.last_event_at >= OLD.recovery_deadline_at", 1),
+    ("DEL-B2 hold delete_mode null in the state matrix",
+     "state = 'recovery_hold' AND num_nonnulls( "
+     "requested_by_account_id, deletion_cause, "
+     "requested_at, recovery_deadline_at ) = 4 "
+     "AND num_nonnulls( provider_deleted_bytes, "
+     "provider_failure, deleted_at ) = 0 "
+     "AND delete_mode IS NULL", 1),
+    ("DEL-B2 present to hold sets delete_mode null",
+     "NEW.state = 'recovery_hold' "
+     "AND NEW.delete_mode IS NULL", 1),
+    ("DEL-B2 hold expiry sets recovery delete_mode",
+     "NEW.delete_mode = 'recovery_24h'", 1),
+    ("DEL-B2 provider progress non-decreasing",
+     "NEW.provider_deleted_bytes "
+     ">= OLD.provider_deleted_bytes", 1),
+    ("DEL-B2 provider progress increase",
+     "NEW.provider_deleted_bytes "
+     "> OLD.provider_deleted_bytes", 1),
+    ("DEL-B2 definitive failure never downgraded",
+     "OLD.provider_failure = 'definitive_failure' "
+     "AND NEW.provider_failure = 'temporary_failure'", 1),
+    ("DEL-B2 deleted instant equals the event instant",
+     "NEW.deleted_at = NEW.last_event_at", 1),
+    ("DEL-B2 request and restore operation identifier fresh",
+     "NEW.last_operation_id "
+     "IS DISTINCT FROM OLD.last_operation_id", 3),
+    ("DEL-B2 restore carries the restore kind explicitly",
+     "NEW.last_operation_kind = 'restore'", 1),
+    ("DEL-B3 restore actor is the current owner",
+     "space_owner IS DISTINCT FROM "
+     "NEW.last_operation_actor_account_id", 1),
+    ("DEL-B3 spaces share lock on restore only",
+     "FROM app.spaces WHERE space_id = NEW.space_id FOR SHARE",
+     1),
+    ("DEL-B2 DELETE banned", "TG_OP = 'DELETE'", 1),
+    ("DEL-B5 ledger entry for the snapshot last operation",
+     "operation_id = NEW.last_operation_id", 1),
+    ("DEL-B5 space operation ledger read per snapshot",
+     "FROM app.space_operation_ledger_entries", 1),
+    ("DEL-B1/B5 committed upload read genesis and validator",
+     "FROM app.space_item_uploads", 2),
+    ("DEL-B5 committed upload joined for the quota binding",
+     "JOIN app.space_item_uploads AS committed_upload", 1),
+    ("DEL-B5 upload commit no later than the event instant",
+     "committed_at <= NEW.last_event_at", 2),
+    ("DEL-B5 quota correspondence read",
+     "FROM app.account_quota_ledger_entries AS quota_entry", 1),
+    ("DEL-B5 quota correspondence is the item entry",
+     "quota_entry.entry_kind = 'item'", 1),
+    ("DEL-B5 quota entry of this item",
+     "quota_entry.entry_id = NEW.item_id", 1),
+    ("DEL-B5 quota entry of this space",
+     "quota_entry.space_id = NEW.space_id", 1),
+    ("DEL-B5 quota bytes equal the quota total",
+     "quota_entry.bytes = NEW.quota_bytes", 1),
+    ("DEL-B5 quota upload binding equals the committed upload",
+     "quota_entry.upload_id = committed_upload.upload_id", 1),
+    ("DEL-B5 quota reserve operation binding equals the upload",
+     "quota_entry.reserve_operation_id "
+     "= committed_upload.reserve_operation_id", 1),
+    ("DEL-B5 quota actor binding equals the committed upload",
+     "quota_entry.actor_account_id "
+     "= committed_upload.actor_account_id", 1),
+    ("DEL-B5 quota reserve owner binding equals the upload",
+     "quota_entry.owner_at_reserve_account_id "
+     "= committed_upload.owner_at_reserve_account_id", 1),
+    ("DEL-B5 exactly one fully bound quota entry",
+     "quota_bound_count <> 1", 1),
+    ("DEL-B5 exactly one quota entry in the demanded state",
+     "quota_state_count <> 1", 1),
+    ("DEL-B5 correspondence judged on the final row only",
+     "c_generation = NEW.generation", 1),
+    ("DEL-B5 quota used before deletion",
+     "quota_entry.state = 'used'", 1),
+    ("DEL-B5 deleted quota released by item deletion",
+     "quota_entry.release_cause = 'item_deleted'", 1),
+    ("DEL-B2 primary key space and item",
+     "PRIMARY KEY (space_id, item_id)", 1),
+    ("DEL-B2 partial index hold deadline",
+     "WHERE state = 'recovery_hold'", 1),
+    ("DEL-B2 partial index pending event",
+     "WHERE state = 'delete_pending_provider'", 1),
+    ("DEL-B2 withdraw requested by the adding actor",
+     "requested_by_account_id = added_by_account_id", 1),
+    ("DEL-B2 last operation actor exact",
+     "last_operation_actor_account_id "
+     "= requested_by_account_id", 1),
+    ("DEL-B2 last operation cause exact",
+     "last_operation_cause = deletion_cause", 1),
+    ("DEL-B2 provider deleted bounded by quota",
+     "provider_deleted_bytes BETWEEN 0 AND quota_bytes", 1),
+]
+BOUND_MARKERS_0010 = [
+    ("generation range 0..1000000000",
+     r"generation BETWEEN 0 AND 1000000000", 1),
+    ("quota byte ceiling 2^64-1",
+     r"18446744073709551615", 1),
+    ("recovery hold window 86400 on three deadline relations",
+     r"86400", 3),
+    ("clock future bound 60s",
+     r"clock_timestamp\(\) \+ interval '60 seconds'", 2),
+    ("clock backdating bound 300s",
+     r"clock_timestamp\(\) - interval '300 seconds'", 2),
+]
+
+
+def validate_0010(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0010."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0010 no ALTER in slice 0010 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0010 ")
+    check("after slice 0001" in lower
+          and "slice 0006" in lower
+          and "slice 0009" in lower,
+          "0010 header states the slice 0001, 0006 and 0009 "
+          "dependencies")
+    _check_guard_markers(
+        check, sql, "0010",
+        ("DEL-B1", "DEL-B2", "DEL-B3", "DEL-B4", "DEL-B5",
+         "DEL-B6"))
+
+    check(kinds == EXPECTED_KINDS_0010,
+          f"0010 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0010, "0010 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0010, EXPECTED_COLUMNS_0010,
+        EXPECTED_CONSTRAINTS_0010, "0010 ",
+        f"0010 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "fence", "provider_total"):
+        check(absent not in scan,
+              f"0010 has no {absent} column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0010,
+          "0010 partial hold deadline plus partial pending event "
+          "index only "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0010,
+        "0010 ", "0010 no SET other than search_path pins")
+    _check_guard_errors(check, flat, code, "0010", 9)
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0010, "0010 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 1,
+          "0010 deferred: bundle-validator constraint trigger "
+          "only, no deferred foreign key")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0010,
+        EXPECTED_RETURN_COUNTS_0010, len(EXPECTED_TRIGGERS_0010),
+        "0010 ", "0010 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0010, BOUND_MARKERS_0010,
+                   "0010 ")
+    check("quota_entry.account_id" not in flat,
+          "0010 DEL-B5 quota ledger account axis unpinned "
+          "(transfer moves it, binding axes stay exact)")
+
+    _check_references_and_instants(check, scan, "0010 ",
+                                   expected_references=4)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0010, "0010 ")
+    check(re.search(r"\bpublic_\w+", scan) is None,
+          "0010 absent in code: 'public_*' identifier")
+    check(re.search(r"\b\w+_token\b", scan) is None,
+          "0010 absent in code: '*_token' identifier")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0010, EXPECTED_INDEXES_0010,
+        EXPECTED_TRIGGERS_0010, EXPECTED_TABLES_0010,
+        EXPECTED_FUNCTIONS_0010,
+        "0010 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0010 identifiers fit the 63-byte PostgreSQL limit",
+        "0010 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0010, "0010 ",
+                   "0010 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0010(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0010."""
+    once = _fixture_once(sql, "0010 ")
+    nth = _fixture_nth(sql, "0010 ")
+
+    def add_column(column: str) -> str:
+        return once(
+            "    space_id uuid NOT NULL,",
+            f"    space_id uuid NOT NULL,\n    {column} text,")
+
+    fixtures = [
+        ("0010 genesis generation 1 allowed rejected",
+         once("NEW.generation <> 0", "NEW.generation <> 1"), True),
+        ("0010 genesis non-present allowed rejected",
+         once("NEW.state <> 'present'",
+              "NEW.state = 'present'"), True),
+        ("0010 genesis with a last operation allowed rejected",
+         once("            ) <> 0\n"
+              "            OR NEW.last_event_at",
+              "            ) < 0\n"
+              "            OR NEW.last_event_at"),
+         True),
+        ("0010 genesis upload actor mismatch allowed rejected",
+         once("AND actor_account_id = NEW.added_by_account_id\n"
+              "                AND quota_bytes = NEW.quota_bytes\n"
+              "                AND committed_at = NEW.last_event_at",
+              "AND actor_account_id <> NEW.added_by_account_id\n"
+              "                AND quota_bytes = NEW.quota_bytes\n"
+              "                AND committed_at = NEW.last_event_at"),
+         True),
+        ("0010 genesis upload quota mismatch allowed rejected",
+         once("AND quota_bytes = NEW.quota_bytes\n"
+              "                AND committed_at = NEW.last_event_at",
+              "AND quota_bytes <> NEW.quota_bytes\n"
+              "                AND committed_at = NEW.last_event_at"),
+         True),
+        ("0010 genesis upload commit instant mismatch rejected",
+         once("AND committed_at = NEW.last_event_at",
+              "AND committed_at <= NEW.last_event_at"), True),
+        ("0010 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0010 present jumps straight to deleted rejected",
+         once("OLD.state = 'present'\n"
+              "                AND NEW.state = 'recovery_hold'",
+              "OLD.state = 'present'\n"
+              "                AND NEW.state = 'deleted'"), True),
+        ("0010 hold deadline off 86400 rejected",
+         nth("= 86400", "= 86401", 1), True),
+        ("0010 hold explicit delete_mode allowed rejected",
+         once("            AND delete_mode IS NULL\n"
+              "            AND EXTRACT(EPOCH FROM "
+              "recovery_deadline_at)",
+              "            AND delete_mode = 'recovery_24h'\n"
+              "            AND EXTRACT(EPOCH FROM "
+              "recovery_deadline_at)"), True),
+        ("0010 hold expiry immediate delete_mode rejected",
+         once("AND NEW.delete_mode = 'recovery_24h'",
+              "AND NEW.delete_mode = 'immediate'"), True),
+        ("0010 restore at or after deadline allowed rejected",
+         once("AND NEW.last_event_at < OLD.recovery_deadline_at",
+              "AND NEW.last_event_at <= OLD.recovery_deadline_at"),
+         True),
+        ("0010 restore without a restore operation allowed "
+         "rejected",
+         once("                AND NEW.last_operation_kind "
+              "= 'restore'\n", ""), True),
+        ("0010 restore owner check null actor bypass rejected",
+         once("OR space_owner IS DISTINCT FROM\n"
+              "                    "
+              "NEW.last_operation_actor_account_id",
+              "OR space_owner <>\n"
+              "                    "
+              "NEW.last_operation_actor_account_id"), True),
+        ("0010 hold expiry before deadline allowed rejected",
+         once("AND NEW.last_event_at >= OLD.recovery_deadline_at",
+              "AND NEW.last_event_at > OLD.recovery_deadline_at"),
+         True),
+        ("0010 observe hold at deadline allowed rejected",
+         once("AND last_event_at < recovery_deadline_at",
+              "AND last_event_at <= recovery_deadline_at"), True),
+        ("0010 provider progress regress allowed rejected",
+         once("OR NEW.provider_deleted_bytes\n"
+              "                        >= OLD.provider_deleted_bytes",
+              "OR NEW.provider_deleted_bytes\n"
+              "                        <= OLD.provider_deleted_bytes"),
+         True),
+        ("0010 failure without progress allowed rejected",
+         once("AND provider_deleted_bytes IS NOT NULL\n"
+              "        )\n    ),\n"
+              "    -- Withdrawing an item on leave",
+              "AND provider_deleted_bytes IS NULL\n"
+              "        )\n    ),\n"
+              "    -- Withdrawing an item on leave"), True),
+        ("0010 definitive to temporary downgrade rejected",
+         once("OLD.provider_failure = 'definitive_failure'\n"
+              "                    AND NEW.provider_failure "
+              "= 'temporary_failure'",
+              "OLD.provider_failure = 'temporary_failure'\n"
+              "                    AND NEW.provider_failure "
+              "= 'definitive_failure'"), True),
+        ("0010 same deleted clearing failure allowed rejected",
+         once("AND OLD.provider_failure IS NOT NULL\n"
+              "                    AND NEW.provider_failure IS NULL",
+              "AND OLD.provider_failure IS NULL\n"
+              "                    AND NEW.provider_failure IS NULL"),
+         True),
+        ("0010 observe same instant allowed rejected",
+         once("AND NEW.last_event_at > OLD.last_event_at",
+              "AND NEW.last_event_at >= OLD.last_event_at"), True),
+        ("0010 deleted back to present allowed rejected",
+         once("OLD.state = 'delete_pending_provider'\n"
+              "                AND NEW.state = 'deleted'",
+              "OLD.state = 'deleted'\n"
+              "                AND NEW.state = 'present'"), True),
+        ("0010 withdraw actor mismatch allowed rejected",
+         once("OR requested_by_account_id = added_by_account_id",
+              "OR requested_by_account_id <> added_by_account_id"),
+         True),
+        ("0010 operation identifier reuse allowed rejected",
+         nth("NEW.last_operation_id\n"
+             "                    IS DISTINCT FROM "
+             "OLD.last_operation_id",
+             "NEW.last_operation_id\n"
+             "                    IS NOT DISTINCT FROM "
+             "OLD.last_operation_id", 1), True),
+        ("0010 adding actor edited after genesis rejected",
+         once("OR NEW.added_by_account_id\n"
+              "                <> OLD.added_by_account_id",
+              "OR NEW.added_by_account_id\n"
+              "                = OLD.added_by_account_id"), True),
+        ("0010 quota total edited after genesis rejected",
+         once("OR NEW.quota_bytes <> OLD.quota_bytes",
+              "OR NEW.quota_bytes = OLD.quota_bytes"), True),
+        ("0010 quota zero allowed rejected",
+         once("quota_bytes BETWEEN 1 AND 18446744073709551615",
+              "quota_bytes BETWEEN 0 AND 18446744073709551615"),
+         True),
+        ("0010 quota fraction allowed rejected",
+         once("AND quota_bytes = trunc(quota_bytes)",
+              "AND quota_bytes >= trunc(quota_bytes)"), True),
+        ("0010 quota infinity allowed rejected",
+         once("AND quota_bytes < 'Infinity'::numeric",
+              "AND quota_bytes <= 'Infinity'::numeric"), True),
+        ("0010 provider deleted above quota allowed rejected",
+         once("provider_deleted_bytes BETWEEN 0 AND quota_bytes",
+              "provider_deleted_bytes BETWEEN 0 "
+              "AND quota_bytes + 1"), True),
+        ("0010 partial index hold predicate dropped rejected",
+         once("    WHERE state = 'recovery_hold';", ";"), True),
+        ("0010 partial index pending predicate dropped rejected",
+         once("    WHERE state = 'delete_pending_provider';", ";"),
+         True),
+        ("0010 validator ledger check dropped rejected",
+         once("AND operation_id = NEW.last_operation_id",
+              "AND operation_id <> NEW.last_operation_id"), True),
+        ("0010 validator upload binding dropped rejected",
+         once("AND committed_at <= NEW.last_event_at",
+              "AND committed_at > NEW.last_event_at"), True),
+        ("0010 validator quota check dropped rejected",
+         once("WHERE quota_entry.entry_kind = 'item'",
+              "WHERE quota_entry.entry_kind = 'migration_copy'"),
+         True),
+        ("0010 validator quota entry kind binding dropped "
+         "rejected",
+         once("WHERE quota_entry.entry_kind = 'item'\n"
+              "            AND quota_entry.entry_id",
+              "WHERE quota_entry.entry_id"), True),
+        ("0010 validator quota entry identifier binding dropped "
+         "rejected",
+         once("            AND quota_entry.entry_id = NEW.item_id\n"
+              "            AND quota_entry.space_id",
+              "            AND quota_entry.space_id"), True),
+        ("0010 validator quota space binding dropped rejected",
+         once("            AND quota_entry.space_id = NEW.space_id\n"
+              "            AND quota_entry.bytes",
+              "            AND quota_entry.bytes"), True),
+        ("0010 validator quota bytes binding dropped rejected",
+         once("            AND quota_entry.bytes = NEW.quota_bytes;",
+              ";"), True),
+        ("0010 validator quota upload binding dropped rejected",
+         once("            AND quota_entry.upload_id\n"
+              "                = committed_upload.upload_id\n"
+              "            AND quota_entry.reserve_operation_id",
+              "            AND quota_entry.reserve_operation_id"),
+         True),
+        ("0010 validator quota reserve operation binding dropped "
+         "rejected",
+         once("            AND quota_entry.reserve_operation_id\n"
+              "                = committed_upload."
+              "reserve_operation_id\n"
+              "            AND quota_entry.actor_account_id",
+              "            AND quota_entry.actor_account_id"), True),
+        ("0010 validator quota actor binding dropped rejected",
+         once("            AND quota_entry.actor_account_id\n"
+              "                = committed_upload.actor_account_id\n"
+              "            AND quota_entry."
+              "owner_at_reserve_account_id",
+              "            AND quota_entry."
+              "owner_at_reserve_account_id"), True),
+        ("0010 validator quota reserve owner binding dropped "
+         "rejected",
+         once("            AND quota_entry."
+              "owner_at_reserve_account_id\n"
+              "                = committed_upload."
+              "owner_at_reserve_account_id\n"
+              "        WHERE quota_entry.entry_kind",
+              "        WHERE quota_entry.entry_kind"), True),
+        ("0010 validator quota bound count exact widened to "
+         "allow duplicate ledger entry rejected",
+         once("quota_bound_count <> 1",
+              "quota_bound_count < 1"), True),
+        ("0010 validator quota state count exact widened to "
+         "allow duplicate ledger entry rejected",
+         once("quota_state_count <> 1",
+              "quota_state_count < 1"), True),
+        ("0010 validator quota ledger account pinned rejected",
+         once("        WHERE quota_entry.entry_kind = 'item'",
+              "        WHERE quota_entry.account_id\n"
+              "                = NEW.added_by_account_id\n"
+              "            AND quota_entry.entry_kind = 'item'"),
+         True),
+        ("0010 validator judging intermediate snapshots "
+         "rejected",
+         once("c_generation = NEW.generation",
+              "c_generation >= NEW.generation"), True),
+        ("0010 deferred validator made immediate rejected",
+         once("    DEFERRABLE INITIALLY DEFERRED\n"
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_space_item_deletion();",
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_space_item_deletion();"), True),
+        ("0010 DELETE allowed rejected",
+         once("    IF TG_OP = 'DELETE' THEN\n"
+              "        PERFORM app.guard_fail();",
+              "    IF TG_OP = 'DELETE' THEN\n"
+              "        RETURN OLD;"), True),
+        ("0010 backdating window widened rejected",
+         once("interval '300 seconds'",
+              "interval '3000 seconds'"), True),
+        ("0010 email column rejected", add_column("email"), True),
+        ("0010 token column rejected", add_column("token"), True),
+        ("0010 filename column rejected",
+         add_column("filename"), True),
+        ("0010 public key column rejected",
+         add_column("public_key"), True),
+        ("0010 access token column rejected",
+         add_column("access_token"), True),
+        ("0010 ALTER adding deletion foreign key rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_quota_ledger_entries "
+              "ADD CONSTRAINT fk_quota_deletion FOREIGN KEY "
+              "(entry_id) REFERENCES app.space_item_deletions "
+              "(item_id);\n\nCOMMIT;"), True),
+        ("0010 quoted mixed-case identifier rejected",
+         once("    space_id uuid NOT NULL,",
+              '    "Space_Id" uuid NOT NULL,'), True),
+        ("0010 non-breaking space separator rejected",
+         once("NEW.state <> 'present'",
+              "NEW.state\u00a0<>\u00a0'present'"), True),
+        ("0010 vertical tab separator rejected",
+         once("NEW.state <> 'present'",
+              "NEW.state\v<>\v'present'"), True),
+        ("0010 Kelvin sign identifier lookalike rejected",
+         once("upload_found integer;",
+              "upload_found \u212aey;"), True),
+        ("0010 non-breaking space before semicolon rejected",
+         once("PERFORM app.guard_fail();",
+              "PERFORM app.guard_fail()\u00a0;"), True),
+        ("0010 vertical tab around comma rejected",
+         once("NEW.requested_by_account_id, NEW.deletion_cause,",
+              "NEW.requested_by_account_id\v,\v"
+              "NEW.deletion_cause,"), True),
+        ("0010 em space around cast rejected",
+         once("'00000000-0000-0000-0000-000000000000'::uuid",
+              "'00000000-0000-0000-0000-000000000000'"
+              "\u2003::\u2003uuid"), True),
+        ("0010 non-breaking space at file end rejected",
+         sql + "\u00a0", True),
+        ("0010 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email filename evidence\n"
+              "\nCOMMIT;"), False),
+        ("0010 reformat-only accepted",
+         once("CREATE TABLE app.space_item_deletions (\n"
+              "    space_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"space_item_deletions" (\n'
+              '        "space_id"   uuid   NOT NULL,'), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0010 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -6435,6 +7083,8 @@ def main() -> int:
          mutation_fixtures_0008),
         ("0009_space_item_upload", MIGRATION_0009, validate_0009,
          mutation_fixtures_0009),
+        ("0010_space_item_deletion", MIGRATION_0010, validate_0010,
+         mutation_fixtures_0010),
     ]
     total_checks = 0
     total_fixtures = 0

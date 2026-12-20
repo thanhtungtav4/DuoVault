@@ -1,7 +1,7 @@
 # backend/db — PostgreSQL schema (nháp)
 
 Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
-này chứa chín slice đầu của schema PostgreSQL 17 cho DuetVault.
+này chứa mười slice đầu của schema PostgreSQL 17 cho DuetVault.
 Chưa có DB thật nào chạy các file này, và chúng không phải bằng
 chứng cho bất kỳ gate nào (không tick G0/G1).
 
@@ -158,13 +158,51 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   attestation/assertion/digest/password/PII/path/grant/wipe
   (`provider`/`destination` được phép trong trục bản ghi,
   `evidence` chỉ bên trong `max_evidence_window_secs`).
+- `migrations/0010_space_item_deletion.sql` — slice xóa tệp
+  trong space, áp dụng chỉ sau 0001, 0006 và 0009, không ALTER
+  nào: một bảng `space_item_deletions` (một hàng mỗi tệp trong
+  một space, PK `(space_id, item_id)`, trải phẳng
+  `ItemDeletionRecord`: genesis `present` `generation = 0`
+  bằng mốc commit của hàng upload `committed` khớp exact
+  space/tệp/người thêm/quota dưới `FOR SHARE`, `quota_bytes`
+  `numeric` dương miền `u64`, trạng thái đóng
+  present/recovery_hold/delete_pending_provider/deleted với
+  ma trận trạng thái/thao tác cuối hai chiều `num_nonnulls`
+  (hold đếm đúng bốn trục yêu cầu non-null, `delete_mode`
+  null trong hold, hết hold mới đặt `recovery_24h`), deadline
+  hold đúng `requested_at + 86400`, lỗi provider chỉ
+  kèm tiến độ đã ghi trong `0..quota_bytes`, rút tệp khi rời
+  do chính người thêm yêu cầu, sàn `generation` chính xác
+  theo hình dạng, hai index partial deadline hold/event chờ
+  provider, không unique ngoài PK, không
+  `updated_at`/fence/evidence/tổng provider); CAS bảy chuyển
+  đóng (present→hold `delete_mode` null tường minh,
+  present→chờ `immediate`, hold→present khôi phục trước
+  deadline, hold→chờ tại/sau deadline đặt `recovery_24h` giữ
+  các trục yêu cầu còn lại/deadline/thao tác cuối exact, ghi
+  provider và chờ→deleted giữ `delete_mode` exact, quan sát
+  tự vòng mọi trục exact mốc lớn hơn hẳn), chủ hiện tại chỉ
+  đòi tại khôi phục, validator deferred đối chiếu mục sổ thao
+  tác từng snapshot + binding upload committed exact + tương
+  ứng trạng thái quota chỉ ở hàng cuối (đúng một mục quota
+  bind đầy đủ vào hàng upload committed đó — kind/tệp/space/
+  bytes cùng `upload_id`/`reserve_operation_id`/
+  `actor_account_id`/`owner_at_reserve_account_id` bằng hàng
+  upload — trên mọi sổ, và đúng một mục ở trạng thái đòi:
+  present/hold/chờ → used, deleted →
+  released/`item_deleted`, không pin trục sổ `account_id` vì
+  transfer 0006 chỉ đổi trục đó). Không cột
+  secret/plaintext/token/email/name/filename/push/public/
+  attestation/assertion/digest/password/PII/path/grant/wipe
+  (`provider` được phép trong trục bản ghi).
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory/hash đóng
-  băng; slice 0004, 0005, 0006, 0007, 0008 và 0009 có
+  băng; slice 0004, 0005, 0006, 0007, 0008, 0009 và 0010 có
   inventory/hash/marker/fixture riêng (0006 mở rộng
-  `COLUMN_SEGMENT` nhận kiểu `numeric`, inventory/hash
-  0001–0008 không đổi khi thêm 0009).
+  `COLUMN_SEGMENT` nhận kiểu `numeric`; inventory/hash
+  0001–0008 không đổi khi thêm 0009 và 0001–0009 không đổi
+  khi thêm 0010).
 - Thiết kế và giao thức CAS/giao dịch/thứ tự khóa:
   `docs/design-notes/postgres-schema-foundation.md` (slice 0001)
   `docs/design-notes/postgres-schema-device-registry.md`
@@ -217,7 +255,18 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   hàng rào sống snapshot committed tại commit + tương ứng
   trạng thái quota hàng cuối, nghĩa vụ tầng gọi
   thẩm quyền/bằng chứng/hiệu ứng đúng một lần/khử trùng vĩnh
-  viễn A-B-A/rate-limit).
+  viễn A-B-A/rate-limit)
+  và `docs/design-notes/postgres-schema-space-item-deletion.md`
+  (slice 0010, guard DEL-B1..DEL-B6, đầu sổ lớp 1/2/4/4b/4c/4d
+  khóa trước lớp 5, trong lớp 5 hàng space → membership →
+  cấu hình → lời mời → upload → xóa tệp thứ sáu, mục
+  audit/outbox/sổ thao tác ghi sau lớp 5, CAS bảy chuyển đóng
+  + chủ hiện tại chỉ tại khôi phục, validator deferred binding
+  upload committed exact + đúng một mục quota bind đầy đủ vào
+  hàng upload đó ở trạng thái tương ứng hàng cuối không pin
+  `account_id`, nghĩa vụ tầng gọi ủy quyền vòng đời/bằng
+  chứng/hiệu ứng đúng một lần đúng thứ tự/khử trùng vĩnh viễn
+  A-B-A/đóng băng space deleted-chuyển cloud/rate-limit).
 
 ## Chạy kiểm tra tĩnh
 
@@ -225,7 +274,7 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra của cả chín file đạt. Checker khẳng
+Mã thoát 0 khi mọi kiểm tra của cả mười file đạt. Checker khẳng
 định, trong số khác: header nháp/chưa áp dụng/chưa
 parser-verified; mọi statement/segment phân loại được bất kể
 indent/xuống dòng/quoted identifier và inventory chính xác
@@ -236,8 +285,8 @@ alter và toàn file (reformat qua, sửa ngữ nghĩa fail); marker
 guard S-B1..S-B6 của 0001, D-B1..D-B6 của 0002,
 DD-B1..DD-B6 của 0003, AA-B1..AA-B6 của 0004 và
 SA-B1..SA-B6 của 0005, Q-B1..Q-B6 của 0006 và
-M-B1..M-B6 của 0007, SC-B1..SC-B6 của 0008 và
-UP-B1..UP-B6 của 0009 cùng mọi trần
+M-B1..M-B6 của 0007, SC-B1..SC-B6 của 0008,
+UP-B1..UP-B6 của 0009 và DEL-B1..DEL-B6 của 0010 cùng mọi trần
 số với số lần xuất hiện chính xác (genesis, `generation` +1 và
 trần 1000000000, ma trận chuyển đóng, mốc sự kiện trong cửa sổ
 đồng hồ DB [−300 giây, +60 giây] chống backdate, cấm DELETE;
@@ -416,9 +465,48 @@ hoặc released đã converted, closed→released/upload_closed,
 không so `converted_at`/`released_at`), không FK deferred,
 cửa sổ đồng hồ đúng 2 điểm genesis/UPDATE, giây nguyên mọi
 mốc, không `updated_at`/`reservation_ttl`/tham số commit;
+riêng 0010: genesis present `generation = 0` bằng mốc commit
+hàng upload `committed` khớp exact space/tệp/người thêm/quota
+dưới `FOR SHARE` trong cửa sổ đồng hồ, CAS +1 đúng một trong
+bảy chuyển đóng (present→hold `delete_mode` null tường minh,
+present→chờ `immediate`, hold→present khôi phục trước
+deadline mang tường minh thao tác `restore` với chủ thể là
+chủ hiện tại dưới `FOR SHARE` (không thao tác cuối nào cũng
+không qua được như một lần khôi phục),
+hold→chờ tại/sau deadline đặt `delete_mode` `recovery_24h`
+giữ các trục yêu cầu còn lại/deadline/thao tác cuối exact,
+ghi provider giữ `delete_mode` exact tiến độ không lùi ghi
+lần đầu kể cả 0/tăng hoặc lỗi đổi với cấm hạ cấp lỗi vĩnh
+viễn và cấm cùng số đã xóa xóa lỗi, chờ→deleted giữ
+`delete_mode` exact xóa tiến độ/lỗi/deadline, quan sát tự
+vòng mọi trục exact mốc lớn hơn hẳn) với space/tệp/người
+thêm/quota bất biến, ma trận CHECK trạng thái/thao tác cuối
+hai chiều `num_nonnulls` (hold đúng bốn trục yêu cầu
+non-null, `delete_mode` null) + deadline
+đúng `requested_at + 86400` + lỗi chỉ kèm tiến độ +
+`withdraw_on_leave` do người thêm yêu cầu + sàn `generation`
+chính xác theo hình dạng + quota miền `u64` nguyên (`trunc` +
+chặn `Infinity`) và số đã xóa trong `0..quota_bytes`, hai
+index partial hold deadline/chờ event, không unique ngoài PK,
+validator deferred mục sổ thao tác của thao tác cuối từng
+snapshot (không so fingerprint) + binding upload committed
+exact `committed_at ≤ last_event_at` từng snapshot + tương
+ứng trạng thái quota chỉ xét hàng cuối khi `generation` đọc
+lại bằng snapshot (đúng một mục quota bind đầy đủ vào hàng
+upload committed đó — `entry_kind`/`entry_id`/`space_id`/
+`bytes` cùng `upload_id`/`reserve_operation_id`/
+`actor_account_id`/`owner_at_reserve_account_id` bằng hàng
+upload — trên mọi sổ và đúng một mục ở trạng thái đòi thay
+kiểm EXISTS: present/hold/chờ→used,
+deleted→released/`item_deleted` chỉ nguyên nhân đó, không
+pin trục sổ `account_id` vì transfer 0006 chỉ đổi trục đó
+giữ nguyên binding, không so `converted_at`/`released_at`),
+không FK deferred, cửa sổ đồng hồ đúng 2
+điểm genesis/UPDATE, giây nguyên mọi mốc, không
+`updated_at`/fence/evidence/tổng provider;
 whitelist đúng hai ALTER FK composite của 0002 và không ALTER
-nào trong 0001/0003/0004/0005/0006/0007/0008/0009 (ALTER
-khác bị từ chối ở cả chín file); cấm EXECUTE động/early RETURN/`OR TRUE` và vắng
+nào trong 0001/0003/0004/0005/0006/0007/0008/0009/0010 (ALTER
+khác bị từ chối ở cả mười file); cấm EXECUTE động/early RETURN/`OR TRUE` và vắng
 DISABLE/RULE/GRANT/DROP/TRUNCATE/CASCADE/`ON CONFLICT`/
 `gen_random_uuid`/cột password/token (0002 cấm thêm
 email/name/digest/wipe/attestation/assertion/vai/model/nền
@@ -435,7 +523,11 @@ pii/path/wipe, `policy` được phép trong trục kết cục; 0009
 cấm thêm name/push/public/attestation/assertion/digest/pii/
 path/wipe/evidence/verification/integrity dạng từ độc lập
 cùng dạng `public_*`/`*_token`, `provider`/`destination`
-được phép trong trục bản ghi)
+được phép trong trục bản ghi; 0010 cấm thêm
+name/push/public/attestation/assertion/digest/pii/path/wipe/
+evidence/verification/integrity dạng từ độc lập cùng dạng
+`public_*`/`*_token`, `provider` được phép trong trục bản
+ghi)
 trong code. Mutation fixtures tự kiểm checker từ
 chối biến thể yếu đi (trần ×10, đổi loại PK/UNIQUE/FK giữ tên,
 FK đổi đích, GRANT động, bảng/cột quoted-indent lạ, nới
@@ -544,7 +636,28 @@ immediate, DELETE, backdate nới, cột email/token/filename/
 `public_key`/`access_token`, ALTER thêm FK quota→upload,
 quoted lẫn hoa/thường, khoảng trắng non-breaking/
 vertical-tab/em-space kể cả cạnh dấu câu/`::`/cuối file,
-ký tự Kelvin giống `k`)
+ký tự Kelvin giống `k`; riêng 0010: genesis `generation` 1/
+không present/có thao tác cuối/lệch binding upload chủ thể-
+quota-mốc commit, CAS +2, present nhảy thẳng deleted,
+deadline lệch 86400, hold mang `delete_mode` tường minh, hết
+hold đặt `immediate`, khôi phục tại/sau deadline, khôi phục
+không mang thao tác `restore`, kiểm chủ khôi phục lọt chủ
+thể null, hết hold trước deadline, quan sát hold tại
+deadline, tiến độ lùi, lỗi
+không tiến độ, hạ cấp lỗi vĩnh viễn, cùng số đã xóa xóa lỗi,
+quan sát cùng mốc, deleted→present, rút tệp lệch chủ thể,
+tái dùng định danh thao tác, sửa người thêm/quota sau
+genesis, quota 0/phân số/vô cực, số đã xóa vượt quota, bỏ
+predicate hai index partial, bỏ kiểm mục sổ/binding upload/
+tương ứng quota validator, bỏ từng trục binding mục quota
+so với hàng upload committed, nới đếm exact đúng-một mục
+binding/đúng trạng thái thành cho phép mục trùng ở sổ khác,
+pin `account_id` mục quota, validator xét snapshot trung
+gian, validator immediate, DELETE, backdate nới, cột email/
+token/filename/`public_key`/`access_token`, ALTER thêm FK
+quota→xóa, quoted lẫn hoa/thường, khoảng trắng non-breaking/
+vertical-tab/em-space kể cả cạnh dấu câu/`::`/cuối file, ký
+tự Kelvin giống `k`)
 và chấp nhận từ cấm
 chỉ trong comment cùng reformat thuần túy.
 
@@ -630,12 +743,25 @@ chỉ trong comment cùng reformat thuần túy.
   quota-mục sổ + đẳng thức `converted_at`/`released_at` chưa
   chốt, chi phí validator và tranh chấp khóa lớp 5 chưa đo —
   xem residual design note 0009.
+- Xóa tệp 0010: ủy quyền vòng đời + bằng chứng nhạy cảm/
+  provider không kiểm ở DB, hiệu ứng audit/thông báo/vô hiệu
+  truy cập/chỉ thị xóa cache/bắt đầu xóa provider/giải phóng
+  quota đúng một lần đúng thứ tự + khử trùng A-B-A + đóng
+  băng space deleted/chuyển cloud thuộc tầng gọi, fingerprint
+  mục sổ không so ở validator, cấm `SET CONSTRAINTS ...
+  IMMEDIATE` rồi sửa quota/sổ/upload cùng giao dịch (tương
+  ứng validator chỉ xét khi trigger chạy), backfill tệp có
+  trước 0010 + purge hàng deleted/retention mục quota-mục sổ
+  + đối tượng dùng chung/manifest + đẳng thức
+  `converted_at`/`released_at` chưa chốt, trần `generation`
+  1000000000 nháp, chi phí validator và tranh chấp khóa lớp 5
+  chưa đo — xem residual design note 0010.
 - Ánh xạ các aggregate còn lại (danh tính, vòng đời space,
-  tệp/xóa tệp, thông báo, cloud/backup/transfer, vé truy
-  cập) — xem bảng ánh xạ trong các design note.
+  thông báo, cloud/backup/transfer, vé truy cập) — xem bảng
+  ánh xạ trong các design note.
 - Thuật toán digest và vật liệu mật mã — chờ G2. Digest trong
   schema là `bytea` mờ, tên cột không gợi thuật toán; slice
-  0002, 0003, 0004, 0005, 0006, 0007, 0008 và 0009 không có
+  0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009 và 0010 không có
   cột digest nào.
 
 Không áp dụng các file migration này vào bất kỳ môi trường nào
