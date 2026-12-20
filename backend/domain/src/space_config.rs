@@ -187,6 +187,16 @@
 //! `NoChange` có ghi phía nguồn đều ghi sổ sau kết cục trong cùng
 //! giao dịch. Module này không đổi hành vi/API vì đích đó.
 //!
+//! Đích tiêu thụ chỉ thị thiết bị: hiệu ứng trần
+//! [`SpaceConfigEffect::ClearMemberCacheOnNextConnect`] ghi vào
+//! sổ [`crate::device_directive::DeviceDirectiveLedger`] của tài
+//! khoản thành viên trong cùng giao dịch phát hiệu ứng (nguyên
+//! nhân `CacheDisabled`), đích từng thiết bị của thành viên chốt
+//! tại thời điểm sự kiện; sổ đó sở hữu giao/ack xóa cache.
+//! [`SpaceConfigEffect::NotifyMemberBeforeNextView`] không vào sổ
+//! đó (thông báo cấu hình trước lần xem chờ Smith). Module này
+//! không đổi hành vi/API vì đích đó.
+//!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
 //! - Thông báo thành viên: FR-04 liệt kê quyền/chế độ truy cập/thời

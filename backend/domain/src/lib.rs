@@ -918,23 +918,25 @@
 //!   thức tạo két trên thiết bị đầu tiên hoàn tất kèm lựa chọn khôi
 //!   phục đóng tệp/cụm từ — không boolean/ảnh chụp tự khai, không
 //!   vật liệu mật mã trước G2), thứ tự kiểm cố định cấu trúc (trần
-//!   cửa sổ + chính sách sổ nhật ký/quota/khử trùng lặp dương,
-//!   fingerprint ý định khác 0, năm UUID đôi một khác nhau) → gắn
-//!   kết exact trước cửa sổ → cửa sổ chứa `now`/không
+//!   cửa sổ + chính sách sổ nhật ký/quota/khử trùng lặp/chỉ thị
+//!   thiết bị (`directive_policy`) dương, fingerprint ý định khác
+//!   0, năm UUID đôi một khác nhau) → gắn kết exact trước cửa sổ →
+//!   cửa sổ chứa `now`/không
 //!   vượt trần → khả dụng danh tính email chỉ `Available` → dựng
-//!   bundle bảy aggregate genesis exact (sổ thiết bị máy chính duy
+//!   bundle tám aggregate genesis exact (sổ thiết bị máy chính duy
 //!   nhất, đổi email `Idle`, đóng tài khoản `Active`, sao lưu
 //!   `NotConfigured` với ảnh chụp suy tại chỗ từ bundle, sổ nhật ký
 //!   bảo mật `AccountCreated` sequence 1 đã append tại chỗ, sổ
 //!   quota rỗng, sổ khử trùng lặp thao tác mục genesis sequence 1
-//!   chính thao tác tạo) + fingerprint chỉ trục ý định (không khả
-//!   dụng/`now`/cửa sổ/chính sách sao lưu/chính sách sổ nhật ký) +
+//!   chính thao tác tạo, sổ chỉ thị thiết bị rỗng `generation` 1) +
+//!   fingerprint chỉ trục ý định (không khả dụng/`now`/cửa sổ/
+//!   chính sách sao lưu/chính sách sổ nhật ký/`directive_policy`) +
 //!   đúng hai hiệu ứng đóng đã tiêu thụ
 //!   `AuditEntryRecorded { sequence: 1 }` +
 //!   `OperationRecorded { sequence: 1 }`, không
 //!   phiên/passkey/gói/space/cloud/thông báo. Một giao dịch duy
 //!   nhất ở tầng gọi: kiểm khả dụng trong chỉ mục duy nhất email
-//!   chuẩn hóa + ghi bảy bản ghi + đặt chỗ danh tính (A-B-A khóa
+//!   chuẩn hóa + ghi tám bản ghi + đặt chỗ danh tính (A-B-A khóa
 //!   `(account_id, operation UUID)` của sổ khử trùng lặp, UUID
 //!   không tái dùng trong mọi không gian định danh thao tác của tài
 //!   khoản sau genesis), lỗi rollback toàn bộ; thử
@@ -1170,6 +1172,38 @@
 //!   fail-closed, `Debug` che, ra ngoài chỉ
 //!   `space.operation_ledger_not_available`, không tuyên bố AC
 //!   đạt; điểm chờ Smith trong doc của [`space_operation_ledger`].
+//! - **Sổ chỉ thị thiết bị bền vững**
+//!   ([`device_directive::DeviceDirectiveLedger`]): một sổ/tài
+//!   khoản sở hữu vòng đời ghi/giao/ack/dọn của chỉ thị
+//!   máy-thực-thi lần-kết-nối-kế-tiếp (xóa két của sổ thiết bị/
+//!   chuyển két, xóa cache space của vòng đời/cấu hình space, xóa
+//!   cache tệp của xóa tệp), đích tài khoản/thiết bị chốt lúc sự
+//!   kiện cho hiệu ứng trần, không suy đích lúc giao,
+//!   `NotifyMemberBeforeNextView` loại trừ tường minh chờ Smith.
+//!   Không thông báo người dùng/push token/provider/mẫu thư/trạng
+//!   thái đã đọc, không vô hiệu phiên/lease/vé, không giới hạn bộ
+//!   đệm FR-09a. Gộp trùng mục `Pending` theo trục đích (item
+//!   dưới space `Pending` gộp, mục đã giao/ack không gộp), trần
+//!   mục không-phải-wipe fail-closed `LedgerFull` hủy giao dịch
+//!   nguồn còn `WipeVault` không bị trần chặn, giao lúc kết nối
+//!   sau xác thực danh tính thiết bị (kể cả thiết bị thu hồi/tài
+//!   khoản đóng, không cấp phiên/nội dung) thứ tự wipe trước,
+//!   giao lại chưa ack at-least-once, ack chỉ mục đã giao qua
+//!   khẳng định server đã xác minh, chưa ack không báo đã xóa.
+//!   Chỉ thị chờ không hết hạn/purge kể cả sau đóng tài khoản, chỉ
+//!   purge bản ghi đã ack quá retention; chính sách trần/
+//!   retention/cửa sổ khẳng định tầng gọi truyền tường minh không
+//!   `Default`/hằng số, genesis aggregate thứ tám trong bundle tạo
+//!   tài khoản. Đúng một hiệu ứng đóng mỗi ghi thật, phi-hiệu-ứng
+//!   không phát lại hiệu ứng nguồn/audit/thông báo/quota/cấp
+//!   phiên, thứ tự khóa nhiều sổ xác định ở doc module.
+//!   Aggregate/bản ghi/khẳng định/hiệu ứng/kết cục/tóm tắt không
+//!   `Clone`/`Copy`/`Default`/`Serialize`, trục giá trị không
+//!   `Default`/`Serialize`, không cache, dựng lại đối chiếu hàng
+//!   rào tài khoản/chính sách/`generation` exact độc lập
+//!   fail-closed, `Debug` che, ra ngoài chỉ
+//!   `device.directive_not_available`, không tuyên bố AC đạt; điểm
+//!   chờ Smith trong doc của [`device_directive`].
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -1184,6 +1218,7 @@ pub mod account_audit_log;
 pub mod account_closure;
 pub mod account_creation;
 pub mod cloud_connection;
+pub mod device_directive;
 pub mod device_registry;
 pub mod email_change;
 pub mod ids;

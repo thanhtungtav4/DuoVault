@@ -150,6 +150,15 @@
 //! `ExactRetry` từ sổ, không ghi lại. Module này không đổi hành
 //! vi/API vì đích đó.
 //!
+//! Đích tiêu thụ chỉ thị thiết bị: hiệu ứng
+//! [`ItemDeletionEffect::ClearItemCacheOnNextConnect`] ghi vào sổ
+//! [`crate::device_directive::DeviceDirectiveLedger`] của từng
+//! tài khoản đích trong cùng giao dịch phát hiệu ứng, nguyên nhân
+//! bọc nguyên [`ItemAuditKind`] của thao tác đó và `space_id` từ
+//! ngữ cảnh giao dịch nguồn; sổ đó sở hữu giao/ack xóa cache tệp
+//! (mục item dưới mục space `Pending` cùng thiết bị gộp trùng ở
+//! sổ). Module này không đổi hành vi/API vì đích đó.
+//!
 //! # Điểm chưa chốt, đóng fail-closed chờ Smith
 //!
 //! - Xóa/khôi phục tệp ở trạng thái space non-`Active` thừa hưởng bảng

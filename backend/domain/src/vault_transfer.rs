@@ -245,6 +245,15 @@
 //! trình grant tươi nhận `ExactRetry` từ sổ, không ghi lại. Module
 //! này không đổi hành vi/API vì đích đó.
 //!
+//! Đích tiêu thụ chỉ thị thiết bị: hiệu ứng
+//! [`VaultTransferEffect::RequireVaultWipeOnDevice`] ghi vào sổ
+//! [`crate::device_directive::DeviceDirectiveLedger`] của tài
+//! khoản trong cùng giao dịch phát hiệu ứng (nguyên nhân
+//! `ReceivedVaultDestinationRevoked`); sổ đó sở hữu giao lúc kết
+//! nối kế tiếp kể cả khi phiên đã vô hiệu và ack đã xóa két, chưa
+//! ack không báo đã xóa. Module này không đổi hành vi/API vì đích
+//! đó.
+//!
 //! # Bất biến phía tầng gọi
 //!
 //! Mọi giá trị thẩm quyền (ảnh chụp, độ tin cậy chỉ qua

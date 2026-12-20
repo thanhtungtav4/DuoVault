@@ -15,9 +15,12 @@
 //! tầng gọi truyền mỗi lần xét sau genesis) và sổ khử trùng lặp
 //! thao tác cấp tài khoản
 //! ([`crate::operation_ledger::AccountOperationLedger`], aggregate
-//! thứ bảy, mục sequence 1 chính thao tác tạo, `generation = 2`),
-//! kèm fingerprint thao tác tạo định nghĩa trục ý định tầng gọi
-//! ràng buộc vào fingerprint mờ của mục genesis đó.
+//! thứ bảy, mục sequence 1 chính thao tác tạo, `generation = 2`) và
+//! sổ chỉ thị thiết bị bền vững rỗng
+//! ([`crate::device_directive::DeviceDirectiveLedger`], aggregate
+//! thứ tám, `generation = 1`, chưa mục), kèm fingerprint thao tác
+//! tạo định nghĩa trục ý định tầng gọi ràng buộc vào fingerprint mờ
+//! của mục genesis đó.
 //!
 //! Phạm vi thu hẹp có chủ đích: chỉ kế hoạch domain thuần của một lần
 //! tạo tài khoản. Module này **không** tuyên bố AC nào đạt; gửi/xác
@@ -76,7 +79,9 @@
 //!    ([`crate::quota_ledger::AccountQuotaLedgerPolicy`]) dương cả
 //!    trần lẫn retention; chính sách sổ khử trùng lặp
 //!    ([`crate::operation_ledger::AccountOperationLedgerPolicy`])
-//!    dương và fingerprint ý định khác 0 (chính sách/fingerprint
+//!    dương, chính sách sổ chỉ thị thiết bị
+//!    ([`crate::device_directive::DeviceDirectivePolicy`]) dương cả
+//!    ba trục và fingerprint ý định khác 0 (chính sách/fingerprint
 //!    hỏng thắng gắn kết khẳng định); năm UUID (`operation_id`,
 //!    `account_id`, `email_identity`, `device_id`,
 //!    `backup_operation_id`) đôi một khác nhau để không va khóa khử
@@ -102,13 +107,15 @@
 //!    rỗng append `AccountCreated`
 //!    sequence 1 tại chỗ (khẳng định mint nội bộ sau khi mọi điều
 //!    kiện genesis đã qua, actor/chủ thể thiết bị đầu tiên,
-//!    `occurred_at = now`). Lỗi sao lưu (chính sách hỏng) hay append
-//!    genesis làm cả kế hoạch thất bại, không trả bundle một phần.
+//!    `occurred_at = now`), rồi sổ chỉ thị thiết bị genesis rỗng.
+//!    Lỗi sao lưu (chính sách hỏng) hay append genesis làm cả kế
+//!    hoạch thất bại, không trả bundle một phần.
 //!
-//! Bất biến bundle trả ra: bảy aggregate cùng `account_id`,
-//! `created_at = now`, năm aggregate đầu `generation = 1` (gồm sổ
-//! quota rỗng pha `Open`, chưa mục/marker/thao tác cuối) và sổ nhật
-//! ký `generation = 2` (genesis rỗng + append sequence 1); sổ thiết
+//! Bất biến bundle trả ra: tám aggregate cùng `account_id`,
+//! `created_at = now`, sáu aggregate `generation = 1` (gồm sổ
+//! quota rỗng pha `Open`, chưa mục/marker/thao tác cuối, và sổ chỉ
+//! thị thiết bị rỗng chưa mục) và sổ nhật ký/sổ khử trùng lặp
+//! `generation = 2`; sổ thiết
 //! bị đúng một thiết bị
 //! `Active` là máy chính `enrolled_at = now`, chưa thao tác cuối; đổi
 //! email `Idle`, danh tính hiện tại đúng danh tính genesis, hạn chế
@@ -121,7 +128,9 @@
 //! fingerprint append của entry đó; sổ khử trùng lặp đúng một mục
 //! sequence 1 tạo tài khoản (`generation = 2`, chính sách +
 //! fingerprint ý định của yêu cầu, fingerprint không gồm chính
-//! sách); fingerprint khớp mọi trục ý định; đúng hai hiệu ứng
+//! sách); sổ chỉ thị thiết bị đúng chính sách yêu cầu, rỗng,
+//! `generation = 1`; fingerprint khớp mọi trục ý định; đúng hai
+//! hiệu ứng
 //! genesis `AuditEntryRecorded { sequence: 1 }` +
 //! `OperationRecorded { sequence: 1 }` đã tiêu thụ tại chỗ. Sau genesis, mọi
 //! đường thường vẫn đi qua aggregate hiện có (đăng ký thiết bị phụ,
@@ -178,7 +187,7 @@
 //! khoản đã ghi vào sổ khử trùng lặp của bundle tại chỗ (qua kết
 //! cục của chính hai sổ đó), nghĩa vụ audit/khử trùng lặp genesis
 //! tiêu thụ tại chỗ và không phát lại cho tầng gọi thực thi lần
-//! hai; nghĩa vụ ghi bảy bản ghi là hợp đồng giao dịch của
+//! hai; nghĩa vụ ghi tám bản ghi là hợp đồng giao dịch của
 //! tầng gọi, không ngụy trang thành hiệu ứng rời rạc có thể thực thi
 //! một phần. Đích lưu/retention/người xem của nhật ký cấp tài khoản
 //! là [`crate::account_audit_log`] (trần/retention tham số hóa,
@@ -202,14 +211,17 @@
 //!
 //! Một giao dịch duy nhất: kiểm khả dụng danh tính email trong chỉ
 //! mục duy nhất (chuẩn hóa email một hàm canonical duy nhất dùng
-//! chung đăng ký/đổi/đăng nhập/lời mời) + ghi bảy bản ghi genesis
+//! chung đăng ký/đổi/đăng nhập/lời mời) + ghi tám bản ghi genesis
 //! (gồm sổ quota rỗng `generation = 1`, sổ nhật ký `generation = 2`
-//! entry sequence 1 và sổ khử trùng lặp `generation = 2` mục
-//! sequence 1 khóa `(account_id, operation UUID)` A-B-A) + đặt chỗ
+//! entry sequence 1, sổ khử trùng lặp `generation = 2` mục
+//! sequence 1 khóa `(account_id, operation UUID)` A-B-A và sổ chỉ
+//! thị thiết bị rỗng `generation = 1`) + đặt chỗ
 //! danh tính email cho đúng tài khoản; lỗi
 //! bất kỳ bước nào rollback toàn bộ, không để tài khoản nửa vời (có
 //! sổ thiết bị mà không có đổi email/đóng tài khoản/sao lưu/sổ nhật
-//! ký/sổ quota/sổ khử trùng lặp, hoặc danh tính email bị giữ bởi tài khoản không tồn tại). Ràng buộc duy nhất vĩnh viễn: `account_id`,
+//! ký/sổ quota/sổ khử trùng lặp/sổ chỉ thị thiết bị, hoặc danh tính
+//! email bị giữ bởi tài khoản không tồn tại). Ràng buộc duy nhất
+//! vĩnh viễn: `account_id`,
 //! `email_identity` (mỗi địa chỉ chuẩn hóa đúng một danh tính toàn
 //! cục), `device_id` toàn cục gắn danh tính khóa thiết bị trong CSDL,
 //! một hàng cho mỗi aggregate theo tài khoản. Mọi giá trị thẩm quyền
@@ -383,6 +395,9 @@ use crate::account_audit_log::{
     VerifiedAccountAuditAppendAssertion,
 };
 use crate::account_closure::{AccountClosure, AccountClosureState};
+use crate::device_directive::{
+    DeviceDirectiveLedger, DeviceDirectiveLedgerError, DeviceDirectivePolicy,
+};
 use crate::device_registry::{AccountDeviceRegistry, DeviceStatus};
 use crate::email_change::{AccountEmailChange, EmailChangeState, EmailIdentityAvailability};
 use crate::ids::{
@@ -480,9 +495,10 @@ pub enum RecoverySetup {
 /// gọi suy từ CSDL/server trong cùng giao dịch tạo, không bao giờ từ
 /// request hay đồng hồ máy khách; ngữ nghĩa genesis của khả dụng:
 /// chỉ `Available` (danh tính trống) qua được. `policy`/
-/// `backup_policy`/`audit_policy`/`quota_policy` truyền tường minh,
-/// không mặc định (chính sách sổ nhật ký/sổ quota là ảnh chụp tại lần
-/// xét đầu, không trục fingerprint ý định). Domain không chứa địa chỉ email: chỉ
+/// `backup_policy`/`audit_policy`/`quota_policy`/`directive_policy`
+/// truyền tường minh, không mặc định (chính sách sổ nhật ký/sổ
+/// quota/sổ chỉ thị là ảnh chụp tại lần xét đầu, không trục
+/// fingerprint ý định). Domain không chứa địa chỉ email: chỉ
 /// `email_identity`.
 pub struct AccountCreationRequest {
     pub operation_id: AccountCreationOperationId,
@@ -502,6 +518,9 @@ pub struct AccountCreationRequest {
     /// định genesis (gồm `recovery_setup`), không gồm chính sách;
     /// mục sequence 1 của sổ khử trùng lặp mang đúng giá trị này.
     pub operation_ledger_fingerprint: OperationIntentFingerprint,
+    /// Chính sách sổ chỉ thị thiết bị genesis, truyền tường minh;
+    /// không trục fingerprint ý định.
+    pub directive_policy: DeviceDirectivePolicy,
     pub now: UnixSeconds,
 }
 
@@ -769,7 +788,7 @@ pub enum AccountCreationEffect {
     OperationRecorded { sequence: u64 },
 }
 
-/// Bundle genesis của một tài khoản mới tạo: bảy aggregate nhất quán
+/// Bundle genesis của một tài khoản mới tạo: tám aggregate nhất quán
 /// kèm fingerprint ý định và hiệu ứng đóng, sở hữu theo giá trị. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, không cache qua request:
 /// tầng gọi ghi bản ghi từng aggregate + fingerprint + hiệu ứng trong
@@ -783,6 +802,7 @@ pub struct AccountCreationBundle {
     audit_log: AccountAuditLog,
     quota_ledger: AccountQuotaLedger,
     operation_ledger: AccountOperationLedger,
+    device_directive_ledger: DeviceDirectiveLedger,
     fingerprint: AccountCreationFingerprint,
     effects: Vec<AccountCreationEffect>,
 }
@@ -796,6 +816,7 @@ field_getters!(
     audit_log: AccountAuditLog,
     quota_ledger: AccountQuotaLedger,
     operation_ledger: AccountOperationLedger,
+    device_directive_ledger: DeviceDirectiveLedger,
     fingerprint: AccountCreationFingerprint
 );
 
@@ -822,6 +843,7 @@ impl AccountCreationBundle {
             audit_log: self.audit_log,
             quota_ledger: self.quota_ledger,
             operation_ledger: self.operation_ledger,
+            device_directive_ledger: self.device_directive_ledger,
             fingerprint: self.fingerprint,
             effects: self.effects,
         }
@@ -839,6 +861,7 @@ pub struct AccountCreationParts {
     pub audit_log: AccountAuditLog,
     pub quota_ledger: AccountQuotaLedger,
     pub operation_ledger: AccountOperationLedger,
+    pub device_directive_ledger: DeviceDirectiveLedger,
     pub fingerprint: AccountCreationFingerprint,
     pub effects: Vec<AccountCreationEffect>,
 }
@@ -879,6 +902,8 @@ pub enum AccountCreationError {
     InvalidOperationLedgerPolicy,
     #[error("account creation not available")]
     InvalidOperationLedgerFingerprint,
+    #[error("account creation not available")]
+    InvalidDirectivePolicy,
     /// Append `AccountCreated` genesis vào sổ nhật ký không cho đúng
     /// hình dạng đã đóng: fail-closed, không trả bundle một phần.
     #[error("account creation not available")]
@@ -1059,6 +1084,10 @@ pub fn plan_account_creation(
         .operation_ledger_policy
         .validate()
         .map_err(|_| AccountCreationError::InvalidOperationLedgerPolicy)?;
+    request
+        .directive_policy
+        .validate()
+        .map_err(|_| AccountCreationError::InvalidDirectivePolicy)?;
     if request.operation_ledger_fingerprint.is_zero() {
         return Err(AccountCreationError::InvalidOperationLedgerFingerprint);
     }
@@ -1155,14 +1184,21 @@ pub fn plan_account_creation(
         _ => return Err(AccountCreationError::GenesisRejected),
     }
 
+    let device_directive_ledger = DeviceDirectiveLedger::create_genesis(
+        request.account_id,
+        request.directive_policy,
+        request.now,
+    )
+    .map_err(map_device_directive_create_error)?;
+
     let fingerprint =
         AccountCreationFingerprint::from_intent(&request, vault_assertion.recovery_setup);
 
     // Bất biến bundle genesis exact, kiểm lại trên chính aggregate đã
     // dựng trước khi trả, phủ mọi trục genesis công khai qua getter/
-    // bản ghi: bảy aggregate cùng tài khoản/mốc tạo, năm aggregate
-    // đầu `generation` 1 (gồm sổ quota rỗng) và sổ nhật ký
-    // `generation` 2,
+    // bản ghi: tám aggregate cùng tài khoản/mốc tạo, sáu aggregate
+    // `generation` 1 (gồm sổ quota rỗng và sổ chỉ thị thiết bị
+    // rỗng) và sổ nhật ký/sổ khử trùng lặp `generation` 2,
     // thiết bị đầu tiên là máy chính `Active` duy nhất, đổi email
     // `Idle` đúng danh tính không hạn chế, đóng tài khoản `Active`
     // không nghĩa vụ/kết nối, sao lưu `NotConfigured` chưa cấu
@@ -1178,6 +1214,7 @@ pub fn plan_account_creation(
         && audit_log_genesis_exact(&audit_log, &request)
         && quota_ledger_genesis_exact(&quota_ledger, &request)
         && operation_ledger_genesis_exact(&operation_ledger, &request)
+        && device_directive_ledger_genesis_exact(&device_directive_ledger, &request)
         && fingerprint_matches_intent(&fingerprint, &request, vault_assertion.recovery_setup)
         && effects
             == [
@@ -1196,6 +1233,7 @@ pub fn plan_account_creation(
         audit_log,
         quota_ledger,
         operation_ledger,
+        device_directive_ledger,
         fingerprint,
         effects,
     })
@@ -1432,6 +1470,36 @@ fn operation_ledger_genesis_exact(
         )
 }
 
+/// Ánh xạ lỗi constructor genesis sổ chỉ thị thiết bị: chính sách
+/// hỏng phân biệt nội bộ (đã kiểm ở bước cấu trúc nên chỉ là phòng
+/// thủ), còn lại fail-closed generic genesis.
+fn map_device_directive_create_error(error: DeviceDirectiveLedgerError) -> AccountCreationError {
+    match error {
+        DeviceDirectiveLedgerError::InvalidPolicy => AccountCreationError::InvalidDirectivePolicy,
+        _ => AccountCreationError::GenesisRejected,
+    }
+}
+
+/// Sổ chỉ thị thiết bị genesis exact: đúng tài khoản/chính sách yêu
+/// cầu, rỗng, `generation` 1, mốc tạo/mốc sự kiện cuối đúng `now`,
+/// chưa sequence/mục purge nào.
+fn device_directive_ledger_genesis_exact(
+    ledger: &DeviceDirectiveLedger,
+    request: &AccountCreationRequest,
+) -> bool {
+    let record = ledger.to_record();
+    ledger.account_id() == request.account_id
+        && ledger.policy() == request.directive_policy
+        && ledger.generation() == 1
+        && ledger.tracked_count() == 0
+        && ledger.pending_count(request.device_id) == 0
+        && record.created_at == request.now
+        && record.last_event_at == request.now
+        && record.last_sequence == 0
+        && record.purged_count == 0
+        && record.entries.is_empty()
+}
+
 /// Fingerprint khớp mọi trục ý định của yêu cầu + lựa chọn khôi phục
 /// và cấu trúc khả thi: kiểm tường minh từng trục thay vì so với
 /// fingerprint dựng lại bằng cùng constructor, để trục bị gán nhầm
@@ -1558,6 +1626,14 @@ mod tests {
         }
     }
 
+    fn directive_policy() -> DeviceDirectivePolicy {
+        DeviceDirectivePolicy {
+            max_tracked_entries: 100,
+            terminal_retention_seconds: 90 * 24 * 60 * 60,
+            max_assertion_window_seconds: 600,
+        }
+    }
+
     fn operation_ledger_fingerprint() -> OperationIntentFingerprint {
         OperationIntentFingerprint::from_bytes([0x5A; 32])
     }
@@ -1578,6 +1654,7 @@ mod tests {
             quota_policy: quota_policy(),
             operation_ledger_policy: operation_ledger_policy(),
             operation_ledger_fingerprint: operation_ledger_fingerprint(),
+            directive_policy: directive_policy(),
             now: at(0),
         }
     }
@@ -1743,6 +1820,19 @@ mod tests {
         assert_eq!(operation_ledger.entry_count(), 1);
         assert_eq!(operation_ledger.last_recorded_at(), Some(at(0)));
 
+        let directive_ledger = bundle.device_directive_ledger();
+        assert_eq!(directive_ledger.account_id(), account());
+        assert_eq!(directive_ledger.policy(), directive_policy());
+        assert_eq!(directive_ledger.generation(), 1);
+        assert_eq!(directive_ledger.tracked_count(), 0);
+        assert_eq!(directive_ledger.pending_count(device()), 0);
+        let directive_record = directive_ledger.to_record();
+        assert_eq!(directive_record.created_at, at(0));
+        assert_eq!(directive_record.last_event_at, at(0));
+        assert_eq!(directive_record.last_sequence, 0);
+        assert_eq!(directive_record.purged_count, 0);
+        assert!(directive_record.entries.is_empty());
+
         assert_eq!(
             bundle.effects(),
             [
@@ -1780,6 +1870,10 @@ mod tests {
         assert_eq!(parts.operation_ledger.account_id(), account());
         assert_eq!(parts.operation_ledger.generation(), 2);
         assert_eq!(parts.operation_ledger.last_sequence(), 1);
+        assert_eq!(parts.device_directive_ledger.account_id(), account());
+        assert_eq!(parts.device_directive_ledger.policy(), directive_policy());
+        assert_eq!(parts.device_directive_ledger.generation(), 1);
+        assert_eq!(parts.device_directive_ledger.tracked_count(), 0);
         assert_eq!(parts.fingerprint.account_id(), account());
         assert_eq!(
             parts.effects,
@@ -1904,6 +1998,7 @@ mod tests {
                     quota_policy: quota_policy(),
                     operation_ledger_policy: operation_ledger_policy(),
                     operation_ledger_fingerprint: operation_ledger_fingerprint(),
+                    directive_policy: directive_policy(),
                     now: at(0),
                 };
                 let result = plan_account_creation(
@@ -2354,6 +2449,7 @@ mod tests {
             AccountCreationError::EmailIdentityAvailabilityUnknown,
             AccountCreationError::InvalidBackupPolicy,
             AccountCreationError::InvalidAuditPolicy,
+            AccountCreationError::InvalidDirectivePolicy,
             AccountCreationError::AuditAppendRejected,
             AccountCreationError::GenesisRejected,
         ] {
@@ -2517,6 +2613,182 @@ mod tests {
         assert_eq!(bundle.quota_ledger().policy().max_tracked_entries, 1);
         assert_eq!(bundle.quota_ledger().generation(), 1);
         assert_eq!(bundle.quota_ledger().tracked_count(), 0);
+    }
+
+    #[test]
+    fn structure_invalid_directive_policy_wins_over_binding_mismatch() {
+        for policy in [
+            DeviceDirectivePolicy {
+                max_tracked_entries: 0,
+                terminal_retention_seconds: 60,
+                max_assertion_window_seconds: 60,
+            },
+            DeviceDirectivePolicy {
+                max_tracked_entries: 1,
+                terminal_retention_seconds: 0,
+                max_assertion_window_seconds: 60,
+            },
+            DeviceDirectivePolicy {
+                max_tracked_entries: 1,
+                terminal_retention_seconds: 60,
+                max_assertion_window_seconds: -1,
+            },
+        ] {
+            let mut req = request();
+            req.directive_policy = policy;
+            let result = plan_account_creation(
+                req,
+                VerifiedAccountEmailOtpAssertion::from_server_verification(
+                    other_account(),
+                    operation(),
+                    email(),
+                    at(-60),
+                    at(240),
+                ),
+                vault_assertion(RecoverySetup::File),
+            );
+            assert_eq!(
+                result.err(),
+                Some(AccountCreationError::InvalidDirectivePolicy)
+            );
+        }
+    }
+
+    #[test]
+    fn fingerprint_ignores_directive_policy() {
+        // Chính sách sổ chỉ thị thiết bị là ảnh chụp tại lần xét
+        // đầu: chỉ đổi nó thì fingerprint ý định không đổi và thử
+        // lại exact vẫn khớp, sổ rỗng trong bundle mang chính sách
+        // đã trình.
+        let baseline = plan_default(RecoverySetup::File);
+        let mut shifted = request();
+        shifted.directive_policy = DeviceDirectivePolicy {
+            max_tracked_entries: 1,
+            terminal_retention_seconds: 60,
+            max_assertion_window_seconds: 60,
+        };
+        let bundle = plan_account_creation(
+            shifted,
+            otp_assertion(),
+            vault_assertion(RecoverySetup::File),
+        )
+        .unwrap();
+        assert_eq!(bundle.fingerprint(), baseline.fingerprint());
+        assert_eq!(
+            bundle.fingerprint().classify_retry(baseline.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+        assert_eq!(
+            bundle
+                .device_directive_ledger()
+                .policy()
+                .max_tracked_entries,
+            1
+        );
+        assert_eq!(bundle.device_directive_ledger().generation(), 1);
+        assert_eq!(bundle.device_directive_ledger().tracked_count(), 0);
+    }
+
+    #[test]
+    fn qa_genesis_directive_policy_extremes_and_invalid_each_field() {
+        let baseline = plan_default(RecoverySetup::File);
+        // Cực trị hợp lệ từng trường: sổ thứ tám rỗng mang đúng
+        // chính sách đã trình, fingerprint/hiệu ứng genesis
+        // không đổi theo chính sách.
+        for policy in [
+            DeviceDirectivePolicy {
+                max_tracked_entries: 1,
+                terminal_retention_seconds: 1,
+                max_assertion_window_seconds: 1,
+            },
+            DeviceDirectivePolicy {
+                max_tracked_entries: u64::MAX,
+                terminal_retention_seconds: i64::MAX,
+                max_assertion_window_seconds: i64::MAX,
+            },
+            DeviceDirectivePolicy {
+                max_tracked_entries: 1,
+                terminal_retention_seconds: i64::MAX,
+                max_assertion_window_seconds: 1,
+            },
+            DeviceDirectivePolicy {
+                max_tracked_entries: u64::MAX,
+                terminal_retention_seconds: 1,
+                max_assertion_window_seconds: i64::MAX,
+            },
+        ] {
+            let mut req = request();
+            req.directive_policy = policy;
+            let bundle =
+                plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File))
+                    .unwrap();
+            assert_eq!(bundle.fingerprint(), baseline.fingerprint());
+            assert_eq!(bundle.effects(), baseline.effects());
+            let parts = bundle.into_parts();
+            assert_eq!(parts.device_directive_ledger.account_id(), account());
+            assert_eq!(parts.device_directive_ledger.policy(), policy);
+            assert_eq!(parts.device_directive_ledger.generation(), 1);
+            assert_eq!(parts.device_directive_ledger.tracked_count(), 0);
+            assert_eq!(parts.device_directive_ledger.pending_count(device()), 0);
+        }
+        // Mỗi trường hỏng (0/âm/cực tiểu) đều
+        // InvalidDirectivePolicy ở bước cấu trúc, thắng cả gắn
+        // kết thẩm quyền lệch.
+        for policy in [
+            DeviceDirectivePolicy {
+                max_tracked_entries: 0,
+                terminal_retention_seconds: i64::MAX,
+                max_assertion_window_seconds: i64::MAX,
+            },
+            DeviceDirectivePolicy {
+                max_tracked_entries: u64::MAX,
+                terminal_retention_seconds: 0,
+                max_assertion_window_seconds: 60,
+            },
+            DeviceDirectivePolicy {
+                max_tracked_entries: 1,
+                terminal_retention_seconds: -1,
+                max_assertion_window_seconds: 60,
+            },
+            DeviceDirectivePolicy {
+                max_tracked_entries: 1,
+                terminal_retention_seconds: i64::MIN,
+                max_assertion_window_seconds: 60,
+            },
+            DeviceDirectivePolicy {
+                max_tracked_entries: 1,
+                terminal_retention_seconds: 60,
+                max_assertion_window_seconds: 0,
+            },
+            DeviceDirectivePolicy {
+                max_tracked_entries: 1,
+                terminal_retention_seconds: 60,
+                max_assertion_window_seconds: i64::MIN,
+            },
+            DeviceDirectivePolicy {
+                max_tracked_entries: 0,
+                terminal_retention_seconds: 0,
+                max_assertion_window_seconds: 0,
+            },
+        ] {
+            let mut req = request();
+            req.directive_policy = policy;
+            assert_eq!(
+                plan_account_creation(
+                    req,
+                    VerifiedAccountEmailOtpAssertion::from_server_verification(
+                        other_account(),
+                        operation(),
+                        email(),
+                        at(-60),
+                        at(240),
+                    ),
+                    vault_assertion(RecoverySetup::File),
+                )
+                .err(),
+                Some(AccountCreationError::InvalidDirectivePolicy)
+            );
+        }
     }
 
     // --- QA biên độc lập genesis FR-01 (dữ liệu giả). ---
@@ -3039,7 +3311,7 @@ mod tests {
     fn qa_account_creation_then_space_creation_ledger_genesis_cap_two() {
         // Hồi quy ghép aggregate nguồn: genesis tài khoản -> kết
         // nối cloud -> kế hoạch tạo space với trần sổ space đúng 2
-        // (đầy exact ngay sau hai mục genesis), bundle bảy
+        // (đầy exact ngay sau hai mục genesis), bundle tám
         // aggregate nhất quán, không đổi hành vi phía tài khoản.
         let parts = plan_default(RecoverySetup::File).into_parts();
         let cloud_operation = id(2300, CloudConnectionOperationId::from_uuid);
@@ -3694,6 +3966,22 @@ mod tests {
             a.operation_ledger().last_recorded_at(),
             b.operation_ledger().last_recorded_at()
         );
+        assert_eq!(
+            a.device_directive_ledger().account_id(),
+            b.device_directive_ledger().account_id()
+        );
+        assert_eq!(
+            a.device_directive_ledger().policy(),
+            b.device_directive_ledger().policy()
+        );
+        assert_eq!(
+            a.device_directive_ledger().generation(),
+            b.device_directive_ledger().generation()
+        );
+        assert_eq!(
+            a.device_directive_ledger().tracked_count(),
+            b.device_directive_ledger().tracked_count()
+        );
         assert_eq!(a.effects(), b.effects());
     }
 
@@ -4253,7 +4541,7 @@ mod tests {
 
     #[test]
     fn qa_recovery_setup_and_determinism_only_fingerprint_differs() {
-        // Hai RecoverySetup: bảy aggregate + hiệu ứng giống hệt,
+        // Hai RecoverySetup: tám aggregate + hiệu ứng giống hệt,
         // fingerprint chỉ khác trục recovery_setup.
         let file = plan_default(RecoverySetup::File);
         let phrase = plan_default(RecoverySetup::Phrase);

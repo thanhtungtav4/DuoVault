@@ -134,6 +134,16 @@
 //! `ExactRetry` từ sổ, không ghi lại. Module này không đổi hành
 //! vi/API vì đích đó.
 //!
+//! Đích tiêu thụ chỉ thị thiết bị: hiệu ứng trần
+//! [`LifecycleEffect::ClearDeviceCacheOnNextConnect`] ghi vào sổ
+//! [`crate::device_directive::DeviceDirectiveLedger`] của từng
+//! tài khoản đích trong cùng giao dịch phát hiệu ứng, nguyên nhân
+//! bọc nguyên [`LifecycleEventKind`] của thao tác đó, đích
+//! `space_id`/tài khoản/thiết bị chốt tại thời điểm sự kiện
+//! (không suy lúc giao từ vai trò hiện tại); sổ đó sở hữu giao
+//! trước khi hiển thị nội dung ở lần kết nối kế tiếp và ack đã
+//! xóa cache. Module này không đổi hành vi/API vì đích đó.
+//!
 //! # Điểm chưa chốt, đóng fail-closed chờ Smith
 //!
 //! Các điểm sau **chưa** phải quyết định sản phẩm đã thống nhất; module

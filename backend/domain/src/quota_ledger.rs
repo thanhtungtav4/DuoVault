@@ -10756,6 +10756,11 @@ mod tests {
                 },
                 operation_ledger_fingerprint:
                     crate::operation_ledger::OperationIntentFingerprint::from_bytes([0x5A; 32]),
+                directive_policy: crate::device_directive::DeviceDirectivePolicy {
+                    max_tracked_entries: 100,
+                    terminal_retention_seconds: 1000,
+                    max_assertion_window_seconds: 600,
+                },
                 now: at(0),
             }
         }

@@ -138,6 +138,11 @@
 //! use duovault_domain::ids::QuotaOperationId;
 //! let _id = QuotaOperationId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::DeviceDirectiveId;
+//! let _id = DeviceDirectiveId::default();
+//! ```
 
 use std::fmt;
 
@@ -774,6 +779,20 @@ id_types!(
     /// định danh nhưng khẳng định đã trình bị cháy. Không phải bí mật
     /// và tự nó không cấp quyền gì.
     QuotaOperationId,
+    /// Một bản ghi chỉ thị thiết bị bền vững (xem
+    /// [`crate::device_directive`]): đúng một bộ ba (hiệu ứng chỉ
+    /// thị nguồn, tài khoản đích, thiết bị đích) chốt lúc sự kiện.
+    /// Định danh bản ghi phía server, không phải token push, vé
+    /// truy cập hay bí mật nào; không tái dùng cho bản ghi chỉ thị
+    /// khác kể cả sau purge bản ghi đã ack — tầng gọi giữ khóa duy
+    /// nhất `(account_id, directive_id)` vĩnh viễn. Một UUID không
+    /// tái dùng giữa định danh này và mọi biến thể định danh thao
+    /// tác nguồn của cùng sự kiện, cũng không tái dùng trong mọi
+    /// không gian định danh thao tác của cùng tài khoản cho thao
+    /// tác khác. Tự nó không cấp quyền gửi/đọc gì và không chứng
+    /// minh thiết bị đã thực thi chỉ thị: chỉ ack qua khẳng định
+    /// server đã xác minh ở sổ chỉ thị mới là mốc thực thi.
+    DeviceDirectiveId,
 );
 
 #[cfg(test)]
