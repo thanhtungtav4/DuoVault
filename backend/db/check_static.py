@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
-0004, 0005 and 0006.
+0004, 0005, 0006 and 0007.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -19,8 +19,10 @@ hashes, markers and fixtures and alters nothing; slice 0005
 (space audit log) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing; slice 0006
 (account quota ledger) likewise carries its own inventories,
+hashes, markers and fixtures and alters nothing; slice 0007
+(space membership) likewise carries its own inventories,
 hashes, markers and fixtures and alters nothing -- every other
-ALTER is rejected in all six files.
+ALTER is rejected in all seven files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -76,6 +78,7 @@ MIGRATION_0003 = MIGRATIONS_DIR / "0003_device_directive.sql"
 MIGRATION_0004 = MIGRATIONS_DIR / "0004_account_audit_log.sql"
 MIGRATION_0005 = MIGRATIONS_DIR / "0005_space_audit_log.sql"
 MIGRATION_0006 = MIGRATIONS_DIR / "0006_account_quota_ledger.sql"
+MIGRATION_0007 = MIGRATIONS_DIR / "0007_space_membership.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -4836,6 +4839,457 @@ def mutation_fixtures_0006(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# Slice 0007 (space membership): one table flattening the
+# domain SpaceMembershipRecord, no ALTER, opaque device, invite,
+# join-attempt and watermark-alias identifiers with no foreign
+# key, and the invite tuple rechecked by the guards instead.
+EXPECTED_COLUMNS_0007 = {'space_memberships': [('space_id', 'uuid', True),
+                       ('generation', 'bigint', True),
+                       ('last_event_at', 'timestamptz', True),
+                       ('current_account_id', 'uuid', False),
+                       ('current_joined_at', 'timestamptz', False),
+                       ('current_watermark_alias_id', 'uuid', False),
+                       ('current_invite_id', 'uuid', False),
+                       ('current_join_attempt_id', 'uuid', False),
+                       ('last_departure_account_id', 'uuid', False),
+                       ('last_departure_watermark_alias_id',
+                        'uuid',
+                        False),
+                       ('last_departure_invite_id', 'uuid', False),
+                       ('last_departure_join_attempt_id',
+                        'uuid',
+                        False),
+                       ('last_departure_cause', 'text', False),
+                       ('last_departure_at', 'timestamptz', False),
+                       ('last_operation_kind', 'text', False),
+                       ('last_operation_id', 'uuid', False),
+                       ('last_operation_owner_account_id',
+                        'uuid',
+                        False),
+                       ('last_operation_member_account_id',
+                        'uuid',
+                        False),
+                       ('last_operation_device_id', 'uuid', False),
+                       ('last_operation_invite_id', 'uuid', False),
+                       ('last_operation_join_attempt_id',
+                        'uuid',
+                        False),
+                       ('last_operation_watermark_alias_id',
+                        'uuid',
+                        False),
+                       ('last_operation_reauth_method', 'text', False),
+                       ('last_operation_leave_choice', 'text', False),
+                       ('last_operation_system_cause', 'text', False),
+                       ('last_operation_base_epoch', 'bigint', False),
+                       ('last_operation_base_policy_version',
+                        'bigint',
+                        False),
+                       ('last_operation_expected_epoch',
+                        'bigint',
+                        False),
+                       ('last_operation_expected_policy_version',
+                        'bigint',
+                        False)]}
+EXPECTED_CONSTRAINTS_0007 = {'space_memberships': ['pk_space_memberships',
+                       'fk_space_memberships_space',
+                       'fk_space_memberships_current_account',
+                       'fk_space_memberships_last_departure_account',
+                       'fk_space_memberships_last_operation_owner_account',
+                       'fk_space_memberships_last_operation_member_account',
+                       'ck_space_memberships_ids_not_nil',
+                       'ck_space_memberships_generation',
+                       'ck_space_memberships_whole_seconds',
+                       'ck_space_memberships_current_matrix',
+                       'ck_space_memberships_departure_matrix',
+                       'ck_space_memberships_departure_cause',
+                       'ck_space_memberships_operation_kind',
+                       'ck_space_memberships_operation_matrix',
+                       'ck_space_memberships_operation_axes',
+                       'ck_space_memberships_operation_fence',
+                       'ck_space_memberships_shape',
+                       'ck_space_memberships_state_operation',
+                       'ck_space_memberships_current_departure',
+                       'ck_space_memberships_instants']}
+EXPECTED_TABLES_0007 = set(EXPECTED_COLUMNS_0007)
+EXPECTED_INDEXES_0007 = {'ix_space_memberships_current_account',
+ 'uq_space_memberships_current_invite',
+ 'uq_space_memberships_last_departure_invite'}
+EXPECTED_FUNCTIONS_0007 = ['guard_space_memberships', 'validate_space_membership']
+EXPECTED_TRIGGERS_0007 = {'trg_space_memberships_guard': (False,
+                                 'BEFORE INSERT OR UPDATE OR DELETE',
+                                 'space_memberships',
+                                 False,
+                                 'guard_space_memberships'),
+ 'trg_space_memberships_valid': (True,
+                                 'AFTER INSERT OR UPDATE',
+                                 'space_memberships',
+                                 True,
+                                 'validate_space_membership')}
+EXPECTED_HASHES_0007 = {'constraint:space_memberships.ck_space_memberships_current_departure': '6fef81cbeecadd2d',
+ 'constraint:space_memberships.ck_space_memberships_current_matrix': '40991a2c42b6416b',
+ 'constraint:space_memberships.ck_space_memberships_departure_cause': '833376aba914e4cd',
+ 'constraint:space_memberships.ck_space_memberships_departure_matrix': '5b711badc68d3ee6',
+ 'constraint:space_memberships.ck_space_memberships_generation': '5c63452b6be39457',
+ 'constraint:space_memberships.ck_space_memberships_ids_not_nil': 'e2a4ca0ca12b99a6',
+ 'constraint:space_memberships.ck_space_memberships_instants': 'e3cc93134c31a1b8',
+ 'constraint:space_memberships.ck_space_memberships_operation_axes': '838ad4a4582d2dca',
+ 'constraint:space_memberships.ck_space_memberships_operation_fence': '8b1895e0b23b8f8a',
+ 'constraint:space_memberships.ck_space_memberships_operation_kind': '90a7519fbd4200c3',
+ 'constraint:space_memberships.ck_space_memberships_operation_matrix': '038070aba489e036',
+ 'constraint:space_memberships.ck_space_memberships_shape': '192e6eb636d17555',
+ 'constraint:space_memberships.ck_space_memberships_state_operation': '8c30097764421886',
+ 'constraint:space_memberships.ck_space_memberships_whole_seconds': '5269420f105d8182',
+ 'constraint:space_memberships.fk_space_memberships_current_account': '2b162edb4b9ce61d',
+ 'constraint:space_memberships.fk_space_memberships_last_departure_account': '225af1c7354f3d10',
+ 'constraint:space_memberships.fk_space_memberships_last_operation_member_account': 'c01bfb72509c7e77',
+ 'constraint:space_memberships.fk_space_memberships_last_operation_owner_account': '44d05de62463fe9e',
+ 'constraint:space_memberships.fk_space_memberships_space': '063759988a16b1b1',
+ 'constraint:space_memberships.pk_space_memberships': 'a058f691cf73f790',
+ 'function-body:guard_space_memberships': '68a80a5982a62fd1',
+ 'function-body:validate_space_membership': 'cc70b74af837a3ed',
+ 'function:guard_space_memberships': '480c2d94b24428f7',
+ 'function:validate_space_membership': 'ce5fc659d45fb23d',
+ 'index:ix_space_memberships_current_account': 'c1bbbc2cac0bbc9f',
+ 'index:uq_space_memberships_current_invite': 'df0602852c2fd001',
+ 'index:uq_space_memberships_last_departure_invite': '0803e10717dcae5d',
+ 'migration:normalized': '261c8a90becec838',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:space_memberships': '475efc31673dc6f3',
+ 'trigger:trg_space_memberships_guard': '5d780c7648bde88a',
+ 'trigger:trg_space_memberships_valid': '9a4568f6eb7959e1'}
+EXPECTED_KINDS_0007 = ['begin',
+ 'table',
+ 'index',
+ 'index',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0007 = {
+    'guard_space_memberships': 1,
+    'validate_space_membership': 1,
+}
+
+# Slice 0007 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and policy axes the membership row
+# must never carry. The base list already covers secret,
+# plaintext, token and email; "policy" as a whole word cannot
+# match the fence column names, and the one reauthentication
+# method literal is checked separately below to exist only as a
+# string literal in its CHECK, never as an identifier.
+FORBIDDEN_WORDS_0007 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "policy", "path", "wipe",
+]
+MARKERS_0007 = [
+    ("M-B1 genesis generation 1", "NEW.generation <> 1", 1),
+    ("M-B1 genesis instant equals space creation instant",
+     "space_created IS DISTINCT FROM NEW.last_event_at", 1),
+    ("M-B1 CAS exactly +1",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("M-B1 event instant never moves backwards",
+     "NEW.last_event_at < OLD.last_event_at", 1),
+    ("M-B1 fresh operation identifier",
+     "NEW.last_operation_id IS NOT DISTINCT FROM "
+     "OLD.last_operation_id", 1),
+    ("M-B1 join only from nobody current",
+     "OLD.current_account_id IS NULL", 1),
+    ("M-B1 departure only from a current member",
+     "OLD.current_account_id IS NOT NULL", 1),
+    ("M-B1 departure records the exact current tuple",
+     "NEW.last_departure_account_id = OLD.current_account_id", 1),
+    ("M-B1 join keeps the departure tuple",
+     "NEW.last_departure_cause IS NOT DISTINCT FROM "
+     "OLD.last_departure_cause", 1),
+    ("M-B1 DELETE banned", "TG_OP = 'DELETE'", 1),
+    ("M-B1/M-B2 space share locks", "FOR SHARE", 2),
+    ("M-B2 live fence at or past expected at write time",
+     "space_epoch < NEW.last_operation_expected_epoch", 1),
+    ("M-B2 invite tuple pending or accepted at write time",
+     "join_outcome IN ('pending', 'accepted')", 1),
+    ("M-B5 live fence at or past expected at commit",
+     "space_epoch < m_expected_epoch", 1),
+    ("M-B5 current and departure invites accepted at commit",
+     "join_outcome = 'accepted'", 2),
+    ("M-B5 current member never the owner",
+     "m_current_account = space_owner", 1),
+]
+BOUND_MARKERS_0007 = [
+    ("generation ceiling 1000000000",
+     r"generation BETWEEN 1 AND 1000000000", 1),
+    ("epoch u32 ceiling", r"4294967295", 2),
+    ("policy-version ceiling 1000000000",
+     r"policy_version BETWEEN 1 AND 1000000000", 2),
+    ("clock future bound 60s",
+     r"clock_timestamp\(\) \+ interval '60 seconds'", 2),
+    ("clock backdating bound 300s",
+     r"clock_timestamp\(\) - interval '300 seconds'", 2),
+    ("shape floor first join 2", r"generation >= 2", 1),
+    ("shape floor departure 3", r"generation >= 3", 1),
+    ("shape floor rejoin 4", r"generation >= 4", 1),
+]
+
+
+def validate_0007(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0007."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0007 no ALTER in slice 0007 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0007 ")
+    check("after slice 0001" in lower,
+          "0007 header states the slice 0001 dependency")
+    for marker in ("M-B1", "M-B2", "M-B3", "M-B4", "M-B5",
+                   "M-B6"):
+        check(sql.count(marker) == 1,
+              f"0007 guard marker {marker} exactly once "
+              f"(found {sql.count(marker)})")
+
+    check(kinds == EXPECTED_KINDS_0007,
+          f"0007 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0007, "0007 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0007, EXPECTED_COLUMNS_0007,
+        EXPECTED_CONSTRAINTS_0007, "0007 ",
+        f"0007 table set exact (found {sorted(tables)})")
+    check("updated_at" not in scan,
+          "0007 has no updated_at column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0007,
+          f"0007 index set exact (found {sorted(indexes)})")
+    for label, pattern in [
+        ("0007 current invite partial unique index predicate",
+         r"CREATE UNIQUE INDEX uq_space_memberships_current_invite "
+         r"ON app\.space_memberships \(current_invite_id\) "
+         r"WHERE current_invite_id IS NOT NULL;"),
+        ("0007 departure invite partial unique index predicate",
+         r"CREATE UNIQUE INDEX "
+         r"uq_space_memberships_last_departure_invite "
+         r"ON app\.space_memberships "
+         r"\(last_departure_invite_id\) "
+         r"WHERE last_departure_invite_id IS NOT NULL;"),
+        ("0007 current account partial index predicate",
+         r"CREATE INDEX ix_space_memberships_current_account "
+         r"ON app\.space_memberships "
+         r"\(current_account_id, space_id\) "
+         r"WHERE current_account_id IS NOT NULL;"),
+    ]:
+        check(re.search(pattern, flat) is not None, label)
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0007,
+        "0007 ", "0007 no SET other than search_path pins")
+    check(flat.count("RAISE EXCEPTION") == 0
+          and flat.count("PERFORM app.guard_fail()") == 7,
+          "0007 guard errors reuse the one generic guard_fail")
+    check("DETAIL" not in code, "0007 no DETAIL in guard errors")
+    check(flat.count("'vault_password'") == 1
+          and "vault_password" not in scan,
+          "0007 reauthentication method literal only in its CHECK")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0007, "0007 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 1,
+          "0007 deferred: 1 bundle-validator constraint trigger")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0007,
+        EXPECTED_RETURN_COUNTS_0007, len(EXPECTED_TRIGGERS_0007),
+        "0007 ", "0007 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0007, BOUND_MARKERS_0007,
+                   "0007 ")
+
+    _check_references_and_instants(check, scan, "0007 ",
+                                   expected_references=5)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0007, "0007 ")
+
+    named = [name for names in EXPECTED_CONSTRAINTS_0007.values()
+             for name in names]
+    named += sorted(EXPECTED_INDEXES_0007)
+    named += list(EXPECTED_TRIGGERS_0007)
+    _check_naming(
+        check, named, EXPECTED_TABLES_0007, EXPECTED_FUNCTIONS_0007,
+        "0007 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0007 identifiers fit the 63-byte PostgreSQL limit", "0007 ")
+
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0007, "0007 ",
+                   "0007 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0007(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0007."""
+    once = _fixture_once(sql, "0007 ")
+
+    fixtures = [
+        ("0007 genesis generation 2 allowed rejected",
+         once("NEW.generation <> 1", "NEW.generation <> 2"), True),
+        ("0007 genesis with a current tuple allowed rejected",
+         once("            ) <> 0\n            OR NEW.last_event_at",
+              "            ) < 0\n            OR NEW.last_event_at"),
+         True),
+        ("0007 genesis instant off space creation rejected",
+         once("IF space_created IS DISTINCT FROM "
+              "NEW.last_event_at THEN",
+              "IF space_created IS NOT DISTINCT FROM "
+              "NEW.last_event_at THEN"), True),
+        ("0007 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0007 join over a current member allowed rejected",
+         once("AND OLD.current_account_id IS NULL",
+              "AND OLD.current_account_id IS NOT NULL"), True),
+        ("0007 departure without a current member rejected",
+         once("AND OLD.current_account_id IS NOT NULL",
+              "AND OLD.current_account_id IS NULL"), True),
+        ("0007 departure tuple off the current tuple rejected",
+         once("AND NEW.last_departure_invite_id\n"
+              "                    = OLD.current_invite_id",
+              "AND NEW.last_departure_invite_id\n"
+              "                    <> OLD.current_invite_id"), True),
+        ("0007 departure alias reused on rejoin rejected",
+         once("AND current_watermark_alias_id\n"
+              "                <> last_departure_watermark_alias_id",
+              "AND current_watermark_alias_id\n"
+              "                = last_departure_watermark_alias_id"),
+         True),
+        ("0007 departure invite reused on rejoin rejected",
+         once("AND current_invite_id <> last_departure_invite_id",
+              "AND current_invite_id = last_departure_invite_id"),
+         True),
+        ("0007 departure attempt reused on rejoin rejected",
+         once("AND current_join_attempt_id\n"
+              "                <> last_departure_join_attempt_id",
+              "AND current_join_attempt_id\n"
+              "                = last_departure_join_attempt_id"),
+         True),
+        ("0007 join after deleted-space departure rejected",
+         once("AND last_departure_cause "
+              "<> 'system_space_deleted'",
+              "AND last_departure_cause "
+              "= 'system_space_deleted'"), True),
+        ("0007 reauthentication method outside its set rejected",
+         once("'vault_password', 'biometric_current_set'",
+              "'vault_password', 'biometric_current_set', "
+              "'keep_items'"), True),
+        ("0007 method axis on a leave allowed rejected",
+         once("                last_operation_reauth_method,\n"
+              "                last_operation_system_cause\n"
+              "            ) = 0\n"
+              "            AND last_operation_leave_choice IN (",
+              "                last_operation_reauth_method,\n"
+              "                last_operation_system_cause\n"
+              "            ) = 1\n"
+              "            AND last_operation_leave_choice IN ("),
+         True),
+        ("0007 system withdraw under the wrong cause rejected",
+         once("OR last_operation_system_cause\n"
+              "                    = 'member_account_closed'",
+              "OR last_operation_system_cause\n"
+              "                    = 'space_deleted'"), True),
+        ("0007 join fence advancing the epoch rejected",
+         once("AND last_operation_expected_epoch\n"
+              "                        = last_operation_base_epoch\n",
+              "AND last_operation_expected_epoch\n"
+              "                        = "
+              "last_operation_base_epoch + 1\n"), True),
+        ("0007 departure fence keeping the epoch rejected",
+         once("AND last_operation_expected_epoch\n"
+              "                        = "
+              "last_operation_base_epoch + 1",
+              "AND last_operation_expected_epoch\n"
+              "                        = last_operation_base_epoch"),
+         True),
+        ("0007 operation identifier reused rejected",
+         once("OR NEW.last_operation_id\n"
+              "                IS NOT DISTINCT FROM "
+              "OLD.last_operation_id",
+              "OR NEW.last_operation_id\n"
+              "                IS DISTINCT FROM "
+              "OLD.last_operation_id"), True),
+        ("0007 DELETE allowed rejected",
+         once("    IF TG_OP = 'DELETE' THEN\n"
+              "        PERFORM app.guard_fail();",
+              "    IF TG_OP = 'DELETE' THEN\n"
+              "        RETURN OLD;"), True),
+        ("0007 space identity mutation allowed rejected",
+         once("IF NEW.space_id <> OLD.space_id",
+              "IF NEW.space_id = OLD.space_id"), True),
+        ("0007 backdating window widened rejected",
+         once("interval '300 seconds'",
+              "interval '3000 seconds'"), True),
+        ("0007 shape floor rejoin weakened rejected",
+         once("AND generation >= 4", "AND generation >= 3"), True),
+        ("0007 generation ceiling widened rejected",
+         once("generation BETWEEN 1 AND 1000000000",
+              "generation BETWEEN 1 AND 10000000000"), True),
+        ("0007 ownership-transfer owner exception dropped "
+         "rejected",
+         once("THEN NEW.last_operation_member_account_id\n"
+              "                ELSE "
+              "NEW.last_operation_owner_account_id",
+              "THEN NEW.last_operation_owner_account_id\n"
+              "                ELSE "
+              "NEW.last_operation_owner_account_id"), True),
+        ("0007 invite outcome widened at write time rejected",
+         once("AND join_outcome IN ('pending', 'accepted')",
+              "AND join_outcome IN "
+              "('pending', 'accepted', 'rejected')"), True),
+        ("0007 validator accepted outcome widened rejected",
+         once("AND join_outcome = 'accepted'",
+              "AND join_outcome IN ('pending', 'accepted')"), True),
+        ("0007 current invite unique predicate dropped rejected",
+         once("    WHERE current_invite_id IS NOT NULL;",
+              "    WHERE current_invite_id IS NULL;"), True),
+        ("0007 deferred validator made immediate rejected",
+         once("DEFERRABLE INITIALLY DEFERRED", ""), True),
+        ("0007 email column rejected",
+         once("    space_id uuid NOT NULL,",
+              "    space_id uuid NOT NULL,\n    email text,"),
+         True),
+        ("0007 token column rejected",
+         once("    space_id uuid NOT NULL,",
+              "    space_id uuid NOT NULL,\n    token text,"),
+         True),
+        ("0007 name column rejected",
+         once("    space_id uuid NOT NULL,",
+              "    space_id uuid NOT NULL,\n    name text,"),
+         True),
+        ("0007 ALTER added rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.space_memberships "
+              "ADD COLUMN extra bigint;\n\nCOMMIT;"), True),
+        ("0007 quoted mixed-case identifier rejected",
+         once("    space_id uuid NOT NULL,",
+              '    "Space_Id" uuid NOT NULL,'), True),
+        ("0007 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email name policy "
+              "'vault_password'\n\nCOMMIT;"), False),
+        ("0007 reformat-only accepted",
+         once("CREATE TABLE app.space_memberships (\n"
+              "    space_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"space_memberships" (\n'
+              '        "space_id"   uuid   NOT NULL,'), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0007 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -4849,6 +5303,8 @@ def main() -> int:
          mutation_fixtures_0005),
         ("0006_account_quota_ledger", MIGRATION_0006, validate_0006,
          mutation_fixtures_0006),
+        ("0007_space_membership", MIGRATION_0007, validate_0007,
+         mutation_fixtures_0007),
     ]
     total_checks = 0
     total_fixtures = 0
