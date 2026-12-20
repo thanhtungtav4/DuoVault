@@ -66,12 +66,15 @@
 //!   sung bằng chứng riêng — không dùng lẫn khẳng định khóa khôi
 //!   phục đăng ký/chuyển máy chính cho thu hồi.
 //! - **Chuyển máy chính** ([`AccountDeviceRegistry::promote_primary`]):
-//!   đích là thiết bị phụ `Active` đã nhận két, chứng minh bằng biên
-//!   nhận nhận két ([`VerifiedVaultReceiptAssertion`]) gắn tài
-//!   khoản/thao tác/đường/máy nguồn/máy đích/ảnh chụp két. Hai đường:
-//!   chuyển trực tiếp đòi grant §4.4 [`SensitiveAction::TransferVault`]
-//!   từ đúng máy chính đang `Active` + biên nhận đường
-//!   `DirectTransfer` nguồn là máy chính; khôi phục từ bản sao lưu
+//!   đích là thiết bị phụ `Active` đã nhận két. Hai đường: chuyển
+//!   trực tiếp chỉ bằng token hoàn tất [`VaultTransferCompletion`]
+//!   mint tại `confirm_receipt` của [`crate::vault_transfer`]
+//!   trong cùng giao dịch confirm -> promote -> complete, gắn
+//!   exact tài khoản/nguồn/đích/ảnh chụp két, con trỏ hiện tại đúng
+//!   máy nguồn (nguồn `Active` hay `Revoked` đều được, AC-35) —
+//!   grant §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển
+//!   két, promote không trình grant và không còn đường grant trực
+//!   tiếp; khôi phục từ bản sao lưu
 //!   đòi khẳng định khóa khôi phục kiểu riêng cho chuyển máy chính
 //!   ([`VerifiedRecoveryKeyPromotionAssertion`], không dùng lẫn với
 //!   khẳng định đăng ký) + biên nhận đường `BackupRestore` nguồn là
@@ -104,18 +107,20 @@
 //!    chứng trình lại so với thao tác cuối đã ghi: cùng định danh +
 //!    fingerprint exact là thử lại, cùng định danh khác bất kỳ trục
 //!    nào là `OperationConflict`. Chuyển máy chính thử lại chỉ nhận
-//!    bằng chứng `ExactRetry` (grant/khóa khôi phục trình cho thử
+//!    bằng chứng `ExactRetry` (token/khóa khôi phục trình cho thử
 //!    lại là lỗi), và `ExactRetry` trình cho thao tác mới là lỗi.
 //! 3. Ảnh chụp khớp + tài khoản `Active` + hạn chế (trên).
 //! 4. Chính sách hợp lệ (`max_assertion_window_secs` dương; không
 //!    `Default`, không hằng số — trần cửa sổ chưa chốt).
 //! 5. Gắn kết exact mọi bằng chứng (tài khoản, thao tác, ứng viên/
 //!    đích, thiết bị phê duyệt/trình grant, action, UUID, nghĩa vụ,
-//!    cờ thử lại, phương thức, đường/nguồn/đích/ảnh chụp của biên
-//!    nhận), **trước** cửa sổ: lệch gắn kết báo lỗi gắn kết kể cả khi
-//!    bằng chứng cũng đã quá hạn.
-//! 6. Cửa sổ mọi bằng chứng: độ dài checked không vượt trần chính
-//!    sách, `observed_at >= last_event_at` và
+//!    cờ thử lại, phương thức, tài khoản/nguồn/đích/ảnh chụp của
+//!    token hoàn tất hoặc biên nhận), **trước** cửa sổ: lệch gắn
+//!    kết báo lỗi gắn kết kể cả khi bằng chứng cũng đã quá hạn.
+//! 6. Cửa sổ bằng chứng có cửa sổ (phê duyệt/khóa khôi phục/biên
+//!    nhận/grant thu hồi; token hoàn tất không cửa sổ vì mint +
+//!    tiêu hao cùng giao dịch): độ dài checked không vượt trần
+//!    chính sách, `observed_at >= last_event_at` và
 //!    `observed_at <= now < valid_until` (không dung sai đồng hồ).
 //! 7. Thử lại exact nhận `AlreadyApplied`: không hiệu ứng, không
 //!    tăng `generation`, chỉ sau ảnh chụp + bằng chứng tươi ở trên.
@@ -141,25 +146,32 @@
 //! tái dùng giữa [`DeviceOperationId`],
 //! [`crate::ids::EmailChangeOperationId`],
 //! [`crate::ids::MembershipOperationId`],
-//! [`crate::ids::CloudConnectionOperationId`] và
+//! [`crate::ids::CloudConnectionOperationId`],
+//! [`crate::ids::AccountClosureOperationId`],
+//! [`crate::ids::VaultBackupOperationId`],
+//! [`crate::ids::VaultTransferOperationId`] và
 //! [`SensitiveOperationId`] cho thao tác khác: cặp UUID trùng nhau
-//! có chủ đích của **cùng một** thao tác (thu hồi/chuyển trực tiếp
-//! ở đây, khởi tạo/áp dụng đổi email, thu hồi thành viên, ngắt kết
-//! nối cloud) là một mục sổ duy nhất, còn
+//! có chủ đích của **cùng một** thao tác (thu hồi ở đây, khởi tạo
+//! chuyển két ở [`crate::vault_transfer`], khởi tạo/áp dụng đổi
+//! email, thu hồi thành viên, ngắt kết nối cloud, tắt sao lưu) là
+//! một mục sổ duy nhất, còn
 //! mọi tái dùng xuyên loại khác bị chặn như xung đột trước khi mint
-//! bằng chứng. Với thu hồi/chuyển trực tiếp, tầng gọi tiêu hao
+//! bằng chứng. Với thu hồi, tầng gọi tiêu hao
 //! [`SensitiveOperationId`] lần đầu nguyên tử cùng giao dịch/CAS với
-//! bản ghi + audit + outbox hiệu ứng. Ngoại lệ tiêu hao thứ hai
+//! bản ghi + audit + outbox hiệu ứng; promote chuyển trực tiếp
+//! không tiêu hao định danh nhạy cảm (grant đã tiêu thụ lúc khởi
+//! tạo chuyển két). Ngoại lệ tiêu hao thứ hai
 //! (ngoài ngoại lệ đổi email, ngoại lệ thứ ba thu hồi thành viên,
-//! ngoại lệ thứ tư ngắt kết nối cloud và ngoại lệ thứ năm tắt sao
-//! lưu két FR-13 [`crate::vault_backup`], bản đầy đủ ở
+//! ngoại lệ thứ tư ngắt kết nối cloud, ngoại lệ thứ năm tắt sao
+//! lưu két FR-13 [`crate::vault_backup`] và ngoại lệ thứ sáu khởi
+//! tạo chuyển két FR-02a [`crate::vault_transfer`], bản đầy đủ ở
 //! [`crate::sensitive_action`]) là thử lại thu
 //! hồi exact còn là
 //! thao tác cuối, fingerprint exact, trình grant tươi cùng UUID:
 //! nhận `AlreadyApplied`, không tiêu hao lại, không hiệu ứng mới,
 //! sổ khử trùng lặp không coi lượt exact này là xung đột. Thử lại
-//! chuyển máy chính trực tiếp không trình grant (chỉ biên nhận
-//! `ExactRetry` tươi) nên không phải ngoại lệ tiêu hao; đăng ký và
+//! promote chuyển máy chính trực tiếp không trình grant (chỉ biên
+//! nhận `ExactRetry` tươi) nên không phải ngoại lệ tiêu hao; đăng ký và
 //! chuyển máy chính từ bản sao lưu không dùng
 //! [`SensitiveOperationId`] chút nào (bằng chứng của chúng gắn
 //! [`DeviceOperationId`], nhưng UUID đó vẫn chiếm khóa khử trùng
@@ -242,18 +254,17 @@
 //!   chụp máy đích đã nhận và kiểm toàn vẹn trước khi mint.
 //! - Trần cửa sổ khẳng định do tầng cấu hình truyền phải có chặn
 //!   trên khi Smith chốt số; trần cực lớn là cấu hình sai mở cửa sổ
-//!   phát lại (xem [`DeviceRegistryPolicy`]). Hai trần cửa sổ phải
-//!   phối hợp: grant §4.4 qua trần
-//!   [`crate::sensitive_action::SensitiveActionPolicy`] lúc mint rồi
-//!   bị aggregate kiểm lại theo trần [`DeviceRegistryPolicy`] này,
-//!   nên trần hiệu dụng cho grant là trần nhỏ hơn trong hai trần —
-//!   trần sổ nhỏ hơn làm grant đã mint bị từ chối
-//!   `GrantWindowTooLong` (bằng chứng cháy, thử lại tươi), trần
-//!   §4.4 nhỏ hơn chặn ngay lúc mint. Khẳng định phê duyệt/khóa
-//!   khôi phục/biên nhận chỉ theo trần sổ này. Tầng cấu hình chốt
-//!   chặn trên và giá trị cả hai trần cùng nhau khi Smith chốt số,
-//!   không để một trần cực lớn vô hiệu trần còn lại trên đường
-//!   grant.
+//!   phát lại (xem [`DeviceRegistryPolicy`]). Grant thu hồi §4.4
+//!   qua trần [`crate::sensitive_action::SensitiveActionPolicy`]
+//!   lúc mint rồi bị aggregate kiểm lại theo trần
+//!   [`DeviceRegistryPolicy`] này, nên trần hiệu dụng cho grant
+//!   thu hồi là trần nhỏ hơn trong hai trần. Grant `TransferVault`
+//!   không trình ở đây: nó tiêu thụ lúc khởi tạo chuyển két và bị
+//!   kiểm lại theo trần
+//!   [`crate::vault_transfer::VaultTransferPolicy`]. Khẳng định
+//!   phê duyệt/khóa khôi phục/biên nhận chỉ theo trần sổ này;
+//!   token hoàn tất không cửa sổ. Tầng cấu hình chốt chặn trên và
+//!   giá trị các trần cùng nhau khi Smith chốt số.
 //!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
@@ -328,6 +339,17 @@
 //! ```
 //!
 //! ```compile_fail
+//! use duovault_domain::device_registry::VaultTransferCompletion;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<VaultTransferCompletion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::VaultTransferCompletion;
+//! let _token = VaultTransferCompletion::default();
+//! ```
+//!
+//! ```compile_fail
 //! use duovault_domain::device_registry::AccountDeviceRegistryRecord;
 //! fn needs_clone<T: Clone>() {}
 //! needs_clone::<AccountDeviceRegistryRecord>();
@@ -347,7 +369,7 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::ids::{AccountId, DeviceId, DeviceOperationId, VaultSnapshotId};
+use crate::ids::{AccountId, DeviceId, DeviceOperationId, VaultSnapshotId, VaultTransferId};
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
@@ -359,7 +381,7 @@ const PUBLIC_CODE: &str = "device_registry.not_available";
 
 /// Chính sách cửa sổ khẳng định do tầng gọi truyền tường minh: trần
 /// độ dài cửa sổ (giây) của mọi bằng chứng trình cho sổ (phê duyệt,
-/// khóa khôi phục, biên nhận nhận két, grant §4.4). Giá trị chưa chốt
+/// khóa khôi phục, biên nhận nhận két, grant thu hồi §4.4; token hoàn tất chuyển két không cửa sổ). Giá trị chưa chốt
 /// nên không có `Default` hay hằng số trong domain; mọi thao tác kiểm
 /// tính dương. Domain cố ý không tự đặt chặn trên: tầng cấu hình chịu
 /// trách nhiệm chặn trên khi Smith chốt số, và cấu hình vượt chặn
@@ -369,8 +391,10 @@ const PUBLIC_CODE: &str = "device_registry.not_available";
 /// chứng không vượt trần, nên trần như vậy gần như bỏ giới hạn độ
 /// tươi và mở cửa sổ phát lại bằng chứng. Trần này phối hợp với
 /// trần [`crate::sensitive_action::SensitiveActionPolicy`]: cửa sổ
-/// grant §4.4 phải qua cả hai (mint theo trần §4.4, aggregate kiểm
-/// lại theo trần này) nên trần hiệu dụng cho grant là trần nhỏ hơn;
+/// grant thu hồi §4.4 phải qua cả hai (mint theo trần §4.4,
+/// aggregate kiểm lại theo trần này) nên trần hiệu dụng cho grant
+/// thu hồi là trần nhỏ hơn; grant `TransferVault` kiểm ở
+/// [`crate::vault_transfer`] theo trần của nó;
 /// tầng cấu hình chốt chặn trên/giá trị cả hai cùng nhau, tránh
 /// grant mint được rồi bị sổ từ chối `GrantWindowTooLong` vì hai
 /// trần lệch nhau ngoài ý muốn.
@@ -661,12 +685,14 @@ impl VerifiedRecoveryKeyPromotionAssertion {
 
 /// Biên nhận máy đích đã nhận két, đã được **server xác minh**, gắn
 /// chặt tài khoản/thao tác/đường chuyển/máy nguồn/máy đích/ảnh chụp
-/// két trong cửa sổ quan sát. Biên nhận của thao tác/đích/ảnh chụp/
-/// đường khác không trình lại được (phát lại bị chặn bởi gắn kết +
-/// fingerprint thao tác cuối + khử trùng lặp định danh tầng gọi).
-/// Trường riêng tư, không `Clone`, `Debug` đã che, tiêu hao theo giá
-/// trị kể cả khi bị từ chối; thử lại chuyển máy chính phải trình
-/// biên nhận tươi cùng gắn kết exact.
+/// két trong cửa sổ quan sát. Chỉ dùng cho khôi phục sao lưu và thử
+/// lại exact lần chuyển cuối (`ExactRetry`, kể cả đường trực tiếp
+/// đã ghi); promote chuyển trực tiếp mới dùng token hoàn tất
+/// [`VaultTransferCompletion`], không biên nhận này. Biên nhận của
+/// thao tác/đích/ảnh chụp/đường khác không trình lại được (phát
+/// lại bị chặn bởi gắn kết + fingerprint thao tác cuối + khử trùng
+/// lặp định danh tầng gọi). Trường riêng tư, không `Clone`,
+/// `Debug` đã che, tiêu hao theo giá trị kể cả khi bị từ chối.
 pub struct VerifiedVaultReceiptAssertion {
     account_id: AccountId,
     operation_id: DeviceOperationId,
@@ -803,17 +829,95 @@ impl EnrollmentEvidence {
     }
 }
 
+/// Token hoàn tất chuyển két trực tiếp: bằng chứng duy nhất cho
+/// promote đường `CompletedDirectTransfer`. Trường riêng tư, không
+/// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che. Chỉ
+/// aggregate chuyển két ([`crate::vault_transfer`]) mint được, tại
+/// `confirm_receipt` khi máy đích đã nhận đủ và kiểm toàn vẹn, qua
+/// đường `pub(crate)` duy nhất dưới đây — tầng gọi không dựng,
+/// clone hay transplant token sang tài khoản/cặp máy/ảnh chụp
+/// khác được. Grant §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo
+/// chuyển két; token mang phương thức xác thực lại của grant đó
+/// cho fingerprint promote. Token tiêu hao theo giá trị khi trình
+/// cho promote, kể cả khi bị từ chối, và chỉ dùng trong giao dịch
+/// confirm -> promote -> complete đã mint nó.
+#[derive(PartialEq, Eq)]
+pub struct VaultTransferCompletion {
+    account_id: AccountId,
+    transfer_id: VaultTransferId,
+    source_device_id: DeviceId,
+    destination_device_id: DeviceId,
+    vault_snapshot_id: VaultSnapshotId,
+    method: ReauthenticationMethod,
+}
+
+impl VaultTransferCompletion {
+    /// Mint token hoàn tất. `pub(crate)` và chỉ
+    /// [`crate::vault_transfer`] gọi, tại `confirm_receipt` sau
+    /// mọi cổng gắn kết/cửa sổ/pha/độ tin cậy: đây là điểm mint
+    /// duy nhất, không đường dựng nào từ tầng gọi.
+    pub(crate) const fn mint_from_completed_transfer(
+        account_id: AccountId,
+        transfer_id: VaultTransferId,
+        source_device_id: DeviceId,
+        destination_device_id: DeviceId,
+        vault_snapshot_id: VaultSnapshotId,
+        method: ReauthenticationMethod,
+    ) -> Self {
+        Self {
+            account_id,
+            transfer_id,
+            source_device_id,
+            destination_device_id,
+            vault_snapshot_id,
+            method,
+        }
+    }
+
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn transfer_id(&self) -> VaultTransferId {
+        self.transfer_id
+    }
+
+    #[must_use]
+    pub const fn source_device_id(&self) -> DeviceId {
+        self.source_device_id
+    }
+
+    #[must_use]
+    pub const fn destination_device_id(&self) -> DeviceId {
+        self.destination_device_id
+    }
+
+    #[must_use]
+    pub const fn vault_snapshot_id(&self) -> VaultSnapshotId {
+        self.vault_snapshot_id
+    }
+
+    #[must_use]
+    pub const fn method(&self) -> ReauthenticationMethod {
+        self.method
+    }
+}
+
 /// Bằng chứng chuyển máy chính: đúng ba đường đóng. `ExactRetry` chỉ
 /// cho thử lại exact của lần chuyển cuối đã ghi (biên nhận tươi cùng
 /// gắn kết), không bao giờ cho chuyển mới; chuyển mới trình
-/// `ExactRetry`, hoặc thử lại trình grant/khóa khôi phục, đều là lỗi.
+/// `ExactRetry`, hoặc thử lại trình token/khóa khôi phục, đều là
+/// lỗi. Không còn đường grant trực tiếp ở promote: grant
+/// `TransferVault` tiêu thụ lúc khởi tạo chuyển két, promote đường
+/// trực tiếp chỉ tiêu hao token hoàn tất.
 pub enum PromotionEvidence {
-    /// Grant §4.4 `TransferVault` từ đúng máy chính đang hoạt động +
-    /// biên nhận đường chuyển trực tiếp nguồn là máy chính.
-    DirectTransfer {
-        grant: SensitiveActionGrant,
-        receipt: VerifiedVaultReceiptAssertion,
-    },
+    /// Token hoàn tất chuyển két trực tiếp mint tại
+    /// `confirm_receipt` của [`crate::vault_transfer`], gắn exact
+    /// tài khoản/nguồn/đích/ảnh chụp két. Không grant, không tiêu
+    /// hao `SensitiveOperationId` ở promote.
+    CompletedDirectTransfer { completion: VaultTransferCompletion },
     /// Khóa khôi phục (kiểu riêng chuyển máy chính) + biên nhận đường
     /// khôi phục sao lưu nguồn là con trỏ máy chính; chỉ khi máy
     /// chính hiện tại đã bị thu hồi.
@@ -829,11 +933,29 @@ pub enum PromotionEvidence {
 }
 
 impl PromotionEvidence {
-    fn receipt(&self) -> &VerifiedVaultReceiptAssertion {
+    /// Trục nguồn/đích/đường/ảnh chụp trình lại cho nhận diện thử
+    /// lại/xung đột, bất kể loại bằng chứng.
+    fn axes(&self) -> (DeviceId, DeviceId, PrimaryTransferPath, VaultSnapshotId) {
         match self {
-            Self::DirectTransfer { receipt, .. }
-            | Self::BackupRestore { receipt, .. }
-            | Self::ExactRetry { receipt } => receipt,
+            Self::CompletedDirectTransfer { completion } => (
+                completion.source_device_id,
+                completion.destination_device_id,
+                PrimaryTransferPath::DirectTransfer,
+                completion.vault_snapshot_id,
+            ),
+            Self::BackupRestore { receipt, .. } | Self::ExactRetry { receipt } => (
+                receipt.source_device_id,
+                receipt.destination_device_id,
+                receipt.path,
+                receipt.vault_snapshot_id,
+            ),
+        }
+    }
+
+    fn receipt(&self) -> Option<&VerifiedVaultReceiptAssertion> {
+        match self {
+            Self::CompletedDirectTransfer { .. } => None,
+            Self::BackupRestore { receipt, .. } | Self::ExactRetry { receipt } => Some(receipt),
         }
     }
 }
@@ -888,7 +1010,10 @@ pub enum DeviceRegistryEffect {
     /// thu hồi mất hàng rào truy cập nội dung.
     RotateEpochsOfMemberSpaces,
     /// Vô hiệu chuyển két đang chờ (kể cả lưu tạm relay) tới thiết bị
-    /// bị thu hồi.
+    /// bị thu hồi: tầng gọi gọi
+    /// [`crate::vault_transfer::VaultTransfer::invalidate_destination_revoked`]
+    /// cùng giao dịch thu hồi khi thiết bị là máy đích của lần
+    /// chuyển active.
     InvalidatePendingVaultTransfersToDevice {
         device_id: DeviceId,
     },
@@ -951,11 +1076,11 @@ pub enum DeviceOperationFingerprint {
         to_device_id: DeviceId,
         path: PrimaryTransferPath,
         vault_snapshot_id: VaultSnapshotId,
-        /// Thiết bị trình grant chuyển trực tiếp (đúng máy nguồn);
-        /// `None` ở đường khôi phục sao lưu.
+        /// Máy nguồn ở chuyển trực tiếp (actor của grant khởi tạo,
+        /// qua token hoàn tất); `None` ở đường khôi phục sao lưu.
         actor_device_id: Option<DeviceId>,
-        /// Mật khẩu két/sinh trắc học ở chuyển trực tiếp, khóa khôi
-        /// phục ở khôi phục sao lưu.
+        /// Mật khẩu két/sinh trắc học ở chuyển trực tiếp (lấy từ
+        /// token hoàn tất), khóa khôi phục ở khôi phục sao lưu.
         method: ReauthenticationMethod,
     },
 }
@@ -1037,11 +1162,11 @@ pub enum DeviceRegistryError {
     /// chuyển cuối.
     #[error("device registry not available")]
     ExactRetryNotAllowed,
-    /// Thử lại lần chuyển cuối trình grant/khóa khôi phục thay vì
+    /// Thử lại lần chuyển cuối trình token/khóa khôi phục thay vì
     /// biên nhận `ExactRetry` tươi.
     #[error("device registry not available")]
     ExactRetryRequired,
-    /// Thiết bị trình grant thu hồi/chuyển không đang tin cậy trong
+    /// Thiết bị trình grant thu hồi không đang tin cậy trong
     /// sổ (lạ/đã thu hồi/không có thiết bị).
     #[error("device registry not available")]
     ActorNotTrusted,
@@ -1099,6 +1224,7 @@ redacted_debug!(
     VerifiedRecoveryKeyEnrollmentAssertion,
     VerifiedRecoveryKeyPromotionAssertion,
     VerifiedVaultReceiptAssertion,
+    VaultTransferCompletion,
     EnrollmentEvidence,
     PromotionEvidence,
     DeviceRegistryEffect,
@@ -1362,13 +1488,13 @@ impl AccountDeviceRegistry {
         )
     }
 
-    /// Gắn kết grant §4.4 dùng chung thu hồi/chuyển trực tiếp: tài
-    /// khoản, action exact, UUID trùng thao tác và cờ thử lại đổi
-    /// email `false` ngay ở bước gắn kết — lệch bất kỳ trục nào là
-    /// `GrantMismatch` — rồi nghĩa vụ rỗng, phương thức mật khẩu
-    /// két/sinh trắc học. Thiết bị trình grant kiểm tại chỗ gọi theo
-    /// từng thao tác (thu hồi: đang tin cậy, khác đích; chuyển: đúng
-    /// máy chính). Cửa sổ kiểm riêng sau mọi gắn kết.
+    /// Gắn kết grant §4.4 thu hồi: tài khoản, action exact, UUID
+    /// trùng thao tác và cờ thử lại đổi email `false` ngay ở bước
+    /// gắn kết — lệch bất kỳ trục nào là `GrantMismatch` — rồi
+    /// nghĩa vụ rỗng, phương thức mật khẩu két/sinh trắc học.
+    /// Thiết bị trình grant kiểm tại chỗ gọi (đang tin cậy, khác
+    /// đích). Cửa sổ kiểm riêng sau mọi gắn kết. Grant
+    /// `TransferVault` không trình ở sổ này.
     fn check_grant_binding(
         &self,
         grant: &SensitiveActionGrant,
@@ -1640,18 +1766,26 @@ impl AccountDeviceRegistry {
     }
 
     /// Chuyển vai máy chính sang thiết bị phụ `Active` đã nhận két
-    /// (FR-02a): chuyển trực tiếp đòi grant §4.4 `TransferVault` từ
-    /// đúng máy chính đang `Active` + biên nhận `DirectTransfer`
-    /// nguồn là máy chính; khôi phục sao lưu đòi khóa khôi phục kiểu
-    /// riêng + biên nhận `BackupRestore` nguồn là con trỏ máy chính
-    /// và chỉ khi máy chính hiện tại đã `Revoked` (khôi phục sao
-    /// lưu bằng mật khẩu két theo FR-02a chưa có bằng chứng, đóng
-    /// fail-closed chờ Smith). Sau chuyển máy cũ
+    /// (FR-02a): chuyển trực tiếp chỉ bằng token hoàn tất
+    /// [`VaultTransferCompletion`] mint tại `confirm_receipt` của
+    /// [`crate::vault_transfer`] trong cùng giao dịch confirm ->
+    /// promote -> complete — grant §4.4 `TransferVault` đã tiêu
+    /// thụ lúc khởi tạo chuyển két, promote không trình grant,
+    /// không tiêu hao `SensitiveOperationId`, fingerprint lấy
+    /// phương thức từ token; token phải khớp tài khoản/nguồn/đích/
+    /// ảnh chụp, con trỏ hiện tại đúng máy nguồn (nguồn `Active`
+    /// hay `Revoked` đều được: mất máy nguồn sau khi lưu tạm,
+    /// AC-35), đích phụ `Active`. Khôi phục sao lưu đòi khóa khôi
+    /// phục kiểu riêng + biên nhận `BackupRestore` nguồn là con
+    /// trỏ máy chính và chỉ khi máy chính hiện tại đã `Revoked`
+    /// (khôi phục sao lưu bằng mật khẩu két theo FR-02a chưa có
+    /// bằng chứng, đóng fail-closed chờ Smith). Sau chuyển máy cũ
     /// còn `Active` thành phụ + yêu cầu xóa két; không xoay epoch/
-    /// hủy phiên. Thử lại exact lần chuyển cuối chỉ bằng `ExactRetry`
-    /// biên nhận tươi, nhận `AlreadyApplied` sau kiểm ảnh chụp +
-    /// biên nhận tươi; grant/khóa khôi phục trình cho thử lại, hoặc
-    /// `ExactRetry` trình cho chuyển mới, đều là lỗi.
+    /// hủy phiên. Thử lại exact lần chuyển cuối chỉ bằng
+    /// `ExactRetry` biên nhận tươi, nhận `AlreadyApplied` sau kiểm
+    /// ảnh chụp + biên nhận tươi; token/khóa khôi phục trình cho
+    /// thử lại, hoặc `ExactRetry` trình cho chuyển mới, đều là
+    /// lỗi.
     ///
     /// # Errors
     ///
@@ -1667,9 +1801,10 @@ impl AccountDeviceRegistry {
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
         self.check_clock(now)?;
-        // Nhận diện thử lại/xung đột từ trục biên nhận trình lại so
-        // với lần chuyển cuối đã ghi, trước mọi kiểm khác.
-        let receipt = evidence.receipt();
+        // Nhận diện thử lại/xung đột từ trục bằng chứng trình lại
+        // so với lần chuyển cuối đã ghi, trước mọi kiểm khác.
+        let (evidence_source, evidence_destination, evidence_path, evidence_snapshot) =
+            evidence.axes();
         let is_retry = match self.last_operation {
             Some(last) if last.id == operation_id => match last.fingerprint {
                 DeviceOperationFingerprint::Promote {
@@ -1680,16 +1815,16 @@ impl AccountDeviceRegistry {
                     ..
                 } => {
                     if destination_device_id != to_device_id
-                        || receipt.source_device_id != from_device_id
-                        || receipt.destination_device_id != to_device_id
-                        || receipt.path != path
-                        || receipt.vault_snapshot_id != vault_snapshot_id
+                        || evidence_source != from_device_id
+                        || evidence_destination != to_device_id
+                        || evidence_path != path
+                        || evidence_snapshot != vault_snapshot_id
                     {
                         return Err(DeviceRegistryError::OperationConflict);
                     }
                     match evidence {
                         PromotionEvidence::ExactRetry { .. } => true,
-                        PromotionEvidence::DirectTransfer { .. }
+                        PromotionEvidence::CompletedDirectTransfer { .. }
                         | PromotionEvidence::BackupRestore { .. } => {
                             return Err(DeviceRegistryError::ExactRetryRequired);
                         }
@@ -1710,32 +1845,32 @@ impl AccountDeviceRegistry {
         self.check_snapshot(snapshot, OperationKind::Promote)?;
         policy.validate()?;
         // Gắn kết exact mọi bằng chứng trước mọi cửa sổ. Nguồn kỳ
-        // vọng: chuyển mới là con trỏ máy chính hiện tại; thử lại là
-        // máy nguồn đã ghi (đã đối chiếu ở bước nhận diện).
+        // vọng: chuyển mới là con trỏ máy chính hiện tại; thử lại
+        // là máy nguồn đã ghi (đã đối chiếu ở bước nhận diện).
         let expected_source = if is_retry {
-            receipt.source_device_id
+            evidence_source
         } else {
             self.primary_device_id
         };
         let (path, actor_device_id, method) = match &evidence {
-            PromotionEvidence::DirectTransfer { grant, receipt } => {
-                self.check_grant_binding(
-                    grant,
-                    operation_id,
-                    SensitiveAction::TransferVault {
-                        destination_device: destination_device_id,
-                    },
-                )?;
-                if grant.device_id() != Some(self.primary_device_id) {
-                    return Err(DeviceRegistryError::GrantMismatch);
-                }
-                if receipt.path != PrimaryTransferPath::DirectTransfer {
+            PromotionEvidence::CompletedDirectTransfer { completion } => {
+                if completion.account_id != self.account_id
+                    || completion.source_device_id != self.primary_device_id
+                    || completion.destination_device_id != destination_device_id
+                {
                     return Err(DeviceRegistryError::ReceiptMismatch);
+                }
+                if !matches!(
+                    completion.method,
+                    ReauthenticationMethod::VaultPassword
+                        | ReauthenticationMethod::BiometricCurrentSet
+                ) {
+                    return Err(DeviceRegistryError::GrantMethodNotAllowed);
                 }
                 (
                     PrimaryTransferPath::DirectTransfer,
-                    grant.device_id(),
-                    grant.method(),
+                    Some(completion.source_device_id),
+                    completion.method,
                 )
             }
             PromotionEvidence::BackupRestore { recovery, receipt } => {
@@ -1758,19 +1893,19 @@ impl AccountDeviceRegistry {
                 (receipt.path, None, ReauthenticationMethod::RecoveryKey)
             }
         };
-        if receipt.account_id != self.account_id
-            || receipt.operation_id != operation_id
-            || receipt.source_device_id != expected_source
-            || receipt.destination_device_id != destination_device_id
+        if let Some(receipt) = evidence.receipt()
+            && (receipt.account_id != self.account_id
+                || receipt.operation_id != operation_id
+                || receipt.source_device_id != expected_source
+                || receipt.destination_device_id != destination_device_id)
         {
             return Err(DeviceRegistryError::ReceiptMismatch);
         }
-        // Cửa sổ mọi bằng chứng sau gắn kết: grant/khóa khôi phục
-        // trước, biên nhận sau (thử lại exact chỉ có biên nhận).
+        // Cửa sổ bằng chứng sau gắn kết: khóa khôi phục trước, biên
+        // nhận sau. Token hoàn tất không cửa sổ: mint và tiêu hao
+        // trong cùng giao dịch confirm -> promote -> complete.
         match &evidence {
-            PromotionEvidence::DirectTransfer { grant, .. } => {
-                self.check_grant_window(grant, policy, now)?;
-            }
+            PromotionEvidence::CompletedDirectTransfer { .. } => {}
             PromotionEvidence::BackupRestore { recovery, .. } => {
                 self.check_assertion_window(
                     recovery.observed_at,
@@ -1781,7 +1916,9 @@ impl AccountDeviceRegistry {
             }
             PromotionEvidence::ExactRetry { .. } => {}
         }
-        self.check_assertion_window(receipt.observed_at, receipt.valid_until, policy, now)?;
+        if let Some(receipt) = evidence.receipt() {
+            self.check_assertion_window(receipt.observed_at, receipt.valid_until, policy, now)?;
+        }
         if is_retry {
             return Ok(DeviceRegistryOutcome::AlreadyApplied);
         }
@@ -1798,10 +1935,10 @@ impl AccountDeviceRegistry {
         let primary_entry = self.device(self.primary_device_id);
         match path {
             PrimaryTransferPath::DirectTransfer => {
-                if !matches!(
-                    primary_entry,
-                    Some(entry) if entry.status == DeviceStatus::Active
-                ) {
+                // Nguồn Active hay Revoked đều promote được (mất
+                // máy nguồn sau khi lưu tạm, AC-35); con trỏ trỏ
+                // thiết bị không có trong sổ là bản ghi hỏng.
+                if primary_entry.is_none() {
                     return Err(DeviceRegistryError::PrimaryNotActive);
                 }
             }
@@ -1835,7 +1972,7 @@ impl AccountDeviceRegistry {
             from_device_id,
             to_device_id: destination_device_id,
             path,
-            vault_snapshot_id: receipt.vault_snapshot_id,
+            vault_snapshot_id: evidence_snapshot,
             actor_device_id,
             method,
         };
@@ -1971,9 +2108,9 @@ impl AccountDeviceRegistry {
     /// trình `Active` khác đích, phương thức mật khẩu két/sinh trắc
     /// học, `was_primary` khớp con trỏ; chuyển: đích là con trỏ hiện
     /// tại `Active`, nguồn khác đích, chuyển trực tiếp nguồn `Active`
-    /// kèm thiết bị trình là nguồn và mật khẩu két/sinh trắc học,
-    /// khôi phục sao lưu nguồn `Revoked`, không thiết bị trình, khóa
-    /// khôi phục).
+    /// hay `Revoked` (AC-35) kèm thiết bị trình là nguồn và mật khẩu
+    /// két/sinh trắc học, khôi phục sao lưu nguồn `Revoked`, không
+    /// thiết bị trình, khóa khôi phục).
     ///
     /// # Errors
     ///
@@ -2185,10 +2322,7 @@ impl AccountDeviceRegistry {
                                         ReauthenticationMethod::VaultPassword
                                             | ReauthenticationMethod::BiometricCurrentSet
                                     )
-                                    && matches!(
-                                        lookup(from_device_id),
-                                        Some(entry) if entry.status == DeviceStatus::Active
-                                    )
+                                    && lookup(from_device_id).is_some()
                             }
                             PrimaryTransferPath::BackupRestore => {
                                 actor_device_id.is_none()
@@ -2226,10 +2360,15 @@ impl AccountDeviceRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::SensitiveOperationId;
+    use crate::ids::{SensitiveOperationId, VaultTransferId, VaultTransferOperationId};
     use crate::sensitive_action::{
         SensitiveActionContext, SensitiveActionPolicy, SessionAuthentication,
         VerifiedReauthentication, authorize_sensitive_action,
+    };
+    use crate::vault_transfer::{
+        OtherActiveVaultTransfer, VaultTransfer, VaultTransferChannel, VaultTransferOutcome,
+        VaultTransferPolicy, VaultTransferSnapshot, VerifiedVaultPairingAssertion,
+        VerifiedVaultReceiptIntegrityAssertion,
     };
 
     const T0: UnixSeconds = UnixSeconds::new(1_700_000_000);
@@ -3244,25 +3383,140 @@ mod tests {
         );
     }
 
-    fn direct_promote(
-        f: &Fx,
-        operation: DeviceOperationId,
+    /// Token hoàn tất thật qua aggregate chuyển két: khởi tạo
+    /// tiêu hao grant `TransferVault` (UUID trùng thao tác khởi
+    /// tạo), truyền cục bộ đủ tổng, confirm mint token. Ảnh chụp
+    /// chuyển két do test khai như server suy (nguồn máy chính,
+    /// đích phụ) để cô lập cổng promote của sổ thiết bị; tích hợp
+    /// thật với sổ ở test `vault_transfer`.
+    fn completion_evidence_with_method(
+        account: AccountId,
+        source: DeviceId,
+        destination: DeviceId,
+        vault_snapshot: VaultSnapshotId,
+        method: ReauthenticationMethod,
+        now: UnixSeconds,
+    ) -> PromotionEvidence {
+        let transfer_id = VaultTransferId::new();
+        let create_operation = VaultTransferOperationId::new();
+        let grant_operation = DeviceOperationId::from_uuid(create_operation.as_uuid()).unwrap();
+        let grant = mint_grant(
+            account,
+            AccountRestriction::None,
+            SensitiveAction::TransferVault {
+                destination_device: destination,
+            },
+            grant_operation,
+            method,
+            DeviceTrustState::TrustedPrimary,
+            Some(source),
+            now,
+            UnixSeconds::new(now.get() + 300),
+            now,
+        );
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+            account,
+            transfer_id,
+            create_operation,
+            source,
+            destination,
+            VaultTransferChannel::Local,
+            vault_snapshot,
+            100,
+            false,
+            false,
+            now,
+            UnixSeconds::new(now.get() + 300),
+        );
+        let transfer_snapshot = |actor: DeviceId, other: OtherActiveVaultTransfer| {
+            VaultTransferSnapshot::new(
+                account,
+                AccountState::Active,
+                AccountRestriction::None,
+                source,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+                Some(actor),
+                other,
+            )
+        };
+        let transfer_policy = VaultTransferPolicy {
+            max_evidence_window_secs: CAP,
+            session_ttl_secs: 3_600,
+            store_forward_retention_secs: 3_600,
+        };
+        let mut transfer = VaultTransfer::create(
+            transfer_id,
+            create_operation,
+            grant,
+            pairing,
+            &transfer_snapshot(source, OtherActiveVaultTransfer::None),
+            transfer_policy,
+            now,
+        )
+        .unwrap()
+        .transfer;
+        let snap = transfer_snapshot(source, OtherActiveVaultTransfer::ThisTransfer);
+        transfer
+            .begin_transfer(VaultTransferOperationId::new(), &snap, transfer_policy, now)
+            .unwrap();
+        transfer
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap,
+                100,
+                transfer_policy,
+                now,
+            )
+            .unwrap();
+        let confirm_operation = VaultTransferOperationId::new();
+        let assertion = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+            account,
+            transfer_id,
+            confirm_operation,
+            destination,
+            vault_snapshot,
+            100,
+            now,
+            UnixSeconds::new(now.get() + 300),
+        );
+        let snap = transfer_snapshot(destination, OtherActiveVaultTransfer::ThisTransfer);
+        match transfer
+            .confirm_receipt(confirm_operation, assertion, &snap, transfer_policy, now)
+            .unwrap()
+        {
+            VaultTransferOutcome::ReceiptVerified { completion, .. } => {
+                PromotionEvidence::CompletedDirectTransfer { completion }
+            }
+            _ => panic!("confirm must mint completion token"),
+        }
+    }
+
+    fn completion_evidence(
+        account: AccountId,
+        source: DeviceId,
         destination: DeviceId,
         vault_snapshot: VaultSnapshotId,
         now: UnixSeconds,
     ) -> PromotionEvidence {
-        PromotionEvidence::DirectTransfer {
-            grant: transfer_grant(f, operation, f.primary, destination, now),
-            receipt: receipt(
-                f,
-                operation,
-                PrimaryTransferPath::DirectTransfer,
-                f.primary,
-                destination,
-                vault_snapshot,
-                now,
-            ),
-        }
+        completion_evidence_with_method(
+            account,
+            source,
+            destination,
+            vault_snapshot,
+            ReauthenticationMethod::VaultPassword,
+            now,
+        )
+    }
+
+    fn direct_promote(
+        f: &Fx,
+        _operation: DeviceOperationId,
+        destination: DeviceId,
+        vault_snapshot: VaultSnapshotId,
+        now: UnixSeconds,
+    ) -> PromotionEvidence {
+        completion_evidence(f.account, f.primary, destination, vault_snapshot, now)
     }
 
     fn backup_promote(
@@ -3425,25 +3679,49 @@ mod tests {
     }
 
     #[test]
-    fn promote_direct_blocked_when_primary_revoked() {
+    fn promote_direct_after_primary_revoked_no_wipe() {
+        // AC-35 phía sổ: nguồn đã thu hồi (mất máy nguồn sau khi
+        // lưu tạm) vẫn promote bằng token hoàn tất, con trỏ đúng
+        // nguồn; không hiệu ứng xóa két lần hai (đã phát khi thu
+        // hồi máy chính).
         let f = fx();
         let mut aggregate = with_secondary(&f);
         revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
-        // Grant mint với ngữ cảnh khai máy chính tin cậy (cổng tin ngữ
-        // cảnh server suy); aggregate kiểm sổ và chặn.
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
-        assert_eq!(
-            aggregate.promote_primary(
+        let outcome = aggregate
+            .promote_primary(
                 operation,
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(30)),
                 policy(),
                 at(30),
-            ),
-            Err(DeviceRegistryError::PrimaryNotActive)
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            DeviceRegistryOutcome::Promoted {
+                effects: vec![
+                    DeviceRegistryEffect::RecordAudit {
+                        kind: DeviceRegistryAuditKind::PrimaryTransferred {
+                            path: PrimaryTransferPath::DirectTransfer,
+                        },
+                    },
+                    DeviceRegistryEffect::NotifyPrimaryTransferred {
+                        from_device_id: f.primary,
+                        to_device_id: f.secondary,
+                    },
+                ],
+            }
         );
+        assert_eq!(aggregate.active_primary_device_id(), Some(f.secondary));
+        assert_eq!(
+            aggregate.trust_state(Some(f.primary)),
+            DeviceTrustState::Revoked
+        );
+        // Bản ghi promote trực tiếp nguồn thu hồi dựng lại được.
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
     }
 
     #[test]
@@ -3505,338 +3783,124 @@ mod tests {
     }
 
     #[test]
-    fn promote_grant_transplant_every_axis_rejected() {
+    fn promote_completion_transplant_every_axis_rejected() {
         let f = fx();
         let mut aggregate = with_secondary(&f);
         enroll_ok(&f, &mut aggregate, f.third, at(20));
         let snap = snapshot(&f, &aggregate);
         let operation = DeviceOperationId::new();
         let vault_snapshot = VaultSnapshotId::new();
-        let good_receipt = |operation| {
-            receipt(
-                &f,
-                operation,
-                PrimaryTransferPath::DirectTransfer,
-                f.primary,
-                f.secondary,
-                vault_snapshot,
-                at(30),
-            )
-        };
-        // Tài khoản khác.
-        let grant = mint_grant(
-            f.other_account,
-            AccountRestriction::None,
-            SensitiveAction::TransferVault {
-                destination_device: f.secondary,
-            },
-            operation,
-            ReauthenticationMethod::VaultPassword,
-            DeviceTrustState::TrustedPrimary,
-            Some(f.primary),
-            at(30),
-            at(330),
-            at(30),
-        );
+        // Token tài khoản khác.
         assert_eq!(
             aggregate.promote_primary(
                 operation,
                 f.secondary,
                 &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant,
-                    receipt: good_receipt(operation),
-                },
+                completion_evidence(
+                    f.other_account,
+                    f.primary,
+                    f.secondary,
+                    vault_snapshot,
+                    at(30),
+                ),
                 policy(),
                 at(30),
             ),
-            Err(DeviceRegistryError::GrantMismatch)
+            Err(DeviceRegistryError::ReceiptMismatch)
         );
-        // Đích khác trong action.
-        let grant = transfer_grant(&f, operation, f.primary, f.third, at(30));
+        // Token đích khác trình cho đích này.
         assert_eq!(
             aggregate.promote_primary(
                 operation,
                 f.secondary,
                 &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant,
-                    receipt: good_receipt(operation),
-                },
+                completion_evidence(f.account, f.primary, f.third, vault_snapshot, at(30)),
                 policy(),
                 at(30),
             ),
-            Err(DeviceRegistryError::GrantMismatch)
+            Err(DeviceRegistryError::ReceiptMismatch)
         );
-        // UUID thao tác khác.
-        let grant = transfer_grant(&f, DeviceOperationId::new(), f.primary, f.secondary, at(30));
+        // Token nguồn không phải con trỏ máy chính hiện tại.
         assert_eq!(
             aggregate.promote_primary(
                 operation,
                 f.secondary,
                 &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant,
-                    receipt: good_receipt(operation),
-                },
+                completion_evidence(f.account, f.third, f.secondary, vault_snapshot, at(30)),
                 policy(),
                 at(30),
             ),
-            Err(DeviceRegistryError::GrantMismatch)
-        );
-        // Thiết bị trình là máy phụ (ngữ cảnh cổng khai máy chính).
-        let grant = transfer_grant(&f, operation, f.secondary, f.third, at(30));
-        assert_eq!(
-            aggregate.promote_primary(
-                operation,
-                f.third,
-                &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant,
-                    receipt: receipt(
-                        &f,
-                        operation,
-                        PrimaryTransferPath::DirectTransfer,
-                        f.primary,
-                        f.third,
-                        vault_snapshot,
-                        at(30),
-                    ),
-                },
-                policy(),
-                at(30),
-            ),
-            Err(DeviceRegistryError::GrantMismatch)
-        );
-        // Action thu hồi trình cho chuyển máy chính.
-        let grant = revoke_grant(&f, operation, f.primary, f.secondary, at(30));
-        assert_eq!(
-            aggregate.promote_primary(
-                operation,
-                f.secondary,
-                &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant,
-                    receipt: good_receipt(operation),
-                },
-                policy(),
-                at(30),
-            ),
-            Err(DeviceRegistryError::GrantMismatch)
-        );
-        // Cửa sổ grant hết hiệu lực tại now.
-        let grant = mint_grant(
-            f.account,
-            AccountRestriction::None,
-            SensitiveAction::TransferVault {
-                destination_device: f.secondary,
-            },
-            operation,
-            ReauthenticationMethod::VaultPassword,
-            DeviceTrustState::TrustedPrimary,
-            Some(f.primary),
-            at(30),
-            at(60),
-            at(30),
-        );
-        assert_eq!(
-            aggregate.promote_primary(
-                operation,
-                f.secondary,
-                &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant,
-                    receipt: good_receipt(operation),
-                },
-                policy(),
-                at(60),
-            ),
-            Err(DeviceRegistryError::GrantOutsideValidityWindow)
+            Err(DeviceRegistryError::ReceiptMismatch)
         );
         assert_eq!(aggregate.primary_device_id(), f.primary);
         assert_eq!(aggregate.generation(), 3);
+        // Con trỏ đã dời: token của lần chuyển cũ (nguồn máy chính
+        // cũ) không promote tiếp được cho đích khác.
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(30)),
+                policy(),
+                at(30),
+            )
+            .unwrap();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.promote_primary(
+                DeviceOperationId::new(),
+                f.third,
+                &snap,
+                completion_evidence(f.account, f.primary, f.third, vault_snapshot, at(40)),
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::ReceiptMismatch)
+        );
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
     }
 
     #[test]
-    fn promote_receipt_transplant_every_axis_rejected() {
+    fn promote_direct_fingerprint_method_from_token() {
+        // Fingerprint promote lấy phương thức từ token (phương thức
+        // grant khởi tạo), actor là máy nguồn; không grant trình ở
+        // promote nên không cửa sổ grant nào xét ở đây.
         let f = fx();
         let mut aggregate = with_secondary(&f);
-        enroll_ok(&f, &mut aggregate, f.third, at(20));
-        let snap = snapshot(&f, &aggregate);
         let operation = DeviceOperationId::new();
         let vault_snapshot = VaultSnapshotId::new();
-        let grant = || transfer_grant(&f, operation, f.primary, f.secondary, at(30));
-        // Tài khoản khác.
-        let bad = VerifiedVaultReceiptAssertion::from_server_verification(
-            f.other_account,
-            operation,
-            PrimaryTransferPath::DirectTransfer,
-            f.primary,
-            f.secondary,
-            vault_snapshot,
-            at(30),
-            at(330),
-        );
-        assert_eq!(
-            aggregate.promote_primary(
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
                 operation,
                 f.secondary,
                 &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant: grant(),
-                    receipt: bad,
-                },
+                completion_evidence_with_method(
+                    f.account,
+                    f.primary,
+                    f.secondary,
+                    vault_snapshot,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                    at(20),
+                ),
                 policy(),
-                at(30),
-            ),
-            Err(DeviceRegistryError::ReceiptMismatch)
-        );
-        // Thao tác khác (phát lại biên nhận thao tác cũ).
-        let bad = receipt(
-            &f,
-            DeviceOperationId::new(),
-            PrimaryTransferPath::DirectTransfer,
-            f.primary,
-            f.secondary,
-            vault_snapshot,
-            at(30),
-        );
+                at(20),
+            )
+            .unwrap();
+        let last = aggregate.last_operation().unwrap();
         assert_eq!(
-            aggregate.promote_primary(
-                operation,
-                f.secondary,
-                &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant: grant(),
-                    receipt: bad,
-                },
-                policy(),
-                at(30),
-            ),
-            Err(DeviceRegistryError::ReceiptMismatch)
+            last.fingerprint,
+            DeviceOperationFingerprint::Promote {
+                from_device_id: f.primary,
+                to_device_id: f.secondary,
+                path: PrimaryTransferPath::DirectTransfer,
+                vault_snapshot_id: vault_snapshot,
+                actor_device_id: Some(f.primary),
+                method: ReauthenticationMethod::BiometricCurrentSet,
+            }
         );
-        // Đường sao lưu trong bằng chứng trực tiếp.
-        let bad = receipt(
-            &f,
-            operation,
-            PrimaryTransferPath::BackupRestore,
-            f.primary,
-            f.secondary,
-            vault_snapshot,
-            at(30),
-        );
-        assert_eq!(
-            aggregate.promote_primary(
-                operation,
-                f.secondary,
-                &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant: grant(),
-                    receipt: bad,
-                },
-                policy(),
-                at(30),
-            ),
-            Err(DeviceRegistryError::ReceiptMismatch)
-        );
-        // Nguồn không phải máy chính.
-        let bad = receipt(
-            &f,
-            operation,
-            PrimaryTransferPath::DirectTransfer,
-            f.third,
-            f.secondary,
-            vault_snapshot,
-            at(30),
-        );
-        assert_eq!(
-            aggregate.promote_primary(
-                operation,
-                f.secondary,
-                &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant: grant(),
-                    receipt: bad,
-                },
-                policy(),
-                at(30),
-            ),
-            Err(DeviceRegistryError::ReceiptMismatch)
-        );
-        // Đích khác.
-        let bad = receipt(
-            &f,
-            operation,
-            PrimaryTransferPath::DirectTransfer,
-            f.primary,
-            f.third,
-            vault_snapshot,
-            at(30),
-        );
-        assert_eq!(
-            aggregate.promote_primary(
-                operation,
-                f.secondary,
-                &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant: grant(),
-                    receipt: bad,
-                },
-                policy(),
-                at(30),
-            ),
-            Err(DeviceRegistryError::ReceiptMismatch)
-        );
-        // Cửa sổ biên nhận quá dài / hết hiệu lực.
-        let bad = VerifiedVaultReceiptAssertion::from_server_verification(
-            f.account,
-            operation,
-            PrimaryTransferPath::DirectTransfer,
-            f.primary,
-            f.secondary,
-            vault_snapshot,
-            at(30),
-            at(30 + CAP + 1),
-        );
-        assert_eq!(
-            aggregate.promote_primary(
-                operation,
-                f.secondary,
-                &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant: grant(),
-                    receipt: bad,
-                },
-                policy(),
-                at(30),
-            ),
-            Err(DeviceRegistryError::AssertionWindowTooLong)
-        );
-        let bad = VerifiedVaultReceiptAssertion::from_server_verification(
-            f.account,
-            operation,
-            PrimaryTransferPath::DirectTransfer,
-            f.primary,
-            f.secondary,
-            vault_snapshot,
-            at(30),
-            at(60),
-        );
-        assert_eq!(
-            aggregate.promote_primary(
-                operation,
-                f.secondary,
-                &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant: grant(),
-                    receipt: bad,
-                },
-                policy(),
-                at(60),
-            ),
-            Err(DeviceRegistryError::AssertionOutsideValidityWindow)
-        );
-        assert_eq!(aggregate.primary_device_id(), f.primary);
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
     }
 
     #[test]
@@ -3957,86 +4021,25 @@ mod tests {
     }
 
     #[test]
-    fn promote_grant_window_too_long_rejected_exact_cap_accepted() {
+    fn promote_direct_token_has_no_grant_window() {
+        // Đường grant trực tiếp cũ đã biến mất: promote không trình
+        // grant nên không xét cửa sổ grant/trần sổ cho token; token
+        // mint và tiêu hao cùng giao dịch confirm -> promote ->
+        // complete phía tầng gọi. Ở đây token trình tại mốc xa sau
+        // khởi tạo vẫn qua cổng sổ (độ tươi giao dịch là hợp đồng
+        // tầng gọi, không phải cửa sổ domain).
         let f = fx();
         let mut aggregate = with_secondary(&f);
         let snap = snapshot(&f, &aggregate);
         let operation = DeviceOperationId::new();
-        let vault_snapshot = VaultSnapshotId::new();
-        // Grant mint được dưới trần §4.4 của helper nhưng cửa sổ dài
-        // hơn trần sổ đúng 1 giây: aggregate kiểm lại và từ chối.
-        let grant = mint_grant(
-            f.account,
-            AccountRestriction::None,
-            SensitiveAction::TransferVault {
-                destination_device: f.secondary,
-            },
-            operation,
-            ReauthenticationMethod::VaultPassword,
-            DeviceTrustState::TrustedPrimary,
-            Some(f.primary),
-            at(20),
-            at(20 + CAP + 1),
-            at(20),
-        );
-        assert_eq!(
-            aggregate.promote_primary(
-                operation,
-                f.secondary,
-                &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant,
-                    receipt: receipt(
-                        &f,
-                        operation,
-                        PrimaryTransferPath::DirectTransfer,
-                        f.primary,
-                        f.secondary,
-                        vault_snapshot,
-                        at(20),
-                    ),
-                },
-                policy(),
-                at(20),
-            ),
-            Err(DeviceRegistryError::GrantWindowTooLong)
-        );
-        assert_eq!(aggregate.primary_device_id(), f.primary);
-        assert_eq!(aggregate.generation(), 2);
-        // Đối chứng biên: cửa sổ grant đúng trần sổ được chấp nhận.
-        let grant = mint_grant(
-            f.account,
-            AccountRestriction::None,
-            SensitiveAction::TransferVault {
-                destination_device: f.secondary,
-            },
-            operation,
-            ReauthenticationMethod::VaultPassword,
-            DeviceTrustState::TrustedPrimary,
-            Some(f.primary),
-            at(20),
-            at(20 + CAP),
-            at(20),
-        );
         aggregate
             .promote_primary(
                 operation,
                 f.secondary,
                 &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant,
-                    receipt: receipt(
-                        &f,
-                        operation,
-                        PrimaryTransferPath::DirectTransfer,
-                        f.primary,
-                        f.secondary,
-                        vault_snapshot,
-                        at(20),
-                    ),
-                },
+                direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
                 policy(),
-                at(20),
+                at(20 + CAP * 10),
             )
             .unwrap();
         assert_eq!(aggregate.primary_device_id(), f.secondary);
@@ -4045,7 +4048,7 @@ mod tests {
     #[test]
     fn window_exact_cap_at_last_valid_second_revoke_grant_receipt_backup_recovery() {
         // Biên kép cho ba loại bằng chứng còn thiếu đối chứng đúng
-        // trần (đăng ký và grant chuyển trực tiếp đã có): độ dài cửa
+        // trần (đăng ký đã có): độ dài cửa
         // sổ đúng trần chính sách được chấp nhận (trần + 1 đã bị từ
         // chối ở các test transplant/cửa sổ), và now ==
         // valid_until - 1 là giây cuối còn hiệu lực. Bằng chứng còn
@@ -4087,32 +4090,32 @@ mod tests {
             Some(at(20 + CAP - 1))
         );
 
-        // Biên nhận nhận két (chuyển trực tiếp) đúng trần.
+        // Biên nhận ExactRetry (thử lại chuyển trực tiếp) đúng
+        // trần: promote bằng token tại at(20), thử lại exact bằng
+        // biên nhận cửa sổ đúng trần ở giây cuối còn hiệu lực.
         let f = fx();
         let mut aggregate = with_secondary(&f);
         let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
-        let grant = mint_grant(
-            f.account,
-            AccountRestriction::None,
-            SensitiveAction::TransferVault {
-                destination_device: f.secondary,
-            },
-            operation,
-            ReauthenticationMethod::VaultPassword,
-            DeviceTrustState::TrustedPrimary,
-            Some(f.primary),
-            at(20 + CAP - 300),
-            at(20 + CAP),
-            at(20 + CAP - 300),
-        );
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        let snap = snapshot(&f, &aggregate);
         let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
             f.account,
             operation,
             PrimaryTransferPath::DirectTransfer,
             f.primary,
             f.secondary,
-            VaultSnapshotId::new(),
+            vault_snapshot,
             at(20),
             at(20 + CAP),
         );
@@ -4121,14 +4124,14 @@ mod tests {
                 operation,
                 f.secondary,
                 &snap,
-                PromotionEvidence::DirectTransfer { grant, receipt },
+                PromotionEvidence::ExactRetry { receipt },
                 policy(),
                 at(20 + CAP - 1),
             )
             .unwrap();
-        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        assert_eq!(outcome, DeviceRegistryOutcome::AlreadyApplied);
         assert_eq!(aggregate.primary_device_id(), f.secondary);
-        assert_eq!(aggregate.last_event_at(), at(20 + CAP - 1));
+        assert_eq!(aggregate.last_event_at(), at(20));
 
         // Khẳng định khóa khôi phục sao lưu đúng trần.
         let f = fx();
@@ -4547,37 +4550,14 @@ mod tests {
         );
         assert_eq!(aggregate.generation(), generation);
         assert_eq!(aggregate.last_event_at(), at(20));
-        // Grant trình cho thử lại là lỗi, kể cả grant tươi exact trục.
+        // Token trình cho thử lại là lỗi, kể cả token exact trục:
+        // thử lại chỉ biên nhận ExactRetry tươi.
         assert_eq!(
             aggregate.promote_primary(
                 operation,
                 f.secondary,
                 &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant: mint_grant(
-                        f.account,
-                        AccountRestriction::None,
-                        SensitiveAction::TransferVault {
-                            destination_device: f.secondary,
-                        },
-                        operation,
-                        ReauthenticationMethod::VaultPassword,
-                        DeviceTrustState::TrustedPrimary,
-                        Some(f.primary),
-                        at(30),
-                        at(330),
-                        at(30),
-                    ),
-                    receipt: receipt(
-                        &f,
-                        operation,
-                        PrimaryTransferPath::DirectTransfer,
-                        f.primary,
-                        f.secondary,
-                        vault_snapshot,
-                        at(30),
-                    ),
-                },
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(30)),
                 policy(),
                 at(30),
             ),
@@ -4585,7 +4565,7 @@ mod tests {
         );
         // Khóa khôi phục đường sao lưu trình cho thử lại lần chuyển
         // trực tiếp: khác trục đường nên xung đột fingerprint (trình
-        // lại đúng đường bằng grant/khóa khôi phục là
+        // lại đúng đường bằng token/khóa khôi phục là
         // ExactRetryRequired, kiểm ở cả hai đường trong test này).
         assert_eq!(
             aggregate.promote_primary(
@@ -5061,7 +5041,7 @@ mod tests {
     }
 
     #[test]
-    fn poc_receipt_replay_for_new_operation_or_destination_rejected() {
+    fn poc_completion_token_replay_for_new_destination_rejected() {
         let f = fx();
         let mut aggregate = with_secondary(&f);
         enroll_ok(&f, &mut aggregate, f.third, at(20));
@@ -5078,40 +5058,16 @@ mod tests {
                 at(30),
             )
             .unwrap();
-        // Phát lại biên nhận cũ (thao tác cũ) cho lần chuyển mới về
-        // máy cũ: gắn kết thao tác lệch.
-        let new_operation = DeviceOperationId::new();
+        // Phát lại token cũ (nguồn máy chính cũ, đích máy phụ cũ)
+        // cho lần chuyển mới về máy cũ: nguồn token không còn là
+        // con trỏ hiện tại, đích token cũng lệch.
         let snap = snapshot(&f, &aggregate);
         assert_eq!(
             aggregate.promote_primary(
-                new_operation,
+                DeviceOperationId::new(),
                 f.primary,
                 &snap,
-                PromotionEvidence::DirectTransfer {
-                    grant: mint_grant(
-                        f.account,
-                        AccountRestriction::None,
-                        SensitiveAction::TransferVault {
-                            destination_device: f.primary,
-                        },
-                        new_operation,
-                        ReauthenticationMethod::VaultPassword,
-                        DeviceTrustState::TrustedPrimary,
-                        Some(f.secondary),
-                        at(40),
-                        at(340),
-                        at(40),
-                    ),
-                    receipt: receipt(
-                        &f,
-                        operation,
-                        PrimaryTransferPath::DirectTransfer,
-                        f.secondary,
-                        f.primary,
-                        vault_snapshot,
-                        at(40),
-                    ),
-                },
+                completion_evidence(f.account, f.primary, f.secondary, vault_snapshot, at(40)),
                 policy(),
                 at(40),
             ),
@@ -6353,7 +6309,10 @@ mod tests {
                 Some(DeviceRegistryError::InvalidRecord)
             );
         }
-        // Nguồn chuyển trực tiếp đã thu hồi; đích đã thu hồi.
+        // Nguồn chuyển trực tiếp đã thu hồi là hợp lệ (AC-35:
+        // nguồn mất sau lưu tạm, promote khi nguồn Revoked; ở đây
+        // thu hồi ghi thêm một generation so với bản nền). Đích đã
+        // thu hồi thì không.
         let mut record = clone_record(&base);
         for entry in &mut record.devices {
             if entry.device_id == from {
@@ -6361,10 +6320,8 @@ mod tests {
                 entry.revoked_at = Some(at(20));
             }
         }
-        assert_eq!(
-            rehydrate_record(&f, record).err(),
-            Some(DeviceRegistryError::InvalidRecord)
-        );
+        record.generation += 1;
+        assert!(rehydrate_record(&f, record).is_ok());
         let mut record = clone_record(&base);
         for entry in &mut record.devices {
             if entry.device_id == to {
@@ -6947,7 +6904,7 @@ mod tests {
         }
         fn path_name(evidence: &PromotionEvidence) -> &'static str {
             match evidence {
-                PromotionEvidence::DirectTransfer { .. } => "direct",
+                PromotionEvidence::CompletedDirectTransfer { .. } => "direct",
                 PromotionEvidence::BackupRestore { .. } => "backup",
                 PromotionEvidence::ExactRetry { .. } => "exact_retry",
             }

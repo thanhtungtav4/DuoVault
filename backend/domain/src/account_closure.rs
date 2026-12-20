@@ -100,7 +100,13 @@
 //! trước mốc sự kiện cuối. Hạn chế chờ đổi email mất email cũ chặn đóng
 //! (theo §4.4), hạn chế `Unknown` fail-closed; chuyển két đang hoạt
 //! động (`active_vault_transfer != None`, kể cả `Unknown`) chặn đóng
-//! fail-closed. Thứ tự kiểm: chính sách dương → đồng hồ đơn điệu →
+//! fail-closed. `active_vault_transfer` suy từ aggregate chuyển
+//! két ([`crate::vault_transfer::VaultTransfer::closure_state`]:
+//! chưa terminal hoặc cleanup relay còn `Pending` là `Active`)
+//! đọc trong cùng giao dịch khóa hàng; `None` chỉ khi CSDL chứng
+//! minh không còn lần chuyển active nào của tài khoản (không có
+//! hàng chuyển active, không phải mặc định khi chưa tra cứu —
+//! chưa chứng minh được là `Unknown`). Thứ tự kiểm: chính sách dương → đồng hồ đơn điệu →
 //! chuẩn hóa/kiểm kế hoạch → nhận diện thử lại/xung đột fingerprint →
 //! ảnh chụp/trạng thái/hạn chế/chặn → gắn kết exact grant **trước** cửa
 //! sổ → độ dài cửa sổ checked không vượt trần → cửa sổ chứa `now` →
@@ -116,9 +122,10 @@
 //! `closure_id`, kế hoạch chuẩn đầy đủ, kết nối, email liên hệ, thiết
 //! bị/phương thức grant, `generation` kết quả). Thử lại exact của xác
 //! nhận đóng chỉ trình [`ClosureConfirmationEvidence::ExactRetry`]
-//! **không grant** — đây không phải ngoại lệ tiêu hao thứ sáu của sổ
-//! nhạy cảm (năm ngoại lệ gồm tắt sao lưu két FR-13
-//! [`crate::vault_backup`]; disposition sao lưu trong kế hoạch đóng
+//! **không grant** — đây không phải ngoại lệ tiêu hao thứ bảy của sổ
+//! nhạy cảm (sáu ngoại lệ gồm tắt sao lưu két FR-13
+//! [`crate::vault_backup`] và khởi tạo chuyển két FR-02a
+//! [`crate::vault_transfer`]; disposition sao lưu trong kế hoạch đóng
 //! là khai tường minh, không suy từ aggregate sao lưu két; không
 //! trình grant nên không có gì để miễn tiêu hao lại) —
 //! nhận `AlreadyApplied` không hiệu ứng; cấm biến đường này thành
@@ -327,8 +334,14 @@ impl AccountClosurePolicy {
 }
 
 /// Hiện diện chuyển két đang hoạt động theo ảnh chụp server. Chỉ
-/// `None` cho phép đóng; `Active` và `Unknown` đều chặn fail-closed
-/// (không đóng giữa lúc két đang chuyển sang máy chính mới).
+/// `None` cho phép đóng, và `None` chỉ khi CSDL chứng minh không
+/// còn lần chuyển active nào (chưa terminal hoặc cleanup relay
+/// còn `Pending`) của tài khoản; `Active` và `Unknown` (chưa
+/// chứng minh được) đều chặn fail-closed (không đóng giữa lúc két
+/// đang chuyển sang máy chính mới, không mặc định `None`). Suy từ
+/// aggregate chuyển két
+/// ([`crate::vault_transfer::VaultTransfer::closure_state`]) trong
+/// cùng giao dịch.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActiveVaultTransferState {
     Unknown,
@@ -340,7 +353,8 @@ pub enum ActiveVaultTransferState {
 /// tài khoản/sổ thiết bị/hạn chế/chuyển két trong cùng giao dịch; không
 /// trường nào lấy từ request hay chép từ bản ghi đóng tài khoản.
 /// `contact_email` chỉ là định danh danh tính email hiện tại (không địa
-/// chỉ); `device_trust` chỉ suy qua
+/// chỉ); `active_vault_transfer` suy từ aggregate chuyển két như
+/// [`ActiveVaultTransferState`]; `device_trust` chỉ suy qua
 /// [`crate::device_registry::AccountDeviceRegistry::trust_state`],
 /// phiên chỉ-OTP là `Untrusted` với `device_id` có thể `None`, không
 /// bao giờ ánh xạ thành máy chính. Trường riêng tư, không

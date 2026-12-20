@@ -195,10 +195,12 @@
 //!   [`SensitiveOperationId`], [`crate::ids::DeviceOperationId`],
 //!   [`crate::ids::EmailChangeOperationId`],
 //!   [`crate::ids::MembershipOperationId`],
-//!   [`crate::ids::CloudConnectionOperationId`] và
-//!   [`crate::ids::VaultBackupOperationId`] cho thao tác khác
+//!   [`crate::ids::CloudConnectionOperationId`],
+//!   [`crate::ids::AccountClosureOperationId`],
+//!   [`crate::ids::VaultBackupOperationId`] và
+//!   [`crate::ids::VaultTransferOperationId`] cho thao tác khác
 //!   (cặp UUID trùng nhau có chủ đích của cùng một thao tác là một
-//!   mục sổ duy nhất). **Năm ngoại lệ tiêu hao**, cả năm chỉ cho thử
+//!   mục sổ duy nhất). **Sáu ngoại lệ tiêu hao**, cả sáu chỉ cho thử
 //!   lại exact còn là thao tác cuối đã ghi, fingerprint mọi trục
 //!   exact, trình grant tươi cùng UUID, chỉ nhận kết cục đã ghi:
 //!   không tiêu hao lại, sổ khử trùng lặp không coi lượt exact này
@@ -224,13 +226,23 @@
 //!   cuối của aggregate sao lưu két trình grant `DisableBackup`
 //!   tươi cùng UUID (trùng [`crate::ids::VaultBackupOperationId`]
 //!   của thao tác tắt) nhận `AlreadyApplied`, không hủy lịch/dọn
-//!   bản dở lần hai.
-//!   Thử lại chuyển máy chính trực tiếp không trình grant (chỉ biên
-//!   nhận `ExactRetry` tươi) nên không phải ngoại lệ tiêu hao; thử lại
-//!   exact xác nhận đóng tài khoản FR-15/R9
+//!   bản dở lần hai. Ngoại lệ thứ sáu là khởi tạo chuyển két
+//!   FR-02a ([`crate::vault_transfer`]): grant `TransferVault`
+//!   tiêu thụ **lúc khởi tạo** lần chuyển (máy trình = máy nguồn =
+//!   máy chính, đích trong grant, UUID trùng
+//!   [`crate::ids::VaultTransferOperationId`] của thao tác khởi
+//!   tạo), không phải lúc promote — promote tiêu hao token hoàn
+//!   tất mint tại `confirm_receipt`, không grant, không tiêu hao
+//!   lại định danh nhạy cảm. Thử lại khởi tạo exact còn là thao
+//!   tác cuối của aggregate chuyển két trình grant `TransferVault`
+//!   tươi cùng UUID nhận `AlreadyApplied`, không khởi tạo lần
+//!   chuyển thứ hai.
+//!   Thử lại promote chuyển máy chính trực tiếp không trình grant
+//!   (chỉ biên nhận `ExactRetry` tươi) nên không phải ngoại lệ tiêu
+//!   hao; thử lại exact xác nhận đóng tài khoản FR-15/R9
 //!   ([`crate::account_closure`]) cũng chỉ trình biên nhận
 //!   `ExactRetry` không grant nên không phải ngoại lệ tiêu hao thứ
-//!   sáu — grant `DeleteAccount` cấp tài khoản của lần đóng mới do
+//!   bảy — grant `DeleteAccount` cấp tài khoản của lần đóng mới do
 //!   aggregate đóng tài khoản tiêu hao (kiểm lại máy chính/phương
 //!   thức/nghĩa vụ rỗng/cờ thử lại `false`/UUID trùng thao tác/cửa sổ
 //!   theo trần [`crate::account_closure::AccountClosurePolicy`], trần
@@ -248,7 +260,7 @@
 //!   không tiêu hao định danh thao tác và không đổi sổ, nhưng bằng
 //!   chứng/grant/khẳng định đã trình bị cháy (không dùng cho đích/
 //!   thao tác khác); thử lại bằng bằng chứng tươi cùng UUID được vì
-//!   chưa tiêu hao. Thử lại đúng thao tác/đích/tham số ngoài năm
+//!   chưa tiêu hao. Thử lại đúng thao tác/đích/tham số ngoài sáu
 //!   ngoại lệ trên chỉ sau khi kiểm lại quyền hiện tại và bằng
 //!   chứng tươi.
 //! - Cả cổng quyền đích (vai trò/trạng thái/quyền thành viên) lẫn cổng
@@ -271,14 +283,23 @@
 //!   `last_operation`/`pending_change` trong cùng giao dịch sau khi sổ
 //!   và bản ghi nhận diện exact (xem mục đường riêng ở trên); cờ thử
 //!   lại trên grant do cổng đóng dấu theo đường mint, caller không tự
-//!   đặt được. Grant `RevokeDevice`/`TransferVault` trình cho
+//!   đặt được. Grant `RevokeDevice` trình cho
 //!   aggregate [`crate::device_registry`] cùng UUID với
 //!   [`crate::ids::DeviceOperationId`] của thao tác; aggregate kiểm
 //!   lại cửa sổ grant theo trần
 //!   [`crate::device_registry::DeviceRegistryPolicy`] nên hai trần
 //!   cửa sổ ([`SensitiveActionPolicy`] lúc mint, trần sổ thiết bị
 //!   lúc trình) phải phối hợp ở tầng cấu hình: trần hiệu dụng cho
-//!   grant là trần nhỏ hơn trong hai trần. Grant `RevokeMember`
+//!   grant thu hồi là trần nhỏ hơn trong hai trần. Grant
+//!   `TransferVault` trình cho aggregate [`crate::vault_transfer`]
+//!   lúc khởi tạo chuyển két cùng UUID với
+//!   [`crate::ids::VaultTransferOperationId`] của thao tác khởi
+//!   tạo; aggregate kiểm lại gắn kết máy nguồn = máy chính/đích/
+//!   phương thức/nghĩa vụ rỗng/cờ thử lại `false` và cửa sổ theo
+//!   trần [`crate::vault_transfer::VaultTransferPolicy`] nên trần
+//!   hiệu dụng cho grant đó là trần nhỏ hơn trong hai trần
+//!   ([`SensitiveActionPolicy`] lúc mint, trần chuyển két lúc
+//!   trình); promote sau đó không trình grant này nữa. Grant `RevokeMember`
 //!   trình cho aggregate [`crate::membership`] cùng UUID với
 //!   [`crate::ids::MembershipOperationId`] của thao tác thu hồi;
 //!   đích thành viên suy từ grant, không có tham số đích tự do,

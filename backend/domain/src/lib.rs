@@ -184,9 +184,9 @@
 //!   dịch/CAS với hiệu ứng + audit + outbox; cùng một tài khoản, một
 //!   UUID không tái dùng giữa định danh nhạy cảm/thiết bị/đổi
 //!   email/tư cách thành viên/kết nối cloud/đóng tài khoản/sao lưu
-//!   két cho thao tác
-//!   khác. Năm
-//!   ngoại lệ tiêu hao, cả năm chỉ cho thử
+//!   két/chuyển két cho thao tác
+//!   khác. Sáu
+//!   ngoại lệ tiêu hao, cả sáu chỉ cho thử
 //!   lại exact còn là thao tác cuối + fingerprint mọi trục trình
 //!   grant tươi cùng UUID nhận kết cục đã ghi không tiêu hao lại/
 //!   không sổ-hit xung đột/không hiệu ứng/không sửa sổ: (1) đổi
@@ -205,15 +205,19 @@
 //!   [`ids::CloudConnectionOperationId`], nhận `AlreadyApplied`;
 //!   (5) tắt sao lưu két FR-13 còn là thao tác cuối của aggregate
 //!   sao lưu két, grant `DisableBackup` tươi cùng UUID với
-//!   [`ids::VaultBackupOperationId`], nhận `AlreadyApplied`.
-//!   Thử lại
+//!   [`ids::VaultBackupOperationId`], nhận `AlreadyApplied`;
+//!   (6) khởi tạo chuyển két FR-02a còn là thao tác cuối của
+//!   aggregate chuyển két, grant `TransferVault` tươi cùng UUID
+//!   với [`ids::VaultTransferOperationId`] (grant tiêu thụ lúc
+//!   khởi tạo, không phải lúc promote), nhận `AlreadyApplied`.
+//!   Thử lại promote
 //!   chuyển máy chính trực tiếp không trình grant nên không phải
 //!   ngoại lệ; đăng ký thiết bị, chuyển máy chính từ bản sao lưu,
 //!   hoàn tất tham gia, tự rời và rời hệ thống không dùng
 //!   `SensitiveOperationId`. Khác trục là xung đột, A-B-A bị sổ chặn
 //!   trước khi mint. Đường thường vẫn chặn mọi `ChangeEmail` khi đang
 //!   chờ kể cả thử lại exact, không cờ caller nào miễn hạn chế. Thử
-//!   lại đúng thao tác/đích/tham số ngoài năm ngoại lệ trên chỉ sau
+//!   lại đúng thao tác/đích/tham số ngoài sáu ngoại lệ trên chỉ sau
 //!   kiểm quyền hiện tại + bằng chứng tươi; bị từ chối không tiêu
 //!   hao định danh/không đổi sổ nhưng bằng chứng/grant đã trình bị
 //!   cháy không
@@ -228,10 +232,13 @@
 //!   lực. Trần cửa sổ xác thực lại do tầng cấu hình truyền phải có
 //!   chặn trên khi Smith chốt số; trần cực lớn là cấu hình sai mở cửa
 //!   sổ phát lại (xem
-//!   [`sensitive_action::SensitiveActionPolicy`]); grant thu hồi/
-//!   chuyển két còn bị sổ thiết bị kiểm lại cửa sổ theo trần
-//!   [`device_registry::DeviceRegistryPolicy`] nên hai trần phối
-//!   hợp ở tầng cấu hình, trần hiệu dụng cho grant là trần nhỏ hơn;
+//!   [`sensitive_action::SensitiveActionPolicy`]); grant thu hồi
+//!   thiết bị còn bị sổ thiết bị kiểm lại cửa sổ theo trần
+//!   [`device_registry::DeviceRegistryPolicy`], grant chuyển két
+//!   bị aggregate chuyển két kiểm lại theo trần
+//!   [`vault_transfer::VaultTransferPolicy`] lúc khởi tạo, nên các
+//!   trần phối hợp ở tầng cấu hình, trần hiệu dụng cho mỗi grant là
+//!   trần nhỏ hơn;
 //!   grant thu hồi thành viên còn bị aggregate tư cách thành viên
 //!   kiểm lại cửa sổ theo trần [`membership::MembershipPolicy`] với
 //!   cùng nguyên tắc trần nhỏ hơn.
@@ -269,7 +276,7 @@
 //!   viễn (A-B-A) theo khóa `(account_id, operation UUID)` và tiêu
 //!   hao `SensitiveOperationId` lần đầu nguyên tử cùng giao dịch đó,
 //!   với ngoại lệ tiêu hao đổi email cho thử lại exact còn là thao
-//!   tác cuối như bullet §4.4 trên (một trong năm ngoại lệ; khởi tạo
+//!   tác cuối như bullet §4.4 trên (một trong sáu ngoại lệ; khởi tạo
 //!   grant cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
 //!   `false`; lệch cờ `GrantMismatch`). Khả dụng đích suy theo vai giữ
 //!   đích (trống hoặc chính mình giữ đúng vai là `Available`, cấm ánh
@@ -363,9 +370,14 @@
 //!   hao grant §4.4 `RevokeDevice` (thiết bị trình đang tin cậy khác
 //!   đích, mật khẩu két/sinh trắc, không nghĩa vụ/cờ thử lại, UUID
 //!   trùng thao tác); chuyển máy chính đích phụ `Active` đã nhận két
-//!   theo biên nhận gắn tài khoản/thao tác/đường/nguồn/đích/ảnh chụp
-//!   két — trực tiếp grant `TransferVault` từ đúng máy chính
-//!   `Active`, khôi phục sao lưu khóa khôi phục kiểu riêng chỉ khi
+//!   — trực tiếp chỉ bằng token hoàn tất
+//!   [`device_registry::VaultTransferCompletion`] mint tại
+//!   `confirm_receipt` của [`vault_transfer`] gắn tài khoản/nguồn/
+//!   đích/ảnh chụp két, con trỏ đúng máy nguồn `Active`/`Revoked`
+//!   đều được, không grant ở promote (grant `TransferVault` tiêu
+//!   thụ lúc khởi tạo chuyển két, fingerprint lấy phương thức từ
+//!   token); khôi phục sao lưu khóa khôi phục kiểu riêng + biên
+//!   nhận chỉ khi
 //!   máy chính hiện tại đã thu hồi (còn hoạt động đóng fail-closed),
 //!   thử lại exact chỉ biên nhận `ExactRetry` tươi. Ảnh chụp suy độc
 //!   lập lệch là `SnapshotMismatch`; tài khoản không hoạt động/không
@@ -376,8 +388,9 @@
 //!   `now`/không trước mốc sự kiện cuối/không vượt trần chính sách
 //!   truyền tường minh (không `Default`/hằng số, chặn trên trần thuộc
 //!   tầng cấu hình khi Smith chốt; trần sổ phối hợp trần
-//!   [`sensitive_action::SensitiveActionPolicy`] vì grant qua cả
-//!   hai, trần hiệu dụng cho grant là trần nhỏ hơn); constructor
+//!   [`sensitive_action::SensitiveActionPolicy`] vì grant thu hồi
+//!   qua cả hai, trần hiệu dụng cho grant thu hồi là trần nhỏ hơn;
+//!   token hoàn tất không cửa sổ); constructor
 //!   `from_server_verification` là khẳng định tầng gọi sau xác minh
 //!   thật ở server (cơ chế G2, rủi ro tồn dư trong doc module).
 //!   Thử lại exact thao tác cuối + fingerprint mọi trục nhận
@@ -385,15 +398,16 @@
 //!   kèm bằng chứng tươi; tầng gọi khử trùng lặp vĩnh viễn (A-B-A)
 //!   theo khóa `(account_id, operation UUID)`, cùng một tài khoản
 //!   một UUID không tái dùng giữa định danh thiết bị/đổi email/tư
-//!   cách thành viên/kết nối cloud/đóng tài khoản/sao lưu két/nhạy
-//!   cảm cho thao tác khác, tiêu
+//!   cách thành viên/kết nối cloud/đóng tài khoản/sao lưu két/
+//!   chuyển két/nhạy cảm cho thao tác khác, tiêu
 //!   hao
 //!   `SensitiveOperationId` lần đầu nguyên tử cùng giao
 //!   dịch/CAS/audit/outbox với ngoại lệ tiêu
 //!   hao thứ hai cho thử lại thu hồi exact còn là thao tác cuối
 //!   trình grant tươi cùng UUID (không tiêu hao lại/không hiệu
-//!   ứng); thử lại chuyển máy chính trực tiếp không trình grant,
-//!   đăng ký/khôi phục sao lưu không dùng `SensitiveOperationId`;
+//!   ứng); promote/thử lại promote chuyển trực tiếp không trình
+//!   grant/không tiêu hao định danh nhạy cảm, đăng ký/khôi phục sao
+//!   lưu không dùng `SensitiveOperationId`;
 //!   từ chối không tiêu hao định danh nhưng bằng chứng cháy. Hiệu
 //!   ứng thông báo mang `device_id` chủ thể sự kiện, không phải
 //!   người nhận (tập người nhận chờ Smith/AC-28, outbox chốt tại sự
@@ -574,9 +588,11 @@
 //!   trắc, nghĩa vụ rỗng, cờ thử lại `false`, UUID trùng thao tác, cửa
 //!   sổ trong trần nhỏ hơn với [`sensitive_action::SensitiveActionPolicy`]);
 //!   thử lại exact chỉ biên nhận `ExactRetry` không grant nên không
-//!   phải ngoại lệ tiêu hao thứ sáu, cấm endpoint công khai dò trạng
+//!   phải ngoại lệ tiêu hao thứ bảy, cấm endpoint công khai dò trạng
 //!   thái. Chờ đổi email mất email cũ/`Unknown` và chuyển két đang
-//!   hoạt động/`Unknown` chặn đóng. Hạn chuyển 7 ngày, tác vụ xóa nền
+//!   hoạt động/`Unknown` chặn đóng (`active_vault_transfer` suy từ
+//!   [`vault_transfer::VaultTransfer::closure_state`], `None` chỉ
+//!   khi CSDL chứng minh không còn chuyển active). Hạn chuyển 7 ngày, tác vụ xóa nền
 //!   kèm giữ email/token tối đa 30 ngày từ `closed_at` (diễn giải chờ
 //!   Smith, không gia hạn): không nghĩa vụ chờ thì không giữ email/
 //!   token, không email kết quả; kết nối không tham chiếu hủy token
@@ -701,6 +717,67 @@
 //!   gồm khôi phục thử khi máy chính còn hoạt động/promote bằng mật
 //!   khẩu két, chờ đổi email, người nhận thông báo, iCloud
 //!   chỉ-thiết-bị/disposition tương ứng, format/manifest/mật mã G2).
+//! - **Chuyển két trực tiếp FR-02a**
+//!   ([`vault_transfer::VaultTransfer`], AC-29/31-35 chính, AC-51
+//!   biên không tuyên bố đạt): một két một máy chính, kênh bất biến
+//!   cục bộ/relay thời gian thực/lưu tạm, pha `Paired ->
+//!   Transferring -> (StoredOnRelay -> Receiving) ->
+//!   ReceivedVerified -> Completed` + terminal hủy/hết hạn/vô
+//!   hiệu/thất bại, cleanup relay `NotRequired`/`Pending`/
+//!   `Confirmed`. Khởi tạo tiêu hao grant §4.4 `TransferVault`
+//!   (máy trình = nguồn = máy chính, mật khẩu két/sinh trắc, nghĩa
+//!   vụ rỗng, cờ thử lại `false`, UUID trùng thao tác) + khẳng định
+//!   ghép cặp tại chỗ exact cùng tài khoản (cấm ghép cặp từ xa/OTP/
+//!   passkey/cờ máy khách), nguồn `TrustedPrimary`, đích
+//!   `TrustedSecondary`, tài khoản `Active`, hạn chế `None`, không
+//!   chuyển active khác (`Unknown` chặn), relay đòi consent, di
+//!   động chỉ khi đồng ý, không quota/trần dung lượng/số lần
+//!   (AC-34), chính sách cửa sổ/TTL phiên/retention truyền tường
+//!   minh dương không `Default`/hằng số (7 ngày chỉ đề xuất), hạn
+//!   phiên/retention đã áp lưu bản ghi checked. Tiến trình hai trục
+//!   gửi/nhận đơn điệu không tự hoàn tất, bằng cũ `NoChange` không
+//!   ghi; lưu tạm chỉ qua khẳng định relay exact, nhận trong hạn
+//!   retention, confirm chỉ qua khẳng định toàn vẹn exact (cấm cờ
+//!   đã tải xong) mint token hoàn tất không `Clone`/transplant chỉ
+//!   aggregate này mint được; nguồn thu hồi sau khi lưu tạm vẫn
+//!   nhận/confirm/promote/complete trong hạn (AC-35), đích thu hồi
+//!   vô hiệu mọi pha chưa terminal kèm cờ xóa két bền vững nếu đã
+//!   `ReceivedVerified` (chỉ xóa sau ack G2), hủy/thất bại cấm sau
+//!   `ReceivedVerified`, hết hạn phiên/retention đúng mốc là hết,
+//!   `ReceivedVerified` không hết hạn đồng hồ, xác nhận dọn relay
+//!   chỉ bằng khẳng định xóa vật lý exact. Một giao dịch confirm ->
+//!   promote (token, không grant/không tiêu hao định danh nhạy cảm,
+//!   đích phụ `Active`, con trỏ đúng nguồn `Active`/`Revoked`) ->
+//!   complete -> CAS cả hai aggregate + audit/outbox đúng một lần,
+//!   lỗi hủy toàn bộ; con trỏ không đổi tới promote, chờ đổi email
+//!   chặn create/confirm/promote nhưng dọn dẹp vẫn chạy. Hiệu ứng
+//!   đóng thứ tự cố định audit đầu (cleanup relay: audit ->
+//!   invalidate phiên -> xóa ciphertext -> thông báo chủ thể cặp
+//!   máy, outbox chốt người nhận lúc sự kiện); phi-hiệu-ứng không
+//!   dời con trỏ/xóa két nguồn (sổ thiết bị sở hữu), không xoay
+//!   epoch/hủy lease/phiên, không đụng sao lưu/cloud/lời mời/
+//!   passkey/gói/quota. Thử lại exact thao tác cuối + fingerprint
+//!   mọi trục nhận `AlreadyApplied` chỉ sau ảnh chụp + grant/khẳng
+//!   định tươi, khác trục xung đột, tầng gọi khử trùng lặp vĩnh
+//!   viễn A-B-A `(account_id, UUID)` không tái dùng UUID giữa các
+//!   không gian thao tác; ngoại lệ tiêu hao thứ sáu cho thử lại
+//!   khởi tạo exact grant tươi cùng UUID không tiêu hao lại; bị từ
+//!   chối không tiêu hao định danh nhưng bằng chứng cháy, `NoChange`
+//!   không ghi/không tiêu hao. Aggregate/bản ghi/khẳng định/token/
+//!   fingerprint/hiệu ứng/kết cục không
+//!   `Clone`/`Copy`/`Default`/`Serialize`/cache, dựng lại đối
+//!   chiếu hàng rào kỳ vọng độc lập + chính sách chỉ kiểm nội tại
+//!   không phán lịch sử, sàn `generation` theo pha/cleanup/thao tác
+//!   cuối; `Debug` che, ra ngoài chỉ `public_code` generic duy
+//!   nhất `vault.transfer_not_available`, rate-limit ghép cặp/
+//!   relay/nộp khẳng định thuộc tầng gọi. Domain cấm khóa/bọc
+//!   khóa/mã ghép cặp/QR/tên tệp/IP/token-vé relay/đường dẫn-URL/
+//!   email-PII/nội dung két; mật mã/ghép cặp/toàn vẹn/ack wipe
+//!   G1/G2 ngoài phạm vi. Điểm chờ Smith đóng fail-closed trong doc
+//!   của [`vault_transfer`] (giá trị/chặn trên chính sách, kết nối
+//!   cục bộ chéo nền tảng, người nhận thông báo, cảnh báo chưa sao
+//!   lưu/thêm nội dung sau ảnh chụp, kiểm bộ nhớ đích, tiếp tục sau
+//!   ngắt).
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -729,3 +806,4 @@ pub mod space_config;
 pub mod status;
 pub mod upload;
 pub mod vault_backup;
+pub mod vault_transfer;
