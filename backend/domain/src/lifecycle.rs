@@ -638,7 +638,11 @@ pub enum LifecycleEventKind {
 }
 
 /// Đối tượng nhận thông báo, theo vai trò tại thời điểm sự kiện.
-/// `Debug` bị che như mọi kiểu mang định danh trong module.
+/// Đích tiêu thụ giao push/email là sổ
+/// [`crate::notification_delivery::NotificationDelivery`]: tầng gọi
+/// chốt người nhận cụ thể lúc sự kiện, mỗi người nhận × kênh một
+/// bản ghi giao. `Debug` bị che như mọi kiểu mang định danh trong
+/// module.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NotifyTarget {
     Owner,

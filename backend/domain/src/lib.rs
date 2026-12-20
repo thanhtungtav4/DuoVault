@@ -1003,6 +1003,58 @@
 //!   nhật ký, múi giờ/i18n, job purge thật ngoài phạm vi, không tuyên
 //!   bố AC đạt; điểm chờ Smith đóng fail-closed/tham số hóa trong doc
 //!   của [`account_audit_log`].
+//! - **Sổ giao thông báo push/email §11**
+//!   ([`notification_delivery::NotificationDelivery`]): đích tiêu thụ
+//!   phía server của mọi hiệu ứng `Notify*`/gửi-email của mười họ
+//!   aggregate (vòng đời, xóa tệp, tải lên, đổi email, sổ thiết bị,
+//!   kết nối cloud, sao lưu két, chuyển két, chuyển cloud space,
+//!   đóng tài khoản), trừ `NotifyMemberBeforeNextView` của cấu hình
+//!   space (thông báo trong ứng dụng chờ Smith). Một bản ghi cho đúng
+//!   một bộ ba (hiệu ứng nguồn, người nhận cụ thể chốt lúc sự kiện,
+//!   kênh suy từ dạng người nhận); chỉ mint
+//!   [`notification_delivery::VerifiedNotificationEnqueueAssertion`]
+//!   từ kết cục `Applied` của aggregate nguồn trong cùng giao dịch
+//!   mà hiệu ứng thông báo bằng đúng kind này, không fan-out ẩn,
+//!   không suy người nhận từ trường chủ thể, không tự chọn tập người
+//!   nhận/kênh/mẫu thư (nối dây sản phẩm chờ Smith chốt tập thông
+//!   báo). Kind đóng bọc nguyên payload hiệu ứng nguồn + ngữ cảnh
+//!   tối thiểu, không kind lượt xem/`item_id`/tên tệp/ảnh/tên space/
+//!   tên thành viên/email/token/IP/PII; ma trận đóng
+//!   nguồn/kind/người nhận/ngữ cảnh/lớp đủ điều kiện (còn đủ điều
+//!   kiện vs cựu người nhận) ép ở enqueue + rehydrate. Chính sách
+//!   giao (số lần thử, backoff đầu/trần, jitter, TTL claim, tuổi
+//!   giao tối đa, retention terminal) tầng gọi truyền tường minh,
+//!   không `Default`/hằng số, ảnh chụp lưu cùng bản ghi. Claim chỉ
+//!   khi đến hạn + trong tuổi giao kèm khẳng định đủ điều kiện đúng
+//!   lớp, claim hết hạn thu hồi tính lần thử đã tiêu hao (lần cuối
+//!   dead-letter + cảnh báo vận hành), kết cục chỉ qua claim hiện
+//!   hành (ghi muộn chưa bị thu hồi được nhận), `Delivered` là
+//!   provider đã chấp nhận không phải đã đọc, thử lại lùi hàm mũ +
+//!   jitter kiểm biên/`RateLimited` retry-after, lịch vượt tuổi
+//!   giao thành `Expired`, `PermanentProvider`/cạn lần thử
+//!   dead-letter, `RecipientUnreachable` ức chế (+ vô hiệu push
+//!   token nếu push), ức chế theo lý do đóng khớp dạng người nhận,
+//!   purge terminal hết retention thành tombstone không hồi sinh.
+//!   Đúng một hiệu ứng mỗi lần ghi `Applied` trừ hai cặp đóng
+//!   dead-letter + cảnh báo và ức chế không tới được + vô hiệu
+//!   token; phi-hiệu-ứng không đánh dấu đã đọc/thu hồi/xoay epoch/
+//!   hủy lời mời/giải phóng quota/xóa nội dung/đổi tùy chọn. Một
+//!   giao dịch duy nhất: aggregate nguồn CAS `generation` + mọi bản
+//!   ghi giao của hiệu ứng + outbox + sổ khử trùng lặp vĩnh viễn
+//!   khóa `(source UUID, kind exact, người nhận exact)` +
+//!   `delivery_id` (A-B-A, fan-out tất-cả-hoặc-không), thử lại exact
+//!   thao tác cuối `AlreadyApplied` kể cả terminal/tombstone, giao
+//!   ít-nhất-một-lần không hứa exactly-once phía provider. Hàng đợi
+//!   thật chờ ADR-0004 xác nhận ở G1, provider/mẫu thư/D11/sổ push
+//!   token/bounce/hộp thư/tùy chọn ngoài phạm vi. Aggregate/bản
+//!   ghi/khẳng định/hiệu ứng/kết cục/fingerprint không
+//!   `Clone`/`Copy`/`Default`/`Serialize`, trục giá trị không
+//!   `Default`/`Serialize`, không cache, dựng lại đối chiếu binding
+//!   kỳ vọng độc lập fail-closed (ma trận, số lần thử, lịch backoff
+//!   exact, fingerprint, khoảng `generation` sàn + trần), `Debug`
+//!   che kể cả `claim_id`, ra ngoài chỉ `public_code` generic duy
+//!   nhất `notification.delivery_not_available`, không tuyên bố AC
+//!   đạt; điểm chờ Smith trong doc của [`notification_delivery`].
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -1025,6 +1077,7 @@ pub mod item_deletion;
 pub mod lease;
 pub mod lifecycle;
 pub mod membership;
+pub mod notification_delivery;
 pub mod permission;
 pub mod quota;
 pub mod sensitive_action;

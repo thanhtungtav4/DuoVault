@@ -779,6 +779,9 @@ pub enum AccountClosureEffect {
     DeleteRetainedContactEmail,
     /// Một email kết quả duy nhất khi tác vụ kết thúc: chỉ kết cục +
     /// nghĩa vụ chưa xóa dạng định danh/loại; nội dung chờ Smith.
+    /// Đích tiêu thụ giao email là sổ
+    /// [`crate::notification_delivery::NotificationDelivery`] với
+    /// người nhận liên hệ giữ lại của đúng lần đóng này.
     SendClosureResultEmail {
         outcome: DeletionTaskOutcome,
         undeleted: Vec<ObligationRef>,

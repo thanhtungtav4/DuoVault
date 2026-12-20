@@ -981,7 +981,10 @@ pub enum DeviceRegistryAuditKind {
 /// thể của sự kiện, **không phải người nhận**: tập người nhận cụ
 /// thể (AC-28) chưa chốt, chờ Smith; outbox chốt tập người nhận
 /// tại thời điểm sự kiện theo quyết định đó, không suy lại lúc gửi
-/// và không suy người nhận từ các trường chủ thể này.
+/// và không suy người nhận từ các trường chủ thể này. Đích tiêu thụ
+/// giao push/email là sổ
+/// [`crate::notification_delivery::NotificationDelivery`], mỗi
+/// người nhận × kênh một bản ghi giao.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DeviceRegistryEffect {
     RecordAudit {

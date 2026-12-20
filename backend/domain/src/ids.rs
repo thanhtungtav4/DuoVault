@@ -118,6 +118,21 @@
 //! use duovault_domain::ids::AccountAuditOperationId;
 //! let _id = AccountAuditOperationId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::NotificationDeliveryId;
+//! let _id = NotificationDeliveryId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::NotificationOperationId;
+//! let _id = NotificationOperationId::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::NotificationClaimId;
+//! let _id = NotificationClaimId::default();
+//! ```
 
 use std::fmt;
 
@@ -683,6 +698,45 @@ id_types!(
     /// định danh nguồn đó là sổ nhật ký cấp tài khoản. Không phải bí
     /// mật và tự nó không cấp quyền gì.
     AccountAuditOperationId,
+    /// Một bản ghi giao thông báo push/email §11 (xem
+    /// [`crate::notification_delivery`]): đúng một bộ ba (hiệu ứng
+    /// thông báo nguồn, người nhận cụ thể đã chốt lúc sự kiện, kênh
+    /// suy từ dạng người nhận). Định danh bản ghi phía server, không
+    /// phải địa chỉ email/token push hay bí mật nào; không tái dùng
+    /// cho bản ghi giao khác kể cả sau purge tombstone — tầng gọi
+    /// giữ chỉ mục duy nhất trên khóa khử trùng lặp enqueue
+    /// `(source UUID, kind exact, người nhận exact)` + định danh này
+    /// vĩnh viễn. Một UUID không tái dùng giữa định danh này, mọi
+    /// biến thể định danh thao tác nguồn của cùng sự kiện,
+    /// [`NotificationOperationId`] và [`NotificationClaimId`]. Tự nó
+    /// không cấp quyền gửi/đọc gì.
+    NotificationDeliveryId,
+    /// Khóa idempotency của một thao tác sổ giao thông báo §11
+    /// (claim/ghi kết cục/ức chế/quan sát thời gian/purge terminal,
+    /// xem [`crate::notification_delivery`]): thử lại ngay sau thao
+    /// tác cuối với cùng định danh + fingerprint mọi trục nhận lại
+    /// kết cục đã ghi (`AlreadyApplied`, kể cả terminal/tombstone),
+    /// khác fingerprint là xung đột; chưa đến hạn là `NoChange`
+    /// không tiêu hao định danh. Tầng gọi khử trùng lặp vĩnh viễn
+    /// (A-B-A) theo khóa `(delivery_id, operation UUID)`; một UUID
+    /// không tái dùng giữa định danh này, định danh thao tác nguồn
+    /// của sự kiện, [`NotificationDeliveryId`] và
+    /// [`NotificationClaimId`] của cùng bản ghi. Bị từ chối không
+    /// tiêu hao định danh nhưng khẳng định đã trình bị cháy. Không
+    /// phải bí mật và tự nó không cấp quyền gì.
+    NotificationOperationId,
+    /// Một lần claim dispatch của sổ giao thông báo §11 (xem
+    /// [`crate::notification_delivery`]): gắn đúng một lần thử của
+    /// đúng một bản ghi giao, kết cục chỉ ghi được qua claim hiện
+    /// hành này; claim hết hạn bị thu hồi tính lần thử đã tiêu hao
+    /// và định danh claim cũ không tái dùng cho lần thử/bản ghi
+    /// khác. Một UUID không tái dùng giữa định danh này, định danh
+    /// thao tác nguồn của sự kiện, [`NotificationDeliveryId`] và
+    /// [`NotificationOperationId`] của cùng bản ghi. Đây là định
+    /// danh bản ghi claim phía server, không phải token push, vé
+    /// truy cập hay bí mật nào và tự nó không cấp quyền gửi gì;
+    /// `Debug` của sổ giao không bao giờ lộ nó.
+    NotificationClaimId,
 );
 
 #[cfg(test)]
@@ -755,7 +809,10 @@ mod tests {
             SpaceAuditOperationId,
             SpaceCreationOperationId,
             AccountCreationOperationId,
-            AccountAuditOperationId
+            AccountAuditOperationId,
+            NotificationDeliveryId,
+            NotificationOperationId,
+            NotificationClaimId
         );
     }
 

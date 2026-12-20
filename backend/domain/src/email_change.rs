@@ -770,6 +770,9 @@ pub enum EmailChangeAuditKind {
 
 /// Loại thông báo đổi email. Người nhận cụ thể (địa chỉ/thiết bị/tài
 /// khoản phía còn lại) do outbox tầng gọi chốt tại thời điểm sự kiện.
+/// Đích tiêu thụ giao push/email là sổ
+/// [`crate::notification_delivery::NotificationDelivery`], mỗi
+/// người nhận × kênh một bản ghi giao.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EmailChangeNotificationKind {
     PendingChangeInitiated,

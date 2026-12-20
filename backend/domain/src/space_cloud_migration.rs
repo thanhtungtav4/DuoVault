@@ -1389,7 +1389,9 @@ pub enum SpaceCloudMigrationAuditKind {
 /// Loại thông báo thành viên, chỉ mang loại sự kiện: người nhận/nội
 /// dung cụ thể do outbox tầng gọi chốt tại thời điểm sự kiện trong
 /// cùng giao dịch, không suy lại lúc gửi. Tập người nhận/nội dung là
-/// điểm chờ Smith.
+/// điểm chờ Smith. Đích tiêu thụ giao push/email là sổ
+/// [`crate::notification_delivery::NotificationDelivery`], mỗi
+/// người nhận × kênh một bản ghi giao.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpaceCloudMigrationNotificationKind {
     Begun,

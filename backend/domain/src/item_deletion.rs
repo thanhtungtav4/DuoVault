@@ -374,7 +374,10 @@ pub struct ItemAuditEvent {
 /// mang vai trò, không mang tài khoản: outbox tầng gọi chốt tài khoản
 /// người nhận tại thời điểm sự kiện trong cùng giao dịch và dispatch
 /// đúng tài khoản đã chốt, không suy lại vai trò lúc gửi (xem doc
-/// module). Thông báo không mang `item_id`/tên/ảnh.
+/// module). Thông báo không mang `item_id`/tên/ảnh. Đích tiêu thụ
+/// giao push/email là sổ
+/// [`crate::notification_delivery::NotificationDelivery`], mỗi
+/// người nhận × kênh một bản ghi giao.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemNotifyTarget {
     Owner,

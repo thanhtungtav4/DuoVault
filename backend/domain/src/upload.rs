@@ -544,7 +544,10 @@ pub struct UploadAuditEvent {
 /// commit. Chỉ mang vai trò, không mang tài khoản: outbox tầng gọi chốt
 /// tài khoản người nhận tại thời điểm sự kiện trong cùng giao dịch và
 /// dispatch đúng tài khoản đã chốt, không suy lại vai trò lúc gửi.
-/// Thông báo không mang `item_id`/tên/ảnh.
+/// Thông báo không mang `item_id`/tên/ảnh. Đích tiêu thụ giao
+/// push/email là sổ
+/// [`crate::notification_delivery::NotificationDelivery`], mỗi
+/// người nhận × kênh một bản ghi giao.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UploadNotifyTarget {
     Owner,

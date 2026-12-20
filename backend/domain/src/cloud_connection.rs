@@ -843,7 +843,10 @@ pub enum CloudConnectionAuditKind {
 }
 
 /// Loại thông báo cho chủ kết nối. Người nhận/nội dung cụ thể do outbox
-/// tầng gọi chốt lúc sự kiện; tập người nhận chờ Smith.
+/// tầng gọi chốt lúc sự kiện; tập người nhận chờ Smith. Đích tiêu
+/// thụ giao push/email là sổ
+/// [`crate::notification_delivery::NotificationDelivery`], mỗi
+/// người nhận × kênh một bản ghi giao.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CloudConnectionNotificationKind {
     ReconnectAdvised,

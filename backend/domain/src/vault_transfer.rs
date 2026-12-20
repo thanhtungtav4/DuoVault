@@ -923,7 +923,9 @@ pub enum VaultTransferAuditKind {
 
 /// Loại thông báo sự kiện chuyển két. Người nhận/nội dung cụ thể
 /// do outbox tầng gọi chốt lúc sự kiện; cặp máy trong hiệu ứng là
-/// chủ thể, không phải người nhận.
+/// chủ thể, không phải người nhận. Đích tiêu thụ giao push/email là
+/// sổ [`crate::notification_delivery::NotificationDelivery`], mỗi
+/// người nhận × kênh một bản ghi giao.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VaultTransferNotificationKind {
     Initiated,
