@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013,
-0014, 0015 and 0016.
+0014, 0015, 0016 and 0017.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -40,8 +40,10 @@ inventories, hashes, markers and fixtures and alters nothing;
 slice 0015 (account closure) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing;
 slice 0016 (account vault backup) likewise carries its own
+inventories, hashes, markers and fixtures and alters nothing;
+slice 0017 (space lifecycle) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing
--- every other ALTER is rejected in all sixteen files.
+-- every other ALTER is rejected in all seventeen files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -126,6 +128,7 @@ MIGRATION_0013 = MIGRATIONS_DIR / "0013_space_cloud_storage.sql"
 MIGRATION_0014 = MIGRATIONS_DIR / "0014_notification_delivery.sql"
 MIGRATION_0015 = MIGRATIONS_DIR / "0015_account_closure.sql"
 MIGRATION_0016 = MIGRATIONS_DIR / "0016_account_vault_backup.sql"
+MIGRATION_0017 = MIGRATIONS_DIR / "0017_space_lifecycle.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -12807,6 +12810,1158 @@ def mutation_fixtures_0016(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+EXPECTED_COLUMNS_0017 = {'space_lifecycles': [('space_id', 'uuid', True),
+                      ('owner_account_id', 'uuid', True),
+                      ('member_account_id', 'uuid', False),
+                      ('delete_mode', 'text', True),
+                      ('phase_kind', 'text', True),
+                      ('delete_cause', 'text', False),
+                      ('delete_requester', 'text', False),
+                      ('recovery_requested_at', 'timestamptz', False),
+                      ('recovery_deadline', 'timestamptz', False),
+                      ('recovery_member_present', 'boolean', False),
+                      ('provider_progress_total_bytes',
+                       'numeric',
+                       False),
+                      ('provider_progress_deleted_bytes',
+                       'numeric',
+                       False),
+                      ('provider_definitive_failure', 'boolean', False),
+                      ('deleted_at', 'timestamptz', False),
+                      ('transfer_id', 'uuid', False),
+                      ('transfer_to_member_account_id', 'uuid', False),
+                      ('transfer_requested_at', 'timestamptz', False),
+                      ('transfer_origin', 'text', False),
+                      ('copy_started_at', 'timestamptz', False),
+                      ('closure_deadline', 'timestamptz', False),
+                      ('required_copy_total_bytes', 'numeric', False),
+                      ('security_lock', 'boolean', True),
+                      ('cloud_quota_policy_lock', 'boolean', True),
+                      ('over_limit_since', 'timestamptz', False),
+                      ('over_limit_resolve_by', 'timestamptz', False),
+                      ('over_limit_overdue_noted', 'boolean', False),
+                      ('expired_awaiting_extension', 'boolean', True),
+                      ('epoch', 'bigint', True),
+                      ('policy_version', 'bigint', True),
+                      ('generation', 'bigint', True),
+                      ('last_event_at', 'timestamptz', True),
+                      ('pending_source_transfer_id', 'uuid', False),
+                      ('pending_source_former_owner_account_id',
+                       'uuid',
+                       False),
+                      ('pending_source_failure_noted',
+                       'boolean',
+                       False),
+                      ('last_source_deletion_confirmed_transfer_id',
+                       'uuid',
+                       False),
+                      ('provider_failure_kind', 'text', False),
+                      ('retained_copy_transfer_id', 'uuid', False),
+                      ('retained_copy_former_owner_account_id',
+                       'uuid',
+                       False),
+                      ('retained_copy_until', 'timestamptz', False),
+                      ('retained_source_transfer_id', 'uuid', False),
+                      ('retained_source_former_owner_account_id',
+                       'uuid',
+                       False),
+                      ('retained_source_until', 'timestamptz', False),
+                      ('retained_provider_former_owner_account_id',
+                       'uuid',
+                       False),
+                      ('retained_provider_until', 'timestamptz', False),
+                      ('last_operation_id', 'uuid', False),
+                      ('last_operation_kind', 'text', False),
+                      ('last_operation_actor_account_id',
+                       'uuid',
+                       False),
+                      ('last_operation_outcome', 'text', False),
+                      ('last_operation_resulting_policy_version',
+                       'bigint',
+                       False),
+                      ('last_param_transfer_id', 'uuid', False),
+                      ('last_param_member_account_id', 'uuid', False),
+                      ('last_param_delete_mode', 'text', False),
+                      ('last_param_new_deadline', 'timestamptz', False),
+                      ('last_param_expiry_deadline',
+                       'timestamptz',
+                       False),
+                      ('last_param_expiry_behavior', 'text', False),
+                      ('last_param_cloud_policy_state', 'text', False),
+                      ('last_param_readiness_available_bytes',
+                       'numeric',
+                       False),
+                      ('last_param_readiness_required_bytes',
+                       'numeric',
+                       False),
+                      ('last_param_commit_total_bytes',
+                       'numeric',
+                       False),
+                      ('last_param_commit_used_after_bytes',
+                       'numeric',
+                       False),
+                      ('last_param_commit_limit_bytes',
+                       'numeric',
+                       False),
+                      ('last_param_commit_owned_spaces_before',
+                       'bigint',
+                       False),
+                      ('last_param_commit_max_owned_spaces',
+                       'bigint',
+                       False),
+                      ('last_param_within_owned_spaces',
+                       'bigint',
+                       False),
+                      ('last_param_within_max_owned_spaces',
+                       'bigint',
+                       False),
+                      ('last_param_within_used_bytes',
+                       'numeric',
+                       False),
+                      ('last_param_within_limit_bytes',
+                       'numeric',
+                       False)]}
+EXPECTED_CONSTRAINTS_0017 = {'space_lifecycles': ['pk_space_lifecycles',
+                      'fk_space_lifecycles_space',
+                      'fk_space_lifecycles_space_owner',
+                      'fk_space_lifecycles_member',
+                      'fk_space_lifecycles_transfer_recipient',
+                      'fk_space_lifecycles_pending_source_former',
+                      'fk_space_lifecycles_retained_copy_former',
+                      'fk_space_lifecycles_retained_source_former',
+                      'fk_space_lifecycles_retained_provider_former',
+                      'fk_space_lifecycles_last_actor',
+                      'fk_space_lifecycles_last_param_member',
+                      'ck_space_lifecycles_ids_not_nil',
+                      'ck_space_lifecycles_bounds',
+                      'ck_space_lifecycles_numeric_u64',
+                      'ck_space_lifecycles_whole_seconds',
+                      'ck_space_lifecycles_closed_sets',
+                      'ck_space_lifecycles_phase_matrix',
+                      'ck_space_lifecycles_conditions',
+                      'ck_space_lifecycles_generation',
+                      'ck_space_lifecycles_last_operation_matrix',
+                      'ck_space_lifecycles_last_operation_feasible']}
+EXPECTED_HASHES_0017 = {'constraint:space_lifecycles.ck_space_lifecycles_bounds': 'e5d0e357954b1b25',
+ 'constraint:space_lifecycles.ck_space_lifecycles_closed_sets': '4a3d41316bf018d9',
+ 'constraint:space_lifecycles.ck_space_lifecycles_conditions': '5a22dac22ece5e1c',
+ 'constraint:space_lifecycles.ck_space_lifecycles_generation': 'f6e41bc973ae478c',
+ 'constraint:space_lifecycles.ck_space_lifecycles_ids_not_nil': 'a2541609abb2092b',
+ 'constraint:space_lifecycles.ck_space_lifecycles_last_operation_feasible': '9cf754d766e55f16',
+ 'constraint:space_lifecycles.ck_space_lifecycles_last_operation_matrix': '75da991329736fb9',
+ 'constraint:space_lifecycles.ck_space_lifecycles_numeric_u64': '9df33856b1d96934',
+ 'constraint:space_lifecycles.ck_space_lifecycles_phase_matrix': 'd7dd9da45357a1a1',
+ 'constraint:space_lifecycles.ck_space_lifecycles_whole_seconds': '577c90bd2f8df49f',
+ 'constraint:space_lifecycles.fk_space_lifecycles_last_actor': '28f38f17ad3c1552',
+ 'constraint:space_lifecycles.fk_space_lifecycles_last_param_member': 'a602a9e7d40b345d',
+ 'constraint:space_lifecycles.fk_space_lifecycles_member': 'ac91e7f37a6edf56',
+ 'constraint:space_lifecycles.fk_space_lifecycles_pending_source_former': 'ed14401a9dabc1a6',
+ 'constraint:space_lifecycles.fk_space_lifecycles_retained_copy_former': '7882cfb4e4afd4fb',
+ 'constraint:space_lifecycles.fk_space_lifecycles_retained_provider_former': 'b646f05f7b9aef2c',
+ 'constraint:space_lifecycles.fk_space_lifecycles_retained_source_former': '3680a17f91af2feb',
+ 'constraint:space_lifecycles.fk_space_lifecycles_space': 'be34b16e6c152826',
+ 'constraint:space_lifecycles.fk_space_lifecycles_space_owner': '33b0f014095a8f35',
+ 'constraint:space_lifecycles.fk_space_lifecycles_transfer_recipient': '650a455050708514',
+ 'constraint:space_lifecycles.pk_space_lifecycles': '36c08c5002c5b220',
+ 'function-body:guard_space_lifecycles': '98e9d2b2139acedb',
+ 'function-body:validate_space_lifecycle': '96560525628c9da5',
+ 'function:guard_space_lifecycles': 'b0a8630a3981104b',
+ 'function:validate_space_lifecycle': '3ab54b6ababb2bf7',
+ 'migration:normalized': 'e2c0128999e91e13',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:space_lifecycles': 'e8ffe6f8af4ff7c8',
+ 'trigger:trg_space_lifecycles_guard': '57cdc5a2fce14154',
+ 'trigger:trg_space_lifecycles_valid': 'ea91478cd4c98d8e'}
+
+EXPECTED_TABLES_0017 = set(EXPECTED_COLUMNS_0017)
+EXPECTED_INDEXES_0017 = set()
+EXPECTED_FUNCTIONS_0017 = ['guard_space_lifecycles',
+                           'validate_space_lifecycle']
+EXPECTED_TRIGGERS_0017 = {
+    'trg_space_lifecycles_guard': (
+        False, 'BEFORE INSERT OR UPDATE OR DELETE',
+        'space_lifecycles', False,
+        'guard_space_lifecycles'),
+    'trg_space_lifecycles_valid': (
+        True, 'AFTER INSERT OR UPDATE',
+        'space_lifecycles', True,
+        'validate_space_lifecycle')}
+EXPECTED_KINDS_0017 = ['begin',
+ 'table',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0017 = {
+    'guard_space_lifecycles': 1,
+    'validate_space_lifecycle': 1,
+}
+
+# Slice 0017 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and evidence axes the lifecycle
+# row must never carry. The base list already covers secret,
+# plaintext, token, email, filename and password as standalone
+# words; validate_0017 additionally rejects every identifier
+# carrying those fragments and the wider fragment set. The
+# provider and policy fragments are the recorded domain axes
+# (progress sizes, the definitive flag, the failure kind, the
+# retained provider obligation, the policy version and the
+# cloud policy fingerprint state), asserted as exact token
+# sets in validate_0017 instead of banned.
+FORBIDDEN_WORDS_0017 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "digest", "pii", "path", "wipe", "evidence",
+    "verification", "otp", "manifest",
+]
+MARKERS_0017 = [
+    ("LC-B1 genesis generation 0",
+     "NEW.generation = 0", 1),
+    ("LC-B1 genesis event equals spaces created instant",
+     "NEW.last_event_at = space_created_at", 1),
+    ("LC-B1/B2/B3/B4 spaces read under share lock twice",
+     "FROM app.spaces WHERE space_id = NEW.space_id "
+     "FOR SHARE", 2),
+    ("LC-B2 CAS exactly +1",
+     "NEW.generation = OLD.generation + 1", 1),
+    ("LC-B2 operation identifier fresh",
+     "NEW.last_operation_id IS DISTINCT FROM "
+     "OLD.last_operation_id", 1),
+    ("LC-B2 resulting policy is the new policy",
+     "NEW.last_operation_resulting_policy_version "
+     "= NEW.policy_version", 1),
+    ("LC-B1/B2 owner exact against spaces row twice",
+     "NEW.owner_account_id = space_owner", 2),
+    ("LC-B1/B2 epoch exact against spaces row twice",
+     "NEW.epoch = space_epoch", 2),
+    ("LC-B1/B2 policy exact against spaces row twice",
+     "NEW.policy_version = space_policy_version", 2),
+    ("LC-B2/B3/B4 policy plus one shapes",
+     "NEW.policy_version = OLD.policy_version + 1", 22),
+    ("LC-B2/B3/B4 policy relation mentions",
+     "NEW.policy_version = OLD.policy_version", 37),
+    ("LC-B2 epoch plus one recover commit departed",
+     "NEW.epoch = OLD.epoch + 1", 3),
+    ("LC-B2/B3/B4 epoch relation mentions",
+     "NEW.epoch = OLD.epoch", 20),
+    ("LC-B2/B3 DELETE banned", "TG_OP = 'DELETE'", 1),
+    ("LC-B3 last operation exact group",
+     "last_operation_exact", 4),
+    ("LC-B3/B4 state exact group", "state_exact", 4),
+    ("LC-B2/B3 conditions exact group",
+     "conditions_exact", 16),
+    ("LC-B2/B3 obligations exact group",
+     "obligations_exact", 19),
+    ("LC-B3 observation strictly later event",
+     "NEW.last_event_at > OLD.last_event_at", 1),
+    ("LC-B2/B3 event never backwards",
+     "NEW.last_event_at >= OLD.last_event_at", 2),
+    ("LC-B4 fence spaces updated at or after event",
+     "space_updated_at >= NEW.last_event_at", 1),
+    ("LC-B5 ledger entry for a recorded last operation",
+     "FROM app.space_operation_ledger_entries "
+     "WHERE space_id = NEW.space_id "
+     "AND operation_id = NEW.last_operation_id", 1),
+    ("LC-B2 primary key space", "PRIMARY KEY (space_id)", 1),
+    ("LC-B2 composite space owner foreign key deferred",
+     "FOREIGN KEY (space_id, owner_account_id) "
+     "REFERENCES app.spaces (space_id, owner_account_id) "
+     "ON DELETE RESTRICT ON UPDATE NO ACTION "
+     "DEFERRABLE INITIALLY DEFERRED", 1),
+    ("LC-B2 closed operation kind head",
+     "'request_delete', 'recover', 'request_transfer'", 1),
+    ("LC-B2 progress deleted at or under total",
+     "provider_progress_deleted_bytes "
+     "<= provider_progress_total_bytes", 1),
+    ("LC-B2 retained copy until bound",
+     "retained_copy_until <= last_event_at "
+     "+ interval '604800 seconds'", 1),
+    ("LC-B2 retained provider until bound",
+     "retained_provider_until <= last_event_at "
+     "+ interval '2592000 seconds'", 1),
+    ("LC-B2 recovery deadline exact twice",
+     "NEW.recovery_deadline = NEW.last_event_at "
+     "+ interval '86400 seconds'", 2),
+    ("LC-B2 closure deadline exact",
+     "NEW.closure_deadline = NEW.last_event_at "
+     "+ interval '604800 seconds'", 1),
+    ("LC-B2 retained provider until exact",
+     "NEW.retained_provider_until = NEW.last_event_at "
+     "+ interval '2592000 seconds'", 1),
+    ("LC-B3 timeout retained provider until greatest",
+     "GREATEST( OLD.retained_copy_until, "
+     "OLD.transfer_requested_at "
+     "+ interval '2592000 seconds' )", 1),
+]
+BOUND_MARKERS_0017 = [
+    ("generation range 0..1000000000",
+     r"generation BETWEEN 0 AND 1000000000", 1),
+    ("epoch range 1..4294967295",
+     r"epoch BETWEEN 1 AND 4294967295", 1),
+    ("policy ranges 1..1000000000 twice",
+     r"policy_version BETWEEN 1 AND 1000000000", 2),
+    ("owned count ranges 0..4294967295 four times",
+     r"BETWEEN 0 AND 4294967295", 4),
+    ("u64 ceiling on ten numeric axes",
+     r"18446744073709551615", 10),
+    ("numeric infinity bound on ten axes",
+     r"'Infinity'::numeric", 10),
+    ("trunc integer check on ten axes", r"trunc\(", 10),
+    ("clock future bound 60s four points",
+     r"clock_timestamp\(\) \+ interval '60 seconds'", 4),
+    ("clock backdating bound 300s four points",
+     r"clock_timestamp\(\) - interval '300 seconds'", 4),
+    ("nil uuid literal",
+     r"00000000-0000-0000-0000-000000000000", 17),
+    ("whole second floor on fourteen instants",
+     r"FLOOR\(EXTRACT", 14),
+    ("finite instant upper bound fourteen times",
+     r"'infinity'::timestamptz", 14),
+    ("finite instant lower bound fourteen times",
+     r"'-infinity'::timestamptz", 14),
+    ("recovery hold 86400 seconds", r"86400", 3),
+    ("closure and over-limit 604800 seconds",
+     r"604800", 7),
+    ("retained provider 2592000 seconds", r"2592000", 3),
+    ("null-safe check wrapper ten constraints",
+     r"IS TRUE", 10),
+    ("null-safe guard shape wrapper",
+     r"IS NOT TRUE", 24),
+    ("all-or-none groups", r"num_nonnulls\(", 79),
+]
+
+
+def validate_0017(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0017."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+
+    def tokens_containing(fragment: str) -> list[str]:
+        return sorted({
+            token
+            for token in re.findall(r"[a-z][a-z0-9_]*", scan)
+            if fragment in token})
+
+    check(not alters,
+          f"0017 no ALTER in slice 0017 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0017 ")
+    check("after slice 0001" in lower,
+          "0017 header states the slice dependency")
+    _check_guard_markers(
+        check, sql, "0017",
+        ("LC-B1", "LC-B2", "LC-B3", "LC-B4", "LC-B5",
+         "LC-B6"))
+
+    check(kinds == EXPECTED_KINDS_0017,
+          f"0017 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0017, "0017 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0017, EXPECTED_COLUMNS_0017,
+        EXPECTED_CONSTRAINTS_0017, "0017 ",
+        f"0017 table set exact (found {sorted(tables)})")
+    column_names = [name for name, _type, _nn
+                    in EXPECTED_COLUMNS_0017["space_lifecycles"]]
+    check(len(column_names) == 67,
+          "0017 exactly sixty-seven columns")
+    for absent in ("updated_at", "created_at",
+                   "effective_status", "state_version",
+                   "membership_version", "manifest_version",
+                   "transfer_from_owner", "recorded_at",
+                   "resulting_generation", "base_generation"):
+        check(absent not in column_names,
+              f"0017 has no {absent} column")
+    for absent in ("effective_status", "state_version",
+                   "membership_version", "manifest_version",
+                   "transfer_from_owner", "recorded_at",
+                   "resulting_generation", "base_generation"):
+        check(absent not in scan,
+              f"0017 has no {absent} axis in code")
+    created_tokens = tokens_containing("created_at")
+    check(created_tokens == ["created_at", "space_created_at"],
+          "0017 created_at only the spaces genesis read "
+          f"(found {created_tokens})")
+    updated_tokens = tokens_containing("updated_at")
+    check(updated_tokens == ["space_updated_at", "updated_at"],
+          "0017 updated_at only the spaces fence read "
+          f"(found {updated_tokens})")
+
+    check(set(indexes) == EXPECTED_INDEXES_0017,
+          "0017 primary key only, no secondary index "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0017,
+        "0017 ", "0017 no SET other than search_path pins")
+    _check_guard_errors(check, flat, code, "0017", 28)
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0017,
+                    "0017 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
+          "0017 deferred: composite space owner foreign key "
+          "plus bundle-validator constraint trigger only")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0017,
+        EXPECTED_RETURN_COUNTS_0017, len(EXPECTED_TRIGGERS_0017),
+        "0017 ", "0017 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0017, BOUND_MARKERS_0017,
+                   "0017 ")
+    guard_body = strip_sql(function_bodies.get(
+        "guard_space_lifecycles", ""), strip_strings=False)
+    validator_body = strip_sql(function_bodies.get(
+        "validate_space_lifecycle", ""), strip_strings=False)
+    check(flat.count("FOR SHARE") == 2
+          and flat.count("FROM app.spaces") == 2
+          and "FROM app.spaces" in guard_body
+          and "space_operation_ledger_entries"
+          not in guard_body
+          and "app.space_operation_ledger_entries"
+          in validator_body
+          and "FROM app.spaces" not in validator_body
+          and "FROM app.accounts" not in flat,
+          "0017 LC-B1/B2 guard reads only the spaces row at "
+          "genesis and every update under share lock, "
+          "validator only the space operation ledger")
+
+    _check_references_and_instants(check, scan, "0017 ",
+                                   expected_references=10)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0017, "0017 ")
+    for fragment in ("secret", "plaintext", "token", "email",
+                     "filename", "push", "public",
+                     "attestation", "assertion", "digest",
+                     "password", "pii", "wipe", "evidence",
+                     "grant", "otp", "manifest", "address",
+                     "content", "payload", "credential",
+                     "session", "cookie", "seed", "mnemonic",
+                     "auth", "bearer", "jwt", "salt", "nonce",
+                     "endpoint", "url", "phone", "location",
+                     "private", "label", "material", "blob",
+                     "key_material", "master_key",
+                     "wrapped_key", "private_key", "api_key",
+                     "verification", "name"):
+        check(re.search(rf"\b\w*{fragment}\w*\b", scan) is None,
+              f"0017 absent in code: identifier carrying "
+              f"{fragment!r}")
+    provider_tokens = tokens_containing("provider")
+    check(provider_tokens == [
+        "fk_space_lifecycles_retained_provider_former",
+        "provider_definitive_failure",
+        "provider_failure_kind",
+        "provider_progress_deleted_bytes",
+        "provider_progress_total_bytes",
+        "retained_provider_exact",
+        "retained_provider_former_owner_account_id",
+        "retained_provider_until"],
+        "0017 provider only the recorded domain axes "
+        f"(found {provider_tokens})")
+    policy_tokens = tokens_containing("policy")
+    check(policy_tokens == [
+        "cloud_quota_policy_lock",
+        "last_operation_resulting_policy_version",
+        "last_param_cloud_policy_state",
+        "policy_version",
+        "space_policy_version"],
+        "0017 policy only the recorded domain axes "
+        f"(found {policy_tokens})")
+    path_tokens = tokens_containing("path")
+    check(all(token == "search_path" for token in path_tokens),
+          "0017 path only inside search_path pins "
+          f"(found {path_tokens})")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0017, EXPECTED_INDEXES_0017,
+        EXPECTED_TRIGGERS_0017, EXPECTED_TABLES_0017,
+        EXPECTED_FUNCTIONS_0017,
+        "0017 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0017 identifiers fit the 63-byte PostgreSQL limit",
+        "0017 ")
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0017, "0017 ",
+                   "0017 dollar-quote markers pair with "
+                   "function inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0017(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0017."""
+    once = _fixture_once(sql, "0017 ")
+    nth = _fixture_nth(sql, "0017 ")
+
+    def add_column(column: str) -> str:
+        return once(
+            "    space_id uuid NOT NULL,\n"
+            "    owner_account_id uuid NOT NULL,",
+            "    space_id uuid NOT NULL,\n"
+            f"    {column} text,\n"
+            "    owner_account_id uuid NOT NULL,")
+
+    def nested_comment_wrap(start_anchor: str,
+                            end_anchor: str) -> str:
+        """Wrap one object in ``/* /* */ <object> -- */``:
+        PostgreSQL nests block comments, so the first */ only
+        closes the inner comment, the object stays inside the
+        outer comment (the -- ends nothing there) and the
+        trailing */ closes it -- the object never exists."""
+        assert start_anchor in sql, (
+            f"0017 fixture anchor missing: {start_anchor[:60]}")
+        start = sql.index(start_anchor)
+        end = sql.index(end_anchor, start) + len(end_anchor)
+        return (sql[:start] + "/* /* */\n" + sql[start:end]
+                + "\n-- */" + sql[end:])
+
+    fixtures = [
+        # Genesis: wrong shape, wrong spaces binding, widened
+        # clock window, missing share lock.
+        ("0017 genesis generation 1 allowed rejected",
+         once("IF (NEW.generation = 0",
+              "IF (NEW.generation = 1"), True),
+        ("0017 genesis member allowed rejected",
+         once("AND NEW.member_account_id IS NULL\n"
+              "            AND NEW.epoch = 1",
+              "AND NEW.member_account_id IS NOT NULL\n"
+              "            AND NEW.epoch = 1"), True),
+        ("0017 genesis epoch 2 allowed rejected",
+         once("AND NEW.epoch = 1\n"
+              "            AND NEW.policy_version = 1",
+              "AND NEW.epoch = 2\n"
+              "            AND NEW.policy_version = 1"), True),
+        ("0017 genesis event apart from spaces created "
+         "allowed rejected",
+         once("AND NEW.last_event_at = space_created_at",
+              "AND NEW.last_event_at > space_created_at"),
+         True),
+        ("0017 genesis spaces read without share lock "
+         "rejected",
+         nth("        FOR SHARE;", ";", 1), True),
+        ("0017 genesis future window widened rejected",
+         nth("interval '60 seconds'", "interval '61 seconds'",
+             1), True),
+        ("0017 genesis backdating window widened rejected",
+         nth("interval '300 seconds'",
+             "interval '301 seconds'", 1), True),
+        # Bounds, closed sets and the phase matrix.
+        ("0017 generation ceiling widened rejected",
+         once("generation BETWEEN 0 AND 1000000000",
+              "generation BETWEEN 0 AND 1000000001"), True),
+        ("0017 epoch ceiling widened rejected",
+         once("epoch BETWEEN 1 AND 4294967295",
+              "epoch BETWEEN 1 AND 4294967296"), True),
+        ("0017 owned count ceiling widened rejected",
+         nth("BETWEEN 0 AND 4294967295",
+             "BETWEEN 0 AND 4294967296", 1), True),
+        ("0017 u64 ceiling widened rejected",
+         nth("18446744073709551615", "18446744073709551616",
+             1), True),
+        ("0017 numeric infinity bound dropped rejected",
+         nth("< 'Infinity'::numeric", "< 'NaN'::numeric", 1),
+         True),
+        ("0017 whole second floor dropped rejected",
+         nth("= FLOOR(EXTRACT(", "= EXTRACT(", 1), True),
+        ("0017 unknown delete mode allowed rejected",
+         once("delete_mode IN ('immediate', 'recovery_24h')",
+              "delete_mode IN ('immediate', 'recovery_24h', "
+              "'unknown')"), True),
+        ("0017 unknown phase allowed rejected",
+         once("'transfer_pending_closure'\n        )",
+              "'transfer_pending_closure', 'unknown'\n        )"),
+         True),
+        ("0017 unknown operation kind allowed rejected",
+         once("'member_departed', 'change_delete_mode'",
+              "'member_departed', 'change_delete_mode', "
+              "'unknown'"), True),
+        ("0017 unknown expiry behavior allowed rejected",
+         once("'cease_access', 'delete_space'",
+              "'cease_access', 'delete_space', 'unknown'"),
+         True),
+        ("0017 unknown cloud policy state allowed rejected",
+         once("'locked', 'restored'",
+              "'locked', 'restored', 'unknown'"), True),
+        ("0017 recovery deadline widened rejected",
+         nth("interval '86400 seconds'",
+             "interval '86401 seconds'", 1), True),
+        ("0017 closure deadline widened rejected",
+         nth("interval '604800 seconds'",
+             "interval '604801 seconds'", 1), True),
+        ("0017 retained provider bound widened rejected",
+         once("retained_provider_until\n"
+              "                    <= last_event_at\n"
+              "                        + interval '2592000 seconds'",
+              "retained_provider_until\n"
+              "                    <= last_event_at\n"
+              "                        + interval '2592001 seconds'"),
+         True),
+        ("0017 hold member present relation inverted rejected",
+         once("AND recovery_member_present\n"
+              "                = (member_account_id IS NOT NULL)",
+              "AND recovery_member_present\n"
+              "                = (member_account_id IS NULL)"),
+         True),
+        ("0017 progress deleted above total allowed rejected",
+         once("provider_progress_deleted_bytes\n"
+              "                    <= provider_progress_total_bytes",
+              "provider_progress_deleted_bytes\n"
+              "                    >= provider_progress_total_bytes"),
+         True),
+        ("0017 deleted locks kept allowed rejected",
+         once("AND security_lock = false\n"
+              "            AND cloud_quota_policy_lock = false",
+              "AND security_lock = true\n"
+              "            AND cloud_quota_policy_lock = false"),
+         True),
+        ("0017 waiting recipient apart from member allowed "
+         "rejected",
+         once("AND transfer_to_member_account_id\n"
+              "                IS NOT DISTINCT FROM "
+              "member_account_id",
+              "AND transfer_to_member_account_id\n"
+              "                IS DISTINCT FROM "
+              "member_account_id"), True),
+        ("0017 over-limit resolve widened rejected",
+         once("over_limit_resolve_by\n"
+              "                    = over_limit_since",
+              "over_limit_resolve_by\n"
+              "                    >= over_limit_since"), True),
+        ("0017 pending source former owner kept rejected",
+         once("pending_source_former_owner_account_id\n"
+              "                    <> owner_account_id",
+              "pending_source_former_owner_account_id\n"
+              "                    = owner_account_id"), True),
+        ("0017 retained source apart from pending allowed "
+         "rejected",
+         once("AND retained_source_transfer_id\n"
+              "                    IS NOT DISTINCT FROM\n"
+              "                    pending_source_transfer_id",
+              "AND retained_source_transfer_id\n"
+              "                    IS DISTINCT FROM\n"
+              "                    pending_source_transfer_id"),
+         True),
+        ("0017 generation zero with last operation allowed "
+         "rejected",
+         once("retained_provider_until, last_operation_id\n"
+              "                ) = 0))",
+              "retained_provider_until\n"
+              "                ) = 0))"), True),
+        ("0017 last operation feasibility phase widened "
+         "rejected",
+         once("AND phase_kind = 'open'\n"
+              "        )\n"
+              "        OR (\n"
+              "            last_operation_kind "
+              "= 'request_transfer'",
+              "AND phase_kind IN ('open', 'deleted')\n"
+              "        )\n"
+              "        OR (\n"
+              "            last_operation_kind "
+              "= 'request_transfer'"), True),
+        ("0017 no-change outcome beyond closed kinds "
+         "rejected",
+         once("AND last_operation_outcome = 'applied'\n"
+              "            )\n"
+              "            OR\n"
+              "            (\n"
+              "                last_operation_kind "
+              "= 'set_security_lock'",
+              "AND last_operation_outcome IN "
+              "('applied', 'no_change')\n"
+              "            )\n"
+              "            OR\n"
+              "            (\n"
+              "                last_operation_kind "
+              "= 'set_security_lock'"), True),
+        # CAS common step and the eighteen kinds.
+        ("0017 generation step widened to +2 rejected",
+         once("NEW.generation = OLD.generation + 1",
+              "NEW.generation = OLD.generation + 2"), True),
+        ("0017 operation identifier reuse allowed rejected",
+         once("AND NEW.last_operation_id IS DISTINCT FROM\n"
+              "                OLD.last_operation_id",
+              "AND NEW.last_operation_id IS NOT DISTINCT FROM\n"
+              "                OLD.last_operation_id"), True),
+        ("0017 event instant backwards allowed rejected",
+         nth("NEW.last_event_at >= OLD.last_event_at",
+             "NEW.last_event_at > OLD.last_event_at", 1), True),
+        ("0017 resulting policy apart from new policy "
+         "allowed rejected",
+         once("AND NEW.last_operation_resulting_policy_version\n"
+              "                    = NEW.policy_version",
+              "AND NEW.last_operation_resulting_policy_version\n"
+              "                    <= NEW.policy_version"), True),
+        ("0017 spaces owner sync dropped rejected",
+         nth("AND NEW.owner_account_id = space_owner",
+             "AND NEW.owner_account_id <> space_owner", 2),
+         True),
+        ("0017 request delete from hold allowed rejected",
+         once("AND (OLD.phase_kind IN (\n"
+              "                            'open', "
+              "'transfer_waiting')",
+              "AND (OLD.phase_kind IN (\n"
+              "                            'open', "
+              "'recovery_hold', 'transfer_waiting')"),
+         True),
+        ("0017 request delete actor widened rejected",
+         once("AND NEW.delete_requester = 'member')",
+              "AND NEW.delete_requester = 'system')"), True),
+        ("0017 close delete retained provider until widened "
+         "rejected",
+         once("AND NEW.retained_provider_until\n"
+              "                        = NEW.last_event_at\n"
+              "                            + interval "
+              "'2592000 seconds'",
+              "AND NEW.retained_provider_until\n"
+              "                        = NEW.last_event_at\n"
+              "                            + interval "
+              "'2592001 seconds'"), True),
+        ("0017 close delete progress reset allowed rejected",
+         once("AND NEW.provider_progress_total_bytes\n"
+              "                                IS NOT DISTINCT FROM\n"
+              "                                OLD.provider_progress_total_bytes",
+              "AND NEW.provider_progress_total_bytes\n"
+              "                                IS DISTINCT FROM\n"
+              "                                OLD.provider_progress_total_bytes"),
+         True),
+        ("0017 recover at deadline allowed rejected",
+         once("AND NEW.last_event_at < OLD.recovery_deadline",
+              "AND NEW.last_event_at <= OLD.recovery_deadline"),
+         True),
+        ("0017 recover epoch kept allowed rejected",
+         nth("AND NEW.epoch = OLD.epoch + 1",
+             "AND NEW.epoch = OLD.epoch", 1), True),
+        ("0017 request transfer policy bump allowed rejected",
+         once("AND NEW.policy_version = OLD.policy_version\n"
+              "                    AND NEW.epoch = OLD.epoch\n"
+              "                    AND NEW.owner_account_id\n"
+              "                        = OLD.owner_account_id\n"
+              "                    AND NEW.last_operation_actor_account_id\n"
+              "                        = OLD.owner_account_id\n"
+              "                    AND NEW.member_account_id\n"
+              "                        IS NOT DISTINCT FROM\n"
+              "                        OLD.member_account_id\n"
+              "                    AND NEW.delete_mode "
+              "= OLD.delete_mode\n"
+              "                    AND conditions_exact "
+              "AND obligations_exact\n"
+              "                    AND OLD.phase_kind = 'open'",
+              "AND NEW.policy_version "
+              "= OLD.policy_version + 1\n"
+              "                    AND NEW.epoch = OLD.epoch\n"
+              "                    AND NEW.owner_account_id\n"
+              "                        = OLD.owner_account_id\n"
+              "                    AND NEW.last_operation_actor_account_id\n"
+              "                        = OLD.owner_account_id\n"
+              "                    AND NEW.member_account_id\n"
+              "                        IS NOT DISTINCT FROM\n"
+              "                        OLD.member_account_id\n"
+              "                    AND NEW.delete_mode "
+              "= OLD.delete_mode\n"
+              "                    AND conditions_exact "
+              "AND obligations_exact\n"
+              "                    AND OLD.phase_kind = 'open'"),
+         True),
+        ("0017 cancel waiting policy bump allowed rejected",
+         once("(OLD.phase_kind = 'transfer_waiting'\n"
+              "                            AND NEW.policy_version\n"
+              "                                = OLD.policy_version)",
+              "(OLD.phase_kind = 'transfer_waiting'\n"
+              "                            AND NEW.policy_version\n"
+              "                                = OLD.policy_version "
+              "+ 1)"), True),
+        ("0017 begin copy readiness short allowed rejected",
+         once("AND NEW.last_param_readiness_available_bytes\n"
+              "                        >= NEW.last_param_readiness_required_bytes",
+              "AND NEW.last_param_readiness_available_bytes\n"
+              "                        < NEW.last_param_readiness_required_bytes"),
+         True),
+        ("0017 begin copy closure at deadline allowed "
+         "rejected",
+         once("AND NEW.last_event_at\n"
+              "                                < OLD.closure_deadline",
+              "AND NEW.last_event_at\n"
+              "                                <= OLD.closure_deadline"),
+         True),
+        ("0017 commit total apart from required allowed "
+         "rejected",
+         once("AND NEW.last_param_commit_total_bytes\n"
+              "                        IS NOT DISTINCT FROM\n"
+              "                        OLD.required_copy_total_bytes",
+              "AND NEW.last_param_commit_total_bytes\n"
+              "                        IS DISTINCT FROM\n"
+              "                        OLD.required_copy_total_bytes"),
+         True),
+        ("0017 commit over-limit shape inverted rejected",
+         once("AND NEW.over_limit_overdue_noted\n"
+              "                                = false)",
+              "AND NEW.over_limit_overdue_noted\n"
+              "                                = true)"), True),
+        ("0017 commit retained source until moved rejected",
+         once("AND NEW.retained_source_until\n"
+              "                                IS NOT DISTINCT FROM\n"
+              "                                OLD.retained_copy_until",
+              "AND NEW.retained_source_until\n"
+              "                                IS DISTINCT FROM\n"
+              "                                OLD.retained_copy_until"),
+         True),
+        ("0017 begin closure retained copy apart rejected",
+         once("AND NEW.retained_copy_until\n"
+              "                        = NEW.closure_deadline",
+              "AND NEW.retained_copy_until\n"
+              "                        > NEW.closure_deadline"),
+         True),
+        ("0017 expiry cease no-change unexpired allowed "
+         "rejected",
+         once("AND OLD.expired_awaiting_extension\n"
+              "                                = true\n"
+              "                            AND expired_exact",
+              "AND OLD.expired_awaiting_extension\n"
+              "                                = false\n"
+              "                            AND expired_exact"),
+         True),
+        ("0017 expiry delete no-change pending allowed "
+         "rejected",
+         once("AND OLD.phase_kind\n"
+              "                                = 'recovery_hold'\n"
+              "                            AND OLD.delete_cause\n"
+              "                                = 'space_expiry'",
+              "AND OLD.phase_kind\n"
+              "                                = 'delete_pending_provider'\n"
+              "                            AND OLD.delete_cause\n"
+              "                                = 'space_expiry'"),
+         True),
+        ("0017 extend deadline not future allowed rejected",
+         once("AND NEW.last_param_new_deadline\n"
+              "                        > NEW.last_event_at",
+              "AND NEW.last_param_new_deadline\n"
+              "                        >= NEW.last_event_at"),
+         True),
+        ("0017 resolve within limit widened rejected",
+         once("AND NEW.last_param_within_used_bytes\n"
+              "                        <= NEW.last_param_within_limit_bytes",
+              "AND NEW.last_param_within_used_bytes\n"
+              "                        > NEW.last_param_within_limit_bytes"),
+         True),
+        ("0017 set security lock no-change inverted "
+         "rejected",
+         once("AND OLD.security_lock = true)\n"
+              "                    )\n"
+              "                ) IS NOT TRUE THEN\n"
+              "                    PERFORM app.guard_fail();\n"
+              "                END IF;\n"
+              "            ELSIF NEW.last_operation_kind\n"
+              "                    = 'clear_security_lock'",
+              "AND OLD.security_lock = false)\n"
+              "                    )\n"
+              "                ) IS NOT TRUE THEN\n"
+              "                    PERFORM app.guard_fail();\n"
+              "                END IF;\n"
+              "            ELSIF NEW.last_operation_kind\n"
+              "                    = 'clear_security_lock'"),
+         True),
+        ("0017 clear cloud actor widened rejected",
+         once("OR NEW.last_operation_actor_account_id\n"
+              "                            = OLD.owner_account_id)",
+              "OR NEW.last_operation_actor_account_id\n"
+              "                            <> OLD.owner_account_id)"),
+         True),
+        ("0017 member joined over limit allowed rejected",
+         once("AND OLD.over_limit_since IS NULL",
+              "AND OLD.over_limit_since IS NOT NULL"), True),
+        ("0017 member departed deleted allowed rejected",
+         once("AND OLD.phase_kind <> 'deleted'",
+              "AND OLD.phase_kind = 'deleted'"), True),
+        ("0017 member departed hold flag kept rejected",
+         once("AND NEW.recovery_member_present\n"
+              "                                = false",
+              "AND NEW.recovery_member_present\n"
+              "                                = true"), True),
+        ("0017 change delete mode same applied allowed "
+         "rejected",
+         once("AND OLD.delete_mode\n"
+              "                                <> NEW.last_param_delete_mode",
+              "AND OLD.delete_mode\n"
+              "                                = NEW.last_param_delete_mode"),
+         True),
+        ("0017 conditions exact group dropped rejected",
+         nth("AND conditions_exact AND obligations_exact",
+             "AND obligations_exact", 1), True),
+        # System shapes.
+        ("0017 system last operation overwritten allowed "
+         "rejected",
+         once("        ELSIF last_operation_exact THEN",
+              "        ELSIF NOT last_operation_exact THEN"),
+         True),
+        ("0017 observation same instant allowed rejected",
+         once("AND NEW.last_event_at > OLD.last_event_at",
+              "AND NEW.last_event_at >= OLD.last_event_at"),
+         True),
+        ("0017 observe time hold due widened rejected",
+         nth("AND OLD.recovery_deadline\n"
+             "                                        <= NEW.last_event_at",
+             "AND OLD.recovery_deadline\n"
+             "                                        < NEW.last_event_at",
+             1), True),
+        ("0017 observe time overdue only policy bump "
+         "allowed rejected",
+         once("-- Over-limit note only: no phase due.\n"
+              "                            NEW.policy_version\n"
+              "                                = OLD.policy_version",
+              "-- Over-limit note only: no phase due.\n"
+              "                            NEW.policy_version\n"
+              "                                = OLD.policy_version "
+              "+ 1"), True),
+        ("0017 timeout retained provider until shrunk "
+         "rejected",
+         once("AND NEW.retained_provider_until\n"
+              "                                = GREATEST(",
+              "AND NEW.retained_provider_until\n"
+              "                                < GREATEST("),
+         True),
+        ("0017 provider progress backwards allowed rejected",
+         once("AND NEW.provider_progress_deleted_bytes\n"
+              "                                >= OLD.provider_progress_deleted_bytes",
+              "AND NEW.provider_progress_deleted_bytes\n"
+              "                                <= OLD.provider_progress_deleted_bytes"),
+         True),
+        ("0017 provider definitive cleared on total only "
+         "allowed rejected",
+         once("AND NOT (\n"
+              "                                OLD.provider_definitive_failure\n"
+              "                                    = true\n"
+              "                                AND OLD.provider_progress_deleted_bytes",
+              "AND NOT (\n"
+              "                                OLD.provider_definitive_failure\n"
+              "                                    = false\n"
+              "                                AND OLD.provider_progress_deleted_bytes"),
+         True),
+        ("0017 provider complete keeps lock allowed rejected",
+         once("AND NEW.security_lock = false\n"
+              "                    AND NEW.cloud_quota_policy_lock "
+              "= false\n"
+              "                    AND NEW.expired_awaiting_extension "
+              "= false",
+              "AND NEW.security_lock = true\n"
+              "                    AND NEW.cloud_quota_policy_lock "
+              "= false\n"
+              "                    AND NEW.expired_awaiting_extension "
+              "= false"), True),
+        ("0017 provider complete policy kept allowed "
+         "rejected",
+         once("-- obligation cleared, and the pending source\n"
+              "                    -- and retained source "
+              "obligations exact.\n"
+              "                    NEW.policy_version\n"
+              "                        = OLD.policy_version + 1",
+              "-- obligation cleared, and the pending source\n"
+              "                    -- and retained source "
+              "obligations exact.\n"
+              "                    NEW.policy_version\n"
+              "                        = OLD.policy_version"), True),
+        ("0017 source failed repeat applied allowed rejected",
+         once("AND OLD.pending_source_failure_noted\n"
+              "                        = false",
+              "AND OLD.pending_source_failure_noted\n"
+              "                        = true"), True),
+        ("0017 source complete keeps retained rejected",
+         once("NEW.retained_source_until\n"
+              "                    ) = 0\n"
+              "                    AND NEW.last_source_deletion_confirmed_transfer_id",
+              "NEW.retained_source_until\n"
+              "                    ) = 3\n"
+              "                    AND NEW.last_source_deletion_confirmed_transfer_id"),
+         True),
+        ("0017 source complete confirmed apart rejected",
+         once("AND NEW.last_source_deletion_confirmed_transfer_id\n"
+              "                        IS NOT DISTINCT FROM\n"
+              "                        OLD.pending_source_transfer_id",
+              "AND NEW.last_source_deletion_confirmed_transfer_id\n"
+              "                        IS DISTINCT FROM\n"
+              "                        OLD.pending_source_transfer_id"),
+         True),
+        # Fence synchronisation and validator.
+        ("0017 fence synchronisation state change allowed "
+         "rejected",
+         once("        IF state_exact AND last_operation_exact",
+              "        IF NOT state_exact "
+              "AND last_operation_exact"), True),
+        ("0017 fence synchronisation policy step widened "
+         "rejected",
+         once("AND NEW.policy_version "
+              "= OLD.policy_version + 1\n"
+              "        THEN\n"
+              "            -- The database-only fence "
+              "synchronisation",
+              "AND NEW.policy_version "
+              "= OLD.policy_version + 2\n"
+              "        THEN\n"
+              "            -- The database-only fence "
+              "synchronisation"), True),
+        ("0017 fence synchronisation stale spaces updated "
+         "allowed rejected",
+         once("AND space_updated_at >= NEW.last_event_at",
+              "AND space_updated_at < NEW.last_event_at"),
+         True),
+        ("0017 validator ledger entry dropped rejected",
+         once("            FROM app.space_operation_ledger_entries",
+              "            FROM app.space_operation_ledgers"),
+         True),
+        ("0017 validator genesis demanded rejected",
+         once("    IF NEW.last_operation_id IS NOT NULL",
+              "    IF NEW.last_operation_id IS NULL"), True),
+        ("0017 validator made immediate rejected",
+         once("    DEFERRABLE INITIALLY DEFERRED\n"
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_space_lifecycle();",
+              "    FOR EACH ROW\n"
+              "    EXECUTE FUNCTION "
+              "app.validate_space_lifecycle();"), True),
+        ("0017 composite owner foreign key immediate "
+         "rejected",
+         nth("        DEFERRABLE INITIALLY DEFERRED,",
+             ",", 1), True),
+        ("0017 DELETE allowed rejected",
+         once("    BEFORE INSERT OR UPDATE OR DELETE\n"
+              "    ON app.space_lifecycles",
+              "    BEFORE INSERT OR UPDATE\n"
+              "    ON app.space_lifecycles"), True),
+        # Forbidden columns and constructs.
+        ("0017 secret column rejected",
+         add_column("secret_value"), True),
+        ("0017 plaintext column rejected",
+         add_column("plaintext_value"), True),
+        ("0017 token column rejected",
+         add_column("retained_token_value"), True),
+        ("0017 email column rejected",
+         add_column("contact_email"), True),
+        ("0017 digest column rejected",
+         add_column("content_digest"), True),
+        ("0017 assertion column rejected",
+         add_column("assertion_value"), True),
+        ("0017 evidence column rejected",
+         add_column("evidence_value"), True),
+        ("0017 grant column rejected",
+         add_column("grant_value"), True),
+        ("0017 otp column rejected",
+         add_column("otp_value"), True),
+        ("0017 push column rejected",
+         add_column("push_value"), True),
+        ("0017 manifest column rejected",
+         add_column("manifest_value"), True),
+        ("0017 session column rejected",
+         add_column("session_value"), True),
+        ("0017 credential column rejected",
+         add_column("credential_value"), True),
+        ("0017 auth column rejected",
+         add_column("auth_value"), True),
+        ("0017 bearer column rejected",
+         add_column("bearer_value"), True),
+        ("0017 jwt column rejected",
+         add_column("jwt_value"), True),
+        ("0017 seed column rejected",
+         add_column("seed_value"), True),
+        ("0017 mnemonic column rejected",
+         add_column("mnemonic_value"), True),
+        ("0017 salt column rejected",
+         add_column("salt_value"), True),
+        ("0017 nonce column rejected",
+         add_column("nonce_value"), True),
+        ("0017 endpoint column rejected",
+         add_column("provider_endpoint"), True),
+        ("0017 url column rejected",
+         add_column("destination_url"), True),
+        ("0017 phone column rejected",
+         add_column("phone_value"), True),
+        ("0017 location column rejected",
+         add_column("location_value"), True),
+        ("0017 private column rejected",
+         add_column("private_value"), True),
+        ("0017 blob column rejected",
+         add_column("content_blob"), True),
+        ("0017 key material column rejected",
+         add_column("key_material"), True),
+        ("0017 filename column rejected",
+         add_column("file_filename"), True),
+        ("0017 name column rejected",
+         add_column("display_name"), True),
+        ("0017 updated at column rejected",
+         add_column("updated_at"), True),
+        ("0017 effective status column rejected",
+         add_column("effective_status"), True),
+        ("0017 default value rejected",
+         once("    generation bigint NOT NULL,",
+              "    generation bigint NOT NULL DEFAULT 0,"),
+         True),
+        ("0017 ALTER adding a spaces foreign key rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.spaces ADD CONSTRAINT "
+              "fk_spaces_lifecycle FOREIGN KEY (space_id) "
+              "REFERENCES app.space_lifecycles (space_id);\n"
+              "\nCOMMIT;"), True),
+        ("0017 security definer rejected",
+         nth("    SET search_path = ''",
+             "    SECURITY DEFINER\n"
+             "    SET search_path = ''", 1), True),
+        ("0017 dynamic execute rejected",
+         nth("        PERFORM app.guard_fail();",
+             "        EXECUTE 'SELECT 1';\n"
+             "        PERFORM app.guard_fail();", 1), True),
+        ("0017 cascade delete rejected",
+         nth("ON DELETE RESTRICT ON UPDATE NO ACTION",
+             "ON DELETE CASCADE ON UPDATE NO ACTION", 1),
+         True),
+        ("0017 quoted mixed-case identifier rejected",
+         once("    space_id uuid NOT NULL,",
+              '    "Space_Id" uuid NOT NULL,'), True),
+        ("0017 non-breaking space separator rejected",
+         once("NEW.generation = 0",
+              "NEW.generation\u00a0=\u00a00"), True),
+        ("0017 Kelvin sign identifier lookalike rejected",
+         add_column("\u212aey_value"), True),
+        ("0017 guard trigger hidden in nested block comment "
+         "rejected",
+         nested_comment_wrap(
+             "CREATE TRIGGER trg_space_lifecycles_guard",
+             "EXECUTE FUNCTION "
+             "app.guard_space_lifecycles();"), True),
+        ("0017 phase matrix constraint hidden in nested "
+         "block comment rejected",
+         nested_comment_wrap(
+             "    CONSTRAINT ck_space_lifecycles_phase_matrix"
+             " CHECK ((",
+             "    ) IS TRUE),"), True),
+        ("0017 table hidden in nested block comment "
+         "rejected",
+         nested_comment_wrap(
+             "CREATE TABLE app.space_lifecycles (",
+             "    ) IS TRUE)\n);"), True),
+        ("0017 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email assertion evidence "
+              "manifest 'lifecycle_password'\n"
+              "\nCOMMIT;"), False),
+        ("0017 reformat-only accepted",
+         once("CREATE TABLE app.space_lifecycles (\n"
+              "    space_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"space_lifecycles" (\n'
+              '        "space_id"   uuid   NOT NULL,'),
+         False),
+    ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0017 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(
+        sql, "0017 ")
+    _assert_fixtures_mutated(sql, fixtures, "0017 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -12840,6 +13995,8 @@ def main() -> int:
          validate_0015, mutation_fixtures_0015),
         ("0016_account_vault_backup", MIGRATION_0016,
          validate_0016, mutation_fixtures_0016),
+        ("0017_space_lifecycle", MIGRATION_0017,
+         validate_0017, mutation_fixtures_0017),
     ]
     total_checks = 0
     total_fixtures = 0
