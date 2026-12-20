@@ -308,6 +308,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "duovault-spike-s10"
+version = "0.1.0"
+dependencies = [
+ "duovault-domain",
+ "duovault-proxy",
+ "uuid",
+]
+
+[[package]]
 name = "duovault-spike-s11"
 version = "0.1.0"
 dependencies = [

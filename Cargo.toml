@@ -11,6 +11,7 @@ members = [
     "backend/proxy",
     "backend/relay",
     "spikes/s11",
+    "spikes/s10",
 ]
 
 [workspace.package]

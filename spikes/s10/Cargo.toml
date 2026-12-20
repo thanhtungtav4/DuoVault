@@ -1,0 +1,15 @@
+[package]
+name = "duovault-spike-s10"
+description = "Spike S10: harness giả lập xác định lease + sai lệch đồng hồ (logic thuần, dữ liệu giả)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+duovault-domain.workspace = true
+duovault-proxy = { path = "../../backend/proxy" }
+uuid.workspace = true
+
+[lints]
+workspace = true

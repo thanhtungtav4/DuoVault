@@ -13,5 +13,5 @@ Mỗi spike (S1–S11 ở kế hoạch §5 và các spike phát sinh) có một 
 | S7 | Chạy nền: upload/sao lưu lớn | — | — |
 | S8 | Lõi Rust qua UniFFI: binary, build, debug | — | — |
 | S9 | Flutter + Rust so với native + Rust | — | — |
-| S10 | Lease và sai lệch đồng hồ cho Cùng online | — | — |
+| S10 | Lease và sai lệch đồng hồ cho Cùng online | [s10-lease-clock.md](s10-lease-clock.md) | Chưa đạt — mới logic thuần/giả lập; chưa staging VPS, thiết bị, mạng thật; chưa kết luận O8/B-S2 |
 | S11 | Laravel Rust (beta) cho OTP, passkey, workflow, queue, WebSocket | [s11-laravel-rust.md](s11-laravel-rust.md) | Chưa đạt — mới logic thuần; chưa thử Laravel Rust thật; chưa kết luận ADR-0003/ADR-0004 |
