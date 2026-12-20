@@ -133,6 +133,11 @@
 //! use duovault_domain::ids::NotificationClaimId;
 //! let _id = NotificationClaimId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::QuotaOperationId;
+//! let _id = QuotaOperationId::default();
+//! ```
 
 use std::fmt;
 
@@ -737,6 +742,20 @@ id_types!(
     /// truy cập hay bí mật nào và tự nó không cấp quyền gửi gì;
     /// `Debug` của sổ giao không bao giờ lộ nó.
     NotificationClaimId,
+    /// Khóa idempotency của một thao tác sổ quota lưu trữ §10 (đặt
+    /// chỗ/convert/giải phóng từng mục/giữ-giải phóng bản sao di
+    /// chuyển/giải phóng space/chuyển hạch toán/purge/đóng/xóa sổ,
+    /// xem [`crate::quota_ledger`]): thử lại exact theo dấu vết mục/
+    /// marker hoặc fingerprint thao tác cuối nhận `AlreadyApplied`,
+    /// khác trục cùng định danh là xung đột; purge không mục đủ tuổi
+    /// là `NoChange` không tiêu hao định danh. Tầng gọi khử trùng lặp
+    /// vĩnh viễn (A-B-A) theo khóa `(account_id, operation UUID)` và
+    /// khử trùng lặp `item_id`/`migration_id` toàn cục; một UUID
+    /// không tái dùng trong mọi không gian định danh thao tác của
+    /// cùng tài khoản cho thao tác khác. Bị từ chối không tiêu hao
+    /// định danh nhưng khẳng định đã trình bị cháy. Không phải bí mật
+    /// và tự nó không cấp quyền gì.
+    QuotaOperationId,
 );
 
 #[cfg(test)]
@@ -812,7 +831,8 @@ mod tests {
             AccountAuditOperationId,
             NotificationDeliveryId,
             NotificationOperationId,
-            NotificationClaimId
+            NotificationClaimId,
+            QuotaOperationId
         );
     }
 

@@ -1055,6 +1055,50 @@
 //!   che kể cả `claim_id`, ra ngoài chỉ `public_code` generic duy
 //!   nhất `notification.delivery_not_available`, không tuyên bố AC
 //!   đạt; điểm chờ Smith trong doc của [`notification_delivery`].
+//! - **Sổ quota lưu trữ §10**
+//!   ([`quota_ledger::AccountQuotaLedger`]): một sổ/tài khoản chủ
+//!   space, đích tiêu thụ phía server của hiệu ứng quota đặt chỗ/
+//!   commit/đóng upload, giải phóng quota xóa tệp ở `Deleted` (mục
+//!   `Used` tính đủ kể cả recovery hold, không thao tác sổ lúc hold),
+//!   giải phóng quota space `Deleted`, chuyển hạch toán khi chuyển
+//!   chủ và giữ quota bản sao di chuyển cloud tới terminal sau dọn
+//!   `Confirmed` cả hai hướng. Chỉ mint khẳng định
+//!   `VerifiedQuota*Assertion` từ kết cục `Applied` của aggregate
+//!   nguồn trong cùng giao dịch mà hiệu ứng quota bằng đúng thao tác
+//!   đó; mục Item lưu đủ trục
+//!   [`upload::ExpectedUploadBinding`] lịch sử, mục MigrationCopy
+//!   tính đủ `total_bytes` (kể cả 0) vào phía đặt chỗ, marker giải
+//!   phóng space/chuyển hạch toán cả hai phía chống giải phóng đôi/
+//!   hồi sinh, phân loại chủ thêm/thành viên thêm suy từ `added_by`
+//!   so chủ sổ hiện tại khi truy vấn. Tổng `u128` suy trực tiếp từ
+//!   mục, không bộ đếm lưu; `limit` tầng gọi truyền tường minh mỗi
+//!   lần xét đặt chỗ/giữ mới (không đổi GB/GiB ra byte, không hằng số
+//!   gói), admission hai giới hạn độc lập tái dùng
+//!   [`quota::upload_admission`] trên tổng kẹp `ByteCount` với
+//!   shortfall exact khi tổng vượt `u64::MAX`, đã vượt hạn mức vẫn
+//!   chặn đặt chỗ/giữ mới kể cả 0 byte còn convert/giải phóng/
+//!   chuyển/purge không bị `limit`/trần chặn, nhận chuyển chủ vượt
+//!   hạn mức vẫn nhận. Chính sách trần mục + retention terminal tầng
+//!   gọi cấp dương, không `Default`; pha `Open -> Closed -> Deleted`
+//!   (đóng chỉ khi hết nghĩa vụ quota, purge ở `Open`/`Closed`,
+//!   `Deleted` tombstone mọi mutation fail-closed kể cả thử lại exact
+//!   thao tác cuối). Đúng một hiệu ứng đóng mỗi lần ghi `Applied`
+//!   (chuyển hạch toán mỗi sổ một), phi-hiệu-ứng không xóa provider/
+//!   hủy upload-lời mời-lease/đổi limit-gói/giải phóng suất space.
+//!   Thử lại exact theo dấu vết mục/marker hoặc fingerprint thao tác
+//!   cuối `AlreadyApplied` không xét lại admission, tầng gọi khử
+//!   trùng lặp vĩnh viễn `(account_id, operation UUID)` +
+//!   `item_id`/`migration_id` toàn cục A-B-A; ghi một giao dịch/CAS
+//!   `generation` gồm aggregate nguồn + sổ (cả hai sổ khi chuyển
+//!   chủ) + audit + outbox. Aggregate/bản ghi/khẳng định/hiệu ứng/
+//!   kết cục/fingerprint không `Clone`/`Copy`/`Default`/`Serialize`,
+//!   không cache, dựng lại đối chiếu hàng rào kỳ vọng độc lập
+//!   (tài khoản/`generation`/chính sách exact) fail-closed với
+//!   phương trình bộ đếm/`generation` exact, `Debug` che, ra ngoài
+//!   chỉ `quota.ledger_not_available` trừ
+//!   `quota.app_quota_exceeded`/`quota.provider_capacity_exceeded`
+//!   hiển thị riêng (cả hai chặn thì mã app), không tuyên bố AC đạt;
+//!   điểm chờ Smith trong doc của [`quota_ledger`].
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -1080,6 +1124,7 @@ pub mod membership;
 pub mod notification_delivery;
 pub mod permission;
 pub mod quota;
+pub mod quota_ledger;
 pub mod sensitive_action;
 pub mod space;
 pub mod space_audit_log;

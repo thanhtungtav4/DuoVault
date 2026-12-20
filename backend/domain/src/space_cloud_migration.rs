@@ -123,6 +123,18 @@
 //! [`crate::quota::QuotaTreatment::Undecided`], nên đóng bảo thủ
 //! tính đủ vào hạn mức, không chốt GB/GiB ở đây.
 //!
+//! Đích tiêu thụ hạch toán quota bản sao di chuyển là sổ quota lưu
+//! trữ [`crate::quota_ledger::AccountQuotaLedger`] của chủ space: bắt
+//! đầu chuyển `Applied` mint
+//! [`crate::quota_ledger::VerifiedQuotaMigrationHoldAssertion`] giữ
+//! đủ `total_bytes` (kể cả 0) vào phía đặt chỗ chỉ xét quota ứng
+//! dụng, terminal sau dọn `Confirmed` cả hai hướng mint khẳng định
+//! giải phóng `MigrationTerminal` đúng một lần; commit chưa terminal
+//! không giải phóng. Ảnh chụp quota tại bắt đầu suy từ tổng của chính
+//! sổ đó trong cùng giao dịch/CAS; mức tính bản sao giữ nguyên
+//! `Undecided` chờ Smith, sổ chọn bảo thủ tính đủ. Hành vi/API
+//! chuyển cloud không đổi ở phần này.
+//!
 //! # Hàng rào epoch/policy/chủ, mất ủy quyền, đóng băng ghi
 //!
 //! Lần chuyển neo hàng rào (chủ, epoch, `policy_version`) tại bắt

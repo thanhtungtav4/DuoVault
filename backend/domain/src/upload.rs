@@ -209,6 +209,21 @@
 //! commit. Upload chưa đóng vẫn chặn bắt đầu chép chuyển chủ như
 //! trên; quota bản sao di chuyển thuộc aggregate chuyển, không sổ
 //! quota upload.
+//!
+//! Đích tiêu thụ hiệu ứng quota của upload là sổ quota lưu trữ
+//! [`crate::quota_ledger::AccountQuotaLedger`] của chủ space: đặt chỗ
+//! `Applied` mint
+//! [`crate::quota_ledger::VerifiedQuotaReserveAssertion`] (đủ trục
+//! [`ExpectedUploadBinding`] lịch sử sổ lưu độc lập để dựng lại
+//! upload, `limit`/`provider_available` ảnh chụp thẩm quyền cùng giao
+//! dịch; tổng đã dùng/đặt chỗ/bản sao giữ và đặt chỗ provider theo
+//! đích suy từ chính sổ đó, không ảnh chụp rời), commit `Applied`
+//! mint [`crate::quota_ledger::VerifiedQuotaConvertAssertion`], đóng
+//! sau dọn `Applied` mint khẳng định giải phóng `UploadClosed`.
+//! Khẳng định chỉ mint từ kết cục `Applied` + hiệu ứng quota đúng
+//! loại trong cùng giao dịch/CAS với upload + sổ; thử lại exact phía
+//! sổ nhận `AlreadyApplied` không xét lại admission. Hành vi/API
+//! upload không đổi ở phần này.
 //! ```compile_fail
 //! use duovault_domain::upload::SpaceItemUpload;
 //! fn needs_clone<T: Clone>() {}

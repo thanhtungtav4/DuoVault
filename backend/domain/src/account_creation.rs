@@ -7,9 +7,12 @@
 //! két trên thiết bị đầu tiên đã hoàn tất), xét điều kiện theo thứ tự
 //! kiểm cố định, rồi dựng một bundle genesis nhất quán gồm sổ thiết bị
 //! (thiết bị đầu tiên là máy chính), vòng đời đổi email (`Idle`), đóng
-//! tài khoản (`Active`), sao lưu két (`NotConfigured`) và sổ nhật ký
+//! tài khoản (`Active`), sao lưu két (`NotConfigured`), sổ nhật ký
 //! bảo mật cấp tài khoản ([`crate::account_audit_log::AccountAuditLog`]
-//! với entry `AccountCreated` sequence 1 đã append tại chỗ), kèm
+//! với entry `AccountCreated` sequence 1 đã append tại chỗ) và sổ
+//! quota lưu trữ rỗng ([`crate::quota_ledger::AccountQuotaLedger`]
+//! `generation = 1`; sổ rỗng không phải cấp hạn mức/gói, `limit` do
+//! tầng gọi truyền mỗi lần xét sau genesis), kèm
 //! fingerprint thao tác tạo cho khử trùng lặp phía tầng gọi.
 //!
 //! Phạm vi thu hẹp có chủ đích: chỉ kế hoạch domain thuần của một lần
@@ -19,7 +22,7 @@
 //! genesis), sinh trắc học, mật khẩu két/chính sách độ mạnh mật khẩu,
 //! sinh khóa/vật liệu khôi phục/định dạng két (G2), giới thiệu/bật sao
 //! lưu (genesis luôn `NotConfigured`; cấu hình đi đường FR-13 thường),
-//! phiên đăng nhập/token, gói thuê bao/giá (O12), quota, space đầu
+//! phiên đăng nhập/token, gói thuê bao/giá (O12), hạn mức quota/gói, space đầu
 //! tiên, kết nối cloud, thông báo chào mừng, DB/schema/migration,
 //! HTTP/OpenAPI, hàng đợi/job, giao dịch thật và mật mã sản phẩm
 //! trước G2 đều ngoài phạm vi. Tạo tài khoản không nằm trong danh
@@ -64,8 +67,10 @@
 //!
 //! 1. **Cấu trúc:** trần cửa sổ khẳng định
 //!    ([`AccountCreationPolicy`]) dương; chính sách sổ nhật ký
-//!    ([`crate::account_audit_log::AccountAuditLogPolicy`]) dương cả
-//!    trần entry lẫn retention; năm UUID (`operation_id`,
+//!    ([`crate::account_audit_log::AccountAuditLogPolicy`]) và chính
+//!    sách sổ quota
+//!    ([`crate::quota_ledger::AccountQuotaLedgerPolicy`]) dương cả
+//!    trần lẫn retention; năm UUID (`operation_id`,
 //!    `account_id`, `email_identity`, `device_id`,
 //!    `backup_operation_id`) đôi một khác nhau để không va khóa khử
 //!    trùng lặp/transplant giữa không gian định danh. Chính sách sao
@@ -86,14 +91,16 @@
 //!    sao lưu với ảnh chụp suy tại chỗ từ bundle vừa dựng (trạng thái
 //!    tài khoản từ đóng tài khoản, độ tin cậy qua sổ thiết bị genesis
 //!    phải là máy chính tin cậy, hạn chế từ đổi email phải là không
-//!    hạn chế), rồi sổ nhật ký genesis rỗng append `AccountCreated`
+//!    hạn chế), rồi sổ quota genesis rỗng, rồi sổ nhật ký genesis
+//!    rỗng append `AccountCreated`
 //!    sequence 1 tại chỗ (khẳng định mint nội bộ sau khi mọi điều
 //!    kiện genesis đã qua, actor/chủ thể thiết bị đầu tiên,
 //!    `occurred_at = now`). Lỗi sao lưu (chính sách hỏng) hay append
 //!    genesis làm cả kế hoạch thất bại, không trả bundle một phần.
 //!
-//! Bất biến bundle trả ra: năm aggregate cùng `account_id`,
-//! `created_at = now`, bốn aggregate đầu `generation = 1` và sổ nhật
+//! Bất biến bundle trả ra: sáu aggregate cùng `account_id`,
+//! `created_at = now`, năm aggregate đầu `generation = 1` (gồm sổ
+//! quota rỗng pha `Open`, chưa mục/marker/thao tác cuối) và sổ nhật
 //! ký `generation = 2` (genesis rỗng + append sequence 1); sổ thiết
 //! bị đúng một thiết bị
 //! `Active` là máy chính `enrolled_at = now`, chưa thao tác cuối; đổi
@@ -120,7 +127,8 @@
 //! `operation_id`, `account_id`, `email_identity`, `device_id`,
 //! `backup_operation_id`, `recovery_setup`. Cố ý không chứa khả dụng
 //! email, `now`, mốc/cửa sổ khẳng định, trần chính sách, chính sách
-//! sao lưu hay chính sách sổ nhật ký: đó là ảnh chụp tại lần xét
+//! sao lưu, chính sách sổ nhật ký hay chính sách sổ quota: đó là ảnh
+//! chụp tại lần xét
 //! đầu, không phải ý định
 //! (không aggregate nào lưu chúng ở genesis; thao tác cuối sao lưu đã
 //! mang `backup_operation_id` + `device_id`), thử lại exact sau
@@ -155,13 +163,14 @@
 //! entry `AccountCreated` đã append vào sổ nhật ký của bundle tại
 //! chỗ (qua kết cục của chính sổ đó), nghĩa vụ audit genesis tiêu
 //! thụ tại chỗ và không phát lại cho tầng gọi thực thi lần hai;
-//! nghĩa vụ ghi năm bản ghi + fingerprint là hợp đồng giao dịch của
+//! nghĩa vụ ghi sáu bản ghi + fingerprint là hợp đồng giao dịch của
 //! tầng gọi, không ngụy trang thành hiệu ứng rời rạc có thể thực thi
 //! một phần. Đích lưu/retention/người xem của nhật ký cấp tài khoản
 //! là [`crate::account_audit_log`] (trần/retention tham số hóa,
 //! giá trị chờ Smith).
 //! Phi-hiệu-ứng tường minh: không phiên/token, không passkey/sinh
-//! trắc học, không cấu hình/bật sao lưu, không gói thuê bao/quota,
+//! trắc học, không cấu hình/bật sao lưu, không gói thuê bao/cấp hạn
+//! mức quota (sổ quota genesis rỗng không phải cấp hạn mức),
 //! không space/cloud, không thông báo chào mừng, không cấp khóa cho
 //! thiết bị nào khác.
 //!
@@ -178,8 +187,9 @@
 //!
 //! Một giao dịch duy nhất: kiểm khả dụng danh tính email trong chỉ
 //! mục duy nhất (chuẩn hóa email một hàm canonical duy nhất dùng
-//! chung đăng ký/đổi/đăng nhập/lời mời) + ghi năm bản ghi genesis
-//! (gồm sổ nhật ký `generation = 2` entry sequence 1) + đặt chỗ danh
+//! chung đăng ký/đổi/đăng nhập/lời mời) + ghi sáu bản ghi genesis
+//! (gồm sổ quota rỗng `generation = 1` và sổ nhật ký `generation = 2`
+//! entry sequence 1) + đặt chỗ danh
 //! tính email cho đúng tài khoản + fingerprint vào sổ
 //! khử trùng lặp vĩnh viễn khóa `operation_id` (A-B-A; tài khoản chưa
 //! tồn tại nên khóa không kèm `account_id`, nhưng UUID thao tác không
@@ -187,7 +197,7 @@
 //! genesis — xem [`crate::ids::AccountCreationOperationId`]); lỗi
 //! bất kỳ bước nào rollback toàn bộ, không để tài khoản nửa vời (có
 //! sổ thiết bị mà không có đổi email/đóng tài khoản/sao lưu/sổ nhật
-//! ký, hoặc danh tính email bị giữ bởi tài khoản không tồn tại). Ràng buộc duy nhất vĩnh viễn: `account_id`,
+//! ký/sổ quota, hoặc danh tính email bị giữ bởi tài khoản không tồn tại). Ràng buộc duy nhất vĩnh viễn: `account_id`,
 //! `email_identity` (mỗi địa chỉ chuẩn hóa đúng một danh tính toàn
 //! cục), `device_id` toàn cục gắn danh tính khóa thiết bị trong CSDL,
 //! một hàng cho mỗi aggregate theo tài khoản. Mọi giá trị thẩm quyền
@@ -213,7 +223,8 @@
 //! trắc học bước 4 là cài đặt cục bộ không điều kiện genesis (giả
 //! định hiện tại, chờ xác nhận khi nối endpoint); giá trị + chặn
 //! trên trần/retention sổ nhật ký cấp tài khoản (tham số hóa ở
-//! [`crate::account_audit_log`]), nội dung thông báo chào mừng nếu
+//! [`crate::account_audit_log`]) và sổ quota (tham số hóa ở
+//! [`crate::quota_ledger`]), nội dung thông báo chào mừng nếu
 //! có; gói thuê bao mặc định khi tạo tài
 //! khoản (O12 — bundle cố ý không chứa gói, tầng gọi gán theo quyết
 //! định sau); kết cục thử lại exact được trả trong ngữ cảnh phiên
@@ -367,6 +378,9 @@ use crate::ids::{
 };
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
+use crate::quota_ledger::{
+    AccountQuotaLedger, AccountQuotaLedgerPolicy, QuotaLedgerError, QuotaLedgerPhase,
+};
 use crate::sensitive_action::{AccountRestriction, DeviceTrustState};
 use crate::vault_backup::{
     AccountVaultBackup, VaultBackupError, VaultBackupFingerprintKind,
@@ -450,9 +464,9 @@ pub enum RecoverySetup {
 /// gọi suy từ CSDL/server trong cùng giao dịch tạo, không bao giờ từ
 /// request hay đồng hồ máy khách; ngữ nghĩa genesis của khả dụng:
 /// chỉ `Available` (danh tính trống) qua được. `policy`/
-/// `backup_policy`/`audit_policy` truyền tường minh, không mặc định
-/// (chính sách sổ nhật ký là ảnh chụp tại lần xét đầu, không trục
-/// fingerprint ý định). Domain không chứa địa chỉ email: chỉ
+/// `backup_policy`/`audit_policy`/`quota_policy` truyền tường minh,
+/// không mặc định (chính sách sổ nhật ký/sổ quota là ảnh chụp tại lần
+/// xét đầu, không trục fingerprint ý định). Domain không chứa địa chỉ email: chỉ
 /// `email_identity`.
 pub struct AccountCreationRequest {
     pub operation_id: AccountCreationOperationId,
@@ -464,6 +478,7 @@ pub struct AccountCreationRequest {
     pub policy: AccountCreationPolicy,
     pub backup_policy: VaultBackupPolicy,
     pub audit_policy: AccountAuditLogPolicy,
+    pub quota_policy: AccountQuotaLedgerPolicy,
     pub now: UnixSeconds,
 }
 
@@ -586,7 +601,7 @@ field_getters!(
 /// trùng lặp vĩnh viễn khóa `operation_id` của tầng gọi. Cố ý không
 /// chứa ảnh chụp nhất thời (khả dụng email, `now`, mốc/cửa sổ khẳng
 /// định, trần chính sách, chính sách sao lưu, chính sách sổ nhật
-/// ký): thử lại exact sau
+/// ký, chính sách sổ quota): thử lại exact sau
 /// commit khớp dù các giá trị đó đã đổi. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che; tầng gọi
 /// ánh xạ từng trục qua getter khi ghi sổ và dựng lại bằng
@@ -727,7 +742,7 @@ pub enum AccountCreationEffect {
     AuditEntryRecorded { sequence: u64 },
 }
 
-/// Bundle genesis của một tài khoản mới tạo: năm aggregate nhất quán
+/// Bundle genesis của một tài khoản mới tạo: sáu aggregate nhất quán
 /// kèm fingerprint ý định và hiệu ứng đóng, sở hữu theo giá trị. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, không cache qua request:
 /// tầng gọi ghi bản ghi từng aggregate + fingerprint + hiệu ứng trong
@@ -739,6 +754,7 @@ pub struct AccountCreationBundle {
     account_closure: AccountClosure,
     vault_backup: AccountVaultBackup,
     audit_log: AccountAuditLog,
+    quota_ledger: AccountQuotaLedger,
     fingerprint: AccountCreationFingerprint,
     effects: Vec<AccountCreationEffect>,
 }
@@ -750,6 +766,7 @@ field_getters!(
     account_closure: AccountClosure,
     vault_backup: AccountVaultBackup,
     audit_log: AccountAuditLog,
+    quota_ledger: AccountQuotaLedger,
     fingerprint: AccountCreationFingerprint
 );
 
@@ -773,6 +790,7 @@ impl AccountCreationBundle {
             account_closure: self.account_closure,
             vault_backup: self.vault_backup,
             audit_log: self.audit_log,
+            quota_ledger: self.quota_ledger,
             fingerprint: self.fingerprint,
             effects: self.effects,
         }
@@ -788,6 +806,7 @@ pub struct AccountCreationParts {
     pub account_closure: AccountClosure,
     pub vault_backup: AccountVaultBackup,
     pub audit_log: AccountAuditLog,
+    pub quota_ledger: AccountQuotaLedger,
     pub fingerprint: AccountCreationFingerprint,
     pub effects: Vec<AccountCreationEffect>,
 }
@@ -822,6 +841,8 @@ pub enum AccountCreationError {
     InvalidBackupPolicy,
     #[error("account creation not available")]
     InvalidAuditPolicy,
+    #[error("account creation not available")]
+    InvalidQuotaPolicy,
     /// Append `AccountCreated` genesis vào sổ nhật ký không cho đúng
     /// hình dạng đã đóng: fail-closed, không trả bundle một phần.
     #[error("account creation not available")]
@@ -982,9 +1003,10 @@ pub fn plan_account_creation(
     email_otp_assertion: VerifiedAccountEmailOtpAssertion,
     vault_assertion: VerifiedVaultGenesisAssertion,
 ) -> Result<AccountCreationBundle, AccountCreationError> {
-    // 1. Cấu trúc: trần cửa sổ dương, chính sách sổ nhật ký dương cả
-    // hai trục, năm UUID đôi một khác nhau. Chính sách sao lưu kiểm
-    // ở bước 5 qua chính constructor genesis sao lưu.
+    // 1. Cấu trúc: trần cửa sổ dương, chính sách sổ nhật ký và sổ
+    // quota dương cả hai trục, năm UUID đôi một khác nhau. Chính
+    // sách hỏng thắng gắn kết khẳng định. Chính sách sao lưu kiểm ở
+    // bước 5 qua chính constructor genesis sao lưu.
     if request.policy.max_assertion_window_seconds <= 0 {
         return Err(AccountCreationError::InvalidPolicy);
     }
@@ -992,6 +1014,10 @@ pub fn plan_account_creation(
         .audit_policy
         .validate()
         .map_err(|_| AccountCreationError::InvalidAuditPolicy)?;
+    request
+        .quota_policy
+        .validate()
+        .map_err(|_| AccountCreationError::InvalidQuotaPolicy)?;
     if !identity_uuids_distinct(
         request.operation_id,
         request.account_id,
@@ -1045,6 +1071,9 @@ pub fn plan_account_creation(
     )
     .map_err(map_vault_backup_create_error)?;
 
+    let quota_ledger =
+        AccountQuotaLedger::create(request.account_id, request.quota_policy, request.now)
+            .map_err(map_quota_ledger_create_error)?;
     let mut audit_log =
         AccountAuditLog::create(request.account_id, request.audit_policy, request.now)
             .map_err(map_audit_log_create_error)?;
@@ -1072,8 +1101,9 @@ pub fn plan_account_creation(
 
     // Bất biến bundle genesis exact, kiểm lại trên chính aggregate đã
     // dựng trước khi trả, phủ mọi trục genesis công khai qua getter/
-    // bản ghi: năm aggregate cùng tài khoản/mốc tạo, bốn aggregate
-    // đầu `generation` 1 và sổ nhật ký `generation` 2,
+    // bản ghi: sáu aggregate cùng tài khoản/mốc tạo, năm aggregate
+    // đầu `generation` 1 (gồm sổ quota rỗng) và sổ nhật ký
+    // `generation` 2,
     // thiết bị đầu tiên là máy chính `Active` duy nhất, đổi email
     // `Idle` đúng danh tính không hạn chế, đóng tài khoản `Active`
     // không nghĩa vụ/kết nối, sao lưu `NotConfigured` chưa cấu
@@ -1087,6 +1117,7 @@ pub fn plan_account_creation(
         && account_closure_genesis_exact(&account_closure, &request)
         && vault_backup_genesis_exact(&vault_backup, &request)
         && audit_log_genesis_exact(&audit_log, &request)
+        && quota_ledger_genesis_exact(&quota_ledger, &request)
         && fingerprint_matches_intent(&fingerprint, &request, vault_assertion.recovery_setup)
         && effects == [AccountCreationEffect::AuditEntryRecorded { sequence: 1 }];
     if !genesis_exact {
@@ -1099,6 +1130,7 @@ pub fn plan_account_creation(
         account_closure,
         vault_backup,
         audit_log,
+        quota_ledger,
         fingerprint,
         effects,
     })
@@ -1110,6 +1142,15 @@ fn map_audit_log_create_error(error: AccountAuditLogError) -> AccountCreationErr
     match error {
         AccountAuditLogError::InvalidPolicy => AccountCreationError::InvalidAuditPolicy,
         _ => AccountCreationError::AuditAppendRejected,
+    }
+}
+
+/// Ánh xạ lỗi constructor genesis sổ quota: chính sách hỏng phân
+/// biệt nội bộ, còn lại fail-closed generic genesis.
+fn map_quota_ledger_create_error(error: QuotaLedgerError) -> AccountCreationError {
+    match error {
+        QuotaLedgerError::InvalidPolicy => AccountCreationError::InvalidQuotaPolicy,
+        _ => AccountCreationError::GenesisRejected,
     }
 }
 
@@ -1249,6 +1290,29 @@ fn audit_log_genesis_exact(audit_log: &AccountAuditLog, request: &AccountCreatio
         && genesis_entry_exact
 }
 
+fn quota_ledger_genesis_exact(
+    quota_ledger: &AccountQuotaLedger,
+    request: &AccountCreationRequest,
+) -> bool {
+    let record = quota_ledger.to_record();
+    let totals = quota_ledger.totals();
+    quota_ledger.account_id() == request.account_id
+        && quota_ledger.policy() == request.quota_policy
+        && quota_ledger.phase() == QuotaLedgerPhase::Open
+        && quota_ledger.generation() == 1
+        && quota_ledger.created_at() == request.now
+        && quota_ledger.closed_at().is_none()
+        && quota_ledger.last_occurred_at().is_none()
+        && quota_ledger.tracked_count() == 0
+        && totals.used_bytes == 0
+        && totals.reserved_bytes == 0
+        && totals.migration_held_bytes == 0
+        && record.entries().is_empty()
+        && record.markers().is_empty()
+        && record.last_operation().is_none()
+        && record.last_operation_at() == request.now
+}
+
 /// Fingerprint khớp mọi trục ý định của yêu cầu + lựa chọn khôi phục
 /// và cấu trúc khả thi: kiểm tường minh từng trục thay vì so với
 /// fingerprint dựng lại bằng cùng constructor, để trục bị gán nhầm
@@ -1362,6 +1426,13 @@ mod tests {
         }
     }
 
+    fn quota_policy() -> AccountQuotaLedgerPolicy {
+        AccountQuotaLedgerPolicy {
+            max_tracked_entries: 1000,
+            terminal_retention_seconds: 90 * 24 * 60 * 60,
+        }
+    }
+
     fn request() -> AccountCreationRequest {
         AccountCreationRequest {
             operation_id: operation(),
@@ -1375,6 +1446,7 @@ mod tests {
             },
             backup_policy: backup_policy(),
             audit_policy: audit_policy(),
+            quota_policy: quota_policy(),
             now: at(0),
         }
     }
@@ -1506,6 +1578,24 @@ mod tests {
         assert_eq!(genesis_entry.subject, AccountAuditSubject::Device(device()));
         assert_eq!(genesis_entry.occurred_at, at(0));
 
+        let quota_ledger = bundle.quota_ledger();
+        assert_eq!(quota_ledger.account_id(), account());
+        assert_eq!(quota_ledger.policy(), quota_policy());
+        assert_eq!(quota_ledger.phase(), QuotaLedgerPhase::Open);
+        assert_eq!(quota_ledger.generation(), 1);
+        assert_eq!(quota_ledger.created_at(), at(0));
+        assert_eq!(quota_ledger.closed_at(), None);
+        assert_eq!(quota_ledger.last_occurred_at(), None);
+        assert_eq!(quota_ledger.tracked_count(), 0);
+        assert_eq!(quota_ledger.totals().used_bytes, 0);
+        assert_eq!(quota_ledger.totals().reserved_bytes, 0);
+        assert_eq!(quota_ledger.totals().migration_held_bytes, 0);
+        let quota_record = quota_ledger.to_record();
+        assert!(quota_record.entries().is_empty());
+        assert!(quota_record.markers().is_empty());
+        assert_eq!(quota_record.last_operation(), None);
+        assert_eq!(quota_record.last_operation_at(), at(0));
+
         let fingerprint = bundle.fingerprint();
         assert_eq!(fingerprint.operation_id(), operation());
         assert_eq!(fingerprint.account_id(), account());
@@ -1541,6 +1631,10 @@ mod tests {
         assert_eq!(parts.vault_backup.state(), VaultBackupState::NotConfigured);
         assert_eq!(parts.audit_log.generation(), 2);
         assert_eq!(parts.audit_log.last_sequence(), 1);
+        assert_eq!(parts.quota_ledger.account_id(), account());
+        assert_eq!(parts.quota_ledger.generation(), 1);
+        assert_eq!(parts.quota_ledger.phase(), QuotaLedgerPhase::Open);
+        assert_eq!(parts.quota_ledger.tracked_count(), 0);
         assert_eq!(parts.fingerprint.account_id(), account());
         assert_eq!(
             parts.effects,
@@ -1659,6 +1753,7 @@ mod tests {
                     },
                     backup_policy: backup_policy(),
                     audit_policy: audit_policy(),
+                    quota_policy: quota_policy(),
                     now: at(0),
                 };
                 let result = plan_account_creation(
@@ -2211,6 +2306,67 @@ mod tests {
         );
         assert_eq!(bundle.audit_log().policy().max_tracked_entries, 1);
         assert_eq!(bundle.audit_log().generation(), 2);
+    }
+
+    #[test]
+    fn structure_invalid_quota_policy_wins_over_binding_mismatch() {
+        for policy in [
+            AccountQuotaLedgerPolicy {
+                max_tracked_entries: 0,
+                terminal_retention_seconds: 60,
+            },
+            AccountQuotaLedgerPolicy {
+                max_tracked_entries: 1,
+                terminal_retention_seconds: 0,
+            },
+            AccountQuotaLedgerPolicy {
+                max_tracked_entries: 1,
+                terminal_retention_seconds: -1,
+            },
+        ] {
+            let mut req = request();
+            req.quota_policy = policy;
+            let result = plan_account_creation(
+                req,
+                VerifiedAccountEmailOtpAssertion::from_server_verification(
+                    other_account(),
+                    operation(),
+                    email(),
+                    at(-60),
+                    at(240),
+                ),
+                vault_assertion(RecoverySetup::File),
+            );
+            assert_eq!(result.err(), Some(AccountCreationError::InvalidQuotaPolicy));
+        }
+    }
+
+    #[test]
+    fn fingerprint_ignores_quota_policy() {
+        // Chính sách sổ quota là ảnh chụp tại lần xét đầu: chỉ đổi nó
+        // thì fingerprint ý định không đổi và thử lại exact vẫn khớp,
+        // sổ rỗng trong bundle mang chính sách đã trình và không phải
+        // cấp hạn mức.
+        let baseline = plan_default(RecoverySetup::File);
+        let mut shifted = request();
+        shifted.quota_policy = AccountQuotaLedgerPolicy {
+            max_tracked_entries: 1,
+            terminal_retention_seconds: 60,
+        };
+        let bundle = plan_account_creation(
+            shifted,
+            otp_assertion(),
+            vault_assertion(RecoverySetup::File),
+        )
+        .unwrap();
+        assert_eq!(bundle.fingerprint(), baseline.fingerprint());
+        assert_eq!(
+            bundle.fingerprint().classify_retry(baseline.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+        assert_eq!(bundle.quota_ledger().policy().max_tracked_entries, 1);
+        assert_eq!(bundle.quota_ledger().generation(), 1);
+        assert_eq!(bundle.quota_ledger().tracked_count(), 0);
     }
 
     // --- QA biên độc lập genesis FR-01 (dữ liệu giả). ---
@@ -3246,6 +3402,18 @@ mod tests {
             a.vault_backup().last_operation().fingerprint,
             b.vault_backup().last_operation().fingerprint
         );
+        assert_eq!(a.audit_log().policy(), b.audit_log().policy());
+        assert_eq!(a.audit_log().phase(), b.audit_log().phase());
+        assert_eq!(a.audit_log().generation(), b.audit_log().generation());
+        assert_eq!(a.audit_log().tracked_count(), b.audit_log().tracked_count());
+        assert_eq!(a.quota_ledger().policy(), b.quota_ledger().policy());
+        assert_eq!(a.quota_ledger().phase(), b.quota_ledger().phase());
+        assert_eq!(a.quota_ledger().generation(), b.quota_ledger().generation());
+        assert_eq!(
+            a.quota_ledger().tracked_count(),
+            b.quota_ledger().tracked_count()
+        );
+        assert_eq!(a.quota_ledger().totals(), b.quota_ledger().totals());
         assert_eq!(a.effects(), b.effects());
     }
 
@@ -3802,7 +3970,7 @@ mod tests {
 
     #[test]
     fn qa_recovery_setup_and_determinism_only_fingerprint_differs() {
-        // Hai RecoverySetup: bốn aggregate + hiệu ứng giống hệt,
+        // Hai RecoverySetup: sáu aggregate + hiệu ứng giống hệt,
         // fingerprint chỉ khác trục recovery_setup.
         let file = plan_default(RecoverySetup::File);
         let phrase = plan_default(RecoverySetup::Phrase);

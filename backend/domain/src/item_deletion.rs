@@ -173,6 +173,17 @@
 //! khi bắt đầu chuyển (đóng fail-closed chờ Smith ở doc aggregate
 //! chuyển). Dọn bản đích dở/bản nguồn của lần chuyển không đi qua
 //! aggregate xóa tệp và không giải phóng quota theo `item_id`.
+//!
+//! Đích tiêu thụ [`ItemDeletionEffect::ReleaseItemQuota`] là sổ quota
+//! lưu trữ [`crate::quota_ledger::AccountQuotaLedger`] của chủ space
+//! hiện tại: chỉ kết cục `Applied` vào `Deleted` phát hiệu ứng đó mới
+//! mint khẳng định giải phóng `ItemDeleted` (exact
+//! `item_id`/`space_id`/`added_by`/`bytes`, chủ hiện tại) trong cùng
+//! giao dịch/CAS với aggregate xóa tệp + sổ; mục quota `Used` tính đủ
+//! tới lúc đó kể cả recovery hold, không thao tác sổ lúc hold. Hàng
+//! rào item tối thiểu phía sổ là
+//! [`crate::quota_ledger::AccountQuotaLedger::expected_item_binding`].
+//! Hành vi/API xóa tệp không đổi ở phần này.
 //! ```compile_fail
 //! use duovault_domain::item_deletion::ItemDeletion;
 //! fn needs_clone<T: Clone>() {}

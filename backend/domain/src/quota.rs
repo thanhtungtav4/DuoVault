@@ -51,6 +51,16 @@
 //! không chốt GB/GiB) và không hiệu ứng nào của lần chuyển giải
 //! phóng quota. Chốt mức tính bản sao thuộc Smith; tới lúc đó tầng
 //! gọi không tự suy tính/không tính từ module này.
+//!
+//! Đích tiêu thụ hạch toán byte là sổ quota lưu trữ
+//! [`crate::quota_ledger::AccountQuotaLedger`]: tổng đã dùng/đặt chỗ/
+//! bản sao giữ suy trực tiếp từ mục của sổ, admission đặt chỗ tái
+//! dùng nguyên văn [`upload_admission`] trên tổng kẹp [`ByteCount`]
+//! (shortfall exact khi tổng vượt `u64::MAX`), giữ bản sao di chuyển
+//! xét `used + reserved + migration_held + total_bytes <= limit`.
+//! `Undecided` của recovery hold/bản sao di chuyển giữ nguyên ở
+//! module này; sổ chọn bảo thủ tính đủ chờ Smith. Hành vi/API quota
+//! không đổi ở phần này.
 
 use crate::invite::JoinEligibility;
 

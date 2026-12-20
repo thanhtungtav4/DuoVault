@@ -158,6 +158,19 @@
 //!   `Audit(SourceDeletionFailed)` sau `Deleted` không tiêu thụ vào sổ
 //!   space (không mint/không append, `Notify`/hủy token vẫn thực thi;
 //!   xem doc [`crate::space_audit_log`]).
+//! - Đích tiêu thụ hiệu ứng quota vòng đời là sổ quota lưu trữ
+//!   [`crate::quota_ledger::AccountQuotaLedger`]: `ReleaseQuota` ở
+//!   `Deleted` mint khẳng định giải phóng `SpaceDeleted` cho sổ chủ
+//!   hiện tại (mọi mục `Used` của space giải phóng một lần kèm
+//!   marker, `Reserved`/`MigrationHeld` không đụng), và
+//!   `TransferQuotaAccounting` ở commit chuyển chủ mint
+//!   [`crate::quota_ledger::VerifiedQuotaTransferAssertion`] chuyển
+//!   hạch toán giữa sổ chủ cũ/chủ mới trong cùng giao dịch (mục
+//!   `Released` ở lại sổ cũ tombstone, không xét `limit`/trần phía
+//!   nhận, còn `Reserved`/`MigrationHeld` của space thì từ chối).
+//!   Khẳng định chỉ mint từ kết cục `Applied` + hiệu ứng quota đúng
+//!   loại của chính giao dịch đó; hành vi/API vòng đời không đổi ở
+//!   phần này.
 //! - Vượt hạn mức sau chuyển chủ gồm cả số space sở hữu lẫn dung lượng;
 //!   cả hai đều vẫn commit rồi khóa `CloudQuotaOrPolicy` với hạn xử lý
 //!   7 ngày, quá hạn vẫn khóa, không tự xóa.
