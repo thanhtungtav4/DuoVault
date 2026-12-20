@@ -918,20 +918,24 @@
 //!   thức tạo két trên thiết bị đầu tiên hoàn tất kèm lựa chọn khôi
 //!   phục đóng tệp/cụm từ — không boolean/ảnh chụp tự khai, không
 //!   vật liệu mật mã trước G2), thứ tự kiểm cố định cấu trúc (trần
-//!   cửa sổ + chính sách sổ nhật ký dương, năm UUID đôi một khác
-//!   nhau) → gắn kết exact trước cửa sổ → cửa sổ chứa `now`/không
+//!   cửa sổ + chính sách sổ nhật ký/quota/khử trùng lặp dương,
+//!   fingerprint ý định khác 0, năm UUID đôi một khác nhau) → gắn
+//!   kết exact trước cửa sổ → cửa sổ chứa `now`/không
 //!   vượt trần → khả dụng danh tính email chỉ `Available` → dựng
-//!   bundle năm aggregate genesis exact (sổ thiết bị máy chính duy
+//!   bundle bảy aggregate genesis exact (sổ thiết bị máy chính duy
 //!   nhất, đổi email `Idle`, đóng tài khoản `Active`, sao lưu
 //!   `NotConfigured` với ảnh chụp suy tại chỗ từ bundle, sổ nhật ký
-//!   bảo mật `AccountCreated` sequence 1 đã append tại chỗ) +
-//!   fingerprint chỉ trục ý định (không khả dụng/`now`/cửa sổ/chính
-//!   sách sao lưu/chính sách sổ nhật ký) + hiệu ứng đóng duy nhất
-//!   `AuditEntryRecorded { sequence: 1 }` đã tiêu thụ, không
-//!   phiên/passkey/gói/quota/space/cloud/thông báo. Một giao dịch duy
+//!   bảo mật `AccountCreated` sequence 1 đã append tại chỗ, sổ
+//!   quota rỗng, sổ khử trùng lặp thao tác mục genesis sequence 1
+//!   chính thao tác tạo) + fingerprint chỉ trục ý định (không khả
+//!   dụng/`now`/cửa sổ/chính sách sao lưu/chính sách sổ nhật ký) +
+//!   đúng hai hiệu ứng đóng đã tiêu thụ
+//!   `AuditEntryRecorded { sequence: 1 }` +
+//!   `OperationRecorded { sequence: 1 }`, không
+//!   phiên/passkey/gói/space/cloud/thông báo. Một giao dịch duy
 //!   nhất ở tầng gọi: kiểm khả dụng trong chỉ mục duy nhất email
-//!   chuẩn hóa + ghi năm bản ghi + đặt chỗ danh tính + fingerprint
-//!   vào sổ khử trùng lặp vĩnh viễn khóa `operation_id` (A-B-A, UUID
+//!   chuẩn hóa + ghi bảy bản ghi + đặt chỗ danh tính (A-B-A khóa
+//!   `(account_id, operation UUID)` của sổ khử trùng lặp, UUID
 //!   không tái dùng trong mọi không gian định danh thao tác của tài
 //!   khoản sau genesis), lỗi rollback toàn bộ; thử
 //!   lại sau commit tra sổ + phân loại fingerprint exact/xung đột
@@ -1099,6 +1103,40 @@
 //!   `quota.app_quota_exceeded`/`quota.provider_capacity_exceeded`
 //!   hiển thị riêng (cả hai chặn thì mã app), không tuyên bố AC đạt;
 //!   điểm chờ Smith trong doc của [`quota_ledger`].
+//! - **Sổ khử trùng lặp thao tác cấp tài khoản**
+//!   ([`operation_ledger::AccountOperationLedger`]): một sổ/tài
+//!   khoản sở hữu nghĩa vụ khử trùng lặp vĩnh viễn
+//!   `(account_id, operation UUID)` A-B-A cho mười hai họ đóng (tạo
+//!   tài khoản genesis sequence 1 trong bundle aggregate thứ bảy,
+//!   tạo space phía chủ, thiết bị, đổi email, tư cách thành viên
+//!   phía chủ thể, kết nối cloud, đóng tài khoản, sao lưu/chuyển
+//!   két, purge nhật ký, quota phía chủ sổ, nhạy cảm đứng một mình
+//!   đúng bốn thao tác); cặp UUID trùng có chủ đích là một mục, sáu
+//!   ngoại lệ exact trình grant tươi nhận `ExactRetry` không ghi
+//!   lại/không xung đột, tổ hợp cặp khác từ chối. Không outbox/job:
+//!   không claim/lease/worker/dispatch/backoff/dead-letter/purge/
+//!   TTL/eviction/blob/PII/token, ghi sau kết cục nguồn trong cùng
+//!   giao dịch/CAS, đầy trần `LedgerFull` fail-closed hủy giao dịch
+//!   nguồn còn lookup/exact vẫn được, mục bất biến kể cả sau đóng
+//!   tài khoản. `sequence` từ 1 liên tục, `generation` =
+//!   `last_sequence + 1` exact, `recorded_at` đơn điệu, chính sách
+//!   trần dương tầng gọi truyền tường minh lưu cùng bản ghi không
+//!   `Default`/hằng số, fingerprint ý định mờ 32 byte so-bằng domain
+//!   không băm (toàn 0 từ chối, tầng gọi ràng buộc mọi trục ý định).
+//!   Chỉ ghi kind nguồn tiêu hao UUID (`NoChange` không ghi không
+//!   ghi sổ, trừ hai `NoChange` có ghi bản ghi phía nguồn: sức khỏe
+//!   cloud, cấu hình sao lưu giống hệt); đúng một hiệu ứng
+//!   `OperationRecorded` mỗi `Applied`, phi-hiệu-ứng không phát lại
+//!   hiệu ứng nguồn/audit/thông báo/quota/thu hồi/epoch/blob.
+//!   Aggregate/bản ghi/khẳng định/hiệu ứng/kết cục/tóm tắt không
+//!   `Clone`/`Copy`/`Default`/`Serialize`, trục giá trị không
+//!   `Default`/`Serialize`, không cache, dựng lại đối chiếu binding
+//!   tài khoản/chính sách/`generation` exact độc lập fail-closed
+//!   (di trú trần mới phải lớn hơn hoặc bằng số mục hiện có, không
+//!   evict; thu hẹp dưới số mục của sổ thì không dựng lại được,
+//!   đầy trần ghi mới bị chặn), `Debug` che, ra
+//!   ngoài chỉ `operation.ledger_not_available`, không tuyên bố AC
+//!   đạt; điểm chờ Smith trong doc của [`operation_ledger`].
 //! - **Điểm spec chưa chốt không tự đoán**: đơn vị GB/GiB, hạn mức gói trả
 //!   phí (O12), giá trị TTL/trần của vòng đời đặt chỗ upload đã thu hẹp
 //!   trong [`upload`] (cơ chế đã định, số sản phẩm chờ Smith), mức tính
@@ -1122,6 +1160,7 @@ pub mod lease;
 pub mod lifecycle;
 pub mod membership;
 pub mod notification_delivery;
+pub mod operation_ledger;
 pub mod permission;
 pub mod quota;
 pub mod quota_ledger;

@@ -191,6 +191,13 @@
 //! lần tạo đồng thời tranh hạn mức sở hữu: một thắng, một bị từ chối
 //! rõ ràng theo CAS/ràng buộc của tầng gọi (đầu vào G4).
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] của chủ,
+//! họ `SpaceCreation` khóa `(owner, operation_id)` — tra trước kế
+//! hoạch, ghi sau commit trong cùng giao dịch; `storage_operation_id`/
+//! `config_operation_id` thuộc sổ space, ràng buộc trong fingerprint
+//! ý định. Module này không đổi hành vi/API vì đích đó.
+//!
 //! # Điểm chờ Smith, đóng fail-closed / tham số hóa
 //!
 //! Chỉ máy chính tạo space (hiện đóng fail-closed); định nghĩa đếm

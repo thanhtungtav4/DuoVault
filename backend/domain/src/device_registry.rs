@@ -222,6 +222,14 @@
 //! khóa thiết bị cho máy phụ: **không** cấp khóa két/VMK, máy phụ
 //! không nhận nội dung két.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] của tài
+//! khoản, họ `Device` (`Enroll`/`Revoke` cặp `RevokeDevice`/
+//! `Promote`) — tra trước thao tác, ghi sau kết cục đã ghi trong
+//! cùng giao dịch; ngoại lệ thu hồi exact trình grant tươi nhận
+//! `ExactRetry` từ sổ, không ghi lại. Module này không đổi hành
+//! vi/API vì đích đó.
+//!
 //! # Bất biến phía tầng gọi
 //!
 //! - [`DeviceId`] sinh bằng CSPRNG, duy nhất toàn cục, gắn danh tính

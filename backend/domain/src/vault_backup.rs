@@ -304,6 +304,16 @@
 //! thuẫn, mốc sự kiện cuối trước tạo/sau `now`. Sàn chỉ chứng minh
 //! số lần ghi tối thiểu, không toàn bộ lịch sử.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] của tài
+//! khoản, họ `VaultBackup` (tắt cặp `DisableBackup`; cấu hình
+//! giống hệt `NoChange` có ghi bản ghi cũng ghi sổ; quan sát không
+//! hết hạn `NoChange` không ghi sổ; `Create` genesis không mục
+//! riêng) — tra trước thao tác, ghi sau kết cục đã ghi trong cùng
+//! giao dịch; ngoại lệ tắt exact trình grant tươi nhận
+//! `ExactRetry` từ sổ, không ghi lại. Module này không đổi hành
+//! vi/API vì đích đó.
+//!
 //! # Bất biến phía tầng gọi
 //!
 //! Mọi giá trị thẩm quyền (ảnh chụp, độ tin cậy thiết bị chỉ qua

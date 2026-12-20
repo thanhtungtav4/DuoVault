@@ -237,6 +237,14 @@
 //! bản ghi/khẳng định/token/fingerprint/hiệu ứng/kết cục không
 //! `Clone`/`Copy`/`Default`/`Serialize`/cache qua request.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] của tài
+//! khoản, họ `VaultTransfer` (khởi tạo cặp `TransferVault` đúng
+//! máy đích; `NoChange` không ghi sổ) — tra trước thao tác, ghi
+//! sau kết cục đã ghi trong cùng giao dịch; ngoại lệ khởi tạo exact
+//! trình grant tươi nhận `ExactRetry` từ sổ, không ghi lại. Module
+//! này không đổi hành vi/API vì đích đó.
+//!
 //! # Bất biến phía tầng gọi
 //!
 //! Mọi giá trị thẩm quyền (ảnh chụp, độ tin cậy chỉ qua

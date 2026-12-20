@@ -160,6 +160,14 @@
 //! (khẳng định OTP xét theo trần hiện hành này, không theo trần lúc
 //! khởi tạo).
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] của tài
+//! khoản, họ `EmailChange` (áp dụng/khởi tạo cặp `ChangeEmail`
+//! đúng biến thể + cặp danh tính, hủy/hoàn tất không cặp) — tra
+//! trước thao tác, ghi sau kết cục đã ghi trong cùng giao dịch;
+//! ngoại lệ đổi email exact trình grant tươi nhận `ExactRetry` từ
+//! sổ, không ghi lại. Module này không đổi hành vi/API vì đích đó.
+//!
 //! # Bất biến phía tầng gọi
 //!
 //! - **Duy nhất + đặt chỗ nguyên tử**: chỉ mục duy nhất trên email đã

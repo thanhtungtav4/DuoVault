@@ -285,6 +285,13 @@
 //! lỗi ra ngoài chỉ `public_code` generic duy nhất
 //! `account.audit_log_not_available`.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] của tài
+//! khoản, họ `AccountAudit` chỉ `Purge` kết cục `Applied` (append
+//! không mục riêng, UUID nguồn đã ghi ở họ của nó; purge `NoChange`
+//! không ghi sổ) — tra trước purge, ghi sau kết cục trong cùng
+//! giao dịch. Module này không đổi hành vi/API vì đích đó.
+//!
 //! # Điểm chờ Smith, đóng fail-closed / tham số hóa
 //!
 //! Giá trị + chặn trên trần/retention, hành vi sản phẩm khi sổ đầy

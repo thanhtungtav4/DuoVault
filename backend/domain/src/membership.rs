@@ -180,6 +180,15 @@
 //!   cấu hình từ chối fail-closed; suy mốc từ lần rời gần nhất cũng
 //!   cấm, mốc chỉ thuộc lần tham gia hiện tại.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] phía chủ
+//! thể thao tác, họ `Membership` (tham gia/tự rời ở sổ thành viên,
+//! thu hồi cặp `RevokeMember` ở sổ chủ) — tra trước thao tác, ghi
+//! sau kết cục đã ghi trong cùng giao dịch; ngoại lệ thu hồi exact
+//! trình grant tươi nhận `ExactRetry` từ sổ, không ghi lại. Rời hệ
+//! thống khóa `(space_id, operation UUID)` thuộc sổ space. Module
+//! này không đổi hành vi/API vì đích đó.
+//!
 //! # Bất biến phía tầng gọi
 //!
 //! Domain thuần chỉ quyết định trên giá trị được truyền vào; các bất

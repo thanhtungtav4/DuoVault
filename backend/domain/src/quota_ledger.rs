@@ -286,6 +286,14 @@
 //! ([`crate::account_creation`]) không phải cấp hạn mức: `limit` vẫn
 //! do tầng gọi truyền mỗi lần xét theo gói hiện hành.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] của chủ
+//! quota, họ `Quota` mọi kind kết cục `Applied` (chuyển hạch toán
+//! ghi cả hai sổ chủ cũ/chủ mới cùng UUID theo hướng; purge
+//! `NoChange` không ghi sổ) — tra trước thao tác, ghi sau kết cục
+//! đã ghi trong cùng giao dịch. Module này không đổi hành vi/API
+//! vì đích đó.
+//!
 //! # Điểm chờ Smith (đóng fail-closed / tham số hóa)
 //!
 //! Giá trị + chặn trên `max_tracked_entries` +
@@ -10743,6 +10751,11 @@ mod tests {
                     retention_seconds: 1000,
                 },
                 quota_policy,
+                operation_ledger_policy: crate::operation_ledger::AccountOperationLedgerPolicy {
+                    max_tracked_entries: 10_000,
+                },
+                operation_ledger_fingerprint:
+                    crate::operation_ledger::OperationIntentFingerprint::from_bytes([0x5A; 32]),
                 now: at(0),
             }
         }

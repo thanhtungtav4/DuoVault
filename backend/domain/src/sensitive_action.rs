@@ -175,6 +175,15 @@
 //! nên tầng gọi vẫn dựng trực tiếp được; bất biến tầng gọi cấm điều
 //! đó, thu hẹp visibility là refactor riêng.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] của tài
+//! khoản — cặp UUID trùng có chủ đích là một mục duy nhất mang cả
+//! họ chính + `sensitive_action` (sáu ngoại lệ tiêu hao cộng
+//! `DeleteAccount` cặp đóng tài khoản); Sensitive đứng một mình
+//! chỉ `DeleteSpace`/`DeleteItem`/`ChangeSpaceConfiguration`/
+//! `TransferOwnership`. Sổ không cấp grant, không thay cổng §4.4
+//! này. Module này không đổi hành vi/API vì đích đó.
+//!
 //! # Bất biến phía tầng gọi
 //!
 //! Domain thuần chỉ quyết định trên giá trị được truyền vào; các bất

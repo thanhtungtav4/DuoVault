@@ -12,8 +12,12 @@
 //! với entry `AccountCreated` sequence 1 đã append tại chỗ) và sổ
 //! quota lưu trữ rỗng ([`crate::quota_ledger::AccountQuotaLedger`]
 //! `generation = 1`; sổ rỗng không phải cấp hạn mức/gói, `limit` do
-//! tầng gọi truyền mỗi lần xét sau genesis), kèm
-//! fingerprint thao tác tạo cho khử trùng lặp phía tầng gọi.
+//! tầng gọi truyền mỗi lần xét sau genesis) và sổ khử trùng lặp
+//! thao tác cấp tài khoản
+//! ([`crate::operation_ledger::AccountOperationLedger`], aggregate
+//! thứ bảy, mục sequence 1 chính thao tác tạo, `generation = 2`),
+//! kèm fingerprint thao tác tạo định nghĩa trục ý định tầng gọi
+//! ràng buộc vào fingerprint mờ của mục genesis đó.
 //!
 //! Phạm vi thu hẹp có chủ đích: chỉ kế hoạch domain thuần của một lần
 //! tạo tài khoản. Module này **không** tuyên bố AC nào đạt; gửi/xác
@@ -70,7 +74,10 @@
 //!    ([`crate::account_audit_log::AccountAuditLogPolicy`]) và chính
 //!    sách sổ quota
 //!    ([`crate::quota_ledger::AccountQuotaLedgerPolicy`]) dương cả
-//!    trần lẫn retention; năm UUID (`operation_id`,
+//!    trần lẫn retention; chính sách sổ khử trùng lặp
+//!    ([`crate::operation_ledger::AccountOperationLedgerPolicy`])
+//!    dương và fingerprint ý định khác 0 (chính sách/fingerprint
+//!    hỏng thắng gắn kết khẳng định); năm UUID (`operation_id`,
 //!    `account_id`, `email_identity`, `device_id`,
 //!    `backup_operation_id`) đôi một khác nhau để không va khóa khử
 //!    trùng lặp/transplant giữa không gian định danh. Chính sách sao
@@ -98,7 +105,7 @@
 //!    `occurred_at = now`). Lỗi sao lưu (chính sách hỏng) hay append
 //!    genesis làm cả kế hoạch thất bại, không trả bundle một phần.
 //!
-//! Bất biến bundle trả ra: sáu aggregate cùng `account_id`,
+//! Bất biến bundle trả ra: bảy aggregate cùng `account_id`,
 //! `created_at = now`, năm aggregate đầu `generation = 1` (gồm sổ
 //! quota rỗng pha `Open`, chưa mục/marker/thao tác cuối) và sổ nhật
 //! ký `generation = 2` (genesis rỗng + append sequence 1); sổ thiết
@@ -111,9 +118,12 @@
 //! thao tác sao lưu genesis loại `Create { device_id }`; sổ nhật ký
 //! `Open` đúng một entry `AccountCreated` sequence 1 (nguồn thao tác
 //! tạo, actor/chủ thể thiết bị đầu tiên, mốc `now`), thao tác cuối
-//! fingerprint append của entry đó; fingerprint khớp mọi trục ý
-//! định; đúng một hiệu ứng genesis `AuditEntryRecorded { sequence:
-//! 1 }` đã tiêu thụ tại chỗ. Sau genesis, mọi
+//! fingerprint append của entry đó; sổ khử trùng lặp đúng một mục
+//! sequence 1 tạo tài khoản (`generation = 2`, chính sách +
+//! fingerprint ý định của yêu cầu, fingerprint không gồm chính
+//! sách); fingerprint khớp mọi trục ý định; đúng hai hiệu ứng
+//! genesis `AuditEntryRecorded { sequence: 1 }` +
+//! `OperationRecorded { sequence: 1 }` đã tiêu thụ tại chỗ. Sau genesis, mọi
 //! đường thường vẫn đi qua aggregate hiện có (đăng ký thiết bị phụ,
 //! đổi email, cấu hình sao lưu, tạo space, đóng tài khoản) — kế hoạch
 //! không mở đường tắt nào. Bundle không `Clone`; tầng gọi truy cập
@@ -142,9 +152,12 @@
 //! phía nên trình lại y hệt trục hỏng vẫn `Conflict`, không bao giờ
 //! `ExactRetry` trên một hàng sổ không thể tin.
 //!
-//! Thử lại **sau** commit: tầng gọi tra sổ khử trùng lặp vĩnh viễn
-//! theo `operation_id` **trước khi** gọi kế hoạch và phân loại
-//! fingerprint trình lại; exact trả tài khoản đã tạo, không dựng
+//! Thử lại **sau** commit: tầng gọi tra sổ khử trùng lặp
+//! ([`crate::operation_ledger::AccountOperationLedger::lookup`])
+//! theo UUID `operation_id` **trước khi** gọi kế hoạch, với
+//! fingerprint mờ tính lại từ ý định trình lại (phân loại trục ý
+//! định qua [`AccountCreationFingerprint::classify_retry`] khi cần
+//! đối chiếu từng trục); exact trả tài khoản đã tạo, không dựng
 //! bundle genesis thứ hai, không đòi OTP/khẳng định két tươi (nghi
 //! thức genesis không chạy lại); khác bất kỳ trục nào là xung đột
 //! generic. `classify_retry` tự nó không cấp phiên và không chứng
@@ -158,12 +171,14 @@
 //!
 //! # Hiệu ứng đóng, phi-hiệu-ứng, lỗi
 //!
-//! Hiệu ứng duy nhất của kế hoạch là
-//! [`AccountCreationEffect::AuditEntryRecorded`] `sequence: 1`:
-//! entry `AccountCreated` đã append vào sổ nhật ký của bundle tại
-//! chỗ (qua kết cục của chính sổ đó), nghĩa vụ audit genesis tiêu
-//! thụ tại chỗ và không phát lại cho tầng gọi thực thi lần hai;
-//! nghĩa vụ ghi sáu bản ghi + fingerprint là hợp đồng giao dịch của
+//! Hai hiệu ứng của kế hoạch là
+//! [`AccountCreationEffect::AuditEntryRecorded`] `sequence: 1` và
+//! [`AccountCreationEffect::OperationRecorded`] `sequence: 1`:
+//! entry `AccountCreated` đã append vào sổ nhật ký và mục tạo tài
+//! khoản đã ghi vào sổ khử trùng lặp của bundle tại chỗ (qua kết
+//! cục của chính hai sổ đó), nghĩa vụ audit/khử trùng lặp genesis
+//! tiêu thụ tại chỗ và không phát lại cho tầng gọi thực thi lần
+//! hai; nghĩa vụ ghi bảy bản ghi là hợp đồng giao dịch của
 //! tầng gọi, không ngụy trang thành hiệu ứng rời rạc có thể thực thi
 //! một phần. Đích lưu/retention/người xem của nhật ký cấp tài khoản
 //! là [`crate::account_audit_log`] (trần/retention tham số hóa,
@@ -187,17 +202,14 @@
 //!
 //! Một giao dịch duy nhất: kiểm khả dụng danh tính email trong chỉ
 //! mục duy nhất (chuẩn hóa email một hàm canonical duy nhất dùng
-//! chung đăng ký/đổi/đăng nhập/lời mời) + ghi sáu bản ghi genesis
-//! (gồm sổ quota rỗng `generation = 1` và sổ nhật ký `generation = 2`
-//! entry sequence 1) + đặt chỗ danh
-//! tính email cho đúng tài khoản + fingerprint vào sổ
-//! khử trùng lặp vĩnh viễn khóa `operation_id` (A-B-A; tài khoản chưa
-//! tồn tại nên khóa không kèm `account_id`, nhưng UUID thao tác không
-//! tái dùng trong mọi không gian định danh thao tác của tài khoản sau
-//! genesis — xem [`crate::ids::AccountCreationOperationId`]); lỗi
+//! chung đăng ký/đổi/đăng nhập/lời mời) + ghi bảy bản ghi genesis
+//! (gồm sổ quota rỗng `generation = 1`, sổ nhật ký `generation = 2`
+//! entry sequence 1 và sổ khử trùng lặp `generation = 2` mục
+//! sequence 1 khóa `(account_id, operation UUID)` A-B-A) + đặt chỗ
+//! danh tính email cho đúng tài khoản; lỗi
 //! bất kỳ bước nào rollback toàn bộ, không để tài khoản nửa vời (có
 //! sổ thiết bị mà không có đổi email/đóng tài khoản/sao lưu/sổ nhật
-//! ký/sổ quota, hoặc danh tính email bị giữ bởi tài khoản không tồn tại). Ràng buộc duy nhất vĩnh viễn: `account_id`,
+//! ký/sổ quota/sổ khử trùng lặp, hoặc danh tính email bị giữ bởi tài khoản không tồn tại). Ràng buộc duy nhất vĩnh viễn: `account_id`,
 //! `email_identity` (mỗi địa chỉ chuẩn hóa đúng một danh tính toàn
 //! cục), `device_id` toàn cục gắn danh tính khóa thiết bị trong CSDL,
 //! một hàng cho mỗi aggregate theo tài khoản. Mọi giá trị thẩm quyền
@@ -378,6 +390,10 @@ use crate::ids::{
 };
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
+use crate::operation_ledger::{
+    AccountOperationLedger, AccountOperationLedgerEffect, AccountOperationLedgerError,
+    AccountOperationLedgerPolicy, OperationIntentFingerprint,
+};
 use crate::quota_ledger::{
     AccountQuotaLedger, AccountQuotaLedgerPolicy, QuotaLedgerError, QuotaLedgerPhase,
 };
@@ -479,6 +495,13 @@ pub struct AccountCreationRequest {
     pub backup_policy: VaultBackupPolicy,
     pub audit_policy: AccountAuditLogPolicy,
     pub quota_policy: AccountQuotaLedgerPolicy,
+    /// Chính sách sổ khử trùng lặp thao tác genesis, truyền tường
+    /// minh; không trục fingerprint ý định.
+    pub operation_ledger_policy: AccountOperationLedgerPolicy,
+    /// Fingerprint ý định mờ tầng gọi tính ràng buộc mọi trục ý
+    /// định genesis (gồm `recovery_setup`), không gồm chính sách;
+    /// mục sequence 1 của sổ khử trùng lặp mang đúng giá trị này.
+    pub operation_ledger_fingerprint: OperationIntentFingerprint,
     pub now: UnixSeconds,
 }
 
@@ -740,9 +763,13 @@ pub enum AccountCreationEffect {
     /// sequence này (luôn 1 ở genesis), tiêu thụ tại chỗ không thực
     /// thi lần hai.
     AuditEntryRecorded { sequence: u64 },
+    /// Mục tạo tài khoản đã ghi vào sổ khử trùng lặp thao tác của
+    /// bundle ở sequence này (luôn 1 ở genesis), tiêu thụ tại chỗ
+    /// không thực thi lần hai.
+    OperationRecorded { sequence: u64 },
 }
 
-/// Bundle genesis của một tài khoản mới tạo: sáu aggregate nhất quán
+/// Bundle genesis của một tài khoản mới tạo: bảy aggregate nhất quán
 /// kèm fingerprint ý định và hiệu ứng đóng, sở hữu theo giá trị. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, không cache qua request:
 /// tầng gọi ghi bản ghi từng aggregate + fingerprint + hiệu ứng trong
@@ -755,6 +782,7 @@ pub struct AccountCreationBundle {
     vault_backup: AccountVaultBackup,
     audit_log: AccountAuditLog,
     quota_ledger: AccountQuotaLedger,
+    operation_ledger: AccountOperationLedger,
     fingerprint: AccountCreationFingerprint,
     effects: Vec<AccountCreationEffect>,
 }
@@ -767,13 +795,15 @@ field_getters!(
     vault_backup: AccountVaultBackup,
     audit_log: AccountAuditLog,
     quota_ledger: AccountQuotaLedger,
+    operation_ledger: AccountOperationLedger,
     fingerprint: AccountCreationFingerprint
 );
 
 impl AccountCreationBundle {
-    /// Hiệu ứng đóng của kế hoạch: đúng một
-    /// [`AccountCreationEffect::AuditEntryRecorded`] `sequence: 1`
-    /// đã tiêu thụ trong bundle, không thực thi lần hai.
+    /// Hiệu ứng đóng của kế hoạch: đúng hai hiệu ứng genesis
+    /// `AuditEntryRecorded { sequence: 1 }` +
+    /// `OperationRecorded { sequence: 1 }` đã tiêu thụ trong
+    /// bundle, không thực thi lần hai.
     #[must_use]
     pub fn effects(&self) -> &[AccountCreationEffect] {
         &self.effects
@@ -791,6 +821,7 @@ impl AccountCreationBundle {
             vault_backup: self.vault_backup,
             audit_log: self.audit_log,
             quota_ledger: self.quota_ledger,
+            operation_ledger: self.operation_ledger,
             fingerprint: self.fingerprint,
             effects: self.effects,
         }
@@ -807,6 +838,7 @@ pub struct AccountCreationParts {
     pub vault_backup: AccountVaultBackup,
     pub audit_log: AccountAuditLog,
     pub quota_ledger: AccountQuotaLedger,
+    pub operation_ledger: AccountOperationLedger,
     pub fingerprint: AccountCreationFingerprint,
     pub effects: Vec<AccountCreationEffect>,
 }
@@ -843,6 +875,10 @@ pub enum AccountCreationError {
     InvalidAuditPolicy,
     #[error("account creation not available")]
     InvalidQuotaPolicy,
+    #[error("account creation not available")]
+    InvalidOperationLedgerPolicy,
+    #[error("account creation not available")]
+    InvalidOperationLedgerFingerprint,
     /// Append `AccountCreated` genesis vào sổ nhật ký không cho đúng
     /// hình dạng đã đóng: fail-closed, không trả bundle một phần.
     #[error("account creation not available")]
@@ -1004,9 +1040,10 @@ pub fn plan_account_creation(
     vault_assertion: VerifiedVaultGenesisAssertion,
 ) -> Result<AccountCreationBundle, AccountCreationError> {
     // 1. Cấu trúc: trần cửa sổ dương, chính sách sổ nhật ký và sổ
-    // quota dương cả hai trục, năm UUID đôi một khác nhau. Chính
-    // sách hỏng thắng gắn kết khẳng định. Chính sách sao lưu kiểm ở
-    // bước 5 qua chính constructor genesis sao lưu.
+    // quota dương cả hai trục, chính sách sổ khử trùng lặp dương,
+    // fingerprint ý định khác 0, năm UUID đôi một khác nhau. Chính
+    // sách/fingerprint hỏng thắng gắn kết khẳng định. Chính sách
+    // sao lưu kiểm ở bước 5 qua chính constructor genesis sao lưu.
     if request.policy.max_assertion_window_seconds <= 0 {
         return Err(AccountCreationError::InvalidPolicy);
     }
@@ -1018,6 +1055,13 @@ pub fn plan_account_creation(
         .quota_policy
         .validate()
         .map_err(|_| AccountCreationError::InvalidQuotaPolicy)?;
+    request
+        .operation_ledger_policy
+        .validate()
+        .map_err(|_| AccountCreationError::InvalidOperationLedgerPolicy)?;
+    if request.operation_ledger_fingerprint.is_zero() {
+        return Err(AccountCreationError::InvalidOperationLedgerFingerprint);
+    }
     if !identity_uuids_distinct(
         request.operation_id,
         request.account_id,
@@ -1087,7 +1131,7 @@ pub fn plan_account_creation(
         AccountAuditSubject::Device(request.device_id),
         request.now,
     );
-    let effects = match audit_log.append(audit_assertion, request.now) {
+    let audit_effects = match audit_log.append(audit_assertion, request.now) {
         Ok(AccountAuditOutcome::Applied { effects })
             if effects == [AccountAuditEffect::AuditEntryRecorded { sequence: 1 }] =>
         {
@@ -1095,22 +1139,37 @@ pub fn plan_account_creation(
         }
         Ok(_) | Err(_) => return Err(AccountCreationError::AuditAppendRejected),
     };
+    let (operation_ledger, operation_effect) = AccountOperationLedger::create_genesis(
+        request.account_id,
+        request.operation_ledger_policy,
+        request.operation_id.as_uuid(),
+        request.operation_ledger_fingerprint,
+        request.now,
+    )
+    .map_err(map_operation_ledger_create_error)?;
+    let mut effects = audit_effects;
+    match operation_effect {
+        AccountOperationLedgerEffect::OperationRecorded { sequence: 1 } => {
+            effects.push(AccountCreationEffect::OperationRecorded { sequence: 1 });
+        }
+        _ => return Err(AccountCreationError::GenesisRejected),
+    }
 
     let fingerprint =
         AccountCreationFingerprint::from_intent(&request, vault_assertion.recovery_setup);
 
     // Bất biến bundle genesis exact, kiểm lại trên chính aggregate đã
     // dựng trước khi trả, phủ mọi trục genesis công khai qua getter/
-    // bản ghi: sáu aggregate cùng tài khoản/mốc tạo, năm aggregate
+    // bản ghi: bảy aggregate cùng tài khoản/mốc tạo, năm aggregate
     // đầu `generation` 1 (gồm sổ quota rỗng) và sổ nhật ký
     // `generation` 2,
     // thiết bị đầu tiên là máy chính `Active` duy nhất, đổi email
     // `Idle` đúng danh tính không hạn chế, đóng tài khoản `Active`
     // không nghĩa vụ/kết nối, sao lưu `NotConfigured` chưa cấu
     // hình/ảnh chụp/pin với thao tác cuối genesis exact, sổ nhật ký
-    // `Open` đúng entry `AccountCreated` sequence 1, fingerprint
-    // khớp mọi trục ý định + cấu trúc khả thi, hiệu ứng đóng duy
-    // nhất. Constructor đổi hình dạng genesis thì kế hoạch
+    // `Open` đúng entry `AccountCreated` sequence 1, sổ khử trùng
+    // lặp đúng mục genesis sequence 1, fingerprint khớp mọi trục ý
+    // định + cấu trúc khả thi, đúng hai hiệu ứng genesis. Constructor đổi hình dạng genesis thì kế hoạch
     // fail-closed thay vì trả bundle lệch brief.
     let genesis_exact = device_registry_genesis_exact(&device_registry, &request)
         && email_change_genesis_exact(&email_change, &request)
@@ -1118,8 +1177,13 @@ pub fn plan_account_creation(
         && vault_backup_genesis_exact(&vault_backup, &request)
         && audit_log_genesis_exact(&audit_log, &request)
         && quota_ledger_genesis_exact(&quota_ledger, &request)
+        && operation_ledger_genesis_exact(&operation_ledger, &request)
         && fingerprint_matches_intent(&fingerprint, &request, vault_assertion.recovery_setup)
-        && effects == [AccountCreationEffect::AuditEntryRecorded { sequence: 1 }];
+        && effects
+            == [
+                AccountCreationEffect::AuditEntryRecorded { sequence: 1 },
+                AccountCreationEffect::OperationRecorded { sequence: 1 },
+            ];
     if !genesis_exact {
         return Err(AccountCreationError::GenesisRejected);
     }
@@ -1131,6 +1195,7 @@ pub fn plan_account_creation(
         vault_backup,
         audit_log,
         quota_ledger,
+        operation_ledger,
         fingerprint,
         effects,
     })
@@ -1150,6 +1215,21 @@ fn map_audit_log_create_error(error: AccountAuditLogError) -> AccountCreationErr
 fn map_quota_ledger_create_error(error: QuotaLedgerError) -> AccountCreationError {
     match error {
         QuotaLedgerError::InvalidPolicy => AccountCreationError::InvalidQuotaPolicy,
+        _ => AccountCreationError::GenesisRejected,
+    }
+}
+
+/// Ánh xạ lỗi constructor genesis sổ khử trùng lặp: chính sách/
+/// fingerprint hỏng phân biệt nội bộ (đã kiểm ở bước cấu trúc nên
+/// chỉ là phòng thủ), còn lại fail-closed generic genesis.
+fn map_operation_ledger_create_error(error: AccountOperationLedgerError) -> AccountCreationError {
+    match error {
+        AccountOperationLedgerError::InvalidPolicy => {
+            AccountCreationError::InvalidOperationLedgerPolicy
+        }
+        AccountOperationLedgerError::InvalidFingerprint => {
+            AccountCreationError::InvalidOperationLedgerFingerprint
+        }
         _ => AccountCreationError::GenesisRejected,
     }
 }
@@ -1313,6 +1393,45 @@ fn quota_ledger_genesis_exact(
         && record.last_operation_at() == request.now
 }
 
+/// Sổ khử trùng lặp genesis exact: đúng tài khoản/chính sách yêu
+/// cầu, một mục sequence 1 chính thao tác tạo (`generation` 2),
+/// tra exact UUID thao tác tạo với fingerprint yêu cầu trả tóm tắt
+/// genesis, lệch fingerprint là xung đột.
+fn operation_ledger_genesis_exact(
+    operation_ledger: &AccountOperationLedger,
+    request: &AccountCreationRequest,
+) -> bool {
+    use crate::operation_ledger::{
+        AccountCreationOperationKind, AccountCreationRecordedOutcome, OperationFamily,
+        OperationKind, OperationLookupOutcome, OperationRecordedOutcome, OperationTarget,
+    };
+
+    operation_ledger.account_id() == request.account_id
+        && operation_ledger.policy() == request.operation_ledger_policy
+        && operation_ledger.generation() == 2
+        && operation_ledger.last_sequence() == 1
+        && operation_ledger.entry_count() == 1
+        && operation_ledger.last_recorded_at() == Some(request.now)
+        && matches!(
+            operation_ledger.lookup(
+                request.operation_id.as_uuid(),
+                OperationFamily::AccountCreation,
+                OperationKind::AccountCreation(AccountCreationOperationKind::Create),
+                OperationTarget::Account(request.account_id),
+                request.operation_ledger_fingerprint,
+                None,
+            ),
+            OperationLookupOutcome::ExactRetry(summary)
+                if summary.sequence() == 1
+                    && summary.outcome()
+                        == OperationRecordedOutcome::AccountCreation(
+                            AccountCreationRecordedOutcome::Created
+                        )
+                    && summary.resulting_generation().is_none()
+                    && summary.recorded_at() == request.now
+        )
+}
+
 /// Fingerprint khớp mọi trục ý định của yêu cầu + lựa chọn khôi phục
 /// và cấu trúc khả thi: kiểm tường minh từng trục thay vì so với
 /// fingerprint dựng lại bằng cùng constructor, để trục bị gán nhầm
@@ -1433,6 +1552,16 @@ mod tests {
         }
     }
 
+    fn operation_ledger_policy() -> AccountOperationLedgerPolicy {
+        AccountOperationLedgerPolicy {
+            max_tracked_entries: 10_000,
+        }
+    }
+
+    fn operation_ledger_fingerprint() -> OperationIntentFingerprint {
+        OperationIntentFingerprint::from_bytes([0x5A; 32])
+    }
+
     fn request() -> AccountCreationRequest {
         AccountCreationRequest {
             operation_id: operation(),
@@ -1447,6 +1576,8 @@ mod tests {
             backup_policy: backup_policy(),
             audit_policy: audit_policy(),
             quota_policy: quota_policy(),
+            operation_ledger_policy: operation_ledger_policy(),
+            operation_ledger_fingerprint: operation_ledger_fingerprint(),
             now: at(0),
         }
     }
@@ -1604,9 +1735,20 @@ mod tests {
         assert_eq!(fingerprint.backup_operation_id(), backup_operation());
         assert_eq!(fingerprint.recovery_setup(), setup);
 
+        let operation_ledger = bundle.operation_ledger();
+        assert_eq!(operation_ledger.account_id(), account());
+        assert_eq!(operation_ledger.policy(), operation_ledger_policy());
+        assert_eq!(operation_ledger.generation(), 2);
+        assert_eq!(operation_ledger.last_sequence(), 1);
+        assert_eq!(operation_ledger.entry_count(), 1);
+        assert_eq!(operation_ledger.last_recorded_at(), Some(at(0)));
+
         assert_eq!(
             bundle.effects(),
-            [AccountCreationEffect::AuditEntryRecorded { sequence: 1 }]
+            [
+                AccountCreationEffect::AuditEntryRecorded { sequence: 1 },
+                AccountCreationEffect::OperationRecorded { sequence: 1 },
+            ]
         );
     }
 
@@ -1635,10 +1777,16 @@ mod tests {
         assert_eq!(parts.quota_ledger.generation(), 1);
         assert_eq!(parts.quota_ledger.phase(), QuotaLedgerPhase::Open);
         assert_eq!(parts.quota_ledger.tracked_count(), 0);
+        assert_eq!(parts.operation_ledger.account_id(), account());
+        assert_eq!(parts.operation_ledger.generation(), 2);
+        assert_eq!(parts.operation_ledger.last_sequence(), 1);
         assert_eq!(parts.fingerprint.account_id(), account());
         assert_eq!(
             parts.effects,
-            [AccountCreationEffect::AuditEntryRecorded { sequence: 1 }]
+            [
+                AccountCreationEffect::AuditEntryRecorded { sequence: 1 },
+                AccountCreationEffect::OperationRecorded { sequence: 1 },
+            ]
         );
     }
 
@@ -1754,6 +1902,8 @@ mod tests {
                     backup_policy: backup_policy(),
                     audit_policy: audit_policy(),
                     quota_policy: quota_policy(),
+                    operation_ledger_policy: operation_ledger_policy(),
+                    operation_ledger_fingerprint: operation_ledger_fingerprint(),
                     now: at(0),
                 };
                 let result = plan_account_creation(
@@ -3414,6 +3564,27 @@ mod tests {
             b.quota_ledger().tracked_count()
         );
         assert_eq!(a.quota_ledger().totals(), b.quota_ledger().totals());
+        assert_eq!(
+            a.operation_ledger().account_id(),
+            b.operation_ledger().account_id()
+        );
+        assert_eq!(a.operation_ledger().policy(), b.operation_ledger().policy());
+        assert_eq!(
+            a.operation_ledger().generation(),
+            b.operation_ledger().generation()
+        );
+        assert_eq!(
+            a.operation_ledger().entry_count(),
+            b.operation_ledger().entry_count()
+        );
+        assert_eq!(
+            a.operation_ledger().last_sequence(),
+            b.operation_ledger().last_sequence()
+        );
+        assert_eq!(
+            a.operation_ledger().last_recorded_at(),
+            b.operation_ledger().last_recorded_at()
+        );
         assert_eq!(a.effects(), b.effects());
     }
 
@@ -3707,7 +3878,10 @@ mod tests {
         );
         assert_eq!(
             bundle.effects(),
-            [AccountCreationEffect::AuditEntryRecorded { sequence: 1 }]
+            [
+                AccountCreationEffect::AuditEntryRecorded { sequence: 1 },
+                AccountCreationEffect::OperationRecorded { sequence: 1 },
+            ]
         );
 
         // Chính sách sao lưu cực trị hợp lệ (sàn sát trần u32) qua
@@ -3970,7 +4144,7 @@ mod tests {
 
     #[test]
     fn qa_recovery_setup_and_determinism_only_fingerprint_differs() {
-        // Hai RecoverySetup: sáu aggregate + hiệu ứng giống hệt,
+        // Hai RecoverySetup: bảy aggregate + hiệu ứng giống hệt,
         // fingerprint chỉ khác trục recovery_setup.
         let file = plan_default(RecoverySetup::File);
         let phrase = plan_default(RecoverySetup::Phrase);
@@ -4343,6 +4517,104 @@ mod tests {
             parts.fingerprint.classify_retry(&stored_fingerprint()),
             AccountCreationRetryClassification::ExactRetry
         );
-        assert_eq!(parts.effects.len(), 1);
+        assert_eq!(parts.effects.len(), 2);
+    }
+
+    #[test]
+    fn operation_ledger_genesis_policy_and_fingerprint_structure_wins_binding() {
+        // Chính sách sổ hỏng ở bước cấu trúc thắng gắn kết khẳng định lệch.
+        let mut req = request();
+        req.operation_ledger_policy.max_tracked_entries = 0;
+        let result = plan_account_creation(
+            req,
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                other_account(),
+                operation(),
+                email(),
+                at(-60),
+                at(240),
+            ),
+            vault_assertion(RecoverySetup::File),
+        );
+        assert_eq!(
+            result.err(),
+            Some(AccountCreationError::InvalidOperationLedgerPolicy)
+        );
+        // Fingerprint toàn 0 cũng cấu trúc, thắng gắn kết.
+        let mut req = request();
+        req.operation_ledger_fingerprint = OperationIntentFingerprint::from_bytes([0; 32]);
+        let result = plan_account_creation(
+            req,
+            VerifiedAccountEmailOtpAssertion::from_server_verification(
+                other_account(),
+                operation(),
+                email(),
+                at(-60),
+                at(240),
+            ),
+            vault_assertion(RecoverySetup::File),
+        );
+        assert_eq!(
+            result.err(),
+            Some(AccountCreationError::InvalidOperationLedgerFingerprint)
+        );
+    }
+
+    #[test]
+    fn operation_ledger_genesis_retry_lookup_before_plan_and_policy_not_in_fingerprint() {
+        use crate::operation_ledger::{
+            AccountCreationOperationKind, OperationFamily, OperationKind, OperationLookupOutcome,
+            OperationTarget,
+        };
+
+        // Sau commit, tầng gọi tra sổ trước kế hoạch: exact trả tài
+        // khoản đã tạo (chỉ trong phiên nghi thức genesis đã xác
+        // thực, doc module), lệch fingerprint là xung đột.
+        let bundle = plan_default(RecoverySetup::File);
+        let ledger = bundle.operation_ledger();
+        assert!(matches!(
+            ledger.lookup(
+                operation().as_uuid(),
+                OperationFamily::AccountCreation,
+                OperationKind::AccountCreation(AccountCreationOperationKind::Create),
+                OperationTarget::Account(account()),
+                operation_ledger_fingerprint(),
+                None,
+            ),
+            OperationLookupOutcome::ExactRetry(summary) if summary.sequence() == 1
+        ));
+        assert_eq!(
+            ledger.lookup(
+                operation().as_uuid(),
+                OperationFamily::AccountCreation,
+                OperationKind::AccountCreation(AccountCreationOperationKind::Create),
+                OperationTarget::Account(account()),
+                OperationIntentFingerprint::from_bytes([0xA5; 32]),
+                None,
+            ),
+            OperationLookupOutcome::Conflict
+        );
+        // Fingerprint không gồm chính sách: trần khác, fingerprint
+        // ý định giữ nguyên, mục genesis vẫn exact cùng fingerprint.
+        let mut req = request();
+        req.operation_ledger_policy.max_tracked_entries = 5;
+        let other_bundle =
+            plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File))
+                .unwrap();
+        assert_eq!(
+            other_bundle.operation_ledger().policy().max_tracked_entries,
+            5
+        );
+        assert!(matches!(
+            other_bundle.operation_ledger().lookup(
+                operation().as_uuid(),
+                OperationFamily::AccountCreation,
+                OperationKind::AccountCreation(AccountCreationOperationKind::Create),
+                OperationTarget::Account(account()),
+                operation_ledger_fingerprint(),
+                None,
+            ),
+            OperationLookupOutcome::ExactRetry(_)
+        ));
     }
 }

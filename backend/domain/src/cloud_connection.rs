@@ -166,6 +166,14 @@
 //! ghi khai `generation` 10); dựng lại vẫn không chứng minh toàn bộ
 //! lịch sử ngoài các nhất quán đó.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] của tài
+//! khoản, họ `CloudConnection` (ngắt cặp `DisconnectCloud`; sức
+//! khỏe `NoChange` có ghi bản ghi cũng ghi sổ) — tra trước thao
+//! tác, ghi sau kết cục đã ghi trong cùng giao dịch; ngoại lệ ngắt
+//! exact trình grant tươi nhận `ExactRetry` từ sổ, không ghi lại.
+//! Module này không đổi hành vi/API vì đích đó.
+//!
 //! # Bất biến phía tầng gọi
 //!
 //! Mọi giá trị thẩm quyền (ảnh chụp, độ tin cậy thiết bị qua

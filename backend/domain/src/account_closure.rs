@@ -168,6 +168,14 @@
 //! độc lập; `Debug` che toàn bộ, ra ngoài chỉ `public_code` generic duy
 //! nhất `account.closure_not_available`.
 //!
+//! Đích tiêu thụ khử trùng lặp: sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] của tài
+//! khoản, họ `AccountClosure` (xác nhận cặp `DeleteAccount`, quan
+//! sát kết cục/thu hồi/thời gian kết cục `Applied` không cặp;
+//! `NoChange` không ghi sổ) — tra trước thao tác, ghi sau kết cục
+//! đã ghi trong cùng giao dịch; mục bất biến kể cả sau đóng tài
+//! khoản. Module này không đổi hành vi/API vì đích đó.
+//!
 //! # Điểm chờ Smith, đóng fail-closed/tham số
 //!
 //! Mốc 30 ngày tính từ `closed_at`, không gia hạn (diễn giải hiện tại);
