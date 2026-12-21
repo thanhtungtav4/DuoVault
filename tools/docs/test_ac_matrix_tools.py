@@ -732,6 +732,41 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "Không chỉ AC-61 thông qua ngay lập tức rồi.",
             "Chưa kể G4 thông qua dứt khoát rồi.",
             "Không chỉ AC-61 đã rõ ràng thông qua.",
+            # Phó từ ngay tức khắc/tức khắc/tức thời/quả quyết/kiên
+            # quyết trong khe động từ-rồi và "đã <phó từ>" trước động
+            # từ cũng là tuyên bố (AC và G4, cả động từ trước AC/G4);
+            # cụm dài khớp trọn trước cụm ngắn (ngay tức khắc trước
+            # tức khắc/ngay) nên vẫn còn khe cho phó từ thứ hai.
+            "AC-61 thông qua ngay tức khắc rồi.",
+            "G4 thông qua ngay tức khắc rồi.",
+            "Thông qua ngay tức khắc rồi AC-61.",
+            "G4 đã ngay tức khắc thông qua.",
+            "AC-61 thông qua tức khắc rồi.",
+            "G4 thông qua tức khắc rồi.",
+            "Thông qua tức khắc rồi G4.",
+            "AC-61 đã tức khắc thông qua.",
+            "AC-61 thông qua tức thời rồi.",
+            "G4 thông qua tức thời rồi.",
+            "Thông qua tức thời rồi AC-61.",
+            "G4 đã tức thời thông qua.",
+            "AC-61 thông qua quả quyết rồi.",
+            "G4 thông qua quả quyết rồi.",
+            "Thông qua quả quyết rồi G4.",
+            "AC-61 đã quả quyết thông qua.",
+            "AC-61 thông qua kiên quyết rồi.",
+            "G4 thông qua kiên quyết rồi.",
+            "Thông qua kiên quyết rồi AC-61.",
+            "G4 đã kiên quyết thông qua.",
+            "AC-61 thông qua ngay tức khắc thật rồi.",
+            "G4 thông qua tức khắc hẳn hoi rồi.",
+            "AC-61 thông qua quả quyết thật sự rồi.",
+            "G4 đã ngay tức khắc thật thông qua.",
+            "AC-61 thông qua ngay  tức\t khắc rồi.",
+            "G4 thông qua quả  quyết rồi.",
+            "AC-61 thông qua kiên\tquyết rồi.",
+            "Không chỉ AC-61 thông qua ngay tức khắc rồi.",
+            "Chưa kể G4 thông qua kiên quyết rồi.",
+            "Không chỉ AC-61 đã quả quyết thông qua.",
         ]
         for claim in claims:
             errors = self.check_errors(real_matrix() + "\n" + claim + "\n")
@@ -998,6 +1033,42 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "G4 được xác minh rõ ràng thông qua test domain.",
             "AC-61 đã kiểm chứng dứt khoát thông qua test domain.",
             "G4 đã xác minh triệt để thông qua test domain.",
+            # Phủ định sát vẫn xanh khi khe động từ-rồi có phó từ
+            # ngay tức khắc/tức khắc/tức thời/quả quyết/kiên quyết,
+            # và khi các phó từ này chen giữa phủ định với cụm "được
+            # thông qua"/động từ hoàn thành (AC và G4, cả động từ
+            # trước AC/G4).
+            "AC-61 chưa thông qua ngay tức khắc rồi.",
+            "G4 chưa thông qua ngay tức khắc rồi.",
+            "Chưa thông qua ngay tức khắc rồi AC-61.",
+            "AC-61 chưa ngay tức khắc được thông qua.",
+            "G4 chưa ngay tức khắc hoàn thành.",
+            "AC-61 chưa thông qua tức khắc rồi.",
+            "G4 chưa thông qua tức khắc rồi.",
+            "Chưa thông qua tức khắc rồi G4.",
+            "G4 chưa tức khắc được thông qua.",
+            "AC-61 chưa tức khắc hoàn thành.",
+            "AC-61 chưa thông qua tức thời rồi.",
+            "G4 chưa thông qua tức thời rồi.",
+            "Chưa thông qua tức thời rồi AC-61.",
+            "AC-61 chưa tức thời được thông qua.",
+            "G4 chưa tức thời hoàn thành.",
+            "AC-61 chưa thông qua quả quyết rồi.",
+            "G4 chưa thông qua quả quyết rồi.",
+            "Chưa thông qua quả quyết rồi G4.",
+            "G4 chưa quả quyết được thông qua.",
+            "AC-61 chưa quả quyết hoàn thành.",
+            "AC-61 chưa thông qua kiên quyết rồi.",
+            "G4 chưa thông qua kiên quyết rồi.",
+            "Chưa thông qua kiên quyết rồi AC-61.",
+            "AC-61 chưa kiên quyết được thông qua.",
+            "G4 chưa kiên quyết hoàn thành.",
+            "AC-61 chưa ngay tức khắc thật được thông qua.",
+            "G4 chưa quả quyết hẳn hoi hoàn thành.",
+            "AC-61 được kiểm chứng ngay tức khắc thông qua test domain.",
+            "G4 được xác minh tức thời thông qua test domain.",
+            "AC-61 đã kiểm chứng quả quyết thông qua test domain.",
+            "G4 đã xác minh kiên quyết thông qua test domain.",
         ):
             errors, _ = checker.check(real_matrix() + "\n" + honest + "\n", ROOT)
             self.assertEqual(errors, [], honest)

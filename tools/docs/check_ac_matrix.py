@@ -567,14 +567,18 @@ def citation_errors(ac, test, root, cache):
 # thật/đích thực/chắc hẳn/rốt cuộc/trọn vẹn/triệt để, cụm dài trước cụm
 # ngắn (ngay lập tức trước lập tức/ngay, quả thật trước thật, chắc hẳn
 # trước hẳn) để cụm dài khớp trọn một khe: "thông qua ngay lập tức thật
-# rồi", "đã rõ ràng thông qua".
+# rồi", "đã rõ ràng thông qua". Thêm ngay tức khắc/tức khắc/tức thời/
+# quả quyết/kiên quyết, cụm dài trước cụm ngắn (ngay tức khắc trước
+# tức khắc/ngay) để cụm dài khớp trọn một khe: "thông qua ngay tức khắc
+# thật rồi", "đã kiên quyết thông qua".
 # Mọi cụm nhiều âm tiết dùng \s+ để "thông  qua"/"nghiệm\tthu"/
 # "hoàn  thành" không lách được.
 _ADVERB_INSERT = (
     r"(?:chính\s+thức|thật\s+sự|thực\s+sự|hoàn\s+toàn|cuối\s+cùng"
     r"|đầy\s+đủ|trực\s+tiếp|công\s+khai|hẳn\s+hoi|chắc\s+hẳn|hẳn|luôn"
-    r"|âm\s+thầm|lặng\s+lẽ|ngay\s+lập\s+tức|lập\s+tức|tức\s+thì"
-    r"|đàng\s+hoàng|dứt\s+khoát|rõ\s+ràng|quả\s+thật|đích\s+thực"
+    r"|âm\s+thầm|lặng\s+lẽ|ngay\s+lập\s+tức|ngay\s+tức\s+khắc|lập\s+tức"
+    r"|tức\s+khắc|tức\s+thời|tức\s+thì|đàng\s+hoàng|dứt\s+khoát|rõ\s+ràng"
+    r"|quả\s+thật|quả\s+quyết|kiên\s+quyết|đích\s+thực"
     r"|rốt\s+cuộc|trọn\s+vẹn|triệt\s+để|ngay|liền|thật|chắc\s+chắn)"
 )
 _AGENT_INSERT = (
@@ -631,6 +635,9 @@ _AC_ID = re.compile(r"\bac-\d{2}\b")
 # rốt cuộc/trọn vẹn/triệt để cũng vậy, cụm dài trước cụm ngắn (ngay lập
 # tức trước lập tức/ngay, quả thật trước thật, chắc hẳn trước hẳn):
 # "chưa ngay lập tức được thông qua", "chưa rõ ràng hoàn thành" xanh.
+# Ngay tức khắc/tức khắc/tức thời/quả quyết/kiên quyết cũng vậy, cụm
+# dài trước cụm ngắn (ngay tức khắc trước tức khắc/ngay): "chưa ngay
+# tức khắc được thông qua", "chưa kiên quyết hoàn thành" xanh.
 # Phủ định ở xa không che tuyên bố: "Không chỉ AC-61 hoàn tất.",
 # "Chưa kể AC-61 đã hoàn tất." vẫn đỏ.
 _NEGATED_BEFORE_VERB = re.compile(
@@ -639,8 +646,10 @@ _NEGATED_BEFORE_VERB = re.compile(
     r"(?:\s+(?:hề|từng|được|thật\s+sự|thực\s+sự|hẳn\s+hoi|chắc\s+hẳn|hẳn"
     r"|bao\s+giờ|chính\s+thức|hoàn\s+toàn|cuối\s+cùng|đầy\s+đủ"
     r"|trực\s+tiếp|công\s+khai|luôn|âm\s+thầm|lặng\s+lẽ|ngay\s+lập\s+tức"
-    r"|lập\s+tức|tức\s+thì|đàng\s+hoàng|dứt\s+khoát|rõ\s+ràng|quả\s+thật"
-    r"|đích\s+thực|rốt\s+cuộc|trọn\s+vẹn|triệt\s+để|chắc\s+chắn|ngay"
+    r"|ngay\s+tức\s+khắc|lập\s+tức|tức\s+khắc|tức\s+thời|tức\s+thì"
+    r"|đàng\s+hoàng|dứt\s+khoát|rõ\s+ràng|quả\s+thật|quả\s+quyết"
+    r"|kiên\s+quyết|đích\s+thực|rốt\s+cuộc|trọn\s+vẹn|triệt\s+để"
+    r"|chắc\s+chắn|ngay"
     r"|liền|thật|yet|been|fully|ever))*\s*$"
 )
 
