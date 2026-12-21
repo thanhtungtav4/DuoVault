@@ -563,6 +563,20 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "G4 thông qua chính thức rồi.",
             "Thông qua chính thức rồi AC-61.",
             "Thông qua chính thức rồi G4.",
+            # Khe động từ-rồi: tối đa hai phó từ whitelist, "được"
+            # đứng trước hoặc sau cụm phó từ, vẫn là tuyên bố.
+            "AC-61 thông qua chính thức thật sự rồi.",
+            "G4 thông qua chính thức thật sự rồi.",
+            "Thông qua chính thức thật sự rồi AC-61.",
+            "Thông qua chính thức thật sự rồi G4.",
+            "AC-61 thông qua được chính thức rồi.",
+            "G4 thông qua được chính thức rồi.",
+            "Thông qua được chính thức rồi AC-61.",
+            "Thông qua được chính thức rồi G4.",
+            "AC-61 nghiệm thu được chính thức thật sự rồi.",
+            "G4 nghiệm thu chính thức thật sự rồi.",
+            "AC-61 thông qua chính thức thật sự được rồi.",
+            "G4 tick chính thức thật sự được rồi.",
             "AC-61 đã  chính  thức thông  qua.",
             # Phủ định ở xa không che các cụm trên.
             "Không chỉ AC-61 tick rồi.",
@@ -572,6 +586,8 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "Không chỉ AC-61 đã được hội đồng nghiệm thu.",
             "Chưa kể G4 được Smith tick.",
             "Không chỉ AC-61 thông qua chính thức rồi.",
+            "Không chỉ AC-61 thông qua chính thức thật sự rồi.",
+            "Chưa kể G4 thông qua được chính thức rồi.",
         ]
         for claim in claims:
             errors = self.check_errors(real_matrix() + "\n" + claim + "\n")
@@ -667,6 +683,14 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "Chưa được Smith tick AC-61.",
             "AC-61 chưa thông qua được rồi.",
             "AC-61 chưa tick rồi.",
+            # Phủ định sát động từ-rồi vẫn xanh kể cả khi khe có hai
+            # phó từ whitelist / "được" trước cụm phó từ.
+            "AC-61 chưa thông qua chính thức thật sự rồi.",
+            "G4 chưa thông qua chính thức thật sự rồi.",
+            "Chưa thông qua chính thức thật sự rồi AC-61.",
+            "AC-61 chưa thông qua được chính thức rồi.",
+            "G4 chưa thông qua được chính thức rồi.",
+            "Chưa thông qua được chính thức rồi G4.",
             "AC-61 được xác minh thông qua test domain.",
             "G4 được xác minh thông qua test domain.",
             "AC-61 đã kiểm chứng thông qua test domain.",
@@ -675,6 +699,9 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "AC-61 theo tiêu chí nghiệm thu chính thức.",
             "G4 theo tiêu chí nghiệm thu chính thức.",
             "AC-61 theo tiêu chí thông qua chính thức.",
+            "G4 được kiểm chứng chính thức thật sự thông qua test domain.",
+            "AC-61 theo tiêu chí nghiệm thu chính thức thật sự.",
+            "G4 theo tiêu chí nghiệm thu chính thức thật sự.",
         ):
             errors, _ = checker.check(real_matrix() + "\n" + honest + "\n", ROOT)
             self.assertEqual(errors, [], honest)

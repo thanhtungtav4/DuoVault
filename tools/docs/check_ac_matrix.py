@@ -549,13 +549,16 @@ def citation_errors(ac, test, root, cache):
 # "thông qua"/"nghiệm thu"/"tick" chỉ bắt dạng có "đã (được)"/"được"
 # đứng trước hoặc "(được) rồi" đứng sau: dạng trần là "qua/via"
 # ("kiểm chứng thông qua test") hoặc danh từ tiêu đề ("tiêu chí
-# nghiệm thu"), không phải tuyên bố. Giữa trợ từ và động từ (và giữa
-# động từ với "rồi") cho phép chèn GIỚI HẠN tối đa hai đơn vị phó
-# từ/tác nhân thuộc whitelist dưới đây: "đã chính thức thông qua",
-# "được chính thức nghiệm thu/tick", "đã được hội đồng nghiệm thu",
-# "được Smith tick", "thông qua chính thức rồi". Whitelist (không
-# phải từ bất kỳ) để "được kiểm chứng/xác minh thông qua test" (via)
-# và "theo tiêu chí nghiệm thu" vẫn xanh. Mọi cụm nhiều âm tiết dùng
+# nghiệm thu"), không phải tuyên bố. Giữa trợ từ và động từ cho phép
+# chèn GIỚI HẠN tối đa hai đơn vị phó từ/tác nhân thuộc whitelist dưới
+# đây: "đã chính thức thông qua", "được chính thức nghiệm thu/tick",
+# "đã được hội đồng nghiệm thu", "được Smith tick". Giữa động từ với
+# "rồi" cho phép tối đa hai phó từ whitelist và "được" đứng trước hoặc
+# sau cụm phó từ đó: "thông qua chính thức thật sự rồi", "thông qua
+# được chính thức rồi", "thông qua chính thức thật sự được rồi".
+# Whitelist (không phải từ bất kỳ) để "được kiểm chứng/xác minh
+# thông qua test" (via) và "theo tiêu chí nghiệm thu" vẫn xanh. Mọi
+# cụm nhiều âm tiết dùng
 # \s+ để "thông  qua"/"nghiệm\tthu"/"hoàn  thành" không lách được.
 _ADVERB_INSERT = (
     r"(?:chính\s+thức|thật\s+sự|thực\s+sự|hoàn\s+toàn|cuối\s+cùng"
@@ -572,11 +575,14 @@ _INSERT = (
 _PASS_VERB = r"(?:thông\s+qua|nghiệm\s+thu|tick)\b"
 # Tuyên bố thông qua/nghiệm thu/tick dùng chung AC và G4 (một pattern,
 # tránh hai nơi lệch nhau): trợ từ [chèn] động từ, hoặc động từ
-# [phó từ] [được] rồi ("tick rồi", "thông qua được rồi").
+# [được] (phó từ whitelist){0,2} rồi / động từ (phó từ whitelist){0,2}
+# [được] rồi ("tick rồi", "thông qua được rồi", "thông qua chính thức
+# thật sự rồi", "thông qua được chính thức rồi").
 _PASS_CLAIM = (
     rf"(?:(?:đã\s+(?:{_INSERT}\s+)?(?:được\s+)?(?:{_INSERT}\s+)?"
     rf"|được\s+(?:{_INSERT}\s+)?){_PASS_VERB}"
-    rf"|{_PASS_VERB}\s+(?:{_ADVERB_INSERT}\s+)?(?:được\s+)?rồi\b)"
+    rf"|{_PASS_VERB}\s+(?:được\s+(?:{_ADVERB_INSERT}\s+){{0,2}}"
+    rf"|(?:{_ADVERB_INSERT}\s+){{0,2}}(?:được\s+)?)rồi\b)"
 )
 _HOAN_CLAIM = r"hoàn\s+(?:thành|tất|thiện|chỉnh)\b"
 _CLAIM_VERB = re.compile(
@@ -596,7 +602,9 @@ _AC_ID = re.compile(r"\bac-\d{2}\b")
 # Smith tick" khớp cụm tuyên bố ở "được ..." nhưng phủ định "chưa"
 # sát ngay trước nên không tính; "chưa chính thức được thông qua"/
 # "chưa chính thức hoàn thành" thì phó từ chèn nằm giữa phủ định và
-# cụm tuyên bố nên cũng phải tính là phủ định sát.
+# cụm tuyên bố nên cũng phải tính là phủ định sát. Dạng động từ-rồi
+# cũng vậy: "chưa thông qua chính thức thật sự rồi"/"chưa thông qua
+# được chính thức rồi" khớp ở động từ nhưng "chưa" sát trước nên xanh.
 # Phủ định ở xa không che tuyên bố: "Không chỉ AC-61 hoàn tất.",
 # "Chưa kể AC-61 đã hoàn tất." vẫn đỏ.
 _NEGATED_BEFORE_VERB = re.compile(
@@ -639,8 +647,9 @@ def _g4_claim(low):
         return False
     # Cụm tuyên bố mạnh cùng dòng với G4. "thông qua"/"nghiệm thu"/
     # "tick" dùng chung _PASS_CLAIM với AC (trợ từ [chèn giới hạn]
-    # động từ, hoặc động từ [phó từ] [được] rồi; dạng trần là
-    # via/danh từ, xem _CLAIM_VERB).
+    # động từ, hoặc động từ [được] (phó từ){0,2} rồi / động từ
+    # (phó từ){0,2} [được] rồi; dạng trần là via/danh từ, xem
+    # _CLAIM_VERB).
     for m in re.finditer(
         rf"đã\s+đạt\b|tick\s+xong\b|{_HOAN_CLAIM}|{_PASS_CLAIM}"
         r"|✓|☑|\[x\]|đạt\s+rồi\b|\bpass\b",
