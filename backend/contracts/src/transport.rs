@@ -474,4 +474,159 @@ mod tests {
         assert_eq!(transport.http_status(), 503);
         assert_eq!(transport.retry_after(), None);
     }
+
+    // --- QA độc lập: biên còn thiếu so với test của Dev ---
+
+    #[test]
+    fn qa_retry_after_rejected_for_every_non_503_code_and_boundaries_attach() {
+        assert_eq!(MAX_RETRY_AFTER_SECONDS, 3600);
+        assert_eq!(RetryAfterSeconds::new(2).unwrap().seconds(), 2);
+        assert_eq!(RetryAfterSeconds::new(3599).unwrap().seconds(), 3599);
+
+        // Gắn sai mã: quét đủ 32 mã không phải service.unavailable, ở cả
+        // hai biên giá trị, không chỉ mẫu đại diện từng status.
+        let non_503: Vec<_> = PUBLIC_ERROR_REGISTRY
+            .iter()
+            .filter(|spec| spec.code() != SERVICE_UNAVAILABLE)
+            .collect();
+        assert_eq!(non_503.len(), 32);
+        for spec in non_503 {
+            for seconds in [1, 3600] {
+                assert_eq!(
+                    ErrorTransport::for_code(spec.code())
+                        .unwrap()
+                        .with_retry_after(RetryAfterSeconds::new(seconds).unwrap()),
+                    None,
+                    "{} with {seconds}s",
+                    spec.code()
+                );
+            }
+        }
+
+        // Gắn đúng mã ở hai biên; gắn lại thay thế giá trị cũ và không đổi
+        // code/status/retryable; bản gốc (Copy) vẫn không có header.
+        let base = ErrorTransport::for_code(SERVICE_UNAVAILABLE).unwrap();
+        for seconds in [1_u32, 3600] {
+            let attached = base
+                .with_retry_after(RetryAfterSeconds::new(u64::from(seconds)).unwrap())
+                .unwrap();
+            assert_eq!(attached.code(), SERVICE_UNAVAILABLE);
+            assert_eq!(attached.http_status(), 503);
+            assert!(attached.retryable());
+            assert_eq!(attached.retry_after().unwrap().seconds(), seconds);
+        }
+        let replaced = base
+            .with_retry_after(RetryAfterSeconds::new(30).unwrap())
+            .unwrap()
+            .with_retry_after(RetryAfterSeconds::new(45).unwrap())
+            .unwrap();
+        assert_eq!(replaced.retry_after().unwrap().seconds(), 45);
+        assert_eq!(base.retry_after(), None);
+    }
+
+    #[test]
+    fn qa_body_cap_unit_cap_and_extreme_pairs() {
+        // Trần đơn vị: dưới/bằng/vượt.
+        assert_eq!(check_body_cap(0, 1), BodyCapDecision::WithinCap);
+        assert_eq!(check_body_cap(1, 1), BodyCapDecision::WithinCap);
+        assert_eq!(check_body_cap(2, 1), BodyCapDecision::TooLarge);
+        // Cặp cực trị còn thiếu: trần 0 với len tối đa, len nhỏ với trần
+        // tối đa, len sát trần tối đa.
+        assert_eq!(check_body_cap(u64::MAX, 0), BodyCapDecision::TooLarge);
+        assert_eq!(check_body_cap(1, u64::MAX), BodyCapDecision::WithinCap);
+        assert_eq!(
+            check_body_cap(u64::MAX - 1, u64::MAX),
+            BodyCapDecision::WithinCap
+        );
+        // Quyết định dùng được trong const context (không cấp phát/cộng).
+        const AT_CAP: BodyCapDecision = check_body_cap(4096, 4096);
+        const OVER_CAP: BodyCapDecision = check_body_cap(4097, 4096);
+        assert_eq!(AT_CAP, BodyCapDecision::WithinCap);
+        assert_eq!(OVER_CAP, BodyCapDecision::TooLarge);
+        // Lỗi 413 từ body cap cũng không gắn được Retry-After.
+        let transport = check_body_cap(u64::MAX, 0).error_transport().unwrap();
+        assert_eq!(
+            transport.with_retry_after(RetryAfterSeconds::new(1).unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn qa_unknown_spoof_near_miss_matrix_has_no_transport() {
+        for code in [
+            "service.unavailable\0",
+            "service..unavailable",
+            ".service.unavailable",
+            "service.unavailable.",
+            "service_unavailable",
+            "service.unavailabl\u{0435}", // Cyrillic e, homoglyph
+            "request.too_large2",
+            "request.invalid ",
+            "quota.app_quota_exceeded ",
+            "invite.join_limit_reached2",
+            "space.owned_limit_reached\n",
+        ] {
+            assert_eq!(ErrorTransport::for_code(code), None, "{code:?}");
+        }
+
+        // Spoof cả tầng ngoài lẫn trong error: mã 404 tự nhận 503 +
+        // retry_after + retryable vẫn ra transport chuẩn registry.
+        let parsed = ApiErrorBody::from_json_bytes(
+            br#"{"http_status":503,"retry_after":30,"error":{"code":"lease.not_available","message":"x","retryable":true,"http_status":503,"retry_after":30}}"#,
+        )
+        .unwrap();
+        let transport = ErrorTransport::for_error(parsed.error()).unwrap();
+        assert_eq!(transport.http_status(), 404);
+        assert!(!transport.retryable());
+        assert_eq!(transport.retry_after(), None);
+
+        // Mã lạ tự nhận 503/retryable trên dây: vẫn không có transport.
+        let parsed = ApiErrorBody::from_json_bytes(
+            br#"{"error":{"code":"future.unavailable","message":"x","retryable":true,"http_status":503,"retry_after":30}}"#,
+        )
+        .unwrap();
+        assert_eq!(ErrorTransport::for_error(parsed.error()), None);
+    }
+
+    #[test]
+    fn qa_wire_json_all_33_codes_exact_keys_no_transport_fields() {
+        for spec in PUBLIC_ERROR_REGISTRY {
+            let body = ApiError::from_public_code(spec.code()).unwrap().into_body();
+            let json = serde_json::to_string(&body).unwrap();
+            assert!(!json.contains("http_status"), "{}", spec.code());
+            assert!(!json.contains("retry_after"), "{}", spec.code());
+            assert!(!json.contains("Retry-After"), "{}", spec.code());
+
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let top_keys: BTreeSet<&str> = value
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(top_keys, BTreeSet::from(["error"]), "{}", spec.code());
+            let error = value["error"].as_object().unwrap();
+            let error_keys: BTreeSet<&str> = error.keys().map(String::as_str).collect();
+            assert_eq!(
+                error_keys,
+                BTreeSet::from(["code", "message", "retryable"]),
+                "{}",
+                spec.code()
+            );
+            assert_eq!(error["code"], spec.code());
+            assert_eq!(error["message"], spec.message());
+            assert_eq!(error["retryable"], spec.retryable());
+
+            // Đọc ngược: transport suy từ registry, không Retry-After mặc định.
+            let parsed = ApiErrorBody::from_json_bytes(json.as_bytes()).unwrap();
+            let transport = ErrorTransport::for_error(parsed.error()).unwrap();
+            assert_eq!(
+                transport.http_status(),
+                spec.http_status(),
+                "{}",
+                spec.code()
+            );
+            assert_eq!(transport.retry_after(), None, "{}", spec.code());
+        }
+    }
 }
