@@ -1531,6 +1531,30 @@ mod tests {
         let mut registry = AccountDeviceRegistry::create(owner(), primary(), at(-1000));
         let operation = id(2000, DeviceOperationId::from_uuid);
         let snapshot = registry_snapshot(&registry);
+        let pending_id =
+            crate::ids::PendingDeviceEnrollmentId::from_uuid(secondary().as_uuid()).unwrap();
+        let pending_binding = crate::device_registry::PendingDeviceBinding {
+            fingerprint_digest: [7; 32],
+            platform_digest: [8; 32],
+            digest_version: 1,
+        };
+        registry
+            .begin_pending_device(
+                &snapshot,
+                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                    owner(),
+                    pending_id,
+                    secondary(),
+                    pending_binding,
+                    at(-900),
+                    at(-600),
+                ),
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 300,
+                },
+                at(-900),
+            )
+            .unwrap();
         registry
             .enroll_device(
                 operation,
@@ -1542,6 +1566,8 @@ mod tests {
                         operation,
                         primary(),
                         secondary(),
+                        pending_id,
+                        pending_binding,
                         at(-900),
                         at(-600),
                     ),

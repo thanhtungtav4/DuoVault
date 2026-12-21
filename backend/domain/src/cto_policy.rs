@@ -252,6 +252,15 @@ pub const DEVICE_ENROLLMENT_WINDOW_SECS: i64 = 24 * SECS_PER_HOUR;
 /// sau khi đăng ký bằng đúng 2 thì phát cảnh báo email + push
 /// máy chính; lần thứ 3 không cảnh báo lại.
 pub const DEVICE_ENROLLMENT_WARN_AT: u32 = 2;
+/// TTL đăng ký thiết bị đang chờ (pending, CTO-DEVICE-01): 15
+/// phút nửa mở `[created_at, created_at + 900)` theo giờ server,
+/// dùng một lần, gắn đúng ứng viên + digest fingerprint/nền tảng.
+/// Không phải trường policy: hằng đóng thực thi ở
+/// `begin_pending_device`/`enroll_device` + rehydrate của sổ
+/// thiết bị. Hằng riêng, không alias
+/// [`VAULT_TRANSFER_PAIRING_TTL_SECS`]: trùng số hôm nay nhưng là
+/// hai quyết định độc lập.
+pub const PENDING_DEVICE_TTL_SECS: i64 = 15 * 60;
 /// Sàn bản sao lưu két hoàn chỉnh giữ lại: 2 (CTO-BACKUP-01; khớp
 /// `VaultBackupPolicy::min_retained_complete: u32`).
 pub const BACKUP_MIN_COMPLETE_COPIES: u32 = 2;
@@ -895,6 +904,7 @@ mod tests {
         assert_eq!(DEVICE_ENROLLMENT_MAX_PER_WINDOW, 3);
         assert_eq!(DEVICE_ENROLLMENT_WINDOW_SECS, 86_400);
         assert_eq!(DEVICE_ENROLLMENT_WARN_AT, 2);
+        assert_eq!(PENDING_DEVICE_TTL_SECS, 900);
         assert_eq!(BACKUP_MIN_COMPLETE_COPIES, 2);
         assert_eq!(BACKUP_MAX_CONFIGURED_COPIES, 5);
         assert_eq!(BACKUP_PIN_MAX_SECS, 2_592_000);

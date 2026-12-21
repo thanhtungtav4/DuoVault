@@ -3263,6 +3263,30 @@ mod tests {
             restriction: parts.email_change.restriction(),
             primary_device_id: parts.device_registry.primary_device_id(),
         };
+        let pending_id =
+            crate::ids::PendingDeviceEnrollmentId::from_uuid(other_device().as_uuid()).unwrap();
+        let pending_binding = crate::device_registry::PendingDeviceBinding {
+            fingerprint_digest: [7; 32],
+            platform_digest: [8; 32],
+            digest_version: 1,
+        };
+        parts.device_registry
+            .begin_pending_device(
+                &snapshot,
+                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                    account(),
+                    pending_id,
+                    other_device(),
+                    pending_binding,
+                    at(100),
+                    at(400),
+                ),
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 300,
+                },
+                at(100),
+            )
+            .unwrap();
         let outcome = parts
             .device_registry
             .enroll_device(
@@ -3275,6 +3299,8 @@ mod tests {
                         operation,
                         device(),
                         other_device(),
+                        pending_id,
+                        pending_binding,
                         at(100),
                         at(400),
                     ),
@@ -4899,23 +4925,50 @@ mod tests {
         let mut parts = plan_default(RecoverySetup::File).into_parts();
 
         let enroll_operation = id(2000, DeviceOperationId::from_uuid);
+        let registry_snapshot = DeviceRegistrySnapshot {
+            account_id: account(),
+            account_state: parts.account_closure.account_state(),
+            restriction: parts.email_change.restriction(),
+            primary_device_id: parts.device_registry.primary_device_id(),
+        };
+        let pending_id =
+            crate::ids::PendingDeviceEnrollmentId::from_uuid(other_device().as_uuid()).unwrap();
+        let pending_binding = crate::device_registry::PendingDeviceBinding {
+            fingerprint_digest: [7; 32],
+            platform_digest: [8; 32],
+            digest_version: 1,
+        };
+        parts.device_registry
+            .begin_pending_device(
+                &registry_snapshot,
+                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                    account(),
+                    pending_id,
+                    other_device(),
+                    pending_binding,
+                    at(100),
+                    at(400),
+                ),
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 300,
+                },
+                at(100),
+            )
+            .unwrap();
         let outcome = parts
             .device_registry
             .enroll_device(
                 enroll_operation,
                 other_device(),
-                &DeviceRegistrySnapshot {
-                    account_id: account(),
-                    account_state: parts.account_closure.account_state(),
-                    restriction: parts.email_change.restriction(),
-                    primary_device_id: parts.device_registry.primary_device_id(),
-                },
+                &registry_snapshot,
                 EnrollmentEvidence::PrimaryDeviceApproval {
                     assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
                         account(),
                         enroll_operation,
                         device(),
                         other_device(),
+                        pending_id,
+                        pending_binding,
                         at(100),
                         at(400),
                     ),

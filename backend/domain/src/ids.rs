@@ -30,6 +30,11 @@
 //! ```
 //!
 //! ```compile_fail
+//! use duovault_domain::ids::PendingDeviceEnrollmentId;
+//! let _id = PendingDeviceEnrollmentId::default();
+//! ```
+//!
+//! ```compile_fail
 //! use duovault_domain::ids::VaultSnapshotId;
 //! let _id = VaultSnapshotId::default();
 //! ```
@@ -424,6 +429,16 @@ id_types!(
     /// ([`crate::account_audit_log::AccountAuditLog`]), không tái dùng
     /// với [`AccountAuditOperationId`] của purge.
     DeviceOperationId,
+    /// Một lần đăng ký thiết bị đang chờ (pending, FR-02, xem
+    /// [`crate::device_registry`]): định danh bản ghi pending phía
+    /// server, gắn đúng một ứng viên + digest fingerprint/nền tảng
+    /// trong TTL 15 phút, tiêu hao một lần khi đăng ký thành công.
+    /// Sinh bằng CSPRNG, không tái dùng cho lần pending khác kể cả
+    /// sau khi hết hạn/hủy/tiêu hao — tầng gọi khử trùng lặp định
+    /// danh này vĩnh viễn theo tài khoản (G1). Không phải khóa
+    /// thiết bị, mã ghép cặp hay bí mật nào và tự nó không cấp
+    /// quyền gì.
+    PendingDeviceEnrollmentId,
     /// Định danh một ảnh chụp két (vault snapshot): ảnh chụp sao
     /// lưu két FR-13 trong [`crate::vault_backup`] (gắn sequence đơn
     /// điệu của aggregate sao lưu) và ảnh chụp két mà lần chuyển

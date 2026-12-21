@@ -105,8 +105,16 @@
 //! chính trình grant, reauth mật khẩu két/sinh trắc) kèm khẳng định
 //! phê duyệt của đúng máy chính đang `Active`; thiết bị phụ phê
 //! duyệt bị từ chối kể cả grant khai khống máy chính. Đường khóa
-//! khôi phục không grant. Pending 15 phút + đối chiếu fingerprint/
-//! nền tảng vẫn là residual tầng gọi.
+//! khôi phục không grant. Cả hai đường bắt buộc pending 15 phút
+//! dùng một lần khớp exact digest fingerprint/nền tảng ở sổ thiết
+//! bị ([`crate::device_registry`]); chuẩn hóa/tính digest, hiển
+//! thị đối chiếu trên thiết bị/UI và tập người nhận thông báo vẫn
+//! là residual G2/TB/tầng gọi. `param_digest` của grant
+//! `AddDevice` do server tính trên `new_device_id` + digest
+//! fingerprint/nền tảng của pending (fence ở `fence_digest`);
+//! domain chỉ kiểm [`SensitiveGrantBinding`] hợp lệ, không tính
+//! lại digest — mint grant cùng giao dịch/CAS với đăng ký là hợp
+//! đồng tầng gọi.
 //!
 //! # Thứ tự kiểm cố định
 //!
@@ -388,8 +396,11 @@
 //! ops cho `SendFormerMemberNotice` (không nhánh ops interim);
 //! phòng thủ OTP email cũ + passkey (không nhánh interim); trục
 //! thiết bị/phiên khởi tạo của hạn chế chờ đổi email (hiện chặn hợp
-//! mọi thiết bị); `RestoreBackup` trên máy chính mới; pending/
-//! fingerprint `AddDevice`; tiêu thụ nguyên tử grant
+//! mọi thiết bị); `RestoreBackup` trên máy chính mới; chuẩn hóa/
+//! tính digest fingerprint/nền tảng + hiển thị đối chiếu
+//! `AddDevice` (pending 15 phút dùng một lần khớp exact digest đã
+//! thực thi ở sổ thiết bị [`crate::device_registry`], còn
+//! G2/TB/G1); tiêu thụ nguyên tử grant
 //! `PromoteVaultTransfer`/fence/actor tại commit (#17, cửa sổ hủy
 //! 24 giờ đã thực thi ở aggregate chuyển két); batch nhiều đích;
 //! thu hồi chính thiết
@@ -683,7 +694,7 @@ impl SensitiveGrantBinding {
     /// Phiên bản digest duy nhất domain chấp nhận hiện tại.
     pub const SUPPORTED_DIGEST_VERSION: u16 = 1;
 
-    const fn is_valid(self) -> bool {
+    pub(crate) const fn is_valid(self) -> bool {
         self.digest_version == Self::SUPPORTED_DIGEST_VERSION
             && !is_zero_digest(&self.param_digest)
             && !is_zero_digest(&self.fence_digest)
