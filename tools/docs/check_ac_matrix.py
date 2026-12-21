@@ -560,11 +560,15 @@ def citation_errors(ac, test, root, cache):
 # được chính thức được thật sự được rồi", "thông qua đã chính thức
 # thật sự rồi", "thông qua chính thức đã thật sự rồi". Whitelist
 # (không phải từ bất kỳ) để "được kiểm chứng/xác minh thông qua test"
-# (via) và "theo tiêu chí nghiệm thu" vẫn xanh. Mọi cụm nhiều âm tiết
-# dùng \s+ để "thông  qua"/"nghiệm\tthu"/"hoàn  thành" không lách được.
+# (via) và "theo tiêu chí nghiệm thu" vẫn xanh. Whitelist gồm cả
+# ngay/liền/thật/chắc chắn/hẳn hoi (hẳn hoi trước hẳn, thật sự trước
+# thật): "thông qua ngay/chắc chắn/hẳn hoi rồi", "đã hẳn hoi thông qua".
+# Mọi cụm nhiều âm tiết dùng \s+ để "thông  qua"/"nghiệm\tthu"/
+# "hoàn  thành" không lách được.
 _ADVERB_INSERT = (
     r"(?:chính\s+thức|thật\s+sự|thực\s+sự|hoàn\s+toàn|cuối\s+cùng"
-    r"|đầy\s+đủ|trực\s+tiếp|công\s+khai|hẳn|luôn|âm\s+thầm|lặng\s+lẽ)"
+    r"|đầy\s+đủ|trực\s+tiếp|công\s+khai|hẳn\s+hoi|hẳn|luôn|âm\s+thầm"
+    r"|lặng\s+lẽ|ngay|liền|thật|chắc\s+chắn)"
 )
 _AGENT_INSERT = (
     r"(?:hội\s+đồng(?:\s+quản\s+trị)?|ban\s+giám\s+đốc|lãnh\s+đạo"
@@ -612,14 +616,19 @@ _AC_ID = re.compile(r"\bac-\d{2}\b")
 # cũng vậy: "chưa thông qua chính thức thật sự rồi"/"chưa thông qua
 # được chính thức được thật sự được rồi"/"chưa thông qua đã chính thức
 # thật sự rồi" khớp ở động từ nhưng "chưa" sát trước nên xanh.
+# Phó từ luôn/âm thầm/lặng lẽ/chắc chắn/ngay/liền/thật/hẳn hoi (hẳn hoi
+# trước hẳn, thật sự trước thật) chen giữa phủ định và động từ/cụm tuyên
+# bố cũng là phủ định sát: "chưa luôn được thông qua", "chưa chắc chắn
+# hoàn thành", "chưa hẳn hoi thông qua rồi" vẫn xanh.
 # Phủ định ở xa không che tuyên bố: "Không chỉ AC-61 hoàn tất.",
 # "Chưa kể AC-61 đã hoàn tất." vẫn đỏ.
 _NEGATED_BEFORE_VERB = re.compile(
     r"(?:\b(?:không|chưa|chẳng|chả|not|never|no\s+longer)"
     r"|\b[a-z]+n['’]t)"
-    r"(?:\s+(?:hề|từng|được|thật\s+sự|thực\s+sự|hẳn|bao\s+giờ"
+    r"(?:\s+(?:hề|từng|được|thật\s+sự|thực\s+sự|hẳn\s+hoi|hẳn|bao\s+giờ"
     r"|chính\s+thức|hoàn\s+toàn|cuối\s+cùng|đầy\s+đủ|trực\s+tiếp"
-    r"|công\s+khai|yet|been|fully|ever))*\s*$"
+    r"|công\s+khai|luôn|âm\s+thầm|lặng\s+lẽ|chắc\s+chắn|ngay|liền|thật"
+    r"|yet|been|fully|ever))*\s*$"
 )
 
 

@@ -634,6 +634,39 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "G4 đã hẳn thông qua.",
             "Đã hẳn thông qua AC-61.",
             "Đã hẳn thông qua G4.",
+            # Phó từ ngay/liền/thật/chắc chắn/hẳn hoi trong khe
+            # động từ-rồi và "đã <phó từ>" trước động từ cũng là
+            # tuyên bố (AC và G4, cả động từ trước AC/G4); hẳn hoi
+            # phải khớp trọn trước hẳn, thật sự trọn trước thật.
+            "AC-61 thông qua ngay rồi.",
+            "G4 thông qua ngay rồi.",
+            "AC-61 thông qua liền rồi.",
+            "G4 thông qua liền rồi.",
+            "AC-61 thông qua thật rồi.",
+            "G4 thông qua thật rồi.",
+            "AC-61 thông qua chắc chắn rồi.",
+            "G4 thông qua chắc chắn rồi.",
+            "AC-61 thông qua hẳn hoi rồi.",
+            "G4 thông qua hẳn hoi rồi.",
+            "Thông qua ngay rồi AC-61.",
+            "Thông qua liền rồi G4.",
+            "Thông qua thật rồi AC-61.",
+            "Thông qua chắc chắn rồi G4.",
+            "Thông qua hẳn hoi rồi AC-61.",
+            "AC-61 đã ngay thông qua.",
+            "G4 đã liền thông qua.",
+            "AC-61 đã thật thông qua.",
+            "G4 đã chắc chắn thông qua.",
+            "AC-61 đã hẳn hoi thông qua.",
+            "Đã chắc chắn thông qua G4.",
+            "Đã hẳn hoi thông qua AC-61.",
+            "AC-61 thông qua ngay thật rồi.",
+            "G4 thông qua chắc chắn hẳn hoi rồi.",
+            "AC-61 thông qua thật sự thật rồi.",
+            "AC-61 thông qua chắc  chắn rồi.",
+            "G4 thông qua hẳn\thoi rồi.",
+            "Không chỉ AC-61 thông qua ngay rồi.",
+            "Chưa kể G4 thông qua chắc chắn rồi.",
         ]
         for claim in claims:
             errors = self.check_errors(real_matrix() + "\n" + claim + "\n")
@@ -779,6 +812,55 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "G4 được xác minh lặng lẽ thông qua test domain.",
             "AC-61 đã kiểm chứng lặng lẽ thông qua test domain.",
             "G4 đã xác minh âm thầm thông qua test domain.",
+            # Phủ định sát vẫn xanh khi khe động từ-rồi có phó từ
+            # ngay/liền/thật/chắc chắn/hẳn hoi.
+            "AC-61 chưa thông qua ngay rồi.",
+            "G4 chưa thông qua liền rồi.",
+            "AC-61 chưa thông qua thật rồi.",
+            "G4 chưa thông qua chắc chắn rồi.",
+            "AC-61 chưa thông qua hẳn hoi rồi.",
+            "Chưa thông qua chắc chắn rồi G4.",
+            "Chưa thông qua hẳn hoi rồi AC-61.",
+            # Luôn/âm thầm/lặng lẽ/chắc chắn + phó từ mới chen giữa
+            # phủ định và cụm "được thông qua"/động từ-rồi/hoàn thành
+            # vẫn là phủ định sát (AC và G4, cả động từ trước AC/G4).
+            "AC-61 chưa luôn được thông qua.",
+            "G4 chưa luôn được thông qua.",
+            "AC-61 chưa âm thầm được thông qua.",
+            "G4 chưa lặng lẽ được thông qua.",
+            "AC-61 chưa chắc chắn được thông qua.",
+            "G4 chưa chắc chắn được thông qua.",
+            "AC-61 chưa ngay được thông qua.",
+            "G4 chưa liền được thông qua.",
+            "AC-61 chưa thật được thông qua.",
+            "G4 chưa hẳn hoi được thông qua.",
+            "Chưa luôn được thông qua AC-61.",
+            "Chưa chắc chắn được thông qua G4.",
+            "Chưa hẳn hoi được thông qua AC-61.",
+            "AC-61 chưa luôn thông qua rồi.",
+            "G4 chưa âm thầm thông qua rồi.",
+            "AC-61 chưa lặng lẽ thông qua rồi.",
+            "G4 chưa chắc chắn thông qua rồi.",
+            "AC-61 chưa ngay thông qua rồi.",
+            "G4 chưa liền thông qua rồi.",
+            "AC-61 chưa thật thông qua rồi.",
+            "G4 chưa hẳn hoi thông qua rồi.",
+            "AC-61 chưa luôn hoàn thành.",
+            "G4 chưa âm thầm hoàn thành.",
+            "AC-61 chưa lặng lẽ hoàn thành.",
+            "G4 chưa chắc chắn hoàn thành.",
+            "AC-61 chưa ngay hoàn thành.",
+            "G4 chưa liền hoàn thành.",
+            "AC-61 chưa thật hoàn thành.",
+            "G4 chưa hẳn hoi hoàn thành.",
+            "AC-61 chưa thật sự hoàn thành.",
+            "G4 chưa thật sự hoàn thành.",
+            # Thông qua = via vẫn xanh kể cả khi phó từ mới chen
+            # phía kiểm chứng/xác minh.
+            "AC-61 được kiểm chứng ngay thông qua test domain.",
+            "G4 được xác minh chắc chắn thông qua test domain.",
+            "AC-61 đã kiểm chứng hẳn hoi thông qua test domain.",
+            "G4 đã xác minh thật thông qua test domain.",
         ):
             errors, _ = checker.check(real_matrix() + "\n" + honest + "\n", ROOT)
             self.assertEqual(errors, [], honest)
