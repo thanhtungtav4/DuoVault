@@ -1,0 +1,365 @@
+//! Phạm vi đã xác thực (authenticated scope) cho tầng app: danh tính đích
+//! của mọi thao tác kho dev được **suy từ scope**, không nhận ID trần do
+//! tầng gọi tự khai, để một tài khoản đã xác thực không chiếm trước
+//! (slot-squatting) slot sổ/ô lời mời của tài khoản khác.
+//!
+//! # Giới hạn trung thực (đọc trước khi dùng)
+//!
+//! - Module này là **kỷ luật call-site ở mức kiểu**, không phải bằng chứng
+//!   mật mã: [`AuthenticatedScope::from_server_verification`] và
+//!   [`VerifiedSpaceOwnershipAssertion::from_server_verification`] chỉ là
+//!   đường dựng duy nhất (trường riêng tư, không
+//!   `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che), nhưng bất kỳ mã
+//!   phía server nào cũng gọi được chúng. Chỉ mint **sau xác thực thật ở
+//!   endpoint**, theo từng request, không cache scope qua request, không
+//!   mint từ ID máy khách tự khai; Security kiểm call-site mint khi nối
+//!   endpoint thật.
+//! - `device_id`/`session_id` hiện chỉ **mang theo và che**: kho dev chưa
+//!   đối chiếu chúng với device registry, chưa có thu hồi phiên/thiết bị.
+//!   Phần enforce thật hôm nay là tài khoản của scope (slot sổ, actor phát
+//!   hành, người nhận tiêu hao) và chủ space trong khẳng định sở hữu.
+//! - [`AuthSessionId`] là định danh bản ghi phiên đăng nhập phía server,
+//!   **không phải token** và tự nó không cấp quyền gì. Cấm tái dùng
+//!   `SessionId` của domain (phiên xem lease, FR-08/FR-09) cho phiên đăng
+//!   nhập: hai vòng đời khác nhau.
+//! - Chưa nối vào binary/router/endpoint nào; không phải bằng chứng
+//!   G1/production/AC.
+//!
+//! # Residual khi nối endpoint thật
+//!
+//! - Xác thực thật (passkey/token) + review mọi call-site mint scope và
+//!   khẳng định sở hữu; device registry + thu hồi thiết bị/phiên và đối
+//!   chiếu `device_id`/`session_id` của scope với registry đó.
+//! - Endpoint phải gọi [`AuthenticatedScope::require_fresh`] **trước lần
+//!   gọi kho đầu tiên** của request, với trần tuổi do chính sách endpoint
+//!   truyền vào (module này không đặt hằng chính sách nào).
+//! - Bind token lời mời đã xác thực + eligibility thật trước khi tiêu hao
+//!   (kho chỉ biết người nhận là tài khoản của scope).
+//! - Đọc fence ô lời mời theo `SpaceId` lộ tồn tại/fence của space cho
+//!   bất kỳ scope đã xác thực nào: endpoint phải ánh xạ lỗi generic và
+//!   rate-limit, không trả thẳng ra API.
+//! - Trần toàn cục của kho dev vẫn là điểm DoS nếu tạo tài khoản không bị
+//!   rate-limit; persistence/đa instance chưa có (kho trong bộ nhớ một
+//!   tiến trình).
+//!
+//! ```compile_fail
+//! use duovault_app::AuthenticatedScope;
+//! let _scope = AuthenticatedScope::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::AuthenticatedScope;
+//! use duovault_domain::ids::{AccountId, DeviceId};
+//! use duovault_domain::invite::UnixSeconds;
+//! let _scope = AuthenticatedScope {
+//!     account_id: AccountId::new(),
+//!     device_id: DeviceId::new(),
+//!     session_id: todo!(),
+//!     verified_at: UnixSeconds::new(0),
+//! };
+//! ```
+
+use std::fmt;
+
+use duovault_domain::ids::{AccountId, DeviceId, SpaceId};
+use duovault_domain::invite::UnixSeconds;
+use uuid::Uuid;
+
+/// Định danh bản ghi phiên đăng nhập phía server (app-layer), bọc `Uuid`.
+/// Không phải token, không cấp quyền; đường dựng duy nhất
+/// [`AuthSessionId::from_server_issued`] từ UUID server đã cấp, UUID nil
+/// bị từ chối. `Debug` che, không `Display`/`Serialize` để định danh
+/// không rò ra log/API.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AuthSessionId(Uuid);
+
+impl AuthSessionId {
+    /// Bọc UUID phiên do server cấp sau xác thực thật. UUID nil là giá trị
+    /// rỗng/chưa khởi tạo, không phải một phiên hợp lệ.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthScopeError::InvalidAuthSessionId`] nếu `id` là UUID nil.
+    pub const fn from_server_issued(id: Uuid) -> Result<Self, AuthScopeError> {
+        if id.is_nil() {
+            return Err(AuthScopeError::InvalidAuthSessionId);
+        }
+        Ok(Self(id))
+    }
+}
+
+impl fmt::Debug for AuthSessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthSessionId(..)")
+    }
+}
+
+/// Phạm vi một request đã xác thực gồm tài khoản, thiết bị, phiên đăng
+/// nhập và mốc xác thực. Trường riêng tư, không có
+/// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che; kho nhận
+/// `&AuthenticatedScope` và suy danh tính đích từ đây. Đường dựng duy
+/// nhất là [`AuthenticatedScope::from_server_verification`].
+pub struct AuthenticatedScope {
+    account_id: AccountId,
+    device_id: DeviceId,
+    session_id: AuthSessionId,
+    verified_at: UnixSeconds,
+}
+
+impl AuthenticatedScope {
+    /// Mint scope sau khi endpoint đã xác thực thật request này (theo
+    /// từng request, không cache, không mint từ ID máy khách tự khai).
+    /// Hàm này tự thân không chứng minh việc xác thực đã xảy ra: kỷ luật
+    /// call-site, Security kiểm khi nối endpoint (doc module).
+    #[must_use]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        device_id: DeviceId,
+        session_id: AuthSessionId,
+        verified_at: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            device_id,
+            session_id,
+            verified_at,
+        }
+    }
+
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn device_id(&self) -> DeviceId {
+        self.device_id
+    }
+
+    #[must_use]
+    pub const fn session_id(&self) -> AuthSessionId {
+        self.session_id
+    }
+
+    #[must_use]
+    pub const fn verified_at(&self) -> UnixSeconds {
+        self.verified_at
+    }
+
+    /// Kiểm scope còn đủ tươi cho thao tác sắp gọi: tuổi
+    /// `now - verified_at` không vượt `max_age_secs` (trần do tầng gọi
+    /// truyền theo chính sách của nó; không hằng chính sách, không
+    /// `Default` ở đây). Fail-closed: `now` trước `verified_at`, tuổi
+    /// vượt trần, hay tràn số khi trừ đều là lỗi.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthScopeError::ScopeNotFresh`] khi scope không còn tươi theo
+    /// các trường hợp trên.
+    pub fn require_fresh(&self, now: UnixSeconds, max_age_secs: u64) -> Result<(), AuthScopeError> {
+        let age_secs = now
+            .get()
+            .checked_sub(self.verified_at.get())
+            .ok_or(AuthScopeError::ScopeNotFresh)?;
+        // Tuổi âm là đồng hồ lùi / mốc xác thực ở tương lai: fail-closed.
+        let age_secs = u64::try_from(age_secs).map_err(|_| AuthScopeError::ScopeNotFresh)?;
+        if age_secs > max_age_secs {
+            return Err(AuthScopeError::ScopeNotFresh);
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for AuthenticatedScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthenticatedScope(..)")
+    }
+}
+
+/// Khẳng định phía server rằng `owner_account_id` là chủ của `space_id`,
+/// để tạo ô lời mời cho đúng space/chủ đó thay vì ID trần tầng gọi tự
+/// khai. Trường riêng tư, không `Clone`/`Copy`/`Default`/`Serialize`,
+/// `Debug` che, tiêu hao theo giá trị kể cả khi bị từ chối; đường dựng
+/// duy nhất [`VerifiedSpaceOwnershipAssertion::from_server_verification`],
+/// chỉ mint từ giao dịch tạo space / xác minh chủ phía server. Khẳng định
+/// tự thân không chứng minh quyền sở hữu thật tồn tại: kỷ luật call-site,
+/// Security kiểm khi nối endpoint (doc module).
+pub struct VerifiedSpaceOwnershipAssertion {
+    space_id: SpaceId,
+    owner_account_id: AccountId,
+}
+
+impl VerifiedSpaceOwnershipAssertion {
+    /// Mint khẳng định sau khi tầng gọi đã xác minh chủ space phía server
+    /// (giao dịch tạo space hoặc xác minh chủ tương đương).
+    #[must_use]
+    pub const fn from_server_verification(space_id: SpaceId, owner_account_id: AccountId) -> Self {
+        Self {
+            space_id,
+            owner_account_id,
+        }
+    }
+
+    #[must_use]
+    pub const fn space_id(&self) -> SpaceId {
+        self.space_id
+    }
+
+    #[must_use]
+    pub const fn owner_account_id(&self) -> AccountId {
+        self.owner_account_id
+    }
+}
+
+impl fmt::Debug for VerifiedSpaceOwnershipAssertion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VerifiedSpaceOwnershipAssertion(..)")
+    }
+}
+
+/// Lỗi phạm vi xác thực. Không chứa định danh nào; `Debug`/`Display` che
+/// chi tiết theo một bảng nhãn duy nhất như lỗi kho dev.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AuthScopeError {
+    /// UUID phiên đăng nhập không hợp lệ (nil).
+    InvalidAuthSessionId,
+    /// Scope không còn đủ tươi theo trần tuổi tầng gọi truyền.
+    ScopeNotFresh,
+}
+
+impl AuthScopeError {
+    /// Nhãn che toàn bộ cho `Debug`/`Display`: không định danh, không
+    /// mốc thời gian. Một bảng duy nhất để hai bề mặt không lệch.
+    const fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Self::InvalidAuthSessionId => (
+                "AuthScopeError::InvalidAuthSessionId",
+                "invalid auth session",
+            ),
+            Self::ScopeNotFresh => ("AuthScopeError::ScopeNotFresh", "auth scope not fresh"),
+        }
+    }
+}
+
+impl fmt::Debug for AuthScopeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.labels().0)
+    }
+}
+
+impl fmt::Display for AuthScopeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.labels().1)
+    }
+}
+
+impl std::error::Error for AuthScopeError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scope_verified_at(verified_at: UnixSeconds) -> AuthenticatedScope {
+        AuthenticatedScope::from_server_verification(
+            AccountId::new(),
+            DeviceId::new(),
+            AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap(),
+            verified_at,
+        )
+    }
+
+    #[test]
+    fn auth_session_id_rejects_nil_and_debug_redacted() {
+        assert_eq!(
+            AuthSessionId::from_server_issued(Uuid::nil()).unwrap_err(),
+            AuthScopeError::InvalidAuthSessionId
+        );
+        let session_id = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        assert_eq!(format!("{session_id:?}"), "AuthSessionId(..)");
+    }
+
+    #[test]
+    fn require_fresh_boundary_future_and_extremes() {
+        let scope = scope_verified_at(UnixSeconds::new(1_000));
+        // Đúng trần thì đạt, vượt trần một giây là lỗi; trần 0 chỉ đạt
+        // khi now đúng mốc xác thực.
+        assert_eq!(scope.require_fresh(UnixSeconds::new(1_060), 60), Ok(()));
+        assert_eq!(
+            scope.require_fresh(UnixSeconds::new(1_061), 60),
+            Err(AuthScopeError::ScopeNotFresh)
+        );
+        assert_eq!(scope.require_fresh(UnixSeconds::new(1_000), 0), Ok(()));
+        // now trước verified_at: fail-closed, không tuổi âm vòng qua.
+        assert_eq!(
+            scope.require_fresh(UnixSeconds::new(999), u64::MAX),
+            Err(AuthScopeError::ScopeNotFresh)
+        );
+
+        // Cực trị i64: không panic, tràn số khi trừ là fail-closed;
+        // cùng mốc cực trị thì tuổi 0 đạt.
+        let scope_min = scope_verified_at(UnixSeconds::new(i64::MIN));
+        assert_eq!(
+            scope_min.require_fresh(UnixSeconds::new(i64::MIN), 0),
+            Ok(())
+        );
+        assert_eq!(
+            scope_min.require_fresh(UnixSeconds::new(i64::MAX), u64::MAX),
+            Err(AuthScopeError::ScopeNotFresh),
+            "tuổi tràn i64 phải fail-closed, không vòng thành tuổi nhỏ"
+        );
+        let scope_max = scope_verified_at(UnixSeconds::new(i64::MAX));
+        assert_eq!(
+            scope_max.require_fresh(UnixSeconds::new(i64::MAX), 0),
+            Ok(())
+        );
+        assert_eq!(
+            scope_max.require_fresh(UnixSeconds::new(i64::MIN), u64::MAX),
+            Err(AuthScopeError::ScopeNotFresh)
+        );
+    }
+
+    #[test]
+    fn scope_and_assertion_debug_redacted_getters_read() {
+        let account_id = AccountId::new();
+        let device_id = DeviceId::new();
+        let session_id = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        let scope = AuthenticatedScope::from_server_verification(
+            account_id,
+            device_id,
+            session_id,
+            UnixSeconds::new(1_700_000_000),
+        );
+        assert_eq!(scope.account_id(), account_id);
+        assert_eq!(scope.device_id(), device_id);
+        assert_eq!(scope.session_id(), session_id);
+        assert_eq!(scope.verified_at(), UnixSeconds::new(1_700_000_000));
+        assert_eq!(format!("{scope:?}"), "AuthenticatedScope(..)");
+
+        let space_id = SpaceId::new();
+        let assertion =
+            VerifiedSpaceOwnershipAssertion::from_server_verification(space_id, account_id);
+        assert_eq!(assertion.space_id(), space_id);
+        assert_eq!(assertion.owner_account_id(), account_id);
+        assert_eq!(
+            format!("{assertion:?}"),
+            "VerifiedSpaceOwnershipAssertion(..)"
+        );
+
+        for (error, debug, display) in [
+            (
+                AuthScopeError::InvalidAuthSessionId,
+                "AuthScopeError::InvalidAuthSessionId",
+                "invalid auth session",
+            ),
+            (
+                AuthScopeError::ScopeNotFresh,
+                "AuthScopeError::ScopeNotFresh",
+                "auth scope not fresh",
+            ),
+        ] {
+            assert_eq!(format!("{error:?}"), debug);
+            assert_eq!(error.to_string(), display);
+            assert!(std::error::Error::source(&error).is_none());
+        }
+    }
+}
