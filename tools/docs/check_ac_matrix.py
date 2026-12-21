@@ -554,6 +554,16 @@ def prose_claim_errors(text, counts):
         if ROW_LINE.match(line):
             continue
         low = line.lower()
+        # AC-xx ... đạt cùng câu, kể cả paraphrase "AC-61: đạt." Phủ định
+        # không/chưa trước đạt trong cùng câu ("AC-61 chưa đạt", "AC-61
+        # không đạt") là ghi nhận trung thực ở prose/phụ lục, không phải
+        # tuyên bố đạt.
+        ac_dat_claim = False
+        for m in re.finditer(r"\bac-\d{2}\b[^.]*?\bđạt\b", low):
+            sentence = low[low.rfind(".", 0, m.start()) + 1:m.end() - len("đạt")]
+            if not re.search(r"\b(?:không|chưa)\b", sentence):
+                ac_dat_claim = True
+                break
         claim = None
         if (
             re.search(r"\bg4\b", low)
@@ -563,13 +573,14 @@ def prose_claim_errors(text, counts):
             )
         ) or re.search(
             # Paraphrase cùng câu: G4 xong / đã xong G4 / đạt cổng G4 /
-            # G4 passed / gate G4 complete. Nhánh đạt giới hạn số từ chen
-            # giữa để header "tuyên bố đạt/tick G4 khi bảng chưa đủ" (dấu /,
-            # không phải tuyên bố) không false-positive.
+            # G4 passed / gate G4 complete / gate G4 is done / G4 green.
+            # Nhánh đạt giới hạn số từ chen giữa để header "tuyên bố
+            # đạt/tick G4 khi bảng chưa đủ" (dấu /, không phải tuyên bố)
+            # không false-positive.
             r"\bg4\b[^.;]*\bxong\b|\bxong\b[^.;]*\bg4\b"
             r"|\bđạt(?:\s+[^\s.;:]+){0,4}?\s+g4\b"
-            r"|\bg4\b[^.;]*\b(?:passed|completed?)\b"
-            r"|\b(?:passed|completed?)\b[^.;]*\bg4\b",
+            r"|\bg4\b[^.;]*\b(?:passed|completed?|done|green)\b"
+            r"|\b(?:passed|completed?|done|green)\b[^.;]*\bg4\b",
             low,
         ):
             claim = "tuyên bố G4 đã đạt/tick"
@@ -585,7 +596,7 @@ def prose_claim_errors(text, counts):
             claim = "tuyên bố mọi AC đạt"
         elif re.search(r"\bac-\d{2}\b[^.]*\bđã đạt\b", low) or re.search(
             r"\bac-\d{2}\s+đạt\b", low
-        ):
+        ) or ac_dat_claim:
             claim = "tuyên bố một AC đạt ngoài bảng"
         elif in_appendix and "đã đạt" in low and "không" not in low.split("đã đạt")[0] \
                 and "chưa" not in low.split("đã đạt")[0]:

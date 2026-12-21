@@ -374,6 +374,9 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "Đạt cổng G4 rồi.",
             "G4 passed.",
             "Gate G4 complete.",
+            "AC-61: đạt.",
+            "Gate G4 is done.",
+            "G4 green.",
         ]
         for claim in claims:
             errors = self.check_errors(real_matrix() + "\n" + claim + "\n")
