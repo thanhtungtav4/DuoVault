@@ -76,14 +76,14 @@ impl RetryAfterSeconds {
 /// không gắn `Retry-After` cho mã không được phép được:
 ///
 /// ```compile_fail
-/// use duovault_contracts::ErrorTransport;
-/// let _ = ErrorTransport { http_status: 200, retry_after: None };
+/// use duovault_contracts::{ErrorTransport, PUBLIC_ERROR_REGISTRY};
+/// let _ = ErrorTransport { spec: PUBLIC_ERROR_REGISTRY[0], retry_after: None };
 /// ```
 ///
 /// ```compile_fail
-/// use duovault_contracts::ErrorTransport;
+/// use duovault_contracts::{ErrorTransport, PUBLIC_ERROR_REGISTRY};
 /// let mut transport = ErrorTransport::for_code("lease.not_available").unwrap();
-/// transport.http_status = 410;
+/// transport.spec = PUBLIC_ERROR_REGISTRY[0];
 /// ```
 ///
 /// ```compile_fail
