@@ -377,11 +377,26 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "AC-61: đạt.",
             "Gate G4 is done.",
             "G4 green.",
+            "AC-61/G4 is achieved.",
+            "AC-61 hoàn tất.",
+            "G4 hoàn tất.",
+            "AC-61 passed.",
+            "AC-61 complete.",
+            "AC-61 đã hoàn thành.",
+            "AC-61 xong.",
+            "G4 finished.",
+            "AC-61 achieved.",
+            "AC-61 done.",
+            "AC-61 hoàn thành.",
         ]
         for claim in claims:
             errors = self.check_errors(real_matrix() + "\n" + claim + "\n")
             self.assertTrue(any("tuyên bố" in e or "checkbox" in e or "trạng thái đạt" in e
                                 for e in errors), claim)
+        # Phủ định cùng câu là ghi nhận trung thực, không phải tuyên bố.
+        errors, _ = checker.check(
+            real_matrix() + "\nAC-61 chưa hoàn tất.\n", ROOT)
+        self.assertEqual(errors, [])
 
     # --- F2 bằng chứng ---
     def head_commit(self):

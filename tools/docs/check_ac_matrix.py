@@ -554,13 +554,18 @@ def prose_claim_errors(text, counts):
         if ROW_LINE.match(line):
             continue
         low = line.lower()
-        # AC-xx ... đạt cùng câu, kể cả paraphrase "AC-61: đạt." Phủ định
-        # không/chưa trước đạt trong cùng câu ("AC-61 chưa đạt", "AC-61
-        # không đạt") là ghi nhận trung thực ở prose/phụ lục, không phải
-        # tuyên bố đạt.
+        # AC-xx ... đạt/hoàn thành/hoàn tất/xong/passed/complete/done/
+        # achieved cùng câu, kể cả paraphrase "AC-61: đạt.", "AC-61 xong.",
+        # "AC-61 passed." Phủ định không/chưa trước động từ trong cùng câu
+        # ("AC-61 chưa đạt", "AC-61 chưa hoàn tất", "AC-61 không đạt") là
+        # ghi nhận trung thực ở prose/phụ lục, không phải tuyên bố đạt.
         ac_dat_claim = False
-        for m in re.finditer(r"\bac-\d{2}\b[^.]*?\bđạt\b", low):
-            sentence = low[low.rfind(".", 0, m.start()) + 1:m.end() - len("đạt")]
+        for m in re.finditer(
+            r"\bac-\d{2}\b[^.]*?\b(?P<verb>đạt|hoàn thành|hoàn tất|xong"
+            r"|passed|completed?|done|achieved)\b",
+            low,
+        ):
+            sentence = low[low.rfind(".", 0, m.start()) + 1:m.start("verb")]
             if not re.search(r"\b(?:không|chưa)\b", sentence):
                 ac_dat_claim = True
                 break
@@ -568,19 +573,22 @@ def prose_claim_errors(text, counts):
         if (
             re.search(r"\bg4\b", low)
             and re.search(
-                r"đã đạt|đã tick|tick xong|hoàn thành|✓|☑|\[x\]|đạt rồi|\bpass\b",
+                r"đã đạt|đã tick|tick xong|hoàn thành|hoàn tất|✓|☑|\[x\]"
+                r"|đạt rồi|\bpass\b",
                 low,
             )
         ) or re.search(
             # Paraphrase cùng câu: G4 xong / đã xong G4 / đạt cổng G4 /
-            # G4 passed / gate G4 complete / gate G4 is done / G4 green.
-            # Nhánh đạt giới hạn số từ chen giữa để header "tuyên bố
-            # đạt/tick G4 khi bảng chưa đủ" (dấu /, không phải tuyên bố)
-            # không false-positive.
+            # G4 passed / gate G4 complete / gate G4 is done / G4 green /
+            # G4 achieved / G4 finished / G4 hoàn tất. Nhánh đạt giới hạn
+            # số từ chen giữa để header "tuyên bố đạt/tick G4 khi bảng
+            # chưa đủ" (dấu /, không phải tuyên bố) không false-positive.
             r"\bg4\b[^.;]*\bxong\b|\bxong\b[^.;]*\bg4\b"
             r"|\bđạt(?:\s+[^\s.;:]+){0,4}?\s+g4\b"
-            r"|\bg4\b[^.;]*\b(?:passed|completed?|done|green)\b"
-            r"|\b(?:passed|completed?|done|green)\b[^.;]*\bg4\b",
+            r"|\bg4\b[^.;]*\b(?:passed|completed?|done|green|achieved"
+            r"|finished|hoàn tất)\b"
+            r"|\b(?:passed|completed?|done|green|achieved|finished"
+            r"|hoàn tất)\b[^.;]*\bg4\b",
             low,
         ):
             claim = "tuyên bố G4 đã đạt/tick"
