@@ -7187,6 +7187,102 @@ mod tests {
     }
 
     #[test]
+    fn qa_former_owner_email_provider_failure_and_deleted_exact_not_filtered() {
+        // QA độc lập H4: lọc phía phát ở `notify_present` không được
+        // làm mất cặp trong bảng 9 — chờ xóa do đóng-chọn-xóa (chủ cũ
+        // chỉ còn email, thành viên hiện tại còn) thì
+        // `ProviderDeletionFailed` (lỗi vĩnh viễn lẫn tạm thời khi
+        // tiến độ tăng) và `SpaceDeleted` vẫn phát exact cho cả
+        // `FormerOwnerEmail` lẫn `Member`, đúng thứ tự.
+        let f = fx();
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let operation = op();
+        lc.close_account_and_delete_space(
+            &snap(&f, &lc, f.owner),
+            operation,
+            &ev(
+                &f,
+                f.owner,
+                operation,
+                SensitiveOperationKind::CloseAccountDeleteSpace,
+                at(100),
+            ),
+            at(100),
+        )
+        .unwrap();
+        let failed_exact = vec![
+            LifecycleEffect::Audit(LifecycleEventKind::ProviderDeletionFailed),
+            LifecycleEffect::Notify {
+                target: NotifyTarget::FormerOwnerEmail(f.owner),
+                kind: LifecycleEventKind::ProviderDeletionFailed,
+            },
+            LifecycleEffect::Notify {
+                target: NotifyTarget::Member,
+                kind: LifecycleEventKind::ProviderDeletionFailed,
+            },
+        ];
+        assert_eq!(
+            effects(
+                lc.confirm_provider_deletion(
+                    &provider_ev(
+                        &f,
+                        100,
+                        10,
+                        ProviderDeletionOutcome::DefinitiveFailure,
+                        at(200)
+                    ),
+                    at(200),
+                )
+                .unwrap()
+            ),
+            failed_exact
+        );
+        assert_eq!(
+            effects(
+                lc.confirm_provider_deletion(
+                    &provider_ev(
+                        &f,
+                        100,
+                        11,
+                        ProviderDeletionOutcome::TemporaryFailure,
+                        at(300)
+                    ),
+                    at(300),
+                )
+                .unwrap()
+            ),
+            failed_exact
+        );
+        assert_eq!(
+            effects(
+                lc.confirm_provider_deletion(
+                    &provider_ev(&f, 100, 100, ProviderDeletionOutcome::Complete, at(400)),
+                    at(400),
+                )
+                .unwrap()
+            ),
+            vec![
+                LifecycleEffect::Audit(LifecycleEventKind::SpaceDeleted),
+                LifecycleEffect::Notify {
+                    target: NotifyTarget::FormerOwnerEmail(f.owner),
+                    kind: LifecycleEventKind::SpaceDeleted,
+                },
+                LifecycleEffect::Notify {
+                    target: NotifyTarget::Member,
+                    kind: LifecycleEventKind::SpaceDeleted,
+                },
+                LifecycleEffect::ReleaseQuota,
+                LifecycleEffect::DeleteAuditLog,
+                LifecycleEffect::DestroyRetainedToken {
+                    former_owner: f.owner,
+                    purpose: RetainedTokenPurpose::ProviderDeletion,
+                },
+                LifecycleEffect::ClearDeviceCacheOnNextConnect,
+            ]
+        );
+    }
+
+    #[test]
     fn member_departure_during_closure_pending_keeps_phase_till_deadline() {
         let f = fx();
         let (mut lc, _tid) = to_closure_pending(&f);
