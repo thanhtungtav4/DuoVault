@@ -546,14 +546,41 @@ def citation_errors(ac, test, root, cache):
 # "AC-61 hoàn tất" hay "Hoàn tất AC-61") đều là tuyên bố, kể cả
 # paraphrase finished/met/satisfied/fulfilled/hoàn thiện/hoàn chỉnh/
 # finalized/finalised/green/xanh/ticked, "đã/được tick".
-# "thông qua"/"nghiệm thu" chỉ bắt dạng có "đã (được)"/"được" đứng
-# trước hoặc "rồi" đứng sau: dạng trần là "qua/via" ("kiểm chứng
-# thông qua test") hoặc danh từ tiêu đề ("tiêu chí nghiệm thu"),
-# không phải tuyên bố.
+# "thông qua"/"nghiệm thu"/"tick" chỉ bắt dạng có "đã (được)"/"được"
+# đứng trước hoặc "(được) rồi" đứng sau: dạng trần là "qua/via"
+# ("kiểm chứng thông qua test") hoặc danh từ tiêu đề ("tiêu chí
+# nghiệm thu"), không phải tuyên bố. Giữa trợ từ và động từ (và giữa
+# động từ với "rồi") cho phép chèn GIỚI HẠN tối đa hai đơn vị phó
+# từ/tác nhân thuộc whitelist dưới đây: "đã chính thức thông qua",
+# "được chính thức nghiệm thu/tick", "đã được hội đồng nghiệm thu",
+# "được Smith tick", "thông qua chính thức rồi". Whitelist (không
+# phải từ bất kỳ) để "được kiểm chứng/xác minh thông qua test" (via)
+# và "theo tiêu chí nghiệm thu" vẫn xanh. Mọi cụm nhiều âm tiết dùng
+# \s+ để "thông  qua"/"nghiệm\tthu"/"hoàn  thành" không lách được.
+_ADVERB_INSERT = (
+    r"(?:chính\s+thức|thật\s+sự|thực\s+sự|hoàn\s+toàn|cuối\s+cùng"
+    r"|đầy\s+đủ|trực\s+tiếp|công\s+khai)"
+)
+_AGENT_INSERT = (
+    r"(?:hội\s+đồng(?:\s+quản\s+trị)?|ban\s+giám\s+đốc|lãnh\s+đạo"
+    r"|quản\s+trị\s+viên|smith|ember|admin|reviewer|tester)"
+)
+_INSERT = (
+    rf"(?:{_ADVERB_INSERT}|{_AGENT_INSERT})"
+    rf"(?:\s+(?:{_ADVERB_INSERT}|{_AGENT_INSERT}))?"
+)
+_PASS_VERB = r"(?:thông\s+qua|nghiệm\s+thu|tick)\b"
+# Tuyên bố thông qua/nghiệm thu/tick dùng chung AC và G4 (một pattern,
+# tránh hai nơi lệch nhau): trợ từ [chèn] động từ, hoặc động từ
+# [phó từ] [được] rồi ("tick rồi", "thông qua được rồi").
+_PASS_CLAIM = (
+    rf"(?:(?:đã\s+(?:{_INSERT}\s+)?(?:được\s+)?(?:{_INSERT}\s+)?"
+    rf"|được\s+(?:{_INSERT}\s+)?){_PASS_VERB}"
+    rf"|{_PASS_VERB}\s+(?:{_ADVERB_INSERT}\s+)?(?:được\s+)?rồi\b)"
+)
+_HOAN_CLAIM = r"hoàn\s+(?:thành|tất|thiện|chỉnh)\b"
 _CLAIM_VERB = re.compile(
-    r"\b(?:hoàn thành|hoàn tất|hoàn thiện|hoàn chỉnh"
-    r"|(?:đã\s+(?:được\s+)?|được\s+)(?:thông qua|nghiệm thu)"
-    r"|(?:thông qua|nghiệm thu)\s+rồi|(?:đã|được)\s+tick"
+    rf"\b(?:{_HOAN_CLAIM}|{_PASS_CLAIM}"
     r"|đạt|xong|passed|completed?|done|achieved|finished"
     r"|met|satisfied|fulfilled|finali[sz]ed|green|xanh|ticked)\b"
 )
@@ -564,16 +591,20 @@ _AC_ID = re.compile(r"\bac-\d{2}\b")
 # "is not fulfilled", "is not finalized", "has not been achieved",
 # "chưa hoàn tất AC-61". Riêng "thông qua"/"nghiệm thu"/"tick" thì
 # dạng phủ định trung thực là "chưa (được) thông qua"/"chưa (được)
-# nghiệm thu"/"chưa (được) tick": "chưa được ..." khớp cụm tuyên bố
-# ở "được ..." nhưng phủ định "chưa" sát ngay trước nên không tính,
-# còn "chưa thông qua" không khớp cụm tuyên bố nào.
+# nghiệm thu"/"chưa (được) tick", kể cả có chèn giới hạn: "chưa được
+# chính thức thông qua", "chưa được hội đồng nghiệm thu", "chưa được
+# Smith tick" khớp cụm tuyên bố ở "được ..." nhưng phủ định "chưa"
+# sát ngay trước nên không tính; "chưa chính thức được thông qua"/
+# "chưa chính thức hoàn thành" thì phó từ chèn nằm giữa phủ định và
+# cụm tuyên bố nên cũng phải tính là phủ định sát.
 # Phủ định ở xa không che tuyên bố: "Không chỉ AC-61 hoàn tất.",
 # "Chưa kể AC-61 đã hoàn tất." vẫn đỏ.
 _NEGATED_BEFORE_VERB = re.compile(
     r"(?:\b(?:không|chưa|chẳng|chả|not|never|no\s+longer)"
     r"|\b[a-z]+n['’]t)"
     r"(?:\s+(?:hề|từng|được|thật\s+sự|thực\s+sự|hẳn|bao\s+giờ"
-    r"|yet|been|fully|ever))*\s*$"
+    r"|chính\s+thức|hoàn\s+toàn|cuối\s+cùng|đầy\s+đủ|trực\s+tiếp"
+    r"|công\s+khai|yet|been|fully|ever))*\s*$"
 )
 
 
@@ -606,15 +637,13 @@ def _g4_claim(low):
     "Không chỉ G4 hoàn tất" phủ định ở xa nên vẫn đỏ)."""
     if not re.search(r"\bg4\b", low):
         return False
-    # Cụm tuyên bố mạnh cùng dòng với G4. "thông qua"/"nghiệm thu" chỉ
-    # dạng "đã (được) ..."/"được ..."/"... rồi" (dạng trần là
+    # Cụm tuyên bố mạnh cùng dòng với G4. "thông qua"/"nghiệm thu"/
+    # "tick" dùng chung _PASS_CLAIM với AC (trợ từ [chèn giới hạn]
+    # động từ, hoặc động từ [phó từ] [được] rồi; dạng trần là
     # via/danh từ, xem _CLAIM_VERB).
     for m in re.finditer(
-        r"đã đạt|(?:đã|được)\s+tick|tick xong|hoàn thành|hoàn tất"
-        r"|hoàn thiện|hoàn chỉnh"
-        r"|(?:đã\s+(?:được\s+)?|được\s+)(?:thông qua|nghiệm thu)"
-        r"|(?:thông qua|nghiệm thu)\s+rồi|✓|☑|\[x\]"
-        r"|đạt rồi|\bpass\b",
+        rf"đã\s+đạt\b|tick\s+xong\b|{_HOAN_CLAIM}|{_PASS_CLAIM}"
+        r"|✓|☑|\[x\]|đạt\s+rồi\b|\bpass\b",
         low,
     ):
         if not _negated_before(low, m.start()):
@@ -679,12 +708,13 @@ def prose_claim_errors(text, counts):
             "yêu cầu" in low or "không" in low.split("đạt")[0]
         ):
             claim = "tuyên bố mọi AC đạt"
-        elif re.search(r"\bac-\d{2}\b[^.]*\bđã đạt\b", low) or re.search(
+        elif re.search(r"\bac-\d{2}\b[^.]*\bđã\s+đạt\b", low) or re.search(
             r"\bac-\d{2}\s+đạt\b", low
         ) or _ac_claim(low):
             claim = "tuyên bố một AC đạt ngoài bảng"
-        elif in_appendix and "đã đạt" in low and "không" not in low.split("đã đạt")[0] \
-                and "chưa" not in low.split("đã đạt")[0]:
+        elif in_appendix and (m := re.search(r"đã\s+đạt\b", low)) \
+                and "không" not in low[:m.start()] \
+                and "chưa" not in low[:m.start()]:
             claim = "phụ lục tuyên bố đã đạt"
         elif re.search(r"trạng thái:\s*`?đạt\b", low):
             claim = "prose ghi trạng thái đạt ngoài bảng"
