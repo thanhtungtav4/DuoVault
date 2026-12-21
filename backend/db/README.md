@@ -1,7 +1,7 @@
 # backend/db — PostgreSQL schema (nháp)
 
 Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
-này chứa mười bảy slice đầu của schema PostgreSQL 17 cho DuetVault.
+này chứa mười tám slice đầu của schema PostgreSQL 17 cho DuetVault.
 Chưa có DB thật nào chạy các file này, và chúng không phải bằng
 chứng cho bất kỳ gate nào (không tick G0/G1).
 
@@ -540,11 +540,71 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   private_key/api_key (`provider`/`policy` chỉ trục domain
   exact, transfer/operation UUID mờ không FK, `name` vắng,
   `path` chỉ `search_path`).
+- `migrations/0018_account_access_tickets.sql` — slice vé
+  truy cập tài khoản, áp dụng chỉ sau 0001 và 0002, không
+  ALTER nào: sáu bảng `account_access_tickets` (một hàng mỗi
+  tài khoản, 16 cột đầu sổ chính sách bất biến TTL 1..90/
+  khoảng 1..67108864/outstanding 1..4-1..20/cấp 1..60 phút/
+  H1 khóa 1..268435456-dấu 1..1342177280 quan hệ H1 ≤
+  outstanding × khoảng, generation/next sequence, bốn trục
+  mutation cuối DB-only sáu kind issue/consume/finish/
+  mark_revocation/observe_time/purge_terminal, không
+  `updated_at`), `account_access_ticket_entries` (42 cột
+  binding/fence năm trục/issued-expires/trạng thái sáu kind
+  bốn nguyên nhân hủy/tiêu thụ bảy trục/phá hủy năm trục
+  kind-vai trò-ngữ cảnh-cửa sổ/hoàn tất ba trục, method suy
+  từ operation, digest `bytea` 32 byte khác 0 phiên bản suy
+  ra 1, FK composite thiết bị + FK space, lease/item UUID mờ
+  không FK, unique vé/issue-op/partial consume-op-finish-op-
+  thiết bị-challenge + hai index phụ outstanding/issued_at),
+  `account_access_ticket_revocation_marks` (13 cột phạm vi
+  năm giá trị member/device/account/account_unlock/
+  space_locked ba nguyên nhân khóa, fence năm trục,
+  recorded_at, unique operation, insert-only),
+  `account_access_ticket_mark_served` (4 cột served
+  `numeric`, insert-only), `account_access_ticket_mark_charges`
+  (8 cột trục khóa thiết bị/space/membership/epoch, charge
+  `numeric` khoản 0 vẫn ghi, insert-only) và
+  `account_access_ticket_refs` (3 cột đúng một trục
+  vé/thao tác, hai unique partial chống A-B-A vĩnh viễn,
+  insert-only không purge; không đòi mục sổ thao tác tài
+  khoản cho mutation vé); genesis lười generation 1 bằng
+  mốc tạo/last event trong cửa sổ đồng hồ chỉ đòi `accounts`
+  tồn tại `FOR SHARE` không so `created_at`/bundle/sổ, CAS
+  sáu kind id/sequence exact observe-purge không đổi next
+  dấu vết bundle trước + pre-state đích share-lock chặn
+  phantom/NoChange/AlreadyApplied cấm DELETE đầu sổ, entry
+  INSERT issued chỉ issue fence `spaces` bốn trục + lease
+  active chưa hết hạn exact + thiết bị active `FOR SHARE`
+  dấu cũ chặn cấp luật mở lại thiết bị vĩnh viễn/thành viên
+  membership-epoch/khóa space epoch-state/khóa tài khoản
+  tới account_unlock trần outstanding hai phạm vi + tần
+  suất (now−60, now], entry UPDATE chỉ consume/finish/mark/
+  observe đúng chuyển cửa sổ PoP/phá hủy ≤ TTL dấu ân hạn
+  chỉ read vừa trần H1, DELETE chỉ purge terminal
+  now ≥ expires và now ≥ issued+60, dấu member/space_locked
+  fence `spaces` `FOR SHARE` bất biến, served/charge/refs
+  insert đúng đường bất biến charge exact khoảng-served/
+  toàn khoảng trần H1 khóa-dấu, validator deferred sáu bảng
+  gương rehydrate tập còn giữ sàn generation/sequence duy
+  nhất-thứ tự/outstanding-tần suất lịch sử/cấp sau dấu/dấu
+  cắt ngay exact/served-charge exact + prefix/refs/bundle
+  cuối chỉ đọc sáu bảng slice hai giới hạn dựng lại domain
+  giữ nguyên. Không cột secret/plaintext/token/email/name/
+  filename/push/public/attestation/assertion/signature/
+  password/OTP/PII/path/wipe/evidence/grant/address/content/
+  payload/credential/session/cookie/seed/mnemonic/auth/
+  bearer/jwt/salt/nonce/endpoint/url/phone/location/private/
+  label/material/blob/key_material/master_key/wrapped_key/
+  private_key/api_key/verification/kid (`digest`/`manifest`/
+  `policy`/`challenge`/`audience`/`ciphertext`/`body` chỉ
+  tập token trục domain exact, `name` vắng, `path` chỉ
+  `search_path`).
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
-  0013, 0014, 0015, 0016 và 0017 có inventory/hash/marker/fixture riêng (0006 mở rộng
+  0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng (0006 mở rộng
   `COLUMN_SEGMENT` nhận kiểu `numeric`; thêm slice mới không
   đổi inventory của các slice trước). Riêng sửa lexing
   dollar-quote ở vòng 0013 — thân hàm lấy verbatim tới `$$`
@@ -765,6 +825,26 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   cloud-membership-config bundle/hiệu ứng đúng một lần/khử
   trùng A-B-A/lỗi generic duy nhất
   `space.lifecycle_not_available` redact
+  SQLSTATE-constraint-DETAIL-định danh rate-limit) và
+  `docs/design-notes/postgres-schema-account-access-tickets.md`
+  (slice 0018, guard AT-B1..AT-B6, đầu sổ lớp 1/2/4/4b/4c/4d
+  khóa trước lớp 5, trong lớp 5 hàng vé cuối cùng sau xóa
+  tệp: đầu sổ đóng tài khoản → nghĩa vụ → kết nối → đổi
+  email → kết nối cloud → đầu sổ sao lưu két → snapshot →
+  dấu prune → space → vòng đời → lưu trữ cloud → membership
+  → cấu hình → lời mời → upload → xóa tệp → đầu sổ vé →
+  entries sequence tăng dần → dấu sequence tăng dần → served
+  → charge → refs, fanout nhiều tài khoản đầu sổ vé
+  `account_id` tăng dần, bundle dấu đầu sổ → dấu → served →
+  charge → entry update → refs, mục audit/outbox/sổ thao tác
+  ghi sau lớp 5, CAS sáu kind + dấu vết bundle trước/
+  pre-state đích, validator deferred sáu bảng gương
+  rehydrate không mục sổ thao tác vé, bảng dựng lại trục
+  domain kể cả trục suy method/committed_at, nghĩa vụ tầng
+  gọi thẩm quyền ảnh chụp vòng đời-lease/mint PoP-phá hủy
+  G1-G2/fanout dấu cùng giao dịch nguồn/proxy abort-served
+  thật/hiệu ứng đúng một lần/khử trùng A-B-A refs/lỗi
+  generic duy nhất `access_ticket.not_available` redact
   SQLSTATE-constraint-DETAIL-định danh rate-limit).
 
 ## Chạy kiểm tra tĩnh
@@ -773,11 +853,12 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra của cả mười bảy file đạt. Riêng
+Mã thoát 0 khi mọi kiểm tra của cả mười tám file đạt. Riêng
 slice 0014 có 197 kiểm tra và 126 fixture đột biến, slice
 0015 có 191 kiểm tra và 105 fixture đột biến, slice 0016 có
 216 kiểm tra và 122 fixture đột biến, slice 0017 có
-214 kiểm tra và 131 fixture
+214 kiểm tra và 131 fixture đột biến, slice 0018 có
+251 kiểm tra và 113 fixture
 đột biến. Checker khẳng
 định, trong số khác: header nháp/chưa áp dụng/chưa
 parser-verified; mọi statement/segment phân loại được bất kể
@@ -804,7 +885,7 @@ CC-B1..CC-B6 của 0011, EC-B1..EC-B6 của 0012 và
 SCM-B1..SCM-B6 của 0013 và
 ND-B1..ND-B6 của 0014,
 ACL-B1..ACL-B6 của 0015, VB-B1..VB-B6 của 0016 và
-LC-B1..LC-B6 của 0017 cùng mọi trần
+LC-B1..LC-B6 của 0017, AT-B1..AT-B6 của 0018 cùng mọi trần
 số với số lần xuất hiện chính xác (genesis, `generation` +1 và
 trần 1000000000, ma trận chuyển đóng, mốc sự kiện trong cửa sổ
 đồng hồ DB [−300 giây, +60 giây] chống backdate, cấm DELETE;
@@ -1117,7 +1198,7 @@ giây nguyên mọi mốc, không `updated_at`/fence owner/cleanup
 destination/outcome/recorded_at nhân đôi;
 whitelist đúng hai ALTER FK composite của 0002 và không ALTER
 nào trong 0001/0003/0004/0005/0006/0007/0008/0009/0010/0011/
-0012/0013/0014/0015/0016/0017 (ALTER khác bị từ chối ở cả mười bảy file); cấm EXECUTE
+0012/0013/0014/0015/0016/0017/0018 (ALTER khác bị từ chối ở cả mười tám file); cấm EXECUTE
 động/early RETURN/`OR TRUE` và vắng
 DISABLE/RULE/GRANT/DROP/TRUNCATE/CASCADE/`ON CONFLICT`/
 `gen_random_uuid`/cột password/token (0002 cấm thêm
@@ -1197,7 +1278,18 @@ key_material/master_key/wrapped_key/private_key/api_key/
 verification/name, `provider`/`policy` chỉ tập token trục
 domain exact, `name` vắng, `path` chỉ trong `search_path`,
 `created_at`/`updated_at` chỉ đọc hàng `spaces` genesis/đồng
-bộ hàng rào không là cột)
+bộ hàng rào không là cột; 0018 cấm thêm
+name/push/public/attestation/assertion/pii/path/wipe/
+evidence/otp/verification/signature dạng từ độc lập cùng
+identifier mang mảnh secret/plaintext/token/email/filename/
+push/public/attestation/assertion/password/pii/wipe/
+evidence/grant/otp/address/content/payload/credential/
+session/cookie/seed/mnemonic/auth/bearer/jwt/salt/nonce/
+endpoint/url/phone/location/private/label/material/blob/
+key_material/master_key/wrapped_key/private_key/api_key/
+verification/signature/kid, `digest`/`manifest`/`policy`/
+`challenge`/`audience`/`ciphertext`/`body` chỉ tập token
+trục domain exact, `name` vắng, `path` chỉ `search_path`)
 trong code. Mutation fixtures tự kiểm checker từ
 chối biến thể yếu đi (trần ×10, đổi loại PK/UNIQUE/FK giữ tên,
 FK đổi đích, GRANT động, bảng/cột quoted-indent lạ, nới
@@ -1470,7 +1562,24 @@ cột cấm từng mảnh kể cả updated_at/effective_status,
 DEFAULT, ALTER, SECURITY DEFINER, EXECUTE động, CASCADE,
 quoted lẫn hoa/thường, khoảng trắng lạ, ký tự Kelvin, bảng/
 trigger/constraint ma trận pha bọc nested block comment
-`/* /* */ … -- */`) và chấp nhận từ cấm
+`/* /* */ … -- */`; riêng 0018: genesis sai/thiếu
+`FOR SHARE`/nới cửa sổ, CAS +2/chính sách sửa/mốc lùi/
+sequence trục nới/observe next tiến, trần chính sách
+TTL-khoảng-outstanding-tần suất-H1 và quan hệ nới, literal
+unknown enum đại diện, prefetch ghi/delete mang khoảng/
+khoảng vượt đối tượng/hạn nới, issued mang consume/
+completed tại hạn/phá hủy trên read/cửa sổ nới, phạm vi
+dấu sai trục/refs hai trục/served-charge trần nới, cấp
+fence-lease-thiết bị nới/trần outstanding-tần suất biên nới,
+consume từ in_flight-tại hạn/grace ghi, finish tại deadline
+nới, dấu cắt sai trạng thái, observe sớm, purge sớm/thiếu
+sàn 60, dấu sửa/served vượt khoảng-charge sai bytes-trần/
+refs sai kind, validator sàn generation hạ/trần
+outstanding-tần suất-charge nới/bundle observe nới/
+immediate, DELETE/ALTER/SECURITY DEFINER/EXECUTE động/
+CASCADE/quoted lẫn hoa/thường/khoảng trắng lạ/ký tự Kelvin,
+trigger/constraint ma trận trạng thái/bảng refs bọc nested
+block comment `/* /* */ … -- */`) và chấp nhận từ cấm
 cùng `$$` chỉ trong comment ngoài dollar-quote và reformat
 thuần túy.
 
@@ -1665,13 +1774,26 @@ thuần túy.
   chuyển/epoch hết hạn-gia hạn/hạn gia hạn sau commit/nhiều
   chờ nguồn/audit xóa nguồn sau đã xóa — xem residual design
   note 0017.
+- Vé truy cập 0018: mint PoP/phá hủy + định dạng/ký vé chờ
+  ADR G1/G2, `fence_state_version` không bảng sở hữu chỉ đối
+  chiếu bốn trục fence `spaces`, thẩm quyền ảnh chụp vòng
+  đời/lease/item không FK, fanout nhiều tài khoản + giao
+  dịch con riêng trong cửa sổ đồng hồ, proxy abort/served
+  thật, dấu/served/charge/refs giữ vĩnh viễn retention-xóa
+  hợp pháp chưa chốt, backfill genesis lười, đóng tài khoản
+  fanout dấu thuộc bundle tầng gọi, không sổ thao tác vé
+  refs thay thế, hai giới hạn dựng lại domain, trần
+  generation nháp, chi phí validator/khóa lớp 5 cuối chưa
+  đo, chờ PostgreSQL 17 thật G1 dữ liệu giả — xem residual
+  design note 0018.
 - Ánh xạ các aggregate còn lại (danh tính tạo tài khoản/đặt
-  chỗ danh tính, vé truy cập) —
+  chỗ danh tính) —
   xem bảng ánh xạ trong các design note.
 - Thuật toán digest và vật liệu mật mã — chờ G2. Digest trong
   schema là `bytea` mờ, tên cột không gợi thuật toán; slice
   0002, 0003, 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011,
-  0012, 0013, 0014, 0015, 0016 và 0017 không có cột digest nào.
+  0012, 0013, 0014, 0015, 0016 và 0017 không có cột digest nào;
+  0018 có digest `bytea` mờ 32 byte khác 0 phiên bản suy ra 1.
 
 Không áp dụng các file migration này vào bất kỳ môi trường nào
 có dữ liệu thật. Khi G1 có DB thật, việc áp dụng đầu tiên phải

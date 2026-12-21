@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static checks for the draft migrations 0001, 0002, 0003,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013,
-0014, 0015, 0016 and 0017.
+0014, 0015, 0016, 0017 and 0018.
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -42,8 +42,10 @@ inventories, hashes, markers and fixtures and alters nothing;
 slice 0016 (account vault backup) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing;
 slice 0017 (space lifecycle) likewise carries its own
+inventories, hashes, markers and fixtures and alters nothing;
+slice 0018 (account access tickets) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing
--- every other ALTER is rejected in all seventeen files.
+-- every other ALTER is rejected in all eighteen files.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -129,6 +131,7 @@ MIGRATION_0014 = MIGRATIONS_DIR / "0014_notification_delivery.sql"
 MIGRATION_0015 = MIGRATIONS_DIR / "0015_account_closure.sql"
 MIGRATION_0016 = MIGRATIONS_DIR / "0016_account_vault_backup.sql"
 MIGRATION_0017 = MIGRATIONS_DIR / "0017_space_lifecycle.sql"
+MIGRATION_0018 = MIGRATIONS_DIR / "0018_account_access_tickets.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -13962,6 +13965,1324 @@ def mutation_fixtures_0017(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+EXPECTED_COLUMNS_0018 = {'account_access_ticket_entries': [('account_id', 'uuid', True),
+                                   ('sequence', 'bigint', True),
+                                   ('ticket_id', 'uuid', True),
+                                   ('device_id', 'uuid', True),
+                                   ('lease_id', 'uuid', True),
+                                   ('space_id', 'uuid', True),
+                                   ('item_id', 'uuid', True),
+                                   ('object_kind', 'text', True),
+                                   ('object_version', 'bigint', True),
+                                   ('ciphertext_digest', 'bytea', True),
+                                   ('object_ciphertext_size',
+                                    'numeric',
+                                    True),
+                                   ('operation_kind', 'text', True),
+                                   ('purpose_kind', 'text', True),
+                                   ('range_start', 'numeric', False),
+                                   ('range_len', 'numeric', False),
+                                   ('audience_digest', 'bytea', True),
+                                   ('fence_epoch', 'bigint', True),
+                                   ('fence_policy_version',
+                                    'bigint',
+                                    True),
+                                   ('fence_membership_version',
+                                    'bigint',
+                                    True),
+                                   ('fence_manifest_version',
+                                    'bigint',
+                                    True),
+                                   ('fence_state_version',
+                                    'bigint',
+                                    True),
+                                   ('issued_at', 'timestamptz', True),
+                                   ('expires_at', 'timestamptz', True),
+                                   ('state_kind', 'text', True),
+                                   ('abort_cause', 'text', False),
+                                   ('state_at', 'timestamptz', False),
+                                   ('issue_operation_id', 'uuid', True),
+                                   ('consume_sequence',
+                                    'bigint',
+                                    False),
+                                   ('consume_operation_id',
+                                    'uuid',
+                                    False),
+                                   ('consume_body_digest',
+                                    'bytea',
+                                    False),
+                                   ('consume_challenge_digest',
+                                    'bytea',
+                                    False),
+                                   ('consume_observed_at',
+                                    'timestamptz',
+                                    False),
+                                   ('consume_valid_until',
+                                    'timestamptz',
+                                    False),
+                                   ('consumed_at',
+                                    'timestamptz',
+                                    False),
+                                   ('destructive_kind', 'text', False),
+                                   ('destructive_membership_role',
+                                    'text',
+                                    False),
+                                   ('destructive_device_context',
+                                    'text',
+                                    False),
+                                   ('destructive_observed_at',
+                                    'timestamptz',
+                                    False),
+                                   ('destructive_valid_until',
+                                    'timestamptz',
+                                    False),
+                                   ('finish_sequence', 'bigint', False),
+                                   ('finish_operation_id',
+                                    'uuid',
+                                    False),
+                                   ('finish_end_kind', 'text', False)],
+ 'account_access_ticket_mark_charges': [('account_id', 'uuid', True),
+                                        ('mark_sequence',
+                                         'bigint',
+                                         True),
+                                        ('ticket_id', 'uuid', True),
+                                        ('device_id', 'uuid', True),
+                                        ('space_id', 'uuid', True),
+                                        ('membership_version',
+                                         'bigint',
+                                         True),
+                                        ('epoch', 'bigint', True),
+                                        ('charge_bytes',
+                                         'numeric',
+                                         True)],
+ 'account_access_ticket_mark_served': [('account_id', 'uuid', True),
+                                       ('mark_sequence',
+                                        'bigint',
+                                        True),
+                                       ('ticket_id', 'uuid', True),
+                                       ('served_bytes',
+                                        'numeric',
+                                        True)],
+ 'account_access_ticket_refs': [('account_id', 'uuid', True),
+                                ('ticket_id', 'uuid', False),
+                                ('operation_id', 'uuid', False)],
+ 'account_access_ticket_revocation_marks': [('account_id',
+                                             'uuid',
+                                             True),
+                                            ('sequence',
+                                             'bigint',
+                                             True),
+                                            ('operation_id',
+                                             'uuid',
+                                             True),
+                                            ('scope_kind',
+                                             'text',
+                                             True),
+                                            ('scope_space_id',
+                                             'uuid',
+                                             False),
+                                            ('scope_device_id',
+                                             'uuid',
+                                             False),
+                                            ('scope_lock_cause',
+                                             'text',
+                                             False),
+                                            ('fence_epoch',
+                                             'bigint',
+                                             True),
+                                            ('fence_policy_version',
+                                             'bigint',
+                                             True),
+                                            ('fence_membership_version',
+                                             'bigint',
+                                             True),
+                                            ('fence_manifest_version',
+                                             'bigint',
+                                             True),
+                                            ('fence_state_version',
+                                             'bigint',
+                                             True),
+                                            ('recorded_at',
+                                             'timestamptz',
+                                             True)],
+ 'account_access_tickets': [('account_id', 'uuid', True),
+                            ('policy_ttl_secs', 'bigint', True),
+                            ('policy_max_range_bytes', 'bigint', True),
+                            ('policy_max_outstanding_per_device_space',
+                             'bigint',
+                             True),
+                            ('policy_max_outstanding_per_account',
+                             'bigint',
+                             True),
+                            ('policy_max_issued_per_minute',
+                             'bigint',
+                             True),
+                            ('policy_post_revocation_max_bytes_per_device_space',
+                             'bigint',
+                             True),
+                            ('policy_post_revocation_max_bytes_per_account',
+                             'bigint',
+                             True),
+                            ('generation', 'bigint', True),
+                            ('created_at', 'timestamptz', True),
+                            ('last_event_at', 'timestamptz', True),
+                            ('next_sequence', 'bigint', True),
+                            ('last_mutation_kind', 'text', False),
+                            ('last_mutation_operation_id',
+                             'uuid',
+                             False),
+                            ('last_mutation_ticket_id', 'uuid', False),
+                            ('last_mutation_sequence',
+                             'bigint',
+                             False)]}
+
+EXPECTED_CONSTRAINTS_0018 = {'account_access_ticket_entries': ['pk_account_access_ticket_entries',
+                                   'fk_account_access_ticket_entries_head',
+                                   'fk_account_access_ticket_entries_device',
+                                   'fk_account_access_ticket_entries_space',
+                                   'ck_account_access_ticket_entries_ids_not_nil',
+                                   'ck_account_access_ticket_entries_bounds',
+                                   'ck_account_access_ticket_entries_numeric_u64',
+                                   'ck_account_access_ticket_entries_digest_shape',
+                                   'ck_account_access_ticket_entries_closed_sets',
+                                   'ck_account_access_ticket_entries_whole_seconds',
+                                   'ck_account_access_ticket_entries_binding_matrix',
+                                   'ck_account_access_ticket_entries_consume_matrix',
+                                   'ck_account_access_ticket_entries_state_matrix'],
+ 'account_access_ticket_mark_charges': ['pk_account_access_ticket_mark_charges',
+                                        'fk_account_access_ticket_mark_charges_mark',
+                                        'fk_account_access_ticket_mark_charges_device',
+                                        'fk_account_access_ticket_mark_charges_space',
+                                        'ck_account_access_ticket_mark_charges_ids_not_nil',
+                                        'ck_account_access_ticket_mark_charges_bounds'],
+ 'account_access_ticket_mark_served': ['pk_account_access_ticket_mark_served',
+                                       'fk_account_access_ticket_mark_served_mark',
+                                       'ck_account_access_ticket_mark_served_ids_not_nil',
+                                       'ck_account_access_ticket_mark_served_bounds'],
+ 'account_access_ticket_refs': ['fk_account_access_ticket_refs_head',
+                                'ck_account_access_ticket_refs_ids_not_nil',
+                                'ck_account_access_ticket_refs_axis_matrix'],
+ 'account_access_ticket_revocation_marks': ['pk_account_access_ticket_revocation_marks',
+                                            'fk_account_access_ticket_revocation_marks_head',
+                                            'fk_account_access_ticket_revocation_marks_space',
+                                            'fk_account_access_ticket_revocation_marks_device',
+                                            'ck_account_access_ticket_revocation_marks_ids_not_nil',
+                                            'ck_account_access_ticket_revocation_marks_bounds',
+                                            'ck_account_access_ticket_revocation_marks_closed_sets',
+                                            'ck_account_access_ticket_revocation_marks_whole_seconds',
+                                            'ck_account_access_ticket_revocation_marks_scope_matrix'],
+ 'account_access_tickets': ['pk_account_access_tickets',
+                            'fk_account_access_tickets_account',
+                            'ck_account_access_tickets_ids_not_nil',
+                            'ck_account_access_tickets_bounds',
+                            'ck_account_access_tickets_policy_bounds',
+                            'ck_account_access_tickets_closed_sets',
+                            'ck_account_access_tickets_whole_seconds',
+                            'ck_account_access_tickets_mutation_matrix']}
+
+EXPECTED_HASHES_0018 = {'constraint:account_access_ticket_entries.ck_account_access_ticket_entries_binding_matrix': '719e3a5db4d521be',
+ 'constraint:account_access_ticket_entries.ck_account_access_ticket_entries_bounds': 'aeef18b040c2ddc8',
+ 'constraint:account_access_ticket_entries.ck_account_access_ticket_entries_closed_sets': 'dcdca886eb6d9e4d',
+ 'constraint:account_access_ticket_entries.ck_account_access_ticket_entries_consume_matrix': 'd17d5e83c296200b',
+ 'constraint:account_access_ticket_entries.ck_account_access_ticket_entries_digest_shape': '957291623cf43a75',
+ 'constraint:account_access_ticket_entries.ck_account_access_ticket_entries_ids_not_nil': '0a5050004944ae9a',
+ 'constraint:account_access_ticket_entries.ck_account_access_ticket_entries_numeric_u64': '88dc0cd33a778e6d',
+ 'constraint:account_access_ticket_entries.ck_account_access_ticket_entries_state_matrix': '7f0f170a69235aa1',
+ 'constraint:account_access_ticket_entries.ck_account_access_ticket_entries_whole_seconds': '6e05e48e2c7fa882',
+ 'constraint:account_access_ticket_entries.fk_account_access_ticket_entries_device': '8671b8f7a96c1023',
+ 'constraint:account_access_ticket_entries.fk_account_access_ticket_entries_head': 'f931b868b8e351fb',
+ 'constraint:account_access_ticket_entries.fk_account_access_ticket_entries_space': '9439fad4caa8a7e5',
+ 'constraint:account_access_ticket_entries.pk_account_access_ticket_entries': '61da5516f1c529b9',
+ 'constraint:account_access_ticket_mark_charges.ck_account_access_ticket_mark_charges_bounds': '78bd90b08ef96c4a',
+ 'constraint:account_access_ticket_mark_charges.ck_account_access_ticket_mark_charges_ids_not_nil': '291306cdc26a4c7e',
+ 'constraint:account_access_ticket_mark_charges.fk_account_access_ticket_mark_charges_device': '997634c181ffbaf4',
+ 'constraint:account_access_ticket_mark_charges.fk_account_access_ticket_mark_charges_mark': 'ac364b0687911c74',
+ 'constraint:account_access_ticket_mark_charges.fk_account_access_ticket_mark_charges_space': 'fc7c53fe18045c5a',
+ 'constraint:account_access_ticket_mark_charges.pk_account_access_ticket_mark_charges': 'ea8dda9f58a90d75',
+ 'constraint:account_access_ticket_mark_served.ck_account_access_ticket_mark_served_bounds': '3f09bfe0bdecbf1d',
+ 'constraint:account_access_ticket_mark_served.ck_account_access_ticket_mark_served_ids_not_nil': '9c3a8c3d2e75e015',
+ 'constraint:account_access_ticket_mark_served.fk_account_access_ticket_mark_served_mark': '6f26542d5c6a5f1d',
+ 'constraint:account_access_ticket_mark_served.pk_account_access_ticket_mark_served': 'e2d7aed62bc36ff6',
+ 'constraint:account_access_ticket_refs.ck_account_access_ticket_refs_axis_matrix': '95ff4bae5640da86',
+ 'constraint:account_access_ticket_refs.ck_account_access_ticket_refs_ids_not_nil': '2ce552ce9adfb31c',
+ 'constraint:account_access_ticket_refs.fk_account_access_ticket_refs_head': '74644d0095afb84e',
+ 'constraint:account_access_ticket_revocation_marks.ck_account_access_ticket_revocation_marks_bounds': '919351061f73d6fa',
+ 'constraint:account_access_ticket_revocation_marks.ck_account_access_ticket_revocation_marks_closed_sets': 'ae499dd0a0dbc4f2',
+ 'constraint:account_access_ticket_revocation_marks.ck_account_access_ticket_revocation_marks_ids_not_nil': '4fa23892826bcf6b',
+ 'constraint:account_access_ticket_revocation_marks.ck_account_access_ticket_revocation_marks_scope_matrix': 'b671e228627dddc0',
+ 'constraint:account_access_ticket_revocation_marks.ck_account_access_ticket_revocation_marks_whole_seconds': 'e98fb81e86885b05',
+ 'constraint:account_access_ticket_revocation_marks.fk_account_access_ticket_revocation_marks_device': '192e1964507e4624',
+ 'constraint:account_access_ticket_revocation_marks.fk_account_access_ticket_revocation_marks_head': '46eb625be24c31dc',
+ 'constraint:account_access_ticket_revocation_marks.fk_account_access_ticket_revocation_marks_space': '440f65809a2b0168',
+ 'constraint:account_access_ticket_revocation_marks.pk_account_access_ticket_revocation_marks': 'c418bc6dbc50d8a4',
+ 'constraint:account_access_tickets.ck_account_access_tickets_bounds': '593526aee981ca30',
+ 'constraint:account_access_tickets.ck_account_access_tickets_closed_sets': '28854af3edb7003c',
+ 'constraint:account_access_tickets.ck_account_access_tickets_ids_not_nil': '05b1d5ff6bc9838b',
+ 'constraint:account_access_tickets.ck_account_access_tickets_mutation_matrix': '6a6359fab397040d',
+ 'constraint:account_access_tickets.ck_account_access_tickets_policy_bounds': '194274f5412c9c8b',
+ 'constraint:account_access_tickets.ck_account_access_tickets_whole_seconds': 'b37a51d590e2d274',
+ 'constraint:account_access_tickets.fk_account_access_tickets_account': '6247b305af28411e',
+ 'constraint:account_access_tickets.pk_account_access_tickets': '832355684606e5ca',
+ 'function-body:guard_account_access_ticket_entries': '82bb00e1a0bf3b3e',
+ 'function-body:guard_account_access_ticket_mark_charges': 'c473fd1834ea52a5',
+ 'function-body:guard_account_access_ticket_mark_served': '751cf840ce3c7ebf',
+ 'function-body:guard_account_access_ticket_refs': '90792635eb534ef4',
+ 'function-body:guard_account_access_ticket_revocation_marks': 'ac209d20e70bed18',
+ 'function-body:guard_account_access_tickets': '9644f9db3e6446ba',
+ 'function-body:validate_account_access_tickets': '64ceca441dbd09ae',
+ 'function:guard_account_access_ticket_entries': 'ed77a6f86a5ac652',
+ 'function:guard_account_access_ticket_mark_charges': '91d43792e34adc41',
+ 'function:guard_account_access_ticket_mark_served': 'bca683f39682deb9',
+ 'function:guard_account_access_ticket_refs': 'a893d8226d196ad4',
+ 'function:guard_account_access_ticket_revocation_marks': '357f682e61224622',
+ 'function:guard_account_access_tickets': '7b316c17c8df9099',
+ 'function:validate_account_access_tickets': '0eb0f0117117cf32',
+ 'index:ix_account_access_ticket_entries_issued_at': '1dfdc04e3f532030',
+ 'index:ix_account_access_ticket_entries_outstanding': 'ae7b1ce86d40e92d',
+ 'index:uq_account_access_ticket_entries_consume_operation': 'aebee4b7b604265b',
+ 'index:uq_account_access_ticket_entries_device_challenge': '8fe71a595d6e17a0',
+ 'index:uq_account_access_ticket_entries_finish_operation': 'ea1a472ad14b5cd2',
+ 'index:uq_account_access_ticket_entries_issue_operation': '33bb34a1f3cb5540',
+ 'index:uq_account_access_ticket_entries_ticket': '93926e2739c0905b',
+ 'index:uq_account_access_ticket_refs_operation': '98edca248d4d306f',
+ 'index:uq_account_access_ticket_refs_ticket': 'ce8d2162ce9ac491',
+ 'index:uq_account_access_ticket_revocation_marks_operation': 'a2f9e85bc7ece6f0',
+ 'migration:normalized': 'f28e44b09ca1116e',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'table:account_access_ticket_entries': '63eced18b8b8aa52',
+ 'table:account_access_ticket_mark_charges': 'b102b12b825d91b3',
+ 'table:account_access_ticket_mark_served': 'eaa1c4949c478693',
+ 'table:account_access_ticket_refs': '61aa36aa90feae61',
+ 'table:account_access_ticket_revocation_marks': '1b33a9a951485db3',
+ 'table:account_access_tickets': 'c2c1cb6d792b23f6',
+ 'trigger:trg_account_access_ticket_entries_guard': 'fe765e6fb5cd809f',
+ 'trigger:trg_account_access_ticket_entries_valid': '30373acd11c541c8',
+ 'trigger:trg_account_access_ticket_mark_charges_guard': '7d5d1163f165030d',
+ 'trigger:trg_account_access_ticket_mark_charges_valid': 'b12298ce7c557e33',
+ 'trigger:trg_account_access_ticket_mark_served_guard': 'b75e87f8f241ccb7',
+ 'trigger:trg_account_access_ticket_mark_served_valid': '51a359ce6389052d',
+ 'trigger:trg_account_access_ticket_refs_guard': '0cca756f80cc6716',
+ 'trigger:trg_account_access_ticket_refs_valid': 'e2f31a268eab1fe7',
+ 'trigger:trg_account_access_ticket_revocation_marks_guard': 'de2a26eb0a74e71a',
+ 'trigger:trg_account_access_ticket_revocation_marks_valid': 'd37b276dee7c6b40',
+ 'trigger:trg_account_access_tickets_guard': '4291abea931fd270',
+ 'trigger:trg_account_access_tickets_valid': 'f00a718889b5b256'}
+EXPECTED_TABLES_0018 = set(EXPECTED_COLUMNS_0018)
+
+EXPECTED_INDEXES_0018 = {'ix_account_access_ticket_entries_issued_at',
+ 'ix_account_access_ticket_entries_outstanding',
+ 'uq_account_access_ticket_entries_consume_operation',
+ 'uq_account_access_ticket_entries_device_challenge',
+ 'uq_account_access_ticket_entries_finish_operation',
+ 'uq_account_access_ticket_entries_issue_operation',
+ 'uq_account_access_ticket_entries_ticket',
+ 'uq_account_access_ticket_refs_operation',
+ 'uq_account_access_ticket_refs_ticket',
+ 'uq_account_access_ticket_revocation_marks_operation'}
+
+EXPECTED_FUNCTIONS_0018 = ['guard_account_access_tickets',
+ 'guard_account_access_ticket_entries',
+ 'guard_account_access_ticket_revocation_marks',
+ 'guard_account_access_ticket_mark_served',
+ 'guard_account_access_ticket_mark_charges',
+ 'guard_account_access_ticket_refs',
+ 'validate_account_access_tickets']
+
+EXPECTED_TRIGGERS_0018 = {'trg_account_access_ticket_entries_guard': (False,
+                                             'BEFORE INSERT OR UPDATE '
+                                             'OR DELETE',
+                                             'account_access_ticket_entries',
+                                             False,
+                                             'guard_account_access_ticket_entries'),
+ 'trg_account_access_ticket_entries_valid': (True,
+                                             'AFTER INSERT OR UPDATE '
+                                             'OR DELETE',
+                                             'account_access_ticket_entries',
+                                             True,
+                                             'validate_account_access_tickets'),
+ 'trg_account_access_ticket_mark_charges_guard': (False,
+                                                  'BEFORE INSERT OR '
+                                                  'UPDATE OR DELETE',
+                                                  'account_access_ticket_mark_charges',
+                                                  False,
+                                                  'guard_account_access_ticket_mark_charges'),
+ 'trg_account_access_ticket_mark_charges_valid': (True,
+                                                  'AFTER INSERT',
+                                                  'account_access_ticket_mark_charges',
+                                                  True,
+                                                  'validate_account_access_tickets'),
+ 'trg_account_access_ticket_mark_served_guard': (False,
+                                                 'BEFORE INSERT OR '
+                                                 'UPDATE OR DELETE',
+                                                 'account_access_ticket_mark_served',
+                                                 False,
+                                                 'guard_account_access_ticket_mark_served'),
+ 'trg_account_access_ticket_mark_served_valid': (True,
+                                                 'AFTER INSERT',
+                                                 'account_access_ticket_mark_served',
+                                                 True,
+                                                 'validate_account_access_tickets'),
+ 'trg_account_access_ticket_refs_guard': (False,
+                                          'BEFORE INSERT OR UPDATE OR '
+                                          'DELETE',
+                                          'account_access_ticket_refs',
+                                          False,
+                                          'guard_account_access_ticket_refs'),
+ 'trg_account_access_ticket_refs_valid': (True,
+                                          'AFTER INSERT',
+                                          'account_access_ticket_refs',
+                                          True,
+                                          'validate_account_access_tickets'),
+ 'trg_account_access_ticket_revocation_marks_guard': (False,
+                                                      'BEFORE INSERT '
+                                                      'OR UPDATE OR '
+                                                      'DELETE',
+                                                      'account_access_ticket_revocation_marks',
+                                                      False,
+                                                      'guard_account_access_ticket_revocation_marks'),
+ 'trg_account_access_ticket_revocation_marks_valid': (True,
+                                                      'AFTER INSERT',
+                                                      'account_access_ticket_revocation_marks',
+                                                      True,
+                                                      'validate_account_access_tickets'),
+ 'trg_account_access_tickets_guard': (False,
+                                      'BEFORE INSERT OR UPDATE OR '
+                                      'DELETE',
+                                      'account_access_tickets',
+                                      False,
+                                      'guard_account_access_tickets'),
+ 'trg_account_access_tickets_valid': (True,
+                                      'AFTER INSERT OR UPDATE',
+                                      'account_access_tickets',
+                                      True,
+                                      'validate_account_access_tickets')}
+
+EXPECTED_KINDS_0018 = ['begin',
+ 'table',
+ 'table',
+ 'index',
+ 'index',
+ 'index',
+ 'index',
+ 'index',
+ 'index',
+ 'index',
+ 'table',
+ 'index',
+ 'table',
+ 'table',
+ 'table',
+ 'index',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'trigger',
+ 'trigger',
+ 'trigger',
+ 'trigger',
+ 'trigger',
+ 'commit']
+
+EXPECTED_RETURN_COUNTS_0018 = {'guard_account_access_ticket_entries': 2,
+ 'guard_account_access_ticket_mark_charges': 1,
+ 'guard_account_access_ticket_mark_served': 1,
+ 'guard_account_access_ticket_refs': 1,
+ 'guard_account_access_ticket_revocation_marks': 1,
+ 'guard_account_access_tickets': 1,
+ 'validate_account_access_tickets': 1}
+
+
+# Slice 0018 forbids the 0001 list (including "alter": this
+# slice alters nothing, and "grant": no grant axis is stored)
+# plus the content, identity and evidence axes the ticket rows
+# must never carry. The base list already covers secret,
+# plaintext, token, email, filename and password as standalone
+# words; validate_0018 additionally rejects every identifier
+# carrying those fragments and the wider fragment set. The
+# digest, manifest, policy, challenge, audience, ciphertext
+# and body fragments are the recorded domain axes (opaque 32
+# byte digests with derived version, the fence manifest and
+# policy versions, the immutable ticket policy and the
+# destructive manifest kind), asserted as exact token sets in
+# validate_0018 instead of banned. No assertion, signature or
+# proof axis is stored: only the fingerprint axes the domain
+# record itself retains.
+FORBIDDEN_WORDS_0018 = FORBIDDEN_WORDS + [
+    "name", "push", "public", "attestation", "assertion",
+    "pii", "path", "wipe", "evidence", "verification",
+    "otp", "signature",
+]
+
+MARKERS_0018 = [('AT-B1 genesis generation 1', 'NEW.generation <> 1', 1),
+ ('AT-B1 genesis next sequence 1', 'NEW.next_sequence <> 1', 1),
+ ('AT-B1 genesis created equals last event',
+  'NEW.created_at <> NEW.last_event_at',
+  1),
+ ('AT-B1 accounts share lock',
+  'FROM app.accounts WHERE account_id = NEW.account_id FOR SHARE',
+  1),
+ ('AT-B2 CAS exactly +1', 'NEW.generation <> OLD.generation + 1', 1),
+ ('AT-B2 sequence kind records old next',
+  'NEW.last_mutation_sequence IS DISTINCT FROM OLD.next_sequence',
+  1),
+ ('AT-B2 policy ttl immutable',
+  'NEW.policy_ttl_secs IS DISTINCT FROM OLD.policy_ttl_secs',
+  1),
+ ('AT-B2 observe purge next exact',
+  'NEW.next_sequence <> OLD.next_sequence',
+  2),
+ ('AT-B2 head DELETE banned', "TG_OP = 'DELETE'", 3),
+ ('AT-B3 entry spaces fence share lock',
+  'FROM app.spaces WHERE space_id = NEW.space_id FOR SHARE',
+  1),
+ ('AT-B3 mark spaces fence share lock',
+  'WHERE space_id = NEW.scope_space_id FOR SHARE',
+  1),
+ ('AT-B3 lease share lock',
+  'FROM app.leases WHERE lease_id = NEW.lease_id FOR SHARE',
+  1),
+ ('AT-B3 device active', "device_status IS DISTINCT FROM 'active'", 1),
+ ('AT-B3 lease active', "lease_state IS DISTINCT FROM 'active'", 1),
+ ('AT-B3 outstanding device space ceiling',
+  'outstanding_device_space >= head_outstanding_device_space',
+  1),
+ ('AT-B3 outstanding account ceiling',
+  'outstanding_account >= head_outstanding_account',
+  1),
+ ('AT-B3 issue rate ceiling',
+  'issued_in_window >= head_issued_per_minute',
+  1),
+ ('AT-B3 account unlock reopening',
+  "unlock_row.scope_kind = 'account_unlock'",
+  2),
+ ('AT-B3 expiry exact ttl',
+  "NEW.expires_at <> NEW.issued_at + head_ttl_secs * interval '1 "
+  "second'",
+  1),
+ ('AT-B3 consume grace read only', "NEW.operation_kind <> 'read'", 1),
+ ('AT-B3 purge sixty second floor',
+  "OLD.issued_at + interval '60 seconds' > head_event_at",
+  1),
+ ('AT-B3 charge whole range at consume',
+  'NEW.charge_bytes = COALESCE(entry_range_len, 0)',
+  2),
+ ('AT-B3 refs ticket at issue', "head_kind = 'issue'", 1),
+ ('AT-B5 generation floor', 'h.generation < floor_total', 1),
+ ('AT-B2 closed mutation kinds',
+  "'issue', 'consume', 'finish', 'mark_revocation', 'observe_time', "
+  "'purge_terminal'",
+  1),
+ ('AT-B3 closed operations',
+  "'read', 'write', 'overwrite', 'delete'",
+  1),
+ ('AT-B3 closed scopes',
+  "'member', 'device', 'account', 'account_unlock', 'space_locked'",
+  1),
+ ('AT-B3 closed destructive kinds',
+  "'online_check', 'manifest_cas'",
+  1),
+ ('AT-B3 closed abort causes',
+  "'client', 'proxy', 'deadline', 'revoked_immediate'",
+  1),
+ ('AT-B3 entry primary key', 'PRIMARY KEY (account_id, sequence)', 2),
+ ('AT-B3 composite device foreign key',
+  'FOREIGN KEY (account_id, device_id) REFERENCES app.account_devices '
+  '(account_id, device_id) ON DELETE RESTRICT ON UPDATE NO ACTION',
+  2),
+ ('AT-B5 validator reads entries',
+  'FROM app.account_access_ticket_entries',
+  45),
+ ('AT-B5 validator reads marks',
+  'FROM app.account_access_ticket_revocation_marks',
+  17),
+ ('AT-B4 child share lock order entries',
+  'ORDER BY sequence FOR SHARE',
+  2)]
+
+BOUND_MARKERS_0018 = [('generation ceiling', 'generation BETWEEN 1 AND 1000000000', 1),
+ ('next sequence ceiling', 'next_sequence BETWEEN 1 AND 1000000001', 1),
+ ('ttl ceiling 90', 'policy_ttl_secs BETWEEN 1 AND 90', 1),
+ ('range ceiling', '67108864', 4),
+ ('outstanding device space ceiling 4', 'BETWEEN 1 AND 4\\b', 1),
+ ('outstanding account ceiling 20', 'BETWEEN 1 AND 20', 1),
+ ('issued per minute ceiling 60', 'BETWEEN 1 AND 60', 1),
+ ('post-revocation key ceiling', '268435456', 1),
+ ('post-revocation account ceiling', '1342177280', 1),
+ ('epoch ceiling', '4294967295', 3),
+ ('version ceiling', 'BETWEEN 1 AND 1000000000', 18),
+ ('u64 ceiling', '18446744073709551615', 3),
+ ('numeric infinity bound', "'Infinity'::numeric", 5),
+ ('trunc integer check', 'trunc\\(', 5),
+ ('clock future bound 60s',
+  "clock_timestamp\\(\\) \\+ interval '60 seconds'",
+  8),
+ ('clock backdating bound 300s',
+  "clock_timestamp\\(\\) - interval '300 seconds'",
+  8),
+ ('nil uuid literal', '00000000-0000-0000-0000-000000000000', 25),
+ ('whole second floor', 'FLOOR\\(EXTRACT', 11),
+ ('finite instant upper bound', "'infinity'::timestamptz", 11),
+ ('finite instant lower bound', "'-infinity'::timestamptz", 11),
+ ('digest length 32', 'octet_length\\([a-z_]+\\) = 32', 4),
+ ('null-safe check wrapper', 'IS TRUE', 26),
+ ('null-safe guard shape wrapper', 'IS NOT TRUE', 5),
+ ('all-or-none groups', 'num_nonnulls\\(', 22),
+ ('sixty second interval', "interval '60 seconds'", 14),
+ ('ninety second interval', "interval '90 seconds'", 3),
+ ('share locks', 'FOR SHARE', 22)]
+
+
+def validate_0018(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0018."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+
+    def tokens_containing(fragment: str) -> list[str]:
+        return sorted({
+            token
+            for token in re.findall(r"[a-z][a-z0-9_]*", scan)
+            if fragment in token})
+
+    def check_tokens(fragment: str, expected: list[str],
+                     label: str) -> None:
+        tokens = tokens_containing(fragment)
+        check(tokens == expected,
+              f"{label} (found {tokens})")
+
+    check(not alters,
+          f"0018 no ALTER in slice 0018 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0018 ")
+    check("after slice 0001" in lower
+          and "slice 0002" in lower,
+          "0018 header states the slice dependencies")
+    _check_guard_markers(
+        check, sql, "0018",
+        ("AT-B1", "AT-B2", "AT-B3", "AT-B4", "AT-B5",
+         "AT-B6"))
+
+    check(kinds == EXPECTED_KINDS_0018,
+          f"0018 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0018, "0018 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0018, EXPECTED_COLUMNS_0018,
+        EXPECTED_CONSTRAINTS_0018, "0018 ",
+        f"0018 table set exact (found {sorted(tables)})")
+    column_counts = {
+        table: len(columns)
+        for table, columns in EXPECTED_COLUMNS_0018.items()}
+    check(column_counts == {
+        "account_access_tickets": 16,
+        "account_access_ticket_entries": 42,
+        "account_access_ticket_revocation_marks": 13,
+        "account_access_ticket_mark_served": 4,
+        "account_access_ticket_mark_charges": 8,
+        "account_access_ticket_refs": 3},
+        "0018 exactly 16/42/13/4/8/3 columns "
+        f"(found {column_counts})")
+    column_names = [name for columns
+                    in EXPECTED_COLUMNS_0018.values()
+                    for name, _type, _nn in columns]
+    for absent in ("updated_at", "method", "committed_at",
+                   "digest_version", "resulting_generation",
+                   "base_generation"):
+        check(absent not in column_names,
+              f"0018 has no {absent} column")
+    for absent in ("updated_at", "committed_at",
+                   "presentation", "proof",
+                   "resulting_generation", "base_generation",
+                   "operation_ledger"):
+        check(absent not in scan,
+              f"0018 has no {absent} axis in code")
+
+    check(set(indexes) == EXPECTED_INDEXES_0018,
+          "0018 unique and secondary indexes exact "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0018,
+        "0018 ", "0018 no SET other than search_path pins")
+    _check_guard_errors(check, flat, code, "0018", 37)
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0018,
+                    "0018 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 6,
+          "0018 deferred: the six bundle-validator constraint "
+          "triggers only")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0018,
+        EXPECTED_RETURN_COUNTS_0018, len(EXPECTED_TRIGGERS_0018),
+        "0018 ", "0018 EXECUTE only as trigger EXECUTE FUNCTION",
+        early_return_function=
+            "guard_account_access_ticket_entries",
+        early_return_marker="return old;",
+        early_label_suffix=" beyond the frozen delete return")
+
+    _check_markers(check, flat, MARKERS_0018, BOUND_MARKERS_0018,
+                   "0018 ")
+    head_body = strip_sql(function_bodies.get(
+        "guard_account_access_tickets", ""), strip_strings=False)
+    entry_body = strip_sql(function_bodies.get(
+        "guard_account_access_ticket_entries", ""),
+        strip_strings=False)
+    mark_body = strip_sql(function_bodies.get(
+        "guard_account_access_ticket_revocation_marks", ""),
+        strip_strings=False)
+    validator_body = strip_sql(function_bodies.get(
+        "validate_account_access_tickets", ""),
+        strip_strings=False)
+    check(head_body.count("FROM app.accounts") == 1
+          and head_body.count(
+              "FROM app.account_access_ticket_entries") == 12
+          and head_body.count(
+              "FROM app.account_access_ticket_revocation_marks")
+              == 3
+          and head_body.count(
+              "FROM app.account_access_ticket_refs") == 11
+          and entry_body.count("FROM app.spaces") == 1
+          and entry_body.count("FROM app.leases") == 1
+          and entry_body.count("FROM app.account_devices") == 1
+          and entry_body.count(
+              "FROM app.account_access_tickets") == 2
+          and mark_body.count("FROM app.spaces") == 1
+          and "app.account_access_tickets" in validator_body
+          and "app.account_access_ticket_entries"
+              in validator_body
+          and "app.account_access_ticket_revocation_marks"
+              in validator_body
+          and "app.account_access_ticket_mark_served"
+              in validator_body
+          and "app.account_access_ticket_mark_charges"
+              in validator_body
+          and "app.account_access_ticket_refs"
+              in validator_body
+          and "app.accounts" not in validator_body
+          and "app.spaces" not in validator_body
+          and "app.leases" not in validator_body
+          and "app.account_devices" not in validator_body
+          and "operation_ledger" not in validator_body
+          and "FOR SHARE" not in validator_body,
+          "0018 AT-B1/B2/B3 head guard reads accounts at "
+          "genesis and the previous mutation trace and target "
+          "pre-state under share lock, entry guard the spaces "
+          "fence, lease and device under share lock, mark "
+          "guard the spaces fence, validator only the six "
+          "tables of this slice")
+
+    _check_references_and_instants(check, scan, "0018 ",
+                                   expected_references=12)
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0018, "0018 ")
+    for fragment in ("secret", "plaintext", "token", "email",
+                     "filename", "push", "public",
+                     "attestation", "assertion", "password",
+                     "pii", "wipe", "evidence", "grant",
+                     "otp", "address", "content", "payload",
+                     "credential", "session", "cookie",
+                     "seed", "mnemonic", "auth", "bearer",
+                     "jwt", "salt", "nonce", "endpoint",
+                     "url", "phone", "location", "private",
+                     "label", "material", "blob",
+                     "key_material", "master_key",
+                     "wrapped_key", "private_key", "api_key",
+                     "verification", "signature", "kid"):
+        check(re.search(rf"\b\w*{fragment}\w*\b", scan) is None,
+              f"0018 absent in code: identifier carrying "
+              f"{fragment!r}")
+    check_tokens("digest", [
+        "audience_digest", "ciphertext_digest",
+        "ck_account_access_ticket_entries_digest_shape",
+        "consume_body_digest",
+        "consume_challenge_digest"],
+        "0018 digest only the opaque domain axes")
+    check_tokens("manifest", [
+        "fence_manifest_version", "manifest_version",
+        "space_manifest_version"],
+        "0018 manifest only the fence axes")
+    check_tokens("policy", [
+        "ck_account_access_tickets_policy_bounds",
+        "fence_policy_version", "lease_policy_version",
+        "policy_max_issued_per_minute",
+        "policy_max_outstanding_per_account",
+        "policy_max_outstanding_per_device_space",
+        "policy_max_range_bytes",
+        "policy_post_revocation_max_bytes_per_account",
+        "policy_post_revocation_max_bytes_per_device_space",
+        "policy_ttl_secs", "policy_version",
+        "space_policy_version"],
+        "0018 policy only the recorded domain axes")
+    check_tokens("challenge", [
+        "consume_challenge_digest",
+        "uq_account_access_ticket_entries_device_challenge"],
+        "0018 challenge only the consumed digest axis")
+    check_tokens("audience", ["audience_digest"],
+                 "0018 audience only the digest axis")
+    check_tokens("ciphertext", [
+        "ciphertext_digest", "object_ciphertext_size"],
+        "0018 ciphertext only the digest and size axes")
+    check_tokens("body", ["consume_body_digest"],
+                 "0018 body only the digest axis")
+    check_tokens("name", [],
+                 "0018 name absent in code")
+    path_tokens = tokens_containing("path")
+    check(all(token == "search_path" for token in path_tokens),
+          "0018 path only inside search_path pins "
+          f"(found {path_tokens})")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0018, EXPECTED_INDEXES_0018,
+        EXPECTED_TRIGGERS_0018, EXPECTED_TABLES_0018,
+        EXPECTED_FUNCTIONS_0018,
+        "0018 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0018 identifiers fit the 63-byte PostgreSQL limit",
+        "0018 ")
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0018, "0018 ",
+                   "0018 dollar-quote markers pair with "
+                   "function bodies")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0018(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0018."""
+    once = _fixture_once(sql, "0018 ")
+    nth = _fixture_nth(sql, "0018 ")
+
+    def add_column(column: str) -> str:
+        return once(
+            "    account_id uuid NOT NULL,\n"
+            "    policy_ttl_secs bigint NOT NULL,",
+            "    account_id uuid NOT NULL,\n"
+            f"    {column} text,\n"
+            "    policy_ttl_secs bigint NOT NULL,")
+
+    def nested_comment_wrap(start_anchor: str,
+                            end_anchor: str) -> str:
+        """Wrap one object in ``/* /* */ <object> -- */``:
+        PostgreSQL nests block comments, so the first */ only
+        closes the inner comment, the object stays inside the
+        outer comment (the -- ends nothing there) and the
+        trailing */ closes it -- the object never exists."""
+        assert start_anchor in sql, (
+            f"0018 fixture anchor missing: {start_anchor[:60]}")
+        start = sql.index(start_anchor)
+        end = sql.index(end_anchor, start) + len(end_anchor)
+        return (sql[:start] + "/* /* */\n" + sql[start:end]
+                + "\n-- */" + sql[end:])
+
+    fixtures = [
+        # Genesis, CAS and the mutation matrix.
+        ("0018 genesis generation 2 allowed rejected",
+         once("OR NEW.generation <> 1",
+              "OR NEW.generation <> 2"), True),
+        ("0018 genesis next sequence 2 allowed rejected",
+         once("OR NEW.next_sequence <> 1",
+              "OR NEW.next_sequence <> 2"), True),
+        ("0018 genesis created apart from last event "
+         "allowed rejected",
+         once("OR NEW.created_at <> NEW.last_event_at",
+              "OR NEW.created_at > NEW.last_event_at"), True),
+        ("0018 genesis accounts read without share lock "
+         "rejected",
+         nth("        FOR SHARE;", ";", 1), True),
+        ("0018 genesis future window widened rejected",
+         nth("interval '60 seconds'", "interval '61 seconds'",
+             1), True),
+        ("0018 genesis backdating window widened rejected",
+         nth("interval '300 seconds'",
+             "interval '301 seconds'", 1), True),
+        ("0018 CAS generation +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0018 policy ttl mutable rejected",
+         once("OR NEW.policy_ttl_secs\n"
+              "                IS DISTINCT FROM OLD.policy_ttl_secs",
+              "OR NEW.policy_ttl_secs\n"
+              "                IS NOT DISTINCT FROM "
+              "OLD.policy_ttl_secs"), True),
+        ("0018 last event backwards allowed rejected",
+         once("OR NEW.last_event_at < OLD.last_event_at",
+              "OR NEW.last_event_at <= OLD.last_event_at"),
+         True),
+        ("0018 sequence kind sequence axis loosened rejected",
+         once("AND (NEW.last_mutation_sequence\n"
+              "                        IS DISTINCT FROM "
+              "OLD.next_sequence",
+              "AND (NEW.last_mutation_sequence\n"
+              "                        IS NOT DISTINCT FROM "
+              "OLD.next_sequence"), True),
+        ("0018 observe next sequence advance allowed rejected",
+         once("AND NEW.next_sequence <> OLD.next_sequence)",
+              "AND NEW.next_sequence = OLD.next_sequence)"),
+         True),
+        ("0018 unknown mutation kind allowed rejected",
+         once("'observe_time', 'purge_terminal'\n        )",
+              "'observe_time', 'purge_terminal', 'unknown'\n"
+              "        )"), True),
+        ("0018 mark ticket axis allowed rejected",
+         once("AND last_mutation_ticket_id IS NULL\n"
+              "                AND last_mutation_sequence",
+              "AND last_mutation_ticket_id IS NOT NULL\n"
+              "                AND last_mutation_sequence"),
+         True),
+        ("0018 generation below next sequence allowed "
+         "rejected",
+         once("AND generation >= next_sequence",
+              "AND generation >= next_sequence - 1"), True),
+        # Policy ceilings and relations.
+        ("0018 ttl ceiling widened rejected",
+         once("policy_ttl_secs BETWEEN 1 AND 90",
+              "policy_ttl_secs BETWEEN 1 AND 91"), True),
+        ("0018 range ceiling widened rejected",
+         once("policy_max_range_bytes\n"
+              "            BETWEEN 1 AND 67108864",
+              "policy_max_range_bytes\n"
+              "            BETWEEN 1 AND 67108865"), True),
+        ("0018 outstanding device space ceiling widened "
+         "rejected",
+         once("policy_max_outstanding_per_device_space\n"
+              "            BETWEEN 1 AND 4",
+              "policy_max_outstanding_per_device_space\n"
+              "            BETWEEN 1 AND 5"), True),
+        ("0018 outstanding account ceiling widened rejected",
+         once("policy_max_outstanding_per_account\n"
+              "            BETWEEN 1 AND 20",
+              "policy_max_outstanding_per_account\n"
+              "            BETWEEN 1 AND 21"), True),
+        ("0018 outstanding relation inverted rejected",
+         once("AND policy_max_outstanding_per_device_space\n"
+              "            <= policy_max_outstanding_per_account",
+              "AND policy_max_outstanding_per_device_space\n"
+              "            >= policy_max_outstanding_per_account"),
+         True),
+        ("0018 issued per minute ceiling widened rejected",
+         once("policy_max_issued_per_minute\n"
+              "            BETWEEN 1 AND 60",
+              "policy_max_issued_per_minute\n"
+              "            BETWEEN 1 AND 61"), True),
+        ("0018 post-revocation key ceiling widened rejected",
+         once("BETWEEN 1 AND 268435456",
+              "BETWEEN 1 AND 268435457"), True),
+        ("0018 post-revocation account ceiling widened "
+         "rejected",
+         once("BETWEEN 1 AND 1342177280",
+              "BETWEEN 1 AND 1342177281"), True),
+        ("0018 post-revocation relation loosened rejected",
+         once("AND policy_post_revocation_max_bytes_per_account\n"
+              "            <= policy_max_outstanding_per_account",
+              "AND policy_post_revocation_max_bytes_per_account\n"
+              "            <= policy_max_outstanding_per_account"
+              " + 1"), True),
+        ("0018 generation ceiling widened rejected",
+         once("generation BETWEEN 1 AND 1000000000",
+              "generation BETWEEN 1 AND 1000000001"), True),
+        ("0018 epoch ceiling widened rejected",
+         nth("BETWEEN 1 AND 4294967295",
+             "BETWEEN 1 AND 4294967296", 1), True),
+        ("0018 u64 ceiling widened rejected",
+         nth("18446744073709551615", "18446744073709551616",
+             1), True),
+        ("0018 numeric infinity bound dropped rejected",
+         nth("< 'Infinity'::numeric", "< 'NaN'::numeric", 1),
+         True),
+        ("0018 whole second floor dropped rejected",
+         nth("= FLOOR(EXTRACT(", "= EXTRACT(", 1), True),
+        ("0018 digest length widened rejected",
+         nth("octet_length(ciphertext_digest) = 32",
+             "octet_length(ciphertext_digest) = 64", 1), True),
+        # Binding, state, consume and scope matrices.
+        ("0018 unknown operation allowed rejected",
+         once("'read', 'write', 'overwrite', 'delete'",
+              "'read', 'write', 'overwrite', 'delete', "
+              "'unknown'"), True),
+        ("0018 unknown purpose allowed rejected",
+         once("purpose_kind IN ('interactive', 'prefetch')",
+              "purpose_kind IN ('interactive', 'prefetch', "
+              "'unknown')"), True),
+        ("0018 unknown object kind allowed rejected",
+         once("object_kind IN ('original', 'optimized', "
+              "'preview')",
+              "object_kind IN ('original', 'optimized', "
+              "'preview', 'unknown')"), True),
+        ("0018 unknown state allowed rejected",
+         once("'expired', 'revoked'\n        )",
+              "'expired', 'revoked', 'unknown'\n        )"),
+         True),
+        ("0018 unknown abort cause allowed rejected",
+         once("'revoked_immediate'\n            ))",
+              "'revoked_immediate', 'unknown'\n            ))"),
+         True),
+        ("0018 unknown destructive kind allowed rejected",
+         once("'online_check', 'manifest_cas'",
+              "'online_check', 'manifest_cas', 'unknown'"),
+         True),
+        ("0018 unknown scope allowed rejected",
+         once("'space_locked'\n        )",
+              "'space_locked', 'unknown'\n        )"), True),
+        ("0018 unknown lock cause allowed rejected",
+         once("'security_lock'\n            ))",
+              "'security_lock', 'unknown'\n            ))"),
+         True),
+        ("0018 prefetch write allowed rejected",
+         once("AND (purpose_kind = 'interactive'\n"
+              "            OR operation_kind = 'read')",
+              "AND (purpose_kind = 'interactive'\n"
+              "            OR operation_kind <> 'read')"),
+         True),
+        ("0018 delete range allowed rejected",
+         once("AND ((operation_kind = 'delete'\n"
+              "                AND num_nonnulls(range_start, "
+              "range_len) = 0)",
+              "AND ((operation_kind = 'delete'\n"
+              "                AND num_nonnulls(range_start, "
+              "range_len) = 2)"), True),
+        ("0018 range above object allowed rejected",
+         once("AND range_start + range_len\n"
+              "                    <= object_ciphertext_size",
+              "AND range_start + range_len\n"
+              "                    <= object_ciphertext_size + 1"),
+         True),
+        ("0018 expiry window widened rejected",
+         once("AND expires_at\n"
+              "            <= issued_at + interval '90 seconds'",
+              "AND expires_at\n"
+              "            <= issued_at + interval '91 seconds'"),
+         True),
+        ("0018 issued consume axes allowed rejected",
+         once("        (state_kind = 'issued'\n"
+              "            AND abort_cause IS NULL\n"
+              "            AND state_at IS NULL\n"
+              "            AND consume_sequence IS NULL",
+              "        (state_kind = 'issued'\n"
+              "            AND abort_cause IS NULL\n"
+              "            AND state_at IS NULL\n"
+              "            AND consume_sequence IS NOT NULL"),
+         True),
+        ("0018 completed before expiry loosened rejected",
+         once("            AND state_at < expires_at\n"
+              "            AND num_nonnulls(\n"
+              "                finish_sequence, "
+              "finish_operation_id,\n"
+              "                finish_end_kind\n"
+              "            ) = 3\n"
+              "            AND finish_sequence > consume_sequence\n"
+              "            AND finish_end_kind = 'completed')",
+              "            AND state_at <= expires_at\n"
+              "            AND num_nonnulls(\n"
+              "                finish_sequence, "
+              "finish_operation_id,\n"
+              "                finish_end_kind\n"
+              "            ) = 3\n"
+              "            AND finish_sequence > consume_sequence\n"
+              "            AND finish_end_kind = 'completed')"),
+         True),
+        ("0018 destructive on read allowed rejected",
+         once("                OR (operation_kind IN "
+              "('read', 'write')",
+              "                OR (operation_kind IN "
+              "('read', 'write', 'overwrite')"), True),
+        ("0018 consume window widened rejected",
+         once("            AND consume_valid_until\n"
+              "                <= consume_observed_at\n"
+              "                    + interval '90 seconds'",
+              "            AND consume_valid_until\n"
+              "                <= consume_observed_at\n"
+              "                    + interval '91 seconds'"),
+         True),
+        ("0018 member scope device allowed rejected",
+         once("        (scope_kind = 'member'\n"
+              "            AND scope_space_id IS NOT NULL\n"
+              "            AND scope_device_id IS NULL",
+              "        (scope_kind = 'member'\n"
+              "            AND scope_space_id IS NOT NULL\n"
+              "            AND scope_device_id IS NOT NULL"),
+         True),
+        ("0018 refs both axes allowed rejected",
+         once("num_nonnulls(ticket_id, operation_id) = 1",
+              "num_nonnulls(ticket_id, operation_id) >= 1"),
+         True),
+        ("0018 served ceiling widened rejected",
+         once("AND served_bytes BETWEEN 0 AND 67108864",
+              "AND served_bytes BETWEEN 0 AND 67108865"), True),
+        ("0018 charge ceiling widened rejected",
+         once("AND charge_bytes BETWEEN 0 AND 67108864",
+              "AND charge_bytes BETWEEN 0 AND 67108865"), True),
+        # Entry guard transitions and ceilings.
+        ("0018 issue spaces fence loosened rejected",
+         once("OR space_epoch IS DISTINCT FROM NEW.fence_epoch",
+              "OR space_epoch IS NOT DISTINCT FROM "
+              "NEW.fence_epoch"), True),
+        ("0018 issue lease state loosened rejected",
+         once("OR lease_state IS DISTINCT FROM 'active'",
+              "OR lease_state IS NOT DISTINCT FROM 'active'"),
+         True),
+        ("0018 issue lease expiry loosened rejected",
+         once("OR lease_expires_at <= NEW.issued_at",
+              "OR lease_expires_at < NEW.issued_at"), True),
+        ("0018 issue device status loosened rejected",
+         once("OR device_status IS DISTINCT FROM 'active'",
+              "OR device_status IS NOT DISTINCT FROM "
+              "'active'"), True),
+        ("0018 outstanding device space guard loosened "
+         "rejected",
+         once("OR outstanding_device_space\n"
+              "                >= head_outstanding_device_space",
+              "OR outstanding_device_space\n"
+              "                > head_outstanding_device_space"),
+         True),
+        ("0018 outstanding account guard loosened rejected",
+         once("OR outstanding_account\n"
+              "                >= head_outstanding_account",
+              "OR outstanding_account\n"
+              "                > head_outstanding_account"),
+         True),
+        ("0018 issue rate guard loosened rejected",
+         once("OR issued_in_window >= head_issued_per_minute",
+              "OR issued_in_window > head_issued_per_minute"),
+         True),
+        ("0018 rate window edge loosened rejected",
+         once("            AND issued_at\n"
+              "                > NEW.issued_at - "
+              "interval '60 seconds'",
+              "            AND issued_at\n"
+              "                >= NEW.issued_at - "
+              "interval '60 seconds'"), True),
+        ("0018 consume from in-flight allowed rejected",
+         once("            AND OLD.state_kind = 'issued'\n"
+              "            AND head_event_at < OLD.expires_at",
+              "            AND OLD.state_kind = 'in_flight'\n"
+              "            AND head_event_at < OLD.expires_at"),
+         True),
+        ("0018 consume at expiry allowed rejected",
+         once("            AND head_event_at < OLD.expires_at\n"
+              "            AND NEW.state_kind = 'in_flight'",
+              "            AND head_event_at <= OLD.expires_at\n"
+              "            AND NEW.state_kind = 'in_flight'"),
+         True),
+        ("0018 grace write consume allowed rejected",
+         once("                    AND (NEW.operation_kind "
+              "<> 'read'",
+              "                    AND (NEW.operation_kind "
+              "= 'read'"), True),
+        ("0018 finish before deadline loosened rejected",
+         once("            AND ((head_event_at < OLD.expires_at",
+              "            AND ((head_event_at <= OLD.expires_at"),
+         True),
+        ("0018 mark immediate issued loosened rejected",
+         once("                    AND ((OLD.state_kind "
+              "= 'issued'\n"
+              "                            AND NEW.state_kind "
+              "= 'revoked'",
+              "                    AND ((OLD.state_kind "
+              "= 'issued'\n"
+              "                            AND NEW.state_kind "
+              "= 'expired'"), True),
+        ("0018 observe early allowed rejected",
+         once("        transition_ok :=\n"
+              "            OLD.expires_at <= head_event_at",
+              "        transition_ok :=\n"
+              "            OLD.expires_at < head_event_at"),
+         True),
+        ("0018 purge before expiry allowed rejected",
+         once("            OR OLD.expires_at > head_event_at",
+              "            OR OLD.expires_at >= head_event_at"),
+         True),
+        ("0018 purge rate floor loosened rejected",
+         once("            OR OLD.issued_at + interval "
+              "'60 seconds'\n"
+              "                > head_event_at",
+              "            OR OLD.issued_at + interval "
+              "'59 seconds'\n"
+              "                > head_event_at"), True),
+        ("0018 entry delete kind loosened rejected",
+         once("        IF head_kind IS DISTINCT FROM "
+              "'purge_terminal'",
+              "        IF head_kind IS DISTINCT FROM "
+              "'observe_time'"), True),
+        # Mark, served, charge and refs guards.
+        ("0018 mark fence loosened rejected",
+         once("            AND (space_epoch IS DISTINCT FROM "
+              "NEW.fence_epoch",
+              "            AND (space_epoch IS NOT DISTINCT "
+              "FROM NEW.fence_epoch"), True),
+        ("0018 mark update allowed rejected",
+         nth("    IF TG_OP <> 'INSERT' THEN",
+             "    IF TG_OP = 'DELETE' THEN", 1), True),
+        ("0018 served above range allowed rejected",
+         once("OR NEW.served_bytes > COALESCE(entry_range_len, "
+              "0)",
+              "OR NEW.served_bytes >= COALESCE(entry_range_len, "
+              "0)"), True),
+        ("0018 served not in-flight allowed rejected",
+         once("OR entry_state_kind IS DISTINCT FROM "
+              "'in_flight'",
+              "OR entry_state_kind IS NOT DISTINCT FROM "
+              "'in_flight'"), True),
+        ("0018 charge mark path bytes loosened rejected",
+         once("                AND NEW.charge_bytes\n"
+              "                    = COALESCE(entry_range_len, 0)\n"
+              "                        - COALESCE("
+              "served_bytes_value, 0))",
+              "                AND NEW.charge_bytes\n"
+              "                    = COALESCE(entry_range_len, 0))"),
+         True),
+        ("0018 charge ceiling loosened rejected",
+         once("        AND mark_total + NEW.charge_bytes\n"
+              "            <= head_charge_account",
+              "        AND mark_total + NEW.charge_bytes\n"
+              "            <= head_charge_account + 1"), True),
+        ("0018 charge consume path loosened rejected",
+         once("                AND entry_operation_kind = 'read'",
+              "                AND entry_operation_kind <> 'read'"),
+         True),
+        ("0018 refs ticket kind loosened rejected",
+         once("                AND head_kind = 'issue'",
+              "                AND head_kind <> 'issue'"), True),
+        # Validator.
+        ("0018 validator generation floor lowered rejected",
+         once("    IF h.generation < floor_total THEN",
+              "    IF h.generation < floor_total - 1 THEN"),
+         True),
+        ("0018 validator outstanding ceiling loosened "
+         "rejected",
+         once("                    > h.policy_max_outstanding_"
+              "per_account",
+              "                    > h.policy_max_outstanding_"
+              "per_account + 1"), True),
+        ("0018 validator rate ceiling loosened rejected",
+         once("                    > h.policy_max_issued_"
+              "per_minute)",
+              "                    > h.policy_max_issued_"
+              "per_minute + 1)"), True),
+        ("0018 validator charge total loosened rejected",
+         once("        HAVING sum(charge_bytes)\n"
+              "            > h.policy_post_revocation_max_bytes_"
+              "per_account",
+              "        HAVING sum(charge_bytes)\n"
+              "            > h.policy_post_revocation_max_bytes_"
+              "per_account + 1"), True),
+        ("0018 validator observe bundle loosened rejected",
+         once("                AND expires_at <= h.last_event_at\n"
+              "        ) THEN",
+              "                AND expires_at < h.last_event_at\n"
+              "        ) THEN"), True),
+        ("0018 validator immediate rejected",
+         nth("    DEFERRABLE INITIALLY DEFERRED",
+             "    DEFERRABLE INITIALLY IMMEDIATE", 1), True),
+        # Forbidden columns and constructs.
+        ("0018 secret column rejected",
+         add_column("secret_value"), True),
+        ("0018 plaintext column rejected",
+         add_column("plaintext_value"), True),
+        ("0018 token column rejected",
+         add_column("token_value"), True),
+        ("0018 email column rejected",
+         add_column("email_value"), True),
+        ("0018 assertion column rejected",
+         add_column("assertion_value"), True),
+        ("0018 signature column rejected",
+         add_column("signature_value"), True),
+        ("0018 credential column rejected",
+         add_column("credential_value"), True),
+        ("0018 session column rejected",
+         add_column("session_value"), True),
+        ("0018 salt column rejected",
+         add_column("salt_value"), True),
+        ("0018 nonce column rejected",
+         add_column("nonce_value"), True),
+        ("0018 audience text column rejected",
+         add_column("audience_text"), True),
+        ("0018 digest version column rejected",
+         add_column("digest_version"), True),
+        ("0018 updated at column rejected",
+         add_column("updated_at"), True),
+        ("0018 method column rejected",
+         add_column("method"), True),
+        ("0018 default value rejected",
+         once("    generation bigint NOT NULL,",
+              "    generation bigint NOT NULL DEFAULT 1,"),
+         True),
+        ("0018 ALTER adding a spaces foreign key rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.spaces ADD CONSTRAINT "
+              "fk_spaces_tickets FOREIGN KEY (space_id) "
+              "REFERENCES app.account_access_tickets "
+              "(account_id);\n\nCOMMIT;"), True),
+        ("0018 security definer rejected",
+         nth("    SET search_path = ''",
+             "    SECURITY DEFINER\n"
+             "    SET search_path = ''", 1), True),
+        ("0018 dynamic execute rejected",
+         nth("        PERFORM app.guard_fail();",
+             "        EXECUTE 'SELECT 1';\n"
+             "        PERFORM app.guard_fail();", 1), True),
+        ("0018 cascade delete rejected",
+         nth("ON DELETE RESTRICT ON UPDATE NO ACTION",
+             "ON DELETE CASCADE ON UPDATE NO ACTION", 1),
+         True),
+        ("0018 quoted mixed-case identifier rejected",
+         once("    account_id uuid NOT NULL,\n"
+              "    policy_ttl_secs bigint NOT NULL,",
+              '    "Account_Id" uuid NOT NULL,\n'
+              "    policy_ttl_secs bigint NOT NULL,"), True),
+        ("0018 non-breaking space separator rejected",
+         once("NEW.generation <> 1",
+              "NEW.generation\u00a0<>\u00a01"), True),
+        ("0018 Kelvin sign identifier lookalike rejected",
+         add_column("\u212aey_value"), True),
+        ("0018 guard trigger hidden in nested block comment "
+         "rejected",
+         nested_comment_wrap(
+             "CREATE TRIGGER trg_account_access_tickets_guard",
+             "EXECUTE FUNCTION "
+             "app.guard_account_access_tickets();"), True),
+        ("0018 state matrix constraint hidden in nested "
+         "block comment rejected",
+         nested_comment_wrap(
+             "    CONSTRAINT "
+             "ck_account_access_ticket_entries_state_matrix",
+             "    ) IS TRUE)\n);"), True),
+        ("0018 table hidden in nested block comment rejected",
+         nested_comment_wrap(
+             "CREATE TABLE app.account_access_ticket_refs (",
+             "    ) IS TRUE)\n);"), True),
+        ("0018 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter grant token email assertion evidence "
+              "manifest 'ticket_password'\n\nCOMMIT;"), False),
+        ("0018 reformat-only accepted",
+         once("CREATE TABLE app.account_access_tickets (\n"
+              "    account_id uuid NOT NULL,",
+              'create\n    table "app".'
+              '"account_access_tickets" (\n'
+              '        "account_id"   uuid   NOT NULL,'),
+         False),
+    ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0018 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(
+        sql, "0018 ")
+    _assert_fixtures_mutated(sql, fixtures, "0018 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
@@ -13997,6 +15318,8 @@ def main() -> int:
          validate_0016, mutation_fixtures_0016),
         ("0017_space_lifecycle", MIGRATION_0017,
          validate_0017, mutation_fixtures_0017),
+        ("0018_account_access_tickets", MIGRATION_0018,
+         validate_0018, mutation_fixtures_0018),
     ]
     total_checks = 0
     total_fixtures = 0
