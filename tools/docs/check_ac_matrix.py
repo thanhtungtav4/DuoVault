@@ -544,16 +544,24 @@ def citation_errors(ac, test, root, cache):
 
 # Động từ tuyên bố đạt: AC-xx và động từ cùng câu (bất kể thứ tự:
 # "AC-61 hoàn tất" hay "Hoàn tất AC-61") đều là tuyên bố, kể cả
-# paraphrase finished/met/satisfied/fulfilled/hoàn thiện.
+# paraphrase finished/met/satisfied/fulfilled/hoàn thiện/hoàn chỉnh/
+# finalized/finalised/green/xanh/ticked. "thông qua"/"nghiệm thu" chỉ
+# bắt dạng "đã thông qua"/"đã nghiệm thu": dạng trần là "qua/via"
+# ("kiểm chứng thông qua test") hoặc danh từ tiêu đề ("tiêu chí
+# nghiệm thu"), không phải tuyên bố.
 _CLAIM_VERB = re.compile(
-    r"\b(?:hoàn thành|hoàn tất|hoàn thiện|đạt|xong|passed|completed?|done"
-    r"|achieved|finished|met|satisfied|fulfilled)\b"
+    r"\b(?:hoàn thành|hoàn tất|hoàn thiện|hoàn chỉnh|đã thông qua"
+    r"|đã nghiệm thu|đạt|xong|passed|completed?|done|achieved|finished"
+    r"|met|satisfied|fulfilled|finali[sz]ed|green|xanh|ticked)\b"
 )
 _AC_ID = re.compile(r"\bac-\d{2}\b")
 # Phủ định chỉ tính khi SÁT động từ (chỉ chen trợ từ/phó từ phủ định quen
 # thuộc): "chưa hoàn tất", "không đạt", "chưa được hoàn tất",
-# "chưa hoàn thiện", "is not complete", "is not fulfilled",
-# "has not been achieved", "chưa hoàn tất AC-61".
+# "chưa hoàn thiện", "chưa hoàn chỉnh", "is not complete",
+# "is not fulfilled", "is not finalized", "has not been achieved",
+# "chưa hoàn tất AC-61". Riêng "đã thông qua"/"đã nghiệm thu" thì
+# dạng phủ định trung thực là "chưa (được) thông qua"/"chưa nghiệm
+# thu" (không có "đã" nên không khớp cụm tuyên bố).
 # Phủ định ở xa không che tuyên bố: "Không chỉ AC-61 hoàn tất.",
 # "Chưa kể AC-61 đã hoàn tất." vẫn đỏ.
 _NEGATED_BEFORE_VERB = re.compile(
@@ -593,9 +601,11 @@ def _g4_claim(low):
     "Không chỉ G4 hoàn tất" phủ định ở xa nên vẫn đỏ)."""
     if not re.search(r"\bg4\b", low):
         return False
-    # Cụm tuyên bố mạnh cùng dòng với G4.
+    # Cụm tuyên bố mạnh cùng dòng với G4. "thông qua"/"nghiệm thu" chỉ
+    # dạng "đã ..." (dạng trần là via/danh từ, xem _CLAIM_VERB).
     for m in re.finditer(
-        r"đã đạt|đã tick|tick xong|hoàn thành|hoàn tất|hoàn thiện|✓|☑|\[x\]"
+        r"đã đạt|đã tick|tick xong|hoàn thành|hoàn tất|hoàn thiện"
+        r"|hoàn chỉnh|đã thông qua|đã nghiệm thu|✓|☑|\[x\]"
         r"|đạt rồi|\bpass\b",
         low,
     ):
@@ -603,10 +613,11 @@ def _g4_claim(low):
             return True
     # Paraphrase cùng mệnh đề (cắt bởi . hoặc ;), bất kể thứ tự:
     # G4 xong / đã xong G4 / G4 passed / gate G4 complete / G4 green /
-    # G4 achieved / G4 finished / G4 met / G4 satisfied / G4 fulfilled.
+    # G4 xanh / G4 achieved / G4 finished / G4 met / G4 satisfied /
+    # G4 fulfilled / G4 finalized / G4 finalised / G4 ticked.
     for m in re.finditer(
-        r"\b(?:xong|passed|completed?|done|green|achieved|finished"
-        r"|met|satisfied|fulfilled)\b",
+        r"\b(?:xong|passed|completed?|done|green|xanh|achieved|finished"
+        r"|met|satisfied|fulfilled|finali[sz]ed|ticked)\b",
         low,
     ):
         if _negated_before(low, m.start()):
