@@ -104,7 +104,7 @@ Người review kiểm tra: đúng spec, có test, lỗi xử lý đầy đủ, 
 
 - Nêu trong PR: tên, phiên bản, giấy phép, mức độ bảo trì, vì sao không dùng thứ đã có.
 - Giấy phép chấp nhận: MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0. Khác thì hỏi trước.
-- Rust: ghim phiên bản trong `Cargo.lock` (commit file này cho cả binary lẫn workspace). CI đã dựng (`.github/workflows/ci.yml`, action pin theo SHA từ commit `913748b`); job Rust chạy `cargo-deny@0.22.3` (`cargo deny check`) để chặn giấy phép và advisory. Chưa có bằng chứng CI xanh: CI chỉ trigger trên pull request/bấm tay, các push thẳng `main` gần đây không trigger CI.
+- Rust: ghim phiên bản trong `Cargo.lock` (commit file này cho cả binary lẫn workspace). CI đã dựng (`.github/workflows/ci.yml`, action pin theo SHA từ commit `913748b`); khi job Rust chạy, nó chạy `cargo-deny@0.22.3` (`cargo deny check`) để chặn giấy phép và advisory. Chưa có bằng chứng CI xanh: CI chỉ trigger trên pull request/bấm tay, các push thẳng `main` gần đây không trigger CI.
 
 ## 8. Báo lỗ hổng bảo mật
 
