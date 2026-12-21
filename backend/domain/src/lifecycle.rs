@@ -2240,10 +2240,14 @@ impl SpaceLifecycle {
     /// Chủ khôi phục space trong recovery hold (FR-14): chủ + thiết bị
     /// chính + quyền `Recover` + xác thực lại + `now < deadline`. Thành
     /// viên/hệ thống yêu cầu xóa thì khôi phục chỉ còn chủ (thành viên bị
-    /// loại, epoch xoay, báo thành viên cũ, hủy lời mời, xóa cache thiết
-    /// bị); chủ yêu cầu và thành viên còn thì giữ thành viên; thành viên
-    /// đã rời thì chỉ còn chủ. Mọi lần khôi phục đều xoay epoch; điều
-    /// kiện nền và nghĩa vụ token/xóa nguồn giữ nguyên.
+    /// loại, epoch xoay, hủy lời mời, xóa cache thiết bị) và **không**
+    /// phát `Notify { FormerMember, SpaceRecovered }`: mặc định H4 là
+    /// không gửi cho cựu thành viên, gửi thủ công sau này đi kind/nguồn
+    /// riêng với ID một lần (ngoài phạm vi aggregate này, không tuyên
+    /// bố H4 xong toàn cục); chủ yêu cầu và thành viên còn thì giữ
+    /// thành viên và báo thành viên hiện tại; thành viên đã rời thì chỉ
+    /// còn chủ. Mọi lần khôi phục đều xoay epoch; điều kiện nền và
+    /// nghĩa vụ token/xóa nguồn giữ nguyên.
     ///
     /// # Errors
     ///
@@ -2304,10 +2308,7 @@ impl SpaceLifecycle {
         self.phase = LifecyclePhase::Open;
         let mut effects = vec![LifecycleEffect::Audit(LifecycleEventKind::SpaceRecovered)];
         if former_member.is_some() {
-            effects.push(LifecycleEffect::Notify {
-                target: NotifyTarget::FormerMember,
-                kind: LifecycleEventKind::SpaceRecovered,
-            });
+            // H4: không Notify cựu thành viên SpaceRecovered ở đây.
             effects.push(LifecycleEffect::CancelInvites);
             effects.push(LifecycleEffect::ClearDeviceCacheOnNextConnect);
         } else if self.member.is_some() {
@@ -5579,7 +5580,7 @@ mod tests {
         assert_eq!(lc.epoch().get(), epoch_before.get() + 1);
         assert!(has(&fx1, LifecycleEffect::RotateEpoch(lc.epoch())));
         assert!(has(&fx1, LifecycleEffect::CancelInvites));
-        assert!(has(
+        assert!(!has(
             &fx1,
             LifecycleEffect::Notify {
                 target: NotifyTarget::FormerMember,
@@ -5587,6 +5588,81 @@ mod tests {
             }
         ));
         assert_eq!(lc.effective_status(), Some(SpaceStatus::DraftOrInvited));
+    }
+
+    #[test]
+    fn recover_member_and_system_request_effects_exact_no_former_member_notify() {
+        let f = fx();
+        // Yêu cầu của thành viên: hiệu ứng exact, không Notify cựu
+        // thành viên (H4 mặc định không gửi).
+        let mut lc = to_hold(&f);
+        let epoch = lc.epoch();
+        let operation = op();
+        let fx1 = effects(
+            lc.recover(
+                &snap(&f, &lc, f.owner),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::Recover,
+                    at(200),
+                ),
+                at(200),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            fx1,
+            vec![
+                LifecycleEffect::Audit(LifecycleEventKind::SpaceRecovered),
+                LifecycleEffect::CancelInvites,
+                LifecycleEffect::ClearDeviceCacheOnNextConnect,
+                LifecycleEffect::RotateEpoch(Epoch::from_raw(epoch.get() + 1).unwrap()),
+            ]
+        );
+        assert_eq!(lc.member(), None);
+
+        // Yêu cầu của hệ thống (space hết hạn, hành vi xóa): cùng
+        // hiệu ứng exact, thành viên bị loại, không Notify cựu
+        // thành viên.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let evidence = ExpiryEvidence {
+            space_id: f.space,
+            deadline: at(1000),
+            behavior: ExpiryBehavior::DeleteSpace,
+            observed_at: at(200),
+            valid_until: at(1100),
+        };
+        lc.observe_space_expiry(op(), &evidence, at(1000)).unwrap();
+        let epoch = lc.epoch();
+        let operation = op();
+        let fx1 = effects(
+            lc.recover(
+                &snap(&f, &lc, f.owner),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::Recover,
+                    at(1100),
+                ),
+                at(1100),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            fx1,
+            vec![
+                LifecycleEffect::Audit(LifecycleEventKind::SpaceRecovered),
+                LifecycleEffect::CancelInvites,
+                LifecycleEffect::ClearDeviceCacheOnNextConnect,
+                LifecycleEffect::RotateEpoch(Epoch::from_raw(epoch.get() + 1).unwrap()),
+            ]
+        );
+        assert_eq!(lc.member(), None);
     }
 
     #[test]
@@ -16264,10 +16340,6 @@ mod tests {
             fx1,
             vec![
                 LifecycleEffect::Audit(LifecycleEventKind::SpaceRecovered),
-                LifecycleEffect::Notify {
-                    target: NotifyTarget::FormerMember,
-                    kind: LifecycleEventKind::SpaceRecovered,
-                },
                 LifecycleEffect::CancelInvites,
                 LifecycleEffect::ClearDeviceCacheOnNextConnect,
                 LifecycleEffect::RotateEpoch(Epoch::from_raw(epoch.get() + 1).unwrap()),

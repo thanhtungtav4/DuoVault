@@ -80,6 +80,13 @@
 //! |---|---|---|---|
 //! | Lifecycle target `Owner`/`Member` | `PushDevice`/`EmailIdentity` | `Space` | còn đủ điều kiện |
 //! | Lifecycle target `FormerMember`/`FormerOwner` | `PushDevice`/`EmailIdentity` | `Space` | cựu người nhận |
+//!
+//! Ngoại lệ đóng H4: đúng cặp (`FormerMember`, `SpaceRecovered`) bị
+//! từ chối ở cả enqueue lẫn rehydrate — khôi phục space mặc định
+//! không gửi cho cựu thành viên; gửi thủ công sau này phải đi
+//! kind/nguồn riêng với ID một lần, không dùng cặp này. Các cặp
+//! `FormerMember` khác (ví dụ `MemberDeparted`) chưa đối chiếu bảng
+//! đóng ở phần này, không tuyên bố H4 xong toàn cục.
 //! | Lifecycle target `FormerOwnerEmail(a)` | `FormerOwnerEmail { account_id: a }` đúng tài khoản đó | `Space` | cựu người nhận |
 //! | ItemDeletion (chỉ `DeletionRequested`/`Restored`/`ProviderDeletionFailed`) | `PushDevice`/`EmailIdentity` | `Space` | còn đủ điều kiện |
 //! | Upload `ItemAdded` | `PushDevice`/`EmailIdentity` | `Space` | còn đủ điều kiện |
@@ -1527,8 +1534,15 @@ fn validate_matrix(
     let space_recipient_ok = space_context && recipient.is_push_or_email_identity();
     let account_recipient_ok = account_context_matches && recipient.is_push_or_email_identity();
     match (source, kind) {
-        (NotificationSource::Lifecycle(_), NotificationKind::Lifecycle { target, .. }) => {
+        (NotificationSource::Lifecycle(_), NotificationKind::Lifecycle { target, kind }) => {
             if !space_context {
+                return Err(mismatch);
+            }
+            // H4: đúng cặp cựu thành viên + SpaceRecovered bị từ
+            // chối (enqueue và rehydrate dùng chung hàm này); gửi
+            // thủ công sau này đi kind/nguồn riêng ID một lần.
+            if *target == NotifyTarget::FormerMember && *kind == LifecycleEventKind::SpaceRecovered
+            {
                 return Err(mismatch);
             }
             match target {
@@ -3702,6 +3716,48 @@ mod tests {
             NotificationDeliveryOutcome::Applied { effects } => effects,
             _ => panic!("expected Applied"),
         }
+    }
+
+    #[test]
+    fn enqueue_former_member_space_recovered_rejected_h4() {
+        // Đúng cặp (FormerMember, SpaceRecovered) bị từ chối enqueue
+        // (rehydrate dùng chung validate_matrix); thành viên hiện tại
+        // nhận SpaceRecovered và cặp FormerMember khác vẫn qua ở
+        // phần này (residual đối chiếu bảng đóng).
+        let rejected = NotificationDelivery::create(
+            assertion(
+                lifecycle_source(),
+                NotificationKind::Lifecycle {
+                    target: NotifyTarget::FormerMember,
+                    kind: LifecycleEventKind::SpaceRecovered,
+                },
+                push_recipient(),
+                NotificationContext::Space(space(3)),
+            ),
+            ts(OCC),
+        );
+        assert_eq!(
+            rejected.map(|_| ()),
+            Err(NotificationDeliveryError::AssertionMismatch)
+        );
+        create_ok(
+            lifecycle_source(),
+            NotificationKind::Lifecycle {
+                target: NotifyTarget::Member,
+                kind: LifecycleEventKind::SpaceRecovered,
+            },
+            push_recipient(),
+            NotificationContext::Space(space(3)),
+        );
+        create_ok(
+            lifecycle_source(),
+            NotificationKind::Lifecycle {
+                target: NotifyTarget::FormerMember,
+                kind: LifecycleEventKind::MemberDeparted,
+            },
+            push_recipient(),
+            NotificationContext::Space(space(3)),
+        );
     }
 
     #[test]
