@@ -26,7 +26,13 @@
 //! tạm chỉ cho `StoreAndForward`. [`RelayCleanupState`]:
 //! `NotRequired`/`Pending`/`Confirmed`; kênh `Local` không bao giờ
 //! `Pending`/`Confirmed`, relay `Completed` không bao giờ
-//! `NotRequired` (chưa xác nhận xóa thì không báo đã xóa). Tiến
+//! `NotRequired` (chưa xác nhận xóa thì không báo đã xóa). Lưu
+//! tạm vào `Pending` ngay tại `confirm_receipt` (đích nhận đủ
+//! thì xóa ciphertext ở relay, CTO mục 8) nên
+//! `ReceivedVerified`/`PromotePending` lưu tạm cleanup là
+//! `Pending`/`Confirmed`; relay realtime không bản lưu tạm nên
+//! hai pha đó vẫn `NotRequired`, cleanup phát ở thao tác kết
+//! thúc. Tiến
 //! trình hai trục riêng `sent_bytes`/`received_bytes`, đơn điệu,
 //! không vượt `total_bytes`; đạt `total_bytes` **không** tự hoàn
 //! tất — chỉ khẳng định toàn vẹn nhận két mới đưa tới
@@ -46,7 +52,8 @@
 //! mật khẩu két/sinh trắc, nghĩa vụ rỗng, cờ thử lại đổi email
 //! `false`, UUID grant trùng UUID thao tác khởi tạo. Kèm
 //! [`VerifiedVaultPairingAssertion`] gắn exact tài khoản/chuyển/
-//! thao tác/cặp máy/kênh/ảnh chụp két/`total_bytes`/consent/mốc:
+//! thao tác/cặp máy/kênh/ảnh chụp két/`total_bytes`/khai báo dung
+//! lượng két ciphertext/consent/mốc:
 //! ghép cặp tại chỗ cùng tài khoản đã xác minh phía server — cấm
 //! cờ máy khách, cấm ghép cặp từ xa/OTP/passkey, máy phụ không
 //! khởi tạo được. Nguồn phải `TrustedPrimary`, đích
@@ -56,10 +63,14 @@
 //! (`other_active_transfer` phải `None`; `Unknown` chặn fail-closed),
 //! kênh relay đòi `relay_consent`, dữ liệu di động chỉ khi
 //! `cellular_allowed` đã đồng ý tường minh (mặc định phía tầng gọi
-//! là Wi-Fi, domain không tự bật), `total_bytes > 0` và **không**
-//! trần dung lượng/quota/số lần nào (AC-34: relay miễn phí, không
-//! tính quota space; chống lạm dụng là rate-limit tầng gọi, không
-//! phải hạn mức gói). Hai hạn tách riêng đã áp được lưu cùng bản
+//! là Wi-Fi, domain không tự bật), `total_bytes > 0`, khai báo
+//! `declared_vault_ciphertext_bytes > 0` ở **mọi** kênh, và kênh
+//! relay `total_bytes <= relay_package_cap_bytes(declared)`
+//! checked (vượt/tràn trần là `PackageCapExceeded`; công thức
+//! một nguồn [`relay_package_cap_bytes`], admission relay gọi
+//! lại). Kênh `Local` không trần gói và không quota/số lần nào
+//! (AC-34: relay miễn phí, không tính quota space; chống lạm
+//! dụng ngoài trần gói là rate-limit/trần phiên tầng gọi). Hai hạn tách riêng đã áp được lưu cùng bản
 //! ghi, checked tại khởi tạo (tràn là `Overflow`):
 //! `pairing_deadline = created_at + pairing_ttl_secs` cho mọi
 //! kênh, và `relay_deadline = created_at +
@@ -109,6 +120,10 @@
 //! tải xong" của máy khách — vào `ReceivedVerified`, đặt
 //! `received_verified_at`/`received_deadline` checked, **không**
 //! mint token hoàn tất (kết cục `ReceiptVerified` chỉ hiệu ứng).
+//! Riêng lưu tạm: confirm phát ngay `InvalidateRelaySession` +
+//! `DeleteRelayCiphertext` và cleanup vào `Pending` (đích đã
+//! nhận đủ, không giữ ciphertext ở relay qua cửa sổ promote);
+//! `Local`/realtime không cleanup tại confirm.
 //! Đích phải `TrustedSecondary`, con trỏ vẫn máy nguồn, hạn chế
 //! `None`; nguồn `TrustedPrimary`, hoặc — chỉ lưu tạm sau khi đã
 //! lưu — nguồn `Revoked` vẫn nhận/confirm được trong hạn
@@ -133,8 +148,9 @@
 //! tầng gọi không dựng/transplant được. `complete_promotion` chỉ
 //! `PromotePending` đã effectuated -> `Completed` khi ảnh chụp
 //! con trỏ đã là máy đích (promote đã xảy ra cùng giao dịch, xem
-//! dưới); relay vào cleanup `Pending` kèm hiệu ứng xóa, `Local`
-//! `NotRequired`.
+//! dưới); relay realtime vào cleanup `Pending` kèm hiệu ứng
+//! xóa, lưu tạm giữ nguyên `Pending`/`Confirmed` từ confirm
+//! (không phát lại/reset), `Local` `NotRequired`.
 //!
 //! `cancel` (lý do đóng `UserCancelled`) từ `Paired`/
 //! `Transferring`/`StoredOnRelay`/`Receiving` bởi máy nguồn/đích
@@ -142,13 +158,15 @@
 //! bởi nguồn `TrustedPrimary`, đích `TrustedSecondary` hoặc máy
 //! thứ ba `TrustedSecondary` (độ tin cậy actor khai trong
 //! `actor_trust` của ảnh chụp, nhất quán nguồn/đích/`None`);
-//! hủy hai pha sau kèm `RequireVaultWipeOnDevice(destination)` và
-//! cleanup relay `Pending` nếu relay, chạy cả khi chờ đổi email/
-//! tài khoản không hoạt động. `fail` nguyên nhân đóng
+//! hủy hai pha sau kèm `RequireVaultWipeOnDevice(destination)`,
+//! chạy cả khi chờ đổi email/tài khoản không hoạt động. `fail`
+//! nguyên nhân đóng
 //! (`IntegrityMismatch`/`DestinationStorageInsufficient`/
 //! `ChannelUnavailable`) chỉ các pha trước `ReceivedVerified`.
 //! Hủy/thất bại/hết hạn/vô hiệu ở kênh relay mà đã gửi byte nào
-//! hoặc đã lưu tạm thì cleanup `Pending`.
+//! hoặc đã lưu tạm thì cleanup vào `Pending` **chỉ từ
+//! `NotRequired`** kèm hiệu ứng xóa: đã `Pending` (lưu tạm từ
+//! confirm) không phát lại, đã `Confirmed` không reset.
 //! `invalidate_destination_revoked` từ mọi pha chưa terminal khi
 //! đích đã `Revoked`, không grant; ở
 //! `ReceivedVerified`/`PromotePending` kèm
@@ -166,9 +184,12 @@
 //! ghi.
 //! `confirm_relay_cleanup` qua [`VerifiedRelayCleanupAssertion`]
 //! exact (xóa vật lý gồm versions/delete markers/partial phía
-//! relay) đưa `Pending -> Confirmed` chỉ ở pha terminal/
-//! `Completed`; lặp exact là `AlreadyApplied`, lặp bằng thao tác
-//! mới cùng trục là `NoChange` không ghi. Chờ đổi email chặn
+//! relay) đưa `Pending -> Confirmed` ở pha terminal/
+//! `Completed` và ở `ReceivedVerified`/`PromotePending` (lưu
+//! tạm xác nhận xóa không chờ promote kết thúc, kể cả sau
+//! `received_deadline` — đường dọn dẹp); lặp exact là
+//! `AlreadyApplied`, lặp bằng thao tác mới cùng trục khi đã
+//! `Confirmed` là `NoChange` không ghi. Chờ đổi email chặn
 //! create/confirm/promote nhưng dọn dẹp (hủy/thất bại/hết hạn/vô
 //! hiệu/xác nhận dọn) vẫn chạy; hạn chế `Unknown` chặn mọi thao
 //! tác. Truy vấn [`VaultTransfer::is_active`] là chưa terminal
@@ -202,8 +223,9 @@
 //!
 //! Audit luôn đầu, đúng một lần mỗi thao tác ghi. Khởi tạo:
 //! `RecordAudit(Initiated { channel })`, thông báo `Initiated`.
-//! Lưu tạm: audit + thông báo `StoredOnRelay`. Confirm: audit +
-//! thông báo `ReceiptVerified`. Initiate promote: audit
+//! Lưu tạm: audit + thông báo `StoredOnRelay`. Confirm: audit,
+//! (lưu tạm: invalidate -> delete), thông báo `ReceiptVerified`
+//! — cùng thứ tự đóng audit -> invalidate -> delete -> notify. Initiate promote: audit
 //! `PromoteInitiated` + thông báo `PromoteInitiated`. Effectuate:
 //! chỉ audit `PromoteEffectuated`. Complete/hủy/hết hạn/vô hiệu/
 //! thất bại: audit tương ứng, (hủy/hết hạn/vô hiệu ở
@@ -284,8 +306,13 @@
 //! pha/kênh/cleanup không tương thích (`Local` cleanup
 //! `Pending`/`Confirmed`, `StoredOnRelay`/`Receiving` kênh không
 //! lưu tạm, `Completed` relay cleanup `NotRequired`, cleanup
-//! `Pending` ở pha chưa terminal, cleanup `Confirmed` mà
-//! fingerprint thao tác cuối không phải `ConfirmRelayCleanup`,
+//! `Pending` ở pha trước nhận/kênh không lưu tạm, lưu tạm
+//! `ReceivedVerified`/`PromotePending` cleanup `NotRequired`,
+//! cleanup `Confirmed` mà fingerprint thao tác cuối không phải
+//! `ConfirmRelayCleanup` và không phải thao tác sau confirm lưu
+//! tạm (initiate/effectuate/complete/cancel/expire/invalidate
+//! giữ nguyên `Confirmed`), khai báo 0 hoặc relay
+//! `total_bytes` vượt trần gói tính lại,
 //! `Expired` mà `last_event_at` trước hạn governing — hạn
 //! retention khi đã lưu tạm (thiếu `retention_deadline` cũng bất
 //! khả thi), hạn relay khi relay realtime đã gửi byte hoặc đã
@@ -371,8 +398,7 @@
 //! `PromotePending` tại deadline `NoChange`). Điểm chờ Smith/G1/
 //! G2 đóng fail-closed: TTL ghép cặp/relay/lưu tạm/nhận + cửa sổ
 //! hủy đã chốt CTO-TRANSFER-01 và tách trường ở domain; residual
-//! còn lại là trần tần suất phiên relay/lưu tạm, trần byte gói
-//! theo két (mục 16 #17), tiêu thụ nguyên tử grant/fence/actor
+//! còn lại là tiêu thụ nguyên tử grant/fence/actor
 //! tại commit, người nhận thông báo/email, cơ chế ack wipe G2 và
 //! kiểm chứng staging/integration, công nghệ kết nối cục bộ chéo
 //! nền tảng,
@@ -437,6 +463,41 @@ use crate::sensitive_action::{
 };
 
 const PUBLIC_CODE: &str = "vault.transfer_not_available";
+
+/// Trần gói relay từ dung lượng két ciphertext khai báo
+/// (`declared_vault_ciphertext_bytes`): `declared +
+/// floor(declared * 5 / 100) + 16 MiB` (CTO-TRANSFER-01 mục 8,
+/// hằng [`crate::cto_policy::RELAY_PACKAGE_CAP_PERCENT`]/
+/// [`crate::cto_policy::RELAY_PACKAGE_CAP_FIXED_BYTES`]), mọi
+/// cộng đều checked. `declared == 0` hoặc tràn `u64` trả `None`
+/// (không nhận gói không khai báo, không wrap/saturate). Làm
+/// tròn xuống ở +5% là lựa chọn Tech Lead vì CTO không ghi cách
+/// làm tròn, chờ CTO ratify — không đổi khi chưa ratify. Đây là
+/// **nguồn công thức duy nhất**: khởi tạo/dựng lại chuyển két ở
+/// module này và admission phiên relay ở crate relay đều gọi
+/// hàm này, không chép công thức.
+#[must_use]
+pub fn relay_package_cap_bytes(declared_vault_ciphertext_bytes: u64) -> Option<u64> {
+    if declared_vault_ciphertext_bytes == 0 {
+        return None;
+    }
+    declared_vault_ciphertext_bytes
+        .checked_add(percent_uplift(
+            declared_vault_ciphertext_bytes,
+            crate::cto_policy::RELAY_PACKAGE_CAP_PERCENT,
+        )?)?
+        .checked_add(crate::cto_policy::RELAY_PACKAGE_CAP_FIXED_BYTES)
+}
+
+/// `floor(base * percent / 100)` tính không tràn: `base =
+/// 100q + r` nên phần trăm là `q * percent + floor(r * percent
+/// / 100)`, mọi bước đều checked.
+fn percent_uplift(base: u64, percent: u32) -> Option<u64> {
+    let percent = u64::from(percent);
+    (base / 100)
+        .checked_mul(percent)?
+        .checked_add(base % 100 * percent / 100)
+}
 
 macro_rules! redacted_debug {
     ($($name:ident),+ $(,)?) => {$(
@@ -769,6 +830,7 @@ pub struct VerifiedVaultPairingAssertion {
     channel: VaultTransferChannel,
     vault_snapshot_id: VaultSnapshotId,
     total_bytes: u64,
+    declared_vault_ciphertext_bytes: u64,
     relay_consent: bool,
     cellular_allowed: bool,
     observed_at: UnixSeconds,
@@ -796,6 +858,7 @@ impl VerifiedVaultPairingAssertion {
         channel: VaultTransferChannel,
         vault_snapshot_id: VaultSnapshotId,
         total_bytes: u64,
+        declared_vault_ciphertext_bytes: u64,
         relay_consent: bool,
         cellular_allowed: bool,
         observed_at: UnixSeconds,
@@ -810,6 +873,7 @@ impl VerifiedVaultPairingAssertion {
             channel,
             vault_snapshot_id,
             total_bytes,
+            declared_vault_ciphertext_bytes,
             relay_consent,
             cellular_allowed,
             observed_at,
@@ -855,6 +919,14 @@ impl VerifiedVaultPairingAssertion {
     #[must_use]
     pub const fn total_bytes(&self) -> u64 {
         self.total_bytes
+    }
+
+    /// Dung lượng két ciphertext khai báo lúc ghép cặp: trục
+    /// trần gói relay (xem [`relay_package_cap_bytes`]), phải
+    /// dương ở mọi kênh khi khởi tạo.
+    #[must_use]
+    pub const fn declared_vault_ciphertext_bytes(&self) -> u64 {
+        self.declared_vault_ciphertext_bytes
     }
 
     #[must_use]
@@ -1211,6 +1283,7 @@ pub enum VaultTransferFingerprintKind {
         destination_device_id: DeviceId,
         vault_snapshot_id: VaultSnapshotId,
         total_bytes: u64,
+        declared_vault_ciphertext_bytes: u64,
         relay_consent: bool,
         cellular_allowed: bool,
         method: ReauthenticationMethod,
@@ -1348,6 +1421,16 @@ pub enum VaultTransferError {
     RelayConsentRequired,
     #[error("vault transfer not available")]
     InvalidTotalBytes,
+    /// Khai báo dung lượng két ciphertext bằng 0 (mọi kênh đều
+    /// đòi khai báo dương, kể cả `Local` không trần gói).
+    #[error("vault transfer not available")]
+    InvalidDeclaredBytes,
+    /// Kênh relay mà `total_bytes` vượt trần gói
+    /// [`relay_package_cap_bytes`] của khai báo, hoặc trần gói
+    /// tràn `u64` (checked, fail-closed). Kênh `Local` không
+    /// trần gói nên không lỗi này.
+    #[error("vault transfer not available")]
+    PackageCapExceeded,
     #[error("vault transfer not available")]
     InvalidPhase,
     #[error("vault transfer not available")]
@@ -1425,6 +1508,7 @@ pub struct VaultTransfer {
     relay_cleanup: RelayCleanupState,
     vault_snapshot_id: VaultSnapshotId,
     total_bytes: u64,
+    declared_vault_ciphertext_bytes: u64,
     sent_bytes: u64,
     received_bytes: u64,
     relay_consent: bool,
@@ -1578,6 +1662,13 @@ impl VaultTransfer {
     #[must_use]
     pub const fn total_bytes(&self) -> u64 {
         self.total_bytes
+    }
+
+    /// Dung lượng két ciphertext khai báo lúc khởi tạo, bất
+    /// biến: trục trần gói relay đã kiểm lúc khởi tạo/dựng lại.
+    #[must_use]
+    pub const fn declared_vault_ciphertext_bytes(&self) -> u64 {
+        self.declared_vault_ciphertext_bytes
     }
 
     #[must_use]
@@ -1968,7 +2059,14 @@ impl VaultTransfer {
     /// hoặc đã lưu tạm. Gọi trước khi đổi pha, sau khi tiến trình
     /// đã chốt.
     fn cleanup_pending_on_end(&self) -> bool {
-        self.channel.is_relay() && (self.sent_bytes > 0 || self.stored_at.is_some())
+        // Chỉ vào `Pending` từ `NotRequired`: cleanup đã
+        // `Pending` (lưu tạm đã phát xóa tại `confirm_receipt`)
+        // hay đã `Confirmed` thì thao tác kết thúc không phát
+        // lại hiệu ứng xóa và không reset `Confirmed` về
+        // `Pending`.
+        self.channel.is_relay()
+            && self.relay_cleanup == RelayCleanupState::NotRequired
+            && (self.sent_bytes > 0 || self.stored_at.is_some())
     }
 
     /// Hiệu ứng kết thúc dùng chung hủy/hết hạn/vô hiệu/thất bại/
@@ -2214,6 +2312,19 @@ impl VaultTransfer {
         if pairing.total_bytes == 0 {
             return Err(VaultTransferError::InvalidTotalBytes);
         }
+        // Khai báo dung lượng két ciphertext dương ở mọi kênh;
+        // kênh relay còn bị trần gói checked theo khai báo
+        // (tràn trần là fail-closed), kênh `Local` không trần
+        // gói (AC-34: không quota/trần dung lượng cục bộ).
+        if pairing.declared_vault_ciphertext_bytes == 0 {
+            return Err(VaultTransferError::InvalidDeclaredBytes);
+        }
+        if pairing.channel.is_relay()
+            && relay_package_cap_bytes(pairing.declared_vault_ciphertext_bytes)
+                .is_none_or(|cap| pairing.total_bytes > cap)
+        {
+            return Err(VaultTransferError::PackageCapExceeded);
+        }
         // Hai hạn neo tại `created_at` (= `now` khởi tạo), checked:
         // ghép cặp mọi kênh, relay chỉ kênh realtime.
         let pairing_deadline = now
@@ -2237,6 +2348,7 @@ impl VaultTransfer {
             destination_device_id: destination,
             vault_snapshot_id: pairing.vault_snapshot_id,
             total_bytes: pairing.total_bytes,
+            declared_vault_ciphertext_bytes: pairing.declared_vault_ciphertext_bytes,
             relay_consent: pairing.relay_consent,
             cellular_allowed: pairing.cellular_allowed,
             method: grant.method(),
@@ -2257,6 +2369,7 @@ impl VaultTransfer {
             relay_cleanup: RelayCleanupState::NotRequired,
             vault_snapshot_id: pairing.vault_snapshot_id,
             total_bytes: pairing.total_bytes,
+            declared_vault_ciphertext_bytes: pairing.declared_vault_ciphertext_bytes,
             sent_bytes: 0,
             received_bytes: 0,
             relay_consent: pairing.relay_consent,
@@ -2343,6 +2456,7 @@ impl VaultTransfer {
             destination_device_id: pairing.destination_device_id,
             vault_snapshot_id: pairing.vault_snapshot_id,
             total_bytes: pairing.total_bytes,
+            declared_vault_ciphertext_bytes: pairing.declared_vault_ciphertext_bytes,
             relay_consent: pairing.relay_consent,
             cellular_allowed: pairing.cellular_allowed,
             method: grant.method(),
@@ -2662,8 +2776,12 @@ impl VaultTransfer {
     /// `received_deadline = now + received_verified_ttl_secs` đã
     /// áp (checked) — **không** mint token hoàn tất (residual
     /// #17: token chỉ mint tại `effectuate_promotion` sau cửa sổ
-    /// hủy). Chờ đổi email chặn confirm; nguồn đã thu hồi chỉ
-    /// chấp nhận ở đường lưu tạm.
+    /// hủy). Lưu tạm phát ngay hiệu ứng vô hiệu phiên + xóa
+    /// ciphertext relay, cleanup vào `Pending` tại
+    /// `ReceivedVerified` (CTO mục 8: đích nhận đủ thì xóa bản
+    /// lưu tạm); `Local`/realtime không cleanup tại đây. Chờ
+    /// đổi email chặn confirm; nguồn đã thu hồi chỉ chấp nhận ở
+    /// đường lưu tạm.
     ///
     /// # Errors
     ///
@@ -2747,15 +2865,32 @@ impl VaultTransfer {
         self.received_bytes = self.total_bytes;
         self.received_verified_at = Some(now);
         self.received_deadline = Some(received_deadline);
+        // Lưu tạm: đích đã nhận đủ thì ciphertext ở relay phải
+        // xóa ngay (CTO-TRANSFER-01 mục 8), không giữ tới
+        // complete/hủy/hết hạn cửa sổ promote. Cleanup vào
+        // `Pending` ngay tại `ReceivedVerified`, hiệu ứng theo
+        // thứ tự đóng audit -> invalidate -> delete -> notify.
+        // `Local` không relay; `RealtimeRelay` không bản lưu
+        // tạm nên không cleanup tại đây (phiên relay thời gian
+        // thực dọn ở thao tác kết thúc như trước).
+        let stored_cleanup = self.channel == VaultTransferChannel::StoreAndForward;
+        if stored_cleanup {
+            self.relay_cleanup = RelayCleanupState::Pending;
+        }
+        let mut effects = vec![VaultTransferEffect::RecordAudit {
+            kind: VaultTransferAuditKind::ReceiptVerified,
+        }];
+        if stored_cleanup {
+            effects.push(VaultTransferEffect::InvalidateRelaySession {
+                transfer_id: self.transfer_id,
+            });
+            effects.push(VaultTransferEffect::DeleteRelayCiphertext {
+                transfer_id: self.transfer_id,
+            });
+        }
+        effects.push(self.notify(VaultTransferNotificationKind::ReceiptVerified));
         self.commit(operation_id, kind, generation, now);
-        Ok(VaultTransferOutcome::ReceiptVerified {
-            effects: vec![
-                VaultTransferEffect::RecordAudit {
-                    kind: VaultTransferAuditKind::ReceiptVerified,
-                },
-                self.notify(VaultTransferNotificationKind::ReceiptVerified),
-            ],
-        })
+        Ok(VaultTransferOutcome::ReceiptVerified { effects })
     }
 
     /// Khởi tạo promote `ReceivedVerified -> PromotePending`:
@@ -2931,9 +3066,10 @@ impl VaultTransfer {
     /// Hoàn tất sau promote `PromotePending -> Completed`: chỉ
     /// khi đã effectuated (token đã mint/tiêu hao ở promote cùng
     /// giao dịch), ảnh chụp con trỏ đã là máy đích, đích là máy
-    /// chính tin cậy, nguồn phụ/thu hồi. Relay vào cleanup
-    /// `Pending` kèm hiệu ứng invalidate -> delete; `Local`
-    /// `NotRequired`.
+    /// chính tin cậy, nguồn phụ/thu hồi. Relay realtime vào
+    /// cleanup `Pending` kèm hiệu ứng invalidate -> delete; lưu
+    /// tạm giữ nguyên `Pending`/`Confirmed` từ confirm (không
+    /// phát lại/reset); `Local` `NotRequired`.
     ///
     /// # Errors
     ///
@@ -2972,7 +3108,10 @@ impl VaultTransfer {
         {
             return Err(VaultTransferError::InvalidPhase);
         }
-        let pending = self.channel.is_relay();
+        // Lưu tạm đã `Pending`/`Confirmed` từ confirm: không
+        // phát lại/reset; relay realtime còn `NotRequired`
+        // mới vào `Pending` tại đây.
+        let pending = self.cleanup_pending_on_end();
         self.finish_ending(
             operation_id,
             kind,
@@ -3230,8 +3369,9 @@ impl VaultTransfer {
     }
 
     /// Xác nhận relay đã xóa vật lý qua khẳng định exact:
-    /// `Pending -> Confirmed` chỉ ở pha terminal/`Completed`, chỉ
-    /// audit `RelayCleanupConfirmed`. Lặp exact còn là thao tác
+    /// `Pending -> Confirmed` ở pha terminal/`Completed` và ở
+    /// `ReceivedVerified`/`PromotePending` (lưu tạm đã phát xóa
+    /// tại confirm), chỉ audit `RelayCleanupConfirmed`. Lặp exact còn là thao tác
     /// cuối là `AlreadyApplied`; lặp bằng thao tác mới cùng trục
     /// khi đã `Confirmed` là `NoChange` không ghi. Dọn dẹp vẫn
     /// chạy khi chờ đổi email/tài khoản không hoạt động, con trỏ
@@ -3268,7 +3408,17 @@ impl VaultTransfer {
         if is_retry {
             return self.retry_outcome();
         }
-        if !self.phase.is_ended() {
+        // Cleanup xác nhận được ở pha kết thúc và ở
+        // `ReceivedVerified`/`PromotePending` (lưu tạm đã phát
+        // xóa tại confirm, xác nhận xóa vật lý không phải chờ
+        // promote kết thúc). Pha trước nhận chưa phát xóa nên
+        // `NotRequired` ở nhánh dưới là `InvalidPhase`.
+        if !self.phase.is_ended()
+            && !matches!(
+                self.phase,
+                VaultTransferPhase::ReceivedVerified | VaultTransferPhase::PromotePending
+            )
+        {
             return Err(VaultTransferError::InvalidPhase);
         }
         match self.relay_cleanup {
@@ -3302,6 +3452,7 @@ pub struct VaultTransferRecord {
     relay_cleanup: RelayCleanupState,
     vault_snapshot_id: VaultSnapshotId,
     total_bytes: u64,
+    declared_vault_ciphertext_bytes: u64,
     sent_bytes: u64,
     received_bytes: u64,
     relay_consent: bool,
@@ -3342,6 +3493,7 @@ impl VaultTransferRecord {
         relay_cleanup: RelayCleanupState,
         vault_snapshot_id: VaultSnapshotId,
         total_bytes: u64,
+        declared_vault_ciphertext_bytes: u64,
         sent_bytes: u64,
         received_bytes: u64,
         relay_consent: bool,
@@ -3376,6 +3528,7 @@ impl VaultTransferRecord {
             relay_cleanup,
             vault_snapshot_id,
             total_bytes,
+            declared_vault_ciphertext_bytes,
             sent_bytes,
             received_bytes,
             relay_consent,
@@ -3435,6 +3588,16 @@ impl VaultTransferRecord {
     #[must_use]
     pub const fn relay_cleanup_state(&self) -> RelayCleanupState {
         self.relay_cleanup
+    }
+
+    #[must_use]
+    pub const fn total_bytes(&self) -> u64 {
+        self.total_bytes
+    }
+
+    #[must_use]
+    pub const fn declared_vault_ciphertext_bytes(&self) -> u64 {
+        self.declared_vault_ciphertext_bytes
     }
 
     #[must_use]
@@ -3501,6 +3664,7 @@ fn copy_fingerprint_kind(kind: &VaultTransferFingerprintKind) -> VaultTransferFi
             destination_device_id,
             vault_snapshot_id,
             total_bytes,
+            declared_vault_ciphertext_bytes,
             relay_consent,
             cellular_allowed,
             method,
@@ -3516,6 +3680,7 @@ fn copy_fingerprint_kind(kind: &VaultTransferFingerprintKind) -> VaultTransferFi
             destination_device_id: *destination_device_id,
             vault_snapshot_id: *vault_snapshot_id,
             total_bytes: *total_bytes,
+            declared_vault_ciphertext_bytes: *declared_vault_ciphertext_bytes,
             relay_consent: *relay_consent,
             cellular_allowed: *cellular_allowed,
             method: *method,
@@ -3724,6 +3889,7 @@ impl VaultTransfer {
             relay_cleanup: self.relay_cleanup,
             vault_snapshot_id: self.vault_snapshot_id,
             total_bytes: self.total_bytes,
+            declared_vault_ciphertext_bytes: self.declared_vault_ciphertext_bytes,
             sent_bytes: self.sent_bytes,
             received_bytes: self.received_bytes,
             relay_consent: self.relay_consent,
@@ -3796,6 +3962,10 @@ impl VaultTransfer {
         if record.generation == 0
             || record.source_device_id == record.destination_device_id
             || record.total_bytes == 0
+            || record.declared_vault_ciphertext_bytes == 0
+            || (record.channel.is_relay()
+                && relay_package_cap_bytes(record.declared_vault_ciphertext_bytes)
+                    .is_none_or(|cap| record.total_bytes > cap))
             || record.sent_bytes > record.total_bytes
             || record.received_bytes > record.total_bytes
             || !method_allowed(record.method)
@@ -4057,15 +4227,35 @@ impl VaultTransfer {
             // `ReceivedVerified`: sự kiện cuối (confirm) trước
             // hạn nhận; mốc confirm trước hạn governing của kênh
             // đã kiểm ở cặp nhận trên.
-            VaultTransferPhase::ReceivedVerified => record
+            VaultTransferPhase::ReceivedVerified => {
+                record
                 .received_deadline
-                .is_some_and(|deadline| record.last_event_at < deadline),
+                .is_some_and(|deadline| record.last_event_at < deadline)
+                // Xác nhận dọn relay là đường dọn dẹp, chạy cả
+                // sau hạn nhận (xóa vật lý muộn vẫn ghi nhận;
+                // hết hạn pha do `observe_time` riêng): thao tác
+                // cuối cleanup + `Confirmed` sau hạn là lịch sử
+                // thật, mốc confirm nhận vẫn trước hạn governing
+                // đã kiểm ở cặp nhận.
+                || (record.relay_cleanup == RelayCleanupState::Confirmed
+                    && matches!(
+                        fingerprint.kind,
+                        VaultTransferFingerprintKind::ConfirmRelayCleanup { .. }
+                    ))
+            }
             // `PromotePending`: sự kiện cuối (khởi tạo/effectuate)
             // không sau hạn nhận — khởi tạo chậm nhất một cửa sổ
             // trước hạn, effectuate chậm nhất tại hạn.
-            VaultTransferPhase::PromotePending => record
-                .received_deadline
-                .is_some_and(|deadline| record.last_event_at <= deadline),
+            VaultTransferPhase::PromotePending => {
+                record
+                    .received_deadline
+                    .is_some_and(|deadline| record.last_event_at <= deadline)
+                    || (record.relay_cleanup == RelayCleanupState::Confirmed
+                        && matches!(
+                            fingerprint.kind,
+                            VaultTransferFingerprintKind::ConfirmRelayCleanup { .. }
+                        ))
+            }
             // Đã lưu tạm thì retention governing (thiếu
             // `retention_deadline` là bất khả thi, fail-closed).
             // Relay realtime đã gửi byte hoặc đã bắt đầu truyền
@@ -4109,49 +4299,96 @@ impl VaultTransfer {
         if !clock_ok {
             return Err(invalid);
         }
-        // Cleanup tương thích kênh/pha/tiến trình.
+        // Cleanup tương thích kênh/pha/tiến trình. `Local` không
+        // bao giờ cleanup. Relay realtime không bản lưu tạm:
+        // `NotRequired` tới khi thao tác kết thúc phát xóa.
+        // Lưu tạm phát xóa ngay tại `confirm_receipt` nên từ
+        // `ReceivedVerified` trở đi bắt buộc `Pending`/
+        // `Confirmed` (kể cả terminal sau nhận); trước nhận
+        // `NotRequired`, terminal trước nhận theo đã gửi/lưu.
         let cleanup_ok = match record.channel {
             VaultTransferChannel::Local => record.relay_cleanup == RelayCleanupState::NotRequired,
-            VaultTransferChannel::RealtimeRelay | VaultTransferChannel::StoreAndForward => {
-                match record.phase {
-                    VaultTransferPhase::Paired
-                    | VaultTransferPhase::Transferring
-                    | VaultTransferPhase::StoredOnRelay
-                    | VaultTransferPhase::Receiving
-                    | VaultTransferPhase::ReceivedVerified
-                    | VaultTransferPhase::PromotePending => {
+            VaultTransferChannel::RealtimeRelay => match record.phase {
+                VaultTransferPhase::Paired
+                | VaultTransferPhase::Transferring
+                | VaultTransferPhase::StoredOnRelay
+                | VaultTransferPhase::Receiving
+                | VaultTransferPhase::ReceivedVerified
+                | VaultTransferPhase::PromotePending => {
+                    record.relay_cleanup == RelayCleanupState::NotRequired
+                }
+                VaultTransferPhase::Completed => {
+                    record.relay_cleanup != RelayCleanupState::NotRequired
+                }
+                VaultTransferPhase::Cancelled
+                | VaultTransferPhase::Expired
+                | VaultTransferPhase::Invalidated
+                | VaultTransferPhase::Failed => {
+                    if record.sent_bytes > 0 {
+                        record.relay_cleanup != RelayCleanupState::NotRequired
+                    } else {
                         record.relay_cleanup == RelayCleanupState::NotRequired
                     }
-                    VaultTransferPhase::Completed => {
+                }
+            },
+            VaultTransferChannel::StoreAndForward => match record.phase {
+                VaultTransferPhase::Paired
+                | VaultTransferPhase::Transferring
+                | VaultTransferPhase::StoredOnRelay
+                | VaultTransferPhase::Receiving => {
+                    record.relay_cleanup == RelayCleanupState::NotRequired
+                }
+                VaultTransferPhase::ReceivedVerified
+                | VaultTransferPhase::PromotePending
+                | VaultTransferPhase::Completed => {
+                    record.relay_cleanup != RelayCleanupState::NotRequired
+                }
+                VaultTransferPhase::Cancelled
+                | VaultTransferPhase::Expired
+                | VaultTransferPhase::Invalidated
+                | VaultTransferPhase::Failed => {
+                    if record.received_verified_at.is_some()
+                        || record.sent_bytes > 0
+                        || record.stored_at.is_some()
+                    {
                         record.relay_cleanup != RelayCleanupState::NotRequired
-                    }
-                    VaultTransferPhase::Cancelled
-                    | VaultTransferPhase::Expired
-                    | VaultTransferPhase::Invalidated
-                    | VaultTransferPhase::Failed => {
-                        if record.sent_bytes > 0 || record.stored_at.is_some() {
-                            record.relay_cleanup != RelayCleanupState::NotRequired
-                        } else {
-                            record.relay_cleanup == RelayCleanupState::NotRequired
-                        }
+                    } else {
+                        record.relay_cleanup == RelayCleanupState::NotRequired
                     }
                 }
-            }
+            },
         };
         if !cleanup_ok {
             return Err(invalid);
         }
-        // `Confirmed` chỉ tới qua một lần ghi `confirm_relay_cleanup`
-        // riêng sau pha kết thúc: thao tác pha active chỉ để cleanup
-        // `NotRequired`, thao tác kết thúc (complete/cancel/fail/
-        // expire/invalidate) chỉ để `NotRequired`/`Pending`, nên
-        // cleanup `Confirmed` bắt buộc fingerprint thao tác cuối là
-        // `ConfirmRelayCleanup` (chiều ngược kiểm ở arm dưới).
+        // `Confirmed` chỉ tới qua một lần ghi
+        // `confirm_relay_cleanup` riêng, nhưng không nhất thiết
+        // là thao tác cuối: lưu tạm xác nhận xóa ngay ở
+        // `ReceivedVerified`/`PromotePending` rồi initiate/
+        // effectuate/complete/cancel/expire/invalidate chạy tiếp
+        // mà không reset `Confirmed`. Các thao tác sau đó chỉ
+        // khả thi ở lưu tạm đã xác minh nhận đủ (kênh/pha khác
+        // thao tác kết thúc chỉ để `Pending`, thao tác trước
+        // nhận chỉ để `NotRequired`); `ConfirmReceipt` để
+        // `Pending` nên `Confirmed` + thao tác cuối đó bất khả
+        // thi. Chiều ngược (fingerprint cleanup mà cleanup chưa
+        // `Confirmed`) kiểm ở arm dưới.
         if record.relay_cleanup == RelayCleanupState::Confirmed
             && !matches!(
                 fingerprint.kind,
                 VaultTransferFingerprintKind::ConfirmRelayCleanup { .. }
             )
+            && !(record.channel == VaultTransferChannel::StoreAndForward
+                && record.received_verified_at.is_some()
+                && matches!(
+                    fingerprint.kind,
+                    VaultTransferFingerprintKind::InitiatePromotion { .. }
+                        | VaultTransferFingerprintKind::EffectuatePromotion { .. }
+                        | VaultTransferFingerprintKind::CompletePromotion { .. }
+                        | VaultTransferFingerprintKind::Cancel { .. }
+                        | VaultTransferFingerprintKind::InvalidateDestinationRevoked { .. }
+                        | VaultTransferFingerprintKind::ObserveTime { .. }
+                ))
         {
             return Err(invalid);
         }
@@ -4165,6 +4402,7 @@ impl VaultTransfer {
                 destination_device_id,
                 vault_snapshot_id,
                 total_bytes,
+                declared_vault_ciphertext_bytes,
                 relay_consent,
                 cellular_allowed,
                 method,
@@ -4183,6 +4421,7 @@ impl VaultTransfer {
                     && *destination_device_id == destination
                     && *vault_snapshot_id == record.vault_snapshot_id
                     && *total_bytes == record.total_bytes
+                    && *declared_vault_ciphertext_bytes == record.declared_vault_ciphertext_bytes
                     && *relay_consent == record.relay_consent
                     && *cellular_allowed == record.cellular_allowed
                     && *method == record.method
@@ -4293,7 +4532,12 @@ impl VaultTransfer {
                 channel,
             } => {
                 record.relay_cleanup == RelayCleanupState::Confirmed
-                    && record.phase.is_ended()
+                    && (record.phase.is_ended()
+                        || matches!(
+                            record.phase,
+                            VaultTransferPhase::ReceivedVerified
+                                | VaultTransferPhase::PromotePending
+                        ))
                     && *channel == record.channel
                     && (actor_device_id.is_none()
                         || *actor_device_id == Some(source)
@@ -4313,6 +4557,7 @@ impl VaultTransfer {
             relay_cleanup: record.relay_cleanup,
             vault_snapshot_id: record.vault_snapshot_id,
             total_bytes: record.total_bytes,
+            declared_vault_ciphertext_bytes: record.declared_vault_ciphertext_bytes,
             sent_bytes: record.sent_bytes,
             received_bytes: record.received_bytes,
             relay_consent: record.relay_consent,
@@ -4594,6 +4839,7 @@ mod tests {
             channel,
             f.vault_snapshot,
             TOTAL,
+            TOTAL,
             channel.is_relay(),
             false,
             now,
@@ -4740,12 +4986,17 @@ mod tests {
             .unwrap()
         {
             VaultTransferOutcome::ReceiptVerified { effects } => {
+                // Lưu tạm phát xóa relay ngay tại confirm
+                // (audit -> invalidate -> delete -> notify);
+                // Local/realtime chỉ audit + notify.
                 assert_eq!(
                     effects,
-                    audit_notify(
+                    ending_effects(
                         f,
                         VaultTransferAuditKind::ReceiptVerified,
                         VaultTransferNotificationKind::ReceiptVerified,
+                        t.channel() == VaultTransferChannel::StoreAndForward,
+                        false,
                     )
                 );
                 assert_eq!(t.received_verified_at(), Some(at(now)));
@@ -4909,7 +5160,9 @@ mod tests {
             _ => now,
         };
         let operation = VaultTransferOperationId::new();
-        let pending = t.channel().is_relay();
+        // Chỉ realtime vào Pending tại complete; lưu tạm đã
+        // Pending/Confirmed từ confirm, không phát lại.
+        let pending = t.channel() == VaultTransferChannel::RealtimeRelay;
         let outcome = t
             .complete_promotion(
                 operation,
@@ -5135,6 +5388,7 @@ mod tests {
             relay_cleanup: record.relay_cleanup,
             vault_snapshot_id: record.vault_snapshot_id,
             total_bytes: record.total_bytes,
+            declared_vault_ciphertext_bytes: record.declared_vault_ciphertext_bytes,
             sent_bytes: record.sent_bytes,
             received_bytes: record.received_bytes,
             relay_consent: record.relay_consent,
@@ -5211,6 +5465,7 @@ mod tests {
                 f.destination,
                 VaultTransferChannel::Local,
                 f.vault_snapshot,
+                TOTAL,
                 TOTAL,
                 false,
                 false,
@@ -5532,6 +5787,7 @@ mod tests {
                 destination_device_id: f.destination,
                 vault_snapshot_id: f.vault_snapshot,
                 total_bytes: TOTAL,
+                declared_vault_ciphertext_bytes: TOTAL,
                 relay_consent: false,
                 cellular_allowed: false,
                 method: ReauthenticationMethod::VaultPassword,
@@ -6140,6 +6396,7 @@ mod tests {
                     f.destination,
                     channel,
                     f.vault_snapshot,
+                    TOTAL,
                     TOTAL,
                     channel.is_relay(),
                     false,
@@ -7063,6 +7320,7 @@ mod tests {
                 channel,
                 f.vault_snapshot,
                 TOTAL,
+                TOTAL,
                 false,
                 false,
                 at(100),
@@ -7092,8 +7350,10 @@ mod tests {
                 Some(VaultTransferError::RelayConsentRequired)
             );
         }
-        // Consent + di động đồng ý + sinh trắc + tổng cực lớn: không
-        // trần dung lượng/quota nào chặn (AC-34 phía domain).
+        // Consent + di động đồng ý + sinh trắc + tổng cực lớn ở
+        // kênh `Local`: không trần gói/quota nào chặn (AC-34
+        // phía domain; kênh relay bị trần gói theo khai báo,
+        // kiểm ở test trần gói riêng).
         let f = fx();
         let operation = VaultTransferOperationId::new();
         let grant = mint_grant(
@@ -7114,9 +7374,10 @@ mod tests {
             operation,
             f.source,
             f.destination,
-            VaultTransferChannel::StoreAndForward,
+            VaultTransferChannel::Local,
             f.vault_snapshot,
             u64::MAX,
+            TOTAL,
             true,
             true,
             at(100),
@@ -7159,6 +7420,7 @@ mod tests {
             VaultTransferChannel::Local,
             f.vault_snapshot,
             0,
+            TOTAL,
             false,
             false,
             at(100),
@@ -7567,6 +7829,7 @@ mod tests {
             VaultTransferChannel::Local,
             f.vault_snapshot,
             TOTAL,
+            TOTAL,
             false,
             false,
             at(100),
@@ -7727,6 +7990,7 @@ mod tests {
                 VaultTransferChannel::Local,
                 f.vault_snapshot,
                 TOTAL,
+                TOTAL,
                 false,
                 false,
                 at(100),
@@ -7807,6 +8071,7 @@ mod tests {
             VaultTransferChannel::Local,
             f2.vault_snapshot,
             TOTAL,
+            TOTAL,
             false,
             false,
             at(100),
@@ -7841,6 +8106,7 @@ mod tests {
                     destination,
                     VaultTransferChannel::Local,
                     f.vault_snapshot,
+                    TOTAL,
                     TOTAL,
                     false,
                     false,
@@ -8040,6 +8306,7 @@ mod tests {
             VaultTransferChannel::Local,
             f2.vault_snapshot,
             TOTAL,
+            TOTAL,
             false,
             false,
             at(100),
@@ -8085,6 +8352,7 @@ mod tests {
             VaultTransferChannel::Local,
             f.vault_snapshot,
             TOTAL,
+            TOTAL,
             false,
             false,
             at(now - 100),
@@ -8127,6 +8395,7 @@ mod tests {
             f.destination,
             VaultTransferChannel::RealtimeRelay,
             f.vault_snapshot,
+            TOTAL,
             TOTAL,
             true,
             false,
@@ -10143,6 +10412,7 @@ mod tests {
             VaultTransferChannel::StoreAndForward,
             f.vault_snapshot,
             TOTAL + 1,
+            TOTAL,
             true,
             false,
             at(110),
@@ -10167,6 +10437,7 @@ mod tests {
             f.destination,
             VaultTransferChannel::StoreAndForward,
             f.vault_snapshot,
+            TOTAL,
             TOTAL,
             true,
             true,
@@ -11592,8 +11863,10 @@ mod tests {
     }
 
     /// Security PoC (BLOCK): cleanup `Confirmed` chỉ đến được qua
-    /// một lần ghi `confirm_relay_cleanup` riêng sau pha kết thúc,
-    /// nên thao tác cuối của bản ghi `Confirmed` bắt buộc là
+    /// một lần ghi `confirm_relay_cleanup` riêng; ngoài đường lưu
+    /// tạm đã xác minh nhận đủ (xác nhận dọn sớm rồi thao tác sau
+    /// giữ nguyên `Confirmed`, kiểm ở test matrix cleanup), thao
+    /// tác cuối của bản ghi `Confirmed` bắt buộc là
     /// `ConfirmRelayCleanup`. Lấy bản ghi thật đã xác nhận dọn rồi
     /// chỉ tráo loại fingerprint thao tác cuối về thao tác kết thúc
     /// (complete/cancel/fail/expire/invalidate — các thao tác này
@@ -12428,6 +12701,7 @@ mod tests {
                         destination_device_id: f.destination,
                         vault_snapshot_id: record.vault_snapshot_id,
                         total_bytes: record.total_bytes,
+                        declared_vault_ciphertext_bytes: record.declared_vault_ciphertext_bytes,
                         relay_consent: record.relay_consent,
                         cellular_allowed: record.cellular_allowed,
                         method: record.method,
@@ -12683,6 +12957,7 @@ mod tests {
             f.destination,
             channel,
             f.vault_snapshot,
+            total,
             total,
             relay_consent,
             cellular_allowed,
@@ -13147,6 +13422,7 @@ mod tests {
             VaultTransferChannel::StoreAndForward,
             f.vault_snapshot,
             TOTAL,
+            TOTAL,
             true,
             false,
             at(now),
@@ -13286,6 +13562,7 @@ mod tests {
             VaultTransferChannel::Local,
             f.vault_snapshot,
             TOTAL,
+            TOTAL,
             false,
             false,
             at(i64::MIN),
@@ -13327,6 +13604,7 @@ mod tests {
                 f.destination,
                 VaultTransferChannel::Local,
                 f.vault_snapshot,
+                TOTAL,
                 TOTAL,
                 false,
                 false,
@@ -13380,6 +13658,7 @@ mod tests {
             f.destination,
             VaultTransferChannel::Local,
             f.vault_snapshot,
+            TOTAL,
             TOTAL,
             false,
             false,
@@ -13473,11 +13752,12 @@ mod tests {
         assert_eq!(t.received_bytes(), 1);
         complete_ok(&mut t, &f, 140);
 
-        // total = u64::MAX vòng đời relay đầy đủ, không quota/tràn.
+        // total = u64::MAX vòng đời Local đầy đủ, không trần
+        // gói/quota/tràn (relay bị trần gói theo khai báo).
         let f = fx();
         let (mut t, _) = qa_create(
             &f,
-            VaultTransferChannel::RealtimeRelay,
+            VaultTransferChannel::Local,
             u64::MAX,
             true,
             true,
@@ -13522,8 +13802,7 @@ mod tests {
         assert_eq!(t.sent_bytes(), u64::MAX);
         assert_eq!(t.received_bytes(), u64::MAX);
         complete_ok(&mut t, &f, 140);
-        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
-        cleanup_ok(&mut t, &f, 150);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::NotRequired);
         assert!(!t.is_active());
 
         // Thời gian âm: vòng đời + hết hạn equality quanh mốc âm.
@@ -16080,6 +16359,7 @@ mod tests {
                 destination_device_id: record.destination_device_id,
                 vault_snapshot_id: record.vault_snapshot_id,
                 total_bytes: record.total_bytes,
+                declared_vault_ciphertext_bytes: record.declared_vault_ciphertext_bytes,
                 relay_consent: record.relay_consent,
                 cellular_allowed: record.cellular_allowed,
                 method: record.method,
@@ -16834,6 +17114,7 @@ mod tests {
             base.relay_cleanup,
             base.vault_snapshot_id,
             base.total_bytes,
+            base.declared_vault_ciphertext_bytes,
             base.sent_bytes,
             base.received_bytes,
             base.relay_consent,
@@ -16960,6 +17241,7 @@ mod tests {
             destination,
             VaultTransferChannel::Local,
             vault_snapshot,
+            TOTAL,
             TOTAL,
             false,
             false,
@@ -19792,6 +20074,624 @@ mod tests {
                 t = new_transfer;
                 last_applied = (create_operation, QaReplay::Create(channel));
             }
+        }
+    }
+
+    fn pairing_custom(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        total_bytes: u64,
+        declared_vault_ciphertext_bytes: u64,
+        now: i64,
+    ) -> VerifiedVaultPairingAssertion {
+        VerifiedVaultPairingAssertion::from_server_verification(
+            f.account,
+            f.transfer,
+            operation,
+            f.source,
+            f.destination,
+            channel,
+            f.vault_snapshot,
+            total_bytes,
+            declared_vault_ciphertext_bytes,
+            channel.is_relay(),
+            false,
+            at(now),
+            at(now + 300),
+        )
+    }
+
+    fn create_custom(
+        f: &Fx,
+        channel: VaultTransferChannel,
+        total_bytes: u64,
+        declared_vault_ciphertext_bytes: u64,
+    ) -> Result<VaultTransferCreateOutcome, VaultTransferError> {
+        let operation = VaultTransferOperationId::new();
+        let snapshot = snap_custom(
+            f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.source),
+            OtherActiveVaultTransfer::None,
+        );
+        VaultTransfer::create(
+            f.transfer,
+            operation,
+            transfer_grant(f, operation, f.destination, at(100)),
+            pairing_custom(
+                f,
+                operation,
+                channel,
+                total_bytes,
+                declared_vault_ciphertext_bytes,
+                100,
+            ),
+            &snapshot,
+            policy(),
+            at(100),
+        )
+    }
+
+    #[test]
+    fn relay_package_cap_formula_and_create_boundaries() {
+        const MIB: u64 = 1024 * 1024;
+        // Công thức một nguồn: declared + floor(5%) + 16 MiB,
+        // checked; 0/tràn là None.
+        assert_eq!(relay_package_cap_bytes(0), None);
+        assert_eq!(relay_package_cap_bytes(100), Some(100 + 5 + 16 * MIB));
+        assert_eq!(relay_package_cap_bytes(101), Some(101 + 5 + 16 * MIB));
+        assert_eq!(relay_package_cap_bytes(19), Some(19 + 16 * MIB));
+        assert_eq!(relay_package_cap_bytes(u64::MAX), None);
+        assert_eq!(relay_package_cap_bytes(u64::MAX - 16 * MIB), None);
+
+        let declared = 100;
+        let cap = relay_package_cap_bytes(declared).unwrap();
+        for channel in [
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferChannel::StoreAndForward,
+        ] {
+            // Đúng trần được nhận, trần + 1 bị chặn.
+            let f = fx();
+            let outcome = create_custom(&f, channel, cap, declared).unwrap();
+            assert_eq!(outcome.transfer.total_bytes(), cap);
+            assert_eq!(outcome.transfer.declared_vault_ciphertext_bytes(), declared);
+            let f = fx();
+            assert_eq!(
+                create_custom(&f, channel, cap + 1, declared).err(),
+                Some(VaultTransferError::PackageCapExceeded),
+                "{channel:?} cap+1"
+            );
+            // Khai báo tràn trần: checked fail-closed.
+            let f = fx();
+            assert_eq!(
+                create_custom(&f, channel, 1, u64::MAX).err(),
+                Some(VaultTransferError::PackageCapExceeded),
+                "{channel:?} overflow declared"
+            );
+        }
+        // Khai báo 0 bị chặn ở mọi kênh, kể cả Local.
+        for channel in [
+            VaultTransferChannel::Local,
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferChannel::StoreAndForward,
+        ] {
+            let f = fx();
+            assert_eq!(
+                create_custom(&f, channel, TOTAL, 0).err(),
+                Some(VaultTransferError::InvalidDeclaredBytes),
+                "{channel:?} declared 0"
+            );
+        }
+        // Local không trần gói: vượt trần relay và tổng cực lớn
+        // đều được nhận khi khai báo dương.
+        let f = fx();
+        assert!(create_custom(&f, VaultTransferChannel::Local, cap + 1, declared).is_ok());
+        let f = fx();
+        let outcome = create_custom(&f, VaultTransferChannel::Local, u64::MAX, 1).unwrap();
+        assert_eq!(outcome.transfer.total_bytes(), u64::MAX);
+        assert_eq!(outcome.transfer.declared_vault_ciphertext_bytes(), 1);
+    }
+
+    #[test]
+    fn declared_bytes_fingerprint_retry_and_rehydrate() {
+        // Fingerprint Create mang khai báo: thử lại khởi tạo
+        // khác khai báo là xung đột, exact là AlreadyApplied.
+        let f = fx();
+        let operation = VaultTransferOperationId::new();
+        let snapshot = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.source),
+            OtherActiveVaultTransfer::None,
+        );
+        let mut t = VaultTransfer::create(
+            f.transfer,
+            operation,
+            transfer_grant(&f, operation, f.destination, at(100)),
+            pairing_custom(
+                &f,
+                operation,
+                VaultTransferChannel::StoreAndForward,
+                TOTAL,
+                TOTAL,
+                100,
+            ),
+            &snapshot,
+            policy(),
+            at(100),
+        )
+        .unwrap()
+        .transfer;
+        assert!(matches!(
+            t.last_operation().fingerprint.kind,
+            VaultTransferFingerprintKind::Create {
+                declared_vault_ciphertext_bytes: TOTAL,
+                ..
+            }
+        ));
+        assert_eq!(
+            t.retry_create(
+                operation,
+                transfer_grant(&f, operation, f.destination, at(110)),
+                pairing_custom(
+                    &f,
+                    operation,
+                    VaultTransferChannel::StoreAndForward,
+                    TOTAL,
+                    TOTAL + 1,
+                    110,
+                ),
+                &snap_source(&f),
+                policy(),
+                at(110),
+            ),
+            Err(VaultTransferError::OperationConflict)
+        );
+        assert_eq!(
+            t.retry_create(
+                operation,
+                transfer_grant(&f, operation, f.destination, at(110)),
+                pairing_custom(
+                    &f,
+                    operation,
+                    VaultTransferChannel::StoreAndForward,
+                    TOTAL,
+                    TOTAL,
+                    110,
+                ),
+                &snap_source(&f),
+                policy(),
+                at(110),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+
+        // Dựng lại: khai báo 0, relay tổng vượt trần tính lại,
+        // và khai báo lệch fingerprint Create đều bất khả thi.
+        let base = t.to_record();
+        let mut record = clone_record(&base);
+        record.declared_vault_ciphertext_bytes = 0;
+        assert_eq!(
+            rehydrate_record(record, 200).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        let mut record = clone_record(&base);
+        record.declared_vault_ciphertext_bytes = TOTAL + 1;
+        assert_eq!(
+            rehydrate_record(record, 200).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        let f = fx();
+        let cap = relay_package_cap_bytes(100).unwrap();
+        let t = create_custom(&f, VaultTransferChannel::RealtimeRelay, cap, 100)
+            .unwrap()
+            .transfer;
+        let mut record = t.to_record();
+        record.declared_vault_ciphertext_bytes = 99;
+        assert_eq!(
+            rehydrate_record(record, 200).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        // Local tổng cực lớn/khai báo nhỏ dựng lại được: không
+        // trần gói cục bộ.
+        let f = fx();
+        let t = create_custom(&f, VaultTransferChannel::Local, u64::MAX, 1)
+            .unwrap()
+            .transfer;
+        let restored = rehydrate_record(t.to_record(), 200).unwrap();
+        assert_eq!(restored.total_bytes(), u64::MAX);
+        assert_eq!(restored.declared_vault_ciphertext_bytes(), 1);
+    }
+
+    #[test]
+    fn store_forward_confirm_deletes_relay_and_cleanup_confirms_early() {
+        // Confirm lưu tạm: cleanup Pending ngay ReceivedVerified
+        // (hiệu ứng thứ tự đóng đã kiểm ở confirm_ok), xác nhận
+        // xóa chạy ngay tại pha này, lặp không ghi thêm.
+        let (f, mut t) = advance(
+            VaultTransferChannel::StoreAndForward,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        assert!(t.is_active());
+        let generation = t.generation();
+        let cleanup_operation = cleanup_ok(&mut t, &f, 170);
+        assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Confirmed);
+        assert_eq!(t.generation(), generation + 1);
+        // Lặp exact là AlreadyApplied, lặp thao tác mới NoChange.
+        assert_eq!(
+            t.confirm_relay_cleanup(
+                cleanup_operation,
+                cleanup_assertion(&f, cleanup_operation, t.channel(), 171),
+                &snap_system(&f),
+                policy(),
+                at(171),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(
+            t.confirm_relay_cleanup(
+                VaultTransferOperationId::new(),
+                cleanup_assertion(&f, VaultTransferOperationId::new(), t.channel(), 172),
+                &snap_system(&f),
+                policy(),
+                at(172),
+            ),
+            Err(VaultTransferError::AssertionMismatch)
+        );
+        let repeat = VaultTransferOperationId::new();
+        assert_eq!(
+            t.confirm_relay_cleanup(
+                repeat,
+                cleanup_assertion(&f, repeat, t.channel(), 172),
+                &snap_system(&f),
+                policy(),
+                at(172),
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        assert_eq!(t.generation(), generation + 1);
+        // Complete sau Confirmed: không phát lại xóa, không reset
+        // (complete_ok kiểm hiệu ứng không invalidate/delete).
+        initiate_ok(&mut t, &f, 180);
+        effectuate_ok(&mut t, &f, 185);
+        complete_ok(&mut t, &f, 186);
+        assert_eq!(t.phase(), VaultTransferPhase::Completed);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Confirmed);
+        assert!(!t.is_active());
+
+        // Xác nhận xóa ở PromotePending cũng chạy, complete giữ
+        // nguyên Confirmed.
+        let (f, mut t) = advance(
+            VaultTransferChannel::StoreAndForward,
+            VaultTransferPhase::PromotePending,
+        );
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        cleanup_ok(&mut t, &f, 170);
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Confirmed);
+        effectuate_ok(&mut t, &f, 171);
+        complete_ok(&mut t, &f, 172);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Confirmed);
+    }
+
+    #[test]
+    fn ending_ops_do_not_reemit_or_reset_relay_cleanup() {
+        // Hủy khi cleanup Pending (từ confirm): chỉ wipe, không
+        // phát lại invalidate/delete; cleanup vẫn Pending rồi
+        // xác nhận được ở pha terminal.
+        let (f, mut t) = advance(
+            VaultTransferChannel::StoreAndForward,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let outcome = t
+            .cancel(
+                VaultTransferOperationId::new(),
+                VaultTransferCancelReason::UserCancelled,
+                &snap_source(&f),
+                policy(),
+                at(170),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Cancelled,
+                    VaultTransferNotificationKind::Cancelled,
+                    false,
+                    true,
+                ),
+            }
+        );
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        cleanup_ok(&mut t, &f, 180);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Confirmed);
+
+        // Hủy/hết hạn/vô hiệu sau Confirmed: không phát lại,
+        // không reset về Pending.
+        for ending in ["cancel", "expire", "invalidate"] {
+            let (f, mut t) = advance(
+                VaultTransferChannel::StoreAndForward,
+                VaultTransferPhase::ReceivedVerified,
+            );
+            cleanup_ok(&mut t, &f, 170);
+            let (outcome, phase, audit, notification, now) = match ending {
+                "cancel" => (
+                    t.cancel(
+                        VaultTransferOperationId::new(),
+                        VaultTransferCancelReason::UserCancelled,
+                        &snap_source(&f),
+                        policy(),
+                        at(180),
+                    ),
+                    VaultTransferPhase::Cancelled,
+                    VaultTransferAuditKind::Cancelled,
+                    VaultTransferNotificationKind::Cancelled,
+                    180,
+                ),
+                "expire" => (
+                    t.observe_time(
+                        VaultTransferOperationId::new(),
+                        &snap_system(&f),
+                        policy(),
+                        at(160 + RECEIVED_TTL),
+                    ),
+                    VaultTransferPhase::Expired,
+                    VaultTransferAuditKind::Expired,
+                    VaultTransferNotificationKind::Expired,
+                    160 + RECEIVED_TTL,
+                ),
+                _ => (
+                    t.invalidate_destination_revoked(
+                        VaultTransferOperationId::new(),
+                        &snap_custom(
+                            &f,
+                            AccountState::Active,
+                            AccountRestriction::None,
+                            f.source,
+                            DeviceTrustState::TrustedPrimary,
+                            DeviceTrustState::Revoked,
+                            None,
+                            OtherActiveVaultTransfer::ThisTransfer,
+                        ),
+                        policy(),
+                        at(180),
+                    ),
+                    VaultTransferPhase::Invalidated,
+                    VaultTransferAuditKind::InvalidatedDestinationRevoked,
+                    VaultTransferNotificationKind::InvalidatedDestinationRevoked,
+                    180,
+                ),
+            };
+            assert_eq!(
+                outcome.unwrap(),
+                VaultTransferOutcome::Applied {
+                    effects: ending_effects(&f, audit, notification, false, true),
+                },
+                "{ending} at {now}"
+            );
+            assert_eq!(t.phase(), phase, "{ending}");
+            assert_eq!(
+                t.relay_cleanup_state(),
+                RelayCleanupState::Confirmed,
+                "{ending} must not reset Confirmed"
+            );
+        }
+
+        // Xác nhận dọn muộn sau received_deadline vẫn chạy
+        // (đường dọn dẹp), dựng lại được, hết hạn sau đó giữ
+        // Confirmed không phát lại.
+        let (f, mut t) = advance(
+            VaultTransferChannel::StoreAndForward,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let late = 160 + RECEIVED_TTL + 10;
+        cleanup_ok(&mut t, &f, late);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Confirmed);
+        let restored = rehydrate_record(t.to_record(), late).unwrap();
+        assert_eq!(restored.relay_cleanup_state(), RelayCleanupState::Confirmed);
+        let outcome = t
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(late + 1),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Expired,
+                    VaultTransferNotificationKind::Expired,
+                    false,
+                    true,
+                ),
+            }
+        );
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Confirmed);
+    }
+
+    #[test]
+    fn local_and_realtime_confirm_do_not_cleanup_early() {
+        for channel in [
+            VaultTransferChannel::Local,
+            VaultTransferChannel::RealtimeRelay,
+        ] {
+            let (f, mut t) = advance(channel, VaultTransferPhase::ReceivedVerified);
+            assert_eq!(
+                t.relay_cleanup_state(),
+                RelayCleanupState::NotRequired,
+                "{channel:?} confirm must not cleanup"
+            );
+            // Chưa phát xóa nên xác nhận dọn ở pha này bị chặn.
+            let operation = VaultTransferOperationId::new();
+            assert_eq!(
+                t.confirm_relay_cleanup(
+                    operation,
+                    cleanup_assertion(&f, operation, channel, 170),
+                    &snap_system(&f),
+                    policy(),
+                    at(170),
+                ),
+                Err(VaultTransferError::InvalidPhase),
+                "{channel:?}"
+            );
+            initiate_ok(&mut t, &f, 180);
+            assert_eq!(t.relay_cleanup_state(), RelayCleanupState::NotRequired);
+            effectuate_ok(&mut t, &f, 185);
+            // Realtime vào Pending tại complete (complete_ok kiểm
+            // hiệu ứng), Local không bao giờ cleanup.
+            complete_ok(&mut t, &f, 186);
+            match channel {
+                VaultTransferChannel::Local => {
+                    assert_eq!(t.relay_cleanup_state(), RelayCleanupState::NotRequired);
+                    assert!(!t.is_active());
+                }
+                VaultTransferChannel::RealtimeRelay => {
+                    assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+                    cleanup_ok(&mut t, &f, 190);
+                    assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Confirmed);
+                }
+                VaultTransferChannel::StoreAndForward => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn rehydrate_cleanup_matrix_confirmed_not_last_and_generation_floor() {
+        // Lưu tạm ReceivedVerified Pending là bản ghi thật;
+        // NotRequired ở pha này bất khả thi.
+        let (f, mut t) = advance(
+            VaultTransferChannel::StoreAndForward,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let base = t.to_record();
+        assert!(rehydrate_record(clone_record(&base), 200).is_ok());
+        let mut record = clone_record(&base);
+        record.relay_cleanup = RelayCleanupState::NotRequired;
+        record
+            .last_operation
+            .as_mut()
+            .unwrap()
+            .fingerprint
+            .resulting_relay_cleanup = RelayCleanupState::NotRequired;
+        assert_eq!(
+            rehydrate_record(record, 200).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        // Confirmed mà thao tác cuối là ConfirmReceipt (confirm
+        // chỉ để Pending) bất khả thi, kể cả generation đủ sàn.
+        let mut record = clone_record(&base);
+        record.relay_cleanup = RelayCleanupState::Confirmed;
+        record.generation += 1;
+        let fingerprint = &mut record.last_operation.as_mut().unwrap().fingerprint;
+        fingerprint.resulting_relay_cleanup = RelayCleanupState::Confirmed;
+        fingerprint.base_generation += 1;
+        fingerprint.resulting_generation += 1;
+        assert_eq!(
+            rehydrate_record(record, 200).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+
+        // Confirmed thật tại ReceivedVerified: sàn generation =
+        // đường confirm (7) + 1 ghi cleanup; dưới sàn bị chặn.
+        cleanup_ok(&mut t, &f, 170);
+        assert_eq!(t.generation(), 8);
+        let confirmed = t.to_record();
+        assert!(rehydrate_record(clone_record(&confirmed), 200).is_ok());
+        let mut record = clone_record(&confirmed);
+        record.generation = 7;
+        let fingerprint = &mut record.last_operation.as_mut().unwrap().fingerprint;
+        fingerprint.base_generation = 6;
+        fingerprint.resulting_generation = 7;
+        assert_eq!(
+            rehydrate_record(record, 200).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+
+        // Confirmed không phải thao tác cuối: initiate chạy tiếp,
+        // sàn PromotePending đã gồm ghi cleanup.
+        initiate_ok(&mut t, &f, 180);
+        assert_eq!(t.generation(), 9);
+        let promoted = t.to_record();
+        let restored = rehydrate_record(clone_record(&promoted), 200).unwrap();
+        assert_eq!(restored.relay_cleanup_state(), RelayCleanupState::Confirmed);
+        let mut record = clone_record(&promoted);
+        record.generation = 8;
+        let fingerprint = &mut record.last_operation.as_mut().unwrap().fingerprint;
+        fingerprint.base_generation = 7;
+        fingerprint.resulting_generation = 8;
+        assert_eq!(
+            rehydrate_record(record, 200).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        // Complete giữ Confirmed, thao tác cuối CompletePromotion
+        // dựng lại được.
+        effectuate_ok(&mut t, &f, 185);
+        complete_ok(&mut t, &f, 186);
+        let restored = rehydrate_record(t.to_record(), 200).unwrap();
+        assert_eq!(restored.phase(), VaultTransferPhase::Completed);
+        assert_eq!(restored.relay_cleanup_state(), RelayCleanupState::Confirmed);
+
+        // Ma trận kênh/pha: realtime/Local ReceivedVerified
+        // cleanup Pending/Confirmed bất khả thi; lưu tạm
+        // PromotePending NotRequired và realtime PromotePending
+        // Pending bất khả thi.
+        for (channel, phase, cleanup) in [
+            (
+                VaultTransferChannel::RealtimeRelay,
+                VaultTransferPhase::ReceivedVerified,
+                RelayCleanupState::Pending,
+            ),
+            (
+                VaultTransferChannel::RealtimeRelay,
+                VaultTransferPhase::ReceivedVerified,
+                RelayCleanupState::Confirmed,
+            ),
+            (
+                VaultTransferChannel::Local,
+                VaultTransferPhase::ReceivedVerified,
+                RelayCleanupState::Pending,
+            ),
+            (
+                VaultTransferChannel::StoreAndForward,
+                VaultTransferPhase::PromotePending,
+                RelayCleanupState::NotRequired,
+            ),
+            (
+                VaultTransferChannel::RealtimeRelay,
+                VaultTransferPhase::PromotePending,
+                RelayCleanupState::Pending,
+            ),
+        ] {
+            let (_, t) = advance(channel, phase);
+            let mut record = t.to_record();
+            record.relay_cleanup = cleanup;
+            record
+                .last_operation
+                .as_mut()
+                .unwrap()
+                .fingerprint
+                .resulting_relay_cleanup = cleanup;
+            assert_eq!(
+                rehydrate_record(record, 200).err(),
+                Some(VaultTransferError::InvalidRecord),
+                "{channel:?} {phase:?} {cleanup:?}"
+            );
         }
     }
 }

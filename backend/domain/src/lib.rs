@@ -781,15 +781,19 @@
 //!   passkey/cờ máy khách), nguồn `TrustedPrimary`, đích
 //!   `TrustedSecondary`, tài khoản `Active`, hạn chế `None`, không
 //!   chuyển active khác (`Unknown` chặn), relay đòi consent, di
-//!   động chỉ khi đồng ý, không quota/trần dung lượng/số lần
-//!   (AC-34), chính sách cửa sổ/TTL phiên/retention truyền tường
+//!   động chỉ khi đồng ý, khai báo dung lượng két ciphertext
+//!   dương mọi kênh + trần gói relay checked theo khai báo
+//!   (`Local` không trần gói/quota/số lần, AC-34), chính sách cửa sổ/TTL phiên/retention truyền tường
 //!   minh dương không `Default`/hằng số (7 ngày chỉ đề xuất), hạn
 //!   phiên/retention đã áp lưu bản ghi checked. Tiến trình hai trục
 //!   gửi/nhận đơn điệu không tự hoàn tất, bằng cũ `NoChange` không
 //!   ghi; lưu tạm chỉ qua khẳng định relay exact, nhận trong hạn
 //!   retention, confirm chỉ qua khẳng định toàn vẹn exact (cấm cờ
 //!   đã tải xong) đặt `received_deadline` TTL nhận 7 ngày, không
-//!   mint token; khởi tạo promote bằng grant `PromoteVaultTransfer`
+//!   mint token, lưu tạm phát xóa ciphertext relay ngay tại
+//!   confirm (cleanup `Pending`/`Confirmed` được ở
+//!   `ReceivedVerified`/`PromotePending`, thao tác kết thúc
+//!   không phát lại/reset `Confirmed`); khởi tạo promote bằng grant `PromoteVaultTransfer`
 //!   tươi trên máy đích mở cửa sổ hủy 24 giờ (`PromotePending`,
 //!   chậm nhất 24 giờ trước `received_deadline`), effectuate sau
 //!   cửa sổ mới mint token hoàn tất không `Clone`/transplant chỉ

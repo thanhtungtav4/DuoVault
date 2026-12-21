@@ -4974,6 +4974,7 @@ mod tests {
             VaultTransferChannel::Local,
             vault_snapshot,
             100,
+            100,
             false,
             false,
             now,
