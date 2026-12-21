@@ -160,17 +160,29 @@
 //! khóa khôi phục [`VerifiedRestoreKeyAssertion`] loại đóng
 //! `VaultPassword`|`RecoveryKey` gắn exact tài khoản/thiết bị đích/
 //! ảnh chụp/sequence/thao tác/`expected_generation`; domain không
-//! giữ mật khẩu/khóa nào. Pin giữ thao tác/thiết bị đích/mốc bắt đầu,
+//! giữ mật khẩu/khóa nào. Pin giữ thao tác/thiết bị đích/loại khóa/
+//! mốc bắt đầu,
 //! hết hạn theo TTL chính sách chỉ qua `observe_time` (kèm hiệu ứng
 //! audit): hết hạn khi elapsed `now - started_at >= TTL` tính bằng
 //! `i128` (đúng mốc hết hạn là đã hết), cùng một ngữ nghĩa cho
 //! `observe_time` và hoàn tất/hủy — mốc bắt đầu/TTL cực trị không
 //! tràn `i64`, pin có expiry toán học vượt `i64::MAX` chưa hết hạn
 //! ở mọi `now` biểu diễn được nên hoàn tất/hủy vẫn gỡ được, không
-//! brick. `complete_restore`/`abort_restore` đúng thiết bị đích gỡ
-//! pin; hoàn tất phát `VaultRestoreVerified`. Bản dở/`Failed`/
+//! brick. `complete_restore` đòi khẳng định kết luận
+//! [`RestoreCompletionAssertion`] gắn exact pin/entry (thao tác bắt
+//! đầu, loại khóa của pin, bytes/format entry `Complete`, digest
+//! manifest mờ khác 0 — thuật toán manifest/digest là G2) trong cửa
+//! sổ trần chính sách: chỉ kết luận `Verified` gỡ pin và phát
+//! `VaultRestoreVerified`; thiếu dữ liệu/lệch toàn vẹn/thiếu khóa
+//! bị từ chối phân biệt nội bộ (`RestoreDataMissing`/
+//! `RestoreIntegrityMismatch`/`RestoreKeyUnavailable`, ra ngoài
+//! vẫn `public_code` generic), `Unknown` fail-closed, mọi từ chối
+//! giữ pin để thử lại cùng pin. `abort_restore` đúng thiết bị đích
+//! gỡ pin không khẳng định kết luận. Bản dở/`Failed`/
 //! `PrunePending` không khôi phục được; không khẳng định khóa thì
-//! không khôi phục.
+//! không khôi phục. Bản ghi pin/fingerprint cũ thiếu loại khóa/
+//! trục kết luận không migration ở domain thuần — schema draft
+//! đồng bộ khi G1 chốt lưu trữ.
 //!
 //! `VaultRestoreVerified` **không phải bằng chứng chuyển máy chính**
 //! và không tự nó cấp quyền giữ/dùng bản két đã khôi phục trên
@@ -247,7 +259,8 @@
 //! Mọi mutation mang [`VaultBackupOperationId`]; aggregate nhớ một
 //! thao tác cuối + fingerprint đóng mọi trục (loại, thiết bị/phương
 //! thức/cấu hình/ảnh chụp/sequence/bytes/format/mạng/nguyên nhân/
-//! loại dọn/loại khóa/trần format ứng dụng/tập prune, trạng thái +
+//! loại dọn/loại khóa/trần format ứng dụng/tập prune/digest
+//! manifest, trạng thái +
 //! cấu hình + sequence kế + watermark kết quả, `generation` nền/kết
 //! quả). Thử lại exact còn là thao tác cuối nhận kết cục đã ghi
 //! (`AlreadyApplied`, hoặc `NoChange` nếu lần đầu là `NoChange`),
@@ -326,7 +339,9 @@
 //! phiên chỉ-OTP không bao giờ thành máy chính/thiết bị tin cậy. Chỉ
 //! mint khẳng định sau server xác minh thật (hoàn tất ghi ciphertext
 //! xong ở đích, dọn dẹp đã xóa thật, khóa khôi phục/mật khẩu két đã
-//! thẩm định — cơ chế G2), `observed_at` là giờ server xác minh.
+//! thẩm định, hoàn tất khôi phục đã tải đủ/kiểm toàn vẹn/mở khóa
+//! trên thiết bị đích — cơ chế G2), `observed_at` là giờ server xác
+//! minh.
 //! Ghi CAS `generation` + audit + outbox hiệu ứng đúng một lần trong
 //! một giao dịch; người nhận thông báo chốt lúc sự kiện, khử trùng
 //! lặp thông báo theo (tài khoản, thao tác, loại); scheduler chỉ bắt
@@ -622,6 +637,7 @@ pub struct VaultRestorePin {
     sequence: u64,
     device_id: DeviceId,
     operation_id: VaultBackupOperationId,
+    key_kind: RestoreKeyKind,
     started_at: UnixSeconds,
 }
 
@@ -644,6 +660,13 @@ impl VaultRestorePin {
     #[must_use]
     pub const fn operation_id(&self) -> VaultBackupOperationId {
         self.operation_id
+    }
+
+    /// Loại khóa đã mở khôi phục này; hoàn tất phải trình khẳng
+    /// định kết luận cùng loại khóa.
+    #[must_use]
+    pub const fn key_kind(&self) -> RestoreKeyKind {
+        self.key_kind
     }
 
     #[must_use]
@@ -976,6 +999,151 @@ impl VerifiedRestoreKeyAssertion {
     }
 }
 
+/// Kết luận đóng của thẩm định hoàn tất khôi phục trên thiết bị
+/// đích: dữ liệu đã tải đủ, toàn vẹn và mở được bằng đúng loại khóa
+/// của pin, hay lý do phân biệt được ở mức nội bộ. `Unknown` là
+/// thẩm định không kết luận được — fail-closed như khẳng định lệch.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RestoreVerificationConclusion {
+    Verified,
+    MissingData,
+    IntegrityMismatch,
+    KeyUnavailable,
+    Unknown,
+}
+
+/// Khẳng định kết luận hoàn tất khôi phục đã được **server/thiết bị
+/// xác minh**: trên đúng thiết bị đích, bản ghim đã tải đủ và kiểm
+/// toàn vẹn/mở khóa theo `conclusion`, gắn exact tài khoản/thiết
+/// bị/ảnh chụp/sequence/loại khóa/thao tác bắt đầu/thao tác hoàn
+/// tất/`expected_generation`/bytes/format của entry `Complete` và
+/// digest manifest mờ khác 0 (domain không chọn thuật toán digest/
+/// manifest — G2) trong cửa sổ. Trường riêng tư, không
+/// `Clone`/`Copy`/`Serialize`, `Debug` đã che, tiêu hao theo giá
+/// trị kể cả khi bị từ chối. Không chứa khóa/mật khẩu/nội dung
+/// manifest nào.
+pub struct RestoreCompletionAssertion {
+    account_id: AccountId,
+    device_id: DeviceId,
+    snapshot_id: VaultSnapshotId,
+    sequence: u64,
+    key_kind: RestoreKeyKind,
+    begin_operation_id: VaultBackupOperationId,
+    operation_id: VaultBackupOperationId,
+    expected_generation: u64,
+    ciphertext_bytes: u64,
+    format_version: u32,
+    manifest_digest: [u8; 32],
+    conclusion: RestoreVerificationConclusion,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl RestoreCompletionAssertion {
+    /// Dựng khẳng định từ kết quả **đã thẩm định** hoàn tất khôi
+    /// phục trên thiết bị đích. Chỉ gọi sau kiểm tải đủ/toàn vẹn/mở
+    /// khóa thật (G2), `observed_at` là giờ server ghi nhận kết
+    /// luận, không bao giờ từ cờ máy khách/OTP/passkey. Rủi ro tồn
+    /// dư: domain không tự thẩm định được dữ liệu/khóa; tầng gọi
+    /// mint `Verified` sai là khôi phục giả — aggregate chỉ kiểm
+    /// gắn kết exact với pin/entry, cửa sổ, pha pin và kết luận.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        device_id: DeviceId,
+        snapshot_id: VaultSnapshotId,
+        sequence: u64,
+        key_kind: RestoreKeyKind,
+        begin_operation_id: VaultBackupOperationId,
+        operation_id: VaultBackupOperationId,
+        expected_generation: u64,
+        ciphertext_bytes: u64,
+        format_version: u32,
+        manifest_digest: [u8; 32],
+        conclusion: RestoreVerificationConclusion,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            device_id,
+            snapshot_id,
+            sequence,
+            key_kind,
+            begin_operation_id,
+            operation_id,
+            expected_generation,
+            ciphertext_bytes,
+            format_version,
+            manifest_digest,
+            conclusion,
+            observed_at,
+            valid_until,
+        }
+    }
+
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn device_id(&self) -> DeviceId {
+        self.device_id
+    }
+
+    #[must_use]
+    pub const fn snapshot_id(&self) -> VaultSnapshotId {
+        self.snapshot_id
+    }
+
+    #[must_use]
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    #[must_use]
+    pub const fn key_kind(&self) -> RestoreKeyKind {
+        self.key_kind
+    }
+
+    #[must_use]
+    pub const fn begin_operation_id(&self) -> VaultBackupOperationId {
+        self.begin_operation_id
+    }
+
+    #[must_use]
+    pub const fn operation_id(&self) -> VaultBackupOperationId {
+        self.operation_id
+    }
+
+    #[must_use]
+    pub const fn expected_generation(&self) -> u64 {
+        self.expected_generation
+    }
+
+    #[must_use]
+    pub const fn ciphertext_bytes(&self) -> u64 {
+        self.ciphertext_bytes
+    }
+
+    #[must_use]
+    pub const fn format_version(&self) -> u32 {
+        self.format_version
+    }
+
+    #[must_use]
+    pub const fn manifest_digest(&self) -> [u8; 32] {
+        self.manifest_digest
+    }
+
+    #[must_use]
+    pub const fn conclusion(&self) -> RestoreVerificationConclusion {
+        self.conclusion
+    }
+}
+
 /// Loại sự kiện audit của sao lưu két. Không mang token/email/tên
 /// tài khoản/đường dẫn/tên tệp.
 /// Đích tiêu thụ là sổ nhật ký bảo mật cấp tài khoản
@@ -1129,6 +1297,11 @@ pub enum VaultBackupFingerprintKind {
         device_id: DeviceId,
         snapshot_id: VaultSnapshotId,
         sequence: u64,
+        key_kind: RestoreKeyKind,
+        begin_operation_id: VaultBackupOperationId,
+        ciphertext_bytes: u64,
+        format_version: u32,
+        manifest_digest: [u8; 32],
     },
     AbortRestore {
         device_id: DeviceId,
@@ -1249,6 +1422,12 @@ pub enum VaultBackupError {
     #[error("vault backup not available")]
     RestorePinActive,
     #[error("vault backup not available")]
+    RestoreDataMissing,
+    #[error("vault backup not available")]
+    RestoreIntegrityMismatch,
+    #[error("vault backup not available")]
+    RestoreKeyUnavailable,
+    #[error("vault backup not available")]
     Overflow,
     #[error("vault backup not available")]
     InvalidRecord,
@@ -1283,6 +1462,8 @@ redacted_debug!(
     BackupCleanupAssertion,
     RestoreKeyKind,
     VerifiedRestoreKeyAssertion,
+    RestoreVerificationConclusion,
+    RestoreCompletionAssertion,
     VaultBackupAuditKind,
     VaultBackupNotificationKind,
     VaultBackupEffect,
@@ -2618,6 +2799,7 @@ impl AccountVaultBackup {
             sequence,
             device_id,
             operation_id,
+            key_kind: assertion.key_kind,
             started_at: now,
         });
         self.commit(
@@ -2640,13 +2822,19 @@ impl AccountVaultBackup {
         })
     }
 
-    /// Hoàn tất khôi phục đang ghim trên đúng thiết bị đích: gỡ pin,
-    /// phát `VaultRestoreVerified` — không phải bằng chứng chuyển
-    /// máy chính, không dời con trỏ/thu hồi máy cũ/cấp khóa két;
-    /// thiết bị phụ không promote riêng qua
-    /// [`crate::device_registry`] thì tầng gọi xóa bản khôi phục
-    /// thử, chống hai két (doc module). Pin đã quá TTL bị từ chối
-    /// fail-closed (gỡ qua `observe_time` trước).
+    /// Hoàn tất khôi phục đang ghim trên đúng thiết bị đích qua
+    /// khẳng định kết luận đã thẩm định: chỉ kết luận `Verified`
+    /// gắn exact pin/entry (loại khóa, thao tác bắt đầu, bytes/
+    /// format, digest manifest khác 0) mới gỡ pin và phát
+    /// `VaultRestoreVerified` — không phải bằng chứng chuyển máy
+    /// chính, không dời con trỏ/thu hồi máy cũ/cấp khóa két; thiết
+    /// bị phụ không promote riêng qua [`crate::device_registry`]
+    /// thì tầng gọi xóa bản khôi phục thử, chống hai két (doc
+    /// module). Kết luận thiếu dữ liệu/lệch toàn vẹn/thiếu khóa bị
+    /// từ chối phân biệt nội bộ, pin giữ nguyên để thử lại cùng
+    /// pin; `Unknown` fail-closed như khẳng định lệch. Pin đã quá
+    /// TTL bị từ chối fail-closed (gỡ qua `observe_time` trước).
+    /// Khẳng định tiêu hao theo giá trị kể cả khi bị từ chối.
     ///
     /// # Errors
     ///
@@ -2656,11 +2844,140 @@ impl AccountVaultBackup {
         &mut self,
         operation_id: VaultBackupOperationId,
         snapshot: &VaultBackupSnapshot,
-        snapshot_id: VaultSnapshotId,
+        assertion: RestoreCompletionAssertion,
         policy: VaultBackupPolicy,
         now: UnixSeconds,
     ) -> Result<VaultBackupOutcome, VaultBackupError> {
-        self.finish_restore(operation_id, snapshot, snapshot_id, policy, now, true)
+        self.check_preamble(snapshot, policy, now)?;
+        Self::check_authority(
+            snapshot,
+            AuthorityPath::RestoreDevice {
+                block_pending: false,
+            },
+        )?;
+        let device_id = snapshot.device_id.expect("restore device checked");
+        let is_retry = self.check_retry(operation_id, |kind| match kind {
+            VaultBackupFingerprintKind::CompleteRestore {
+                device_id: recorded_device,
+                snapshot_id,
+                sequence,
+                key_kind,
+                begin_operation_id,
+                ciphertext_bytes,
+                format_version,
+                manifest_digest,
+            } => {
+                assertion.operation_id == operation_id
+                    && assertion.account_id == self.account_id
+                    && assertion.device_id == *recorded_device
+                    && *recorded_device == device_id
+                    && assertion.snapshot_id == *snapshot_id
+                    && assertion.sequence == *sequence
+                    && assertion.key_kind == *key_kind
+                    && assertion.begin_operation_id == *begin_operation_id
+                    && assertion.ciphertext_bytes == *ciphertext_bytes
+                    && assertion.format_version == *format_version
+                    && assertion.manifest_digest == *manifest_digest
+                    && assertion.conclusion == RestoreVerificationConclusion::Verified
+            }
+            _ => false,
+        })?;
+        if assertion.operation_id != operation_id
+            || assertion.account_id != self.account_id
+            || assertion.device_id != device_id
+            || assertion.manifest_digest == [0; 32]
+        {
+            return Err(VaultBackupError::AssertionMismatch);
+        }
+        if assertion.expected_generation != self.generation {
+            return Err(VaultBackupError::SnapshotMismatch);
+        }
+        if !is_retry && let Some(pin) = &self.restore_pin {
+            let entry_matches = self.entry(assertion.snapshot_id).is_some_and(|entry| {
+                matches!(
+                    entry.state,
+                    VaultSnapshotState::Complete {
+                        ciphertext_bytes,
+                        format_version,
+                        ..
+                    } if ciphertext_bytes == assertion.ciphertext_bytes
+                        && format_version == assertion.format_version
+                )
+            });
+            if assertion.snapshot_id != pin.snapshot_id
+                || assertion.sequence != pin.sequence
+                || assertion.device_id != pin.device_id
+                || assertion.key_kind != pin.key_kind
+                || assertion.begin_operation_id != pin.operation_id
+                || !entry_matches
+            {
+                return Err(VaultBackupError::AssertionMismatch);
+            }
+        }
+        check_window(
+            assertion.observed_at,
+            assertion.valid_until,
+            policy.max_assertion_window_seconds,
+            now,
+            Some(self.last_event_at),
+            VaultBackupError::AssertionWindowTooLong,
+            VaultBackupError::AssertionOutsideValidityWindow,
+        )?;
+        if is_retry {
+            return self.retry_outcome();
+        }
+        let pin = self
+            .restore_pin
+            .as_ref()
+            .ok_or(VaultBackupError::InvalidPhase)?;
+        if pin_expired(pin.started_at, now, policy.restore_pin_ttl_seconds) {
+            return Err(VaultBackupError::InvalidPhase);
+        }
+        match assertion.conclusion {
+            RestoreVerificationConclusion::Verified => {}
+            RestoreVerificationConclusion::MissingData => {
+                return Err(VaultBackupError::RestoreDataMissing);
+            }
+            RestoreVerificationConclusion::IntegrityMismatch => {
+                return Err(VaultBackupError::RestoreIntegrityMismatch);
+            }
+            RestoreVerificationConclusion::KeyUnavailable => {
+                return Err(VaultBackupError::RestoreKeyUnavailable);
+            }
+            RestoreVerificationConclusion::Unknown => {
+                return Err(VaultBackupError::AssertionMismatch);
+            }
+        }
+        let sequence = pin.sequence;
+        let snapshot_id = pin.snapshot_id;
+        let generation = self.next_generation()?;
+        self.restore_pin = None;
+        self.commit(
+            operation_id,
+            VaultBackupFingerprintKind::CompleteRestore {
+                device_id,
+                snapshot_id,
+                sequence,
+                key_kind: assertion.key_kind,
+                begin_operation_id: assertion.begin_operation_id,
+                ciphertext_bytes: assertion.ciphertext_bytes,
+                format_version: assertion.format_version,
+                manifest_digest: assertion.manifest_digest,
+            },
+            VaultBackupRecordedOutcome::Applied,
+            generation,
+            now,
+        );
+        Ok(VaultBackupOutcome::Applied {
+            effects: vec![
+                VaultBackupEffect::Audit(VaultBackupAuditKind::RestoreCompleted),
+                VaultBackupEffect::VaultRestoreVerified {
+                    snapshot_id,
+                    sequence,
+                    device_id,
+                },
+            ],
+        })
     }
 
     /// Hủy khôi phục đang ghim trên đúng thiết bị đích: gỡ pin,
@@ -2678,18 +2995,6 @@ impl AccountVaultBackup {
         policy: VaultBackupPolicy,
         now: UnixSeconds,
     ) -> Result<VaultBackupOutcome, VaultBackupError> {
-        self.finish_restore(operation_id, snapshot, snapshot_id, policy, now, false)
-    }
-
-    fn finish_restore(
-        &mut self,
-        operation_id: VaultBackupOperationId,
-        snapshot: &VaultBackupSnapshot,
-        snapshot_id: VaultSnapshotId,
-        policy: VaultBackupPolicy,
-        now: UnixSeconds,
-        completed: bool,
-    ) -> Result<VaultBackupOutcome, VaultBackupError> {
         self.check_preamble(snapshot, policy, now)?;
         Self::check_authority(
             snapshot,
@@ -2699,16 +3004,11 @@ impl AccountVaultBackup {
         )?;
         let device_id = snapshot.device_id.expect("restore device checked");
         let is_retry = self.check_retry(operation_id, |kind| match kind {
-            VaultBackupFingerprintKind::CompleteRestore {
-                device_id: recorded_device,
-                snapshot_id: recorded_snapshot,
-                ..
-            } if completed => *recorded_device == device_id && *recorded_snapshot == snapshot_id,
             VaultBackupFingerprintKind::AbortRestore {
                 device_id: recorded_device,
                 snapshot_id: recorded_snapshot,
                 ..
-            } if !completed => *recorded_device == device_id && *recorded_snapshot == snapshot_id,
+            } => *recorded_device == device_id && *recorded_snapshot == snapshot_id,
             _ => false,
         })?;
         if is_retry {
@@ -2727,42 +3027,22 @@ impl AccountVaultBackup {
         let sequence = pin.sequence;
         let generation = self.next_generation()?;
         self.restore_pin = None;
-        let (kind, effects) = if completed {
-            (
-                VaultBackupFingerprintKind::CompleteRestore {
-                    device_id,
-                    snapshot_id,
-                    sequence,
-                },
-                vec![
-                    VaultBackupEffect::Audit(VaultBackupAuditKind::RestoreCompleted),
-                    VaultBackupEffect::VaultRestoreVerified {
-                        snapshot_id,
-                        sequence,
-                        device_id,
-                    },
-                ],
-            )
-        } else {
-            (
-                VaultBackupFingerprintKind::AbortRestore {
-                    device_id,
-                    snapshot_id,
-                    sequence,
-                },
-                vec![VaultBackupEffect::Audit(
-                    VaultBackupAuditKind::RestoreAborted,
-                )],
-            )
-        };
         self.commit(
             operation_id,
-            kind,
+            VaultBackupFingerprintKind::AbortRestore {
+                device_id,
+                snapshot_id,
+                sequence,
+            },
             VaultBackupRecordedOutcome::Applied,
             generation,
             now,
         );
-        Ok(VaultBackupOutcome::Applied { effects })
+        Ok(VaultBackupOutcome::Applied {
+            effects: vec![VaultBackupEffect::Audit(
+                VaultBackupAuditKind::RestoreAborted,
+            )],
+        })
     }
 
     /// Quan sát thời gian (đường hệ thống nội bộ): chỉ gỡ pin khôi
@@ -2904,6 +3184,7 @@ pub struct VaultRestorePinRecord {
     pub sequence: u64,
     pub device_id: DeviceId,
     pub operation_id: VaultBackupOperationId,
+    pub key_kind: RestoreKeyKind,
     pub started_at: UnixSeconds,
 }
 
@@ -3102,10 +3383,20 @@ fn copy_fingerprint_kind(kind: &VaultBackupFingerprintKind) -> VaultBackupFinger
             device_id,
             snapshot_id,
             sequence,
+            key_kind,
+            begin_operation_id,
+            ciphertext_bytes,
+            format_version,
+            manifest_digest,
         } => VaultBackupFingerprintKind::CompleteRestore {
             device_id: *device_id,
             snapshot_id: *snapshot_id,
             sequence: *sequence,
+            key_kind: *key_kind,
+            begin_operation_id: *begin_operation_id,
+            ciphertext_bytes: *ciphertext_bytes,
+            format_version: *format_version,
+            manifest_digest: *manifest_digest,
         },
         VaultBackupFingerprintKind::AbortRestore {
             device_id,
@@ -3218,6 +3509,7 @@ impl AccountVaultBackup {
                 sequence: pin.sequence,
                 device_id: pin.device_id,
                 operation_id: pin.operation_id,
+                key_kind: pin.key_kind,
                 started_at: pin.started_at,
             }),
             created_at: self.created_at,
@@ -3482,6 +3774,7 @@ impl AccountVaultBackup {
                     sequence: pin.sequence,
                     device_id: pin.device_id,
                     operation_id: pin.operation_id,
+                    key_kind: pin.key_kind,
                     started_at: pin.started_at,
                 })
             }
@@ -3808,8 +4101,8 @@ fn recorded_floor(
             device_id,
             snapshot_id,
             sequence,
+            key_kind,
             app_max_format_version,
-            ..
         } => {
             let pin = restore_pin?;
             let entry = complete_entry(*snapshot_id, *sequence)?;
@@ -3819,6 +4112,7 @@ fn recorded_floor(
                 || pin.sequence != *sequence
                 || pin.device_id != *device_id
                 || pin.operation_id != last.id
+                || pin.key_kind != *key_kind
                 || pin.started_at != recorded_at
                 || *app_max_format_version == 0
                 || entry
@@ -3831,9 +4125,33 @@ fn recorded_floor(
         Kind::CompleteRestore {
             snapshot_id,
             sequence,
+            begin_operation_id,
+            ciphertext_bytes,
+            format_version,
+            manifest_digest,
             ..
+        } => {
+            let entry = complete_entry(*snapshot_id, *sequence)?;
+            let entry_matches = matches!(
+                entry.state,
+                VaultSnapshotState::Complete {
+                    ciphertext_bytes: bytes,
+                    format_version: format,
+                    ..
+                } if bytes == *ciphertext_bytes && format == *format_version
+            );
+            if last.outcome != Recorded::Applied
+                || matches!(state, VaultBackupState::NotConfigured)
+                || restore_pin.is_some()
+                || !entry_matches
+                || *manifest_digest == [0; 32]
+                || *begin_operation_id == last.id
+            {
+                return None;
+            }
+            finish_restore_snapshot = Some(*snapshot_id);
         }
-        | Kind::AbortRestore {
+        Kind::AbortRestore {
             snapshot_id,
             sequence,
             ..
@@ -4320,6 +4638,89 @@ mod tests {
             backup.generation(),
             at(now),
             at(now + 100),
+        )
+    }
+
+    /// Khẳng định kết luận hoàn tất suy từ pin/entry hiện tại (hoặc
+    /// fingerprint CompleteRestore cuối khi thử lại sau khi pin đã
+    /// gỡ), kết luận/digest cho trước; cửa sổ [now, now+100).
+    fn restore_completion_with(
+        backup: &AccountVaultBackup,
+        operation: VaultBackupOperationId,
+        device: DeviceId,
+        snapshot_id: VaultSnapshotId,
+        now: i64,
+        conclusion: RestoreVerificationConclusion,
+        manifest_digest: [u8; 32],
+    ) -> RestoreCompletionAssertion {
+        let (sequence, key_kind, begin_operation_id, ciphertext_bytes, format_version) =
+            if let Some(pin) = backup.restore_pin() {
+                let (bytes, format) = match backup.entry(snapshot_id).map(|entry| entry.state) {
+                    Some(VaultSnapshotState::Complete {
+                        ciphertext_bytes,
+                        format_version,
+                        ..
+                    }) => (ciphertext_bytes, format_version),
+                    _ => (4096, 1),
+                };
+                (
+                    pin.sequence(),
+                    pin.key_kind(),
+                    pin.operation_id(),
+                    bytes,
+                    format,
+                )
+            } else if let VaultBackupFingerprintKind::CompleteRestore {
+                sequence,
+                key_kind,
+                begin_operation_id,
+                ciphertext_bytes,
+                format_version,
+                ..
+            } = backup.last_operation.fingerprint.kind
+            {
+                (
+                    sequence,
+                    key_kind,
+                    begin_operation_id,
+                    ciphertext_bytes,
+                    format_version,
+                )
+            } else {
+                (1, RestoreKeyKind::VaultPassword, op(999), 4096, 1)
+            };
+        RestoreCompletionAssertion::from_server_verification(
+            account(),
+            device,
+            snapshot_id,
+            sequence,
+            key_kind,
+            begin_operation_id,
+            operation,
+            backup.generation(),
+            ciphertext_bytes,
+            format_version,
+            manifest_digest,
+            conclusion,
+            at(now),
+            at(now.saturating_add(100)),
+        )
+    }
+    fn restore_completion(
+        backup: &AccountVaultBackup,
+        operation: VaultBackupOperationId,
+        device: DeviceId,
+        snapshot_id: VaultSnapshotId,
+        now: i64,
+    ) -> RestoreCompletionAssertion {
+        restore_completion_with(
+            backup,
+            operation,
+            device,
+            snapshot_id,
+            now,
+            RestoreVerificationConclusion::Verified,
+            [7; 32],
         )
     }
     fn effects_of(outcome: VaultBackupOutcome) -> Vec<VaultBackupEffect> {
@@ -5619,7 +6020,13 @@ mod tests {
         // Gỡ pin rồi hoàn tất bản 4: bản 1 (cũ nhất chưa đánh dấu)
         // bị prune.
         backup
-            .complete_restore(op(30), &secondary_snapshot(), snap(1), policy(), at(1090))
+            .complete_restore(
+                op(30),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(30), secondary(), snap(1), 1090),
+                policy(),
+                at(1090),
+            )
             .unwrap();
         let outcome = complete_one(&mut backup, 32, 4, 1100, 1);
         assert!(
@@ -5846,11 +6253,23 @@ mod tests {
             );
             // Hoàn tất sai thiết bị bị từ chối; đúng thiết bị gỡ pin.
             assert_eq!(
-                backup.complete_restore(op(22), &primary_snapshot(), snap(1), policy(), at(1060)),
-                Err(VaultBackupError::InvalidPhase)
+                backup.complete_restore(
+                    op(22),
+                    &primary_snapshot(),
+                    restore_completion(&backup, op(22), primary(), snap(1), 1060),
+                    policy(),
+                    at(1060)
+                ),
+                Err(VaultBackupError::AssertionMismatch)
             );
             let outcome = backup
-                .complete_restore(op(22), &secondary_snapshot(), snap(1), policy(), at(1060))
+                .complete_restore(
+                    op(22),
+                    &secondary_snapshot(),
+                    restore_completion(&backup, op(22), secondary(), snap(1), 1060),
+                    policy(),
+                    at(1060),
+                )
                 .unwrap();
             assert_eq!(
                 effects_of(outcome),
@@ -6149,7 +6568,13 @@ mod tests {
         );
         // Hoàn tất sau TTL bị từ chối fail-closed.
         assert_eq!(
-            backup.complete_restore(op(22), &primary_snapshot(), snap(1), policy(), at(1140)),
+            backup.complete_restore(
+                op(22),
+                &primary_snapshot(),
+                restore_completion(&backup, op(22), primary(), snap(1), 1140),
+                policy(),
+                at(1140)
+            ),
             Err(VaultBackupError::InvalidPhase)
         );
         // Đúng mốc hết hạn: trình lại đúng UUID quan sát NoChange
@@ -6348,7 +6773,13 @@ mod tests {
             VaultBackupOutcome::AlreadyApplied
         );
         assert_eq!(
-            backup.complete_restore(op(21), &primary_snapshot(), snap(1), policy(), at(1070)),
+            backup.complete_restore(
+                op(21),
+                &primary_snapshot(),
+                restore_completion(&backup, op(21), primary(), snap(1), 1070),
+                policy(),
+                at(1070)
+            ),
             Err(VaultBackupError::OperationConflict)
         );
         // fail + confirm retry/conflict.
@@ -6482,6 +6913,9 @@ mod tests {
             VaultBackupError::DestinationImmutable,
             VaultBackupError::InvalidPhase,
             VaultBackupError::RestorePinActive,
+            VaultBackupError::RestoreDataMissing,
+            VaultBackupError::RestoreIntegrityMismatch,
+            VaultBackupError::RestoreKeyUnavailable,
             VaultBackupError::Overflow,
             VaultBackupError::InvalidRecord,
         ] {
@@ -6889,7 +7323,13 @@ mod tests {
         // prune-confirm, watermark tiến qua tiền tố 1..=2 đã trống.
         let mut backup = pin_skip_pending();
         backup
-            .complete_restore(op(30), &secondary_snapshot(), snap(1), policy(), at(1090))
+            .complete_restore(
+                op(30),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(30), secondary(), snap(1), 1090),
+                policy(),
+                at(1090),
+            )
             .unwrap();
         rehydrate_ok(&backup, policy());
         let assertion = cleanup_assertion(
@@ -7266,7 +7706,13 @@ mod tests {
         let watermark = backup.pruned_through_sequence();
         let generation = backup.generation();
         let outcome = backup
-            .complete_restore(op(21), &secondary_snapshot(), snap(1), policy(), at(1060))
+            .complete_restore(
+                op(21),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(21), secondary(), snap(1), 1060),
+                policy(),
+                at(1060),
+            )
             .unwrap();
         assert_eq!(
             effects_of(outcome),
@@ -7331,6 +7777,11 @@ mod tests {
                 device_id: primary(),
                 snapshot_id: snap(2),
                 sequence: 2,
+                key_kind: RestoreKeyKind::VaultPassword,
+                begin_operation_id: op(97),
+                ciphertext_bytes: 4096,
+                format_version: 1,
+                manifest_digest: [7; 32],
             };
             last.fingerprint.resulting_next_sequence = 3;
         }
@@ -7349,6 +7800,11 @@ mod tests {
                 device_id: primary(),
                 snapshot_id: snap(2),
                 sequence: 2,
+                key_kind: RestoreKeyKind::VaultPassword,
+                begin_operation_id: op(97),
+                ciphertext_bytes: 4096,
+                format_version: 1,
+                manifest_digest: [7; 32],
             };
             last.fingerprint.base_generation = 9;
             last.fingerprint.resulting_generation = 10;
@@ -7432,6 +7888,11 @@ mod tests {
                 device_id: primary(),
                 snapshot_id: snap(99),
                 sequence: 99,
+                key_kind: RestoreKeyKind::VaultPassword,
+                begin_operation_id: op(97),
+                ciphertext_bytes: 4096,
+                format_version: 1,
+                manifest_digest: [7; 32],
             },
             VaultBackupFingerprintKind::AbortRestore {
                 device_id: primary(),
@@ -7607,7 +8068,19 @@ mod tests {
                         secondary_snapshot()
                     };
                     backup
-                        .complete_restore(op(operation), &snapshot, pin_snapshot, policy, at(now))
+                        .complete_restore(
+                            op(operation),
+                            &snapshot,
+                            restore_completion(
+                                &backup,
+                                op(operation),
+                                pin_device,
+                                pin_snapshot,
+                                now,
+                            ),
+                            policy,
+                            at(now),
+                        )
                         .unwrap();
                 } else {
                     let snapshot = if pin_device == primary() {
@@ -8432,7 +8905,7 @@ mod tests {
                 .complete_restore(
                     op(40),
                     &secondary_snapshot(),
-                    snap(pinned_raw),
+                    restore_completion(&backup, op(40), secondary(), snap(pinned_raw), 1160),
                     lowered,
                     at(1160),
                 )
@@ -8809,7 +9282,19 @@ mod tests {
                 };
                 if choice == 0 {
                     backup
-                        .complete_restore(op(operation), &snapshot, pin_snapshot, lowered, at(now))
+                        .complete_restore(
+                            op(operation),
+                            &snapshot,
+                            restore_completion(
+                                &backup,
+                                op(operation),
+                                pin_device,
+                                pin_snapshot,
+                                now,
+                            ),
+                            lowered,
+                            at(now),
+                        )
                         .unwrap();
                 } else {
                     backup
@@ -9734,11 +10219,23 @@ mod tests {
             Err(VaultBackupError::OperationConflict)
         );
         assert_eq!(
-            backup.complete_restore(op(41), &primary_snapshot(), snap(3), policy(), at(1120)),
-            Err(VaultBackupError::InvalidPhase)
+            backup.complete_restore(
+                op(41),
+                &primary_snapshot(),
+                restore_completion(&backup, op(41), primary(), snap(3), 1120),
+                policy(),
+                at(1120)
+            ),
+            Err(VaultBackupError::AssertionMismatch)
         );
         backup
-            .complete_restore(op(41), &secondary_snapshot(), snap(3), policy(), at(1120))
+            .complete_restore(
+                op(41),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(41), secondary(), snap(3), 1120),
+                policy(),
+                at(1120),
+            )
             .unwrap();
         // Replay khẳng định khóa sau khi pin đã gỡ + generation tiến.
         let replay = VerifiedRestoreKeyAssertion::from_server_verification(
@@ -9862,7 +10359,13 @@ mod tests {
             .unwrap();
         assert_eq!(backup.pruned_through_sequence(), 1);
         backup
-            .complete_restore(op(41), &secondary_snapshot(), snap(2), policy(), at(1160))
+            .complete_restore(
+                op(41),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(41), secondary(), snap(2), 1160),
+                policy(),
+                at(1160),
+            )
             .unwrap();
         // Gỡ ghim xong bản 6 mới prune được bản 2; confirm tiến
         // watermark qua tiền tố trống 2..=4, dừng ở bản 5 còn giữ.
@@ -10029,6 +10532,7 @@ mod tests {
             sequence: 1,
             device_id: primary(),
             operation_id: op(99),
+            key_kind: RestoreKeyKind::VaultPassword,
             started_at: at(1080),
         });
         let binding = expected_of(&record);
@@ -10285,8 +10789,14 @@ mod tests {
         // Máy chính không kết thúc/hủy pin của thiết bị phụ và không
         // ghim bản thứ hai trong lúc pin còn giữ.
         assert_eq!(
-            backup.complete_restore(op(21), &primary_snapshot(), snap(1), policy(), at(1070)),
-            Err(VaultBackupError::InvalidPhase)
+            backup.complete_restore(
+                op(21),
+                &primary_snapshot(),
+                restore_completion(&backup, op(21), primary(), snap(1), 1070),
+                policy(),
+                at(1070)
+            ),
+            Err(VaultBackupError::AssertionMismatch)
         );
         assert_eq!(
             backup.abort_restore(op(21), &primary_snapshot(), snap(1), policy(), at(1070)),
@@ -10345,7 +10855,13 @@ mod tests {
             Err(VaultBackupError::RestorePinActive)
         );
         assert_eq!(
-            backup.complete_restore(op(24), &secondary_snapshot(), snap(1), policy(), at(1160)),
+            backup.complete_restore(
+                op(24),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(24), secondary(), snap(1), 1160),
+                policy(),
+                at(1160)
+            ),
             Err(VaultBackupError::InvalidPhase)
         );
         assert!(matches!(
@@ -10634,6 +11150,9 @@ mod tests {
             VaultBackupError::FormatDowngrade,
             VaultBackupError::FormatUnsupported,
             VaultBackupError::RestorePinActive,
+            VaultBackupError::RestoreDataMissing,
+            VaultBackupError::RestoreIntegrityMismatch,
+            VaultBackupError::RestoreKeyUnavailable,
             VaultBackupError::Overflow,
             VaultBackupError::InvalidRecord,
         ] {
@@ -10937,7 +11456,13 @@ mod tests {
         cleanup_all_prune_pending(&mut backup, 34, 1220, lowered);
         assert_eq!(backup.snapshots().len(), 2);
         backup
-            .complete_restore(op(36), &secondary_snapshot(), snap(1), lowered, at(1250))
+            .complete_restore(
+                op(36),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(36), secondary(), snap(1), 1250),
+                lowered,
+                at(1250),
+            )
             .unwrap();
         assert!(backup.restore_pin().is_none());
         rehydrate_ok(&backup, lowered);
@@ -11310,7 +11835,13 @@ mod tests {
                 at(1010),
             ),
             backup.abort(op(13), &primary_snapshot(), snap(1), policy(), at(1010)),
-            backup.complete_restore(op(14), &primary_snapshot(), snap(1), policy(), at(1010)),
+            backup.complete_restore(
+                op(14),
+                &primary_snapshot(),
+                restore_completion(&backup, op(14), primary(), snap(1), 1010),
+                policy(),
+                at(1010),
+            ),
             backup.abort_restore(op(15), &primary_snapshot(), snap(1), policy(), at(1010)),
         ] {
             assert_eq!(result, Err(VaultBackupError::InvalidPhase));
@@ -11421,7 +11952,13 @@ mod tests {
             Err(VaultBackupError::RestorePinActive)
         );
         backup
-            .complete_restore(op(34), &secondary_snapshot(), snap(1), policy(), at(1070))
+            .complete_restore(
+                op(34),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(34), secondary(), snap(1), 1070),
+                policy(),
+                at(1070),
+            )
             .unwrap();
         // Re-configure cùng settings từ Disabled là Applied (since mới),
         // không phải NoChange; từ Enabled giống hệt mới là NoChange có ghi.
@@ -11579,7 +12116,13 @@ mod tests {
             )
             .unwrap();
         backup
-            .complete_restore(op(6), &secondary_snapshot(), snap(1), policy(), at(2000))
+            .complete_restore(
+                op(6),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(6), secondary(), snap(1), 2000),
+                policy(),
+                at(2000),
+            )
             .unwrap();
         qa_rehydrate_at(&backup, policy(), 2000);
         // Cửa sổ khẳng định: observed == floor, độ dài == trần, now ==
@@ -11690,7 +12233,13 @@ mod tests {
         );
         assert_eq!(qa_tuple(&backup), before);
         backup
-            .complete_restore(op(22), &primary_snapshot(), snap(1), policy(), at(1139))
+            .complete_restore(
+                op(22),
+                &primary_snapshot(),
+                restore_completion(&backup, op(22), primary(), snap(1), 1139),
+                policy(),
+                at(1139),
+            )
             .unwrap();
         let assertion = restore_assertion(
             &backup,
@@ -11712,7 +12261,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            backup.complete_restore(op(24), &primary_snapshot(), snap(1), policy(), at(1240)),
+            backup.complete_restore(
+                op(24),
+                &primary_snapshot(),
+                restore_completion(&backup, op(24), primary(), snap(1), 1240),
+                policy(),
+                at(1240)
+            ),
             Err(VaultBackupError::InvalidPhase)
         );
         assert_eq!(
@@ -11769,7 +12324,13 @@ mod tests {
             Err(VaultBackupError::ClockRollback)
         );
         assert_eq!(
-            backup.complete_restore(op(20), &primary_snapshot(), snap(1), policy(), at(last - 1)),
+            backup.complete_restore(
+                op(20),
+                &primary_snapshot(),
+                restore_completion(&backup, op(20), primary(), snap(1), last - 1),
+                policy(),
+                at(last - 1)
+            ),
             Err(VaultBackupError::ClockRollback)
         );
         backup
@@ -11857,7 +12418,7 @@ mod tests {
             .complete_restore(
                 op(7),
                 &secondary_snapshot(),
-                snap(1),
+                restore_completion(&backup, op(7), secondary(), snap(1), i64::MAX - 10),
                 policy(),
                 at(i64::MAX - 10),
             )
@@ -11989,11 +12550,18 @@ mod tests {
                     finished.complete_restore(
                         op(6),
                         &primary_snapshot(),
-                        snap(1),
+                        restore_completion(&finished, op(6), primary(), snap(1), now),
                         case_policy,
                         at(now)
                     ),
-                    Err(VaultBackupError::InvalidPhase),
+                    // Tại now=i64::MAX không cửa sổ khẳng định nào
+                    // chứa now (valid_until > now bất khả thi) nên
+                    // cửa sổ chặn trước pha pin hết hạn.
+                    Err(if now == i64::MAX {
+                        VaultBackupError::AssertionOutsideValidityWindow
+                    } else {
+                        VaultBackupError::InvalidPhase
+                    }),
                     "pin={pin_start} ttl={ttl} now={now}"
                 );
                 assert_eq!(
@@ -12054,8 +12622,35 @@ mod tests {
                     Ok(VaultBackupOutcome::NoChange)
                 );
                 assert_eq!(qa_tuple(&observed), before);
+                if now == i64::MAX {
+                    // Không cửa sổ khẳng định chứa i64::MAX: hoàn
+                    // tất bị chặn ở cửa sổ, hủy (không khẳng định)
+                    // vẫn gỡ pin chưa hết TTL cùng mốc.
+                    assert_eq!(
+                        finished.complete_restore(
+                            op(6),
+                            &primary_snapshot(),
+                            restore_completion(&finished, op(6), primary(), snap(1), now),
+                            case_policy,
+                            at(now)
+                        ),
+                        Err(VaultBackupError::AssertionOutsideValidityWindow)
+                    );
+                    assert_eq!(qa_tuple(&finished), before);
+                    finished
+                        .abort_restore(op(6), &primary_snapshot(), snap(1), case_policy, at(now))
+                        .unwrap();
+                    assert!(finished.restore_pin().is_none());
+                    continue;
+                }
                 let outcome = finished
-                    .complete_restore(op(6), &primary_snapshot(), snap(1), case_policy, at(now))
+                    .complete_restore(
+                        op(6),
+                        &primary_snapshot(),
+                        restore_completion(&finished, op(6), primary(), snap(1), now),
+                        case_policy,
+                        at(now),
+                    )
                     .unwrap();
                 assert!(matches!(outcome, VaultBackupOutcome::Applied { .. }));
                 assert!(finished.restore_pin().is_none());
@@ -12064,7 +12659,7 @@ mod tests {
                     finished.complete_restore(
                         op(6),
                         &primary_snapshot(),
-                        snap(1),
+                        restore_completion(&finished, op(6), primary(), snap(1), now),
                         case_policy,
                         at(now)
                     ),
@@ -12136,7 +12731,13 @@ mod tests {
         assert_eq!(backup.last_operation().id, op(20));
         assert!(backup.restore_pin().is_some());
         assert_eq!(
-            backup.complete_restore(op(22), &primary_snapshot(), snap(1), policy(), at(50)),
+            backup.complete_restore(
+                op(22),
+                &primary_snapshot(),
+                restore_completion(&backup, op(22), primary(), snap(1), 50),
+                policy(),
+                at(50)
+            ),
             Err(VaultBackupError::InvalidPhase)
         );
         assert_eq!(
@@ -12586,12 +13187,24 @@ mod tests {
         // complete_restore: sai thiết bị -> đúng thiết bị, cùng UUID.
         let before = qa_tuple(&backup);
         assert_eq!(
-            backup.complete_restore(op(14), &primary_snapshot(), snap(1), policy(), at(1050)),
-            Err(VaultBackupError::InvalidPhase)
+            backup.complete_restore(
+                op(14),
+                &primary_snapshot(),
+                restore_completion(&backup, op(14), primary(), snap(1), 1050),
+                policy(),
+                at(1050)
+            ),
+            Err(VaultBackupError::AssertionMismatch)
         );
         assert_eq!(qa_tuple(&backup), before);
         backup
-            .complete_restore(op(14), &secondary_snapshot(), snap(1), policy(), at(1050))
+            .complete_restore(
+                op(14),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(14), secondary(), snap(1), 1050),
+                policy(),
+                at(1050),
+            )
             .unwrap();
         // fail: nguyên nhân Unknown/CancelledByDisable/AbortedByOwner
         // qua đường hệ thống đều chặn; nguyên nhân đóng đúng cùng UUID.
@@ -13602,7 +14215,7 @@ mod tests {
                     DeviceTrustState::TrustedSecondary,
                     AccountRestriction::None
                 ),
-                snap(1),
+                restore_completion(&backup, op(21), secondary(), snap(1), 1070),
                 policy(),
                 at(1070)
             ),
@@ -13617,19 +14230,31 @@ mod tests {
                     DeviceTrustState::TrustedSecondary,
                     AccountRestriction::Unknown
                 ),
-                snap(1),
+                restore_completion(&backup, op(21), secondary(), snap(1), 1070),
                 policy(),
                 at(1070)
             ),
             Err(VaultBackupError::RestrictionUnknown)
         );
         assert_eq!(
-            backup.complete_restore(op(21), &primary_snapshot(), snap(1), policy(), at(1070)),
-            Err(VaultBackupError::InvalidPhase)
+            backup.complete_restore(
+                op(21),
+                &primary_snapshot(),
+                restore_completion(&backup, op(21), primary(), snap(1), 1070),
+                policy(),
+                at(1070)
+            ),
+            Err(VaultBackupError::AssertionMismatch)
         );
         assert_eq!(
-            backup.complete_restore(op(21), &secondary_snapshot(), snap(2), policy(), at(1070)),
-            Err(VaultBackupError::InvalidPhase)
+            backup.complete_restore(
+                op(21),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(21), secondary(), snap(2), 1070),
+                policy(),
+                at(1070)
+            ),
+            Err(VaultBackupError::AssertionMismatch)
         );
         backup
             .complete_restore(
@@ -13640,7 +14265,7 @@ mod tests {
                     DeviceTrustState::TrustedSecondary,
                     AccountRestriction::PendingEmailChangeWithoutOldEmail,
                 ),
-                snap(1),
+                restore_completion(&backup, op(21), secondary(), snap(1), 1070),
                 policy(),
                 at(1070),
             )
@@ -14175,7 +14800,13 @@ mod tests {
         assert_eq!(
             effects_of(
                 backup
-                    .complete_restore(op(11), &secondary_snapshot(), snap(1), policy(), at(1100))
+                    .complete_restore(
+                        op(11),
+                        &secondary_snapshot(),
+                        restore_completion(&backup, op(11), secondary(), snap(1), 1100),
+                        policy(),
+                        at(1100)
+                    )
                     .unwrap()
             ),
             vec![
@@ -14911,7 +15542,13 @@ mod tests {
             .unwrap();
         backup = swap(&backup);
         backup
-            .complete_restore(op(32), &secondary_snapshot(), snap(3), policy(), at(1120))
+            .complete_restore(
+                op(32),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(32), secondary(), snap(3), 1120),
+                policy(),
+                at(1120),
+            )
             .unwrap();
         backup = swap(&backup);
         let cleaned = cleanup_all_prune_pending(&mut backup, 33, 1130, policy());
@@ -15245,6 +15882,11 @@ mod tests {
                 device_id: primary(),
                 snapshot_id: snap(3),
                 sequence: 3,
+                key_kind: RestoreKeyKind::RecoveryKey,
+                begin_operation_id: op(20),
+                ciphertext_bytes: 4096,
+                format_version: 1,
+                manifest_digest: [7; 32],
             },
         ] {
             let mut record = rich.to_record();
@@ -15257,6 +15899,494 @@ mod tests {
                 Err(VaultBackupError::InvalidRecord)
             );
         }
+    }
+
+    fn pinned_backup(key_kind: RestoreKeyKind) -> AccountVaultBackup {
+        let mut backup = enabled();
+        complete_one(&mut backup, 10, 1, 1020, 1);
+        let assertion = restore_assertion(&backup, op(20), secondary(), snap(1), 1, key_kind, 1040);
+        backup
+            .begin_restore(
+                op(20),
+                &secondary_snapshot(),
+                assertion,
+                1,
+                policy(),
+                at(1040),
+            )
+            .unwrap();
+        assert_eq!(backup.restore_pin().unwrap().key_kind(), key_kind);
+        backup
+    }
+
+    #[test]
+    fn restore_completion_conclusion_matrix_pin_kept_then_verified() {
+        // AC-26: từng kết luận thất bại phân biệt nội bộ, không
+        // hiệu ứng/mutate, pin giữ; cùng pin + cùng UUID hoàn tất
+        // Verified sau đó thành công, cả hai loại khóa.
+        for key_kind in [RestoreKeyKind::VaultPassword, RestoreKeyKind::RecoveryKey] {
+            for (conclusion, expected) in [
+                (
+                    RestoreVerificationConclusion::MissingData,
+                    VaultBackupError::RestoreDataMissing,
+                ),
+                (
+                    RestoreVerificationConclusion::IntegrityMismatch,
+                    VaultBackupError::RestoreIntegrityMismatch,
+                ),
+                (
+                    RestoreVerificationConclusion::KeyUnavailable,
+                    VaultBackupError::RestoreKeyUnavailable,
+                ),
+                (
+                    RestoreVerificationConclusion::Unknown,
+                    VaultBackupError::AssertionMismatch,
+                ),
+            ] {
+                let mut backup = pinned_backup(key_kind);
+                let generation = backup.generation();
+                let assertion = restore_completion_with(
+                    &backup,
+                    op(21),
+                    secondary(),
+                    snap(1),
+                    1050,
+                    conclusion,
+                    [7; 32],
+                );
+                assert_eq!(
+                    backup.complete_restore(
+                        op(21),
+                        &secondary_snapshot(),
+                        assertion,
+                        policy(),
+                        at(1050)
+                    ),
+                    Err(expected)
+                );
+                assert_eq!(backup.generation(), generation);
+                assert!(backup.restore_pin().is_some());
+                let outcome = backup
+                    .complete_restore(
+                        op(21),
+                        &secondary_snapshot(),
+                        restore_completion(&backup, op(21), secondary(), snap(1), 1060),
+                        policy(),
+                        at(1060),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    effects_of(outcome),
+                    vec![
+                        VaultBackupEffect::Audit(VaultBackupAuditKind::RestoreCompleted),
+                        VaultBackupEffect::VaultRestoreVerified {
+                            snapshot_id: snap(1),
+                            sequence: 1,
+                            device_id: secondary(),
+                        },
+                    ]
+                );
+                assert!(backup.restore_pin().is_none());
+                rehydrate_ok(&backup, policy());
+            }
+        }
+    }
+
+    #[test]
+    fn restore_completion_transplant_each_axis_rejected() {
+        // AC-26: cấy ghép từng trục khẳng định kết luận (tài khoản/
+        // thiết bị/ảnh chụp/sequence/loại khóa/thao tác bắt đầu/
+        // bytes/format/digest 0/generation/cửa sổ) đều bị từ chối
+        // không mutate, pin giữ nguyên.
+        let mut backup = pinned_backup(RestoreKeyKind::VaultPassword);
+        let generation = backup.generation();
+        #[allow(clippy::too_many_arguments)]
+        let make = |account_id: AccountId,
+                    device_id: DeviceId,
+                    snapshot_id: VaultSnapshotId,
+                    sequence: u64,
+                    key_kind: RestoreKeyKind,
+                    begin_operation_id: VaultBackupOperationId,
+                    expected_generation: u64,
+                    ciphertext_bytes: u64,
+                    format_version: u32,
+                    manifest_digest: [u8; 32],
+                    observed_at: i64,
+                    valid_until: i64| {
+            RestoreCompletionAssertion::from_server_verification(
+                account_id,
+                device_id,
+                snapshot_id,
+                sequence,
+                key_kind,
+                begin_operation_id,
+                op(21),
+                expected_generation,
+                ciphertext_bytes,
+                format_version,
+                manifest_digest,
+                RestoreVerificationConclusion::Verified,
+                at(observed_at),
+                at(valid_until),
+            )
+        };
+        let base = |backup: &AccountVaultBackup| {
+            make(
+                account(),
+                secondary(),
+                snap(1),
+                1,
+                RestoreKeyKind::VaultPassword,
+                op(20),
+                backup.generation(),
+                4096,
+                1,
+                [7; 32],
+                1050,
+                1150,
+            )
+        };
+        let cases: Vec<(RestoreCompletionAssertion, VaultBackupError)> = vec![
+            (
+                make(
+                    other_account(),
+                    secondary(),
+                    snap(1),
+                    1,
+                    RestoreKeyKind::VaultPassword,
+                    op(20),
+                    generation,
+                    4096,
+                    1,
+                    [7; 32],
+                    1050,
+                    1150,
+                ),
+                VaultBackupError::AssertionMismatch,
+            ),
+            (
+                make(
+                    account(),
+                    primary(),
+                    snap(1),
+                    1,
+                    RestoreKeyKind::VaultPassword,
+                    op(20),
+                    generation,
+                    4096,
+                    1,
+                    [7; 32],
+                    1050,
+                    1150,
+                ),
+                VaultBackupError::AssertionMismatch,
+            ),
+            (
+                make(
+                    account(),
+                    secondary(),
+                    snap(2),
+                    2,
+                    RestoreKeyKind::VaultPassword,
+                    op(20),
+                    generation,
+                    4096,
+                    1,
+                    [7; 32],
+                    1050,
+                    1150,
+                ),
+                VaultBackupError::AssertionMismatch,
+            ),
+            (
+                make(
+                    account(),
+                    secondary(),
+                    snap(1),
+                    2,
+                    RestoreKeyKind::VaultPassword,
+                    op(20),
+                    generation,
+                    4096,
+                    1,
+                    [7; 32],
+                    1050,
+                    1150,
+                ),
+                VaultBackupError::AssertionMismatch,
+            ),
+            (
+                make(
+                    account(),
+                    secondary(),
+                    snap(1),
+                    1,
+                    RestoreKeyKind::RecoveryKey,
+                    op(20),
+                    generation,
+                    4096,
+                    1,
+                    [7; 32],
+                    1050,
+                    1150,
+                ),
+                VaultBackupError::AssertionMismatch,
+            ),
+            (
+                make(
+                    account(),
+                    secondary(),
+                    snap(1),
+                    1,
+                    RestoreKeyKind::VaultPassword,
+                    op(99),
+                    generation,
+                    4096,
+                    1,
+                    [7; 32],
+                    1050,
+                    1150,
+                ),
+                VaultBackupError::AssertionMismatch,
+            ),
+            (
+                make(
+                    account(),
+                    secondary(),
+                    snap(1),
+                    1,
+                    RestoreKeyKind::VaultPassword,
+                    op(20),
+                    generation,
+                    4097,
+                    1,
+                    [7; 32],
+                    1050,
+                    1150,
+                ),
+                VaultBackupError::AssertionMismatch,
+            ),
+            (
+                make(
+                    account(),
+                    secondary(),
+                    snap(1),
+                    1,
+                    RestoreKeyKind::VaultPassword,
+                    op(20),
+                    generation,
+                    4096,
+                    2,
+                    [7; 32],
+                    1050,
+                    1150,
+                ),
+                VaultBackupError::AssertionMismatch,
+            ),
+            (
+                make(
+                    account(),
+                    secondary(),
+                    snap(1),
+                    1,
+                    RestoreKeyKind::VaultPassword,
+                    op(20),
+                    generation,
+                    4096,
+                    1,
+                    [0; 32],
+                    1050,
+                    1150,
+                ),
+                VaultBackupError::AssertionMismatch,
+            ),
+            (
+                make(
+                    account(),
+                    secondary(),
+                    snap(1),
+                    1,
+                    RestoreKeyKind::VaultPassword,
+                    op(20),
+                    generation - 1,
+                    4096,
+                    1,
+                    [7; 32],
+                    1050,
+                    1150,
+                ),
+                VaultBackupError::SnapshotMismatch,
+            ),
+            (
+                make(
+                    account(),
+                    secondary(),
+                    snap(1),
+                    1,
+                    RestoreKeyKind::VaultPassword,
+                    op(20),
+                    generation,
+                    4096,
+                    1,
+                    [7; 32],
+                    950,
+                    1050,
+                ),
+                VaultBackupError::AssertionOutsideValidityWindow,
+            ),
+            (
+                make(
+                    account(),
+                    secondary(),
+                    snap(1),
+                    1,
+                    RestoreKeyKind::VaultPassword,
+                    op(20),
+                    generation,
+                    4096,
+                    1,
+                    [7; 32],
+                    1050,
+                    1351,
+                ),
+                VaultBackupError::AssertionWindowTooLong,
+            ),
+        ];
+        for (assertion, expected) in cases {
+            assert_eq!(
+                backup.complete_restore(
+                    op(21),
+                    &secondary_snapshot(),
+                    assertion,
+                    policy(),
+                    at(1050)
+                ),
+                Err(expected)
+            );
+            assert_eq!(backup.generation(), generation);
+            assert!(backup.restore_pin().is_some());
+        }
+        // Khẳng định đúng exact cùng UUID vẫn qua sau các lần từ chối.
+        backup
+            .complete_restore(
+                op(21),
+                &secondary_snapshot(),
+                base(&backup),
+                policy(),
+                at(1050),
+            )
+            .unwrap();
+        assert!(backup.restore_pin().is_none());
+    }
+
+    #[test]
+    fn restore_completion_retry_exact_conflict_and_expired_pin() {
+        // AC-26: retry exact tươi AlreadyApplied không trùng hiệu
+        // ứng; đổi digest/kết luận/loại khóa là xung đột; pin hết
+        // TTL + Verified bị từ chối pin giữ.
+        let mut expired = pinned_backup(RestoreKeyKind::RecoveryKey);
+        assert_eq!(
+            expired.complete_restore(
+                op(21),
+                &secondary_snapshot(),
+                restore_completion(&expired, op(21), secondary(), snap(1), 1140),
+                policy(),
+                at(1140)
+            ),
+            Err(VaultBackupError::InvalidPhase)
+        );
+        assert!(expired.restore_pin().is_some());
+
+        let mut backup = pinned_backup(RestoreKeyKind::RecoveryKey);
+        backup
+            .complete_restore(
+                op(21),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(21), secondary(), snap(1), 1050),
+                policy(),
+                at(1050),
+            )
+            .unwrap();
+        let generation = backup.generation();
+        assert_eq!(
+            backup.complete_restore(
+                op(21),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(21), secondary(), snap(1), 1060),
+                policy(),
+                at(1060)
+            ),
+            Ok(VaultBackupOutcome::AlreadyApplied)
+        );
+        assert_eq!(backup.generation(), generation);
+        for assertion in [
+            restore_completion_with(
+                &backup,
+                op(21),
+                secondary(),
+                snap(1),
+                1060,
+                RestoreVerificationConclusion::Verified,
+                [8; 32],
+            ),
+            restore_completion_with(
+                &backup,
+                op(21),
+                secondary(),
+                snap(1),
+                1060,
+                RestoreVerificationConclusion::MissingData,
+                [7; 32],
+            ),
+        ] {
+            assert_eq!(
+                backup.complete_restore(
+                    op(21),
+                    &secondary_snapshot(),
+                    assertion,
+                    policy(),
+                    at(1060)
+                ),
+                Err(VaultBackupError::OperationConflict)
+            );
+        }
+        assert_eq!(backup.generation(), generation);
+        rehydrate_ok(&backup, policy());
+        // Bản ghi giả: fingerprint CompleteRestore digest 0/bytes
+        // lệch/begin trùng thao tác hoàn tất đều bất khả thi.
+        for corrupt in 0..3 {
+            let mut record = backup.to_record();
+            if let Some(last) = &mut record.last_operation
+                && let VaultBackupFingerprintKind::CompleteRestore {
+                    begin_operation_id,
+                    ciphertext_bytes,
+                    manifest_digest,
+                    ..
+                } = &mut last.fingerprint.kind
+            {
+                match corrupt {
+                    0 => *manifest_digest = [0; 32],
+                    1 => *ciphertext_bytes += 1,
+                    _ => *begin_operation_id = op(21),
+                }
+            }
+            let binding = expected_of(&record);
+            assert_eq!(
+                AccountVaultBackup::rehydrate(record, &binding, policy(), at(2000)).map(|_| ()),
+                Err(VaultBackupError::InvalidRecord)
+            );
+        }
+        // Pin giả lệch loại khóa với fingerprint BeginRestore cuối.
+        let pinned = pinned_backup(RestoreKeyKind::VaultPassword);
+        let mut record = pinned.to_record();
+        if let Some(pin) = &mut record.restore_pin {
+            pin.key_kind = RestoreKeyKind::RecoveryKey;
+        }
+        let binding = expected_of(&record);
+        assert_eq!(
+            AccountVaultBackup::rehydrate(record, &binding, policy(), at(2000)).map(|_| ()),
+            Err(VaultBackupError::InvalidRecord)
+        );
     }
 
     #[test]
@@ -15292,10 +16422,13 @@ mod tests {
             VaultBackupError::FormatDowngrade,
             VaultBackupError::FormatUnsupported,
             VaultBackupError::RestorePinActive,
+            VaultBackupError::RestoreDataMissing,
+            VaultBackupError::RestoreIntegrityMismatch,
+            VaultBackupError::RestoreKeyUnavailable,
             VaultBackupError::Overflow,
             VaultBackupError::InvalidRecord,
         ];
-        assert_eq!(errors.len(), 32);
+        assert_eq!(errors.len(), 35);
         for error in errors {
             assert_eq!(error.public_code(), "vault.backup_not_available");
             assert_eq!(error.to_string(), "vault backup not available");
@@ -15310,6 +16443,7 @@ mod tests {
             sequence: 3,
             device_id: primary(),
             operation_id: op(20),
+            key_kind: RestoreKeyKind::RecoveryKey,
             started_at: at(1080),
         };
         let texts = [
