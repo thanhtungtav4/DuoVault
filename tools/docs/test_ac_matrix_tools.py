@@ -408,6 +408,21 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "Không chỉ G4 đạt.",
             "G4 met.",
             "G4 satisfied.",
+            # fulfilled/hoàn thiện cũng là tuyên bố đạt (AC và G4).
+            "AC-61 fulfilled.",
+            "AC-61 đã hoàn thiện.",
+            "G4 fulfilled.",
+            "G4 đã hoàn thiện.",
+            # Động từ trước AC/G4 cũng là tuyên bố.
+            "Fulfilled AC-61.",
+            "Hoàn thiện AC-61.",
+            "Fulfilled G4.",
+            "Hoàn thiện G4.",
+            # Phủ định ở xa không che fulfilled/hoàn thiện.
+            "Không chỉ AC-61 đã hoàn thiện.",
+            "Không chỉ AC-61 fulfilled.",
+            "Không chỉ G4 đã hoàn thiện.",
+            "Không chỉ G4 fulfilled.",
         ]
         for claim in claims:
             errors = self.check_errors(real_matrix() + "\n" + claim + "\n")
@@ -432,6 +447,13 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "Chưa xong G4.",
             "G4 không đạt.",
             "Chưa đạt cổng G4.",
+            # Phủ định sát fulfilled/hoàn thiện là ghi nhận trung thực.
+            "AC-61 chưa hoàn thiện.",
+            "AC-61 is not fulfilled.",
+            "Chưa hoàn thiện AC-61.",
+            "G4 chưa hoàn thiện.",
+            "G4 is not fulfilled.",
+            "Chưa hoàn thiện G4.",
         ):
             errors, _ = checker.check(real_matrix() + "\n" + honest + "\n", ROOT)
             self.assertEqual(errors, [], honest)

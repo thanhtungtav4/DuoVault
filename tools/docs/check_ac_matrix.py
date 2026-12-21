@@ -544,15 +544,16 @@ def citation_errors(ac, test, root, cache):
 
 # Động từ tuyên bố đạt: AC-xx và động từ cùng câu (bất kể thứ tự:
 # "AC-61 hoàn tất" hay "Hoàn tất AC-61") đều là tuyên bố, kể cả
-# paraphrase finished/met/satisfied.
+# paraphrase finished/met/satisfied/fulfilled/hoàn thiện.
 _CLAIM_VERB = re.compile(
-    r"\b(?:hoàn thành|hoàn tất|đạt|xong|passed|completed?|done"
-    r"|achieved|finished|met|satisfied)\b"
+    r"\b(?:hoàn thành|hoàn tất|hoàn thiện|đạt|xong|passed|completed?|done"
+    r"|achieved|finished|met|satisfied|fulfilled)\b"
 )
 _AC_ID = re.compile(r"\bac-\d{2}\b")
 # Phủ định chỉ tính khi SÁT động từ (chỉ chen trợ từ/phó từ phủ định quen
 # thuộc): "chưa hoàn tất", "không đạt", "chưa được hoàn tất",
-# "is not complete", "has not been achieved", "chưa hoàn tất AC-61".
+# "chưa hoàn thiện", "is not complete", "is not fulfilled",
+# "has not been achieved", "chưa hoàn tất AC-61".
 # Phủ định ở xa không che tuyên bố: "Không chỉ AC-61 hoàn tất.",
 # "Chưa kể AC-61 đã hoàn tất." vẫn đỏ.
 _NEGATED_BEFORE_VERB = re.compile(
@@ -594,7 +595,7 @@ def _g4_claim(low):
         return False
     # Cụm tuyên bố mạnh cùng dòng với G4.
     for m in re.finditer(
-        r"đã đạt|đã tick|tick xong|hoàn thành|hoàn tất|✓|☑|\[x\]"
+        r"đã đạt|đã tick|tick xong|hoàn thành|hoàn tất|hoàn thiện|✓|☑|\[x\]"
         r"|đạt rồi|\bpass\b",
         low,
     ):
@@ -602,10 +603,10 @@ def _g4_claim(low):
             return True
     # Paraphrase cùng mệnh đề (cắt bởi . hoặc ;), bất kể thứ tự:
     # G4 xong / đã xong G4 / G4 passed / gate G4 complete / G4 green /
-    # G4 achieved / G4 finished / G4 met / G4 satisfied.
+    # G4 achieved / G4 finished / G4 met / G4 satisfied / G4 fulfilled.
     for m in re.finditer(
         r"\b(?:xong|passed|completed?|done|green|achieved|finished"
-        r"|met|satisfied)\b",
+        r"|met|satisfied|fulfilled)\b",
         low,
     ):
         if _negated_before(low, m.start()):
