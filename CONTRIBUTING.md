@@ -27,7 +27,7 @@ Xcode cài từ App Store (cần cho iOS). Chi tiết từng phần: `core/READM
 | Số chuẩn kỹ thuật/chính sách sản phẩm | `docs/process/cto-decisions-2026-12-20.md` (mã CTO-…); spec §14.2 là bảng chỉ mục trỏ về nguồn đó |
 | Dùng công nghệ gì, làm theo thứ tự nào | `docs/plan/ke-hoach-trien-khai-va-cong-nghe.md` bản 1.9 |
 | Vì sao đã chọn như vậy | `docs/adr/` |
-| Màn hình trông thế nào | `design/mockup/` (sinh từ `design/tools/build_mockup.py`; chưa đồng bộ tên DuetVault/spec 1.20/plan 1.9/quyết định CTO) |
+| Màn hình trông thế nào | `design/mockup/` (sinh từ `design/tools/build_mockup.py`; đã đồng bộ tên DuetVault/spec 1.20 ngày 20/12/2026, 54 màn theo `design/mockup/flow-audit.md`; giá placeholder “Chưa công bố giá” vì O11/O12 chưa chốt, chưa tra cứu thương hiệu chính thức, không tick gate nào) |
 
 - Tên công khai là **DuetVault**; DuoVault là codename nội bộ/tên repo hiện tại, không đổi tên repo/package nếu chưa có quyết định riêng. Kỹ thuật/chính sách sản phẩm do Ember CTO duyệt/ghi nhận; chi tiền/pháp lý/phát hành cho người dùng thật thuộc Smith.
 - Khi spec/code lệch quyết định CTO thì **quyết định CTO thắng** và phải sửa cả hai trong cùng một PR (kèm mã CTO); không sửa một phía rồi để phía kia lệch, không tự đặt hằng số số chuẩn ngoài spec §14.2/quyết định CTO.
@@ -104,7 +104,7 @@ Người review kiểm tra: đúng spec, có test, lỗi xử lý đầy đủ, 
 
 - Nêu trong PR: tên, phiên bản, giấy phép, mức độ bảo trì, vì sao không dùng thứ đã có.
 - Giấy phép chấp nhận: MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0. Khác thì hỏi trước.
-- Rust: ghim phiên bản trong `Cargo.lock` (commit file này cho cả binary lẫn workspace). `cargo deny` sẽ chặn giấy phép và advisory khi CI được dựng.
+- Rust: ghim phiên bản trong `Cargo.lock` (commit file này cho cả binary lẫn workspace). CI đã dựng (`.github/workflows/ci.yml`, action pin theo SHA từ commit `913748b`); job Rust chạy `cargo-deny@0.22.3` (`cargo deny check`) để chặn giấy phép và advisory. Chưa có bằng chứng CI xanh: CI chỉ trigger trên pull request/bấm tay, các push thẳng `main` gần đây không trigger CI.
 
 ## 8. Báo lỗ hổng bảo mật
 

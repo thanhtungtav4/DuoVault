@@ -2,7 +2,7 @@
 
 **Phiên bản:** 1.9 — 20/12/2026 (đồng bộ quyết định CTO 20/12/2026; VPS Oracle là máy ARM Ampere A1)  
 **Dựa trên:** `spec-ung-dung-ket-anh-video.md` bản 1.20  
-**Trạng thái:** Tên công khai **DuetVault**; DuoVault là codename nội bộ/tên repo hiện tại, không đổi tên repo/package trong đợt này, mockup chưa đồng bộ. Kỹ thuật/chính sách sản phẩm do Ember CTO duyệt/ghi nhận; chi tiền/pháp lý/phát hành cho người dùng thật thuộc Smith. Mọi mốc thời gian là **ước lượng thô** để lập kế hoạch nguồn lực, không phải cam kết phát hành (spec §1, R10). Các lựa chọn công nghệ đánh dấu *[Chốt ở G1]* hoặc *[Chốt ở G2]* chỉ được khóa sau khi spike/thẩm định chứng minh; số chuẩn lấy spec §14.2 và [quyết định CTO](../process/cto-decisions-2026-12-20.md), lệch thì CTO thắng và sửa cả hai cùng PR.
+**Trạng thái:** Tên công khai **DuetVault**; DuoVault là codename nội bộ/tên repo hiện tại, không đổi tên repo/package trong đợt này; mockup đã đồng bộ tên DuetVault/spec 1.20 (20/12/2026), 54 màn, giá placeholder “Chưa công bố giá” (O11/O12 chưa chốt), chưa tra cứu thương hiệu chính thức, không tick gate nào. Kỹ thuật/chính sách sản phẩm do Ember CTO duyệt/ghi nhận; chi tiền/pháp lý/phát hành cho người dùng thật thuộc Smith. Mọi mốc thời gian là **ước lượng thô** để lập kế hoạch nguồn lực, không phải cam kết phát hành (spec §1, R10). Các lựa chọn công nghệ đánh dấu *[Chốt ở G1]* hoặc *[Chốt ở G2]* chỉ được khóa sau khi spike/thẩm định chứng minh; số chuẩn lấy spec §14.2 và [quyết định CTO](../process/cto-decisions-2026-12-20.md), lệch thì CTO thắng và sửa cả hai cùng PR.
 
 ---
 

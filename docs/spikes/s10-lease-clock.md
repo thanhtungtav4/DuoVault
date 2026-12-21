@@ -358,6 +358,15 @@ trái phép ở tầng domain:
   request) là residual tầng gọi. Biên đầu cuối cửa sổ thì domain có
   thực thi (test QA: `valid_until == now` bị
   `PresenceEvidenceStale`).
+  *Chú thích bổ sung 21/12/2026:* đoạn trên là lịch sử tại thời điểm
+  spike. Từ commit `6083771`, domain tự thực thi trần cửa sổ bằng
+  chứng trong `backend/domain/src/lease.rs`: đồng hiện diện
+  `CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS` 60 giây (quá trần bị từ chối
+  `PresenceEvidenceWindowTooLong`), phê duyệt chủ
+  `OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS` 300 giây, và
+  `Lease::rehydrate` cũng kiểm độ dài cửa sổ. Guard tầng gọi thuần
+  (`backend/app/src/caller_guard.rs`, từ commit `90334a9`) vẫn còn
+  nguyên, không bị xóa/nới — hai lớp cùng tồn tại.
 - **F10 — Permit slow-stream là thời điểm cấp phép, không phải giao
   byte.** Guard cấp phép trọn range 64 MiB tại deadline − 1 giây và
   phiên terminal `Completed` ngay; "0 byte tại/sau deadline" của
@@ -375,7 +384,7 @@ CTO đã quyết các residual trên và logic thuần tầng gọi đã thực 
 - **F3/F7 — đã xử lý tầng gọi thuần:** server tự suy mục đích từ vị trí khoảng byte, nhãn máy khách không có tác dụng — `Interactive` chỉ đoạn hiện tại của đối tượng đang xem, `Prefetch` chỉ đoạn kế tiếp liền sau, đối tượng khác/đoạn xa/tràn biên đoạn bị từ chối bất kể nhãn.
 - **F4/F8 — đã xử lý tầng gọi thuần:** sổ kỳ vọng challenge + body digest theo tài khoản, một lần dùng, khớp exact mọi trục, cửa sổ ≤ TTL vé 90 giây, trình sai/hết hạn cũng cháy mục. Không mint khẳng định crypto; cơ chế PoP/ký vé thật vẫn chờ ADR G1/G2 và sổ thật phải nhất quán mạnh theo audience/instance.
 - **F5 — chưa xử lý, là số đo thật còn thiếu:** độ trễ lan truyền thu hồi (DB, fanout, proxy abort, replica) chưa đo; không bịa số thay thế. Đo ở staging trước khi kết luận O8/B-S2.
-- **F9 — đã xử lý tầng gọi thuần:** trần cửa sổ bằng chứng đồng hiện diện ≤60 giây, phê duyệt chủ ≤300 giây, kiểm trước khi xét lease; hạn lease Cùng online bị cắt bởi `valid_until` nên làm mới đòi bằng chứng mới.
+- **F9 — đã xử lý ở domain + tầng gọi thuần:** domain tự thực thi trần cửa sổ bằng chứng từ commit `6083771` (`backend/domain/src/lease.rs`: đồng hiện diện `CO_PRESENCE_EVIDENCE_MAX_WINDOW_SECS` ≤60 giây, phê duyệt chủ `OWNER_APPROVAL_EVIDENCE_MAX_WINDOW_SECS` ≤300 giây, quá trần bị từ chối `PresenceEvidenceWindowTooLong`, rehydrate kiểm độ dài); guard tầng gọi thuần từ `90334a9` giữ nguyên, không xóa/nới. Hạn lease Cùng online bị cắt bởi `valid_until` nên làm mới đòi bằng chứng mới.
 - **F10 — đã xử lý tầng gọi thuần một phần:** permit chunk trần 1 MiB, co theo ngân sách deadline theo tốc độ tối thiểu tầng gọi khai, xét lại deadline mỗi chunk, tại/sau deadline 0 byte. Byte giao thật qua socket sau deadline vẫn là residual tầng gọi cắt socket + đo staging.
 
 ## Kết luận
@@ -414,7 +423,10 @@ mạng thật; chưa kết luận O8/B-S2.**
    gọi thật) trước khi kết luận O8/B-S2 ở G1. Khi nối tầng gọi thật,
    kiểm chứng riêng các residual F6–F9: suy ảnh chụp phiên từ lease
    hiện hành mỗi lần cấp vé, chốt `purpose`/đối tượng phía server,
-   giá trị kỳ vọng challenge + body digest ở tầng xác minh, độ tươi
-   bằng chứng hiện diện (heartbeat/trần `valid_until`).
+   giá trị kỳ vọng challenge + body digest ở tầng xác minh. Riêng
+   F9, trần cửa sổ bằng chứng đã thực thi ở domain + tầng gọi thuần
+   (xem chú thích 21/12/2026 ở phát hiện F9); residual còn lại chỉ
+   là tầng gọi thật suy bằng chứng từ bản ghi server/heartbeat thật
+   và đo trên staging.
 4. Cơ chế PoP/ký vé thật chờ ADR G1/G2; khi có, chạy lại ca đột biến
    canonical trên cơ chế thật thay fake khớp exact.
