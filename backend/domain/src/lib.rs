@@ -802,9 +802,12 @@
 //!   đích thu hồi vô hiệu mọi pha chưa terminal kèm cờ xóa két bền
 //!   vững ở `ReceivedVerified`/`PromotePending` (chỉ xóa sau ack
 //!   G2), hủy hai pha đó kèm wipe (nguồn/đích/máy thứ ba
-//!   `TrustedSecondary`), thất bại cấm sau `ReceivedVerified`,
+//!   `TrustedSecondary`) nhưng đã effectuate là điểm không quay
+//!   lại (token đã mint: hủy sai pha, quan sát sau deadline
+//!   `NoChange`, tách giao dịch không lách được), thất bại cấm
+//!   sau `ReceivedVerified`,
 //!   hết hạn phiên/retention/nhận đúng mốc là hết (promote pending
-//!   chỉ sau `received_deadline`), xác nhận dọn relay chỉ bằng
+//!   chưa effectuated chỉ sau `received_deadline`), xác nhận dọn relay chỉ bằng
 //!   khẳng định xóa vật lý exact. Một giao dịch effectuate ->
 //!   promote (token, không grant/không tiêu hao định danh nhạy cảm,
 //!   đích phụ `Active`, con trỏ đúng nguồn `Active`/`Revoked`) ->

@@ -159,7 +159,14 @@
 //! thứ ba `TrustedSecondary` (độ tin cậy actor khai trong
 //! `actor_trust` của ảnh chụp, nhất quán nguồn/đích/`None`);
 //! hủy hai pha sau kèm `RequireVaultWipeOnDevice(destination)`,
-//! chạy cả khi chờ đổi email/tài khoản không hoạt động. `fail`
+//! chạy cả khi chờ đổi email/tài khoản không hoạt động. Đã
+//! effectuate là điểm không quay lại: cửa sổ hủy đã kết thúc và
+//! token hoàn tất đã mint (bearer trong giao dịch effectuate ->
+//! promote -> complete) nên hủy sau effectuate là `InvalidPhase`
+//! — ghi `Cancelled` + wipe trong khi token giữ lại vẫn promote
+//! được máy đích là lách cửa sổ hủy khi tách giao dịch; vô hiệu
+//! đích thu hồi vẫn chạy sau effectuate vì sổ thiết bị chặn
+//! promote tới đích `Revoked`. `fail`
 //! nguyên nhân đóng
 //! (`IntegrityMismatch`/`DestinationStorageInsufficient`/
 //! `ChannelUnavailable`) chỉ các pha trước `ReceivedVerified`.
@@ -178,10 +185,12 @@
 //! hạn retention thì `Expired` (đúng mốc hạn là đã hết hạn, relay
 //! đã gửi byte thì cleanup `Pending`); `ReceivedVerified` tại/
 //! sau `received_deadline` thì `Expired` kèm wipe + cleanup
-//! relay; `PromotePending` chỉ **sau** `received_deadline` mới
-//! `Expired` kèm wipe + cleanup (tại đúng deadline còn
-//! effectuate được nên `NoChange`); trước hạn `NoChange` không
-//! ghi.
+//! relay; `PromotePending` chưa effectuated chỉ **sau**
+//! `received_deadline` mới `Expired` kèm wipe + cleanup (tại
+//! đúng deadline còn effectuate được nên `NoChange`); đã
+//! effectuate đúng hạn thì quan sát sau deadline vẫn `NoChange`
+//! (điểm không quay lại như hủy, complete sau deadline vẫn
+//! được); trước hạn `NoChange` không ghi.
 //! `confirm_relay_cleanup` qua [`VerifiedRelayCleanupAssertion`]
 //! exact (xóa vật lý gồm versions/delete markers/partial phía
 //! relay) đưa `Pending -> Confirmed` ở pha terminal/
@@ -340,7 +349,9 @@
 //! promote_initiated_at + window` đã áp, khởi tạo muộn hơn
 //! `received_deadline - window`, `promote_effectuated_at` ngoài
 //! `[promote_effective_at, received_deadline]`, `Completed` thiếu
-//! trường promote/effectuated, `Expired` sai timing theo pha
+//! trường promote/effectuated, `Cancelled`/`Expired` mang
+//! effectuated (hủy/hết hạn sau effectuate bị chặn, điểm không
+//! quay lại), `Expired` sai timing theo pha
 //! (từ `ReceivedVerified` tại/sau deadline; từ `PromotePending`
 //! chỉ sau deadline), fingerprint initiate/effectuate sai actor/
 //! phương thức. Sàn chỉ chứng
@@ -3137,7 +3148,10 @@ impl VaultTransfer {
     /// `RequireVaultWipeOnDevice` máy đích (bản đích toàn vẹn
     /// phải xóa, cờ bền vững chỉ xóa sau ack wipe G2); relay
     /// cleanup `Pending`. Dọn dẹp vẫn chạy khi chờ đổi email/tài
-    /// khoản không hoạt động.
+    /// khoản không hoạt động. Đã effectuate (token hoàn tất đã
+    /// mint, cửa sổ hủy đã kết thúc) là điểm không quay lại:
+    /// hủy là `InvalidPhase`, không ghi `Cancelled` + wipe
+    /// trong khi token giữ lại vẫn promote được.
     ///
     /// # Errors
     ///
@@ -3176,7 +3190,18 @@ impl VaultTransfer {
             self.phase,
             VaultTransferPhase::ReceivedVerified | VaultTransferPhase::PromotePending
         );
-        if !self.phase.is_pre_received_active() && !received_phase {
+        // Effectuate là điểm không quay lại: token hoàn tất đã
+        // mint (bearer trong giao dịch effectuate -> promote ->
+        // complete, sổ thiết bị không biết pha chuyển két) nên
+        // hủy sau effectuate mà ghi được sẽ phát wipe +
+        // `Cancelled` trong khi token giữ lại vẫn promote được
+        // máy đích — tách giao dịch không được lách cửa sổ hủy
+        // đã kết thúc. Vô hiệu đích thu hồi vẫn chạy sau
+        // effectuate: sổ thiết bị chặn promote tới đích
+        // `Revoked` nên token không dùng được nữa.
+        if (!self.phase.is_pre_received_active() && !received_phase)
+            || self.promote_effectuated_at.is_some()
+        {
             return Err(VaultTransferError::InvalidPhase);
         }
         // Actor thứ ba chỉ hủy được khi đích đã có két toàn vẹn
@@ -3298,9 +3323,11 @@ impl VaultTransfer {
     /// `StoredOnRelay`/`Receiving` tại/sau hạn retention thì
     /// `Expired` (đúng mốc hạn là đã hết). `ReceivedVerified` tại/
     /// sau `received_deadline` thì `Expired` kèm xóa bản đích;
-    /// `PromotePending` chỉ **sau** `received_deadline` mới
-    /// `Expired` kèm xóa bản đích (tại đúng mốc vẫn effectuate
-    /// được, trong cửa sổ là `NoChange`). Trước hạn và ở pha
+    /// `PromotePending` chưa effectuated chỉ **sau**
+    /// `received_deadline` mới `Expired` kèm xóa bản đích (tại
+    /// đúng mốc vẫn effectuate được, trong cửa sổ là
+    /// `NoChange`); đã effectuate đúng hạn thì sau deadline vẫn
+    /// `NoChange` (điểm không quay lại, token đã mint). Trước hạn và ở pha
     /// terminal/`Completed` là `NoChange` không ghi/không tiêu
     /// hao định danh. Thu hồi máy nguồn không hết hạn lưu tạm:
     /// chỉ retention governing pha lưu tạm.
@@ -3338,10 +3365,17 @@ impl VaultTransfer {
                 .received_deadline
                 .is_some_and(|deadline| now >= deadline),
             // Đang cửa sổ hủy: tại đúng mốc hạn effectuate vẫn
-            // được, chỉ sau mốc mới hết hạn.
-            VaultTransferPhase::PromotePending => self
-                .received_deadline
-                .is_some_and(|deadline| now > deadline),
+            // được, chỉ sau mốc mới hết hạn. Đã effectuate đúng
+            // hạn là điểm không quay lại (token đã mint, xem
+            // `cancel`): quan sát sau deadline là `NoChange`,
+            // không hết hạn + wipe máy đích trong khi token giữ
+            // lại vẫn promote/complete được.
+            VaultTransferPhase::PromotePending => {
+                self.promote_effectuated_at.is_none()
+                    && self
+                        .received_deadline
+                        .is_some_and(|deadline| now > deadline)
+            }
             VaultTransferPhase::Completed
             | VaultTransferPhase::Cancelled
             | VaultTransferPhase::Expired
@@ -4151,9 +4185,15 @@ impl VaultTransfer {
                     && record.promote_initiated_at.is_some()
                     && record.promote_effectuated_at.is_some()
             }
-            VaultTransferPhase::Cancelled
-            | VaultTransferPhase::Expired
-            | VaultTransferPhase::Invalidated => true,
+            // Hủy/hết hạn sau effectuate bị chặn ở aggregate
+            // (điểm không quay lại, token đã mint) nên bản ghi
+            // `Cancelled`/`Expired` mang effectuated là bất khả
+            // thi; vô hiệu đích thu hồi sau effectuate vẫn khả
+            // thi (token không promote được tới đích `Revoked`).
+            VaultTransferPhase::Cancelled | VaultTransferPhase::Expired => {
+                record.promote_effectuated_at.is_none()
+            }
+            VaultTransferPhase::Invalidated => true,
         };
         if !received_pair_ok || !promote_fields_ok || !phase_fields_ok {
             return Err(invalid);
@@ -18994,23 +19034,25 @@ mod tests {
             ),
             Err(VaultTransferError::InvalidPhase)
         );
-        // Hủy sau effectuate (chưa complete): vẫn Cancelled+wipe.
+        // Hủy sau effectuate (chưa complete): sai pha — cửa sổ
+        // hủy đã kết thúc, token hoàn tất đã mint là điểm không
+        // quay lại (xem PoC tách giao dịch ở cuối module test).
         let (f, mut t) = advance(
             VaultTransferChannel::Local,
             VaultTransferPhase::PromotePending,
         );
         effectuate_ok(&mut t, &f, 161 + PROMOTE_WINDOW);
-        assert!(
+        assert_eq!(
             t.cancel(
                 VaultTransferOperationId::new(),
                 VaultTransferCancelReason::UserCancelled,
                 &snap(&f, Some(f.third)),
                 policy(),
                 at(200),
-            )
-            .is_ok()
+            ),
+            Err(VaultTransferError::InvalidPhase)
         );
-        assert_eq!(t.phase(), VaultTransferPhase::Cancelled);
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
     }
 
     #[test]
@@ -20691,6 +20733,100 @@ mod tests {
                 rehydrate_record(record, 200).err(),
                 Some(VaultTransferError::InvalidRecord),
                 "{channel:?} {phase:?} {cleanup:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn security_poc_cancel_or_expire_after_effectuate_cannot_bypass_token() {
+        // PoC tách giao dịch: effectuate đã mint token hoàn tất
+        // (bearer, sổ thiết bị không biết pha chuyển két) nên
+        // hủy/hết hạn sau effectuate mà vẫn ghi được sẽ phát
+        // wipe + Cancelled/Expired trong khi token giữ lại vẫn
+        // promote máy đích thành máy chính — cửa sổ hủy đã kết
+        // thúc, effectuate là điểm không quay lại. Hủy sau
+        // effectuate phải sai pha, quan sát sau deadline phải
+        // NoChange, và đường promote -> complete vẫn đi tiếp
+        // được (kể cả sau deadline, effectuate đúng hạn là cổng
+        // governing).
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::PromotePending,
+        );
+        let mut registry = registry(&f);
+        let (_, completion) = effectuate_ok(&mut t, &f, 161 + PROMOTE_WINDOW);
+        let generation = t.generation();
+        for actor in [f.source, f.destination, f.third] {
+            assert_eq!(
+                t.cancel(
+                    VaultTransferOperationId::new(),
+                    VaultTransferCancelReason::UserCancelled,
+                    &snap(&f, Some(actor)),
+                    policy(),
+                    at(200),
+                ),
+                Err(VaultTransferError::InvalidPhase),
+                "actor={actor:?}"
+            );
+        }
+        assert_eq!(
+            t.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(3_761),
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
+        assert_eq!(t.generation(), generation);
+        // Token vẫn tiêu hao đúng một lần ở promote và complete
+        // khép được sau deadline.
+        promote_ok(&f, &mut registry, completion, 3_761);
+        complete_ok(&mut t, &f, 3_762);
+        assert_eq!(t.phase(), VaultTransferPhase::Completed);
+
+        // Bản ghi Cancelled/Expired mang effectuated là lịch sử
+        // bất khả thi sau điểm không quay lại: dựng lại từ chối
+        // dù mọi trục còn lại (generation sàn, fingerprint,
+        // đồng hồ hết hạn) đều nhất quán.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::PromotePending,
+        );
+        effectuate_ok(&mut t, &f, 161 + PROMOTE_WINDOW);
+        let effectuated = t.to_record();
+        for (phase, kind, last_event_at) in [
+            (
+                VaultTransferPhase::Cancelled,
+                VaultTransferFingerprintKind::Cancel {
+                    actor_device_id: f.third,
+                    reason: VaultTransferCancelReason::UserCancelled,
+                },
+                200,
+            ),
+            (
+                VaultTransferPhase::Expired,
+                VaultTransferFingerprintKind::ObserveTime {
+                    actor_device_id: None,
+                },
+                3_761,
+            ),
+        ] {
+            let mut record = clone_record(&effectuated);
+            record.phase = phase;
+            record.generation += 1;
+            record.last_event_at = at(last_event_at);
+            let last = record.last_operation.as_mut().unwrap();
+            last.recorded_at = at(last_event_at);
+            last.fingerprint.kind = kind;
+            last.fingerprint.base_generation += 1;
+            last.fingerprint.resulting_generation += 1;
+            last.fingerprint.resulting_phase = phase;
+            assert_eq!(
+                rehydrate_record(record, last_event_at).err(),
+                Some(VaultTransferError::InvalidRecord),
+                "phase={phase:?}"
             );
         }
     }
