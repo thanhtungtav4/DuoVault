@@ -577,6 +577,29 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "G4 nghiệm thu chính thức thật sự rồi.",
             "AC-61 thông qua chính thức thật sự được rồi.",
             "G4 tick chính thức thật sự được rồi.",
+            # Khe động từ-rồi tổng quát: "được" tuỳ chọn trước/giữa/
+            # sau từng phó từ whitelist (tối đa hai phó từ), kể cả
+            # "được" cả hai phía cùng lúc, và "đã" chen vào khe.
+            "AC-61 thông qua chính thức được thật sự rồi.",
+            "G4 thông qua chính thức được thật sự rồi.",
+            "Thông qua chính thức được thật sự rồi AC-61.",
+            "Thông qua chính thức được thật sự rồi G4.",
+            "AC-61 thông qua được chính thức được rồi.",
+            "G4 thông qua được chính thức thật sự được rồi.",
+            "Thông qua được chính thức thật sự được rồi AC-61.",
+            "AC-61 nghiệm thu được chính thức được thật sự được rồi.",
+            "G4 tick được chính thức được rồi.",
+            "AC-61 thông qua đã chính thức thật sự rồi.",
+            "G4 thông qua đã chính thức thật sự rồi.",
+            "Thông qua đã chính thức thật sự rồi AC-61.",
+            "Thông qua đã chính thức thật sự rồi G4.",
+            "AC-61 thông qua chính thức đã thật sự rồi.",
+            "G4 thông qua chính thức thật sự đã rồi.",
+            "AC-61 nghiệm thu đã rồi.",
+            "G4 tick đã được rồi.",
+            "AC-61 thông qua đã được chính thức thật sự được rồi.",
+            "G4 thông qua được đã chính thức rồi.",
+            "AC-61 thông qua  chính\tthức  được  thật  sự rồi.",
             "AC-61 đã  chính  thức thông  qua.",
             # Phủ định ở xa không che các cụm trên.
             "Không chỉ AC-61 tick rồi.",
@@ -588,6 +611,10 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "Không chỉ AC-61 thông qua chính thức rồi.",
             "Không chỉ AC-61 thông qua chính thức thật sự rồi.",
             "Chưa kể G4 thông qua được chính thức rồi.",
+            "Không chỉ AC-61 thông qua chính thức được thật sự rồi.",
+            "Chưa kể G4 thông qua đã chính thức thật sự rồi.",
+            "Không chỉ AC-61 thông qua được chính thức thật sự được rồi.",
+            "Chưa kể G4 thông qua chính thức đã thật sự rồi.",
         ]
         for claim in claims:
             errors = self.check_errors(real_matrix() + "\n" + claim + "\n")
@@ -691,6 +718,15 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "AC-61 chưa thông qua được chính thức rồi.",
             "G4 chưa thông qua được chính thức rồi.",
             "Chưa thông qua được chính thức rồi G4.",
+            # Phủ định sát vẫn xanh khi "được" chen giữa hai phó từ,
+            # "được" cả hai phía, hoặc "đã" chen vào khe động từ-rồi.
+            "AC-61 chưa thông qua chính thức được thật sự rồi.",
+            "G4 chưa thông qua chính thức được thật sự rồi.",
+            "Chưa thông qua chính thức được thật sự rồi AC-61.",
+            "AC-61 chưa thông qua được chính thức thật sự được rồi.",
+            "G4 chưa thông qua đã chính thức thật sự rồi.",
+            "Chưa thông qua đã chính thức thật sự rồi G4.",
+            "AC-61 chưa thông qua chính thức đã thật sự rồi.",
             "AC-61 được xác minh thông qua test domain.",
             "G4 được xác minh thông qua test domain.",
             "AC-61 đã kiểm chứng thông qua test domain.",
@@ -702,6 +738,11 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "G4 được kiểm chứng chính thức thật sự thông qua test domain.",
             "AC-61 theo tiêu chí nghiệm thu chính thức thật sự.",
             "G4 theo tiêu chí nghiệm thu chính thức thật sự.",
+            # Via/tiêu chí vẫn xanh kể cả khi có "đã được" chen ở phía
+            # kiểm chứng/xác minh hoặc sau động từ mà không có "rồi".
+            "AC-61 đã được kiểm chứng chính thức thật sự thông qua test domain.",
+            "G4 đã được xác minh thông qua test domain.",
+            "AC-61 theo tiêu chí thông qua đã chính thức thật sự.",
         ):
             errors, _ = checker.check(real_matrix() + "\n" + honest + "\n", ROOT)
             self.assertEqual(errors, [], honest)
