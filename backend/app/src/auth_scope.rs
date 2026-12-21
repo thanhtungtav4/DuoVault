@@ -362,4 +362,111 @@ mod tests {
             assert!(std::error::Error::source(&error).is_none());
         }
     }
+
+    #[test]
+    fn qa_require_fresh_negative_ages_and_near_overflow_boundary() {
+        // Mốc xác thực âm (đồng hồ trước epoch): tuổi vẫn tính đúng
+        // qua mốc 0, đúng trần đạt, dưới trần một giây lỗi, và kiểm
+        // thất bại không làm hỏng scope cho lần kiểm sau.
+        let scope = scope_verified_at(UnixSeconds::new(-1_000));
+        assert_eq!(
+            scope.require_fresh(UnixSeconds::new(1_000), 1_999),
+            Err(AuthScopeError::ScopeNotFresh)
+        );
+        assert_eq!(scope.require_fresh(UnixSeconds::new(1_000), 2_000), Ok(()));
+
+        // Sát biên tràn: MIN -> -1 cho tuổi đúng i64::MAX (vừa i64),
+        // trần bằng tuổi đạt, trần kém một lỗi. MIN -> 0 tràn phép
+        // trừ i64 nên fail-closed kể cả trần u64::MAX, dù tuổi thật
+        // 2^63 vẫn vừa u64 (hành vi đã ghi ở doc require_fresh).
+        let scope_min = scope_verified_at(UnixSeconds::new(i64::MIN));
+        let max_age = u64::try_from(i64::MAX).unwrap();
+        assert_eq!(
+            scope_min.require_fresh(UnixSeconds::new(-1), max_age),
+            Ok(())
+        );
+        assert_eq!(
+            scope_min.require_fresh(UnixSeconds::new(-1), max_age - 1),
+            Err(AuthScopeError::ScopeNotFresh)
+        );
+        assert_eq!(
+            scope_min.require_fresh(UnixSeconds::new(0), u64::MAX),
+            Err(AuthScopeError::ScopeNotFresh)
+        );
+
+        // Trần u64::MAX với tuổi thường nhỏ: đạt, không tràn so sánh.
+        let scope = scope_verified_at(UnixSeconds::new(1_000));
+        assert_eq!(
+            scope.require_fresh(UnixSeconds::new(1_001), u64::MAX),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn qa_auth_session_id_extremes_equality_hash_and_pretty_debug_redacted() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        // UUID không-nil ở hai cực trị đều hợp lệ; cùng UUID thì bằng
+        // nhau và cùng hash, khác UUID thì khác nhau.
+        let smallest = AuthSessionId::from_server_issued(Uuid::from_u128(1)).unwrap();
+        let smallest_again = AuthSessionId::from_server_issued(Uuid::from_u128(1)).unwrap();
+        let largest = AuthSessionId::from_server_issued(Uuid::from_u128(u128::MAX)).unwrap();
+        assert_eq!(smallest, smallest_again);
+        assert_ne!(smallest, largest);
+        let hash_of = |id: AuthSessionId| {
+            let mut hasher = DefaultHasher::new();
+            id.hash(&mut hasher);
+            hasher.finish()
+        };
+        assert_eq!(hash_of(smallest), hash_of(smallest_again));
+
+        // Debug thường và pretty ({:#?}) đều che: không lộ chuỗi UUID
+        // đã biết của phiên, tài khoản, thiết bị, space hay mốc xác
+        // thực.
+        let account_id = AccountId::new();
+        let device_id = DeviceId::new();
+        let space_id = SpaceId::new();
+        let scope = AuthenticatedScope::from_server_verification(
+            account_id,
+            device_id,
+            smallest,
+            UnixSeconds::new(1_700_000_000),
+        );
+        let assertion =
+            VerifiedSpaceOwnershipAssertion::from_server_verification(space_id, account_id);
+        for (rendered, expected) in [
+            (format!("{smallest:?}"), "AuthSessionId(..)"),
+            (format!("{smallest:#?}"), "AuthSessionId(..)"),
+            (format!("{scope:?}"), "AuthenticatedScope(..)"),
+            (format!("{scope:#?}"), "AuthenticatedScope(..)"),
+            (
+                format!("{assertion:?}"),
+                "VerifiedSpaceOwnershipAssertion(..)",
+            ),
+            (
+                format!("{assertion:#?}"),
+                "VerifiedSpaceOwnershipAssertion(..)",
+            ),
+            (
+                format!("{:#?}", AuthScopeError::ScopeNotFresh),
+                "AuthScopeError::ScopeNotFresh",
+            ),
+            (
+                format!("{:#?}", AuthScopeError::InvalidAuthSessionId),
+                "AuthScopeError::InvalidAuthSessionId",
+            ),
+        ] {
+            assert_eq!(rendered, expected);
+            for secret in [
+                Uuid::from_u128(1).to_string(),
+                account_id.to_string(),
+                device_id.to_string(),
+                space_id.to_string(),
+                "1700000000".to_owned(),
+            ] {
+                assert!(!rendered.contains(&secret), "{rendered} lộ {secret}");
+            }
+        }
+    }
 }

@@ -3789,4 +3789,473 @@ mod tests {
             .unwrap();
         assert_eq!(outcome, ConsumeOutcome::Consumed);
     }
+
+    // --- QA độc lập phần auth-scope: biên chưa được khóa ở trên ---
+
+    #[test]
+    fn qa_scope_mismatch_precedes_capacity_and_consumes_no_capacity() {
+        // Trần toàn cục + trần theo chủ đều đã đầy: khẳng định lệch
+        // scope vẫn là ScopeMismatch (không lộ trạng thái đầy qua lỗi
+        // khác), giống hệt cho space mới và space đã tồn tại. Chủ thật
+        // insert trùng khi đầy là AlreadyExists trước CapacityFull.
+        let store = InMemoryDevStore::new(DevStoreLimits::new(1, 1, 1).unwrap());
+        let account_a = AccountId::new();
+        let account_b = AccountId::new();
+        let space_b = SpaceId::new();
+        insert_invite_slot_as_owner(&store, space_b, account_b).unwrap();
+        for space_id in [SpaceId::new(), space_b] {
+            assert_eq!(
+                store
+                    .insert_invite_slot(&scope(account_a), ownership(space_id, account_b))
+                    .unwrap_err(),
+                StoreError::ScopeMismatch
+            );
+        }
+        assert_eq!(
+            store
+                .insert_invite_slot(&scope(account_b), ownership(space_b, account_b))
+                .unwrap_err(),
+            StoreError::AlreadyExists
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(account_a), space_b)
+                .unwrap(),
+            0
+        );
+
+        // Lệch scope lặp lại không tiêu trần theo chủ của người bị
+        // khẳng định lẫn trần toàn cục: B vẫn mở đủ trần theo chủ 1,
+        // A mở ô còn lại của trần toàn cục 2, người thứ ba mới đầy.
+        let store = InMemoryDevStore::new(DevStoreLimits::new(4, 2, 1).unwrap());
+        for _ in 0..3 {
+            assert_eq!(
+                store
+                    .insert_invite_slot(&scope(account_a), ownership(SpaceId::new(), account_b),)
+                    .unwrap_err(),
+                StoreError::ScopeMismatch
+            );
+        }
+        insert_invite_slot_as_owner(&store, SpaceId::new(), account_b).unwrap();
+        assert_eq!(
+            insert_invite_slot_as_owner(&store, SpaceId::new(), account_b).unwrap_err(),
+            StoreError::CapacityFull
+        );
+        insert_invite_slot_as_owner(&store, SpaceId::new(), account_a).unwrap();
+        assert_eq!(
+            insert_invite_slot_as_owner(&store, SpaceId::new(), AccountId::new()).unwrap_err(),
+            StoreError::CapacityFull
+        );
+    }
+
+    #[test]
+    fn qa_invite_squat_with_other_owner_assertion_does_not_reset_or_transfer() {
+        // B trình khẳng định tự nhận là chủ của space đã có ô + lời
+        // mời của A: AlreadyExists, không reset ô, không chuyển chủ.
+        // Lời mời gốc của A vẫn tiêu hao được và A vẫn phát hành lại
+        // được sau đó; B phát hành vẫn NotOwner.
+        let store = store();
+        let space_id = SpaceId::new();
+        let owner_a = AccountId::new();
+        let squatter_b = AccountId::new();
+        let fence = issued_invite(&store, space_id, owner_a);
+
+        assert_eq!(
+            store
+                .insert_invite_slot(&scope(squatter_b), ownership(space_id, squatter_b))
+                .unwrap_err(),
+            StoreError::AlreadyExists
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(squatter_b), space_id)
+                .unwrap(),
+            fence
+        );
+        assert_eq!(
+            store
+                .issue_invite(
+                    &scope(squatter_b),
+                    space_id,
+                    fence,
+                    InviteId::new(),
+                    at(1),
+                    InviteDeadlineMode::FromJoin,
+                    invitable(),
+                    at(1),
+                )
+                .unwrap_err(),
+            StoreError::Invite(InviteError::NotOwner)
+        );
+
+        let (fence, outcome) = store
+            .consume_invite(
+                &scope(AccountId::new()),
+                space_id,
+                fence,
+                JoinAttemptId::new(),
+                JoinEligibility::Eligible,
+                invitable(),
+                at(1),
+            )
+            .unwrap();
+        assert_eq!(outcome, ConsumeOutcome::Consumed);
+        let (fence, superseded) = store
+            .issue_invite(
+                &scope(owner_a),
+                space_id,
+                fence,
+                InviteId::new(),
+                at(2),
+                InviteDeadlineMode::FromJoin,
+                invitable(),
+                at(2),
+            )
+            .unwrap();
+        assert_eq!(superseded, None);
+        let (_, outcome) = store
+            .consume_invite(
+                &scope(AccountId::new()),
+                space_id,
+                fence,
+                JoinAttemptId::new(),
+                JoinEligibility::Eligible,
+                invitable(),
+                at(2),
+            )
+            .unwrap();
+        assert_eq!(outcome, ConsumeOutcome::Consumed);
+    }
+
+    #[test]
+    fn qa_genesis_exact_retry_and_reminted_scope_exact_retry() {
+        // Genesis thử lại exact (cùng UUID/fingerprint/chính sách):
+        // AlreadyExists, fence nguyên, mục genesis vẫn ExactRetry.
+        let store = store();
+        let account_id = AccountId::new();
+        let (fence, genesis_uuid) = genesis(&store, account_id, 10);
+        assert_eq!(
+            store
+                .insert_account_operation_ledger_genesis(
+                    &scope(account_id),
+                    policy(10),
+                    genesis_uuid,
+                    fingerprint(1),
+                    T0,
+                )
+                .unwrap_err(),
+            StoreError::AlreadyExists
+        );
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope(account_id))
+                .unwrap(),
+            fence
+        );
+
+        // Exact-retry qua scope mint lại cùng tài khoản nhưng khác
+        // thiết bị/phiên/mốc xác thực: khóa danh tính là tài khoản,
+        // thiết bị/phiên chỉ mang theo (doc auth_scope). Tra cứu
+        // ExactRetry, ghi lại AlreadyApplied, fence không tăng.
+        let operation_uuid = Uuid::new_v4();
+        let space_id = SpaceId::new();
+        let (fence, _) = store
+            .record_account_operation(
+                &scope(account_id),
+                fence,
+                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                at(1),
+            )
+            .unwrap();
+        let reminted = AuthenticatedScope::from_server_verification(
+            account_id,
+            DeviceId::new(),
+            AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap(),
+            at(10_000),
+        );
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&reminted)
+                .unwrap(),
+            fence
+        );
+        let (lookup_fence, outcome) = store
+            .lookup_account_operation(
+                &reminted,
+                operation_uuid,
+                OperationFamily::SpaceCreation,
+                OperationKind::SpaceCreation(SpaceCreationOperationKind::Create),
+                OperationTarget::Space(space_id),
+                fingerprint(7),
+                None,
+            )
+            .unwrap();
+        assert_eq!(lookup_fence, fence);
+        assert!(matches!(outcome, OperationLookupOutcome::ExactRetry(_)));
+        let (retry_fence, outcome) = store
+            .record_account_operation(
+                &reminted,
+                fence,
+                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                at(2),
+            )
+            .unwrap();
+        assert_eq!(retry_fence, fence);
+        assert_eq!(outcome, AccountOperationLedgerOutcome::AlreadyApplied);
+
+        // Tiêu hao thử lại exact qua scope mint lại của cùng người
+        // nhận: Retry, fence không tăng.
+        let invite_space = SpaceId::new();
+        let owner_id = AccountId::new();
+        let recipient = AccountId::new();
+        let attempt = JoinAttemptId::new();
+        let fence = issued_invite(&store, invite_space, owner_id);
+        let (fence, outcome) = store
+            .consume_invite(
+                &scope(recipient),
+                invite_space,
+                fence,
+                attempt,
+                JoinEligibility::Eligible,
+                invitable(),
+                at(1),
+            )
+            .unwrap();
+        assert_eq!(outcome, ConsumeOutcome::Consumed);
+        let reminted_recipient = AuthenticatedScope::from_server_verification(
+            recipient,
+            DeviceId::new(),
+            AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap(),
+            at(10_000),
+        );
+        let (retry_fence, outcome) = store
+            .consume_invite(
+                &reminted_recipient,
+                invite_space,
+                fence,
+                attempt,
+                JoinEligibility::Eligible,
+                invitable(),
+                at(2),
+            )
+            .unwrap();
+        assert_eq!(retry_fence, fence);
+        assert_eq!(
+            outcome,
+            ConsumeOutcome::Retry {
+                outcome: JoinOutcome::Pending
+            }
+        );
+    }
+
+    #[test]
+    fn qa_poison_one_slot_type_other_type_fully_usable() {
+        // Ô lời mời poison: sổ vẫn genesis + ghi Applied bình thường.
+        let store = store();
+        let space_id = SpaceId::new();
+        let owner_id = AccountId::new();
+        let invite_fence = issued_invite(&store, space_id, owner_id);
+        store.corrupt_invite_record_for_test(space_id);
+        assert_eq!(
+            store
+                .consume_invite(
+                    &scope(AccountId::new()),
+                    space_id,
+                    invite_fence,
+                    JoinAttemptId::new(),
+                    JoinEligibility::Eligible,
+                    invitable(),
+                    at(1),
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+        let account_id = AccountId::new();
+        let (fence, _) = genesis(&store, account_id, 10);
+        let (_, outcome) = store
+            .record_account_operation(
+                &scope(account_id),
+                fence,
+                space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                at(1),
+            )
+            .unwrap();
+        assert_eq!(applied_sequence(&outcome), 2);
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(account_id), space_id)
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+
+        // Ngược lại: sổ poison, ô lời mời vẫn tạo/phát hành/tiêu hao
+        // trọn vẹn.
+        let store2 = InMemoryDevStore::new(DevStoreLimits::new(4, 4, 4).unwrap());
+        let account_id = AccountId::new();
+        genesis(&store2, account_id, 10);
+        store2.corrupt_ledger_record_for_test(account_id);
+        assert_eq!(
+            store2
+                .lookup_account_operation(
+                    &scope(account_id),
+                    Uuid::new_v4(),
+                    OperationFamily::SpaceCreation,
+                    OperationKind::SpaceCreation(SpaceCreationOperationKind::Create),
+                    OperationTarget::Space(SpaceId::new()),
+                    fingerprint(7),
+                    None,
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+        let space_id = SpaceId::new();
+        let owner_id = AccountId::new();
+        let fence = issued_invite(&store2, space_id, owner_id);
+        let (_, outcome) = store2
+            .consume_invite(
+                &scope(AccountId::new()),
+                space_id,
+                fence,
+                JoinAttemptId::new(),
+                JoinEligibility::Eligible,
+                invitable(),
+                at(1),
+            )
+            .unwrap();
+        assert_eq!(outcome, ConsumeOutcome::Consumed);
+        assert_eq!(
+            store2
+                .account_operation_ledger_generation(&scope(account_id))
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+    }
+
+    #[test]
+    fn qa_documented_residuals_stale_scope_and_invite_generation_oracle() {
+        use crate::auth_scope::AuthScopeError;
+
+        // Residual đã ghi ở doc auth_scope, khóa hành vi hiện tại để
+        // thay đổi phải có chủ đích: kho KHÔNG tự kiểm require_fresh
+        // (endpoint phải gọi trước lần gọi kho đầu tiên), nên scope
+        // đã hết tươi vẫn genesis/tạo ô/phát hành được ở tầng kho.
+        let store = store();
+        let account_id = AccountId::new();
+        let stale_scope = AuthenticatedScope::from_server_verification(
+            account_id,
+            DeviceId::new(),
+            AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap(),
+            at(-100_000),
+        );
+        assert_eq!(
+            stale_scope.require_fresh(T0, 60),
+            Err(AuthScopeError::ScopeNotFresh)
+        );
+        let (fence, _) = store
+            .insert_account_operation_ledger_genesis(
+                &stale_scope,
+                policy(10),
+                Uuid::new_v4(),
+                fingerprint(1),
+                T0,
+            )
+            .unwrap();
+        assert_eq!(fence, 1);
+        let space_id = SpaceId::new();
+        assert_eq!(
+            store
+                .insert_invite_slot(&stale_scope, ownership(space_id, account_id))
+                .unwrap(),
+            0
+        );
+        let (fence, _) = store
+            .issue_invite(
+                &stale_scope,
+                space_id,
+                0,
+                InviteId::new(),
+                T0,
+                InviteDeadlineMode::FromJoin,
+                invitable(),
+                T0,
+            )
+            .unwrap();
+        assert_eq!(fence, 1);
+
+        // Residual thứ hai: mọi scope đã xác thực đọc được fence/tồn
+        // tại của ô theo SpaceId (endpoint ánh xạ generic +
+        // rate-limit); space không tồn tại là NotFound phân biệt được
+        // ở tầng kho.
+        let stranger = scope(AccountId::new());
+        assert_eq!(
+            store.invite_slot_generation(&stranger, space_id).unwrap(),
+            1
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&stranger, SpaceId::new())
+                .unwrap_err(),
+            StoreError::NotFound
+        );
+    }
+
+    #[test]
+    fn qa_mutex_poison_precedes_scope_mismatch_and_already_exists() {
+        // Mutex poison khóa trước mọi kiểm khác: insert lệch scope và
+        // genesis trùng đều Poisoned. Chỉ trạng thái poison toàn kho
+        // phân biệt được, không lộ tồn tại của slot cụ thể.
+        let store = Arc::new(store());
+        let account_id = AccountId::new();
+        genesis(&store, account_id, 10);
+        let poisoner = {
+            let store = Arc::clone(&store);
+            std::thread::spawn(move || store.poison_mutex_for_test())
+        };
+        assert!(poisoner.join().is_err());
+
+        assert_eq!(
+            store
+                .insert_invite_slot(
+                    &scope(AccountId::new()),
+                    ownership(SpaceId::new(), AccountId::new()),
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+        assert_eq!(
+            store
+                .insert_account_operation_ledger_genesis(
+                    &scope(account_id),
+                    policy(10),
+                    Uuid::new_v4(),
+                    fingerprint(1),
+                    T0,
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+    }
+
+    #[test]
+    fn qa_debug_pretty_format_still_redacted() {
+        // Pretty Debug ({:#?}) của kho và lỗi không mở thêm chi tiết
+        // nào so với Debug thường, kể cả biến thể ScopeMismatch mới.
+        let store = store();
+        assert_eq!(format!("{store:#?}"), "InMemoryDevStore(..)");
+        for (error, expected) in [
+            (StoreError::ScopeMismatch, "StoreError::ScopeMismatch"),
+            (
+                StoreError::Ledger(AccountOperationLedgerError::OperationConflict),
+                "StoreError::Ledger(..)",
+            ),
+            (
+                StoreError::Invite(InviteError::NotOwner),
+                "StoreError::Invite(..)",
+            ),
+            (StoreError::Poisoned, "StoreError::Poisoned"),
+        ] {
+            assert_eq!(format!("{error:#?}"), expected);
+            assert_eq!(format!("{error:?}"), expected);
+        }
+    }
 }
