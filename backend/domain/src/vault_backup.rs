@@ -614,6 +614,20 @@ impl VaultSnapshotEntry {
         matches!(self.state, VaultSnapshotState::Complete { .. })
     }
 
+    /// Entry `Complete` khớp exact bytes/format đã khẳng định/ghi
+    /// (hoàn tất khôi phục AC-26 và đối chiếu fingerprint khi
+    /// rehydrate dùng chung một định nghĩa).
+    const fn is_complete_with(&self, ciphertext_bytes: u64, format_version: u32) -> bool {
+        matches!(
+            self.state,
+            VaultSnapshotState::Complete {
+                ciphertext_bytes: bytes,
+                format_version: format,
+                ..
+            } if bytes == ciphertext_bytes && format == format_version
+        )
+    }
+
     const fn format_version(&self) -> Option<u32> {
         match self.state {
             VaultSnapshotState::Complete { format_version, .. }
@@ -2898,15 +2912,7 @@ impl AccountVaultBackup {
         }
         if !is_retry && let Some(pin) = &self.restore_pin {
             let entry_matches = self.entry(assertion.snapshot_id).is_some_and(|entry| {
-                matches!(
-                    entry.state,
-                    VaultSnapshotState::Complete {
-                        ciphertext_bytes,
-                        format_version,
-                        ..
-                    } if ciphertext_bytes == assertion.ciphertext_bytes
-                        && format_version == assertion.format_version
-                )
+                entry.is_complete_with(assertion.ciphertext_bytes, assertion.format_version)
             });
             if assertion.snapshot_id != pin.snapshot_id
                 || assertion.sequence != pin.sequence
@@ -4136,14 +4142,7 @@ fn recorded_floor(
             ..
         } => {
             let entry = complete_entry(*snapshot_id, *sequence)?;
-            let entry_matches = matches!(
-                entry.state,
-                VaultSnapshotState::Complete {
-                    ciphertext_bytes: bytes,
-                    format_version: format,
-                    ..
-                } if bytes == *ciphertext_bytes && format == *format_version
-            );
+            let entry_matches = entry.is_complete_with(*ciphertext_bytes, *format_version);
             if last.outcome != Recorded::Applied
                 || matches!(state, VaultBackupState::NotConfigured)
                 || restore_pin.is_some()
