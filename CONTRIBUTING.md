@@ -16,7 +16,8 @@ Xcode cài từ App Store (cần cho iOS). Chi tiết từng phần: `core/READM
 
 - **Trước commit:** quét bí mật, link nội bộ, mockup và ma trận AC đã sinh lại, `cargo fmt`, thông điệp commit.
 - **Trước push:** `clippy` + test Rust nếu đổi Rust; unit test + lint Android nếu đổi Android.
-- **CI trên PR:** chạy lại các kiểm tra trên (job `Docs`, `Rust`, `Android` là required checks).
+- **CI trên PR:** chạy lại các kiểm tra trên (job `Docs`, `Rust`, `Android` là required checks); job `Rust` còn chạy DB static check (`backend/db/check_static.py`) và migration runner tests (`backend/db/test_migration_runner.py`).
+- Push thẳng `main` không chạy CI (chỉ pull request và bấm tay), nên đừng dựa vào CI để bắt lỗi sau khi code đã vào `main`.
 
 ## 1. Nguồn sự thật
 

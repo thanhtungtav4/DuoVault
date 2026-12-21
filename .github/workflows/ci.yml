@@ -28,16 +28,17 @@ jobs:
       rust: ${{ steps.changes.outputs.rust || 'true' }}
       android: ${{ steps.changes.outputs.android || 'true' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # fetch-depth 0: pr-size cần lịch sử, và checker AC cần lịch sử
           # đầy đủ để kiểm commit bằng chứng là tổ tiên của HEAD.
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Detect changed areas
         id: changes
         if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@v4
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
             rust:
@@ -46,6 +47,10 @@ jobs:
               - '*.toml'
               - 'core/**'
               - 'backend/**'
+              - 'spikes/**'
+              - '.cargo/**'
+              - 'rust-toolchain'
+              - 'rust-toolchain.toml'
               - '.github/workflows/ci.yml'
             android:
               - 'android/**'
@@ -53,7 +58,7 @@ jobs:
 
       - name: PR title (Conventional Commits)
         if: github.event_name == 'pull_request'
-        uses: amannn/action-semantic-pull-request@v6
+        uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -86,15 +91,18 @@ jobs:
           requireScope: false
 
       - name: Secret scan (gitleaks)
-        uses: gitleaks/gitleaks-action@v3
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: '8.24.3'
 
       - name: Internal links
-        uses: lycheeverse/lychee-action@v2
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2
         with:
           args: --offline --no-progress './**/*.md'
           fail: true
+          lycheeVersion: v0.24.2
+          token: ''
 
       - name: Generated files up to date
         run: |
@@ -106,7 +114,7 @@ jobs:
           fi
 
       # Một bước AC duy nhất. Residual ngoài phạm vi bước này chưa thiết
-      # lập ở đây: branch protection, CODEOWNERS, pin action theo SHA.
+      # lập ở đây: branch protection, CODEOWNERS.
       - name: AC traceability check
         run: |
           python3 tools/docs/check_ac_matrix.py
@@ -124,19 +132,27 @@ jobs:
     needs: docs
     if: needs.docs.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install pinned toolchain
         run: rustup toolchain install && rustup show active-toolchain
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          tool: cargo-deny
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with:
+          tool: cargo-deny@0.22.3
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo deny check
+      - name: DB static check
+        run: python3 backend/db/check_static.py
+      - name: DB migration runner tests
+        run: python3 backend/db/test_migration_runner.py
 
   android:
     name: Android
@@ -148,10 +164,12 @@ jobs:
       run:
         working-directory: android
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
       - run: ./gradlew assembleDebug testDebugUnitTest lintDebug

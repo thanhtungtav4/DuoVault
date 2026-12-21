@@ -571,13 +571,46 @@ class CiResidual(unittest.TestCase):
     """F8: đúng một bước AC, residual ghi rõ, không tự mở rộng CI."""
 
     def test_single_ac_step_and_residual_recorded(self):
+        import glob
+        import re
+
         with open(os.path.join(ROOT, ".github/workflows/ci.yml"),
                   encoding="utf-8") as f:
             ci = f.read()
         self.assertEqual(ci.count("name: AC traceability check"), 1)
-        for residual in ("branch protection", "CODEOWNERS", "pin action theo SHA"):
+        for residual in ("branch protection", "CODEOWNERS"):
             self.assertIn(residual, ci)
             self.assertIn(residual, real_matrix())
+        self.assertRegex(
+            ci, r"(?m)^\s*GITLEAKS_VERSION:\s*['\"]?8\.24\.3['\"]?\s*$")
+        self.assertRegex(ci, r"(?m)^\s*lycheeVersion:\s*v0\.24\.2\s*$")
+        self.assertRegex(ci, r"(?m)^\s*token:\s*''\s*$")
+        self.assertRegex(ci, r"(?m)^\s*tool:\s*cargo-deny@0\.22\.3\s*$")
+        self.assertIn(
+            "save-if: ${{ github.event_name != 'pull_request' }}", ci)
+        for pattern in ("spikes/**", ".cargo/**", "rust-toolchain",
+                        "rust-toolchain.toml"):
+            self.assertIn(f"- '{pattern}'", ci)
+        workflows = sorted(glob.glob(
+            os.path.join(ROOT, ".github/workflows/*.yml")))
+        self.assertTrue(workflows)
+        texts = []
+        for path in workflows:
+            with open(path, encoding="utf-8") as f:
+                texts.append(f.read())
+        combined = "\n".join(texts)
+        uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)", combined,
+                          flags=re.MULTILINE)
+        self.assertTrue(uses)
+        for ref in uses:
+            self.assertRegex(ref, r"@[0-9a-f]{40}$")
+        checkouts = [ref for ref in uses
+                     if ref.startswith("actions/checkout@")]
+        self.assertTrue(checkouts)
+        self.assertEqual(
+            len(re.findall(r"(?m)^\s*persist-credentials:\s*false\s*$",
+                           combined)),
+            len(checkouts))
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ Trích dẫn test domain: tổng 119 · duy nhất 99 · lượt dùng lại 20 
 
 Giới hạn checker: chỉ kiểm cấu trúc và tính tồn tại cơ học. Mệnh đề trong ngoặc có thật được test đỡ không, `domain-phủ-chính` có thật phủ phần lớn mệnh đề không, artifact E2E/commit/môi trường có liên quan và xác thực không, và `đạt` có thật đủ mọi mệnh đề §17 không đều cần review người; checker xanh không phải bằng chứng tuyệt đối không overclaim.
 
-Residual ngoài phạm vi file này và bước CI AC: branch protection, CODEOWNERS và pin action theo SHA chưa được thiết lập tại đây, không tuyên bố đã có.
+Residual ngoài phạm vi file này và bước CI AC: branch protection và CODEOWNERS chưa được thiết lập tại đây, không tuyên bố đã có.
 
 Cấm ký tự `|` và ký tự vô hình trong các ô điền tay. Cổng G4 yêu cầu mọi dòng ở trạng thái `đạt` (69/69); trạng thái domain không tick cổng nào, và prose/phụ lục tuyên bố đạt/tick G4 khi bảng chưa đủ sẽ bị checker từ chối.
 
