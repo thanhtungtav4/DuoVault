@@ -2020,23 +2020,27 @@ impl SpaceLifecycle {
         }
     }
 
-    /// Báo phía chủ (đúng kênh) và thành viên nếu đang có thành viên.
-    /// Phía chủ lọc qua bảng đóng H4
-    /// ([`notify_target_event_allowed`]): chủ hiện tại nhận mọi loại,
-    /// nhưng `FormerOwnerEmail` (pha chờ/chép chuyển chủ đóng tài
-    /// khoản, chờ xóa/đã xóa do timeout/đóng-chọn-xóa) chỉ nhận đúng
-    /// 9 loại trong bảng — khóa bảo mật/cloud, bắt đầu xóa provider
-    /// v.v. ngoài bảng không phát hiệu ứng cựu chủ (enqueue sẽ từ
-    /// chối), thành viên hiện tại vẫn nhận như cũ.
+    /// Thêm thông báo phía chủ (đúng kênh
+    /// [`Self::owner_notify_target`]) khi cặp (đích, loại) qua bảng
+    /// đóng H4 ([`notify_target_event_allowed`]): chủ hiện tại nhận
+    /// mọi loại, nhưng `FormerOwnerEmail` (pha chờ/chép chuyển chủ
+    /// đóng tài khoản, chờ xóa/đã xóa do timeout/đóng-chọn-xóa) chỉ
+    /// nhận đúng 9 loại trong bảng — loại ngoài bảng không phát hiệu
+    /// ứng cựu chủ (enqueue sẽ từ chối). Vị trí trong chuỗi hiệu ứng
+    /// do nơi gọi chốt, hàm này không sắp xếp lại.
+    fn push_owner_notify(&self, effects: &mut Vec<LifecycleEffect>, kind: LifecycleEventKind) {
+        let target = self.owner_notify_target();
+        if notify_target_event_allowed(target, kind) {
+            effects.push(LifecycleEffect::Notify { target, kind });
+        }
+    }
+
+    /// Báo phía chủ (đúng kênh, lọc bảng đóng H4 qua
+    /// [`Self::push_owner_notify`]) và thành viên nếu đang có thành
+    /// viên; thành viên hiện tại nhận mọi loại như cũ.
     fn notify_present(&self, kind: LifecycleEventKind) -> Vec<LifecycleEffect> {
         let mut effects = Vec::new();
-        let owner_target = self.owner_notify_target();
-        if notify_target_event_allowed(owner_target, kind) {
-            effects.push(LifecycleEffect::Notify {
-                target: owner_target,
-                kind,
-            });
-        }
+        self.push_owner_notify(&mut effects, kind);
         if self.member.is_some() {
             effects.push(LifecycleEffect::Notify {
                 target: NotifyTarget::Member,
@@ -2574,17 +2578,10 @@ impl SpaceLifecycle {
                 });
             }
             effects.push(LifecycleEffect::Audit(LifecycleEventKind::OverLimitOverdue));
-            // Lọc phía chủ qua bảng đóng H4 như `notify_present`:
             // `FormerOwnerEmail` + `OverLimitOverdue` ngoài bảng 9
-            // (chờ xóa do đóng-chọn-xóa/timeout còn vượt hạn mức)
-            // không phát; chủ hiện tại vẫn nhận.
-            let owner_target = self.owner_notify_target();
-            if notify_target_event_allowed(owner_target, LifecycleEventKind::OverLimitOverdue) {
-                effects.push(LifecycleEffect::Notify {
-                    target: owner_target,
-                    kind: LifecycleEventKind::OverLimitOverdue,
-                });
-            }
+            // (chờ xóa do đóng-chọn-xóa/timeout còn vượt hạn mức) bị
+            // helper lọc, chỉ còn audit; chủ hiện tại vẫn nhận.
+            self.push_owner_notify(&mut effects, LifecycleEventKind::OverLimitOverdue);
         }
         self.commit_system(plan, now);
         Ok(TransitionOutcome::Applied { effects })
@@ -4089,13 +4086,7 @@ impl SpaceLifecycle {
             _ => {}
         }
         let mut effects = vec![LifecycleEffect::Audit(LifecycleEventKind::MemberDeparted)];
-        let owner_target = self.owner_notify_target();
-        if notify_target_event_allowed(owner_target, LifecycleEventKind::MemberDeparted) {
-            effects.push(LifecycleEffect::Notify {
-                target: owner_target,
-                kind: LifecycleEventKind::MemberDeparted,
-            });
-        }
+        self.push_owner_notify(&mut effects, LifecycleEventKind::MemberDeparted);
         effects.extend([
             LifecycleEffect::RevokeLeases,
             LifecycleEffect::CancelInvites,
