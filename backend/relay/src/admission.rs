@@ -373,8 +373,9 @@ impl RelayAdmissionLedger {
     /// khai báo 0 hoặc trần gói/ngân sách tràn, `admitted_at`
     /// không đơn điệu theo thứ tự bản ghi hoặc sau `now`,
     /// trùng `transfer_id`, bất kỳ cửa sổ trượt nào vượt trần
-    /// phiên của kênh, slot lưu tạm không nằm trong bản ghi
-    /// hoặc không phải phiên lưu tạm, `last_observed` sau
+    /// phiên của kênh, slot lưu tạm không nằm trong bản ghi,
+    /// không phải phiên lưu tạm hoặc không phải phiên lưu tạm
+    /// mới nhất, `last_observed` sau
     /// `now`/trước mốc nhận cuối/thiếu khi đã có bản ghi.
     /// Dựng lại không mint [`Admission`] nào và không đếm lại
     /// phiên: thử lại exact sau dựng lại vẫn
@@ -447,11 +448,17 @@ impl RelayAdmissionLedger {
         }
         // Slot lưu tạm chỉ do đúng một phiên lưu tạm đã nhận
         // giữ; holder ngoài bản ghi/kênh khác là bất khả thi.
+        // Holder còn phải là phiên lưu tạm mới nhất: slot bận
+        // chặn phiên lưu tạm mới và thử lại exact sau giải phóng
+        // không chiếm lại slot, nên holder cũ hơn một phiên lưu
+        // tạm khác là lịch sử không thể xảy ra.
         if let Some(holder) = record.active_store_forward
-            && !record.records.iter().any(|entry| {
-                entry.transfer_id == holder
-                    && entry.channel == VaultTransferChannel::StoreAndForward
-            })
+            && record
+                .records
+                .iter()
+                .rev()
+                .find(|entry| entry.channel == VaultTransferChannel::StoreAndForward)
+                .is_none_or(|latest| latest.transfer_id != holder)
         {
             return Err(invalid);
         }
@@ -2381,6 +2388,177 @@ mod tests {
                 Err(RelayAdmissionError::InvalidRecord),
                 "{label}"
             );
+        }
+    }
+
+    #[test]
+    fn qa_rehydrate_window_minus_one_slot_retry_and_meter_boundary() {
+        // Dựng lại trần cửa sổ ±1 cả hai kênh: bản ghi thứ tư tại
+        // window-1 còn trong cửa sổ nửa mở của ba bản ghi đầu nên
+        // vượt trần, tại đúng window thì ba bản ghi tại biên dưới
+        // rơi ra và bản ghi hợp lệ.
+        for (channel, window, seeds) in [
+            (
+                VaultTransferChannel::RealtimeRelay,
+                RELAY_REALTIME_WINDOW_SECS,
+                [0, 0, 0],
+            ),
+            (
+                VaultTransferChannel::StoreAndForward,
+                RELAY_STORE_FORWARD_WINDOW_SECS,
+                [0, 24 * 60 * 60, 2 * 24 * 60 * 60],
+            ),
+        ] {
+            let mut records: Vec<_> = seeds
+                .into_iter()
+                .map(|at| admission_entry(VaultTransferId::new(), channel, MIB, at))
+                .collect();
+            records.push(admission_entry(
+                VaultTransferId::new(),
+                channel,
+                MIB,
+                window - 1,
+            ));
+            assert_eq!(
+                RelayAdmissionLedger::rehydrate(
+                    ledger_record(records, None, Some(window - 1)),
+                    UnixSeconds::new(window - 1),
+                )
+                .map(|_| ()),
+                Err(RelayAdmissionError::InvalidRecord),
+                "{channel:?} window-1"
+            );
+            let mut records: Vec<_> = seeds
+                .into_iter()
+                .map(|at| admission_entry(VaultTransferId::new(), channel, MIB, at))
+                .collect();
+            records.push(admission_entry(
+                VaultTransferId::new(),
+                channel,
+                MIB,
+                window,
+            ));
+            assert!(
+                RelayAdmissionLedger::rehydrate(
+                    ledger_record(records, None, Some(window)),
+                    UnixSeconds::new(window),
+                )
+                .is_ok(),
+                "{channel:?} window"
+            );
+        }
+
+        // Holder slot phải là phiên lưu tạm mới nhất: slot bận
+        // chặn phiên lưu tạm mới và thử lại exact không chiếm
+        // lại slot, nên holder cũ hơn một phiên lưu tạm khác là
+        // lịch sử bất khả thi; phiên realtime sau holder thì
+        // vẫn hợp lệ.
+        let holder = VaultTransferId::new();
+        assert_eq!(
+            RelayAdmissionLedger::rehydrate(
+                ledger_record(
+                    vec![
+                        admission_entry(holder, VaultTransferChannel::StoreAndForward, MIB, 0,),
+                        admission_entry(
+                            VaultTransferId::new(),
+                            VaultTransferChannel::StoreAndForward,
+                            MIB,
+                            1,
+                        ),
+                    ],
+                    Some(holder),
+                    Some(1),
+                ),
+                UnixSeconds::new(2),
+            )
+            .map(|_| ()),
+            Err(RelayAdmissionError::InvalidRecord)
+        );
+        assert!(
+            RelayAdmissionLedger::rehydrate(
+                ledger_record(
+                    vec![
+                        admission_entry(holder, VaultTransferChannel::StoreAndForward, MIB, 0,),
+                        admission_entry(
+                            VaultTransferId::new(),
+                            VaultTransferChannel::RealtimeRelay,
+                            MIB,
+                            1,
+                        ),
+                    ],
+                    Some(holder),
+                    Some(1),
+                ),
+                UnixSeconds::new(2),
+            )
+            .is_ok()
+        );
+
+        // Slot lưu tạm + idempotency qua release và rehydrate:
+        // thử lại exact sau khi giải phóng không chiếm lại slot,
+        // phiên mới chiếm slot, thử lại exact của phiên cũ không
+        // cướp slot, và sau dựng lại + giải phóng holder thì
+        // đúng một phiên lưu tạm mới nữa được nhận (trần 3/30d).
+        let stored = VaultTransferChannel::StoreAndForward;
+        let mut ledger = ledger();
+        let first = admit_ok(&mut ledger, 0, stored, MIB);
+        ledger.release_store_forward(first).unwrap();
+        assert!(matches!(
+            ledger.admit(UnixSeconds::new(1), first, stored, MIB),
+            Ok(AdmissionOutcome::AlreadyAdmitted)
+        ));
+        let second = admit_ok(&mut ledger, 1, stored, MIB);
+        assert!(matches!(
+            ledger.admit(UnixSeconds::new(2), first, stored, MIB),
+            Ok(AdmissionOutcome::AlreadyAdmitted)
+        ));
+        assert_eq!(
+            ledger
+                .admit(UnixSeconds::new(2), VaultTransferId::new(), stored, MIB,)
+                .map(|_| ()),
+            Err(RelayAdmissionError::StoreForwardSlotOccupied)
+        );
+        let mut restored =
+            RelayAdmissionLedger::rehydrate(ledger.to_record(), UnixSeconds::new(2)).unwrap();
+        restored.release_store_forward(second).unwrap();
+        assert!(matches!(
+            restored.admit(UnixSeconds::new(3), second, stored, MIB),
+            Ok(AdmissionOutcome::AlreadyAdmitted)
+        ));
+        let third = admit_ok(&mut restored, 3, stored, MIB);
+        assert!(matches!(
+            restored.admit(UnixSeconds::new(4), first, stored, MIB),
+            Ok(AdmissionOutcome::AlreadyAdmitted)
+        ));
+        assert_eq!(
+            restored.release_store_forward(first),
+            Err(RelayAdmissionError::StoreForwardSlotNotHeld)
+        );
+        restored.release_store_forward(third).unwrap();
+
+        // Meter dựng lại tại budget-1 cả hai kênh: hạch toán
+        // đúng 1 byte cuối được, chunk 0 là InvalidChunk và 1
+        // byte nữa vượt ngân sách, used không đổi sau từ chối.
+        for channel in [
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferChannel::StoreAndForward,
+        ] {
+            let budget = session_byte_budget(channel, MIB).unwrap();
+            let mut meter = SessionByteMeter::rehydrate(SessionByteMeterRecord {
+                transfer_id: VaultTransferId::new(),
+                channel,
+                declared_vault_ciphertext_bytes: MIB,
+                used_bytes: budget - 1,
+            })
+            .unwrap();
+            meter.account(1).unwrap();
+            assert_eq!(meter.used_bytes(), budget);
+            assert_eq!(meter.account(0), Err(RelayAdmissionError::InvalidChunk));
+            assert_eq!(
+                meter.account(1),
+                Err(RelayAdmissionError::ByteBudgetExceeded)
+            );
+            assert_eq!(meter.used_bytes(), budget);
         }
     }
 }

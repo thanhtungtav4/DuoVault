@@ -20830,4 +20830,360 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn qa_residual17_boundaries_grant_cap_cleanup_rehydrate_idempotency() {
+        // Hết hạn ReceivedVerified ±1: deadline-1 NoChange không
+        // ghi, đúng deadline Expired + wipe; thử lại exact
+        // AlreadyApplied, quan sát tươi ở pha terminal NoChange.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let generation = t.generation();
+        assert_eq!(
+            t.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(3_759),
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        assert_eq!(t.generation(), generation);
+        let observe_operation = VaultTransferOperationId::new();
+        assert_eq!(
+            t.observe_time(observe_operation, &snap_system(&f), policy(), at(3_760)),
+            Ok(VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Expired,
+                    VaultTransferNotificationKind::Expired,
+                    false,
+                    true,
+                ),
+            })
+        );
+        assert_eq!(
+            t.observe_time(observe_operation, &snap_system(&f), policy(), at(3_760)),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(
+            t.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(3_761),
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+
+        // Lưu tạm hết hạn đúng deadline: cleanup đã Pending từ
+        // confirm nên không phát lại invalidate/delete; xác nhận
+        // dọn sau deadline rồi dựng lại Expired/Confirmed được.
+        let (f, mut t) = advance(
+            VaultTransferChannel::StoreAndForward,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        assert_eq!(
+            t.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(3_760),
+            ),
+            Ok(VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Expired,
+                    VaultTransferNotificationKind::Expired,
+                    false,
+                    true,
+                ),
+            })
+        );
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        cleanup_ok(&mut t, &f, 3_761);
+        let restored = rehydrate_record(t.to_record(), 3_761).unwrap();
+        assert_eq!(restored.phase(), VaultTransferPhase::Expired);
+        assert_eq!(restored.relay_cleanup_state(), RelayCleanupState::Confirmed);
+
+        // Hủy PromotePending chưa effectuate sau deadline (trước
+        // khi observe hết hạn) là đường dọn dẹp: Cancelled + wipe,
+        // không phát lại xóa relay đã Pending, observe sau đó
+        // NoChange và cleanup vẫn xác nhận/dựng lại được.
+        let (f, mut t) = advance(
+            VaultTransferChannel::StoreAndForward,
+            VaultTransferPhase::PromotePending,
+        );
+        assert_eq!(
+            t.cancel(
+                VaultTransferOperationId::new(),
+                VaultTransferCancelReason::UserCancelled,
+                &snap(&f, Some(f.third)),
+                policy(),
+                at(3_761),
+            ),
+            Ok(VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Cancelled,
+                    VaultTransferNotificationKind::Cancelled,
+                    false,
+                    true,
+                ),
+            })
+        );
+        assert_eq!(
+            t.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(3_762),
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        cleanup_ok(&mut t, &f, 3_762);
+        assert!(rehydrate_record(t.to_record(), 3_762).is_ok());
+
+        // Grant promote biên exact: cửa sổ đúng trần policy 60,
+        // observed đúng mốc sự kiện cuối (confirm 160), now đúng
+        // valid_until-1 thì khởi tạo được; thử lại exact grant
+        // observed trước mốc sự kiện cuối bị chặn, grant tươi
+        // observed đúng mốc khởi tạo là AlreadyApplied không đặt
+        // lại effective/generation.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let narrow_policy = VaultTransferPolicy {
+            max_evidence_window_secs: 60,
+            ..policy()
+        };
+        let initiate_operation = VaultTransferOperationId::new();
+        let grant = mint_grant_with_trust(
+            f.account,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.destination,
+            },
+            initiate_operation.as_uuid(),
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
+            at(160),
+            at(220),
+            at(160),
+        );
+        assert!(
+            t.initiate_promotion(
+                initiate_operation,
+                grant,
+                &snap_destination(&f),
+                narrow_policy,
+                at(219),
+            )
+            .is_ok()
+        );
+        assert_eq!(t.promote_effective_at(), Some(at(224)));
+        let generation = t.generation();
+        let stale_grant = mint_grant_with_trust(
+            f.account,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.destination,
+            },
+            initiate_operation.as_uuid(),
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
+            at(218),
+            at(278),
+            at(218),
+        );
+        assert_eq!(
+            t.initiate_promotion(
+                initiate_operation,
+                stale_grant,
+                &snap_destination(&f),
+                narrow_policy,
+                at(219),
+            ),
+            Err(VaultTransferError::GrantOutsideValidityWindow)
+        );
+        let fresh_grant = mint_grant_with_trust(
+            f.account,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.destination,
+            },
+            initiate_operation.as_uuid(),
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
+            at(219),
+            at(279),
+            at(219),
+        );
+        assert_eq!(
+            t.initiate_promotion(
+                initiate_operation,
+                fresh_grant,
+                &snap_destination(&f),
+                narrow_policy,
+                at(219),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(t.generation(), generation);
+        assert_eq!(t.promote_effective_at(), Some(at(224)));
+
+        // Trần gói tại các mốc floor(5%) nhảy bậc: đúng trần
+        // được nhận, trần+1 bị chặn ở kênh lưu tạm.
+        for declared in [19_u64, 20, 39, 40] {
+            let cap = declared + declared * 5 / 100 + 16 * 1024 * 1024;
+            assert_eq!(relay_package_cap_bytes(declared), Some(cap));
+            let f = fx();
+            assert!(
+                create_custom(&f, VaultTransferChannel::StoreAndForward, cap, declared).is_ok(),
+                "declared={declared} cap"
+            );
+            let f = fx();
+            assert_eq!(
+                create_custom(&f, VaultTransferChannel::StoreAndForward, cap + 1, declared).err(),
+                Some(VaultTransferError::PackageCapExceeded),
+                "declared={declared} cap+1"
+            );
+        }
+
+        // Chuỗi lưu tạm qua mọi biên: khởi tạo latest-1
+        // (effective = deadline-1), effectuate effective-1 bị
+        // chặn không tiêu hao định danh, effectuate đúng
+        // effective mint token, hủy sau effectuate sai pha,
+        // observe tại/sau deadline NoChange, xác nhận dọn sau
+        // deadline, thử lại cleanup exact/fresh, thử lại
+        // initiate/effectuate sau khi cleanup là thao tác cuối
+        // không mint lại token, dựng lại rồi promote + complete
+        // giữ Confirmed không phát lại xóa.
+        let (f, mut t) = advance(
+            VaultTransferChannel::StoreAndForward,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let initiate_operation = initiate_ok(&mut t, &f, 3_754);
+        assert_eq!(t.promote_effective_at(), Some(at(3_759)));
+        let effectuate_operation = VaultTransferOperationId::new();
+        assert_eq!(
+            t.effectuate_promotion(effectuate_operation, &snap_system(&f), policy(), at(3_758)),
+            Err(VaultTransferError::PromoteWindowNotElapsed)
+        );
+        let completion = match t.effectuate_promotion(
+            effectuate_operation,
+            &snap_system(&f),
+            policy(),
+            at(3_759),
+        ) {
+            Ok(VaultTransferOutcome::PromoteReady { completion, .. }) => completion,
+            _ => panic!("effectuate at effective must mint completion token"),
+        };
+        assert_eq!(
+            t.cancel(
+                VaultTransferOperationId::new(),
+                VaultTransferCancelReason::UserCancelled,
+                &snap(&f, Some(f.third)),
+                policy(),
+                at(3_759),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        for now in [3_760, 3_761] {
+            assert_eq!(
+                t.observe_time(
+                    VaultTransferOperationId::new(),
+                    &snap_system(&f),
+                    policy(),
+                    at(now),
+                ),
+                Ok(VaultTransferOutcome::NoChange),
+                "now={now}"
+            );
+        }
+        let cleanup_operation = cleanup_ok(&mut t, &f, 3_761);
+        assert_eq!(t.generation(), 10);
+        assert_eq!(
+            t.confirm_relay_cleanup(
+                cleanup_operation,
+                cleanup_assertion(
+                    &f,
+                    cleanup_operation,
+                    VaultTransferChannel::StoreAndForward,
+                    3_761
+                ),
+                &snap_system(&f),
+                policy(),
+                at(3_761),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        let fresh_cleanup = VaultTransferOperationId::new();
+        assert_eq!(
+            t.confirm_relay_cleanup(
+                fresh_cleanup,
+                cleanup_assertion(
+                    &f,
+                    fresh_cleanup,
+                    VaultTransferChannel::StoreAndForward,
+                    3_761
+                ),
+                &snap_system(&f),
+                policy(),
+                at(3_761),
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        assert_eq!(t.generation(), 10);
+        // Cleanup đã là thao tác cuối: trình lại initiate/
+        // effectuate cũ không còn là thử lại exact của aggregate
+        // (sổ tầng gọi chặn A-B-A), sai pha và không token mới.
+        assert_eq!(
+            t.effectuate_promotion(effectuate_operation, &snap_system(&f), policy(), at(3_761)),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        assert_eq!(
+            t.initiate_promotion(
+                initiate_operation,
+                promote_grant(&f, initiate_operation, at(3_761)),
+                &snap_destination(&f),
+                policy(),
+                at(3_761),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        let mut restored = rehydrate_record(t.to_record(), 3_761).unwrap();
+        assert_eq!(restored.phase(), VaultTransferPhase::PromotePending);
+        assert_eq!(restored.relay_cleanup_state(), RelayCleanupState::Confirmed);
+        assert_eq!(restored.promote_effectuated_at(), Some(at(3_759)));
+        assert_eq!(restored.generation(), 10);
+        let mut registry = registry(&f);
+        promote_ok(&f, &mut registry, completion, 3_761);
+        complete_ok(&mut restored, &f, 3_762);
+        assert_eq!(restored.phase(), VaultTransferPhase::Completed);
+        assert_eq!(restored.relay_cleanup_state(), RelayCleanupState::Confirmed);
+        assert_eq!(restored.generation(), 11);
+        assert!(rehydrate_record(restored.to_record(), 3_762).is_ok());
+        // Lặp xác nhận dọn sau complete: NoChange không ghi thêm.
+        assert_eq!(
+            restored.confirm_relay_cleanup(
+                cleanup_operation,
+                cleanup_assertion(
+                    &f,
+                    cleanup_operation,
+                    VaultTransferChannel::StoreAndForward,
+                    3_763
+                ),
+                &snap_system(&f),
+                policy(),
+                at(3_763),
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        assert_eq!(restored.generation(), 11);
+    }
 }
