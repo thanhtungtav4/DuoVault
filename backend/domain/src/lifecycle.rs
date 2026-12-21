@@ -2021,11 +2021,22 @@ impl SpaceLifecycle {
     }
 
     /// Báo phía chủ (đúng kênh) và thành viên nếu đang có thành viên.
+    /// Phía chủ lọc qua bảng đóng H4
+    /// ([`notify_target_event_allowed`]): chủ hiện tại nhận mọi loại,
+    /// nhưng `FormerOwnerEmail` (pha chờ/chép chuyển chủ đóng tài
+    /// khoản, chờ xóa/đã xóa do timeout/đóng-chọn-xóa) chỉ nhận đúng
+    /// 9 loại trong bảng — khóa bảo mật/cloud, bắt đầu xóa provider
+    /// v.v. ngoài bảng không phát hiệu ứng cựu chủ (enqueue sẽ từ
+    /// chối), thành viên hiện tại vẫn nhận như cũ.
     fn notify_present(&self, kind: LifecycleEventKind) -> Vec<LifecycleEffect> {
-        let mut effects = vec![LifecycleEffect::Notify {
-            target: self.owner_notify_target(),
-            kind,
-        }];
+        let mut effects = Vec::new();
+        let owner_target = self.owner_notify_target();
+        if notify_target_event_allowed(owner_target, kind) {
+            effects.push(LifecycleEffect::Notify {
+                target: owner_target,
+                kind,
+            });
+        }
         if self.member.is_some() {
             effects.push(LifecycleEffect::Notify {
                 target: NotifyTarget::Member,
@@ -2563,10 +2574,17 @@ impl SpaceLifecycle {
                 });
             }
             effects.push(LifecycleEffect::Audit(LifecycleEventKind::OverLimitOverdue));
-            effects.push(LifecycleEffect::Notify {
-                target: self.owner_notify_target(),
-                kind: LifecycleEventKind::OverLimitOverdue,
-            });
+            // Lọc phía chủ qua bảng đóng H4 như `notify_present`:
+            // `FormerOwnerEmail` + `OverLimitOverdue` ngoài bảng 9
+            // (chờ xóa do đóng-chọn-xóa/timeout còn vượt hạn mức)
+            // không phát; chủ hiện tại vẫn nhận.
+            let owner_target = self.owner_notify_target();
+            if notify_target_event_allowed(owner_target, LifecycleEventKind::OverLimitOverdue) {
+                effects.push(LifecycleEffect::Notify {
+                    target: owner_target,
+                    kind: LifecycleEventKind::OverLimitOverdue,
+                });
+            }
         }
         self.commit_system(plan, now);
         Ok(TransitionOutcome::Applied { effects })
@@ -15682,24 +15700,67 @@ mod tests {
         }
         assert!(lc.cloud_quota_policy_lock());
 
-        // Đặt/gỡ khóa trong pha đóng tài khoản: thông báo email chủ cũ +
-        // thành viên; thành viên không gỡ được khóa bảo mật/cloud.
+        // Đặt/gỡ khóa lúc chờ chuyển chủ đóng tài khoản: bảng đóng H4
+        // không có khóa bảo mật/cloud cho `FormerOwnerEmail` nên phía
+        // phát lọc cựu chủ theo predicate — chỉ thành viên hiện tại
+        // nhận, exact effects; thành viên không gỡ được khóa.
         let (mut lc, _tid) = to_closure_pending(&f);
         let fx1 = effects(lc.set_security_lock(op(), at(200)).unwrap());
-        assert!(has(
-            &fx1,
-            LifecycleEffect::Notify {
-                target: NotifyTarget::FormerOwnerEmail(f.owner),
-                kind: LifecycleEventKind::SecurityLockSet,
-            }
-        ));
-        assert!(has(
-            &fx1,
-            LifecycleEffect::Notify {
-                target: NotifyTarget::Member,
-                kind: LifecycleEventKind::SecurityLockSet,
-            }
-        ));
+        assert_eq!(
+            fx1,
+            vec![
+                LifecycleEffect::Audit(LifecycleEventKind::SecurityLockSet),
+                LifecycleEffect::Notify {
+                    target: NotifyTarget::Member,
+                    kind: LifecycleEventKind::SecurityLockSet,
+                },
+                LifecycleEffect::RevokeLeases,
+                LifecycleEffect::CancelInvites,
+                LifecycleEffect::ClearDeviceCacheOnNextConnect,
+            ]
+        );
+        // Khóa cloud cùng pha chờ: cựu chủ cũng không nhận
+        // `CloudLockSet`/`CloudLockCleared` ngoài bảng 9, thành viên
+        // vẫn nhận cả đặt lẫn gỡ.
+        let fx_cloud = effects(
+            lc.set_cloud_quota_policy_lock(
+                op(),
+                &qa_cloud(&f, f.owner, CloudPolicyState::Locked, at(250)),
+                at(250),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            fx_cloud,
+            vec![
+                LifecycleEffect::Audit(LifecycleEventKind::CloudLockSet),
+                LifecycleEffect::Notify {
+                    target: NotifyTarget::Member,
+                    kind: LifecycleEventKind::CloudLockSet,
+                },
+                LifecycleEffect::RevokeLeases,
+                LifecycleEffect::CancelInvites,
+                LifecycleEffect::ClearDeviceCacheOnNextConnect,
+            ]
+        );
+        let fx_cloud_cleared = effects(
+            lc.clear_cloud_quota_policy_lock_by_system(
+                op(),
+                &qa_cloud(&f, f.owner, CloudPolicyState::Restored, at(275)),
+                at(275),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            fx_cloud_cleared,
+            vec![
+                LifecycleEffect::Audit(LifecycleEventKind::CloudLockCleared),
+                LifecycleEffect::Notify {
+                    target: NotifyTarget::Member,
+                    kind: LifecycleEventKind::CloudLockCleared,
+                },
+            ]
+        );
         round_trip(&lc, at(300));
         let operation = op();
         assert_eq!(
@@ -15732,19 +15793,31 @@ mod tests {
             Some(LifecycleError::NotAuthorized)
         );
         let operation = op();
-        lc.clear_security_lock(
-            &snap(&f, &lc, f.owner),
-            operation,
-            &ev(
-                &f,
-                f.owner,
+        let fx_cleared = effects(
+            lc.clear_security_lock(
+                &snap(&f, &lc, f.owner),
                 operation,
-                SensitiveOperationKind::ClearSecurityLock,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::ClearSecurityLock,
+                    at(600),
+                ),
                 at(600),
-            ),
-            at(600),
-        )
-        .unwrap();
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            fx_cleared,
+            vec![
+                LifecycleEffect::Audit(LifecycleEventKind::SecurityLockCleared),
+                LifecycleEffect::Notify {
+                    target: NotifyTarget::Member,
+                    kind: LifecycleEventKind::SecurityLockCleared,
+                },
+            ]
+        );
         begin_copy_with(
             &mut lc,
             &f,
@@ -15753,6 +15826,31 @@ mod tests {
             at(700),
         )
         .unwrap();
+
+        // Vượt hạn mức còn treo khi chủ mới đóng-chọn-xóa: quá hạn xử lý
+        // ở `observe_time` chỉ còn audit — `FormerOwnerEmail` +
+        // `OverLimitOverdue` ngoài bảng 9 bị lọc phía phát, không hiệu
+        // ứng Notify nào enqueue không được.
+        let (mut lc, _tid) = qa_over_limit(&f);
+        let operation = op();
+        lc.close_account_and_delete_space(
+            &snap(&f, &lc, f.member),
+            operation,
+            &ev(
+                &f,
+                f.member,
+                operation,
+                SensitiveOperationKind::CloseAccountDeleteSpace,
+                at(400),
+            ),
+            at(400),
+        )
+        .unwrap();
+        let fx_overdue = effects(lc.observe_time(at(300 + OVER_LIMIT_RESOLVE_SECS)).unwrap());
+        assert_eq!(
+            fx_overdue,
+            vec![LifecycleEffect::Audit(LifecycleEventKind::OverLimitOverdue)]
+        );
 
         // Khóa cloud đặt trong lúc chép tự nguyện: commit vẫn được và xóa
         // khóa gắn chủ cũ; khóa bảo mật đặt lúc chép chặn commit tới khi gỡ.
