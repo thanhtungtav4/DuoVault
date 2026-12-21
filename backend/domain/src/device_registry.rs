@@ -2086,6 +2086,59 @@ impl AccountDeviceRegistry {
             resulting_primary_device_id: self.primary_device_id,
         });
     }
+
+    /// Mở đầu chung begin/hủy pending: đồng hồ, ảnh chụp theo loại
+    /// thao tác, chính sách — đúng thứ tự này trước gắn kết khẳng
+    /// định và cửa sổ ở từng đường.
+    fn check_pending_preamble(
+        &self,
+        snapshot: &DeviceRegistrySnapshot,
+        kind: OperationKind,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+    ) -> Result<(), DeviceRegistryError> {
+        self.check_clock(now)?;
+        self.check_snapshot(snapshot, kind)?;
+        policy.validate()
+    }
+
+    /// Slot pending còn mở cho hủy/đăng ký: terminal và hết hạn
+    /// nửa mở (`now >= expires_at`) từ chối với lỗi riêng từng
+    /// trạng thái, không tiêu hao slot. Thử lại hủy exact cùng
+    /// actor kiểm trước ở đường hủy.
+    fn check_pending_slot_open(
+        slot: PendingDeviceEnrollment,
+        now: UnixSeconds,
+    ) -> Result<(), DeviceRegistryError> {
+        match slot.status {
+            PendingDeviceStatus::Cancelled => Err(DeviceRegistryError::PendingAlreadyCancelled),
+            PendingDeviceStatus::Consumed => Err(DeviceRegistryError::PendingAlreadyConsumed),
+            PendingDeviceStatus::Pending if now >= slot.expires_at => {
+                Err(DeviceRegistryError::PendingExpired)
+            }
+            PendingDeviceStatus::Pending => Ok(()),
+        }
+    }
+
+    /// Ghi mutation begin/hủy pending đã qua mọi cổng: tăng
+    /// `generation` checked (đã tính trước) và mốc sự kiện cuối,
+    /// không ghi thao tác cuối.
+    fn record_pending_mutation(&mut self, generation: u64, now: UnixSeconds) {
+        self.generation = generation;
+        self.last_event_at = now;
+    }
+
+    /// Danh sách mốc đã sắp xếp sau khi bỏ đúng một mốc genesis
+    /// `created_at` (mục genesis không tính vào tần suất đăng ký
+    /// hay hạn chót thay slot hết hạn; thiết bị non-genesis cùng
+    /// giây genesis vẫn còn trong danh sách).
+    fn sorted_without_one_genesis(mut times: Vec<i128>, created_at: i128) -> Vec<i128> {
+        if let Some(index) = times.iter().position(|at| *at == created_at) {
+            times.remove(index);
+        }
+        times.sort_unstable();
+        times
+    }
 }
 
 impl AccountDeviceRegistry {
@@ -2122,9 +2175,7 @@ impl AccountDeviceRegistry {
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
     ) -> Result<PendingDeviceOutcome, DeviceRegistryError> {
-        self.check_clock(now)?;
-        self.check_snapshot(snapshot, OperationKind::Enroll)?;
-        policy.validate()?;
+        self.check_pending_preamble(snapshot, OperationKind::Enroll, policy, now)?;
         if assertion.account_id != self.account_id || !assertion.binding.is_valid() {
             return Err(DeviceRegistryError::AssertionMismatch);
         }
@@ -2174,8 +2225,7 @@ impl AccountDeviceRegistry {
             terminal_at: None,
             cancelled_by_device_id: None,
         });
-        self.generation = generation;
-        self.last_event_at = now;
+        self.record_pending_mutation(generation, now);
         Ok(PendingDeviceOutcome::PendingCreated)
     }
 
@@ -2205,9 +2255,7 @@ impl AccountDeviceRegistry {
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
     ) -> Result<PendingDeviceOutcome, DeviceRegistryError> {
-        self.check_clock(now)?;
-        self.check_snapshot(snapshot, OperationKind::PendingCancel)?;
-        policy.validate()?;
+        self.check_pending_preamble(snapshot, OperationKind::PendingCancel, policy, now)?;
         if assertion.account_id != self.account_id {
             return Err(DeviceRegistryError::AssertionMismatch);
         }
@@ -2218,21 +2266,12 @@ impl AccountDeviceRegistry {
         else {
             return Err(DeviceRegistryError::PendingNotFound);
         };
-        match slot.status {
-            PendingDeviceStatus::Cancelled => {
-                if slot.cancelled_by_device_id == Some(assertion.actor_device_id) {
-                    return Ok(PendingDeviceOutcome::AlreadyApplied);
-                }
-                return Err(DeviceRegistryError::PendingAlreadyCancelled);
-            }
-            PendingDeviceStatus::Consumed => {
-                return Err(DeviceRegistryError::PendingAlreadyConsumed);
-            }
-            PendingDeviceStatus::Pending if now >= slot.expires_at => {
-                return Err(DeviceRegistryError::PendingExpired);
-            }
-            PendingDeviceStatus::Pending => {}
+        if slot.status == PendingDeviceStatus::Cancelled
+            && slot.cancelled_by_device_id == Some(assertion.actor_device_id)
+        {
+            return Ok(PendingDeviceOutcome::AlreadyApplied);
         }
+        Self::check_pending_slot_open(slot, now)?;
         let actor_allowed = assertion.actor_device_id == slot.candidate_device_id
             || (assertion.actor_device_id == self.primary_device_id
                 && self.is_trusted(assertion.actor_device_id));
@@ -2245,8 +2284,7 @@ impl AccountDeviceRegistry {
             pending.terminal_at = Some(now);
             pending.cancelled_by_device_id = Some(assertion.actor_device_id);
         }
-        self.generation = generation;
-        self.last_event_at = now;
+        self.record_pending_mutation(generation, now);
         Ok(PendingDeviceOutcome::PendingCancelled)
     }
 
@@ -2374,18 +2412,7 @@ impl AccountDeviceRegistry {
         {
             return Err(DeviceRegistryError::PendingBindingMismatch);
         }
-        match slot.status {
-            PendingDeviceStatus::Cancelled => {
-                return Err(DeviceRegistryError::PendingAlreadyCancelled);
-            }
-            PendingDeviceStatus::Consumed => {
-                return Err(DeviceRegistryError::PendingAlreadyConsumed);
-            }
-            PendingDeviceStatus::Pending if now >= slot.expires_at => {
-                return Err(DeviceRegistryError::PendingExpired);
-            }
-            PendingDeviceStatus::Pending => {}
-        }
+        Self::check_pending_slot_open(slot, now)?;
         let active_count = self
             .devices
             .iter()
@@ -3047,6 +3074,22 @@ impl AccountDeviceRegistry {
                 .find(|entry| entry.device_id == device_id)
                 .copied()
         };
+        // Hai predicate dùng khắp kiểm bản ghi/surplus dưới đây:
+        // thiết bị đang `Active` trong sổ, và ứng viên của slot
+        // hiện tại đã tiêu hao (đăng ký qua chính slot đó).
+        let is_active = |device_id: DeviceId| {
+            matches!(
+                lookup(device_id),
+                Some(entry) if entry.status == DeviceStatus::Active
+            )
+        };
+        let is_consumed_candidate = |device_id: DeviceId| {
+            matches!(
+                record.pending_device,
+                Some(slot) if slot.status == PendingDeviceStatus::Consumed
+                    && slot.candidate_device_id == device_id
+            )
+        };
         if lookup(record.primary_device_id).is_none() {
             return Err(invalid);
         }
@@ -3136,9 +3179,7 @@ impl AccountDeviceRegistry {
             // (đăng ký đúng mốc tiêu hao). Đăng ký đúng mốc tạo
             // slot là thứ tự cùng giây trước begin, hợp lệ.
             if record.devices.iter().any(|entry| {
-                entry.enrolled_at > pending.created_at
-                    && !(pending.status == PendingDeviceStatus::Consumed
-                        && entry.device_id == pending.candidate_device_id)
+                entry.enrolled_at > pending.created_at && !is_consumed_candidate(entry.device_id)
             }) {
                 return Err(invalid);
             }
@@ -3179,11 +3220,7 @@ impl AccountDeviceRegistry {
         };
         if cancel_after_last
             && let Some(cancelled_by) = cancel_actor
-            && (cancelled_by != record.primary_device_id
-                || !matches!(
-                    lookup(cancelled_by),
-                    Some(entry) if entry.status == DeviceStatus::Active
-                ))
+            && (cancelled_by != record.primary_device_id || !is_active(cancelled_by))
         {
             return Err(invalid);
         }
@@ -3246,18 +3283,14 @@ impl AccountDeviceRegistry {
         // (`t[i + 3] - t[i] >= WINDOW`, tính i128; đúng bằng cửa
         // sổ là khả thi vì cửa sổ nửa mở). 4 lần trong một cửa sổ
         // trượt bất kỳ là bất khả thi, kể cả thiết bị đã thu hồi.
-        let mut non_genesis_enrolled_at: Vec<i128> = record
-            .devices
-            .iter()
-            .map(|entry| i128::from(entry.enrolled_at.get()))
-            .collect();
-        if let Some(index) = non_genesis_enrolled_at
-            .iter()
-            .position(|at| *at == i128::from(record.created_at.get()))
-        {
-            non_genesis_enrolled_at.remove(index);
-        }
-        non_genesis_enrolled_at.sort_unstable();
+        let non_genesis_enrolled_at = Self::sorted_without_one_genesis(
+            record
+                .devices
+                .iter()
+                .map(|entry| i128::from(entry.enrolled_at.get()))
+                .collect(),
+            i128::from(record.created_at.get()),
+        );
         let max_per_window = usize::try_from(crate::cto_policy::DEVICE_ENROLLMENT_MAX_PER_WINDOW)
             .unwrap_or(usize::MAX);
         if non_genesis_enrolled_at.len() > max_per_window
@@ -3334,11 +3367,7 @@ impl AccountDeviceRegistry {
             matches!(
                 lookup(device_id),
                 Some(entry) if entry.enrolled_at > record.created_at
-            ) || matches!(
-                record.pending_device,
-                Some(slot) if slot.status == PendingDeviceStatus::Consumed
-                    && slot.candidate_device_id == device_id
-            )
+            ) || is_consumed_candidate(device_id)
         };
         let start_cost = |device_id: DeviceId| u64::from(known_non_genesis(device_id));
         let transition_cost = |from: DeviceId, to: DeviceId| u64::from(from != to);
@@ -3420,22 +3449,15 @@ impl AccountDeviceRegistry {
         if !surplus.is_multiple_of(2) {
             let ttl = i128::from(crate::cto_policy::PENDING_DEVICE_TTL_SECS);
             let expiry_pathway = record.pending_device.is_some_and(|slot| {
-                let mut deadlines: Vec<i128> = record
-                    .devices
-                    .iter()
-                    .filter(|entry| {
-                        !(slot.status == PendingDeviceStatus::Consumed
-                            && entry.device_id == slot.candidate_device_id)
-                    })
-                    .map(|entry| i128::from(entry.enrolled_at.get()))
-                    .collect();
-                if let Some(index) = deadlines
-                    .iter()
-                    .position(|at| *at == i128::from(record.created_at.get()))
-                {
-                    deadlines.remove(index);
-                }
-                deadlines.sort_unstable();
+                let deadlines = Self::sorted_without_one_genesis(
+                    record
+                        .devices
+                        .iter()
+                        .filter(|entry| !is_consumed_candidate(entry.device_id))
+                        .map(|entry| i128::from(entry.enrolled_at.get()))
+                        .collect(),
+                    i128::from(record.created_at.get()),
+                );
                 let mut free_at = i128::from(record.created_at.get());
                 let mut fits = false;
                 for deadline in deadlines
@@ -3503,11 +3525,7 @@ impl AccountDeviceRegistry {
                     .iter()
                     .filter(|entry| {
                         entry.enrolled_at == record.created_at
-                            && !matches!(
-                                record.pending_device,
-                                Some(slot) if slot.status == PendingDeviceStatus::Consumed
-                                    && slot.candidate_device_id == entry.device_id
-                            )
+                            && !is_consumed_candidate(entry.device_id)
                     })
                     .map(|entry| entry.device_id)
                     .collect();
@@ -3718,10 +3736,7 @@ impl AccountDeviceRegistry {
                             ) => {
                                 approver == last.resulting_primary_device_id
                                     && approver != candidate_device_id
-                                    && matches!(
-                                        lookup(approver),
-                                        Some(entry) if entry.status == DeviceStatus::Active
-                                    )
+                                    && is_active(approver)
                             }
                             _ => false,
                         };
@@ -3772,13 +3787,7 @@ impl AccountDeviceRegistry {
                                 && entry.revoked_at == Some(last.recorded_at)
                         );
                         let actor_ok = match actor_device_id {
-                            Some(actor) => {
-                                actor != target_device_id
-                                    && matches!(
-                                        lookup(actor),
-                                        Some(entry) if entry.status == DeviceStatus::Active
-                                    )
-                            }
+                            Some(actor) => actor != target_device_id && is_active(actor),
                             None => false,
                         };
                         let method_ok = matches!(
@@ -3804,10 +3813,7 @@ impl AccountDeviceRegistry {
                     ) => {
                         let destination_ok = to_device_id == record.primary_device_id
                             && from_device_id != to_device_id
-                            && matches!(
-                                lookup(to_device_id),
-                                Some(entry) if entry.status == DeviceStatus::Active
-                            );
+                            && is_active(to_device_id);
                         let source_ok = match path {
                             PrimaryTransferPath::DirectTransfer => {
                                 actor_device_id == Some(from_device_id)
