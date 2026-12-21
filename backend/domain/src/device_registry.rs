@@ -874,14 +874,14 @@ impl EnrollmentEvidence {
 /// promote đường `CompletedDirectTransfer`. Trường riêng tư, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che. Chỉ
 /// aggregate chuyển két ([`crate::vault_transfer`]) mint được, tại
-/// `confirm_receipt` khi máy đích đã nhận đủ và kiểm toàn vẹn, qua
+/// `effectuate_promotion` khi cửa sổ hủy promote đã kết thúc, qua
 /// đường `pub(crate)` duy nhất dưới đây — tầng gọi không dựng,
 /// clone hay transplant token sang tài khoản/cặp máy/ảnh chụp
 /// khác được. Grant §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo
 /// chuyển két; token mang phương thức xác thực lại của grant đó
 /// cho fingerprint promote. Token tiêu hao theo giá trị khi trình
 /// cho promote, kể cả khi bị từ chối, và chỉ dùng trong giao dịch
-/// confirm -> promote -> complete đã mint nó.
+/// effectuate -> promote -> complete đã mint nó.
 #[derive(PartialEq, Eq)]
 pub struct VaultTransferCompletion {
     account_id: AccountId,
@@ -894,7 +894,7 @@ pub struct VaultTransferCompletion {
 
 impl VaultTransferCompletion {
     /// Mint token hoàn tất. `pub(crate)` và chỉ
-    /// [`crate::vault_transfer`] gọi, tại `confirm_receipt` sau
+    /// [`crate::vault_transfer`] gọi, tại `effectuate_promotion` sau
     /// mọi cổng gắn kết/cửa sổ/pha/độ tin cậy: đây là điểm mint
     /// duy nhất, không đường dựng nào từ tầng gọi.
     pub(crate) const fn mint_from_completed_transfer(
@@ -955,7 +955,7 @@ impl VaultTransferCompletion {
 /// trực tiếp chỉ tiêu hao token hoàn tất.
 pub enum PromotionEvidence {
     /// Token hoàn tất chuyển két trực tiếp mint tại
-    /// `confirm_receipt` của [`crate::vault_transfer`], gắn exact
+    /// `effectuate_promotion` của [`crate::vault_transfer`], gắn exact
     /// tài khoản/nguồn/đích/ảnh chụp két. Không grant, không tiêu
     /// hao `SensitiveOperationId` ở promote.
     CompletedDirectTransfer { completion: VaultTransferCompletion },
@@ -2046,7 +2046,7 @@ impl AccountDeviceRegistry {
         }
         // Cửa sổ bằng chứng sau gắn kết: khóa khôi phục trước, biên
         // nhận sau. Token hoàn tất không cửa sổ: mint và tiêu hao
-        // trong cùng giao dịch confirm -> promote -> complete.
+        // trong cùng giao dịch effectuate -> promote -> complete.
         match &evidence {
             PromotionEvidence::CompletedDirectTransfer { .. } => {}
             PromotionEvidence::BackupRestore { recovery, .. } => {
@@ -5632,7 +5632,7 @@ mod tests {
     fn promote_direct_token_has_no_grant_window() {
         // Đường grant trực tiếp cũ đã biến mất: promote không trình
         // grant nên không xét cửa sổ grant/trần sổ cho token; token
-        // mint và tiêu hao cùng giao dịch confirm -> promote ->
+        // mint và tiêu hao cùng giao dịch effectuate -> promote ->
         // complete phía tầng gọi. Ở đây token trình tại mốc xa sau
         // khởi tạo vẫn qua cổng sổ (độ tươi giao dịch là hợp đồng
         // tầng gọi, không phải cửa sổ domain).

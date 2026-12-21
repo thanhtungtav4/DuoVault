@@ -422,7 +422,7 @@
 //!   trùng thao tác); chuyển máy chính đích phụ `Active` đã nhận két
 //!   — trực tiếp chỉ bằng token hoàn tất
 //!   [`device_registry::VaultTransferCompletion`] mint tại
-//!   `confirm_receipt` của [`vault_transfer`] gắn tài khoản/nguồn/
+//!   `effectuate_promotion` của [`vault_transfer`] gắn tài khoản/nguồn/
 //!   đích/ảnh chụp két, con trỏ đúng máy nguồn `Active`/`Revoked`
 //!   đều được, không grant ở promote (grant `TransferVault` tiêu
 //!   thụ lúc khởi tạo chuyển két, fingerprint lấy phương thức từ

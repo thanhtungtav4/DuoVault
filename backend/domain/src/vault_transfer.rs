@@ -148,7 +148,8 @@
 //! (`IntegrityMismatch`/`DestinationStorageInsufficient`/
 //! `ChannelUnavailable`) chỉ các pha trước `ReceivedVerified`.
 //! Hủy/thất bại/hết hạn/vô hiệu ở kênh relay mà đã gửi byte nào
-//! hoặc đã lưu tạm thì cleanup `Pending`. //! `invalidate_destination_revoked` từ mọi pha chưa terminal khi
+//! hoặc đã lưu tạm thì cleanup `Pending`.
+//! `invalidate_destination_revoked` từ mọi pha chưa terminal khi
 //! đích đã `Revoked`, không grant; ở
 //! `ReceivedVerified`/`PromotePending` kèm
 //! `RequireVaultWipeOnDevice` — cờ bền vững giao dù phiên đã vô
@@ -1773,7 +1774,7 @@ impl VaultTransfer {
     /// Nhất quán `actor_trust` với trục độ tin cậy của cặp máy:
     /// actor là máy nguồn/đích thì `actor_trust` phải đúng
     /// `source_trust`/`destination_trust` của cùng ảnh chụp,
-    /// không actor (hệ thống) thì `Unknown`; actor thứ ba không
+    /// không actor (hệ thống) thì `Untrusted`; actor thứ ba không
     /// ràng buộc với cặp máy (vai của nó kiểm ở từng thao tác,
     /// hủy promote đòi `TrustedSecondary`). Lệch là ảnh chụp tự
     /// mâu thuẫn, fail-closed `SnapshotMismatch` trước thẩm quyền.
@@ -3059,7 +3060,7 @@ impl VaultTransfer {
         )
     }
 
-    /// Thất bại nguyên nhân đóng từ pha active trừ
+    /// Thất bại nguyên nhân đóng chỉ từ các pha trước
     /// `ReceivedVerified`. Đường hệ thống/máy trong cặp báo cáo:
     /// actor không có, hoặc đúng máy nguồn/đích. Relay đã gửi/lưu
     /// thì cleanup `Pending`; dọn dẹp vẫn chạy khi chờ đổi email.
@@ -11984,8 +11985,8 @@ mod tests {
         fingerprint.resulting_relay_cleanup = RelayCleanupState::Confirmed;
         check_invalid("stored-on-relay/confirmed-cleanup", record, 300);
 
-        // Cancelled kênh trực tiếp nhận đủ là bất khả thi (chỉ
-        // ReceivedVerified mới nhận đủ, pha đó không hủy được).
+        // Cancelled kênh trực tiếp nhận đủ mà chưa qua
+        // ReceivedVerified (không trường received) là bất khả thi.
         let (f, mut t) = advance(
             VaultTransferChannel::RealtimeRelay,
             VaultTransferPhase::Transferring,
