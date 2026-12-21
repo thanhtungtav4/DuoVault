@@ -3761,6 +3761,64 @@ mod tests {
     }
 
     #[test]
+    fn qa_former_member_space_recovered_email_enqueue_and_rehydrate_rejected_h4() {
+        // QA độc lập AC-61: cặp (FormerMember, SpaceRecovered) bị
+        // từ chối ở enqueue cả push lẫn email, và ở rehydrate bản
+        // ghi giả (binding khớp kind giả để SnapshotMismatch không
+        // che validate_matrix) là InvalidRecord. Đúng một cặp bị
+        // chặn: (FormerOwner, SpaceRecovered) vẫn enqueue +
+        // rehydrate được.
+        for recipient in [push_recipient(), email_recipient()] {
+            assert_eq!(
+                NotificationDelivery::create(
+                    assertion(
+                        lifecycle_source(),
+                        NotificationKind::Lifecycle {
+                            target: NotifyTarget::FormerMember,
+                            kind: LifecycleEventKind::SpaceRecovered,
+                        },
+                        recipient,
+                        NotificationContext::Space(space(3)),
+                    ),
+                    ts(OCC),
+                )
+                .map(|_| ()),
+                Err(NotificationDeliveryError::AssertionMismatch)
+            );
+            let delivery = create_ok(
+                lifecycle_source(),
+                NotificationKind::Lifecycle {
+                    target: NotifyTarget::Member,
+                    kind: LifecycleEventKind::SpaceRecovered,
+                },
+                recipient,
+                NotificationContext::Space(space(3)),
+            );
+            let mut record = delivery.to_record();
+            record.kind = NotificationKind::Lifecycle {
+                target: NotifyTarget::FormerMember,
+                kind: LifecycleEventKind::SpaceRecovered,
+            };
+            let mut binding = binding_of(&delivery);
+            binding.kind = record.kind.clone();
+            assert_eq!(
+                NotificationDelivery::rehydrate(record, binding, ts(OCC)).map(|_| ()),
+                Err(NotificationDeliveryError::InvalidRecord)
+            );
+        }
+        let delivery = create_ok(
+            lifecycle_source(),
+            NotificationKind::Lifecycle {
+                target: NotifyTarget::FormerOwner,
+                kind: LifecycleEventKind::SpaceRecovered,
+            },
+            push_recipient(),
+            NotificationContext::Space(space(3)),
+        );
+        rehydrate_ok(&delivery, OCC);
+    }
+
+    #[test]
     fn matrix_all_ten_families_enqueue_and_claim_with_expected_class_and_priority() {
         use NotificationEligibilityClass::{FormerRecipientNotice, RecipientStillEligible};
         use NotificationPriority::{Security, Standard};

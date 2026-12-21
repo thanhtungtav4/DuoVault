@@ -16394,6 +16394,272 @@ mod tests {
     }
 
     #[test]
+    fn qa_restore_completion_retry_axis_changes_freshness_and_rehydrate() {
+        // QA độc lập AC-26: retry cùng UUID đổi bất kỳ trục nào của
+        // khẳng định kết luận (tài khoản/thiết bị/ảnh chụp/sequence/
+        // loại khóa/thao tác bắt đầu/bytes/format/digest 0) đều là
+        // OperationConflict không mutate; retry exact nhưng
+        // generation cũ là SnapshotMismatch, cửa sổ hết hạn là
+        // AssertionOutsideValidityWindow (thử lại exact phải tươi);
+        // sau rehydrate retry exact tươi vẫn AlreadyApplied và đổi
+        // loại khóa vẫn xung đột.
+        let mut backup = pinned_backup(RestoreKeyKind::RecoveryKey);
+        backup
+            .complete_restore(
+                op(21),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(21), secondary(), snap(1), 1050),
+                policy(),
+                at(1050),
+            )
+            .unwrap();
+        let generation = backup.generation();
+        #[allow(clippy::too_many_arguments)]
+        let make = |account_id: AccountId,
+                    device_id: DeviceId,
+                    snapshot_id: VaultSnapshotId,
+                    sequence: u64,
+                    key_kind: RestoreKeyKind,
+                    begin_operation_id: VaultBackupOperationId,
+                    expected_generation: u64,
+                    ciphertext_bytes: u64,
+                    format_version: u32,
+                    manifest_digest: [u8; 32],
+                    observed_at: i64,
+                    valid_until: i64| {
+            RestoreCompletionAssertion::from_server_verification(
+                account_id,
+                device_id,
+                snapshot_id,
+                sequence,
+                key_kind,
+                begin_operation_id,
+                op(21),
+                expected_generation,
+                ciphertext_bytes,
+                format_version,
+                manifest_digest,
+                RestoreVerificationConclusion::Verified,
+                at(observed_at),
+                at(valid_until),
+            )
+        };
+        let exact = |expected_generation: u64, observed_at: i64, valid_until: i64| {
+            make(
+                account(),
+                secondary(),
+                snap(1),
+                1,
+                RestoreKeyKind::RecoveryKey,
+                op(20),
+                expected_generation,
+                4096,
+                1,
+                [7; 32],
+                observed_at,
+                valid_until,
+            )
+        };
+        for assertion in [
+            make(
+                other_account(),
+                secondary(),
+                snap(1),
+                1,
+                RestoreKeyKind::RecoveryKey,
+                op(20),
+                generation,
+                4096,
+                1,
+                [7; 32],
+                1060,
+                1160,
+            ),
+            make(
+                account(),
+                primary(),
+                snap(1),
+                1,
+                RestoreKeyKind::RecoveryKey,
+                op(20),
+                generation,
+                4096,
+                1,
+                [7; 32],
+                1060,
+                1160,
+            ),
+            make(
+                account(),
+                secondary(),
+                snap(2),
+                1,
+                RestoreKeyKind::RecoveryKey,
+                op(20),
+                generation,
+                4096,
+                1,
+                [7; 32],
+                1060,
+                1160,
+            ),
+            make(
+                account(),
+                secondary(),
+                snap(1),
+                2,
+                RestoreKeyKind::RecoveryKey,
+                op(20),
+                generation,
+                4096,
+                1,
+                [7; 32],
+                1060,
+                1160,
+            ),
+            make(
+                account(),
+                secondary(),
+                snap(1),
+                1,
+                RestoreKeyKind::VaultPassword,
+                op(20),
+                generation,
+                4096,
+                1,
+                [7; 32],
+                1060,
+                1160,
+            ),
+            make(
+                account(),
+                secondary(),
+                snap(1),
+                1,
+                RestoreKeyKind::RecoveryKey,
+                op(99),
+                generation,
+                4096,
+                1,
+                [7; 32],
+                1060,
+                1160,
+            ),
+            make(
+                account(),
+                secondary(),
+                snap(1),
+                1,
+                RestoreKeyKind::RecoveryKey,
+                op(20),
+                generation,
+                4097,
+                1,
+                [7; 32],
+                1060,
+                1160,
+            ),
+            make(
+                account(),
+                secondary(),
+                snap(1),
+                1,
+                RestoreKeyKind::RecoveryKey,
+                op(20),
+                generation,
+                4096,
+                2,
+                [7; 32],
+                1060,
+                1160,
+            ),
+            make(
+                account(),
+                secondary(),
+                snap(1),
+                1,
+                RestoreKeyKind::RecoveryKey,
+                op(20),
+                generation,
+                4096,
+                1,
+                [0; 32],
+                1060,
+                1160,
+            ),
+        ] {
+            assert_eq!(
+                backup.complete_restore(
+                    op(21),
+                    &secondary_snapshot(),
+                    assertion,
+                    policy(),
+                    at(1060)
+                ),
+                Err(VaultBackupError::OperationConflict)
+            );
+            assert_eq!(backup.generation(), generation);
+            assert!(backup.restore_pin().is_none());
+        }
+        assert_eq!(
+            backup.complete_restore(
+                op(21),
+                &secondary_snapshot(),
+                exact(generation - 1, 1060, 1160),
+                policy(),
+                at(1060)
+            ),
+            Err(VaultBackupError::SnapshotMismatch)
+        );
+        assert_eq!(
+            backup.complete_restore(
+                op(21),
+                &secondary_snapshot(),
+                exact(generation, 900, 1000),
+                policy(),
+                at(1060)
+            ),
+            Err(VaultBackupError::AssertionOutsideValidityWindow)
+        );
+        assert_eq!(backup.generation(), generation);
+        let mut restored = rehydrate_ok(&backup, policy());
+        assert_eq!(
+            restored.complete_restore(
+                op(21),
+                &secondary_snapshot(),
+                restore_completion(&restored, op(21), secondary(), snap(1), 1060),
+                policy(),
+                at(1060)
+            ),
+            Ok(VaultBackupOutcome::AlreadyApplied)
+        );
+        assert_eq!(
+            restored.complete_restore(
+                op(21),
+                &secondary_snapshot(),
+                make(
+                    account(),
+                    secondary(),
+                    snap(1),
+                    1,
+                    RestoreKeyKind::VaultPassword,
+                    op(20),
+                    generation,
+                    4096,
+                    1,
+                    [7; 32],
+                    1060,
+                    1160,
+                ),
+                policy(),
+                at(1060)
+            ),
+            Err(VaultBackupError::OperationConflict)
+        );
+        assert_eq!(restored.generation(), generation);
+    }
+
+    #[test]
     fn qa_debug_public_code_all_variants_and_types() {
         let errors = [
             VaultBackupError::InvalidPolicy,

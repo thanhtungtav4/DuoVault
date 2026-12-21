@@ -4295,6 +4295,58 @@ mod tests {
     }
 
     #[test]
+    fn qa_secondary_approval_rejection_same_uuid_primary_retry_and_rate() {
+        // QA độc lập AC-28: máy phụ duyệt bị từ chối không ghi thao
+        // tác (cùng UUID máy chính duyệt lại thành công) và không
+        // ăn tần suất (đăng ký đó là lần thứ 3 trong cửa sổ, lần
+        // tiếp theo mới chạm trần).
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        let generation = aggregate.generation();
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.fourth,
+                &snap,
+                approval(&f, operation, f.secondary, f.fourth, at(30)),
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::ApproverNotPrimary)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.device(f.fourth), None);
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .enroll_device(
+                operation,
+                f.fourth,
+                &snap,
+                approval(&f, operation, f.primary, f.fourth, at(40)),
+                policy(),
+                at(40),
+            )
+            .unwrap();
+        assert_eq!(aggregate.devices().len(), 4);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.stranger,
+                &snap,
+                recovery_enroll(&f, operation, f.stranger, at(50)),
+                policy(),
+                at(50),
+            ),
+            Err(DeviceRegistryError::EnrollmentRateLimitReached)
+        );
+    }
+
+    #[test]
     fn enroll_primary_approval_grant_password_and_biometric_effects_exact() {
         let f = fx();
         for method in [
