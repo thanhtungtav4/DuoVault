@@ -3400,8 +3400,19 @@ impl AccountDeviceRegistry {
         //   genesis, đòi một lần chuyển đưa mốc đó lên). Thiết
         //   bị vòng phải đăng ký không sau cuối đoạn và còn
         //   `Active` tại một mốc trong đoạn (đích chuyển phải
-        //   `Active`); chưa thao tác cuối thì chưa lần chuyển
-        //   nào xảy ra nên không có đường chuyển.
+        //   `Active`), và lần chuyển quay về cuối đoạn đòi đích
+        //   (detour) hay anchor (chu trình) còn `Active` tại
+        //   mốc quay về đó: thiết bị vòng đăng ký sau khi đích/
+        //   anchor đã thu hồi thì không quay về được, đăng ký
+        //   đúng mốc thu hồi thì thứ tự cùng giây còn khả thi.
+        //   Ứng viên lần đăng ký cuối chưa tồn tại trước thao
+        //   tác cuối nên không làm thiết bị vòng hay genesis
+        //   thay thế được. Hủy cùng giây thao tác cuối bởi máy
+        //   chính hiện tại chỉ xét thứ tự hủy-trước khi con trỏ
+        //   quay về con trỏ trước thao tác cuối khả thi (con
+        //   trỏ đó chưa thu hồi trước mốc hủy, hoặc chính actor
+        //   hủy là con trỏ đó); chưa thao tác cuối thì chưa lần
+        //   chuyển nào xảy ra nên không có đường chuyển.
         // Không cơ chế lẻ nào khả thi thì surplus lẻ bất khả thi
         // bất kể độ lớn: hai thiết bị chuyển qua lại giữ nguyên
         // parity, begin/hủy đi theo cặp.
@@ -3439,21 +3450,48 @@ impl AccountDeviceRegistry {
             let promote_pathway = record.last_operation.is_some_and(|last| {
                 let created = i128::from(record.created_at.get());
                 let recorded = i128::from(last.recorded_at.get());
+                // Ứng viên lần đăng ký cuối chỉ tồn tại từ chính
+                // thao tác cuối, nên trước đó nó không làm thiết
+                // bị vòng hay genesis thay thế được.
+                let last_enroll_candidate = match last.fingerprint {
+                    DeviceOperationFingerprint::Enroll {
+                        candidate_device_id,
+                        ..
+                    } => Some(candidate_device_id),
+                    DeviceOperationFingerprint::Revoke { .. }
+                    | DeviceOperationFingerprint::Promote { .. } => None,
+                };
                 // Các đoạn con trỏ bắt buộc trước thao tác cuối:
                 // (mốc bắt đầu, mốc kết thúc, đầu đoạn, cuối đoạn)
                 // với đầu đoạn `None` là thiết bị genesis chưa
                 // biết danh tính. Hủy cùng giây thao tác cuối bởi
                 // máy chính hiện tại có hai thứ tự khả thi nên xét
-                // cả hai bộ đoạn.
+                // cả hai bộ đoạn, nhưng bộ hủy-trước chỉ khi con
+                // trỏ quay về con trỏ trước thao tác cuối khả thi:
+                // actor là chính con trỏ đó, hoặc con trỏ đó chưa
+                // thu hồi trước mốc hủy (đích chuyển quay về phải
+                // `Active`; thu hồi đúng mốc hủy còn thứ tự cùng
+                // giây khả thi). Ngoài ca cùng giây đó, kiểm actor
+                // hủy ở trên đã loại mọi bộ hủy-trước không quay
+                // về được.
                 type Segment = (Option<DeviceId>, DeviceId, i128, i128);
                 let mut segment_sets: Vec<Vec<Segment>> = Vec::new();
                 match (cancel_actor, cancel_terminal_at) {
                     (Some(actor), Some(terminal_at)) if !cancel_after_last => {
                         let terminal = i128::from(terminal_at.get());
-                        segment_sets.push(vec![
-                            (None, actor, created, terminal),
-                            (Some(actor), pre_last_primary, terminal, recorded),
-                        ]);
+                        let return_to_pre_last_feasible = actor == pre_last_primary
+                            || matches!(
+                                lookup(pre_last_primary),
+                                Some(entry) if entry
+                                    .revoked_at
+                                    .is_none_or(|revoked_at| revoked_at >= terminal_at)
+                            );
+                        if return_to_pre_last_feasible {
+                            segment_sets.push(vec![
+                                (None, actor, created, terminal),
+                                (Some(actor), pre_last_primary, terminal, recorded),
+                            ]);
+                        }
                         if cancel_same_second_ambiguous && actor == primary {
                             segment_sets.push(vec![(None, pre_last_primary, created, recorded)]);
                         }
@@ -3480,17 +3518,52 @@ impl AccountDeviceRegistry {
                             .revoked_at
                             .is_none_or(|revoked_at| i128::from(revoked_at.get()) >= at)
                 };
+                // Lần chuyển quay về đích/anchor tại mốc `at`
+                // đòi đích còn `Active` tại đó: chưa thu hồi,
+                // hoặc thu hồi không trước `at` (cùng giây còn
+                // thứ tự quay về rồi mới thu hồi). Đích không có
+                // trong sổ thì không quay về được.
+                let return_active = |destination: DeviceId, at: i128| {
+                    matches!(
+                        lookup(destination),
+                        Some(entry) if entry.revoked_at.is_none_or(|revoked_at| {
+                            i128::from(revoked_at.get()) >= at
+                        })
+                    )
+                };
+                // Thiết bị vòng khả thi trong đoạn: không phải
+                // ứng viên lần đăng ký cuối, còn `Active` tại
+                // mốc chuyển lên nó, và đích quay về còn
+                // `Active` tại cùng mốc đó (mốc quay về sớm
+                // nhất là max(mốc đầu đoạn, mốc đăng ký thiết
+                // bị vòng), nên đăng ký sau mốc thu hồi của
+                // đích/anchor là bất khả thi).
+                let via = |entry: &DeviceEntry, destination: DeviceId, start: i128, end: i128| {
+                    Some(entry.device_id) != last_enroll_candidate
+                        && available(entry, start, end)
+                        && return_active(
+                            destination,
+                            start.max(i128::from(entry.enrolled_at.get())),
+                        )
+                };
                 segment_sets.iter().any(|segments| {
                     let first_point = segments[0].1;
-                    let genesis_ambiguity =
-                        genesis_candidates.contains(&first_point) && genesis_candidates.len() > 1;
+                    // Genesis thay thế phải là ứng viên khác mốc
+                    // bắt buộc đầu tiên và không phải ứng viên
+                    // lần đăng ký cuối (thiết bị đó chắc chắn
+                    // đăng ký qua thao tác cuối, không phải
+                    // genesis).
+                    let genesis_ambiguity = genesis_candidates.contains(&first_point)
+                        && genesis_candidates.iter().any(|candidate| {
+                            *candidate != first_point && Some(*candidate) != last_enroll_candidate
+                        });
                     let detour = segments.iter().any(|&(from, to, start, end)| match from {
                         Some(from) => {
                             from != to
                                 && record.devices.iter().any(|entry| {
                                     entry.device_id != from
                                         && entry.device_id != to
-                                        && available(entry, start, end)
+                                        && via(entry, to, start, end)
                                 })
                         }
                         None => {
@@ -3499,7 +3572,7 @@ impl AccountDeviceRegistry {
                                     entry.device_id != to
                                         && !(genesis_candidates.len() == 1
                                             && genesis_candidates[0] == entry.device_id)
-                                        && available(entry, start, end)
+                                        && via(entry, to, start, end)
                                 })
                         }
                     });
@@ -3515,7 +3588,7 @@ impl AccountDeviceRegistry {
                                     .devices
                                     .iter()
                                     .filter(|entry| {
-                                        entry.device_id != anchor && available(entry, start, end)
+                                        entry.device_id != anchor && via(entry, anchor, start, end)
                                     })
                                     .count()
                                     >= 2
@@ -13741,6 +13814,329 @@ mod tests {
         let mut record = aggregate.to_record();
         record.generation = 6;
         rehydrate(record).unwrap();
+    }
+
+    #[test]
+    fn rehydrate_surplus_promote_pathway_return_active_and_last_enroll() {
+        let f = fx();
+        let rehydrate = |record: AccountDeviceRegistryRecord| {
+            let expected = ExpectedDeviceBinding {
+                account_id: record.account_id,
+                generation: record.generation,
+                primary_device_id: record.primary_device_id,
+            };
+            AccountDeviceRegistry::rehydrate(record, &expected, at(2_000))
+        };
+        let reject = |record: AccountDeviceRegistryRecord| {
+            assert_eq!(
+                rehydrate(record).err(),
+                Some(DeviceRegistryError::InvalidRecord)
+            );
+        };
+        let promote_ok =
+            |aggregate: &mut AccountDeviceRegistry, destination: DeviceId, now: UnixSeconds| {
+                let operation = DeviceOperationId::new();
+                let snap = snapshot(&f, aggregate);
+                aggregate
+                    .promote_primary(
+                        operation,
+                        destination,
+                        &snap,
+                        completion_evidence(
+                            f.account,
+                            aggregate.primary_device_id(),
+                            destination,
+                            VaultSnapshotId::new(),
+                            now,
+                        ),
+                        policy(),
+                        now,
+                    )
+                    .unwrap();
+            };
+        let enroll_by = |aggregate: &mut AccountDeviceRegistry,
+                         approver: DeviceId,
+                         candidate: DeviceId,
+                         now: UnixSeconds| {
+            let operation = DeviceOperationId::new();
+            begin_ok(&f, aggregate, candidate, now);
+            let snap = snapshot(&f, aggregate);
+            aggregate
+                .enroll_device(
+                    operation,
+                    candidate,
+                    &snap,
+                    approval(&f, operation, approver, candidate, now),
+                    policy(),
+                    now,
+                )
+                .unwrap();
+        };
+        let enroll_recovery = |aggregate: &mut AccountDeviceRegistry,
+                               candidate: DeviceId,
+                               begin_at: UnixSeconds,
+                               now: UnixSeconds| {
+            begin_ok(&f, aggregate, candidate, begin_at);
+            let operation = DeviceOperationId::new();
+            let snap = snapshot(&f, aggregate);
+            aggregate
+                .enroll_device(
+                    operation,
+                    candidate,
+                    &snap,
+                    recovery_enroll(&f, operation, candidate, now),
+                    policy(),
+                    now,
+                )
+                .unwrap();
+        };
+        let cancel_ok = |aggregate: &mut AccountDeviceRegistry,
+                         candidate: DeviceId,
+                         actor: DeviceId,
+                         now: UnixSeconds| {
+            let snap = snapshot(&f, aggregate);
+            aggregate
+                .cancel_pending_device(
+                    &snap,
+                    cancel_assertion(f.account, pending_id_for(candidate), actor, now),
+                    policy(),
+                    now,
+                )
+                .unwrap();
+        };
+        let set_enrolled = |record: &mut AccountDeviceRegistryRecord,
+                            device_id: DeviceId,
+                            enrolled_at: UnixSeconds| {
+            record
+                .devices
+                .iter_mut()
+                .find(|entry| entry.device_id == device_id)
+                .unwrap()
+                .enrolled_at = enrolled_at;
+        };
+        let set_revoked = |record: &mut AccountDeviceRegistryRecord,
+                           device_id: DeviceId,
+                           revoked_at: UnixSeconds| {
+            record
+                .devices
+                .iter_mut()
+                .find(|entry| entry.device_id == device_id)
+                .unwrap()
+                .revoked_at = Some(revoked_at);
+        };
+
+        // Detour phải quay về đích còn `Active`: G at(0), S
+        // at(10) thu hồi at(35), máy chính G, slot Pending X
+        // at(50), chuyển cuối S -> G at(100), sàn generation 9.
+        // T đăng ký đúng at(35) thì vòng G -> T -> S cùng giây
+        // trước thu hồi S khả thi ở generation 10; T at(36)
+        // hay at(40) thì đích S đã thu hồi trước khi T tồn tại
+        // nên generation 10 và 12 đều bất khả thi.
+        let mut aggregate = with_secondary(&f);
+        promote_ok(&mut aggregate, f.secondary, at(20));
+        enroll_by(&mut aggregate, f.secondary, f.third, at(35));
+        revoke_ok(&f, &mut aggregate, f.third, f.secondary, at(35));
+        begin_ok(&f, &mut aggregate, f.fourth, at(50));
+        promote_ok(&mut aggregate, f.primary, at(100));
+        assert_eq!(aggregate.generation(), 9);
+        rehydrate(aggregate.to_record()).unwrap();
+        let mut record = aggregate.to_record();
+        record.generation = 10;
+        rehydrate(record).unwrap();
+        for enrolled_at in [at(36), at(40)] {
+            let mut record = aggregate.to_record();
+            set_enrolled(&mut record, f.third, enrolled_at);
+            rehydrate(record).unwrap();
+            let mut record = aggregate.to_record();
+            set_enrolled(&mut record, f.third, enrolled_at);
+            record.generation = 10;
+            reject(record);
+            let mut record = aggregate.to_record();
+            set_enrolled(&mut record, f.third, enrolled_at);
+            record.generation = 12;
+            reject(record);
+        }
+
+        // Chu trình phải quay về anchor còn `Active`: G at(0)
+        // thu hồi at(35), S at(10), T thu hồi at(100), máy
+        // chính G, slot Pending X at(50), thu hồi cuối T
+        // at(100), sàn generation 8. T at(35) thì chu trình
+        // G -> S -> T -> G cùng giây at(35) khả thi ở
+        // generation 11; T at(36)/at(40) thì anchor G đã thu
+        // hồi trước khi T tồn tại, generation 9 (surplus 1,
+        // chu trình cần 3) và 11 đều bất khả thi.
+        let mut aggregate = with_secondary(&f);
+        enroll_by(&mut aggregate, f.primary, f.third, at(35));
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(35));
+        begin_ok(&f, &mut aggregate, f.fourth, at(50));
+        revoke_ok(&f, &mut aggregate, f.secondary, f.third, at(100));
+        assert_eq!(aggregate.generation(), 8);
+        rehydrate(aggregate.to_record()).unwrap();
+        let mut record = aggregate.to_record();
+        record.generation = 11;
+        rehydrate(record).unwrap();
+        for enrolled_at in [at(36), at(40)] {
+            let mut record = aggregate.to_record();
+            set_enrolled(&mut record, f.third, enrolled_at);
+            rehydrate(record).unwrap();
+            let mut record = aggregate.to_record();
+            set_enrolled(&mut record, f.third, enrolled_at);
+            record.generation = 9;
+            reject(record);
+            let mut record = aggregate.to_record();
+            set_enrolled(&mut record, f.third, enrolled_at);
+            record.generation = 11;
+            reject(record);
+        }
+
+        // Hủy cùng giây thao tác cuối bởi máy chính hiện tại
+        // chỉ xét thứ tự hủy-trước khi con trỏ quay về con trỏ
+        // trước thao tác cuối khả thi: G at(0), T at(10) thu
+        // hồi at(15), S at(20), U at(25), slot X at(35)-at(40)
+        // hủy bởi S, chuyển cuối T -> S at(40), sàn generation
+        // 12. Hủy trước đòi S -> ... -> T nhưng T đã thu hồi
+        // at(15); hủy sau thì đoạn G -> T không vòng được vì
+        // S/U đăng ký sau at(15). Generation 13 bất khả thi.
+        // Đối chứng T thu hồi đúng at(40): quay về T khả thi,
+        // generation 13 hợp lệ.
+        let mut aggregate = agg(&f);
+        enroll_by(&mut aggregate, f.primary, f.third, at(10));
+        promote_ok(&mut aggregate, f.third, at(12));
+        enroll_by(&mut aggregate, f.third, f.secondary, at(20));
+        enroll_by(&mut aggregate, f.third, f.fourth, at(25));
+        revoke_ok(&f, &mut aggregate, f.primary, f.third, at(25));
+        begin_ok(&f, &mut aggregate, f.stranger, at(35));
+        promote_ok(&mut aggregate, f.secondary, at(40));
+        cancel_ok(&mut aggregate, f.stranger, f.secondary, at(40));
+        assert_eq!(aggregate.generation(), 12);
+        let mut record = aggregate.to_record();
+        set_revoked(&mut record, f.third, at(15));
+        rehydrate(record).unwrap();
+        let mut record = aggregate.to_record();
+        set_revoked(&mut record, f.third, at(15));
+        record.generation = 13;
+        reject(record);
+        let mut record = aggregate.to_record();
+        set_revoked(&mut record, f.third, at(40));
+        record.generation = 13;
+        rehydrate(record).unwrap();
+
+        // Thiết bị thứ ba của detour không phải ứng viên lần
+        // đăng ký cuối: G at(0), S at(10), máy chính S, slot
+        // Consumed T at(10)-at(900), đăng ký cuối T at(900),
+        // sàn generation 6. Con trỏ đã ở S trước lần đăng ký
+        // cuối nên T chưa tồn tại để vòng G -> T -> S;
+        // generation 7 bất khả thi. Đối chứng thêm U at(20),
+        // slot T at(20)-at(900): vòng G -> U -> S khả thi,
+        // generation 9 hợp lệ trên sàn 8.
+        let mut aggregate = with_secondary(&f);
+        promote_ok(&mut aggregate, f.secondary, at(10));
+        begin_ok(&f, &mut aggregate, f.third, at(10));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.secondary, f.third, at(900)),
+                policy(),
+                at(900),
+            )
+            .unwrap();
+        assert_eq!(aggregate.generation(), 6);
+        rehydrate(aggregate.to_record()).unwrap();
+        let mut record = aggregate.to_record();
+        record.generation = 7;
+        reject(record);
+        let mut aggregate = with_secondary(&f);
+        enroll_by(&mut aggregate, f.primary, f.fourth, at(20));
+        promote_ok(&mut aggregate, f.secondary, at(20));
+        begin_ok(&f, &mut aggregate, f.third, at(20));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.secondary, f.third, at(900)),
+                policy(),
+                at(900),
+            )
+            .unwrap();
+        assert_eq!(aggregate.generation(), 8);
+        rehydrate(aggregate.to_record()).unwrap();
+        let mut record = aggregate.to_record();
+        record.generation = 9;
+        rehydrate(record).unwrap();
+
+        // Mơ hồ genesis không tính ứng viên lần đăng ký cuối:
+        // G và S cùng at(0), máy chính G, đăng ký cuối S
+        // at(0), slot X at(10)-at(35) tự hủy, sàn generation
+        // 5. S chắc chắn không phải genesis nên không có lịch
+        // sử S genesis rồi chuyển S -> G; generation 6 bất
+        // khả thi. Đối chứng thêm T at(0): sàn generation 7
+        // hợp lệ, và mơ hồ genesis thật (T genesis rồi chuyển
+        // T -> G) hợp lệ ở generation 8.
+        let mut aggregate = agg(&f);
+        enroll_by(&mut aggregate, f.primary, f.secondary, at(0));
+        begin_ok(&f, &mut aggregate, f.fourth, at(10));
+        cancel_ok(&mut aggregate, f.fourth, f.fourth, at(35));
+        assert_eq!(aggregate.generation(), 5);
+        rehydrate(aggregate.to_record()).unwrap();
+        let mut record = aggregate.to_record();
+        record.generation = 6;
+        reject(record);
+        let mut aggregate = agg(&f);
+        enroll_by(&mut aggregate, f.primary, f.third, at(0));
+        enroll_by(&mut aggregate, f.primary, f.secondary, at(0));
+        begin_ok(&f, &mut aggregate, f.fourth, at(10));
+        cancel_ok(&mut aggregate, f.fourth, f.fourth, at(35));
+        assert_eq!(aggregate.generation(), 7);
+        rehydrate(aggregate.to_record()).unwrap();
+        let mut record = aggregate.to_record();
+        record.generation = 8;
+        rehydrate(record).unwrap();
+
+        // Ca chính đổi thao tác cuối thành thu hồi: G at(0),
+        // S at(10) thu hồi at(15) là máy chính, T at(20),
+        // slot Pending X at(25), thu hồi cuối T at(40), sàn
+        // generation 9. Vòng G -> T -> S đòi S còn `Active`
+        // khi T đăng ký at(20) nhưng S đã thu hồi at(15);
+        // generation 10 bất khả thi. T đăng ký đúng at(15)
+        // thì vòng cùng giây khả thi ở generation 10.
+        let mut aggregate = with_secondary(&f);
+        promote_ok(&mut aggregate, f.secondary, at(12));
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(15));
+        enroll_recovery(&mut aggregate, f.third, at(20), at(20));
+        begin_ok(&f, &mut aggregate, f.fourth, at(25));
+        revoke_ok(&f, &mut aggregate, f.primary, f.third, at(40));
+        assert_eq!(aggregate.generation(), 9);
+        rehydrate(aggregate.to_record()).unwrap();
+        let mut record = aggregate.to_record();
+        record.generation = 10;
+        reject(record);
+        let mut record = aggregate.to_record();
+        set_enrolled(&mut record, f.third, at(15));
+        record.generation = 10;
+        rehydrate(record).unwrap();
+
+        // Ca chính đổi thao tác cuối thành đăng ký: G at(0),
+        // S at(10) thu hồi at(15) là máy chính, slot Consumed
+        // T at(35)-at(40), đăng ký cuối T at(40), sàn
+        // generation 7. T vừa là ứng viên đăng ký cuối vừa
+        // đăng ký sau khi S thu hồi nên không vòng được;
+        // generation 8 bất khả thi.
+        let mut aggregate = with_secondary(&f);
+        promote_ok(&mut aggregate, f.secondary, at(12));
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(15));
+        enroll_recovery(&mut aggregate, f.third, at(35), at(40));
+        assert_eq!(aggregate.generation(), 7);
+        rehydrate(aggregate.to_record()).unwrap();
+        let mut record = aggregate.to_record();
+        record.generation = 8;
+        reject(record);
     }
 
     #[test]
