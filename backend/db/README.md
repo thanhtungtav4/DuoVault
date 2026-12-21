@@ -1,7 +1,8 @@
 # backend/db — PostgreSQL schema (nháp)
 
 Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
-này chứa mười tám slice đầu của schema PostgreSQL 17 cho DuetVault.
+này chứa mười chín slice đầu của schema PostgreSQL 17 cho DuetVault,
+cộng bootstrap role 0000 (không phải migration) chạy trước 0001.
 Chưa có DB thật nào chạy các file này, và chúng không phải bằng
 chứng cho bất kỳ gate nào (không tick G0/G1).
 
@@ -600,11 +601,148 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   `policy`/`challenge`/`audience`/`ciphertext`/`body` chỉ
   tập token trục domain exact, `name` vắng, `path` chỉ
   `search_path`).
+- `bootstrap/0000_roles.sql` — không phải migration: admin chạy
+  một lần trên DB đích còn trống trước 0001, tạo đúng bốn role
+  `duetvault_owner` (NOLOGIN, sở hữu schema `app`),
+  `duetvault_migrator` (LOGIN, thành viên duy nhất của owner với
+  INHERIT FALSE/SET TRUE/ADMIN FALSE), `duetvault_app` và
+  `duetvault_worker` (LOGIN, không thành viên role nào); cả bốn
+  NOSUPERUSER/NOCREATEDB/NOCREATEROLE/NOREPLICATION/NOBYPASSRLS/
+  NOINHERIT, không password/credential trong SQL; credential
+  migrator là owner-equivalent, chỉ ở migration job offline,
+  không env runtime/pooler, rotate + `NOLOGIN` giữa đợt, mật khẩu
+  riêng từng role, khóa pg_hba/TLS trước khi tạo role LOGIN/cấp
+  credential. Đúng một DO block assert fail-closed (không DB
+  template/`postgres`, UTF8, chưa có schema `app` (nên chưa assert
+  `pg_rewrite` ở đây — chưa bảng `app` nào mang rule được; rule
+  trong chuỗi bị 0019 bắt, checker từ chối `CREATE RULE` cả hai
+  file), không event
+  trigger/subscription, không grant `PUBLIC`/4 role ngoài schema
+  hệ thống kể cả grant ngầm `proacl`/`typacl` null, foreign
+  wrapper/server, user mapping, large object, publication/
+  tablespace/language, DB khác, `pg_parameter_acl`, GUC all-roles;
+  extension nhà cung cấp xét theo grant, không theo tồn tại) rồi
+  `format %I`/`current_database()` thu hồi ALL trên DB hiện tại
+  khỏi PUBLIC rồi cấp CONNECT cho ba role login (không TEMP/CREATE),
+  thu hồi schema `public` khỏi PUBLIC/cả bốn role, pin
+  `search_path = ''` cho cả bốn role gồm owner. Role đã tồn tại thì
+  fail có chủ đích. pg_hba/TLS/cấp credential từ secret manager là
+  residual vận hành; ownership database bởi admin/superuser cũ
+  không được slice này sửa — DB cũ chạy migration bằng superuser
+  sẽ fail ở preflight 0019, đường đúng là DB trống mới. Runbook:
+  một session duy nhất cho 0001–0019, file nguyên văn UTF8/LF,
+  `ON_ERROR_STOP`, không tách file bỏ qua lỗi.
+- `migrations/0019_grants.sql` — chạy cuối sau 0001–0018 trong
+  session migrator đã `SET ROLE duetvault_owner`: DO preflight
+  fail-closed (không dynamic SQL) khẳng định session/role/membership
+  exact (kể cả `search_path` rỗng ở session với
+  `setconfig`/`proconfig` bằng exact `ARRAY['search_path=']`
+  chứ không containment, không override all-roles
+  `setrole = 0`, `pg_parameter_acl` không grant cho 4
+  role/`PUBLIC` nên không `SET session_replication_role`
+  được, ACL database chỉ `datdba` + đúng một CONNECT mỗi role
+  login (distinct grantee = tổng entry = 3), schema `public`
+  đúng entry `pg_database_owner` đủ `USAGE`+`CREATE` không
+  grantable, session không phải DB template, UTF8,
+  `session_replication_role = 'origin'`, pin `search_path` exact
+  cho cả bốn role gồm owner), inventory đúng 46 bảng/69 function
+  plpgsql volatile (`prosupport = '0'::oid`, không `proleakproof`
+  đủ 69)/136 index (76 tường minh + 60
+  constraint-backed 43 PK + 17 UNIQUE, hai mảng tên exact
+  `COLLATE "C"`, `indrelid` của mọi index trong `app` và
+  `conindid` của PK/UNIQUE trong `app` trên đúng bảng của
+  constraint)/92 trigger (mảng exact tên:bảng:`app.function`
+  với `pronamespace` của function trigger bằng schema `app`
+  — function trùng tên ngoài `app`, `SECURITY DEFINER` hay
+  không, `PUBLIC` đã thu hồi hay không, không thay được
+  guard/validator — không disable; chiều ngược cũng reject:
+  trigger không internal thừa neo bảng `app` chạy function
+  ngoài `app` (`tgrelid` trong/`pronamespace` ngoài) và index
+  neo bảng `app` nằm ngoài `app` (`indrelid` trong/
+  `relnamespace` của index ngoài) — mảng tên lọc namespace
+  của chính object nên hai assert `EXISTS` neo bảng mới bắt
+  được object thừa từ schema khác) thuộc owner, hash định
+  nghĩa prosrc/schema-qualified return-type
+  (`pg_catalog.trigger`/`void`), trigger
+  `app.function`/`tgtype`/deferrable +
+  `tgqual`/`tgargs`, 846 cột với collation
+  `schema.name:provider:deterministic`
+  (`pg_catalog.default:d:true` cho text), 618
+  constraint tên/loại (401 `c`/113 `f`/43 `p`/17 `u`/44 `t`,
+  neo `conrelid` trong `app`, FK thêm biên `confrelid`),
+  index `app.table` binding — không phải tương đương định
+  nghĩa đầy đủ, phần
+  còn lại dựa chuỗi migration — không object thừa schema `app`,
+  không rewrite rule trên bảng `app` (`pg_rewrite`, `DO INSTEAD`/
+  `DO ALSO`), không extended statistics trong/trên `app`
+  (`pg_statistic_ext`), không inheritance parent/child với bảng
+  `app` (`pg_inherits`), không FK xuyên biên schema theo cả hai
+  chiều (`confrelid` ngoài vào `app` bị reject) và internal RI
+  trigger của 113 FK inventory exact (bốn function RI `pg_catalog`
+  mỗi FK, tổng 452, không internal trigger lạ),
+  không SECURITY DEFINER, không RLS/policy, không publication
+  nào chạm bảng `app` (bảng/schema/`puballtables`), owner ngoài
+  `app` chỉ được TOAST đúng của bảng `app`, không grant drift
+  có sẵn trong `app` (kể cả `typacl`) hay ngoài `app` (event
+  trigger/subscription/grant `PUBLIC`/4 role kể cả ngầm, foreign
+  server/user mapping/large object/publication/tablespace/
+  language/DB khác; extension xét theo grant); rồi thu hồi
+  PUBLIC trước và cấp ma trận tối thiểu: app/worker USAGE schema
+  `app`; app SELECT+INSERT 46 bảng nêu tên (cấm GRANT ON ALL TABLES
+  cho app/worker), UPDATE 30 bảng mutable (trừ 16 append-only/
+  worker-owned), DELETE đúng 7 bảng purge có guard; worker
+  SELECT+UPDATE `outbox_events`/`notification_deliveries` + SELECT
+  `notification_delivery_undeleted_refs` (toàn bảng: worker đọc
+  được payload outbox + metadata giao, không chạm 43 bảng còn
+  lại), không INSERT/DELETE khác;
+  EXECUTE chỉ `app.guard_fail()` cho app/worker, không grant
+  sequence, không TRUNCATE/REFERENCES/TRIGGER/MAINTAIN/CREATE/GRANT
+  OPTION; default privileges FOR ROLE owner chỉ thu hồi PUBLIC
+  trên TABLES/SEQUENCES/FUNCTIONS/TYPES trong `app` và SCHEMAS,
+  không auto-grant — object mới phải grant tường minh + cập nhật
+  ma trận checker cùng review.
+  RLS hoãn có chủ đích (GUC không tin cậy với credential app tập
+  trung metadata mọi tài khoản + bundle đa tài khoản, validator
+  invoker, deny-all/USING true tự vô hiệu; điều kiện mở lại trong
+  design note), broker schema riêng sau, proxy/relay qua API nội
+  bộ, readonly hoãn vì metadata. Thiết kế:
+  `docs/design-notes/postgres-schema-roles-grants.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
-  0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng (0006 mở rộng
+  0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng;
+  bootstrap 0000 và slice 0019 có validator whitelist statement
+  đóng riêng, parse ma trận grant/revoke exact
+  (privilege/object/grantee), hash statement/file đóng băng, đối
+  chiếu ngược inventory 46/69/76+60 (43 PK + 17 UNIQUE)/92 và
+  30/16/7, fixture đột biến phân quyền/RLS/password/role lạ
+  (gồm `duetvault_relay` và từng assert preflight mới: tách
+  index, TOAST, `COLLATE "C"`, grantee lạ, `setrole = 0`,
+  publication, mảng trigger exact tên:bảng:`app.function`
+  (bỏ/đổi `pronamespace` ở mảng lẫn hash, bỏ schema khỏi
+  chuỗi so, đổi namespace RI `pg_catalog`, đảo `indrelid`,
+  bỏ schema bảng khỏi hash index, làm yếu `conindid`, đảo/làm
+  yếu assert reverse-namespace trigger/index thừa ngoài `app`
+  (`pronamespace`/`tgrelid`/`tgisinternal`,
+  `relnamespace`/`indrelid`/`indexrelid`)),
+  `tgenabled`, `prolang`, `provolatile`, làm yếu
+  `setconfig`/`proconfig` equality xuống containment `@>`,
+  bỏ assert `pg_parameter_acl`/cho `PUBLIC` vào đó, làm yếu
+  đếm CONNECT distinct/tổng, ACL `public` grantable hoặc
+  thiếu/trùng `USAGE`/`CREATE`, drift ngoài `app`/DB template,
+  hash định nghĩa, default `TYPES`/`SCHEMAS`, pin owner,
+  `session_replication_role`, mép statement NBSP/NEL/LS/EM-space
+  vì `split_statements` chỉ strip whitespace PostgreSQL,
+  `pg_rewrite`/`CREATE RULE DO INSTEAD`/`DO ALSO`,
+  `pg_statistic_ext`/`CREATE STATISTICS`, `pg_inherits`
+  parent/child, FK xuyên biên `confrelid`, inventory RI trigger
+  452, `prosupport`/`proleakproof`, bỏ schema/provider/
+  deterministic khỏi hash collation hay schema khỏi hash return
+  type; tương đương comment/reformat hẹp có chủ đích —
+  `normalize()` không gấp đổi tên dollar-quote tag, `E''`, `U&''`,
+  nối string literal qua dòng hay BOM, mỗi thứ reject fail-closed
+  có fixture) (0006 mở rộng
   `COLUMN_SEGMENT` nhận kiểu `numeric`; thêm slice mới không
   đổi inventory của các slice trước). Riêng sửa lexing
   dollar-quote ở vòng 0013 — thân hàm lấy verbatim tới `$$`
@@ -853,7 +991,10 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra của cả mười tám file đạt. Riêng
+Mã thoát 0 khi mọi kiểm tra của cả hai mươi file đạt (bootstrap
+0000 + mười chín migration). Riêng bootstrap 0000 có 57 kiểm tra
+và 51 fixture đột biến, slice 0019 có 189 kiểm tra và 158 fixture
+đột biến,
 slice 0014 có 197 kiểm tra và 126 fixture đột biến, slice
 0015 có 191 kiểm tra và 105 fixture đột biến, slice 0016 có
 216 kiểm tra và 122 fixture đột biến, slice 0017 có
@@ -1588,8 +1729,28 @@ thuần túy.
 - Áp dụng/parse trên PostgreSQL 17 thật, kiểm thử tích hợp
   CAS/đua unique/trigger/deadlock, EXPLAIN index — chờ môi trường
   DB dùng-một-lần ở G1.
-- Role/grant/RLS (guard không chống role có quyền cao/tắt
-  trigger), redact log/`DETAIL`, rate-limit cấp
+- Áp dụng bootstrap 0000 + 0019 trên PostgreSQL 17 thật và kiểm
+  thử âm/dương tính phân quyền ở G1, gồm âm tính
+  `SET session_replication_role` từ app/worker/migrator phải
+  fail, rule `DO INSTEAD`/`DO ALSO` trên bảng `app`, trigger
+  không internal thừa trên bảng `app` chạy function ngoài
+  `app` và index trên bảng `app` nằm ngoài `app`, extended
+  statistics/inheritance/FK ngoài `confrelid` vào `app`, RI
+  trigger thiếu/trùng/disable, `prosupport`/`proleakproof`,
+  collation/return-type trùng tên khác schema/provider, drift
+  ngoài `app` từng loại, drift định nghĩa trùng tên,
+  enum/schema mới không grant mặc định (nháp hiện tại chưa
+  parser-verified, không phải bằng chứng gate); RLS hoãn có chủ
+  đích, broker/proxy/relay/readonly role hoãn, pg_hba/TLS/secret
+  manager/rotation/`NOLOGIN` migrator giữa đợt và ownership
+  database bởi admin là residual vận hành (guard không chống role
+  có quyền cao/tắt trigger — biên là credential app/worker không
+  DDL/membership và ma trận grant 0019; migrator là
+  owner-equivalent), `rolconnlimit = -1`/timeout theo role chưa
+  pin, catalog baseline `pg_catalog`/`information_schema` gồm
+  `pg_sleep`/advisory lock/`lo_create`/`LISTEN`-`NOTIFY`, định
+  nghĩa check/FK/index-key chưa khẳng định lại đầy đủ, redact
+  log/`DETAIL`, rate-limit cấp
   lease/invite/approval/append/claim và ngoài hai trần thiết bị
   CTO-DEVICE-01, migration runner + bảng lịch sử migration,
   backup/PITR, connection pooling.

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Static checks for the draft migrations 0001, 0002, 0003,
+"""Static checks for the draft role bootstrap 0000 (not a
+migration), the draft migrations 0001, 0002, 0003,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013,
-0014, 0015, 0016, 0017 and 0018.
+0014, 0015, 0016, 0017, 0018 and 0019 (grants).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -46,6 +47,19 @@ inventories, hashes, markers and fixtures and alters nothing;
 slice 0018 (account access tickets) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing
 -- every other ALTER is rejected in all eighteen files.
+Bootstrap 0000 (four roles, sole membership, fail-closed drift
+assert outside the future schema app, database/public schema
+privileges, empty search_path for all four roles) and slice 0019
+(fail-closed preflight asserting the 46-table/69-function
+inventory of 0001..0018 by name/owner/asserted attributes plus
+definition hashes over prosrc, trigger type, columns,
+constraints and index binding, no grant drift in or outside
+schema app, then the exact least-privilege grant matrix) are
+checked by closed statement whitelists with parsed grant/revoke
+matrices and frozen statement/file hashes; neither loosens any
+0001..0018 inventory or hash, and row-level security, SECURITY
+DEFINER, password literals and broker/proxy/relay/readonly roles
+are rejected in both.
 
 Checks, all on SQL with comments stripped (string literals are
 blanked for forbidden-construct scans, so a word inside a comment
@@ -1376,10 +1390,20 @@ def split_statements(code: str) -> list[str]:
         else:
             buf.append(code[i])
             i += 1
-    tail = "".join(buf).strip()
+    # Edge stripping folds PostgreSQL whitespace only
+    # (space/tab/LF/CR/FF): Python str.strip() also folds
+    # Unicode whitespace (NBSP, NEL, LS, EM space, ...), which
+    # PostgreSQL does not treat as a separator, so a statement
+    # edged with such a character must stay visibly different
+    # and fail classification instead of hashing as the frozen
+    # text. Existing files use ASCII whitespace only, so no
+    # 0001..0018 statement or hash changes.
+    tail = "".join(buf).strip(" \t\n\r\f")
     if tail:
         statements.append(tail)
-    return [s.strip() for s in statements if s.strip()]
+    return [stmt for stmt in
+            (part.strip(" \t\n\r\f") for part in statements)
+            if stmt]
 
 
 def split_segments(body: str) -> list[str]:
@@ -15283,8 +15307,1815 @@ def mutation_fixtures_0018(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Bootstrap 0000 (roles) and slice 0019 (grants). Neither file
+# creates a schema object; both are checked by a closed statement
+# whitelist instead of the classify() inventories above: every
+# top-level statement must match one exact normalized form or one
+# grant/revoke pattern whose parsed (privilege, object, grantee)
+# matrix is compared exactly, statement and whole-file hashes are
+# frozen, and the 0019 preflight inventory is cross-checked
+# against the frozen 0001..0018 inventories (46 tables, 69
+# functions, 136 indexes -- 76 explicit CREATE INDEX plus 60
+# constraint-backed (43 PRIMARY KEY + 17 UNIQUE) -- and 92
+# triggers). Comments are stripped with
+# the same lexing as every other slice (dollar-quoted bodies are
+# extracted verbatim to their true closing tag first, then the
+# extracted interior is stripped in a separate pass), so comment
+# and reformat noise is accepted while a ``$$`` hidden in a body
+# comment still ends the body exactly where PostgreSQL ends it
+# and exposes whatever follows as outer code. That equivalence
+# is deliberately narrow, not full PostgreSQL equivalence:
+# normalize() does not fold a renamed dollar-quote tag
+# (``$$`` -> ``$body$``), E'' escape strings, U&'' unicode
+# escape strings, string-literal concatenation across lines,
+# or a leading BOM, so each of those rejects fail-closed here
+# (marker/hash mismatch) even where PostgreSQL would treat it
+# as the same statement -- the runner sends both files
+# byte-identical (UTF8, LF, no BOM) anyway, and mutation
+# fixtures pin every one of those rejections. Nothing here
+# loosens any 0001..0018 inventory or hash.
+# ---------------------------------------------------------------------
+
+BOOTSTRAP_0000 = (Path(__file__).resolve().parent / "bootstrap"
+                  / "0000_roles.sql")
+MIGRATION_0019 = MIGRATIONS_DIR / "0019_grants.sql"
+
+GRANT_ROLES = ["duetvault_owner", "duetvault_migrator",
+               "duetvault_app", "duetvault_worker"]
+# The 16 tables the app role may never UPDATE: append-only
+# ledgers/marks/refs plus the two worker-owned delivery tables.
+GRANT_NO_UPDATE_TABLES = {
+    "lease_lineage", "owner_approval_consumptions",
+    "account_operation_ledger_entries",
+    "space_operation_ledger_entries", "tombstones",
+    "account_audit_log_entries", "space_audit_log_entries",
+    "account_quota_ledger_markers",
+    "notification_delivery_undeleted_refs",
+    "account_vault_backup_pruned_marks",
+    "account_access_ticket_revocation_marks",
+    "account_access_ticket_mark_served",
+    "account_access_ticket_mark_charges",
+    "account_access_ticket_refs", "outbox_events",
+    "notification_deliveries",
+}
+# The only 7 tables the app role may DELETE from, each already
+# gated by a guard purge path.
+GRANT_DELETE_TABLES = {
+    "account_device_directive_entries",
+    "account_audit_log_entries", "space_audit_log_entries",
+    "account_quota_ledger_entries",
+    "account_quota_ledger_markers",
+    "account_vault_backup_snapshots",
+    "account_access_ticket_entries",
+}
+_ALL_TABLES_0001_0018 = sorted(
+    EXPECTED_TABLES | EXPECTED_TABLES_0002 | EXPECTED_TABLES_0003
+    | EXPECTED_TABLES_0004 | EXPECTED_TABLES_0005
+    | EXPECTED_TABLES_0006 | EXPECTED_TABLES_0007
+    | EXPECTED_TABLES_0008 | EXPECTED_TABLES_0009
+    | EXPECTED_TABLES_0010 | EXPECTED_TABLES_0011
+    | EXPECTED_TABLES_0012 | EXPECTED_TABLES_0013
+    | EXPECTED_TABLES_0014 | EXPECTED_TABLES_0015
+    | EXPECTED_TABLES_0016 | EXPECTED_TABLES_0017
+    | EXPECTED_TABLES_0018)
+_ALL_FUNCTIONS_0001_0018 = sorted(
+    EXPECTED_FUNCTIONS + EXPECTED_FUNCTIONS_0002
+    + EXPECTED_FUNCTIONS_0003 + EXPECTED_FUNCTIONS_0004
+    + EXPECTED_FUNCTIONS_0005 + EXPECTED_FUNCTIONS_0006
+    + EXPECTED_FUNCTIONS_0007 + EXPECTED_FUNCTIONS_0008
+    + EXPECTED_FUNCTIONS_0009 + EXPECTED_FUNCTIONS_0010
+    + EXPECTED_FUNCTIONS_0011 + EXPECTED_FUNCTIONS_0012
+    + EXPECTED_FUNCTIONS_0013 + EXPECTED_FUNCTIONS_0014
+    + EXPECTED_FUNCTIONS_0015 + EXPECTED_FUNCTIONS_0016
+    + EXPECTED_FUNCTIONS_0017 + EXPECTED_FUNCTIONS_0018)
+_ALL_EXPLICIT_INDEXES_0001_0018 = sorted(
+    EXPECTED_INDEXES | EXPECTED_INDEXES_0002
+    | EXPECTED_INDEXES_0003 | EXPECTED_INDEXES_0004
+    | EXPECTED_INDEXES_0005 | EXPECTED_INDEXES_0006
+    | EXPECTED_INDEXES_0007 | EXPECTED_INDEXES_0008
+    | EXPECTED_INDEXES_0009 | EXPECTED_INDEXES_0010
+    | EXPECTED_INDEXES_0011 | EXPECTED_INDEXES_0012
+    | EXPECTED_INDEXES_0013 | EXPECTED_INDEXES_0014
+    | EXPECTED_INDEXES_0015 | EXPECTED_INDEXES_0016
+    | EXPECTED_INDEXES_0017 | EXPECTED_INDEXES_0018)
+
+
+# Single enumeration of the frozen 0001..0018 constraint and
+# trigger inventories, shared by the constraint-index and
+# trigger-binding derivations below and by the definition
+# hashes further down, so the two cannot drift apart.
+_CONSTRAINT_DICTS_0001_0018 = [
+    EXPECTED_CONSTRAINTS, EXPECTED_CONSTRAINTS_0002,
+    EXPECTED_CONSTRAINTS_0003, EXPECTED_CONSTRAINTS_0004,
+    EXPECTED_CONSTRAINTS_0005, EXPECTED_CONSTRAINTS_0006,
+    EXPECTED_CONSTRAINTS_0007, EXPECTED_CONSTRAINTS_0008,
+    EXPECTED_CONSTRAINTS_0009, EXPECTED_CONSTRAINTS_0010,
+    EXPECTED_CONSTRAINTS_0011, EXPECTED_CONSTRAINTS_0012,
+    EXPECTED_CONSTRAINTS_0013, EXPECTED_CONSTRAINTS_0014,
+    EXPECTED_CONSTRAINTS_0015, EXPECTED_CONSTRAINTS_0016,
+    EXPECTED_CONSTRAINTS_0017, EXPECTED_CONSTRAINTS_0018]
+_TRIGGER_DICTS_0001_0018 = [
+    EXPECTED_TRIGGERS, EXPECTED_TRIGGERS_0002,
+    EXPECTED_TRIGGERS_0003, EXPECTED_TRIGGERS_0004,
+    EXPECTED_TRIGGERS_0005, EXPECTED_TRIGGERS_0006,
+    EXPECTED_TRIGGERS_0007, EXPECTED_TRIGGERS_0008,
+    EXPECTED_TRIGGERS_0009, EXPECTED_TRIGGERS_0010,
+    EXPECTED_TRIGGERS_0011, EXPECTED_TRIGGERS_0012,
+    EXPECTED_TRIGGERS_0013, EXPECTED_TRIGGERS_0014,
+    EXPECTED_TRIGGERS_0015, EXPECTED_TRIGGERS_0016,
+    EXPECTED_TRIGGERS_0017, EXPECTED_TRIGGERS_0018]
+
+
+def _constraint_indexes(*constraint_dicts):
+    """PRIMARY KEY / UNIQUE constraint names: each backs one
+    index in pg_class, distinct from the explicit CREATE INDEX
+    inventory above."""
+    return sorted({
+        name
+        for constraints in constraint_dicts
+        for names in constraints.values()
+        for name in names
+        if name.startswith(("pk_", "uq_"))})
+
+
+_ALL_CONSTRAINT_INDEXES_0001_0018 = _constraint_indexes(
+    *_CONSTRAINT_DICTS_0001_0018)
+_ALL_PK_COUNT_0001_0018 = sum(
+    name.startswith("pk_")
+    for name in _ALL_CONSTRAINT_INDEXES_0001_0018)
+_ALL_UNIQUE_COUNT_0001_0018 = sum(
+    name.startswith("uq_")
+    for name in _ALL_CONSTRAINT_INDEXES_0001_0018)
+
+
+def _trigger_bindings(*trigger_dicts):
+    """name:table:app.function triples, ordered by trigger
+    name (the preflight array_agg orders by tgname
+    COLLATE "C" and asserts the trigger function's
+    pronamespace is schema app, so a same-named function
+    outside app cannot pass on proname alone)."""
+    bindings = [
+        f"{name}:{spec[2]}:app.{spec[4]}"
+        for triggers in trigger_dicts
+        for name, spec in triggers.items()]
+    return sorted(bindings, key=lambda b: b.split(":")[0])
+
+
+_ALL_TRIGGER_BINDINGS_0001_0018 = _trigger_bindings(
+    *_TRIGGER_DICTS_0001_0018)
+GRANT_UPDATE_TABLES = sorted(
+    set(_ALL_TABLES_0001_0018) - GRANT_NO_UPDATE_TABLES)
+
+# Definition hashes asserted by the 0019 preflight, derived here
+# from the frozen 0001..0018 inventories and the migration file
+# text itself (never copied from 0019), so the SQL literal and
+# this derivation must agree and drift in either direction
+# fails. They cover function prosrc/schema-qualified return
+# type, trigger schema-qualified function (app.<function>,
+# pronamespace asserted in SQL) with tgtype/deferrable
+# binding, column name/type/nullability/position/collation
+# (schema.name:provider:deterministic), constraint
+# name/type/table and index name/schema-qualified table
+# (app.<table>, indrelid asserted in SQL)/unique/primary/
+# partial binding -- not full
+# definition equivalence (check/FK expressions and target
+# columns, index key columns/predicate/opclass, column storage
+# rest on the migration chain; see the design note).
+_MIGRATION_FILES_0001_0018 = [
+    MIGRATION, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004,
+    MIGRATION_0005, MIGRATION_0006, MIGRATION_0007,
+    MIGRATION_0008, MIGRATION_0009, MIGRATION_0010,
+    MIGRATION_0011, MIGRATION_0012, MIGRATION_0013,
+    MIGRATION_0014, MIGRATION_0015, MIGRATION_0016,
+    MIGRATION_0017, MIGRATION_0018]
+_COLUMN_DICTS_0001_0018 = [
+    EXPECTED_COLUMNS, EXPECTED_COLUMNS_0002,
+    EXPECTED_COLUMNS_0003, EXPECTED_COLUMNS_0004,
+    EXPECTED_COLUMNS_0005, EXPECTED_COLUMNS_0006,
+    EXPECTED_COLUMNS_0007, EXPECTED_COLUMNS_0008,
+    EXPECTED_COLUMNS_0009, EXPECTED_COLUMNS_0010,
+    EXPECTED_COLUMNS_0011, EXPECTED_COLUMNS_0012,
+    EXPECTED_COLUMNS_0013, EXPECTED_COLUMNS_0014,
+    EXPECTED_COLUMNS_0015, EXPECTED_COLUMNS_0016,
+    EXPECTED_COLUMNS_0017, EXPECTED_COLUMNS_0018]
+
+
+def _definition_hash(rows: list[str]) -> str:
+    return hashlib.sha256(
+        ",".join(rows).encode()).hexdigest()
+
+
+def _function_definition_hash() -> tuple[int, str]:
+    """name:schema-qualified-return-type:sha256(prosrc), prosrc
+    being the exact dollar-quoted body text PostgreSQL stores.
+    Every return type in 0001..0018 is pg_catalog.trigger or
+    pg_catalog.void (68 + 1); the SQL hash joins pg_namespace
+    so a same-named type from another schema cannot pass."""
+    rows = []
+    for path in _MIGRATION_FILES_0001_0018:
+        for match in re.finditer(
+                r"CREATE FUNCTION\s+app\.(\w+)\(\)\s+"
+                r"RETURNS\s+(\w+).*?AS \$\$(.*?)\$\$;",
+                path.read_text(encoding="utf-8"), re.S):
+            rows.append((match.group(1),
+                         f"{match.group(1)}:pg_catalog."
+                         f"{match.group(2)}:"
+                         + hashlib.sha256(
+                             match.group(3).encode()).hexdigest()))
+    rows.sort()
+    return len(rows), _definition_hash([row for _, row in rows])
+
+
+def _trigger_definition_hash() -> tuple[int, str]:
+    """name:table:app.function:tgtype:tgdeferrable:
+    tginitdeferred (tgtype bits: row 1, before 2, insert 4,
+    delete 8, update 16; every trigger is FOR EACH ROW; the
+    SQL hash joins pg_namespace and asserts pronamespace is
+    schema app, so a same-named SECURITY DEFINER function
+    outside app cannot pass on proname alone)."""
+    rows = []
+    for triggers in _TRIGGER_DICTS_0001_0018:
+        for name, spec in triggers.items():
+            timing = spec[1]
+            tgtype = (1
+                      + (2 if timing.startswith("BEFORE") else 0)
+                      + (4 if "INSERT" in timing else 0)
+                      + (8 if "DELETE" in timing else 0)
+                      + (16 if "UPDATE" in timing else 0))
+            rows.append((name,
+                         f"{name}:{spec[2]}:app.{spec[4]}:"
+                         f"{tgtype}:"
+                         f"{str(spec[0]).lower()}:"
+                         f"{str(spec[3]).lower()}"))
+    rows.sort()
+    return len(rows), _definition_hash([row for _, row in rows])
+
+
+def _column_definition_hash() -> tuple[int, str]:
+    """table.column:format_type:attnotnull:attnum:collation,
+    the collation as schema.name:provider:deterministic
+    (text columns carry pg_catalog.default:d:true, every
+    other type here is not collatable and hashes as '-'; the
+    SQL hash joins pg_collation/pg_namespace so a same-named
+    collation from another schema, provider or determinism
+    cannot pass on collname alone)."""
+    type_names = {"timestamptz": "timestamp with time zone"}
+    rows = []
+    for columns in _COLUMN_DICTS_0001_0018:
+        for table, cols in columns.items():
+            for position, (column, kind, not_null) in enumerate(
+                    cols, 1):
+                rows.append(((table, position),
+                             f"{table}.{column}:"
+                             f"{type_names.get(kind, kind)}:"
+                             f"{str(not_null).lower()}:{position}:"
+                             + ("pg_catalog.default:d:true"
+                                if kind == "text" else "-")))
+    rows.sort()
+    return len(rows), _definition_hash([row for _, row in rows])
+
+
+def _constraint_definition_hash() -> tuple[int, str]:
+    """table:name:contype for check/foreign-key/primary-key/
+    unique constraints plus the constraint-trigger rows
+    PostgreSQL records in pg_constraint as contype 't'."""
+    prefixes = {"ck": "c", "fk": "f", "pk": "p", "uq": "u"}
+    rows = []
+    for constraints in _CONSTRAINT_DICTS_0001_0018:
+        for table, names in constraints.items():
+            for name in names:
+                rows.append(((table, name),
+                             f"{table}:{name}:"
+                             f"{prefixes[name.split('_')[0]]}"))
+    for name, spec in EXPECTED_ALTERS_0002.items():
+        rows.append(((spec[0], name), f"{spec[0]}:{name}:f"))
+    for triggers in _TRIGGER_DICTS_0001_0018:
+        for name, spec in triggers.items():
+            if spec[0]:
+                rows.append(((spec[2], name),
+                             f"{spec[2]}:{name}:t"))
+    rows.sort()
+    return len(rows), _definition_hash([row for _, row in rows])
+
+
+def _index_definition_hash() -> tuple[int, str]:
+    """name:app.table:indisunique:indisprimary:partial,
+    explicit indexes parsed from the migration text and
+    constraint-backed indexes from the frozen constraint
+    inventories; the SQL hash joins pg_namespace and asserts
+    indrelid is in schema app, so an index in app planted on
+    a same-named table outside app cannot pass on relname
+    alone."""
+    rows = []
+    for path in _MIGRATION_FILES_0001_0018:
+        for match in re.finditer(
+                r"CREATE (UNIQUE )?INDEX\s+(\w+)\s+"
+                r"ON app\.(\w+)(.*?);",
+                path.read_text(encoding="utf-8"), re.S):
+            rows.append((match.group(2),
+                         f"{match.group(2)}:app."
+                         f"{match.group(3)}:"
+                         f"{str(bool(match.group(1))).lower()}"
+                         f":false:"
+                         + str("WHERE" in match.group(4).upper()
+                               ).lower()))
+    for constraints in _CONSTRAINT_DICTS_0001_0018:
+        for table, names in constraints.items():
+            for name in names:
+                if name.startswith(("pk_", "uq_")):
+                    rows.append((name,
+                                 f"{name}:app.{table}:true:"
+                                 f"{str(name.startswith('pk_')).lower()}"
+                                 ":false"))
+    rows.sort()
+    return len(rows), _definition_hash([row for _, row in rows])
+
+# Frozen normalized hashes (truncated SHA-256, drift detection
+# only, same digest() as every other slice): the DO blocks, each
+# statement by position, and each whole file.
+EXPECTED_HASHES_BOOTSTRAP = {'file:normalized': '9100680689c5c728',
+ 'statement:0': 'e6f07d43b5c21db0',
+ 'statement:1': '0ca849ad1589b75d',
+ 'statement:10': 'b826db91883641dc',
+ 'statement:11': 'cfcdadb23e90cf38',
+ 'statement:12': '240e19df8b93ebff',
+ 'statement:13': '9505cacb7c710ed1',
+ 'statement:2': 'c1e2d5c699656846',
+ 'statement:3': '5795dacce9cc15b6',
+ 'statement:4': 'adfc83b8e3b44b4c',
+ 'statement:5': '969971f44742de0a',
+ 'statement:6': 'b206472b15b62a39',
+ 'statement:7': '560d214b394512d1',
+ 'statement:8': '7c512a703c4c4cc9',
+ 'statement:9': '89e93966821ebdba'}
+EXPECTED_HASHES_0019 = {'file:normalized': '7a99f51d6e594720',
+ 'statement:0': 'e6f07d43b5c21db0',
+ 'statement:1': '41cd3bf6500904dc',
+ 'statement:10': '0c0107bc63729b96',
+ 'statement:11': 'add9dfe03b124ba8',
+ 'statement:12': '2fb9ece2e458638c',
+ 'statement:13': 'a96be6152dffe973',
+ 'statement:14': 'd04549004718dc47',
+ 'statement:15': '46a815e5cc82dfaf',
+ 'statement:16': 'd4b9ec19e0c82bcb',
+ 'statement:17': '117df6f8d1983b7d',
+ 'statement:18': 'a897d2491a29f571',
+ 'statement:19': '9505cacb7c710ed1',
+ 'statement:2': '8b5eb8140f6b158d',
+ 'statement:3': '6e152d08013e669e',
+ 'statement:4': '4735886992c11b8c',
+ 'statement:5': '82df006ba9ab3090',
+ 'statement:6': 'ca2d89224c06f96d',
+ 'statement:7': '836c47374791d526',
+ 'statement:8': 'fbeee0a6a4f0695d',
+ 'statement:9': '7ef68decb2b55a53'}
+
+
+def _grant_statements(sql: str) -> list[str]:
+    """Normalized top-level statements, comments stripped with
+    the shared lexing (body interior stripped only after the
+    body is extracted verbatim to its true closing tag)."""
+    code = strip_sql(sql, strip_strings=False,
+                     strip_dollar_interior=True)
+    return [normalize(stmt) for stmt in split_statements(code)]
+
+
+def _grant_scan(sql: str) -> str:
+    """Forbidden-scan text: literals blanked lex-aware, quoted
+    identifiers kept for normalize() to unquote."""
+    return normalize(strip_sql(
+        sql, strip_strings=True, strip_dollar_interior=True,
+        blank_quoted_idents=False))
+
+
+def _check_grant_common(check: Check, sql: str, prefix: str,
+                        statements: list[str]) -> str:
+    _check_header(check, sql.lower(), prefix)
+    scan = _grant_scan(sql)
+    check(statements[:1] == ["begin"]
+          and statements[-1:] == ["commit"]
+          and statements.count("begin") == 1
+          and statements.count("commit") == 1,
+          f"{prefix}exactly one BEGIN/COMMIT wrapper")
+    # Only the four design roles may be named anywhere in code:
+    # no broker/proxy/relay/readonly role can sneak in.
+    check(sorted(set(re.findall(
+              r"\bduetvault_[a-z_]+\b",
+              "\n".join(statements)))) == sorted(GRANT_ROLES),
+          f"{prefix}only the four design roles are named")
+    for label, pattern in [
+            ("no password or credential literal",
+             r"\bpassword\b|\bpasswd\b|\bcredential"),
+            ("no SECURITY DEFINER", r"\bsecurity definer\b"),
+            ("no row-level security or policy",
+             r"\brow level security\b|\bcreate policy\b"
+             r"|\benable row\b|\bforce row\b|\busing\s*\(\s*true"),
+            ("no DROP/CASCADE/OWNER TO/DISABLE",
+             r"\bdrop\b|\bcascade\b|\bowner to\b|\bdisable\b"),
+            ("no object creation",
+             r"\bcreate (table|schema|index|function|trigger"
+             r"|sequence|view|type|extension|domain|policy"
+             r"|rule|statistics)\b"),
+            ("no TRUNCATE/REFERENCES/TRIGGER/MAINTAIN privilege",
+             r"\btruncate\b|\breferences\b|\bmaintain\b"
+             r"|grant[^;]*\btrigger\b"),
+            ("no GRANT/ADMIN OPTION",
+             r"\bwith grant option\b|\bwith admin option\b"),
+            ("no ALL PRIVILEGES", r"\ball privileges\b"),
+            ("no SET ROLE / SET SESSION AUTHORIZATION",
+             r"\bset role\b|\bset session authorization\b"),
+            ("no ALTER TABLE", r"\balter table\b"),
+    ]:
+        check(not re.search(pattern, scan),
+              f"{prefix}{label}")
+    return scan
+
+
+def _check_preflight_markers(check: Check, do_stmt: str,
+                             markers: list, prefix: str) -> None:
+    """Each (marker, count) occurs exactly count times in the
+    normalized preflight DO block; one check per marker, in
+    list order, for both bootstrap 0000 and slice 0019."""
+    for marker, count in markers:
+        check(do_stmt.count(marker) == count,
+              f"{prefix}preflight marker {marker!r} x{count} "
+              f"(found {do_stmt.count(marker)})")
+
+
+def _check_statement_hashes(check: Check, statements: list[str],
+                            expected: dict, prefix: str) -> None:
+    """Frozen hash of each statement by position plus the whole
+    normalized file, shared by bootstrap 0000 and slice 0019."""
+    objects = {f"statement:{i}": stmt
+               for i, stmt in enumerate(statements)}
+    objects["file:normalized"] = "\n".join(statements)
+    _check_hashes(check, objects, expected, prefix)
+
+
+def _parse_grant_matrix(statements: list[str], verb: str):
+    """Parse GRANT/REVOKE statements into exact
+    (privilege, object, grantee) tuples. Returns (matrix,
+    unparsed) where unparsed holds statements of this verb that
+    do not fit the closed grammar (ALL TABLES for app/worker,
+    column lists, grant options and the like land there or in a
+    matrix that cannot equal the expected one)."""
+    matrix = set()
+    unparsed = []
+    pattern = re.compile(
+        rf"^{verb} ([a-z]+(?:,[a-z]+)*) on (.+?)\s*"
+        rf"{'to' if verb == 'grant' else 'from'} "
+        rf"([a-z_]+(?:,[a-z_]+)*)$")
+    for stmt in statements:
+        if not stmt.startswith(verb + " "):
+            continue
+        match = pattern.match(stmt)
+        if not match:
+            unparsed.append(stmt)
+            continue
+        privileges = match.group(1).split(",")
+        objects = match.group(2).split(",")
+        grantees = match.group(3).split(",")
+        for privilege in privileges:
+            for obj in objects:
+                for grantee in grantees:
+                    matrix.add((privilege, obj, grantee))
+    return matrix, unparsed
+
+
+def validate_bootstrap(sql: str) -> tuple[int, list[str]]:
+    """Bootstrap 0000: closed whitelist of exactly 14 statements."""
+    checker = _Checker()
+    check = checker.check
+    statements = _grant_statements(sql)
+    scan = _check_grant_common(check, sql, "0000 ", statements)
+    check("not a migration" in sql.lower(),
+          "0000 header says it is not a migration")
+    kinds = []
+    for stmt in statements:
+        if stmt in ("begin", "commit"):
+            kinds.append(stmt)
+        elif stmt.startswith("create role "):
+            kinds.append("create-role")
+        elif stmt.startswith("grant duetvault_owner to "):
+            kinds.append("membership")
+        elif stmt.startswith("do $$"):
+            kinds.append("database-do")
+        elif stmt.startswith("revoke all on schema public from "):
+            kinds.append("revoke-public-schema")
+        elif stmt.startswith("alter role "):
+            kinds.append("alter-role-search-path")
+        else:
+            kinds.append(f"unclassified:{stmt[:60]}")
+    check(kinds == ["begin", "create-role", "create-role",
+                    "create-role", "create-role", "membership",
+                    "database-do", "revoke-public-schema",
+                    "revoke-public-schema",
+                    "alter-role-search-path",
+                    "alter-role-search-path",
+                    "alter-role-search-path",
+                    "alter-role-search-path", "commit"],
+          f"0000 statement whitelist exact ({kinds})")
+    # Exact role attributes, in order: owner NOLOGIN, the other
+    # three LOGIN, everything else denied for all four.
+    expected_roles = [
+        "create role duetvault_owner nosuperuser nocreatedb "
+        "nocreaterole noreplication nobypassrls noinherit nologin",
+        "create role duetvault_migrator nosuperuser nocreatedb "
+        "nocreaterole noreplication nobypassrls noinherit login",
+        "create role duetvault_app nosuperuser nocreatedb "
+        "nocreaterole noreplication nobypassrls noinherit login",
+        "create role duetvault_worker nosuperuser nocreatedb "
+        "nocreaterole noreplication nobypassrls noinherit login",
+    ]
+    check(statements[1:5] == expected_roles,
+          "0000 four roles exact attributes "
+          f"({statements[1:5]})")
+    check(len(statements) > 5 and statements[5] ==
+          "grant duetvault_owner to duetvault_migrator "
+          "with inherit false,set true,admin false",
+          "0000 sole membership migrator-in-owner SET only")
+    # The one DO block: fail-closed drift assert (wrong/template
+    # database, encoding, pre-existing schema app, event trigger,
+    # subscription, and no PUBLIC/four-role grant outside the
+    # system schemas -- implicit PUBLIC EXECUTE/USAGE included --
+    # foreign wrapper/server, user mapping, large object,
+    # publication, tablespace, language, other-database,
+    # parameter-ACL and all-roles-GUC drift), then database
+    # privileges on current_database() via format %I. It is also
+    # the only dynamic SQL in either file (exactly two EXECUTE
+    # format calls) and the whole block is hash-frozen below.
+    do_stmt = statements[6] if len(statements) > 6 else ""
+    check(do_stmt.startswith("do $$ declare")
+          and do_stmt.endswith("end $$"),
+          "0000 database DO block opens with the drift assert")
+    _check_preflight_markers(check, do_stmt, [
+            ("current_database()in('template0','template1',"
+             "'postgres')", 1),
+            ("datistemplate", 1),
+            ("current_setting('server_encoding')<> 'UTF8'", 1),
+            ("from pg_namespace where nspname = 'app'", 1),
+            ("from pg_event_trigger", 1),
+            ("from pg_subscription", 1),
+            ("subdbid =(select oid from pg_database", 1),
+            ("from pg_namespace as n", 1),
+            ("from pg_class as c", 1),
+            ("from pg_attribute as at", 1),
+            ("from pg_proc as p", 1),
+            ("p.proacl is null", 1),
+            ("from pg_type as t", 1),
+            ("t.typacl is null", 1),
+            ("from pg_foreign_data_wrapper", 1),
+            ("from pg_foreign_server", 1),
+            ("from pg_user_mappings", 1),
+            ("umuser in(0,owner_oid", 1),
+            ("from pg_largeobject_metadata", 1),
+            ("lomowner in(owner_oid", 1),
+            ("from pg_publication", 1),
+            ("pubowner in(owner_oid", 1),
+            ("from pg_tablespace", 1),
+            ("from pg_language", 1),
+            ("d.datname <> current_database()", 1),
+            ("from pg_parameter_acl", 1),
+            ("from pg_db_role_setting", 1),
+            ("setrole = 0", 1),
+            ("raise exception 'duetvault bootstrap preflight "
+             "failed'", 1),
+            ("execute format('REVOKE ALL ON DATABASE "
+             "%I FROM PUBLIC',current_database())", 1),
+            ("execute format('GRANT CONNECT ON DATABASE %I TO "
+             "duetvault_app, ' 'duetvault_worker, "
+             "duetvault_migrator',current_database())", 1),
+    ], "0000 ")
+    check(len(re.findall(r"\bexecute\b", scan)) == 2
+          and scan.count("execute format(") == 2,
+          "0000 dynamic SQL is exactly the two frozen EXECUTE "
+          "format calls")
+    check(len(statements) > 8 and statements[7:9] == [
+        "revoke all on schema public from public",
+        "revoke all on schema public from duetvault_owner,"
+        "duetvault_migrator,duetvault_app,duetvault_worker"],
+        "0000 schema public revoked from PUBLIC and all four "
+        "roles, owner included")
+    check(len(statements) > 12 and statements[9:13] == [
+        "alter role duetvault_owner set search_path = ''",
+        "alter role duetvault_migrator set search_path = ''",
+        "alter role duetvault_app set search_path = ''",
+        "alter role duetvault_worker set search_path = ''"],
+        "0000 empty search_path for all four roles, owner "
+        "included")
+    check(not re.search(r"\btemp\b|\btemporary\b", scan)
+          and "grant connect" not in scan,
+          "0000 no TEMP and no CONNECT grant outside the DO block")
+    _check_statement_hashes(check, statements,
+                            EXPECTED_HASHES_BOOTSTRAP, "0000 ")
+    return checker.checks, checker.failures
+
+
+def validate_0019(sql: str) -> tuple[int, list[str]]:
+    """Slice 0019: preflight DO plus exact grant matrix."""
+    checker = _Checker()
+    check = checker.check
+    statements = _grant_statements(sql)
+    scan = _check_grant_common(check, sql, "0019 ", statements)
+    # Cross-check the frozen 0001..0018 inventory this slice is
+    # written against; drift there must reopen this slice.
+    check(len(_ALL_TABLES_0001_0018) == 46
+          and len(_ALL_FUNCTIONS_0001_0018) == 69
+          and len(_ALL_EXPLICIT_INDEXES_0001_0018) == 76
+          and len(_ALL_CONSTRAINT_INDEXES_0001_0018) == 60
+          and _ALL_PK_COUNT_0001_0018 == 43
+          and _ALL_UNIQUE_COUNT_0001_0018 == 17
+          and len(_ALL_TRIGGER_BINDINGS_0001_0018) == 92,
+          "0019 inventory basis is 46 tables/69 functions/"
+          "76 explicit + 60 constraint-backed (43 PK + 17 "
+          "UNIQUE) indexes/92 triggers "
+          f"({len(_ALL_TABLES_0001_0018)}/"
+          f"{len(_ALL_FUNCTIONS_0001_0018)}/"
+          f"{len(_ALL_EXPLICIT_INDEXES_0001_0018)}+"
+          f"{len(_ALL_CONSTRAINT_INDEXES_0001_0018)} "
+          f"({_ALL_PK_COUNT_0001_0018}+"
+          f"{_ALL_UNIQUE_COUNT_0001_0018})/"
+          f"{len(_ALL_TRIGGER_BINDINGS_0001_0018)})")
+    check(len(GRANT_NO_UPDATE_TABLES) == 16
+          and len(GRANT_DELETE_TABLES) == 7
+          and len(GRANT_UPDATE_TABLES) == 30
+          and GRANT_NO_UPDATE_TABLES <= set(_ALL_TABLES_0001_0018)
+          and GRANT_DELETE_TABLES <= set(_ALL_TABLES_0001_0018),
+          "0019 matrix basis is 30 update/16 no-update/7 delete")
+    kinds = []
+    for stmt in statements:
+        if stmt in ("begin", "commit"):
+            kinds.append(stmt)
+        elif stmt.startswith("do $$"):
+            kinds.append("preflight-do")
+        elif stmt.startswith("revoke "):
+            kinds.append("revoke")
+        elif stmt.startswith("grant "):
+            kinds.append("grant")
+        elif stmt.startswith("alter default privileges "):
+            kinds.append("default-privileges")
+        else:
+            kinds.append(f"unclassified:{stmt[:60]}")
+    check(kinds == ["begin", "preflight-do",
+                    "revoke", "revoke", "revoke", "revoke",
+                    "grant", "grant", "grant", "grant",
+                    "grant", "grant",
+                    "revoke", "grant",
+                    "default-privileges", "default-privileges",
+                    "default-privileges", "default-privileges",
+                    "default-privileges", "commit"],
+          f"0019 statement whitelist exact ({kinds})")
+    # Preflight DO: second statement, no dynamic SQL inside, and
+    # every fail-closed assertion present with exact counts. The
+    # whole block is additionally hash-frozen below, so removing
+    # or weakening any assertion fails twice.
+    do_stmt = statements[1] if len(statements) > 1 else ""
+    check(do_stmt.startswith("do $$ declare")
+          and do_stmt.endswith("end $$"),
+          "0019 opens with the preflight DO block")
+    check(not re.search(r"\bexecute\b", do_stmt),
+          "0019 preflight has no dynamic SQL")
+    _check_preflight_markers(check, do_stmt, [
+            ("session_user <> 'duetvault_migrator'", 1),
+            ("current_user <> 'duetvault_owner'", 1),
+            ("current_database()in('template0','template1',"
+             "'postgres')", 1),
+            ("current_setting('server_encoding')<> 'UTF8'", 1),
+            ("current_setting('session_replication_role')"
+             "<> 'origin'", 1),
+            ("from pg_roles", 7),
+            ("rolsuper or rolcreatedb or rolcreaterole", 1),
+            ("rolreplication or rolbypassrls or rolinherit", 1),
+            ("from pg_auth_members", 2),
+            ("admin_option is false", 1),
+            ("inherit_option is false", 1),
+            ("set_option is true", 1),
+            ("from pg_db_role_setting", 2),
+            ("setrole = 0", 1),
+            ("current_setting('search_path')<> ''", 1),
+            ("array['search_path=']", 2),
+            ("setconfig = array['search_path=']", 1),
+            ("from pg_parameter_acl", 1),
+            ("a.grantee in(0,owner_oid,migrator_oid,"
+             "app_oid,worker_oid)", 10),
+            ("from pg_database", 7),
+            ("datdba in(owner_oid", 2),
+            ("a.grantee not in(migrator_oid", 1),
+            ("worker_oid,d.datdba)", 1),
+            ("count(distinct a.grantee)<> 3 "
+             "or count(*)<> 3", 1),
+            ("or a.is_grantable", 2),
+            ("n.nspname = 'public'", 2),
+            ("nspacl is null", 1),
+            ("pg_database_owner", 2),
+            ("count(distinct a.privilege_type)<> 2 "
+             "or count(*)<> 2", 1),
+            ("nspowner = owner_oid", 2),
+            ("relkind = 'r'", 13),
+            ("relrowsecurity", 1),
+            ("relforcerowsecurity", 1),
+            ("relpersistence <> 'p'", 1),
+            ("relreplident <> 'd'", 1),
+            ("from pg_policy", 1),
+            ("from pg_proc", 6),
+            ("prosecdef", 1),
+            ("pronargs <> 0", 1),
+            ("provolatile <> 'v'", 1),
+            ("proisstrict", 1),
+            ("proparallel <> 'u'", 1),
+            ("prolang <>(select oid from pg_language", 1),
+            ("lanname = 'plpgsql'", 1),
+            ("proconfig is distinct from "
+             "array['search_path=']", 1),
+            ("prosupport <> '0'::oid", 1),
+            ("proleakproof", 1),
+            ("array_agg", 5),
+            ('collate "C"', 11),
+            ("relkind not in('r','i')", 1),
+            ("con.conindid = c.oid", 2),
+            ("con.contype = 'p')<> 43", 1),
+            ("con.contype = 'u')<> 17", 1),
+            ("not ix.indisvalid", 1),
+            ("not ix.indisready", 1),
+            ("not ix.indislive", 1),
+            ("from pg_trigger", 9),
+            ("not t.tgisinternal", 5),
+            ("t.tgenabled <> 'O'", 2),
+            ("from pg_type", 6),
+            ("reltoastrelid", 8),
+            ("reltoastrelid <> 0", 4),
+            ("nspname = 'pg_toast'", 2),
+            ("t.typrelid in(", 1),
+            ("t.typelem in(", 1),
+            ("from pg_collation", 2),
+            ("cn.nspname", 1),
+            ("co.collprovider", 1),
+            ("co.collisdeterministic", 1),
+            ("cn.oid = co.collnamespace", 1),
+            ("tn.nspname", 2),
+            ("tn.oid = t.typnamespace", 1),
+            ("tn.oid = t.relnamespace", 1),
+            ("p.pronamespace = app_schema_oid", 4),
+            # Reverse direction: extra non-internal trigger
+            # on an app table running a function outside app,
+            # and extra index on an app table residing
+            # outside app (both invisible to the name arrays,
+            # which filter on the object's own namespace).
+            ("p.pronamespace <> app_schema_oid", 1),
+            ("fn.nspname", 2),
+            ("fn.oid = p.pronamespace", 2),
+            ("t.relnamespace <> app_schema_oid", 1),
+            ("t.relnamespace = app_schema_oid", 2),
+            ("ic.relnamespace = app_schema_oid", 1),
+            ("ic.relnamespace <> app_schema_oid", 1),
+            ("ic.oid = ix.indexrelid", 2),
+            ("from pg_index as ix", 6),
+            ("ix.indexrelid = con.conindid", 1),
+            ("ix.indrelid = con.conrelid", 1),
+            ("con.contype in('p','u')", 1),
+            ("n.nspname = 'pg_catalog'", 1),
+            ("from pg_operator", 1),
+            ("from pg_opclass", 1),
+            ("from pg_opfamily", 1),
+            ("from pg_conversion", 1),
+            ("from pg_ts_config", 1),
+            ("from pg_ts_dict", 1),
+            ("from pg_ts_parser", 1),
+            ("from pg_ts_template", 1),
+            ("from pg_extension", 1),
+            ("from pg_rewrite as rw", 1),
+            ("c.oid = rw.ev_class", 1),
+            ("from pg_statistic_ext as se", 1),
+            ("se.stxnamespace = app_schema_oid", 1),
+            ("se.stxrelid in(", 1),
+            ("from pg_inherits as inh", 1),
+            ("inh.inhparent in(", 1),
+            ("inh.inhrelid in(", 1),
+            ("from pg_publication where puballtables", 1),
+            ("from pg_publication_namespace", 1),
+            ("pnnspid = app_schema_oid", 1),
+            ("from pg_publication_rel", 1),
+            ("from pg_attribute", 4),
+            ("attacl is not null", 1),
+            ("from pg_default_acl", 1),
+            ("aclexplode", 20),
+            ("string_agg", 5),
+            ("sha256(convert_to", 6),
+            ("p.prosrc", 1),
+            ("t.tgtype", 1),
+            ("t.tgdeferrable", 1),
+            ("t.tgqual is not null", 2),
+            ("t.tgargs <> ''::bytea", 2),
+            ("format_type(at.atttypid", 1),
+            ("at.attisdropped", 2),
+            ("from pg_attrdef", 1),
+            ("con.contype = 'c')<> 401", 1),
+            ("con.contype = 'f')<> 113", 1),
+            ("con.contype = 't')<> 44", 1),
+            ("con.confdeltype <> 'r'", 1),
+            ("con.confupdtype <> 'a'", 1),
+            ("ix.indisclustered", 1),
+            ("con.confrelid in(", 2),
+            ("con.conrelid not in(", 1),
+            ("con.confrelid not in(", 1),
+            ("t.tgconstraint = '0'::oid", 1),
+            ("t.tgisinternal", 9),
+            ("'RI_FKey_check_ins'", 1),
+            ("'RI_FKey_check_upd'", 1),
+            ("'RI_FKey_restrict_del'", 1),
+            ("'RI_FKey_noaction_upd'", 1),
+            ("count(distinct t.tgfoid)", 1),
+            ("<> 452", 1),
+            ("from pg_event_trigger", 1),
+            ("from pg_subscription", 1),
+            ("p.proacl is null", 1),
+            ("t.typacl is null", 1),
+            ("from pg_foreign_data_wrapper", 1),
+            ("from pg_foreign_server", 1),
+            ("from pg_user_mappings", 1),
+            ("umuser in(0,owner_oid", 1),
+            ("from pg_largeobject_metadata", 1),
+            ("lomowner in(owner_oid", 1),
+            ("pubowner in(owner_oid", 1),
+            ("from pg_tablespace", 1),
+            ("from pg_language", 2),
+            ("d.datname <> current_database()", 1),
+            ("raise exception 'duetvault grants preflight "
+             "failed'", 16),
+    ], "0019 ")
+    # The name arrays inside the preflight are exactly the
+    # frozen inventories, parsed back out of the SQL in order
+    # (C-collation order, which the COLLATE "C" markers above
+    # pin in the SQL itself): 46 tables, 69 functions, the 76
+    # explicit and 60 constraint-backed indexes separately,
+    # and the 92 trigger name:table:app.function bindings.
+    arrays = [re.findall(r"'([a-z_:.]+)'", body)
+              for body in re.findall(r"array\[([^\]]*)\]", do_stmt)]
+    name_arrays = [a for a in arrays if len(a) > 3]
+    check(name_arrays == [
+              _ALL_TABLES_0001_0018,
+              _ALL_FUNCTIONS_0001_0018,
+              _ALL_EXPLICIT_INDEXES_0001_0018,
+              _ALL_CONSTRAINT_INDEXES_0001_0018,
+              _ALL_TRIGGER_BINDINGS_0001_0018],
+          "0019 preflight name arrays are the exact 46 tables, "
+          "69 functions, 76 explicit + 60 constraint-backed "
+          "indexes and 92 trigger bindings, in order "
+          f"({[len(a) for a in name_arrays]})")
+    # Definition hashes: each SQL literal equals the hash this
+    # checker derives from the frozen 0001..0018 inventories and
+    # migration text (prosrc, trigger schema-qualified
+    # function/tgtype/deferrable, column inventory, constraint
+    # name/type, index schema-qualified table binding).
+    for label, (count, digest), expected_count in [
+            ("function prosrc/return type",
+             _function_definition_hash(), 69),
+            ("trigger app.function/tgtype/deferrable",
+             _trigger_definition_hash(), 92),
+            ("column inventory", _column_definition_hash(), 846),
+            ("constraint name/type",
+             _constraint_definition_hash(), 618),
+            ("index app.table binding",
+             _index_definition_hash(), 136),
+    ]:
+        check(count == expected_count
+              and do_stmt.count(f"'{digest}'") == 1,
+              f"0019 definition hash {label} exact "
+              f"({count} rows)")
+    # Exact grant matrix: (privilege, object, grantee).
+    expected_grants = set()
+    for grantee in ("duetvault_app", "duetvault_worker"):
+        expected_grants.add(("usage", "schema app", grantee))
+        expected_grants.add(
+            ("execute", "function app.guard_fail()", grantee))
+    for table in _ALL_TABLES_0001_0018:
+        for privilege in ("select", "insert"):
+            expected_grants.add(
+                (privilege, f"app.{table}", "duetvault_app"))
+    for table in GRANT_UPDATE_TABLES:
+        expected_grants.add(
+            ("update", f"app.{table}", "duetvault_app"))
+    for table in sorted(GRANT_DELETE_TABLES):
+        expected_grants.add(
+            ("delete", f"app.{table}", "duetvault_app"))
+    for table in ("outbox_events", "notification_deliveries"):
+        for privilege in ("select", "update"):
+            expected_grants.add(
+                (privilege, f"app.{table}", "duetvault_worker"))
+    expected_grants.add(
+        ("select", "app.notification_delivery_undeleted_refs",
+         "duetvault_worker"))
+    grants, unparsed_grants = _parse_grant_matrix(statements,
+                                                  "grant")
+    check(not unparsed_grants,
+          f"0019 every GRANT fits the closed grammar "
+          f"({unparsed_grants[:2]})")
+    check(grants == expected_grants,
+          "0019 grant matrix exact "
+          f"({len(grants)} tuples; extra "
+          f"{sorted(grants - expected_grants)[:4]}, missing "
+          f"{sorted(expected_grants - grants)[:4]})")
+    check(not any("all tables" in obj or "all sequences" in obj
+                  or "all functions" in obj
+                  for _, obj, _ in grants),
+          "0019 no GRANT ON ALL TABLES/SEQUENCES/FUNCTIONS")
+    check(not any(grantee == "public"
+                  for _, _, grantee in grants),
+          "0019 no grant to PUBLIC")
+    # Exact revoke matrix: PUBLIC stripped first, EXECUTE
+    # restated before the single guard_fail grant.
+    expected_revokes = {
+        ("all", "schema app", "public"),
+        ("all", "all tables in schema app", "public"),
+        ("all", "all sequences in schema app", "public"),
+        ("all", "all functions in schema app", "public"),
+        ("execute", "all functions in schema app", "public"),
+    }
+    revokes, unparsed_revokes = _parse_grant_matrix(statements,
+                                                    "revoke")
+    check(not unparsed_revokes and revokes == expected_revokes,
+          "0019 revoke matrix exact "
+          f"(extra {sorted(revokes - expected_revokes)[:4]}, "
+          f"missing {sorted(expected_revokes - revokes)[:4]}, "
+          f"unparsed {unparsed_revokes[:2]})")
+    # Default privileges: revoke PUBLIC on future objects only,
+    # never an automatic grant to app or worker.
+    defaults = [s for s in statements
+                if s.startswith("alter default privileges ")]
+    check(defaults == [
+        "alter default privileges for role duetvault_owner "
+        "in schema app revoke all on tables from public",
+        "alter default privileges for role duetvault_owner "
+        "in schema app revoke all on sequences from public",
+        "alter default privileges for role duetvault_owner "
+        "in schema app revoke all on functions from public",
+        "alter default privileges for role duetvault_owner "
+        "in schema app revoke all on types from public",
+        "alter default privileges for role duetvault_owner "
+        "revoke all on schemas from public"],
+        f"0019 default privileges revoke-only exact, types and "
+        f"schemas included ({defaults})")
+    check(len(re.findall(r"\bexecute\b", scan)) == 2,
+          "0019 EXECUTE appears only in the revoke/grant pair")
+    _check_statement_hashes(check, statements,
+                            EXPECTED_HASHES_0019, "0019 ")
+    return checker.checks, checker.failures
+
+
+def _grant_fixture_helpers(sql: str, prefix: str):
+    def once(old: str, new: str) -> str:
+        assert sql.count(old) == 1, (
+            f"{prefix}fixture anchor x{sql.count(old)}: "
+            f"{old[:60]}")
+        return sql.replace(old, new)
+
+    def add(stmt: str) -> str:
+        return once("\nCOMMIT;", f"\n{stmt}\n\nCOMMIT;")
+
+    return once, _fixture_nth(sql, prefix), add
+
+
+def mutation_fixtures_bootstrap(sql: str):
+    once, nth, add = _grant_fixture_helpers(sql, "0000 ")
+    fixtures = [
+        ("0000 owner LOGIN rejected",
+         once("NOBYPASSRLS NOINHERIT NOLOGIN;",
+              "NOBYPASSRLS NOINHERIT LOGIN;"), True),
+        ("0000 app SUPERUSER rejected",
+         nth("NOSUPERUSER", "SUPERUSER", 3), True),
+        ("0000 worker BYPASSRLS rejected",
+         nth("NOBYPASSRLS", "BYPASSRLS", 4), True),
+        ("0000 migrator CREATEROLE rejected",
+         nth("NOCREATEROLE", "CREATEROLE", 2), True),
+        ("0000 app CREATEDB rejected",
+         nth("NOCREATEDB", "CREATEDB", 3), True),
+        ("0000 worker REPLICATION rejected",
+         nth("NOREPLICATION", "REPLICATION", 4), True),
+        ("0000 app INHERIT rejected",
+         nth("NOINHERIT LOGIN;", "INHERIT LOGIN;", 2), True),
+        ("0000 password literal rejected",
+         once("NOBYPASSRLS NOINHERIT LOGIN;\nCREATE ROLE "
+              "duetvault_worker",
+              "NOBYPASSRLS NOINHERIT LOGIN PASSWORD 'x';\n"
+              "CREATE ROLE duetvault_worker"), True),
+        ("0000 broker role rejected",
+         add("CREATE ROLE duetvault_broker LOGIN;"), True),
+        ("0000 readonly role rejected",
+         add("CREATE ROLE duetvault_readonly LOGIN;"), True),
+        ("0000 relay role rejected",
+         add("CREATE ROLE duetvault_relay LOGIN;"), True),
+        ("0000 membership INHERIT TRUE rejected",
+         once("WITH INHERIT FALSE, SET TRUE", "WITH INHERIT TRUE, SET TRUE"), True),
+        ("0000 membership ADMIN TRUE rejected",
+         once("SET TRUE, ADMIN FALSE;", "SET TRUE, ADMIN TRUE;"), True),
+        ("0000 membership SET FALSE rejected",
+         once("SET TRUE, ADMIN FALSE;", "SET FALSE, ADMIN FALSE;"), True),
+        ("0000 app member of owner rejected",
+         add("GRANT duetvault_owner TO duetvault_app;"), True),
+        ("0000 worker member of app rejected",
+         add("GRANT duetvault_app TO duetvault_worker;"), True),
+        ("0000 CONNECT to PUBLIC rejected",
+         once("'GRANT CONNECT ON DATABASE %I TO duetvault_app, '",
+              "'GRANT CONNECT ON DATABASE %I TO PUBLIC, '"), True),
+        ("0000 TEMP grant rejected",
+         once("'GRANT CONNECT ON DATABASE %I TO duetvault_app, '",
+              "'GRANT CONNECT, TEMP ON DATABASE %I TO "
+              "duetvault_app, '"), True),
+        ("0000 database REVOKE dropped rejected",
+         once("'REVOKE ALL ON DATABASE %I FROM PUBLIC'",
+              "'REVOKE TEMP ON DATABASE %I FROM PUBLIC'"), True),
+        ("0000 hardcoded database name rejected",
+         nth("current_database()", "'duetvault'", 1), True),
+        ("0000 public schema grant rejected",
+         add("GRANT USAGE ON SCHEMA public TO duetvault_app;"),
+         True),
+        ("0000 search_path public rejected",
+         nth("SET search_path = ''",
+             "SET search_path = 'public'", 2), True),
+        ("0000 worker search_path dropped rejected",
+         once("ALTER ROLE duetvault_worker SET search_path = '';",
+              "ALTER ROLE duetvault_worker SET statement_timeout"
+              " = '5s';"), True),
+        ("0000 CREATE TABLE rejected",
+         add("CREATE TABLE app.extra (id uuid);"), True),
+        ("0000 DROP rejected",
+         add("DROP ROLE duetvault_worker;"), True),
+        ("0000 grant on table rejected",
+         add("GRANT SELECT ON app.accounts TO duetvault_app;"),
+         True),
+        ("0000 dollar-quote comment hiding DROP rejected",
+         once("DO $$\nDECLARE\n",
+              "DO $$\nDECLARE\n    -- $$; DROP TABLE "
+              "app.accounts; SELECT $$\n"), True),
+        # Drift outside the future schema app, template
+        # database, owner search_path/public revoke, and
+        # Unicode-whitespace statement edges.
+        ("0000 template database allowed rejected",
+         once("'template0', 'template1',\n            'postgres'",
+              "'template0'"), True),
+        ("0000 pre-existing schema app allowed rejected",
+         once("WHERE nspname = 'app'", "WHERE nspname = 'app2'"),
+         True),
+        ("0000 event trigger assert dropped rejected",
+         once("OR EXISTS (SELECT 1 FROM pg_event_trigger)\n",
+              ""), True),
+        ("0000 subscription assert inverted rejected",
+         once("WHERE subdbid = (SELECT oid FROM pg_database",
+              "WHERE subdbid <> (SELECT oid FROM pg_database"),
+         True),
+        ("0000 implicit PUBLIC EXECUTE allowed rejected",
+         once("AND (p.proacl IS NULL",
+              "AND (p.proacl IS NOT NULL"), True),
+        ("0000 implicit PUBLIC type USAGE allowed rejected",
+         once("AND (t.typacl IS NULL",
+              "AND (t.typacl IS NOT NULL"), True),
+        ("0000 PUBLIC user mapping allowed rejected",
+         once("WHERE umuser IN (0, owner_oid, migrator_oid,",
+              "WHERE umuser IN (owner_oid, migrator_oid,"), True),
+        ("0000 large object assert inverted rejected",
+         once("WHERE lo.lomowner IN (owner_oid, migrator_oid,",
+              "WHERE lo.lomowner NOT IN (owner_oid, "
+              "migrator_oid,"), True),
+        ("0000 foreign server assert inverted rejected",
+         once("WHERE s.srvowner IN (owner_oid, migrator_oid,",
+              "WHERE s.srvowner NOT IN (owner_oid, "
+              "migrator_oid,"), True),
+        ("0000 parameter ACL PUBLIC allowed rejected",
+         once("coalesce(pa.paracl, '{}'::aclitem[])) AS a\n"
+              "            WHERE a.grantee IN (0, owner_oid, "
+              "migrator_oid,",
+              "coalesce(pa.paracl, '{}'::aclitem[])) AS a\n"
+              "            WHERE a.grantee IN (owner_oid, "
+              "migrator_oid,"), True),
+        ("0000 all-roles GUC assert weakened rejected",
+         once("WHERE setrole = 0\n", "WHERE setrole = 1\n"),
+         True),
+        ("0000 owner search_path dropped rejected",
+         once("ALTER ROLE duetvault_owner SET search_path = '';",
+              "ALTER ROLE duetvault_owner SET statement_timeout"
+              " = '5s';"), True),
+        ("0000 owner public revoke dropped rejected",
+         once("REVOKE ALL ON SCHEMA public FROM "
+              "duetvault_owner,\n    duetvault_migrator,",
+              "REVOKE ALL ON SCHEMA public FROM "
+              "duetvault_migrator,"), True),
+        ("0000 NBSP statement edge rejected",
+         "\u00a0" + sql, True),
+        ("0000 NEL statement edge rejected",
+         once("\nCOMMIT;", "\n\u0085COMMIT;"), True),
+        ("0000 LS statement edge rejected",
+         once("\nCOMMIT;", "\n\u2028COMMIT;"), True),
+        ("0000 EM space statement edge rejected",
+         once("\nCOMMIT;", "\n\u2003COMMIT;"), True),
+        # No CREATE RULE in either file: a DO INSTEAD rule
+        # diverts writes around the guards, a DO ALSO rule
+        # adds a write they never saw (0019 additionally
+        # asserts pg_rewrite empty for app tables; bootstrap
+        # needs no such assert because schema app is asserted
+        # absent, so no app table can carry a rule yet).
+        ("0000 CREATE RULE DO INSTEAD rejected",
+         add("CREATE RULE r AS ON INSERT TO app.accounts "
+             "DO INSTEAD NOTHING;"), True),
+        ("0000 CREATE RULE DO ALSO rejected",
+         add("CREATE RULE r AS ON INSERT TO app.accounts "
+             "DO ALSO NOTHING;"), True),
+        # Normalize limitation, fail-closed: a BOM or a
+        # renamed dollar-quote tag is not folded to the frozen
+        # form even where PostgreSQL would accept it.
+        ("0000 BOM rejected",
+         "\ufeff" + sql, True),
+        ("0000 dollar-quote tag rename rejected",
+         sql.replace("DO $$\n", "DO $body$\n").replace(
+             "\n$$;\n", "\n$body$;\n"), True),
+        ("0000 comment noise accepted",
+         once("\nCOMMIT;",
+              "\n-- password broker grant drop $$ noise\n"
+              "/* security definer */\n\nCOMMIT;"), False),
+        ("0000 comment inside DO accepted",
+         once("DO $$\nDECLARE\n",
+              "DO $$\nDECLARE\n    -- database privileges\n"),
+         False),
+        ("0000 reformat accepted",
+         once("CREATE ROLE duetvault_app\n    NOSUPERUSER",
+              'create\n    role "duetvault_app"   NOSUPERUSER'),
+         False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0000 ")
+    return fixtures
+
+
+def mutation_fixtures_0019(sql: str):
+    once, nth, add = _grant_fixture_helpers(sql, "0019 ")
+    do_head, do_sep, do_tail = sql.partition("DO $$\n")
+    assert do_sep, "0019 fixture anchor: preflight DO"
+    do_body, end_sep, after_do = do_tail.partition("\n$$;\n")
+    assert end_sep, "0019 fixture anchor: preflight DO end"
+    fixtures = [
+        ("0019 worker SELECT accounts rejected",
+         add("GRANT SELECT ON app.accounts TO duetvault_worker;"),
+         True),
+        ("0019 app UPDATE outbox rejected",
+         add("GRANT UPDATE ON app.outbox_events "
+             "TO duetvault_app;"), True),
+        ("0019 app UPDATE tombstones rejected",
+         add("GRANT UPDATE ON app.tombstones TO duetvault_app;"),
+         True),
+        ("0019 app DELETE accounts rejected",
+         add("GRANT DELETE ON app.accounts TO duetvault_app;"),
+         True),
+        ("0019 worker INSERT notification rejected",
+         add("GRANT INSERT ON app.notification_deliveries "
+             "TO duetvault_worker;"), True),
+        ("0019 worker DELETE outbox rejected",
+         add("GRANT DELETE ON app.outbox_events "
+             "TO duetvault_worker;"), True),
+        ("0019 EXECUTE guard other than guard_fail rejected",
+         add("GRANT EXECUTE ON FUNCTION app.guard_accounts() "
+             "TO duetvault_app;"), True),
+        ("0019 EXECUTE validator rejected",
+         add("GRANT EXECUTE ON FUNCTION "
+             "app.validate_account_ledger() TO duetvault_worker;"),
+         True),
+        ("0019 ALL PRIVILEGES rejected",
+         add("GRANT ALL PRIVILEGES ON app.accounts "
+             "TO duetvault_app;"), True),
+        ("0019 PUBLIC grant rejected",
+         add("GRANT SELECT ON app.accounts TO PUBLIC;"), True),
+        ("0019 GRANT OPTION rejected",
+         add("GRANT SELECT ON app.accounts TO duetvault_app "
+             "WITH GRANT OPTION;"), True),
+        ("0019 ADMIN OPTION rejected",
+         add("GRANT duetvault_owner TO duetvault_app "
+             "WITH ADMIN OPTION;"), True),
+        ("0019 broker grant rejected",
+         add("GRANT SELECT ON app.accounts TO duetvault_broker;"),
+         True),
+        ("0019 proxy role grant rejected",
+         add("GRANT USAGE ON SCHEMA app TO duetvault_proxy;"),
+         True),
+        ("0019 GRANT ON ALL TABLES to app rejected",
+         add("GRANT SELECT ON ALL TABLES IN SCHEMA app "
+             "TO duetvault_app;"), True),
+        ("0019 sequence grant rejected",
+         add("GRANT USAGE ON ALL SEQUENCES IN SCHEMA app "
+             "TO duetvault_app;"), True),
+        ("0019 TRUNCATE grant rejected",
+         add("GRANT TRUNCATE ON app.accounts TO duetvault_app;"),
+         True),
+        ("0019 REFERENCES grant rejected",
+         add("GRANT REFERENCES ON app.accounts "
+             "TO duetvault_app;"), True),
+        ("0019 TRIGGER grant rejected",
+         add("GRANT TRIGGER ON app.accounts TO duetvault_app;"),
+         True),
+        ("0019 MAINTAIN grant rejected",
+         add("GRANT MAINTAIN ON app.accounts TO duetvault_app;"),
+         True),
+        ("0019 CREATE on schema rejected",
+         add("GRANT CREATE ON SCHEMA app TO duetvault_app;"),
+         True),
+        ("0019 CONNECT grant rejected",
+         add("GRANT CONNECT ON DATABASE duetvault "
+             "TO duetvault_app;"), True),
+        ("0019 TEMP grant rejected",
+         add("GRANT TEMP ON DATABASE duetvault "
+             "TO duetvault_worker;"), True),
+        ("0019 password literal rejected",
+         add("ALTER ROLE duetvault_app PASSWORD 'x';"), True),
+        ("0019 owner LOGIN rejected",
+         add("ALTER ROLE duetvault_owner LOGIN;"), True),
+        ("0019 app SUPERUSER rejected",
+         add("ALTER ROLE duetvault_app SUPERUSER;"), True),
+        ("0019 worker BYPASSRLS rejected",
+         add("ALTER ROLE duetvault_worker BYPASSRLS;"), True),
+        ("0019 app CREATEROLE rejected",
+         add("ALTER ROLE duetvault_app CREATEROLE;"), True),
+        ("0019 search_path public rejected",
+         add("ALTER ROLE duetvault_app "
+             "SET search_path = 'public';"), True),
+        ("0019 migrator INHERIT TRUE rejected",
+         add("GRANT duetvault_owner TO duetvault_migrator "
+             "WITH INHERIT TRUE, SET TRUE, ADMIN FALSE;"), True),
+        ("0019 app member of owner rejected",
+         add("GRANT duetvault_owner TO duetvault_app;"), True),
+        ("0019 revoke EXECUTE dropped rejected",
+         once("REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA app "
+              "FROM PUBLIC;\n", ""), True),
+        ("0019 revoke tables PUBLIC dropped rejected",
+         once("REVOKE ALL ON ALL TABLES IN SCHEMA app "
+              "FROM PUBLIC;\n", ""), True),
+        ("0019 default auto-grant to app rejected",
+         once("ALTER DEFAULT PRIVILEGES FOR ROLE "
+              "duetvault_owner\n    IN SCHEMA app REVOKE ALL ON "
+              "TABLES FROM PUBLIC;",
+              "ALTER DEFAULT PRIVILEGES FOR ROLE "
+              "duetvault_owner\n    IN SCHEMA app GRANT SELECT ON "
+              "TABLES TO duetvault_app;"), True),
+        ("0019 default privileges dropped rejected",
+         once("ALTER DEFAULT PRIVILEGES FOR ROLE "
+              "duetvault_owner\n    IN SCHEMA app REVOKE ALL ON "
+              "FUNCTIONS FROM PUBLIC;\n", ""), True),
+        ("0019 ENABLE ROW LEVEL SECURITY rejected",
+         add("ALTER TABLE app.accounts "
+             "ENABLE ROW LEVEL SECURITY;"), True),
+        ("0019 CREATE POLICY USING true rejected",
+         add("CREATE POLICY p ON app.accounts USING (true);"),
+         True),
+        ("0019 preflight DO dropped rejected",
+         do_head + "SELECT 1;\n" + after_do, True),
+        ("0019 preflight session assert weakened rejected",
+         once("session_user <> 'duetvault_migrator'",
+              "session_user <> 'duetvault_app'"), True),
+        ("0019 preflight RLS assert dropped rejected",
+         once("OR relforcerowsecurity", ""), True),
+        ("0019 preflight SECURITY DEFINER assert dropped "
+         "rejected",
+         once("prosecdef\n", ""), True),
+        ("0019 preflight table array shrunk rejected",
+         once("'accounts',", ""), True),
+        ("0019 preflight function array shrunk rejected",
+         once("'guard_fail',", ""), True),
+        ("0019 OWNER TO rejected",
+         add("ALTER TABLE app.accounts "
+             "OWNER TO duetvault_app;"), True),
+        ("0019 DISABLE TRIGGER rejected",
+         add("ALTER TABLE app.accounts DISABLE TRIGGER ALL;"),
+         True),
+        ("0019 DROP rejected",
+         add("DROP TABLE app.accounts;"), True),
+        ("0019 CASCADE rejected",
+         add("REVOKE SELECT ON app.accounts FROM duetvault_app "
+             "CASCADE;"), True),
+        ("0019 SECURITY DEFINER function rejected",
+         add("CREATE FUNCTION app.evil() RETURNS void "
+             "LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;"),
+         True),
+        ("0019 create object rejected",
+         add("CREATE TABLE app.extra (id uuid);"), True),
+        ("0019 dynamic EXECUTE rejected",
+         add("DO $$ BEGIN EXECUTE 'GRANT SELECT ON "
+             "app.accounts TO PUBLIC'; END $$;"), True),
+        ("0019 app SELECT dropped for one table rejected",
+         once("GRANT SELECT, INSERT ON\n"
+              "    app.account_access_ticket_entries,\n",
+              "GRANT SELECT, INSERT ON\n"), True),
+        ("0019 worker undeleted-refs SELECT dropped rejected",
+         once("GRANT SELECT ON "
+              "app.notification_delivery_undeleted_refs\n"
+              "    TO duetvault_worker;\n", ""), True),
+        ("0019 dollar-quote comment hiding DROP rejected",
+         once("DO $$\nDECLARE\n",
+              "DO $$\nDECLARE\n    -- $$; DROP TABLE app.accounts;"
+              " SELECT $$\n"), True),
+        ("0019 relay grant rejected",
+         add("GRANT SELECT ON app.accounts "
+             "TO duetvault_relay;"), True),
+        # F1: explicit vs constraint-backed index split.
+        ("0019 preflight explicit index array shrunk rejected",
+         once("'ix_tombstones_retain_until',", ""), True),
+        ("0019 preflight constraint index array shrunk "
+         "rejected",
+         once("'pk_accounts',", ""), True),
+        ("0019 preflight PK count weakened rejected",
+         once("AND con.contype = 'p') <> 43",
+              "AND con.contype = 'p') <> 42"), True),
+        ("0019 preflight UNIQUE count weakened rejected",
+         once("AND con.contype = 'u') <> 17",
+              "AND con.contype = 'u') <> 16"), True),
+        # F2: precise TOAST exception, never blanket pg_toast.
+        ("0019 preflight toast type link weakened rejected",
+         nth("AND reltoastrelid <> 0)",
+             "AND reltoastrelid >= 0)", 2), True),
+        ("0019 preflight toast array type link inverted "
+         "rejected",
+         once("OR t.typelem IN (", "OR t.typelem NOT IN ("),
+         True),
+        # F3: C collation on every exact name array.
+        ("0019 preflight table array collate dropped rejected",
+         once('ORDER BY relname COLLATE "C"',
+              "ORDER BY relname"), True),
+        ("0019 preflight index array collate dropped rejected",
+         nth('ORDER BY c.relname COLLATE "C"',
+             "ORDER BY c.relname", 1), True),
+        ("0019 preflight trigger array collate dropped "
+         "rejected",
+         nth('ORDER BY t.tgname COLLATE "C"',
+             "ORDER BY t.tgname", 1), True),
+        ("0019 preflight table array reordered rejected",
+         once("'accounts',\n                    'lease_lineage',",
+              "'lease_lineage',\n                    'accounts',"),
+         True),
+        # F4: unknown grantees on database and public schema.
+        ("0019 preflight database unknown grantee allowed "
+         "rejected",
+         once("a.grantee NOT IN (migrator_oid, app_oid,",
+              "a.grantee IN (0, owner_oid, migrator_oid, "
+              "app_oid,"), True),
+        ("0019 preflight database owner role allowed rejected",
+         once("AND datdba IN (owner_oid",
+              "AND datdba NOT IN (owner_oid"), True),
+        ("0019 preflight public schema unknown grantee "
+         "allowed rejected",
+         once("a.grantee <> (SELECT oid FROM pg_roles",
+              "a.grantee = (SELECT oid FROM pg_roles"), True),
+        ("0019 preflight public schema null ACL allowed "
+         "rejected",
+         once("WHERE nspname = 'public' AND nspacl IS NULL",
+              "WHERE nspname = 'public' AND nspacl IS NOT "
+              "NULL"), True),
+        # F5: all-roles search_path row and session value.
+        ("0019 preflight search_path setrole 0 dropped "
+         "rejected",
+         once("OR (setrole = 0\n", "OR (setrole = 1\n"), True),
+        ("0019 preflight session search_path weakened "
+         "rejected",
+         once("OR current_setting('search_path') <> ''",
+              "OR current_setting('search_path') <> 'public'"),
+         True),
+        # F6: publication reach by all-tables and by schema.
+        ("0019 preflight publication all-tables inverted "
+         "rejected",
+         once("WHERE puballtables", "WHERE NOT puballtables"),
+         True),
+        ("0019 preflight publication namespace inverted "
+         "rejected",
+         once("WHERE pnnspid = app_schema_oid",
+              "WHERE pnnspid <> app_schema_oid"), True),
+        # F7: trigger bindings and function language/volatility.
+        ("0019 preflight trigger array shrunk rejected",
+         once("'trg_tombstones_guard:tombstones:"
+              "app.guard_tombstones'",
+              "'trg_tombstones_guard'"),
+         True),
+        ("0019 preflight trigger disabled allowed rejected",
+         once("AND t.tgenabled <> 'O'",
+              "AND t.tgenabled = 'O'"), True),
+        ("0019 preflight function language weakened rejected",
+         once("WHERE lanname = 'plpgsql'",
+              "WHERE lanname = 'sql'"), True),
+        ("0019 preflight function volatility weakened "
+         "rejected",
+         once("OR provolatile <> 'v'",
+              "OR provolatile <> 'i'"), True),
+        # Exact config equality (never containment, which would
+        # let a second GUC ride along) and no parameter ACL
+        # grant to the four roles or PUBLIC (the
+        # session_replication_role trigger-disable path).
+        ("0019 preflight setconfig containment weakened "
+         "rejected",
+         once("AND setconfig = ARRAY['search_path=']) <> 4",
+              "AND setconfig @> ARRAY['search_path=']) <> 4"),
+         True),
+        ("0019 preflight proconfig containment weakened "
+         "rejected",
+         once("OR proconfig IS DISTINCT FROM\n"
+              "                        ARRAY['search_path=']",
+              "OR NOT (proconfig @> ARRAY['search_path='])"),
+         True),
+        ("0019 preflight parameter ACL assert dropped "
+         "rejected",
+         once("        OR EXISTS (\n"
+              "            SELECT 1 FROM pg_parameter_acl AS pa\n"
+              "            CROSS JOIN LATERAL aclexplode(\n"
+              "                coalesce(pa.paracl, "
+              "'{}'::aclitem[])) AS a\n"
+              "            WHERE a.grantee IN (0, owner_oid, "
+              "migrator_oid,\n"
+              "                app_oid, worker_oid))\n", ""),
+         True),
+        ("0019 preflight parameter ACL PUBLIC allowed "
+         "rejected",
+         once("WHERE a.grantee IN (0, owner_oid, "
+              "migrator_oid,",
+              "WHERE a.grantee IN (owner_oid, migrator_oid,"),
+         True),
+        # CONNECT exact per login role: distinct grantees and
+        # total entries both 3.
+        ("0019 preflight CONNECT distinct weakened rejected",
+         once("SELECT count(DISTINCT a.grantee) <> 3",
+              "SELECT count(a.grantee) <> 3"), True),
+        ("0019 preflight CONNECT total dropped rejected",
+         once("count(DISTINCT a.grantee) <> 3\n"
+              "                OR count(*) <> 3",
+              "count(DISTINCT a.grantee) <> 3"), True),
+        # Schema public ACL exact: USAGE and CREATE both
+        # present, neither grantable, neither duplicated.
+        ("0019 preflight public schema grantable allowed "
+         "rejected",
+         once("                        'CREATE')\n"
+              "                    OR a.is_grantable))",
+              "                        'CREATE')))"), True),
+        ("0019 preflight public schema privilege distinct "
+         "weakened rejected",
+         once("SELECT count(DISTINCT a.privilege_type) <> 2",
+              "SELECT count(a.privilege_type) <> 2"), True),
+        ("0019 preflight public schema privilege total "
+         "dropped rejected",
+         once("count(DISTINCT a.privilege_type) <> 2\n"
+              "                OR count(*) <> 2",
+              "count(DISTINCT a.privilege_type) <> 2"), True),
+        # Definition hashes, drift outside schema app, type
+        # ACL/default privileges, owner search_path pin,
+        # session_replication_role and Unicode edges.
+        ("0019 definition prosrc hash weakened rejected",
+         once("'e4a59a3fd3f5414fae4a2db35924de76904499fdb95ac450"
+              "8aada1c19cf94c51'",
+              "'04a59a3fd3f5414fae4a2db35924de76904499fdb95ac450"
+              "8aada1c19cf94c51'"), True),
+        ("0019 definition trigger hash weakened rejected",
+         once("'3a512c2f193608414e0fe629f26924ae1b16cf99aaf39"
+              "bc76c33d4638bfd1ea4'",
+              "'0a512c2f193608414e0fe629f26924ae1b16cf99aaf39"
+              "bc76c33d4638bfd1ea4'"), True),
+        ("0019 definition column hash weakened rejected",
+         once("'d46a53f98674e6788c64c735feff3c23e73d9036f1a31ce"
+              "da37af82512ab23d3'",
+              "'046a53f98674e6788c64c735feff3c23e73d9036f1a31ce"
+              "da37af82512ab23d3'"), True),
+        ("0019 definition constraint hash weakened rejected",
+         once("'2e150c46dfab31014ef6388013a31023eb66c7696663"
+              "addd17228195bb1e0948'",
+              "'0e150c46dfab31014ef6388013a31023eb66c7696663"
+              "addd17228195bb1e0948'"), True),
+        ("0019 definition index hash weakened rejected",
+         once("'4b84f1d851dbe050bea1bec9167bf3805594e380f5045"
+              "afbd97005d97a640267'",
+              "'0b84f1d851dbe050bea1bec9167bf3805594e380f5045"
+              "afbd97005d97a640267'"), True),
+        ("0019 preflight tgqual assert inverted rejected",
+         once("AND (t.tgqual IS NOT NULL",
+              "AND (t.tgqual IS NULL"), True),
+        ("0019 preflight tgargs assert weakened rejected",
+         once("AND (t.tgqual IS NOT NULL\n"
+              "                    OR t.tgargs <> ''::bytea",
+              "AND (t.tgqual IS NOT NULL\n"
+              "                    OR t.tgargs <> 'x'::bytea"), True),
+        ("0019 preflight check constraint count weakened "
+         "rejected",
+         once("AND con.contype = 'c') <> 401",
+              "AND con.contype = 'c') <> 400"), True),
+        ("0019 preflight FK constraint count weakened rejected",
+         once("AND con.contype = 'f') <> 113",
+              "AND con.contype = 'f') <> 112"), True),
+        ("0019 preflight typacl drift allowed rejected",
+         once("WHERE t.typnamespace = app_schema_oid\n"
+              "                AND (a.grantee <> owner_oid",
+              "WHERE t.typnamespace = app_schema_oid\n"
+              "                AND (a.grantee = owner_oid"), True),
+        ("0019 default TYPES dropped rejected",
+         once("ALTER DEFAULT PRIVILEGES FOR ROLE "
+              "duetvault_owner\n    IN SCHEMA app REVOKE ALL ON "
+              "TYPES FROM PUBLIC;\n", ""), True),
+        ("0019 default SCHEMAS dropped rejected",
+         once("ALTER DEFAULT PRIVILEGES FOR ROLE "
+              "duetvault_owner\n    REVOKE ALL ON SCHEMAS FROM "
+              "PUBLIC;\n", ""), True),
+        ("0019 default TYPES auto-grant to app rejected",
+         once("IN SCHEMA app REVOKE ALL ON TYPES FROM PUBLIC;",
+              "IN SCHEMA app GRANT USAGE ON TYPES TO "
+              "duetvault_app;"), True),
+        ("0019 preflight owner search_path count weakened "
+         "rejected",
+         once("AND setconfig = ARRAY['search_path=']) <> 4",
+              "AND setconfig = ARRAY['search_path=']) <> 3"),
+         True),
+        ("0019 preflight session_replication_role weakened "
+         "rejected",
+         once("OR current_setting('session_replication_role')"
+              "\n            <> 'origin'",
+              "OR current_setting('session_replication_role')"
+              "\n            <> 'replica'"), True),
+        ("0019 preflight template database allowed rejected",
+         once("OR current_database() IN ('template0', "
+              "'template1',",
+              "OR current_database() IN ('template0',"), True),
+        ("0019 preflight event trigger assert dropped rejected",
+         once("IF EXISTS (SELECT 1 FROM pg_event_trigger)\n",
+              "IF EXISTS (SELECT 1 FROM pg_event_trigger "
+              "WHERE false)\n"), True),
+        ("0019 preflight subscription assert inverted rejected",
+         once("WHERE subdbid = (SELECT oid FROM pg_database",
+              "WHERE subdbid <> (SELECT oid FROM pg_database"),
+         True),
+        ("0019 preflight implicit PUBLIC EXECUTE outside app "
+         "allowed rejected",
+         once("AND (p.proacl IS NULL",
+              "AND (p.proacl IS NOT NULL"), True),
+        ("0019 preflight implicit PUBLIC type USAGE outside "
+         "app allowed rejected",
+         once("AND (t.typacl IS NULL",
+              "AND (t.typacl IS NOT NULL"), True),
+        ("0019 preflight PUBLIC user mapping allowed rejected",
+         once("WHERE umuser IN (0, owner_oid, migrator_oid,",
+              "WHERE umuser IN (owner_oid, migrator_oid,"),
+         True),
+        ("0019 preflight large object assert inverted "
+         "rejected",
+         once("WHERE lo.lomowner IN (owner_oid, migrator_oid,",
+              "WHERE lo.lomowner NOT IN (owner_oid, "
+              "migrator_oid,"), True),
+        ("0019 preflight foreign server assert inverted "
+         "rejected",
+         once("WHERE s.srvowner IN (owner_oid, migrator_oid,",
+              "WHERE s.srvowner NOT IN (owner_oid, "
+              "migrator_oid,"), True),
+        # Rewrite rule / extended statistics / inheritance on
+        # app tables, foreign keys crossing the schema
+        # boundary, the internal RI trigger inventory, and
+        # support-function/leakproof flags on the 69
+        # functions: weakening any one assert rejects.
+        ("0019 preflight pg_rewrite assert weakened rejected",
+         once("JOIN pg_class AS c ON c.oid = rw.ev_class",
+              "JOIN pg_class AS c ON c.oid <> rw.ev_class"),
+         True),
+        ("0019 CREATE RULE DO INSTEAD rejected",
+         add("CREATE RULE r AS ON INSERT TO app.accounts "
+             "DO INSTEAD NOTHING;"), True),
+        ("0019 CREATE RULE DO ALSO rejected",
+         add("CREATE RULE r AS ON UPDATE TO app.accounts "
+             "DO ALSO NOTHING;"), True),
+        ("0019 preflight pg_statistic_ext namespace weakened "
+         "rejected",
+         once("WHERE se.stxnamespace = app_schema_oid",
+              "WHERE se.stxnamespace <> app_schema_oid"), True),
+        ("0019 preflight pg_statistic_ext relid weakened "
+         "rejected",
+         once("OR se.stxrelid IN (", "OR se.stxrelid NOT IN ("),
+         True),
+        ("0019 CREATE STATISTICS rejected",
+         add("CREATE STATISTICS app.s ON a, b "
+             "FROM app.accounts;"), True),
+        ("0019 preflight pg_inherits parent weakened rejected",
+         once("WHERE inh.inhparent IN (",
+              "WHERE inh.inhparent NOT IN ("), True),
+        ("0019 preflight pg_inherits child weakened rejected",
+         once("OR inh.inhrelid IN (", "OR inh.inhrelid NOT IN ("),
+         True),
+        ("0019 preflight external FK confrelid weakened "
+         "rejected",
+         once("AND ((con.confrelid IN (",
+              "AND ((con.confrelid NOT IN ("), True),
+        ("0019 preflight app FK target outside weakened "
+         "rejected",
+         once("AND con.confrelid NOT IN (",
+              "AND con.confrelid IN ("), True),
+        ("0019 preflight RI trigger count weakened rejected",
+         once("AND t.tgisinternal) <> 452",
+              "AND t.tgisinternal) <> 451"), True),
+        ("0019 preflight RI function name weakened rejected",
+         once("'RI_FKey_restrict_del'", "'RI_FKey_cascade_del'"),
+         True),
+        ("0019 preflight RI tgconstraint weakened rejected",
+         once("AND (t.tgconstraint = '0'::oid",
+              "AND (t.tgconstraint <> '0'::oid"), True),
+        ("0019 preflight RI distinct function count weakened "
+         "rejected",
+         once("OR (SELECT count(DISTINCT t.tgfoid)",
+              "OR (SELECT count(t.tgfoid)"), True),
+        ("0019 preflight prosupport weakened rejected",
+         once("OR prosupport <> '0'::oid",
+              "OR prosupport = '0'::oid"), True),
+        ("0019 preflight proleakproof inverted rejected",
+         once("OR proleakproof", "OR NOT proleakproof"), True),
+        # Collation hash carries schema/provider/deterministic
+        # and the function hash the schema-qualified return
+        # type: dropping any component rejects.
+        ("0019 definition collation schema dropped rejected",
+         once("ELSE (SELECT cn.nspname || '.'",
+              "ELSE (SELECT '' || '.'"), True),
+        ("0019 definition collation provider dropped rejected",
+         once("|| co.collprovider || ':'", "|| ':'"), True),
+        ("0019 definition collation deterministic dropped "
+         "rejected",
+         once("|| co.collisdeterministic", "|| true"), True),
+        ("0019 definition return type schema dropped rejected",
+         once("SELECT string_agg(p.proname || ':' || tn.nspname",
+              "SELECT string_agg(p.proname || ':' || ''"), True),
+        # Trigger function identity is namespace-exact in both
+        # the array and the hash (pronamespace = schema app
+        # plus app.<function> in the compared string), RI
+        # internal triggers stay pg_catalog, and index table
+        # identity is namespace-exact (indrelid in app plus
+        # app.<table> in the hash, conindid index in app on
+        # the constraint's own table): dropping or changing
+        # any namespace component rejects, so a same-named
+        # SECURITY DEFINER function or table outside app
+        # cannot stand in on proname/relname alone.
+        ("0019 trigger array pronamespace dropped rejected",
+         once("AND p.pronamespace = app_schema_oid\n"
+              "                AND NOT t.tgisinternal) "
+              "IS DISTINCT FROM",
+              "AND NOT t.tgisinternal) IS DISTINCT FROM"),
+         True),
+        ("0019 trigger array pronamespace changed rejected",
+         once("AND p.pronamespace = app_schema_oid\n"
+              "                AND NOT t.tgisinternal) "
+              "IS DISTINCT FROM",
+              "AND p.pronamespace <> app_schema_oid\n"
+              "                AND NOT t.tgisinternal) "
+              "IS DISTINCT FROM"), True),
+        ("0019 trigger array function schema dropped "
+         "rejected",
+         once("|| ':' || fn.nspname || '.' || p.proname\n"
+              "                ORDER BY t.tgname",
+              "|| ':' || '' || '.' || p.proname\n"
+              "                ORDER BY t.tgname"), True),
+        ("0019 trigger hash pronamespace dropped rejected",
+         once("AND p.pronamespace = app_schema_oid\n"
+              "                AND NOT t.tgisinternal), ''),",
+              "AND NOT t.tgisinternal), ''),"), True),
+        ("0019 trigger hash pronamespace changed rejected",
+         once("AND p.pronamespace = app_schema_oid\n"
+              "                AND NOT t.tgisinternal), ''),",
+              "AND p.pronamespace <> app_schema_oid\n"
+              "                AND NOT t.tgisinternal), ''),"),
+         True),
+        ("0019 trigger hash function schema dropped rejected",
+         once("|| ':' || fn.nspname || '.' || p.proname\n"
+              "                    || ':' || t.tgtype",
+              "|| ':' || '' || '.' || p.proname\n"
+              "                    || ':' || t.tgtype"), True),
+        ("0019 RI trigger namespace changed rejected",
+         once("AND n.nspname = 'pg_catalog'",
+              "AND n.nspname = 'app'"), True),
+        ("0019 index indrelid namespace inverted rejected",
+         once("AND t.relnamespace <> app_schema_oid)",
+              "AND t.relnamespace = app_schema_oid)"), True),
+        ("0019 index hash table schema dropped rejected",
+         once("SELECT string_agg(c.relname || ':' || "
+              "tn.nspname",
+              "SELECT string_agg(c.relname || ':' || ''"),
+         True),
+        ("0019 index hash indrelid namespace dropped "
+         "rejected",
+         once("AND t.relnamespace = app_schema_oid), ''),",
+              "), ''),"), True),
+        ("0019 constraint conindid link weakened rejected",
+         once("WHERE ix.indexrelid = con.conindid",
+              "WHERE ix.indexrelid <> con.conindid"), True),
+        ("0019 constraint conindid namespace changed "
+         "rejected",
+         once("AND ic.relnamespace\n"
+              "                            = app_schema_oid",
+              "AND ic.relnamespace\n"
+              "                            <> app_schema_oid"),
+         True),
+        # Reverse direction: an extra non-internal trigger
+        # on an app table running a function outside app and
+        # an extra index on an app table residing outside
+        # app are invisible to the name arrays (they filter
+        # on the object's own namespace), so the two EXISTS
+        # asserts anchored on the app table are the only
+        # thing rejecting them: inverting the outside-app
+        # namespace test, weakening the app-table anchor, or
+        # weakening the join/internal filter rejects.
+        ("0019 extra trigger outside app pronamespace "
+         "inverted rejected",
+         once("AND p.pronamespace <> app_schema_oid)",
+              "AND p.pronamespace = app_schema_oid)"), True),
+        ("0019 extra trigger outside app tgrelid anchor "
+         "weakened rejected",
+         once("JOIN pg_class AS c ON c.oid = t.tgrelid\n"
+              "            JOIN pg_proc AS p "
+              "ON p.oid = t.tgfoid\n"
+              "            WHERE c.relnamespace "
+              "= app_schema_oid\n"
+              "                AND NOT t.tgisinternal\n"
+              "                AND p.pronamespace "
+              "<> app_schema_oid)",
+              "JOIN pg_class AS c ON c.oid <> t.tgrelid\n"
+              "            JOIN pg_proc AS p "
+              "ON p.oid = t.tgfoid\n"
+              "            WHERE c.relnamespace "
+              "= app_schema_oid\n"
+              "                AND NOT t.tgisinternal\n"
+              "                AND p.pronamespace "
+              "<> app_schema_oid)"), True),
+        ("0019 extra trigger outside app internal filter "
+         "inverted rejected",
+         once("WHERE c.relnamespace = app_schema_oid\n"
+              "                AND NOT t.tgisinternal\n"
+              "                AND p.pronamespace "
+              "<> app_schema_oid)",
+              "WHERE c.relnamespace = app_schema_oid\n"
+              "                AND t.tgisinternal\n"
+              "                AND p.pronamespace "
+              "<> app_schema_oid)"), True),
+        ("0019 extra index outside app relnamespace "
+         "inverted rejected",
+         once("AND ic.relnamespace <> app_schema_oid)",
+              "AND ic.relnamespace = app_schema_oid)"), True),
+        ("0019 extra index outside app indrelid anchor "
+         "inverted rejected",
+         once("WHERE t.relnamespace = app_schema_oid\n"
+              "                AND ic.relnamespace "
+              "<> app_schema_oid)",
+              "WHERE t.relnamespace <> app_schema_oid\n"
+              "                AND ic.relnamespace "
+              "<> app_schema_oid)"), True),
+        ("0019 extra index outside app indexrelid join "
+         "weakened rejected",
+         once("JOIN pg_class AS ic "
+              "ON ic.oid = ix.indexrelid\n"
+              "            JOIN pg_class AS t "
+              "ON t.oid = ix.indrelid\n"
+              "            WHERE t.relnamespace",
+              "JOIN pg_class AS ic "
+              "ON ic.oid <> ix.indexrelid\n"
+              "            JOIN pg_class AS t "
+              "ON t.oid = ix.indrelid\n"
+              "            WHERE t.relnamespace"), True),
+        # Normalize limitation, fail-closed (see the grant
+        # section header): PostgreSQL-equivalent spellings
+        # normalize() does not fold reject instead of passing
+        # as comment/reformat noise.
+        ("0019 BOM rejected",
+         "\ufeff" + sql, True),
+        ("0019 dollar-quote tag rename rejected",
+         sql.replace("DO $$\n", "DO $body$\n").replace(
+             "\n$$;\n", "\n$body$;\n"), True),
+        ("0019 E-string literal rejected",
+         once("session_user <> 'duetvault_migrator'",
+              "session_user <> E'duetvault_migrator'"), True),
+        ("0019 U& string literal rejected",
+         once("session_user <> 'duetvault_migrator'",
+              "session_user <> U&'duetvault_migrator'"), True),
+        ("0019 string literal concatenation rejected",
+         once("AND setconfig = ARRAY['search_path=']",
+              "AND setconfig = ARRAY['search_'\n"
+              "                        'path=']"), True),
+        ("0019 NBSP statement edge rejected",
+         "\u00a0" + sql, True),
+        ("0019 NEL statement edge rejected",
+         once("\nCOMMIT;", "\n\u0085COMMIT;"), True),
+        ("0019 LS statement edge rejected",
+         once("\nCOMMIT;", "\n\u2028COMMIT;"), True),
+        ("0019 EM space statement edge rejected",
+         once("\nCOMMIT;", "\n\u2003COMMIT;"), True),
+        ("0019 comment noise accepted",
+         once("\nCOMMIT;",
+              "\n-- password broker grant drop $$ noise\n"
+              "/* security definer create policy */\n\nCOMMIT;"),
+         False),
+        ("0019 comment inside preflight accepted",
+         once("DO $$\nDECLARE\n",
+              "DO $$\nDECLARE\n    -- preflight inventory\n"),
+         False),
+        ("0019 reformat accepted",
+         once("GRANT USAGE ON SCHEMA app TO duetvault_app, "
+              "duetvault_worker;",
+              'grant\n    usage on schema "app" to '
+              '"duetvault_app",   "duetvault_worker";'), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0019 ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
+        ("0000_roles (bootstrap, not a migration)", BOOTSTRAP_0000,
+         validate_bootstrap, mutation_fixtures_bootstrap),
         ("0001_foundation", MIGRATION, validate, mutation_fixtures),
         ("0002_device_registry", MIGRATION_0002, validate_0002,
          mutation_fixtures_0002),
@@ -15320,20 +17151,22 @@ def main() -> int:
          validate_0017, mutation_fixtures_0017),
         ("0018_account_access_tickets", MIGRATION_0018,
          validate_0018, mutation_fixtures_0018),
+        ("0019_grants", MIGRATION_0019, validate_0019,
+         mutation_fixtures_0019),
     ]
     total_checks = 0
     total_fixtures = 0
     failed = 0
     for label, path, validator, fixture_fn in suites:
         if not path.is_file():
-            print(f"FAIL migration file exists: {path}")
+            print(f"FAIL SQL file exists: {path}")
             return 1
         sql = path.read_text(encoding="utf-8")
         checks, failures = validator(sql)
         total_checks += checks
         for failure in failures:
             print(f"FAIL {label} {failure}")
-        print(f"{'FAIL' if failures else 'PASS'} migration {label}: "
+        print(f"{'FAIL' if failures else 'PASS'} {label}: "
               f"{checks - len(failures)}/{checks} checks")
         fixtures = fixture_fn(sql)
         total_fixtures += len(fixtures)
@@ -15355,7 +17188,7 @@ def main() -> int:
         return 1
     print(f"OK: all {total_checks} static checks and "
           f"{total_fixtures} mutation fixtures passed")
-    print("NOTE: static text checks only; the migrations have not "
+    print("NOTE: static text checks only; the SQL files have not "
           "been parsed or applied by PostgreSQL.")
     return 0
 
