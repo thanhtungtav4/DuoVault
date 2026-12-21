@@ -2,7 +2,8 @@
 
 Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
 này chứa mười chín slice đầu của schema PostgreSQL 17 cho DuetVault,
-cộng bootstrap role 0000 (không phải migration) chạy trước 0001.
+cộng bootstrap role 0000 (không phải migration) chạy trước 0001 và
+migration runner thuần logic plan/verify (chưa có executor).
 Chưa có DB thật nào chạy các file này, và chúng không phải bằng
 chứng cho bất kỳ gate nào (không tick G0/G1).
 
@@ -773,6 +774,58 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   tượng sống — không re-freeze hash cũ nào: không migration
   nào chứa `/*`, mọi hash đối tượng 0001–0013 kiểm chứng
   giống hệt trước/sau và inventory không đổi.
+- `migration_runner.py` + `test_migration_runner.py` — runner thuần
+  logic Python stdlib: không kết nối DB/socket/driver, không nhận
+  credential/DSN. Discovery đúng `migrations/` không đệ quy, tên
+  `NNNN_name.sql`, dãy liên tục từ 0001, cấm symlink/trùng/gap/0000
+  (bootstrap 0000 không bao giờ vào plan/state, runner không có
+  credential admin); envelope từng file trần 2 MiB/UTF-8
+  strict/LF/không BOM-NUL-C0-control (trừ tab; `\f`/`\v` là
+  whitespace với PostgreSQL)/kết thúc newline/đúng một `BEGIN;`
+  và một `COMMIT;` ở code cấp cao nhất cuối file (dòng trong thân
+  dollar-quoted/block comment không đếm; identifier chứa `$` như
+  `a$$`/`a$fn$` không mở dollar-quote), cấm mọi
+  transaction-control khác mọi cách viết (tách `;` xuống dòng,
+  block-comment prefix, `START TRANSACTION` giữa dòng,
+  dollar-quote không đóng), cấm two-phase commit
+  (`PREPARE TRANSACTION`/`COMMIT PREPARED`/`ROLLBACK PREPARED`),
+  cấm statement phá session (`SET ROLE`, `RESET ALL`,
+  `DISCARD ALL`, `COPY`, `pg_advisory_unlock*` quét cả text thô)
+  và psql meta-command kể cả backslash giữa dòng ở code cấp cao
+  nhất (`END;` trong thân dollar-quoted plpgsql là kết thúc
+  block, được phép; `COMMIT`/`ABORT`/2PC/session-statement trong
+  thân vẫn cấm; dynamic SQL từ string là residual đã ghi),
+  checksum SHA-256 raw bytes không chuẩn hoá. Plan đòi
+  applied là prefix exact khớp tên+checksum; checksum drift/thiếu
+  file đã apply/tên lạ/không prefix/trùng/baseline đều là lỗi riêng
+  fail-closed, không force/skip/baseline/repair/down. Hằng số hợp
+  đồng executor G1: advisory lock key pin `2276133293282926388`
+  (8 byte đầu SHA-256 `duetvault:migration-runner:v1`, big-endian
+  signed), session setup verify `session_user` migrator +
+  `SET ROLE duetvault_owner` mọi file + pin `search_path=''`,
+  `TimeZone=UTC`, verify-only `client_encoding=UTF8` và
+  `session_replication_role='origin'` (cấm SET hai setting sau),
+  `pg_try_advisory_lock` fail-dừng cấm chờ; DDL schema trạng thái
+  `migration.applied_migrations` owner `duetvault_owner`
+  (version PK `CHECK >= 1`, name, sha256 `CHECK \A[0-9a-f]{64}\z` neo `\A`/`\z` chống newline cuối,
+  `applied_at` default `clock_timestamp()`, revoke PUBLIC, không
+  grant app/worker/migrator) chỉ là dữ liệu, chưa thực thi; bước
+  apply trừu tượng begin → insert state tham số `$1..$3` → gửi file
+  nguyên văn một simple-query (`BEGIN;` trong file là no-op warning,
+  `COMMIT;` commit cả hàng trạng thái lẫn DDL, lỗi thì ROLLBACK dừng
+  run, mất kết nối lúc COMMIT là kết cục không biết phải đọc lại
+  dưới lock). CLI chỉ `plan` (mặc định) + `verify` đối chiếu
+  applied-state JSON operator xuất (chỉ regular file trần 1 MiB,
+  FIFO fail không treo, `--applied-json` trỏ thư mục là lỗi IO,
+  `applied_at: null` bị reject vì cột `NOT NULL`; sự kiện catalog
+  phải là bool thật, sai type fail-closed), từ chối
+  password/DSN/arg lạ/option lặp/option
+  rỗng và không echo giá trị, đường dẫn người dùng cấp hay nội
+  dung applied-JSON vào stderr, exit code
+  phân biệt usage/drift/IO/invalid,
+  JSON plan deterministic không chứa SQL và ghi rõ plan không bảo
+  đảm, apply phải re-validate dưới lock. Không lệnh apply. Thiết
+  kế + residual: `docs/design-notes/postgres-migration-runner.md`.
 - Thiết kế và giao thức CAS/giao dịch/thứ tự khóa:
   `docs/design-notes/postgres-schema-foundation.md` (slice 0001)
   `docs/design-notes/postgres-schema-device-registry.md`
@@ -1752,8 +1805,31 @@ thuần túy.
   nghĩa check/FK/index-key chưa khẳng định lại đầy đủ, redact
   log/`DETAIL`, rate-limit cấp
   lease/invite/approval/append/claim và ngoài hai trần thiết bị
-  CTO-DEVICE-01, migration runner + bảng lịch sử migration,
+  CTO-DEVICE-01, executor/driver migration ở G1 (runner
+  plan/verify thuần logic đã có, xem mục runner ở trên),
   backup/PITR, connection pooling.
+- Migration runner residual: bảng trạng thái
+  `migration.applied_migrations` chưa thể tồn tại trước 0019 vì
+  preflight 0019 khẳng định inventory exact 46 bảng/owner không sở
+  hữu gì ngoài `app` — bắt buộc một phần riêng sửa preflight 0019 +
+  checker tĩnh + fixtures để kỳ vọng schema trạng thái exact (kèm
+  quyết định quyền `CREATE` trên database cho `duetvault_owner`,
+  hiện bootstrap/0019 chưa cấp mà `CREATE SCHEMA app`/`migration`
+  đều cần) trước lần apply thật đầu tiên; cấm lách đặt bảng trong
+  `public`/`app`, backfill hàng applied sau 0019 (baseline) hay nới
+  assert 0019. Executor/driver G1 (simple-query nguyên văn + insert
+  tham số hoá cùng session, chính sách warning/notice), PostgreSQL
+  thật, pg_hba/TLS/secret manager/rotate/`NOLOGIN` migrator,
+  advisory lock bị session app/worker giữ gây DoS qua `pg_catalog`
+  (thu hồi EXECUTE họ hàm advisory lock là quyết định
+  catalog-baseline phần riêng), owner/migrator sửa được hàng trạng
+  thái nên bảng không chống giả mạo trước chính credential đó, cấm
+  DDL non-transactional (`CREATE INDEX CONCURRENTLY`, `VACUUM`, …)
+  trong migration, backup/PITR/timeout chưa chốt, symlink thành
+  phần cha của đường dẫn runner không bị chặn (executor G1 phải
+  resolve + pin thư mục) — xem residual design note migration
+  runner. Chưa PostgreSQL thật, không bằng chứng G1, không tick
+  gate.
 - Registry allowlist kind/khóa payload outbox, cách dựng digest
   có khóa/tách miền, và chốt lại các trần nháp (generation,
   approval 24 giờ, claim 300 giây) trước dữ liệu thật.
