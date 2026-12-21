@@ -109,14 +109,17 @@
 //!   không hết hạn là `NoChange` không ghi: không ghi sổ.
 //! - **VaultTransfer** ([`crate::vault_transfer`]): `Create` →
 //!   `Applied` + cặp `TransferVault` đúng máy đích;
+//!   `InitiatePromotion` → `Applied` + cặp `PromoteVaultTransfer`
+//!   đúng máy đích (ngoại lệ tiêu hao thứ bảy);
 //!   `BeginTransfer`/`ReportProgress`/`MarkStored`/`BeginReceipt`/
 //!   `CompletePromotion`/`Cancel`/`Fail`/
 //!   `InvalidateDestinationRevoked`/`ObserveTime`/
 //!   `ConfirmRelayCleanup` → `Applied`; `ConfirmReceipt` →
-//!   `ReceiptVerified`; đích `transfer_id` (+ máy đích đúng ở
-//!   `Create`); `resulting_generation` của chuyển két. `NoChange`
-//!   (tiến trình bằng cũ, quan sát chưa hết hạn, lặp xác nhận dọn)
-//!   không ghi phía nguồn: không ghi sổ.
+//!   `ReceiptVerified`; `EffectuatePromotion` → `PromoteReady`
+//!   không nhạy cảm; đích `transfer_id` (+ máy đích đúng ở
+//!   `Create`/`InitiatePromotion`); `resulting_generation` của
+//!   chuyển két. `NoChange` (tiến trình bằng cũ, quan sát chưa hết
+//!   hạn, lặp xác nhận dọn) không ghi phía nguồn: không ghi sổ.
 //! - **AccountAudit** ([`crate::account_audit_log`]): chỉ `Purge`
 //!   → `Applied`, không nhạy cảm, đích chính tài khoản;
 //!   `resulting_generation` của sổ nhật ký. Append không mục riêng:
@@ -153,17 +156,18 @@
 //!
 //! Cặp UUID trùng có chủ đích của cùng một thao tác (UUID nhạy cảm
 //! trùng UUID họ chính) là **một** mục duy nhất mang cả hai trục.
-//! Tổ hợp cặp hợp lệ duy nhất: sáu ngoại lệ tiêu hao (đổi email,
+//! Tổ hợp cặp hợp lệ duy nhất: bảy ngoại lệ tiêu hao (đổi email,
 //! thu hồi thiết bị, thu hồi thành viên, ngắt cloud, tắt sao lưu,
-//! khởi tạo chuyển két) cộng `DeleteAccount` cặp đóng tài khoản,
-//! và Sensitive đứng một mình đúng bốn thao tác trên. Mọi tổ hợp
-//! khác — nhạy cảm trên kind không cặp, thiếu cặp bắt buộc, đích
-//! cặp lệch đích mục, `DeleteAccount`/`RevokeDevice`/
-//! `RevokeMember`/`DisconnectCloud`/`TransferVault`/`ChangeEmail`/
-//! `DisableBackup` đứng một mình — bị từ chối ở `record` và
-//! `rehydrate`.
+//! khởi tạo chuyển két, khởi tạo promote chuyển két) cộng
+//! `DeleteAccount` cặp đóng tài khoản, và Sensitive đứng một
+//! mình đúng bốn thao tác trên. Mọi tổ hợp khác — nhạy cảm trên
+//! kind không cặp, thiếu cặp bắt buộc, đích cặp lệch đích mục,
+//! `DeleteAccount`/`RevokeDevice`/`RevokeMember`/
+//! `DisconnectCloud`/`TransferVault`/`PromoteVaultTransfer`/
+//! `ChangeEmail`/`DisableBackup` đứng một mình — bị từ chối ở
+//! `record` và `rehydrate`.
 //!
-//! Sáu ngoại lệ tiêu hao: thử lại exact còn là thao tác cuối phía
+//! Bảy ngoại lệ tiêu hao: thử lại exact còn là thao tác cuối phía
 //! nguồn, trình grant tươi cùng UUID, đi đường ngoại lệ của
 //! aggregate nguồn và nhận kết cục đã ghi, **không ghi lại, không
 //! xung đột, không tiêu hao lại**. Phía sổ: tầng gọi tra
@@ -644,6 +648,8 @@ pub enum VaultTransferOperationKind {
     MarkStored,
     BeginReceipt,
     ConfirmReceipt,
+    InitiatePromotion,
+    EffectuatePromotion,
     CompletePromotion,
     Cancel,
     Fail,
@@ -772,6 +778,8 @@ const fn is_emergency_kind(kind: OperationKind) -> bool {
         OperationKind::VaultTransfer(VaultTransferOperationKind::MarkStored) => false,
         OperationKind::VaultTransfer(VaultTransferOperationKind::BeginReceipt) => false,
         OperationKind::VaultTransfer(VaultTransferOperationKind::ConfirmReceipt) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::InitiatePromotion) => false,
+        OperationKind::VaultTransfer(VaultTransferOperationKind::EffectuatePromotion) => false,
         OperationKind::VaultTransfer(VaultTransferOperationKind::CompletePromotion) => false,
         OperationKind::VaultTransfer(VaultTransferOperationKind::Cancel) => false,
         OperationKind::VaultTransfer(VaultTransferOperationKind::Fail) => false,
@@ -848,7 +856,8 @@ pub enum SensitiveOperationTarget {
 /// chụp; `Start`/`Complete`/`Abort`/`BeginRestore`/
 /// `CompleteRestore`/`AbortRestore` mang cả hai; `Fail`/
 /// `ConfirmCleanup`/`ObserveTime` mang ảnh chụp, không thiết bị.
-/// Chuyển két: máy đích `Some` đúng ở `Create`.
+/// Chuyển két: máy đích `Some` đúng ở `Create`/`InitiatePromotion`
+/// (hai kind cặp grant nhạy cảm đúng máy đích).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OperationTarget {
     Account(AccountId),
@@ -898,6 +907,7 @@ pub enum SpaceCreationRecordedOutcome {
 pub enum VaultTransferRecordedOutcome {
     Applied,
     ReceiptVerified,
+    PromoteReady,
 }
 
 /// Kết cục đã ghi purge nhật ký đóng (`NoChange`/`AlreadyApplied`
@@ -1389,6 +1399,14 @@ fn axes_matrix_valid(
                         })
                 })
             }
+            VaultTransferOperationKind::InitiatePromotion => {
+                destination_device_id.is_some_and(|destination| {
+                    sensitive
+                        == Some(SensitiveAction::PromoteVaultTransfer {
+                            destination_device: destination,
+                        })
+                })
+            }
             _ => destination_device_id.is_none() && sensitive.is_none(),
         },
         (
@@ -1595,6 +1613,9 @@ fn outcome_matrix_valid(
         ) => match transfer_kind {
             VaultTransferOperationKind::ConfirmReceipt => {
                 transfer_outcome == VaultTransferRecordedOutcome::ReceiptVerified
+            }
+            VaultTransferOperationKind::EffectuatePromotion => {
+                transfer_outcome == VaultTransferRecordedOutcome::PromoteReady
             }
             _ => transfer_outcome == VaultTransferRecordedOutcome::Applied,
         },
@@ -2529,6 +2550,8 @@ mod tests {
             VaultTransferOperationKind::MarkStored,
             VaultTransferOperationKind::BeginReceipt,
             VaultTransferOperationKind::ConfirmReceipt,
+            VaultTransferOperationKind::InitiatePromotion,
+            VaultTransferOperationKind::EffectuatePromotion,
             VaultTransferOperationKind::CompletePromotion,
             VaultTransferOperationKind::Cancel,
             VaultTransferOperationKind::Fail,
@@ -2546,6 +2569,16 @@ mod tests {
                 )
             } else if kind == VaultTransferOperationKind::ConfirmReceipt {
                 (None, None, VaultTransferRecordedOutcome::ReceiptVerified)
+            } else if kind == VaultTransferOperationKind::InitiatePromotion {
+                (
+                    Some(device),
+                    Some(SensitiveAction::PromoteVaultTransfer {
+                        destination_device: device,
+                    }),
+                    VaultTransferRecordedOutcome::Applied,
+                )
+            } else if kind == VaultTransferOperationKind::EffectuatePromotion {
+                (None, None, VaultTransferRecordedOutcome::PromoteReady)
             } else {
                 (None, None, VaultTransferRecordedOutcome::Applied)
             };
@@ -2846,7 +2879,7 @@ mod tests {
     #[test]
     fn every_valid_matrix_case_records_and_looks_up_exact() {
         let cases = valid_cases();
-        assert_eq!(cases.len(), 59);
+        assert_eq!(cases.len(), 61);
         for (index, case) in cases.into_iter().enumerate() {
             let mut ledger = fixture(10);
             let operation_uuid = uuid(10_000 + index as u128);
@@ -2913,8 +2946,8 @@ mod tests {
         let closure_confirm = cases[16];
         let backup_configure = cases[20];
         let transfer_create = cases[32];
-        let quota_transfer = cases[51];
-        let sensitive_delete_space = cases[55];
+        let quota_transfer = cases[53];
+        let sensitive_delete_space = cases[57];
         let mut invalid: Vec<Case> = Vec::new();
         // Họ lệch kind.
         let mut c = device_enroll;
@@ -2991,7 +3024,7 @@ mod tests {
         let mut c = cases[22]; // Backup Disable
         c.outcome = OperationRecordedOutcome::VaultBackup(VaultBackupRecordedOutcome::NoChange);
         invalid.push(c);
-        let mut c = cases[44]; // AccountAudit Purge, kết cục họ khác
+        let mut c = cases[46]; // AccountAudit Purge, kết cục họ khác
         c.outcome = OperationRecordedOutcome::Quota(QuotaRecordedOutcome::Applied);
         invalid.push(c);
         // resulting_generation: thiếu/thừa/0.
@@ -3128,8 +3161,11 @@ mod tests {
             }
             invalid.push(c);
         }
-        // Chuyển két non-Create mang máy đích Some ở mọi kind còn lại.
-        for case in &cases[33..=43] {
+        // Chuyển két kind không cặp mang máy đích Some đều hỏng
+        // (Create/InitiatePromotion là hai kind cặp đúng máy đích).
+        for case in cases[33..=45].iter().filter(|case| {
+            case.kind != OperationKind::VaultTransfer(VaultTransferOperationKind::InitiatePromotion)
+        }) {
             let mut c = *case;
             if let OperationTarget::VaultTransfer {
                 destination_device_id,
@@ -3141,7 +3177,7 @@ mod tests {
             invalid.push(c);
         }
         // Đích quota lệch dạng theo từng kind quota.
-        for case in &cases[45..=54] {
+        for case in &cases[47..=56] {
             let mut c = *case;
             c.target = OperationTarget::Quota(match c.kind {
                 OperationKind::Quota(
@@ -3158,19 +3194,19 @@ mod tests {
             invalid.push(c);
         }
         // Nhạy cảm đứng một mình: action lệch đích mục ở cả bốn kind.
-        let mut c = cases[55];
+        let mut c = cases[59];
         c.sensitive = Some(SensitiveAction::DeleteSpace { space: other_space });
         invalid.push(c);
-        let mut c = cases[56];
+        let mut c = cases[60];
         c.sensitive = Some(SensitiveAction::DeleteItem {
             space: other_space,
             item: other_item,
         });
         invalid.push(c);
-        let mut c = cases[57];
+        let mut c = cases[59];
         c.sensitive = Some(SensitiveAction::ChangeSpaceConfiguration { space: other_space });
         invalid.push(c);
-        let mut c = cases[58];
+        let mut c = cases[60];
         let space_id = match c.target {
             OperationTarget::Sensitive(SensitiveOperationTarget::TransferOwnership {
                 space_id,
@@ -3184,30 +3220,30 @@ mod tests {
         });
         invalid.push(c);
         // Nhạy cảm đứng một mình: dạng đích sai theo kind.
-        let mut c = cases[55];
+        let mut c = cases[59];
         c.target = OperationTarget::Sensitive(SensitiveOperationTarget::Item {
             space_id: space,
             item_id: item,
         });
         c.sensitive = Some(SensitiveAction::DeleteItem { space, item });
         invalid.push(c);
-        let mut c = cases[56];
+        let mut c = cases[60];
         c.target = OperationTarget::Sensitive(SensitiveOperationTarget::Space(space));
         c.sensitive = Some(SensitiveAction::DeleteSpace { space });
         invalid.push(c);
-        let mut c = cases[57];
+        let mut c = cases[59];
         c.target = OperationTarget::Sensitive(SensitiveOperationTarget::Item {
             space_id: space,
             item_id: item,
         });
         c.sensitive = Some(SensitiveAction::DeleteItem { space, item });
         invalid.push(c);
-        let mut c = cases[58];
+        let mut c = cases[60];
         c.target = OperationTarget::Sensitive(SensitiveOperationTarget::Space(space));
         c.sensitive = Some(SensitiveAction::DeleteSpace { space });
         invalid.push(c);
         // TransferOwnership người nhận là chính chủ sổ, cặp exact đích.
-        let mut c = cases[58];
+        let mut c = cases[60];
         let space_id = match c.target {
             OperationTarget::Sensitive(SensitiveOperationTarget::TransferOwnership {
                 space_id,
@@ -3224,7 +3260,7 @@ mod tests {
             recipient: account(),
         });
         invalid.push(c);
-        // Nhạy cảm đứng một mình ngoài bốn kind hợp lệ: bảy action
+        // Nhạy cảm đứng một mình ngoài bốn kind hợp lệ: tám action
         // còn lại trên kind DeleteSpace đều bị từ chối.
         for action in [
             SensitiveAction::DeleteAccount,
@@ -3239,6 +3275,9 @@ mod tests {
             SensitiveAction::TransferVault {
                 destination_device: device,
             },
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: device,
+            },
             SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithOldEmailAccess,
                 current_email: from,
@@ -3246,12 +3285,12 @@ mod tests {
             },
             SensitiveAction::DisableBackup,
         ] {
-            let mut c = cases[55];
+            let mut c = cases[59];
             c.sensitive = Some(action);
             invalid.push(c);
         }
 
-        assert_eq!(invalid.len(), 55);
+        assert_eq!(invalid.len(), 57);
         for (index, case) in invalid.into_iter().enumerate() {
             let mut ledger = fixture(10);
             let operation_uuid = uuid(22_000 + index as u128);
@@ -3430,11 +3469,11 @@ mod tests {
     }
 
     #[test]
-    fn six_consumption_exceptions_and_delete_account_pair_never_rerecord() {
+    fn seven_consumption_exceptions_and_delete_account_pair_never_rerecord() {
         let cases = valid_cases();
         // Đổi email, thu hồi thiết bị, thu hồi thành viên, ngắt
         // cloud, tắt sao lưu, khởi tạo chuyển két + cặp DeleteAccount.
-        for index in [4_usize, 2, 9, 14, 22, 32, 16] {
+        for index in [4_usize, 2, 9, 14, 22, 32, 38, 16] {
             let case = cases[index];
             let mut ledger = fixture(10);
             let operation_uuid = uuid(40_000 + index as u128);
@@ -3861,7 +3900,7 @@ mod tests {
     #[test]
     fn quota_transfer_records_in_both_owner_ledgers_same_uuid() {
         let cases = valid_cases();
-        let out_case = cases[51];
+        let out_case = cases[53];
         let mut from_ledger = fixture(10);
         assert_applied(
             from_ledger
@@ -4157,7 +4196,7 @@ mod tests {
         let cases = valid_cases();
         // Theo họ: đích/change_id/snapshot/target khác vẫn cùng
         // aggregate nguồn.
-        for (first, second) in [(4_usize, 5_usize), (20, 23), (45, 50), (44, 44)] {
+        for (first, second) in [(4_usize, 5_usize), (20, 23), (47, 53), (46, 46)] {
             let mut ledger = fixture(10);
             assert_applied(
                 ledger
@@ -4411,7 +4450,7 @@ mod tests {
         }
     }
 
-    /// PoC Security (xanh): sáu ngoại lệ + cặp DeleteAccount không
+    /// PoC Security (xanh): bảy ngoại lệ + cặp DeleteAccount không
     /// tiêu hao lại và không đứng một mình được; hai `NoChange` có
     /// ghi vẫn tiêu hao UUID; UUID append nhật ký trùng UUID nguồn
     /// xung đột; đầy sổ không evict và thứ tự lỗi giữ nguyên; Debug
@@ -4440,8 +4479,8 @@ mod tests {
                 ledger.lookup(
                     operation_uuid,
                     OperationFamily::Sensitive,
-                    cases[55].kind,
-                    cases[55].target,
+                    cases[57].kind,
+                    cases[57].target,
                     fp(221),
                     case.sensitive,
                 ),
@@ -4451,7 +4490,7 @@ mod tests {
             // Cùng UUID trình thành nhạy cảm đứng một mình hợp lệ:
             // xung đột, không mục thứ hai.
             assert_eq!(
-                ledger.record(assertion(cases[55], operation_uuid, fp(221)), at(100)),
+                ledger.record(assertion(cases[57], operation_uuid, fp(221)), at(100)),
                 Err(AccountOperationLedgerError::OperationConflict),
                 "standalone reuse, case {index}"
             );
@@ -4497,11 +4536,11 @@ mod tests {
         assert_eq!(
             ledger.lookup(
                 uuid(200_402),
-                cases[44].family,
-                cases[44].kind,
-                cases[44].target,
+                cases[46].family,
+                cases[46].kind,
+                cases[46].target,
                 fp(224),
-                cases[44].sensitive,
+                cases[46].sensitive,
             ),
             OperationLookupOutcome::Conflict
         );
@@ -4802,7 +4841,7 @@ mod tests {
 
         // Chéo họ (aggregate khác nhau) cùng generation hợp lệ.
         let mut ledger = fixture(10);
-        for (index, case_index) in [1_usize, 44, 45].into_iter().enumerate() {
+        for (index, case_index) in [1_usize, 46, 47].into_iter().enumerate() {
             assert_applied(
                 ledger
                     .record(
@@ -5306,7 +5345,7 @@ mod tests {
     #[test]
     fn qa_matrix_every_valid_case_axis_toggles_rejected() {
         let cases = valid_cases();
-        assert_eq!(cases.len(), 59);
+        assert_eq!(cases.len(), 61);
         let families = [
             OperationFamily::AccountCreation,
             OperationFamily::SpaceCreation,
@@ -5483,8 +5522,9 @@ mod tests {
             };
             invalid.push(c);
         }
-        // VaultTransfer Create: đích Some nhưng thiếu cặp / cặp
-        // lệch máy đích; non-Create mang cặp thừa.
+        // VaultTransfer Create/InitiatePromotion: đích Some nhưng
+        // thiếu cặp / cặp lệch máy đích / cặp sai action; kind
+        // không cặp mang cặp thừa.
         let mut c = cases[32];
         c.sensitive = None;
         invalid.push(c);
@@ -5493,7 +5533,31 @@ mod tests {
             destination_device: other_device,
         });
         invalid.push(c);
-        for case in &cases[33..=43] {
+        let mut c = cases[38]; // InitiatePromotion thiếu cặp
+        c.sensitive = None;
+        invalid.push(c);
+        let mut c = cases[38];
+        c.sensitive = Some(SensitiveAction::PromoteVaultTransfer {
+            destination_device: other_device,
+        });
+        invalid.push(c);
+        let mut c = cases[38];
+        c.sensitive = Some(SensitiveAction::TransferVault {
+            destination_device: device,
+        });
+        invalid.push(c);
+        let mut c = cases[38];
+        if let OperationTarget::VaultTransfer {
+            destination_device_id,
+            ..
+        } = &mut c.target
+        {
+            *destination_device_id = None;
+        }
+        invalid.push(c);
+        for case in cases[33..=45].iter().filter(|case| {
+            case.kind != OperationKind::VaultTransfer(VaultTransferOperationKind::InitiatePromotion)
+        }) {
             let mut c = *case;
             c.sensitive = Some(SensitiveAction::TransferVault {
                 destination_device: device,
@@ -5509,7 +5573,7 @@ mod tests {
             (third, other_account(), QuotaTransferDirection::Out),
             (third, other_account(), QuotaTransferDirection::In),
         ] {
-            let mut c = cases[51];
+            let mut c = cases[53];
             c.target = OperationTarget::Quota(QuotaOperationTarget::Transfer {
                 space_id: space,
                 from_owner,
@@ -5520,7 +5584,7 @@ mod tests {
         }
         // Đích gắn tài khoản sổ: audit/quota-account/membership
         // join-leave trình tài khoản khác đều hỏng.
-        for index in [44_usize, 52, 53, 54] {
+        for index in [46_usize, 54, 55, 56] {
             let mut c = cases[index];
             c.target = match c.target {
                 OperationTarget::Account(_) => OperationTarget::Account(other_account()),
@@ -5565,7 +5629,7 @@ mod tests {
         // sổ, Out từ chủ sổ tới người thứ ba, email đảo chiều
         // from/to kèm cặp đảo tương ứng đều là ý định hợp lệ.
         let mut ledger = fixture(10);
-        let mut quota_in = cases[51];
+        let mut quota_in = cases[53];
         quota_in.target = OperationTarget::Quota(QuotaOperationTarget::Transfer {
             space_id: space,
             from_owner: third,
@@ -6496,7 +6560,7 @@ mod tests {
             format!("{:?}", QuotaTransferDirection::Out),
             format!("{:?}", QuotaTransferDirection::In),
         ];
-        // Mọi họ/kind/đích/kết cục của 59 case hợp lệ + genesis.
+        // Mọi họ/kind/đích/kết cục của 61 case hợp lệ + genesis.
         for case in &cases {
             debugs.push(format!("{:?}", case.family));
             debugs.push(format!("{:?}", case.kind));

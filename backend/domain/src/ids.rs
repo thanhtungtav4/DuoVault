@@ -372,7 +372,7 @@ id_types!(
     /// viễn (A-B-A) theo khóa `(account_id, operation UUID)` và tiêu
     /// hao lần đầu nguyên tử cùng giao dịch với hiệu ứng, với ngoại
     /// lệ tiêu hao đổi email cho thử lại exact còn là thao tác cuối
-    /// như [`SensitiveOperationId`] (một trong sáu ngoại lệ, bản đầy
+    /// như [`SensitiveOperationId`] (một trong bảy ngoại lệ, bản đầy
     /// đủ ở đó); cùng một tài khoản một UUID không tái dùng giữa
     /// định danh này, [`SensitiveOperationId`],
     /// [`DeviceOperationId`], [`MembershipOperationId`],
@@ -404,13 +404,15 @@ id_types!(
     /// grant §4.4 tương ứng (cùng một thao tác, một mục sổ) và tầng
     /// gọi tiêu hao định danh nhạy cảm lần đầu nguyên tử cùng giao
     /// dịch/CAS/audit/outbox; ngoại lệ tiêu hao phía sổ thiết bị
-    /// (thứ hai trong sáu ngoại lệ) là thử lại thu hồi exact còn là
+    /// (thứ hai trong bảy ngoại lệ) là thử lại thu hồi exact còn là
     /// thao tác cuối trình grant tươi
     /// cùng UUID nhận `AlreadyApplied` không tiêu hao lại/không hiệu
     /// ứng. Chuyển máy chính trực tiếp không dùng định danh nhạy
-    /// cảm ở promote: grant `TransferVault` đã tiêu thụ lúc khởi
-    /// tạo chuyển két ([`crate::vault_transfer`], ngoại lệ thứ
-    /// sáu), promote tiêu hao token hoàn tất; thử lại promote chỉ
+    /// cảm ở promote hiệu lực: grant `TransferVault` đã tiêu thụ
+    /// lúc khởi tạo chuyển két và grant `PromoteVaultTransfer` lúc
+    /// khởi tạo promote ([`crate::vault_transfer`], ngoại lệ thứ
+    /// sáu/thứ bảy), promote hiệu lực tiêu hao token hoàn tất mint
+    /// tại `effectuate_promotion`; thử lại promote chỉ
     /// trình biên nhận `ExactRetry` tươi, không grant. Đăng ký và
     /// chuyển máy chính từ bản sao lưu không dùng
     /// [`SensitiveOperationId`] (UUID của
@@ -547,7 +549,7 @@ id_types!(
     /// một thao tác, một mục sổ) và tầng gọi tiêu hao định danh nhạy
     /// cảm lần đầu nguyên tử cùng giao dịch/CAS/audit/outbox; thử lại
     /// exact xác nhận đóng chỉ trình biên nhận `ExactRetry` không grant
-    /// nên **không** phải ngoại lệ tiêu hao thứ bảy (sáu ngoại lệ ở
+    /// nên **không** phải ngoại lệ tiêu hao thứ tám (bảy ngoại lệ ở
     /// [`SensitiveOperationId`]). Quan sát kết cục/thu hồi là đường hệ
     /// thống nội bộ, không dùng [`SensitiveOperationId`] (UUID của
     /// chúng vẫn chiếm khóa khử trùng lặp). Bị từ chối không tiêu hao
@@ -606,8 +608,9 @@ id_types!(
     /// gì.
     VaultTransferId,
     /// Khóa idempotency của một thao tác chuyển két FR-02a (khởi
-    /// tạo/bắt đầu/tiến trình/lưu tạm/bắt đầu nhận/confirm/complete/
-    /// hủy/thất bại/vô hiệu/quan sát/xác nhận dọn — tiến trình bằng
+    /// tạo/bắt đầu/tiến trình/lưu tạm/bắt đầu nhận/confirm/khởi tạo
+    /// promote/effectuate/complete/hủy/thất bại/vô hiệu/quan sát/
+    /// xác nhận dọn — tiến trình bằng
     /// cũ, quan sát chưa hết hạn và lặp xác nhận dọn là `NoChange`
     /// không ghi/không tiêu hao định danh, xem
     /// [`crate::vault_transfer`]): thử lại ngay sau thao tác cuối
@@ -620,15 +623,16 @@ id_types!(
     /// [`EmailChangeOperationId`], [`MembershipOperationId`],
     /// [`CloudConnectionOperationId`], [`AccountClosureOperationId`]
     /// và [`VaultBackupOperationId`] cho thao tác khác. Với khởi
-    /// tạo, UUID của nó phải trùng UUID của
-    /// [`SensitiveOperationId`] trên grant §4.4 `TransferVault`
-    /// tương ứng (cùng một thao tác, một mục sổ; grant tiêu thụ
-    /// lúc khởi tạo, không phải lúc promote) và tầng gọi tiêu hao
-    /// định danh nhạy cảm lần đầu nguyên tử cùng giao
-    /// dịch/CAS/audit/outbox; ngoại lệ tiêu hao thứ sáu là thử lại
-    /// khởi tạo exact còn là thao tác cuối trình grant tươi cùng
-    /// UUID nhận `AlreadyApplied` không tiêu hao lại/không hiệu
-    /// ứng. Các thao tác còn lại không dùng
+    /// tạo/khởi tạo promote, UUID của nó phải trùng UUID của
+    /// [`SensitiveOperationId`] trên grant §4.4 `TransferVault`/
+    /// `PromoteVaultTransfer` tương ứng (cùng một thao tác, một mục
+    /// sổ; grant tiêu thụ lúc khởi tạo/khởi tạo promote) và tầng
+    /// gọi tiêu hao định danh nhạy cảm lần đầu nguyên tử cùng giao
+    /// dịch/CAS/audit/outbox; ngoại lệ tiêu hao thứ sáu/thứ bảy là
+    /// thử lại khởi tạo/khởi tạo promote exact còn là thao tác
+    /// cuối trình grant tươi cùng UUID nhận `AlreadyApplied`
+    /// không tiêu hao lại/không hiệu ứng (thử lại effectuate không
+    /// mint token lần hai). Các thao tác còn lại không dùng
     /// [`SensitiveOperationId`] (UUID của chúng vẫn chiếm khóa khử
     /// trùng lặp). Bị từ chối không tiêu hao định danh nhưng bằng
     /// chứng/khẳng định/grant đã trình bị cháy. Không phải bí mật

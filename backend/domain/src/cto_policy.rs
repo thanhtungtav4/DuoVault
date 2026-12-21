@@ -280,6 +280,23 @@ pub const VAULT_TRANSFER_RELAY_SESSION_MAX_SECS: i64 = 24 * SECS_PER_HOUR;
 /// Retention relay lưu tạm khi chuyển két: 7 ngày
 /// (CTO-TRANSFER-01).
 pub const VAULT_TRANSFER_STORE_FORWARD_TTL_SECS: i64 = 7 * SECS_PER_DAY;
+/// TTL trạng thái `ReceivedVerified` chuyển két: 7 ngày kể từ xác
+/// minh nhận đủ (CTO-TRANSFER-01 mục 8, residual #17; khớp
+/// `VaultTransferPolicy::received_verified_ttl_secs: i64`, trần trên
+/// của trường đó trong `validate` + rehydrate). Hằng riêng, không
+/// alias [`VAULT_TRANSFER_STORE_FORWARD_TTL_SECS`]: trùng số hôm nay
+/// nhưng là hai quyết định độc lập (retention lưu tạm so với hạn
+/// khởi tạo promote sau khi nhận). Hết hạn thì xóa bản đích.
+pub const VAULT_TRANSFER_RECEIVED_VERIFIED_TTL_SECS: i64 = 7 * SECS_PER_DAY;
+/// Cửa sổ hủy promote chuyển két: 24 giờ (CTO-TRANSFER-01 mục 8,
+/// residual #17; khớp
+/// `VaultTransferPolicy::promote_cancellation_window_secs: i64`,
+/// trần trên của trường đó trong `validate` + rehydrate). Khởi tạo
+/// promote chậm nhất một cửa sổ này trước mốc hết hạn
+/// `ReceivedVerified`; promote chỉ có hiệu lực khi cửa sổ kết thúc
+/// không bị hủy. Hằng riêng, không alias
+/// [`VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`].
+pub const VAULT_TRANSFER_PROMOTE_CANCEL_WINDOW_SECS: i64 = 24 * SECS_PER_HOUR;
 /// Trần phiên relay realtime được nhận mỗi tài khoản trong một
 /// cửa sổ trượt (CTO-TRANSFER-01 mục 8, residual mục 16 #17):
 /// 3 phiên, đếm tách riêng khỏi trần lưu tạm, phiên đã nhận
@@ -695,11 +712,14 @@ impl VaultTransferPolicy {
     /// [`VAULT_TRANSFER_PAIRING_TTL_SECS`], TTL phiên relay
     /// realtime [`VAULT_TRANSFER_RELAY_SESSION_MAX_SECS`] (chỉ
     /// kênh `RealtimeRelay`, neo tại `created_at`), retention
-    /// lưu tạm [`VAULT_TRANSFER_STORE_FORWARD_TTL_SECS`];
+    /// lưu tạm [`VAULT_TRANSFER_STORE_FORWARD_TTL_SECS`], TTL
+    /// `ReceivedVerified`
+    /// [`VAULT_TRANSFER_RECEIVED_VERIFIED_TTL_SECS`] và cửa sổ hủy
+    /// promote [`VAULT_TRANSFER_PROMOTE_CANCEL_WINDOW_SECS`];
     /// `validate` thực thi mọi trần này. Khẳng định ghép cặp
-    /// theo trần bằng chứng 900, grant khởi tạo/thử lại theo
-    /// trần nhỏ hơn với [`SENSITIVE_GRANT_WINDOW_SECS`] (không
-    /// quá 300).
+    /// theo trần bằng chứng 900, grant khởi tạo/thử lại/promote
+    /// theo trần nhỏ hơn với [`SENSITIVE_GRANT_WINDOW_SECS`]
+    /// (không quá 300).
     #[must_use]
     pub const fn cto() -> Self {
         Self {
@@ -707,6 +727,8 @@ impl VaultTransferPolicy {
             pairing_ttl_secs: VAULT_TRANSFER_PAIRING_TTL_SECS,
             relay_session_ttl_secs: VAULT_TRANSFER_RELAY_SESSION_MAX_SECS,
             store_forward_retention_secs: VAULT_TRANSFER_STORE_FORWARD_TTL_SECS,
+            received_verified_ttl_secs: VAULT_TRANSFER_RECEIVED_VERIFIED_TTL_SECS,
+            promote_cancellation_window_secs: VAULT_TRANSFER_PROMOTE_CANCEL_WINDOW_SECS,
         }
     }
 }
@@ -1050,6 +1072,8 @@ mod tests {
         assert_eq!(transfer.pairing_ttl_secs, 900);
         assert_eq!(transfer.relay_session_ttl_secs, 86_400);
         assert_eq!(transfer.store_forward_retention_secs, 604_800);
+        assert_eq!(transfer.received_verified_ttl_secs, 604_800);
+        assert_eq!(transfer.promote_cancellation_window_secs, 86_400);
     }
 
     #[test]
@@ -1352,6 +1376,14 @@ mod tests {
         assert_eq!(
             transfer.relay_session_ttl_secs,
             VAULT_TRANSFER_RELAY_SESSION_MAX_SECS
+        );
+        assert_eq!(
+            transfer.received_verified_ttl_secs,
+            VAULT_TRANSFER_RECEIVED_VERIFIED_TTL_SECS
+        );
+        assert_eq!(
+            transfer.promote_cancellation_window_secs,
+            VAULT_TRANSFER_PROMOTE_CANCEL_WINDOW_SECS
         );
     }
 

@@ -1156,9 +1156,14 @@ impl EntryAxes {
                         VaultTransferAuditKind::Initiated { .. }
                         | VaultTransferAuditKind::StoredOnRelay
                         | VaultTransferAuditKind::ReceiptVerified
+                        | VaultTransferAuditKind::PromoteInitiated
                         | VaultTransferAuditKind::Completed
                         | VaultTransferAuditKind::Cancelled => account_with_device,
-                        VaultTransferAuditKind::Expired
+                        // Effectuate là quan sát cửa sổ hủy đã kết
+                        // thúc phía hệ thống (residual #17), kể cả
+                        // khi máy đích là bên kích hoạt giao dịch.
+                        VaultTransferAuditKind::PromoteEffectuated
+                        | VaultTransferAuditKind::Expired
                         | VaultTransferAuditKind::InvalidatedDestinationRevoked
                         | VaultTransferAuditKind::Failed { .. }
                         | VaultTransferAuditKind::RelayCleanupConfirmed => system,

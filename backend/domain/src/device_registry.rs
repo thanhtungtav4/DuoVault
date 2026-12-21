@@ -81,13 +81,14 @@
 //! - **Chuyển máy chính** ([`AccountDeviceRegistry::promote_primary`]):
 //!   đích là thiết bị phụ `Active` đã nhận két. Hai đường: chuyển
 //!   trực tiếp chỉ bằng token hoàn tất [`VaultTransferCompletion`]
-//!   mint tại `confirm_receipt` của [`crate::vault_transfer`]
-//!   trong cùng giao dịch confirm -> promote -> complete, gắn
+//!   mint tại `effectuate_promotion` của [`crate::vault_transfer`]
+//!   sau cửa sổ hủy promote, trong cùng giao dịch effectuate ->
+//!   promote -> complete, gắn
 //!   exact tài khoản/nguồn/đích/ảnh chụp két, con trỏ hiện tại đúng
 //!   máy nguồn (nguồn `Active` hay `Revoked` đều được, AC-35) —
 //!   grant §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển
-//!   két, promote không trình grant và không còn đường grant trực
-//!   tiếp; khôi phục từ bản sao lưu
+//!   két và grant `PromoteVaultTransfer` lúc khởi tạo promote,
+//!   promote hiệu lực không trình grant; khôi phục từ bản sao lưu
 //!   đòi khẳng định khóa khôi phục kiểu riêng cho chuyển máy chính
 //!   ([`VerifiedRecoveryKeyPromotionAssertion`], không dùng lẫn với
 //!   khẳng định đăng ký) + biên nhận đường `BackupRestore` nguồn là
@@ -168,19 +169,22 @@
 //! [`crate::ids::VaultTransferOperationId`] và
 //! [`SensitiveOperationId`] cho thao tác khác: cặp UUID trùng nhau
 //! có chủ đích của **cùng một** thao tác (thu hồi ở đây, khởi tạo
-//! chuyển két ở [`crate::vault_transfer`], khởi tạo/áp dụng đổi
-//! email, thu hồi thành viên, ngắt kết nối cloud, tắt sao lưu) là
+//! chuyển két + khởi tạo promote ở [`crate::vault_transfer`],
+//! khởi tạo/áp dụng đổi email, thu hồi thành viên, ngắt kết nối
+//! cloud, tắt sao lưu) là
 //! một mục sổ duy nhất, còn
 //! mọi tái dùng xuyên loại khác bị chặn như xung đột trước khi mint
 //! bằng chứng. Với thu hồi, tầng gọi tiêu hao
 //! [`SensitiveOperationId`] lần đầu nguyên tử cùng giao dịch/CAS với
-//! bản ghi + audit + outbox hiệu ứng; promote chuyển trực tiếp
-//! không tiêu hao định danh nhạy cảm (grant đã tiêu thụ lúc khởi
-//! tạo chuyển két). Ngoại lệ tiêu hao thứ hai
+//! bản ghi + audit + outbox hiệu ứng; promote hiệu lực chuyển
+//! trực tiếp không tiêu hao định danh nhạy cảm (grant đã tiêu thụ
+//! lúc khởi tạo chuyển két + khởi tạo promote). Ngoại lệ tiêu hao
+//! thứ hai
 //! (ngoài ngoại lệ đổi email, ngoại lệ thứ ba thu hồi thành viên,
 //! ngoại lệ thứ tư ngắt kết nối cloud, ngoại lệ thứ năm tắt sao
-//! lưu két FR-13 [`crate::vault_backup`] và ngoại lệ thứ sáu khởi
-//! tạo chuyển két FR-02a [`crate::vault_transfer`], bản đầy đủ ở
+//! lưu két FR-13 [`crate::vault_backup`], ngoại lệ thứ sáu khởi
+//! tạo chuyển két và ngoại lệ thứ bảy khởi tạo promote FR-02a
+//! [`crate::vault_transfer`], bản đầy đủ ở
 //! [`crate::sensitive_action`]) là thử lại thu
 //! hồi exact còn là
 //! thao tác cuối, fingerprint exact, trình grant tươi cùng UUID:
@@ -1904,10 +1908,12 @@ impl AccountDeviceRegistry {
 
     /// Chuyển vai máy chính sang thiết bị phụ `Active` đã nhận két
     /// (FR-02a): chuyển trực tiếp chỉ bằng token hoàn tất
-    /// [`VaultTransferCompletion`] mint tại `confirm_receipt` của
-    /// [`crate::vault_transfer`] trong cùng giao dịch confirm ->
-    /// promote -> complete — grant §4.4 `TransferVault` đã tiêu
-    /// thụ lúc khởi tạo chuyển két, promote không trình grant,
+    /// [`VaultTransferCompletion`] mint tại `effectuate_promotion`
+    /// của [`crate::vault_transfer`] sau cửa sổ hủy promote, trong
+    /// cùng giao dịch effectuate -> promote -> complete — grant
+    /// §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển két và
+    /// grant `PromoteVaultTransfer` lúc khởi tạo promote, promote
+    /// hiệu lực không trình grant,
     /// không tiêu hao `SensitiveOperationId`, fingerprint lấy
     /// phương thức từ token; token phải khớp tài khoản/nguồn/đích/
     /// ảnh chụp, con trỏ hiện tại đúng máy nguồn (nguồn `Active`
@@ -4928,10 +4934,12 @@ mod tests {
 
     /// Token hoàn tất thật qua aggregate chuyển két: khởi tạo
     /// tiêu hao grant `TransferVault` (UUID trùng thao tác khởi
-    /// tạo), truyền cục bộ đủ tổng, confirm mint token. Ảnh chụp
-    /// chuyển két do test khai như server suy (nguồn máy chính,
-    /// đích phụ) để cô lập cổng promote của sổ thiết bị; tích hợp
-    /// thật với sổ ở test `vault_transfer`.
+    /// tạo), truyền cục bộ đủ tổng, confirm, khởi tạo promote
+    /// tiêu hao grant `PromoteVaultTransfer` trên máy đích, qua
+    /// cửa sổ hủy rồi effectuate mint token. Ảnh chụp chuyển két
+    /// do test khai như server suy (nguồn máy chính, đích phụ)
+    /// để cô lập cổng promote của sổ thiết bị; tích hợp thật với
+    /// sổ ở test `vault_transfer`.
     fn completion_evidence_with_method(
         account: AccountId,
         source: DeviceId,
@@ -4972,6 +4980,11 @@ mod tests {
             UnixSeconds::new(now.get() + 300),
         );
         let transfer_snapshot = |actor: DeviceId, other: OtherActiveVaultTransfer| {
+            let actor_trust = if actor == source {
+                DeviceTrustState::TrustedPrimary
+            } else {
+                DeviceTrustState::TrustedSecondary
+            };
             VaultTransferSnapshot::new(
                 account,
                 AccountState::Active,
@@ -4980,6 +4993,7 @@ mod tests {
                 DeviceTrustState::TrustedPrimary,
                 DeviceTrustState::TrustedSecondary,
                 Some(actor),
+                actor_trust,
                 other,
             )
         };
@@ -4988,6 +5002,8 @@ mod tests {
             pairing_ttl_secs: 900,
             relay_session_ttl_secs: 900,
             store_forward_retention_secs: 3_600,
+            received_verified_ttl_secs: 3_600,
+            promote_cancellation_window_secs: 60,
         };
         let mut transfer = VaultTransfer::create(
             transfer_id,
@@ -5025,14 +5041,62 @@ mod tests {
             UnixSeconds::new(now.get() + 300),
         );
         let snap = transfer_snapshot(destination, OtherActiveVaultTransfer::ThisTransfer);
-        match transfer
+        transfer
             .confirm_receipt(confirm_operation, assertion, &snap, transfer_policy, now)
+            .unwrap();
+        // Khởi tạo promote trên máy đích (grant tươi đúng UUID
+        // thao tác), qua cửa sổ hủy 60 giây rồi effectuate mint
+        // token.
+        let initiate_operation = VaultTransferOperationId::new();
+        let initiate_grant_operation =
+            DeviceOperationId::from_uuid(initiate_operation.as_uuid()).unwrap();
+        let promote_grant = mint_grant(
+            account,
+            AccountRestriction::None,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: destination,
+            },
+            initiate_grant_operation,
+            method,
+            DeviceTrustState::TrustedSecondary,
+            Some(destination),
+            now,
+            UnixSeconds::new(now.get() + 300),
+            now,
+        );
+        transfer
+            .initiate_promotion(
+                initiate_operation,
+                promote_grant,
+                &snap,
+                transfer_policy,
+                now,
+            )
+            .unwrap();
+        let system_snapshot = VaultTransferSnapshot::new(
+            account,
+            AccountState::Active,
+            AccountRestriction::None,
+            source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            None,
+            DeviceTrustState::Untrusted,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        match transfer
+            .effectuate_promotion(
+                VaultTransferOperationId::new(),
+                &system_snapshot,
+                transfer_policy,
+                UnixSeconds::new(now.get() + 60),
+            )
             .unwrap()
         {
-            VaultTransferOutcome::ReceiptVerified { completion, .. } => {
+            VaultTransferOutcome::PromoteReady { completion, .. } => {
                 PromotionEvidence::CompletedDirectTransfer { completion }
             }
-            _ => panic!("confirm must mint completion token"),
+            _ => panic!("effectuate must mint completion token"),
         }
     }
 

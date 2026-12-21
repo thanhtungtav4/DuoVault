@@ -82,8 +82,13 @@
 //! truyền local quá 15 phút chết theo hạn ghép cặp — residual ở
 //! cuối module); `StoredOnRelay`/`Receiving` theo
 //! `retention_deadline`, với `mark_stored` bắt buộc trước
-//! `pairing_deadline`; `ReceivedVerified` không hết hạn theo đồng
-//! hồ như cũ (không gộp vào hạn nào ở phần này).
+//! `pairing_deadline`; `ReceivedVerified` theo
+//! `received_deadline = received_verified_at +
+//! received_verified_ttl_secs` đã áp (CTO 7 ngày, hằng riêng
+//! `VAULT_TRANSFER_RECEIVED_VERIFIED_TTL_SECS`), và
+//! `PromotePending` vẫn theo cùng `received_deadline` đó (cửa sổ
+//! hủy promote CTO 24 giờ, hằng riêng
+//! `VAULT_TRANSFER_PROMOTE_CANCEL_WINDOW_SECS`, cửa sổ < TTL).
 //!
 //! `begin_transfer` `Paired -> Transferring` bởi máy nguồn
 //! `TrustedPrimary` trước hạn ghép cặp. `report_progress` ở
@@ -101,38 +106,63 @@
 //! từ `Transferring` (kênh `Local`/`RealtimeRelay`, gửi đủ) hoặc
 //! `Receiving` (nhận đủ) qua
 //! [`VerifiedVaultReceiptIntegrityAssertion`] exact — cấm cờ "đã
-//! tải xong" của máy khách — vào `ReceivedVerified` và mint token
-//! hoàn tất [`crate::device_registry::VaultTransferCompletion`]
-//! trong kết cục: token trường riêng tư, không `Clone`, chỉ
-//! aggregate này mint được (`pub(crate)`), tầng gọi không dựng/
-//! transplant được. Đích phải `TrustedSecondary`, con trỏ vẫn máy
-//! nguồn, hạn chế `None`; nguồn `TrustedPrimary`, hoặc — chỉ lưu
-//! tạm sau khi đã lưu — nguồn `Revoked` vẫn nhận/confirm/promote/
-//! complete được trong hạn retention (AC-35: mất máy nguồn sau khi
-//! tải lên xong không làm mất bản lưu tạm; thu hồi nguồn không hết
-//! hạn lưu tạm). `complete_promotion` `ReceivedVerified ->
-//! Completed` khi ảnh chụp con trỏ đã là máy đích (promote đã xảy
-//! ra cùng giao dịch, xem dưới); relay vào cleanup `Pending` kèm
-//! hiệu ứng xóa, `Local` `NotRequired`.
+//! tải xong" của máy khách — vào `ReceivedVerified`, đặt
+//! `received_verified_at`/`received_deadline` checked, **không**
+//! mint token hoàn tất (kết cục `ReceiptVerified` chỉ hiệu ứng).
+//! Đích phải `TrustedSecondary`, con trỏ vẫn máy nguồn, hạn chế
+//! `None`; nguồn `TrustedPrimary`, hoặc — chỉ lưu tạm sau khi đã
+//! lưu — nguồn `Revoked` vẫn nhận/confirm được trong hạn
+//! retention (AC-35). `initiate_promotion` chỉ từ
+//! `ReceivedVerified` khi `now <= received_deadline -
+//! promote_cancellation_window_secs` đã áp (muộn hơn:
+//! `PromoteInitiationTooLate`), bởi máy đích `TrustedSecondary`
+//! trình grant exact `PromoteVaultTransfer { destination }`
+//! (mật khẩu két/sinh trắc, nghĩa vụ cửa sổ hủy, cửa sổ grant
+//! `min(max_evidence, 300)`), nguồn `TrustedPrimary` hoặc
+//! `Revoked`, vào `PromotePending` với `promote_initiated_at`/
+//! `promote_effective_at = initiated + window` checked — biên
+//! `effective == received_deadline` hợp lệ. Trong cửa sổ hủy máy
+//! đích chưa thành máy chính, nguồn vẫn máy chính.
+//! `effectuate_promotion` chỉ `PromotePending` chưa effectuated
+//! khi `promote_effective_at <= now <= received_deadline` (trước
+//! mốc hiệu lực: `PromoteWindowNotElapsed`; sau deadline:
+//! `SessionExpired`), actor hệ thống (`None`) hoặc máy đích, mint
+//! token hoàn tất [`crate::device_registry::VaultTransferCompletion`]
+//! tại đây trong kết cục `PromoteReady`: token trường riêng tư,
+//! không `Clone`, chỉ aggregate này mint được (`pub(crate)`),
+//! tầng gọi không dựng/transplant được. `complete_promotion` chỉ
+//! `PromotePending` đã effectuated -> `Completed` khi ảnh chụp
+//! con trỏ đã là máy đích (promote đã xảy ra cùng giao dịch, xem
+//! dưới); relay vào cleanup `Pending` kèm hiệu ứng xóa, `Local`
+//! `NotRequired`.
 //!
 //! `cancel` (lý do đóng `UserCancelled`) từ `Paired`/
 //! `Transferring`/`StoredOnRelay`/`Receiving` bởi máy nguồn/đích
-//! tin cậy đúng vai; `ReceivedVerified` **không hủy được** (đích đã
-//! có két toàn vẹn, hủy sẽ để hai két). `fail` nguyên nhân đóng
+//! tin cậy đúng vai, và từ `ReceivedVerified`/`PromotePending`
+//! bởi nguồn `TrustedPrimary`, đích `TrustedSecondary` hoặc máy
+//! thứ ba `TrustedSecondary` (độ tin cậy actor khai trong
+//! `actor_trust` của ảnh chụp, nhất quán nguồn/đích/`None`);
+//! hủy hai pha sau kèm `RequireVaultWipeOnDevice(destination)` và
+//! cleanup relay `Pending` nếu relay, chạy cả khi chờ đổi email/
+//! tài khoản không hoạt động. `fail` nguyên nhân đóng
 //! (`IntegrityMismatch`/`DestinationStorageInsufficient`/
-//! `ChannelUnavailable`) từ các pha active trừ `ReceivedVerified`.
+//! `ChannelUnavailable`) chỉ các pha trước `ReceivedVerified`.
 //! Hủy/thất bại/hết hạn/vô hiệu ở kênh relay mà đã gửi byte nào
-//! hoặc đã lưu tạm thì cleanup `Pending`. `invalidate_destination_\
-//! revoked` từ mọi pha chưa terminal khi đích đã `Revoked`, không
-//! grant; nếu đã `ReceivedVerified` kèm
+//! hoặc đã lưu tạm thì cleanup `Pending`. //! `invalidate_destination_revoked` từ mọi pha chưa terminal khi
+//! đích đã `Revoked`, không grant; ở
+//! `ReceivedVerified`/`PromotePending` kèm
 //! `RequireVaultWipeOnDevice` — cờ bền vững giao dù phiên đã vô
 //! hiệu, chỉ xóa sau ack wipe G2, chưa ack không báo đã xóa.
 //! `observe_time`: `Paired` quá hạn ghép cặp, `Transferring` quá
 //! hạn governing của kênh (relay realtime: hạn relay; local/lưu
 //! tạm chưa lưu: hạn ghép cặp), `StoredOnRelay`/`Receiving` quá
 //! hạn retention thì `Expired` (đúng mốc hạn là đã hết hạn, relay
-//! đã gửi byte thì cleanup `Pending`); trước hạn `NoChange` không
-//! ghi; `ReceivedVerified` không hết hạn theo đồng hồ.
+//! đã gửi byte thì cleanup `Pending`); `ReceivedVerified` tại/
+//! sau `received_deadline` thì `Expired` kèm wipe + cleanup
+//! relay; `PromotePending` chỉ **sau** `received_deadline` mới
+//! `Expired` kèm wipe + cleanup (tại đúng deadline còn
+//! effectuate được nên `NoChange`); trước hạn `NoChange` không
+//! ghi.
 //! `confirm_relay_cleanup` qua [`VerifiedRelayCleanupAssertion`]
 //! exact (xóa vật lý gồm versions/delete markers/partial phía
 //! relay) đưa `Pending -> Confirmed` chỉ ở pha terminal/
@@ -146,30 +176,37 @@
 //! ngược lại `None`, không tự `Unknown` — `None` chỉ khi CSDL chứng
 //! minh không còn chuyển active nào, xem doc module đó).
 //!
-//! # Thứ tự giao dịch confirm -> promote -> complete
+//! # Thứ tự giao dịch confirm -> initiate -> effectuate -> complete
 //!
-//! Một giao dịch duy nhất, khóa hàng chuyển + sổ thiết bị: đọc ảnh
-//! chụp thẩm quyền cùng giao dịch (độ tin cậy chỉ qua
+//! `confirm_receipt` và `initiate_promotion` là hai giao dịch
+//! riêng cách nhau bởi TTL nhận/cửa sổ hủy: confirm đặt deadline
+//! 7 ngày, initiate tiêu hao grant `PromoteVaultTransfer` tươi và
+//! mở cửa sổ hủy 24 giờ (thông báo máy nguồn qua hiệu ứng
+//! `NotifyTransferEvent(PromoteInitiated)`). Giao dịch hiệu lực
+//! duy nhất, khóa hàng chuyển + sổ thiết bị: đọc ảnh chụp thẩm
+//! quyền cùng giao dịch (độ tin cậy chỉ qua
 //! [`crate::device_registry::AccountDeviceRegistry::trust_state`])
-//! -> `confirm_receipt` mint token -> `promote_primary` đường
-//! `CompletedDirectTransfer { completion }` tiêu hao token (không
-//! grant, không tiêu hao `SensitiveOperationId` lần nữa) ->
-//! `complete_promotion` -> CAS `generation` **cả hai** aggregate +
-//! audit + outbox hiệu ứng đúng một lần + sổ khử trùng lặp, cùng
-//! giao dịch đó. Bất kỳ bước nào lỗi hủy toàn bộ: không dời con
-//! trỏ một phần, không báo chuyển/xóa trước xác nhận. Token không
-//! giữ qua request/giao dịch khác; promote bằng token của chuyển
-//! khác (transplant tài khoản/nguồn/đích/ảnh chụp) bị sổ thiết bị
-//! từ chối, và đường grant trực tiếp cũ ở promote không còn tồn
-//! tại — grant chỉ tiêu thụ lúc khởi tạo ở đây.
+//! -> `effectuate_promotion` mint token -> `promote_primary`
+//! đường `CompletedDirectTransfer { completion }` tiêu hao token
+//! (không grant, không tiêu hao `SensitiveOperationId` lần nữa)
+//! -> `complete_promotion` -> CAS `generation` **cả hai**
+//! aggregate + audit + outbox hiệu ứng đúng một lần + sổ khử trùng
+//! lặp, cùng giao dịch đó. Bất kỳ bước nào lỗi hủy toàn bộ: không
+//! dời con trỏ một phần, không báo chuyển/xóa trước xác nhận.
+//! Token không giữ qua request/giao dịch khác; promote bằng token
+//! của chuyển khác (transplant tài khoản/nguồn/đích/ảnh chụp) bị
+//! sổ thiết bị từ chối.
 //!
 //! # Hiệu ứng đóng, thứ tự cố định, đúng một lần
 //!
 //! Audit luôn đầu, đúng một lần mỗi thao tác ghi. Khởi tạo:
 //! `RecordAudit(Initiated { channel })`, thông báo `Initiated`.
 //! Lưu tạm: audit + thông báo `StoredOnRelay`. Confirm: audit +
-//! thông báo `ReceiptVerified`. Complete/hủy/hết hạn/vô hiệu/thất
-//! bại: audit tương ứng, (chỉ vô hiệu sau `ReceivedVerified`:
+//! thông báo `ReceiptVerified`. Initiate promote: audit
+//! `PromoteInitiated` + thông báo `PromoteInitiated`. Effectuate:
+//! chỉ audit `PromoteEffectuated`. Complete/hủy/hết hạn/vô hiệu/
+//! thất bại: audit tương ứng, (hủy/hết hạn/vô hiệu ở
+//! `ReceivedVerified`/`PromotePending`:
 //! `RequireVaultWipeOnDevice`), khi cleanup vào `Pending` ở kênh
 //! relay: `InvalidateRelaySession` rồi `DeleteRelayCiphertext`,
 //! rồi thông báo tương ứng — thứ tự đóng audit -> invalidate ->
@@ -199,7 +236,7 @@
 //! checked, tràn fail-closed không đổi trạng thái. Grant/khẳng
 //! định tiêu hao theo giá trị kể cả khi bị từ chối.
 //!
-//! # Idempotency và ngoại lệ tiêu hao thứ sáu
+//! # Idempotency và ngoại lệ tiêu hao thứ sáu/thứ bảy
 //!
 //! Mọi mutation mang [`VaultTransferOperationId`]; aggregate nhớ
 //! một thao tác cuối + fingerprint đóng mọi trục (loại, kênh, cặp
@@ -216,7 +253,12 @@
 //! UUID nhận `AlreadyApplied` không tiêu hao lại
 //! `SensitiveOperationId`, không hiệu ứng, sổ không coi là xung
 //! đột; khởi tạo mới tiêu hao nguyên tử cùng giao dịch/CAS/audit/
-//! outbox. Bị từ chối không tiêu hao định danh thao tác nhưng
+//! outbox. **Ngoại lệ tiêu hao thứ bảy**: thử lại
+//! `initiate_promotion` exact còn là thao tác cuối trình grant
+//! `PromoteVaultTransfer` tươi cùng UUID nhận `AlreadyApplied`
+//! không tiêu hao lại, không đặt lại `promote_effective_at`,
+//! không hiệu ứng; thử lại `effectuate_promotion` exact nhận
+//! `AlreadyApplied` **không** mint token lần hai. Bị từ chối không tiêu hao định danh thao tác nhưng
 //! grant/khẳng định đã trình bị cháy, thử lại tươi cùng UUID được.
 //! `NoChange` (tiến trình bằng cũ, quan sát chưa hết hạn, lặp xác
 //! nhận dọn) không ghi và không tiêu hao định danh trong
@@ -229,7 +271,8 @@
 //! [`VaultTransfer::to_record`]/[`VaultTransfer::rehydrate`] đối
 //! chiếu hàng rào kỳ vọng độc lập [`ExpectedVaultTransferBinding`]
 //! (tài khoản, chuyển, `generation`, cặp máy, kênh, hai deadline
-//! ghép cặp/relay đã áp và deadline retention hiện tại) suy từ
+//! ghép cặp/relay đã áp, deadline retention hiện tại,
+//! `received_deadline` và `promote_effective_at`) suy từ
 //! hàng chuyển
 //! trong CSDL, không chép từ bản ghi/request, kèm chính sách +
 //! `now`. Lệch hàng rào là `SnapshotMismatch`. Chính sách trình
@@ -262,7 +305,17 @@
 //! fingerprint lệch pha/cleanup/tiến trình/`generation`,
 //! `generation` dưới sàn số
 //! ghi tối thiểu suy từ pha + cleanup + thao tác cuối (nâng
-//! `generation` không lách được các kiểm còn lại). Sàn chỉ chứng
+//! `generation` không lách được các kiểm còn lại), TTL nhận/cửa
+//! sổ hủy đã áp vượt trần CTO hoặc cửa sổ >= TTL, cặp trường
+//! received/promote lệch pha (thiếu/thừa), `received_deadline !=
+//! received_verified_at + TTL` đã áp, `promote_effective_at !=
+//! promote_initiated_at + window` đã áp, khởi tạo muộn hơn
+//! `received_deadline - window`, `promote_effectuated_at` ngoài
+//! `[promote_effective_at, received_deadline]`, `Completed` thiếu
+//! trường promote/effectuated, `Expired` sai timing theo pha
+//! (từ `ReceivedVerified` tại/sau deadline; từ `PromotePending`
+//! chỉ sau deadline), fingerprint initiate/effectuate sai actor/
+//! phương thức. Sàn chỉ chứng
 //! minh số lần ghi tối thiểu, không toàn bộ lịch sử. Aggregate/
 //! bản ghi/khẳng định/token/fingerprint/hiệu ứng/kết cục không
 //! `Clone`/`Copy`/`Default`/`Serialize`/cache qua request.
@@ -270,10 +323,12 @@
 //! Đích tiêu thụ khử trùng lặp: sổ
 //! [`crate::operation_ledger::AccountOperationLedger`] của tài
 //! khoản, họ `VaultTransfer` (khởi tạo cặp `TransferVault` đúng
-//! máy đích; `NoChange` không ghi sổ) — tra trước thao tác, ghi
-//! sau kết cục đã ghi trong cùng giao dịch; ngoại lệ khởi tạo exact
-//! trình grant tươi nhận `ExactRetry` từ sổ, không ghi lại. Module
-//! này không đổi hành vi/API vì đích đó.
+//! máy đích, `InitiatePromotion` cặp `PromoteVaultTransfer` đúng
+//! máy đích, `EffectuatePromotion` đơn; `NoChange` không ghi sổ)
+//! — tra trước thao tác, ghi sau kết cục đã ghi trong cùng giao
+//! dịch; ngoại lệ khởi tạo/initiate exact trình grant tươi nhận
+//! `ExactRetry` từ sổ, không ghi lại. Module này không đổi hành
+//! vi/API vì đích đó.
 //!
 //! Đích tiêu thụ chỉ thị thiết bị: hiệu ứng
 //! [`VaultTransferEffect::RequireVaultWipeOnDevice`] ghi vào sổ
@@ -303,12 +358,23 @@
 //! cấm đưa `Debug`/`Display` ra API hay log, rate-limit endpoint
 //! khởi tạo/ghép cặp/relay/tiến trình/nộp khẳng định thuộc tầng
 //! gọi. Trần cửa sổ bằng chứng đã chốt CTO 900 giây, grant khởi tạo/
-//! thử lại theo trần nhỏ hơn 300 (xem [`VaultTransferPolicy`]).
-//! Điểm chờ Smith/G1/G2 đóng fail-closed: TTL ghép cặp/relay/lưu
-//! tạm đã chốt CTO-TRANSFER-01 và tách trường ở domain; residual
+//! initiate/thử lại theo trần nhỏ hơn 300 (xem
+//! [`VaultTransferPolicy`]).
+//! Quyết định Tech Lead chờ CTO ratify (residual #17): nguồn
+//! `Revoked` vẫn initiate/effectuate được; hủy
+//! `ReceivedVerified`/`PromotePending` kèm wipe gồm máy thứ ba
+//! `TrustedSecondary`; effectuation là đường hệ thống (actor
+//! `None` hoặc máy đích, audit actor hệ thống); biên
+//! `promote_effective_at == received_deadline` hợp lệ (initiate
+//! tại `deadline - window`, effectuate tại deadline, observe
+//! `PromotePending` tại deadline `NoChange`). Điểm chờ Smith/G1/
+//! G2 đóng fail-closed: TTL ghép cặp/relay/lưu tạm/nhận + cửa sổ
+//! hủy đã chốt CTO-TRANSFER-01 và tách trường ở domain; residual
 //! còn lại là trần tần suất phiên relay/lưu tạm, trần byte gói
-//! theo két và promote/`ReceivedVerified` hết hạn (mục 16 #17,
-//! không đổi ở phần này), công nghệ kết nối cục bộ chéo nền tảng,
+//! theo két (mục 16 #17), tiêu thụ nguyên tử grant/fence/actor
+//! tại commit, người nhận thông báo/email, cơ chế ack wipe G2 và
+//! kiểm chứng staging/integration, công nghệ kết nối cục bộ chéo
+//! nền tảng,
 //! cơ chế ghép cặp/toàn vẹn/ack wipe, người nhận thông báo, cảnh
 //! báo nội dung chưa sao lưu/nội dung thêm sau ảnh chụp, kiểm bộ
 //! nhớ trống máy đích trước khi bắt đầu (thiếu bộ nhớ là nguyên
@@ -366,7 +432,7 @@ use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
     AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionGrant,
+    SensitiveActionGrant, SensitiveActionObligation,
 };
 
 const PUBLIC_CODE: &str = "vault.transfer_not_available";
@@ -412,6 +478,12 @@ pub struct VaultTransferPolicy {
     pub pairing_ttl_secs: i64,
     pub relay_session_ttl_secs: i64,
     pub store_forward_retention_secs: i64,
+    /// TTL `ReceivedVerified` đã áp lúc khởi tạo: hạn khởi tạo
+    /// promote kể từ xác minh nhận đủ (residual #17).
+    pub received_verified_ttl_secs: i64,
+    /// Cửa sổ hủy promote đã áp lúc khởi tạo: promote chỉ có hiệu
+    /// lực sau cửa sổ này không bị hủy (residual #17).
+    pub promote_cancellation_window_secs: i64,
 }
 
 impl VaultTransferPolicy {
@@ -427,6 +499,13 @@ impl VaultTransferPolicy {
             || self.store_forward_retention_secs <= 0
             || self.store_forward_retention_secs
                 > crate::cto_policy::VAULT_TRANSFER_STORE_FORWARD_TTL_SECS
+            || self.received_verified_ttl_secs <= 0
+            || self.received_verified_ttl_secs
+                > crate::cto_policy::VAULT_TRANSFER_RECEIVED_VERIFIED_TTL_SECS
+            || self.promote_cancellation_window_secs <= 0
+            || self.promote_cancellation_window_secs
+                > crate::cto_policy::VAULT_TRANSFER_PROMOTE_CANCEL_WINDOW_SECS
+            || self.promote_cancellation_window_secs >= self.received_verified_ttl_secs
         {
             return Err(VaultTransferError::InvalidPolicy);
         }
@@ -468,13 +547,21 @@ pub enum VaultTransferPhase {
     StoredOnRelay,
     /// Máy đích đang nhận bản lưu tạm. Chỉ `StoreAndForward`.
     Receiving,
-    /// Máy đích đã nhận đủ và kiểm toàn vẹn; chưa promote. Không
-    /// hủy được, không hết hạn theo đồng hồ.
+    /// Máy đích đã nhận đủ và kiểm toàn vẹn; chưa khởi tạo
+    /// promote. Hết hạn theo `received_deadline` (TTL đã áp lúc
+    /// khởi tạo, residual #17); hủy được kèm yêu cầu xóa bản đích.
     ReceivedVerified,
+    /// Đã khởi tạo promote, đang trong cửa sổ hủy: máy nguồn vẫn
+    /// là máy chính, promote chỉ có hiệu lực tại
+    /// `promote_effective_at` qua `effectuate_promotion`. Hủy được
+    /// (nguồn/đích/thiết bị tin cậy khác) kèm xóa bản đích; quá
+    /// `received_deadline` chưa effectuate thì hết hạn.
+    PromotePending,
     /// Promote đã xong, máy đích là máy chính. Cleanup relay có
     /// thể còn `Pending`.
     Completed,
-    /// Người dùng hủy trước `ReceivedVerified`.
+    /// Người dùng hủy trước khi hoàn tất (gồm
+    /// `ReceivedVerified`/`PromotePending`, kèm xóa bản đích).
     Cancelled,
     /// Hết hạn phiên hoặc hết hạn retention lưu tạm.
     Expired,
@@ -503,7 +590,8 @@ impl VaultTransferPhase {
     /// cho [`VaultTransfer::is_active`] và dựng lại bản ghi; cleanup
     /// relay `Pending` cộng thêm ở tầng aggregate/bản ghi.
     const fn is_active_phase(self) -> bool {
-        self.is_pre_received_active() || matches!(self, Self::ReceivedVerified)
+        self.is_pre_received_active()
+            || matches!(self, Self::ReceivedVerified | Self::PromotePending)
     }
 
     /// Pha đã kết thúc: terminal hoặc `Completed`. Cleanup relay
@@ -578,6 +666,7 @@ pub struct VaultTransferSnapshot {
     source_trust: DeviceTrustState,
     destination_trust: DeviceTrustState,
     actor_device_id: Option<DeviceId>,
+    actor_trust: DeviceTrustState,
     other_active_transfer: OtherActiveVaultTransfer,
 }
 
@@ -592,6 +681,7 @@ impl VaultTransferSnapshot {
         source_trust: DeviceTrustState,
         destination_trust: DeviceTrustState,
         actor_device_id: Option<DeviceId>,
+        actor_trust: DeviceTrustState,
         other_active_transfer: OtherActiveVaultTransfer,
     ) -> Self {
         Self {
@@ -602,6 +692,7 @@ impl VaultTransferSnapshot {
             source_trust,
             destination_trust,
             actor_device_id,
+            actor_trust,
             other_active_transfer,
         }
     }
@@ -639,6 +730,18 @@ impl VaultTransferSnapshot {
     #[must_use]
     pub const fn actor_device_id(&self) -> Option<DeviceId> {
         self.actor_device_id
+    }
+
+    /// Độ tin cậy của actor suy qua `trust_state` cho đúng
+    /// `actor_device_id` (`Untrusted` khi không actor/hệ thống,
+    /// đúng `trust_state(None)` của sổ thiết bị):
+    /// nhất quán bắt buộc với `source_trust`/`destination_trust`
+    /// khi actor là máy nguồn/đích, kiểm fail-closed ở mọi
+    /// mutation; actor thứ ba (thiết bị tin cậy khác hủy promote)
+    /// chỉ qua trục này.
+    #[must_use]
+    pub const fn actor_trust(&self) -> DeviceTrustState {
+        self.actor_trust
     }
 
     #[must_use]
@@ -989,6 +1092,8 @@ pub enum VaultTransferAuditKind {
     Initiated { channel: VaultTransferChannel },
     StoredOnRelay,
     ReceiptVerified,
+    PromoteInitiated,
+    PromoteEffectuated,
     Completed,
     Cancelled,
     Expired,
@@ -1007,6 +1112,7 @@ pub enum VaultTransferNotificationKind {
     Initiated,
     StoredOnRelay,
     ReceiptVerified,
+    PromoteInitiated,
     Completed,
     Cancelled,
     Expired,
@@ -1057,19 +1163,24 @@ pub enum VaultTransferEffect {
 /// Kết cục một thao tác chuyển két. `Applied` mang hiệu ứng đóng
 /// thứ tự cố định (có thể rỗng ở bắt đầu truyền/tiến trình/bắt đầu
 /// nhận). `ReceiptVerified` là kết cục riêng của `confirm_receipt`
-/// lần đầu, mang token hoàn tất mint tại đó cho promote cùng giao
-/// dịch; thử lại exact của nó là `AlreadyApplied` không token
-/// (token đã tiêu hao ở promote trong giao dịch gốc). `NoChange`
-/// không ghi: không đổi `generation`/mốc sự kiện cuối/thao tác
-/// cuối, không hiệu ứng, không tiêu hao định danh. `AlreadyApplied`
-/// là thử lại exact thao tác cuối: không hiệu ứng, không tăng
-/// `generation`.
+/// lần đầu — **không** mang token hoàn tất (residual #17: token chỉ
+/// mint tại `effectuate_promotion` sau cửa sổ hủy). `PromoteReady`
+/// là kết cục riêng của `effectuate_promotion` lần đầu, mang token
+/// hoàn tất mint tại đó cho promote cùng giao dịch; thử lại exact
+/// của nó là `AlreadyApplied` không token (token đã tiêu hao ở
+/// promote trong giao dịch gốc). `NoChange` không ghi: không đổi
+/// `generation`/mốc sự kiện cuối/thao tác cuối, không hiệu ứng,
+/// không tiêu hao định danh. `AlreadyApplied` là thử lại exact
+/// thao tác cuối: không hiệu ứng, không tăng `generation`.
 #[derive(PartialEq, Eq)]
 pub enum VaultTransferOutcome {
     Applied {
         effects: Vec<VaultTransferEffect>,
     },
     ReceiptVerified {
+        effects: Vec<VaultTransferEffect>,
+    },
+    PromoteReady {
         effects: Vec<VaultTransferEffect>,
         completion: VaultTransferCompletion,
     },
@@ -1106,6 +1217,8 @@ pub enum VaultTransferFingerprintKind {
         pairing_ttl_secs: i64,
         relay_session_ttl_secs: i64,
         store_forward_retention_secs: i64,
+        received_verified_ttl_secs: i64,
+        promote_cancellation_window_secs: i64,
     },
     BeginTransfer {
         actor_device_id: DeviceId,
@@ -1123,6 +1236,13 @@ pub enum VaultTransferFingerprintKind {
     },
     ConfirmReceipt {
         actor_device_id: DeviceId,
+    },
+    InitiatePromotion {
+        actor_device_id: DeviceId,
+        method: ReauthenticationMethod,
+    },
+    EffectuatePromotion {
+        actor_device_id: Option<DeviceId>,
     },
     CompletePromotion {
         actor_device_id: Option<DeviceId>,
@@ -1239,6 +1359,15 @@ pub enum VaultTransferError {
     SessionExpired,
     #[error("vault transfer not available")]
     RetentionExpired,
+    /// Khởi tạo promote sau mốc chậm nhất
+    /// `received_deadline - promote_cancellation_window_secs` đã
+    /// áp: cửa sổ hủy không còn vừa trong TTL `ReceivedVerified`.
+    #[error("vault transfer not available")]
+    PromoteInitiationTooLate,
+    /// Effectuate trước `promote_effective_at`: cửa sổ hủy chưa
+    /// kết thúc.
+    #[error("vault transfer not available")]
+    PromoteWindowNotElapsed,
     #[error("vault transfer not available")]
     Overflow,
     #[error("vault transfer not available")]
@@ -1303,11 +1432,18 @@ pub struct VaultTransfer {
     pairing_ttl_secs: i64,
     relay_session_ttl_secs: i64,
     store_forward_retention_secs: i64,
+    received_verified_ttl_secs: i64,
+    promote_cancellation_window_secs: i64,
     created_at: UnixSeconds,
     pairing_deadline: UnixSeconds,
     relay_deadline: Option<UnixSeconds>,
     stored_at: Option<UnixSeconds>,
     retention_deadline: Option<UnixSeconds>,
+    received_verified_at: Option<UnixSeconds>,
+    received_deadline: Option<UnixSeconds>,
+    promote_initiated_at: Option<UnixSeconds>,
+    promote_effective_at: Option<UnixSeconds>,
+    promote_effectuated_at: Option<UnixSeconds>,
     generation: u64,
     last_event_at: UnixSeconds,
     last_operation: VaultTransferLastOperation,
@@ -1341,6 +1477,14 @@ pub struct ExpectedVaultTransferBinding {
     pub pairing_deadline: UnixSeconds,
     pub relay_deadline: Option<UnixSeconds>,
     pub retention_deadline: Option<UnixSeconds>,
+    /// Hạn `ReceivedVerified` hiện tại của hàng (`None` khi chưa
+    /// xác minh nhận đủ): chống kéo dài TTL promote qua sửa bản
+    /// ghi nhất quán.
+    pub received_deadline: Option<UnixSeconds>,
+    /// Mốc promote có hiệu lực hiện tại của hàng (`None` khi chưa
+    /// khởi tạo promote): chống rút ngắn cửa sổ hủy qua sửa bản
+    /// ghi nhất quán.
+    pub promote_effective_at: Option<UnixSeconds>,
 }
 
 /// Đường thẩm quyền của một mutation: tài khoản/hạn chế được chấp
@@ -1494,6 +1638,55 @@ impl VaultTransfer {
         self.retention_deadline
     }
 
+    /// TTL `ReceivedVerified` đã áp lúc khởi tạo, governing lần
+    /// chuyển này kể cả khi chính sách server đổi sau.
+    #[must_use]
+    pub const fn received_verified_ttl_secs(&self) -> i64 {
+        self.received_verified_ttl_secs
+    }
+
+    /// Cửa sổ hủy promote đã áp lúc khởi tạo.
+    #[must_use]
+    pub const fn promote_cancellation_window_secs(&self) -> i64 {
+        self.promote_cancellation_window_secs
+    }
+
+    /// Mốc xác minh nhận đủ; `Some` từ `ReceivedVerified` trở đi
+    /// (kể cả terminal sau đó), `None` trước đó.
+    #[must_use]
+    pub const fn received_verified_at(&self) -> Option<UnixSeconds> {
+        self.received_verified_at
+    }
+
+    /// Hạn `received_verified_at + received_verified_ttl_secs`
+    /// đã áp: khởi tạo promote chậm nhất một cửa sổ hủy trước
+    /// mốc này, effectuate chậm nhất tại mốc này.
+    #[must_use]
+    pub const fn received_deadline(&self) -> Option<UnixSeconds> {
+        self.received_deadline
+    }
+
+    #[must_use]
+    pub const fn promote_initiated_at(&self) -> Option<UnixSeconds> {
+        self.promote_initiated_at
+    }
+
+    /// Mốc promote có hiệu lực
+    /// `promote_initiated_at + promote_cancellation_window_secs`
+    /// đã áp.
+    #[must_use]
+    pub const fn promote_effective_at(&self) -> Option<UnixSeconds> {
+        self.promote_effective_at
+    }
+
+    /// Mốc effectuate đã ghi (token hoàn tất đã mint tại đó);
+    /// `Some` chỉ ở `PromotePending` đã effectuate/`Completed`/
+    /// terminal sau effectuate.
+    #[must_use]
+    pub const fn promote_effectuated_at(&self) -> Option<UnixSeconds> {
+        self.promote_effectuated_at
+    }
+
     /// Phiên bản bản ghi cho CAS: khởi tạo 1, tăng checked mỗi lần
     /// ghi (`NoChange`/`AlreadyApplied` không tăng).
     #[must_use]
@@ -1538,7 +1731,7 @@ impl VaultTransfer {
     /// ghép cặp; `Transferring` relay realtime hạn relay, local/
     /// lưu tạm hạn ghép cặp; pha còn lại không cổng hạn phiên ở
     /// đây (`StoredOnRelay`/`Receiving` theo retention,
-    /// `ReceivedVerified` không hết hạn đồng hồ).
+    /// `ReceivedVerified` hết hạn theo `received_deadline`).
     const fn governing_session_deadline(&self) -> Option<UnixSeconds> {
         match self.phase {
             VaultTransferPhase::Paired => Some(self.pairing_deadline),
@@ -1551,6 +1744,7 @@ impl VaultTransfer {
             VaultTransferPhase::StoredOnRelay
             | VaultTransferPhase::Receiving
             | VaultTransferPhase::ReceivedVerified
+            | VaultTransferPhase::PromotePending
             | VaultTransferPhase::Completed
             | VaultTransferPhase::Cancelled
             | VaultTransferPhase::Expired
@@ -1573,7 +1767,35 @@ impl VaultTransfer {
         {
             return Err(VaultTransferError::SnapshotMismatch);
         }
-        Ok(())
+        Self::check_actor_trust_consistency(self, snapshot)
+    }
+
+    /// Nhất quán `actor_trust` với trục độ tin cậy của cặp máy:
+    /// actor là máy nguồn/đích thì `actor_trust` phải đúng
+    /// `source_trust`/`destination_trust` của cùng ảnh chụp,
+    /// không actor (hệ thống) thì `Unknown`; actor thứ ba không
+    /// ràng buộc với cặp máy (vai của nó kiểm ở từng thao tác,
+    /// hủy promote đòi `TrustedSecondary`). Lệch là ảnh chụp tự
+    /// mâu thuẫn, fail-closed `SnapshotMismatch` trước thẩm quyền.
+    fn check_actor_trust_consistency(
+        &self,
+        snapshot: &VaultTransferSnapshot,
+    ) -> Result<(), VaultTransferError> {
+        let consistent = match snapshot.actor_device_id {
+            None => snapshot.actor_trust == DeviceTrustState::Untrusted,
+            Some(actor) if actor == self.source_device_id => {
+                snapshot.actor_trust == snapshot.source_trust
+            }
+            Some(actor) if actor == self.destination_device_id => {
+                snapshot.actor_trust == snapshot.destination_trust
+            }
+            Some(_) => true,
+        };
+        if consistent {
+            Ok(())
+        } else {
+            Err(VaultTransferError::SnapshotMismatch)
+        }
     }
 
     /// Thẩm quyền tài khoản/hạn chế theo đường. `Unknown` ở mọi
@@ -1813,6 +2035,51 @@ impl VaultTransfer {
         Ok(())
     }
 
+    /// Gắn kết grant `PromoteVaultTransfer` lúc khởi tạo promote,
+    /// trước cửa sổ: tài khoản/đích trong action/máy trình =
+    /// máy đích (`Some(destination)`)/UUID thao tác/cờ thử lại
+    /// đổi email `false` lệch bất kỳ trục nào là `GrantMismatch`,
+    /// rồi nghĩa vụ đúng
+    /// `[VaultTransferPromoteCancellationWindow]`, rồi phương
+    /// thức mật khẩu két/sinh trắc, rồi binding digest
+    /// `digest_version == 1` và mọi digest khác 0 (phòng thủ sâu:
+    /// cổng mint §4.4 đã chặn phương thức/binding không hợp lệ,
+    /// aggregate kiểm lại không tin grant tự thân).
+    fn check_promote_grant(
+        &self,
+        grant: &SensitiveActionGrant,
+        operation_id: VaultTransferOperationId,
+    ) -> Result<(), VaultTransferError> {
+        if grant.account_id() != self.account_id
+            || grant.action()
+                != (SensitiveAction::PromoteVaultTransfer {
+                    destination_device: self.destination_device_id,
+                })
+            || grant.device_id() != Some(self.destination_device_id)
+            || grant.operation_id().as_uuid() != operation_id.as_uuid()
+            || grant.is_pending_email_change_retry()
+        {
+            return Err(VaultTransferError::GrantMismatch);
+        }
+        if grant.obligations()
+            != [SensitiveActionObligation::VaultTransferPromoteCancellationWindow]
+        {
+            return Err(VaultTransferError::ObligationsMismatch);
+        }
+        if !method_allowed(grant.method()) {
+            return Err(VaultTransferError::GrantMethodNotAllowed);
+        }
+        let binding = grant.binding();
+        if binding.digest_version != 1
+            || binding.param_digest == [0; 32]
+            || binding.fence_digest == [0; 32]
+            || binding.audience_digest == [0; 32]
+        {
+            return Err(VaultTransferError::GrantMismatch);
+        }
+        Ok(())
+    }
+
     /// Cửa sổ khẳng định trình lại trên lần chuyển đã có: cùng
     /// trần chính sách, cùng sàn mốc sự kiện cuối và cùng cặp lỗi
     /// khẳng định ở mọi thao tác; chỉ grant khởi tạo/thử lại khởi
@@ -1911,7 +2178,10 @@ impl VaultTransfer {
         {
             return Err(VaultTransferError::AssertionMismatch);
         }
-        if snapshot.primary_device_id != source || snapshot.actor_device_id != Some(source) {
+        if snapshot.primary_device_id != source
+            || snapshot.actor_device_id != Some(source)
+            || snapshot.actor_trust != snapshot.source_trust
+        {
             return Err(VaultTransferError::SnapshotMismatch);
         }
         check_window(
@@ -1973,6 +2243,8 @@ impl VaultTransfer {
             pairing_ttl_secs: policy.pairing_ttl_secs,
             relay_session_ttl_secs: policy.relay_session_ttl_secs,
             store_forward_retention_secs: policy.store_forward_retention_secs,
+            received_verified_ttl_secs: policy.received_verified_ttl_secs,
+            promote_cancellation_window_secs: policy.promote_cancellation_window_secs,
         };
         let transfer = Self {
             account_id: snapshot.account_id,
@@ -1992,11 +2264,18 @@ impl VaultTransfer {
             pairing_ttl_secs: policy.pairing_ttl_secs,
             relay_session_ttl_secs: policy.relay_session_ttl_secs,
             store_forward_retention_secs: policy.store_forward_retention_secs,
+            received_verified_ttl_secs: policy.received_verified_ttl_secs,
+            promote_cancellation_window_secs: policy.promote_cancellation_window_secs,
             created_at: now,
             pairing_deadline,
             relay_deadline,
             stored_at: None,
             retention_deadline: None,
+            received_verified_at: None,
+            received_deadline: None,
+            promote_initiated_at: None,
+            promote_effective_at: None,
+            promote_effectuated_at: None,
             generation: 1,
             last_event_at: now,
             last_operation: VaultTransferLastOperation {
@@ -2076,6 +2355,8 @@ impl VaultTransfer {
             pairing_ttl_secs: self.pairing_ttl_secs,
             relay_session_ttl_secs: self.relay_session_ttl_secs,
             store_forward_retention_secs: self.store_forward_retention_secs,
+            received_verified_ttl_secs: self.received_verified_ttl_secs,
+            promote_cancellation_window_secs: self.promote_cancellation_window_secs,
         };
         if !self.identify_retry(operation_id, &kind)? {
             return Err(VaultTransferError::OperationConflict);
@@ -2188,6 +2469,7 @@ impl VaultTransfer {
             VaultTransferPhase::Paired
             | VaultTransferPhase::StoredOnRelay
             | VaultTransferPhase::ReceivedVerified
+            | VaultTransferPhase::PromotePending
             | VaultTransferPhase::Completed
             | VaultTransferPhase::Cancelled
             | VaultTransferPhase::Expired
@@ -2375,10 +2657,12 @@ impl VaultTransfer {
     /// Xác nhận máy đích đã nhận đủ và kiểm toàn vẹn: từ
     /// `Transferring` kênh `Local`/`RealtimeRelay` gửi đủ, hoặc
     /// `Receiving` nhận đủ, qua khẳng định exact. Vào
-    /// `ReceivedVerified` và mint token hoàn tất trong kết cục cho
-    /// promote cùng giao dịch (thứ tự confirm -> promote ->
-    /// complete ở doc module). Chờ đổi email chặn confirm; nguồn
-    /// đã thu hồi chỉ chấp nhận ở đường lưu tạm.
+    /// `ReceivedVerified`, đặt `received_verified_at = now` và
+    /// `received_deadline = now + received_verified_ttl_secs` đã
+    /// áp (checked) — **không** mint token hoàn tất (residual
+    /// #17: token chỉ mint tại `effectuate_promotion` sau cửa sổ
+    /// hủy). Chờ đổi email chặn confirm; nguồn đã thu hồi chỉ
+    /// chấp nhận ở đường lưu tạm.
     ///
     /// # Errors
     ///
@@ -2452,9 +2736,180 @@ impl VaultTransfer {
             }
             _ => return Err(VaultTransferError::InvalidPhase),
         }
+        let received_deadline = now
+            .get()
+            .checked_add(self.received_verified_ttl_secs)
+            .map(UnixSeconds::new)
+            .ok_or(VaultTransferError::Overflow)?;
         let generation = self.next_generation()?;
         self.phase = VaultTransferPhase::ReceivedVerified;
         self.received_bytes = self.total_bytes;
+        self.received_verified_at = Some(now);
+        self.received_deadline = Some(received_deadline);
+        self.commit(operation_id, kind, generation, now);
+        Ok(VaultTransferOutcome::ReceiptVerified {
+            effects: vec![
+                VaultTransferEffect::RecordAudit {
+                    kind: VaultTransferAuditKind::ReceiptVerified,
+                },
+                self.notify(VaultTransferNotificationKind::ReceiptVerified),
+            ],
+        })
+    }
+
+    /// Khởi tạo promote `ReceivedVerified -> PromotePending`:
+    /// tiêu hao grant §4.4 `PromoteVaultTransfer { destination }`
+    /// trên chính máy đích `TrustedSecondary` (reauth tươi mật
+    /// khẩu két/sinh trắc, nghĩa vụ đúng cửa sổ hủy, UUID grant
+    /// trùng UUID thao tác, cửa sổ grant theo trần nhỏ hơn
+    /// `min(max_evidence_window_secs, 300)`, binding digest hợp
+    /// lệ). Nguồn `TrustedPrimary` hoặc `Revoked` (mất máy nguồn
+    /// sau khi đích đã nhận đủ không chặn promote, AC-35), con
+    /// trỏ vẫn máy nguồn, chờ đổi email chặn. Chỉ khi
+    /// `now <= received_deadline -
+    /// promote_cancellation_window_secs` đã áp (đúng mốc được
+    /// chấp nhận, `promote_effective_at == received_deadline`);
+    /// muộn hơn là `PromoteInitiationTooLate`. Đặt
+    /// `promote_initiated_at = now`, `promote_effective_at = now +
+    /// promote_cancellation_window_secs` đã áp (checked), hiệu
+    /// ứng audit + thông báo `PromoteInitiated` (thông báo máy
+    /// nguồn thuộc outbox tầng gọi). Thử lại exact còn là thao
+    /// tác cuối trình grant tươi nhận `AlreadyApplied` không đặt
+    /// lại mốc hiệu lực — **ngoại lệ tiêu hao thứ bảy** (xem doc
+    /// module).
+    ///
+    /// # Errors
+    ///
+    /// Như [`VaultTransfer::begin_transfer`].
+    pub fn initiate_promotion(
+        &mut self,
+        operation_id: VaultTransferOperationId,
+        grant: SensitiveActionGrant,
+        snapshot: &VaultTransferSnapshot,
+        policy: VaultTransferPolicy,
+        now: UnixSeconds,
+    ) -> Result<VaultTransferOutcome, VaultTransferError> {
+        policy.validate()?;
+        self.check_clock_and_snapshot(snapshot, Some(self.source_device_id), now)?;
+        Self::check_account_authority(snapshot, AuthorityPath::ActiveNoRestriction)?;
+        Self::check_source_primary_or_revoked(snapshot)?;
+        Self::check_destination_secondary(snapshot)?;
+        Self::check_actor(snapshot, self.destination_device_id)?;
+        let kind = VaultTransferFingerprintKind::InitiatePromotion {
+            actor_device_id: self.destination_device_id,
+            method: grant.method(),
+        };
+        let is_retry = self.identify_retry(operation_id, &kind)?;
+        self.check_promote_grant(&grant, operation_id)?;
+        check_window(
+            grant.observed_at(),
+            grant.valid_until(),
+            policy
+                .max_evidence_window_secs
+                .min(crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS),
+            now,
+            Some(self.last_event_at),
+            VaultTransferError::GrantWindowTooLong,
+            VaultTransferError::GrantOutsideValidityWindow,
+        )?;
+        if is_retry {
+            return self.retry_outcome();
+        }
+        if self.phase != VaultTransferPhase::ReceivedVerified {
+            return Err(VaultTransferError::InvalidPhase);
+        }
+        let Some(received_deadline) = self.received_deadline else {
+            return Err(VaultTransferError::InvalidPhase);
+        };
+        // Mốc khởi tạo chậm nhất: cửa sổ hủy phải vừa trọn trong
+        // TTL còn lại. `window < ttl` đã áp và deadline là
+        // received + ttl nên phép trừ không tràn dưới received.
+        let latest_initiation = received_deadline
+            .get()
+            .checked_sub(self.promote_cancellation_window_secs)
+            .map(UnixSeconds::new)
+            .ok_or(VaultTransferError::Overflow)?;
+        if now > latest_initiation {
+            return Err(VaultTransferError::PromoteInitiationTooLate);
+        }
+        let promote_effective_at = now
+            .get()
+            .checked_add(self.promote_cancellation_window_secs)
+            .map(UnixSeconds::new)
+            .ok_or(VaultTransferError::Overflow)?;
+        let generation = self.next_generation()?;
+        self.phase = VaultTransferPhase::PromotePending;
+        self.promote_initiated_at = Some(now);
+        self.promote_effective_at = Some(promote_effective_at);
+        self.commit(operation_id, kind, generation, now);
+        Ok(VaultTransferOutcome::Applied {
+            effects: vec![
+                VaultTransferEffect::RecordAudit {
+                    kind: VaultTransferAuditKind::PromoteInitiated,
+                },
+                self.notify(VaultTransferNotificationKind::PromoteInitiated),
+            ],
+        })
+    }
+
+    /// Effectuate promote khi cửa sổ hủy đã kết thúc không bị
+    /// hủy: chỉ `PromotePending` chưa effectuated,
+    /// `promote_effective_at <= now <= received_deadline` (đúng
+    /// hai mốc biên được chấp nhận; trước mốc hiệu lực là
+    /// `PromoteWindowNotElapsed`, sau hạn nhận là
+    /// `SessionExpired` — quan sát đồng hồ sẽ hết hạn kèm xóa bản
+    /// đích). Đường hệ thống: actor không có hoặc chính máy
+    /// đích, đích `TrustedSecondary`, nguồn
+    /// `TrustedPrimary`|`Revoked`, con trỏ vẫn máy nguồn, chờ
+    /// đổi email chặn. Đặt `promote_effectuated_at = now`, mint
+    /// token hoàn tất trong kết cục `PromoteReady` cho promote
+    /// cùng giao dịch (thứ tự effectuate -> promote -> complete
+    /// ở doc module), hiệu ứng chỉ audit `PromoteEffectuated`.
+    /// Thử lại exact nhận `AlreadyApplied` **không token**.
+    ///
+    /// # Errors
+    ///
+    /// Như [`VaultTransfer::begin_transfer`].
+    pub fn effectuate_promotion(
+        &mut self,
+        operation_id: VaultTransferOperationId,
+        snapshot: &VaultTransferSnapshot,
+        policy: VaultTransferPolicy,
+        now: UnixSeconds,
+    ) -> Result<VaultTransferOutcome, VaultTransferError> {
+        policy.validate()?;
+        self.check_clock_and_snapshot(snapshot, Some(self.source_device_id), now)?;
+        Self::check_account_authority(snapshot, AuthorityPath::ActiveNoRestriction)?;
+        Self::check_source_primary_or_revoked(snapshot)?;
+        Self::check_destination_secondary(snapshot)?;
+        match snapshot.actor_device_id {
+            None => {}
+            Some(actor) if actor == self.destination_device_id => {}
+            Some(_) => return Err(VaultTransferError::ActorNotAuthorized),
+        }
+        let kind = VaultTransferFingerprintKind::EffectuatePromotion {
+            actor_device_id: snapshot.actor_device_id,
+        };
+        if self.identify_retry(operation_id, &kind)? {
+            return self.retry_outcome();
+        }
+        if self.phase != VaultTransferPhase::PromotePending || self.promote_effectuated_at.is_some()
+        {
+            return Err(VaultTransferError::InvalidPhase);
+        }
+        let (Some(promote_effective_at), Some(received_deadline)) =
+            (self.promote_effective_at, self.received_deadline)
+        else {
+            return Err(VaultTransferError::InvalidPhase);
+        };
+        if now < promote_effective_at {
+            return Err(VaultTransferError::PromoteWindowNotElapsed);
+        }
+        if now > received_deadline {
+            return Err(VaultTransferError::SessionExpired);
+        }
+        let generation = self.next_generation()?;
+        self.promote_effectuated_at = Some(now);
         self.commit(operation_id, kind, generation, now);
         let completion = VaultTransferCompletion::mint_from_completed_transfer(
             self.account_id,
@@ -2464,21 +2919,20 @@ impl VaultTransfer {
             self.vault_snapshot_id,
             self.method,
         );
-        Ok(VaultTransferOutcome::ReceiptVerified {
-            effects: vec![
-                VaultTransferEffect::RecordAudit {
-                    kind: VaultTransferAuditKind::ReceiptVerified,
-                },
-                self.notify(VaultTransferNotificationKind::ReceiptVerified),
-            ],
+        Ok(VaultTransferOutcome::PromoteReady {
+            effects: vec![VaultTransferEffect::RecordAudit {
+                kind: VaultTransferAuditKind::PromoteEffectuated,
+            }],
             completion,
         })
     }
 
-    /// Hoàn tất sau promote `ReceivedVerified -> Completed`: ảnh
-    /// chụp con trỏ đã là máy đích, đích là máy chính tin cậy,
-    /// nguồn phụ/thu hồi. Relay vào cleanup `Pending` kèm hiệu ứng
-    /// invalidate -> delete; `Local` `NotRequired`.
+    /// Hoàn tất sau promote `PromotePending -> Completed`: chỉ
+    /// khi đã effectuated (token đã mint/tiêu hao ở promote cùng
+    /// giao dịch), ảnh chụp con trỏ đã là máy đích, đích là máy
+    /// chính tin cậy, nguồn phụ/thu hồi. Relay vào cleanup
+    /// `Pending` kèm hiệu ứng invalidate -> delete; `Local`
+    /// `NotRequired`.
     ///
     /// # Errors
     ///
@@ -2513,7 +2967,8 @@ impl VaultTransfer {
         if self.identify_retry(operation_id, &kind)? {
             return self.retry_outcome();
         }
-        if self.phase != VaultTransferPhase::ReceivedVerified {
+        if self.phase != VaultTransferPhase::PromotePending || self.promote_effectuated_at.is_none()
+        {
             return Err(VaultTransferError::InvalidPhase);
         }
         let pending = self.channel.is_relay();
@@ -2532,11 +2987,17 @@ impl VaultTransfer {
 
 impl VaultTransfer {
     /// Hủy bởi người dùng từ `Paired`/`Transferring`/
-    /// `StoredOnRelay`/`Receiving`, actor máy nguồn `TrustedPrimary`
-    /// hoặc máy đích `TrustedSecondary` đúng vai. `ReceivedVerified`
-    /// không hủy được. Relay đã gửi/lưu thì cleanup `Pending`.
-    /// Dọn dẹp vẫn chạy khi chờ đổi email/tài khoản không hoạt
-    /// động.
+    /// `StoredOnRelay`/`Receiving`/`ReceivedVerified`/
+    /// `PromotePending`. Actor máy nguồn `TrustedPrimary` hoặc
+    /// máy đích `TrustedSecondary` đúng vai ở mọi pha hủy được;
+    /// actor thứ ba chỉ ở `ReceivedVerified`/`PromotePending`
+    /// (thiết bị tin cậy khác hủy trong cửa sổ promote) và chỉ
+    /// khi `actor_trust == TrustedSecondary`. Hủy ở
+    /// `ReceivedVerified`/`PromotePending` kèm
+    /// `RequireVaultWipeOnDevice` máy đích (bản đích toàn vẹn
+    /// phải xóa, cờ bền vững chỉ xóa sau ack wipe G2); relay
+    /// cleanup `Pending`. Dọn dẹp vẫn chạy khi chờ đổi email/tài
+    /// khoản không hoạt động.
     ///
     /// # Errors
     ///
@@ -2561,6 +3022,7 @@ impl VaultTransfer {
                 Self::check_destination_secondary(snapshot)?;
                 actor
             }
+            Some(actor) if snapshot.actor_trust == DeviceTrustState::TrustedSecondary => actor,
             _ => return Err(VaultTransferError::ActorNotAuthorized),
         };
         let kind = VaultTransferFingerprintKind::Cancel {
@@ -2570,8 +3032,19 @@ impl VaultTransfer {
         if self.identify_retry(operation_id, &kind)? {
             return self.retry_outcome();
         }
-        if !self.phase.is_pre_received_active() {
+        let received_phase = matches!(
+            self.phase,
+            VaultTransferPhase::ReceivedVerified | VaultTransferPhase::PromotePending
+        );
+        if !self.phase.is_pre_received_active() && !received_phase {
             return Err(VaultTransferError::InvalidPhase);
+        }
+        // Actor thứ ba chỉ hủy được khi đích đã có két toàn vẹn
+        // (cửa sổ hủy promote); trước đó chỉ cặp máy của lần
+        // chuyển.
+        if actor != self.source_device_id && actor != self.destination_device_id && !received_phase
+        {
+            return Err(VaultTransferError::ActorNotAuthorized);
         }
         let pending = self.cleanup_pending_on_end();
         self.finish_ending(
@@ -2581,7 +3054,7 @@ impl VaultTransfer {
             VaultTransferAuditKind::Cancelled,
             VaultTransferNotificationKind::Cancelled,
             pending,
-            false,
+            received_phase,
             now,
         )
     }
@@ -2630,11 +3103,11 @@ impl VaultTransfer {
     }
 
     /// Vô hiệu vì máy đích bị thu hồi, từ mọi pha chưa terminal
-    /// (gồm `ReceivedVerified`), không grant. Ảnh chụp phải chứng
-    /// minh đích `Revoked` và con trỏ vẫn máy nguồn. Sau
-    /// `ReceivedVerified` kèm yêu cầu xóa két trên máy đích (cờ
-    /// bền vững, chỉ xóa sau ack G2). Relay đã gửi/lưu thì cleanup
-    /// `Pending`.
+    /// (gồm `ReceivedVerified`/`PromotePending`), không grant.
+    /// Ảnh chụp phải chứng minh đích `Revoked` và con trỏ vẫn máy
+    /// nguồn. Ở `ReceivedVerified`/`PromotePending` kèm yêu cầu
+    /// xóa két trên máy đích (cờ bền vững, chỉ xóa sau ack G2).
+    /// Relay đã gửi/lưu thì cleanup `Pending`.
     ///
     /// # Errors
     ///
@@ -2663,7 +3136,10 @@ impl VaultTransfer {
             return Err(VaultTransferError::InvalidPhase);
         }
         let pending = self.cleanup_pending_on_end();
-        let wipe = self.phase == VaultTransferPhase::ReceivedVerified;
+        let wipe = matches!(
+            self.phase,
+            VaultTransferPhase::ReceivedVerified | VaultTransferPhase::PromotePending
+        );
         self.finish_ending(
             operation_id,
             kind,
@@ -2680,11 +3156,14 @@ impl VaultTransfer {
     /// `Transferring` tại/sau hạn governing của kênh (relay
     /// realtime hạn relay, local/lưu tạm hạn ghép cặp) và
     /// `StoredOnRelay`/`Receiving` tại/sau hạn retention thì
-    /// `Expired` (đúng mốc hạn là đã hết); trước hạn, ở
-    /// `ReceivedVerified` (không hết hạn đồng hồ) và ở pha
-    /// terminal/`Completed` là `NoChange` không ghi/không tiêu hao
-    /// định danh. Thu hồi máy nguồn không hết hạn lưu tạm: chỉ
-    /// retention governing pha lưu tạm.
+    /// `Expired` (đúng mốc hạn là đã hết). `ReceivedVerified` tại/
+    /// sau `received_deadline` thì `Expired` kèm xóa bản đích;
+    /// `PromotePending` chỉ **sau** `received_deadline` mới
+    /// `Expired` kèm xóa bản đích (tại đúng mốc vẫn effectuate
+    /// được, trong cửa sổ là `NoChange`). Trước hạn và ở pha
+    /// terminal/`Completed` là `NoChange` không ghi/không tiêu
+    /// hao định danh. Thu hồi máy nguồn không hết hạn lưu tạm:
+    /// chỉ retention governing pha lưu tạm.
     ///
     /// # Errors
     ///
@@ -2713,8 +3192,17 @@ impl VaultTransfer {
             VaultTransferPhase::StoredOnRelay | VaultTransferPhase::Receiving => self
                 .retention_deadline
                 .is_some_and(|deadline| now >= deadline),
-            VaultTransferPhase::ReceivedVerified
-            | VaultTransferPhase::Completed
+            // Chưa khởi tạo promote: đúng mốc hạn là đã hết (khởi
+            // tạo muộn nhất một cửa sổ trước đó đã qua).
+            VaultTransferPhase::ReceivedVerified => self
+                .received_deadline
+                .is_some_and(|deadline| now >= deadline),
+            // Đang cửa sổ hủy: tại đúng mốc hạn effectuate vẫn
+            // được, chỉ sau mốc mới hết hạn.
+            VaultTransferPhase::PromotePending => self
+                .received_deadline
+                .is_some_and(|deadline| now > deadline),
+            VaultTransferPhase::Completed
             | VaultTransferPhase::Cancelled
             | VaultTransferPhase::Expired
             | VaultTransferPhase::Invalidated
@@ -2724,6 +3212,10 @@ impl VaultTransfer {
             return Ok(VaultTransferOutcome::NoChange);
         }
         let pending = self.cleanup_pending_on_end();
+        let wipe = matches!(
+            self.phase,
+            VaultTransferPhase::ReceivedVerified | VaultTransferPhase::PromotePending
+        );
         self.finish_ending(
             operation_id,
             kind,
@@ -2731,7 +3223,7 @@ impl VaultTransfer {
             VaultTransferAuditKind::Expired,
             VaultTransferNotificationKind::Expired,
             pending,
-            false,
+            wipe,
             now,
         )
     }
@@ -2817,11 +3309,18 @@ pub struct VaultTransferRecord {
     pairing_ttl_secs: i64,
     relay_session_ttl_secs: i64,
     store_forward_retention_secs: i64,
+    received_verified_ttl_secs: i64,
+    promote_cancellation_window_secs: i64,
     created_at: UnixSeconds,
     pairing_deadline: UnixSeconds,
     relay_deadline: Option<UnixSeconds>,
     stored_at: Option<UnixSeconds>,
     retention_deadline: Option<UnixSeconds>,
+    received_verified_at: Option<UnixSeconds>,
+    received_deadline: Option<UnixSeconds>,
+    promote_initiated_at: Option<UnixSeconds>,
+    promote_effective_at: Option<UnixSeconds>,
+    promote_effectuated_at: Option<UnixSeconds>,
     generation: u64,
     last_event_at: UnixSeconds,
     last_operation: Option<VaultTransferLastOperation>,
@@ -2850,11 +3349,18 @@ impl VaultTransferRecord {
         pairing_ttl_secs: i64,
         relay_session_ttl_secs: i64,
         store_forward_retention_secs: i64,
+        received_verified_ttl_secs: i64,
+        promote_cancellation_window_secs: i64,
         created_at: UnixSeconds,
         pairing_deadline: UnixSeconds,
         relay_deadline: Option<UnixSeconds>,
         stored_at: Option<UnixSeconds>,
         retention_deadline: Option<UnixSeconds>,
+        received_verified_at: Option<UnixSeconds>,
+        received_deadline: Option<UnixSeconds>,
+        promote_initiated_at: Option<UnixSeconds>,
+        promote_effective_at: Option<UnixSeconds>,
+        promote_effectuated_at: Option<UnixSeconds>,
         generation: u64,
         last_event_at: UnixSeconds,
         last_operation: Option<VaultTransferLastOperation>,
@@ -2877,11 +3383,18 @@ impl VaultTransferRecord {
             pairing_ttl_secs,
             relay_session_ttl_secs,
             store_forward_retention_secs,
+            received_verified_ttl_secs,
+            promote_cancellation_window_secs,
             created_at,
             pairing_deadline,
             relay_deadline,
             stored_at,
             retention_deadline,
+            received_verified_at,
+            received_deadline,
+            promote_initiated_at,
+            promote_effective_at,
+            promote_effectuated_at,
             generation,
             last_event_at,
             last_operation,
@@ -2942,6 +3455,41 @@ impl VaultTransferRecord {
     pub const fn last_operation(&self) -> Option<&VaultTransferLastOperation> {
         self.last_operation.as_ref()
     }
+
+    #[must_use]
+    pub const fn received_verified_ttl_secs(&self) -> i64 {
+        self.received_verified_ttl_secs
+    }
+
+    #[must_use]
+    pub const fn promote_cancellation_window_secs(&self) -> i64 {
+        self.promote_cancellation_window_secs
+    }
+
+    #[must_use]
+    pub const fn received_verified_at(&self) -> Option<UnixSeconds> {
+        self.received_verified_at
+    }
+
+    #[must_use]
+    pub const fn received_deadline(&self) -> Option<UnixSeconds> {
+        self.received_deadline
+    }
+
+    #[must_use]
+    pub const fn promote_initiated_at(&self) -> Option<UnixSeconds> {
+        self.promote_initiated_at
+    }
+
+    #[must_use]
+    pub const fn promote_effective_at(&self) -> Option<UnixSeconds> {
+        self.promote_effective_at
+    }
+
+    #[must_use]
+    pub const fn promote_effectuated_at(&self) -> Option<UnixSeconds> {
+        self.promote_effectuated_at
+    }
 }
 
 fn copy_fingerprint_kind(kind: &VaultTransferFingerprintKind) -> VaultTransferFingerprintKind {
@@ -2959,6 +3507,8 @@ fn copy_fingerprint_kind(kind: &VaultTransferFingerprintKind) -> VaultTransferFi
             pairing_ttl_secs,
             relay_session_ttl_secs,
             store_forward_retention_secs,
+            received_verified_ttl_secs,
+            promote_cancellation_window_secs,
         } => VaultTransferFingerprintKind::Create {
             channel: *channel,
             source_device_id: *source_device_id,
@@ -2972,6 +3522,8 @@ fn copy_fingerprint_kind(kind: &VaultTransferFingerprintKind) -> VaultTransferFi
             pairing_ttl_secs: *pairing_ttl_secs,
             relay_session_ttl_secs: *relay_session_ttl_secs,
             store_forward_retention_secs: *store_forward_retention_secs,
+            received_verified_ttl_secs: *received_verified_ttl_secs,
+            promote_cancellation_window_secs: *promote_cancellation_window_secs,
         },
         VaultTransferFingerprintKind::BeginTransfer { actor_device_id } => {
             VaultTransferFingerprintKind::BeginTransfer {
@@ -2999,6 +3551,18 @@ fn copy_fingerprint_kind(kind: &VaultTransferFingerprintKind) -> VaultTransferFi
         }
         VaultTransferFingerprintKind::ConfirmReceipt { actor_device_id } => {
             VaultTransferFingerprintKind::ConfirmReceipt {
+                actor_device_id: *actor_device_id,
+            }
+        }
+        VaultTransferFingerprintKind::InitiatePromotion {
+            actor_device_id,
+            method,
+        } => VaultTransferFingerprintKind::InitiatePromotion {
+            actor_device_id: *actor_device_id,
+            method: *method,
+        },
+        VaultTransferFingerprintKind::EffectuatePromotion { actor_device_id } => {
+            VaultTransferFingerprintKind::EffectuatePromotion {
                 actor_device_id: *actor_device_id,
             }
         }
@@ -3090,12 +3654,25 @@ fn minimum_generation(record: &VaultTransferRecord) -> u64 {
             }
         }
         VaultTransferPhase::ReceivedVerified => received_verified_floor,
-        VaultTransferPhase::Completed => received_verified_floor + 1,
+        // Khởi tạo promote thêm 1 ghi, effectuate thêm 1 nữa.
+        VaultTransferPhase::PromotePending => {
+            received_verified_floor + 1 + u64::from(record.promote_effectuated_at.is_some())
+        }
+        // Khởi tạo + effectuate + complete sau ReceivedVerified.
+        VaultTransferPhase::Completed => received_verified_floor + 3,
         VaultTransferPhase::Cancelled
         | VaultTransferPhase::Expired
         | VaultTransferPhase::Invalidated
         | VaultTransferPhase::Failed => {
-            if record.sent_bytes == total && record.received_bytes == total {
+            if record.received_verified_at.is_some() {
+                // Terminal sau ReceivedVerified (hủy/hết hạn/vô
+                // hiệu): sàn theo số ghi promote đã qua cộng ghi
+                // terminal.
+                received_verified_floor
+                    + u64::from(record.promote_initiated_at.is_some())
+                    + u64::from(record.promote_effectuated_at.is_some())
+                    + 1
+            } else if record.sent_bytes == total && record.received_bytes == total {
                 // Kênh trực tiếp: chỉ qua ReceivedVerified mới cả
                 // hai trục đủ (vô hiệu sau confirm). Lưu tạm: hủy/
                 // thất bại/hết hạn/vô hiệu ngay ở Receiving nhận đủ
@@ -3154,11 +3731,18 @@ impl VaultTransfer {
             pairing_ttl_secs: self.pairing_ttl_secs,
             relay_session_ttl_secs: self.relay_session_ttl_secs,
             store_forward_retention_secs: self.store_forward_retention_secs,
+            received_verified_ttl_secs: self.received_verified_ttl_secs,
+            promote_cancellation_window_secs: self.promote_cancellation_window_secs,
             created_at: self.created_at,
             pairing_deadline: self.pairing_deadline,
             relay_deadline: self.relay_deadline,
             stored_at: self.stored_at,
             retention_deadline: self.retention_deadline,
+            received_verified_at: self.received_verified_at,
+            received_deadline: self.received_deadline,
+            promote_initiated_at: self.promote_initiated_at,
+            promote_effective_at: self.promote_effective_at,
+            promote_effectuated_at: self.promote_effectuated_at,
             generation: self.generation,
             last_event_at: self.last_event_at,
             last_operation: Some(copy_last_operation(&self.last_operation)),
@@ -3195,6 +3779,8 @@ impl VaultTransfer {
             || record.pairing_deadline != expected.pairing_deadline
             || record.relay_deadline != expected.relay_deadline
             || record.retention_deadline != expected.retention_deadline
+            || record.received_deadline != expected.received_deadline
+            || record.promote_effective_at != expected.promote_effective_at
         {
             return Err(VaultTransferError::SnapshotMismatch);
         }
@@ -3221,6 +3807,13 @@ impl VaultTransfer {
             || record.store_forward_retention_secs <= 0
             || record.store_forward_retention_secs
                 > crate::cto_policy::VAULT_TRANSFER_STORE_FORWARD_TTL_SECS
+            || record.received_verified_ttl_secs <= 0
+            || record.received_verified_ttl_secs
+                > crate::cto_policy::VAULT_TRANSFER_RECEIVED_VERIFIED_TTL_SECS
+            || record.promote_cancellation_window_secs <= 0
+            || record.promote_cancellation_window_secs
+                > crate::cto_policy::VAULT_TRANSFER_PROMOTE_CANCEL_WINDOW_SECS
+            || record.promote_cancellation_window_secs >= record.received_verified_ttl_secs
             || (record.channel.is_relay() && !record.relay_consent)
             || record.created_at > record.last_event_at
             || (is_active && record.last_event_at > now)
@@ -3288,7 +3881,9 @@ impl VaultTransfer {
         ) || (record.channel == VaultTransferChannel::StoreAndForward
             && matches!(
                 record.phase,
-                VaultTransferPhase::ReceivedVerified | VaultTransferPhase::Completed
+                VaultTransferPhase::ReceivedVerified
+                    | VaultTransferPhase::PromotePending
+                    | VaultTransferPhase::Completed
             ))
             || (record.channel == VaultTransferChannel::StoreAndForward
                 && record.received_bytes > 0);
@@ -3302,6 +3897,96 @@ impl VaultTransfer {
         {
             return Err(invalid);
         }
+        // Trường nhận/promote khả thi theo pha + phương trình
+        // exact: `received_deadline = received_verified_at + TTL`
+        // đã áp, `promote_effective_at = promote_initiated_at +
+        // cửa sổ` đã áp, khởi tạo chậm nhất một cửa sổ trước hạn
+        // nhận (effective không quá deadline), effectuated trong
+        // `[effective, received_deadline]`. Pha trước nhận và
+        // `Failed` không trường nào; `ReceivedVerified` chỉ cặp
+        // nhận; `PromotePending` thêm cặp khởi tạo (effectuated
+        // tùy chọn); `Completed` đủ mọi trường; terminal còn lại
+        // hoặc chưa nhận (không trường nào) hoặc đã nhận (cặp
+        // nhận, cặp khởi tạo tùy chọn đi cùng nhau, effectuated
+        // chỉ khi đã khởi tạo).
+        let received_pair_ok = match (record.received_verified_at, record.received_deadline) {
+            (Some(received_at), Some(deadline)) => {
+                received_at >= record.created_at
+                    && received_at <= record.last_event_at
+                    && received_at
+                        .get()
+                        .checked_add(record.received_verified_ttl_secs)
+                        .map(UnixSeconds::new)
+                        == Some(deadline)
+                    // Confirm ghi trước hạn governing của kênh:
+                    // ghép cặp local, relay realtime, retention
+                    // đường lưu tạm (thiếu retention là bất khả
+                    // thi ở kiểm lưu tạm trên).
+                    && match record.channel {
+                        VaultTransferChannel::Local => received_at < record.pairing_deadline,
+                        VaultTransferChannel::RealtimeRelay => record
+                            .relay_deadline
+                            .is_some_and(|relay| received_at < relay),
+                        VaultTransferChannel::StoreAndForward => record
+                            .retention_deadline
+                            .is_some_and(|retention| received_at < retention),
+                    }
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        let promote_fields_ok = match (
+            record.promote_initiated_at,
+            record.promote_effective_at,
+            record.promote_effectuated_at,
+        ) {
+            (None, None, None) => true,
+            (Some(initiated_at), Some(effective_at), effectuated_at) => {
+                record
+                    .received_verified_at
+                    .is_some_and(|received_at| initiated_at >= received_at)
+                    && record.received_deadline.is_some_and(|deadline| {
+                        effective_at <= deadline
+                            && effectuated_at.is_none_or(|effectuated| effectuated <= deadline)
+                    })
+                    && initiated_at <= record.last_event_at
+                    && initiated_at
+                        .get()
+                        .checked_add(record.promote_cancellation_window_secs)
+                        .map(UnixSeconds::new)
+                        == Some(effective_at)
+                    && effectuated_at.is_none_or(|effectuated| {
+                        effectuated >= effective_at && effectuated <= record.last_event_at
+                    })
+            }
+            _ => false,
+        };
+        let phase_fields_ok = match record.phase {
+            VaultTransferPhase::Paired
+            | VaultTransferPhase::Transferring
+            | VaultTransferPhase::StoredOnRelay
+            | VaultTransferPhase::Receiving
+            | VaultTransferPhase::Failed => {
+                record.received_verified_at.is_none() && record.promote_initiated_at.is_none()
+            }
+            VaultTransferPhase::ReceivedVerified => {
+                record.received_verified_at.is_some() && record.promote_initiated_at.is_none()
+            }
+            VaultTransferPhase::PromotePending => {
+                record.received_verified_at.is_some() && record.promote_initiated_at.is_some()
+            }
+            VaultTransferPhase::Completed => {
+                record.received_verified_at.is_some()
+                    && record.promote_initiated_at.is_some()
+                    && record.promote_effectuated_at.is_some()
+            }
+            VaultTransferPhase::Cancelled
+            | VaultTransferPhase::Expired
+            | VaultTransferPhase::Invalidated => true,
+        };
+        if !received_pair_ok || !promote_fields_ok || !phase_fields_ok {
+            return Err(invalid);
+        }
         // Tiến trình theo pha.
         let progress_ok = match record.phase {
             VaultTransferPhase::Paired => record.sent_bytes == 0 && record.received_bytes == 0,
@@ -3310,7 +3995,9 @@ impl VaultTransfer {
                 record.sent_bytes == record.total_bytes && record.received_bytes == 0
             }
             VaultTransferPhase::Receiving => record.sent_bytes == record.total_bytes,
-            VaultTransferPhase::ReceivedVerified | VaultTransferPhase::Completed => {
+            VaultTransferPhase::ReceivedVerified
+            | VaultTransferPhase::PromotePending
+            | VaultTransferPhase::Completed => {
                 record.sent_bytes == record.total_bytes
                     && record.received_bytes == record.total_bytes
             }
@@ -3318,21 +4005,23 @@ impl VaultTransfer {
             | VaultTransferPhase::Expired
             | VaultTransferPhase::Invalidated
             | VaultTransferPhase::Failed => {
-                // Nhận dở chỉ ở đường lưu tạm đã lưu; nhận đủ ở
-                // kênh trực tiếp chỉ qua ReceivedVerified rồi vô
-                // hiệu. Đã lưu tạm (`stored_at` Some, chỉ kênh lưu
-                // tạm) thì trục gửi phải đủ tổng — `mark_stored`
-                // đòi gửi đủ trước khi lưu, nên stored mà gửi dở
-                // (kể cả đã nhận > 0) là bất khả thi.
-                (record.stored_at.is_none() || record.sent_bytes == record.total_bytes)
-                    && (record.received_bytes == 0
-                        || record.stored_at.is_some()
-                        || (record.phase == VaultTransferPhase::Invalidated
-                            && record.sent_bytes == record.total_bytes
-                            && record.received_bytes == record.total_bytes))
-                    && (record.phase == VaultTransferPhase::Invalidated
-                        || record.channel == VaultTransferChannel::StoreAndForward
-                        || record.received_bytes < record.total_bytes)
+                // Đã xác minh nhận đủ thì cả hai trục đủ tổng.
+                // Chưa nhận: nhận dở chỉ ở đường lưu tạm đã lưu;
+                // nhận đủ ở kênh trực tiếp không qua
+                // ReceivedVerified là bất khả thi. Đã lưu tạm
+                // (`stored_at` Some, chỉ kênh lưu tạm) thì trục
+                // gửi phải đủ tổng — `mark_stored` đòi gửi đủ
+                // trước khi lưu, nên stored mà gửi dở (kể cả đã
+                // nhận > 0) là bất khả thi.
+                if record.received_verified_at.is_some() {
+                    record.sent_bytes == record.total_bytes
+                        && record.received_bytes == record.total_bytes
+                } else {
+                    (record.stored_at.is_none() || record.sent_bytes == record.total_bytes)
+                        && (record.received_bytes == 0 || record.stored_at.is_some())
+                        && (record.channel == VaultTransferChannel::StoreAndForward
+                            || record.received_bytes < record.total_bytes)
+                }
             }
         };
         if !progress_ok {
@@ -3346,7 +4035,7 @@ impl VaultTransfer {
         // cùng giây vẫn khả thi nên cận là `>=`). Các pha kết thúc
         // còn lại không có cận mốc tương tự: cancel/fail/
         // invalidate không cổng hạn governing, complete đi sau
-        // `ReceivedVerified` không hết hạn đồng hồ, nên sự kiện
+        // `ReceivedVerified` hết hạn theo `received_deadline`, nên sự kiện
         // cuối của chúng trước hay sau hạn đều là lịch sử thật.
         let clock_ok = match record.phase {
             // `Paired` mọi kênh trước hạn ghép cặp; `Transferring`
@@ -3364,19 +4053,18 @@ impl VaultTransfer {
             VaultTransferPhase::StoredOnRelay | VaultTransferPhase::Receiving => record
                 .retention_deadline
                 .is_some_and(|deadline| record.last_event_at < deadline),
-            // Confirm ghi trước hạn governing của kênh: ghép cặp
-            // local, relay realtime, retention đường lưu tạm. Pha
-            // sau confirm (complete/vô hiệu/dọn) không bị đồng hồ
-            // này; `ReceivedVerified` tự nó không hết hạn đồng hồ.
-            VaultTransferPhase::ReceivedVerified => match record.channel {
-                VaultTransferChannel::Local => record.last_event_at < record.pairing_deadline,
-                VaultTransferChannel::RealtimeRelay => record
-                    .relay_deadline
-                    .is_some_and(|deadline| record.last_event_at < deadline),
-                VaultTransferChannel::StoreAndForward => record
-                    .retention_deadline
-                    .is_some_and(|deadline| record.last_event_at < deadline),
-            },
+            // `ReceivedVerified`: sự kiện cuối (confirm) trước
+            // hạn nhận; mốc confirm trước hạn governing của kênh
+            // đã kiểm ở cặp nhận trên.
+            VaultTransferPhase::ReceivedVerified => record
+                .received_deadline
+                .is_some_and(|deadline| record.last_event_at < deadline),
+            // `PromotePending`: sự kiện cuối (khởi tạo/effectuate)
+            // không sau hạn nhận — khởi tạo chậm nhất một cửa sổ
+            // trước hạn, effectuate chậm nhất tại hạn.
+            VaultTransferPhase::PromotePending => record
+                .received_deadline
+                .is_some_and(|deadline| record.last_event_at <= deadline),
             // Đã lưu tạm thì retention governing (thiếu
             // `retention_deadline` là bất khả thi, fail-closed).
             // Relay realtime đã gửi byte hoặc đã bắt đầu truyền
@@ -3385,7 +4073,20 @@ impl VaultTransfer {
             // chưa gửi là `generation == 2` theo hạn ghép cặp.
             // Kênh còn lại chưa lưu: hạn ghép cặp.
             VaultTransferPhase::Expired => {
-                if record.stored_at.is_some() {
+                if record.promote_initiated_at.is_some() {
+                    // Hết hạn từ `PromotePending` chỉ sau hạn nhận
+                    // (tại đúng hạn effectuate vẫn được); cleanup
+                    // ghi sau vẫn sau hạn.
+                    record
+                        .received_deadline
+                        .is_some_and(|deadline| record.last_event_at > deadline)
+                } else if record.received_verified_at.is_some() {
+                    // Hết hạn từ `ReceivedVerified` tại/sau hạn
+                    // nhận.
+                    record
+                        .received_deadline
+                        .is_some_and(|deadline| record.last_event_at >= deadline)
+                } else if record.stored_at.is_some() {
                     record
                         .retention_deadline
                         .is_some_and(|deadline| record.last_event_at >= deadline)
@@ -3416,7 +4117,8 @@ impl VaultTransfer {
                     | VaultTransferPhase::Transferring
                     | VaultTransferPhase::StoredOnRelay
                     | VaultTransferPhase::Receiving
-                    | VaultTransferPhase::ReceivedVerified => {
+                    | VaultTransferPhase::ReceivedVerified
+                    | VaultTransferPhase::PromotePending => {
                         record.relay_cleanup == RelayCleanupState::NotRequired
                     }
                     VaultTransferPhase::Completed => {
@@ -3469,6 +4171,8 @@ impl VaultTransfer {
                 pairing_ttl_secs,
                 relay_session_ttl_secs,
                 store_forward_retention_secs,
+                received_verified_ttl_secs,
+                promote_cancellation_window_secs,
             } => {
                 record.phase == VaultTransferPhase::Paired
                     && record.generation == 1
@@ -3485,6 +4189,8 @@ impl VaultTransfer {
                     && *pairing_ttl_secs == record.pairing_ttl_secs
                     && *relay_session_ttl_secs == record.relay_session_ttl_secs
                     && *store_forward_retention_secs == record.store_forward_retention_secs
+                    && *received_verified_ttl_secs == record.received_verified_ttl_secs
+                    && *promote_cancellation_window_secs == record.promote_cancellation_window_secs
             }
             VaultTransferFingerprintKind::BeginTransfer { actor_device_id } => {
                 // Begin chỉ trước hạn ghép cặp mọi kênh, kể cả relay
@@ -3527,6 +4233,22 @@ impl VaultTransfer {
             VaultTransferFingerprintKind::ConfirmReceipt { actor_device_id } => {
                 record.phase == VaultTransferPhase::ReceivedVerified
                     && *actor_device_id == destination
+                    && record.received_verified_at == Some(record.last_event_at)
+            }
+            VaultTransferFingerprintKind::InitiatePromotion {
+                actor_device_id,
+                method,
+            } => {
+                record.phase == VaultTransferPhase::PromotePending
+                    && *actor_device_id == destination
+                    && method_allowed(*method)
+                    && record.promote_initiated_at == Some(record.last_event_at)
+                    && record.promote_effectuated_at.is_none()
+            }
+            VaultTransferFingerprintKind::EffectuatePromotion { actor_device_id } => {
+                record.phase == VaultTransferPhase::PromotePending
+                    && (actor_device_id.is_none() || *actor_device_id == Some(destination))
+                    && record.promote_effectuated_at == Some(record.last_event_at)
             }
             VaultTransferFingerprintKind::CompletePromotion { actor_device_id } => {
                 record.phase == VaultTransferPhase::Completed
@@ -3535,8 +4257,12 @@ impl VaultTransfer {
             VaultTransferFingerprintKind::Cancel {
                 actor_device_id, ..
             } => {
+                // Actor thứ ba chỉ hủy được sau khi đích đã nhận
+                // đủ; chưa nhận thì chỉ cặp máy của lần chuyển.
                 record.phase == VaultTransferPhase::Cancelled
-                    && (*actor_device_id == source || *actor_device_id == destination)
+                    && (*actor_device_id == source
+                        || *actor_device_id == destination
+                        || record.received_verified_at.is_some())
             }
             VaultTransferFingerprintKind::Fail {
                 actor_device_id, ..
@@ -3594,11 +4320,18 @@ impl VaultTransfer {
             pairing_ttl_secs: record.pairing_ttl_secs,
             relay_session_ttl_secs: record.relay_session_ttl_secs,
             store_forward_retention_secs: record.store_forward_retention_secs,
+            received_verified_ttl_secs: record.received_verified_ttl_secs,
+            promote_cancellation_window_secs: record.promote_cancellation_window_secs,
             created_at: record.created_at,
             pairing_deadline: record.pairing_deadline,
             relay_deadline: record.relay_deadline,
             stored_at: record.stored_at,
             retention_deadline: record.retention_deadline,
+            received_verified_at: record.received_verified_at,
+            received_deadline: record.received_deadline,
+            promote_initiated_at: record.promote_initiated_at,
+            promote_effective_at: record.promote_effective_at,
+            promote_effectuated_at: record.promote_effectuated_at,
             generation: record.generation,
             last_event_at: record.last_event_at,
             last_operation: copy_last_operation(last),
@@ -3624,6 +4357,8 @@ mod tests {
     const CAP: i64 = 600;
     const TTL: i64 = 900;
     const RETENTION: i64 = 7_200;
+    const RECEIVED_TTL: i64 = 3_600;
+    const PROMOTE_WINDOW: i64 = 5;
     const TOTAL: u64 = 100;
 
     fn at(secs: i64) -> UnixSeconds {
@@ -3636,6 +4371,8 @@ mod tests {
             pairing_ttl_secs: TTL,
             relay_session_ttl_secs: TTL,
             store_forward_retention_secs: RETENTION,
+            received_verified_ttl_secs: RECEIVED_TTL,
+            promote_cancellation_window_secs: PROMOTE_WINDOW,
         }
     }
 
@@ -3672,6 +4409,15 @@ mod tests {
         actor: Option<DeviceId>,
         other: OtherActiveVaultTransfer,
     ) -> VaultTransferSnapshot {
+        // `actor_trust` suy như server: đúng trục của cặp máy khi
+        // actor là nguồn/đích, `Unknown` khi hệ thống, thiết bị
+        // tin cậy khác mặc định `TrustedSecondary`.
+        let actor_trust = match actor {
+            None => DeviceTrustState::Untrusted,
+            Some(device) if device == f.source => source_trust,
+            Some(device) if device == f.destination => destination_trust,
+            Some(_) => DeviceTrustState::TrustedSecondary,
+        };
         VaultTransferSnapshot::new(
             f.account,
             account_state,
@@ -3680,6 +4426,7 @@ mod tests {
             source_trust,
             destination_trust,
             actor,
+            actor_trust,
             other,
         )
     }
@@ -3722,11 +4469,36 @@ mod tests {
         valid_until: UnixSeconds,
         mint_now: UnixSeconds,
     ) -> SensitiveActionGrant {
+        mint_grant_with_trust(
+            account,
+            action,
+            operation_uuid,
+            method,
+            DeviceTrustState::TrustedPrimary,
+            device,
+            observed,
+            valid_until,
+            mint_now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mint_grant_with_trust(
+        account: AccountId,
+        action: SensitiveAction,
+        operation_uuid: uuid::Uuid,
+        method: ReauthenticationMethod,
+        trust: DeviceTrustState,
+        device: Option<DeviceId>,
+        observed: UnixSeconds,
+        valid_until: UnixSeconds,
+        mint_now: UnixSeconds,
+    ) -> SensitiveActionGrant {
         let context = SensitiveActionContext {
             account_id: account,
             account_state: AccountState::Active,
             device_id: device,
-            device_trust: DeviceTrustState::TrustedPrimary,
+            device_trust: trust,
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: AccountRestriction::None,
         };
@@ -3771,6 +4543,35 @@ mod tests {
             operation.as_uuid(),
             ReauthenticationMethod::VaultPassword,
             Some(f.source),
+            now,
+            at(now.get() + 300),
+            now,
+        )
+    }
+
+    fn promote_grant(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        now: UnixSeconds,
+    ) -> SensitiveActionGrant {
+        promote_grant_method(f, operation, ReauthenticationMethod::VaultPassword, now)
+    }
+
+    fn promote_grant_method(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        method: ReauthenticationMethod,
+        now: UnixSeconds,
+    ) -> SensitiveActionGrant {
+        mint_grant_with_trust(
+            f.account,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.destination,
+            },
+            operation.as_uuid(),
+            method,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
             now,
             at(now.get() + 300),
             now,
@@ -3925,11 +4726,7 @@ mod tests {
         )
     }
 
-    fn confirm_ok(
-        t: &mut VaultTransfer,
-        f: &Fx,
-        now: i64,
-    ) -> (VaultTransferOperationId, VaultTransferCompletion) {
+    fn confirm_ok(t: &mut VaultTransfer, f: &Fx, now: i64) -> VaultTransferOperationId {
         let operation = VaultTransferOperationId::new();
         match t
             .confirm_receipt(
@@ -3941,10 +4738,7 @@ mod tests {
             )
             .unwrap()
         {
-            VaultTransferOutcome::ReceiptVerified {
-                effects,
-                completion,
-            } => {
+            VaultTransferOutcome::ReceiptVerified { effects } => {
                 assert_eq!(
                     effects,
                     audit_notify(
@@ -3953,10 +4747,73 @@ mod tests {
                         VaultTransferNotificationKind::ReceiptVerified,
                     )
                 );
+                assert_eq!(t.received_verified_at(), Some(at(now)));
+                assert_eq!(t.received_deadline(), Some(at(now + RECEIVED_TTL)));
+                operation
+            }
+            _ => panic!("confirm must reach ReceivedVerified without token"),
+        }
+    }
+
+    fn initiate_ok(t: &mut VaultTransfer, f: &Fx, now: i64) -> VaultTransferOperationId {
+        let operation = VaultTransferOperationId::new();
+        let outcome = t
+            .initiate_promotion(
+                operation,
+                promote_grant(f, operation, at(now)),
+                &snap_destination(f),
+                policy(),
+                at(now),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: audit_notify(
+                    f,
+                    VaultTransferAuditKind::PromoteInitiated,
+                    VaultTransferNotificationKind::PromoteInitiated,
+                ),
+            }
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
+        assert_eq!(t.promote_initiated_at(), Some(at(now)));
+        assert_eq!(t.promote_effective_at(), Some(at(now + PROMOTE_WINDOW)));
+        operation
+    }
+
+    fn effectuate_ok(
+        t: &mut VaultTransfer,
+        f: &Fx,
+        now: i64,
+    ) -> (VaultTransferOperationId, VaultTransferCompletion) {
+        let operation = VaultTransferOperationId::new();
+        match t
+            .effectuate_promotion(operation, &snap_system(f), policy(), at(now))
+            .unwrap()
+        {
+            VaultTransferOutcome::PromoteReady {
+                effects,
+                completion,
+            } => {
+                assert_eq!(
+                    effects,
+                    vec![VaultTransferEffect::RecordAudit {
+                        kind: VaultTransferAuditKind::PromoteEffectuated,
+                    }]
+                );
+                assert_eq!(t.promote_effectuated_at(), Some(at(now)));
                 (operation, completion)
             }
-            _ => panic!("confirm must mint completion token"),
+            _ => panic!("effectuate must mint completion token"),
         }
+    }
+
+    /// Khởi tạo promote tại `now`, effectuate đúng mốc hiệu lực,
+    /// trả token hoàn tất.
+    fn promote_ready_ok(t: &mut VaultTransfer, f: &Fx, now: i64) -> VaultTransferCompletion {
+        initiate_ok(t, f, now);
+        effectuate_ok(t, f, now + PROMOTE_WINDOW).1
     }
 
     fn cleanup_assertion(
@@ -4034,6 +4891,22 @@ mod tests {
     }
 
     fn complete_ok(t: &mut VaultTransfer, f: &Fx, now: i64) -> VaultTransferOperationId {
+        // Lái qua cửa sổ hủy nếu chưa: khởi tạo tại `now`,
+        // effectuate tại mốc hiệu lực, complete tại mốc muộn hơn
+        // trong hai mốc `now`/hiệu lực.
+        let complete_at = match t.phase() {
+            VaultTransferPhase::ReceivedVerified => {
+                initiate_ok(t, f, now);
+                effectuate_ok(t, f, now + PROMOTE_WINDOW);
+                now + PROMOTE_WINDOW
+            }
+            VaultTransferPhase::PromotePending if t.promote_effectuated_at().is_none() => {
+                let effective = t.promote_effective_at().unwrap().get();
+                effectuate_ok(t, f, effective);
+                now.max(effective)
+            }
+            _ => now,
+        };
         let operation = VaultTransferOperationId::new();
         let pending = t.channel().is_relay();
         let outcome = t
@@ -4041,7 +4914,7 @@ mod tests {
                 operation,
                 &snap_promoted(f, Some(f.destination)),
                 policy(),
-                at(now),
+                at(complete_at),
             )
             .unwrap();
         assert_eq!(
@@ -4107,11 +4980,16 @@ mod tests {
             }
             progress_ok(&mut t, &f, f.destination, TOTAL, 150);
         }
-        let (_, _completion) = confirm_ok(&mut t, &f, 160);
+        confirm_ok(&mut t, &f, 160);
         if phase == VaultTransferPhase::ReceivedVerified {
             return (f, t);
         }
+        initiate_ok(&mut t, &f, 161);
+        if phase == VaultTransferPhase::PromotePending {
+            return (f, t);
+        }
         assert_eq!(phase, VaultTransferPhase::Completed);
+        effectuate_ok(&mut t, &f, 161 + PROMOTE_WINDOW);
         complete_ok(&mut t, &f, 170);
         (f, t)
     }
@@ -4177,6 +5055,7 @@ mod tests {
             registry.trust_state(Some(f.source)),
             registry.trust_state(Some(f.destination)),
             actor,
+            registry.trust_state(actor),
             other,
         )
     }
@@ -4263,11 +5142,18 @@ mod tests {
             pairing_ttl_secs: record.pairing_ttl_secs,
             relay_session_ttl_secs: record.relay_session_ttl_secs,
             store_forward_retention_secs: record.store_forward_retention_secs,
+            received_verified_ttl_secs: record.received_verified_ttl_secs,
+            promote_cancellation_window_secs: record.promote_cancellation_window_secs,
             created_at: record.created_at,
             pairing_deadline: record.pairing_deadline,
             relay_deadline: record.relay_deadline,
             stored_at: record.stored_at,
             retention_deadline: record.retention_deadline,
+            received_verified_at: record.received_verified_at,
+            received_deadline: record.received_deadline,
+            promote_initiated_at: record.promote_initiated_at,
+            promote_effective_at: record.promote_effective_at,
+            promote_effectuated_at: record.promote_effectuated_at,
             generation: record.generation,
             last_event_at: record.last_event_at,
             last_operation: record.last_operation.as_ref().map(copy_last_operation),
@@ -4285,6 +5171,8 @@ mod tests {
             pairing_deadline: record.pairing_deadline,
             relay_deadline: record.relay_deadline,
             retention_deadline: record.retention_deadline,
+            received_deadline: record.received_deadline,
+            promote_effective_at: record.promote_effective_at,
         }
     }
 
@@ -4650,6 +5538,8 @@ mod tests {
                 pairing_ttl_secs: TTL,
                 relay_session_ttl_secs: TTL,
                 store_forward_retention_secs: RETENTION,
+                received_verified_ttl_secs: RECEIVED_TTL,
+                promote_cancellation_window_secs: PROMOTE_WINDOW,
             }
         );
         assert_eq!(last.fingerprint.base_generation, 0);
@@ -5045,9 +5935,10 @@ mod tests {
             .unwrap();
         assert_eq!(receiving_expired.phase(), VaultTransferPhase::Expired);
 
-        // ReceivedVerified không hết hạn đồng hồ ở mọi kênh:
-        // observe xa sau hạn governing là NoChange, rehydrate tại
-        // mốc xa vẫn được (mốc confirm trước hạn governing).
+        // ReceivedVerified hết hạn theo TTL đã áp (CTO 7 ngày):
+        // trước hạn nhận observe NoChange, tại hạn Expired kèm
+        // xóa bản đích; rehydrate tại mốc xa vẫn được (mốc
+        // confirm trước hạn governing).
         let (mut local_verified, _) = qa_create(
             &f,
             VaultTransferChannel::Local,
@@ -5085,19 +5976,10 @@ mod tests {
                 at(999),
             )
             .unwrap();
-        assert_eq!(
-            local_verified.observe_time(
-                VaultTransferOperationId::new(),
-                &snap_system(&f),
-                cto,
-                at(10_000_000),
-            ),
-            Ok(VaultTransferOutcome::NoChange)
-        );
-        assert_eq!(local_verified.phase(), VaultTransferPhase::ReceivedVerified);
+        assert_eq!(local_verified.received_deadline(), Some(at(999 + 604_800)));
         assert!(rehydrate_record(local_verified.to_record(), 10_000_000).is_ok());
         // Exact-retry confirm tại/sau hạn ghép cặp: AlreadyApplied,
-        // không mint lại token, không đổi generation.
+        // không đổi generation.
         let generation = local_verified.generation();
         assert!(matches!(
             local_verified
@@ -5112,6 +5994,37 @@ mod tests {
             VaultTransferOutcome::AlreadyApplied
         ));
         assert_eq!(local_verified.generation(), generation);
+        assert_eq!(
+            local_verified.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(999 + 604_800 - 1),
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        assert_eq!(local_verified.phase(), VaultTransferPhase::ReceivedVerified);
+        let outcome = local_verified
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(999 + 604_800),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Expired,
+                    VaultTransferNotificationKind::Expired,
+                    false,
+                    true,
+                ),
+            }
+        );
+        assert_eq!(local_verified.phase(), VaultTransferPhase::Expired);
 
         // Relay TTL bằng đúng pairing TTL: relay_deadline trùng
         // pairing_deadline và governing Transferring tại mốc đó.
@@ -7262,9 +8175,10 @@ mod tests {
         // Đạt tổng không tự hoàn tất, con trỏ chưa dời.
         assert_eq!(t.phase(), VaultTransferPhase::Transferring);
         assert_eq!(registry.primary_device_id(), f.source);
-        let (_, completion) = confirm_ok(&mut t, &f, 130);
+        confirm_ok(&mut t, &f, 130);
         assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
         assert_eq!(registry.primary_device_id(), f.source);
+        let completion = promote_ready_ok(&mut t, &f, 131);
         // Complete trước promote bị chặn: ảnh chụp suy từ sổ còn
         // con trỏ nguồn.
         let snapshot = snap_from_registry(
@@ -7278,7 +8192,7 @@ mod tests {
                 VaultTransferOperationId::new(),
                 &snapshot,
                 policy(),
-                at(135)
+                at(137)
             ),
             Err(VaultTransferError::SnapshotMismatch)
         );
@@ -7349,7 +8263,7 @@ mod tests {
         );
         begin_ok(&mut t, &f, 110);
         progress_ok(&mut t, &f, f.source, TOTAL, 120);
-        let (_, _completion) = confirm_ok(&mut t, &f, 130);
+        confirm_ok(&mut t, &f, 130);
         complete_ok(&mut t, &f, 140);
         assert_eq!(t.phase(), VaultTransferPhase::Completed);
         assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
@@ -7408,7 +8322,7 @@ mod tests {
         assert_eq!(t.phase(), VaultTransferPhase::Receiving);
         assert_eq!(t.received_bytes(), 0);
         progress_ok(&mut t, &f, f.destination, TOTAL, 150);
-        let (_, _completion) = confirm_ok(&mut t, &f, 160);
+        confirm_ok(&mut t, &f, 160);
         assert_eq!(t.sent_bytes(), TOTAL);
         assert_eq!(t.received_bytes(), TOTAL);
         complete_ok(&mut t, &f, 170);
@@ -7495,18 +8409,36 @@ mod tests {
         )
         .unwrap();
         let confirm_operation = VaultTransferOperationId::new();
+        t.confirm_receipt(
+            confirm_operation,
+            receipt_assertion(&f, confirm_operation, 160),
+            &snapshot,
+            policy(),
+            at(160),
+        )
+        .unwrap();
+        // Nguồn Revoked vẫn khởi tạo + effectuate promote được
+        // (AC-35), token mint tại effectuate.
+        let initiate_operation = VaultTransferOperationId::new();
+        t.initiate_promotion(
+            initiate_operation,
+            promote_grant(&f, initiate_operation, at(161)),
+            &snapshot,
+            policy(),
+            at(161),
+        )
+        .unwrap();
         let completion = match t
-            .confirm_receipt(
-                confirm_operation,
-                receipt_assertion(&f, confirm_operation, 160),
+            .effectuate_promotion(
+                VaultTransferOperationId::new(),
                 &snapshot,
                 policy(),
-                at(160),
+                at(161 + PROMOTE_WINDOW),
             )
             .unwrap()
         {
-            VaultTransferOutcome::ReceiptVerified { completion, .. } => completion,
-            _ => panic!("confirm must mint completion token"),
+            VaultTransferOutcome::PromoteReady { completion, .. } => completion,
+            _ => panic!("effectuate must mint completion token"),
         };
         assert_eq!(completion.source_device_id(), f.source);
         assert_eq!(completion.destination_device_id(), f.destination);
@@ -7769,6 +8701,7 @@ mod tests {
             DeviceTrustState::TrustedPrimary,
             DeviceTrustState::TrustedSecondary,
             Some(f.source),
+            DeviceTrustState::TrustedPrimary,
             OtherActiveVaultTransfer::ThisTransfer,
         );
         assert_eq!(
@@ -8379,32 +9312,27 @@ mod tests {
     }
 
     #[test]
-    fn received_verified_no_clock_expiry_cancel_fail_forbidden() {
+    fn received_verified_expiry_cancel_wipe_fail_forbidden() {
+        // Hết hạn tại đúng received_deadline (confirm 160 + TTL
+        // đã áp), kèm wipe bản đích + cleanup relay Pending;
+        // trước hạn NoChange không ghi.
         let (f, mut t) = advance(
             VaultTransferChannel::RealtimeRelay,
             VaultTransferPhase::ReceivedVerified,
         );
         let generation = t.generation();
-        // Quá mọi hạn đồng hồ vẫn NoChange.
+        let deadline = 160 + RECEIVED_TTL;
+        assert_eq!(t.received_deadline(), Some(at(deadline)));
         assert_eq!(
             t.observe_time(
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
                 policy(),
-                at(100 + TTL + RETENTION)
+                at(deadline - 1)
             ),
             Ok(VaultTransferOutcome::NoChange)
         );
-        assert_eq!(
-            t.cancel(
-                VaultTransferOperationId::new(),
-                VaultTransferCancelReason::UserCancelled,
-                &snap_source(&f),
-                policy(),
-                at(200),
-            ),
-            Err(VaultTransferError::InvalidPhase)
-        );
+        assert_eq!(t.generation(), generation);
         assert_eq!(
             t.fail(
                 VaultTransferOperationId::new(),
@@ -8415,8 +9343,60 @@ mod tests {
             ),
             Err(VaultTransferError::InvalidPhase)
         );
-        assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
-        assert_eq!(t.generation(), generation);
+        let outcome = t
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(deadline),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Expired,
+                    VaultTransferNotificationKind::Expired,
+                    true,
+                    true,
+                ),
+            }
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Expired);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        cleanup_ok(&mut t, &f, deadline + 10);
+        assert!(!t.is_active());
+
+        // Hủy ở ReceivedVerified: Cancelled + wipe + cleanup
+        // Pending ở kênh relay.
+        let (f, mut t) = advance(
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let outcome = t
+            .cancel(
+                VaultTransferOperationId::new(),
+                VaultTransferCancelReason::UserCancelled,
+                &snap_source(&f),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Cancelled,
+                    VaultTransferNotificationKind::Cancelled,
+                    true,
+                    true,
+                ),
+            }
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Cancelled);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
     }
 
     #[test]
@@ -8786,7 +9766,8 @@ mod tests {
         let mut t = create_ok(&f, VaultTransferChannel::Local);
         begin_ok(&mut t, &f, 110);
         progress_ok(&mut t, &f, f.source, TOTAL, 120);
-        let (_, completion) = confirm_ok(&mut t, &f, 130);
+        confirm_ok(&mut t, &f, 130);
+        let completion = promote_ready_ok(&mut t, &f, 131);
         revoke_in_registry(&f, &mut registry, f.destination, 140);
         // Promote đích thu hồi bị sổ chặn, con trỏ không dời.
         let snapshot = registry_snapshot(&f, &registry, AccountRestriction::None);
@@ -8858,8 +9839,9 @@ mod tests {
     fn complete_promotion_rejections_and_pending_allowed() {
         let (f, mut t) = advance(
             VaultTransferChannel::Local,
-            VaultTransferPhase::ReceivedVerified,
+            VaultTransferPhase::PromotePending,
         );
+        effectuate_ok(&mut t, &f, 161 + PROMOTE_WINDOW);
         // Đích chưa máy chính / nguồn còn máy chính / actor nguồn.
         let snapshot = snap_custom(
             &f,
@@ -9365,7 +10347,7 @@ mod tests {
         );
         progress_ok(&mut t, &f, f.destination, TOTAL, 150);
         // Confirm exact: AlreadyApplied không token lần hai.
-        let (confirm_operation, _completion) = confirm_ok(&mut t, &f, 160);
+        let confirm_operation = confirm_ok(&mut t, &f, 160);
         assert_eq!(
             t.confirm_receipt(
                 confirm_operation,
@@ -9619,7 +10601,8 @@ mod tests {
         // hao ở lần promote bị chặn phía domain nên giao dịch tầng
         // gọi phải hủy toàn bộ; ở đây kiểm con trỏ + pha giữ nguyên
         // và vô hiệu đích thu hồi vẫn là đường dọn.
-        let (_, completion) = confirm_ok(&mut t, &f, 140);
+        confirm_ok(&mut t, &f, 140);
+        let completion = promote_ready_ok(&mut t, &f, 141);
         let snapshot = registry_snapshot(
             &f,
             &registry,
@@ -9639,7 +10622,7 @@ mod tests {
             Err(DeviceRegistryError::AccountRestricted)
         );
         assert_eq!(registry.primary_device_id(), f.source);
-        assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
     }
 
     #[test]
@@ -9649,7 +10632,8 @@ mod tests {
         let mut t = create_ok(&f, VaultTransferChannel::Local);
         begin_ok(&mut t, &f, 110);
         progress_ok(&mut t, &f, f.source, TOTAL, 120);
-        let (_, completion) = confirm_ok(&mut t, &f, 130);
+        confirm_ok(&mut t, &f, 130);
+        let completion = promote_ready_ok(&mut t, &f, 131);
         assert_eq!(completion.account_id(), f.account);
         assert_eq!(completion.transfer_id(), f.transfer);
         assert_eq!(completion.source_device_id(), f.source);
@@ -9796,6 +10780,8 @@ mod tests {
                     pairing_ttl_secs: 60,
                     relay_session_ttl_secs: 60,
                     store_forward_retention_secs: 60,
+                    received_verified_ttl_secs: 120,
+                    promote_cancellation_window_secs: 60,
                 },
                 at(100 + TTL + RETENTION),
             )
@@ -10145,27 +11131,28 @@ mod tests {
             rehydrate_record(record, 200).err(),
             Some(VaultTransferError::InvalidRecord)
         );
-        // Completed lưu tạm cleanup Confirmed sàn 9.
+        // Completed lưu tạm cleanup Confirmed sàn 11 (thêm khởi
+        // tạo + effectuate promote).
         let (f, mut t) = advance(
             VaultTransferChannel::StoreAndForward,
             VaultTransferPhase::Completed,
         );
         cleanup_ok(&mut t, &f, 200);
         let mut record = t.to_record();
-        assert_eq!(record.generation, 9);
-        record.generation = 8;
+        assert_eq!(record.generation, 11);
+        record.generation = 10;
         record
             .last_operation
             .as_mut()
             .unwrap()
             .fingerprint
-            .base_generation = 7;
+            .base_generation = 9;
         record
             .last_operation
             .as_mut()
             .unwrap()
             .fingerprint
-            .resulting_generation = 8;
+            .resulting_generation = 10;
         assert_eq!(
             rehydrate_record(record, 300).err(),
             Some(VaultTransferError::InvalidRecord)
@@ -10528,7 +11515,8 @@ mod tests {
             };
             match &result {
                 Ok(VaultTransferOutcome::Applied { effects })
-                | Ok(VaultTransferOutcome::ReceiptVerified { effects, .. }) => {
+                | Ok(VaultTransferOutcome::ReceiptVerified { effects })
+                | Ok(VaultTransferOutcome::PromoteReady { effects, .. }) => {
                     assert_eq!(t.generation(), before_generation + 1, "step {step}");
                     if !effects.is_empty() {
                         assert!(matches!(
@@ -10574,7 +11562,9 @@ mod tests {
             }
             if matches!(
                 t.phase(),
-                VaultTransferPhase::ReceivedVerified | VaultTransferPhase::Completed
+                VaultTransferPhase::ReceivedVerified
+                    | VaultTransferPhase::PromotePending
+                    | VaultTransferPhase::Completed
             ) {
                 assert_eq!(t.sent_bytes(), t.total_bytes());
                 assert_eq!(t.received_bytes(), t.total_bytes());
@@ -10850,7 +11840,7 @@ mod tests {
         );
         cleanup_ok(&mut t, &f, 180);
         let base = t.to_record();
-        assert_eq!(base.generation, 6);
+        assert_eq!(base.generation, 8);
         assert!(rehydrate_record(clone_record(&base), 300).is_ok());
         for actor in [Some(f.source), Some(f.destination)] {
             let mut record = clone_record(&base);
@@ -10862,10 +11852,10 @@ mod tests {
             assert!(rehydrate_record(record, 300).is_ok());
         }
         let mut record = clone_record(&base);
-        record.generation = 7;
+        record.generation = 9;
         let fingerprint = &mut record.last_operation.as_mut().unwrap().fingerprint;
-        fingerprint.base_generation = 6;
-        fingerprint.resulting_generation = 7;
+        fingerprint.base_generation = 8;
+        fingerprint.resulting_generation = 9;
         assert!(rehydrate_record(record, 300).is_ok());
 
         for (label, cleanup) in [
@@ -11036,7 +12026,7 @@ mod tests {
     /// `stored_at`/`retention_deadline` là hỏng. Đối chứng họ
     /// terminal còn lại: cancel/fail/invalidate/complete không có
     /// cổng hạn governing trong thao tác thật (complete đi sau
-    /// `ReceivedVerified` không hết hạn đồng hồ), nên mốc cuối
+    /// `ReceivedVerified` hết hạn theo `received_deadline`), nên mốc cuối
     /// trước hay sau hạn phiên/retention, ở `Pending` hay sau
     /// cleanup `Confirmed`, đều là lịch sử thật phải dựng lại Ok
     /// — cận mốc chỉ thuộc `Expired`. Cuối cùng quét một trục
@@ -11402,7 +12392,7 @@ mod tests {
         set_last(&mut record, 100 + TTL + 10);
         assert!(rehydrate_record(record, 100 + TTL + 100).is_ok());
         let mut record = clone_record(&base);
-        set_last(&mut record, 160);
+        set_last(&mut record, 170);
         assert!(rehydrate_record(record, 300).is_ok());
 
         let (f, mut t) = advance(
@@ -11416,7 +12406,7 @@ mod tests {
         set_last(&mut record, deadline.get() + 10);
         assert!(rehydrate_record(record, deadline.get() + 100).is_ok());
         let mut record = clone_record(&base);
-        set_last(&mut record, 160);
+        set_last(&mut record, 170);
         assert!(rehydrate_record(record, 300).is_ok());
 
         // Quét một trục quanh nền thật: tráo kind sang bất kỳ kind
@@ -11444,6 +12434,8 @@ mod tests {
                         pairing_ttl_secs: record.pairing_ttl_secs,
                         relay_session_ttl_secs: record.pairing_ttl_secs,
                         store_forward_retention_secs: record.store_forward_retention_secs,
+                        received_verified_ttl_secs: record.received_verified_ttl_secs,
+                        promote_cancellation_window_secs: record.promote_cancellation_window_secs,
                     },
                 ),
                 (
@@ -11821,7 +12813,7 @@ mod tests {
         let mut t = create_ok(&f, VaultTransferChannel::Local);
         begin_ok(&mut t, &f, 110);
         progress_ok(&mut t, &f, f.source, TOTAL, 120);
-        let _ = confirm_ok(&mut t, &f, 100 + TTL - 1);
+        confirm_ok(&mut t, &f, 100 + TTL - 1);
 
         // Đường lưu tạm sau hạn phiên nhưng trước retention: hạn
         // phiên không còn governing Stored/Receiving/confirm.
@@ -11877,7 +12869,7 @@ mod tests {
             Err(VaultTransferError::RetentionExpired)
         );
         // Confirm tại retention-1 (đã quá hạn phiên từ lâu) qua.
-        let _ = confirm_ok(&mut t, &f, retention - 1);
+        confirm_ok(&mut t, &f, retention - 1);
         assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
 
         // begin_receipt tại retention-1 qua.
@@ -11910,12 +12902,16 @@ mod tests {
             pairing_ttl_secs: 100,
             relay_session_ttl_secs: 100,
             store_forward_retention_secs: 200,
+            received_verified_ttl_secs: 300,
+            promote_cancellation_window_secs: 100,
         };
         let huge = VaultTransferPolicy {
             max_evidence_window_secs: 600,
             pairing_ttl_secs: 900,
             relay_session_ttl_secs: 900,
             store_forward_retention_secs: 604_800,
+            received_verified_ttl_secs: 604_800,
+            promote_cancellation_window_secs: 86_400,
         };
         // TTL đã áp lúc khởi tạo governing dù chính sách sau phình to.
         let f = fx();
@@ -12160,6 +13156,8 @@ mod tests {
             pairing_ttl_secs: 10,
             relay_session_ttl_secs: 10,
             store_forward_retention_secs: 604_800,
+            received_verified_ttl_secs: 604_800,
+            promote_cancellation_window_secs: 86_400,
         };
         let mut t = VaultTransfer::create(
             f.transfer,
@@ -12247,6 +13245,8 @@ mod tests {
                 pairing_ttl_secs: 900,
                 relay_session_ttl_secs: 900,
                 store_forward_retention_secs: 1,
+                received_verified_ttl_secs: RECEIVED_TTL,
+                promote_cancellation_window_secs: PROMOTE_WINDOW,
             },
             i64::MAX - 1000,
         );
@@ -12406,6 +13406,8 @@ mod tests {
                     pairing_ttl_secs: 1,
                     relay_session_ttl_secs: 1,
                     store_forward_retention_secs: 1,
+                    received_verified_ttl_secs: 2,
+                    promote_cancellation_window_secs: 1,
                 },
                 at(100),
             )
@@ -12537,13 +13539,15 @@ mod tests {
                 pairing_ttl_secs: 100,
                 relay_session_ttl_secs: 100,
                 store_forward_retention_secs: 100,
+                received_verified_ttl_secs: RECEIVED_TTL,
+                promote_cancellation_window_secs: PROMOTE_WINDOW,
             },
             -1_000,
         );
         assert_eq!(t.pairing_deadline(), at(-900));
         begin_ok(&mut t, &f, -999);
         progress_ok(&mut t, &f, f.source, TOTAL, -950);
-        let _ = confirm_ok(&mut t, &f, -901);
+        confirm_ok(&mut t, &f, -901);
         let f = fx();
         let (mut t, _) = qa_create(
             &f,
@@ -12557,6 +13561,8 @@ mod tests {
                 pairing_ttl_secs: 100,
                 relay_session_ttl_secs: 100,
                 store_forward_retention_secs: 100,
+                received_verified_ttl_secs: RECEIVED_TTL,
+                promote_cancellation_window_secs: PROMOTE_WINDOW,
             },
             -1_000,
         );
@@ -12582,12 +13588,14 @@ mod tests {
 
     #[test]
     fn qa_generation_max_each_ending_operation_atomic() {
-        // generation MAX ở ReceivedVerified: complete/invalidate
-        // tràn nguyên tử (không hiệu ứng wipe), observe NoChange.
-        let (f, t) = advance(
+        // generation MAX ở PromotePending đã effectuated:
+        // complete/invalidate tràn nguyên tử (không hiệu ứng
+        // wipe), observe trong cửa sổ NoChange.
+        let (f, mut t) = advance(
             VaultTransferChannel::RealtimeRelay,
-            VaultTransferPhase::ReceivedVerified,
+            VaultTransferPhase::PromotePending,
         );
+        effectuate_ok(&mut t, &f, 161 + PROMOTE_WINDOW);
         let mut record = t.to_record();
         record.generation = u64::MAX;
         let last = record.last_operation.as_mut().unwrap();
@@ -12628,7 +13636,7 @@ mod tests {
             ),
             Ok(VaultTransferOutcome::NoChange)
         );
-        assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
         assert_eq!(t.generation(), u64::MAX);
         assert!(t.is_active());
 
@@ -13328,6 +14336,8 @@ mod tests {
                 ),
                 Ok(VaultTransferOutcome::ReceiptVerified { .. })
             ));
+            initiate_ok(&mut t, &f, 161);
+            effectuate_ok(&mut t, &f, 161 + PROMOTE_WINDOW);
             let promoted = snap_custom(
                 &f,
                 AccountState::Active,
@@ -13744,6 +14754,7 @@ mod tests {
             DeviceTrustState::Unknown,
             DeviceTrustState::Unknown,
             Some(f.third),
+            DeviceTrustState::Unknown,
             OtherActiveVaultTransfer::Unknown,
         );
         assert_eq!(
@@ -14280,7 +15291,7 @@ mod tests {
         );
         begin_receipt_ok(&mut t, &f, 140);
         progress_ok(&mut t, &f, f.destination, TOTAL, 150);
-        let (confirm_operation, _) = confirm_ok(&mut t, &f, 160);
+        let confirm_operation = confirm_ok(&mut t, &f, 160);
         let bad = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
             f.account,
             f.transfer,
@@ -14584,7 +15595,7 @@ mod tests {
         let mut t = create_ok(&f, VaultTransferChannel::Local);
         begin_ok(&mut t, &f, 110);
         progress_ok(&mut t, &f, f.source, TOTAL, 120);
-        let (confirm_operation, _) = confirm_ok(&mut t, &f, 130);
+        let confirm_operation = confirm_ok(&mut t, &f, 130);
         complete_ok(&mut t, &f, 140);
         assert_eq!(
             t.confirm_receipt(
@@ -14769,6 +15780,8 @@ mod tests {
             ),
             Ok(VaultTransferOutcome::ReceiptVerified { .. })
         ));
+        initiate_ok(&mut t, &f, 131);
+        effectuate_ok(&mut t, &f, 131 + PROMOTE_WINDOW);
         // Complete ảnh chụp chưa promote rồi đúng ảnh chụp.
         let operation = VaultTransferOperationId::new();
         assert_eq!(
@@ -14935,22 +15948,30 @@ mod tests {
             VaultTransferPhase::Receiving,
         );
         cases.push((t.to_record(), 6, 200, "receiving-received40"));
-        // ReceivedVerified lưu tạm = 7; Completed cục bộ = 5;
-        // Completed relay Pending = 5, Confirmed = 6.
+        // ReceivedVerified lưu tạm = 7; PromotePending cục bộ =
+        // 5, đã effectuated = 6; Completed cục bộ = 7; Completed
+        // relay Pending = 7, Confirmed = 8.
         let (_, t) = advance(
             VaultTransferChannel::StoreAndForward,
             VaultTransferPhase::ReceivedVerified,
         );
         cases.push((t.to_record(), 7, 200, "received-store-forward"));
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::PromotePending,
+        );
+        cases.push((t.to_record(), 5, 200, "promote-pending-local"));
+        effectuate_ok(&mut t, &f, 161 + PROMOTE_WINDOW);
+        cases.push((t.to_record(), 6, 200, "promote-pending-effectuated-local"));
         let (_, t) = advance(VaultTransferChannel::Local, VaultTransferPhase::Completed);
-        cases.push((t.to_record(), 5, 200, "completed-local"));
+        cases.push((t.to_record(), 7, 200, "completed-local"));
         let (f, mut t) = advance(
             VaultTransferChannel::RealtimeRelay,
             VaultTransferPhase::Completed,
         );
-        cases.push((t.to_record(), 5, 200, "completed-relay-pending"));
+        cases.push((t.to_record(), 7, 200, "completed-relay-pending"));
         cleanup_ok(&mut t, &f, 200);
-        cases.push((t.to_record(), 6, 210, "completed-relay-confirmed"));
+        cases.push((t.to_record(), 8, 210, "completed-relay-confirmed"));
         // Terminal ở Paired = 2; relay đã gửi Pending = 4,
         // Confirmed = 5; hết hạn Paired = 2.
         let (f, mut t) = advance(VaultTransferChannel::Local, VaultTransferPhase::Paired);
@@ -15065,6 +16086,8 @@ mod tests {
                 pairing_ttl_secs: record.pairing_ttl_secs,
                 relay_session_ttl_secs: record.pairing_ttl_secs,
                 store_forward_retention_secs: record.store_forward_retention_secs,
+                received_verified_ttl_secs: record.received_verified_ttl_secs,
+                promote_cancellation_window_secs: record.promote_cancellation_window_secs,
             };
         qa_expect_invalid(record, 200, "transferring-create-kind");
 
@@ -15505,6 +16528,8 @@ mod tests {
             pairing_ttl_secs: 60,
             relay_session_ttl_secs: 60,
             store_forward_retention_secs: 60,
+            received_verified_ttl_secs: 120,
+            promote_cancellation_window_secs: 60,
         };
         let restore = |t: &VaultTransfer, now: i64| {
             let record = t.to_record();
@@ -15613,12 +16638,43 @@ mod tests {
             VaultTransferPhase::ReceivedVerified,
         );
         let mut t = restore(&t, 180);
+        // Khởi tạo promote dưới chính sách hiện hành (cửa sổ grant
+        // 60 đúng trần changed), effectuate theo cửa sổ đã áp 5
+        // giây, complete sau promote.
+        let operation = VaultTransferOperationId::new();
+        let grant = mint_grant_with_trust(
+            f.account,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.destination,
+            },
+            operation.as_uuid(),
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
+            at(180),
+            at(240),
+            at(180),
+        );
+        assert!(
+            t.initiate_promotion(operation, grant, &snap_destination(&f), changed, at(180))
+                .is_ok()
+        );
+        assert_eq!(t.promote_effective_at(), Some(at(180 + PROMOTE_WINDOW)));
+        assert!(matches!(
+            t.effectuate_promotion(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                changed,
+                at(180 + PROMOTE_WINDOW)
+            ),
+            Ok(VaultTransferOutcome::PromoteReady { .. })
+        ));
         assert!(
             t.complete_promotion(
                 VaultTransferOperationId::new(),
                 &snap_promoted(&f, Some(f.destination)),
                 changed,
-                at(180)
+                at(186)
             )
             .is_ok()
         );
@@ -15785,11 +16841,18 @@ mod tests {
             base.pairing_ttl_secs,
             base.relay_session_ttl_secs,
             base.store_forward_retention_secs,
+            base.received_verified_ttl_secs,
+            base.promote_cancellation_window_secs,
             base.created_at,
             base.pairing_deadline,
             base.relay_deadline,
             base.stored_at,
             base.retention_deadline,
+            base.received_verified_at,
+            base.received_deadline,
+            base.promote_initiated_at,
+            base.promote_effective_at,
+            base.promote_effectuated_at,
             base.generation,
             base.last_event_at,
             base.last_operation.as_ref().map(copy_last_operation),
@@ -15822,7 +16885,8 @@ mod tests {
         let (mut t, _, create_effects) = create_with_op(&f, VaultTransferChannel::Local);
         begin_ok(&mut t, &f, 110);
         progress_ok(&mut t, &f, f.source, TOTAL, 120);
-        let (_, completion) = confirm_ok(&mut t, &f, 130);
+        confirm_ok(&mut t, &f, 130);
+        let completion = promote_ready_ok(&mut t, &f, 131);
         let debugs = [
             format!("{:?}", policy()),
             format!("{:?}", VaultTransferChannel::StoreAndForward),
@@ -15902,6 +16966,11 @@ mod tests {
             at(now + 300),
         );
         let snapshot = |actor: DeviceId, other: OtherActiveVaultTransfer| {
+            let actor_trust = if actor == source {
+                DeviceTrustState::TrustedPrimary
+            } else {
+                DeviceTrustState::TrustedSecondary
+            };
             VaultTransferSnapshot::new(
                 account,
                 AccountState::Active,
@@ -15910,6 +16979,7 @@ mod tests {
                 DeviceTrustState::TrustedPrimary,
                 DeviceTrustState::TrustedSecondary,
                 Some(actor),
+                actor_trust,
                 other,
             )
         };
@@ -15950,18 +17020,47 @@ mod tests {
             at(now + 30),
             at(now + 330),
         );
+        t.confirm_receipt(
+            confirm_operation,
+            assertion,
+            &snapshot(destination, OtherActiveVaultTransfer::ThisTransfer),
+            policy(),
+            at(now + 30),
+        )
+        .unwrap();
+        let initiate_operation = VaultTransferOperationId::new();
+        let promote_grant = mint_grant_with_trust(
+            account,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: destination,
+            },
+            initiate_operation.as_uuid(),
+            method,
+            DeviceTrustState::TrustedSecondary,
+            Some(destination),
+            at(now + 40),
+            at(now + 340),
+            at(now + 40),
+        );
+        t.initiate_promotion(
+            initiate_operation,
+            promote_grant,
+            &snapshot(destination, OtherActiveVaultTransfer::ThisTransfer),
+            policy(),
+            at(now + 40),
+        )
+        .unwrap();
         match t
-            .confirm_receipt(
-                confirm_operation,
-                assertion,
+            .effectuate_promotion(
+                VaultTransferOperationId::new(),
                 &snapshot(destination, OtherActiveVaultTransfer::ThisTransfer),
                 policy(),
-                at(now + 30),
+                at(now + 40 + PROMOTE_WINDOW),
             )
             .unwrap()
         {
-            VaultTransferOutcome::ReceiptVerified { completion, .. } => completion,
-            _ => panic!("qa_completion must mint token"),
+            VaultTransferOutcome::PromoteReady { completion, .. } => completion,
+            _ => panic!("qa_completion must mint token at effectuate"),
         }
     }
 
@@ -16233,7 +17332,8 @@ mod tests {
         let mut t = create_ok(&f, VaultTransferChannel::Local);
         begin_ok(&mut t, &f, 110);
         progress_ok(&mut t, &f, f.source, TOTAL, 120);
-        let (_, completion) = confirm_ok(&mut t, &f, 130);
+        confirm_ok(&mut t, &f, 130);
+        let completion = promote_ready_ok(&mut t, &f, 131);
         let promote_operation = promote_ok(&f, &mut registry, completion, 140);
         let snapshot = registry_snapshot(&f, &registry, AccountRestriction::None);
         let receipt = |account: AccountId,
@@ -16526,7 +17626,8 @@ mod tests {
         let mut t = create_ok(&f, VaultTransferChannel::RealtimeRelay);
         begin_ok(&mut t, &f, 110);
         progress_ok(&mut t, &f, f.source, TOTAL, 120);
-        let (_, completion) = confirm_ok(&mut t, &f, 130);
+        confirm_ok(&mut t, &f, 130);
+        let completion = promote_ready_ok(&mut t, &f, 131);
         promote_ok(&f, &mut registry, completion, 140);
         complete_ok(&mut t, &f, 150);
         assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
@@ -16604,6 +17705,1430 @@ mod tests {
         let (_, t) = qa_terminal(VaultTransferChannel::Local, VaultTransferPhase::Failed);
         assert_eq!(t.closure_state(), ActiveVaultTransferState::None);
     }
+    #[test]
+    fn promote_policy_bounds_received_ttl_window_plus_minus_one() {
+        // Trần CTO riêng: TTL nhận 604_800, cửa sổ hủy 86_400,
+        // cửa sổ < TTL, dương; kiểm qua entry create thật.
+        let cto = VaultTransferPolicy::cto();
+        assert_eq!(cto.received_verified_ttl_secs, 604_800);
+        assert_eq!(cto.promote_cancellation_window_secs, 86_400);
+        let f = fx();
+        let snapshot = create_snapshot_none(&f);
+        let create = |policy_value: VaultTransferPolicy| {
+            let operation = VaultTransferOperationId::new();
+            VaultTransfer::create(
+                f.transfer,
+                operation,
+                transfer_grant(&f, operation, f.destination, at(100)),
+                pairing(&f, operation, VaultTransferChannel::Local, at(100)),
+                &snapshot,
+                policy_value,
+                at(100),
+            )
+            .map(|outcome| outcome.transfer)
+        };
+        for (ttl, window, ok) in [
+            (604_799_i64, 86_400_i64, true),
+            (604_800, 86_400, true),
+            (604_801, 86_400, false),
+            (0, 86_400, false),
+            (-1, 86_400, false),
+            (i64::MAX, 86_400, false),
+            (604_800, 86_399, true),
+            (604_800, 86_401, false),
+            (604_800, 0, false),
+            (604_800, -1, false),
+            (604_800, i64::MAX, false),
+            // Cửa sổ phải nhỏ hơn TTL: bằng/lớn hơn đều hỏng dù
+            // từng trục trong trần.
+            (100, 99, true),
+            (100, 100, false),
+            (100, 101, false),
+            (2, 1, true),
+            (1, 1, false),
+        ] {
+            let policy_value = VaultTransferPolicy {
+                received_verified_ttl_secs: ttl,
+                promote_cancellation_window_secs: window,
+                ..policy()
+            };
+            assert_eq!(
+                create(policy_value).is_ok(),
+                ok,
+                "ttl={ttl} window={window}"
+            );
+            if !ok {
+                assert_eq!(
+                    create(policy_value).err(),
+                    Some(VaultTransferError::InvalidPolicy),
+                    "ttl={ttl} window={window}"
+                );
+            }
+        }
+        // Giá trị đã áp lưu vào aggregate + fingerprint Create.
+        let transfer = create(cto).unwrap();
+        assert_eq!(transfer.received_verified_ttl_secs(), 604_800);
+        assert_eq!(transfer.promote_cancellation_window_secs(), 86_400);
+        assert_eq!(transfer.received_verified_at(), None);
+        assert_eq!(transfer.received_deadline(), None);
+        assert_eq!(transfer.promote_initiated_at(), None);
+        assert_eq!(transfer.promote_effective_at(), None);
+        assert_eq!(transfer.promote_effectuated_at(), None);
+    }
+
+    #[test]
+    fn initiate_promotion_boundaries_latest_initiation() {
+        // Confirm 160, TTL đã áp 3_600 -> deadline 3_760, cửa sổ
+        // 5 -> khởi tạo chậm nhất 3_755 (effective == deadline
+        // được chấp nhận), 3_756 quá muộn.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let generation = t.generation();
+        let operation = VaultTransferOperationId::new();
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                promote_grant(&f, operation, at(3_756)),
+                &snap_destination(&f),
+                policy(),
+                at(3_756),
+            ),
+            Err(VaultTransferError::PromoteInitiationTooLate)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
+        assert_eq!(t.generation(), generation);
+        assert_eq!(t.promote_initiated_at(), None);
+        // Tại deadline và sau deadline cũng quá muộn, không đổi
+        // trạng thái; định danh bị từ chối dùng lại được.
+        for now in [3_760, 3_761, 10_000] {
+            assert_eq!(
+                t.initiate_promotion(
+                    operation,
+                    promote_grant(&f, operation, at(now)),
+                    &snap_destination(&f),
+                    policy(),
+                    at(now),
+                ),
+                Err(VaultTransferError::PromoteInitiationTooLate),
+                "now={now}"
+            );
+        }
+        assert_eq!(t.generation(), generation);
+        // Đúng mốc chậm nhất: effective == deadline.
+        let outcome = t
+            .initiate_promotion(
+                operation,
+                promote_grant(&f, operation, at(3_755)),
+                &snap_destination(&f),
+                policy(),
+                at(3_755),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: audit_notify(
+                    &f,
+                    VaultTransferAuditKind::PromoteInitiated,
+                    VaultTransferNotificationKind::PromoteInitiated,
+                ),
+            }
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
+        assert_eq!(t.promote_initiated_at(), Some(at(3_755)));
+        assert_eq!(t.promote_effective_at(), Some(at(3_760)));
+        assert_eq!(t.promote_effective_at(), t.received_deadline());
+        // Khởi tạo lần hai bằng thao tác tươi: sai pha.
+        let operation = VaultTransferOperationId::new();
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                promote_grant(&f, operation, at(3_756)),
+                &snap_destination(&f),
+                policy(),
+                at(3_756),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        // Sai pha ở các pha còn lại.
+        for phase in [
+            VaultTransferPhase::Paired,
+            VaultTransferPhase::Transferring,
+            VaultTransferPhase::Completed,
+        ] {
+            let (f, mut t) = advance(VaultTransferChannel::Local, phase);
+            let operation = VaultTransferOperationId::new();
+            assert_eq!(
+                t.initiate_promotion(
+                    operation,
+                    promote_grant(&f, operation, at(200)),
+                    &snap_destination(&f),
+                    policy(),
+                    at(200),
+                ),
+                Err(VaultTransferError::InvalidPhase),
+                "phase={phase:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn initiate_promotion_grant_matrix_every_axis() {
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let generation = t.generation();
+        let attempt = |t: &mut VaultTransfer,
+                       grant: SensitiveActionGrant,
+                       operation: VaultTransferOperationId,
+                       now: i64| {
+            t.initiate_promotion(operation, grant, &snap_destination(&f), policy(), at(now))
+        };
+        // Tài khoản khác.
+        let operation = VaultTransferOperationId::new();
+        let grant = mint_grant_with_trust(
+            f.other_account,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.destination,
+            },
+            operation.as_uuid(),
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
+            at(200),
+            at(500),
+            at(200),
+        );
+        assert_eq!(
+            attempt(&mut t, grant, operation, 200),
+            Err(VaultTransferError::GrantMismatch)
+        );
+        // Action TransferVault (nghĩa vụ rỗng) trình cho promote.
+        let operation = VaultTransferOperationId::new();
+        assert_eq!(
+            attempt(
+                &mut t,
+                transfer_grant(&f, operation, f.destination, at(200)),
+                operation,
+                200,
+            ),
+            Err(VaultTransferError::GrantMismatch)
+        );
+        // Đích khác trong action + máy trình là máy đó.
+        let operation = VaultTransferOperationId::new();
+        let grant = mint_grant_with_trust(
+            f.account,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.third,
+            },
+            operation.as_uuid(),
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.third),
+            at(200),
+            at(500),
+            at(200),
+        );
+        assert_eq!(
+            attempt(&mut t, grant, operation, 200),
+            Err(VaultTransferError::GrantMismatch)
+        );
+        // UUID grant khác UUID thao tác.
+        let operation = VaultTransferOperationId::new();
+        let other = VaultTransferOperationId::new();
+        assert_eq!(
+            attempt(&mut t, promote_grant(&f, other, at(200)), operation, 200),
+            Err(VaultTransferError::GrantMismatch)
+        );
+        // Cửa sổ grant vượt trần min(max_evidence, 300) của
+        // aggregate: policy evidence 60, grant 61 (mint qua cổng
+        // §4.4 trần 300, aggregate chặn); đúng 300 qua khi policy
+        // evidence 600 (kiểm ở lượt thành công dưới).
+        let operation = VaultTransferOperationId::new();
+        let grant = mint_grant_with_trust(
+            f.account,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.destination,
+            },
+            operation.as_uuid(),
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
+            at(200),
+            at(261),
+            at(200),
+        );
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                grant,
+                &snap_destination(&f),
+                VaultTransferPolicy {
+                    max_evidence_window_secs: 60,
+                    ..policy()
+                },
+                at(200),
+            ),
+            Err(VaultTransferError::GrantWindowTooLong)
+        );
+        // Quan sát trước mốc sự kiện cuối (confirm 160).
+        let operation = VaultTransferOperationId::new();
+        let grant = mint_grant_with_trust(
+            f.account,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.destination,
+            },
+            operation.as_uuid(),
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
+            at(159),
+            at(459),
+            at(200),
+        );
+        assert_eq!(
+            attempt(&mut t, grant, operation, 200),
+            Err(VaultTransferError::GrantOutsideValidityWindow)
+        );
+        // now == valid_until và observed > now đều ngoài cửa sổ.
+        let operation = VaultTransferOperationId::new();
+        let grant = mint_grant_with_trust(
+            f.account,
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.destination,
+            },
+            operation.as_uuid(),
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
+            at(200),
+            at(500),
+            at(200),
+        );
+        assert_eq!(
+            attempt(&mut t, grant, operation, 500),
+            Err(VaultTransferError::GrantOutsideValidityWindow)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
+        assert_eq!(t.generation(), generation);
+        // Phương thức khóa khôi phục/không rõ và binding digest
+        // hỏng không mint được grant promote ở cổng §4.4
+        // (aggregate kiểm lại là phòng thủ sâu).
+        for method in [
+            ReauthenticationMethod::RecoveryKey,
+            ReauthenticationMethod::Unknown,
+        ] {
+            let operation = VaultTransferOperationId::new();
+            let context = SensitiveActionContext {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                device_id: Some(f.destination),
+                device_trust: DeviceTrustState::TrustedSecondary,
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction: AccountRestriction::None,
+            };
+            let action = SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.destination,
+            };
+            let evidence = VerifiedReauthentication::from_server_verification_with_binding(
+                f.account,
+                Some(f.destination),
+                SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                action,
+                method,
+                at(200),
+                at(500),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
+            );
+            assert!(
+                authorize_sensitive_action(
+                    context,
+                    action,
+                    Some(evidence),
+                    SensitiveActionPolicy {
+                        max_reauthentication_window_secs: 300,
+                    },
+                    at(200),
+                )
+                .is_err(),
+                "method={method:?}"
+            );
+        }
+        for binding in [
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [0; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [0; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [0; 32],
+                digest_version: 1,
+            },
+            crate::sensitive_action::SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 2,
+            },
+        ] {
+            let operation = VaultTransferOperationId::new();
+            let context = SensitiveActionContext {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                device_id: Some(f.destination),
+                device_trust: DeviceTrustState::TrustedSecondary,
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction: AccountRestriction::None,
+            };
+            let action = SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.destination,
+            };
+            let evidence = VerifiedReauthentication::from_server_verification_with_binding(
+                f.account,
+                Some(f.destination),
+                SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                action,
+                ReauthenticationMethod::VaultPassword,
+                at(200),
+                at(500),
+                binding,
+            );
+            assert!(
+                authorize_sensitive_action(
+                    context,
+                    action,
+                    Some(evidence),
+                    SensitiveActionPolicy {
+                        max_reauthentication_window_secs: 300,
+                    },
+                    at(200),
+                )
+                .is_err()
+            );
+        }
+        // Sinh trắc học + cửa sổ đúng 300: thành công.
+        let operation = VaultTransferOperationId::new();
+        let grant = promote_grant_method(
+            &f,
+            operation,
+            ReauthenticationMethod::BiometricCurrentSet,
+            at(200),
+        );
+        assert_eq!(grant.obligations().len(), 1);
+        assert!(attempt(&mut t, grant, operation, 200).is_ok());
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
+    }
+
+    #[test]
+    fn initiate_promotion_authority_matrix() {
+        // Chờ đổi email / không hoạt động / Unknown chặn; nguồn
+        // Revoked qua; nguồn sai vai, đích sai vai, actor sai đều
+        // chặn đúng lỗi.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let attempt = |t: &mut VaultTransfer, snapshot: &VaultTransferSnapshot| {
+            let operation = VaultTransferOperationId::new();
+            t.initiate_promotion(
+                operation,
+                promote_grant(&f, operation, at(200)),
+                snapshot,
+                policy(),
+                at(200),
+            )
+        };
+        for (state, restriction, expected) in [
+            (
+                AccountState::Active,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                VaultTransferError::AccountRestricted,
+            ),
+            (
+                AccountState::Inactive,
+                AccountRestriction::None,
+                VaultTransferError::AccountNotActive,
+            ),
+            (
+                AccountState::Unknown,
+                AccountRestriction::None,
+                VaultTransferError::AccountStateUnknown,
+            ),
+            (
+                AccountState::Active,
+                AccountRestriction::Unknown,
+                VaultTransferError::RestrictionUnknown,
+            ),
+        ] {
+            let snapshot = snap_custom(
+                &f,
+                state,
+                restriction,
+                f.source,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+                Some(f.destination),
+                OtherActiveVaultTransfer::ThisTransfer,
+            );
+            assert_eq!(attempt(&mut t, &snapshot), Err(expected));
+        }
+        for (source_trust, expected) in [
+            (
+                DeviceTrustState::TrustedSecondary,
+                VaultTransferError::SourceNotTrustedPrimary,
+            ),
+            (
+                DeviceTrustState::Untrusted,
+                VaultTransferError::SourceNotTrustedPrimary,
+            ),
+            (
+                DeviceTrustState::Unknown,
+                VaultTransferError::SourceNotTrustedPrimary,
+            ),
+        ] {
+            let snapshot = snap_custom(
+                &f,
+                AccountState::Active,
+                AccountRestriction::None,
+                f.source,
+                source_trust,
+                DeviceTrustState::TrustedSecondary,
+                Some(f.destination),
+                OtherActiveVaultTransfer::ThisTransfer,
+            );
+            assert_eq!(attempt(&mut t, &snapshot), Err(expected));
+        }
+        for (destination_trust, expected) in [
+            (
+                DeviceTrustState::Revoked,
+                VaultTransferError::DestinationRevoked,
+            ),
+            (
+                DeviceTrustState::TrustedPrimary,
+                VaultTransferError::DestinationNotTrusted,
+            ),
+            (
+                DeviceTrustState::Untrusted,
+                VaultTransferError::DestinationNotTrusted,
+            ),
+            (
+                DeviceTrustState::Unknown,
+                VaultTransferError::DestinationNotTrusted,
+            ),
+        ] {
+            let snapshot = snap_custom(
+                &f,
+                AccountState::Active,
+                AccountRestriction::None,
+                f.source,
+                DeviceTrustState::TrustedPrimary,
+                destination_trust,
+                Some(f.destination),
+                OtherActiveVaultTransfer::ThisTransfer,
+            );
+            assert_eq!(attempt(&mut t, &snapshot), Err(expected));
+        }
+        for actor in [Some(f.source), Some(f.third), None] {
+            assert_eq!(
+                attempt(&mut t, &snap(&f, actor)),
+                Err(VaultTransferError::ActorNotAuthorized),
+                "actor={actor:?}"
+            );
+        }
+        // Con trỏ đã là đích (promote lén) lệch ảnh chụp.
+        let snapshot = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.destination,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        assert_eq!(
+            attempt(&mut t, &snapshot),
+            Err(VaultTransferError::SnapshotMismatch)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
+        // Nguồn Revoked: khởi tạo được (AC-35).
+        let snapshot = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::Revoked,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        assert!(attempt(&mut t, &snapshot).is_ok());
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
+    }
+
+    #[test]
+    fn effectuate_promotion_boundaries_and_token_only_here() {
+        // Confirm không token (kết cục ReceiptVerified không
+        // trường completion), initiate không token, effectuate
+        // mới mint; complete chỉ sau effectuate.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        assert_eq!(
+            t.complete_promotion(
+                VaultTransferOperationId::new(),
+                &snap_promoted(&f, Some(f.destination)),
+                policy(),
+                at(200),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        initiate_ok(&mut t, &f, 200);
+        // Complete trong cửa sổ hủy: sai pha.
+        assert_eq!(
+            t.complete_promotion(
+                VaultTransferOperationId::new(),
+                &snap_promoted(&f, Some(f.destination)),
+                policy(),
+                at(204),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        // Trước mốc hiệu lực 205: PromoteWindowNotElapsed, không
+        // đổi trạng thái, định danh dùng lại được.
+        let operation = VaultTransferOperationId::new();
+        let generation = t.generation();
+        for now in [200, 204] {
+            assert_eq!(
+                t.effectuate_promotion(operation, &snap_system(&f), policy(), at(now)),
+                Err(VaultTransferError::PromoteWindowNotElapsed),
+                "now={now}"
+            );
+        }
+        assert_eq!(t.generation(), generation);
+        assert_eq!(t.promote_effectuated_at(), None);
+        // Actor nguồn/thứ ba chặn; chờ đổi email chặn; đích thu
+        // hồi chặn.
+        for actor in [Some(f.source), Some(f.third)] {
+            assert_eq!(
+                t.effectuate_promotion(
+                    VaultTransferOperationId::new(),
+                    &snap(&f, actor),
+                    policy(),
+                    at(205),
+                ),
+                Err(VaultTransferError::ActorNotAuthorized)
+            );
+        }
+        let pending = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            None,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        assert_eq!(
+            t.effectuate_promotion(VaultTransferOperationId::new(), &pending, policy(), at(205),),
+            Err(VaultTransferError::AccountRestricted)
+        );
+        let revoked_destination = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::Revoked,
+            None,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        assert_eq!(
+            t.effectuate_promotion(
+                VaultTransferOperationId::new(),
+                &revoked_destination,
+                policy(),
+                at(205),
+            ),
+            Err(VaultTransferError::DestinationRevoked)
+        );
+        // Đúng mốc hiệu lực, actor máy đích: token mint tại đây.
+        let completion = match t
+            .effectuate_promotion(operation, &snap_destination(&f), policy(), at(205))
+            .unwrap()
+        {
+            VaultTransferOutcome::PromoteReady {
+                effects,
+                completion,
+            } => {
+                assert_eq!(
+                    effects,
+                    vec![VaultTransferEffect::RecordAudit {
+                        kind: VaultTransferAuditKind::PromoteEffectuated,
+                    }]
+                );
+                completion
+            }
+            _ => panic!("effectuate must mint token"),
+        };
+        assert_eq!(completion.account_id(), f.account);
+        assert_eq!(completion.transfer_id(), f.transfer);
+        assert_eq!(completion.source_device_id(), f.source);
+        assert_eq!(completion.destination_device_id(), f.destination);
+        assert_eq!(completion.vault_snapshot_id(), f.vault_snapshot);
+        assert_eq!(completion.method(), ReauthenticationMethod::VaultPassword);
+        // Thử lại exact: AlreadyApplied không token; khác trục
+        // actor: xung đột; thao tác tươi: sai pha.
+        assert_eq!(
+            t.effectuate_promotion(operation, &snap_destination(&f), policy(), at(206)),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(
+            t.effectuate_promotion(operation, &snap_system(&f), policy(), at(206)),
+            Err(VaultTransferError::OperationConflict)
+        );
+        assert_eq!(
+            t.effectuate_promotion(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(206),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        complete_ok(&mut t, &f, 210);
+        assert_eq!(t.phase(), VaultTransferPhase::Completed);
+
+        // Effectuate đúng received_deadline (khởi tạo mốc chậm
+        // nhất) qua; sau deadline SessionExpired rồi observe hết
+        // hạn kèm wipe.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        initiate_ok(&mut t, &f, 3_755);
+        assert!(matches!(
+            t.effectuate_promotion(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(3_760),
+            ),
+            Ok(VaultTransferOutcome::PromoteReady { .. })
+        ));
+        let (f, mut t) = advance(
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        initiate_ok(&mut t, &f, 200);
+        assert_eq!(
+            t.effectuate_promotion(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(3_761),
+            ),
+            Err(VaultTransferError::SessionExpired)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
+        let outcome = t
+            .observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(3_761),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Expired,
+                    VaultTransferNotificationKind::Expired,
+                    true,
+                    true,
+                ),
+            }
+        );
+        // Nguồn Revoked effectuate được.
+        let (f, mut t) = advance(
+            VaultTransferChannel::StoreAndForward,
+            VaultTransferPhase::PromotePending,
+        );
+        let snapshot = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::Revoked,
+            DeviceTrustState::TrustedSecondary,
+            None,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        assert!(matches!(
+            t.effectuate_promotion(
+                VaultTransferOperationId::new(),
+                &snapshot,
+                policy(),
+                at(161 + PROMOTE_WINDOW),
+            ),
+            Ok(VaultTransferOutcome::PromoteReady { .. })
+        ));
+    }
+
+    #[test]
+    fn promote_pending_observe_window_boundaries() {
+        // Trong cửa sổ và tại đúng received_deadline: NoChange;
+        // sau deadline: Expired + wipe + cleanup relay Pending.
+        let (f, mut t) = advance(
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferPhase::PromotePending,
+        );
+        let generation = t.generation();
+        for now in [161, 165, 3_759, 3_760] {
+            assert_eq!(
+                t.observe_time(
+                    VaultTransferOperationId::new(),
+                    &snap_system(&f),
+                    policy(),
+                    at(now),
+                ),
+                Ok(VaultTransferOutcome::NoChange),
+                "now={now}"
+            );
+        }
+        assert_eq!(t.generation(), generation);
+        let operation = VaultTransferOperationId::new();
+        let outcome = t
+            .observe_time(operation, &snap_system(&f), policy(), at(3_761))
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Expired,
+                    VaultTransferNotificationKind::Expired,
+                    true,
+                    true,
+                ),
+            }
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Expired);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        // Thử lại exact observe: AlreadyApplied.
+        assert_eq!(
+            t.observe_time(operation, &snap_system(&f), policy(), at(3_762)),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        cleanup_ok(&mut t, &f, 3_770);
+        assert!(!t.is_active());
+    }
+
+    #[test]
+    fn cancel_received_and_promote_pending_actor_matrix() {
+        // Nguồn/đích/thứ ba TrustedSecondary hủy được ở cả hai
+        // pha, kèm wipe + cleanup relay; thứ ba sai độ tin cậy
+        // chặn; thứ ba trước ReceivedVerified chặn.
+        for phase in [
+            VaultTransferPhase::ReceivedVerified,
+            VaultTransferPhase::PromotePending,
+        ] {
+            for actor in ["source", "destination", "third"] {
+                let (f, mut t) = advance(VaultTransferChannel::RealtimeRelay, phase);
+                let snapshot = match actor {
+                    "source" => snap_source(&f),
+                    "destination" => snap_destination(&f),
+                    _ => snap(&f, Some(f.third)),
+                };
+                let outcome = t
+                    .cancel(
+                        VaultTransferOperationId::new(),
+                        VaultTransferCancelReason::UserCancelled,
+                        &snapshot,
+                        policy(),
+                        at(200),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    outcome,
+                    VaultTransferOutcome::Applied {
+                        effects: ending_effects(
+                            &f,
+                            VaultTransferAuditKind::Cancelled,
+                            VaultTransferNotificationKind::Cancelled,
+                            true,
+                            true,
+                        ),
+                    },
+                    "phase={phase:?} actor={actor}"
+                );
+                assert_eq!(t.phase(), VaultTransferPhase::Cancelled);
+                assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+            }
+        }
+        // Thứ ba không TrustedSecondary: chặn mọi độ tin cậy khác.
+        for trust in [
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::Untrusted,
+            DeviceTrustState::Unknown,
+            DeviceTrustState::Revoked,
+        ] {
+            let (f, mut t) = advance(
+                VaultTransferChannel::Local,
+                VaultTransferPhase::PromotePending,
+            );
+            let snapshot = VaultTransferSnapshot::new(
+                f.account,
+                AccountState::Active,
+                AccountRestriction::None,
+                f.source,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+                Some(f.third),
+                trust,
+                OtherActiveVaultTransfer::ThisTransfer,
+            );
+            assert_eq!(
+                t.cancel(
+                    VaultTransferOperationId::new(),
+                    VaultTransferCancelReason::UserCancelled,
+                    &snapshot,
+                    policy(),
+                    at(200),
+                ),
+                Err(VaultTransferError::ActorNotAuthorized),
+                "trust={trust:?}"
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
+        }
+        // Thứ ba trước ReceivedVerified: chặn dù TrustedSecondary.
+        for phase in [
+            VaultTransferPhase::Paired,
+            VaultTransferPhase::Transferring,
+            VaultTransferPhase::StoredOnRelay,
+            VaultTransferPhase::Receiving,
+        ] {
+            let channel = if matches!(
+                phase,
+                VaultTransferPhase::StoredOnRelay | VaultTransferPhase::Receiving
+            ) {
+                VaultTransferChannel::StoreAndForward
+            } else {
+                VaultTransferChannel::Local
+            };
+            let (f, mut t) = advance(channel, phase);
+            assert_eq!(
+                t.cancel(
+                    VaultTransferOperationId::new(),
+                    VaultTransferCancelReason::UserCancelled,
+                    &snap(&f, Some(f.third)),
+                    policy(),
+                    at(200),
+                ),
+                Err(VaultTransferError::ActorNotAuthorized),
+                "phase={phase:?}"
+            );
+        }
+        // Hủy cục bộ ở PromotePending: wipe, không cleanup relay.
+        // Chờ đổi email + tài khoản không hoạt động vẫn hủy được.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::PromotePending,
+        );
+        let snapshot = snap_custom(
+            &f,
+            AccountState::Inactive,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.third),
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        let operation = VaultTransferOperationId::new();
+        let outcome = t
+            .cancel(
+                operation,
+                VaultTransferCancelReason::UserCancelled,
+                &snapshot,
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Cancelled,
+                    VaultTransferNotificationKind::Cancelled,
+                    false,
+                    true,
+                ),
+            }
+        );
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::NotRequired);
+        // Thử lại exact hủy bởi thứ ba: AlreadyApplied; thao tác
+        // tươi hủy lại: sai pha.
+        assert_eq!(
+            t.cancel(
+                operation,
+                VaultTransferCancelReason::UserCancelled,
+                &snapshot,
+                policy(),
+                at(201),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(
+            t.cancel(
+                VaultTransferOperationId::new(),
+                VaultTransferCancelReason::UserCancelled,
+                &snap_source(&f),
+                policy(),
+                at(201),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        // Hủy sau effectuate (chưa complete): vẫn Cancelled+wipe.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::PromotePending,
+        );
+        effectuate_ok(&mut t, &f, 161 + PROMOTE_WINDOW);
+        assert!(
+            t.cancel(
+                VaultTransferOperationId::new(),
+                VaultTransferCancelReason::UserCancelled,
+                &snap(&f, Some(f.third)),
+                policy(),
+                at(200),
+            )
+            .is_ok()
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Cancelled);
+    }
+
+    #[test]
+    fn actor_trust_consistency_snapshot_mismatch() {
+        // actor_trust mâu thuẫn trục nguồn/đích/None là ảnh chụp
+        // tự mâu thuẫn: SnapshotMismatch trước thẩm quyền, mọi
+        // mutation.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::PromotePending,
+        );
+        let inconsistent = [
+            // Actor đích nhưng actor_trust của nguồn.
+            VaultTransferSnapshot::new(
+                f.account,
+                AccountState::Active,
+                AccountRestriction::None,
+                f.source,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+                Some(f.destination),
+                DeviceTrustState::TrustedPrimary,
+                OtherActiveVaultTransfer::ThisTransfer,
+            ),
+            // Actor nguồn nhưng actor_trust của đích.
+            VaultTransferSnapshot::new(
+                f.account,
+                AccountState::Active,
+                AccountRestriction::None,
+                f.source,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+                Some(f.source),
+                DeviceTrustState::TrustedSecondary,
+                OtherActiveVaultTransfer::ThisTransfer,
+            ),
+            // Không actor nhưng actor_trust tin cậy/Unknown.
+            VaultTransferSnapshot::new(
+                f.account,
+                AccountState::Active,
+                AccountRestriction::None,
+                f.source,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+                None,
+                DeviceTrustState::TrustedSecondary,
+                OtherActiveVaultTransfer::ThisTransfer,
+            ),
+            VaultTransferSnapshot::new(
+                f.account,
+                AccountState::Active,
+                AccountRestriction::None,
+                f.source,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+                None,
+                DeviceTrustState::Unknown,
+                OtherActiveVaultTransfer::ThisTransfer,
+            ),
+        ];
+        for snapshot in &inconsistent {
+            assert_eq!(
+                t.cancel(
+                    VaultTransferOperationId::new(),
+                    VaultTransferCancelReason::UserCancelled,
+                    snapshot,
+                    policy(),
+                    at(200),
+                ),
+                Err(VaultTransferError::SnapshotMismatch)
+            );
+            assert_eq!(
+                t.observe_time(VaultTransferOperationId::new(), snapshot, policy(), at(200),),
+                Err(VaultTransferError::SnapshotMismatch)
+            );
+        }
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
+    }
+
+    #[test]
+    fn initiate_promotion_exact_retry_seventh_exception() {
+        // Thử lại exact trình grant tươi: AlreadyApplied, không
+        // đặt lại effective, không tăng generation; khác phương
+        // thức là xung đột; grant sai trục vẫn bị kiểm.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let operation = VaultTransferOperationId::new();
+        t.initiate_promotion(
+            operation,
+            promote_grant(&f, operation, at(200)),
+            &snap_destination(&f),
+            policy(),
+            at(200),
+        )
+        .unwrap();
+        let generation = t.generation();
+        assert_eq!(t.promote_effective_at(), Some(at(205)));
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                promote_grant(&f, operation, at(201)),
+                &snap_destination(&f),
+                policy(),
+                at(201),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(t.generation(), generation);
+        assert_eq!(t.promote_initiated_at(), Some(at(200)));
+        assert_eq!(t.promote_effective_at(), Some(at(205)));
+        // Khác phương thức: fingerprint lệch -> xung đột.
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                promote_grant_method(
+                    &f,
+                    operation,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                    at(201),
+                ),
+                &snap_destination(&f),
+                policy(),
+                at(201),
+            ),
+            Err(VaultTransferError::OperationConflict)
+        );
+        // Grant tươi sai trục (action TransferVault): GrantMismatch.
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                transfer_grant(&f, operation, f.destination, at(201)),
+                &snap_destination(&f),
+                policy(),
+                at(201),
+            ),
+            Err(VaultTransferError::GrantMismatch)
+        );
+        // Sau effectuate, khởi tạo không còn thao tác cuối:
+        // trình lại là sai pha ở domain (sổ tầng gọi chặn A-B-A).
+        effectuate_ok(&mut t, &f, 205);
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                promote_grant(&f, operation, at(206)),
+                &snap_destination(&f),
+                policy(),
+                at(206),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+    }
+
+    #[test]
+    fn invalidate_and_fail_promote_pending() {
+        // Vô hiệu đích thu hồi ở PromotePending kèm wipe; fail ở
+        // ReceivedVerified/PromotePending sai pha.
+        let (f, mut t) = advance(
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferPhase::PromotePending,
+        );
+        assert_eq!(
+            t.fail(
+                VaultTransferOperationId::new(),
+                VaultTransferFailureCause::ChannelUnavailable,
+                &snap_system(&f),
+                policy(),
+                at(200),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        let revoked = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::Revoked,
+            None,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        let outcome = t
+            .invalidate_destination_revoked(
+                VaultTransferOperationId::new(),
+                &revoked,
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::InvalidatedDestinationRevoked,
+                    VaultTransferNotificationKind::InvalidatedDestinationRevoked,
+                    true,
+                    true,
+                ),
+            }
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Invalidated);
+    }
+
+    #[test]
+    fn rehydrate_promote_fields_adversarial() {
+        // Bản ghi thật từng pha promote dựng lại được; mọi sửa
+        // trường/pha/phương trình/fingerprint bất khả thi đều
+        // InvalidRecord, lệch hàng rào là SnapshotMismatch.
+        let (_, t) = advance(
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferPhase::PromotePending,
+        );
+        let pending = t.to_record();
+        assert!(rehydrate_record(clone_record(&pending), 200).is_ok());
+        let (f, mut t) = advance(
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferPhase::PromotePending,
+        );
+        effectuate_ok(&mut t, &f, 161 + PROMOTE_WINDOW);
+        let effectuated = t.to_record();
+        assert!(rehydrate_record(clone_record(&effectuated), 200).is_ok());
+        let (_, t) = advance(
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferPhase::Completed,
+        );
+        let completed = t.to_record();
+        assert!(rehydrate_record(clone_record(&completed), 200).is_ok());
+
+        let invalid = |record: VaultTransferRecord, label: &str| {
+            assert_eq!(
+                rehydrate_record(record, 200).err(),
+                Some(VaultTransferError::InvalidRecord),
+                "{label}"
+            );
+        };
+        // Deadline lệch phương trình received + TTL (±1).
+        for delta in [-1_i64, 1] {
+            let mut record = clone_record(&pending);
+            record.received_deadline = Some(at(record.received_deadline.unwrap().get() + delta));
+            invalid(record, "received-deadline-equation");
+        }
+        // Effective lệch phương trình initiated + window (±1).
+        for delta in [-1_i64, 1] {
+            let mut record = clone_record(&pending);
+            record.promote_effective_at =
+                Some(at(record.promote_effective_at.unwrap().get() + delta));
+            invalid(record, "effective-equation");
+        }
+        // Khởi tạo muộn nhất quán nhưng effective quá deadline.
+        let mut record = clone_record(&pending);
+        record.promote_initiated_at = Some(at(3_756));
+        record.promote_effective_at = Some(at(3_761));
+        record.last_event_at = at(3_756);
+        record.last_operation.as_mut().unwrap().recorded_at = at(3_756);
+        assert_eq!(
+            rehydrate_record(record, 3_800).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        // Effectuated trước effective / sau deadline.
+        let mut record = clone_record(&effectuated);
+        record.promote_effectuated_at = Some(at(165));
+        invalid(record, "effectuated-before-effective");
+        let mut record = clone_record(&effectuated);
+        record.promote_effectuated_at = Some(at(3_761));
+        record.last_event_at = at(3_761);
+        record.last_operation.as_mut().unwrap().recorded_at = at(3_761);
+        assert_eq!(
+            rehydrate_record(record, 3_800).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        // Pha/trường bất khả thi.
+        let mut record = clone_record(&pending);
+        record.phase = VaultTransferPhase::ReceivedVerified;
+        invalid(record, "received-with-promote-fields");
+        let mut record = clone_record(&pending);
+        record.promote_initiated_at = None;
+        record.promote_effective_at = None;
+        invalid(record, "pending-without-initiated");
+        let mut record = clone_record(&completed);
+        record.promote_effectuated_at = None;
+        invalid(record, "completed-without-effectuated");
+        let mut record = clone_record(&completed);
+        record.phase = VaultTransferPhase::Failed;
+        invalid(record, "failed-with-received-fields");
+        let mut record = clone_record(&pending);
+        record.received_verified_at = None;
+        record.received_deadline = None;
+        invalid(record, "pending-without-received");
+        // TTL/window đã áp vượt trần hoặc window >= ttl.
+        let mut record = clone_record(&pending);
+        record.received_verified_ttl_secs = 604_801;
+        invalid(record, "ttl-above-cap");
+        let mut record = clone_record(&pending);
+        record.promote_cancellation_window_secs = 86_401;
+        invalid(record, "window-above-cap");
+        let mut record = clone_record(&pending);
+        record.promote_cancellation_window_secs = record.received_verified_ttl_secs;
+        invalid(record, "window-not-below-ttl");
+        // Fingerprint khởi tạo/effectuate sai actor/phương thức.
+        let mut record = clone_record(&pending);
+        record.last_operation.as_mut().unwrap().fingerprint.kind =
+            VaultTransferFingerprintKind::InitiatePromotion {
+                actor_device_id: record.source_device_id,
+                method: ReauthenticationMethod::VaultPassword,
+            };
+        invalid(record, "initiate-kind-source-actor");
+        let mut record = clone_record(&pending);
+        record.last_operation.as_mut().unwrap().fingerprint.kind =
+            VaultTransferFingerprintKind::InitiatePromotion {
+                actor_device_id: record.destination_device_id,
+                method: ReauthenticationMethod::RecoveryKey,
+            };
+        invalid(record, "initiate-kind-recovery-method");
+        let mut record = clone_record(&effectuated);
+        record.last_operation.as_mut().unwrap().fingerprint.kind =
+            VaultTransferFingerprintKind::EffectuatePromotion {
+                actor_device_id: Some(record.source_device_id),
+            };
+        invalid(record, "effectuate-kind-source-actor");
+        // Hàng rào kỳ vọng lệch deadline/effective: SnapshotMismatch
+        // kể cả khi bản ghi tự nhất quán.
+        let mut record = clone_record(&pending);
+        record.received_deadline = Some(at(3_761));
+        record.received_verified_ttl_secs += 1;
+        let expected = binding_of(&pending);
+        assert_eq!(
+            VaultTransfer::rehydrate(record, &expected, policy(), at(200)).err(),
+            Some(VaultTransferError::SnapshotMismatch)
+        );
+        let mut record = clone_record(&pending);
+        record.promote_effective_at = Some(at(167));
+        record.promote_cancellation_window_secs += 1;
+        let expected = binding_of(&pending);
+        assert_eq!(
+            VaultTransfer::rehydrate(record, &expected, policy(), at(200)).err(),
+            Some(VaultTransferError::SnapshotMismatch)
+        );
+        // Hết hạn từ PromotePending tại đúng deadline bất khả thi
+        // (chỉ sau deadline); từ ReceivedVerified tại deadline-1
+        // bất khả thi, tại deadline khả thi.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::PromotePending,
+        );
+        t.observe_time(
+            VaultTransferOperationId::new(),
+            &snap_system(&f),
+            policy(),
+            at(3_761),
+        )
+        .unwrap();
+        let expired_pending = t.to_record();
+        assert!(rehydrate_record(clone_record(&expired_pending), 3_800).is_ok());
+        let mut record = clone_record(&expired_pending);
+        record.last_event_at = at(3_760);
+        record.last_operation.as_mut().unwrap().recorded_at = at(3_760);
+        assert_eq!(
+            rehydrate_record(record, 3_800).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        t.observe_time(
+            VaultTransferOperationId::new(),
+            &snap_system(&f),
+            policy(),
+            at(3_760),
+        )
+        .unwrap();
+        let expired_received = t.to_record();
+        assert!(rehydrate_record(clone_record(&expired_received), 3_800).is_ok());
+        let mut record = clone_record(&expired_received);
+        record.last_event_at = at(3_759);
+        record.last_operation.as_mut().unwrap().recorded_at = at(3_759);
+        assert_eq!(
+            rehydrate_record(record, 3_800).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        // Hủy bởi thứ ba khi chưa nhận đủ: fingerprint bất khả thi.
+        let (f, mut t) = advance(VaultTransferChannel::Local, VaultTransferPhase::Paired);
+        t.cancel(
+            VaultTransferOperationId::new(),
+            VaultTransferCancelReason::UserCancelled,
+            &snap_source(&f),
+            policy(),
+            at(110),
+        )
+        .unwrap();
+        let mut record = t.to_record();
+        record.last_operation.as_mut().unwrap().fingerprint.kind =
+            VaultTransferFingerprintKind::Cancel {
+                actor_device_id: f.third,
+                reason: VaultTransferCancelReason::UserCancelled,
+            };
+        invalid(record, "cancel-third-before-received");
+    }
+
     #[derive(Clone, Copy)]
     enum QaReplay {
         Create(VaultTransferChannel),
@@ -16615,6 +19140,12 @@ mod tests {
         MarkStored,
         BeginReceipt,
         Confirm,
+        Initiate {
+            method: ReauthenticationMethod,
+        },
+        Effectuate {
+            actor: Option<DeviceId>,
+        },
         Complete {
             actor: Option<DeviceId>,
         },
@@ -16682,6 +19213,31 @@ mod tests {
                 operation,
                 receipt_assertion(f, operation, now),
                 &snap_destination(f),
+                policy(),
+                at(now),
+            ),
+            QaReplay::Initiate { method } => t.initiate_promotion(
+                operation,
+                promote_grant_method(f, operation, method, at(now)),
+                &qa_snap(
+                    f,
+                    f.source,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.destination),
+                ),
+                policy(),
+                at(now),
+            ),
+            QaReplay::Effectuate { actor } => t.effectuate_promotion(
+                operation,
+                &qa_snap(
+                    f,
+                    f.source,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::TrustedSecondary,
+                    actor,
+                ),
                 policy(),
                 at(now),
             ),
@@ -16762,7 +19318,7 @@ mod tests {
             let before_deadline = t.pairing_deadline();
             let before_stored = t.stored_at();
             let before_retention = t.retention_deadline();
-            let action = next() % 14;
+            let action = next() % 16;
             let actor =
                 [Some(f.source), Some(f.destination), None, Some(f.third)][(next() % 4) as usize];
             let source_trust = match next() % 10 {
@@ -16832,9 +19388,16 @@ mod tests {
                     pairing_ttl_secs: 60,
                     relay_session_ttl_secs: 60,
                     store_forward_retention_secs: 60,
+                    received_verified_ttl_secs: 120,
+                    promote_cancellation_window_secs: 60,
                 }
             } else {
                 policy()
+            };
+            let effectuate_actor = if next() % 2 == 0 {
+                None
+            } else {
+                Some(f.destination)
             };
             let mut replay_expectation = None;
             let result = match action {
@@ -16878,11 +19441,36 @@ mod tests {
                         at(now),
                     )
                 }
-                11 => {
+                11 => t.initiate_promotion(
+                    operation,
+                    promote_grant(&f, operation, at(now)),
+                    &qa_snap(
+                        &f,
+                        f.source,
+                        DeviceTrustState::TrustedPrimary,
+                        DeviceTrustState::TrustedSecondary,
+                        Some(f.destination),
+                    ),
+                    action_policy,
+                    at(now),
+                ),
+                12 => t.effectuate_promotion(
+                    operation,
+                    &qa_snap(
+                        &f,
+                        f.source,
+                        DeviceTrustState::TrustedPrimary,
+                        DeviceTrustState::TrustedSecondary,
+                        effectuate_actor,
+                    ),
+                    action_policy,
+                    at(now),
+                ),
+                13 => {
                     replay_expectation = Some(true);
                     qa_replay(&mut t, &f, last_applied.0, last_applied.1, now)
                 }
-                12 => {
+                14 => {
                     replay_expectation = Some(false);
                     match last_applied.1 {
                         QaReplay::Observe { actor: None } => t.fail(
@@ -16920,6 +19508,7 @@ mod tests {
                             DeviceTrustState::TrustedPrimary,
                             DeviceTrustState::TrustedSecondary,
                             Some(f.source),
+                            DeviceTrustState::TrustedPrimary,
                             OtherActiveVaultTransfer::ThisTransfer,
                         );
                         t.cancel(
@@ -16947,7 +19536,8 @@ mod tests {
             }
             match &result {
                 Ok(VaultTransferOutcome::Applied { effects })
-                | Ok(VaultTransferOutcome::ReceiptVerified { effects, .. }) => {
+                | Ok(VaultTransferOutcome::ReceiptVerified { effects })
+                | Ok(VaultTransferOutcome::PromoteReady { effects, .. }) => {
                     assert_eq!(t.generation(), before_generation + 1, "step {step}");
                     assert_eq!(t.last_event_at(), at(now), "step {step}");
                     assert_eq!(t.last_operation().id, operation, "step {step}");
@@ -16989,8 +19579,17 @@ mod tests {
                         assert!(delete < notify, "step {step} delete before notify");
                     }
                     if wipe.is_some() {
-                        assert_eq!(before_phase, VaultTransferPhase::ReceivedVerified);
-                        assert_eq!(t.phase(), VaultTransferPhase::Invalidated);
+                        assert!(matches!(
+                            before_phase,
+                            VaultTransferPhase::ReceivedVerified
+                                | VaultTransferPhase::PromotePending
+                        ));
+                        assert!(matches!(
+                            t.phase(),
+                            VaultTransferPhase::Cancelled
+                                | VaultTransferPhase::Expired
+                                | VaultTransferPhase::Invalidated
+                        ));
                     }
                     last_applied = (
                         operation,
@@ -17010,6 +19609,12 @@ mod tests {
                             7 => QaReplay::Fail { actor, cause },
                             8 => QaReplay::Invalidate { actor },
                             9 => QaReplay::Observe { actor },
+                            11 => QaReplay::Initiate {
+                                method: ReauthenticationMethod::VaultPassword,
+                            },
+                            12 => QaReplay::Effectuate {
+                                actor: effectuate_actor,
+                            },
                             _ => QaReplay::Cleanup { actor },
                         },
                     );
@@ -17076,7 +19681,16 @@ mod tests {
                             | VaultTransferPhase::Failed
                     ) | (
                         VaultTransferPhase::ReceivedVerified,
-                        VaultTransferPhase::Completed | VaultTransferPhase::Invalidated
+                        VaultTransferPhase::PromotePending
+                            | VaultTransferPhase::Cancelled
+                            | VaultTransferPhase::Expired
+                            | VaultTransferPhase::Invalidated
+                    ) | (
+                        VaultTransferPhase::PromotePending,
+                        VaultTransferPhase::Completed
+                            | VaultTransferPhase::Cancelled
+                            | VaultTransferPhase::Expired
+                            | VaultTransferPhase::Invalidated
                     )
                 );
             assert!(phase_transition_ok, "step {step} phase transition");
@@ -17119,6 +19733,7 @@ mod tests {
                     | VaultTransferPhase::StoredOnRelay
                     | VaultTransferPhase::Receiving
                     | VaultTransferPhase::ReceivedVerified
+                    | VaultTransferPhase::PromotePending
             ) {
                 assert_eq!(t.relay_cleanup_state(), RelayCleanupState::NotRequired);
             }
@@ -17148,6 +19763,8 @@ mod tests {
                     pairing_ttl_secs: 60,
                     relay_session_ttl_secs: 60,
                     store_forward_retention_secs: 60,
+                    received_verified_ttl_secs: 120,
+                    promote_cancellation_window_secs: 60,
                 },
                 at(now),
             )

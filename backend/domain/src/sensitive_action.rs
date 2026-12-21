@@ -44,8 +44,10 @@
 //!   thái thật) + mật khẩu két hoặc sinh trắc học:
 //!   `PromoteVaultTransfer`, kèm nghĩa vụ cửa sổ hủy 24 giờ. Sai máy
 //!   đích/máy lạ/khóa khôi phục bị từ chối. Aggregate chuyển két
-//!   chưa tiêu thụ grant này/cửa sổ hủy chưa thực thi ở đường token
-//!   hiện tại (residual #17/#22).
+//!   tiêu thụ grant này tại `initiate_promotion` và thực thi cửa
+//!   sổ hủy 24 giờ trước khi token hoàn tất mint tại
+//!   `effectuate_promotion` (residual #17/#22 còn tiêu thụ nguyên
+//!   tử/fence/actor tại commit).
 //! - **Máy chính + chỉ mật khẩu két**: `ExportVault` (sinh trắc học
 //!   bị từ chối).
 //! - **Máy chính + mật khẩu két hiện tại hoặc khóa khôi phục**:
@@ -192,7 +194,7 @@
 //! Đích tiêu thụ khử trùng lặp: sổ
 //! [`crate::operation_ledger::AccountOperationLedger`] của tài
 //! khoản — cặp UUID trùng có chủ đích là một mục duy nhất mang cả
-//! họ chính + `sensitive_action` (sáu ngoại lệ tiêu hao cộng
+//! họ chính + `sensitive_action` (bảy ngoại lệ tiêu hao cộng
 //! `DeleteAccount` cặp đóng tài khoản); Sensitive đứng một mình
 //! chỉ `DeleteSpace`/`DeleteItem`/`ChangeSpaceConfiguration`/
 //! `TransferOwnership`. Nửa thao tác chính phía space của bốn thao
@@ -228,7 +230,7 @@
 //!   [`crate::ids::VaultBackupOperationId`] và
 //!   [`crate::ids::VaultTransferOperationId`] cho thao tác khác
 //!   (cặp UUID trùng nhau có chủ đích của cùng một thao tác là một
-//!   mục sổ duy nhất). **Sáu ngoại lệ tiêu hao**, cả sáu chỉ cho thử
+//!   mục sổ duy nhất). **Bảy ngoại lệ tiêu hao**, cả bảy chỉ cho thử
 //!   lại exact còn là thao tác cuối đã ghi, fingerprint mọi trục
 //!   exact, trình grant tươi cùng UUID, chỉ nhận kết cục đã ghi:
 //!   không tiêu hao lại, sổ khử trùng lặp không coi lượt exact này
@@ -259,18 +261,27 @@
 //!   tiêu thụ **lúc khởi tạo** lần chuyển (máy trình = máy nguồn =
 //!   máy chính, đích trong grant, UUID trùng
 //!   [`crate::ids::VaultTransferOperationId`] của thao tác khởi
-//!   tạo), không phải lúc promote — promote tiêu hao token hoàn
-//!   tất mint tại `confirm_receipt`, không grant, không tiêu hao
-//!   lại định danh nhạy cảm. Thử lại khởi tạo exact còn là thao
-//!   tác cuối của aggregate chuyển két trình grant `TransferVault`
-//!   tươi cùng UUID nhận `AlreadyApplied`, không khởi tạo lần
-//!   chuyển thứ hai.
+//!   tạo), không phải lúc promote hiệu lực — promote hiệu lực
+//!   tiêu hao token hoàn tất mint tại `effectuate_promotion` sau
+//!   cửa sổ hủy, không grant, không tiêu hao lại định danh nhạy
+//!   cảm. Thử lại khởi tạo exact còn là thao tác cuối của
+//!   aggregate chuyển két trình grant `TransferVault` tươi cùng
+//!   UUID nhận `AlreadyApplied`, không khởi tạo lần chuyển thứ
+//!   hai. Ngoại lệ thứ bảy là khởi tạo promote chuyển két
+//!   FR-02a ([`crate::vault_transfer`]): grant
+//!   `PromoteVaultTransfer { destination }` tiêu thụ tại
+//!   `initiate_promotion` (máy trình = máy đích
+//!   `TrustedSecondary`, UUID trùng
+//!   [`crate::ids::VaultTransferOperationId`] của thao tác khởi
+//!   tạo promote), mở cửa sổ hủy 24 giờ; thử lại exact còn là
+//!   thao tác cuối trình grant tươi cùng UUID nhận
+//!   `AlreadyApplied`, không đặt lại mốc hiệu lực.
 //!   Thử lại promote chuyển máy chính trực tiếp không trình grant
 //!   (chỉ biên nhận `ExactRetry` tươi) nên không phải ngoại lệ tiêu
 //!   hao; thử lại exact xác nhận đóng tài khoản FR-15/R9
 //!   ([`crate::account_closure`]) cũng chỉ trình biên nhận
 //!   `ExactRetry` không grant nên không phải ngoại lệ tiêu hao thứ
-//!   bảy — grant `DeleteAccount` cấp tài khoản của lần đóng mới do
+//!   tám — grant `DeleteAccount` cấp tài khoản của lần đóng mới do
 //!   aggregate đóng tài khoản tiêu hao (kiểm lại máy chính/phương
 //!   thức/nghĩa vụ rỗng/cờ thử lại `false`/UUID trùng thao tác/cửa sổ
 //!   theo trần [`crate::account_closure::AccountClosurePolicy`], trần
@@ -362,8 +373,9 @@
 //! phòng thủ OTP email cũ + passkey (không nhánh interim); trục
 //! thiết bị/phiên khởi tạo của hạn chế chờ đổi email (hiện chặn hợp
 //! mọi thiết bị); `RestoreBackup` trên máy chính mới; pending/
-//! fingerprint `AddDevice`; tiêu thụ grant `PromoteVaultTransfer` +
-//! cửa sổ hủy 24 giờ ở aggregate chuyển két (#17); batch nhiều đích;
+//! fingerprint `AddDevice`; tiêu thụ nguyên tử grant
+//! `PromoteVaultTransfer`/fence/actor tại commit (#17, cửa sổ hủy
+//! 24 giờ đã thực thi ở aggregate chuyển két); batch nhiều đích;
 //! thu hồi chính thiết
 //! bị đang dùng. Không tuyên bố #22 đóng: phần này chỉ enum + mint.
 //!

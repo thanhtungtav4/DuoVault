@@ -123,7 +123,7 @@
 //! bị/phương thức grant, `generation` kết quả). Thử lại exact của xác
 //! nhận đóng chỉ trình [`ClosureConfirmationEvidence::ExactRetry`]
 //! **không grant** — đây không phải ngoại lệ tiêu hao thứ bảy của sổ
-//! nhạy cảm (sáu ngoại lệ gồm tắt sao lưu két FR-13
+//! nhạy cảm (bảy ngoại lệ gồm tắt sao lưu két FR-13
 //! [`crate::vault_backup`] và khởi tạo chuyển két FR-02a
 //! [`crate::vault_transfer`]; disposition sao lưu trong kế hoạch đóng
 //! là khai tường minh, không suy từ aggregate sao lưu két; không

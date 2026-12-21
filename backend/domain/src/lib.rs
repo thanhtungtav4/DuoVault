@@ -230,8 +230,8 @@
 //!   UUID không tái dùng giữa định danh nhạy cảm/thiết bị/đổi
 //!   email/tư cách thành viên/kết nối cloud/đóng tài khoản/sao lưu
 //!   két/chuyển két cho thao tác
-//!   khác. Sáu
-//!   ngoại lệ tiêu hao, cả sáu chỉ cho thử
+//!   khác. Bảy
+//!   ngoại lệ tiêu hao, cả bảy chỉ cho thử
 //!   lại exact còn là thao tác cuối + fingerprint mọi trục trình
 //!   grant tươi cùng UUID nhận kết cục đã ghi không tiêu hao lại/
 //!   không sổ-hit xung đột/không hiệu ứng/không sửa sổ: (1) đổi
@@ -254,7 +254,12 @@
 //!   (6) khởi tạo chuyển két FR-02a còn là thao tác cuối của
 //!   aggregate chuyển két, grant `TransferVault` tươi cùng UUID
 //!   với [`ids::VaultTransferOperationId`] (grant tiêu thụ lúc
-//!   khởi tạo, không phải lúc promote), nhận `AlreadyApplied`.
+//!   khởi tạo), nhận `AlreadyApplied`; (7) khởi tạo promote
+//!   chuyển két FR-02a còn là thao tác cuối của aggregate chuyển
+//!   két, grant `PromoteVaultTransfer` tươi cùng UUID với
+//!   [`ids::VaultTransferOperationId`] (grant tiêu thụ lúc khởi
+//!   tạo promote, mở cửa sổ hủy 24 giờ), nhận `AlreadyApplied`
+//!   không đặt lại mốc hiệu lực.
 //!   Thử lại promote
 //!   chuyển máy chính trực tiếp không trình grant nên không phải
 //!   ngoại lệ; đăng ký thiết bị, chuyển máy chính từ bản sao lưu,
@@ -262,7 +267,7 @@
 //!   `SensitiveOperationId`. Khác trục là xung đột, A-B-A bị sổ chặn
 //!   trước khi mint. Đường thường vẫn chặn mọi `ChangeEmail` khi đang
 //!   chờ kể cả thử lại exact, không cờ caller nào miễn hạn chế. Thử
-//!   lại đúng thao tác/đích/tham số ngoài sáu ngoại lệ trên chỉ sau
+//!   lại đúng thao tác/đích/tham số ngoài bảy ngoại lệ trên chỉ sau
 //!   kiểm quyền hiện tại + bằng chứng tươi; bị từ chối không tiêu
 //!   hao định danh/không đổi sổ nhưng bằng chứng/grant đã trình bị
 //!   cháy không
@@ -321,7 +326,7 @@
 //!   viễn (A-B-A) theo khóa `(account_id, operation UUID)` và tiêu
 //!   hao `SensitiveOperationId` lần đầu nguyên tử cùng giao dịch đó,
 //!   với ngoại lệ tiêu hao đổi email cho thử lại exact còn là thao
-//!   tác cuối như bullet §4.4 trên (một trong sáu ngoại lệ; khởi tạo
+//!   tác cuối như bullet §4.4 trên (một trong bảy ngoại lệ; khởi tạo
 //!   grant cờ thử lại `true` từ đường riêng, áp dụng grant thường cờ
 //!   `false`; lệch cờ `GrantMismatch`). Khả dụng đích suy theo vai giữ
 //!   đích (trống hoặc chính mình giữ đúng vai là `Available`, cấm ánh
@@ -783,19 +788,26 @@
 //!   gửi/nhận đơn điệu không tự hoàn tất, bằng cũ `NoChange` không
 //!   ghi; lưu tạm chỉ qua khẳng định relay exact, nhận trong hạn
 //!   retention, confirm chỉ qua khẳng định toàn vẹn exact (cấm cờ
-//!   đã tải xong) mint token hoàn tất không `Clone`/transplant chỉ
-//!   aggregate này mint được; nguồn thu hồi sau khi lưu tạm vẫn
-//!   nhận/confirm/promote/complete trong hạn (AC-35), đích thu hồi
-//!   vô hiệu mọi pha chưa terminal kèm cờ xóa két bền vững nếu đã
-//!   `ReceivedVerified` (chỉ xóa sau ack G2), hủy/thất bại cấm sau
-//!   `ReceivedVerified`, hết hạn phiên/retention đúng mốc là hết,
-//!   `ReceivedVerified` không hết hạn đồng hồ, xác nhận dọn relay
-//!   chỉ bằng khẳng định xóa vật lý exact. Một giao dịch confirm ->
+//!   đã tải xong) đặt `received_deadline` TTL nhận 7 ngày, không
+//!   mint token; khởi tạo promote bằng grant `PromoteVaultTransfer`
+//!   tươi trên máy đích mở cửa sổ hủy 24 giờ (`PromotePending`,
+//!   chậm nhất 24 giờ trước `received_deadline`), effectuate sau
+//!   cửa sổ mới mint token hoàn tất không `Clone`/transplant chỉ
+//!   aggregate này mint được; nguồn thu hồi vẫn
+//!   nhận/confirm/initiate/effectuate/complete trong hạn (AC-35),
+//!   đích thu hồi vô hiệu mọi pha chưa terminal kèm cờ xóa két bền
+//!   vững ở `ReceivedVerified`/`PromotePending` (chỉ xóa sau ack
+//!   G2), hủy hai pha đó kèm wipe (nguồn/đích/máy thứ ba
+//!   `TrustedSecondary`), thất bại cấm sau `ReceivedVerified`,
+//!   hết hạn phiên/retention/nhận đúng mốc là hết (promote pending
+//!   chỉ sau `received_deadline`), xác nhận dọn relay chỉ bằng
+//!   khẳng định xóa vật lý exact. Một giao dịch effectuate ->
 //!   promote (token, không grant/không tiêu hao định danh nhạy cảm,
 //!   đích phụ `Active`, con trỏ đúng nguồn `Active`/`Revoked`) ->
 //!   complete -> CAS cả hai aggregate + audit/outbox đúng một lần,
-//!   lỗi hủy toàn bộ; con trỏ không đổi tới promote, chờ đổi email
-//!   chặn create/confirm/promote nhưng dọn dẹp vẫn chạy. Hiệu ứng
+//!   lỗi hủy toàn bộ; con trỏ không đổi tới promote hiệu lực, chờ
+//!   đổi email chặn create/confirm/initiate/effectuate nhưng dọn
+//!   dẹp vẫn chạy. Hiệu ứng
 //!   đóng thứ tự cố định audit đầu (cleanup relay: audit ->
 //!   invalidate phiên -> xóa ciphertext -> thông báo chủ thể cặp
 //!   máy, outbox chốt người nhận lúc sự kiện); phi-hiệu-ứng không
@@ -805,8 +817,10 @@
 //!   mọi trục nhận `AlreadyApplied` chỉ sau ảnh chụp + grant/khẳng
 //!   định tươi, khác trục xung đột, tầng gọi khử trùng lặp vĩnh
 //!   viễn A-B-A `(account_id, UUID)` không tái dùng UUID giữa các
-//!   không gian thao tác; ngoại lệ tiêu hao thứ sáu cho thử lại
-//!   khởi tạo exact grant tươi cùng UUID không tiêu hao lại; bị từ
+//!   không gian thao tác; ngoại lệ tiêu hao thứ sáu/thứ bảy cho
+//!   thử lại khởi tạo/khởi tạo promote exact grant tươi cùng UUID
+//!   không tiêu hao lại (thử lại effectuate không mint token lần
+//!   hai); bị từ
 //!   chối không tiêu hao định danh nhưng bằng chứng cháy, `NoChange`
 //!   không ghi/không tiêu hao. Aggregate/bản ghi/khẳng định/token/
 //!   fingerprint/hiệu ứng/kết cục không
