@@ -4627,7 +4627,7 @@ mod tests {
     use crate::device_registry::{
         AccountDeviceRegistry, DeviceRegistryEffect, DeviceRegistryError, DeviceRegistryOutcome,
         DeviceRegistryPolicy, DeviceRegistrySnapshot, EnrollmentEvidence, PrimaryTransferPath,
-        PromotionEvidence, VerifiedTrustedDeviceApprovalAssertion, VerifiedVaultReceiptAssertion,
+        PromotionEvidence, VerifiedPrimaryDeviceApprovalAssertion, VerifiedVaultReceiptAssertion,
     };
     use crate::ids::{DeviceOperationId, EmailIdentityId, SensitiveOperationId};
     use crate::sensitive_action::{
@@ -5293,7 +5293,7 @@ mod tests {
             restriction: AccountRestriction::None,
             primary_device_id: f.source,
         };
-        let approval = VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+        let approval = VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
             f.account,
             operation,
             f.source,
@@ -5306,7 +5306,21 @@ mod tests {
                 operation,
                 f.destination,
                 &snapshot,
-                EnrollmentEvidence::TrustedDeviceApproval(approval),
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: approval,
+                    grant: mint_grant(
+                        f.account,
+                        SensitiveAction::AddDevice {
+                            new_device: f.destination,
+                        },
+                        operation.as_uuid(),
+                        ReauthenticationMethod::VaultPassword,
+                        Some(f.source),
+                        at(10),
+                        at(310),
+                        at(10),
+                    ),
+                },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },

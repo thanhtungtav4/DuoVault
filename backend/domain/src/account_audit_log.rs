@@ -1968,7 +1968,7 @@ mod tests {
     use crate::device_registry::{
         DeviceRegistryAuditKind as DeviceKind, DeviceRegistryPolicy, DeviceRegistrySnapshot,
         EnrollmentEvidence, EnrollmentMethod, PrimaryTransferPath,
-        VerifiedTrustedDeviceApprovalAssertion,
+        VerifiedPrimaryDeviceApprovalAssertion,
     };
     use crate::email_change::EmailChangeAuditKind as EmailKind;
     use crate::ids::{EmailIdentityId, SensitiveOperationId};
@@ -2084,7 +2084,7 @@ mod tests {
             (
                 dev(2001),
                 AccountAuditKind::Device(DeviceKind::DeviceEnrolled {
-                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
                 }),
                 a,
                 dsub,
@@ -3089,8 +3089,8 @@ mod tests {
                 operation,
                 other_device(),
                 &snapshot,
-                EnrollmentEvidence::TrustedDeviceApproval(
-                    VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
                         account(),
                         operation,
                         device(),
@@ -3098,7 +3098,14 @@ mod tests {
                         at(10),
                         at(310),
                     ),
-                ),
+                    grant: mint_grant(
+                        SensitiveAction::AddDevice {
+                            new_device: other_device(),
+                        },
+                        operation.as_uuid().as_u128(),
+                        at(10),
+                    ),
+                },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -4108,7 +4115,7 @@ mod tests {
                 (
                     source,
                     AccountAuditKind::Device(DeviceKind::DeviceEnrolled {
-                        method: EnrollmentMethod::TrustedDeviceApproval,
+                        method: EnrollmentMethod::PrimaryDeviceApproval,
                     }),
                     actor,
                     subject,

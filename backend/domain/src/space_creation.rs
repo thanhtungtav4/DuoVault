@@ -1343,7 +1343,7 @@ mod tests {
     };
     use crate::device_registry::{
         DeviceRegistryPolicy, DeviceRegistrySnapshot, EnrollmentEvidence,
-        VerifiedTrustedDeviceApprovalAssertion,
+        VerifiedPrimaryDeviceApprovalAssertion,
     };
     use crate::email_change::{
         EmailChangePolicy, EmailChangeSnapshot, EmailIdentityAvailability, EmailOtpPurpose,
@@ -1536,8 +1536,8 @@ mod tests {
                 operation,
                 secondary(),
                 &snapshot,
-                EnrollmentEvidence::TrustedDeviceApproval(
-                    VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
                         owner(),
                         operation,
                         primary(),
@@ -1545,7 +1545,18 @@ mod tests {
                         at(-900),
                         at(-600),
                     ),
-                ),
+                    grant: mint_grant(
+                        owner(),
+                        primary(),
+                        DeviceTrustState::TrustedPrimary,
+                        SensitiveAction::AddDevice {
+                            new_device: secondary(),
+                        },
+                        operation.as_uuid().as_u128(),
+                        AccountRestriction::None,
+                        at(-900),
+                    ),
+                },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },

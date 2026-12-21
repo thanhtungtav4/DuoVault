@@ -31,11 +31,15 @@
 //!
 //! - **Đăng ký** ([`AccountDeviceRegistry::enroll_device`]): ứng viên
 //!   chưa từng có trong sổ, thành thiết bị **phụ** (không tự thành
-//!   máy chính). Bằng chứng đúng hai loại kiểu riêng: phê duyệt từ
-//!   một thiết bị tin cậy đang `Active` khác ứng viên
-//!   ([`VerifiedTrustedDeviceApprovalAssertion`]), hoặc khóa khôi
-//!   phục ([`VerifiedRecoveryKeyEnrollmentAssertion`]) — khóa khôi
-//!   phục dùng được kể cả khi vẫn còn thiết bị tin cậy. Tần suất
+//!   máy chính). Bằng chứng đúng hai loại kiểu riêng: phê duyệt của
+//!   **máy chính** đang `Active` khác ứng viên
+//!   ([`VerifiedPrimaryDeviceApprovalAssertion`]) kèm grant §4.4
+//!   `AddDevice` exact (reauth mật khẩu két/sinh trắc tập hiện tại
+//!   trên đúng máy chính đó), hoặc khóa khôi phục
+//!   ([`VerifiedRecoveryKeyEnrollmentAssertion`], không grant) —
+//!   khóa khôi phục dùng được kể cả khi vẫn còn thiết bị tin cậy,
+//!   kể cả khi máy chính đã thu hồi. Thiết bị phụ phê duyệt bị từ
+//!   chối `ApproverNotPrimary` kể cả grant khai khống máy chính. Tần suất
 //!   đăng ký thành công bị trần CTO-DEVICE-01
 //!   [`crate::cto_policy::DEVICE_ENROLLMENT_MAX_PER_WINDOW`] lần
 //!   trong cửa sổ trượt nửa mở `(now -
@@ -52,17 +56,9 @@
 //!   passkey cố ý **không có biến thể bằng chứng**: phiên chỉ-OTP/
 //!   chỉ-passkey không bao giờ đăng ký được thiết bị tin cậy, và sổ
 //!   rỗng không bootstrap bằng OTP (sổ chỉ sinh cùng tài khoản + két
-//!   ở [`AccountDeviceRegistry::create`], FR-01). Chênh lệch xác
-//!   thực lại khi thêm thiết bị còn chờ Smith: security-rules §5.3
-//!   đòi xác thực lại cho thêm thiết bị, nhưng khẳng định phê duyệt
-//!   không mang phương thức xác thực lại
-//!   ([`ReauthenticationMethod`]) nên domain không kiểm được thiết
-//!   bị phê duyệt đã xác thực lại bằng mật khẩu két/sinh trắc học
-//!   hay chưa, và enum §4.4 không có thao tác thêm thiết bị (đã ghi
-//!   chờ Smith trong doc [`crate::sensitive_action`]). Phê duyệt
-//!   thiết bị tin cậy không tự nó chứng minh xác thực lại; không
-//!   trình bày đường đăng ký này như đã thỏa §5.3 cho tới khi Smith
-//!   chốt phương thức/bằng chứng phải mang theo.
+//!   ở [`AccountDeviceRegistry::create`], FR-01). Pending 15 phút +
+//!   đối chiếu fingerprint/nền tảng và tập người nhận thông báo vẫn
+//!   là residual tầng gọi (ngoài phạm vi aggregate này).
 //! - **Thu hồi** ([`AccountDeviceRegistry::revoke_device`]): tiêu hao
 //!   grant §4.4 [`SensitiveAction::RevokeDevice`] gắn đúng đích, tài
 //!   khoản khớp, thiết bị trình grant đang tin cậy trong sổ, phương
@@ -313,9 +309,7 @@
 //! cho mật khẩu két hoặc khóa khôi phục, hiện chỉ có khẳng định
 //! khóa khôi phục) chưa có đường; thu hồi máy chính qua khôi phục
 //! tài khoản (FR-02a, hiện chỉ grant thiết bị tin cậy) chưa có
-//! đường; chênh lệch xác thực lại khi thêm thiết bị (security-rules
-//! §5.3 đòi, khẳng định phê duyệt không mang phương thức, đã ghi
-//! chờ Smith trong [`crate::sensitive_action`]) chưa chốt; thu hồi
+//! đường; thu hồi
 //! máy chính để tài khoản không máy chính hoạt động (không tự nâng
 //! phụ); tự thu hồi bị chặn; TTL đăng ký đang chờ (pending),
 //! yêu cầu chỉ máy chính phê duyệt + reauth khi thêm thiết bị
@@ -347,9 +341,9 @@
 //! ```
 //!
 //! ```compile_fail
-//! use duovault_domain::device_registry::VerifiedTrustedDeviceApprovalAssertion;
+//! use duovault_domain::device_registry::VerifiedPrimaryDeviceApprovalAssertion;
 //! fn needs_clone<T: Clone>() {}
-//! needs_clone::<VerifiedTrustedDeviceApprovalAssertion>();
+//! needs_clone::<VerifiedPrimaryDeviceApprovalAssertion>();
 //! ```
 //!
 //! ```compile_fail
@@ -492,8 +486,9 @@ pub struct DeviceRegistrySnapshot {
 /// không có biến thể: chúng không bao giờ đăng ký được thiết bị.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EnrollmentMethod {
-    /// Phê duyệt từ một thiết bị tin cậy đang hoạt động khác ứng viên.
-    TrustedDeviceApproval,
+    /// Phê duyệt của máy chính đang hoạt động khác ứng viên, kèm
+    /// grant §4.4 `AddDevice` reauth trên đúng máy chính đó.
+    PrimaryDeviceApproval,
     /// Khóa khôi phục, kể cả khi vẫn còn thiết bị tin cậy.
     RecoveryKey,
 }
@@ -508,22 +503,23 @@ pub enum PrimaryTransferPath {
     BackupRestore,
 }
 
-/// Khẳng định phê duyệt đăng ký từ thiết bị tin cậy đã được **server
+/// Khẳng định phê duyệt đăng ký của **máy chính** đã được **server
 /// xác minh**, gắn chặt tài khoản/thao tác/thiết bị phê duyệt/ứng
 /// viên trong cửa sổ `observed_at <= now < valid_until`. Thiết bị phê
-/// duyệt phải đang `Active` trong sổ và khác ứng viên — aggregate
-/// kiểm lại cả hai, không tin khẳng định mù quáng. Khẳng định cố ý
-/// không mang phương thức xác thực lại: chênh lệch security-rules
-/// §5.3 (thêm thiết bị đòi xác thực lại) với §4.4 (không có thao
-/// tác thêm thiết bị) còn chờ Smith, ghi trong doc module và
-/// [`crate::sensitive_action`]; phê duyệt này không chứng minh
-/// thiết bị phê duyệt đã xác thực lại.
+/// duyệt phải là con trỏ máy chính hiện tại, đang `Active` trong sổ
+/// và khác ứng viên — aggregate kiểm lại cả ba, không tin khẳng định
+/// mù quáng; thiết bị phụ phê duyệt là `ApproverNotPrimary`, máy
+/// chính không `Active` là `ApproverNotTrusted`. Khẳng định đi kèm
+/// grant §4.4 `AddDevice` trong
+/// [`EnrollmentEvidence::PrimaryDeviceApproval`]: grant chứng minh
+/// reauth mật khẩu két/sinh trắc tập hiện tại trên đúng máy chính
+/// đó, khẳng định này chứng minh phê duyệt của máy chính.
 ///
 /// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che,
 /// đường dựng duy nhất
-/// [`VerifiedTrustedDeviceApprovalAssertion::from_server_verification`].
+/// [`VerifiedPrimaryDeviceApprovalAssertion::from_server_verification`].
 /// Khẳng định tiêu hao theo giá trị khi trình, kể cả khi bị từ chối.
-pub struct VerifiedTrustedDeviceApprovalAssertion {
+pub struct VerifiedPrimaryDeviceApprovalAssertion {
     account_id: AccountId,
     operation_id: DeviceOperationId,
     approver_device_id: DeviceId,
@@ -532,15 +528,16 @@ pub struct VerifiedTrustedDeviceApprovalAssertion {
     valid_until: UnixSeconds,
 }
 
-impl VerifiedTrustedDeviceApprovalAssertion {
+impl VerifiedPrimaryDeviceApprovalAssertion {
     /// Dựng khẳng định từ kết quả **server đã xác minh** phê duyệt của
-    /// thiết bị tin cậy (khẳng định thiết bị, cơ chế G2). Đây là
+    /// máy chính (khẳng định thiết bị, cơ chế G2). Đây là
     /// khẳng định của tầng gọi, không phải kiểm chứng của domain: chỉ
     /// gọi sau xác minh thật ở server, `observed_at` là giờ server
     /// xác minh, không bao giờ từ cờ/bool máy khách, OTP hay passkey.
     /// Rủi ro tồn dư: domain không tự thẩm định được khẳng định thiết
     /// bị; tầng gọi mint sai là phê duyệt giả — aggregate chỉ kiểm
-    /// gắn kết, thiết bị phê duyệt đang tin cậy trong sổ và cửa sổ.
+    /// gắn kết, máy chính phê duyệt đang `Active` trong sổ, grant
+    /// `AddDevice` exact và cửa sổ.
     #[must_use]
     pub const fn from_server_verification(
         account_id: AccountId,
@@ -612,7 +609,7 @@ impl VerifiedRecoveryKeyEnrollmentAssertion {
     /// phục không chạm domain/log). Khẳng định của tầng gọi, không
     /// phải kiểm chứng của domain: cấm dựng từ cờ máy khách/OTP/
     /// passkey. Rủi ro tồn dư như
-    /// [`VerifiedTrustedDeviceApprovalAssertion::from_server_verification`].
+    /// [`VerifiedPrimaryDeviceApprovalAssertion::from_server_verification`].
     #[must_use]
     pub const fn from_server_verification(
         account_id: AccountId,
@@ -680,7 +677,7 @@ impl VerifiedRecoveryKeyPromotionAssertion {
     /// không chạm domain/log). Khẳng định của tầng gọi, không phải
     /// kiểm chứng của domain: cấm dựng từ cờ máy khách/OTP/passkey.
     /// Rủi ro tồn dư như
-    /// [`VerifiedTrustedDeviceApprovalAssertion::from_server_verification`].
+    /// [`VerifiedPrimaryDeviceApprovalAssertion::from_server_verification`].
     #[must_use]
     pub const fn from_server_verification(
         account_id: AccountId,
@@ -823,7 +820,14 @@ impl VerifiedVaultReceiptAssertion {
 /// FR-02. Không có biến thể OTP/passkey nên phiên chỉ-OTP/chỉ-passkey
 /// không đăng ký được theo kiểu.
 pub enum EnrollmentEvidence {
-    TrustedDeviceApproval(VerifiedTrustedDeviceApprovalAssertion),
+    /// Phê duyệt máy chính + grant §4.4 `AddDevice` exact cho đúng
+    /// ứng viên, trình bởi đúng máy chính phê duyệt, reauth mật khẩu
+    /// két/sinh trắc tập hiện tại. Cả hai tiêu hao theo giá trị kể
+    /// cả khi bị từ chối.
+    PrimaryDeviceApproval {
+        assertion: VerifiedPrimaryDeviceApprovalAssertion,
+        grant: SensitiveActionGrant,
+    },
     RecoveryKey(VerifiedRecoveryKeyEnrollmentAssertion),
 }
 
@@ -831,8 +835,18 @@ impl EnrollmentEvidence {
     #[must_use]
     pub const fn method(&self) -> EnrollmentMethod {
         match self {
-            Self::TrustedDeviceApproval(_) => EnrollmentMethod::TrustedDeviceApproval,
+            Self::PrimaryDeviceApproval { .. } => EnrollmentMethod::PrimaryDeviceApproval,
             Self::RecoveryKey(_) => EnrollmentMethod::RecoveryKey,
+        }
+    }
+
+    /// Phương thức reauth của grant phê duyệt cho fingerprint:
+    /// `Some` mật khẩu két/sinh trắc ở đường phê duyệt máy chính,
+    /// `None` ở đường khóa khôi phục.
+    const fn reauth_method(&self) -> Option<ReauthenticationMethod> {
+        match self {
+            Self::PrimaryDeviceApproval { grant, .. } => Some(grant.method()),
+            Self::RecoveryKey(_) => None,
         }
     }
 
@@ -840,14 +854,14 @@ impl EnrollmentEvidence {
     /// duyệt mang thiết bị đó, khóa khôi phục không gắn thiết bị.
     const fn approver_device_id(&self) -> Option<DeviceId> {
         match self {
-            Self::TrustedDeviceApproval(assertion) => Some(assertion.approver_device_id),
+            Self::PrimaryDeviceApproval { assertion, .. } => Some(assertion.approver_device_id),
             Self::RecoveryKey(_) => None,
         }
     }
 
     const fn binding(&self) -> (AccountId, DeviceOperationId, DeviceId) {
         match self {
-            Self::TrustedDeviceApproval(assertion) => (
+            Self::PrimaryDeviceApproval { assertion, .. } => (
                 assertion.account_id,
                 assertion.operation_id,
                 assertion.candidate_device_id,
@@ -862,7 +876,7 @@ impl EnrollmentEvidence {
 
     const fn window(&self) -> (UnixSeconds, UnixSeconds) {
         match self {
-            Self::TrustedDeviceApproval(assertion) => {
+            Self::PrimaryDeviceApproval { assertion, .. } => {
                 (assertion.observed_at, assertion.valid_until)
             }
             Self::RecoveryKey(assertion) => (assertion.observed_at, assertion.valid_until),
@@ -1122,6 +1136,10 @@ pub enum DeviceOperationFingerprint {
         method: EnrollmentMethod,
         /// Thiết bị phê duyệt; `None` đúng ở đường khóa khôi phục.
         approver_device_id: Option<DeviceId>,
+        /// Phương thức reauth của grant `AddDevice`; `Some` mật khẩu
+        /// két/sinh trắc đúng ở đường phê duyệt máy chính, `None`
+        /// đúng ở đường khóa khôi phục.
+        reauth_method: Option<ReauthenticationMethod>,
     },
     Revoke {
         target_device_id: DeviceId,
@@ -1194,10 +1212,14 @@ pub enum DeviceRegistryError {
     /// không tái dùng, thiết bị thu hồi không hồi sinh.
     #[error("device registry not available")]
     CandidateAlreadyRegistered,
-    /// Thiết bị phê duyệt không đang tin cậy trong sổ (lạ/đã thu hồi)
-    /// hoặc trùng ứng viên.
+    /// Thiết bị phê duyệt là máy chính nhưng không đang `Active`
+    /// trong sổ (đã thu hồi).
     #[error("device registry not available")]
     ApproverNotTrusted,
+    /// Thiết bị phê duyệt không phải con trỏ máy chính hiện tại
+    /// (thiết bị phụ/lạ), kể cả grant khai khống máy chính.
+    #[error("device registry not available")]
+    ApproverNotPrimary,
     /// Số thiết bị `Active` đã đạt trần CTO
     /// [`crate::cto_policy::MAX_TRUSTED_DEVICES`] (máy chính tính,
     /// `Revoked` không tính): đăng ký mới bị từ chối không mutate;
@@ -1296,7 +1318,7 @@ macro_rules! redacted_debug {
 redacted_debug!(
     DeviceEntry,
     DeviceRegistrySnapshot,
-    VerifiedTrustedDeviceApprovalAssertion,
+    VerifiedPrimaryDeviceApprovalAssertion,
     VerifiedRecoveryKeyEnrollmentAssertion,
     VerifiedRecoveryKeyPromotionAssertion,
     VerifiedVaultReceiptAssertion,
@@ -1662,9 +1684,11 @@ impl AccountDeviceRegistry {
     /// [`DeviceRegistryError::EnrollmentRateLimitReached`] không
     /// mutate/không tiêu hao định danh, exact-retry tại trần vẫn
     /// `AlreadyApplied` không cảnh báo lại), bằng phê duyệt của
-    /// thiết bị tin
-    /// cậy đang `Active` khác ứng viên hoặc khóa khôi phục (kể cả khi
-    /// vẫn còn thiết bị tin cậy). Không biến thể OTP/passkey. Thử lại
+    /// **máy chính** đang `Active` khác ứng viên kèm grant §4.4
+    /// `AddDevice` exact reauth trên đúng máy chính đó, hoặc khóa
+    /// khôi phục không grant (kể cả khi vẫn còn thiết bị tin cậy,
+    /// kể cả khi máy chính đã thu hồi). Thiết bị phụ phê duyệt là
+    /// `ApproverNotPrimary`. Không biến thể OTP/passkey. Thử lại
     /// exact thao tác cuối nhận `AlreadyApplied` sau kiểm ảnh chụp +
     /// bằng chứng tươi cùng fingerprint.
     ///
@@ -1688,6 +1712,7 @@ impl AccountDeviceRegistry {
             candidate_device_id,
             method: evidence.method(),
             approver_device_id: evidence.approver_device_id(),
+            reauth_method: evidence.reauth_method(),
         };
         let is_retry = self.identify_retry(operation_id, fingerprint)?;
         self.check_snapshot(snapshot, OperationKind::Enroll)?;
@@ -1702,18 +1727,43 @@ impl AccountDeviceRegistry {
         {
             return Err(DeviceRegistryError::AssertionMismatch);
         }
+        // Grant phê duyệt: gắn kết exact (tài khoản, action
+        // `AddDevice` đúng ứng viên, UUID trùng thao tác, nghĩa vụ
+        // rỗng, phương thức mật khẩu két/sinh trắc) và thiết bị trình
+        // grant đúng thiết bị phê duyệt trong khẳng định, trước cửa
+        // sổ. Máy phụ trình grant khai khống máy chính vẫn qua được
+        // gắn kết này nếu grant.device_id == approver, nhưng bị
+        // chặn ở kiểm máy chính dưới đây.
+        if let EnrollmentEvidence::PrimaryDeviceApproval { assertion, grant } = &evidence {
+            self.check_grant_binding(
+                grant,
+                operation_id,
+                SensitiveAction::AddDevice {
+                    new_device: candidate_device_id,
+                },
+            )?;
+            if grant.device_id() != Some(assertion.approver_device_id) {
+                return Err(DeviceRegistryError::GrantMismatch);
+            }
+        }
         let (observed_at, valid_until) = evidence.window();
         self.check_assertion_window(observed_at, valid_until, policy, now)?;
+        if let EnrollmentEvidence::PrimaryDeviceApproval { grant, .. } = &evidence {
+            self.check_grant_window(grant, policy, now)?;
+        }
         if is_retry {
             return Ok(DeviceRegistryOutcome::AlreadyApplied);
         }
         if self.device(candidate_device_id).is_some() {
             return Err(DeviceRegistryError::CandidateAlreadyRegistered);
         }
-        if let Some(approver) = evidence.approver_device_id()
-            && !self.is_trusted(approver)
-        {
-            return Err(DeviceRegistryError::ApproverNotTrusted);
+        if let Some(approver) = evidence.approver_device_id() {
+            if approver != self.primary_device_id {
+                return Err(DeviceRegistryError::ApproverNotPrimary);
+            }
+            if !self.is_trusted(approver) {
+                return Err(DeviceRegistryError::ApproverNotTrusted);
+            }
         }
         let active_count = self
             .devices
@@ -2249,8 +2299,9 @@ impl AccountDeviceRegistry {
     /// thao tác cuối ghi đúng mốc sự kiện cuối, con trỏ kết quả là
     /// con trỏ hiện tại, và fingerprint khớp kết cục + trạng thái sổ
     /// (đăng ký: ứng viên `Active` phụ đăng ký đúng mốc ghi, phê
-    /// duyệt khớp phương thức và thiết bị phê duyệt đang `Active`
-    /// khác ứng viên; thu hồi: đích `Revoked` đúng mốc ghi, thiết bị
+    /// duyệt khớp phương thức, thiết bị phê duyệt đúng con trỏ máy
+    /// chính kết quả đang `Active` khác ứng viên kèm reauth mật
+    /// khẩu két/sinh trắc (khóa khôi phục: approver/reauth `None`); thu hồi: đích `Revoked` đúng mốc ghi, thiết bị
     /// trình `Active` khác đích, phương thức mật khẩu két/sinh trắc
     /// học, `was_primary` khớp con trỏ; chuyển: đích là con trỏ hiện
     /// tại `Active`, nguồn khác đích, chuyển trực tiếp nguồn `Active`
@@ -2427,6 +2478,7 @@ impl AccountDeviceRegistry {
                             candidate_device_id,
                             method,
                             approver_device_id,
+                            reauth_method,
                         },
                         DeviceRecordedOutcome::Enrolled,
                     ) => {
@@ -2435,17 +2487,29 @@ impl AccountDeviceRegistry {
                             Some(entry) if entry.status == DeviceStatus::Active
                                 && entry.enrolled_at == last.recorded_at
                         ) && candidate_device_id != record.primary_device_id;
-                        let approver_ok = match (method, approver_device_id) {
-                            (EnrollmentMethod::RecoveryKey, None) => true,
-                            (EnrollmentMethod::TrustedDeviceApproval, Some(approver)) => {
-                                approver != candidate_device_id
+                        // Phê duyệt: approver đúng con trỏ máy chính
+                        // kết quả + đang Active + reauth mật khẩu
+                        // két/sinh trắc; bản ghi cũ máy phụ duyệt
+                        // bất khả thi fail-closed (không migration).
+                        // Khóa khôi phục: approver/reauth đều None.
+                        let approver_ok = match (method, approver_device_id, reauth_method) {
+                            (EnrollmentMethod::RecoveryKey, None, None) => true,
+                            (
+                                EnrollmentMethod::PrimaryDeviceApproval,
+                                Some(approver),
+                                Some(
+                                    ReauthenticationMethod::VaultPassword
+                                    | ReauthenticationMethod::BiometricCurrentSet,
+                                ),
+                            ) => {
+                                approver == last.resulting_primary_device_id
+                                    && approver != candidate_device_id
                                     && matches!(
                                         lookup(approver),
                                         Some(entry) if entry.status == DeviceStatus::Active
                                     )
                             }
-                            (EnrollmentMethod::RecoveryKey, Some(_))
-                            | (EnrollmentMethod::TrustedDeviceApproval, None) => false,
+                            _ => false,
                         };
                         candidate_ok && approver_ok
                     }
@@ -2625,16 +2689,92 @@ mod tests {
         candidate: DeviceId,
         observed: UnixSeconds,
     ) -> EnrollmentEvidence {
-        EnrollmentEvidence::TrustedDeviceApproval(
-            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
-                f.account,
+        approval_axes(
+            f,
+            f.account,
+            operation,
+            approver,
+            candidate,
+            observed,
+            UnixSeconds::new(observed.get() + 300),
+            ReauthenticationMethod::VaultPassword,
+        )
+    }
+
+    fn approval_with_method(
+        f: &Fx,
+        operation: DeviceOperationId,
+        approver: DeviceId,
+        candidate: DeviceId,
+        observed: UnixSeconds,
+        method: ReauthenticationMethod,
+    ) -> EnrollmentEvidence {
+        approval_axes(
+            f,
+            f.account,
+            operation,
+            approver,
+            candidate,
+            observed,
+            UnixSeconds::new(observed.get() + 300),
+            method,
+        )
+    }
+
+    /// Bằng chứng phê duyệt với trục tường minh: khẳng định mang
+    /// `assertion_account`/cửa sổ trình bày; grant `AddDevice` mint
+    /// qua cổng thật với ngữ cảnh khai máy chính (kể cả approver là
+    /// máy phụ/lạ — aggregate phải tự chặn), thiết bị trình grant
+    /// đúng approver, cửa sổ grant là cửa sổ khẳng định cắt trần
+    /// 300 giây. Tự phê duyệt (approver == candidate) không mint
+    /// được grant đúng ứng viên ở cổng nên grant gắn ứng viên khác;
+    /// aggregate chặn tự phê duyệt ở gắn kết khẳng định trước.
+    #[allow(clippy::too_many_arguments)]
+    fn approval_axes(
+        f: &Fx,
+        assertion_account: AccountId,
+        operation: DeviceOperationId,
+        approver: DeviceId,
+        candidate: DeviceId,
+        observed: UnixSeconds,
+        valid_until: UnixSeconds,
+        method: ReauthenticationMethod,
+    ) -> EnrollmentEvidence {
+        let grant_candidate = if candidate == approver {
+            if f.stranger == candidate {
+                f.fourth
+            } else {
+                f.stranger
+            }
+        } else {
+            candidate
+        };
+        let grant_valid_until =
+            UnixSeconds::new(valid_until.get().min(observed.get().saturating_add(300)));
+        EnrollmentEvidence::PrimaryDeviceApproval {
+            assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
+                assertion_account,
                 operation,
                 approver,
                 candidate,
                 observed,
-                UnixSeconds::new(observed.get() + 300),
+                valid_until,
             ),
-        )
+            grant: mint_grant(
+                f.account,
+                AccountRestriction::None,
+                SensitiveAction::AddDevice {
+                    new_device: grant_candidate,
+                },
+                operation,
+                method,
+                DeviceTrustState::TrustedPrimary,
+                Some(approver),
+                observed,
+                grant_valid_until,
+                observed,
+            ),
+        }
     }
 
     fn recovery_enroll(
@@ -3011,8 +3151,9 @@ mod tests {
             id: DeviceOperationId::new(),
             fingerprint: DeviceOperationFingerprint::Enroll {
                 candidate_device_id: extra,
-                method: EnrollmentMethod::TrustedDeviceApproval,
+                method: EnrollmentMethod::PrimaryDeviceApproval,
                 approver_device_id: Some(f.primary),
+                reauth_method: Some(ReauthenticationMethod::VaultPassword),
             },
             outcome: DeviceRecordedOutcome::Enrolled,
             recorded_at: at(tenth_at + 40),
@@ -3206,7 +3347,7 @@ mod tests {
                 effects: vec![
                     DeviceRegistryEffect::RecordAudit {
                         kind: DeviceRegistryAuditKind::DeviceEnrolled {
-                            method: EnrollmentMethod::TrustedDeviceApproval,
+                            method: EnrollmentMethod::PrimaryDeviceApproval,
                         },
                     },
                     DeviceRegistryEffect::ProvisionDeviceKeys { device_id: f.third },
@@ -3458,8 +3599,9 @@ mod tests {
                 id: DeviceOperationId::new(),
                 fingerprint: DeviceOperationFingerprint::Enroll {
                     candidate_device_id: extra,
-                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
                     approver_device_id: Some(f.primary),
+                    reauth_method: Some(ReauthenticationMethod::VaultPassword),
                 },
                 outcome: DeviceRecordedOutcome::Enrolled,
                 recorded_at: at(extra_at),
@@ -3668,8 +3810,9 @@ mod tests {
                 id: DeviceOperationId::new(),
                 fingerprint: DeviceOperationFingerprint::Enroll {
                     candidate_device_id: last_candidate,
-                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
                     approver_device_id: Some(f.primary),
+                    reauth_method: Some(ReauthenticationMethod::VaultPassword),
                 },
                 outcome: DeviceRecordedOutcome::Enrolled,
                 recorded_at: at(last_at),
@@ -3778,9 +3921,9 @@ mod tests {
         );
     }
 
-    /// Security PoC (dữ liệu giả): phê duyệt bởi máy phụ vẫn tính
-    /// chung cửa sổ và cảnh báo vẫn trỏ máy chính (không trỏ máy
-    /// phê duyệt); exact-retry đổi phương thức/máy phê duyệt là
+    /// Security PoC (dữ liệu giả): phê duyệt bởi máy phụ bị từ
+    /// chối không tính cửa sổ, phê duyệt máy chính lần 2 cảnh báo
+    /// trỏ máy chính; exact-retry đổi phương thức/máy phê duyệt là
     /// xung đột; lịch sử giả 4 mốc non-genesis trong cửa sổ kể cả
     /// một mốc đã thu hồi là bản ghi hỏng; dịch mốc genesis không
     /// giải phóng tần suất; cửa sổ tại `i64::MIN` không tràn.
@@ -3806,13 +3949,26 @@ mod tests {
             10,
         )
         .unwrap();
-        // Máy phụ phê duyệt lần 2: cảnh báo trỏ máy chính, không
-        // trỏ máy phụ phê duyệt hay máy vừa đăng ký.
+        // Máy phụ phê duyệt: từ chối ApproverNotPrimary, không
+        // tính tần suất.
+        let rejected_op = DeviceOperationId::new();
+        assert_eq!(
+            enroll_with(
+                &mut aggregate,
+                f.third,
+                approval(&f, rejected_op, f.secondary, f.third, at(15)),
+                rejected_op,
+                15,
+            ),
+            Err(DeviceRegistryError::ApproverNotPrimary)
+        );
+        // Máy chính phê duyệt lần 2: cảnh báo trỏ máy chính, không
+        // trỏ máy vừa đăng ký.
         let op2 = DeviceOperationId::new();
         let warned = enroll_with(
             &mut aggregate,
             f.third,
-            approval(&f, op2, f.secondary, f.third, at(20)),
+            approval(&f, op2, f.primary, f.third, at(20)),
             op2,
             20,
         )
@@ -3834,7 +3990,7 @@ mod tests {
             enroll_with(
                 &mut aggregate,
                 f.third,
-                approval(&f, op2, f.primary, f.third, at(25)),
+                approval(&f, op2, f.secondary, f.third, at(25)),
                 op2,
                 25,
             ),
@@ -3854,7 +4010,7 @@ mod tests {
         enroll_with(
             &mut aggregate,
             f.fourth,
-            approval(&f, op3, f.third, f.fourth, at(30)),
+            approval(&f, op3, f.primary, f.fourth, at(30)),
             op3,
             30,
         )
@@ -4027,7 +4183,7 @@ mod tests {
     }
 
     #[test]
-    fn enroll_by_trusted_approval_effects_order_and_secondary_role() {
+    fn enroll_by_primary_approval_effects_order_and_secondary_role() {
         let f = fx();
         let mut aggregate = agg(&f);
         let operation = DeviceOperationId::new();
@@ -4048,7 +4204,7 @@ mod tests {
                 effects: vec![
                     DeviceRegistryEffect::RecordAudit {
                         kind: DeviceRegistryAuditKind::DeviceEnrolled {
-                            method: EnrollmentMethod::TrustedDeviceApproval,
+                            method: EnrollmentMethod::PrimaryDeviceApproval,
                         },
                     },
                     DeviceRegistryEffect::ProvisionDeviceKeys {
@@ -4075,7 +4231,7 @@ mod tests {
     }
 
     #[test]
-    fn enroll_by_recovery_key_even_with_trusted_devices_and_by_secondary_approver() {
+    fn enroll_by_recovery_key_even_with_trusted_devices_secondary_approver_rejected() {
         let f = fx();
         let mut aggregate = with_secondary(&f);
         // Khóa khôi phục dùng được kể cả còn thiết bị tin cậy.
@@ -4100,7 +4256,26 @@ mod tests {
                 },
             }
         ));
-        // Thiết bị phụ tin cậy cũng phê duyệt được.
+        // Thiết bị phụ tin cậy không phê duyệt được, kể cả grant
+        // khai khống máy chính: không mutate, không tính tần suất
+        // (lần đăng ký máy chính ngay sau là lần thứ 3 trong cửa sổ,
+        // không bị trần tần suất chặn).
+        let generation = aggregate.generation();
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.fourth,
+                &snap,
+                approval(&f, operation, f.secondary, f.fourth, at(30)),
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::ApproverNotPrimary)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.device(f.fourth), None);
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
@@ -4108,9 +4283,9 @@ mod tests {
                 operation,
                 f.fourth,
                 &snap,
-                approval(&f, operation, f.secondary, f.fourth, at(30)),
+                approval(&f, operation, f.primary, f.fourth, at(40)),
                 policy(),
-                at(30),
+                at(40),
             )
             .unwrap();
         assert_eq!(aggregate.devices().len(), 4);
@@ -4119,6 +4294,383 @@ mod tests {
         let mut sorted = ids.clone();
         sorted.sort();
         assert_eq!(ids, sorted);
+    }
+
+    #[test]
+    fn enroll_primary_approval_grant_password_and_biometric_effects_exact() {
+        let f = fx();
+        for method in [
+            ReauthenticationMethod::VaultPassword,
+            ReauthenticationMethod::BiometricCurrentSet,
+        ] {
+            let mut aggregate = agg(&f);
+            let operation = DeviceOperationId::new();
+            let snap = snapshot(&f, &aggregate);
+            let outcome = aggregate
+                .enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    approval_with_method(&f, operation, f.primary, f.secondary, at(10), method),
+                    policy(),
+                    at(10),
+                )
+                .unwrap();
+            assert_eq!(
+                outcome,
+                DeviceRegistryOutcome::Enrolled {
+                    effects: vec![
+                        DeviceRegistryEffect::RecordAudit {
+                            kind: DeviceRegistryAuditKind::DeviceEnrolled {
+                                method: EnrollmentMethod::PrimaryDeviceApproval,
+                            },
+                        },
+                        DeviceRegistryEffect::ProvisionDeviceKeys {
+                            device_id: f.secondary,
+                        },
+                        DeviceRegistryEffect::NotifyDeviceEnrolled {
+                            device_id: f.secondary,
+                        },
+                    ],
+                },
+                "{method:?}"
+            );
+            assert_eq!(
+                aggregate.trust_state(Some(f.secondary)),
+                DeviceTrustState::TrustedSecondary
+            );
+            let last = aggregate.last_operation().unwrap();
+            assert_eq!(
+                last.fingerprint,
+                DeviceOperationFingerprint::Enroll {
+                    candidate_device_id: f.secondary,
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
+                    approver_device_id: Some(f.primary),
+                    reauth_method: Some(method),
+                }
+            );
+            rehydrate_record(&f, aggregate.to_record()).unwrap();
+        }
+    }
+
+    #[test]
+    fn enroll_grant_wrong_candidate_action_recovery_method_or_expired_rejected() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        let assertion = |operation: DeviceOperationId| {
+            VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.primary,
+                f.third,
+                at(20),
+                at(320),
+            )
+        };
+        // Grant sai ứng viên.
+        let operation = DeviceOperationId::new();
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::AddDevice {
+                new_device: f.fourth,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(20),
+            at(320),
+            at(20),
+        );
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: assertion(operation),
+                    grant,
+                },
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // Grant sai action (thao tác nhạy cảm khác cùng UUID).
+        let operation = DeviceOperationId::new();
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::DisableBackup,
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(20),
+            at(320),
+            at(20),
+        );
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: assertion(operation),
+                    grant,
+                },
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // Grant phương thức khóa khôi phục không mint được cho
+        // AddDevice ở cổng §4.4; grant khóa khôi phục của thao tác
+        // khác trình vào cũng bị gắn kết chặn.
+        let operation = DeviceOperationId::new();
+        assert!(
+            mint_grant_result(
+                f.account,
+                AccountRestriction::None,
+                SensitiveAction::AddDevice {
+                    new_device: f.third,
+                },
+                operation,
+                ReauthenticationMethod::RecoveryKey,
+                DeviceTrustState::TrustedPrimary,
+                Some(f.primary),
+                at(20),
+                at(320),
+                at(20),
+            )
+            .is_err()
+        );
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::ChangeVaultPassword,
+            operation,
+            ReauthenticationMethod::RecoveryKey,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(20),
+            at(320),
+            at(20),
+        );
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: assertion(operation),
+                    grant,
+                },
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        // Grant hết cửa sổ, khẳng định còn tươi: chặn trước retry.
+        let operation = DeviceOperationId::new();
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::AddDevice {
+                new_device: f.third,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.primary),
+            at(20),
+            at(50),
+            at(20),
+        );
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: assertion(operation),
+                    grant,
+                },
+                policy(),
+                at(60),
+            ),
+            Err(DeviceRegistryError::GrantOutsideValidityWindow)
+        );
+        // Grant trình bởi thiết bị khác approver trong khẳng định.
+        let operation = DeviceOperationId::new();
+        let grant = mint_grant(
+            f.account,
+            AccountRestriction::None,
+            SensitiveAction::AddDevice {
+                new_device: f.third,
+            },
+            operation,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.secondary),
+            at(20),
+            at(320),
+            at(20),
+        );
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: assertion(operation),
+                    grant,
+                },
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::GrantMismatch)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.device(f.third), None);
+    }
+
+    #[test]
+    fn enroll_primary_revoked_approval_rejected_recovery_key_passes() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        // Máy chính đã thu hồi phê duyệt: ApproverNotTrusted.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.primary, f.third, at(30)),
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::ApproverNotTrusted)
+        );
+        assert_eq!(aggregate.device(f.third), None);
+        // Đường khóa khôi phục vẫn qua, không grant.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .enroll_device(
+                operation,
+                f.third,
+                &snap,
+                recovery_enroll(&f, operation, f.third, at(40)),
+                policy(),
+                at(40),
+            )
+            .unwrap();
+        assert_eq!(
+            aggregate.trust_state(Some(f.third)),
+            DeviceTrustState::TrustedSecondary
+        );
+        let last = aggregate.last_operation().unwrap();
+        assert_eq!(
+            last.fingerprint,
+            DeviceOperationFingerprint::Enroll {
+                candidate_device_id: f.third,
+                method: EnrollmentMethod::RecoveryKey,
+                approver_device_id: None,
+                reauth_method: None,
+            }
+        );
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+    }
+
+    #[test]
+    fn enroll_retry_exact_fresh_already_applied_method_or_approver_change_conflict() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                approval(&f, operation, f.primary, f.secondary, at(10)),
+                policy(),
+                at(10),
+            )
+            .unwrap();
+        let generation = aggregate.generation();
+        // Thử lại exact bằng chứng tươi: AlreadyApplied.
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                approval(&f, operation, f.primary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        // Đổi phương thức reauth: xung đột fingerprint.
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                approval_with_method(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    at(20),
+                    ReauthenticationMethod::BiometricCurrentSet,
+                ),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        // Đổi approver: xung đột fingerprint.
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                approval(&f, operation, f.secondary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        assert_eq!(aggregate.generation(), generation);
+    }
+
+    #[test]
+    fn rehydrate_forged_secondary_approver_enroll_rejected() {
+        let f = fx();
+        // Bản ghi giả máy phụ duyệt đăng ký máy thứ ba: bất khả thi
+        // fail-closed, không migration bản ghi cũ.
+        let mut aggregate = with_secondary(&f);
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        let mut record = aggregate.to_record();
+        let last = record.last_operation.as_mut().unwrap();
+        last.fingerprint = DeviceOperationFingerprint::Enroll {
+            candidate_device_id: f.third,
+            method: EnrollmentMethod::PrimaryDeviceApproval,
+            approver_device_id: Some(f.secondary),
+            reauth_method: Some(ReauthenticationMethod::VaultPassword),
+        };
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
     }
 
     #[test]
@@ -4177,7 +4729,7 @@ mod tests {
                 policy(),
                 at(20),
             ),
-            Err(DeviceRegistryError::ApproverNotTrusted)
+            Err(DeviceRegistryError::ApproverNotPrimary)
         );
         // Tự phê duyệt: thiết bị phê duyệt trùng ứng viên.
         let operation = DeviceOperationId::new();
@@ -4206,7 +4758,7 @@ mod tests {
                 policy(),
                 at(30),
             ),
-            Err(DeviceRegistryError::ApproverNotTrusted)
+            Err(DeviceRegistryError::ApproverNotPrimary)
         );
         assert_eq!(aggregate.device(f.third), None);
     }
@@ -4218,15 +4770,15 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         // Tài khoản khác.
-        let other_account_evidence = EnrollmentEvidence::TrustedDeviceApproval(
-            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
-                f.other_account,
-                operation,
-                f.primary,
-                f.secondary,
-                at(10),
-                at(310),
-            ),
+        let other_account_evidence = approval_axes(
+            &f,
+            f.other_account,
+            operation,
+            f.primary,
+            f.secondary,
+            at(10),
+            at(310),
+            ReauthenticationMethod::VaultPassword,
         );
         assert_eq!(
             aggregate.enroll_device(
@@ -4292,15 +4844,15 @@ mod tests {
                       policy_value: DeviceRegistryPolicy,
                       now: UnixSeconds| {
             let snap = snapshot(&f, aggregate);
-            let evidence = EnrollmentEvidence::TrustedDeviceApproval(
-                VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
-                    f.account,
-                    operation,
-                    f.primary,
-                    f.secondary,
-                    now,
-                    UnixSeconds::new(now.get() + 100),
-                ),
+            let evidence = approval_axes(
+                &f,
+                f.account,
+                operation,
+                f.primary,
+                f.secondary,
+                now,
+                UnixSeconds::new(now.get() + 100),
+                ReauthenticationMethod::VaultPassword,
             );
             aggregate.enroll_device(operation, f.secondary, &snap, evidence, policy_value, now)
         };
@@ -4354,15 +4906,15 @@ mod tests {
         let mut aggregate = agg(&f);
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
-        let evidence = EnrollmentEvidence::TrustedDeviceApproval(
-            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
-                f.account,
-                operation,
-                f.primary,
-                f.secondary,
-                at(10),
-                at(10 + CAP),
-            ),
+        let evidence = approval_axes(
+            &f,
+            f.account,
+            operation,
+            f.primary,
+            f.secondary,
+            at(10),
+            at(10 + CAP),
+            ReauthenticationMethod::VaultPassword,
         );
         assert!(
             aggregate
@@ -4546,15 +5098,15 @@ mod tests {
         }
         // Cửa sổ dài hơn trần đúng 1 giây.
         let operation = DeviceOperationId::new();
-        let long = EnrollmentEvidence::TrustedDeviceApproval(
-            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
-                f.account,
-                operation,
-                f.primary,
-                f.secondary,
-                at(10),
-                at(10 + CAP + 1),
-            ),
+        let long = approval_axes(
+            &f,
+            f.account,
+            operation,
+            f.primary,
+            f.secondary,
+            at(10),
+            at(10 + CAP + 1),
+            ReauthenticationMethod::VaultPassword,
         );
         assert_eq!(
             aggregate.enroll_device(operation, f.secondary, &snap, long, policy(), at(10)),
@@ -4583,15 +5135,15 @@ mod tests {
             (at(-10), at(290), at(10)),
         ] {
             let operation = DeviceOperationId::new();
-            let evidence = EnrollmentEvidence::TrustedDeviceApproval(
-                VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
-                    f.account,
-                    operation,
-                    f.primary,
-                    f.secondary,
-                    observed,
-                    valid,
-                ),
+            let evidence = approval_axes(
+                &f,
+                f.account,
+                operation,
+                f.primary,
+                f.secondary,
+                observed,
+                valid,
+                ReauthenticationMethod::VaultPassword,
             );
             assert_eq!(
                 aggregate.enroll_device(operation, f.secondary, &snap, evidence, policy(), now),
@@ -4602,15 +5154,15 @@ mod tests {
         // (biên còn lại now == valid_until - 1 ở test cửa sổ đúng
         // trần của grant thu hồi/biên nhận/khóa khôi phục sao lưu).
         let operation = DeviceOperationId::new();
-        let evidence = EnrollmentEvidence::TrustedDeviceApproval(
-            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
-                f.account,
-                operation,
-                f.primary,
-                f.secondary,
-                T0,
-                at(CAP),
-            ),
+        let evidence = approval_axes(
+            &f,
+            f.account,
+            operation,
+            f.primary,
+            f.secondary,
+            T0,
+            at(CAP),
+            ReauthenticationMethod::VaultPassword,
         );
         aggregate
             .enroll_device(operation, f.secondary, &snap, evidence, policy(), T0)
@@ -5980,15 +6532,15 @@ mod tests {
         assert_eq!(aggregate.generation(), generation);
         assert_eq!(aggregate.last_event_at(), at(10));
         // Bằng chứng cũ (quan sát trước mốc ghi) không thử lại được.
-        let stale = EnrollmentEvidence::TrustedDeviceApproval(
-            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
-                f.account,
-                operation,
-                f.primary,
-                f.secondary,
-                at(5),
-                at(305),
-            ),
+        let stale = approval_axes(
+            &f,
+            f.account,
+            operation,
+            f.primary,
+            f.secondary,
+            at(5),
+            at(305),
+            ReauthenticationMethod::VaultPassword,
         );
         assert_eq!(
             aggregate.enroll_device(operation, f.secondary, &snap, stale, policy(), at(20)),
@@ -6990,15 +7542,15 @@ mod tests {
         );
         // Gắn kết trước cửa sổ: lệch tài khoản + cửa sổ quá hạn vẫn
         // báo lệch gắn kết.
-        let stale_wrong_account = EnrollmentEvidence::TrustedDeviceApproval(
-            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
-                f.other_account,
-                fresh,
-                f.primary,
-                f.third,
-                at(0),
-                at(10),
-            ),
+        let stale_wrong_account = approval_axes(
+            &f,
+            f.other_account,
+            fresh,
+            f.primary,
+            f.third,
+            at(0),
+            at(10),
+            ReauthenticationMethod::VaultPassword,
         );
         assert_eq!(
             aggregate.enroll_device(fresh, f.third, &snap, stale_wrong_account, policy(), at(20)),
@@ -7015,15 +7567,15 @@ mod tests {
         // chứng tươi thành công (bằng chứng cũ đã cháy, định danh
         // chưa tiêu hao).
         let operation = DeviceOperationId::new();
-        let stale = EnrollmentEvidence::TrustedDeviceApproval(
-            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
-                f.account,
-                operation,
-                f.primary,
-                f.third,
-                at(0),
-                at(300),
-            ),
+        let stale = approval_axes(
+            &f,
+            f.account,
+            operation,
+            f.primary,
+            f.third,
+            at(0),
+            at(300),
+            ReauthenticationMethod::VaultPassword,
         );
         assert_eq!(
             aggregate.enroll_device(operation, f.third, &snap, stale, policy(), at(20)),
@@ -7081,15 +7633,15 @@ mod tests {
             AccountDeviceRegistry::create(f.account, f.primary, UnixSeconds::new(i64::MIN));
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
-        let evidence = EnrollmentEvidence::TrustedDeviceApproval(
-            VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
-                f.account,
-                operation,
-                f.primary,
-                f.secondary,
-                UnixSeconds::new(i64::MIN),
-                UnixSeconds::new(i64::MIN + 300),
-            ),
+        let evidence = approval_axes(
+            &f,
+            f.account,
+            operation,
+            f.primary,
+            f.secondary,
+            UnixSeconds::new(i64::MIN),
+            UnixSeconds::new(i64::MIN + 300),
+            ReauthenticationMethod::VaultPassword,
         );
         aggregate
             .enroll_device(
@@ -7636,16 +8188,23 @@ mod tests {
                     candidate_device_id,
                     method,
                     approver_device_id,
-                } => (candidate_device_id, method, approver_device_id),
+                    reauth_method,
+                } => (
+                    candidate_device_id,
+                    method,
+                    approver_device_id,
+                    reauth_method,
+                ),
                 _ => panic!("expected enroll fingerprint"),
             };
         // Ứng viên là máy chính.
         let mut record = base_record(&f);
-        let (_, method, approver) = enroll_fp(&record);
+        let (_, method, approver, reauth) = enroll_fp(&record);
         record.last_operation.as_mut().unwrap().fingerprint = DeviceOperationFingerprint::Enroll {
             candidate_device_id: f.primary,
             method,
             approver_device_id: approver,
+            reauth_method: reauth,
         };
         assert_eq!(
             rehydrate_record(&f, record).err(),
@@ -7673,14 +8232,38 @@ mod tests {
             rehydrate_record(&f, record).err(),
             Some(DeviceRegistryError::InvalidRecord)
         );
-        // Phương thức phê duyệt thiếu thiết bị phê duyệt; khóa khôi
-        // phục thừa thiết bị phê duyệt; thiết bị phê duyệt trùng ứng
-        // viên / đã thu hồi / lạ.
-        for (method, approver) in [
-            (EnrollmentMethod::TrustedDeviceApproval, None),
-            (EnrollmentMethod::RecoveryKey, Some(f.primary)),
-            (EnrollmentMethod::TrustedDeviceApproval, Some(f.secondary)),
-            (EnrollmentMethod::TrustedDeviceApproval, Some(f.stranger)),
+        // Phương thức phê duyệt thiếu thiết bị phê duyệt/reauth;
+        // khóa khôi phục thừa thiết bị phê duyệt/reauth; thiết bị
+        // phê duyệt trùng ứng viên / không phải máy chính / lạ;
+        // reauth khóa khôi phục.
+        for (method, approver, reauth) in [
+            (EnrollmentMethod::PrimaryDeviceApproval, None, None),
+            (
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.primary),
+                None,
+            ),
+            (
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.primary),
+                Some(ReauthenticationMethod::RecoveryKey),
+            ),
+            (EnrollmentMethod::RecoveryKey, Some(f.primary), None),
+            (
+                EnrollmentMethod::RecoveryKey,
+                None,
+                Some(ReauthenticationMethod::VaultPassword),
+            ),
+            (
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.secondary),
+                Some(ReauthenticationMethod::VaultPassword),
+            ),
+            (
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.stranger),
+                Some(ReauthenticationMethod::VaultPassword),
+            ),
         ] {
             let mut record = base_record(&f);
             record.last_operation.as_mut().unwrap().fingerprint =
@@ -7688,6 +8271,7 @@ mod tests {
                     candidate_device_id: f.secondary,
                     method,
                     approver_device_id: approver,
+                    reauth_method: reauth,
                 };
             assert_eq!(
                 rehydrate_record(&f, record).err(),
@@ -8125,8 +8709,9 @@ mod tests {
                 id: DeviceOperationId::new(),
                 fingerprint: DeviceOperationFingerprint::Enroll {
                     candidate_device_id: f.secondary,
-                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
                     approver_device_id: Some(f.primary),
+                    reauth_method: Some(ReauthenticationMethod::VaultPassword),
                 },
                 outcome: DeviceRecordedOutcome::Enrolled,
                 recorded_at: at(10),
@@ -8150,8 +8735,9 @@ mod tests {
                 id: DeviceOperationId::new(),
                 fingerprint: DeviceOperationFingerprint::Enroll {
                     candidate_device_id: f.secondary,
-                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
                     approver_device_id: Some(f.primary),
+                    reauth_method: Some(ReauthenticationMethod::VaultPassword),
                 },
                 outcome: DeviceRecordedOutcome::Enrolled,
                 recorded_at: at(10),
@@ -8241,8 +8827,9 @@ mod tests {
                 id: DeviceOperationId::new(),
                 fingerprint: DeviceOperationFingerprint::Enroll {
                     candidate_device_id: f.third,
-                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
                     approver_device_id: Some(f.secondary),
+                    reauth_method: Some(ReauthenticationMethod::VaultPassword),
                 },
                 outcome: DeviceRecordedOutcome::Enrolled,
                 recorded_at: at(10),
@@ -8257,7 +8844,19 @@ mod tests {
         // thật (generation 4, 3 mục, hiệu 1) dựng lại được.
         let mut aggregate = with_secondary(&f);
         revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
-        enroll_by(&mut aggregate, f.secondary, f.third, at(30));
+        // Máy chính đã thu hồi: đăng ký tiếp đi đường khóa khôi phục.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .enroll_device(
+                operation,
+                f.third,
+                &snap,
+                recovery_enroll(&f, operation, f.third, at(30)),
+                policy(),
+                at(30),
+            )
+            .unwrap();
         assert_eq!(aggregate.generation(), 4);
         assert_eq!(aggregate.devices().len(), 3);
         rehydrate_record(&f, aggregate.to_record()).unwrap();
@@ -8276,8 +8875,9 @@ mod tests {
                 id: DeviceOperationId::new(),
                 fingerprint: DeviceOperationFingerprint::Enroll {
                     candidate_device_id: f.third,
-                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
                     approver_device_id: Some(f.primary),
+                    reauth_method: Some(ReauthenticationMethod::VaultPassword),
                 },
                 outcome: DeviceRecordedOutcome::Enrolled,
                 recorded_at: at(10),
@@ -8312,8 +8912,9 @@ mod tests {
                 id: DeviceOperationId::new(),
                 fingerprint: DeviceOperationFingerprint::Enroll {
                     candidate_device_id: f.third,
-                    method: EnrollmentMethod::TrustedDeviceApproval,
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
                     approver_device_id: Some(f.secondary),
+                    reauth_method: Some(ReauthenticationMethod::VaultPassword),
                 },
                 outcome: DeviceRecordedOutcome::Enrolled,
                 recorded_at: at(10),
@@ -8510,7 +9111,7 @@ mod tests {
         // và không có đường nào từ đó tới enroll_device.
         fn method_name(evidence: &EnrollmentEvidence) -> &'static str {
             match evidence {
-                EnrollmentEvidence::TrustedDeviceApproval(_) => "trusted_device_approval",
+                EnrollmentEvidence::PrimaryDeviceApproval { .. } => "primary_device_approval",
                 EnrollmentEvidence::RecoveryKey(_) => "recovery_key",
             }
         }
@@ -8525,7 +9126,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         assert_eq!(
             method_name(&approval(&f, operation, f.primary, f.secondary, at(10))),
-            "trusted_device_approval"
+            "primary_device_approval"
         );
         assert_eq!(
             method_name(&recovery_enroll(&f, operation, f.secondary, at(10))),

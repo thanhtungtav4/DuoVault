@@ -1534,7 +1534,7 @@ mod tests {
     };
     use crate::device_registry::{
         DeviceRegistryOutcome, DeviceRegistryPolicy, DeviceRegistrySnapshot, EnrollmentEvidence,
-        VerifiedTrustedDeviceApprovalAssertion,
+        VerifiedPrimaryDeviceApprovalAssertion,
     };
     use crate::email_change::{
         EmailChangeOutcome, EmailChangePolicy, EmailChangeSnapshot, EmailOtpPurpose,
@@ -3187,7 +3187,7 @@ mod tests {
                 AccountAuditSource::Device(id(2000, DeviceOperationId::from_uuid)),
                 AccountAuditKind::Device(
                     crate::device_registry::DeviceRegistryAuditKind::DeviceEnrolled {
-                        method: crate::device_registry::EnrollmentMethod::TrustedDeviceApproval,
+                        method: crate::device_registry::EnrollmentMethod::PrimaryDeviceApproval,
                     },
                 ),
                 AccountAuditSubject::Device(other_device()),
@@ -3269,8 +3269,8 @@ mod tests {
                 operation,
                 other_device(),
                 &snapshot,
-                EnrollmentEvidence::TrustedDeviceApproval(
-                    VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
                         account(),
                         operation,
                         device(),
@@ -3278,7 +3278,14 @@ mod tests {
                         at(100),
                         at(400),
                     ),
-                ),
+                    grant: mint_grant(
+                        SensitiveAction::AddDevice {
+                            new_device: other_device(),
+                        },
+                        operation.as_uuid().as_u128(),
+                        at(100),
+                    ),
+                },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -4903,8 +4910,8 @@ mod tests {
                     restriction: parts.email_change.restriction(),
                     primary_device_id: parts.device_registry.primary_device_id(),
                 },
-                EnrollmentEvidence::TrustedDeviceApproval(
-                    VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
                         account(),
                         enroll_operation,
                         device(),
@@ -4912,7 +4919,14 @@ mod tests {
                         at(100),
                         at(400),
                     ),
-                ),
+                    grant: mint_grant(
+                        SensitiveAction::AddDevice {
+                            new_device: other_device(),
+                        },
+                        enroll_operation.as_uuid().as_u128(),
+                        at(100),
+                    ),
+                },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },

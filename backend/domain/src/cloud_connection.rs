@@ -2452,7 +2452,7 @@ mod tests {
     use super::*;
     use crate::device_registry::{
         AccountDeviceRegistry, DeviceRegistryPolicy, DeviceRegistrySnapshot, EnrollmentEvidence,
-        VerifiedTrustedDeviceApprovalAssertion,
+        VerifiedPrimaryDeviceApprovalAssertion,
     };
     use crate::ids::{DeviceOperationId, LifecycleOperationId, SensitiveOperationId, SpaceId};
     use crate::lease::PolicyVersion;
@@ -5611,8 +5611,8 @@ mod tests {
                 id(301, DeviceOperationId::from_uuid),
                 secondary(),
                 &registry_snapshot,
-                EnrollmentEvidence::TrustedDeviceApproval(
-                    VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
                         owner(),
                         id(301, DeviceOperationId::from_uuid),
                         primary(),
@@ -5620,7 +5620,18 @@ mod tests {
                         at(950),
                         at(1050),
                     ),
-                ),
+                    grant: grant_axes(
+                        id(301, CloudConnectionOperationId::from_uuid),
+                        owner(),
+                        primary(),
+                        SensitiveAction::AddDevice {
+                            new_device: secondary(),
+                        },
+                        ReauthenticationMethod::VaultPassword,
+                        950,
+                        1050,
+                    ),
+                },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -10911,8 +10922,8 @@ mod tests {
                 id(301, DeviceOperationId::from_uuid),
                 secondary(),
                 &registry_snapshot,
-                EnrollmentEvidence::TrustedDeviceApproval(
-                    VerifiedTrustedDeviceApprovalAssertion::from_server_verification(
+                EnrollmentEvidence::PrimaryDeviceApproval {
+                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
                         owner(),
                         id(301, DeviceOperationId::from_uuid),
                         primary(),
@@ -10920,7 +10931,18 @@ mod tests {
                         at(950),
                         at(1050),
                     ),
-                ),
+                    grant: grant_axes(
+                        id(301, CloudConnectionOperationId::from_uuid),
+                        owner(),
+                        primary(),
+                        SensitiveAction::AddDevice {
+                            new_device: secondary(),
+                        },
+                        ReauthenticationMethod::VaultPassword,
+                        950,
+                        1050,
+                    ),
+                },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },

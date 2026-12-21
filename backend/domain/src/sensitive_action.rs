@@ -20,7 +20,7 @@
 //! cho một cặp không dùng được cho cặp khác. Một grant là **một** thao
 //! tác trên **một** đích; không có batch.
 //!
-//! # Bảng yêu cầu đóng (28 enum, interim fail-closed H7/F6)
+//! # Bảng yêu cầu đóng (29 enum, interim fail-closed H7/F6)
 //!
 //! Bảng này đóng trong domain, khớp exhaustive không wildcard, không
 //! cấu hình nới được; ma trận đầy đủ chốt G1 chỉ được siết thêm/nới
@@ -52,7 +52,21 @@
 //!   bị từ chối).
 //! - **Máy chính + mật khẩu két hiện tại hoặc khóa khôi phục**:
 //!   `ChangeVaultPassword`, `RotateRecoveryKey`, `RestoreBackup`,
-//!   `PromoteBackup` (sinh trắc học bị từ chối).
+//!   `PromoteBackup` (sinh trắc học bị từ chối; `ChangeVaultPassword`
+//!   không nới).
+//! - **Máy chính + chỉ sinh trắc học tập hiện tại**:
+//!   `ResetVaultPassword` (quên mật khẩu két, AC-03; ngoại lệ F6 có
+//!   lý do ở docs CTO mục 4): chỉ
+//!   [`DeviceTrustState::TrustedPrimary`] +
+//!   [`ReauthenticationMethod::BiometricCurrentSet`]; mật khẩu két/
+//!   khóa khôi phục trình cho enum này bị từ chối, máy phụ là
+//!   `DeviceTrustInsufficient`, phiên chỉ-OTP bị từ chối, và hạn chế
+//!   chờ đổi email vẫn chặn. Bằng chứng cho enum này chỉ được mint
+//!   khi xác thực **bảo vệ khóa** (biometric-bound key unwrap,
+//!   current-set) gắn exact thao tác đã thật xảy ra — prompt sinh
+//!   trắc thường không đủ (doc constructor bằng chứng). Consumer
+//!   đặt mật khẩu mới/bọc lại/purge/notify chưa có: residual, thẩm
+//!   định G2/G5.
 //! - **Bất kỳ thiết bị tin cậy** (chính hoặc phụ) + mật khẩu két hoặc
 //!   sinh trắc học: `RevokeDevice`, `CancelEmailChange`,
 //!   `LockAccount` (không nhánh OTP email cũ + passkey interim —
@@ -86,11 +100,13 @@
 //! - Mọi `Unknown` (tài khoản, độ tin cậy, phiên, hạn chế, phương thức)
 //!   đều fail-closed.
 //!
-//! Thêm thiết bị ở [`crate::device_registry`]: khẳng định phê duyệt
-//! của thiết bị tin cậy hiện chưa tiêu thụ grant `AddDevice` (enum
-//! mới chưa aggregate tiêu thụ, residual #22) nên domain chưa kiểm
-//! được yêu cầu reauth máy chính cho đường đó; pending/fingerprint
-//! cũng là residual.
+//! Thêm thiết bị ở [`crate::device_registry`]: đường phê duyệt máy
+//! chính tiêu thụ grant `AddDevice` exact (đúng ứng viên, đúng máy
+//! chính trình grant, reauth mật khẩu két/sinh trắc) kèm khẳng định
+//! phê duyệt của đúng máy chính đang `Active`; thiết bị phụ phê
+//! duyệt bị từ chối kể cả grant khai khống máy chính. Đường khóa
+//! khôi phục không grant. Pending 15 phút + đối chiếu fingerprint/
+//! nền tảng vẫn là residual tầng gọi.
 //!
 //! # Thứ tự kiểm cố định
 //!
@@ -439,7 +455,7 @@ pub enum EmailChangeVariant {
     WithoutOldEmailAccess,
 }
 
-/// Thao tác nhạy cảm §4.4, enum đóng 28 biến thể interim H7/F6. Đích chỉ là
+/// Thao tác nhạy cảm §4.4, enum đóng 29 biến thể interim H7/F6. Đích chỉ là
 /// định danh; không địa chỉ email/PII, tên tệp hay tham số cấu hình.
 /// Một giá trị là một thao tác trên một đích — không batch.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -526,6 +542,10 @@ pub enum SensitiveAction {
     },
     /// Đổi mật khẩu két (máy chính + mật khẩu hiện tại/khóa khôi phục).
     ChangeVaultPassword,
+    /// Đặt lại mật khẩu két khi quên (AC-03): máy chính + chỉ sinh
+    /// trắc học tập hiện tại qua xác thực bảo vệ khóa; không nới
+    /// `ChangeVaultPassword`.
+    ResetVaultPassword,
     /// Xoay khóa khôi phục (máy chính + mật khẩu hiện tại/khóa khôi phục).
     RotateRecoveryKey,
     /// Khôi phục sao lưu (máy chính + mật khẩu/khóa khôi phục;
@@ -774,7 +794,14 @@ impl VerifiedReauthentication {
     /// tầng gọi, không phải kiểm chứng của domain: chỉ gọi sau khi
     /// xác minh thật ở server, với `observed_at` là giờ server xác
     /// minh, và không bao giờ từ cờ/bool máy khách gửi lên, OTP hay
-    /// passkey. `operation_id` là nonce dùng một lần (sổ khử trùng
+    /// passkey. Riêng `ResetVaultPassword` +
+    /// `BiometricCurrentSet`: chỉ mint khi xác thực **bảo vệ khóa**
+    /// (biometric-bound key unwrap, current-set) gắn exact thao tác
+    /// đã thật xảy ra; prompt sinh trắc thường không đủ. Rủi ro tồn
+    /// dư: domain không tự thẩm định được unwrap đó (G2); tầng gọi
+    /// mint sai là đặt lại mật khẩu giả — cổng chỉ kiểm mức tin cậy,
+    /// phương thức, gắn kết, binding và cửa sổ.
+    /// `operation_id` là nonce dùng một lần (sổ khử trùng
     /// lặp tầng gọi chặn replay/A-B-A). Cổng vẫn kiểm phương thức,
     /// gắn kết, binding (phiên bản/digest khác 0) và cửa sổ.
     #[must_use]
@@ -1047,6 +1074,10 @@ enum Requirement {
     /// Máy chính tin cậy + mật khẩu két hiện tại hoặc khóa khôi phục
     /// (sinh trắc bị từ chối).
     TrustedPrimaryPasswordOrRecoveryKey,
+    /// Máy chính tin cậy + chỉ sinh trắc học tập hiện tại
+    /// (`ResetVaultPassword`, AC-03; mật khẩu két/khóa khôi phục bị
+    /// từ chối cho enum này).
+    TrustedPrimaryBiometricOnly,
 }
 
 /// Phân loại một thao tác trên cả ba trục cổng xét: mức bảo đảm
@@ -1132,6 +1163,9 @@ const fn classify(action: SensitiveAction) -> ActionClassification {
         | SensitiveAction::RestoreBackup { .. }
         | SensitiveAction::PromoteBackup => {
             classified(Requirement::TrustedPrimaryPasswordOrRecoveryKey, &[], false)
+        }
+        SensitiveAction::ResetVaultPassword => {
+            classified(Requirement::TrustedPrimaryBiometricOnly, &[], false)
         }
     }
 }
@@ -1245,7 +1279,8 @@ fn check_device_session(
         (
             Requirement::TrustedPrimary
             | Requirement::TrustedPrimaryVaultPasswordOnly
-            | Requirement::TrustedPrimaryPasswordOrRecoveryKey,
+            | Requirement::TrustedPrimaryPasswordOrRecoveryKey
+            | Requirement::TrustedPrimaryBiometricOnly,
             DeviceTrustState::TrustedPrimary,
         )
         | (
@@ -1261,7 +1296,8 @@ fn check_device_session(
         (
             Requirement::TrustedPrimary
             | Requirement::TrustedPrimaryVaultPasswordOnly
-            | Requirement::TrustedPrimaryPasswordOrRecoveryKey,
+            | Requirement::TrustedPrimaryPasswordOrRecoveryKey
+            | Requirement::TrustedPrimaryBiometricOnly,
             DeviceTrustState::TrustedSecondary,
         ) => {
             return Err(SensitiveActionDenial::DeviceTrustInsufficient);
@@ -1270,6 +1306,7 @@ fn check_device_session(
             Requirement::TrustedPrimary
             | Requirement::TrustedPrimaryVaultPasswordOnly
             | Requirement::TrustedPrimaryPasswordOrRecoveryKey
+            | Requirement::TrustedPrimaryBiometricOnly
             | Requirement::AnyTrusted
             | Requirement::TrustedDestination,
             DeviceTrustState::Untrusted,
@@ -1343,6 +1380,7 @@ fn check_device_session(
         | SensitiveAction::AddPasskey
         | SensitiveAction::RemovePasskey { .. }
         | SensitiveAction::ChangeVaultPassword
+        | SensitiveAction::ResetVaultPassword
         | SensitiveAction::RotateRecoveryKey
         | SensitiveAction::RestoreBackup { .. }
         | SensitiveAction::PromoteBackup
@@ -1386,6 +1424,15 @@ fn check_method(
         Requirement::TrustedPrimaryPasswordOrRecoveryKey => match method {
             ReauthenticationMethod::VaultPassword | ReauthenticationMethod::RecoveryKey => Ok(()),
             ReauthenticationMethod::BiometricCurrentSet => {
+                Err(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+            }
+            ReauthenticationMethod::Unknown => {
+                Err(SensitiveActionDenial::ReauthenticationMethodUnknown)
+            }
+        },
+        Requirement::TrustedPrimaryBiometricOnly => match method {
+            ReauthenticationMethod::BiometricCurrentSet => Ok(()),
+            ReauthenticationMethod::VaultPassword | ReauthenticationMethod::RecoveryKey => {
                 Err(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
             }
             ReauthenticationMethod::Unknown => {
@@ -1671,6 +1718,7 @@ impl SensitiveActionGrant {
             | SensitiveAction::AddPasskey
             | SensitiveAction::RemovePasskey { .. }
             | SensitiveAction::ChangeVaultPassword
+            | SensitiveAction::ResetVaultPassword
             | SensitiveAction::RotateRecoveryKey
             | SensitiveAction::RestoreBackup { .. }
             | SensitiveAction::PromoteBackup
@@ -1750,6 +1798,7 @@ impl SensitiveActionGrant {
             | SensitiveAction::AddPasskey
             | SensitiveAction::RemovePasskey { .. }
             | SensitiveAction::ChangeVaultPassword
+            | SensitiveAction::ResetVaultPassword
             | SensitiveAction::RotateRecoveryKey
             | SensitiveAction::RestoreBackup { .. }
             | SensitiveAction::PromoteBackup
@@ -1899,6 +1948,7 @@ mod tests {
                 passkey: id(21, PasskeyId::from_uuid),
             },
             SensitiveAction::ChangeVaultPassword,
+            SensitiveAction::ResetVaultPassword,
             SensitiveAction::RotateRecoveryKey,
             SensitiveAction::RestoreBackup {
                 snapshot: Some(id(22, VaultSnapshotId::from_uuid)),
@@ -1982,6 +2032,17 @@ mod tests {
         authorize(ctx, action, Some(evidence(f, ctx, action, method))).unwrap()
     }
 
+    /// Phương thức mint được trên máy chính cho từng thao tác trong
+    /// vòng lặp toàn bộ enum: `ResetVaultPassword` chỉ sinh trắc,
+    /// còn lại mật khẩu két.
+    fn method_for(action: SensitiveAction) -> ReauthenticationMethod {
+        if action == SensitiveAction::ResetVaultPassword {
+            ReauthenticationMethod::BiometricCurrentSet
+        } else {
+            ReauthenticationMethod::VaultPassword
+        }
+    }
+
     /// Binding thử lại exact mẫu: mật khẩu két trên máy chính.
     fn retry_binding(f: &Fixture) -> PendingEmailChangeRetryBinding {
         PendingEmailChangeRetryBinding {
@@ -2043,6 +2104,7 @@ mod tests {
         WithoutOld,
         PrimaryPasswordOnly,
         PrimaryPasswordOrRecovery,
+        PrimaryBiometricOnly,
     }
 
     fn category(action: SensitiveAction) -> Category {
@@ -2084,6 +2146,7 @@ mod tests {
             | SensitiveAction::RotateRecoveryKey
             | SensitiveAction::RestoreBackup { .. }
             | SensitiveAction::PromoteBackup => Category::PrimaryPasswordOrRecovery,
+            SensitiveAction::ResetVaultPassword => Category::PrimaryBiometricOnly,
         }
     }
 
@@ -2108,13 +2171,15 @@ mod tests {
             (
                 Category::Primary
                 | Category::PrimaryPasswordOnly
-                | Category::PrimaryPasswordOrRecovery,
+                | Category::PrimaryPasswordOrRecovery
+                | Category::PrimaryBiometricOnly,
                 TrustedSecondary,
             ) => return Err(DeviceTrustInsufficient),
             (
                 Category::Primary
                 | Category::PrimaryPasswordOnly
                 | Category::PrimaryPasswordOrRecovery
+                | Category::PrimaryBiometricOnly
                 | Category::AnyTrusted,
                 Untrusted,
             ) => {
@@ -2123,7 +2188,8 @@ mod tests {
             (
                 Category::Primary
                 | Category::PrimaryPasswordOnly
-                | Category::PrimaryPasswordOrRecovery,
+                | Category::PrimaryPasswordOrRecovery
+                | Category::PrimaryBiometricOnly,
                 TrustedPrimary,
             )
             | (Category::AnyTrusted, TrustedPrimary | TrustedSecondary)
@@ -2138,12 +2204,15 @@ mod tests {
             | (Category::PrimaryPasswordOnly, _, Some(VaultPassword))
             | (Category::PrimaryPasswordOrRecovery, _, Some(VaultPassword))
             | (Category::PrimaryPasswordOrRecovery, _, Some(RecoveryKey))
+            | (Category::PrimaryBiometricOnly, _, Some(BiometricCurrentSet))
             | (Category::WithoutOld, TrustedPrimary | TrustedSecondary, Some(VaultPassword))
             | (Category::WithoutOld, _, Some(RecoveryKey)) => Ok(()),
             (Category::Primary | Category::AnyTrusted, _, Some(RecoveryKey))
             | (Category::PrimaryPasswordOnly, _, Some(BiometricCurrentSet))
             | (Category::PrimaryPasswordOnly, _, Some(RecoveryKey))
             | (Category::PrimaryPasswordOrRecovery, _, Some(BiometricCurrentSet))
+            | (Category::PrimaryBiometricOnly, _, Some(VaultPassword))
+            | (Category::PrimaryBiometricOnly, _, Some(RecoveryKey))
             | (Category::WithoutOld, _, Some(BiometricCurrentSet))
             | (Category::WithoutOld, Untrusted | Revoked | Unknown, Some(VaultPassword)) => {
                 Err(ReauthenticationMethodNotAllowed)
@@ -2232,6 +2301,132 @@ mod tests {
     }
 
     #[test]
+    fn reset_vault_password_primary_biometric_only_gate() {
+        let f = fixture();
+        let action = SensitiveAction::ResetVaultPassword;
+        // Máy chính + sinh trắc tập hiện tại: mint được, grant exact.
+        let ctx = context(&f, DeviceTrustState::TrustedPrimary);
+        let grant = authorize(
+            ctx,
+            action,
+            Some(evidence(
+                &f,
+                ctx,
+                action,
+                ReauthenticationMethod::BiometricCurrentSet,
+            )),
+        )
+        .unwrap();
+        assert_eq!(grant.action(), action);
+        assert_eq!(grant.method(), ReauthenticationMethod::BiometricCurrentSet);
+        assert!(grant.obligations().is_empty());
+        // Máy chính + mật khẩu két/khóa khôi phục trình cho enum này:
+        // từ chối (đi đường ChangeVaultPassword, không nới chéo).
+        for method in [
+            ReauthenticationMethod::VaultPassword,
+            ReauthenticationMethod::RecoveryKey,
+        ] {
+            assert_eq!(
+                authorize(ctx, action, Some(evidence(&f, ctx, action, method))).err(),
+                Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed),
+                "{method:?}"
+            );
+        }
+        // Máy phụ + sinh trắc: mức tin cậy không đủ.
+        let secondary = context(&f, DeviceTrustState::TrustedSecondary);
+        assert_eq!(
+            authorize(
+                secondary,
+                action,
+                Some(evidence(
+                    &f,
+                    secondary,
+                    action,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::DeviceTrustInsufficient)
+        );
+        // ChangeVaultPassword + sinh trắc vẫn bị từ chối: không nới.
+        assert_eq!(
+            authorize(
+                ctx,
+                SensitiveAction::ChangeVaultPassword,
+                Some(evidence(
+                    &f,
+                    ctx,
+                    SensitiveAction::ChangeVaultPassword,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+        );
+        // Chỉ-OTP / không bằng chứng: từ chối.
+        let mut otp = context(&f, DeviceTrustState::Untrusted);
+        otp.device_id = None;
+        assert!(authorize(otp, action, None).is_err());
+        assert_eq!(
+            authorize(ctx, action, None).err(),
+            Some(SensitiveActionDenial::ReauthenticationRequired)
+        );
+        // Chờ đổi email mất email cũ chặn cả enum này.
+        let mut restricted = ctx;
+        restricted.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        assert_eq!(
+            authorize(
+                restricted,
+                action,
+                Some(evidence(
+                    &f,
+                    restricted,
+                    action,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::AccountRestricted)
+        );
+    }
+
+    #[test]
+    fn reset_vault_password_evidence_transplant_change_reset_rejected() {
+        let f = fixture();
+        let ctx = context(&f, DeviceTrustState::TrustedPrimary);
+        // Bằng chứng gắn ChangeVaultPassword trình cho
+        // ResetVaultPassword (và ngược lại) lệch gắn kết exact.
+        assert_eq!(
+            authorize(
+                ctx,
+                SensitiveAction::ResetVaultPassword,
+                Some(evidence(
+                    &f,
+                    ctx,
+                    SensitiveAction::ChangeVaultPassword,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::EvidenceMismatch)
+        );
+        assert_eq!(
+            authorize(
+                ctx,
+                SensitiveAction::ChangeVaultPassword,
+                Some(evidence(
+                    &f,
+                    ctx,
+                    SensitiveAction::ResetVaultPassword,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .err(),
+            Some(SensitiveActionDenial::EvidenceMismatch)
+        );
+    }
+
+    #[test]
     fn otp_or_passkey_only_stranger_is_denied_everything_ac51() {
         let f = fixture();
         for session in [
@@ -2259,17 +2454,13 @@ mod tests {
     fn grant_carries_binding_method_window_and_obligations() {
         let f = fixture();
         for action in actions(&f) {
-            let grant = grant_for(
-                &f,
-                DeviceTrustState::TrustedPrimary,
-                action,
-                ReauthenticationMethod::VaultPassword,
-            );
+            let method = method_for(action);
+            let grant = grant_for(&f, DeviceTrustState::TrustedPrimary, action, method);
             assert_eq!(grant.account_id(), f.account);
             assert_eq!(grant.device_id(), Some(f.device));
             assert_eq!(grant.operation_id(), f.operation);
             assert_eq!(grant.action(), action);
-            assert_eq!(grant.method(), ReauthenticationMethod::VaultPassword);
+            assert_eq!(grant.method(), method);
             assert_eq!(grant.observed_at(), UnixSeconds::new(OBSERVED));
             assert_eq!(grant.valid_until(), UnixSeconds::new(VALID_UNTIL));
             let expected_obligations: &[SensitiveActionObligation] = match action {
@@ -3521,7 +3712,7 @@ mod tests {
                     &f,
                     DeviceTrustState::TrustedPrimary,
                     action,
-                    ReauthenticationMethod::VaultPassword,
+                    method_for(action),
                 );
                 let result = grant.into_lifecycle_evidence(kind, f.space, UnixSeconds::new(NOW));
                 if lifecycle_allowed(&f, action, kind) {
@@ -3555,7 +3746,7 @@ mod tests {
                     &f,
                     DeviceTrustState::TrustedPrimary,
                     action,
-                    ReauthenticationMethod::VaultPassword,
+                    method_for(action),
                 );
                 let result = grant.into_item_evidence(kind, f.space, f.item, UnixSeconds::new(NOW));
                 let allowed = matches!(
@@ -3653,7 +3844,7 @@ mod tests {
     #[test]
     fn security_poc_email_thief_otp_or_passkey_only_stranger_all_variants() {
         // AC-51: kẻ chiếm email trên máy lạ (Untrusted, device_id None,
-        // phiên chỉ-OTP/chỉ-passkey) bị từ chối toàn bộ 28 enum (đổi email hai biến thể), kể cả
+        // phiên chỉ-OTP/chỉ-passkey) bị từ chối toàn bộ 29 enum (đổi email hai biến thể), kể cả
         // khi trình bằng chứng mật khẩu két/sinh trắc học gắn đúng ngữ cảnh
         // máy lạ. Ngoại lệ duy nhất là đổi email mất email cũ bằng khóa
         // khôi phục — đó là chiếm khóa khôi phục, không phải chiếm email.
@@ -4085,7 +4276,7 @@ mod tests {
     #[test]
     fn security_poc_unknown_on_every_axis_fail_closed() {
         // Unknown ở tài khoản/độ tin cậy/phiên/hạn chế/phương thức và tài
-        // khoản không hoạt động đều chặn toàn bộ 28 enum (đổi email hai biến thể).
+        // khoản không hoạt động đều chặn toàn bộ 29 enum (đổi email hai biến thể).
         let f = fixture();
         for action in actions(&f) {
             let base = context(&f, DeviceTrustState::TrustedPrimary);
@@ -4464,7 +4655,7 @@ mod tests {
                 &f,
                 DeviceTrustState::TrustedPrimary,
                 action,
-                ReauthenticationMethod::VaultPassword,
+                method_for(action),
             );
             assert!(!grant.is_pending_email_change_retry(), "{action:?}");
         }
@@ -5305,15 +5496,15 @@ mod tests {
             );
         }
     }
-    /// QA độc lập: 28 enum (29 ca vì `ChangeEmail` hai biến thể);
+    /// QA độc lập: 29 enum (30 ca vì `ChangeEmail` hai biến thể);
     /// hạn chế chờ chặn đúng 25 ca, chỉ 4 enum phòng thủ qua trên
     /// máy chính; trên máy phụ `RevokeMember` dừng ở mức tin cậy
     /// chứ không phải hạn chế; hạn chế `Unknown` chặn cả 29 ca.
     #[test]
-    fn qa_sensitive_28_variants_restriction_defensive_exactly_four() {
+    fn qa_sensitive_29_variants_restriction_defensive_exactly_four() {
         let f = fixture();
         let all = actions(&f);
-        assert_eq!(all.len(), 29);
+        assert_eq!(all.len(), 30);
         for trust in [
             DeviceTrustState::TrustedPrimary,
             DeviceTrustState::TrustedSecondary,
@@ -5339,7 +5530,7 @@ mod tests {
                     Err(other) => panic!("trust {trust:?} action {action:?}: {other:?}"),
                 }
             }
-            assert_eq!(restricted, 25, "trust {trust:?}");
+            assert_eq!(restricted, 26, "trust {trust:?}");
             if trust == DeviceTrustState::TrustedPrimary {
                 assert_eq!((ok, insufficient), (4, 0));
             } else {
