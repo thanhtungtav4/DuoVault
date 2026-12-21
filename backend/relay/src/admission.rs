@@ -332,6 +332,45 @@ copy_getters!(RelayAdmissionLedger;
     account_id: AccountId
 );
 
+/// Cửa sổ trượt + trần phiên của kênh relay; kênh cục bộ
+/// không qua relay nên `None` (caller ánh xạ lỗi theo ngữ
+/// cảnh: dựng lại `InvalidRecord`, admission
+/// `UnsupportedChannel`).
+const fn channel_window(channel: VaultTransferChannel) -> Option<(i64, u32)> {
+    match channel {
+        VaultTransferChannel::Local => None,
+        VaultTransferChannel::RealtimeRelay => Some((
+            RELAY_REALTIME_WINDOW_SECS,
+            RELAY_REALTIME_MAX_SESSIONS_PER_WINDOW,
+        )),
+        VaultTransferChannel::StoreAndForward => Some((
+            RELAY_STORE_FORWARD_WINDOW_SECS,
+            RELAY_STORE_FORWARD_MAX_SESSIONS_PER_WINDOW,
+        )),
+    }
+}
+
+/// Đếm phiên cùng kênh trong cửa sổ trượt nửa mở
+/// `(anchor - window_secs, anchor]`: bản ghi tại đúng biên
+/// dưới không tính, tại `anchor` tính; `anchor - window_secs`
+/// tràn dưới `i64` nghĩa là mọi bản ghi đều trong cửa sổ.
+/// Trục đếm duy nhất cho admission và kiểm cửa sổ khi dựng
+/// lại (ngưỡng so sánh giữ ở caller).
+fn count_in_window(
+    records: impl Iterator<Item = (VaultTransferChannel, UnixSeconds)>,
+    channel: VaultTransferChannel,
+    window_secs: i64,
+    anchor: UnixSeconds,
+) -> usize {
+    let window_floor = anchor.get().checked_sub(window_secs);
+    records
+        .filter(|(record_channel, _)| *record_channel == channel)
+        .filter(|(_, admitted_at)| {
+            window_floor.is_none_or(|floor| admitted_at.get() > floor) && *admitted_at <= anchor
+        })
+        .count()
+}
+
 impl RelayAdmissionLedger {
     /// Sổ rỗng cho một tài khoản (genesis phía tầng gọi khi
     /// tài khoản lần đầu dùng relay).
@@ -421,27 +460,16 @@ impl RelayAdmissionLedger {
         // lúc admission (không đổi cách đếm/tách kênh chờ
         // ratify): bản ghi thật không cửa sổ nào vượt trần.
         for entry in &record.records {
-            let (window_secs, max_sessions) = match entry.channel {
-                VaultTransferChannel::RealtimeRelay => (
-                    RELAY_REALTIME_WINDOW_SECS,
-                    RELAY_REALTIME_MAX_SESSIONS_PER_WINDOW,
-                ),
-                VaultTransferChannel::StoreAndForward => (
-                    RELAY_STORE_FORWARD_WINDOW_SECS,
-                    RELAY_STORE_FORWARD_MAX_SESSIONS_PER_WINDOW,
-                ),
-                VaultTransferChannel::Local => return Err(invalid),
-            };
-            let window_floor = entry.admitted_at.get().checked_sub(window_secs);
-            let in_window = record
-                .records
-                .iter()
-                .filter(|other| other.channel == entry.channel)
-                .filter(|other| {
-                    window_floor.is_none_or(|floor| other.admitted_at.get() > floor)
-                        && other.admitted_at <= entry.admitted_at
-                })
-                .count();
+            let (window_secs, max_sessions) = channel_window(entry.channel).ok_or(invalid)?;
+            let in_window = count_in_window(
+                record
+                    .records
+                    .iter()
+                    .map(|other| (other.channel, other.admitted_at)),
+                entry.channel,
+                window_secs,
+                entry.admitted_at,
+            );
             if in_window > usize::try_from(max_sessions).unwrap_or(usize::MAX) {
                 return Err(invalid);
             }
@@ -548,32 +576,17 @@ impl RelayAdmissionLedger {
             }
             return Err(RelayAdmissionError::TransferConflict);
         }
-        let (window_secs, max_sessions) = match channel {
-            VaultTransferChannel::Local => {
-                return Err(RelayAdmissionError::UnsupportedChannel);
-            }
-            VaultTransferChannel::RealtimeRelay => (
-                RELAY_REALTIME_WINDOW_SECS,
-                RELAY_REALTIME_MAX_SESSIONS_PER_WINDOW,
-            ),
-            VaultTransferChannel::StoreAndForward => (
-                RELAY_STORE_FORWARD_WINDOW_SECS,
-                RELAY_STORE_FORWARD_MAX_SESSIONS_PER_WINDOW,
-            ),
-        };
+        let (window_secs, max_sessions) =
+            channel_window(channel).ok_or(RelayAdmissionError::UnsupportedChannel)?;
         let admission = Self::admission_for(transfer_id, channel, declared_vault_ciphertext_bytes)?;
-        // Biên dưới cửa sổ nửa mở; `now - window` tràn dưới
-        // i64 nghĩa là mọi bản ghi đều trong cửa sổ.
-        let window_floor = now.get().checked_sub(window_secs);
-        let in_window = self
-            .records
-            .iter()
-            .filter(|record| record.channel == channel)
-            .filter(|record| {
-                window_floor.is_none_or(|floor| record.admitted_at.get() > floor)
-                    && record.admitted_at <= now
-            })
-            .count();
+        let in_window = count_in_window(
+            self.records
+                .iter()
+                .map(|record| (record.channel, record.admitted_at)),
+            channel,
+            window_secs,
+            now,
+        );
         if in_window >= usize::try_from(max_sessions).unwrap_or(usize::MAX) {
             return Err(RelayAdmissionError::SessionLimitReached);
         }

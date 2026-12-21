@@ -659,12 +659,18 @@ impl VaultTransferPhase {
         )
     }
 
+    /// Pha đích đã có két toàn vẹn: trục duy nhất cho hủy bởi
+    /// actor thứ ba, yêu cầu xóa bản đích khi kết thúc và xác
+    /// nhận cleanup relay trước khi promote kết thúc.
+    const fn is_received_active(self) -> bool {
+        matches!(self, Self::ReceivedVerified | Self::PromotePending)
+    }
+
     /// Pha còn active theo trục pha (chưa kết thúc): trục duy nhất
     /// cho [`VaultTransfer::is_active`] và dựng lại bản ghi; cleanup
     /// relay `Pending` cộng thêm ở tầng aggregate/bản ghi.
     const fn is_active_phase(self) -> bool {
-        self.is_pre_received_active()
-            || matches!(self, Self::ReceivedVerified | Self::PromotePending)
+        self.is_pre_received_active() || self.is_received_active()
     }
 
     /// Pha đã kết thúc: terminal hoặc `Completed`. Cleanup relay
@@ -1805,6 +1811,14 @@ impl VaultTransfer {
     #[must_use]
     pub const fn last_operation(&self) -> &VaultTransferLastOperation {
         &self.last_operation
+    }
+
+    /// Đã effectuate: token hoàn tất đã mint, điểm không quay
+    /// lại (hủy/hết hạn sau mốc này bị chặn, complete vẫn đi
+    /// tiếp). Trục duy nhất cho các cổng effectuate/complete/
+    /// cancel/observe.
+    const fn is_effectuated(&self) -> bool {
+        self.promote_effectuated_at.is_some()
     }
 
     /// Đang active: chưa terminal/`Completed`, hoặc cleanup relay
@@ -3040,8 +3054,7 @@ impl VaultTransfer {
         if self.identify_retry(operation_id, &kind)? {
             return self.retry_outcome();
         }
-        if self.phase != VaultTransferPhase::PromotePending || self.promote_effectuated_at.is_some()
-        {
+        if self.phase != VaultTransferPhase::PromotePending || self.is_effectuated() {
             return Err(VaultTransferError::InvalidPhase);
         }
         let (Some(promote_effective_at), Some(received_deadline)) =
@@ -3115,8 +3128,7 @@ impl VaultTransfer {
         if self.identify_retry(operation_id, &kind)? {
             return self.retry_outcome();
         }
-        if self.phase != VaultTransferPhase::PromotePending || self.promote_effectuated_at.is_none()
-        {
+        if self.phase != VaultTransferPhase::PromotePending || !self.is_effectuated() {
             return Err(VaultTransferError::InvalidPhase);
         }
         // Lưu tạm đã `Pending`/`Confirmed` từ confirm: không
@@ -3186,10 +3198,7 @@ impl VaultTransfer {
         if self.identify_retry(operation_id, &kind)? {
             return self.retry_outcome();
         }
-        let received_phase = matches!(
-            self.phase,
-            VaultTransferPhase::ReceivedVerified | VaultTransferPhase::PromotePending
-        );
+        let received_phase = self.phase.is_received_active();
         // Effectuate là điểm không quay lại: token hoàn tất đã
         // mint (bearer trong giao dịch effectuate -> promote ->
         // complete, sổ thiết bị không biết pha chuyển két) nên
@@ -3199,9 +3208,7 @@ impl VaultTransfer {
         // đã kết thúc. Vô hiệu đích thu hồi vẫn chạy sau
         // effectuate: sổ thiết bị chặn promote tới đích
         // `Revoked` nên token không dùng được nữa.
-        if (!self.phase.is_pre_received_active() && !received_phase)
-            || self.promote_effectuated_at.is_some()
-        {
+        if !self.phase.is_active_phase() || self.is_effectuated() {
             return Err(VaultTransferError::InvalidPhase);
         }
         // Actor thứ ba chỉ hủy được khi đích đã có két toàn vẹn
@@ -3301,10 +3308,7 @@ impl VaultTransfer {
             return Err(VaultTransferError::InvalidPhase);
         }
         let pending = self.cleanup_pending_on_end();
-        let wipe = matches!(
-            self.phase,
-            VaultTransferPhase::ReceivedVerified | VaultTransferPhase::PromotePending
-        );
+        let wipe = self.phase.is_received_active();
         self.finish_ending(
             operation_id,
             kind,
@@ -3371,7 +3375,7 @@ impl VaultTransfer {
             // không hết hạn + wipe máy đích trong khi token giữ
             // lại vẫn promote/complete được.
             VaultTransferPhase::PromotePending => {
-                self.promote_effectuated_at.is_none()
+                !self.is_effectuated()
                     && self
                         .received_deadline
                         .is_some_and(|deadline| now > deadline)
@@ -3386,10 +3390,7 @@ impl VaultTransfer {
             return Ok(VaultTransferOutcome::NoChange);
         }
         let pending = self.cleanup_pending_on_end();
-        let wipe = matches!(
-            self.phase,
-            VaultTransferPhase::ReceivedVerified | VaultTransferPhase::PromotePending
-        );
+        let wipe = self.phase.is_received_active();
         self.finish_ending(
             operation_id,
             kind,
@@ -3447,12 +3448,7 @@ impl VaultTransfer {
         // xóa tại confirm, xác nhận xóa vật lý không phải chờ
         // promote kết thúc). Pha trước nhận chưa phát xóa nên
         // `NotRequired` ở nhánh dưới là `InvalidPhase`.
-        if !self.phase.is_ended()
-            && !matches!(
-                self.phase,
-                VaultTransferPhase::ReceivedVerified | VaultTransferPhase::PromotePending
-            )
-        {
+        if !self.phase.is_ended() && !self.phase.is_received_active() {
             return Err(VaultTransferError::InvalidPhase);
         }
         match self.relay_cleanup {
