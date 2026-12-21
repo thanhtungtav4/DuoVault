@@ -167,8 +167,10 @@
 //! `i128` (đúng mốc hết hạn là đã hết), cùng một ngữ nghĩa cho
 //! `observe_time` và hoàn tất/hủy — mốc bắt đầu/TTL cực trị không
 //! tràn `i64`, pin có expiry toán học vượt `i64::MAX` chưa hết hạn
-//! ở mọi `now` biểu diễn được nên hoàn tất/hủy vẫn gỡ được, không
-//! brick. `complete_restore` đòi khẳng định kết luận
+//! ở mọi `now` biểu diễn được: hoàn tất gỡ được ở mọi
+//! `now < i64::MAX` còn trong cửa sổ khẳng định kết luận; tại
+//! `now = i64::MAX` chỉ hủy (không khẳng định) gỡ được pin chưa hết
+//! TTL — không brick. `complete_restore` đòi khẳng định kết luận
 //! [`RestoreCompletionAssertion`] gắn exact pin/entry (thao tác bắt
 //! đầu, loại khóa của pin, bytes/format entry `Complete`, digest
 //! manifest mờ khác 0 — thuật toán manifest/digest là G2) trong cửa
@@ -1595,9 +1597,11 @@ fn check_window(
 /// `i128` thay vì cộng `started_at + ttl_seconds` trong `i64`: mốc
 /// bắt đầu/TTL cực trị (âm sâu, `i64::MIN`/`i64::MAX`) không tràn,
 /// và pin bắt đầu gần `i64::MAX` với expiry toán học vượt
-/// `i64::MAX` là chưa hết hạn ở mọi `now` biểu diễn được — hoàn
-/// tất/hủy vẫn gỡ được pin, `observe_time` giữ `NoChange` không
-/// ghi — thay vì hai đường phán ngược nhau làm pin brick. TTL đã
+/// `i64::MAX` là chưa hết hạn ở mọi `now` biểu diễn được — hoàn tất
+/// gỡ được ở mọi `now < i64::MAX` còn trong cửa sổ khẳng định kết
+/// luận, tại `now = i64::MAX` chỉ hủy (không khẳng định) gỡ được pin
+/// chưa hết TTL, `observe_time` giữ `NoChange` không ghi — thay vì
+/// hai đường phán ngược nhau làm pin brick. TTL đã
 /// được kiểm dương ở chính sách trước khi tới đây; `now` trước mốc
 /// bắt đầu cho elapsed âm nên chưa hết hạn.
 fn pin_expired(started_at: UnixSeconds, now: UnixSeconds, ttl_seconds: i64) -> bool {

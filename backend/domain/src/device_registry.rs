@@ -312,9 +312,7 @@
 //! đường; thu hồi
 //! máy chính để tài khoản không máy chính hoạt động (không tự nâng
 //! phụ); tự thu hồi bị chặn; TTL đăng ký đang chờ (pending),
-//! yêu cầu chỉ máy chính phê duyệt + reauth khi thêm thiết bị
-//! (hiện mọi thiết bị tin cậy `Active` phê duyệt được, chênh lệch
-//! §5.3 trên), tập người nhận thông báo (AC-28; riêng cảnh báo
+//! tập người nhận thông báo (AC-28; riêng cảnh báo
 //! tần suất đăng ký đã đóng email + push máy chính), worker giao
 //! thông báo, xử lý cấp khóa thiết bị
 //! thất bại, đóng tài khoản với sổ thiết bị, quan hệ

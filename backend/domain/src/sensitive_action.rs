@@ -5499,7 +5499,7 @@ mod tests {
     /// QA độc lập: 29 enum (30 ca vì `ChangeEmail` hai biến thể);
     /// hạn chế chờ chặn đúng 25 ca, chỉ 4 enum phòng thủ qua trên
     /// máy chính; trên máy phụ `RevokeMember` dừng ở mức tin cậy
-    /// chứ không phải hạn chế; hạn chế `Unknown` chặn cả 29 ca.
+    /// chứ không phải hạn chế; hạn chế `Unknown` chặn cả 30 ca.
     #[test]
     fn qa_sensitive_29_variants_restriction_defensive_exactly_four() {
         let f = fixture();
