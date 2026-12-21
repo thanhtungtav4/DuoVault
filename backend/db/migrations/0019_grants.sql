@@ -4,16 +4,34 @@
 -- bang trinh phan tich cu phap cua PostgreSQL 17, va khong phai
 -- bang chung cho bat ky cong kiem soat nao (khong tick gate).
 -- Runs last, after bootstrap 0000_roles.sql and migrations
--- 0001..0018, in the same single runner session that ran the
--- chain: connected as duetvault_migrator with SET ROLE
--- duetvault_owner already issued, search_path pinned to '' and
--- session_replication_role at its 'origin' default, files sent
--- byte-identical (UTF8, LF) with ON_ERROR_STOP or the runner
--- equivalent -- never split a file into statements and skip
--- errors, never continue past a failed file. The migrator
--- credential is owner-equivalent; it belongs only to the
--- offline migration job, never to an application or worker
--- environment or a connection pooler (see design note).
+-- 0001..0018, applied only by the future G1 migration executor
+-- in the same single pinned session that ran the chain:
+-- connected as duetvault_migrator with SET ROLE
+-- duetvault_owner already issued, search_path pinned to '',
+-- advisory lock held and session_replication_role at its
+-- 'origin' default, files sent byte-identical (UTF8, LF) with
+-- the runner equivalent of ON_ERROR_STOP -- never split a file
+-- into statements and skip errors, never continue past a
+-- failed file. The executor created the migration state
+-- schema/table before 0001 (only when schema migration, the
+-- state table and schema app were all absent and the applied
+-- set empty), asserts the exact state inventory below
+-- (STATE_INVENTORY_ASSERT_SQL in migration_runner.py) under the
+-- advisory lock before reading or trusting any state row on
+-- every run where the state table exists -- resume included, so
+-- a planted table with 19 rows but an unknown owner or a
+-- row-planting trigger is inconsistent_state before plan, never
+-- a skipped chain found only here -- and inserts each state
+-- row, including this file's own 19:0019_grants.sql row, in
+-- the same transaction before sending the file, so the
+-- preflight below already sees all 19 rows. Running 0001..0019 by hand (for example in psql)
+-- is no longer a valid path: without executor-created state
+-- this file fails its preflight on purpose. Creating state
+-- after 0019, backfilling rows, baselining, repairing or
+-- skipping are all forbidden. The migrator credential is
+-- owner-equivalent; it belongs only to the offline migration
+-- job, never to an application or worker environment or a
+-- connection pooler (see design note).
 -- The opening DO block asserts that exact session, the exact
 -- role attributes and membership, and the inventory of slices
 -- 0001..0018 by name, owner and asserted attributes (46 tables,
@@ -33,8 +51,16 @@
 -- direction, the internal RI triggers of the 113 foreign
 -- keys inventoried exactly (four per key, 452 in all, no
 -- other internal trigger), no support function or leakproof
--- flag on any of the 69 functions, and no pre-existing grant
--- drift in or outside schema app), plus definition hashes
+-- flag on any of the 69 functions, the exact migration state
+-- inventory (schema migration owned by the owner holding only
+-- applied_migrations, its PK index, row/array types and TOAST,
+-- four exact columns/constraints/default, owner-only ACL with
+-- no grant to PUBLIC/app/worker/migrator/unknown, and exactly
+-- the 19 applied rows 1:0001_foundation.sql through
+-- 19:0019_grants.sql by version and name -- checksums are the
+-- executor's plan check, not re-asserted here), and no
+-- pre-existing grant drift in or outside schemas app and
+-- migration), plus definition hashes
 -- over function prosrc/schema-qualified return type, trigger
 -- schema-qualified function (pronamespace asserted equal to
 -- schema app, so a same-named SECURITY DEFINER function
@@ -59,7 +85,11 @@
 -- aggregate/event metadata, notification recipient/device/
 -- space/context metadata -- but no other app table. No
 -- TRUNCATE, REFERENCES, TRIGGER, MAINTAIN, CREATE or GRANT
--- OPTION anywhere; no sequence grant (there are no sequences);
+-- OPTION anywhere in the grant matrix (the owner's CREATE on
+-- the database from bootstrap is asserted, never revoked
+-- here); no grant at all on schema migration or the state
+-- table, only default-privilege revokes for future objects
+-- there; no sequence grant (there are no sequences);
 -- EXECUTE only on app.guard_fail(), the one function
 -- application code paths call directly from inside
 -- guard/validator trigger bodies. Row-level security is
@@ -76,6 +106,8 @@ DECLARE
     app_oid oid;
     worker_oid oid;
     app_schema_oid oid;
+    migration_schema_oid oid;
+    state_table_oid oid;
 BEGIN
     SELECT oid INTO owner_oid FROM pg_roles
         WHERE rolname = 'duetvault_owner';
@@ -87,9 +119,15 @@ BEGIN
         WHERE rolname = 'duetvault_worker';
     SELECT oid INTO app_schema_oid FROM pg_namespace
         WHERE nspname = 'app';
+    SELECT oid INTO migration_schema_oid FROM pg_namespace
+        WHERE nspname = 'migration';
+    SELECT oid INTO state_table_oid FROM pg_class
+        WHERE relnamespace = migration_schema_oid
+            AND relname = 'applied_migrations';
     IF owner_oid IS NULL OR migrator_oid IS NULL
         OR app_oid IS NULL OR worker_oid IS NULL
-        OR app_schema_oid IS NULL THEN
+        OR app_schema_oid IS NULL
+        OR migration_schema_oid IS NULL THEN
         RAISE EXCEPTION 'duetvault grants preflight failed';
     END IF;
     -- The runner connects as the migrator and SET ROLEs to the
@@ -180,13 +218,20 @@ BEGIN
     END IF;
     -- Database ACL: the database owner (datdba, an
     -- administrator, never one of the four roles) is the only
-    -- entry allowed besides the three login roles, each with
-    -- exactly one CONNECT entry without grant option -- the
-    -- distinct-grantee count and the total entry count are
-    -- both 3, so no login role is missing CONNECT and none
-    -- holds a duplicate entry from a second grantor. PUBLIC,
-    -- the owner role and every unknown grantee have nothing;
-    -- no TEMP, no CREATE for anyone in the design.
+    -- entry allowed besides the four design roles. Each login
+    -- role has exactly one CONNECT entry without grant option
+    -- and the owner exactly one CREATE entry without grant
+    -- option -- the distinct-grantee count and the total entry
+    -- count over the four roles are both 4, so no role is
+    -- missing its entry and none holds a duplicate from a
+    -- second grantor. The owner's CREATE is what lets
+    -- CREATE SCHEMA app/migration run under SET ROLE
+    -- duetvault_owner (INHERIT FALSE, so the migrator session
+    -- role's privileges do not flow in); the owner has no
+    -- CONNECT and no TEMP, the login roles have no CREATE and
+    -- no TEMP, and PUBLIC and every unknown grantee have
+    -- nothing. CREATE on the database is not enough to create
+    -- an extension, and this file never revokes it.
     IF EXISTS (
             SELECT 1 FROM pg_database
             WHERE datname = current_database()
@@ -198,20 +243,22 @@ BEGIN
                 coalesce(d.datacl, '{}'::aclitem[])) AS a
             WHERE d.datname = current_database()
                 AND (a.grantee NOT IN (migrator_oid, app_oid,
-                        worker_oid, d.datdba)
+                        worker_oid, owner_oid, d.datdba)
                     OR (a.grantee IN (migrator_oid, app_oid,
                             worker_oid)
                         AND (a.privilege_type <> 'CONNECT'
+                            OR a.is_grantable))
+                    OR (a.grantee = owner_oid
+                        AND (a.privilege_type <> 'CREATE'
                             OR a.is_grantable))))
-        OR (SELECT count(DISTINCT a.grantee) <> 3
-                OR count(*) <> 3
+        OR (SELECT count(DISTINCT a.grantee) <> 4
+                OR count(*) <> 4
             FROM pg_database AS d
             CROSS JOIN LATERAL aclexplode(
                 coalesce(d.datacl, '{}'::aclitem[])) AS a
             WHERE d.datname = current_database()
-                AND a.grantee IN (migrator_oid, app_oid,
-                    worker_oid)
-                AND a.privilege_type = 'CONNECT') THEN
+                AND a.grantee IN (owner_oid, migrator_oid,
+                    app_oid, worker_oid)) THEN
         RAISE EXCEPTION 'duetvault grants preflight failed';
     END IF;
     -- Schema public is the stock schema owned by
@@ -247,16 +294,274 @@ BEGIN
             WHERE n.nspname = 'public') THEN
         RAISE EXCEPTION 'duetvault grants preflight failed';
     END IF;
-    -- Schema app belongs to the owner, is the only schema the
-    -- owner owns, and the other three roles own no schema.
+    -- Schemas app and migration belong to the owner, are the
+    -- only two schemas the owner owns, and the other three
+    -- roles own no schema. An administrator pre-creating
+    -- either schema, or the owner holding a third schema,
+    -- fails here.
     IF NOT EXISTS (
             SELECT 1 FROM pg_namespace
             WHERE oid = app_schema_oid AND nspowner = owner_oid)
+        OR NOT EXISTS (
+            SELECT 1 FROM pg_namespace
+            WHERE oid = migration_schema_oid
+                AND nspowner = owner_oid)
         OR EXISTS (
             SELECT 1 FROM pg_namespace
             WHERE nspowner IN (migrator_oid, app_oid, worker_oid)
                 OR (nspowner = owner_oid
-                    AND oid <> app_schema_oid)) THEN
+                    AND oid NOT IN (app_schema_oid,
+                        migration_schema_oid))) THEN
+        RAISE EXCEPTION 'duetvault grants preflight failed';
+    END IF;
+    -- Migration state inventory, exact: schema migration holds
+    -- only the applied_migrations table (permanent, replica
+    -- identity default, no row security, no partition or
+    -- subclass), its pk_applied_migrations index (owner,
+    -- valid/ready/live, primary and unique, non-partial, on
+    -- the state table, and the PK constraint's conindid), the
+    -- table row type and its array type, and nothing else: no
+    -- other relation kind, function, collation, operator,
+    -- operator class/family, conversion, text-search object
+    -- or extension in the schema. Exactly four columns in
+    -- order (version integer, name text, sha256 text,
+    -- applied_at timestamptz, all NOT NULL, text collation
+    -- pg_catalog.default:d:true), no dropped, generated or
+    -- identity column, no column ACL, and exactly one column
+    -- default, applied_at clock_timestamp() by exact deparse.
+    -- Exactly four constraints (the PK and three checks),
+    -- validated, local, coninhcount 0, by exact
+    -- pg_get_constraintdef including the \A/\z anchors; the
+    -- G1 parser-verification pass must confirm these deparse
+    -- spellings on PostgreSQL 17 and must never loosen them
+    -- to a pattern match. No trigger (internal or not),
+    -- rewrite rule, policy, inheritance parent or child,
+    -- foreign key in either direction or extended statistics
+    -- touches the state table or schema (publications are
+    -- asserted with the app inventory below). ACLs on the
+    -- schema, table, index and types carry no entry for
+    -- anyone but the owner as grantee and grantor; a null ACL
+    -- is valid (the row/array type null typacl is the
+    -- implicit PUBLIC USAGE, gated by the absence of USAGE on
+    -- schema migration), and no pg_default_acl row for the
+    -- four roles may exist yet (asserted with the app grant
+    -- drift below). Exactly the 19 applied rows by version
+    -- and name, this file's own row included; checksums are
+    -- not re-asserted here. A missing state table fails this
+    -- file on purpose: manual runs without executor-created
+    -- state are not a valid path, and state is never created
+    -- after 0019 or backfilled.
+    IF (SELECT array_agg(relname
+            ORDER BY relname COLLATE "C")
+        FROM pg_class
+        WHERE relnamespace = migration_schema_oid
+            AND relkind = 'r') IS DISTINCT FROM
+                ARRAY['applied_migrations']
+        OR EXISTS (
+            SELECT 1 FROM pg_class
+            WHERE oid = state_table_oid
+                AND (relowner <> owner_oid OR relrowsecurity
+                    OR relforcerowsecurity
+                    OR relpersistence <> 'p'
+                    OR relreplident <> 'd'
+                    OR relispartition OR relhassubclass))
+        OR (SELECT array_agg(relname
+                ORDER BY relname COLLATE "C")
+            FROM pg_class
+            WHERE relnamespace = migration_schema_oid
+                AND relkind = 'i') IS DISTINCT FROM
+                    ARRAY['pk_applied_migrations']
+        OR NOT EXISTS (
+            SELECT 1 FROM pg_index AS ix
+            JOIN pg_class AS ic ON ic.oid = ix.indexrelid
+            JOIN pg_constraint AS con ON con.conindid = ic.oid
+            WHERE ic.relnamespace = migration_schema_oid
+                AND ic.relname = 'pk_applied_migrations'
+                AND ic.relowner = owner_oid
+                AND ix.indrelid = state_table_oid
+                AND ix.indisprimary AND ix.indisunique
+                AND ix.indisvalid AND ix.indisready
+                AND ix.indislive AND ix.indpred IS NULL
+                AND con.conrelid = state_table_oid
+                AND con.contype = 'p'
+                AND con.conname = 'pk_applied_migrations')
+        OR EXISTS (
+            SELECT 1 FROM pg_class
+            WHERE relnamespace = migration_schema_oid
+                AND relkind NOT IN ('r', 'i'))
+        OR EXISTS (SELECT 1 FROM pg_proc
+            WHERE pronamespace = migration_schema_oid)
+        OR (SELECT array_agg(typname
+                ORDER BY typname COLLATE "C")
+            FROM pg_type
+            WHERE typnamespace = migration_schema_oid)
+            IS DISTINCT FROM
+                ARRAY['_applied_migrations',
+                    'applied_migrations']
+        OR NOT EXISTS (
+            SELECT 1 FROM pg_type AS rt
+            JOIN pg_type AS arr ON arr.typelem = rt.oid
+            WHERE rt.typnamespace = migration_schema_oid
+                AND rt.typname = 'applied_migrations'
+                AND rt.typrelid = state_table_oid
+                AND rt.typowner = owner_oid
+                AND arr.typnamespace = migration_schema_oid
+                AND arr.typname = '_applied_migrations'
+                AND arr.typowner = owner_oid)
+        OR EXISTS (SELECT 1 FROM pg_collation
+            WHERE collnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_operator
+            WHERE oprnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_opclass
+            WHERE opcnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_opfamily
+            WHERE opfnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_conversion
+            WHERE connamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_ts_config
+            WHERE cfgnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_ts_dict
+            WHERE dictnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_ts_parser
+            WHERE prsnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_ts_template
+            WHERE tmplnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_extension
+            WHERE extnamespace = migration_schema_oid)
+        OR (SELECT array_agg(at.attnum || ':' || at.attname
+                    || ':' || format_type(at.atttypid,
+                        at.atttypmod)
+                    || ':' || at.attnotnull || ':'
+                    || CASE WHEN at.attcollation = 0
+                        THEN '-'
+                        ELSE (SELECT cn.nspname || '.'
+                                || co.collname || ':'
+                                || co.collprovider || ':'
+                                || co.collisdeterministic
+                            FROM pg_collation AS co
+                            JOIN pg_namespace AS cn
+                                ON cn.oid = co.collnamespace
+                            WHERE co.oid = at.attcollation)
+                        END
+                ORDER BY at.attnum)
+            FROM pg_attribute AS at
+            WHERE at.attrelid = state_table_oid
+                AND at.attnum > 0
+                AND NOT at.attisdropped) IS DISTINCT FROM
+                    ARRAY['1:version:integer:true:-',
+                        '2:name:text:true:'
+                        'pg_catalog.default:d:true',
+                        '3:sha256:text:true:'
+                        'pg_catalog.default:d:true',
+                        '4:applied_at:'
+                        'timestamp with time zone:true:-']
+        OR EXISTS (
+            SELECT 1 FROM pg_attribute AS at
+            WHERE at.attrelid = state_table_oid
+                AND at.attnum > 0
+                AND (at.attisdropped
+                    OR at.attgenerated <> ''
+                    OR at.attidentity <> ''
+                    OR at.attacl IS NOT NULL))
+        OR (SELECT count(*) FROM pg_attrdef AS d
+            WHERE d.adrelid = state_table_oid) <> 1
+        OR NOT EXISTS (
+            SELECT 1 FROM pg_attrdef AS d
+            JOIN pg_attribute AS at
+                ON at.attrelid = d.adrelid
+                AND at.attnum = d.adnum
+            WHERE d.adrelid = state_table_oid
+                AND at.attname = 'applied_at'
+                AND pg_get_expr(d.adbin, d.adrelid)
+                    = 'clock_timestamp()')
+        OR (SELECT array_agg(con.conname || ':' || con.contype
+                    || ':' || pg_get_constraintdef(con.oid)
+                ORDER BY con.conname COLLATE "C")
+            FROM pg_constraint AS con
+            WHERE con.conrelid = state_table_oid)
+            IS DISTINCT FROM
+                ARRAY[
+                    'ck_applied_migrations_name:c:'
+                    'CHECK ((name ~ E''\\A[0-9]{4}_[a-z0-9]+'
+                    '(_[a-z0-9]+)*\\.sql\\z''::text))',
+                    'ck_applied_migrations_sha256:c:'
+                    'CHECK ((sha256 ~ '
+                    'E''\\A[0-9a-f]{64}\\z''::text))',
+                    'ck_applied_migrations_version:c:'
+                    'CHECK ((version >= 1))',
+                    'pk_applied_migrations:p:'
+                    'PRIMARY KEY (version)']
+        OR EXISTS (
+            SELECT 1 FROM pg_constraint AS con
+            WHERE con.conrelid = state_table_oid
+                AND (NOT con.convalidated OR con.connoinherit
+                    OR NOT con.conislocal
+                    OR con.coninhcount <> 0))
+        OR EXISTS (SELECT 1 FROM pg_trigger AS t
+            WHERE t.tgrelid = state_table_oid)
+        OR EXISTS (SELECT 1 FROM pg_rewrite AS rw
+            WHERE rw.ev_class = state_table_oid)
+        OR EXISTS (SELECT 1 FROM pg_policy AS p
+            WHERE p.polrelid = state_table_oid)
+        OR EXISTS (
+            SELECT 1 FROM pg_inherits AS inh
+            WHERE inh.inhparent = state_table_oid
+                OR inh.inhrelid = state_table_oid)
+        OR EXISTS (
+            SELECT 1 FROM pg_constraint AS con
+            WHERE con.contype = 'f'
+                AND (con.conrelid = state_table_oid
+                    OR con.confrelid = state_table_oid))
+        OR EXISTS (
+            SELECT 1 FROM pg_statistic_ext AS se
+            WHERE se.stxnamespace = migration_schema_oid
+                OR se.stxrelid = state_table_oid)
+        OR EXISTS (
+            SELECT 1 FROM pg_namespace AS msn
+            CROSS JOIN LATERAL aclexplode(
+                coalesce(msn.nspacl, '{}'::aclitem[])) AS a
+            WHERE msn.oid = migration_schema_oid
+                AND (a.grantee <> owner_oid
+                    OR a.grantor <> owner_oid))
+        OR EXISTS (
+            SELECT 1 FROM pg_class AS msc
+            CROSS JOIN LATERAL aclexplode(
+                coalesce(msc.relacl, '{}'::aclitem[])) AS a
+            WHERE msc.relnamespace = migration_schema_oid
+                AND (a.grantee <> owner_oid
+                    OR a.grantor <> owner_oid))
+        OR EXISTS (
+            SELECT 1 FROM pg_type AS mst
+            CROSS JOIN LATERAL aclexplode(
+                coalesce(mst.typacl, '{}'::aclitem[])) AS a
+            WHERE mst.typnamespace = migration_schema_oid
+                AND (a.grantee <> owner_oid
+                    OR a.grantor <> owner_oid))
+        OR (SELECT count(*)
+            FROM migration.applied_migrations) <> 19
+        OR (SELECT array_agg(version || ':' || name
+                ORDER BY version)
+            FROM migration.applied_migrations)
+            IS DISTINCT FROM
+                ARRAY['1:0001_foundation.sql',
+                    '2:0002_device_registry.sql',
+                    '3:0003_device_directive.sql',
+                    '4:0004_account_audit_log.sql',
+                    '5:0005_space_audit_log.sql',
+                    '6:0006_account_quota_ledger.sql',
+                    '7:0007_space_membership.sql',
+                    '8:0008_space_configuration.sql',
+                    '9:0009_space_item_upload.sql',
+                    '10:0010_space_item_deletion.sql',
+                    '11:0011_account_cloud_connection.sql',
+                    '12:0012_account_email_change.sql',
+                    '13:0013_space_cloud_storage.sql',
+                    '14:0014_notification_delivery.sql',
+                    '15:0015_account_closure.sql',
+                    '16:0016_account_vault_backup.sql',
+                    '17:0017_space_lifecycle.sql',
+                    '18:0018_account_access_tickets.sql',
+                    '19:0019_grants.sql'] THEN
         RAISE EXCEPTION 'duetvault grants preflight failed';
     END IF;
     -- Exactly the 46 tables of slices 0001..0018, all owned by
@@ -463,8 +768,9 @@ BEGIN
     -- a child table outside app would read and write through
     -- the parent's rows, a parent outside app would smuggle
     -- columns and rows into an app table); and no publication can reach
-    -- an app table, whether by naming the table, by naming
-    -- the schema, or by publishing all tables.
+    -- an app table or the state table, whether by naming the
+    -- table, by naming schema app or schema migration, or by
+    -- publishing all tables.
     IF EXISTS (
             SELECT 1 FROM pg_class
             WHERE relnamespace = app_schema_oid
@@ -834,11 +1140,13 @@ BEGIN
         OR EXISTS (SELECT 1 FROM pg_publication
             WHERE puballtables)
         OR EXISTS (SELECT 1 FROM pg_publication_namespace
-            WHERE pnnspid = app_schema_oid)
+            WHERE pnnspid IN (app_schema_oid,
+                migration_schema_oid))
         OR EXISTS (
             SELECT 1 FROM pg_publication_rel AS pr
             JOIN pg_class AS c ON c.oid = pr.prrelid
-            WHERE c.relnamespace = app_schema_oid) THEN
+            WHERE c.relnamespace = app_schema_oid
+                OR pr.prrelid = state_table_oid) THEN
         RAISE EXCEPTION 'duetvault grants preflight failed';
     END IF;
     -- Definition hashes, derived by the static checker from
@@ -1123,41 +1431,57 @@ BEGIN
                 AND t.tgisinternal) <> 452 THEN
         RAISE EXCEPTION 'duetvault grants preflight failed';
     END IF;
-    -- The owner owns nothing outside schema app, and the other
-    -- three roles own no table, index, function or type at
-    -- all: objects created as the migrator instead of via SET
-    -- ROLE owner, or a broker schema prepared early, fail
-    -- here. The only exception is TOAST storage of the app
-    -- tables themselves: a toast table (reltoastrelid of an
-    -- app table) and its index in pg_toast, and that toast
-    -- table's row type and array type, are owned by the owner
-    -- by construction and must not fail the preflight; any
-    -- other pg_toast object owned by a design role still
-    -- fails.
+    -- The owner owns nothing outside schemas app and
+    -- migration, and the other three roles own no table,
+    -- index, function or type at all: objects created as the
+    -- migrator instead of via SET ROLE owner, or a broker
+    -- schema prepared early, fail here. Inside migration the
+    -- owner may own only the state table, its PK index and
+    -- its row/array types (inventoried exactly above). The
+    -- only further exception is TOAST storage of the app
+    -- tables and the state table themselves: a toast table
+    -- (reltoastrelid of an app or state table) and its index
+    -- in pg_toast, and that toast table's row type and array
+    -- type, are owned by the owner by construction and must
+    -- not fail the preflight; any other pg_toast object owned
+    -- by a design role still fails.
     IF EXISTS (
             SELECT 1 FROM pg_class AS c
             WHERE c.relowner IN (migrator_oid, app_oid,
                     worker_oid)
                 OR (c.relowner = owner_oid
                     AND c.relnamespace <> app_schema_oid
+                    AND NOT (c.relnamespace
+                            = migration_schema_oid
+                        AND (c.oid = state_table_oid
+                            OR c.oid IN (
+                                SELECT oid FROM pg_class
+                                WHERE relnamespace
+                                        = migration_schema_oid
+                                    AND relname
+                                        = 'pk_applied_migrations'
+                                    AND relkind = 'i')))
                     AND NOT (c.relnamespace = (SELECT oid
                             FROM pg_namespace
                             WHERE nspname = 'pg_toast')
                         AND (c.oid IN (
                                 SELECT reltoastrelid
                                 FROM pg_class
-                                WHERE relnamespace
+                                WHERE (relnamespace
                                         = app_schema_oid
                                     AND relkind = 'r'
+                                    OR oid = state_table_oid)
                                     AND reltoastrelid <> 0)
                             OR c.oid IN (
                                 SELECT indexrelid FROM pg_index
                                 WHERE indrelid IN (
                                     SELECT reltoastrelid
                                     FROM pg_class
-                                    WHERE relnamespace
+                                    WHERE (relnamespace
                                             = app_schema_oid
                                         AND relkind = 'r'
+                                        OR oid
+                                            = state_table_oid)
                                         AND reltoastrelid
                                             <> 0))))))
         OR EXISTS (
@@ -1171,30 +1495,44 @@ BEGIN
                     worker_oid)
                 OR (t.typowner = owner_oid
                     AND t.typnamespace <> app_schema_oid
+                    AND NOT (t.typnamespace
+                            = migration_schema_oid
+                        AND (t.typrelid = state_table_oid
+                            OR t.typelem IN (
+                                SELECT oid FROM pg_type
+                                WHERE typnamespace
+                                        = migration_schema_oid
+                                    AND typrelid
+                                        = state_table_oid)))
                     AND NOT (t.typnamespace = (SELECT oid
                             FROM pg_namespace
                             WHERE nspname = 'pg_toast')
                         AND (t.typrelid IN (
                                 SELECT reltoastrelid
                                 FROM pg_class
-                                WHERE relnamespace
+                                WHERE (relnamespace
                                         = app_schema_oid
                                     AND relkind = 'r'
+                                    OR oid = state_table_oid)
                                     AND reltoastrelid <> 0)
                             OR t.typelem IN (
                                 SELECT oid FROM pg_type
                                 WHERE typrelid IN (
                                     SELECT reltoastrelid
                                     FROM pg_class
-                                    WHERE relnamespace
+                                    WHERE (relnamespace
                                             = app_schema_oid
                                         AND relkind = 'r'
+                                        OR oid
+                                            = state_table_oid)
                                         AND reltoastrelid
                                             <> 0)))))) THEN
         RAISE EXCEPTION 'duetvault grants preflight failed';
     END IF;
     -- No pre-existing grant drift: schema, table, function and
     -- type ACLs in app carry no entry for anyone but the owner
+    -- (schema/table/index/type ACLs in migration are asserted
+    -- the same way in the state inventory above)
     -- (the grants below are the first ones ever made; a null
     -- typacl on a table row/array type is the implicit PUBLIC
     -- USAGE, gated by schema USAGE below and left in place,
@@ -1240,14 +1578,16 @@ BEGIN
                 worker_oid)) THEN
         RAISE EXCEPTION 'duetvault grants preflight failed';
     END IF;
-    -- No drift outside schema app either, whether it predates
-    -- bootstrap or appeared during the chain: no event trigger
+    -- No drift outside schemas app and migration either,
+    -- whether it predates bootstrap or appeared during the
+    -- chain: no event trigger
     -- or subscription in this database, and no grant to PUBLIC
     -- or to any of the four roles on any schema, relation,
     -- column, function (a null proacl is the implicit PUBLIC
     -- EXECUTE, SECURITY DEFINER or not) or type (a null typacl
     -- is the implicit PUBLIC USAGE) outside
-    -- pg_catalog/information_schema/pg_toast and app, no
+    -- pg_catalog/information_schema/pg_toast, app and
+    -- migration, no
     -- foreign data wrapper/server grant or ownership, no user
     -- mapping for PUBLIC or the four roles, no large object
     -- owned by or granted to them, no publication, tablespace
@@ -1255,13 +1595,21 @@ BEGIN
     -- PUBLIC USAGE on languages and the pg_catalog/
     -- information_schema catalog baseline are left alone and
     -- recorded as residual), and no grant to the four roles on
-    -- another database. A provider extension outside app is
-    -- judged by its grants, not its existence: it may exist
-    -- only insofar as none of its objects is granted that way,
-    -- so an extension installed with default PUBLIC EXECUTE/
-    -- USAGE fails here until an administrator revokes it.
-    -- Temporary schemas of other sessions are excluded; TEMP
-    -- privilege is asserted absent on this database above.
+    -- another database. The app/migration carve-out in the
+    -- five scans below is exact and only safe because the app
+    -- and state inventories and ACL asserts above already
+    -- ran: an extra object inside migration fails the state
+    -- inventory, a grant inside migration fails the state ACL
+    -- assert, and any other schema stays in these scans, so
+    -- widening the carve-out to a further schema would let
+    -- grants there escape. A provider extension outside app
+    -- and migration is judged by its grants, not its
+    -- existence: it may exist only insofar as none of its
+    -- objects is granted that way, so an extension installed
+    -- with default PUBLIC EXECUTE/USAGE fails here until an
+    -- administrator revokes it. Temporary schemas of other
+    -- sessions are excluded; TEMP privilege is asserted
+    -- absent on this database above.
     IF EXISTS (SELECT 1 FROM pg_event_trigger)
         OR EXISTS (
             SELECT 1 FROM pg_subscription
@@ -1271,7 +1619,8 @@ BEGIN
             SELECT 1 FROM pg_namespace AS n
             CROSS JOIN LATERAL aclexplode(
                 coalesce(n.nspacl, '{}'::aclitem[])) AS a
-            WHERE n.oid <> app_schema_oid
+            WHERE n.oid NOT IN (app_schema_oid,
+                    migration_schema_oid)
                 AND n.nspname NOT IN ('pg_catalog',
                     'information_schema', 'pg_toast')
                 AND n.nspname NOT LIKE 'pg\_temp\_%'
@@ -1283,7 +1632,8 @@ BEGIN
             JOIN pg_namespace AS n ON n.oid = c.relnamespace
             CROSS JOIN LATERAL aclexplode(
                 coalesce(c.relacl, '{}'::aclitem[])) AS a
-            WHERE n.oid <> app_schema_oid
+            WHERE n.oid NOT IN (app_schema_oid,
+                    migration_schema_oid)
                 AND n.nspname NOT IN ('pg_catalog',
                     'information_schema', 'pg_toast')
                 AND n.nspname NOT LIKE 'pg\_temp\_%'
@@ -1296,7 +1646,8 @@ BEGIN
             JOIN pg_namespace AS n ON n.oid = c.relnamespace
             CROSS JOIN LATERAL aclexplode(
                 coalesce(at.attacl, '{}'::aclitem[])) AS a
-            WHERE n.oid <> app_schema_oid
+            WHERE n.oid NOT IN (app_schema_oid,
+                    migration_schema_oid)
                 AND n.nspname NOT IN ('pg_catalog',
                     'information_schema', 'pg_toast')
                 AND n.nspname NOT LIKE 'pg\_temp\_%'
@@ -1306,7 +1657,8 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_proc AS p
             JOIN pg_namespace AS n ON n.oid = p.pronamespace
-            WHERE n.oid <> app_schema_oid
+            WHERE n.oid NOT IN (app_schema_oid,
+                    migration_schema_oid)
                 AND n.nspname NOT IN ('pg_catalog',
                     'information_schema', 'pg_toast')
                 AND n.nspname NOT LIKE 'pg\_temp\_%'
@@ -1320,7 +1672,8 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_type AS t
             JOIN pg_namespace AS n ON n.oid = t.typnamespace
-            WHERE n.oid <> app_schema_oid
+            WHERE n.oid NOT IN (app_schema_oid,
+                    migration_schema_oid)
                 AND n.nspname NOT IN ('pg_catalog',
                     'information_schema', 'pg_toast')
                 AND n.nspname NOT LIKE 'pg\_temp\_%'
@@ -1505,10 +1858,14 @@ REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA app FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.guard_fail()
     TO duetvault_app, duetvault_worker;
 
--- Future objects created by the owner in schema app start with
--- no PUBLIC access, types included (a new enum/domain/composite
--- type otherwise starts with PUBLIC USAGE), and a schema the
--- owner might create later starts with no PUBLIC access either.
+-- Future objects created by the owner in schemas app and
+-- migration start with no PUBLIC access, types included (a new
+-- enum/domain/composite type otherwise starts with PUBLIC
+-- USAGE), and a schema the owner might create later starts
+-- with no PUBLIC access either. Nothing is granted on schema
+-- migration or the state table here, and the existing state
+-- schema/table revokes are not restated: the preflight above
+-- already asserted their ACLs carry no PUBLIC entry.
 -- There is deliberately no default grant to app or worker: a
 -- new table, sequence, function or type is unusable by them
 -- until a reviewed migration grants it by name and the static
@@ -1521,6 +1878,14 @@ ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
     IN SCHEMA app REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
     IN SCHEMA app REVOKE ALL ON TYPES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
+    IN SCHEMA migration REVOKE ALL ON TABLES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
+    IN SCHEMA migration REVOKE ALL ON SEQUENCES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
+    IN SCHEMA migration REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
+    IN SCHEMA migration REVOKE ALL ON TYPES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
     REVOKE ALL ON SCHEMAS FROM PUBLIC;
 

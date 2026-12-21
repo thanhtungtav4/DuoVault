@@ -36,21 +36,52 @@ with a real PostgreSQL and a chosen driver) must follow:
 * ``plan_migrations`` requires the applied state to be an exact
   prefix 1..k of the discovered files, matching name and checksum.
   Any drift raises a distinct error and yields no plan.
-* ``SESSION_SETUP_STATEMENTS``, ``STATE_SCHEMA_DDL`` and
-  ``build_apply_steps`` describe, as data, what the future executor
-  must do on one pinned session.  Nothing here executes them.
+* ``SESSION_SETUP_STATEMENTS``, ``STATE_SCHEMA_DDL``,
+  ``STATE_INVENTORY_ASSERT_SQL`` and ``build_apply_steps`` describe,
+  as data, what the future executor must do on one pinned session.
+  Nothing here executes them.
 
-Residual that blocks the first real apply: the state schema/table in
-``STATE_SCHEMA_DDL`` cannot exist before migration 0019 today,
-because 0019's preflight asserts an exact inventory (46 tables in
-schema ``app`` owned by ``duetvault_owner``, owner owning nothing
-outside ``app`` except TOAST, no grant drift outside ``app``) that a
-pre-existing ``migration`` schema would break.  A separate, reviewed
-part must update the 0019 preflight, the static checker and its
-fixtures to expect the state schema exactly before any executor runs
-0001.  Working around it (state table in ``public``/``app``, or
-backfilling applied rows after 0019) is forbidden: backfill is a
-baseline, and baselines are forbidden.  See
+The state schema/table in ``STATE_SCHEMA_DDL`` is expected exactly
+by migration 0019's preflight (one table, its PK index, four
+columns, four constraints, owner-only ACL, and the 19 applied rows
+1..19 including 0019's own row, which the executor inserts in the
+same transaction before sending the file).  The future G1 executor
+-- still not written here; no executor, apply path or driver exists
+in this module -- must follow this order on one pinned session:
+connect as ``duetvault_migrator``, ``SET ROLE duetvault_owner``,
+pin ``search_path=''``, take the advisory lock, then read the
+three catalog presence facts (``migration_schema_exists``,
+``state_table_exists``, ``app_schema_exists``) as separate facts.
+Whenever the state table exists -- first run, resume with empty,
+partial or complete rows, and after any reconnect -- it must run
+``STATE_INVENTORY_ASSERT_SQL`` under the lock BEFORE reading or
+trusting any state row and before planning: structure, owner,
+ACLs and side-effect objects (trigger/rule/policy/FK/publication/
+statistics/inheritance/extra objects) are asserted exact, exactly
+as in 0019's state-inventory IF, before ``STATE_READ_STATEMENT``
+is allowed to feed the plan; row count, names and checksums are
+then the plan's check, and 0019 re-asserts inventory plus its 19
+rows.  A planted state table with all 19 rows but an unknown
+owner, or a trigger that plants rows, therefore fails as
+``inconsistent_state`` before any row is believed, never as a
+skipped chain discovered only at 0019.  It may create the state
+schema/table only when ``migration_schema_exists`` is False AND
+``state_table_exists`` is False AND ``app_schema_exists`` is False
+AND the applied set is empty, in its own separate atomic
+transaction; it then re-runs the inventory assert, re-reads the
+state, re-plans, and applies 0001 with its state row in one
+transaction.  A resumed fresh database (state table present,
+schema ``app`` absent, applied empty) proceeds without recreating
+state, after the assert.  Schema ``app`` present with no state
+table is ``baseline_forbidden``; schema ``migration`` present with
+its table absent is ``inconsistent_state``.  Neither shape, and no
+assert failure, may be repaired, backfilled or baselined, and
+state may never live in ``public``/``app`` or be created after
+0019.  The offline JSON contract in this module is deliberately
+not extended with the ``migration``-schema fact; the executor
+passes it to ``plan_migrations`` directly.  Running 0001..0019
+by hand (for example in psql) is no longer valid: without
+executor-created state, 0019 fails its preflight on purpose.  See
 ``docs/design-notes/postgres-migration-runner.md``.
 
 A plan is not a guarantee.  It is computed from files and an exported
@@ -80,6 +111,7 @@ __all__ = [
     "INSERT_STATE_STATEMENT",
     "SESSION_SETUP_STATEMENTS",
     "STATE_READ_STATEMENT",
+    "STATE_INVENTORY_ASSERT_SQL",
     "STATE_SCHEMA_DDL",
     "VERIFY_STATE_STATEMENT",
     "AppliedMigration",
@@ -180,23 +212,25 @@ ADVISORY_UNLOCK_STATEMENT = (
     "SELECT pg_catalog.pg_advisory_unlock(2276133293282926388);"
 )
 
-#: State schema DDL, as data only.  DO NOT EXECUTE against the current
-#: 0001..0019 chain: 0019's exact-inventory preflight would (rightly)
-#: reject a pre-existing ``migration`` schema.  A separate reviewed
-#: part must first teach the 0019 preflight, the static checker and
-#: its fixtures to expect this schema/table exactly.  The table is
-#: owned by ``duetvault_owner``; PUBLIC gets nothing and there is no
-#: grant to app, worker or migrator (the migrator reaches it only by
-#: SET ROLE to the owner, which is already owner-equivalent).  The
-#: name/sha256 CHECKs anchor with PostgreSQL ``\A``/``\z``, not
-#: ``^``/``$``: ``$`` can match before a trailing newline, which
-#: would let a name or checksum carrying ``\n`` into the table.
+#: State schema DDL, as data only; nothing here executes it.  The
+#: future G1 executor runs exactly this, in its own separate atomic
+#: transaction, only on a truly fresh database
+#: (``migration_schema_exists`` False, ``state_table_exists`` False,
+#: ``app_schema_exists`` False, applied empty), under ``SET ROLE
+#: duetvault_owner`` with ``search_path=''`` and the advisory lock
+#: held -- so the schema and table are owned by the owner by
+#: construction, with no AUTHORIZATION or ALTER OWNER restatement.
+#: PUBLIC gets nothing and there is no grant to app, worker or
+#: migrator (the migrator reaches it only by SET ROLE to the owner,
+#: which is already owner-equivalent).  Migration 0019's preflight
+#: asserts this exact inventory and the 19 state rows; running the
+#: chain by hand without executor-created state fails 0019 on
+#: purpose.  The name/sha256 CHECKs anchor with PostgreSQL
+#: ``\A``/``\z``, not ``^``/``$``: ``$`` can match before a
+#: trailing newline, which would let a name or checksum carrying
+#: ``\n`` into the table.
 STATE_SCHEMA_DDL = """\
--- DuetVault migration state.  Not executed by migration_runner.py;
--- see the residual in docs/design-notes/postgres-migration-runner.md
--- before running this anywhere.
-CREATE SCHEMA migration AUTHORIZATION duetvault_owner;
-ALTER SCHEMA migration OWNER TO duetvault_owner;
+CREATE SCHEMA migration;
 REVOKE ALL ON SCHEMA migration FROM PUBLIC;
 CREATE TABLE migration.applied_migrations (
     version integer NOT NULL,
@@ -210,12 +244,360 @@ CREATE TABLE migration.applied_migrations (
     CONSTRAINT ck_applied_migrations_sha256
         CHECK (sha256 ~ '\\A[0-9a-f]{64}\\z')
 );
-ALTER TABLE migration.applied_migrations OWNER TO duetvault_owner;
 REVOKE ALL ON TABLE migration.applied_migrations FROM PUBLIC;
 """
 
+#: State inventory assert, as data only; nothing here executes it.
+#: The future G1 executor MUST run exactly this statement under the
+#: advisory lock, on the pinned session, BEFORE it reads or trusts
+#: any state row and before it plans -- on every run where the state
+#: table exists, including a resume with empty, partial or complete
+#: applied rows, and again after creating fresh state and after any
+#: reconnect/unknown-commit re-read.  Safe order: session setup and
+#: lock, read the three catalog presence facts (schema ``migration``,
+#: state table, schema ``app``), run this assert, only then
+#: ``STATE_READ_STATEMENT``, then plan.  Reading rows first would
+#: trust a possibly planted table: a fake state table carrying all
+#: 19 rows but owned by an unknown role, or carrying a trigger that
+#: plants/rewrites rows on the executor's inserts, must fail here
+#: before any row is believed, not at 0019 after the chain was
+#: skipped on its word.
+#:
+#: The assert is the exact state-inventory IF of migration 0019
+#: (schema/table/index/row+array-type inventory, owner, owner-only
+#: ACLs, four columns, four constraints by exact deparse, the one
+#: ``clock_timestamp()`` default, and no trigger, rewrite rule,
+#: policy, inheritance, foreign key, extended statistics or extra
+#: object in schema ``migration``), plus the adjacent 0019 asserts
+#: that touch state (schema ownership, publication by table, by
+#: schema and ``puballtables``, TOAST table/index owner and ACL)
+#: and the bootstrap side-effect bans (event trigger, subscription
+#: in this database).  It deliberately does NOT read the state rows:
+#: row count, version/name prefix and checksums are the plan's job
+#: (and 0019 re-asserts the 19 version:name rows), so this statement
+#: contains no ``FROM migration.applied_migrations``, no INSERT, no
+#: GRANT/REVOKE and no DDL -- it can only raise.  Any raise is
+#: ``inconsistent_state``: stop, never repair, baseline, backfill,
+#: drop-and-recreate or edit rows/objects to make it pass.
+#:
+#: Fresh-database shape: schema ``migration`` and the state table
+#: both absent passes (after the role/side-effect checks) so the
+#: executor can apply its creation gate -- create state only when
+#: ``migration_schema_exists`` is False AND ``state_table_exists``
+#: is False AND ``app_schema_exists`` is False AND the applied set
+#: is empty, in its own atomic transaction, then re-run this assert
+#: before reading rows.  Schema present with the table absent (or
+#: the reverse, which cannot occur without the schema) raises
+#: ``inconsistent_state`` here and must never be completed by
+#: creating the missing half.  Schema ``app`` present with no state
+#: is ``baseline_forbidden`` at the gate/plan, not repaired here.
+STATE_INVENTORY_ASSERT_SQL = """\
+DO $$
+DECLARE
+    owner_oid oid;
+    migrator_oid oid;
+    app_oid oid;
+    worker_oid oid;
+    app_schema_oid oid;
+    migration_schema_oid oid;
+    state_table_oid oid;
+BEGIN
+    SELECT oid INTO owner_oid FROM pg_roles
+        WHERE rolname = 'duetvault_owner';
+    SELECT oid INTO migrator_oid FROM pg_roles
+        WHERE rolname = 'duetvault_migrator';
+    SELECT oid INTO app_oid FROM pg_roles
+        WHERE rolname = 'duetvault_app';
+    SELECT oid INTO worker_oid FROM pg_roles
+        WHERE rolname = 'duetvault_worker';
+    SELECT oid INTO app_schema_oid FROM pg_namespace
+        WHERE nspname = 'app';
+    SELECT oid INTO migration_schema_oid FROM pg_namespace
+        WHERE nspname = 'migration';
+    SELECT oid INTO state_table_oid FROM pg_class
+        WHERE relnamespace = migration_schema_oid
+            AND relname = 'applied_migrations';
+    IF owner_oid IS NULL OR migrator_oid IS NULL
+        OR app_oid IS NULL OR worker_oid IS NULL THEN
+        RAISE EXCEPTION
+            'inconsistent_state: duetvault migration state '
+            'inventory failed';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_event_trigger)
+        OR EXISTS (
+            SELECT 1 FROM pg_subscription
+            WHERE subdbid = (SELECT oid FROM pg_database
+                WHERE datname = current_database()))
+        OR EXISTS (SELECT 1 FROM pg_publication
+            WHERE puballtables) THEN
+        RAISE EXCEPTION
+            'inconsistent_state: duetvault migration state '
+            'inventory failed';
+    END IF;
+    IF migration_schema_oid IS NULL
+        AND state_table_oid IS NULL THEN
+        RETURN;
+    END IF;
+    IF migration_schema_oid IS NULL
+        OR state_table_oid IS NULL THEN
+        RAISE EXCEPTION
+            'inconsistent_state: duetvault migration state '
+            'inventory failed';
+    END IF;
+    IF NOT EXISTS (
+            SELECT 1 FROM pg_namespace
+            WHERE oid = migration_schema_oid
+                AND nspowner = owner_oid)
+        OR EXISTS (
+            SELECT 1 FROM pg_namespace
+            WHERE nspowner IN (migrator_oid, app_oid, worker_oid)
+                OR (nspowner = owner_oid
+                    AND oid <> migration_schema_oid
+                    AND (app_schema_oid IS NULL
+                        OR oid <> app_schema_oid))) THEN
+        RAISE EXCEPTION
+            'inconsistent_state: duetvault migration state '
+            'inventory failed';
+    END IF;
+    IF (SELECT array_agg(relname
+            ORDER BY relname COLLATE "C")
+        FROM pg_class
+        WHERE relnamespace = migration_schema_oid
+            AND relkind = 'r') IS DISTINCT FROM
+                ARRAY['applied_migrations']
+        OR EXISTS (
+            SELECT 1 FROM pg_class
+            WHERE oid = state_table_oid
+                AND (relowner <> owner_oid OR relrowsecurity
+                    OR relforcerowsecurity
+                    OR relpersistence <> 'p'
+                    OR relreplident <> 'd'
+                    OR relispartition OR relhassubclass))
+        OR (SELECT array_agg(relname
+                ORDER BY relname COLLATE "C")
+            FROM pg_class
+            WHERE relnamespace = migration_schema_oid
+                AND relkind = 'i') IS DISTINCT FROM
+                    ARRAY['pk_applied_migrations']
+        OR NOT EXISTS (
+            SELECT 1 FROM pg_index AS ix
+            JOIN pg_class AS ic ON ic.oid = ix.indexrelid
+            JOIN pg_constraint AS con ON con.conindid = ic.oid
+            WHERE ic.relnamespace = migration_schema_oid
+                AND ic.relname = 'pk_applied_migrations'
+                AND ic.relowner = owner_oid
+                AND ix.indrelid = state_table_oid
+                AND ix.indisprimary AND ix.indisunique
+                AND ix.indisvalid AND ix.indisready
+                AND ix.indislive AND ix.indpred IS NULL
+                AND con.conrelid = state_table_oid
+                AND con.contype = 'p'
+                AND con.conname = 'pk_applied_migrations')
+        OR EXISTS (
+            SELECT 1 FROM pg_class
+            WHERE relnamespace = migration_schema_oid
+                AND relkind NOT IN ('r', 'i'))
+        OR EXISTS (SELECT 1 FROM pg_proc
+            WHERE pronamespace = migration_schema_oid)
+        OR (SELECT array_agg(typname
+                ORDER BY typname COLLATE "C")
+            FROM pg_type
+            WHERE typnamespace = migration_schema_oid)
+            IS DISTINCT FROM
+                ARRAY['_applied_migrations',
+                    'applied_migrations']
+        OR NOT EXISTS (
+            SELECT 1 FROM pg_type AS rt
+            JOIN pg_type AS arr ON arr.typelem = rt.oid
+            WHERE rt.typnamespace = migration_schema_oid
+                AND rt.typname = 'applied_migrations'
+                AND rt.typrelid = state_table_oid
+                AND rt.typowner = owner_oid
+                AND arr.typnamespace = migration_schema_oid
+                AND arr.typname = '_applied_migrations'
+                AND arr.typowner = owner_oid)
+        OR EXISTS (SELECT 1 FROM pg_collation
+            WHERE collnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_operator
+            WHERE oprnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_opclass
+            WHERE opcnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_opfamily
+            WHERE opfnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_conversion
+            WHERE connamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_ts_config
+            WHERE cfgnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_ts_dict
+            WHERE dictnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_ts_parser
+            WHERE prsnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_ts_template
+            WHERE tmplnamespace = migration_schema_oid)
+        OR EXISTS (SELECT 1 FROM pg_extension
+            WHERE extnamespace = migration_schema_oid)
+        OR (SELECT array_agg(at.attnum || ':' || at.attname
+                    || ':' || format_type(at.atttypid,
+                        at.atttypmod)
+                    || ':' || at.attnotnull || ':'
+                    || CASE WHEN at.attcollation = 0
+                        THEN '-'
+                        ELSE (SELECT cn.nspname || '.'
+                                || co.collname || ':'
+                                || co.collprovider || ':'
+                                || co.collisdeterministic
+                            FROM pg_collation AS co
+                            JOIN pg_namespace AS cn
+                                ON cn.oid = co.collnamespace
+                            WHERE co.oid = at.attcollation)
+                        END
+                ORDER BY at.attnum)
+            FROM pg_attribute AS at
+            WHERE at.attrelid = state_table_oid
+                AND at.attnum > 0
+                AND NOT at.attisdropped) IS DISTINCT FROM
+                    ARRAY['1:version:integer:true:-',
+                        '2:name:text:true:'
+                        'pg_catalog.default:d:true',
+                        '3:sha256:text:true:'
+                        'pg_catalog.default:d:true',
+                        '4:applied_at:'
+                        'timestamp with time zone:true:-']
+        OR EXISTS (
+            SELECT 1 FROM pg_attribute AS at
+            WHERE at.attrelid = state_table_oid
+                AND at.attnum > 0
+                AND (at.attisdropped
+                    OR at.attgenerated <> ''
+                    OR at.attidentity <> ''
+                    OR at.attacl IS NOT NULL))
+        OR (SELECT count(*) FROM pg_attrdef AS d
+            WHERE d.adrelid = state_table_oid) <> 1
+        OR NOT EXISTS (
+            SELECT 1 FROM pg_attrdef AS d
+            JOIN pg_attribute AS at
+                ON at.attrelid = d.adrelid
+                AND at.attnum = d.adnum
+            WHERE d.adrelid = state_table_oid
+                AND at.attname = 'applied_at'
+                AND pg_get_expr(d.adbin, d.adrelid)
+                    = 'clock_timestamp()')
+        OR (SELECT array_agg(con.conname || ':' || con.contype
+                    || ':' || pg_get_constraintdef(con.oid)
+                ORDER BY con.conname COLLATE "C")
+            FROM pg_constraint AS con
+            WHERE con.conrelid = state_table_oid)
+            IS DISTINCT FROM
+                ARRAY[
+                    'ck_applied_migrations_name:c:'
+                    'CHECK ((name ~ E''\\\\A[0-9]{4}_[a-z0-9]+'
+                    '(_[a-z0-9]+)*\\\\.sql\\\\z''::text))',
+                    'ck_applied_migrations_sha256:c:'
+                    'CHECK ((sha256 ~ '
+                    'E''\\\\A[0-9a-f]{64}\\\\z''::text))',
+                    'ck_applied_migrations_version:c:'
+                    'CHECK ((version >= 1))',
+                    'pk_applied_migrations:p:'
+                    'PRIMARY KEY (version)']
+        OR EXISTS (
+            SELECT 1 FROM pg_constraint AS con
+            WHERE con.conrelid = state_table_oid
+                AND (NOT con.convalidated OR con.connoinherit
+                    OR NOT con.conislocal
+                    OR con.coninhcount <> 0))
+        OR EXISTS (SELECT 1 FROM pg_trigger AS t
+            WHERE t.tgrelid = state_table_oid)
+        OR EXISTS (SELECT 1 FROM pg_rewrite AS rw
+            WHERE rw.ev_class = state_table_oid)
+        OR EXISTS (SELECT 1 FROM pg_policy AS p
+            WHERE p.polrelid = state_table_oid)
+        OR EXISTS (
+            SELECT 1 FROM pg_inherits AS inh
+            WHERE inh.inhparent = state_table_oid
+                OR inh.inhrelid = state_table_oid)
+        OR EXISTS (
+            SELECT 1 FROM pg_constraint AS con
+            WHERE con.contype = 'f'
+                AND (con.conrelid = state_table_oid
+                    OR con.confrelid = state_table_oid))
+        OR EXISTS (
+            SELECT 1 FROM pg_statistic_ext AS se
+            WHERE se.stxnamespace = migration_schema_oid
+                OR se.stxrelid = state_table_oid)
+        OR EXISTS (
+            SELECT 1 FROM pg_namespace AS msn
+            CROSS JOIN LATERAL aclexplode(
+                coalesce(msn.nspacl, '{}'::aclitem[])) AS a
+            WHERE msn.oid = migration_schema_oid
+                AND (a.grantee <> owner_oid
+                    OR a.grantor <> owner_oid))
+        OR EXISTS (
+            SELECT 1 FROM pg_class AS msc
+            CROSS JOIN LATERAL aclexplode(
+                coalesce(msc.relacl, '{}'::aclitem[])) AS a
+            WHERE msc.relnamespace = migration_schema_oid
+                AND (a.grantee <> owner_oid
+                    OR a.grantor <> owner_oid))
+        OR EXISTS (
+            SELECT 1 FROM pg_type AS mst
+            CROSS JOIN LATERAL aclexplode(
+                coalesce(mst.typacl, '{}'::aclitem[])) AS a
+            WHERE mst.typnamespace = migration_schema_oid
+                AND (a.grantee <> owner_oid
+                    OR a.grantor <> owner_oid))
+        OR EXISTS (
+            SELECT 1 FROM pg_publication_namespace
+            WHERE pnnspid = migration_schema_oid)
+        OR EXISTS (
+            SELECT 1 FROM pg_publication_rel AS pr
+            WHERE pr.prrelid = state_table_oid)
+        OR EXISTS (
+            SELECT 1 FROM pg_class AS st
+            JOIN pg_class AS tc ON tc.oid = st.reltoastrelid
+            WHERE st.oid = state_table_oid
+                AND st.reltoastrelid <> 0
+                AND (tc.relowner <> owner_oid
+                    OR tc.relkind <> 't'
+                    OR tc.relnamespace <> (SELECT oid
+                        FROM pg_namespace
+                        WHERE nspname = 'pg_toast')
+                    OR EXISTS (
+                        SELECT 1 FROM aclexplode(
+                            coalesce(tc.relacl,
+                                '{}'::aclitem[])) AS a
+                        WHERE a.grantee <> owner_oid
+                            OR a.grantor <> owner_oid)))
+        OR EXISTS (
+            SELECT 1 FROM pg_class AS st
+            JOIN pg_index AS tix
+                ON tix.indrelid = st.reltoastrelid
+            JOIN pg_class AS tic ON tic.oid = tix.indexrelid
+            WHERE st.oid = state_table_oid
+                AND st.reltoastrelid <> 0
+                AND (tic.relowner <> owner_oid
+                    OR tic.relnamespace <> (SELECT oid
+                        FROM pg_namespace
+                        WHERE nspname = 'pg_toast')
+                    OR EXISTS (
+                        SELECT 1 FROM aclexplode(
+                            coalesce(tic.relacl,
+                                '{}'::aclitem[])) AS a
+                        WHERE a.grantee <> owner_oid
+                            OR a.grantor <> owner_oid))) THEN
+        RAISE EXCEPTION
+            'inconsistent_state: duetvault migration state '
+            'inventory failed';
+    END IF;
+END
+$$;
+"""
+
 #: How the executor (or an operator exporting JSON for ``verify``)
-#: reads the applied state, under the advisory lock for the executor.
+#: reads the applied state, under the advisory lock for the executor
+#: and only after ``STATE_INVENTORY_ASSERT_SQL`` has passed on that
+#: run: rows from an unasserted table must never feed a plan.  An
+#: operator export for offline ``verify`` carries no such proof,
+#: which is why offline plans are not guarantees.
 STATE_READ_STATEMENT = (
     "SELECT version, name, sha256, applied_at\n"
     "FROM migration.applied_migrations\n"
@@ -460,9 +842,12 @@ def _line_number(text: str, pos: int) -> int:
     return text.count("\n", 0, pos) + 1
 
 
-def _check_catalog_facts(state_table_exists, app_schema_exists) -> None:
+def _check_catalog_facts(state_table_exists, app_schema_exists,
+                         migration_schema_exists=None) -> None:
     for field, value in (("state_table_exists", state_table_exists),
-                         ("app_schema_exists", app_schema_exists)):
+                         ("app_schema_exists", app_schema_exists),
+                         ("migration_schema_exists",
+                          migration_schema_exists)):
         if value is not None and not isinstance(value, bool):
             raise InvalidAppliedStateError(
                 "%s must be true, false or absent" % field)
@@ -540,7 +925,12 @@ class AppliedState:
     executor reads from the catalog under the advisory lock (or an
     operator records in the export).  ``None`` means unknown, which
     disables the baseline check; an executor must always pass real
-    booleans.
+    booleans, run ``STATE_INVENTORY_ASSERT_SQL`` before reading
+    any row, and pass schema ``migration`` presence as its own
+    catalog fact to ``plan_migrations`` (schema present, table
+    absent is ``inconsistent_state`` and must never be repaired);
+    that fact is deliberately not part of this offline JSON
+    contract.
     """
 
     migrations: Tuple[AppliedMigration, ...] = ()
@@ -1290,7 +1680,9 @@ def discover_migrations(migrations_dir) -> Tuple[MigrationFile, ...]:
 
 def assert_no_baseline(state_table_exists: Optional[bool],
                        app_schema_exists: Optional[bool],
-                       applied_count: int) -> None:
+                       applied_count: int,
+                       migration_schema_exists:
+                           Optional[bool] = None) -> None:
     """Fail closed on the baseline shapes, given catalog facts.
 
     A database that already has schema ``app`` but no state table was
@@ -1303,14 +1695,36 @@ def assert_no_baseline(state_table_exists: Optional[bool],
     under the advisory lock.  Anything that is not ``None`` or a
     real ``bool`` (``0``/``1``, ``"false"``/``"true"``, ...) fails
     closed instead of silently skipping the baseline check through
-    an ``is False``/``is True`` identity miss.
+    an ``is False``/``is True`` identity miss.  The executor also
+    passes ``migration_schema_exists`` (its own catalog fact, read
+    under the lock, with ``STATE_INVENTORY_ASSERT_SQL`` run before
+    any row is read): schema ``migration`` present with the state
+    table absent, or the table reported present without its schema,
+    is ``inconsistent_state`` and must never be completed by
+    creating the missing half.  State may be created only when
+    ``migration_schema_exists``, ``state_table_exists`` and
+    ``app_schema_exists`` are all False and the applied set is
+    empty; that creation gate is the executor's, this function only
+    rejects the shapes that must never reach a plan.
     """
-    _check_catalog_facts(state_table_exists, app_schema_exists)
+    _check_catalog_facts(state_table_exists, app_schema_exists,
+                         migration_schema_exists)
     if (isinstance(applied_count, bool)
             or not isinstance(applied_count, int)
             or applied_count < 0):
         raise InvalidAppliedStateError(
             "applied_count must be a non-negative integer")
+    if (migration_schema_exists is True
+            and state_table_exists is False):
+        raise InconsistentStateError(
+            "schema migration exists but "
+            "migration.applied_migrations does not; completing or "
+            "repairing state is forbidden")
+    if (migration_schema_exists is False
+            and state_table_exists is True):
+        raise InconsistentStateError(
+            "state table was reported but schema migration does "
+            "not exist")
     if state_table_exists is False and app_schema_exists is True:
         raise BaselineForbiddenError(
             "schema app exists but migration.applied_migrations does "
@@ -1343,19 +1757,28 @@ def plan_migrations(files: Sequence[MigrationFile],
                     applied: Sequence[AppliedMigration],
                     *,
                     state_table_exists: Optional[bool] = None,
-                    app_schema_exists: Optional[bool] = None) -> Plan:
+                    app_schema_exists: Optional[bool] = None,
+                    migration_schema_exists:
+                        Optional[bool] = None) -> Plan:
     """Plan pending migrations, or raise a distinct drift error.
 
     ``applied`` must be exactly the prefix 1..k of ``files`` in
     order, matching name and SHA-256 for every version.  There is no
     force, skip, baseline, repair or down: checksum drift, a missing
     applied file, an unknown/renamed applied name, a non-prefix or a
-    duplicate applied row all fail with no plan.
+    duplicate applied row all fail with no plan.  An executor must
+    have run ``STATE_INVENTORY_ASSERT_SQL`` under the advisory lock
+    before reading the rows behind ``applied`` and must pass all
+    three catalog facts as real booleans; offline callers may omit
+    them, which only weakens this offline check, never the
+    executor contract.
     """
     files = tuple(files)
     applied = tuple(applied)
     _validate_file_sequence(files)
-    assert_no_baseline(state_table_exists, app_schema_exists, len(applied))
+    assert_no_baseline(state_table_exists, app_schema_exists,
+                       len(applied),
+                       migration_schema_exists=migration_schema_exists)
 
     applied_versions = [row.version for row in applied]
     duplicate = _first_duplicate(applied_versions)
@@ -1424,9 +1847,10 @@ def build_apply_steps(migration: MigrationFile) -> Tuple[ApplyStep, ...]:
     outcome is unknown: the executor must not assume either way.  It
     reconnects, re-runs session setup (the try-lock fails while the
     old session may still be committing, which means stop and wait
-    for an operator), re-reads the state table under the lock and
-    re-plans.  Because state row and DDL commit atomically, a
-    matching row means applied and no row means not applied.
+    for an operator), re-runs ``STATE_INVENTORY_ASSERT_SQL`` under
+    the lock, only then re-reads the state table and re-plans.
+    Because state row and DDL commit atomically, a matching row
+    means applied and no row means not applied.
     """
     return (
         ApplyStep(
@@ -1659,8 +2083,10 @@ def render_plan_json(plan: Plan, *, command: str = "plan",
         "plan only: no database was contacted and nothing was applied",
         "a plan is not a guarantee; apply must re-discover, "
         "re-validate and re-plan under the advisory lock",
-        "state schema cannot exist before the 0019 inventory fix; "
-        "see docs/design-notes/postgres-migration-runner.md",
+        "executor-only apply: state schema/table must be created "
+        "by the G1 executor before 0001; manual runs fail 0019 "
+        "on purpose; see "
+        "docs/design-notes/postgres-migration-runner.md",
     ]
     if applied_source == "none_assumed_empty":
         warnings.append(

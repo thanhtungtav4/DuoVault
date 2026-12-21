@@ -17,16 +17,19 @@
 > PostgreSQL thật, và **không phải bằng chứng G0/G1**, không tick
 > gate nào. Mọi khẳng định "executor phải làm X" dưới đây là hợp
 > đồng cho phần executor ở G1, chưa được chứng minh trên DB thật.
-> Checker tĩnh (`backend/db/check_static.py`) vẫn chỉ đọc text SQL;
-> phần này không sửa checker, không sửa bất kỳ file `.sql` nào.
+> Checker tĩnh (`backend/db/check_static.py`) vẫn chỉ đọc text SQL,
+> không parse bằng parser PostgreSQL và không áp dụng gì lên DB.
 
-## Phạm vi đúng bốn file
+## Phạm vi
 
-Tạo `backend/db/migration_runner.py`,
-`backend/db/test_migration_runner.py` và note này; sửa
-`backend/db/README.md` (mục runner + residual). Không đụng
-`migrations/*.sql`, `bootstrap/0000_roles.sql`, `check_static.py`,
-Cargo/workspace hay gate docs.
+Phần runner gốc tạo `backend/db/migration_runner.py`,
+`backend/db/test_migration_runner.py` và note này. Phần state/ACL
+tiếp theo sửa đúng tám file: `bootstrap/0000_roles.sql`,
+`migrations/0019_grants.sql`, `check_static.py`,
+`migration_runner.py`, `test_migration_runner.py`,
+`backend/db/README.md` và hai design note runner + roles/grants.
+Không đụng migration 0001–0018, không migration mới, không
+Cargo/workspace hay gate docs, không executor/driver/credential.
 
 Runner ở phần này chỉ có hai lệnh: `plan` (mặc định) và `verify`
 đối chiếu applied-state JSON do operator xuất. **Không có lệnh
@@ -181,18 +184,23 @@ Từng dạng drift là lỗi riêng và không có plan nào được sinh ra:
 | Applied trùng version | `duplicate_applied_migration` |
 | Schema `app` có mà bảng trạng thái không có | `baseline_forbidden` |
 | Hàng applied có mà bảng trạng thái/schema `app` không có | `inconsistent_state` |
+| Schema `migration` có mà bảng trạng thái không có (hoặc ngược lại) | `inconsistent_state` |
+| Inventory state lệch exact (owner/ACL/cột/constraint/default/object thừa/side-effect) | `inconsistent_state` (assert của executor, trước plan) |
 
-Hai dòng cuối mã hoá cấm baseline vào plan logic: executor đọc hai
-sự kiện catalog (bảng trạng thái có tồn tại không, schema `app` có
-tồn tại không) **dưới advisory lock** rồi truyền vào
+Các dòng cuối mã hoá cấm baseline vào plan logic: executor đọc ba
+sự kiện catalog riêng (`migration_schema_exists`,
+`state_table_exists`, `app_schema_exists`) **dưới advisory lock**,
+chạy `STATE_INVENTORY_ASSERT_SQL` trước khi đọc/tin bất kỳ hàng
+state nào (mục dưới), rồi mới truyền hàng + ba sự kiện vào
 `plan_migrations`. DB đã có `app` mà không có bảng trạng thái là DB
 được dựng bằng đường khác; ghi hàng applied cho nó mà không chạy
 migration (baseline/backfill) bị cấm tuyệt đối — đường đúng là DB
-trống mới, không phải sửa hàng trạng thái. Offline, hai sự kiện này
-có thể nằm trong JSON export; vắng mặt thì kiểm tra baseline không
-chạy và plan JSON ghi rõ điều đó trong `warnings`. Hai sự kiện
-phải là `bool` thật hoặc vắng mặt: `0`/`1`, `"false"`/`"true"`
-hay bất kỳ type nào khác bị reject fail-closed
+trống mới, không phải sửa hàng trạng thái. Offline, hai sự kiện
+bảng state/schema `app` có thể nằm trong JSON export (sự kiện
+schema `migration` không mở rộng vào JSON); vắng mặt thì kiểm tra
+baseline không chạy và plan JSON ghi rõ điều đó trong `warnings`.
+Mọi sự kiện phải là `bool` thật hoặc vắng mặt: `0`/`1`,
+`"false"`/`"true"` hay bất kỳ type nào khác bị reject fail-closed
 (`invalid_applied_state`) ở cả `plan_migrations` lẫn
 `assert_no_baseline`, không được lọt qua khe `is False`/`is True`
 để bỏ qua kiểm tra baseline.
@@ -212,50 +220,138 @@ nhìn `migrations/`, version 0000 trong đó bị reject, bảng trạng
 thái chỉ ghi version ≥ 1. Role là object cấp cluster; runner không
 được có quyền tạo role.
 
-## Bảng trạng thái và blocker 0019 (residual bắt buộc)
+## Bảng trạng thái: inventory exact, executor-only
 
-Hằng số `STATE_SCHEMA_DDL` mô tả schema trạng thái đích:
+Hằng số `STATE_SCHEMA_DDL` là DDL đóng băng exact, không
+`AUTHORIZATION`, không `ALTER OWNER`, không comment:
 
-- Schema `migration`, bảng `migration.applied_migrations`, owner
-  `duetvault_owner`.
-- Cột `version` integer PK với `CHECK (version >= 1)`, `name` text
-  với CHECK đúng mẫu tên migration neo bằng `\A`/`\z` của
-  PostgreSQL (không dùng `^`/`$`: `$` khớp được trước newline
-  cuối, sẽ lọt tên/checksum mang `\n`; phía Python cũng dùng
-  `fullmatch` cho cùng lý do), `sha256` text với
-  `CHECK (sha256 ~ '\A[0-9a-f]{64}\z')`, `applied_at timestamptz
-  NOT NULL DEFAULT clock_timestamp()`.
-- `REVOKE ALL … FROM PUBLIC` trên cả schema lẫn bảng, và **không
-  grant** cho app, worker hay migrator. Migrator chạm bảng chỉ qua
+- `CREATE SCHEMA migration;` rồi `REVOKE ALL ON SCHEMA migration
+  FROM PUBLIC;`
+- `CREATE TABLE migration.applied_migrations` với đúng bốn cột
+  theo thứ tự `version` integer, `name` text, `sha256` text,
+  `applied_at` timestamptz, tất cả `NOT NULL`, default duy nhất
+  `applied_at DEFAULT clock_timestamp()`, đúng bốn constraint
+  `pk_applied_migrations` (PK `version`),
+  `ck_applied_migrations_version` (`version >= 1`),
+  `ck_applied_migrations_name` và `ck_applied_migrations_sha256`
+  neo bằng `\A`/`\z` của PostgreSQL (không dùng `^`/`$`: `$`
+  khớp được trước newline cuối, sẽ lọt tên/checksum mang `\n`;
+  phía Python cũng dùng `fullmatch` cho cùng lý do).
+- `REVOKE ALL ON TABLE migration.applied_migrations FROM
+  PUBLIC;` và **không grant** cho ai: không app, worker,
+  migrator hay PUBLIC. Migrator chạm bảng chỉ qua
   `SET ROLE duetvault_owner` — vốn đã là owner-equivalent, nên
-  grant trực tiếp chỉ nới thêm đường không cần thiết.
+  grant trực tiếp chỉ nới thêm đường không cần thiết. Schema và
+  bảng thuộc owner theo cấu tạo vì DDL chạy dưới `SET ROLE`
+  đó với `search_path=''`.
 
-**Bảng này chưa thể tồn tại trước 0019.** Preflight của
-`0019_grants.sql` khẳng định inventory exact của 0001–0018: đúng 46
-bảng trong schema `app` thuộc owner, owner không sở hữu gì ngoài
-`app` trừ TOAST của chính các bảng đó, không grant drift ngoài
-`app`. Một schema `migration` + bảng trạng thái tạo trước 0001 —
-đúng vị trí nó phải ở để ghi hàng cho 0001 — sẽ phá các assert
-owner/inventory đó và làm 0019 fail. Đó là fail đúng thiết kế,
-không phải lỗi để lách.
+Preflight 0019 nay kỳ vọng inventory đó một cách exact thay vì
+reject nó: schema `migration` thuộc owner (owner sở hữu đúng
+`app` + `migration`, ba role còn lại không sở hữu schema nào),
+đúng một bảng `applied_migrations` (permanent, replica identity
+mặc định, không RLS/force/partition/subclass), đúng một index
+`pk_applied_migrations` (owner, valid/ready/live, primary +
+unique, non-partial, `indrelid` là bảng state, là `conindid`
+của PK), không relkind nào khác ngoài `r`/`i`, chỉ row type +
+array type của bảng state (cộng TOAST của nó ở ngoại lệ owner),
+đúng bốn cột/kiểu/nullability/collation
+(`pg_catalog.default:d:true` cho text), không cột
+dropped/generated/identity, `attacl` null mọi cột, đúng một
+default `clock_timestamp()` theo deparse exact, đúng bốn
+constraint validated/local/`coninhcount = 0` theo
+`pg_get_constraintdef` exact gồm `\A`/`\z`, không
+trigger/rule/policy/inheritance/FK hai chiều/extended
+statistics/publication chạm bảng/schema state (kể cả
+`puballtables`), ACL schema/bảng/index/type không entry nào
+ngoài grantee = grantor = owner (ACL null hợp lệ; `typacl`
+null của row/array type là `PUBLIC USAGE` ngầm, bị chặn bởi
+việc không có `USAGE` trên schema `migration`), không
+`pg_default_acl` nào cho bốn role trước 0019, và đúng 19 hàng
+`1:0001_foundation.sql` … `19:0019_grants.sql` theo
+version:name — checksum không khẳng định lại trong 0019, đó là
+việc plan của executor. Inventory/hash của schema `app`
+(46 bảng/69 function/136 index/92 trigger/846 cột/618
+constraint/452 RI trigger, năm hash định nghĩa) giữ nguyên,
+không gộp state vào hash `app`. Carve-out drift ngoài `app`
+nới exact thành `n.oid NOT IN (app_schema_oid,
+migration_schema_oid)` ở năm scan, chỉ an toàn vì inventory +
+ACL exact của cả hai schema đã chạy trước: object thừa trong
+`migration` fail inventory, grant lạ trong `migration` fail
+ACL, schema lạ khác vẫn nằm trong scan. Sau preflight, phần
+grant không cấp gì trên `migration`, chỉ thêm đúng bốn
+`ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner IN SCHEMA
+migration REVOKE ALL ON TABLES/SEQUENCES/FUNCTIONS/TYPES FROM
+PUBLIC` (0019: 24 statement, 9 default-privileges, 17 raise
+preflight); không restate revoke schema/bảng state, không đổi
+ma trận grant app/worker, không thu hồi `CREATE` trên database
+của owner.
 
-Hệ quả bắt buộc: **trước lần apply thật đầu tiên phải có một phần
-riêng, có review, sửa preflight 0019 + checker tĩnh + fixtures**
-để kỳ vọng schema/bảng trạng thái một cách exact (schema, một
-bảng, PK index, constraint, owner, ACL thu hồi PUBLIC, không grant
-nào) thay vì nới lỏng thành "bỏ qua object lạ". Cấm mọi đường lách:
-đặt bảng trạng thái trong `public` hay `app`, tạo bảng sau 0019 rồi
-backfill hàng 0001–0019 (đó là baseline), hay tắt/nới assert 0019.
-Cho tới khi phần đó xong, `STATE_SCHEMA_DDL` là dữ liệu thiết kế,
-không được thực thi, và executor không được chạy chuỗi 0001–0019.
+Quyền `CREATE` trên database đã chốt ở bootstrap 0000: admin
+assert chưa có schema `app` lẫn `migration`, không grantee lạ trên
+`datacl` của DB hiện tại (chỉ `PUBLIC`/`datdba`; grant
+CONNECT/CREATE/TEMP cho role lạ fail-closed, không thu hồi hộ) và
+schema `public` thuộc `pg_database_owner` không grantee lạ trong
+`nspacl` (chỉ `pg_database_owner`/`PUBLIC`; USAGE/CREATE lạ cũng
+fail, không thu hồi hộ), thu hồi ALL khỏi
+PUBLIC, cấp `CONNECT` cho ba role login, rồi cấp `CREATE` cho
+riêng `duetvault_owner` — không `CONNECT`/`TEMP`/grant option,
+app/worker/migrator không `CREATE`/`TEMP`, tên DB lấy từ
+`current_database()` qua `format %I` (ba `EXECUTE format` là
+dynamic SQL duy nhất), không hardcode. Lý do: `CREATE SCHEMA
+app` của 0001 và `CREATE SCHEMA migration` của executor đều
+chạy dưới `SET ROLE duetvault_owner` với `INHERIT FALSE` nên
+quyền phải thuộc owner, không thuộc session migrator; owner
+`NOLOGIN` không kết nối trực tiếp được. `CREATE` trên database
+không đủ để tạo extension (cần superuser/database-owner, owner
+không bao giờ là `datdba`). Preflight 0019 khẳng định lại ACL
+database exact: `datdba` là admin không thuộc bốn role, ba role
+login mỗi đúng một `CONNECT` không grant option, owner đúng
+một `CREATE` không grant option, distinct grantee = tổng entry
+của bốn role = 4, không PUBLIC/unknown/`TEMP`/`CONNECT` cho
+owner.
 
-Một điểm phụ phát hiện khi viết phần này, cũng thuộc phần sửa đó:
-bootstrap/0019 hiện không cấp `CREATE` trên database cho
-`duetvault_owner`, trong khi cả `CREATE SCHEMA app` của 0001 lẫn
-`CREATE SCHEMA migration` đều cần quyền đó khi chạy dưới
-`SET ROLE duetvault_owner`. Phần riêng phải quyết định và ghi rõ
-ai cấp, cấp exact thế nào, và assert lại ở preflight; phần này
-không tự cấp thêm quyền nào.
+Thứ tự executor G1 tương lai (chưa code executor/apply/driver
+ở phần này), thứ tự an toàn bắt buộc: kết nối
+`duetvault_migrator` → session setup + `SET ROLE
+duetvault_owner` + `search_path=''` + advisory lock → đọc ba sự
+kiện catalog riêng `migration_schema_exists` /
+`state_table_exists` / `app_schema_exists` (hợp đồng JSON offline
+**không** mở rộng thêm sự kiện schema `migration`) → **assert
+inventory trước khi tin hàng**: mỗi lần bảng state tồn tại —
+lần đầu, resume applied rỗng/một phần/đủ 19, và sau reconnect/
+kết cục COMMIT không biết — executor chạy hằng đóng băng
+`STATE_INVENTORY_ASSERT_SQL` dưới lock **trước**
+`STATE_READ_STATEMENT` và trước plan. Hằng đó là đúng IF
+inventory state của 0019 (schema/bảng/index/row+array type,
+owner, ACL chỉ owner, bốn cột/constraint/default exact, không
+trigger/rule/policy/inheritance/FK/statistics/object thừa trong
+schema `migration`) cộng assert kề của 0019 chạm state (owner
+schema, publication theo bảng/schema/`puballtables`, TOAST
+owner/ACL) và cấm side-effect của bootstrap (event
+trigger/subscription); nó **không đọc hàng state** (count/tên/
+checksum là việc của plan, 0019 assert lại 19 hàng version:name),
+không INSERT/GRANT/REVOKE/DDL/credential, chỉ raise
+`inconsistent_state`. Nhờ vậy bảng state giả đủ 19 hàng nhưng
+owner lạ, hay trigger trồng/sửa hàng khi executor insert, fail
+trước plan chứ không phải bỏ qua cả chuỗi rồi mới lộ ở 0019.
+Lệch assert là dừng `inconsistent_state`, cấm repair/baseline/
+backfill/drop-tạo-lại/sửa hàng hay object cho qua. Chỉ tạo state
+khi `migration_schema_exists = False` **và**
+`state_table_exists = False` **và** `app_schema_exists = False`
+**và** applied rỗng, trong transaction riêng nguyên tử, rồi
+chạy lại assert → re-read state → plan → apply 0001 với hàng
+state cùng transaction, rồi từng file tiếp theo như mục bước
+apply. Resume DB trống đã có state (state có, `app` chưa,
+applied rỗng) đi tiếp không tạo lại, sau assert. `app` có mà
+state vắng là `baseline_forbidden`; schema `migration` có mà
+bảng vắng (hoặc ngược lại) là `inconsistent_state`, cấm tạo nốt
+nửa còn thiếu. Cấm repair, baseline, backfill, force, skip, tạo
+state sau 0019, đặt state trong `public`/`app`, và admin tạo sẵn
+`app`/`migration` ở bootstrap.
+Chạy tay 0001–0019 (ví dụ psql) không còn hợp lệ: thiếu state
+thì 0019 fail preflight, đó là chủ đích. Checker cấm
+`INSERT INTO migration` trong cả 0000 lẫn 0019; chỉ executor
+insert hàng state bằng tham số.
 
 ## Session setup và advisory lock (hợp đồng executor)
 
@@ -291,15 +387,19 @@ không đổi khóa âm thầm. Unlock tường minh bằng
 `ADVISORY_UNLOCK_STATEMENT` (kiểm tra trả true) hoặc đóng session;
 cả hai đều thả khóa.
 
-Thứ tự vận hành đích sau khi blocker 0019 được sửa: admin chạy
-bootstrap 0000 trên DB trống (pg_hba/TLS/secret đã khóa trước, xem
-residual) → executor kết nối bằng migrator → session setup + lấy
-lock → đọc sự kiện catalog, kiểm tra cấm baseline → DB trống thật
-thì tạo schema trạng thái trong transaction riêng (schema có một
-phần, ví dụ schema không bảng, là `inconsistent_state` dừng, không
-repair) → đọc applied state dưới lock → plan → apply từng pending
-theo bước dưới → verify → unlock/đóng session, rotate credential
-migrator và đặt `NOLOGIN` giữa các đợt như runbook roles/grants.
+Thứ tự vận hành đích: admin chạy bootstrap 0000 trên DB trống
+(pg_hba/TLS/secret đã khóa trước, xem residual) → executor kết
+nối bằng migrator → session setup + lấy lock → đọc ba sự kiện
+catalog riêng, kiểm tra cấm baseline → bảng state có thì chạy
+`STATE_INVENTORY_ASSERT_SQL` trước khi đọc hàng (resume gồm cả),
+DB trống thật (cả ba sự kiện False, applied rỗng) thì tạo schema
+trạng thái trong transaction riêng nguyên tử rồi assert lại,
+schema có một phần là `inconsistent_state` dừng không repair →
+re-read applied state dưới lock → plan → apply từng pending
+theo bước dưới → verify → unlock/đóng session, rotate
+credential migrator và đặt `NOLOGIN` giữa các đợt như runbook
+roles/grants. Credential migrator chỉ nằm ở migration job
+offline, không env runtime/pooler.
 
 ## Bước apply trừu tượng và tính nguyên tử
 
@@ -398,17 +498,35 @@ migration_runner.py [plan|verify] [--migrations-dir DIR]
 
 ## Residual
 
-- **Blocker 0019** như trên: phần riêng sửa preflight 0019 +
-  checker + fixtures (và quyết định quyền `CREATE` trên database
-  cho owner) là điều kiện tiên quyết của lần apply thật đầu tiên.
-  Cấm lách qua `public`/`app`/backfill.
-- **Executor/driver là việc G1**: chọn driver hỗ trợ đồng thời
-  insert tham số hoá và gửi một simple-query nguyên văn trên cùng
-  session, chính sách warning/notice, timeout
+- **Executor/driver là việc G1**: chưa code executor/apply/driver
+  ở phần này. Chọn driver hỗ trợ đồng thời insert tham số hoá và
+  gửi một simple-query nguyên văn trên cùng session, chính sách
+  warning/notice (kể cả warning `BEGIN` no-op kỳ vọng), timeout
   (`statement_timeout`/`lock_timeout`/`idle_in_transaction_session_timeout`
-  chưa chốt giá trị), và kiểm thử trên PostgreSQL 17 thật dùng một
-  lần. Phần này chưa có PostgreSQL thật, không bằng chứng G1,
-  không tick gate.
+  chưa chốt giá trị), và kiểm thử trên PostgreSQL 17 thật dùng
+  một lần: chuỗi bootstrap → tạo state → 0001…0019 phải qua,
+  gồm resume sau khi tạo state/applied một phần/đủ 19 (assert
+  inventory chạy lại trước khi đọc hàng mỗi lần); chạy tay thiếu
+  state, state trong `public`/`app`, tạo state sau
+  0019/backfill/baseline/repair, schema `migration` không bảng,
+  bảng state giả đủ 19 hàng nhưng owner lạ, trigger trồng hàng
+  trên state, object/ACL thừa trong `migration`, hàng state
+  thiếu/thừa/đổi tên, grant lạ CONNECT/CREATE/TEMP trên database
+  hay USAGE/CREATE trên schema `public` có từ trước bootstrap
+  (0000 phải fail, không thu hồi hộ), grant
+  `SELECT`/`USAGE` trên `migration` cho app/worker, `CREATE`
+  trên database cho app/worker/migrator/PUBLIC/unknown hoặc
+  grant option, owner có `CONNECT`/`TEMP`, và object/ACL/
+  publication/FK/trigger/rule/statistics/inheritance thừa trên
+  state phải fail. Phần này chưa có PostgreSQL thật, không bằng
+  chứng G1, không tick gate.
+- **Parser verify deparse/ACL null là việc G1**: spelling exact
+  của `pg_get_constraintdef` (kể cả dạng `E'\\A…\\z'` của hai
+  CHECK regex), `pg_get_expr` cho `clock_timestamp()`, và ACL
+  nào materialize thành entry owner hay ở lại null sau
+  `CREATE SCHEMA`/`CREATE TABLE`/`REVOKE … FROM PUBLIC` phải
+  được xác minh trên PostgreSQL 17 thật; cấm nới assert thành
+  pattern match để cho qua khác biệt chưa hiểu.
 - **pg_hba/TLS/secret**: credential migrator là owner-equivalent;
   khóa host/TLS trong pg_hba, cấp credential từ secret manager,
   rotate + `NOLOGIN` giữa đợt, không để credential trong env
@@ -425,11 +543,12 @@ migration_runner.py [plan|verify] [--migrations-dir DIR]
   admin mới terminate backend.
 - **Owner sửa được bảng trạng thái**: người giữ credential migrator
   `SET ROLE` thành owner nên UPDATE/DELETE/INSERT hàng trạng thái
-  được; bảng trạng thái không chống được chính credential đó.
-  Checksum đối chiếu file bắt được drift vô ý và sửa file sau apply,
-  nhưng không phải bằng chứng chống giả mạo. Audit ngoài DB,
-  backup/PITR và quy trình khôi phục (kể cả tính nhất quán giữa
-  trạng thái khôi phục và file trong repo) chưa chốt.
+  và checksum được; bảng trạng thái không chống giả mạo trước
+  chính credential đó. Checksum đối chiếu file bắt được drift vô
+  ý và sửa file sau apply, nhưng không phải bằng chứng chống giả
+  mạo. Audit ngoài DB, backup/PITR và quy trình khôi phục (kể cả
+  tính nhất quán giữa trạng thái khôi phục và file trong repo)
+  chưa chốt.
 - **Backup/PITR/timeout chưa chốt**: backup trước apply, điểm khôi
   phục, và các timeout theo role/session vẫn chờ quyết định vận
   hành G1/G6; plan/verify không thay thế chúng.
@@ -469,7 +588,8 @@ migration_runner.py [plan|verify] [--migrations-dir DIR]
   không bị echo vào lỗi nhưng cũng chưa có chính sách riêng.
 - Migration tương lai sau 0019 (0020+) chạm bảng mới vẫn phải cập
   nhật ma trận grant + checker cùng review như slice 0019 đã ghi;
-  runner không tự cấp quyền cho object mới.
+  runner không tự cấp quyền cho object mới. Giá/quyết định
+  O11/O12 vẫn của Smith, phần này không chốt thay.
 
 ## Kiểm chứng của phần này
 
@@ -503,6 +623,18 @@ nội dung applied-JSON không echo vào stderr, lone surrogate
 thành lỗi invalid, `applied_at` null bị reject (vắng key vẫn
 qua), trần applied-JSON 1 MiB, `--applied-json` trỏ thư mục là
 exit IO, exit code phân biệt, JSON ổn định hai lần và
-không chứa SQL; import chỉ stdlib, không socket/driver. Phần sửa
-finding envelope không đụng `.sql`/`check_static.py` nên không
-chạy lại checker tĩnh cho vòng sửa đó.
+không chứa SQL; import chỉ stdlib, không socket/driver; DDL
+state đóng băng equality exact, không `GRANT`/`public.`/`app.`.
+Checker tĩnh: bootstrap 0000 có 67 kiểm tra/73 fixture, slice
+0019 có 241 kiểm tra/216 fixture, hằng
+`STATE_INVENTORY_ASSERT_SQL` có 51 kiểm tra/17 fixture (hash đóng
+băng, đối chiếu từng fragment với preflight 0019, fixture nới
+assert trigger/rule/policy/FK/statistics/inheritance/
+publication/owner/ACL/cột/constraint/default/object thừa/xor
+schema-bảng và thêm GRANT/đọc hàng đều reject), gồm fixture cho
+từng assert state/ACL database (kể cả grantee lạ
+CONNECT/CREATE/TEMP trên DB và USAGE/CREATE trên `public` bị thu
+hẹp assert)/default-privileges `migration` và
+`INSERT INTO migration` bị reject ở cả hai file; comment/reformat
+thuần vẫn được chấp nhận. Tổng checker: 3467 kiểm tra/1587
+fixture; test runner: 65 test.

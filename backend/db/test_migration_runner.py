@@ -645,6 +645,44 @@ class PlanTests(unittest.TestCase):
         mr.plan_migrations(self.files, [], state_table_exists=True,
                            app_schema_exists=False)
 
+    def test_migration_schema_fact_is_inconsistent_state(self):
+        # Schema migration present, state table absent: never
+        # completed by creating the missing half.
+        with self.assertRaises(mr.InconsistentStateError):
+            mr.plan_migrations(self.files, [],
+                               state_table_exists=False,
+                               app_schema_exists=False,
+                               migration_schema_exists=True)
+        with self.assertRaises(mr.InconsistentStateError):
+            mr.assert_no_baseline(False, False, 0,
+                                  migration_schema_exists=True)
+        # State table reported without its schema is likewise
+        # inconsistent, even with a full-looking applied prefix.
+        with self.assertRaises(mr.InconsistentStateError):
+            mr.plan_migrations(
+                self.files,
+                [applied_for(f) for f in self.files],
+                state_table_exists=True, app_schema_exists=True,
+                migration_schema_exists=False)
+        # The only creation shape (all three facts False, applied
+        # empty) and the resume shape both plan fine; the executor
+        # still runs STATE_INVENTORY_ASSERT_SQL before trusting
+        # rows in the resume shape.
+        mr.plan_migrations(self.files, [], state_table_exists=False,
+                           app_schema_exists=False,
+                           migration_schema_exists=False)
+        mr.plan_migrations(self.files, [], state_table_exists=True,
+                           app_schema_exists=False,
+                           migration_schema_exists=True)
+        # Type confusion on the third fact fails closed too.
+        for bad in (0, 1, "false", "true", [], [1]):
+            with self.subTest(migration_schema_exists=bad):
+                with self.assertRaises(mr.InvalidAppliedStateError):
+                    mr.plan_migrations(
+                        self.files, [], state_table_exists=False,
+                        app_schema_exists=False,
+                        migration_schema_exists=bad)
+
 
 class ContractConstantTests(unittest.TestCase):
     def test_advisory_lock_key_derivation_is_pinned(self):
@@ -671,24 +709,97 @@ class ContractConstantTests(unittest.TestCase):
         self.assertNotIn("SET session_replication_role", joined)
 
     def test_state_schema_ddl_contract(self):
-        ddl = mr.STATE_SCHEMA_DDL
-        self.assertIn("CREATE SCHEMA migration", ddl)
-        self.assertIn("migration.applied_migrations", ddl)
-        self.assertIn("duetvault_owner", ddl)
-        self.assertIn("PRIMARY KEY (version)", ddl)
-        self.assertIn("CHECK (version >= 1)", ddl)
-        # \A/\z anchors, not ^/$: $ can match before a trailing
+        # Exact frozen DDL: created under SET ROLE
+        # duetvault_owner, so no AUTHORIZATION / ALTER OWNER
+        # restatement, no GRANT to anyone, and state never in
+        # public/app.  Backslash-A/backslash-z anchors, not
+        # caret/dollar: dollar can match before a trailing
         # newline in PostgreSQL regexes.
-        self.assertIn(r"\A[0-9a-f]{64}\z", ddl)
-        self.assertIn(r"\.sql\z", ddl)
-        self.assertNotIn("{64}$", ddl)
-        self.assertIn("applied_at timestamptz NOT NULL "
-                      "DEFAULT clock_timestamp()", ddl)
-        self.assertIn("REVOKE ALL ON SCHEMA migration FROM PUBLIC;", ddl)
-        self.assertIn(
+        expected = (
+            "CREATE SCHEMA migration;\n"
+            "REVOKE ALL ON SCHEMA migration FROM PUBLIC;\n"
+            "CREATE TABLE migration.applied_migrations (\n"
+            "    version integer NOT NULL,\n"
+            "    name text NOT NULL,\n"
+            "    sha256 text NOT NULL,\n"
+            "    applied_at timestamptz NOT NULL "
+            "DEFAULT clock_timestamp(),\n"
+            "    CONSTRAINT pk_applied_migrations "
+            "PRIMARY KEY (version),\n"
+            "    CONSTRAINT ck_applied_migrations_version "
+            "CHECK (version >= 1),\n"
+            "    CONSTRAINT ck_applied_migrations_name\n"
+            "        CHECK (name ~ "
+            "'\\A[0-9]{4}_[a-z0-9]+(_[a-z0-9]+)*\\.sql\\z'),\n"
+            "    CONSTRAINT ck_applied_migrations_sha256\n"
+            "        CHECK (sha256 ~ '\\A[0-9a-f]{64}\\z')\n"
+            ");\n"
             "REVOKE ALL ON TABLE migration.applied_migrations "
-            "FROM PUBLIC;", ddl)
-        self.assertNotIn("GRANT", ddl)
+            "FROM PUBLIC;\n"
+        )
+        self.assertEqual(mr.STATE_SCHEMA_DDL, expected)
+        self.assertNotIn("GRANT", mr.STATE_SCHEMA_DDL)
+        self.assertNotIn("public.", mr.STATE_SCHEMA_DDL)
+        self.assertNotIn("app.", mr.STATE_SCHEMA_DDL)
+        self.assertNotIn("AUTHORIZATION", mr.STATE_SCHEMA_DDL)
+        self.assertNotIn("OWNER TO", mr.STATE_SCHEMA_DDL)
+
+    def test_state_inventory_assert_contract(self):
+        # Frozen executor contract: run under the advisory lock
+        # before reading/trusting any state row, every run the
+        # state table exists (resume included). Exact 0019 state
+        # inventory, raise-only: no row read (count/name/checksum
+        # are the plan's job), no INSERT/GRANT/REVOKE/DDL, no
+        # credential. Hash-pinned so loosening it is a reviewed
+        # change here and in check_static.py.
+        sql = mr.STATE_INVENTORY_ASSERT_SQL
+        self.assertEqual(
+            hashlib.sha256(sql.encode()).hexdigest(),
+            "53861d4a63604345c6225093d42d7721992dd6e44dfcdf7d64e"
+            "34ffa47d06464")
+        self.assertTrue(sql.startswith("DO $$\n"))
+        self.assertTrue(sql.endswith("END\n$$;\n"))
+        self.assertEqual(sql.count("inconsistent_state"), 5)
+        # Fresh shape passes for the creation gate; schema/table
+        # xor raises.
+        self.assertIn("migration_schema_oid IS NULL\n"
+                      "        AND state_table_oid IS NULL THEN\n"
+                      "        RETURN;", sql)
+        self.assertIn("migration_schema_oid IS NULL\n"
+                      "        OR state_table_oid IS NULL THEN",
+                      sql)
+        for marker in (
+                "ARRAY['applied_migrations']",
+                "ARRAY['pk_applied_migrations']",
+                "relowner <> owner_oid",
+                "nspowner = owner_oid",
+                "a.grantee <> owner_oid",
+                "a.grantor <> owner_oid",
+                "'1:version:integer:true:-'",
+                "pg_get_constraintdef(con.oid)",
+                "'clock_timestamp()'",
+                "t.tgrelid = state_table_oid",
+                "rw.ev_class = state_table_oid",
+                "p.polrelid = state_table_oid",
+                "inh.inhparent = state_table_oid",
+                "con.confrelid = state_table_oid",
+                "se.stxrelid = state_table_oid",
+                "pr.prrelid = state_table_oid",
+                "pnnspid = migration_schema_oid",
+                "puballtables",
+                "pg_event_trigger",
+                "pg_subscription",
+                "relkind NOT IN ('r', 'i')",
+        ):
+            self.assertIn(marker, sql)
+        lowered = sql.lower()
+        self.assertNotIn("from migration.applied_migrations",
+                         lowered)
+        for forbidden in ("insert", "update", "delete", "grant ",
+                          "revoke", "create ", "alter ", "drop ",
+                          "truncate", "copy", "password",
+                          "credential"):
+            self.assertNotIn(forbidden, lowered)
 
     def test_build_apply_steps_shape(self):
         migration = mr.MigrationFile(7, "0007_step.sql", "a" * 64)

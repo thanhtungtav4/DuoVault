@@ -22,9 +22,24 @@
 -- migrator NOLOGIN. See the design note for the full runbook:
 -- one session, ON_ERROR_STOP, never split a file and skip
 -- errors.
--- After this file: connect as duetvault_migrator, SET ROLE
--- duetvault_owner, pin search_path to '' in the session, then run
--- migrations 0001..0019 in order in that same session.
+-- After this file only the future G1 migration executor may
+-- apply the chain: it connects as duetvault_migrator, SET ROLE
+-- duetvault_owner, pins search_path to '', takes the advisory
+-- lock, asserts the exact state inventory
+-- (STATE_INVENTORY_ASSERT_SQL in migration_runner.py, the same
+-- inventory 0019 asserts) before reading or trusting any state
+-- row on every run where the state table exists, creates the
+-- migration state schema/table before 0001 only when schema
+-- migration, the state table and schema app are all absent and
+-- the applied set is empty, and inserts each state row in the
+-- same transaction as its migration file. A planted state table
+-- (unknown owner, trigger, extra object or ACL) is
+-- inconsistent_state before plan, never repaired or
+-- baselined. Running 0001..0019 by hand (for example in psql) is no longer a valid
+-- path: without the executor-created state table and its rows,
+-- 0019 fails its preflight on purpose. That failure is the
+-- design, not a defect to work around by creating state after
+-- 0019 or backfilling rows (a baseline, which is forbidden).
 -- Application traffic connects only as duetvault_app, background
 -- delivery only as duetvault_worker; neither is a member of any
 -- role.
@@ -54,13 +69,28 @@ GRANT duetvault_owner TO duetvault_migrator
 
 -- Fail closed before granting anything if this is the wrong
 -- database or the supposedly empty target already carries drift
--- outside the future schema app: no template/postgres database,
--- UTF8 encoding, no pre-existing schema app, no event trigger
+-- outside the future schemas app and migration: no unknown
+-- grantee on the current database itself (datacl entries may name
+-- only PUBLIC and datdba; an unknown CONNECT, CREATE or TEMP
+-- grant is not revoked on the unknown role's behalf -- an
+-- administrator must reconcile it by hand and rerun), schema
+-- public owned by pg_database_owner with no unknown grantee in
+-- its ACL (only pg_database_owner and PUBLIC entries may exist;
+-- an unknown USAGE or CREATE grant there is likewise never
+-- revoked for them), not a template/postgres database, UTF8
+-- encoding, no pre-existing
+-- schema app or schema migration (an administrator must never
+-- pre-create either one; both are created later under
+-- SET ROLE duetvault_owner, migration by the executor before
+-- 0001 and app by 0001 itself), no event trigger
 -- or subscription, and no grant to PUBLIC or to any of the four
--- roles on any schema, relation, column, function (a null
--- proacl is the implicit PUBLIC EXECUTE, SECURITY DEFINER or
--- not) or type (a null typacl is the implicit PUBLIC USAGE)
--- outside pg_catalog/information_schema/pg_toast, no foreign
+-- roles on any schema (schema public excepted from that generic
+-- scan only because its owner and ACL are asserted exactly above
+-- and PUBLIC/the four roles are revoked from it below; objects
+-- inside public are still scanned), relation, column, function
+-- (a null proacl is the implicit PUBLIC EXECUTE, SECURITY
+-- DEFINER or not) or type (a null typacl is the implicit PUBLIC
+-- USAGE) outside pg_catalog/information_schema/pg_toast, no
 -- data wrapper/server grant or ownership, no user mapping for
 -- PUBLIC or the four roles, no large object owned by or granted
 -- to them, no publication/tablespace/language ownership or
@@ -75,9 +105,23 @@ GRANT duetvault_owner TO duetvault_migrator
 -- of other sessions are excluded; TEMP is revoked below.
 -- Database privileges then name the database this session is
 -- connected to, never a hardcoded name, so the file cannot
--- silently grant on the wrong database. PUBLIC loses
--- CONNECT/TEMP/CREATE; only the three login roles keep CONNECT.
--- No TEMP, no CREATE. The two EXECUTE format calls are the only
+-- silently grant on the wrong database. Only PUBLIC's database
+-- privileges and the four roles' schema-public privileges are
+-- revoked below; unknown grantees already failed the preflight
+-- above, so nothing here silently strips a third party. PUBLIC
+-- loses CONNECT/TEMP/CREATE; only the three login roles keep
+-- CONNECT, with no TEMP and no CREATE for any of them. The owner alone
+-- gets CREATE on the database, without CONNECT, TEMP or grant
+-- option: the owner is NOLOGIN and cannot connect directly,
+-- but CREATE SCHEMA app (0001) and CREATE SCHEMA migration
+-- (executor state, before 0001) run under SET ROLE
+-- duetvault_owner with INHERIT FALSE, so the CREATE privilege
+-- must belong to the owner itself, not to the migrator session
+-- role. CREATE on the database is not enough to create an
+-- extension (that needs superuser or database-owner rights,
+-- which the owner never has: it is never datdba), and 0019
+-- asserts this exact database ACL again and never revokes the
+-- owner's CREATE. The three EXECUTE format calls are the only
 -- dynamic SQL in this file.
 DO $$
 DECLARE
@@ -102,7 +146,29 @@ BEGIN
                 AND datistemplate)
         OR current_setting('server_encoding') <> 'UTF8'
         OR EXISTS (
+            SELECT 1 FROM pg_database AS d
+            CROSS JOIN LATERAL aclexplode(
+                coalesce(d.datacl, '{}'::aclitem[])) AS a
+            WHERE d.datname = current_database()
+                AND a.grantee NOT IN (0, d.datdba))
+        OR NOT EXISTS (
+            SELECT 1 FROM pg_namespace
+            WHERE nspname = 'public'
+                AND nspowner = (SELECT oid FROM pg_roles
+                    WHERE rolname = 'pg_database_owner'))
+        OR EXISTS (
+            SELECT 1 FROM pg_namespace AS n
+            CROSS JOIN LATERAL aclexplode(
+                coalesce(n.nspacl, '{}'::aclitem[])) AS a
+            WHERE n.nspname = 'public'
+                AND a.grantee NOT IN (0, (SELECT oid
+                    FROM pg_roles
+                    WHERE rolname = 'pg_database_owner')))
+        OR EXISTS (
             SELECT 1 FROM pg_namespace WHERE nspname = 'app')
+        OR EXISTS (
+            SELECT 1 FROM pg_namespace
+            WHERE nspname = 'migration')
         OR EXISTS (SELECT 1 FROM pg_event_trigger)
         OR EXISTS (
             SELECT 1 FROM pg_subscription
@@ -113,7 +179,7 @@ BEGIN
             CROSS JOIN LATERAL aclexplode(
                 coalesce(n.nspacl, '{}'::aclitem[])) AS a
             WHERE n.nspname NOT IN ('pg_catalog',
-                    'information_schema', 'pg_toast')
+                    'information_schema', 'pg_toast', 'public')
                 AND n.nspname NOT LIKE 'pg\_temp\_%'
                 AND n.nspname NOT LIKE 'pg\_toast\_temp\_%'
                 AND a.grantee IN (0, owner_oid, migrator_oid,
@@ -257,6 +323,9 @@ BEGIN
     EXECUTE format(
         'GRANT CONNECT ON DATABASE %I TO duetvault_app, '
         'duetvault_worker, duetvault_migrator',
+        current_database());
+    EXECUTE format(
+        'GRANT CREATE ON DATABASE %I TO duetvault_owner',
         current_database());
 END
 $$;
