@@ -1,7 +1,9 @@
 //! Kiểu dữ liệu dùng chung giữa app nghiệp vụ, token-broker, proxy, relay và app di động.
 //!
 //! Chỉ chứa kiểu và cách (de)serialize, không chứa logic nghiệp vụ (coding-standards §2).
-//! Phạm vi hiện tại chỉ gồm lỗi API công khai và health; không chứa DTO endpoint,
+//! Phạm vi hiện tại gồm lỗi API công khai, health và ánh xạ transport thuần
+//! của lỗi (HTTP status/`Retry-After`/trần body, xem module `transport`);
+//! không chứa DTO endpoint,
 //! vé/token/secret hay ánh xạ lỗi domain sang lỗi API (lớp gọi tự ánh xạ qua
 //! `public_code` của domain rồi dựng [`ApiError::from_public_code`]).
 //!
@@ -19,6 +21,12 @@ use std::fmt;
 
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+mod transport;
+
+pub use transport::{
+    BodyCapDecision, ErrorTransport, MAX_RETRY_AFTER_SECONDS, RetryAfterSeconds, check_body_cap,
+};
 
 /// Phiên bản API hiện tại; dùng trên đường dẫn, không lặp lại trong thân phản hồi.
 pub const API_VERSION: &str = "v1";
@@ -79,18 +87,26 @@ pub const SERVICE_UNAVAILABLE: &str = "service.unavailable";
 ///
 /// `message` là chuỗi tĩnh generic cho người phát triển, không chứa dữ liệu
 /// người dùng và không được hiển thị cho người dùng cuối; client tự dịch theo
-/// `code`. Chỉ [`SERVICE_UNAVAILABLE`] có `retryable = true`. Trường đều
-/// private: không dựng mục registry ngoài [`PUBLIC_ERROR_REGISTRY`] được:
+/// `code`. Chỉ [`SERVICE_UNAVAILABLE`] có `retryable = true`, và `http_status`
+/// là hàm thuần của `code` (xem module `transport`). Trường đều private:
+/// không dựng mục registry ngoài [`PUBLIC_ERROR_REGISTRY`] được, nên không
+/// tự chế status cho một mã được:
 ///
 /// ```compile_fail
 /// use duovault_contracts::PublicErrorSpec;
-/// let _ = PublicErrorSpec { code: "future.code", message: "fake", retryable: true };
+/// let _ = PublicErrorSpec {
+///     code: "future.code",
+///     message: "fake",
+///     retryable: true,
+///     http_status: 200,
+/// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PublicErrorSpec {
     code: &'static str,
     message: &'static str,
     retryable: bool,
+    http_status: u16,
 }
 
 impl PublicErrorSpec {
@@ -108,13 +124,21 @@ impl PublicErrorSpec {
     pub const fn retryable(self) -> bool {
         self.retryable
     }
+
+    /// HTTP status của mã: hàm thuần của `code`, chỉ một trong
+    /// `400, 404, 409, 413, 503` (kiểm lúc biên dịch ở `registry_is_valid`).
+    #[must_use]
+    pub const fn http_status(self) -> u16 {
+        self.http_status
+    }
 }
 
-const fn spec(code: &'static str, message: &'static str) -> PublicErrorSpec {
+const fn spec(code: &'static str, message: &'static str, http_status: u16) -> PublicErrorSpec {
     PublicErrorSpec {
         code,
         message,
         retryable: false,
+        http_status,
     }
 }
 
@@ -125,114 +149,148 @@ pub const PUBLIC_ERROR_REGISTRY: [PublicErrorSpec; 33] = [
     spec(
         ACCESS_TICKET_NOT_AVAILABLE,
         "The access ticket is not available.",
+        404,
     ),
     spec(
         ACCOUNT_AUDIT_LOG_NOT_AVAILABLE,
         "The account audit log is not available.",
+        404,
     ),
     spec(
         ACCOUNT_CLOSURE_NOT_AVAILABLE,
         "Account closure is not available.",
+        404,
     ),
     spec(
         ACCOUNT_CREATION_NOT_AVAILABLE,
         "Account creation is not available.",
+        404,
     ),
     spec(
         CLOUD_CONNECTION_NOT_AVAILABLE,
         "The cloud connection is not available.",
+        404,
     ),
     spec(
         DEVICE_DIRECTIVE_NOT_AVAILABLE,
         "The device directive is not available.",
+        404,
     ),
     spec(
         DEVICE_REGISTRY_NOT_AVAILABLE,
         "The device registry is not available.",
+        404,
     ),
-    spec(EMAIL_CHANGE_NOT_AVAILABLE, "Email change is not available."),
-    spec(INVITE_INVALID, "The invite is invalid."),
+    spec(
+        EMAIL_CHANGE_NOT_AVAILABLE,
+        "Email change is not available.",
+        404,
+    ),
+    spec(INVITE_INVALID, "The invite is invalid.", 404),
     spec(
         INVITE_JOIN_LIMIT_REACHED,
         "The invite join limit was reached.",
+        409,
     ),
-    spec(LEASE_NOT_AVAILABLE, "The lease is not available."),
+    spec(LEASE_NOT_AVAILABLE, "The lease is not available.", 404),
     spec(
         NOTIFICATION_DELIVERY_NOT_AVAILABLE,
         "Notification delivery is not available.",
+        404,
     ),
     spec(
         OPERATION_LEDGER_NOT_AVAILABLE,
         "The operation ledger is not available.",
+        404,
     ),
-    spec(QUOTA_APP_QUOTA_EXCEEDED, "The app quota was exceeded."),
+    spec(QUOTA_APP_QUOTA_EXCEEDED, "The app quota was exceeded.", 409),
     spec(
         QUOTA_LEDGER_NOT_AVAILABLE,
         "The quota ledger is not available.",
+        404,
     ),
     spec(
         QUOTA_PROVIDER_CAPACITY_EXCEEDED,
         "The provider capacity was exceeded.",
+        409,
     ),
     spec(
         SENSITIVE_ACTION_NOT_AVAILABLE,
         "The sensitive action is not available.",
+        404,
     ),
     spec(
         SPACE_AUDIT_LOG_NOT_AVAILABLE,
         "The space audit log is not available.",
+        404,
     ),
     spec(
         SPACE_CLOUD_MIGRATION_NOT_AVAILABLE,
         "Space cloud migration is not available.",
+        404,
     ),
     spec(
         SPACE_CONFIGURATION_NOT_AVAILABLE,
         "The space configuration is not available.",
+        404,
     ),
     spec(
         SPACE_CREATION_NOT_AVAILABLE,
         "Space creation is not available.",
+        404,
     ),
-    spec(SPACE_ITEM_NOT_AVAILABLE, "The space item is not available."),
+    spec(
+        SPACE_ITEM_NOT_AVAILABLE,
+        "The space item is not available.",
+        404,
+    ),
     spec(
         SPACE_LIFECYCLE_NOT_AVAILABLE,
         "The space lifecycle operation is not available.",
+        404,
     ),
     spec(
         SPACE_MEMBERSHIP_NOT_AVAILABLE,
         "The space membership is not available.",
+        404,
     ),
     spec(
         SPACE_OPERATION_LEDGER_NOT_AVAILABLE,
         "The space operation ledger is not available.",
+        404,
     ),
     spec(
         SPACE_OWNED_LIMIT_REACHED,
         "The owned space limit was reached.",
+        409,
     ),
     spec(
         SPACE_UPLOAD_NOT_AVAILABLE,
         "The space upload is not available.",
+        404,
     ),
     spec(
         VAULT_BACKUP_NOT_AVAILABLE,
         "The vault backup is not available.",
+        404,
     ),
     spec(
         VAULT_TRANSFER_NOT_AVAILABLE,
         "The vault transfer is not available.",
+        404,
     ),
-    spec(REQUEST_INVALID, "The request is invalid."),
-    spec(REQUEST_TOO_LARGE, "The request is too large."),
+    spec(REQUEST_INVALID, "The request is invalid.", 400),
+    spec(REQUEST_TOO_LARGE, "The request is too large.", 413),
     spec(
         REQUEST_UNSUPPORTED_VERSION,
         "The requested API version is not supported.",
+        404,
     ),
     PublicErrorSpec {
         code: SERVICE_UNAVAILABLE,
         message: "The service is temporarily unavailable.",
         retryable: true,
+        http_status: 503,
     },
 ];
 
@@ -253,7 +311,9 @@ const fn const_str_eq(a: &str, b: &str) -> bool {
 
 /// Registry phải tự nhất quán ngay lúc biên dịch: mã đúng định dạng
 /// `[a-z0-9_]+.[a-z0-9_]+`, không trùng, `message` ASCII in được trong trần,
-/// và chỉ [`SERVICE_UNAVAILABLE`] được `retryable`. Sai một mục là lỗi biên
+/// chỉ [`SERVICE_UNAVAILABLE`] được `retryable`, `http_status` thuộc
+/// `{400, 404, 409, 413, 503}` và `retryable` ⇔ status `503` ⇔ mã
+/// [`SERVICE_UNAVAILABLE`]. Sai một mục là lỗi biên
 /// dịch, không chờ test. Khi domain thêm `public_code` mới phải thêm mục ở
 /// đây cùng lúc; thiếu mục thì `from_public_code` trả `None` (fail-closed,
 /// server không phát hành được mã chưa đăng ký).
@@ -278,6 +338,15 @@ const fn registry_is_valid() -> bool {
         if entry.retryable != const_str_eq(entry.code, SERVICE_UNAVAILABLE) {
             return false;
         }
+        if !matches!(entry.http_status, 400 | 404 | 409 | 413 | 503) {
+            return false;
+        }
+        if entry.retryable != (entry.http_status == 503) {
+            return false;
+        }
+        if (entry.http_status == 503) != const_str_eq(entry.code, SERVICE_UNAVAILABLE) {
+            return false;
+        }
         let mut k = i + 1;
         while k < PUBLIC_ERROR_REGISTRY.len() {
             if const_str_eq(entry.code, PUBLIC_ERROR_REGISTRY[k].code) {
@@ -292,7 +361,7 @@ const fn registry_is_valid() -> bool {
 
 const _: () = assert!(
     registry_is_valid(),
-    "PUBLIC_ERROR_REGISTRY must have unique well-formed codes, printable messages, and only service.unavailable retryable"
+    "PUBLIC_ERROR_REGISTRY must have unique well-formed codes, printable messages, only service.unavailable retryable, and http_status one of 400/404/409/413/503 with retryable iff 503 iff service.unavailable"
 );
 
 fn registry_spec(code: &str) -> Option<PublicErrorSpec> {
