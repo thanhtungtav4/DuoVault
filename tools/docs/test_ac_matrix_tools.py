@@ -388,15 +388,53 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "AC-61 achieved.",
             "AC-61 done.",
             "AC-61 hoàn thành.",
+            "AC-61 finished.",
+            "AC-61 met.",
+            "AC-61 satisfied.",
+            "AC-61 is finished.",
+            # Động từ trước AC cũng là tuyên bố.
+            "Hoàn tất AC-61.",
+            "Achieved AC-61.",
+            "Hoàn thành AC-61.",
+            "Đã hoàn tất AC-61.",
+            "Finished AC-61.",
+            "Met AC-61.",
+            "Satisfied AC-61.",
+            # Phủ định ở xa, không sát động từ, không che tuyên bố.
+            "Không chỉ AC-61 hoàn tất.",
+            "Chưa kể AC-61 đã hoàn tất.",
+            "Không chỉ G4 hoàn tất.",
+            "Chưa kể G4 đã hoàn tất.",
+            "Không chỉ G4 đạt.",
+            "G4 met.",
+            "G4 satisfied.",
         ]
         for claim in claims:
             errors = self.check_errors(real_matrix() + "\n" + claim + "\n")
             self.assertTrue(any("tuyên bố" in e or "checkbox" in e or "trạng thái đạt" in e
                                 for e in errors), claim)
-        # Phủ định cùng câu là ghi nhận trung thực, không phải tuyên bố.
-        errors, _ = checker.check(
-            real_matrix() + "\nAC-61 chưa hoàn tất.\n", ROOT)
-        self.assertEqual(errors, [])
+        # Phủ định sát động từ là ghi nhận trung thực, không phải tuyên bố
+        # (kể cả động từ trước AC và phủ định tiếng Anh cho G4).
+        for honest in (
+            "AC-61 chưa hoàn tất.",
+            "AC-61 không đạt.",
+            "AC-61 is not finished.",
+            "AC-61 is not met.",
+            "AC-61 not satisfied.",
+            "AC-61 has not been achieved.",
+            "Chưa hoàn tất AC-61.",
+            "Chưa đạt AC-61.",
+            "Has not achieved AC-61.",
+            "G4 chưa hoàn tất.",
+            "Gate G4 is not complete.",
+            "G4 is not complete.",
+            "G4 chưa xong.",
+            "Chưa xong G4.",
+            "G4 không đạt.",
+            "Chưa đạt cổng G4.",
+        ):
+            errors, _ = checker.check(real_matrix() + "\n" + honest + "\n", ROOT)
+            self.assertEqual(errors, [], honest)
 
     # --- F2 bằng chứng ---
     def head_commit(self):

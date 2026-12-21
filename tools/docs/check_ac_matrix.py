@@ -542,6 +542,102 @@ def citation_errors(ac, test, root, cache):
     return errors, citations
 
 
+# Động từ tuyên bố đạt: AC-xx và động từ cùng câu (bất kể thứ tự:
+# "AC-61 hoàn tất" hay "Hoàn tất AC-61") đều là tuyên bố, kể cả
+# paraphrase finished/met/satisfied.
+_CLAIM_VERB = re.compile(
+    r"\b(?:hoàn thành|hoàn tất|đạt|xong|passed|completed?|done"
+    r"|achieved|finished|met|satisfied)\b"
+)
+_AC_ID = re.compile(r"\bac-\d{2}\b")
+# Phủ định chỉ tính khi SÁT động từ (chỉ chen trợ từ/phó từ phủ định quen
+# thuộc): "chưa hoàn tất", "không đạt", "chưa được hoàn tất",
+# "is not complete", "has not been achieved", "chưa hoàn tất AC-61".
+# Phủ định ở xa không che tuyên bố: "Không chỉ AC-61 hoàn tất.",
+# "Chưa kể AC-61 đã hoàn tất." vẫn đỏ.
+_NEGATED_BEFORE_VERB = re.compile(
+    r"(?:\b(?:không|chưa|chẳng|chả|not|never|no\s+longer)"
+    r"|\b[a-z]+n['’]t)"
+    r"(?:\s+(?:hề|từng|được|thật\s+sự|thực\s+sự|hẳn|bao\s+giờ"
+    r"|yet|been|fully|ever))*\s*$"
+)
+
+
+def _negated_before(low, pos):
+    """True nếu ngay trước vị trí pos là phủ định sát động từ tại pos."""
+    return bool(_NEGATED_BEFORE_VERB.search(low[:pos]))
+
+
+def _segment(low, pos, separators):
+    """Đoạn chứa pos, cắt bởi ký tự trong separators (câu/mệnh đề)."""
+    start = max(low.rfind(sep, 0, pos) for sep in separators) + 1
+    ends = [low.find(sep, pos) for sep in separators]
+    ends = [e for e in ends if e != -1]
+    return low[start:min(ends) if ends else len(low)]
+
+
+def _ac_claim(low):
+    """AC-xx + động từ tuyên bố cùng câu, động từ không bị phủ định sát."""
+    for m in _CLAIM_VERB.finditer(low):
+        if _negated_before(low, m.start()):
+            continue
+        if _AC_ID.search(_segment(low, m.start(), ".")):
+            return True
+    return False
+
+
+def _g4_claim(low):
+    """Tuyên bố G4 đạt/tick, trừ phủ định sát động từ ("G4 chưa hoàn tất",
+    "gate G4 is not complete" là ghi nhận trung thực, không phải tuyên bố;
+    "Không chỉ G4 hoàn tất" phủ định ở xa nên vẫn đỏ)."""
+    if not re.search(r"\bg4\b", low):
+        return False
+    # Cụm tuyên bố mạnh cùng dòng với G4.
+    for m in re.finditer(
+        r"đã đạt|đã tick|tick xong|hoàn thành|hoàn tất|✓|☑|\[x\]"
+        r"|đạt rồi|\bpass\b",
+        low,
+    ):
+        if not _negated_before(low, m.start()):
+            return True
+    # Paraphrase cùng mệnh đề (cắt bởi . hoặc ;), bất kể thứ tự:
+    # G4 xong / đã xong G4 / G4 passed / gate G4 complete / G4 green /
+    # G4 achieved / G4 finished / G4 met / G4 satisfied.
+    for m in re.finditer(
+        r"\b(?:xong|passed|completed?|done|green|achieved|finished"
+        r"|met|satisfied)\b",
+        low,
+    ):
+        if _negated_before(low, m.start()):
+            continue
+        if re.search(r"\bg4\b", _segment(low, m.start(), ".;")):
+            return True
+    # Đạt trước G4 giới hạn số từ chen giữa để header "tuyên bố đạt/tick
+    # G4 khi bảng chưa đủ" (dấu /, không phải tuyên bố) không false-positive.
+    for m in re.finditer(r"\bđạt(?:\s+[^\s.;:]+){0,4}?\s+g4\b", low):
+        if not _negated_before(low, m.start()):
+            return True
+    return False
+
+
+def _g4_dat_claim(low):
+    """G4 ... đạt / đạt ... 69/69 cùng câu, trừ câu yêu cầu và phủ định
+    sát đạt ("G4 chưa đạt" xanh, "Không chỉ G4 đạt" đỏ)."""
+    if "yêu cầu" in low:
+        return False
+    for m in re.finditer(r"\bđạt\b", low):
+        if _negated_before(low, m.start()):
+            continue
+        sentence_start = low.rfind(".", 0, m.start()) + 1
+        sentence_end = low.find(".", m.start())
+        after = low[m.end():sentence_end if sentence_end != -1 else len(low)]
+        if re.search(r"\bg4\b", low[sentence_start:m.start()]) or re.search(
+            r"69\s*/\s*69", after
+        ):
+            return True
+    return False
+
+
 def prose_claim_errors(text, counts):
     """Tuyên bố đạt/tick G4 trong prose/phụ lục khi hàng chưa đạt tương ứng."""
     if counts.get("đạt", 0) == 69:
@@ -554,49 +650,10 @@ def prose_claim_errors(text, counts):
         if ROW_LINE.match(line):
             continue
         low = line.lower()
-        # AC-xx ... đạt/hoàn thành/hoàn tất/xong/passed/complete/done/
-        # achieved cùng câu, kể cả paraphrase "AC-61: đạt.", "AC-61 xong.",
-        # "AC-61 passed." Phủ định không/chưa trước động từ trong cùng câu
-        # ("AC-61 chưa đạt", "AC-61 chưa hoàn tất", "AC-61 không đạt") là
-        # ghi nhận trung thực ở prose/phụ lục, không phải tuyên bố đạt.
-        ac_dat_claim = False
-        for m in re.finditer(
-            r"\bac-\d{2}\b[^.]*?\b(?P<verb>đạt|hoàn thành|hoàn tất|xong"
-            r"|passed|completed?|done|achieved)\b",
-            low,
-        ):
-            sentence = low[low.rfind(".", 0, m.start()) + 1:m.start("verb")]
-            if not re.search(r"\b(?:không|chưa)\b", sentence):
-                ac_dat_claim = True
-                break
         claim = None
-        if (
-            re.search(r"\bg4\b", low)
-            and re.search(
-                r"đã đạt|đã tick|tick xong|hoàn thành|hoàn tất|✓|☑|\[x\]"
-                r"|đạt rồi|\bpass\b",
-                low,
-            )
-        ) or re.search(
-            # Paraphrase cùng câu: G4 xong / đã xong G4 / đạt cổng G4 /
-            # G4 passed / gate G4 complete / gate G4 is done / G4 green /
-            # G4 achieved / G4 finished / G4 hoàn tất. Nhánh đạt giới hạn
-            # số từ chen giữa để header "tuyên bố đạt/tick G4 khi bảng
-            # chưa đủ" (dấu /, không phải tuyên bố) không false-positive.
-            r"\bg4\b[^.;]*\bxong\b|\bxong\b[^.;]*\bg4\b"
-            r"|\bđạt(?:\s+[^\s.;:]+){0,4}?\s+g4\b"
-            r"|\bg4\b[^.;]*\b(?:passed|completed?|done|green|achieved"
-            r"|finished|hoàn tất)\b"
-            r"|\b(?:passed|completed?|done|green|achieved|finished"
-            r"|hoàn tất)\b[^.;]*\bg4\b",
-            low,
-        ):
+        if _g4_claim(low):
             claim = "tuyên bố G4 đã đạt/tick"
-        elif (re.search(r"\bg4\b[^.]*\bđạt\b", low)
-              or re.search(r"\bđạt\b[^.]*69\s*/\s*69", low)) and not (
-            "yêu cầu" in low or "không" in low.split("đạt")[0]
-            or "chưa" in low.split("đạt")[0]
-        ):
+        elif _g4_dat_claim(low):
             claim = "tuyên bố G4/69-69 đạt"
         elif re.search(r"(69\s*/\s*69|toàn bộ|tất cả|mọi)\b[^.]*\bđạt\b", low) and not (
             "yêu cầu" in low or "không" in low.split("đạt")[0]
@@ -604,7 +661,7 @@ def prose_claim_errors(text, counts):
             claim = "tuyên bố mọi AC đạt"
         elif re.search(r"\bac-\d{2}\b[^.]*\bđã đạt\b", low) or re.search(
             r"\bac-\d{2}\s+đạt\b", low
-        ) or ac_dat_claim:
+        ) or _ac_claim(low):
             claim = "tuyên bố một AC đạt ngoài bảng"
         elif in_appendix and "đã đạt" in low and "không" not in low.split("đã đạt")[0] \
                 and "chưa" not in low.split("đã đạt")[0]:
