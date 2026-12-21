@@ -645,18 +645,14 @@ _AC_ID = re.compile(r"\bac-\d{2}\b")
 # thông qua", "chưa kiên định hoàn thành" xanh.
 # Phủ định ở xa không che tuyên bố: "Không chỉ AC-61 hoàn tất.",
 # "Chưa kể AC-61 đã hoàn tất." vẫn đỏ.
+# Danh sách phó từ dùng chung _ADVERB_INSERT ở trên (một nguồn duy nhất,
+# thêm phó từ mới chỉ sửa ở đó); chỉ hề/từng/được/bao giờ/yet/been/
+# fully/ever là riêng của phủ định.
 _NEGATED_BEFORE_VERB = re.compile(
     r"(?:\b(?:không|chưa|chẳng|chả|not|never|no\s+longer)"
     r"|\b[a-z]+n['’]t)"
-    r"(?:\s+(?:hề|từng|được|thật\s+sự|thực\s+sự|hẳn\s+hoi|chắc\s+hẳn|hẳn"
-    r"|bao\s+giờ|chính\s+thức|hoàn\s+toàn|cuối\s+cùng|đầy\s+đủ"
-    r"|trực\s+tiếp|công\s+khai|luôn|âm\s+thầm|lặng\s+lẽ|ngay\s+lập\s+tức"
-    r"|ngay\s+tức\s+khắc|lập\s+tức|tức\s+khắc|tức\s+thời|tức\s+thì"
-    r"|đàng\s+hoàng|dứt\s+khoát|rõ\s+ràng|quả\s+thật|quả\s+quyết"
-    r"|kiên\s+quyết|quyết\s+đoán|cương\s+quyết|kiên\s+định|quyết\s+liệt"
-    r"|đích\s+thực|rốt\s+cuộc|trọn\s+vẹn|triệt\s+để"
-    r"|chắc\s+chắn|ngay"
-    r"|liền|thật|yet|been|fully|ever))*\s*$"
+    rf"(?:\s+(?:hề|từng|được|bao\s+giờ|{_ADVERB_INSERT}"
+    r"|yet|been|fully|ever))*\s*$"
 )
 
 
