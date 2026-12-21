@@ -34,10 +34,36 @@
 //!   gọi kho đầu tiên** của request, với trần tuổi do chính sách endpoint
 //!   truyền vào (module này không đặt hằng chính sách nào).
 //! - Bind token lời mời đã xác thực + eligibility thật trước khi tiêu hao
-//!   (kho chỉ biết người nhận là tài khoản của scope).
-//! - Đọc fence ô lời mời theo `SpaceId` lộ tồn tại/fence của space cho
-//!   bất kỳ scope đã xác thực nào: endpoint phải ánh xạ lỗi generic và
-//!   rate-limit, không trả thẳng ra API.
+//!   (kho chỉ biết người nhận là tài khoản của scope). **Không expose
+//!   tiêu hao theo `space_id` khi chưa bind token**: nếu không, bất kỳ
+//!   scope đã xác thực nào cũng dò/tiêu hao được ô của space người khác.
+//!   Mã công khai `JoinLimitReached` (qua `StoreError::public_code`)
+//!   cũng là oracle trong trạng thái chưa bind token đó (lộ space tồn
+//!   tại, lời mời còn hiệu lực và người gọi chạm trần join), nên
+//!   không được trả thẳng ra API (ánh xạ generic như dưới).
+//! - Dò (probing) qua phát hành/tiêu hao và đọc fence theo `SpaceId`:
+//!   ở tầng kho, `NotFound` (space không có ô), `CasConflict` (ô có tồn
+//!   tại nhưng fence lệch) và lỗi domain `NotOwner` (ô tồn tại, actor
+//!   không phải chủ) phân biệt được với nhau, và đọc fence lộ tồn
+//!   tại/fence của space cho bất kỳ scope đã xác thực nào. Endpoint
+//!   phải ánh xạ **mọi** `StoreError` (kể cả biến thể có
+//!   `public_code`; có mã công khai không phải giấy phép trả thẳng)
+//!   thành một lỗi generic duy nhất và rate-limit, không trả thẳng
+//!   biến thể/mã nào ra API để các trường hợp trên không phân biệt
+//!   được từ ngoài.
+//! - `SpaceJoinContext` (trạng thái space, số người tham gia), mốc
+//!   `now` và mọi policy (chính sách sổ, trần tươi của scope, deadline
+//!   mode của lời mời) do **server tự cấp** từ trạng thái/đồng hồ/chính
+//!   sách phía server, không nhận từ máy khách: nhận từ máy khách là
+//!   cho phép khai man trạng thái space, thời gian và trần để qua mặt
+//!   kiểm tra domain.
+//! - Không `Clone` chỉ ngăn sao chép tình cờ, không phải không thể
+//!   nhân bản trong tiến trình: getter của [`AuthenticatedScope`] là
+//!   công khai nên mã phía server đọc được mọi trường rồi mint lại
+//!   (remint) một scope tương đương, và khẳng định sở hữu cũng remint
+//!   được từ ID gốc nơi mint hoặc qua getter `pub(crate)` trong crate.
+//!   Đó là clone chức năng trong tiến trình; hàng rào thật vẫn là kỷ
+//!   luật call-site mint ở trên, không phải việc thiếu `Clone`.
 //! - Trần toàn cục của kho dev vẫn là điểm DoS nếu tạo tài khoản không bị
 //!   rate-limit; persistence/đa instance chưa có (kho trong bộ nhớ một
 //!   tiến trình).
@@ -58,6 +84,42 @@
 //!     verified_at: UnixSeconds::new(0),
 //! };
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_app::{AuthSessionId, AuthenticatedScope};
+//! use duovault_domain::ids::{AccountId, DeviceId};
+//! use duovault_domain::invite::UnixSeconds;
+//! let session_id: AuthSessionId = todo!();
+//! let scope = AuthenticatedScope::from_server_verification(
+//!     AccountId::new(),
+//!     DeviceId::new(),
+//!     session_id,
+//!     UnixSeconds::new(0),
+//! );
+//! let _cloned = scope.clone();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::VerifiedSpaceOwnershipAssertion;
+//! use duovault_domain::ids::{AccountId, SpaceId};
+//! let assertion =
+//!     VerifiedSpaceOwnershipAssertion::from_server_verification(SpaceId::new(), AccountId::new());
+//! let _cloned = assertion.clone();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::VerifiedSpaceOwnershipAssertion;
+//! use duovault_domain::ids::{AccountId, SpaceId};
+//! let _assertion = VerifiedSpaceOwnershipAssertion {
+//!     space_id: SpaceId::new(),
+//!     owner_account_id: AccountId::new(),
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::VerifiedSpaceOwnershipAssertion;
+//! let _assertion = VerifiedSpaceOwnershipAssertion::default();
+//! ```
 
 use std::fmt;
 
@@ -69,8 +131,10 @@ use uuid::Uuid;
 /// Không phải token, không cấp quyền; đường dựng duy nhất
 /// [`AuthSessionId::from_server_issued`] từ UUID server đã cấp, UUID nil
 /// bị từ chối. `Debug` che, không `Display`/`Serialize` để định danh
-/// không rò ra log/API.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// không rò ra log/API. Cố ý không `Hash`: `Hash` với một `Hasher` tùy
+/// biến là kênh trích từng byte của UUID qua các lần băm, và không nơi
+/// nào cần băm định danh phiên.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AuthSessionId(Uuid);
 
 impl AuthSessionId {
@@ -201,12 +265,12 @@ impl VerifiedSpaceOwnershipAssertion {
     }
 
     #[must_use]
-    pub const fn space_id(&self) -> SpaceId {
+    pub(crate) const fn space_id(&self) -> SpaceId {
         self.space_id
     }
 
     #[must_use]
-    pub const fn owner_account_id(&self) -> AccountId {
+    pub(crate) const fn owner_account_id(&self) -> AccountId {
         self.owner_account_id
     }
 }
@@ -403,23 +467,15 @@ mod tests {
     }
 
     #[test]
-    fn qa_auth_session_id_extremes_equality_hash_and_pretty_debug_redacted() {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-
+    fn qa_auth_session_id_extremes_equality_and_pretty_debug_redacted() {
         // UUID không-nil ở hai cực trị đều hợp lệ; cùng UUID thì bằng
-        // nhau và cùng hash, khác UUID thì khác nhau.
+        // nhau, khác UUID thì khác nhau. (Không `Hash`: xem doc
+        // AuthSessionId.)
         let smallest = AuthSessionId::from_server_issued(Uuid::from_u128(1)).unwrap();
         let smallest_again = AuthSessionId::from_server_issued(Uuid::from_u128(1)).unwrap();
         let largest = AuthSessionId::from_server_issued(Uuid::from_u128(u128::MAX)).unwrap();
         assert_eq!(smallest, smallest_again);
         assert_ne!(smallest, largest);
-        let hash_of = |id: AuthSessionId| {
-            let mut hasher = DefaultHasher::new();
-            id.hash(&mut hasher);
-            hasher.finish()
-        };
-        assert_eq!(hash_of(smallest), hash_of(smallest_again));
 
         // Debug thường và pretty ({:#?}) đều che: không lộ chuỗi UUID
         // đã biết của phiên, tài khoản, thiết bị, space hay mốc xác

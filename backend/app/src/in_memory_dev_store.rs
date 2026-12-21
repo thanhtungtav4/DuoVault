@@ -171,8 +171,8 @@ pub enum StoreError {
     /// `expected_generation` lệch fence hiện tại; domain không được gọi.
     CasConflict,
     /// Khẳng định sở hữu space không thuộc tài khoản của scope trình
-    /// kèm; kiểm trước tồn tại/trần nên không lộ slot có tồn tại hay
-    /// không (không oracle).
+    /// kèm; kiểm trước mutex/tồn tại/trần nên không lộ slot có tồn tại
+    /// hay không, kể cả khi kho poison (không oracle).
     ScopeMismatch,
     /// Slot (hoặc toàn kho, khi mutex poison) đã poison vĩnh viễn.
     Poisoned,
@@ -488,10 +488,12 @@ impl InMemoryDevStore {
 
     /// Tạo ô lời mời rỗng cho space trong `assertion`, fence khởi đầu
     /// 0; space/chủ suy từ khẳng định sở hữu phía server, không nhận ID
-    /// trần. Thứ tự kiểm cố định: (a) chủ trong khẳng định khác tài
-    /// khoản `scope` là [`StoreError::ScopeMismatch`] **trước** kiểm
-    /// tồn tại/trần (không oracle: lỗi giống hệt dù ô đã có hay chưa,
-    /// khẳng định vẫn bị tiêu hao); (b) ô đã có (ô đã poison trả
+    /// trần. Thứ tự kiểm cố định, vô điều kiện: (a) chủ trong khẳng
+    /// định khác tài khoản `scope` là [`StoreError::ScopeMismatch`],
+    /// kiểm **trước khi lấy mutex** nên thắng cả mutex poison, kiểm
+    /// tồn tại và trần (không oracle: lỗi giống hệt dù ô đã có hay
+    /// chưa, kho có poison hay không, khẳng định vẫn bị tiêu hao);
+    /// (b) ô đã có (ô đã poison trả
     /// [`StoreError::Poisoned`] trước [`StoreError::AlreadyExists`],
     /// không ghi đè); (c) trần ô theo chủ; (d) trần toàn cục. Ô poison
     /// tính vào cả hai trần, không evict khi đầy trần.
@@ -508,10 +510,12 @@ impl InMemoryDevStore {
     ) -> Result<u64, StoreError> {
         let space_id = assertion.space_id();
         let owner_id = assertion.owner_account_id();
-        let mut inner = self.lock()?;
+        // ScopeMismatch trước mutex: thứ tự cố định vô điều kiện, lỗi
+        // không phụ thuộc trạng thái kho (kể cả mutex poison).
         if owner_id != scope.account_id() {
             return Err(StoreError::ScopeMismatch);
         }
+        let mut inner = self.lock()?;
         if let Some(slot) = inner.invites.get(&space_id) {
             // Ô đã poison: Poisoned trước AlreadyExists, không ghi đè.
             return Err(slot.state.existing_error());
@@ -4200,10 +4204,11 @@ mod tests {
     }
 
     #[test]
-    fn qa_mutex_poison_precedes_scope_mismatch_and_already_exists() {
-        // Mutex poison khóa trước mọi kiểm khác: insert lệch scope và
-        // genesis trùng đều Poisoned. Chỉ trạng thái poison toàn kho
-        // phân biệt được, không lộ tồn tại của slot cụ thể.
+    fn qa_scope_mismatch_precedes_mutex_poison_matching_owner_still_poisoned() {
+        // ScopeMismatch kiểm trước mutex nên thắng cả mutex poison:
+        // insert lệch scope vẫn ScopeMismatch (không lộ trạng thái
+        // kho), còn chủ khớp thì chạm mutex poison và trả Poisoned,
+        // như genesis trùng.
         let store = Arc::new(store());
         let account_id = AccountId::new();
         genesis(&store, account_id, 10);
@@ -4218,6 +4223,16 @@ mod tests {
                 .insert_invite_slot(
                     &scope(AccountId::new()),
                     ownership(SpaceId::new(), AccountId::new()),
+                )
+                .unwrap_err(),
+            StoreError::ScopeMismatch
+        );
+        let matching_owner = AccountId::new();
+        assert_eq!(
+            store
+                .insert_invite_slot(
+                    &scope(matching_owner),
+                    ownership(SpaceId::new(), matching_owner),
                 )
                 .unwrap_err(),
             StoreError::Poisoned
