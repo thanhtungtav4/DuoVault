@@ -78,16 +78,23 @@
 //!
 //! | Nguồn / kind | Người nhận | Ngữ cảnh | Lớp |
 //! |---|---|---|---|
-//! | Lifecycle target `Owner`/`Member` | `PushDevice`/`EmailIdentity` | `Space` | còn đủ điều kiện |
-//! | Lifecycle target `FormerMember`/`FormerOwner` | `PushDevice`/`EmailIdentity` | `Space` | cựu người nhận |
+//! | Lifecycle target `Owner`/`Member` (mọi kind) | `PushDevice`/`EmailIdentity` | `Space` | còn đủ điều kiện |
+//! | Lifecycle target `FormerOwner` (chỉ `TransferCommitted`/`SourceDeletionConfirmed`/`SourceDeletionFailed`) | `PushDevice`/`EmailIdentity` | `Space` | cựu người nhận |
+//! | Lifecycle target `FormerOwnerEmail(a)` (chỉ 9 kind đóng tài khoản/chuyển chủ/xóa space ở dưới) | `FormerOwnerEmail { account_id: a }` đúng tài khoản đó | `Space` | cựu người nhận |
+//! | Lifecycle target `FormerMember` (mọi kind) | — bị từ chối — | — | — |
 //!
-//! Ngoại lệ đóng H4: đúng cặp (`FormerMember`, `SpaceRecovered`) bị
-//! từ chối ở cả enqueue lẫn rehydrate — khôi phục space mặc định
-//! không gửi cho cựu thành viên; gửi thủ công sau này phải đi
-//! kind/nguồn riêng với ID một lần, không dùng cặp này. Các cặp
-//! `FormerMember` khác (ví dụ `MemberDeparted`) chưa đối chiếu bảng
-//! đóng ở phần này, không tuyên bố H4 xong toàn cục.
-//! | Lifecycle target `FormerOwnerEmail(a)` | `FormerOwnerEmail { account_id: a }` đúng tài khoản đó | `Space` | cựu người nhận |
+//! Bảng đóng H4 đích cựu người nhận × kind vòng đời là predicate
+//! exhaustive duy nhất `lifecycle::notify_target_event_allowed`
+//! (27 kind): `FormerMember` 0/27 (chưa có dòng bảng quy tắc đóng
+//! nào được ban hành; gửi thủ công sau này đi kind/nguồn riêng với
+//! ID một lần, không qua bảng này), `FormerOwner` đúng 3,
+//! `FormerOwnerEmail` đúng 9 (`AccountClosedDeletingSpace`,
+//! `AccountClosureTransferStarted`, `TransferCopyStarted`,
+//! `TransferCommitted`, `TransferTimedOut`,
+//! `SourceDeletionConfirmed`, `SourceDeletionFailed`,
+//! `ProviderDeletionFailed`, `SpaceDeleted`). Cặp ngoài bảng bị
+//! từ chối ở cả enqueue (`AssertionMismatch`) lẫn rehydrate
+//! (`InvalidRecord`), không grandfather bản ghi cũ.
 //! | ItemDeletion (chỉ `DeletionRequested`/`Restored`/`ProviderDeletionFailed`) | `PushDevice`/`EmailIdentity` | `Space` | còn đủ điều kiện |
 //! | Upload `ItemAdded` | `PushDevice`/`EmailIdentity` | `Space` | còn đủ điều kiện |
 //! | EmailChange `OldEmailAddress` | `EmailIdentity` (danh tính cũ) | `Account` chủ tài khoản | cựu người nhận |
@@ -636,7 +643,7 @@ use crate::ids::{
 };
 use crate::invite::UnixSeconds;
 use crate::item_deletion::{ItemAuditKind, ItemNotifyTarget};
-use crate::lifecycle::{LifecycleEventKind, NotifyTarget};
+use crate::lifecycle::{LifecycleEventKind, NotifyTarget, notify_target_event_allowed};
 use crate::space_cloud_migration::SpaceCloudMigrationNotificationKind;
 use crate::upload::{UploadAuditKind, UploadNotifyTarget};
 use crate::vault_backup::VaultBackupNotificationKind;
@@ -1538,11 +1545,11 @@ fn validate_matrix(
             if !space_context {
                 return Err(mismatch);
             }
-            // H4: đúng cặp cựu thành viên + SpaceRecovered bị từ
-            // chối (enqueue và rehydrate dùng chung hàm này); gửi
-            // thủ công sau này đi kind/nguồn riêng ID một lần.
-            if *target == NotifyTarget::FormerMember && *kind == LifecycleEventKind::SpaceRecovered
-            {
+            // Bảng đóng H4 (predicate exhaustive ở lifecycle,
+            // dùng chung enqueue + rehydrate qua hàm này): cặp
+            // đích cựu người nhận × kind ngoài bảng bị từ chối,
+            // không grandfather bản ghi cũ.
+            if !notify_target_event_allowed(*target, *kind) {
                 return Err(mismatch);
             }
             match target {
@@ -3720,10 +3727,9 @@ mod tests {
 
     #[test]
     fn enqueue_former_member_space_recovered_rejected_h4() {
-        // Đúng cặp (FormerMember, SpaceRecovered) bị từ chối enqueue
-        // (rehydrate dùng chung validate_matrix); thành viên hiện tại
-        // nhận SpaceRecovered và cặp FormerMember khác vẫn qua ở
-        // phần này (residual đối chiếu bảng đóng).
+        // Bảng đóng H4: FormerMember bị từ chối mọi kind ở enqueue
+        // (rehydrate dùng chung validate_matrix), gồm SpaceRecovered
+        // lẫn MemberDeparted; thành viên hiện tại nhận SpaceRecovered.
         let rejected = NotificationDelivery::create(
             assertion(
                 lifecycle_source(),
@@ -3749,14 +3755,21 @@ mod tests {
             push_recipient(),
             NotificationContext::Space(space(3)),
         );
-        create_ok(
-            lifecycle_source(),
-            NotificationKind::Lifecycle {
-                target: NotifyTarget::FormerMember,
-                kind: LifecycleEventKind::MemberDeparted,
-            },
-            push_recipient(),
-            NotificationContext::Space(space(3)),
+        assert_eq!(
+            NotificationDelivery::create(
+                assertion(
+                    lifecycle_source(),
+                    NotificationKind::Lifecycle {
+                        target: NotifyTarget::FormerMember,
+                        kind: LifecycleEventKind::MemberDeparted,
+                    },
+                    push_recipient(),
+                    NotificationContext::Space(space(3)),
+                ),
+                ts(OCC),
+            )
+            .map(|_| ()),
+            Err(NotificationDeliveryError::AssertionMismatch)
         );
     }
 
@@ -3765,9 +3778,8 @@ mod tests {
         // QA độc lập AC-61: cặp (FormerMember, SpaceRecovered) bị
         // từ chối ở enqueue cả push lẫn email, và ở rehydrate bản
         // ghi giả (binding khớp kind giả để SnapshotMismatch không
-        // che validate_matrix) là InvalidRecord. Đúng một cặp bị
-        // chặn: (FormerOwner, SpaceRecovered) vẫn enqueue +
-        // rehydrate được.
+        // che validate_matrix) là InvalidRecord. Bảng đóng cũng
+        // chặn (FormerOwner, SpaceRecovered): ngoài 3 kind cho phép.
         for recipient in [push_recipient(), email_recipient()] {
             assert_eq!(
                 NotificationDelivery::create(
@@ -3806,16 +3818,177 @@ mod tests {
                 Err(NotificationDeliveryError::InvalidRecord)
             );
         }
+        assert_eq!(
+            NotificationDelivery::create(
+                assertion(
+                    lifecycle_source(),
+                    NotificationKind::Lifecycle {
+                        target: NotifyTarget::FormerOwner,
+                        kind: LifecycleEventKind::SpaceRecovered,
+                    },
+                    push_recipient(),
+                    NotificationContext::Space(space(3)),
+                ),
+                ts(OCC),
+            )
+            .map(|_| ()),
+            Err(NotificationDeliveryError::AssertionMismatch)
+        );
+    }
+
+    #[test]
+    fn former_recipient_closed_table_enqueue_and_rehydrate() {
+        // Bảng đóng H4 qua validate_matrix: allow đúng 3 kind
+        // FormerOwner + 9 kind FormerOwnerEmail enqueue + rehydrate
+        // thành công; cặp ngoài bảng bị từ chối cả hai đường,
+        // không grandfather.
+        let space_context = NotificationContext::Space(space(3));
+        let former_owner_email = NotificationRecipient::FormerOwnerEmail {
+            account_id: account(1),
+        };
+        for kind in [
+            LifecycleEventKind::TransferCommitted,
+            LifecycleEventKind::SourceDeletionConfirmed,
+            LifecycleEventKind::SourceDeletionFailed,
+        ] {
+            let delivery = create_ok(
+                lifecycle_source(),
+                NotificationKind::Lifecycle {
+                    target: NotifyTarget::FormerOwner,
+                    kind,
+                },
+                push_recipient(),
+                space_context,
+            );
+            rehydrate_ok(&delivery, OCC);
+        }
+        for kind in [
+            LifecycleEventKind::AccountClosedDeletingSpace,
+            LifecycleEventKind::AccountClosureTransferStarted,
+            LifecycleEventKind::TransferCopyStarted,
+            LifecycleEventKind::TransferCommitted,
+            LifecycleEventKind::TransferTimedOut,
+            LifecycleEventKind::SourceDeletionConfirmed,
+            LifecycleEventKind::SourceDeletionFailed,
+            LifecycleEventKind::ProviderDeletionFailed,
+            LifecycleEventKind::SpaceDeleted,
+        ] {
+            let delivery = create_ok(
+                lifecycle_source(),
+                NotificationKind::Lifecycle {
+                    target: NotifyTarget::FormerOwnerEmail(account(1)),
+                    kind,
+                },
+                former_owner_email,
+                space_context,
+            );
+            rehydrate_ok(&delivery, OCC);
+        }
+        // Recipient lệch account với đích FormerOwnerEmail(a) vẫn
+        // bị từ chối enqueue lẫn rehydrate dù kind trong bảng.
+        assert_eq!(
+            NotificationDelivery::create(
+                assertion(
+                    lifecycle_source(),
+                    NotificationKind::Lifecycle {
+                        target: NotifyTarget::FormerOwnerEmail(account(1)),
+                        kind: LifecycleEventKind::SpaceDeleted,
+                    },
+                    NotificationRecipient::FormerOwnerEmail {
+                        account_id: account(11),
+                    },
+                    space_context,
+                ),
+                ts(OCC),
+            )
+            .map(|_| ()),
+            Err(NotificationDeliveryError::AssertionMismatch)
+        );
         let delivery = create_ok(
             lifecycle_source(),
             NotificationKind::Lifecycle {
-                target: NotifyTarget::FormerOwner,
-                kind: LifecycleEventKind::SpaceRecovered,
+                target: NotifyTarget::FormerOwnerEmail(account(1)),
+                kind: LifecycleEventKind::SpaceDeleted,
             },
-            push_recipient(),
-            NotificationContext::Space(space(3)),
+            former_owner_email,
+            space_context,
         );
-        rehydrate_ok(&delivery, OCC);
+        let mut record = delivery.to_record();
+        record.recipient = NotificationRecipient::FormerOwnerEmail {
+            account_id: account(11),
+        };
+        let mut binding = binding_of(&delivery);
+        binding.recipient = record.recipient;
+        assert_eq!(
+            NotificationDelivery::rehydrate(record, binding, ts(OCC)).map(|_| ()),
+            Err(NotificationDeliveryError::InvalidRecord)
+        );
+        // Cặp ngoài bảng: enqueue AssertionMismatch, bản ghi giả
+        // nhất quán record+binding rehydrate InvalidRecord.
+        // (đích, kind bị cấm, người nhận, kind nền hợp lệ để chế bản ghi)
+        let denied = [
+            (
+                NotifyTarget::FormerMember,
+                LifecycleEventKind::MemberDeparted,
+                push_recipient(),
+                NotificationKind::Lifecycle {
+                    target: NotifyTarget::Member,
+                    kind: LifecycleEventKind::MemberDeparted,
+                },
+            ),
+            (
+                NotifyTarget::FormerMember,
+                LifecycleEventKind::SpaceRecovered,
+                push_recipient(),
+                NotificationKind::Lifecycle {
+                    target: NotifyTarget::Member,
+                    kind: LifecycleEventKind::SpaceRecovered,
+                },
+            ),
+            (
+                NotifyTarget::FormerOwner,
+                LifecycleEventKind::SpaceDeleted,
+                push_recipient(),
+                NotificationKind::Lifecycle {
+                    target: NotifyTarget::FormerOwner,
+                    kind: LifecycleEventKind::TransferCommitted,
+                },
+            ),
+            (
+                NotifyTarget::FormerOwnerEmail(account(1)),
+                LifecycleEventKind::MemberDeparted,
+                former_owner_email,
+                NotificationKind::Lifecycle {
+                    target: NotifyTarget::FormerOwnerEmail(account(1)),
+                    kind: LifecycleEventKind::SpaceDeleted,
+                },
+            ),
+        ];
+        for (target, kind, recipient, base_kind) in denied {
+            let denied_kind = NotificationKind::Lifecycle { target, kind };
+            assert_eq!(
+                NotificationDelivery::create(
+                    assertion(
+                        lifecycle_source(),
+                        denied_kind.clone(),
+                        recipient,
+                        space_context,
+                    ),
+                    ts(OCC),
+                )
+                .map(|_| ()),
+                Err(NotificationDeliveryError::AssertionMismatch)
+            );
+            let delivery = create_ok(lifecycle_source(), base_kind, recipient, space_context);
+            let mut record = delivery.to_record();
+            record.kind = denied_kind;
+            let mut binding = binding_of(&delivery);
+            binding.kind = record.kind.clone();
+            assert_eq!(
+                NotificationDelivery::rehydrate(record, binding, ts(OCC)).map(|_| ()),
+                Err(NotificationDeliveryError::InvalidRecord)
+            );
+        }
     }
 
     #[test]
@@ -3865,24 +4038,24 @@ mod tests {
             (
                 lifecycle_source(),
                 NotificationKind::Lifecycle {
-                    target: NotifyTarget::FormerMember,
+                    target: NotifyTarget::Member,
                     kind: LifecycleEventKind::MemberDeparted,
                 },
                 push_recipient(),
                 space_context,
-                FormerRecipientNotice,
+                RecipientStillEligible,
                 Standard,
             ),
             (
                 lifecycle_source(),
                 NotificationKind::Lifecycle {
                     target: NotifyTarget::FormerOwner,
-                    kind: LifecycleEventKind::AccountClosedDeletingSpace,
+                    kind: LifecycleEventKind::TransferCommitted,
                 },
                 email_recipient(),
                 space_context,
                 FormerRecipientNotice,
-                Security,
+                Standard,
             ),
             (
                 lifecycle_source(),
@@ -6466,8 +6639,8 @@ mod tests {
             create_ok(
                 lifecycle_source(),
                 NotificationKind::Lifecycle {
-                    target: NotifyTarget::FormerMember,
-                    kind: LifecycleEventKind::MemberDeparted,
+                    target: NotifyTarget::FormerOwner,
+                    kind: LifecycleEventKind::TransferCommitted,
                 },
                 push_recipient(),
                 NotificationContext::Space(space(3)),
@@ -7524,8 +7697,8 @@ mod tests {
             create_ok(
                 lifecycle_source(),
                 NotificationKind::Lifecycle {
-                    target: NotifyTarget::FormerMember,
-                    kind: LifecycleEventKind::MemberDeparted,
+                    target: NotifyTarget::FormerOwner,
+                    kind: LifecycleEventKind::SourceDeletionConfirmed,
                 },
                 email_recipient(),
                 NotificationContext::Space(space(3)),
@@ -9580,12 +9753,12 @@ mod tests {
             NotificationSuppressionReason::NoLongerSpaceMember,
             NotificationSuppressionReason::RecipientUnreachable,
         ];
-        fn former_member(recipient: NotificationRecipient) -> NotificationDelivery {
+        fn former_owner(recipient: NotificationRecipient) -> NotificationDelivery {
             create_ok(
                 lifecycle_source(),
                 NotificationKind::Lifecycle {
-                    target: NotifyTarget::FormerMember,
-                    kind: LifecycleEventKind::MemberDeparted,
+                    target: NotifyTarget::FormerOwner,
+                    kind: LifecycleEventKind::TransferCommitted,
                 },
                 recipient,
                 NotificationContext::Space(space(3)),
@@ -9606,11 +9779,11 @@ mod tests {
                 [true, false, false, true, true, false],
             ),
             (
-                || former_member(push_recipient()),
+                || former_owner(push_recipient()),
                 [false, true, true, false, false, false],
             ),
             (
-                || former_member(email_recipient()),
+                || former_owner(email_recipient()),
                 [false, false, false, false, false, false],
             ),
             (

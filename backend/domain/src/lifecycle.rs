@@ -704,6 +704,165 @@ pub enum NotifyTarget {
     FormerMember,
 }
 
+/// Bảng đóng đích thông báo vòng đời theo loại sự kiện (H4): nguồn
+/// sự thật duy nhất cho cả phát hiệu ứng phía cựu người nhận lẫn
+/// đối chiếu enqueue/rehydrate ở
+/// [`crate::notification_delivery`]. Chủ/thành viên **hiện tại**
+/// nhận mọi loại; cựu người nhận chỉ đúng các dòng liệt kê đóng:
+///
+/// - `FormerMember`: **không** loại nào (0/27) — chưa có dòng bảng
+///   quy tắc đóng nào được ban hành cho cựu thành viên, mặc định
+///   H4 là không gửi; gửi thủ công sau này phải đi kind/nguồn
+///   riêng với ID một lần, không nối vào bảng này.
+/// - `FormerOwner`: đúng 3 loại kết quả chuyển chủ/xóa nguồn.
+/// - `FormerOwnerEmail(_)`: đúng 9 loại đóng tài khoản/chuyển
+///   chủ/xóa space liệt kê dưới.
+///
+/// Match exhaustive từng cặp, không wildcard-allow: thêm
+/// [`LifecycleEventKind`] mới buộc xét tường minh ở mọi đích.
+pub(crate) const fn notify_target_event_allowed(
+    target: NotifyTarget,
+    kind: LifecycleEventKind,
+) -> bool {
+    match (target, kind) {
+        (NotifyTarget::Owner, LifecycleEventKind::DeleteRequested)
+        | (NotifyTarget::Owner, LifecycleEventKind::SpaceRecovered)
+        | (NotifyTarget::Owner, LifecycleEventKind::ProviderDeletionStarted)
+        | (NotifyTarget::Owner, LifecycleEventKind::ProviderDeletionProgress)
+        | (NotifyTarget::Owner, LifecycleEventKind::ProviderDeletionFailed)
+        | (NotifyTarget::Owner, LifecycleEventKind::SpaceDeleted)
+        | (NotifyTarget::Owner, LifecycleEventKind::TransferRequested)
+        | (NotifyTarget::Owner, LifecycleEventKind::TransferCancelled)
+        | (NotifyTarget::Owner, LifecycleEventKind::TransferCopyStarted)
+        | (NotifyTarget::Owner, LifecycleEventKind::TransferCommitted)
+        | (NotifyTarget::Owner, LifecycleEventKind::TransferTimedOut)
+        | (NotifyTarget::Owner, LifecycleEventKind::SourceDeletionConfirmed)
+        | (NotifyTarget::Owner, LifecycleEventKind::SourceDeletionFailed)
+        | (NotifyTarget::Owner, LifecycleEventKind::AccountClosureTransferStarted)
+        | (NotifyTarget::Owner, LifecycleEventKind::AccountClosedDeletingSpace)
+        | (NotifyTarget::Owner, LifecycleEventKind::SpaceExpiredAccessCeased)
+        | (NotifyTarget::Owner, LifecycleEventKind::SpaceExtended)
+        | (NotifyTarget::Owner, LifecycleEventKind::OverLimitStarted)
+        | (NotifyTarget::Owner, LifecycleEventKind::OverLimitResolved)
+        | (NotifyTarget::Owner, LifecycleEventKind::OverLimitOverdue)
+        | (NotifyTarget::Owner, LifecycleEventKind::SecurityLockSet)
+        | (NotifyTarget::Owner, LifecycleEventKind::SecurityLockCleared)
+        | (NotifyTarget::Owner, LifecycleEventKind::CloudLockSet)
+        | (NotifyTarget::Owner, LifecycleEventKind::CloudLockCleared)
+        | (NotifyTarget::Owner, LifecycleEventKind::MemberJoined)
+        | (NotifyTarget::Owner, LifecycleEventKind::MemberDeparted)
+        | (NotifyTarget::Owner, LifecycleEventKind::DeleteModeChanged)
+        | (NotifyTarget::Member, LifecycleEventKind::DeleteRequested)
+        | (NotifyTarget::Member, LifecycleEventKind::SpaceRecovered)
+        | (NotifyTarget::Member, LifecycleEventKind::ProviderDeletionStarted)
+        | (NotifyTarget::Member, LifecycleEventKind::ProviderDeletionProgress)
+        | (NotifyTarget::Member, LifecycleEventKind::ProviderDeletionFailed)
+        | (NotifyTarget::Member, LifecycleEventKind::SpaceDeleted)
+        | (NotifyTarget::Member, LifecycleEventKind::TransferRequested)
+        | (NotifyTarget::Member, LifecycleEventKind::TransferCancelled)
+        | (NotifyTarget::Member, LifecycleEventKind::TransferCopyStarted)
+        | (NotifyTarget::Member, LifecycleEventKind::TransferCommitted)
+        | (NotifyTarget::Member, LifecycleEventKind::TransferTimedOut)
+        | (NotifyTarget::Member, LifecycleEventKind::SourceDeletionConfirmed)
+        | (NotifyTarget::Member, LifecycleEventKind::SourceDeletionFailed)
+        | (NotifyTarget::Member, LifecycleEventKind::AccountClosureTransferStarted)
+        | (NotifyTarget::Member, LifecycleEventKind::AccountClosedDeletingSpace)
+        | (NotifyTarget::Member, LifecycleEventKind::SpaceExpiredAccessCeased)
+        | (NotifyTarget::Member, LifecycleEventKind::SpaceExtended)
+        | (NotifyTarget::Member, LifecycleEventKind::OverLimitStarted)
+        | (NotifyTarget::Member, LifecycleEventKind::OverLimitResolved)
+        | (NotifyTarget::Member, LifecycleEventKind::OverLimitOverdue)
+        | (NotifyTarget::Member, LifecycleEventKind::SecurityLockSet)
+        | (NotifyTarget::Member, LifecycleEventKind::SecurityLockCleared)
+        | (NotifyTarget::Member, LifecycleEventKind::CloudLockSet)
+        | (NotifyTarget::Member, LifecycleEventKind::CloudLockCleared)
+        | (NotifyTarget::Member, LifecycleEventKind::MemberJoined)
+        | (NotifyTarget::Member, LifecycleEventKind::MemberDeparted)
+        | (NotifyTarget::Member, LifecycleEventKind::DeleteModeChanged) => true,
+        (NotifyTarget::FormerOwner, LifecycleEventKind::TransferCommitted)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::SourceDeletionConfirmed)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::SourceDeletionFailed) => true,
+        (NotifyTarget::FormerOwner, LifecycleEventKind::DeleteRequested)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::SpaceRecovered)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::ProviderDeletionStarted)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::ProviderDeletionProgress)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::ProviderDeletionFailed)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::SpaceDeleted)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::TransferRequested)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::TransferCancelled)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::TransferCopyStarted)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::TransferTimedOut)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::AccountClosureTransferStarted)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::AccountClosedDeletingSpace)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::SpaceExpiredAccessCeased)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::SpaceExtended)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::OverLimitStarted)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::OverLimitResolved)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::OverLimitOverdue)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::SecurityLockSet)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::SecurityLockCleared)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::CloudLockSet)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::CloudLockCleared)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::MemberJoined)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::MemberDeparted)
+        | (NotifyTarget::FormerOwner, LifecycleEventKind::DeleteModeChanged) => false,
+        (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::AccountClosedDeletingSpace)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::AccountClosureTransferStarted)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::TransferCopyStarted)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::TransferCommitted)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::TransferTimedOut)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::SourceDeletionConfirmed)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::SourceDeletionFailed)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::ProviderDeletionFailed)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::SpaceDeleted) => true,
+        (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::DeleteRequested)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::SpaceRecovered)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::ProviderDeletionStarted)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::ProviderDeletionProgress)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::TransferRequested)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::TransferCancelled)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::SpaceExpiredAccessCeased)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::SpaceExtended)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::OverLimitStarted)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::OverLimitResolved)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::OverLimitOverdue)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::SecurityLockSet)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::SecurityLockCleared)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::CloudLockSet)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::CloudLockCleared)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::MemberJoined)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::MemberDeparted)
+        | (NotifyTarget::FormerOwnerEmail(_), LifecycleEventKind::DeleteModeChanged) => false,
+        (NotifyTarget::FormerMember, LifecycleEventKind::DeleteRequested)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::SpaceRecovered)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::ProviderDeletionStarted)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::ProviderDeletionProgress)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::ProviderDeletionFailed)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::SpaceDeleted)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::TransferRequested)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::TransferCancelled)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::TransferCopyStarted)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::TransferCommitted)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::TransferTimedOut)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::SourceDeletionConfirmed)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::SourceDeletionFailed)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::AccountClosureTransferStarted)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::AccountClosedDeletingSpace)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::SpaceExpiredAccessCeased)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::SpaceExtended)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::OverLimitStarted)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::OverLimitResolved)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::OverLimitOverdue)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::SecurityLockSet)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::SecurityLockCleared)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::CloudLockSet)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::CloudLockCleared)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::MemberJoined)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::MemberDeparted)
+        | (NotifyTarget::FormerMember, LifecycleEventKind::DeleteModeChanged) => false,
+    }
+}
+
 /// Hiệu ứng tầng gọi phải thực thi đúng một lần sau chuyển trạng thái.
 /// Enum đóng, không chứa nội dung/tên tệp/email/token.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2241,10 +2400,10 @@ impl SpaceLifecycle {
     /// chính + quyền `Recover` + xác thực lại + `now < deadline`. Thành
     /// viên/hệ thống yêu cầu xóa thì khôi phục chỉ còn chủ (thành viên bị
     /// loại, epoch xoay, hủy lời mời, xóa cache thiết bị) và **không**
-    /// phát `Notify { FormerMember, SpaceRecovered }`: mặc định H4 là
-    /// không gửi cho cựu thành viên, gửi thủ công sau này đi kind/nguồn
-    /// riêng với ID một lần (ngoài phạm vi aggregate này, không tuyên
-    /// bố H4 xong toàn cục); chủ yêu cầu và thành viên còn thì giữ
+    /// phát `Notify { FormerMember, SpaceRecovered }`: bảng đóng H4
+    /// ([`notify_target_event_allowed`]) cấm mọi thông báo cựu thành
+    /// viên, gửi thủ công sau này đi kind/nguồn riêng với ID một lần
+    /// (ngoài phạm vi aggregate này); chủ yêu cầu và thành viên còn thì giữ
     /// thành viên và báo thành viên hiện tại; thành viên đã rời thì chỉ
     /// còn chủ. Mọi lần khôi phục đều xoay epoch; điều kiện nền và
     /// nghĩa vụ token/xóa nguồn giữ nguyên.
@@ -3844,7 +4003,11 @@ impl SpaceLifecycle {
     /// Hệ thống quan sát thành viên rời/bị thu hồi: epoch xoay, hủy
     /// chuyển chủ tự nguyện nếu người nhận ra đi, recovery hold ghi thành
     /// viên không còn, chờ chuyển chủ do đóng tài khoản giữ tới deadline,
-    /// `Open` về nháp. Đã xóa thì từ chối.
+    /// `Open` về nháp. Đã xóa thì từ chối. Không phát thông báo cho
+    /// cựu thành viên (bảng đóng H4 cấm cả 27 loại); phía chủ chỉ
+    /// phát khi cặp (đích, `MemberDeparted`) qua
+    /// [`notify_target_event_allowed`] — chủ hiện tại nhận, email
+    /// chủ cũ đã đóng lúc chờ chuyển chủ do đóng tài khoản thì không.
     ///
     /// # Errors
     ///
@@ -3907,21 +4070,20 @@ impl SpaceLifecycle {
             }
             _ => {}
         }
-        let mut effects = vec![
-            LifecycleEffect::Audit(LifecycleEventKind::MemberDeparted),
-            LifecycleEffect::Notify {
-                target: self.owner_notify_target(),
+        let mut effects = vec![LifecycleEffect::Audit(LifecycleEventKind::MemberDeparted)];
+        let owner_target = self.owner_notify_target();
+        if notify_target_event_allowed(owner_target, LifecycleEventKind::MemberDeparted) {
+            effects.push(LifecycleEffect::Notify {
+                target: owner_target,
                 kind: LifecycleEventKind::MemberDeparted,
-            },
-            LifecycleEffect::Notify {
-                target: NotifyTarget::FormerMember,
-                kind: LifecycleEventKind::MemberDeparted,
-            },
+            });
+        }
+        effects.extend([
             LifecycleEffect::RevokeLeases,
             LifecycleEffect::CancelInvites,
             LifecycleEffect::RotateEpoch(plan.epoch),
             LifecycleEffect::ClearDeviceCacheOnNextConnect,
-        ];
+        ]);
         push_cancel_copy(&mut effects, copy_transfer);
         Ok(self.finish_operation(
             plan,
@@ -6888,6 +7050,121 @@ mod tests {
                 target: NotifyTarget::FormerOwnerEmail(f.owner),
                 kind: LifecycleEventKind::AccountClosedDeletingSpace,
             }
+        ));
+    }
+
+    #[test]
+    fn former_recipient_notify_table_closed_0_3_9_of_27() {
+        // Bảng đóng H4 exhaustive 27 loại × 3 đích cựu người nhận:
+        // FormerMember 0, FormerOwner đúng 3, FormerOwnerEmail đúng
+        // 9; chủ/thành viên hiện tại nhận cả 27.
+        let f = fx();
+        let all = [
+            LifecycleEventKind::DeleteRequested,
+            LifecycleEventKind::SpaceRecovered,
+            LifecycleEventKind::ProviderDeletionStarted,
+            LifecycleEventKind::ProviderDeletionProgress,
+            LifecycleEventKind::ProviderDeletionFailed,
+            LifecycleEventKind::SpaceDeleted,
+            LifecycleEventKind::TransferRequested,
+            LifecycleEventKind::TransferCancelled,
+            LifecycleEventKind::TransferCopyStarted,
+            LifecycleEventKind::TransferCommitted,
+            LifecycleEventKind::TransferTimedOut,
+            LifecycleEventKind::SourceDeletionConfirmed,
+            LifecycleEventKind::SourceDeletionFailed,
+            LifecycleEventKind::AccountClosureTransferStarted,
+            LifecycleEventKind::AccountClosedDeletingSpace,
+            LifecycleEventKind::SpaceExpiredAccessCeased,
+            LifecycleEventKind::SpaceExtended,
+            LifecycleEventKind::OverLimitStarted,
+            LifecycleEventKind::OverLimitResolved,
+            LifecycleEventKind::OverLimitOverdue,
+            LifecycleEventKind::SecurityLockSet,
+            LifecycleEventKind::SecurityLockCleared,
+            LifecycleEventKind::CloudLockSet,
+            LifecycleEventKind::CloudLockCleared,
+            LifecycleEventKind::MemberJoined,
+            LifecycleEventKind::MemberDeparted,
+            LifecycleEventKind::DeleteModeChanged,
+        ];
+        assert_eq!(all.len(), 27);
+        let allowed = |target: NotifyTarget| -> Vec<LifecycleEventKind> {
+            all.into_iter()
+                .filter(|kind| notify_target_event_allowed(target, *kind))
+                .collect()
+        };
+        assert_eq!(allowed(NotifyTarget::FormerMember), Vec::new());
+        assert_eq!(
+            allowed(NotifyTarget::FormerOwner),
+            vec![
+                LifecycleEventKind::TransferCommitted,
+                LifecycleEventKind::SourceDeletionConfirmed,
+                LifecycleEventKind::SourceDeletionFailed,
+            ]
+        );
+        assert_eq!(
+            allowed(NotifyTarget::FormerOwnerEmail(f.owner)),
+            vec![
+                LifecycleEventKind::ProviderDeletionFailed,
+                LifecycleEventKind::SpaceDeleted,
+                LifecycleEventKind::TransferCopyStarted,
+                LifecycleEventKind::TransferCommitted,
+                LifecycleEventKind::TransferTimedOut,
+                LifecycleEventKind::SourceDeletionConfirmed,
+                LifecycleEventKind::SourceDeletionFailed,
+                LifecycleEventKind::AccountClosureTransferStarted,
+                LifecycleEventKind::AccountClosedDeletingSpace,
+            ]
+        );
+        assert_eq!(allowed(NotifyTarget::Owner), all.to_vec());
+        assert_eq!(allowed(NotifyTarget::Member), all.to_vec());
+    }
+
+    #[test]
+    fn member_departure_effects_exact_no_former_member_notify() {
+        let f = fx();
+        // Open: chủ hiện tại nhận MemberDeparted, cựu thành viên
+        // không nhận gì (H4), hiệu ứng exact theo thứ tự.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let epoch = lc.epoch();
+        let fx1 = effects(lc.observe_member_departure(op(), f.member, at(40)).unwrap());
+        assert_eq!(
+            fx1,
+            vec![
+                LifecycleEffect::Audit(LifecycleEventKind::MemberDeparted),
+                LifecycleEffect::Notify {
+                    target: NotifyTarget::Owner,
+                    kind: LifecycleEventKind::MemberDeparted,
+                },
+                LifecycleEffect::RevokeLeases,
+                LifecycleEffect::CancelInvites,
+                LifecycleEffect::RotateEpoch(Epoch::from_raw(epoch.get() + 1).unwrap()),
+                LifecycleEffect::ClearDeviceCacheOnNextConnect,
+            ]
+        );
+        // Chờ chuyển chủ do đóng tài khoản: email chủ cũ không nhận
+        // MemberDeparted (ngoài 9 dòng đóng), cựu thành viên cũng
+        // không; không Notify nào trong hiệu ứng exact.
+        let (mut lc, _tid) = to_closure_pending(&f);
+        let epoch = lc.epoch();
+        let fx1 = effects(
+            lc.observe_member_departure(op(), f.member, at(200))
+                .unwrap(),
+        );
+        assert_eq!(
+            fx1,
+            vec![
+                LifecycleEffect::Audit(LifecycleEventKind::MemberDeparted),
+                LifecycleEffect::RevokeLeases,
+                LifecycleEffect::CancelInvites,
+                LifecycleEffect::RotateEpoch(Epoch::from_raw(epoch.get() + 1).unwrap()),
+                LifecycleEffect::ClearDeviceCacheOnNextConnect,
+            ]
+        );
+        assert!(matches!(
+            lc.phase(),
+            LifecyclePhase::TransferPendingClosure { .. }
         ));
     }
 
