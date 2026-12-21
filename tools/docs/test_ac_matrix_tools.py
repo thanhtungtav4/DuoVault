@@ -615,6 +615,25 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "Chưa kể G4 thông qua đã chính thức thật sự rồi.",
             "Không chỉ AC-61 thông qua được chính thức thật sự được rồi.",
             "Chưa kể G4 thông qua chính thức đã thật sự rồi.",
+            # Phó từ hẳn/luôn/âm thầm/lặng lẽ trong khe động từ-rồi và
+            # "đã hẳn" trước động từ cũng là tuyên bố (AC và G4, cả
+            # động từ trước AC/G4).
+            "AC-61 thông qua hẳn rồi.",
+            "G4 thông qua hẳn rồi.",
+            "AC-61 thông qua luôn rồi.",
+            "G4 thông qua luôn rồi.",
+            "AC-61 thông qua âm thầm rồi.",
+            "G4 thông qua âm thầm rồi.",
+            "AC-61 thông qua lặng lẽ rồi.",
+            "G4 thông qua lặng lẽ rồi.",
+            "Thông qua hẳn rồi AC-61.",
+            "Thông qua luôn rồi G4.",
+            "Thông qua âm thầm rồi AC-61.",
+            "Thông qua lặng lẽ rồi G4.",
+            "AC-61 đã hẳn thông qua.",
+            "G4 đã hẳn thông qua.",
+            "Đã hẳn thông qua AC-61.",
+            "Đã hẳn thông qua G4.",
         ]
         for claim in claims:
             errors = self.check_errors(real_matrix() + "\n" + claim + "\n")
@@ -743,6 +762,23 @@ class CheckerRejectsOverclaim(unittest.TestCase):
             "AC-61 đã được kiểm chứng chính thức thật sự thông qua test domain.",
             "G4 đã được xác minh thông qua test domain.",
             "AC-61 theo tiêu chí thông qua đã chính thức thật sự.",
+            # Phủ định sát vẫn xanh khi khe động từ-rồi/"đã hẳn" có
+            # hẳn/luôn/âm thầm/lặng lẽ; thông qua = via vẫn xanh kể
+            # cả khi các phó từ này chen phía kiểm chứng/xác minh.
+            "AC-61 chưa thông qua hẳn rồi.",
+            "G4 chưa thông qua luôn rồi.",
+            "AC-61 chưa thông qua âm thầm rồi.",
+            "G4 chưa thông qua lặng lẽ rồi.",
+            "Chưa thông qua hẳn rồi AC-61.",
+            "Chưa thông qua âm thầm rồi G4.",
+            "AC-61 chưa hẳn được thông qua.",
+            "G4 chưa được hẳn thông qua.",
+            "Chưa được hẳn thông qua AC-61.",
+            "Chưa hẳn được thông qua G4.",
+            "AC-61 được kiểm chứng âm thầm thông qua test domain.",
+            "G4 được xác minh lặng lẽ thông qua test domain.",
+            "AC-61 đã kiểm chứng lặng lẽ thông qua test domain.",
+            "G4 đã xác minh âm thầm thông qua test domain.",
         ):
             errors, _ = checker.check(real_matrix() + "\n" + honest + "\n", ROOT)
             self.assertEqual(errors, [], honest)

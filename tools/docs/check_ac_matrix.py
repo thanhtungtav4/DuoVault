@@ -564,7 +564,7 @@ def citation_errors(ac, test, root, cache):
 # dùng \s+ để "thông  qua"/"nghiệm\tthu"/"hoàn  thành" không lách được.
 _ADVERB_INSERT = (
     r"(?:chính\s+thức|thật\s+sự|thực\s+sự|hoàn\s+toàn|cuối\s+cùng"
-    r"|đầy\s+đủ|trực\s+tiếp|công\s+khai)"
+    r"|đầy\s+đủ|trực\s+tiếp|công\s+khai|hẳn|luôn|âm\s+thầm|lặng\s+lẽ)"
 )
 _AGENT_INSERT = (
     r"(?:hội\s+đồng(?:\s+quản\s+trị)?|ban\s+giám\s+đốc|lãnh\s+đạo"
