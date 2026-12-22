@@ -453,9 +453,11 @@
 //! `check_restriction_at_consume`, kể cả thử lại exact và
 //! grant/bằng chứng mint trước hạn chế; hoàn tất tham gia/rời/rút
 //! tệp khi rời/khôi phục giữ thành viên và các kind
-//! ExtendSpace/ClearSecurityLock/ClearCloudLock/ResolveOverLimit
-//! (cùng kind Recover qua ánh xạ kind thuần) cố ý không xét trục
-//! này lúc tiêu thụ; aggregate
+//! ExtendSpace/ClearCloudLock/ResolveOverLimit (cùng kind Recover
+//! qua ánh xạ kind thuần) cố ý không xét trục này lúc tiêu thụ, kể
+//! cả `Unknown`; `ClearSecurityLock` chỉ fail-closed khi hạn chế
+//! cấp cao nhất `Unknown`, Pending/Locked/initiator vẫn inert chờ
+//! phân loại; aggregate
 //! tiêu thụ grant còn lại chưa kiểm lại trục này lúc tiêu thụ là
 //! residual, phiên residual G1); `RestoreBackup`/`PromoteBackup` trên chính máy đích tin cậy
 //! (CTO D1–D7 đã đóng ở cổng này + aggregate; consumer thật G1/G2); chuẩn hóa/
@@ -1453,8 +1455,10 @@ fn check_restriction(
 /// space, chuyển chủ cả ba chặng, đổi chế độ xóa); `None` cho
 /// khôi phục/gia hạn/gỡ khóa bảo mật/gỡ khóa cloud/gỡ vượt hạn mức —
 /// các đường phòng thủ/khôi phục đó **không** xét hạn chế lúc tiêu
-/// thụ qua ánh xạ kind này, kể cả hạn chế `Unknown` (chống blanket).
-/// Ngoại lệ duy nhất nằm ngoài ánh xạ: khôi phục **loại thành viên**
+/// thụ qua ánh xạ kind này (chống blanket); riêng
+/// `ClearSecurityLock` được lifecycle tự chặn khi hạn chế cấp cao
+/// nhất là `Unknown` (Pending/Locked vẫn inert, chưa phân loại).
+/// Ngoại lệ còn lại nằm ngoài ánh xạ: khôi phục **loại thành viên**
 /// (yêu cầu xóa không phải của chủ, thành viên còn đó) tương đương
 /// thu hồi nên [`crate::lifecycle::SpaceLifecycle::recover`] tự
 /// dựng `RevokeMember { space, member }` lớp phòng thủ và kiểm

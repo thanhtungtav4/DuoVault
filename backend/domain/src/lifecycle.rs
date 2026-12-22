@@ -445,7 +445,9 @@ pub struct LifecycleSnapshot {
     /// [`AccountRestriction::Unknown`], fail-closed tại điểm tiêu
     /// thụ). Chỉ thực thi tại các điểm tiêu thụ đã liệt kê —
     /// `check_sensitive` của vòng đời cho xóa space/đóng tài khoản/
-    /// chuyển chủ/đổi chế độ xóa, khôi phục **loại thành viên**
+    /// chuyển chủ/đổi chế độ xóa, gỡ khóa bảo mật khi hạn chế là
+    /// `Unknown` (chỉ cấp cao nhất; Pending/Locked vẫn inert cho
+    /// kind này), khôi phục **loại thành viên**
     /// ([`SpaceLifecycle::recover`] khi yêu cầu xóa không phải của
     /// chủ và thành viên còn đó: xét như thu hồi thành viên, lớp
     /// phòng thủ), thu hồi thành viên ([`crate::membership`]), xóa
@@ -1799,9 +1801,13 @@ impl SpaceLifecycle {
     /// tài khoản xóa/chuyển space, chuyển chủ ba chặng, đổi chế độ
     /// xóa — đều `InitiatorBlocked`, presenter là thiết bị ảnh chụp
     /// mà bằng chứng đã gắn exact). Kind ánh xạ `None`
-    /// (Recover/ExtendSpace/ClearSecurityLock/ClearCloudLock/
-    /// ResolveOverLimit) không xét hạn chế **tại đây**, kể cả
-    /// `Unknown`: riêng khôi phục loại thành viên được
+    /// (Recover/ExtendSpace/ClearCloudLock/ResolveOverLimit) không
+    /// xét hạn chế **tại đây**, kể cả `Unknown`; riêng
+    /// `ClearSecurityLock` cũng giữ ánh xạ `None` (chưa phân loại
+    /// Pending/Locked/initiator) nhưng hạn chế cấp cao nhất
+    /// `Unknown` — không suy được trạng thái tài khoản — fail-closed
+    /// tại đây, vì gỡ khóa bảo mật không có bằng chứng hệ thống nào
+    /// chứng minh điều kiện bảo mật đã hết. Riêng khôi phục loại thành viên được
     /// [`SpaceLifecycle::recover`] kiểm thêm như `RevokeMember`
     /// (lớp phòng thủ) vì hệ quả loại thành viên của nó không nằm
     /// trong kind, còn khôi phục giữ/không còn thành viên thì inert.
@@ -1835,6 +1841,10 @@ impl SpaceLifecycle {
         // (xem doc `lifecycle_restriction_action`).
         if let Some(action) = lifecycle_restriction_action(kind, self.space_id, snapshot.actor) {
             Self::check_restriction(snapshot, action)?;
+        } else if kind == SensitiveOperationKind::ClearSecurityLock
+            && snapshot.restriction == AccountRestriction::Unknown
+        {
+            return Err(LifecycleError::RestrictionUnknown);
         }
         Ok(())
     }
@@ -3839,7 +3849,9 @@ impl SpaceLifecycle {
     }
 
     /// Chỉ chủ trên thiết bị chính kèm xác thực lại mới gỡ khóa bảo mật.
-    /// Chưa khóa là `NoChange` nhưng vẫn kiểm xác thực lại.
+    /// Chưa khóa là `NoChange` nhưng vẫn kiểm xác thực lại; hạn chế
+    /// tài khoản `Unknown` chặn cả `Applied`/`NoChange`/thử lại exact
+    /// (Pending/Locked chưa phân loại cho kind này, vẫn inert).
     ///
     /// # Errors
     ///
@@ -20863,5 +20875,231 @@ mod tests {
         assert!(matches!(outcome, TransitionOutcome::Applied { .. }));
         assert_eq!(lc.phase(), LifecyclePhase::Open);
         assert_eq!(lc.member(), None);
+    }
+
+    #[test]
+    fn clear_security_lock_unknown_restriction_fail_closed_narrow() {
+        // Chỉ hạn chế cấp cao nhất Unknown chặn gỡ khóa bảo mật;
+        // Pending/Locked (kể cả initiator Unknown) vẫn inert.
+        let f = fx();
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let locked = |initiator| AccountRestriction::Locked {
+            pending_email_change_initiator: initiator,
+        };
+        for restriction in [
+            AccountRestriction::None,
+            pending(RestrictionInitiator::Known(Some(f.owner_device))),
+            pending(RestrictionInitiator::Known(Some(f.member_device))),
+            pending(RestrictionInitiator::Known(None)),
+            pending(RestrictionInitiator::Unknown),
+            locked(None),
+            locked(Some(RestrictionInitiator::Known(Some(f.owner_device)))),
+            locked(Some(RestrictionInitiator::Unknown)),
+        ] {
+            let mut lc = agg(&f, DeleteMode::Recovery24h);
+            lc.set_security_lock(op(), at(10)).unwrap();
+            let operation = op();
+            assert!(
+                matches!(
+                    lc.clear_security_lock(
+                        &snap_r(&f, &lc, f.owner, restriction),
+                        operation,
+                        &ev(
+                            &f,
+                            f.owner,
+                            operation,
+                            SensitiveOperationKind::ClearSecurityLock,
+                            at(20)
+                        ),
+                        at(20),
+                    ),
+                    Ok(TransitionOutcome::Applied { .. })
+                ),
+                "{restriction:?}"
+            );
+            assert!(!lc.security_lock());
+        }
+
+        // Đang khóa + Unknown: chặn, state nguyên vẹn, cùng ID qua sau.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        lc.set_security_lock(op(), at(10)).unwrap();
+        let operation = op();
+        let before = lifecycle_state(&lc);
+        assert_eq!(
+            lc.clear_security_lock(
+                &snap_r(&f, &lc, f.owner, AccountRestriction::Unknown),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::ClearSecurityLock,
+                    at(20)
+                ),
+                at(20),
+            )
+            .err(),
+            Some(LifecycleError::RestrictionUnknown)
+        );
+        assert_eq!(lifecycle_state(&lc), before);
+        assert!(lc.security_lock());
+        assert!(matches!(
+            lc.clear_security_lock(
+                &snap(&f, &lc, f.owner),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::ClearSecurityLock,
+                    at(30)
+                ),
+                at(30),
+            ),
+            Ok(TransitionOutcome::Applied { .. })
+        ));
+        // Replay exact với Unknown xuất hiện sau chặn trước AlreadyApplied.
+        let applied = lifecycle_state(&lc);
+        assert_eq!(
+            lc.clear_security_lock(
+                &snap_r(&f, &lc, f.owner, AccountRestriction::Unknown),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::ClearSecurityLock,
+                    at(40)
+                ),
+                at(40),
+            )
+            .err(),
+            Some(LifecycleError::RestrictionUnknown)
+        );
+        assert_eq!(lifecycle_state(&lc), applied);
+        assert_eq!(
+            lc.clear_security_lock(
+                &snap(&f, &lc, f.owner),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::ClearSecurityLock,
+                    at(50)
+                ),
+                at(50),
+            )
+            .unwrap(),
+            TransitionOutcome::AlreadyApplied
+        );
+
+        // Chưa khóa + Unknown chặn trước NoChange, không ghi last_operation.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let operation = op();
+        let before = lifecycle_state(&lc);
+        assert_eq!(
+            lc.clear_security_lock(
+                &snap_r(&f, &lc, f.owner, AccountRestriction::Unknown),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::ClearSecurityLock,
+                    at(20)
+                ),
+                at(20),
+            )
+            .err(),
+            Some(LifecycleError::RestrictionUnknown)
+        );
+        assert_eq!(lifecycle_state(&lc), before);
+        assert_eq!(
+            lc.clear_security_lock(
+                &snap(&f, &lc, f.owner),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::ClearSecurityLock,
+                    at(30)
+                ),
+                at(30),
+            )
+            .unwrap(),
+            TransitionOutcome::NoChange
+        );
+        // Replay NoChange + Unknown cũng chặn trước kết cục đã ghi.
+        assert_eq!(
+            lc.clear_security_lock(
+                &snap_r(&f, &lc, f.owner, AccountRestriction::Unknown),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::ClearSecurityLock,
+                    at(40)
+                ),
+                at(40),
+            )
+            .err(),
+            Some(LifecycleError::RestrictionUnknown)
+        );
+
+        // Thứ tự lỗi: evidence lệch thắng Unknown; xung đột ID thắng Unknown.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        lc.set_security_lock(op(), at(10)).unwrap();
+        let operation = op();
+        let mut bad = ev(
+            &f,
+            f.owner,
+            operation,
+            SensitiveOperationKind::ClearSecurityLock,
+            at(20),
+        );
+        bad.device_id = f.member_device;
+        assert_eq!(
+            lc.clear_security_lock(
+                &snap_r(&f, &lc, f.owner, AccountRestriction::Unknown),
+                operation,
+                &bad,
+                at(20),
+            )
+            .err(),
+            Some(LifecycleError::EvidenceMismatch)
+        );
+        lc.clear_security_lock(
+            &snap(&f, &lc, f.owner),
+            operation,
+            &ev(
+                &f,
+                f.owner,
+                operation,
+                SensitiveOperationKind::ClearSecurityLock,
+                at(30),
+            ),
+            at(30),
+        )
+        .unwrap();
+        assert_eq!(
+            lc.clear_security_lock(
+                &snap_r(&f, &lc, f.member, AccountRestriction::Unknown),
+                operation,
+                &ev(
+                    &f,
+                    f.member,
+                    operation,
+                    SensitiveOperationKind::ClearSecurityLock,
+                    at(40)
+                ),
+                at(40),
+            )
+            .err(),
+            Some(LifecycleError::OperationConflict)
+        );
     }
 }
