@@ -139,7 +139,12 @@
 //! slot terminal/hết hạn hiện tại, ra ngoài chỉ `public_code`
 //! generic không `retry-after`/số đếm. Lịch sử mốc begin thành
 //! công giữ tối đa 10 mốc gần nhất trong aggregate/bản ghi, chỉ
-//! prune mốc `<= now - 86_400` khi một begin thành công; hủy
+//! prune mốc `<= now - 86_400` khi một begin thành công nên mọi
+//! mốc còn lại đều `> slot.created_at - 86_400`; rehydrate neo
+//! độ dài lịch sử vào accounting `generation` (trần/sàn số begin
+//! khả thi, xem [`AccountDeviceRegistry::rehydrate`]) để cắt bớt
+//! hay phồng lịch sử thành trạng thái bất khả thi bị chối
+//! fail-closed; hủy
 //! không hạn mức/cooldown, đăng ký/thu hồi/chuyển máy chính
 //! không bị trần begin chặn, begin lúc đã đủ 10 máy vẫn tính. Hủy
 //! ([`AccountDeviceRegistry::cancel_pending_device`]) chỉ máy
@@ -3230,10 +3235,19 @@ impl AccountDeviceRegistry {
     /// độc lập (tài khoản/`generation`/con trỏ máy chính phải bằng)
     /// và kiểm toàn bộ bất biến: lịch sử mốc begin pending thành
     /// công fail-closed (tối đa 10 mốc không giảm, mọi mốc trong
-    /// `[created_at, last_event_at]`, mọi bộ 6 mốc liên tiếp cách
-    /// nhau ít nhất một cửa sổ giờ `t[i + 5] - t[i] >= 3_600`, có
-    /// slot thì lịch sử không rỗng và mốc cuối bằng
-    /// `slot.created_at`, không slot thì lịch sử rỗng);
+    /// `[created_at, last_event_at]` và
+    /// `> slot.created_at - 86_400` vì prune tại begin của slot
+    /// hiện tại, mọi bộ 6 mốc liên tiếp cách nhau ít nhất một cửa
+    /// sổ giờ `t[i + 5] - t[i] >= 3_600`, có slot thì lịch sử
+    /// không rỗng và mốc cuối bằng `slot.created_at`, không slot
+    /// thì lịch sử rỗng, và độ dài lịch sử nằm trong trần/sàn số
+    /// begin khả thi suy từ accounting `generation` ở dưới: trần
+    /// là sàn begin theo slot cộng surplus, sàn là số begin
+    /// trong cửa sổ ngày bị buộc bởi các lần đăng ký gần đây cộng
+    /// slot hiện tại và — khi chuyển máy chính không thể hấp thụ
+    /// surplus (sổ một thiết bị hoặc chưa thao tác đóng nào) —
+    /// tổng số begin tối thiểu trừ trần số begin cũ ngoài cửa sổ
+    /// theo chính trần giờ/ngày);
     /// `generation >= 1`; sổ không rỗng,
     /// sắp xếp tăng dần duy nhất, số mục không vượt `generation`;
     /// ít nhất một mục có `enrolled_at == created_at` (thiết bị
@@ -3487,10 +3501,17 @@ impl AccountDeviceRegistry {
         // `[created_at, last_event_at]`, mọi bộ
         // `MAX_PER_HOUR + 1` mốc liên tiếp cách nhau ít nhất một
         // cửa sổ giờ (đúng bằng cửa sổ là khả thi vì nửa mở), có
-        // slot thì lịch sử không rỗng và mốc cuối đúng mốc tạo
-        // slot hiện tại (slot chỉ sinh bởi begin thành công ghi
-        // mốc đó), không slot thì chưa từng begin nên lịch sử
-        // rỗng. Không nới bất biến cũ nào dưới đây.
+        // slot thì lịch sử không rỗng, mốc cuối đúng mốc tạo slot
+        // hiện tại (slot chỉ sinh bởi begin thành công ghi mốc
+        // đó) và mọi mốc `> slot.created_at - cửa sổ ngày` (begin
+        // của slot hiện tại đã prune mọi mốc
+        // `<= slot.created_at - 86_400`, các mutation sau đó
+        // không thêm mốc nên mốc stale đúng bằng biên cũng bất
+        // khả thi, `slot.created_at - 86_399` là mốc cũ nhất còn
+        // giữ được), không slot thì chưa từng begin nên lịch sử
+        // rỗng. Trần/sàn độ dài theo accounting `generation` kiểm
+        // sau khi tính surplus ở dưới. Không nới bất biến cũ nào
+        // dưới đây.
         {
             let history = &record.pending_begin_history;
             let max_history = usize::try_from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY)
@@ -3507,7 +3528,16 @@ impl AccountDeviceRegistry {
                         >= i128::from(crate::cto_policy::PENDING_DEVICE_BEGIN_HOUR_WINDOW_SECS)
                 })
                 && match record.pending_device {
-                    Some(slot) => history.last() == Some(&slot.created_at),
+                    Some(slot) => {
+                        history.last() == Some(&slot.created_at)
+                            && history.iter().all(|at| {
+                                i128::from(at.get())
+                                    > i128::from(slot.created_at.get())
+                                        - i128::from(
+                                            crate::cto_policy::PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS,
+                                        )
+                            })
+                    }
                     None => history.is_empty(),
                 };
             if !history_ok {
@@ -3776,6 +3806,121 @@ impl AccountDeviceRegistry {
         // bất kể độ lớn: hai thiết bị chuyển qua lại giữ nguyên
         // parity, begin/hủy đi theo cặp.
         let surplus = non_enroll_operations - required;
+        // Neo độ dài lịch sử begin vào accounting trên. Đặt
+        // `B`/`C`/`X`/`P` là tổng begin/hủy/begin hết hạn bị thay
+        // thế/chuyển máy chính từ genesis, `E = device_count - 1`
+        // là số đăng ký non-genesis. Phân hoạch begin theo kết
+        // cục slot cho `B = E + C + X + current_pending` (slot
+        // `Cancelled` hiện tại nằm trong `C`, `Consumed` hiện tại
+        // nằm trong `E`), và
+        // `non_enroll_operations = B + C + revoked_count + P`:
+        // mỗi mục `Revoked` đúng một lần thu hồi (đích phải
+        // `Active`, `Revoked` vĩnh viễn, mục không bao giờ bị
+        // xóa), `P >= min_promotes`, `C >= current_cancelled`.
+        // Lịch sử đúng bằng các begin trong cửa sổ ngày kết thúc
+        // tại `slot.created_at`: begin đó prune mốc ngoài cửa
+        // sổ, trần ngày giữ số mốc trong cửa sổ không quá 10 nên
+        // bước giữ 10 mốc gần nhất không cắt mốc nào trong cửa
+        // sổ, và mutation sau đó không sửa lịch sử.
+        // Trần: lịch sử là tập con của mọi begin nên
+        // `history.len() <= B <= non_enroll_operations -
+        // current_cancelled - revoked_count - min_promotes
+        // = surplus + slot_floor - current_cancelled
+        // <= surplus + begin_floor`, trong đó `begin_floor` là
+        // sàn begin theo slot (`E` cộng slot `Pending`/
+        // `Cancelled` hiện tại, ít nhất 1 khi có slot). Lịch sử
+        // dài hơn là phồng mốc bất khả thi (vd `generation = 2`
+        // một begin mà lịch sử 10 mốc gây khóa oan).
+        // Sàn enroll gần: begin của lần đăng ký tại `e` nằm trong
+        // `(e - TTL, e]`, nên `e >= slot.created_at - 86_400 +
+        // TTL` buộc begin đó trong cửa sổ ngày của slot; các
+        // begin đăng ký phân biệt nhau và phân biệt begin slot
+        // `Pending`/`Cancelled` hiện tại (ứng viên chưa đăng
+        // ký), còn slot `Consumed` đã được đếm qua chính lần
+        // đăng ký ứng viên của nó.
+        // Sàn surplus khi chuyển máy chính không hấp thụ được
+        // surplus: sổ một thiết bị không có đích chuyển khác
+        // nguồn, và chưa thao tác cuối thì chưa lần chuyển nào
+        // xảy ra (chuyển ghi thao tác cuối), nên `P = 0`. Khi đó
+        // `C = B - E - current_pending - X <= B - E -
+        // current_pending` cho
+        // `non_enroll_operations <= 2B - E - current_pending +
+        // revoked_count`, tức sàn tổng begin ở dưới. Begin cũ
+        // ngoài cửa sổ nằm trong `[created_at, slot.created_at -
+        // 86_400]`; chia khoảng này thành các block độ dài cửa
+        // sổ ngày cộng một block dư ngắn hơn cửa sổ ngày, mỗi
+        // block chứa tối đa trần ngày begin và block dư còn bị
+        // chặn bởi cách chia block giờ của chính nó, vì begin
+        // thứ trần+1 trong một block thấy đủ trần mốc trước
+        // trong cửa sổ trượt của chính nó (sổ trẻ `created_at >
+        // slot.created_at - 86_400` thì không begin cũ nào).
+        // Begin trong cửa sổ = `B` trừ begin cũ nên ít nhất sàn
+        // tổng trừ trần cũ: cắt lịch sử dưới sàn này là bất khả
+        // thi. Ngoài hai trường hợp `P = 0` đó, chuyển qua lại
+        // giữa hai thiết bị có thể hấp thụ surplus và surplus sổ
+        // già có thể là vòng begin/hủy cũ, nên chỉ áp sàn enroll
+        // gần để không khóa oan bản ghi hợp lệ đó.
+        {
+            let history_len = u64::try_from(record.pending_begin_history.len()).unwrap_or(u64::MAX);
+            let enroll_count = device_count - 1;
+            let (current_pending, current_cancelled) = match record.pending_device {
+                Some(slot) => match slot.status {
+                    PendingDeviceStatus::Pending => (1, 0),
+                    PendingDeviceStatus::Cancelled => (0, 1),
+                    PendingDeviceStatus::Consumed => (0, 0),
+                },
+                None => (0, 0),
+            };
+            let begin_floor = (enroll_count + current_pending + current_cancelled)
+                .max(u64::from(record.pending_device.is_some()));
+            if history_len > begin_floor.saturating_add(surplus) {
+                return Err(invalid);
+            }
+            if let Some(slot) = record.pending_device {
+                let slot_at = i128::from(slot.created_at.get());
+                let day_window =
+                    i128::from(crate::cto_policy::PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS);
+                let recent_enroll_threshold =
+                    slot_at - day_window + i128::from(crate::cto_policy::PENDING_DEVICE_TTL_SECS);
+                let recent_enroll_begins = u64::try_from(
+                    non_genesis_enrolled_at
+                        .iter()
+                        .filter(|enrolled_at| **enrolled_at >= recent_enroll_threshold)
+                        .count(),
+                )
+                .unwrap_or(u64::MAX);
+                let mut recent_begin_floor =
+                    recent_enroll_begins.saturating_add(current_pending + current_cancelled);
+                if device_count <= 1 || record.last_operation.is_none() {
+                    let twice_begin_floor = non_enroll_operations
+                        .saturating_add(enroll_count)
+                        .saturating_add(current_pending);
+                    let begin_total_floor = begin_floor
+                        .max(twice_begin_floor.saturating_sub(revoked_count).div_ceil(2));
+                    let created_at = i128::from(record.created_at.get());
+                    let old_begin_ceiling = if created_at > slot_at - day_window {
+                        0
+                    } else {
+                        let old_span = slot_at - day_window - created_at;
+                        let hour_window =
+                            i128::from(crate::cto_policy::PENDING_DEVICE_BEGIN_HOUR_WINDOW_SECS);
+                        let max_per_day =
+                            i128::from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY);
+                        let remainder_ceiling = max_per_day.min(
+                            (old_span % day_window / hour_window + 1)
+                                * i128::from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_HOUR),
+                        );
+                        let ceiling = old_span / day_window * max_per_day + remainder_ceiling;
+                        u64::try_from(ceiling).unwrap_or(u64::MAX)
+                    };
+                    recent_begin_floor =
+                        recent_begin_floor.max(begin_total_floor.saturating_sub(old_begin_ceiling));
+                }
+                if history_len < recent_begin_floor {
+                    return Err(invalid);
+                }
+            }
+        }
         if !surplus.is_multiple_of(2) {
             let ttl = i128::from(crate::cto_policy::PENDING_DEVICE_TTL_SECS);
             let expiry_pathway = record.pending_device.is_some_and(|slot| {
@@ -14125,11 +14270,15 @@ mod tests {
         begin_ok(&f, &mut aggregate, f.secondary, at(900));
         let mut record = aggregate.to_record();
         record.generation = 3;
+        // Begin hết hạn bị thay thế cũng nằm trong lịch sử cửa
+        // sổ ngày: [0, 900] mới là bản ghi khả thi ở generation 3.
+        record.pending_begin_history = vec![at(0), at(900)];
         rehydrate(record).unwrap();
         let mut aggregate = agg(&f);
         begin_ok(&f, &mut aggregate, f.secondary, at(910));
         let mut record = aggregate.to_record();
         record.generation = 3;
+        record.pending_begin_history = vec![at(10), at(910)];
         rehydrate(record).unwrap();
 
         // Vòng qua thiết bị thứ ba trong đoạn con trỏ bắt
@@ -14581,22 +14730,17 @@ mod tests {
 
     #[test]
     fn qa_pending_generation_max_begin_cancel_overflow_and_exact_retry() {
-        // Slot Pending tại generation u64::MAX (begin cách mốc tạo
-        // đúng một TTL nên parity lẻ tới được bằng thay slot hết
-        // hạn): thử lại exact không tràn, hủy mới tràn không
-        // mutate, begin khác định danh báo slot đang chờ trước
-        // kiểm tràn.
+        // Slot Pending tại generation u64::MAX: thử lại exact
+        // không tràn, hủy mới tràn không mutate, begin khác định
+        // danh báo slot đang chờ trước kiểm tràn. Gán trực tiếp
+        // trường generation để cô lập đường tràn: bản ghi một
+        // thiết bị ở generation này bất khả thi qua rehydrate vì
+        // trần begin theo ngày chặn số vòng begin/hủy tích lũy
+        // trong mọi khoảng thời gian biểu diễn được.
         let f = fx();
         let mut aggregate = agg(&f);
         begin_ok(&f, &mut aggregate, f.secondary, at(900));
-        let mut record = aggregate.to_record();
-        record.generation = u64::MAX;
-        let expected = ExpectedDeviceBinding {
-            account_id: f.account,
-            generation: u64::MAX,
-            primary_device_id: f.primary,
-        };
-        let mut aggregate = AccountDeviceRegistry::rehydrate(record, &expected, at(900)).unwrap();
+        aggregate.generation = u64::MAX;
         let snap = snapshot(&f, &aggregate);
         assert_eq!(
             aggregate.begin_pending_device(
@@ -14659,14 +14803,7 @@ mod tests {
                 at(20),
             )
             .unwrap();
-        let mut record = aggregate.to_record();
-        record.generation = u64::MAX;
-        let expected = ExpectedDeviceBinding {
-            account_id: f.account,
-            generation: u64::MAX,
-            primary_device_id: f.primary,
-        };
-        let mut aggregate = AccountDeviceRegistry::rehydrate(record, &expected, at(20)).unwrap();
+        aggregate.generation = u64::MAX;
         let snap = snapshot(&f, &aggregate);
         assert_eq!(
             aggregate.cancel_pending_device(
@@ -17572,5 +17709,256 @@ mod tests {
             .map(at)
             .collect();
         rehydrate_at(record, at(86_400)).unwrap();
+    }
+
+    /// Regression F1/F2 rehydrate lịch sử begin: cắt lịch sử dưới
+    /// sàn begin trong cửa sổ ngày bị buộc bởi accounting
+    /// `generation` (sổ trẻ một thiết bị, sổ vừa qua một ngày,
+    /// đăng ký gần đây) và mốc stale đúng biên prune bị chối;
+    /// phồng lịch sử trên trần begin khả thi bị chối. Đối chứng
+    /// hợp lệ: lịch sử đầy đủ, mốc cũ nhất `slot - 86_399`, span
+    /// giờ đúng biên, surplus sổ già do vòng begin/hủy cũ và do
+    /// đăng ký/thu hồi/chuyển máy chính không bị khóa oan.
+    #[test]
+    fn pending_begin_history_rehydrate_truncation_stale_inflated_ac28() {
+        let f = fx();
+        let rehydrate_at = |record: AccountDeviceRegistryRecord, now: UnixSeconds| {
+            let expected = ExpectedDeviceBinding {
+                account_id: record.account_id,
+                generation: record.generation,
+                primary_device_id: record.primary_device_id,
+            };
+            AccountDeviceRegistry::rehydrate(record, &expected, now)
+        };
+        let clone_record = |base: &AccountDeviceRegistryRecord| AccountDeviceRegistryRecord {
+            account_id: base.account_id,
+            primary_device_id: base.primary_device_id,
+            devices: base.devices.clone(),
+            pending_device: base.pending_device,
+            pending_begin_history: base.pending_begin_history.clone(),
+            generation: base.generation,
+            created_at: base.created_at,
+            last_event_at: base.last_event_at,
+            last_operation: base.last_operation,
+        };
+        let cycle = |aggregate: &mut AccountDeviceRegistry, now: i64, cancel: bool| {
+            let candidate = DeviceId::new();
+            let pending_id = PendingDeviceEnrollmentId::new();
+            begin_result(
+                &f,
+                aggregate,
+                pending_id,
+                candidate,
+                pending_binding(),
+                at(now),
+            )
+            .unwrap();
+            if cancel {
+                cancel_result(&f, aggregate, pending_id, f.primary, at(now)).unwrap();
+            }
+        };
+
+        // F1 PoC: 5 vòng begin/hủy tại 0..=4, generation 11,
+        // slot Cancelled tại 4, lịch sử [0..=4]. Lịch sử đầy đủ
+        // dựng lại được và begin thứ 6 trong giờ bị trần chặn;
+        // cắt còn [4], [3, 4] hay 4 mốc đều dưới sàn 5 begin bị
+        // buộc (sổ trẻ một thiết bị: surplus chỉ là vòng
+        // begin/hủy) nên bị chối, không mở đường bypass trần.
+        let mut aggregate = agg(&f);
+        for now in 0..5 {
+            cycle(&mut aggregate, now, true);
+        }
+        assert_eq!(aggregate.generation(), 11);
+        assert_eq!(
+            aggregate.pending_begin_history(),
+            [at(0), at(1), at(2), at(3), at(4)].as_slice()
+        );
+        let base = aggregate.to_record();
+        let mut restored = rehydrate_at(clone_record(&base), at(4)).unwrap();
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut restored,
+                PendingDeviceEnrollmentId::new(),
+                DeviceId::new(),
+                pending_binding(),
+                at(5)
+            ),
+            Err(DeviceRegistryError::PendingBeginRateLimitReached)
+        );
+        for truncated in [
+            vec![at(4)],
+            vec![at(3), at(4)],
+            vec![at(1), at(2), at(3), at(4)],
+        ] {
+            let mut record = clone_record(&base);
+            record.pending_begin_history = truncated;
+            assert_eq!(
+                rehydrate_at(record, at(4)).err(),
+                Some(DeviceRegistryError::InvalidRecord)
+            );
+        }
+        // Biến thể slot Pending sống ở begin thứ 5: cắt còn [4]
+        // cũng bị chối, lịch sử đầy đủ qua.
+        let mut aggregate = agg(&f);
+        for now in 0..4 {
+            cycle(&mut aggregate, now, true);
+        }
+        cycle(&mut aggregate, 4, false);
+        assert_eq!(aggregate.generation(), 10);
+        let base = aggregate.to_record();
+        rehydrate_at(clone_record(&base), at(4)).unwrap();
+        let mut record = clone_record(&base);
+        record.pending_begin_history = vec![at(4)];
+        assert_eq!(
+            rehydrate_at(record, at(4)).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+
+        // Tổng quát hóa qua biên ngày: 11 vòng cách 8_640 giây,
+        // slot tại 86_400, lịch sử thật 10 mốc [8_640..=86_400].
+        // Tổng begin tối thiểu 11, begin cũ ngoài cửa sổ tối đa 5
+        // (mọi begin cũ nằm tại mốc tạo sổ, trần giờ), nên sàn
+        // trong cửa sổ là 6: cắt còn 5 mốc bị chối, đúng 6 mốc
+        // cuối là khả thi và qua.
+        let mut aggregate = agg(&f);
+        for index in 0..11_i64 {
+            cycle(&mut aggregate, index * 8_640, index < 10);
+        }
+        assert_eq!(aggregate.pending_begin_history().len(), 10);
+        let base = aggregate.to_record();
+        rehydrate_at(clone_record(&base), at(86_400)).unwrap();
+        let mut record = clone_record(&base);
+        record.pending_begin_history = base.pending_begin_history[5..].to_vec();
+        assert_eq!(
+            rehydrate_at(record, at(86_400)).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = clone_record(&base);
+        record.pending_begin_history = base.pending_begin_history[4..].to_vec();
+        rehydrate_at(record, at(86_400)).unwrap();
+
+        // Mốc stale: begin/hủy tại 0 rồi begin tại 86_400 prune
+        // mốc 0. Chèn lại mốc đúng `slot - 86_400` bị chối; mốc
+        // `slot - 86_399` là mốc cũ nhất còn giữ được và qua;
+        // lịch sử thật [86_400] qua.
+        let mut aggregate = agg(&f);
+        cycle(&mut aggregate, 0, true);
+        cycle(&mut aggregate, 86_400, false);
+        assert_eq!(aggregate.pending_begin_history(), [at(86_400)].as_slice());
+        let base = aggregate.to_record();
+        rehydrate_at(clone_record(&base), at(86_400)).unwrap();
+        let mut record = clone_record(&base);
+        record.pending_begin_history = vec![at(0), at(86_400)];
+        assert_eq!(
+            rehydrate_at(record, at(86_400)).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = clone_record(&base);
+        record.pending_begin_history = vec![at(1), at(86_400)];
+        rehydrate_at(record, at(86_400)).unwrap();
+
+        // F2 phồng lịch sử: một begin tại 3_600, generation 2,
+        // trần begin khả thi là 1. Lịch sử 10 mốc thỏa mọi kiểm
+        // cũ (không giảm, span 6 mốc đúng 3_600, mốc cuối đúng
+        // slot) vẫn bị chối; 2 mốc cũng bị chối; lịch sử thật
+        // [3_600] qua.
+        let mut aggregate = agg(&f);
+        cycle(&mut aggregate, 3_600, false);
+        assert_eq!(aggregate.generation(), 2);
+        let base = aggregate.to_record();
+        rehydrate_at(clone_record(&base), at(3_600)).unwrap();
+        let mut record = clone_record(&base);
+        record.pending_begin_history = [
+            at(0),
+            at(0),
+            at(0),
+            at(0),
+            at(0),
+            at(3_600),
+            at(3_600),
+            at(3_600),
+            at(3_600),
+            at(3_600),
+        ]
+        .to_vec();
+        assert_eq!(
+            rehydrate_at(record, at(3_600)).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        let mut record = clone_record(&base);
+        record.pending_begin_history = vec![at(0), at(3_600)];
+        assert_eq!(
+            rehydrate_at(record, at(3_600)).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+
+        // Đối chứng sổ già surplus vòng begin/hủy cũ: 5 vòng tại
+        // 0..=4 rồi vòng tại 200_000, lịch sử thật chỉ
+        // [200_000] sau prune, dựng lại qua và begin kế tiếp
+        // hợp lệ không bị khóa oan.
+        let mut aggregate = agg(&f);
+        for now in 0..5 {
+            cycle(&mut aggregate, now, true);
+        }
+        cycle(&mut aggregate, 200_000, true);
+        assert_eq!(aggregate.pending_begin_history(), [at(200_000)].as_slice());
+        let mut restored = rehydrate_at(aggregate.to_record(), at(200_000)).unwrap();
+        cycle(&mut restored, 200_001, true);
+
+        // Đối chứng surplus đăng ký/thu hồi/chuyển máy chính:
+        // đăng ký máy phụ, chuyển qua lại bốn lần (surplus
+        // promote sổ trẻ), begin/hủy; rồi sổ già đăng ký + thu
+        // hồi máy thứ ba và begin/hủy gần đó. Lịch sử thật qua
+        // rehydrate; cắt mốc begin của lần đăng ký gần đây
+        // (neo enroll gần: đăng ký 100_000 buộc begin trong cửa
+        // sổ của slot 100_002, phân biệt begin slot) bị chối.
+        let mut aggregate = with_secondary(&f);
+        for (source, destination, now) in [
+            (f.primary, f.secondary, 20),
+            (f.secondary, f.primary, 21),
+            (f.primary, f.secondary, 22),
+            (f.secondary, f.primary, 23),
+        ] {
+            let operation = DeviceOperationId::new();
+            let snap = snapshot(&f, &aggregate);
+            aggregate
+                .promote_primary(
+                    operation,
+                    destination,
+                    &snap,
+                    completion_evidence(
+                        f.account,
+                        source,
+                        destination,
+                        VaultSnapshotId::new(),
+                        at(now),
+                    ),
+                    policy(),
+                    at(now),
+                )
+                .unwrap();
+        }
+        cycle(&mut aggregate, 24, true);
+        assert_eq!(
+            aggregate.pending_begin_history(),
+            [at(10), at(24)].as_slice()
+        );
+        rehydrate_at(aggregate.to_record(), at(24)).unwrap();
+        enroll_ok(&f, &mut aggregate, f.third, at(100_000));
+        revoke_ok(&f, &mut aggregate, f.primary, f.third, at(100_001));
+        cycle(&mut aggregate, 100_002, true);
+        assert_eq!(
+            aggregate.pending_begin_history(),
+            [at(100_000), at(100_002)].as_slice()
+        );
+        let base = aggregate.to_record();
+        rehydrate_at(clone_record(&base), at(100_002)).unwrap();
+        let mut record = clone_record(&base);
+        record.pending_begin_history = vec![at(100_002)];
+        assert_eq!(
+            rehydrate_at(record, at(100_002)).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
     }
 }
