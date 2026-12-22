@@ -7904,6 +7904,7 @@ mod tests {
             vault_snapshot,
             100,
             100,
+            [9; 32],
             false,
             false,
             now,

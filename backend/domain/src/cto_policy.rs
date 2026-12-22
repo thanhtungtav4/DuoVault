@@ -131,6 +131,20 @@
 //!   nối endpoint/DB, mint khẳng định đã xác minh khóa và hiển
 //!   thị `retry_after` cho phiên đã xác thực là residual tầng
 //!   gọi (G1/G2), không chọn crypto/KDF/entropy ở đây.
+//! - **Đã thực thi — trần khai báo relay + digest manifest**
+//!   (CTO-TRANSFER-01 mục 8 bổ sung 22/12/2026, residual #17
+//!   chưa đóng): khai báo relay tối đa
+//!   [`RELAY_DECLARED_VAULT_MAX_BYTES`] 5 GiB, hằng độc lập
+//!   không alias [`FREE_STORAGE_BYTES`] và không phải hạn mức
+//!   gói/quota; công thức trần gói declared + floor(5%) +
+//!   16 MiB giữ nguyên (trần gói tối đa 5_653_921_792), chỉ
+//!   kênh relay, `Local` không trần khai báo. `manifest_digest`
+//!   mờ khác 0 ở mọi kênh ràng nhất quán assertion/aggregate/
+//!   record/fingerprint Create/hàng rào kỳ vọng và admission/
+//!   sổ/meter relay; digest chỉ chứng minh cùng một manifest
+//!   được trình nhất quán, **không** chứng minh khai báo đúng
+//!   dung lượng két thật — thuật toán manifest + xác minh tính
+//!   thật của khai báo chờ G2.
 //! - **Đã thực thi — trần bắt đầu pending thiết bị theo tài khoản
 //!   domain** (CTO-DEVICE-01 bổ sung 22/12/2026): begin thành công
 //!   tối đa [`PENDING_DEVICE_BEGIN_MAX_PER_HOUR`] lần/
@@ -436,6 +450,18 @@ pub const RELAY_STORE_FORWARD_WINDOW_SECS: i64 = 30 * SECS_PER_DAY;
 /// (CTO-TRANSFER-01 mục 8): 1 phiên; slot chỉ giải phóng bởi
 /// đúng phiên đang giữ.
 pub const RELAY_STORE_FORWARD_MAX_ACTIVE_SESSIONS: u32 = 1;
+/// Trần dung lượng két ciphertext **khai báo** cho kênh relay:
+/// 5 GiB (CTO-TRANSFER-01 mục 8, CTO bổ sung 22/12/2026).
+/// Hằng riêng, **không alias** [`FREE_STORAGE_BYTES`]: trùng số
+/// hôm nay nhưng là quyết định độc lập — đây là trần chống lạm
+/// dụng relay theo khai báo lúc ghép cặp, **không** phải hạn mức
+/// gói/quota (két/relay không tính quota, mục 8 cấm biến trần
+/// này thành hạn mức gói trả phí O11/O12). Chỉ kênh relay bị
+/// trần này; kênh `Local` không trần khai báo. Khai báo relay
+/// vượt trần bị từ chối trước khi tính trần gói/phiên/slot;
+/// digest manifest chỉ ràng nhất quán khai báo, tính thật của
+/// khai báo chờ cơ chế G2 (residual #17 chưa đóng).
+pub const RELAY_DECLARED_VAULT_MAX_BYTES: u64 = 5 * BYTES_PER_GIB;
 /// Phần trăm cộng thêm trên dung lượng két ciphertext khai báo
 /// để ra trần gói relay (CTO-TRANSFER-01 mục 8): +5%, làm
 /// tròn xuống khi tính (cách tính chờ CTO ratify, xem crate
@@ -1045,6 +1071,7 @@ mod tests {
         assert_eq!(RELAY_STORE_FORWARD_MAX_SESSIONS_PER_WINDOW, 3);
         assert_eq!(RELAY_STORE_FORWARD_WINDOW_SECS, 2_592_000);
         assert_eq!(RELAY_STORE_FORWARD_MAX_ACTIVE_SESSIONS, 1);
+        assert_eq!(RELAY_DECLARED_VAULT_MAX_BYTES, 5_368_709_120);
         assert_eq!(RELAY_PACKAGE_CAP_PERCENT, 5);
         assert_eq!(RELAY_PACKAGE_CAP_FIXED_BYTES, 16_777_216);
         assert_eq!(RELAY_REALTIME_RETRY_PERCENT, 10);

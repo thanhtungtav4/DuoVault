@@ -64,11 +64,22 @@
 //! kênh relay đòi `relay_consent`, dữ liệu di động chỉ khi
 //! `cellular_allowed` đã đồng ý tường minh (mặc định phía tầng gọi
 //! là Wi-Fi, domain không tự bật), `total_bytes > 0`, khai báo
-//! `declared_vault_ciphertext_bytes > 0` ở **mọi** kênh, và kênh
-//! relay `total_bytes <= relay_package_cap_bytes(declared)`
-//! checked (vượt/tràn trần là `PackageCapExceeded`; công thức
-//! một nguồn [`relay_package_cap_bytes`], admission relay gọi
-//! lại). Kênh `Local` không trần gói và không quota/số lần nào
+//! `declared_vault_ciphertext_bytes > 0` ở **mọi** kênh, kênh
+//! relay khai báo không vượt
+//! [`crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES`] 5 GiB
+//! (hằng độc lập, không alias hạn mức free, không phải hạn mức
+//! gói/quota) và `total_bytes <=
+//! relay_package_cap_bytes(declared)` checked (vượt trần khai
+//! báo/trần gói là `PackageCapExceeded`; công thức một nguồn
+//! [`relay_package_cap_bytes`], admission relay gọi lại).
+//! `manifest_digest` mờ 32 byte khác 0 ở **mọi** kênh (digest 0
+//! lúc khởi tạo là `AssertionMismatch`, không thêm biến thể
+//! lỗi): digest chỉ ràng nhất quán cùng một manifest qua
+//! assertion/aggregate/record/fingerprint Create/hàng rào kỳ
+//! vọng và admission relay, **không** chứng minh khai báo đúng
+//! dung lượng két thật — thuật toán manifest + xác minh tính
+//! thật của khai báo chờ G2, residual #17 chưa đóng. Kênh
+//! `Local` không trần gói/khai báo và không quota/số lần nào
 //! (AC-34: relay miễn phí, không tính quota space; chống lạm
 //! dụng ngoài trần gói là rate-limit/trần phiên tầng gọi). Hai hạn tách riêng đã áp được lưu cùng bản
 //! ghi, checked tại khởi tạo (tràn là `Overflow`):
@@ -302,7 +313,8 @@
 //!
 //! [`VaultTransfer::to_record`]/[`VaultTransfer::rehydrate`] đối
 //! chiếu hàng rào kỳ vọng độc lập [`ExpectedVaultTransferBinding`]
-//! (tài khoản, chuyển, `generation`, cặp máy, kênh, hai deadline
+//! (tài khoản, chuyển, `generation`, cặp máy, kênh,
+//! `manifest_digest`, hai deadline
 //! ghép cặp/relay đã áp, deadline retention hiện tại,
 //! `received_deadline` và `promote_effective_at`) suy từ
 //! hàng chuyển
@@ -317,7 +329,9 @@
 //! lưu tạm, `Completed` relay cleanup `NotRequired`, cleanup
 //! `Pending` ở pha trước nhận/kênh không lưu tạm, lưu tạm
 //! `ReceivedVerified`/`PromotePending` cleanup `NotRequired`,
-//! cleanup `Confirmed` mà fingerprint thao tác cuối không phải
+//! `manifest_digest` 0 hoặc lệch fingerprint Create (lệch hàng
+//! rào kỳ vọng là `SnapshotMismatch`), relay khai báo vượt trần
+//! 5 GiB (trần gói tính lại `None`), cleanup `Confirmed` mà fingerprint thao tác cuối không phải
 //! `ConfirmRelayCleanup` và không phải thao tác sau confirm lưu
 //! tạm (initiate/effectuate/complete/cancel/expire/invalidate
 //! giữ nguyên `Confirmed`), khai báo 0 hoặc relay
@@ -480,8 +494,14 @@ const PUBLIC_CODE: &str = "vault.transfer_not_available";
 /// floor(declared * 5 / 100) + 16 MiB` (CTO-TRANSFER-01 mục 8,
 /// hằng [`crate::cto_policy::RELAY_PACKAGE_CAP_PERCENT`]/
 /// [`crate::cto_policy::RELAY_PACKAGE_CAP_FIXED_BYTES`]), mọi
-/// cộng đều checked. `declared == 0` hoặc tràn `u64` trả `None`
-/// (không nhận gói không khai báo, không wrap/saturate). Làm
+/// cộng đều checked. `declared == 0`, khai báo vượt trần relay
+/// [`crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES`] 5 GiB
+/// (hằng độc lập không alias hạn mức free, không phải hạn mức
+/// gói/quota; trần gói tối đa tại khai báo 5 GiB là
+/// 5_653_921_792) hoặc tràn `u64` trả `None` (không nhận gói
+/// không khai báo/vượt trần khai báo, không wrap/saturate).
+/// Chỉ kênh relay dùng trần này; `Local` không trần khai báo/
+/// gói. Làm
 /// tròn xuống ở +5% là lựa chọn Tech Lead vì CTO không ghi cách
 /// làm tròn, chờ CTO ratify — không đổi khi chưa ratify. Đây là
 /// **nguồn công thức duy nhất**: khởi tạo/dựng lại chuyển két ở
@@ -489,7 +509,9 @@ const PUBLIC_CODE: &str = "vault.transfer_not_available";
 /// hàm này, không chép công thức.
 #[must_use]
 pub fn relay_package_cap_bytes(declared_vault_ciphertext_bytes: u64) -> Option<u64> {
-    if declared_vault_ciphertext_bytes == 0 {
+    if declared_vault_ciphertext_bytes == 0
+        || declared_vault_ciphertext_bytes > crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES
+    {
         return None;
     }
     declared_vault_ciphertext_bytes
@@ -832,7 +854,8 @@ impl VaultTransferSnapshot {
 /// Khẳng định ghép cặp tại chỗ đã được **server xác minh**: hai máy
 /// cùng tài khoản đã ghép cặp tại chỗ (QR/đối chiếu mã, cơ chế G2),
 /// gắn chặt tài khoản/chuyển/thao tác/cặp máy/kênh/ảnh chụp két/
-/// `total_bytes`/consent trong cửa sổ `observed_at <= now <
+/// `total_bytes`/khai báo/`manifest_digest` mờ khác 0/consent
+/// trong cửa sổ `observed_at <= now <
 /// valid_until`. Trường riêng tư, không `Clone`/`Copy`/`Serialize`,
 /// `Debug` đã che, đường dựng duy nhất
 /// [`VerifiedVaultPairingAssertion::from_server_verification`].
@@ -848,6 +871,7 @@ pub struct VerifiedVaultPairingAssertion {
     vault_snapshot_id: VaultSnapshotId,
     total_bytes: u64,
     declared_vault_ciphertext_bytes: u64,
+    manifest_digest: [u8; 32],
     relay_consent: bool,
     cellular_allowed: bool,
     observed_at: UnixSeconds,
@@ -876,6 +900,7 @@ impl VerifiedVaultPairingAssertion {
         vault_snapshot_id: VaultSnapshotId,
         total_bytes: u64,
         declared_vault_ciphertext_bytes: u64,
+        manifest_digest: [u8; 32],
         relay_consent: bool,
         cellular_allowed: bool,
         observed_at: UnixSeconds,
@@ -891,6 +916,7 @@ impl VerifiedVaultPairingAssertion {
             vault_snapshot_id,
             total_bytes,
             declared_vault_ciphertext_bytes,
+            manifest_digest,
             relay_consent,
             cellular_allowed,
             observed_at,
@@ -944,6 +970,15 @@ impl VerifiedVaultPairingAssertion {
     #[must_use]
     pub const fn declared_vault_ciphertext_bytes(&self) -> u64 {
         self.declared_vault_ciphertext_bytes
+    }
+
+    /// Digest manifest mờ 32 byte của ảnh chụp két, phải khác 0
+    /// ở mọi kênh khi khởi tạo. Chỉ ràng nhất quán cùng một
+    /// manifest; không chứng minh khai báo đúng dung lượng két
+    /// thật, thuật toán manifest chờ G2 (residual #17).
+    #[must_use]
+    pub const fn manifest_digest(&self) -> [u8; 32] {
+        self.manifest_digest
     }
 
     #[must_use]
@@ -1301,6 +1336,7 @@ pub enum VaultTransferFingerprintKind {
         vault_snapshot_id: VaultSnapshotId,
         total_bytes: u64,
         declared_vault_ciphertext_bytes: u64,
+        manifest_digest: [u8; 32],
         relay_consent: bool,
         cellular_allowed: bool,
         method: ReauthenticationMethod,
@@ -1440,12 +1476,16 @@ pub enum VaultTransferError {
     InvalidTotalBytes,
     /// Khai báo dung lượng két ciphertext bằng 0 (mọi kênh đều
     /// đòi khai báo dương, kể cả `Local` không trần gói).
+    /// Digest manifest 0 dùng `AssertionMismatch` có sẵn, không
+    /// biến thể lỗi riêng.
     #[error("vault transfer not available")]
     InvalidDeclaredBytes,
-    /// Kênh relay mà `total_bytes` vượt trần gói
+    /// Kênh relay mà khai báo vượt trần
+    /// [`crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES`]
+    /// 5 GiB, `total_bytes` vượt trần gói
     /// [`relay_package_cap_bytes`] của khai báo, hoặc trần gói
     /// tràn `u64` (checked, fail-closed). Kênh `Local` không
-    /// trần gói nên không lỗi này.
+    /// trần khai báo/gói nên không lỗi này.
     #[error("vault transfer not available")]
     PackageCapExceeded,
     #[error("vault transfer not available")]
@@ -1526,6 +1566,7 @@ pub struct VaultTransfer {
     vault_snapshot_id: VaultSnapshotId,
     total_bytes: u64,
     declared_vault_ciphertext_bytes: u64,
+    manifest_digest: [u8; 32],
     sent_bytes: u64,
     received_bytes: u64,
     relay_consent: bool,
@@ -1562,7 +1603,8 @@ impl fmt::Debug for VaultTransfer {
 /// khoản, lần chuyển, `generation`, cặp máy nguồn/đích hiện tại,
 /// kênh bất biến, hai deadline ghép cặp/relay đã áp lúc khởi tạo
 /// và deadline retention lưu tạm hiện tại của hàng (`None` khi
-/// chưa lưu). Kênh + deadline nằm trong hàng rào để bản ghi bị
+/// chưa lưu). Kênh + digest manifest + deadline nằm trong hàng
+/// rào để bản ghi bị
 /// sửa kênh `Local`/`StoreAndForward` thành `RealtimeRelay` (kèm
 /// consent/deadline/TTL sửa nhất quán) hoặc kéo dài
 /// `relay_deadline`/`retention_deadline` nhất quán TTL không tự
@@ -1576,6 +1618,10 @@ pub struct ExpectedVaultTransferBinding {
     pub source_device_id: DeviceId,
     pub destination_device_id: DeviceId,
     pub channel: VaultTransferChannel,
+    /// Digest manifest hiện tại của hàng, suy độc lập từ CSDL
+    /// (không chép từ bản ghi/request): bản ghi sửa digest
+    /// nhất quán vẫn lệch hàng rào là `SnapshotMismatch`.
+    pub manifest_digest: [u8; 32],
     pub pairing_deadline: UnixSeconds,
     pub relay_deadline: Option<UnixSeconds>,
     pub retention_deadline: Option<UnixSeconds>,
@@ -1686,6 +1732,13 @@ impl VaultTransfer {
     #[must_use]
     pub const fn declared_vault_ciphertext_bytes(&self) -> u64 {
         self.declared_vault_ciphertext_bytes
+    }
+
+    /// Digest manifest mờ khác 0 lúc khởi tạo, bất biến: trục
+    /// nhất quán manifest, không chứng minh khai báo đúng thật.
+    #[must_use]
+    pub const fn manifest_digest(&self) -> [u8; 32] {
+        self.manifest_digest
     }
 
     #[must_use]
@@ -2299,6 +2352,7 @@ impl VaultTransfer {
             || pairing.transfer_id != transfer_id
             || pairing.operation_id != operation_id
             || source == destination
+            || pairing.manifest_digest == [0; 32]
         {
             return Err(VaultTransferError::AssertionMismatch);
         }
@@ -2338,9 +2392,12 @@ impl VaultTransfer {
             return Err(VaultTransferError::InvalidTotalBytes);
         }
         // Khai báo dung lượng két ciphertext dương ở mọi kênh;
-        // kênh relay còn bị trần gói checked theo khai báo
-        // (tràn trần là fail-closed), kênh `Local` không trần
-        // gói (AC-34: không quota/trần dung lượng cục bộ).
+        // kênh relay còn bị trần khai báo 5 GiB + trần gói
+        // checked theo khai báo (vượt/tràn là fail-closed qua
+        // `relay_package_cap_bytes` trả `None`), kênh `Local`
+        // không trần khai báo/gói (AC-34: không quota/trần dung
+        // lượng cục bộ). Digest manifest khác 0 đã kiểm ở gắn
+        // kết khẳng định phía trên, mọi kênh.
         if pairing.declared_vault_ciphertext_bytes == 0 {
             return Err(VaultTransferError::InvalidDeclaredBytes);
         }
@@ -2374,6 +2431,7 @@ impl VaultTransfer {
             vault_snapshot_id: pairing.vault_snapshot_id,
             total_bytes: pairing.total_bytes,
             declared_vault_ciphertext_bytes: pairing.declared_vault_ciphertext_bytes,
+            manifest_digest: pairing.manifest_digest,
             relay_consent: pairing.relay_consent,
             cellular_allowed: pairing.cellular_allowed,
             method: grant.method(),
@@ -2395,6 +2453,7 @@ impl VaultTransfer {
             vault_snapshot_id: pairing.vault_snapshot_id,
             total_bytes: pairing.total_bytes,
             declared_vault_ciphertext_bytes: pairing.declared_vault_ciphertext_bytes,
+            manifest_digest: pairing.manifest_digest,
             sent_bytes: 0,
             received_bytes: 0,
             relay_consent: pairing.relay_consent,
@@ -2482,6 +2541,7 @@ impl VaultTransfer {
             vault_snapshot_id: pairing.vault_snapshot_id,
             total_bytes: pairing.total_bytes,
             declared_vault_ciphertext_bytes: pairing.declared_vault_ciphertext_bytes,
+            manifest_digest: pairing.manifest_digest,
             relay_consent: pairing.relay_consent,
             cellular_allowed: pairing.cellular_allowed,
             method: grant.method(),
@@ -3483,6 +3543,7 @@ pub struct VaultTransferRecord {
     vault_snapshot_id: VaultSnapshotId,
     total_bytes: u64,
     declared_vault_ciphertext_bytes: u64,
+    manifest_digest: [u8; 32],
     sent_bytes: u64,
     received_bytes: u64,
     relay_consent: bool,
@@ -3524,6 +3585,7 @@ impl VaultTransferRecord {
         vault_snapshot_id: VaultSnapshotId,
         total_bytes: u64,
         declared_vault_ciphertext_bytes: u64,
+        manifest_digest: [u8; 32],
         sent_bytes: u64,
         received_bytes: u64,
         relay_consent: bool,
@@ -3559,6 +3621,7 @@ impl VaultTransferRecord {
             vault_snapshot_id,
             total_bytes,
             declared_vault_ciphertext_bytes,
+            manifest_digest,
             sent_bytes,
             received_bytes,
             relay_consent,
@@ -3631,6 +3694,11 @@ impl VaultTransferRecord {
     }
 
     #[must_use]
+    pub const fn manifest_digest(&self) -> [u8; 32] {
+        self.manifest_digest
+    }
+
+    #[must_use]
     pub const fn generation(&self) -> u64 {
         self.generation
     }
@@ -3695,6 +3763,7 @@ fn copy_fingerprint_kind(kind: &VaultTransferFingerprintKind) -> VaultTransferFi
             vault_snapshot_id,
             total_bytes,
             declared_vault_ciphertext_bytes,
+            manifest_digest,
             relay_consent,
             cellular_allowed,
             method,
@@ -3711,6 +3780,7 @@ fn copy_fingerprint_kind(kind: &VaultTransferFingerprintKind) -> VaultTransferFi
             vault_snapshot_id: *vault_snapshot_id,
             total_bytes: *total_bytes,
             declared_vault_ciphertext_bytes: *declared_vault_ciphertext_bytes,
+            manifest_digest: *manifest_digest,
             relay_consent: *relay_consent,
             cellular_allowed: *cellular_allowed,
             method: *method,
@@ -3920,6 +3990,7 @@ impl VaultTransfer {
             vault_snapshot_id: self.vault_snapshot_id,
             total_bytes: self.total_bytes,
             declared_vault_ciphertext_bytes: self.declared_vault_ciphertext_bytes,
+            manifest_digest: self.manifest_digest,
             sent_bytes: self.sent_bytes,
             received_bytes: self.received_bytes,
             relay_consent: self.relay_consent,
@@ -3973,6 +4044,7 @@ impl VaultTransfer {
             || record.source_device_id != expected.source_device_id
             || record.destination_device_id != expected.destination_device_id
             || record.channel != expected.channel
+            || record.manifest_digest != expected.manifest_digest
             || record.pairing_deadline != expected.pairing_deadline
             || record.relay_deadline != expected.relay_deadline
             || record.retention_deadline != expected.retention_deadline
@@ -3993,6 +4065,7 @@ impl VaultTransfer {
             || record.source_device_id == record.destination_device_id
             || record.total_bytes == 0
             || record.declared_vault_ciphertext_bytes == 0
+            || record.manifest_digest == [0; 32]
             || (record.channel.is_relay()
                 && relay_package_cap_bytes(record.declared_vault_ciphertext_bytes)
                     .is_none_or(|cap| record.total_bytes > cap))
@@ -4439,6 +4512,7 @@ impl VaultTransfer {
                 vault_snapshot_id,
                 total_bytes,
                 declared_vault_ciphertext_bytes,
+                manifest_digest,
                 relay_consent,
                 cellular_allowed,
                 method,
@@ -4458,6 +4532,7 @@ impl VaultTransfer {
                     && *vault_snapshot_id == record.vault_snapshot_id
                     && *total_bytes == record.total_bytes
                     && *declared_vault_ciphertext_bytes == record.declared_vault_ciphertext_bytes
+                    && *manifest_digest == record.manifest_digest
                     && *relay_consent == record.relay_consent
                     && *cellular_allowed == record.cellular_allowed
                     && *method == record.method
@@ -4594,6 +4669,7 @@ impl VaultTransfer {
             vault_snapshot_id: record.vault_snapshot_id,
             total_bytes: record.total_bytes,
             declared_vault_ciphertext_bytes: record.declared_vault_ciphertext_bytes,
+            manifest_digest: record.manifest_digest,
             sent_bytes: record.sent_bytes,
             received_bytes: record.received_bytes,
             relay_consent: record.relay_consent,
@@ -4642,6 +4718,7 @@ mod tests {
     const RECEIVED_TTL: i64 = 3_600;
     const PROMOTE_WINDOW: i64 = 5;
     const TOTAL: u64 = 100;
+    const MANIFEST_DIGEST: [u8; 32] = [9; 32];
 
     fn at(secs: i64) -> UnixSeconds {
         UnixSeconds::new(secs)
@@ -4876,6 +4953,7 @@ mod tests {
             f.vault_snapshot,
             TOTAL,
             TOTAL,
+            MANIFEST_DIGEST,
             channel.is_relay(),
             false,
             now,
@@ -5465,6 +5543,7 @@ mod tests {
             vault_snapshot_id: record.vault_snapshot_id,
             total_bytes: record.total_bytes,
             declared_vault_ciphertext_bytes: record.declared_vault_ciphertext_bytes,
+            manifest_digest: record.manifest_digest,
             sent_bytes: record.sent_bytes,
             received_bytes: record.received_bytes,
             relay_consent: record.relay_consent,
@@ -5499,6 +5578,7 @@ mod tests {
             source_device_id: record.source_device_id,
             destination_device_id: record.destination_device_id,
             channel: record.channel,
+            manifest_digest: record.manifest_digest,
             pairing_deadline: record.pairing_deadline,
             relay_deadline: record.relay_deadline,
             retention_deadline: record.retention_deadline,
@@ -5543,6 +5623,7 @@ mod tests {
                 f.vault_snapshot,
                 TOTAL,
                 TOTAL,
+                MANIFEST_DIGEST,
                 false,
                 false,
                 at(observed),
@@ -5864,6 +5945,7 @@ mod tests {
                 vault_snapshot_id: f.vault_snapshot,
                 total_bytes: TOTAL,
                 declared_vault_ciphertext_bytes: TOTAL,
+                manifest_digest: MANIFEST_DIGEST,
                 relay_consent: false,
                 cellular_allowed: false,
                 method: ReauthenticationMethod::VaultPassword,
@@ -6474,6 +6556,7 @@ mod tests {
                     f.vault_snapshot,
                     TOTAL,
                     TOTAL,
+                    MANIFEST_DIGEST,
                     channel.is_relay(),
                     false,
                     at(now),
@@ -7397,6 +7480,7 @@ mod tests {
                 f.vault_snapshot,
                 TOTAL,
                 TOTAL,
+                MANIFEST_DIGEST,
                 false,
                 false,
                 at(100),
@@ -7454,6 +7538,7 @@ mod tests {
             f.vault_snapshot,
             u64::MAX,
             TOTAL,
+            MANIFEST_DIGEST,
             true,
             true,
             at(100),
@@ -7497,6 +7582,7 @@ mod tests {
             f.vault_snapshot,
             0,
             TOTAL,
+            MANIFEST_DIGEST,
             false,
             false,
             at(100),
@@ -7906,6 +7992,7 @@ mod tests {
             f.vault_snapshot,
             TOTAL,
             TOTAL,
+            MANIFEST_DIGEST,
             false,
             false,
             at(100),
@@ -8067,6 +8154,7 @@ mod tests {
                 f.vault_snapshot,
                 TOTAL,
                 TOTAL,
+                MANIFEST_DIGEST,
                 false,
                 false,
                 at(100),
@@ -8148,6 +8236,7 @@ mod tests {
             f2.vault_snapshot,
             TOTAL,
             TOTAL,
+            MANIFEST_DIGEST,
             false,
             false,
             at(100),
@@ -8184,6 +8273,7 @@ mod tests {
                     f.vault_snapshot,
                     TOTAL,
                     TOTAL,
+                    MANIFEST_DIGEST,
                     false,
                     false,
                     at(observed),
@@ -8383,6 +8473,7 @@ mod tests {
             f2.vault_snapshot,
             TOTAL,
             TOTAL,
+            MANIFEST_DIGEST,
             false,
             false,
             at(100),
@@ -8429,6 +8520,7 @@ mod tests {
             f.vault_snapshot,
             TOTAL,
             TOTAL,
+            MANIFEST_DIGEST,
             false,
             false,
             at(now - 100),
@@ -8473,6 +8565,7 @@ mod tests {
             f.vault_snapshot,
             TOTAL,
             TOTAL,
+            MANIFEST_DIGEST,
             true,
             false,
             at(now - 100),
@@ -10489,6 +10582,7 @@ mod tests {
             f.vault_snapshot,
             TOTAL + 1,
             TOTAL,
+            MANIFEST_DIGEST,
             true,
             false,
             at(110),
@@ -10515,6 +10609,7 @@ mod tests {
             f.vault_snapshot,
             TOTAL,
             TOTAL,
+            MANIFEST_DIGEST,
             true,
             true,
             at(110),
@@ -12778,6 +12873,7 @@ mod tests {
                         vault_snapshot_id: record.vault_snapshot_id,
                         total_bytes: record.total_bytes,
                         declared_vault_ciphertext_bytes: record.declared_vault_ciphertext_bytes,
+                        manifest_digest: record.manifest_digest,
                         relay_consent: record.relay_consent,
                         cellular_allowed: record.cellular_allowed,
                         method: record.method,
@@ -13035,6 +13131,7 @@ mod tests {
             f.vault_snapshot,
             total,
             total,
+            MANIFEST_DIGEST,
             relay_consent,
             cellular_allowed,
             at(now),
@@ -13499,6 +13596,7 @@ mod tests {
             f.vault_snapshot,
             TOTAL,
             TOTAL,
+            MANIFEST_DIGEST,
             true,
             false,
             at(now),
@@ -13639,6 +13737,7 @@ mod tests {
             f.vault_snapshot,
             TOTAL,
             TOTAL,
+            MANIFEST_DIGEST,
             false,
             false,
             at(i64::MIN),
@@ -13682,6 +13781,7 @@ mod tests {
                 f.vault_snapshot,
                 TOTAL,
                 TOTAL,
+                MANIFEST_DIGEST,
                 false,
                 false,
                 at(observed),
@@ -13736,6 +13836,7 @@ mod tests {
             f.vault_snapshot,
             TOTAL,
             TOTAL,
+            MANIFEST_DIGEST,
             false,
             false,
             at(100),
@@ -16436,6 +16537,7 @@ mod tests {
                 vault_snapshot_id: record.vault_snapshot_id,
                 total_bytes: record.total_bytes,
                 declared_vault_ciphertext_bytes: record.declared_vault_ciphertext_bytes,
+                manifest_digest: record.manifest_digest,
                 relay_consent: record.relay_consent,
                 cellular_allowed: record.cellular_allowed,
                 method: record.method,
@@ -17191,6 +17293,7 @@ mod tests {
             base.vault_snapshot_id,
             base.total_bytes,
             base.declared_vault_ciphertext_bytes,
+            base.manifest_digest,
             base.sent_bytes,
             base.received_bytes,
             base.relay_consent,
@@ -17319,6 +17422,7 @@ mod tests {
             vault_snapshot,
             TOTAL,
             TOTAL,
+            MANIFEST_DIGEST,
             false,
             false,
             at(now),
@@ -20163,6 +20267,27 @@ mod tests {
         declared_vault_ciphertext_bytes: u64,
         now: i64,
     ) -> VerifiedVaultPairingAssertion {
+        pairing_custom_digest(
+            f,
+            operation,
+            channel,
+            total_bytes,
+            declared_vault_ciphertext_bytes,
+            MANIFEST_DIGEST,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pairing_custom_digest(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        total_bytes: u64,
+        declared_vault_ciphertext_bytes: u64,
+        manifest_digest: [u8; 32],
+        now: i64,
+    ) -> VerifiedVaultPairingAssertion {
         VerifiedVaultPairingAssertion::from_server_verification(
             f.account,
             f.transfer,
@@ -20173,10 +20298,48 @@ mod tests {
             f.vault_snapshot,
             total_bytes,
             declared_vault_ciphertext_bytes,
+            manifest_digest,
             channel.is_relay(),
             false,
             at(now),
             at(now + 300),
+        )
+    }
+
+    fn create_custom_digest(
+        f: &Fx,
+        channel: VaultTransferChannel,
+        total_bytes: u64,
+        declared_vault_ciphertext_bytes: u64,
+        manifest_digest: [u8; 32],
+    ) -> Result<VaultTransferCreateOutcome, VaultTransferError> {
+        let operation = VaultTransferOperationId::new();
+        let snapshot = snap_custom(
+            f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.source),
+            OtherActiveVaultTransfer::None,
+        );
+        VaultTransfer::create(
+            f.transfer,
+            operation,
+            transfer_grant(f, operation, f.destination, at(100)),
+            pairing_custom_digest(
+                f,
+                operation,
+                channel,
+                total_bytes,
+                declared_vault_ciphertext_bytes,
+                manifest_digest,
+                100,
+            ),
+            &snapshot,
+            policy(),
+            at(100),
         )
     }
 
@@ -20226,6 +20389,18 @@ mod tests {
         assert_eq!(relay_package_cap_bytes(19), Some(19 + 16 * MIB));
         assert_eq!(relay_package_cap_bytes(u64::MAX), None);
         assert_eq!(relay_package_cap_bytes(u64::MAX - 16 * MIB), None);
+        // Biên trần khai báo relay 5 GiB (hằng độc lập, không
+        // alias hạn mức free/không hạn mức gói): đúng trần ra
+        // trần gói tối đa 5_653_921_792, trần - 1 theo công
+        // thức declared + floor(5%) + 16 MiB, trần + 1 là None.
+        let max = crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
+        assert_eq!(max, 5_368_709_120);
+        assert_eq!(relay_package_cap_bytes(max), Some(5_653_921_792));
+        assert_eq!(
+            relay_package_cap_bytes(max - 1),
+            Some(max - 1 + (max - 1) * 5 / 100 + 16 * MIB)
+        );
+        assert_eq!(relay_package_cap_bytes(max + 1), None);
 
         let declared = 100;
         let cap = relay_package_cap_bytes(declared).unwrap();
@@ -20265,10 +20440,52 @@ mod tests {
                 "{channel:?} declared 0"
             );
         }
-        // Local không trần gói: vượt trần relay và tổng cực lớn
-        // đều được nhận khi khai báo dương.
+        // Relay đúng trần khai báo 5 GiB + đúng trần gói tối đa
+        // được nhận; khai báo trần + 1 bị chặn cả hai kênh relay
+        // dù tổng nhỏ. Digest manifest vào aggregate.
+        let max = crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
+        for channel in [
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferChannel::StoreAndForward,
+        ] {
+            let f = fx();
+            let outcome = create_custom(&f, channel, 5_653_921_792, max).unwrap();
+            assert_eq!(outcome.transfer.declared_vault_ciphertext_bytes(), max);
+            assert_eq!(outcome.transfer.manifest_digest(), MANIFEST_DIGEST);
+            let f = fx();
+            assert_eq!(
+                create_custom(&f, channel, 1, max + 1).err(),
+                Some(VaultTransferError::PackageCapExceeded),
+                "{channel:?} declared max+1"
+            );
+            let f = fx();
+            assert!(
+                create_custom(&f, channel, 5_653_921_792, max - 1).is_err(),
+                "{channel:?} total over cap at declared max-1"
+            );
+        }
+        // Digest manifest 0 bị chặn ở mọi kênh bằng
+        // AssertionMismatch có sẵn, kể cả Local.
+        for channel in [
+            VaultTransferChannel::Local,
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferChannel::StoreAndForward,
+        ] {
+            let f = fx();
+            assert_eq!(
+                create_custom_digest(&f, channel, TOTAL, TOTAL, [0; 32]).err(),
+                Some(VaultTransferError::AssertionMismatch),
+                "{channel:?} digest 0"
+            );
+        }
+        // Local không trần gói/khai báo: vượt trần relay, khai
+        // báo vượt 5 GiB và tổng cực lớn đều được nhận khi khai
+        // báo dương + digest khác 0.
         let f = fx();
         assert!(create_custom(&f, VaultTransferChannel::Local, cap + 1, declared).is_ok());
+        let f = fx();
+        let outcome = create_custom(&f, VaultTransferChannel::Local, TOTAL, max + 1).unwrap();
+        assert_eq!(outcome.transfer.declared_vault_ciphertext_bytes(), max + 1);
         let f = fx();
         let outcome = create_custom(&f, VaultTransferChannel::Local, u64::MAX, 1).unwrap();
         assert_eq!(outcome.transfer.total_bytes(), u64::MAX);
@@ -20313,9 +20530,11 @@ mod tests {
             t.last_operation().fingerprint.kind,
             VaultTransferFingerprintKind::Create {
                 declared_vault_ciphertext_bytes: TOTAL,
+                manifest_digest: MANIFEST_DIGEST,
                 ..
             }
         ));
+        assert_eq!(t.manifest_digest(), MANIFEST_DIGEST);
         assert_eq!(
             t.retry_create(
                 operation,
@@ -20334,6 +20553,30 @@ mod tests {
             ),
             Err(VaultTransferError::OperationConflict)
         );
+        // Khác digest (kể cả digest 0) là xung đột; exact gồm
+        // digest là AlreadyApplied không hiệu ứng.
+        for digest in [[8; 32], [0; 32]] {
+            assert_eq!(
+                t.retry_create(
+                    operation,
+                    transfer_grant(&f, operation, f.destination, at(110)),
+                    pairing_custom_digest(
+                        &f,
+                        operation,
+                        VaultTransferChannel::StoreAndForward,
+                        TOTAL,
+                        TOTAL,
+                        digest,
+                        110,
+                    ),
+                    &snap_source(&f),
+                    policy(),
+                    at(110),
+                ),
+                Err(VaultTransferError::OperationConflict)
+            );
+        }
+        let generation = t.generation();
         assert_eq!(
             t.retry_create(
                 operation,
@@ -20352,10 +20595,40 @@ mod tests {
             ),
             Ok(VaultTransferOutcome::AlreadyApplied)
         );
+        assert_eq!(t.generation(), generation);
 
-        // Dựng lại: khai báo 0, relay tổng vượt trần tính lại,
-        // và khai báo lệch fingerprint Create đều bất khả thi.
+        // Dựng lại: khai báo 0, digest 0, relay tổng vượt trần
+        // tính lại, khai báo/digest lệch fingerprint Create đều
+        // bất khả thi; digest lệch hàng rào kỳ vọng là
+        // SnapshotMismatch.
         let base = t.to_record();
+        assert_eq!(base.manifest_digest(), MANIFEST_DIGEST);
+        let mut record = clone_record(&base);
+        record.manifest_digest = [0; 32];
+        assert_eq!(
+            rehydrate_record(record, 200).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        let mut record = clone_record(&base);
+        record.manifest_digest = [8; 32];
+        let expected = binding_of(&base);
+        assert_eq!(
+            VaultTransfer::rehydrate(record, &expected, policy(), at(200)).err(),
+            Some(VaultTransferError::SnapshotMismatch)
+        );
+        let mut record = clone_record(&base);
+        if let VaultTransferFingerprintKind::Create {
+            manifest_digest, ..
+        } = &mut record.last_operation.as_mut().unwrap().fingerprint.kind
+        {
+            *manifest_digest = [8; 32];
+        } else {
+            panic!("expected Create fingerprint");
+        }
+        assert_eq!(
+            rehydrate_record(record, 200).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
         let mut record = clone_record(&base);
         record.declared_vault_ciphertext_bytes = 0;
         assert_eq!(
@@ -20379,8 +20652,31 @@ mod tests {
             rehydrate_record(record, 200).err(),
             Some(VaultTransferError::InvalidRecord)
         );
-        // Local tổng cực lớn/khai báo nhỏ dựng lại được: không
-        // trần gói cục bộ.
+        // Relay khai báo sửa vượt trần 5 GiB (kèm fingerprint
+        // sửa nhất quán) dựng lại bất khả thi fail-closed.
+        let max = crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
+        let f = fx();
+        let t = create_custom(&f, VaultTransferChannel::RealtimeRelay, TOTAL, max)
+            .unwrap()
+            .transfer;
+        let mut record = t.to_record();
+        record.declared_vault_ciphertext_bytes = max + 1;
+        if let VaultTransferFingerprintKind::Create {
+            declared_vault_ciphertext_bytes,
+            ..
+        } = &mut record.last_operation.as_mut().unwrap().fingerprint.kind
+        {
+            *declared_vault_ciphertext_bytes = max + 1;
+        } else {
+            panic!("expected Create fingerprint");
+        }
+        assert_eq!(
+            rehydrate_record(record, 200).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        // Local tổng cực lớn/khai báo nhỏ và khai báo vượt 5 GiB
+        // dựng lại được: không trần gói/khai báo cục bộ, digest
+        // giữ nguyên.
         let f = fx();
         let t = create_custom(&f, VaultTransferChannel::Local, u64::MAX, 1)
             .unwrap()
@@ -20388,6 +20684,13 @@ mod tests {
         let restored = rehydrate_record(t.to_record(), 200).unwrap();
         assert_eq!(restored.total_bytes(), u64::MAX);
         assert_eq!(restored.declared_vault_ciphertext_bytes(), 1);
+        let f = fx();
+        let t = create_custom(&f, VaultTransferChannel::Local, TOTAL, max + 1)
+            .unwrap()
+            .transfer;
+        let restored = rehydrate_record(t.to_record(), 200).unwrap();
+        assert_eq!(restored.declared_vault_ciphertext_bytes(), max + 1);
+        assert_eq!(restored.manifest_digest(), MANIFEST_DIGEST);
     }
 
     #[test]

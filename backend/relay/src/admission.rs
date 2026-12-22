@@ -16,9 +16,19 @@
 //!
 //! # Hợp đồng tầng gọi và residual ghi rõ
 //!
-//! - Khai báo dung lượng két ciphertext là đầu vào tầng gọi;
-//!   xác minh/chống khai khống chưa chốt (CTO mục 16 residual
-//!   a) — code này **không** tuyên bố chống khai khống.
+//! - Khai báo dung lượng két ciphertext là đầu vào tầng gọi,
+//!   bị trần khai báo relay
+//!   [`duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES`]
+//!   5 GiB (hằng độc lập không alias hạn mức free, không phải
+//!   hạn mức gói/quota; chỉ kênh relay, `Local` không qua
+//!   admission này và không trần khai báo ở domain).
+//!   `manifest_digest` mờ 32 byte khác 0 ràng nhất quán
+//!   admission/sổ/meter với domain; digest chỉ chứng minh cùng
+//!   một manifest được trình nhất quán, **không** chứng minh
+//!   khai báo đúng dung lượng két thật — xác minh/chống khai
+//!   khống + thuật toán manifest chờ G2 (CTO mục 16 residual a,
+//!   residual #17 chưa đóng) — code này **không** tuyên bố
+//!   chống khai khống.
 //! - Làm tròn xuống ở +5%/+10% là lựa chọn Tech Lead vì CTO
 //!   không ghi cách làm tròn; đây là cách tính, không phải hạn
 //!   mức mới, chờ CTO ratify.
@@ -30,6 +40,14 @@
 //!   chối không tính. Sổ này là sổ theo tài khoản phía tầng
 //!   gọi phải bền hóa/đồng bộ nhất quán — module thuần không
 //!   tự nguyên tử qua nhiều instance.
+//! - Từ chối khai báo vượt trần 5 GiB/digest 0
+//!   (`InvalidDeclaredBytes`, không biến thể lỗi mới) xảy ra
+//!   **trước** đếm phiên/slot/ghi sổ: lần từ chối không tính
+//!   trần phiên, không chiếm slot lưu tạm, không ghi bản ghi
+//!   (mốc đồng hồ vẫn ghi nhận như mọi lần xin, chống lách
+//!   rollback). Thử lại exact gồm digest nhận diện trước mọi
+//!   kiểm trần/slot nên không bị trần mới chặn ngược và không
+//!   hiệu ứng; cùng id khác digest là xung đột.
 //! - [`Admission`] chỉ phát đúng một lần ở lần nhận đầu
 //!   ([`AdmissionOutcome::Admitted`]) và tiêu hao khi dựng
 //!   [`SessionByteMeter`]. Thử lại exact trả
@@ -144,8 +162,9 @@ macro_rules! copy_getters {
 pub enum RelayAdmissionError {
     /// Đồng hồ server đi lùi so với mốc đã quan sát.
     ClockRollback,
-    /// Khai báo dung lượng bằng 0 hoặc trần gói/ngân sách tràn
-    /// `u64` (fail-closed, không wrap/saturate).
+    /// Khai báo dung lượng bằng 0, vượt trần khai báo relay
+    /// 5 GiB, digest manifest bằng 0, hoặc trần gói/ngân sách
+    /// tràn `u64` (fail-closed, không wrap/saturate).
     InvalidDeclaredBytes,
     /// Kênh cục bộ không qua relay.
     UnsupportedChannel,
@@ -164,7 +183,8 @@ pub enum RelayAdmissionError {
     /// bị từ chối, trạng thái không đổi.
     ByteBudgetExceeded,
     /// Bản ghi dựng lại bất khả thi (sổ admission hoặc meter):
-    /// kênh cục bộ, khai báo 0/tràn trần, mốc không đơn điệu/
+    /// kênh cục bộ, khai báo 0/vượt trần 5 GiB/tràn trần, digest
+    /// manifest 0, mốc không đơn điệu/
     /// sau `now`, cửa sổ vượt trần phiên, slot lưu tạm không
     /// khớp bản ghi, hoặc `used` vượt ngân sách tính lại.
     /// Fail-closed, không sửa hộ bản ghi.
@@ -207,8 +227,9 @@ fn percent_uplift(base: u64, percent: u32) -> Option<u64> {
 /// Ngân sách byte trên dây của một phiên theo kênh: relay
 /// realtime bằng trần gói + `floor(cap * 10 / 100)` cho retry
 /// phần đã xác minh, lưu tạm bằng đúng trần gói (không
-/// +10%), kênh cục bộ không qua relay nên `None`. Khai báo 0
-/// hoặc tràn `u64` trả `None`.
+/// +10%), kênh cục bộ không qua relay nên `None`. Khai báo 0,
+/// vượt trần khai báo relay 5 GiB hoặc tràn `u64` trả `None`
+/// (qua [`relay_package_cap_bytes`] một nguồn ở domain).
 #[must_use]
 pub fn session_byte_budget(
     channel: VaultTransferChannel,
@@ -235,6 +256,7 @@ pub struct Admission {
     transfer_id: VaultTransferId,
     channel: VaultTransferChannel,
     declared_vault_ciphertext_bytes: u64,
+    manifest_digest: [u8; 32],
     package_cap_bytes: u64,
     session_byte_budget: u64,
 }
@@ -245,6 +267,7 @@ copy_getters!(Admission;
     transfer_id: VaultTransferId,
     channel: VaultTransferChannel,
     declared_vault_ciphertext_bytes: u64,
+    manifest_digest: [u8; 32],
     package_cap_bytes: u64,
     session_byte_budget: u64
 );
@@ -253,7 +276,8 @@ copy_getters!(Admission;
 pub enum AdmissionOutcome {
     /// Phiên mới được nhận và đã tính vào trần.
     Admitted(Admission),
-    /// Thử lại exact cùng `transfer_id + channel + declared`
+    /// Thử lại exact cùng
+    /// `transfer_id + channel + declared + manifest_digest`
     /// của phiên đã nhận; không đếm lại vào trần, không chiếm
     /// lại slot lưu tạm và **không mang payload khả năng
     /// nào** — không dựng được [`SessionByteMeter`] mới từ
@@ -265,7 +289,8 @@ pub enum AdmissionOutcome {
 redacted_debug!(AdmissionOutcome);
 
 /// Một dòng bản ghi admission đã bền hóa: phiên đã nhận
-/// `(transfer_id, channel, declared, admitted_at)`. Trường
+/// `(transfer_id, channel, declared, manifest_digest,
+/// admitted_at)`. Trường
 /// phẳng công khai để tầng lưu trữ ghi/đọc CSDL; tính khả thi
 /// kiểm ở [`RelayAdmissionLedger::rehydrate`], không ở đây.
 /// Không `Clone`/`Serialize`, `Debug` che.
@@ -273,6 +298,7 @@ pub struct RelayAdmissionRecord {
     pub transfer_id: VaultTransferId,
     pub channel: VaultTransferChannel,
     pub declared_vault_ciphertext_bytes: u64,
+    pub manifest_digest: [u8; 32],
     pub admitted_at: UnixSeconds,
 }
 
@@ -302,6 +328,7 @@ pub struct SessionByteMeterRecord {
     pub transfer_id: VaultTransferId,
     pub channel: VaultTransferChannel,
     pub declared_vault_ciphertext_bytes: u64,
+    pub manifest_digest: [u8; 32],
     pub used_bytes: u64,
 }
 
@@ -312,11 +339,13 @@ struct AdmissionRecord {
     transfer_id: VaultTransferId,
     channel: VaultTransferChannel,
     declared_bytes: u64,
+    manifest_digest: [u8; 32],
     admitted_at: UnixSeconds,
 }
 
 /// Sổ admission relay của một tài khoản: bản ghi phiên đã
-/// nhận `(transfer_id, channel, declared, admitted_at)` cộng
+/// nhận `(transfer_id, channel, declared, manifest_digest,
+/// admitted_at)` cộng
 /// slot lưu tạm active. Không `Clone`/`Serialize`/`Default`,
 /// `Debug` che.
 pub struct RelayAdmissionLedger {
@@ -398,6 +427,7 @@ impl RelayAdmissionLedger {
                     transfer_id: record.transfer_id,
                     channel: record.channel,
                     declared_vault_ciphertext_bytes: record.declared_bytes,
+                    manifest_digest: record.manifest_digest,
                     admitted_at: record.admitted_at,
                 })
                 .collect(),
@@ -409,7 +439,8 @@ impl RelayAdmissionLedger {
     /// Dựng lại sổ từ bản ghi CSDL tại `now` (giờ server),
     /// kiểm bản ghi bất khả thi fail-closed
     /// [`RelayAdmissionError::InvalidRecord`]: kênh cục bộ,
-    /// khai báo 0 hoặc trần gói/ngân sách tràn, `admitted_at`
+    /// khai báo 0/vượt trần 5 GiB hoặc trần gói/ngân sách tràn,
+    /// digest manifest 0, `admitted_at`
     /// không đơn điệu theo thứ tự bản ghi hoặc sau `now`,
     /// trùng `transfer_id`, bất kỳ cửa sổ trượt nào vượt trần
     /// phiên của kênh, slot lưu tạm không nằm trong bản ghi,
@@ -436,6 +467,7 @@ impl RelayAdmissionLedger {
         for (index, entry) in record.records.iter().enumerate() {
             if entry.channel == VaultTransferChannel::Local
                 || entry.declared_vault_ciphertext_bytes == 0
+                || entry.manifest_digest == [0; 32]
                 || session_byte_budget(entry.channel, entry.declared_vault_ciphertext_bytes)
                     .is_none()
                 || entry.admitted_at > now
@@ -499,6 +531,7 @@ impl RelayAdmissionLedger {
                     transfer_id: entry.transfer_id,
                     channel: entry.channel,
                     declared_bytes: entry.declared_vault_ciphertext_bytes,
+                    manifest_digest: entry.manifest_digest,
                     admitted_at: entry.admitted_at,
                 })
                 .collect(),
@@ -521,7 +554,14 @@ impl RelayAdmissionLedger {
         transfer_id: VaultTransferId,
         channel: VaultTransferChannel,
         declared_bytes: u64,
+        manifest_digest: [u8; 32],
     ) -> Result<Admission, RelayAdmissionError> {
+        // Digest 0 và khai báo 0/vượt trần 5 GiB/tràn đều
+        // `InvalidDeclaredBytes` có sẵn; kiểm tại đây, trước
+        // đếm phiên/slot/ghi sổ ở `admit`.
+        if manifest_digest == [0; 32] {
+            return Err(RelayAdmissionError::InvalidDeclaredBytes);
+        }
         let package_cap_bytes = relay_package_cap_bytes(declared_bytes)
             .ok_or(RelayAdmissionError::InvalidDeclaredBytes)?;
         let session_byte_budget = session_byte_budget(channel, declared_bytes)
@@ -530,6 +570,7 @@ impl RelayAdmissionLedger {
             transfer_id,
             channel,
             declared_vault_ciphertext_bytes: declared_bytes,
+            manifest_digest,
             package_cap_bytes,
             session_byte_budget,
         })
@@ -540,8 +581,11 @@ impl RelayAdmissionLedger {
     /// Cửa sổ trượt nửa mở `(now - window, now]`: bản ghi tại
     /// đúng `now - window` không tính, tại `now` tính. Hai
     /// kênh đếm tách riêng; phiên đã nhận tính vào trần bất kể
-    /// kết cục, admission bị từ chối không tính. Thử lại exact
-    /// cùng `transfer_id + channel + declared` trả
+    /// kết cục, admission bị từ chối không tính. Khai báo vượt
+    /// trần relay 5 GiB hoặc digest manifest 0 bị từ chối
+    /// `InvalidDeclaredBytes` trước đếm phiên/slot/ghi sổ.
+    /// Thử lại exact cùng
+    /// `transfer_id + channel + declared + manifest_digest` trả
     /// [`AdmissionOutcome::AlreadyAdmitted`] không payload,
     /// không đếm lại, không chiếm lại slot lưu tạm và không
     /// cấp thêm khả năng nào: [`Admission`] chỉ phát đúng một
@@ -563,14 +607,21 @@ impl RelayAdmissionLedger {
         transfer_id: VaultTransferId,
         channel: VaultTransferChannel,
         declared_vault_ciphertext_bytes: u64,
+        manifest_digest: [u8; 32],
     ) -> Result<AdmissionOutcome, RelayAdmissionError> {
         self.observe_clock(now)?;
+        // Nhận diện thử lại/xung đột (gồm digest) trước mọi
+        // kiểm trần khai báo/digest/phiên/slot: exact không
+        // hiệu ứng và không bị trần mới chặn ngược, khác digest
+        // (kể cả digest 0) là xung đột.
         if let Some(record) = self
             .records
             .iter()
             .find(|record| record.transfer_id == transfer_id)
         {
-            if record.channel == channel && record.declared_bytes == declared_vault_ciphertext_bytes
+            if record.channel == channel
+                && record.declared_bytes == declared_vault_ciphertext_bytes
+                && record.manifest_digest == manifest_digest
             {
                 return Ok(AdmissionOutcome::AlreadyAdmitted);
             }
@@ -578,7 +629,14 @@ impl RelayAdmissionLedger {
         }
         let (window_secs, max_sessions) =
             channel_window(channel).ok_or(RelayAdmissionError::UnsupportedChannel)?;
-        let admission = Self::admission_for(transfer_id, channel, declared_vault_ciphertext_bytes)?;
+        // Từ chối khai báo/digest trước đếm phiên, slot và ghi
+        // sổ phía dưới.
+        let admission = Self::admission_for(
+            transfer_id,
+            channel,
+            declared_vault_ciphertext_bytes,
+            manifest_digest,
+        )?;
         let in_window = count_in_window(
             self.records
                 .iter()
@@ -602,6 +660,7 @@ impl RelayAdmissionLedger {
             transfer_id,
             channel,
             declared_bytes: declared_vault_ciphertext_bytes,
+            manifest_digest,
             admitted_at: now,
         });
         if channel == VaultTransferChannel::StoreAndForward {
@@ -661,6 +720,7 @@ pub struct SessionByteMeter {
     transfer_id: VaultTransferId,
     channel: VaultTransferChannel,
     declared_vault_ciphertext_bytes: u64,
+    manifest_digest: [u8; 32],
     budget_bytes: u64,
     used_bytes: u64,
 }
@@ -671,6 +731,7 @@ copy_getters!(SessionByteMeter;
     transfer_id: VaultTransferId,
     channel: VaultTransferChannel,
     declared_vault_ciphertext_bytes: u64,
+    manifest_digest: [u8; 32],
     budget_bytes: u64,
     used_bytes: u64
 );
@@ -683,6 +744,7 @@ impl SessionByteMeter {
             transfer_id: admission.transfer_id,
             channel: admission.channel,
             declared_vault_ciphertext_bytes: admission.declared_vault_ciphertext_bytes,
+            manifest_digest: admission.manifest_digest,
             budget_bytes: admission.session_byte_budget,
             used_bytes: 0,
         }
@@ -697,6 +759,7 @@ impl SessionByteMeter {
             transfer_id: self.transfer_id,
             channel: self.channel,
             declared_vault_ciphertext_bytes: self.declared_vault_ciphertext_bytes,
+            manifest_digest: self.manifest_digest,
             used_bytes: self.used_bytes,
         }
     }
@@ -707,14 +770,17 @@ impl SessionByteMeter {
     /// từ kênh + khai báo qua [`session_byte_budget`]; bản ghi
     /// bất khả thi fail-closed
     /// [`RelayAdmissionError::InvalidRecord`]: kênh cục bộ,
-    /// khai báo 0 hoặc trần/ngân sách tràn, `used` vượt ngân
-    /// sách tính lại.
+    /// khai báo 0/vượt trần 5 GiB hoặc trần/ngân sách tràn,
+    /// digest manifest 0, `used` vượt ngân sách tính lại.
     ///
     /// # Errors
     ///
     /// [`RelayAdmissionError::InvalidRecord`] khi bất biến bản
     /// ghi vỡ; ra ngoài chỉ `public_code` generic.
     pub fn rehydrate(record: SessionByteMeterRecord) -> Result<Self, RelayAdmissionError> {
+        if record.manifest_digest == [0; 32] {
+            return Err(RelayAdmissionError::InvalidRecord);
+        }
         let budget_bytes =
             session_byte_budget(record.channel, record.declared_vault_ciphertext_bytes)
                 .ok_or(RelayAdmissionError::InvalidRecord)?;
@@ -725,6 +791,7 @@ impl SessionByteMeter {
             transfer_id: record.transfer_id,
             channel: record.channel,
             declared_vault_ciphertext_bytes: record.declared_vault_ciphertext_bytes,
+            manifest_digest: record.manifest_digest,
             budget_bytes,
             used_bytes: record.used_bytes,
         })
@@ -760,6 +827,7 @@ mod tests {
     use super::*;
 
     const MIB: u64 = 1024 * 1024;
+    const MANIFEST_DIGEST: [u8; 32] = [9; 32];
 
     fn ledger() -> RelayAdmissionLedger {
         RelayAdmissionLedger::new(AccountId::new())
@@ -772,7 +840,13 @@ mod tests {
         declared: u64,
     ) -> VaultTransferId {
         let transfer_id = VaultTransferId::new();
-        match ledger.admit(UnixSeconds::new(now), transfer_id, channel, declared) {
+        match ledger.admit(
+            UnixSeconds::new(now),
+            transfer_id,
+            channel,
+            declared,
+            MANIFEST_DIGEST,
+        ) {
             Ok(AdmissionOutcome::Admitted(admission)) => {
                 assert_eq!(admission.transfer_id(), transfer_id);
                 transfer_id
@@ -795,6 +869,17 @@ mod tests {
             relay_package_cap_bytes(1024 * MIB),
             Some(1024 * MIB + 53_687_091 + 16 * MIB)
         );
+        // Biên trần khai báo relay 5 GiB: đúng trần ra trần gói
+        // tối đa 5_653_921_792, trần - 1 theo công thức, trần + 1
+        // là None (không phải hạn mức gói/quota).
+        let max = duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
+        assert_eq!(max, 5_368_709_120);
+        assert_eq!(relay_package_cap_bytes(max), Some(5_653_921_792));
+        assert_eq!(
+            relay_package_cap_bytes(max - 1),
+            Some(max - 1 + (max - 1) * 5 / 100 + 16 * MIB)
+        );
+        assert_eq!(relay_package_cap_bytes(max + 1), None);
         // Tràn u64 ở mọi bước cộng đều None, không wrap.
         assert_eq!(relay_package_cap_bytes(u64::MAX), None);
         assert_eq!(relay_package_cap_bytes(u64::MAX - 16 * MIB), None);
@@ -846,6 +931,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     declared,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -880,6 +966,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     declared,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -928,6 +1015,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::StoreAndForward,
                     declared,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -953,6 +1041,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             declared,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(admission)) => {
                 assert_eq!(
@@ -975,6 +1064,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             declared,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::AlreadyAdmitted) => {}
             _ => panic!("expected AlreadyAdmitted"),
@@ -998,6 +1088,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     declared,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -1010,6 +1101,7 @@ mod tests {
                     transfer_id,
                     VaultTransferChannel::RealtimeRelay,
                     declared + 1,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::TransferConflict)
@@ -1021,6 +1113,7 @@ mod tests {
                     transfer_id,
                     VaultTransferChannel::StoreAndForward,
                     declared,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::TransferConflict)
@@ -1037,6 +1130,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             declared,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(admission)) => admission,
             _ => panic!("expected fresh admission"),
@@ -1053,6 +1147,7 @@ mod tests {
                 transfer_id,
                 VaultTransferChannel::RealtimeRelay,
                 declared,
+                MANIFEST_DIGEST,
             ) {
                 Ok(AdmissionOutcome::AlreadyAdmitted) => {}
                 _ => panic!("expected AlreadyAdmitted without payload"),
@@ -1081,6 +1176,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     declared,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -1106,6 +1202,7 @@ mod tests {
             first,
             VaultTransferChannel::StoreAndForward,
             declared,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::AlreadyAdmitted) => {}
             _ => panic!("expected AlreadyAdmitted while holding slot"),
@@ -1117,6 +1214,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::StoreAndForward,
                     declared,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
@@ -1136,6 +1234,7 @@ mod tests {
             first,
             VaultTransferChannel::StoreAndForward,
             declared,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::AlreadyAdmitted) => {}
             _ => panic!("expected AlreadyAdmitted after release"),
@@ -1165,6 +1264,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::StoreAndForward,
                     declared,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
@@ -1199,6 +1299,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::Local,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::UnsupportedChannel)
@@ -1210,6 +1311,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     0,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::InvalidDeclaredBytes)
@@ -1221,6 +1323,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::ClockRollback)
@@ -1252,6 +1355,7 @@ mod tests {
             stored,
             VaultTransferChannel::StoreAndForward,
             declared,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::AlreadyAdmitted) => {}
             _ => panic!("expected AlreadyAdmitted before purge boundary"),
@@ -1268,6 +1372,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::StoreAndForward,
                     declared,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
@@ -1285,6 +1390,7 @@ mod tests {
             stored,
             VaultTransferChannel::StoreAndForward,
             declared + 1,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(_)) => {}
             _ => panic!("expected fresh admission after purge"),
@@ -1301,6 +1407,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::StoreAndForward,
             declared,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(admission)) => admission,
             _ => panic!("expected admission"),
@@ -1339,6 +1446,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(admission)) => admission,
             _ => panic!("expected admission"),
@@ -1371,8 +1479,9 @@ mod tests {
     #[test]
     fn security_poc_cap_and_budget_match_u128_reference_at_boundaries() {
         // Đối chiếu công thức trần/ngân sách với tham chiếu
-        // u128 độc lập tại mọi biên đáng ngờ, gồm vùng tràn:
-        // kết quả phải là None đúng khi giá trị thật vượt
+        // u128 độc lập tại mọi biên đáng ngờ, gồm trần khai báo
+        // relay 5 GiB và vùng tràn: kết quả phải là None đúng
+        // khi khai báo vượt trần 5 GiB hoặc giá trị thật vượt
         // u64::MAX, không wrap/saturate/làm tròn lên.
         let declared_values = [
             1_u64,
@@ -1384,6 +1493,9 @@ mod tests {
             199,
             MIB,
             100 * MIB,
+            duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES - 1,
+            duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES,
+            duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES + 1,
             u64::MAX / 2,
             16_000_000_000_000_000_000,
             u64::MAX - 16 * MIB,
@@ -1394,7 +1506,12 @@ mod tests {
             let cap_ref = u128::from(declared)
                 + u128::from(declared) * 5 / 100
                 + u128::from(duovault_domain::cto_policy::RELAY_PACKAGE_CAP_FIXED_BYTES);
-            let cap_expected = u64::try_from(cap_ref).ok();
+            let cap_expected =
+                if declared > duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES {
+                    None
+                } else {
+                    u64::try_from(cap_ref).ok()
+                };
             assert_eq!(
                 relay_package_cap_bytes(declared),
                 cap_expected,
@@ -1423,50 +1540,209 @@ mod tests {
     }
 
     #[test]
-    fn security_poc_realtime_budget_overflow_rejected_fail_closed() {
-        // Khai báo mà trần gói vừa u64 nhưng trần +10% retry
-        // tràn: relay realtime bị từ chối (không cấp ngân sách
-        // wrap nhỏ), lưu tạm nhận đúng trần gói, và lần từ
-        // chối không tính vào cửa sổ realtime.
-        let declared = 16_000_000_000_000_000_000_u64;
-        let cap = relay_package_cap_bytes(declared).expect("cap fits u64");
-        assert_eq!(
-            session_byte_budget(VaultTransferChannel::RealtimeRelay, declared),
-            None
-        );
+    fn security_poc_declared_over_relay_max_and_zero_digest_rejected_fail_closed() {
+        // Khai báo vượt trần relay 5 GiB (kể cả giá trị mà trần
+        // gói cũ vừa u64 nhưng +10% retry tràn) và digest 0 đều
+        // bị từ chối cả hai kênh relay trước đếm phiên/slot/ghi
+        // sổ: không cấp ngân sách wrap, không ăn trần cửa sổ,
+        // không chiếm slot lưu tạm.
+        let max = duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
+        for declared in [max + 1, 16_000_000_000_000_000_000_u64, u64::MAX] {
+            assert_eq!(relay_package_cap_bytes(declared), None);
+            assert_eq!(
+                session_byte_budget(VaultTransferChannel::RealtimeRelay, declared),
+                None
+            );
+            assert_eq!(
+                session_byte_budget(VaultTransferChannel::StoreAndForward, declared),
+                None
+            );
+        }
         let mut ledger = ledger();
-        assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(0),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    declared,
-                )
-                .map(|_| ()),
-            Err(RelayAdmissionError::InvalidDeclaredBytes)
-        );
+        for (now, channel, declared, digest) in [
+            (
+                0,
+                VaultTransferChannel::RealtimeRelay,
+                max + 1,
+                MANIFEST_DIGEST,
+            ),
+            (
+                1,
+                VaultTransferChannel::StoreAndForward,
+                max + 1,
+                MANIFEST_DIGEST,
+            ),
+            (2, VaultTransferChannel::RealtimeRelay, MIB, [0; 32]),
+            (3, VaultTransferChannel::StoreAndForward, MIB, [0; 32]),
+        ] {
+            assert_eq!(
+                ledger
+                    .admit(
+                        UnixSeconds::new(now),
+                        VaultTransferId::new(),
+                        channel,
+                        declared,
+                        digest
+                    )
+                    .map(|_| ()),
+                Err(RelayAdmissionError::InvalidDeclaredBytes),
+                "{channel:?} declared={declared}"
+            );
+        }
+        // Đúng trần khai báo nhận được, trần gói tối đa exact;
+        // slot lưu tạm còn trống sau các lần từ chối.
         let admission = match ledger.admit(
-            UnixSeconds::new(1),
+            UnixSeconds::new(4),
             VaultTransferId::new(),
             VaultTransferChannel::StoreAndForward,
-            declared,
+            max,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(admission)) => admission,
-            _ => panic!("expected store-forward admission at cap"),
+            _ => panic!("expected store-forward admission at declared max"),
         };
-        assert_eq!(admission.session_byte_budget(), cap);
+        assert_eq!(admission.package_cap_bytes(), 5_653_921_792);
+        assert_eq!(admission.session_byte_budget(), 5_653_921_792);
+        assert_eq!(admission.manifest_digest(), MANIFEST_DIGEST);
+        let stored_id = admission.transfer_id();
         let mut meter = SessionByteMeter::new(admission);
-        meter.account(cap).expect("exactly cap");
+        assert_eq!(meter.manifest_digest(), MANIFEST_DIGEST);
+        meter.account(5_653_921_792).expect("exactly cap");
         assert_eq!(
             meter.account(1),
             Err(RelayAdmissionError::ByteBudgetExceeded)
         );
-        // Ba phiên realtime thường vẫn nhận đủ: lần tràn ngân
-        // sách phía trên không ăn trần cửa sổ.
-        for now in 2..5 {
+        ledger
+            .release_store_forward(stored_id)
+            .expect("release slot");
+        // Ba phiên realtime thường vẫn nhận đủ: các lần từ chối
+        // phía trên không ăn trần cửa sổ.
+        for now in 5..8 {
             admit_ok(&mut ledger, now, VaultTransferChannel::RealtimeRelay, MIB);
         }
+    }
+
+    #[test]
+    fn manifest_digest_exact_retry_conflict_and_rehydrate_fail_closed() {
+        let max = duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
+        let mut ledger = ledger();
+        let transfer_id = VaultTransferId::new();
+        match ledger.admit(
+            UnixSeconds::new(0),
+            transfer_id,
+            VaultTransferChannel::RealtimeRelay,
+            max,
+            MANIFEST_DIGEST,
+        ) {
+            Ok(AdmissionOutcome::Admitted(admission)) => {
+                assert_eq!(admission.manifest_digest(), MANIFEST_DIGEST);
+            }
+            _ => panic!("expected admission at declared max"),
+        }
+        // Lấp đầy trần phiên realtime; thử lại exact (gồm
+        // digest, đúng trần khai báo) vẫn AlreadyAdmitted không
+        // hiệu ứng, không bị trần phiên/trần khai báo chặn ngược.
+        admit_ok(&mut ledger, 1, VaultTransferChannel::RealtimeRelay, MIB);
+        admit_ok(&mut ledger, 2, VaultTransferChannel::RealtimeRelay, MIB);
+        assert!(matches!(
+            ledger.admit(
+                UnixSeconds::new(3),
+                transfer_id,
+                VaultTransferChannel::RealtimeRelay,
+                max,
+                MANIFEST_DIGEST,
+            ),
+            Ok(AdmissionOutcome::AlreadyAdmitted)
+        ));
+        // Cùng id khác digest hoặc digest 0 là xung đột, kể cả
+        // khi trần phiên đã đầy.
+        for digest in [[8; 32], [0; 32]] {
+            assert_eq!(
+                ledger
+                    .admit(
+                        UnixSeconds::new(4),
+                        transfer_id,
+                        VaultTransferChannel::RealtimeRelay,
+                        max,
+                        digest,
+                    )
+                    .map(|_| ()),
+                Err(RelayAdmissionError::TransferConflict)
+            );
+        }
+        // Sổ bền hóa mang digest; dựng lại giữ exact-retry.
+        let record = ledger.to_record();
+        assert_eq!(record.records[0].manifest_digest, MANIFEST_DIGEST);
+        let mut restored = RelayAdmissionLedger::rehydrate(record, UnixSeconds::new(5)).unwrap();
+        assert!(matches!(
+            restored.admit(
+                UnixSeconds::new(5),
+                transfer_id,
+                VaultTransferChannel::RealtimeRelay,
+                max,
+                MANIFEST_DIGEST,
+            ),
+            Ok(AdmissionOutcome::AlreadyAdmitted)
+        ));
+        // Rehydrate fail-closed: digest 0 / khai báo vượt trần
+        // ở sổ và meter đều InvalidRecord.
+        let mut entry = admission_entry(
+            VaultTransferId::new(),
+            VaultTransferChannel::RealtimeRelay,
+            MIB,
+            0,
+        );
+        entry.manifest_digest = [0; 32];
+        assert_eq!(
+            RelayAdmissionLedger::rehydrate(
+                ledger_record(vec![entry], None, Some(0)),
+                UnixSeconds::new(0),
+            )
+            .map(|_| ()),
+            Err(RelayAdmissionError::InvalidRecord)
+        );
+        assert_eq!(
+            RelayAdmissionLedger::rehydrate(
+                ledger_record(
+                    vec![admission_entry(
+                        VaultTransferId::new(),
+                        VaultTransferChannel::RealtimeRelay,
+                        max + 1,
+                        0,
+                    )],
+                    None,
+                    Some(0),
+                ),
+                UnixSeconds::new(0),
+            )
+            .map(|_| ()),
+            Err(RelayAdmissionError::InvalidRecord)
+        );
+        for (declared, digest) in [(MIB, [0; 32]), (max + 1, MANIFEST_DIGEST)] {
+            assert_eq!(
+                SessionByteMeter::rehydrate(SessionByteMeterRecord {
+                    transfer_id: VaultTransferId::new(),
+                    channel: VaultTransferChannel::RealtimeRelay,
+                    declared_vault_ciphertext_bytes: declared,
+                    manifest_digest: digest,
+                    used_bytes: 0,
+                })
+                .map(|_| ()),
+                Err(RelayAdmissionError::InvalidRecord)
+            );
+        }
+        // Meter đúng trần khai báo dựng lại được, digest giữ.
+        let meter = SessionByteMeter::rehydrate(SessionByteMeterRecord {
+            transfer_id: VaultTransferId::new(),
+            channel: VaultTransferChannel::StoreAndForward,
+            declared_vault_ciphertext_bytes: max,
+            manifest_digest: MANIFEST_DIGEST,
+            used_bytes: 5_653_921_792,
+        })
+        .unwrap();
+        assert_eq!(meter.budget_bytes(), 5_653_921_792);
+        assert_eq!(meter.manifest_digest(), MANIFEST_DIGEST);
+        assert_eq!(meter.to_record().manifest_digest, MANIFEST_DIGEST);
     }
 
     #[test]
@@ -1483,6 +1759,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(admission)) => admission,
             _ => panic!("expected admission"),
@@ -1495,6 +1772,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::AlreadyAdmitted) => {}
             _ => panic!("expected AlreadyAdmitted after window expiry"),
@@ -1512,6 +1790,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(_)) => {}
             _ => panic!("expected fresh admission after purge"),
@@ -1535,6 +1814,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -1557,6 +1837,7 @@ mod tests {
                     rejected,
                     VaultTransferChannel::StoreAndForward,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
@@ -1568,6 +1849,7 @@ mod tests {
                     holder,
                     VaultTransferChannel::StoreAndForward,
                     MIB + 1,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::TransferConflict)
@@ -1579,6 +1861,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     0,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::InvalidDeclaredBytes)
@@ -1590,6 +1873,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::Local,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::UnsupportedChannel)
@@ -1604,6 +1888,7 @@ mod tests {
             rejected,
             VaultTransferChannel::StoreAndForward,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(_)) => {}
             _ => panic!("expected previously rejected id admitted fresh"),
@@ -1622,6 +1907,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::StoreAndForward,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -1635,6 +1921,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::ClockRollback)
@@ -1648,6 +1935,7 @@ mod tests {
             holder,
             VaultTransferChannel::StoreAndForward,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::AlreadyAdmitted) => {}
             _ => panic!("expected ledger intact after rollback attempts"),
@@ -1662,6 +1950,7 @@ mod tests {
             VaultTransferId::new(),
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(admission)) => admission,
             _ => panic!("expected admission"),
@@ -1704,6 +1993,7 @@ mod tests {
             first,
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(_)) => {}
             _ => panic!("expected admission at i64::MIN"),
@@ -1727,6 +2017,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -1739,6 +2030,7 @@ mod tests {
             first,
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::AlreadyAdmitted) => {}
             _ => panic!("expected no purge at i64::MIN"),
@@ -1758,6 +2050,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::ClockRollback)
@@ -1777,6 +2070,7 @@ mod tests {
                 transfer_id,
                 VaultTransferChannel::RealtimeRelay,
                 MIB,
+                MANIFEST_DIGEST,
             )
             .expect("admission");
         let already = ledger
@@ -1785,6 +2079,7 @@ mod tests {
                 transfer_id,
                 VaultTransferChannel::RealtimeRelay,
                 MIB,
+                MANIFEST_DIGEST,
             )
             .expect("exact retry");
         assert_eq!(format!("{admitted:?}"), "AdmissionOutcome { .. }");
@@ -1836,6 +2131,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -1855,6 +2151,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -1894,6 +2191,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::StoreAndForward,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -1914,6 +2212,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::StoreAndForward,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -1929,6 +2228,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(_)) => {}
             _ => panic!("expected fresh admission"),
@@ -1942,6 +2242,7 @@ mod tests {
                     transfer_id,
                     VaultTransferChannel::RealtimeRelay,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::ClockRollback)
@@ -1951,6 +2252,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::AlreadyAdmitted) => {}
             _ => panic!("expected AlreadyAdmitted at last observed instant"),
@@ -1966,6 +2268,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(_)) => {}
             _ => panic!("expected fresh admission"),
@@ -1981,6 +2284,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::AlreadyAdmitted) => {}
             _ => panic!("expected record kept before purge boundary"),
@@ -1992,6 +2296,7 @@ mod tests {
                     transfer_id,
                     VaultTransferChannel::RealtimeRelay,
                     MIB + 1,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::TransferConflict)
@@ -2017,6 +2322,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
@@ -2027,6 +2333,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(admission)) => admission,
             _ => panic!("expected admission on independent ledger"),
@@ -2050,6 +2357,7 @@ mod tests {
             transfer_id,
             channel,
             declared_vault_ciphertext_bytes: declared,
+            manifest_digest: MANIFEST_DIGEST,
             admitted_at: UnixSeconds::new(admitted_at),
         }
     }
@@ -2087,6 +2395,7 @@ mod tests {
                 realtime,
                 VaultTransferChannel::RealtimeRelay,
                 MIB,
+                MANIFEST_DIGEST,
             ),
             Ok(AdmissionOutcome::AlreadyAdmitted)
         ));
@@ -2098,6 +2407,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::StoreAndForward,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
@@ -2110,6 +2420,7 @@ mod tests {
                     VaultTransferId::new(),
                     VaultTransferChannel::RealtimeRelay,
                     MIB,
+                    MANIFEST_DIGEST,
                 )
                 .map(|_| ()),
             Err(RelayAdmissionError::ClockRollback)
@@ -2312,6 +2623,7 @@ mod tests {
             transfer_id,
             VaultTransferChannel::StoreAndForward,
             MIB,
+            MANIFEST_DIGEST,
         ) {
             Ok(AdmissionOutcome::Admitted(admission)) => admission,
             _ => panic!("expected admission"),
@@ -2348,6 +2660,7 @@ mod tests {
                 transfer_id: VaultTransferId::new(),
                 channel,
                 declared_vault_ciphertext_bytes: MIB,
+                manifest_digest: MANIFEST_DIGEST,
                 used_bytes: budget,
             })
             .unwrap();
@@ -2365,6 +2678,7 @@ mod tests {
                     transfer_id: VaultTransferId::new(),
                     channel: VaultTransferChannel::StoreAndForward,
                     declared_vault_ciphertext_bytes: MIB,
+                    manifest_digest: MANIFEST_DIGEST,
                     used_bytes: budget + 1,
                 },
             ),
@@ -2374,6 +2688,7 @@ mod tests {
                     transfer_id: VaultTransferId::new(),
                     channel: VaultTransferChannel::Local,
                     declared_vault_ciphertext_bytes: MIB,
+                    manifest_digest: MANIFEST_DIGEST,
                     used_bytes: 0,
                 },
             ),
@@ -2383,6 +2698,7 @@ mod tests {
                     transfer_id: VaultTransferId::new(),
                     channel: VaultTransferChannel::RealtimeRelay,
                     declared_vault_ciphertext_bytes: 0,
+                    manifest_digest: MANIFEST_DIGEST,
                     used_bytes: 0,
                 },
             ),
@@ -2392,6 +2708,7 @@ mod tests {
                     transfer_id: VaultTransferId::new(),
                     channel: VaultTransferChannel::RealtimeRelay,
                     declared_vault_ciphertext_bytes: u64::MAX,
+                    manifest_digest: MANIFEST_DIGEST,
                     used_bytes: 0,
                 },
             ),
@@ -2517,17 +2834,23 @@ mod tests {
         let first = admit_ok(&mut ledger, 0, stored, MIB);
         ledger.release_store_forward(first).unwrap();
         assert!(matches!(
-            ledger.admit(UnixSeconds::new(1), first, stored, MIB),
+            ledger.admit(UnixSeconds::new(1), first, stored, MIB, MANIFEST_DIGEST),
             Ok(AdmissionOutcome::AlreadyAdmitted)
         ));
         let second = admit_ok(&mut ledger, 1, stored, MIB);
         assert!(matches!(
-            ledger.admit(UnixSeconds::new(2), first, stored, MIB),
+            ledger.admit(UnixSeconds::new(2), first, stored, MIB, MANIFEST_DIGEST),
             Ok(AdmissionOutcome::AlreadyAdmitted)
         ));
         assert_eq!(
             ledger
-                .admit(UnixSeconds::new(2), VaultTransferId::new(), stored, MIB,)
+                .admit(
+                    UnixSeconds::new(2),
+                    VaultTransferId::new(),
+                    stored,
+                    MIB,
+                    MANIFEST_DIGEST,
+                )
                 .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
         );
@@ -2535,12 +2858,12 @@ mod tests {
             RelayAdmissionLedger::rehydrate(ledger.to_record(), UnixSeconds::new(2)).unwrap();
         restored.release_store_forward(second).unwrap();
         assert!(matches!(
-            restored.admit(UnixSeconds::new(3), second, stored, MIB),
+            restored.admit(UnixSeconds::new(3), second, stored, MIB, MANIFEST_DIGEST),
             Ok(AdmissionOutcome::AlreadyAdmitted)
         ));
         let third = admit_ok(&mut restored, 3, stored, MIB);
         assert!(matches!(
-            restored.admit(UnixSeconds::new(4), first, stored, MIB),
+            restored.admit(UnixSeconds::new(4), first, stored, MIB, MANIFEST_DIGEST),
             Ok(AdmissionOutcome::AlreadyAdmitted)
         ));
         assert_eq!(
@@ -2561,6 +2884,7 @@ mod tests {
                 transfer_id: VaultTransferId::new(),
                 channel,
                 declared_vault_ciphertext_bytes: MIB,
+                manifest_digest: MANIFEST_DIGEST,
                 used_bytes: budget - 1,
             })
             .unwrap();
