@@ -18743,7 +18743,7 @@ mod tests {
     }
 
     /// Hủy pin máy pin đã thu hồi: presenter tin cậy khác máy pin
-    /// + trục pin Revoked gỡ pin kèm audit RestoreAborted; mọi
+    /// và trục pin Revoked gỡ pin kèm audit RestoreAborted; mọi
     /// trục tin cậy khác, presenter là máy pin, abort thường từ
     /// máy khác và pin hết TTL đều bị chối; exact-retry trục tươi
     /// AlreadyApplied, lệch trục xung đột, rehydrate giả

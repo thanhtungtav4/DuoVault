@@ -822,13 +822,22 @@
 //!   hoặc máy phụ khi máy chính cũ `Revoked` theo `primary_trust`
 //!   nhất quán, máy phụ + máy chính cũ còn hoạt động chối không pin
 //!   và complete kiểm lại, abort không bị cổng, exact-retry không bị
-//!   cổng chặn ngược. Tầng gọi không cấp ciphertext trước pin
+//!   cổng chặn ngược; begin khi còn bản `Writing` được nhưng
+//!   complete kiểm lại chống rollback trước kết luận (bản `Writing`
+//!   complete giữa begin–complete chặn bản cũ, pin giữ, không ghi
+//!   marker), `Verified` xóa marker của chính sequence đó, máy pin
+//!   bị thu hồi thì presenter tin cậy khác máy pin hủy pin qua
+//!   đường riêng trục `pin_device_trust` `Revoked` suy cùng giao
+//!   dịch. Tầng gọi không cấp ciphertext trước pin
 //!   `Applied`; complete `Verified` phát `VaultRestoreVerified` mang
 //!   chuỗi exact snapshot/sequence/đích/loại khóa/begin/complete/
 //!   digest — không phải bằng chứng chuyển máy chính FR-02a, bản
 //!   khôi phục ở quarantine, chỉ kích hoạt sau promote riêng qua
 //!   [`device_registry`] khi máy chính cũ `Revoked` + khẳng định tươi
-//!   đúng loại khóa + biên nhận exact trong hạn, không promote thì
+//!   đúng loại khóa + biên nhận exact trong hạn + ba trục freshness
+//!   mint từ aggregate sao lưu cùng giao dịch promote (không
+//!   `Writing`, không bản `Complete` mới hơn chưa marker trừ
+//!   fallback qua marker), không promote thì
 //!   xóa bản quarantine/thử chống hai két; mật khẩu máy chưa tin cậy
 //!   và mất máy duy nhất chỉ-có-mật-khẩu fail-closed.
 //!   Mọi giá trị thẩm quyền từ CSDL/server cùng giao dịch, không từ
