@@ -3,7 +3,7 @@
 //!
 //! Khóa có hiệu lực **ngay, không trần tần suất**: chủ tài khoản
 //! nghi bị chiếm/lất thiết bị khóa được ngay bằng thiết bị tin cậy
-//! + xác thực lại, cặp OTP email cũ + passkey tươi, hoặc khóa khôi
+//! kèm xác thực lại, cặp OTP email cũ cộng passkey tươi, hoặc khóa khôi
 //! phục. Mở khóa hai pha chống kẻ chiếm phiên mở lại tức thì:
 //! khởi tạo mở chỉ đặt deadline chờ hủy
 //! [`ACCOUNT_UNLOCK_WAIT_SECS`] (24 giờ), tài khoản **vẫn khóa**
@@ -1499,7 +1499,8 @@ impl AccountAccountLock {
         let mut cancels_min: u64 = 0;
         match record.state {
             AccountLockState::Unlocked => {
-                if record.lock_epoch % 2 != 0 || record.lock_epoch == 0 && last.is_some() {
+                if !record.lock_epoch.is_multiple_of(2) || record.lock_epoch == 0 && last.is_some()
+                {
                     return Err(invalid);
                 }
                 if let Some(last) = last
@@ -1518,7 +1519,7 @@ impl AccountAccountLock {
                 authority,
                 actor,
             } => {
-                if record.lock_epoch % 2 != 1
+                if record.lock_epoch.is_multiple_of(2)
                     || locked_at < record.created_at
                     || locked_at > record.last_event_at
                     || !authority.actor_consistent(actor)
@@ -1581,7 +1582,7 @@ impl AccountAccountLock {
                     .get()
                     .checked_add(ACCOUNT_UNLOCK_WAIT_SECS)
                     .map(UnixSeconds::new);
-                if record.lock_epoch % 2 != 1
+                if record.lock_epoch.is_multiple_of(2)
                     || locked_at < record.created_at
                     || locked_at > unlock_initiated_at
                     || unlock_deadline != expected_deadline.unwrap_or(unlock_deadline)
