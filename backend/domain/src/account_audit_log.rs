@@ -21,6 +21,15 @@
 //! challenge nhân chứng cửa sổ 24 giờ và mã đúng sau sai;
 //! phát hành/sai 1–4/hết hạn/thay thế/cooldown/trần/đúng
 //! không sai và passkey cố ý không kind).
+//! Khóa tài khoản phòng thủ
+//! ([`crate::account_lock::AccountLockEffect::RecordAudit`],
+//! CTO-AUTH-01 bổ sung 22/12/2026: bốn kind
+//! `Locked`/`UnlockInitiated`/`UnlockCancelled`/
+//! `UnlockEffectuated`, tổng 44 kind; lý do chỉ ở `Locked` cộng
+//! lớp thẩm quyền, chủ thể `None`, actor thiết bị tin cậy mang
+//! thiết bị, cặp phòng thủ/khóa khôi phục không thiết bị,
+//! effectuate `System`, khởi tạo từ cặp phòng thủ không khả
+//! thi).
 //! Phạm vi thu hẹp có chủ đích: chỉ nhật ký phía server của đúng một
 //! tài khoản. Module này **không** tuyên bố AC nào đạt; thông báo/
 //! push/email đi kèm sự kiện, xuất nhật ký, múi giờ/i18n, tìm kiếm/
@@ -34,8 +43,8 @@
 //! đường dẫn provider, hash, kích thước byte, địa chỉ IP hay PII vào
 //! aggregate, bản ghi, khẳng định, hiệu ứng, lỗi hay log. Entry chỉ
 //! giữ payload tối thiểu đóng: sequence, nguồn (định danh thao tác
-//! nguồn), kind (union đóng bọc nguyên tám enum kind hiện có cộng
-//! `AccountCreated` genesis, tổng 40 kind), actor đóng, chủ thể đóng
+//! nguồn), kind (union đóng bọc nguyên chín enum kind hiện có cộng
+//! `AccountCreated` genesis, tổng 44 kind), actor đóng, chủ thể đóng
 //! và `occurred_at`. Không kind đăng nhập/passkey/phiên (passkey cố
 //! ý không kind riêng), không entry lượt xem space/tệp (§11:
 //! không ghi từng lượt xem, xem nhật ký không ghi entry), không kind
@@ -535,15 +544,16 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::account_closure::{AccountClosure, AccountClosureAuditKind};
+use crate::account_lock::{AccountLockAuditKind, AccountLockAuthorityKind};
 use crate::cloud_connection::CloudConnectionAuditKind;
 use crate::device_registry::{AccountDeviceRegistry, DeviceRegistryAuditKind};
 use crate::email_change::{EmailChangeAuditKind, EmailChangeCancellationChannel};
 use crate::ids::{
     AccountAuditOperationId, AccountClosureId, AccountClosureOperationId,
-    AccountCreationOperationId, AccountId, CloudConnectionId, CloudConnectionOperationId, DeviceId,
-    DeviceOperationId, EmailChangeOperationId, OtpVerificationAttemptId, RecoveryKeyAttemptId,
-    RecoveryKeyRotationOperationId, VaultBackupOperationId, VaultSnapshotId, VaultTransferId,
-    VaultTransferOperationId,
+    AccountCreationOperationId, AccountId, AccountLockOperationId, CloudConnectionId,
+    CloudConnectionOperationId, DeviceId, DeviceOperationId, EmailChangeOperationId,
+    OtpVerificationAttemptId, RecoveryKeyAttemptId, RecoveryKeyRotationOperationId,
+    VaultBackupOperationId, VaultSnapshotId, VaultTransferId, VaultTransferOperationId,
 };
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
@@ -650,6 +660,10 @@ pub enum AccountAuditSource {
     /// chỉ trục nguồn khử trùng lặp, payload kind không mang
     /// challenge/email/passkey ID.
     OtpAttempt(OtpVerificationAttemptId),
+    /// Đúng thao tác khóa/mở tài khoản gây sự kiện; payload kind
+    /// chỉ lý do ở `Locked` + lớp thẩm quyền, không
+    /// email/IP/passkey/văn bản tự do.
+    AccountLock(AccountLockOperationId),
 }
 
 impl AccountAuditSource {
@@ -665,13 +679,14 @@ impl AccountAuditSource {
             Self::RecoveryKeyAttempt(id) => id.as_uuid(),
             Self::RecoveryKeyRotation(id) => id.as_uuid(),
             Self::OtpAttempt(id) => id.as_uuid(),
+            Self::AccountLock(id) => id.as_uuid(),
         }
     }
 }
 
 /// Loại sự kiện của entry: `AccountCreated` genesis do module này sở
-/// hữu cộng union đóng bọc nguyên tám enum kind hiện có của aggregate
-/// nguồn (tổng 40 kind), không sao chép biến thể, không kind tự
+/// hữu cộng union đóng bọc nguyên chín enum kind hiện có của aggregate
+/// nguồn (tổng 44 kind), không sao chép biến thể, không kind tự
 /// do/chuỗi, không biến thể lượt xem/đăng nhập/passkey/phiên.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountAuditKind {
@@ -684,6 +699,7 @@ pub enum AccountAuditKind {
     AccountClosure(AccountClosureAuditKind),
     RecoveryKeyAttempt(RecoveryKeyAttemptAuditKind),
     Otp(OtpAuditKind),
+    AccountLock(AccountLockAuditKind),
 }
 
 impl AccountAuditKind {
@@ -1309,6 +1325,28 @@ impl EntryAxes {
                                 .contains(&previous_failed_attempts)
                                 && account_without_device
                         }
+                    }
+            }
+            // Khóa tài khoản không gắn chủ thể riêng, actor chốt
+            // exact theo lớp thẩm quyền trong payload: thiết bị
+            // tin cậy mang thiết bị, cặp phòng thủ/khóa khôi phục
+            // không thiết bị, effectuate chỉ hệ thống quan sát.
+            // Khởi tạo mở từ cặp phòng thủ không khả thi.
+            (AccountAuditSource::AccountLock(_), AccountAuditKind::AccountLock(kind)) => {
+                subject_none
+                    && match kind {
+                        AccountLockAuditKind::Locked { authority, .. }
+                        | AccountLockAuditKind::UnlockCancelled { authority } => match authority {
+                            AccountLockAuthorityKind::TrustedDevice => account_with_device,
+                            AccountLockAuthorityKind::DefensivePair
+                            | AccountLockAuthorityKind::RecoveryKey => account_without_device,
+                        },
+                        AccountLockAuditKind::UnlockInitiated { authority } => match authority {
+                            AccountLockAuthorityKind::TrustedDevice => account_with_device,
+                            AccountLockAuthorityKind::RecoveryKey => account_without_device,
+                            AccountLockAuthorityKind::DefensivePair => false,
+                        },
+                        AccountLockAuditKind::UnlockEffectuated => system,
                     }
             }
             _ => false,
@@ -2193,7 +2231,7 @@ mod tests {
         )
     }
 
-    /// Toàn bộ 40 kind đúng ma trận, genesis đầu, hai kind đóng cuối
+    /// Toàn bộ 44 kind đúng ma trận, genesis đầu, hai kind đóng cuối
     /// theo thứ tự append được trong một sổ.
     fn all_kinds() -> Vec<Axes> {
         let dev = |raw| AccountAuditSource::Device(id(raw, DeviceOperationId::from_uuid));
@@ -2218,6 +2256,8 @@ mod tests {
         };
         let otp_attempt =
             |raw| AccountAuditSource::OtpAttempt(id(raw, OtpVerificationAttemptId::from_uuid));
+        let account_lock =
+            |raw| AccountAuditSource::AccountLock(id(raw, AccountLockOperationId::from_uuid));
         let a = actor_account();
         let sys = AccountAuditActor::System;
         let none = AccountAuditSubject::None;
@@ -2489,6 +2529,37 @@ mod tests {
                 none,
             ),
             (
+                account_lock(2040),
+                AccountAuditKind::AccountLock(AccountLockAuditKind::Locked {
+                    reason: crate::account_lock::AccountLockReason::SuspectedCompromise,
+                    authority: AccountLockAuthorityKind::TrustedDevice,
+                }),
+                a,
+                none,
+            ),
+            (
+                account_lock(2041),
+                AccountAuditKind::AccountLock(AccountLockAuditKind::UnlockInitiated {
+                    authority: AccountLockAuthorityKind::RecoveryKey,
+                }),
+                actor_none(),
+                none,
+            ),
+            (
+                account_lock(2042),
+                AccountAuditKind::AccountLock(AccountLockAuditKind::UnlockCancelled {
+                    authority: AccountLockAuthorityKind::DefensivePair,
+                }),
+                actor_none(),
+                none,
+            ),
+            (
+                account_lock(2043),
+                AccountAuditKind::AccountLock(AccountLockAuditKind::UnlockEffectuated),
+                sys,
+                none,
+            ),
+            (
                 close(2033),
                 AccountAuditKind::AccountClosure(AccountClosureAuditKind::AccountClosed),
                 a,
@@ -2699,10 +2770,101 @@ mod tests {
     }
 
     #[test]
-    fn matrix_all_40_kinds_append_success() {
-        // 40 kind, 41 hàng: hủy đổi email có hai kênh actor riêng.
+    fn matrix_account_lock_actor_authority_exact_and_rejections() {
+        // Actor chốt theo lớp thẩm quyền: thiết bị tin cậy mang
+        // thiết bị, cặp/khóa khôi phục không thiết bị,
+        // effectuate chỉ System, khởi tạo từ cặp không khả thi,
+        // chủ thể luôn None, nguồn lệch họ bị từ chối.
+        let source = AccountAuditSource::AccountLock(id(2040, AccountLockOperationId::from_uuid));
+        let locked_trusted = AccountAuditKind::AccountLock(AccountLockAuditKind::Locked {
+            reason: crate::account_lock::AccountLockReason::Precautionary,
+            authority: AccountLockAuthorityKind::TrustedDevice,
+        });
+        let mut log = genesis_log();
+        append_ok(
+            &mut log,
+            (
+                source,
+                locked_trusted,
+                actor_account(),
+                AccountAuditSubject::None,
+            ),
+            10,
+        );
+        for (kind, actor, subject) in [
+            (locked_trusted, actor_none(), AccountAuditSubject::None),
+            (
+                locked_trusted,
+                AccountAuditActor::System,
+                AccountAuditSubject::None,
+            ),
+            (
+                locked_trusted,
+                actor_account(),
+                AccountAuditSubject::Device(other_device()),
+            ),
+            (
+                AccountAuditKind::AccountLock(AccountLockAuditKind::UnlockInitiated {
+                    authority: AccountLockAuthorityKind::DefensivePair,
+                }),
+                actor_none(),
+                AccountAuditSubject::None,
+            ),
+            (
+                AccountAuditKind::AccountLock(AccountLockAuditKind::UnlockEffectuated),
+                actor_account(),
+                AccountAuditSubject::None,
+            ),
+            (
+                AccountAuditKind::AccountLock(AccountLockAuditKind::UnlockCancelled {
+                    authority: AccountLockAuthorityKind::RecoveryKey,
+                }),
+                actor_account(),
+                AccountAuditSubject::None,
+            ),
+        ] {
+            let mut log = genesis_log();
+            assert_eq!(
+                append(
+                    &mut log,
+                    (
+                        AccountAuditSource::AccountLock(id(
+                            2041,
+                            AccountLockOperationId::from_uuid,
+                        )),
+                        kind,
+                        actor,
+                        subject,
+                    ),
+                    10,
+                )
+                .err(),
+                Some(AccountAuditLogError::AssertionMismatch)
+            );
+        }
+        // Nguồn họ khác mang kind khóa: lệch ma trận.
+        let mut log = genesis_log();
+        assert_eq!(
+            append(
+                &mut log,
+                (
+                    AccountAuditSource::Device(id(2042, DeviceOperationId::from_uuid)),
+                    locked_trusted,
+                    actor_account(),
+                    AccountAuditSubject::None,
+                ),
+                10,
+            )
+            .err(),
+            Some(AccountAuditLogError::AssertionMismatch)
+        );
+    }
+
+    #[test]
+    fn matrix_all_44_kinds_append_success() {
+        // 44 kind, 45 hàng: hủy đổi email có hai kênh actor riêng.
         let kinds = all_kinds();
-        assert_eq!(kinds.len(), 41);
+        assert_eq!(kinds.len(), 45);
         let mut log = empty_log_with(default_policy());
         for (index, axes) in kinds.into_iter().enumerate() {
             let offset = i64::try_from(index).unwrap() * 10;
@@ -2710,9 +2872,9 @@ mod tests {
             assert_eq!(sequence, u64::try_from(index).unwrap() + 1);
         }
         assert_eq!(log.phase(), AccountAuditLogPhase::Finished);
-        assert_eq!(log.generation(), 42);
-        assert_eq!(log.last_sequence(), 41);
-        assert_eq!(log.tracked_count(), 41);
+        assert_eq!(log.generation(), 46);
+        assert_eq!(log.last_sequence(), 45);
+        assert_eq!(log.tracked_count(), 45);
     }
 
     fn wrong_source(source: AccountAuditSource) -> AccountAuditSource {
@@ -4556,6 +4718,9 @@ mod tests {
                 AccountAuditSource::OtpAttempt(OtpVerificationAttemptId::from_uuid(uuid).unwrap())
             }
             AccountAuditSource::OtpAttempt(_) => {
+                AccountAuditSource::AccountLock(AccountLockOperationId::from_uuid(uuid).unwrap())
+            }
+            AccountAuditSource::AccountLock(_) => {
                 AccountAuditSource::Genesis(AccountCreationOperationId::from_uuid(uuid).unwrap())
             }
         }
@@ -5164,6 +5329,9 @@ mod tests {
             ),
             AccountAuditSource::OtpAttempt(_) => {
                 AccountAuditSource::OtpAttempt(id(raw, OtpVerificationAttemptId::from_uuid))
+            }
+            AccountAuditSource::AccountLock(_) => {
+                AccountAuditSource::AccountLock(id(raw, AccountLockOperationId::from_uuid))
             }
         };
         (source, kind, actor, subject)

@@ -187,6 +187,27 @@
 //!   challenge/attempt
 //!   vĩnh viễn ở CSDL, ra ngoài chỉ `otp.not_available`
 //!   generic.
+//! - **Khóa tài khoản phòng thủ**
+//!   ([`account_lock::AccountAccountLock`], CTO-AUTH-01 bổ sung
+//!   22/12/2026): khóa ngay không trần bằng thiết bị tin cậy +
+//!   reauth grant `LockAccount`, cặp OTP email cũ + passkey tươi
+//!   goal `LockAccount` (chỉ aggregate này tiêu thụ, không mint
+//!   grant nhạy cảm) hoặc khóa khôi phục scope đóng; mở hai pha
+//!   chờ hủy 24 giờ vẫn khóa khi chờ, khởi tạo mở chỉ máy chính +
+//!   mật khẩu két grant `UnlockAccount { lock }` exact episode
+//!   hoặc khóa khôi phục, trần 3 khởi tạo/24 giờ cửa sổ trượt
+//!   xuyên episode hủy không hoàn, không tự mở theo đồng hồ,
+//!   không mở thủ công MVP. Hạn chế `Locked` trục kép với chờ
+//!   đổi email ở cổng §4.4; hiệu ứng đóng thứ tự audit → thông
+//!   báo → nghĩa vụ tầng gọi nguyên tử/outbox (cắt vé ngay không
+//!   ân hạn, thu hồi mọi phiên giữ push token, hủy pending thiết
+//!   bị, đóng băng đổi email), `lock_epoch` tăng mỗi khóa/
+//!   effectuate fence grant cũ, lease không cấp/làm mới khi khóa
+//!   phía tầng gọi. Genesis bundle tạo tài khoản, thiếu bản ghi
+//!   tài khoản cũ không suy `Unlocked`; khử trùng lặp vĩnh viễn
+//!   một không gian định danh thao tác ở CSDL, endpoint/DB/
+//!   phiên/vé/outbox/scheduler/mẫu thư residual G1/G2, ra ngoài
+//!   chỉ `account_lock.not_available` generic.
 //! - **Vòng đời space FR-14/FR-15** ([`lifecycle::SpaceLifecycle`]):
 //!   aggregate tự tính trạng thái hiệu lực từ pha + điều kiện nền bị che
 //!   và không nhận trạng thái từ ảnh chụp; cấp quyền nội dung qua
@@ -1431,6 +1452,7 @@ pub mod access_ticket;
 pub mod account_audit_log;
 pub mod account_closure;
 pub mod account_creation;
+pub mod account_lock;
 pub mod cloud_connection;
 pub mod cto_policy;
 pub mod device_directive;
