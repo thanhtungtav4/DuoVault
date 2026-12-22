@@ -812,14 +812,14 @@ BEGIN
                 < NEW.last_operation_expected_epoch
             OR space_policy
                 < NEW.last_operation_expected_policy_version
-            OR space_owner <> CASE
+            OR space_owner <> (CASE
                 WHEN NEW.last_operation_kind
                         = 'system_departure'
                     AND NEW.last_operation_system_cause
                         = 'ownership_transfer_committed'
                 THEN NEW.last_operation_member_account_id
                 ELSE NEW.last_operation_owner_account_id
-            END
+            END)
             OR NOT EXISTS (
                 SELECT 1
                 FROM app.space_invites
@@ -946,13 +946,13 @@ BEGIN
         OR (m_kind IS NOT NULL
             AND (space_epoch < m_expected_epoch
                 OR space_policy < m_expected_policy
-                OR space_owner <> CASE
+                OR space_owner <> (CASE
                     WHEN m_kind = 'system_departure'
                         AND m_system_cause
                             = 'ownership_transfer_committed'
                     THEN m_member
                     ELSE m_owner
-                END))
+                END)))
         OR (m_current_invite IS NOT NULL
             AND NOT EXISTS (
                 SELECT 1

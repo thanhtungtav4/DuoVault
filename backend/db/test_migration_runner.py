@@ -730,9 +730,9 @@ class ContractConstantTests(unittest.TestCase):
             "CHECK (version >= 1),\n"
             "    CONSTRAINT ck_applied_migrations_name\n"
             "        CHECK (name ~ "
-            "'\\A[0-9]{4}_[a-z0-9]+(_[a-z0-9]+)*\\.sql\\z'),\n"
+            "'\\A[0-9]{4}_[a-z0-9]+(_[a-z0-9]+)*\\.sql\\Z'),\n"
             "    CONSTRAINT ck_applied_migrations_sha256\n"
-            "        CHECK (sha256 ~ '\\A[0-9a-f]{64}\\z')\n"
+            "        CHECK (sha256 ~ '\\A[0-9a-f]{64}\\Z')\n"
             ");\n"
             "REVOKE ALL ON TABLE migration.applied_migrations "
             "FROM PUBLIC;\n"
@@ -755,8 +755,8 @@ class ContractConstantTests(unittest.TestCase):
         sql = mr.STATE_INVENTORY_ASSERT_SQL
         self.assertEqual(
             hashlib.sha256(sql.encode()).hexdigest(),
-            "53861d4a63604345c6225093d42d7721992dd6e44dfcdf7d64e"
-            "34ffa47d06464")
+            "5dacf381f186604ac03825e11ec1b1c28cd5a2d36f4db71b6a"
+            "3dbf025e696554")
         self.assertTrue(sql.startswith("DO $$\n"))
         self.assertTrue(sql.endswith("END\n$$;\n"))
         self.assertEqual(sql.count("inconsistent_state"), 5)

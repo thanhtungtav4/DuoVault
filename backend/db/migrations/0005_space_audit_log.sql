@@ -1446,7 +1446,7 @@ BEGIN
             AND head_phase = 'open'
             AND head_purged_count <> head_last_sequence)
         OR head_generation < 1 + head_last_sequence
-            + CASE WHEN head_purged_count > 0 THEN 1 ELSE 0 END
+            + (CASE WHEN head_purged_count > 0 THEN 1 ELSE 0 END)
         OR head_generation
             > 1 + head_last_sequence + head_purged_count
         OR (head_phase = 'deleted' AND head_kind <> 'close')

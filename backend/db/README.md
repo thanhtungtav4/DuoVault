@@ -1,11 +1,12 @@
 # backend/db — PostgreSQL schema (nháp)
 
-Trạng thái: **nháp, chưa áp dụng, chưa parser-verified.** Thư mục
-này chứa mười chín slice đầu của schema PostgreSQL 17 cho DuetVault,
-cộng bootstrap role 0000 (không phải migration) chạy trước 0001 và
-migration runner thuần logic plan/verify (chưa có executor).
-Chưa có DB thật nào chạy các file này, và chúng không phải bằng
-chứng cho bất kỳ gate nào (không tick G0/G1).
+Trạng thái: **schema nháp; đã chạy trên PostgreSQL 17 dùng một lần,
+chưa triển khai production**. Bootstrap 0000 và chuỗi 0001–0019 đã
+qua lượt áp dụng mới và lượt kết nối lại không còn migration pending.
+[Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
+Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
+Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
+là trạng thái lịch sử ở thời điểm viết slice.
 
 ## Nội dung
 
@@ -666,7 +667,7 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   session migrator đã `SET ROLE duetvault_owner`: DO preflight
   fail-closed (không dynamic SQL) khẳng định session/role/membership
   exact (kể cả `search_path` rỗng ở session với
-  `setconfig`/`proconfig` bằng exact `ARRAY['search_path=']`
+  `setconfig`/`proconfig` bằng exact `ARRAY['search_path=""']`
   chứ không containment, không override all-roles
   `pg_parameter_acl` không grant cho 4
   role/`PUBLIC` nên không `SET session_replication_role`
@@ -683,7 +684,7 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   — owner sở hữu đúng `app`+`migration` — đúng một bảng
   `applied_migrations`/index `pk_applied_migrations`/row+array
   type + TOAST, bốn cột/constraint/default exact gồm deparse
-  `pg_get_constraintdef` với `\A`/`\z` và
+  `pg_get_constraintdef` với `\A`/`\Z` và
   `clock_timestamp()`, không trigger/rule/policy/inheritance/
   FK/statistics/publication chạm state, ACL migration chỉ
   grantee=grantor=owner với ACL null hợp lệ, đúng 19 hàng
@@ -860,8 +861,8 @@ chứng cho bất kỳ gate nào (không tick G0/G1).
   `pg_try_advisory_lock` fail-dừng cấm chờ; DDL schema trạng thái
   `migration.applied_migrations` đóng băng exact (không
   AUTHORIZATION/ALTER OWNER/GRANT/`public.`/`app.`, version PK
-  `CHECK >= 1`, name, sha256 `CHECK \A[0-9a-f]{64}\z` neo
-  `\A`/`\z` chống newline cuối, `applied_at` default
+  `CHECK >= 1`, name, sha256 `CHECK \A[0-9a-f]{64}\Z` neo
+  `\A`/`\Z` chống newline cuối, `applied_at` default
   `clock_timestamp()`, revoke PUBLIC schema/bảng) chỉ là dữ
   liệu, chưa thực thi — executor G1 tạo nó trước 0001 chỉ khi
   schema `migration` vắng + state vắng + `app` vắng + applied

@@ -181,7 +181,7 @@ SESSION_SETUP_STATEMENTS: Tuple[str, ...] = (
     "SET TimeZone TO 'UTC';",
     "DO $$\n"
     "BEGIN\n"
-    "    IF current_setting('search_path') <> '' THEN\n"
+    "    IF current_setting('search_path') <> pg_catalog.quote_ident('') THEN\n"
     "        RAISE EXCEPTION 'migration runner: search_path is not empty';\n"
     "    END IF;\n"
     "    IF current_setting('TimeZone') <> 'UTC' THEN\n"
@@ -226,7 +226,7 @@ ADVISORY_UNLOCK_STATEMENT = (
 #: asserts this exact inventory and the 19 state rows; running the
 #: chain by hand without executor-created state fails 0019 on
 #: purpose.  The name/sha256 CHECKs anchor with PostgreSQL
-#: ``\A``/``\z``, not ``^``/``$``: ``$`` can match before a
+#: ``\A``/``\Z``, not ``^``/``$``: ``$`` can match before a
 #: trailing newline, which would let a name or checksum carrying
 #: ``\n`` into the table.
 STATE_SCHEMA_DDL = """\
@@ -240,9 +240,9 @@ CREATE TABLE migration.applied_migrations (
     CONSTRAINT pk_applied_migrations PRIMARY KEY (version),
     CONSTRAINT ck_applied_migrations_version CHECK (version >= 1),
     CONSTRAINT ck_applied_migrations_name
-        CHECK (name ~ '\\A[0-9]{4}_[a-z0-9]+(_[a-z0-9]+)*\\.sql\\z'),
+        CHECK (name ~ '\\A[0-9]{4}_[a-z0-9]+(_[a-z0-9]+)*\\.sql\\Z'),
     CONSTRAINT ck_applied_migrations_sha256
-        CHECK (sha256 ~ '\\A[0-9a-f]{64}\\z')
+        CHECK (sha256 ~ '\\A[0-9a-f]{64}\\Z')
 );
 REVOKE ALL ON TABLE migration.applied_migrations FROM PUBLIC;
 """
@@ -359,7 +359,7 @@ BEGIN
             'inconsistent_state: duetvault migration state '
             'inventory failed';
     END IF;
-    IF (SELECT array_agg(relname
+    IF (SELECT array_agg(relname::text
             ORDER BY relname COLLATE "C")
         FROM pg_class
         WHERE relnamespace = migration_schema_oid
@@ -373,7 +373,7 @@ BEGIN
                     OR relpersistence <> 'p'
                     OR relreplident <> 'd'
                     OR relispartition OR relhassubclass))
-        OR (SELECT array_agg(relname
+        OR (SELECT array_agg(relname::text
                 ORDER BY relname COLLATE "C")
             FROM pg_class
             WHERE relnamespace = migration_schema_oid
@@ -399,7 +399,7 @@ BEGIN
                 AND relkind NOT IN ('r', 'i'))
         OR EXISTS (SELECT 1 FROM pg_proc
             WHERE pronamespace = migration_schema_oid)
-        OR (SELECT array_agg(typname
+        OR (SELECT array_agg(typname::text
                 ORDER BY typname COLLATE "C")
             FROM pg_type
             WHERE typnamespace = migration_schema_oid)
@@ -444,7 +444,7 @@ BEGIN
                         THEN '-'
                         ELSE (SELECT cn.nspname || '.'
                                 || co.collname || ':'
-                                || co.collprovider || ':'
+                                || co.collprovider::text || ':'
                                 || co.collisdeterministic
                             FROM pg_collation AS co
                             JOIN pg_namespace AS cn
@@ -482,7 +482,7 @@ BEGIN
                 AND at.attname = 'applied_at'
                 AND pg_get_expr(d.adbin, d.adrelid)
                     = 'clock_timestamp()')
-        OR (SELECT array_agg(con.conname || ':' || con.contype
+        OR (SELECT array_agg(con.conname || ':' || con.contype::text
                     || ':' || pg_get_constraintdef(con.oid)
                 ORDER BY con.conname COLLATE "C")
             FROM pg_constraint AS con
@@ -490,11 +490,11 @@ BEGIN
             IS DISTINCT FROM
                 ARRAY[
                     'ck_applied_migrations_name:c:'
-                    'CHECK ((name ~ E''\\\\A[0-9]{4}_[a-z0-9]+'
-                    '(_[a-z0-9]+)*\\\\.sql\\\\z''::text))',
+                    'CHECK ((name ~ ''\\A[0-9]{4}_[a-z0-9]+'
+                    '(_[a-z0-9]+)*\\.sql\\Z''::text))',
                     'ck_applied_migrations_sha256:c:'
                     'CHECK ((sha256 ~ '
-                    'E''\\\\A[0-9a-f]{64}\\\\z''::text))',
+                    '''\\A[0-9a-f]{64}\\Z''::text))',
                     'ck_applied_migrations_version:c:'
                     'CHECK ((version >= 1))',
                     'pk_applied_migrations:p:'
@@ -502,7 +502,8 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_constraint AS con
             WHERE con.conrelid = state_table_oid
-                AND (NOT con.convalidated OR con.connoinherit
+                AND (NOT con.convalidated
+                    OR con.connoinherit IS DISTINCT FROM (con.contype = 'p')
                     OR NOT con.conislocal
                     OR con.coninhcount <> 0))
         OR EXISTS (SELECT 1 FROM pg_trigger AS t
@@ -527,21 +528,21 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_namespace AS msn
             CROSS JOIN LATERAL aclexplode(
-                coalesce(msn.nspacl, '{}'::aclitem[])) AS a
+                nullif(msn.nspacl, '{}'::aclitem[])) AS a
             WHERE msn.oid = migration_schema_oid
                 AND (a.grantee <> owner_oid
                     OR a.grantor <> owner_oid))
         OR EXISTS (
             SELECT 1 FROM pg_class AS msc
             CROSS JOIN LATERAL aclexplode(
-                coalesce(msc.relacl, '{}'::aclitem[])) AS a
+                nullif(msc.relacl, '{}'::aclitem[])) AS a
             WHERE msc.relnamespace = migration_schema_oid
                 AND (a.grantee <> owner_oid
                     OR a.grantor <> owner_oid))
         OR EXISTS (
             SELECT 1 FROM pg_type AS mst
             CROSS JOIN LATERAL aclexplode(
-                coalesce(mst.typacl, '{}'::aclitem[])) AS a
+                nullif(mst.typacl, '{}'::aclitem[])) AS a
             WHERE mst.typnamespace = migration_schema_oid
                 AND (a.grantee <> owner_oid
                     OR a.grantor <> owner_oid))
@@ -563,7 +564,7 @@ BEGIN
                         WHERE nspname = 'pg_toast')
                     OR EXISTS (
                         SELECT 1 FROM aclexplode(
-                            coalesce(tc.relacl,
+                            nullif(tc.relacl,
                                 '{}'::aclitem[])) AS a
                         WHERE a.grantee <> owner_oid
                             OR a.grantor <> owner_oid)))
@@ -580,7 +581,7 @@ BEGIN
                         WHERE nspname = 'pg_toast')
                     OR EXISTS (
                         SELECT 1 FROM aclexplode(
-                            coalesce(tic.relacl,
+                            nullif(tic.relacl,
                                 '{}'::aclitem[])) AS a
                         WHERE a.grantee <> owner_oid
                             OR a.grantor <> owner_oid))) THEN

@@ -4059,13 +4059,13 @@ EXPECTED_HASHES_0005 = {'constraint:space_audit_log_entries.ck_space_audit_log_e
  'constraint:space_audit_logs.pk_space_audit_logs': 'e5d7157a6cb72b0c',
  'function-body:guard_space_audit_log_entries': '8c73db2dc4b3db42',
  'function-body:guard_space_audit_logs': '7afcbbd98cc52830',
- 'function-body:validate_space_audit_log': 'c4ec2e21600309fa',
+ 'function-body:validate_space_audit_log': 'ef6be20420bbe0b6',
  'function:guard_space_audit_log_entries': '3dd56824a76994fb',
  'function:guard_space_audit_logs': '9c342fa5c2b08762',
- 'function:validate_space_audit_log': '87af01af670c83d7',
+ 'function:validate_space_audit_log': 'fe186cf8b3ab000d',
  'index:ix_space_audit_log_entries_actor_account': 'c2d2902378262519',
  'index:ix_space_audit_log_entries_item': 'a1a0c04c57755b73',
- 'migration:normalized': 'ecc0184d6058dd16',
+ 'migration:normalized': '1012d824233d43c2',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:space_audit_log_entries': '3508cb00874d5a87',
@@ -4829,11 +4829,11 @@ EXPECTED_HASHES_0006 = {'constraint:account_quota_ledger_entries.ck_account_quot
  'constraint:account_quota_ledgers.pk_account_quota_ledgers': '24792fffdd3bdf8f',
  'function-body:guard_account_quota_ledger_entries': '47ecaaa33500aad2',
  'function-body:guard_account_quota_ledger_markers': 'c7abf67ddcc4e89e',
- 'function-body:guard_account_quota_ledgers': 'a9a37dbf9d8cf193',
+ 'function-body:guard_account_quota_ledgers': 'f909670e40e80ccb',
  'function-body:validate_account_quota_ledger': '914720d41e788610',
  'function:guard_account_quota_ledger_entries': 'bd02eb9b288b2a09',
  'function:guard_account_quota_ledger_markers': '4c9b234ba304bd75',
- 'function:guard_account_quota_ledgers': 'f738e2935394c9ef',
+ 'function:guard_account_quota_ledgers': '4532694e0304c683',
  'function:validate_account_quota_ledger': 'a80affea5c1a03a0',
  'index:ix_account_quota_ledger_entries_released': 'd9f243550217999d',
  'index:ix_account_quota_ledger_entries_space_state': 'f3b47ae0ed820353',
@@ -4842,7 +4842,7 @@ EXPECTED_HASHES_0006 = {'constraint:account_quota_ledger_entries.ck_account_quot
  'index:uq_account_quota_ledger_entries_reserve_op': 'd7f5c80e467dcc17',
  'index:uq_account_quota_ledger_entries_upload': '2e98df0350a8764d',
  'index:uq_account_quota_ledger_markers_transfer': 'fcbee6e20174d9e5',
- 'migration:normalized': 'bdc8022501941b07',
+ 'migration:normalized': '008aa95379965c89',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:account_quota_ledger_entries': '4c6561e140d5261b',
@@ -5343,14 +5343,14 @@ EXPECTED_HASHES_0007 = {'constraint:space_memberships.ck_space_memberships_curre
  'constraint:space_memberships.fk_space_memberships_last_operation_owner_account': '44d05de62463fe9e',
  'constraint:space_memberships.fk_space_memberships_space': '063759988a16b1b1',
  'constraint:space_memberships.pk_space_memberships': 'a058f691cf73f790',
- 'function-body:guard_space_memberships': '42f30f1d1e4a0d47',
- 'function-body:validate_space_membership': 'cc70b74af837a3ed',
- 'function:guard_space_memberships': '8661b5346d73e2de',
- 'function:validate_space_membership': 'ce5fc659d45fb23d',
+ 'function-body:guard_space_memberships': 'fd1f1e62d6a3b189',
+ 'function-body:validate_space_membership': '17f3f98c3bda09a9',
+ 'function:guard_space_memberships': '262c963163446a76',
+ 'function:validate_space_membership': '95ff43e2dc00cb72',
  'index:ix_space_memberships_current_account': 'c1bbbc2cac0bbc9f',
  'index:uq_space_memberships_current_invite': 'df0602852c2fd001',
  'index:uq_space_memberships_last_departure_invite': '0803e10717dcae5d',
- 'migration:normalized': 'd2fbdcb1e3ccc2e2',
+ 'migration:normalized': 'cd36f66b9dad51c5',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'table:space_memberships': '475efc31673dc6f3',
@@ -15656,7 +15656,7 @@ def _index_definition_hash() -> tuple[int, str]:
 # Frozen normalized hashes (truncated SHA-256, drift detection
 # only, same digest() as every other slice): the DO blocks, each
 # statement by position, and each whole file.
-EXPECTED_HASHES_BOOTSTRAP = {'file:normalized': '35febae9bc774dd6',
+EXPECTED_HASHES_BOOTSTRAP = {'file:normalized': 'dc4dcabc9cb307aa',
  'statement:0': 'e6f07d43b5c21db0',
  'statement:1': '0ca849ad1589b75d',
  'statement:10': 'b826db91883641dc',
@@ -15667,13 +15667,13 @@ EXPECTED_HASHES_BOOTSTRAP = {'file:normalized': '35febae9bc774dd6',
  'statement:3': '5795dacce9cc15b6',
  'statement:4': 'adfc83b8e3b44b4c',
  'statement:5': '969971f44742de0a',
- 'statement:6': 'a538d162285b0d0c',
+ 'statement:6': 'c04a966db4bef164',
  'statement:7': '560d214b394512d1',
  'statement:8': '7c512a703c4c4cc9',
  'statement:9': '89e93966821ebdba'}
-EXPECTED_HASHES_0019 = {'file:normalized': '197036d715e3656e',
+EXPECTED_HASHES_0019 = {'file:normalized': '472cca1965f2cae2',
  'statement:0': 'e6f07d43b5c21db0',
- 'statement:1': '6ae51be0f6e91284',
+ 'statement:1': '04030a1c42191776',
  'statement:10': '0c0107bc63729b96',
  'statement:11': 'add9dfe03b124ba8',
  'statement:12': '2fb9ece2e458638c',
@@ -15700,7 +15700,7 @@ EXPECTED_HASHES_0019 = {'file:normalized': '197036d715e3656e',
 
 # Frozen normalized hash of STATE_INVENTORY_ASSERT_SQL (the
 # executor-contract state inventory assert in migration_runner.py).
-EXPECTED_HASH_STATE_INVENTORY_ASSERT = "8146727579b0aeb2"
+EXPECTED_HASH_STATE_INVENTORY_ASSERT = "cd8fd6d73aa0a4ba"
 
 
 def _grant_statements(sql: str) -> list[str]:
@@ -16064,9 +16064,9 @@ def validate_0019(sql: str) -> tuple[int, list[str]]:
             ("set_option is true", 1),
             ("from pg_db_role_setting", 2),
             ("setrole = 0", 1),
-            ("current_setting('search_path')<> ''", 1),
-            ("array['search_path=']", 2),
-            ("setconfig = array['search_path=']", 1),
+            ("current_setting('search_path')<> pg_catalog.quote_ident('')", 1),
+            ("array['search_path=' || pg_catalog.quote_ident('')]", 2),
+            ("setconfig = array['search_path=' || pg_catalog.quote_ident('')]", 1),
             ("from pg_parameter_acl", 1),
             ("a.grantee in(0,owner_oid,migrator_oid,"
              "app_oid,worker_oid)", 10),
@@ -16098,7 +16098,7 @@ def validate_0019(sql: str) -> tuple[int, list[str]]:
             ("prolang <>(select oid from pg_language", 1),
             ("lanname = 'plpgsql'", 1),
             ("proconfig is distinct from "
-             "array['search_path=']", 1),
+             "array['search_path=' || pg_catalog.quote_ident('')]", 1),
             ("prosupport <> '0'::oid", 1),
             ("proleakproof", 1),
             ("array_agg", 11),
@@ -16540,10 +16540,10 @@ def mutation_fixtures_bootstrap(sql: str):
               "WHERE s.srvowner NOT IN (owner_oid, "
               "migrator_oid,"), True),
         ("0000 parameter ACL PUBLIC allowed rejected",
-         once("coalesce(pa.paracl, '{}'::aclitem[])) AS a\n"
+         once("nullif(pa.paracl, '{}'::aclitem[])) AS a\n"
               "            WHERE a.grantee IN (0, owner_oid, "
               "migrator_oid,",
-              "coalesce(pa.paracl, '{}'::aclitem[])) AS a\n"
+              "nullif(pa.paracl, '{}'::aclitem[])) AS a\n"
               "            WHERE a.grantee IN (owner_oid, "
               "migrator_oid,"), True),
         ("0000 all-roles GUC assert weakened rejected",
@@ -16929,7 +16929,7 @@ def mutation_fixtures_0019(sql: str):
          once("OR (setrole = 0\n", "OR (setrole = 1\n"), True),
         ("0019 preflight session search_path weakened "
          "rejected",
-         once("OR current_setting('search_path') <> ''",
+         once("OR current_setting('search_path') <> pg_catalog.quote_ident('')",
               "OR current_setting('search_path') <> 'public'"),
          True),
         # F6: publication reach by all-tables and by schema.
@@ -16964,21 +16964,21 @@ def mutation_fixtures_0019(sql: str):
         # session_replication_role trigger-disable path).
         ("0019 preflight setconfig containment weakened "
          "rejected",
-         once("AND setconfig = ARRAY['search_path=']) <> 4",
-              "AND setconfig @> ARRAY['search_path=']) <> 4"),
+         once("AND setconfig = ARRAY['search_path=' || pg_catalog.quote_ident('')]) <> 4",
+              "AND setconfig @> ARRAY['search_path=' || pg_catalog.quote_ident('')]) <> 4"),
          True),
         ("0019 preflight proconfig containment weakened "
          "rejected",
          once("OR proconfig IS DISTINCT FROM\n"
-              "                        ARRAY['search_path=']",
-              "OR NOT (proconfig @> ARRAY['search_path='])"),
+              "                        ARRAY['search_path=' || pg_catalog.quote_ident('')]",
+              "OR NOT (proconfig @> ARRAY['search_path=' || pg_catalog.quote_ident('')])"),
          True),
         ("0019 preflight parameter ACL assert dropped "
          "rejected",
          once("        OR EXISTS (\n"
               "            SELECT 1 FROM pg_parameter_acl AS pa\n"
               "            CROSS JOIN LATERAL aclexplode(\n"
-              "                coalesce(pa.paracl, "
+              "                nullif(pa.paracl, "
               "'{}'::aclitem[])) AS a\n"
               "            WHERE a.grantee IN (0, owner_oid, "
               "migrator_oid,\n"
@@ -17020,10 +17020,8 @@ def mutation_fixtures_0019(sql: str):
         # ACL/default privileges, owner search_path pin,
         # session_replication_role and Unicode edges.
         ("0019 definition prosrc hash weakened rejected",
-         once("'e4a59a3fd3f5414fae4a2db35924de76904499fdb95ac450"
-              "8aada1c19cf94c51'",
-              "'04a59a3fd3f5414fae4a2db35924de76904499fdb95ac450"
-              "8aada1c19cf94c51'"), True),
+         once("'9efd73f17eb146566d9908a5aff3c6e3ed6ee6abe28c4205de94c36aa1e6804c'",
+              "'0efd73f17eb146566d9908a5aff3c6e3ed6ee6abe28c4205de94c36aa1e6804c'"), True),
         ("0019 definition trigger hash weakened rejected",
          once("'3a512c2f193608414e0fe629f26924ae1b16cf99aaf39"
               "bc76c33d4638bfd1ea4'",
@@ -17078,8 +17076,8 @@ def mutation_fixtures_0019(sql: str):
               "duetvault_app;"), True),
         ("0019 preflight owner search_path count weakened "
          "rejected",
-         once("AND setconfig = ARRAY['search_path=']) <> 4",
-              "AND setconfig = ARRAY['search_path=']) <> 3"),
+         once("AND setconfig = ARRAY['search_path=' || pg_catalog.quote_ident('')]) <> 4",
+              "AND setconfig = ARRAY['search_path=' || pg_catalog.quote_ident('')]) <> 3"),
          True),
         ("0019 preflight session_replication_role weakened "
          "rejected",
@@ -17186,7 +17184,7 @@ def mutation_fixtures_0019(sql: str):
          nth("ELSE (SELECT cn.nspname || '.'",
               "ELSE (SELECT '' || '.'", 2), True),
         ("0019 definition collation provider dropped rejected",
-         nth("|| co.collprovider || ':'", "|| ':'", 2), True),
+         nth("|| co.collprovider::text || ':'", "|| ':'", 2), True),
         ("0019 definition collation deterministic dropped "
          "rejected",
          nth("|| co.collisdeterministic", "|| true", 2), True),
@@ -17564,7 +17562,7 @@ def mutation_fixtures_0019(sql: str):
          once("session_user <> 'duetvault_migrator'",
               "session_user <> U&'duetvault_migrator'"), True),
         ("0019 string literal concatenation rejected",
-         once("AND setconfig = ARRAY['search_path=']",
+         once("AND setconfig = ARRAY['search_path=' || pg_catalog.quote_ident('')]",
               "AND setconfig = ARRAY['search_'\n"
               "                        'path=']"), True),
         ("0019 NBSP statement edge rejected",
