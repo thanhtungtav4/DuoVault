@@ -1,0 +1,48 @@
+name: Mobile PR simulator evidence
+
+on:
+  pull_request:
+    types: [synchronize]
+    paths:
+      - '.github/workflows/mobile-pr-evidence.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ios-simulator:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/duetvault-mobile-build'
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: brew install xcodegen
+      - name: Test demo app and capture its simulator screen
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodegen --version
+          udid=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; print(next(d["udid"] for key,values in devices.items() if "SimRuntime.iOS" in key for d in values if d["name"].startswith("iPhone")))')
+          out="$(mktemp -d)"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          bash tools/mobile/verify.sh ios "$udid" "$out"
+          mkdir -p mobile-evidence
+          xcrun xcresulttool get test-results summary --path "$out/test.xcresult" --format json > mobile-evidence/ios-test-summary.json
+          xcrun simctl install "$udid" "$out/DerivedData/Build/Products/Debug-iphonesimulator/DuoVault.app"
+          xcrun simctl status_bar "$udid" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+          xcrun simctl launch "$udid" com.duovault.app
+          sleep 3
+          xcrun simctl io "$udid" screenshot mobile-evidence/duetvault-ios-demo.png
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: duetvault-ios-simulator-demo
+          path: |
+            mobile-evidence/ios-test-summary.json
+            mobile-evidence/duetvault-ios-demo.png
+          if-no-files-found: error
+          retention-days: 7
