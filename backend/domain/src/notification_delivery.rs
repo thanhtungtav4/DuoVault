@@ -273,10 +273,21 @@
 //!   `observe_time` để hết hạn). Khẳng định đủ điều kiện
 //!   ([`VerifiedNotificationEligibilityAssertion`]) phải đúng
 //!   `delivery_id`/người nhận/lớp theo ma trận và `observed_at`
-//!   không sau `now`, không trước mốc sự kiện cuối: tầng gọi kiểm
-//!   trạng thái thật (tài khoản/thiết bị/danh tính email/tư cách
-//!   thành viên) trong cùng giao dịch claim và mint đúng lớp, domain
-//!   đối chiếu lớp với kind nhưng không tự chứng minh được trạng
+//!   **bằng đúng `now` của claim** (CTO-NOTIFY-01 bổ sung
+//!   23/12/2026, dung sai 0 giây): tầng gọi kiểm lại trạng thái
+//!   thật (tài khoản/thiết bị/danh tính email/tư cách thành viên)
+//!   trong cùng giao dịch claim tại chính mốc `now` đó và mint
+//!   đúng lớp; quan sát cũ hơn `now` — kể cả quan sát tại enqueue,
+//!   tại kết cục lần trước hay tại claim trước — bị từ chối
+//!   `AssertionMismatch` không mutate/không tiêu hao định danh,
+//!   vì người nhận có thể đã bị thu hồi/rời space/đổi email sau
+//!   quan sát đó mà trước claim. Không đủ điều kiện tại mốc claim
+//!   thì tầng gọi `suppress` bản ghi `Pending`/`RetryScheduled`/
+//!   `Claimed` trong chính giao dịch đó theo ma trận lý do dưới,
+//!   không claim. Lớp cựu người nhận cũng đòi quan sát đúng mốc
+//!   claim (trạng thái cựu người nhận được kiểm lại tại claim,
+//!   không suy từ ảnh chụp enqueue). Domain đối chiếu lớp + mốc
+//!   quan sát với kind/`now` nhưng không tự chứng minh được trạng
 //!   thái thật (rủi ro tồn dư). Claim cấp `attempt =
 //!   attempts_done + 1`, `claim_expires_at = now +
 //!   claim_ttl_seconds` checked, hiệu ứng `Dispatch` duy nhất; tầng
@@ -442,11 +453,14 @@
 //!
 //! Worker (khi nối thật, sau G1/ADR-0004): chọn bản ghi đến hạn theo
 //! `next_attempt_at`, ưu tiên `Security`, claim nguyên tử CAS
-//! `generation` trong giao dịch kiểm đủ điều kiện người nhận hiện
-//! tại (tài khoản còn hoạt động, thiết bị còn tin cậy + còn push
-//! token, danh tính email còn hiện tại, tư cách thành viên còn đúng
-//! — hoặc lớp cựu người nhận theo ma trận); không đủ điều kiện thì
-//! `suppress` trong chính giao dịch đó, không gửi. Địa chỉ email/
+//! `generation` trong giao dịch kiểm lại đủ điều kiện người nhận
+//! tại chính mốc `now` của claim (tài khoản còn hoạt động, thiết
+//! bị còn tin cậy + còn push token, danh tính email còn hiện tại,
+//! tư cách thành viên còn đúng — hoặc lớp cựu người nhận theo ma
+//! trận; `observed_at` bằng đúng `now`, dung sai 0 giây, quan sát
+//! từ enqueue/kết cục trước không dùng lại được); không đủ điều
+//! kiện thì `suppress` bản ghi đang chờ/đang claim trong chính
+//! giao dịch đó, không gửi. Địa chỉ email/
 //! push token giải quyết lúc dispatch từ CSDL, không nằm trong
 //! domain; token đã xoay từ lúc enqueue thì gửi token hiện tại của
 //! đúng thiết bị đó, và `InvalidatePushToken` chỉ xóa token nếu còn
@@ -1392,10 +1406,13 @@ impl VerifiedNotificationEnqueueAssertion {
 
 /// Khẳng định đủ điều kiện lúc claim, trường riêng tư, không
 /// `Clone`, tiêu hao theo giá trị kể cả khi bị từ chối. Tầng gọi
-/// kiểm trạng thái thật của người nhận trong cùng giao dịch claim
-/// và mint đúng lớp theo ma trận; domain đối chiếu lớp với kind,
-/// không tự chứng minh được trạng thái thật (rủi ro tồn dư ở doc
-/// module).
+/// kiểm lại trạng thái thật của người nhận trong cùng giao dịch
+/// claim tại chính mốc `now` của claim và mint đúng lớp theo ma
+/// trận với `observed_at` bằng đúng mốc đó (dung sai 0 giây,
+/// CTO-NOTIFY-01 bổ sung 23/12/2026); quan sát cũ hơn mốc claim
+/// bị từ chối fail-closed. Domain đối chiếu lớp với kind và mốc
+/// quan sát với `now`, không tự chứng minh được trạng thái thật
+/// (rủi ro tồn dư ở doc module).
 pub struct VerifiedNotificationEligibilityAssertion {
     delivery_id: NotificationDeliveryId,
     recipient: NotificationRecipient,
@@ -2526,11 +2543,14 @@ impl NotificationDelivery {
                 return Err(NotificationDeliveryError::InvalidState);
             }
         };
-        // Khẳng định đủ điều kiện: đúng lớp ma trận, quan sát không
-        // sau `now`, không trước mốc sự kiện cuối.
+        // Khẳng định đủ điều kiện: đúng lớp ma trận và quan sát
+        // tại đúng mốc claim (dung sai 0 giây). Quan sát cũ hơn
+        // `now` là ảnh chụp trước khi người nhận có thể đã bị thu
+        // hồi/rời space/đổi email, nên fail-closed; quan sát sau
+        // `now` cũng bị chối. Không mutate, không tiêu hao định
+        // danh thao tác/claim.
         if eligibility.eligibility_class != self.eligibility_class()
-            || eligibility.observed_at > now
-            || eligibility.observed_at < self.last_event_at()
+            || eligibility.observed_at != now
         {
             return Err(NotificationDeliveryError::AssertionMismatch);
         }
@@ -3448,7 +3468,9 @@ impl NotificationDelivery {
                 // chỉ theo đường nhanh nhất: thu hồi phải sau
                 // `claim_expires_at` của lần trước, sau retry phải
                 // chờ hết `backoff - bound` của lần trước. Quan sát đủ
-                // điều kiện không trước sự kiện cuối của lần trước.
+                // điều kiện phải bằng đúng mốc claim đã ghi (dung
+                // sai 0 giây): fingerprint quan sát cũ hơn mốc claim
+                // là bản ghi bất khả thi, không grandfather.
                 let previous_earliest = if attempt >= 2 {
                     earliest_attempt_event_at(policy, record.created_at, attempt - 1)
                 } else {
@@ -3463,8 +3485,7 @@ impl NotificationDelivery {
                 };
                 if claim_id != *recorded_claim
                     || *recorded_class != eligibility_class
-                    || i128::from(observed_at.get()) < previous_earliest
-                    || *observed_at > *recorded_now
+                    || *observed_at != *recorded_now
                     || claimed_at != *recorded_now
                     || *recorded_attempt != attempt
                     || *recorded_expires != Some(claim_expires_at)
@@ -3502,9 +3523,7 @@ impl NotificationDelivery {
                         dead_at,
                     )
                     || *recorded_class != eligibility_class
-                    || i128::from(observed_at.get())
-                        < earliest_attempt_event_at(policy, record.created_at, attempts)
-                    || *observed_at > *recorded_now
+                    || *observed_at != *recorded_now
                     || *recorded_attempt != attempts
                     || *reclaimed_attempt != Some(attempts)
                 {
@@ -4005,6 +4024,163 @@ mod tests {
             NotificationDeliveryOutcome::Applied { effects } => effects,
             _ => panic!("expected Applied"),
         }
+    }
+
+    #[test]
+    fn claim_eligibility_recheck_at_claim_instant_fail_closed() {
+        // Pending: quan sát tại enqueue (OCC) không dùng lại được ở
+        // claim muộn hơn — người nhận có thể đã bị thu hồi/rời
+        // space/đổi email trong khoảng đó. Bị chối không mutate,
+        // không tiêu hao định danh; tầng gọi ức chế bản ghi đang
+        // chờ trong cùng giao dịch khi kiểm lại thấy không đủ điều
+        // kiện, không dispatch.
+        let mut pending = default_delivery();
+        let stale = eligibility(
+            &pending,
+            NotificationEligibilityClass::RecipientStillEligible,
+            OCC,
+        );
+        assert_eq!(
+            pending
+                .claim(operation_id(200), claim_id(300), stale, ts(OCC + 5))
+                .unwrap_err(),
+            NotificationDeliveryError::AssertionMismatch
+        );
+        assert_eq!(pending.generation(), 1);
+        let effects = applied_effects(
+            pending
+                .suppress(
+                    operation_id(200),
+                    NotificationSuppressionReason::DeviceRevokedOrLoggedOut,
+                    ts(OCC + 5),
+                )
+                .unwrap(),
+        );
+        assert_eq!(
+            effects,
+            vec![NotificationDeliveryEffect::NotificationSuppressed {
+                reason: NotificationSuppressionReason::DeviceRevokedOrLoggedOut,
+            }]
+        );
+
+        // Thu hồi claim hết hạn cũng đòi quan sát tươi tại mốc thu
+        // hồi, không phải mốc claim trước.
+        let mut reclaimed = default_delivery();
+        applied_effects(claim_still(&mut reclaimed, 200, 300, OCC).unwrap());
+        let stale = eligibility(
+            &reclaimed,
+            NotificationEligibilityClass::RecipientStillEligible,
+            OCC,
+        );
+        assert_eq!(
+            reclaimed
+                .claim(operation_id(201), claim_id(301), stale, ts(OCC + 61))
+                .unwrap_err(),
+            NotificationDeliveryError::AssertionMismatch
+        );
+        let effects = applied_effects(claim_still(&mut reclaimed, 201, 301, OCC + 61).unwrap());
+        assert!(matches!(
+            effects.as_slice(),
+            [NotificationDeliveryEffect::Dispatch { attempt: 2, .. }]
+        ));
+
+        // Lớp cựu người nhận cũng đòi quan sát đúng mốc claim.
+        let mut former = create_ok(
+            lifecycle_source(),
+            NotificationKind::Lifecycle {
+                target: NotifyTarget::FormerOwner,
+                kind: LifecycleEventKind::TransferCommitted,
+            },
+            push_recipient(),
+            NotificationContext::Space(space(3)),
+        );
+        let stale = eligibility(
+            &former,
+            NotificationEligibilityClass::FormerRecipientNotice,
+            OCC,
+        );
+        assert_eq!(
+            former
+                .claim(operation_id(200), claim_id(300), stale, ts(OCC + 5))
+                .unwrap_err(),
+            NotificationDeliveryError::AssertionMismatch
+        );
+        applied_effects(
+            claim_as(
+                &mut former,
+                200,
+                300,
+                NotificationEligibilityClass::FormerRecipientNotice,
+                OCC + 5,
+            )
+            .unwrap(),
+        );
+
+        // Rehydrate: fingerprint claim quan sát cũ hơn mốc claim đã
+        // ghi là bất khả thi (không grandfather), cả đường Claimed
+        // lẫn dead-letter thu hồi lần cuối; bản ghi nguyên vẹn dựng
+        // lại được và thử lại exact claim vẫn AlreadyApplied.
+        let mut claimed = default_delivery();
+        applied_effects(claim_still(&mut claimed, 200, 300, OCC + 5).unwrap());
+        assert_eq!(
+            claim_still(&mut claimed, 200, 300, OCC + 5).unwrap(),
+            NotificationDeliveryOutcome::AlreadyApplied
+        );
+        let binding = binding_of(&claimed);
+        let mut record = claimed.to_record();
+        if let Some(NotificationOperationFingerprint::Claim { observed_at, .. }) =
+            &mut record.last_operation
+        {
+            *observed_at = ts(OCC);
+        }
+        assert_eq!(
+            NotificationDelivery::rehydrate(record, binding, ts(OCC + 5)).unwrap_err(),
+            NotificationDeliveryError::InvalidRecord
+        );
+
+        let mut dead = default_delivery();
+        applied_effects(claim_still(&mut dead, 200, 300, OCC).unwrap());
+        applied_effects(
+            fail(
+                &mut dead,
+                201,
+                300,
+                NotificationFailureClass::TransientProvider,
+                0,
+                OCC,
+            )
+            .unwrap(),
+        );
+        applied_effects(claim_still(&mut dead, 202, 301, OCC + 10).unwrap());
+        applied_effects(
+            fail(
+                &mut dead,
+                203,
+                301,
+                NotificationFailureClass::TransientProvider,
+                0,
+                OCC + 10,
+            )
+            .unwrap(),
+        );
+        applied_effects(claim_still(&mut dead, 204, 302, OCC + 30).unwrap());
+        applied_effects(claim_still(&mut dead, 205, 303, OCC + 91).unwrap());
+        assert!(matches!(
+            dead.state,
+            NotificationDeliveryState::DeadLetter { attempts: 3, .. }
+        ));
+        let binding = binding_of(&dead);
+        NotificationDelivery::rehydrate(dead.to_record(), binding_of(&dead), ts(OCC + 91)).unwrap();
+        let mut record = dead.to_record();
+        if let Some(NotificationOperationFingerprint::Claim { observed_at, .. }) =
+            &mut record.last_operation
+        {
+            *observed_at = ts(OCC + 90);
+        }
+        assert_eq!(
+            NotificationDelivery::rehydrate(record, binding, ts(OCC + 91)).unwrap_err(),
+            NotificationDeliveryError::InvalidRecord
+        );
     }
 
     #[test]
@@ -8757,9 +8933,11 @@ mod tests {
                 )
                 .unwrap(),
         );
-        // observed_at: trước sự kiện cuối bị chối, bằng sự kiện cuối
-        // và bằng now được, sau now bị chối; định danh không tiêu
-        // hao khi bị chối.
+        // observed_at: chỉ bằng đúng now của claim mới được (dung
+        // sai 0 giây); quan sát trước sự kiện cuối, tại sự kiện cuối
+        // nhưng trước now, và sau now đều bị chối không mutate;
+        // định danh không tiêu hao khi bị chối nên claim tươi cùng
+        // định danh vẫn qua.
         let mut observed = default_delivery();
         applied_effects(claim_still(&mut observed, 200, 300, OCC).unwrap());
         applied_effects(
@@ -8773,32 +8951,22 @@ mod tests {
             )
             .unwrap(),
         );
-        let stale = eligibility(
-            &observed,
-            NotificationEligibilityClass::RecipientStillEligible,
-            OCC - 1,
-        );
-        assert_eq!(
-            observed
-                .claim(operation_id(202), claim_id(301), stale, ts(OCC + 10))
-                .unwrap_err(),
-            NotificationDeliveryError::AssertionMismatch
-        );
-        let at_last_event = eligibility(
-            &observed,
-            NotificationEligibilityClass::RecipientStillEligible,
-            OCC,
-        );
-        applied_effects(
-            observed
-                .claim(
-                    operation_id(202),
-                    claim_id(301),
-                    at_last_event,
-                    ts(OCC + 10),
-                )
-                .unwrap(),
-        );
+        let generation_before = observed.generation();
+        for observed_at in [OCC - 1, OCC, OCC + 9, OCC + 11] {
+            let stale = eligibility(
+                &observed,
+                NotificationEligibilityClass::RecipientStillEligible,
+                observed_at,
+            );
+            assert_eq!(
+                observed
+                    .claim(operation_id(202), claim_id(301), stale, ts(OCC + 10))
+                    .unwrap_err(),
+                NotificationDeliveryError::AssertionMismatch
+            );
+            assert_eq!(observed.generation(), generation_before);
+        }
+        applied_effects(claim_still(&mut observed, 202, 301, OCC + 10).unwrap());
         // Backoff chạm trần đúng giây: 13 -> 25 (trần, không 26) ->
         // 25; retry-after là sàn của max(sàn, backoff + jitter).
         let mut capped = delivery_with_policy(NotificationDeliveryPolicy {
@@ -9672,15 +9840,16 @@ mod tests {
             invalid
         );
         forged_claim(2, OCC + 61, OCC + 61, Some(1), 3).unwrap();
-        // Quan sát đủ điều kiện trước sự kiện cuối khả thi của lần
-        // trước (kết cục lần 2 sớm nhất OCC+8) bất khả thi.
+        // Quan sát đủ điều kiện phải bằng đúng mốc claim đã ghi
+        // (dung sai 0 giây): cũ hơn mốc claim dù chỉ 1 giây cũng bất
+        // khả thi; bằng đúng mốc claim được.
         assert_eq!(
-            forged_claim(3, OCC + 30, OCC + 7, None, 5).unwrap_err(),
+            forged_claim(3, OCC + 30, OCC + 29, None, 5).unwrap_err(),
             invalid
         );
-        forged_claim(3, OCC + 30, OCC + 8, None, 5).unwrap();
-        // Dead-letter thu hồi: quan sát trước claim lần cuối khả thi
-        // sớm nhất (OCC+24 = 8 + (20-4)) bất khả thi; tại mốc đó được.
+        forged_claim(3, OCC + 30, OCC + 30, None, 5).unwrap();
+        // Dead-letter thu hồi: quan sát phải bằng đúng mốc thu hồi
+        // đã ghi; cũ hơn 1 giây bất khả thi.
         fn forged_dead_letter_claim(
             observed_at: i64,
         ) -> Result<NotificationDelivery, NotificationDeliveryError> {
@@ -9706,8 +9875,8 @@ mod tests {
             });
             NotificationDelivery::rehydrate(record, binding, ts(OCC + 131))
         }
-        assert_eq!(forged_dead_letter_claim(OCC + 23).unwrap_err(), invalid);
-        forged_dead_letter_claim(OCC + 24).unwrap();
+        assert_eq!(forged_dead_letter_claim(OCC + 130).unwrap_err(), invalid);
+        forged_dead_letter_claim(OCC + 131).unwrap();
         // Kết cục/ức chế lần 3 sớm hơn claim lần 3 khả thi sớm nhất
         // OCC+24 bất khả thi; tại OCC+24 được.
         fn forged_outcome(at: i64) -> Result<NotificationDelivery, NotificationDeliveryError> {
