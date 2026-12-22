@@ -1321,67 +1321,67 @@ BEGIN
                     AND NEW.closed_at = OLD.closed_at)
             )
             OR NEW.entries_created <> OLD.entries_created
-                + CASE WHEN NEW.last_operation_kind IN (
+                + (CASE WHEN NEW.last_operation_kind IN (
                         'reserve', 'hold_migration'
-                    ) THEN 1 ELSE 0 END
+                    ) THEN 1 ELSE 0 END)
             OR NEW.entries_purged <> OLD.entries_purged
-                + CASE WHEN NEW.last_operation_kind = 'purge'
+                + (CASE WHEN NEW.last_operation_kind = 'purge'
                     THEN NEW.last_operation_entries_purged
-                    ELSE 0 END
+                    ELSE 0 END)
             OR NEW.entries_transferred_in
                 <> OLD.entries_transferred_in
-                + CASE WHEN NEW.last_operation_kind = 'transfer'
+                + (CASE WHEN NEW.last_operation_kind = 'transfer'
                         AND NEW.account_id
                             = NEW.last_operation_to_owner_account_id
                     THEN NEW.last_operation_entry_count
-                    ELSE 0 END
+                    ELSE 0 END)
             OR NEW.entries_transferred_out
                 <> OLD.entries_transferred_out
-                + CASE WHEN NEW.last_operation_kind = 'transfer'
+                + (CASE WHEN NEW.last_operation_kind = 'transfer'
                         AND NEW.account_id
                             = NEW.last_operation_from_owner_account_id
                     THEN NEW.last_operation_entry_count
-                    ELSE 0 END
+                    ELSE 0 END)
             OR NEW.markers_purged <> OLD.markers_purged
-                + CASE WHEN NEW.last_operation_kind = 'purge'
+                + (CASE WHEN NEW.last_operation_kind = 'purge'
                     THEN NEW.last_operation_markers_purged
-                    ELSE 0 END
+                    ELSE 0 END)
             OR NEW.reserve_writes <> OLD.reserve_writes
-                + CASE WHEN NEW.last_operation_kind = 'reserve'
-                    THEN 1 ELSE 0 END
+                + (CASE WHEN NEW.last_operation_kind = 'reserve'
+                    THEN 1 ELSE 0 END)
             OR NEW.convert_writes <> OLD.convert_writes
-                + CASE WHEN NEW.last_operation_kind = 'convert'
-                    THEN 1 ELSE 0 END
+                + (CASE WHEN NEW.last_operation_kind = 'convert'
+                    THEN 1 ELSE 0 END)
             OR NEW.release_writes <> OLD.release_writes
-                + CASE WHEN NEW.last_operation_kind
+                + (CASE WHEN NEW.last_operation_kind
                         = 'release_item'
-                    THEN 1 ELSE 0 END
+                    THEN 1 ELSE 0 END)
             OR NEW.hold_writes <> OLD.hold_writes
-                + CASE WHEN NEW.last_operation_kind
+                + (CASE WHEN NEW.last_operation_kind
                         = 'hold_migration'
-                    THEN 1 ELSE 0 END
+                    THEN 1 ELSE 0 END)
             OR NEW.migration_release_writes
                 <> OLD.migration_release_writes
-                + CASE WHEN NEW.last_operation_kind
+                + (CASE WHEN NEW.last_operation_kind
                         = 'release_migration'
-                    THEN 1 ELSE 0 END
+                    THEN 1 ELSE 0 END)
             OR NEW.space_release_writes
                 <> OLD.space_release_writes
-                + CASE WHEN NEW.last_operation_kind
+                + (CASE WHEN NEW.last_operation_kind
                         = 'release_space'
-                    THEN 1 ELSE 0 END
+                    THEN 1 ELSE 0 END)
             OR NEW.transfer_writes <> OLD.transfer_writes
-                + CASE WHEN NEW.last_operation_kind = 'transfer'
-                    THEN 1 ELSE 0 END
+                + (CASE WHEN NEW.last_operation_kind = 'transfer'
+                    THEN 1 ELSE 0 END)
             OR NEW.purge_writes <> OLD.purge_writes
-                + CASE WHEN NEW.last_operation_kind = 'purge'
-                    THEN 1 ELSE 0 END
+                + (CASE WHEN NEW.last_operation_kind = 'purge'
+                    THEN 1 ELSE 0 END)
             OR NEW.close_writes <> OLD.close_writes
-                + CASE WHEN NEW.last_operation_kind = 'close'
-                    THEN 1 ELSE 0 END
+                + (CASE WHEN NEW.last_operation_kind = 'close'
+                    THEN 1 ELSE 0 END)
             OR NEW.delete_writes <> OLD.delete_writes
-                + CASE WHEN NEW.last_operation_kind = 'delete'
-                    THEN 1 ELSE 0 END
+                + (CASE WHEN NEW.last_operation_kind = 'delete'
+                    THEN 1 ELSE 0 END)
         THEN
             PERFORM app.guard_fail();
         END IF;
