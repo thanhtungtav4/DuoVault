@@ -1249,20 +1249,22 @@ impl AccountRecoveryKeyAttempts {
         // đã ghi cần admission + kết cục. Phiên bản khóa không
         // cho sàn vì genesis lười bắt đầu ở phiên bản hiện
         // hành bất kỳ.
-        let generation_floor = if record.consecutive_failures > 0 {
-            u64::from(record.consecutive_failures) + 2
-        } else if in_flight.is_some()
-            && last_attempt.is_some_and(|last| last.outcome == RecoveryKeyAttemptOutcome::Failed)
-        {
-            3
-        } else if in_flight.is_some() && last_attempt.is_some() {
-            4
-        } else if in_flight.is_some() {
-            2
-        } else if last_attempt.is_some() {
-            3
-        } else {
-            1
+        // Bảng exact từng tổ hợp trục (gương `CASE` sàn
+        // generation ở CSDL): match exhaustive nên không phụ
+        // thuộc thứ tự nhánh như chuỗi if-else, nơi nhánh
+        // `Failed` sàn 3 phải đứng trước nhánh đang bay kèm
+        // lần cuối generic sàn 4.
+        let generation_floor = match (
+            record.consecutive_failures,
+            in_flight.is_some(),
+            last_attempt.map(|last| last.outcome),
+        ) {
+            (failures @ 1..=u32::MAX, _, _) => u64::from(failures) + 2,
+            (0, true, Some(RecoveryKeyAttemptOutcome::Failed)) => 3,
+            (0, true, Some(RecoveryKeyAttemptOutcome::Succeeded)) => 4,
+            (0, true, None) => 2,
+            (0, false, Some(_)) => 3,
+            (0, false, None) => 1,
         };
         if record.generation < generation_floor {
             return Err(invalid);
