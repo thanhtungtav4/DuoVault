@@ -279,7 +279,7 @@ Mã nguồn không phụ thuộc riêng Oracle: Object Storage dùng giao diện
 Giả định đội hình ở §6. Các giai đoạn có thể chồng lấn; mốc là ước lượng thô.
 
 ### Giai đoạn 0 — Chuẩn bị và G0 (≈ 2 tuần)
-- Ember CTO duyệt/ghi nhận kỹ thuật các mục [Đề xuất] của spec 1.20 và quyết định CTO; Smith xác nhận chi tiền/pháp lý/phát hành; giữ O7–O13 theo hạn đã ghi (giá O11/O12 và thương hiệu thuộc Smith).
+- Ember CTO duyệt/ghi nhận kỹ thuật các mục [Đề xuất] của spec 1.21 và quyết định CTO; Smith xác nhận chi tiền/pháp lý/phát hành; giữ O7–O13 theo hạn đã ghi (giá O11/O12 và thương hiệu thuộc Smith).
 - Lập data map sơ bộ, mô hình đe dọa dạng bảng, danh sách thiết bị thử (kỹ thuật ma trận do CTO chốt; mua máy/đứng tên thuộc Smith).
 - Dựng monorepo, CI và **Docker Compose cục bộ toàn backend** (PostgreSQL, app, token-broker, proxy, relay, reverse proxy; chỉ dữ liệu giả): dựng sạch từ đầu, health check xanh, migration chạy, API tối thiểu gọi được, CI xanh. **Không dựng VPS ở G0**; VPS staging hoãn tới đầu G1.
 - **Đầu ra:** bằng chứng G0 để Ember CTO ký phần kỹ thuật và Smith xác nhận phần của mình (không tick/ký khi chưa có bằng chứng); backlog spike với timebox/B-S4 chờ CTO duyệt trước khi chạy.
@@ -402,7 +402,7 @@ Mỗi mốc kết thúc bằng bản TestFlight/Play Internal, demo, và kiểm 
 
 ## 8. Việc cần làm ngay (2 tuần đầu)
 
-1. Ember CTO ghi nhận kỹ thuật spec 1.20, kế hoạch 1.9 và quyết định CTO; Smith xác nhận chi tiền/pháp lý/phát hành (G0 không ký khi chưa có bằng chứng Docker cục bộ).
+1. Ember CTO ghi nhận kỹ thuật spec 1.21, kế hoạch 1.10 và quyết định CTO; Smith xác nhận chi tiền/pháp lý/phát hành (G0 không ký khi chưa có bằng chứng Docker cục bộ).
 2. Tuyển/xác nhận kỹ sư lõi Rust và kỹ sư backend Rust; ADR B-S2 chốt định dạng vé/PoP ở G1 (chưa khóa Ed25519 vé/P-256 thiết bị).
 3. Tạo dự án OAuth thử trên Google Cloud và Microsoft Entra; tài khoản Apple Developer, Play Console — người đứng tên/chi phí thuộc Smith.
 4. Dựng monorepo + CI + Docker Compose cục bộ toàn backend dữ liệu giả; chốt nhóm A ở §3.6 theo thẩm quyền CTO. VPS staging mua/dựng đầu G1 (Smith chi), không phải việc G0.

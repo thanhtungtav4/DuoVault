@@ -287,7 +287,7 @@ Mỗi mục dưới đây ghi đủ: mã, giá trị quyết định, lý do, ph
 | Bảo mật: thiết bị mới, đổi email, khôi phục, đóng tài khoản, thu hồi, ngắt cloud, tắt sao lưu | Email + push tới thiết bị tin cậy + nhật ký |
 | Sao lưu thất bại | Push máy chính; thêm email khi **3 lần liên tục** thất bại hoặc **> 7 ngày** không có bản sao lưu mới |
 | Mời, thành viên rời/bị thu hồi, đổi cấu hình, chụp màn hình | Push thành viên hiện tại + nhật ký; **không** email |
-| Pending-device / revoked / primary-transferred (bổ sung 22/12/2026) | Người nhận theo bảng domain AC-28/§11 spec 1.21 (pending chỉ máy chính + chính ứng viên theo loại sự kiện; revoked/transferred theo ma trận domain); dispatch/worker thật residual G1 |
+| Pending-device / revoked / primary-transferred (bổ sung 22/12/2026) | Người nhận theo bảng domain AC-28/§11 spec 1.21 (pending: push mọi thiết bị Active trừ ứng viên/chủ thể + đúng 1 email hiện tại, ứng viên không bao giờ nhận push/email sự kiện pending; revoked/transferred theo ma trận domain); dispatch/worker thật residual G1 |
 | Xóa/khôi phục space, chuyển chủ, sắp xóa do đóng tài khoản | Push + email + nhật ký |
 | Nội dung mới trong space | Push các thành viên còn lại, **tắt được theo từng space**; không email, không thông báo lượt xem |
 | Chuyển két | Push hai máy; email khi hoàn tất hoặc hết hạn |
