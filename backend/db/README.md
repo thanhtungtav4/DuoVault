@@ -1110,12 +1110,12 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + mười chín
-migration + hằng assert của runner; tổng 3467 kiểm tra/1587
+migration + hằng assert của runner; tổng 3467 kiểm tra/1588
 fixture, test runner 65 test). Riêng bootstrap 0000 có 67 kiểm
 tra và 73 fixture đột biến, slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm
 tra và 17 fixture đột biến,
-slice 0014 có 197 kiểm tra và 126 fixture đột biến, slice
+slice 0014 có 197 kiểm tra và 127 fixture đột biến, slice
 0015 có 191 kiểm tra và 105 fixture đột biến, slice 0016 có
 216 kiểm tra và 122 fixture đột biến, slice 0017 có
 214 kiểm tra và 131 fixture đột biến, slice 0018 có

@@ -442,7 +442,7 @@ từ chối. Không migration nào chứa `/*` và mọi hash đối tượng
 không re-freeze hash cũ nào; chỉ 5 hash 0014 (constraint ma
 trận thao tác, bảng giao, function + thân guard, toàn file)
 đổi do hai invariant F2/F3 của vòng này. Riêng 0014 có 197
-kiểm tra và 126 fixture đột biến; số này cũng ghi ở README
+kiểm tra và 127 fixture đột biến; số này cũng ghi ở README
 như ND-B6 hứa.
 
 ## Nghĩa vụ tầng gọi
