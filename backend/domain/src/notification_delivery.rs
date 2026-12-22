@@ -1841,10 +1841,8 @@ fn validate_matrix(
                         && !recipient.is_push_to(*from_device_id)
                         && !recipient.is_push_to(*to_device_id)
                 }
-                DeviceNotificationKind::Enrolled { device_id } => {
-                    account_recipient_ok && !recipient.is_push_to(*device_id)
-                }
-                DeviceNotificationKind::Revoked { device_id } => {
+                DeviceNotificationKind::Enrolled { device_id }
+                | DeviceNotificationKind::Revoked { device_id } => {
                     account_recipient_ok && !recipient.is_push_to(*device_id)
                 }
                 DeviceNotificationKind::EnrollmentRateLimitWarning {
