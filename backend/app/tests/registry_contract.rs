@@ -1,32 +1,47 @@
-//! Hợp đồng registry mã lỗi công khai giữa `duovault-domain` và
-//! `duovault-contracts`, kiểm từ phía app (lớp sẽ ánh xạ lỗi domain ra
-//! API trong tương lai).
+//! Hợp đồng registry mã lỗi công khai giữa `duovault-domain`,
+//! `duovault-app` (tầng gọi) và `duovault-contracts`, kiểm từ phía
+//! app (lớp sẽ ánh xạ lỗi ra API trong tương lai).
 //!
-//! Bảng dưới đây tường minh từng kiểu lỗi domain có `public_code`
-//! (30 kiểu thuộc 25 module; riêng `lease` có 6 kiểu) kèm mã kỳ vọng
-//! viết tay, không suy từ registry: domain đổi mã, contracts thiếu mã,
-//! hay registry thừa mã domain đều làm test đỏ. Tập mã của bảng phải
-//! bằng đúng registry trừ 4 mã transport (29 mã domain).
+//! Bảng dưới đây tường minh từng kiểu lỗi có `public_code`
+//! (33 kiểu thuộc 27 module; riêng `lease` có 6 kiểu) kèm mã kỳ vọng
+//! viết tay, không suy từ registry: đổi mã, contracts thiếu mã, hay
+//! registry thừa mã đều làm test đỏ. Tập mã của bảng phải bằng đúng
+//! registry trừ 4 mã transport (30 mã phân biệt).
+//!
+//! Checklist kiểu `public_code` mới nhất:
+//! - `recovery_key_attempts::RecoveryKeyAttemptError` →
+//!   `recovery_key.not_available` (mã registry mới duy nhất, 404,
+//!   không retryable).
+//! - `caller_guard::CallerGuardError` và
+//!   `caller_guard::CoOnlineExitApplyError` → dùng chung
+//!   `access_ticket.not_available`: không có mã riêng cho tầng
+//!   guard, tránh oracle phân biệt tầng chặn và lộ tên module nội
+//!   bộ; mã gần đúng kiểu đó bị registry/transport từ chối.
 //!
 //! Giới hạn của test này:
-//! - Kiểu lỗi một mã chỉ trình một biến thể đại diện (kèm vài biến thể
-//!   dễ rò mã riêng như quota của upload/join-limit của membership):
-//!   test không chứng minh từng biến thể còn lại, chỉ khóa mã của kiểu.
-//! - Ba enum đa mã (`InviteError` 21 biến thể, `QuotaLedgerError` 15,
-//!   `SpaceCreationError` 19) được liệt kê **mọi biến thể** và assert
-//!   `public_code` của từng biến thể bằng mã kỳ vọng, kèm `match`
-//!   exhaustive không wildcard: thêm biến thể mới là lỗi biên dịch tại
-//!   hàm kỳ vọng, buộc liệt kê và chốt mã cho biến thể đó ở đây.
-//! - `space::EpochError` không có `public_code` nên không thuộc bảng;
-//!   nếu domain cấp mã cho nó, phải thêm dòng vào bảng cùng lúc với
-//!   registry, nếu không tập mã sẽ lệch và test đỏ.
-//! - Test chỉ khóa bề mặt `public_code`/registry/health, không chứng
-//!   minh endpoint, xác thực hay AC nào.
+//! - Kiểu lỗi một mã còn lại chỉ trình một biến thể đại diện (kèm
+//!   vài biến thể dễ rò mã riêng như quota của upload/join-limit của
+//!   membership): test không chứng minh từng biến thể còn lại, chỉ
+//!   khóa mã của kiểu.
+//! - Ba enum đa mã (`InviteError` 21 biến thể, `QuotaLedgerError`
+//!   15, `SpaceCreationError` 19) cùng ba kiểu một mã ở checklist
+//!   trên (`CallerGuardError` 21 biến thể, `CoOnlineExitApplyError`
+//!   2 nhánh, `RecoveryKeyAttemptError` 9 biến thể) được liệt kê
+//!   **mọi biến thể/nhánh** và assert `public_code` của từng biến
+//!   thể bằng mã kỳ vọng, kèm `match` exhaustive không wildcard:
+//!   thêm biến thể mới là lỗi biên dịch tại hàm kỳ vọng, buộc liệt
+//!   kê và chốt mã cho biến thể đó ở đây.
+//! - `space::EpochError` không có `public_code` nên không thuộc
+//!   bảng; nếu domain cấp mã cho nó, phải thêm dòng vào bảng cùng
+//!   lúc với registry, nếu không tập mã sẽ lệch và test đỏ.
+//! - Test chỉ khóa bề mặt `public_code`/registry/health, không
+//!   chứng minh endpoint, xác thực hay AC nào.
 
 use std::collections::BTreeSet;
 
+use duovault_app::caller_guard::{CallerGuardError, CoOnlineExitApplyError};
 use duovault_contracts::{
-    ApiError, ApiErrorBody, HealthResponse, PUBLIC_ERROR_REGISTRY, REQUEST_INVALID,
+    ApiError, ApiErrorBody, ErrorTransport, HealthResponse, PUBLIC_ERROR_REGISTRY, REQUEST_INVALID,
     REQUEST_TOO_LARGE, REQUEST_UNSUPPORTED_VERSION, SERVICE_UNAVAILABLE,
 };
 use duovault_domain::access_ticket::AccessTicketError;
@@ -49,6 +64,7 @@ use duovault_domain::notification_delivery::NotificationDeliveryError;
 use duovault_domain::operation_ledger::AccountOperationLedgerError;
 use duovault_domain::quota::ByteCount;
 use duovault_domain::quota_ledger::QuotaLedgerError;
+use duovault_domain::recovery_key_attempts::RecoveryKeyAttemptError;
 use duovault_domain::sensitive_action::SensitiveActionDenial;
 use duovault_domain::space_audit_log::SpaceAuditLogError;
 use duovault_domain::space_cloud_migration::SpaceCloudMigrationError;
@@ -60,8 +76,9 @@ use duovault_domain::vault_backup::VaultBackupError;
 use duovault_domain::vault_transfer::VaultTransferError;
 
 /// Bảng tường minh (kiểu lỗi, `public_code` thực tế, mã kỳ vọng viết
-/// tay). Kiểu đa mã có nhiều dòng; lease đủ 6 kiểu.
-fn domain_public_code_table() -> Vec<(&'static str, &'static str, &'static str)> {
+/// tay). Kiểu đa mã có nhiều dòng; lease đủ 6 kiểu; tầng gọi
+/// (`caller_guard`) dùng chung mã vé truy cập, không có mã riêng.
+fn public_code_table() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
         (
             "access_ticket::AccessTicketError",
@@ -82,6 +99,17 @@ fn domain_public_code_table() -> Vec<(&'static str, &'static str, &'static str)>
             "account_creation::AccountCreationError",
             AccountCreationError::InvalidPolicy.public_code(),
             "account.creation_not_available",
+        ),
+        (
+            "caller_guard::CallerGuardError",
+            CallerGuardError::PresenceEvidenceWindowTooLong.public_code(),
+            "access_ticket.not_available",
+        ),
+        (
+            "caller_guard::CoOnlineExitApplyError",
+            CoOnlineExitApplyError::Guard(CallerGuardError::PresenceEvidenceWindowTooLong)
+                .public_code(),
+            "access_ticket.not_available",
         ),
         (
             "cloud_connection::CloudConnectionError",
@@ -205,6 +233,11 @@ fn domain_public_code_table() -> Vec<(&'static str, &'static str, &'static str)>
             "quota.app_quota_exceeded",
         ),
         (
+            "recovery_key_attempts::RecoveryKeyAttemptError",
+            RecoveryKeyAttemptError::ClockRollback.public_code(),
+            "recovery_key.not_available",
+        ),
+        (
             "sensitive_action::SensitiveActionDenial",
             SensitiveActionDenial::InvalidPolicy.public_code(),
             "sensitive_action.not_available",
@@ -269,16 +302,20 @@ fn domain_public_code_table() -> Vec<(&'static str, &'static str, &'static str)>
 }
 
 #[test]
-fn domain_public_codes_match_registry_minus_transport() {
-    let table = domain_public_code_table();
-    // 30 kiểu lỗi + dòng phụ cho biến thể đa mã/dễ rò mã.
-    assert_eq!(table.len(), 38);
+fn public_codes_match_registry_minus_transport() {
+    let table = public_code_table();
+    // 33 kiểu lỗi + dòng phụ cho biến thể đa mã/dễ rò mã.
+    assert_eq!(table.len(), 41);
     for (label, actual, expected) in &table {
         assert_eq!(actual, expected, "{label}");
     }
 
-    let domain_codes: BTreeSet<&str> = table.iter().map(|(_, _, expected)| *expected).collect();
-    assert_eq!(domain_codes.len(), 29, "đúng 29 mã domain phân biệt");
+    let table_codes: BTreeSet<&str> = table.iter().map(|(_, _, expected)| *expected).collect();
+    assert_eq!(
+        table_codes.len(),
+        30,
+        "đúng 30 mã phân biệt ngoài transport"
+    );
 
     let transport_codes: BTreeSet<&str> = [
         REQUEST_INVALID,
@@ -289,21 +326,21 @@ fn domain_public_codes_match_registry_minus_transport() {
     .into_iter()
     .collect();
     assert_eq!(transport_codes.len(), 4);
-    assert!(domain_codes.is_disjoint(&transport_codes));
+    assert!(table_codes.is_disjoint(&transport_codes));
 
     let registry_codes: BTreeSet<&str> = PUBLIC_ERROR_REGISTRY
         .iter()
         .map(|spec| spec.code())
         .collect();
-    assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 33);
-    assert_eq!(registry_codes.len(), 33, "registry không trùng mã");
-    let registry_domain_codes: BTreeSet<&str> = registry_codes
+    assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 34);
+    assert_eq!(registry_codes.len(), 34, "registry không trùng mã");
+    let registry_non_transport_codes: BTreeSet<&str> = registry_codes
         .difference(&transport_codes)
         .copied()
         .collect();
     assert_eq!(
-        domain_codes, registry_domain_codes,
-        "tập mã domain của bảng phải bằng registry trừ 4 mã transport"
+        table_codes, registry_non_transport_codes,
+        "tập mã của bảng phải bằng registry trừ 4 mã transport"
     );
 }
 
@@ -404,6 +441,136 @@ fn space_creation_expected_code(error: SpaceCreationError) -> &'static str {
         | SpaceCreationError::DestinationNotUsable
         | SpaceCreationError::AuditAppendRejected
         | SpaceCreationError::GenesisRejected => "space.creation_not_available",
+    }
+}
+
+/// Mã kỳ vọng theo từng biến thể `CallerGuardError`: `match`
+/// exhaustive không wildcard, mọi biến thể cùng mã vé truy cập —
+/// không mã riêng cho tầng guard (tránh oracle tầng chặn/lộ module).
+fn caller_guard_expected_code(error: CallerGuardError) -> &'static str {
+    match error {
+        CallerGuardError::PresenceEvidenceWindowTooLong
+        | CallerGuardError::PresenceEvidenceStale
+        | CallerGuardError::InvalidViewingContext
+        | CallerGuardError::WrongItem
+        | CallerGuardError::OutsideViewingSegments
+        | CallerGuardError::BindingMismatch
+        | CallerGuardError::DerivedSessionStale
+        | CallerGuardError::ExitPlanAlreadyApplied
+        | CallerGuardError::LeaseNotCoOnlineActive
+        | CallerGuardError::FenceRollback
+        | CallerGuardError::RevocationPlanStale
+        | CallerGuardError::ExpectedRegistryFull
+        | CallerGuardError::ExpectedDuplicate
+        | CallerGuardError::ExpectedWindowInvalid
+        | CallerGuardError::ExpectedAccountMismatch
+        | CallerGuardError::ExpectedNotFound
+        | CallerGuardError::ExpectedMismatch
+        | CallerGuardError::ExpectedExpired
+        | CallerGuardError::ClockRollback
+        | CallerGuardError::InvalidChunk
+        | CallerGuardError::DeadlineReached => "access_ticket.not_available",
+    }
+}
+
+/// Mã kỳ vọng theo từng nhánh `CoOnlineExitApplyError`: `match`
+/// exhaustive không wildcard; nhánh guard đi qua kỳ vọng exhaustive
+/// của `CallerGuardError`, nhánh vé cùng mã vé truy cập.
+fn co_online_exit_apply_expected_code(error: CoOnlineExitApplyError) -> &'static str {
+    match error {
+        CoOnlineExitApplyError::Guard(guard) => caller_guard_expected_code(guard),
+        CoOnlineExitApplyError::Ticket(ticket) => {
+            let _ticket = ticket;
+            "access_ticket.not_available"
+        }
+    }
+}
+
+/// Mã kỳ vọng theo từng biến thể `RecoveryKeyAttemptError`: `match`
+/// exhaustive không wildcard, mọi biến thể cùng một mã generic.
+fn recovery_key_attempt_expected_code(error: RecoveryKeyAttemptError) -> &'static str {
+    match error {
+        RecoveryKeyAttemptError::ClockRollback
+        | RecoveryKeyAttemptError::InvalidVersion
+        | RecoveryKeyAttemptError::InvalidRotation
+        | RecoveryKeyAttemptError::UnknownAttempt
+        | RecoveryKeyAttemptError::OutcomeConflict
+        | RecoveryKeyAttemptError::CounterOverflow
+        | RecoveryKeyAttemptError::GenerationExhausted
+        | RecoveryKeyAttemptError::SnapshotMismatch
+        | RecoveryKeyAttemptError::InvalidRecord => "recovery_key.not_available",
+    }
+}
+
+#[test]
+fn single_code_checklist_enums_match_exhaustive_expectations() {
+    // Mọi biến thể/nhánh của ba kiểu ở checklist header, đếm tường
+    // minh để rút bớt một dòng cũng làm test đỏ.
+    let caller_guard_errors = [
+        CallerGuardError::PresenceEvidenceWindowTooLong,
+        CallerGuardError::PresenceEvidenceStale,
+        CallerGuardError::InvalidViewingContext,
+        CallerGuardError::WrongItem,
+        CallerGuardError::OutsideViewingSegments,
+        CallerGuardError::BindingMismatch,
+        CallerGuardError::DerivedSessionStale,
+        CallerGuardError::ExitPlanAlreadyApplied,
+        CallerGuardError::LeaseNotCoOnlineActive,
+        CallerGuardError::FenceRollback,
+        CallerGuardError::RevocationPlanStale,
+        CallerGuardError::ExpectedRegistryFull,
+        CallerGuardError::ExpectedDuplicate,
+        CallerGuardError::ExpectedWindowInvalid,
+        CallerGuardError::ExpectedAccountMismatch,
+        CallerGuardError::ExpectedNotFound,
+        CallerGuardError::ExpectedMismatch,
+        CallerGuardError::ExpectedExpired,
+        CallerGuardError::ClockRollback,
+        CallerGuardError::InvalidChunk,
+        CallerGuardError::DeadlineReached,
+    ];
+    assert_eq!(caller_guard_errors.len(), 21);
+    for error in caller_guard_errors {
+        assert_eq!(
+            error.public_code(),
+            caller_guard_expected_code(error),
+            "{error:?}"
+        );
+        assert_eq!(format!("{error}"), "access ticket not available");
+    }
+
+    let co_online_exit_apply_errors = [
+        CoOnlineExitApplyError::Guard(CallerGuardError::DeadlineReached),
+        CoOnlineExitApplyError::Ticket(AccessTicketError::InvalidPolicy),
+    ];
+    assert_eq!(co_online_exit_apply_errors.len(), 2);
+    for error in co_online_exit_apply_errors {
+        assert_eq!(
+            error.public_code(),
+            co_online_exit_apply_expected_code(error),
+            "{error:?}"
+        );
+        assert_eq!(format!("{error}"), "access ticket not available");
+    }
+
+    let recovery_key_attempt_errors = [
+        RecoveryKeyAttemptError::ClockRollback,
+        RecoveryKeyAttemptError::InvalidVersion,
+        RecoveryKeyAttemptError::InvalidRotation,
+        RecoveryKeyAttemptError::UnknownAttempt,
+        RecoveryKeyAttemptError::OutcomeConflict,
+        RecoveryKeyAttemptError::CounterOverflow,
+        RecoveryKeyAttemptError::GenerationExhausted,
+        RecoveryKeyAttemptError::SnapshotMismatch,
+        RecoveryKeyAttemptError::InvalidRecord,
+    ];
+    assert_eq!(recovery_key_attempt_errors.len(), 9);
+    for error in recovery_key_attempt_errors {
+        assert_eq!(
+            error.public_code(),
+            recovery_key_attempt_expected_code(error),
+            "{error:?}"
+        );
     }
 }
 
@@ -559,6 +726,12 @@ fn security_poc_registry_near_miss_and_store_codes_registered() {
         );
     }
     assert!(ApiError::from_public_code(SERVICE_UNAVAILABLE).is_some());
+
+    // Mã riêng cho tầng guard không tồn tại trong registry: bị từ
+    // chối ở cả dựng lỗi lẫn transport (không oracle tầng chặn,
+    // không lộ tên module nội bộ).
+    assert!(ApiError::from_public_code("caller_guard.not_available").is_none());
+    assert_eq!(ErrorTransport::for_code("caller_guard.not_available"), None);
 
     // Mọi public_code mà kho dev có thể phát ra đều nằm trong registry
     // (không drift giữa bề mặt kho và contracts); lỗi hạ tầng kho

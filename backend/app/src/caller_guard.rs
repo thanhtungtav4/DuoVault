@@ -105,7 +105,10 @@ use duovault_domain::lease::{
 };
 use duovault_domain::quota::ByteCount;
 
-const PUBLIC_CODE: &str = "caller_guard.not_available";
+/// Mã công khai dùng chung với lỗi vé truy cập: không tạo mã riêng
+/// cho tầng guard, tránh oracle phân biệt tầng chặn và lộ tên module
+/// nội bộ ra API.
+const PUBLIC_CODE: &str = "access_ticket.not_available";
 
 macro_rules! redacted_debug {
     ($($name:ty),+ $(,)?) => {$(
@@ -133,7 +136,7 @@ macro_rules! generic_guard_error {
 
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("caller guard not available")
+                f.write_str("access ticket not available")
             }
         }
 
@@ -3665,8 +3668,8 @@ mod tests {
             CallerGuardError::ExpectedMismatch,
             CallerGuardError::DeadlineReached,
         ] {
-            assert_eq!(error.public_code(), "caller_guard.not_available");
-            assert_eq!(format!("{error}"), "caller guard not available");
+            assert_eq!(error.public_code(), "access_ticket.not_available");
+            assert_eq!(format!("{error}"), "access ticket not available");
             assert_eq!(format!("{error:?}"), "CallerGuardError { .. }");
         }
     }

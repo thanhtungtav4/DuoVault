@@ -62,6 +62,7 @@ pub const OPERATION_LEDGER_NOT_AVAILABLE: &str = "operation.ledger_not_available
 pub const QUOTA_APP_QUOTA_EXCEEDED: &str = "quota.app_quota_exceeded";
 pub const QUOTA_LEDGER_NOT_AVAILABLE: &str = "quota.ledger_not_available";
 pub const QUOTA_PROVIDER_CAPACITY_EXCEEDED: &str = "quota.provider_capacity_exceeded";
+pub const RECOVERY_KEY_NOT_AVAILABLE: &str = "recovery_key.not_available";
 pub const SENSITIVE_ACTION_NOT_AVAILABLE: &str = "sensitive_action.not_available";
 pub const SPACE_AUDIT_LOG_NOT_AVAILABLE: &str = "space.audit_log_not_available";
 pub const SPACE_CLOUD_MIGRATION_NOT_AVAILABLE: &str = "space.cloud_migration_not_available";
@@ -143,9 +144,9 @@ const fn spec(code: &'static str, message: &'static str, http_status: u16) -> Pu
 }
 
 /// Registry đóng mọi mã lỗi công khai server được phép phát hành:
-/// 29 mã domain hiện có + 4 mã transport. Mã ngoài bảng này không dựng được
+/// 30 mã domain hiện có + 4 mã transport. Mã ngoài bảng này không dựng được
 /// [`ApiError`] phía server.
-pub const PUBLIC_ERROR_REGISTRY: [PublicErrorSpec; 33] = [
+pub const PUBLIC_ERROR_REGISTRY: [PublicErrorSpec; 34] = [
     spec(
         ACCESS_TICKET_NOT_AVAILABLE,
         "The access ticket is not available.",
@@ -213,6 +214,11 @@ pub const PUBLIC_ERROR_REGISTRY: [PublicErrorSpec; 33] = [
         QUOTA_PROVIDER_CAPACITY_EXCEEDED,
         "The provider capacity was exceeded.",
         409,
+    ),
+    spec(
+        RECOVERY_KEY_NOT_AVAILABLE,
+        "The recovery key is not available.",
+        404,
     ),
     spec(
         SENSITIVE_ACTION_NOT_AVAILABLE,
@@ -959,9 +965,9 @@ mod tests {
     }
 
     #[test]
-    fn registry_is_exactly_29_domain_plus_4_transport_codes() {
+    fn registry_is_exactly_30_domain_plus_4_transport_codes() {
         let expected: BTreeSet<&str> = [
-            // 29 mã domain hiện có (grep public_code backend/domain/src).
+            // 30 mã domain hiện có (grep public_code backend/domain/src).
             "access_ticket.not_available",
             "account.audit_log_not_available",
             "account.closure_not_available",
@@ -978,6 +984,7 @@ mod tests {
             "quota.app_quota_exceeded",
             "quota.ledger_not_available",
             "quota.provider_capacity_exceeded",
+            "recovery_key.not_available",
             "sensitive_action.not_available",
             "space.audit_log_not_available",
             "space.cloud_migration_not_available",
@@ -999,11 +1006,11 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        assert_eq!(expected.len(), 33);
-        assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 33);
+        assert_eq!(expected.len(), 34);
+        assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 34);
 
         let actual: BTreeSet<&str> = PUBLIC_ERROR_REGISTRY.iter().map(|e| e.code()).collect();
-        // BTreeSet khử trùng: bằng nhau + đủ 33 phần tử nghĩa là không trùng.
+        // BTreeSet khử trùng: bằng nhau + đủ 34 phần tử nghĩa là không trùng.
         assert_eq!(actual, expected);
 
         for entry in PUBLIC_ERROR_REGISTRY {
@@ -1442,7 +1449,7 @@ mod tests {
     fn qa_registry_constants_registered_and_all_wire_golden_roundtrip() {
         // Mọi hằng số công khai phải là mã trong registry (không hằng số mồ côi,
         // không mục registry thiếu hằng số) và serialize đúng wire golden.
-        let constants: [&str; 33] = [
+        let constants: [&str; 34] = [
             ACCESS_TICKET_NOT_AVAILABLE,
             ACCOUNT_AUDIT_LOG_NOT_AVAILABLE,
             ACCOUNT_CLOSURE_NOT_AVAILABLE,
@@ -1459,6 +1466,7 @@ mod tests {
             QUOTA_APP_QUOTA_EXCEEDED,
             QUOTA_LEDGER_NOT_AVAILABLE,
             QUOTA_PROVIDER_CAPACITY_EXCEEDED,
+            RECOVERY_KEY_NOT_AVAILABLE,
             SENSITIVE_ACTION_NOT_AVAILABLE,
             SPACE_AUDIT_LOG_NOT_AVAILABLE,
             SPACE_CLOUD_MIGRATION_NOT_AVAILABLE,
@@ -1479,11 +1487,11 @@ mod tests {
         ];
         let constant_set: BTreeSet<&str> = constants.into_iter().collect();
         let registry_set: BTreeSet<&str> = PUBLIC_ERROR_REGISTRY.iter().map(|e| e.code()).collect();
-        assert_eq!(constant_set.len(), 33);
+        assert_eq!(constant_set.len(), 34);
         assert_eq!(constant_set, registry_set);
         // Message registry phân biệt từng mã, ASCII in được, kết thúc bằng dấu chấm.
         let messages: BTreeSet<&str> = PUBLIC_ERROR_REGISTRY.iter().map(|e| e.message()).collect();
-        assert_eq!(messages.len(), 33);
+        assert_eq!(messages.len(), 34);
 
         for entry in PUBLIC_ERROR_REGISTRY {
             assert!(entry.message().is_ascii() && entry.message().ends_with('.'));
