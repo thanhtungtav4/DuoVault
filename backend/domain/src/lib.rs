@@ -196,7 +196,18 @@
 //!   và thực thi hiệu ứng kể cả khi lỗi, khử trùng lặp
 //!   challenge/attempt
 //!   vĩnh viễn ở CSDL, ra ngoài chỉ `otp.not_available`
-//!   generic.
+//!   generic. Persistence nháp slice
+//!   `0022_account_otp_defence` (append-after-grants, genesis
+//!   lười vắng hàng unknown fail-closed, đầu sổ trải phẳng năm
+//!   slot mục đích + năm issue compact + trục mutation DB-only
+//!   gồm `time_observed`, namespace ref một không gian UUID thô
+//!   challenge/attempt chống A-B-A chéo, guard một chuyển gộp
+//!   quan sát thứ tự mục đích + nhánh exact gồm witness/nén
+//!   86400 và sàn generation gương rehydrate, validator
+//!   deferred đòi ref từng snapshot; OTP-only, không bảng
+//!   passkey, chưa áp PostgreSQL thật) — residual tầng gọi
+//!   G1/G2: chưa nối endpoint/CAS/email thật, không chọn
+//!   crypto/pepper/entropy.
 //! - **Khóa tài khoản phòng thủ**
 //!   ([`account_lock::AccountAccountLock`], CTO-AUTH-01 bổ sung
 //!   22/12/2026): khóa ngay không trần bằng thiết bị tin cậy +

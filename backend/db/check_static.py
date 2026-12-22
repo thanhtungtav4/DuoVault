@@ -5,7 +5,8 @@ migration), the draft migrations 0001, 0002, 0003,
 0014, 0015, 0016, 0017, 0018, 0019 (grants), 0020
 (account lock, the first append-after-grants slice) and
 0021 (account recovery key attempts, the second
-append-after-grants slice).
+append-after-grants slice) and 0022 (account OTP defence,
+the third append-after-grants slice).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -65,8 +66,15 @@ asserting the exact 21 applied rows including its own with no
 pre-existing recovery key attempts object, and its own ACL
 block checked by parsed grant/revoke matrices exact for its
 two tables and three functions with the worker role granted
-nothing; slice 0019 stays immutable and no slice loosens
-another.
+nothing; slice 0022 (account OTP defence) is the third
+append-after-grants slice in the same shape: its own
+inventories, hashes, markers and fixtures, its own
+preflight asserting the exact 22 applied rows including
+its own with no pre-existing OTP defence object, and its
+own ACL block checked by parsed grant/revoke matrices
+exact for its two tables and three functions with the
+worker role granted nothing; slice 0019 stays immutable
+and no slice loosens another.
 Bootstrap 0000 (four roles, sole membership, fail-closed drift
 assert outside the future schemas app and migration -- including
 no unknown grantee on the current database's datacl (only PUBLIC
@@ -183,6 +191,7 @@ MIGRATION_0017 = MIGRATIONS_DIR / "0017_space_lifecycle.sql"
 MIGRATION_0018 = MIGRATIONS_DIR / "0018_account_access_tickets.sql"
 MIGRATION_0020 = MIGRATIONS_DIR / "0020_account_lock.sql"
 MIGRATION_0021 = MIGRATIONS_DIR / "0021_account_recovery_key_attempts.sql"
+MIGRATION_0022 = MIGRATIONS_DIR / "0022_account_otp_defence.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -17301,6 +17310,937 @@ def mutation_fixtures_0021(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Slice 0022 (account OTP defence), the third
+# append-after-grants slice: own inventories, hashes, markers
+# and fixtures like slice 0021, plus its preflight DO block and
+# ACL statements hash-frozen by position and its grant/revoke
+# matrices parsed exact. Nothing here loosens any 0001..0021
+# inventory, hash or grant matrix, and no passkey, endpoint,
+# audit or notification schema is touched.
+# ---------------------------------------------------------------------
+
+EXPECTED_COLUMNS_0022 = {'account_otp_defence_refs': [('account_id', 'uuid', True),
+                              ('identifier', 'uuid', True),
+                              ('identifier_kind', 'text', True),
+                              ('purpose', 'text', True),
+                              ('email_identity_id', 'uuid', True),
+                              ('challenge_id', 'uuid', False),
+                              ('recorded_at', 'timestamptz', True),
+                              ('resulting_generation', 'bigint', True)],
+ 'account_otp_defences': [('account_id', 'uuid', True),
+                          ('sign_in_challenge_id', 'uuid', False),
+                          ('sign_in_email_identity_id', 'uuid', False),
+                          ('sign_in_issued_at', 'timestamptz', False),
+                          ('sign_in_expires_at', 'timestamptz', False),
+                          ('sign_in_failed_attempts', 'bigint', False),
+                          ('sign_in_in_flight_attempt_id', 'uuid', False),
+                          ('sign_in_in_flight_begun_at',
+                           'timestamptz',
+                           False),
+                          ('account_creation_challenge_id', 'uuid', False),
+                          ('account_creation_email_identity_id',
+                           'uuid',
+                           False),
+                          ('account_creation_issued_at',
+                           'timestamptz',
+                           False),
+                          ('account_creation_expires_at',
+                           'timestamptz',
+                           False),
+                          ('account_creation_failed_attempts',
+                           'bigint',
+                           False),
+                          ('account_creation_in_flight_attempt_id',
+                           'uuid',
+                           False),
+                          ('account_creation_in_flight_begun_at',
+                           'timestamptz',
+                           False),
+                          ('old_email_for_change_challenge_id',
+                           'uuid',
+                           False),
+                          ('old_email_for_change_email_identity_id',
+                           'uuid',
+                           False),
+                          ('old_email_for_change_issued_at',
+                           'timestamptz',
+                           False),
+                          ('old_email_for_change_expires_at',
+                           'timestamptz',
+                           False),
+                          ('old_email_for_change_failed_attempts',
+                           'bigint',
+                           False),
+                          ('old_email_for_change_in_flight_attempt_id',
+                           'uuid',
+                           False),
+                          ('old_email_for_change_in_flight_begun_at',
+                           'timestamptz',
+                           False),
+                          ('new_email_for_change_challenge_id',
+                           'uuid',
+                           False),
+                          ('new_email_for_change_email_identity_id',
+                           'uuid',
+                           False),
+                          ('new_email_for_change_issued_at',
+                           'timestamptz',
+                           False),
+                          ('new_email_for_change_expires_at',
+                           'timestamptz',
+                           False),
+                          ('new_email_for_change_failed_attempts',
+                           'bigint',
+                           False),
+                          ('new_email_for_change_in_flight_attempt_id',
+                           'uuid',
+                           False),
+                          ('new_email_for_change_in_flight_begun_at',
+                           'timestamptz',
+                           False),
+                          ('defensive_old_email_challenge_id',
+                           'uuid',
+                           False),
+                          ('defensive_old_email_email_identity_id',
+                           'uuid',
+                           False),
+                          ('defensive_old_email_issued_at',
+                           'timestamptz',
+                           False),
+                          ('defensive_old_email_expires_at',
+                           'timestamptz',
+                           False),
+                          ('defensive_old_email_failed_attempts',
+                           'bigint',
+                           False),
+                          ('defensive_old_email_in_flight_attempt_id',
+                           'uuid',
+                           False),
+                          ('defensive_old_email_in_flight_begun_at',
+                           'timestamptz',
+                           False),
+                          ('issue_1_purpose', 'text', False),
+                          ('issue_1_email_identity_id', 'uuid', False),
+                          ('issue_1_issued_at', 'timestamptz', False),
+                          ('issue_2_purpose', 'text', False),
+                          ('issue_2_email_identity_id', 'uuid', False),
+                          ('issue_2_issued_at', 'timestamptz', False),
+                          ('issue_3_purpose', 'text', False),
+                          ('issue_3_email_identity_id', 'uuid', False),
+                          ('issue_3_issued_at', 'timestamptz', False),
+                          ('issue_4_purpose', 'text', False),
+                          ('issue_4_email_identity_id', 'uuid', False),
+                          ('issue_4_issued_at', 'timestamptz', False),
+                          ('issue_5_purpose', 'text', False),
+                          ('issue_5_email_identity_id', 'uuid', False),
+                          ('issue_5_issued_at', 'timestamptz', False),
+                          ('last_terminal_challenge_id', 'uuid', False),
+                          ('last_attempt_id', 'uuid', False),
+                          ('last_attempt_challenge_id', 'uuid', False),
+                          ('last_attempt_outcome', 'text', False),
+                          ('last_burn_witness_at', 'timestamptz', False),
+                          ('suppressed_burns', 'bigint', True),
+                          ('last_event_at', 'timestamptz', True),
+                          ('generation', 'bigint', True),
+                          ('last_mutation_kind', 'text', False),
+                          ('last_mutation_id', 'uuid', False)]}
+EXPECTED_CONSTRAINTS_0022 = {'account_otp_defence_refs': ['pk_account_otp_defence_refs',
+                              'fk_account_otp_defence_refs_head',
+                              'ck_account_otp_defence_refs_ids_not_nil',
+                              'ck_account_otp_defence_refs_kind',
+                              'ck_account_otp_defence_refs_purpose',
+                              'ck_account_otp_defence_refs_generation',
+                              'ck_account_otp_defence_refs_whole_seconds',
+                              'ck_account_otp_defence_refs_matrix'],
+ 'account_otp_defences': ['pk_account_otp_defences',
+                          'fk_account_otp_defences_account',
+                          'ck_account_otp_defences_ids_not_nil',
+                          'ck_account_otp_defences_generation',
+                          'ck_account_otp_defences_suppressed',
+                          'ck_account_otp_defences_issue_purpose',
+                          'ck_account_otp_defences_outcome',
+                          'ck_account_otp_defences_mutation_kind',
+                          'ck_account_otp_defences_whole_seconds',
+                          'ck_account_otp_defences_slots',
+                          'ck_account_otp_defences_issues',
+                          'ck_account_otp_defences_last',
+                          'ck_account_otp_defences_distinct',
+                          'ck_account_otp_defences_mutation',
+                          'ck_account_otp_defences_floor']}
+EXPECTED_TABLES_0022 = set(EXPECTED_COLUMNS_0022)
+EXPECTED_INDEXES_0022 = set()
+EXPECTED_FUNCTIONS_0022 = ['guard_account_otp_defences',
+ 'guard_account_otp_defence_refs',
+ 'validate_account_otp_defences']
+EXPECTED_TRIGGERS_0022 = {'trg_account_otp_defence_refs_guard': (False,
+                                        'BEFORE INSERT OR UPDATE OR DELETE',
+                                        'account_otp_defence_refs',
+                                        False,
+                                        'guard_account_otp_defence_refs'),
+ 'trg_account_otp_defence_refs_valid': (True,
+                                        'AFTER INSERT',
+                                        'account_otp_defence_refs',
+                                        True,
+                                        'validate_account_otp_defences'),
+ 'trg_account_otp_defences_guard': (False,
+                                    'BEFORE INSERT OR UPDATE OR DELETE',
+                                    'account_otp_defences',
+                                    False,
+                                    'guard_account_otp_defences'),
+ 'trg_account_otp_defences_valid': (True,
+                                    'AFTER INSERT OR UPDATE',
+                                    'account_otp_defences',
+                                    True,
+                                    'validate_account_otp_defences')}
+EXPECTED_HASHES_0022 = {'constraint:account_otp_defence_refs.ck_account_otp_defence_refs_generation': '4599668ada7031d3',
+ 'constraint:account_otp_defence_refs.ck_account_otp_defence_refs_ids_not_nil': '9a7306fb8bb2896a',
+ 'constraint:account_otp_defence_refs.ck_account_otp_defence_refs_kind': '2f860b5ea361b589',
+ 'constraint:account_otp_defence_refs.ck_account_otp_defence_refs_matrix': '11be51b74e4eb8c3',
+ 'constraint:account_otp_defence_refs.ck_account_otp_defence_refs_purpose': '52d4bad9e146187b',
+ 'constraint:account_otp_defence_refs.ck_account_otp_defence_refs_whole_seconds': '645edce5a70334c5',
+ 'constraint:account_otp_defence_refs.fk_account_otp_defence_refs_head': '9954ffa4f1ed4f78',
+ 'constraint:account_otp_defence_refs.pk_account_otp_defence_refs': '8c1eb399353ef050',
+ 'constraint:account_otp_defences.ck_account_otp_defences_distinct': 'e597e982a86bcbde',
+ 'constraint:account_otp_defences.ck_account_otp_defences_floor': 'ab9134dd549dfdc2',
+ 'constraint:account_otp_defences.ck_account_otp_defences_generation': 'a7e47a2d98c6240e',
+ 'constraint:account_otp_defences.ck_account_otp_defences_ids_not_nil': '34532933ce531d00',
+ 'constraint:account_otp_defences.ck_account_otp_defences_issue_purpose': '9ccb31ae96c9e4d8',
+ 'constraint:account_otp_defences.ck_account_otp_defences_issues': 'b404e3b6e451a054',
+ 'constraint:account_otp_defences.ck_account_otp_defences_last': '69f760f71a80b928',
+ 'constraint:account_otp_defences.ck_account_otp_defences_mutation': 'dd85c73f5aad4f79',
+ 'constraint:account_otp_defences.ck_account_otp_defences_mutation_kind': '62a8cc99cf36ff83',
+ 'constraint:account_otp_defences.ck_account_otp_defences_outcome': 'cd5628d7ea6c703a',
+ 'constraint:account_otp_defences.ck_account_otp_defences_slots': '0efaec9d293662a8',
+ 'constraint:account_otp_defences.ck_account_otp_defences_suppressed': 'ade33da3385accd9',
+ 'constraint:account_otp_defences.ck_account_otp_defences_whole_seconds': '408109560fa6baaf',
+ 'constraint:account_otp_defences.fk_account_otp_defences_account': '1ad290bf89bf1fa1',
+ 'constraint:account_otp_defences.pk_account_otp_defences': '9d70119213812b8a',
+ 'function-body:guard_account_otp_defence_refs': 'aa6d6b1cfa47fe56',
+ 'function-body:guard_account_otp_defences': '4d712ad28dc00418',
+ 'function-body:validate_account_otp_defences': '16b1e59fb7ddf1c5',
+ 'function:guard_account_otp_defence_refs': 'c049161b6cc5bf68',
+ 'function:guard_account_otp_defences': '6f7192774f17af10',
+ 'function:validate_account_otp_defences': '4237877729a67f3a',
+ 'migration:normalized': '4ea2d10db372a3a2',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'statement:do:0': '108f2829016fb107',
+ 'statement:grant:0': '07b7214e6405573f',
+ 'statement:grant:1': 'a57dc777889787e6',
+ 'statement:revoke:0': '2deb3bd86120252a',
+ 'statement:revoke:1': 'ddb753e90caa8fc7',
+ 'statement:revoke:2': '0ddc48862411d060',
+ 'statement:revoke:3': 'ab7fa31897506524',
+ 'statement:revoke:4': '130a78935dfaea16',
+ 'table:account_otp_defence_refs': '4e82e28f84eaeeb2',
+ 'table:account_otp_defences': 'd92ecab9e02dc0ec',
+ 'trigger:trg_account_otp_defence_refs_guard': '1815557047eb6fd3',
+ 'trigger:trg_account_otp_defence_refs_valid': 'f5b153a9fea78bec',
+ 'trigger:trg_account_otp_defences_guard': 'ddff82670203da63',
+ 'trigger:trg_account_otp_defences_valid': '35bd683bd30a8da5'}
+EXPECTED_KINDS_0022 = ['begin',
+ 'do',
+ 'table',
+ 'table',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'trigger',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'grant',
+ 'grant',
+ 'commit']
+
+EXPECTED_RETURN_COUNTS_0022 = {
+    'guard_account_otp_defences': 1,
+    'guard_account_otp_defence_refs': 1,
+    'validate_account_otp_defences': 1,
+}
+
+# Slice 0022 is append-after-grants: grant, revoke and public
+# are its own ACL vocabulary, pinned exact by the parsed
+# matrices in validate_0022 instead of the forbidden list.
+# Every other base word stays forbidden (including "alter":
+# this slice alters nothing, "default": no column default may
+# ever create a head row, and "email": the opaque
+# email_identity_id axis is the one allowlisted naming family,
+# checked by fragment scan in validate_0022 with that exact
+# identifier stripped), plus the secret, identity and evidence
+# axes the defence rows must never carry: no code, keyed tag,
+# pepper, passkey, device, network address, session or payload
+# axis ever touches this slice.
+FORBIDDEN_WORDS_0022 = [
+    word for word in FORBIDDEN_WORDS
+    if word not in ("grant", "revoke")
+] + [
+    "push", "attestation", "assertion", "digest", "pii",
+    "wipe", "evidence", "address", "session", "cookie",
+    "credential", "payload", "content", "signature", "bearer",
+    "jwt", "salt", "nonce", "endpoint", "url", "phone",
+    "location", "private", "label", "manifest", "ciphertext",
+    "hmac", "pepper", "passkey", "device", "ip", "code",
+    "verification",
+]
+MARKERS_0022 = [
+    ('OD-B1 genesis generation 1', 'NEW.generation <> 1', 1),
+    ('OD-B1 genesis suppressed zero',
+     'NEW.suppressed_burns <> 0', 1),
+    ('OD-B2 generation step one',
+     'NEW.generation <> OLD.generation + 1', 1),
+    ('OD-B2 event instant monotonic',
+     'NEW.last_event_at < OLD.last_event_at', 1),
+    ('OD-B2 time observed lower bound exemption',
+     "NEW.last_mutation_kind = 'time_observed' AND "
+     'NEW.last_event_at = OLD.last_event_at', 1),
+    ('OD-B2 time observed must mutate',
+     'NEW.last_mutation_id IS NULL AND observed_mutated', 1),
+    ('OD-B2 exact state compare suppressed',
+     'NEW.suppressed_burns = st_suppressed', 1),
+    ('OD-B2 head delete blocked',
+     "IF TG_OP = 'DELETE' THEN PERFORM app.guard_fail(); "
+     "ELSIF TG_OP = 'INSERT'", 1),
+    ('OD-B2 terminal overwrite purpose slot',
+     'st_terminal := st_challenge[1]', 6),
+    ('OD-B2 burn recorded purpose slot',
+     'burn_present[1] := TRUE', 2),
+    ('OD-B2 witness judged purpose order',
+     'IF burn_present[1] THEN', 1),
+    ('OD-B2 witness resets suppressed',
+     'st_suppressed := 0;', 5),
+    ('OD-B2 suppressed saturating',
+     'LEAST(st_suppressed + 1, 4294967295)', 5),
+    ('OD-B2 issue cap judged before prune', ') < 5', 1),
+    ('OD-B2 resend cooldown sixty', '< 60', 5),
+    ('OD-B4 issue spacing sixty', '>= 60', 10),
+    ('OD-B2 burn at fifth failure', '>= 5', 11),
+    ('OD-B2 issue window prune', '< 3600', 10),
+    ('OD-B2 witness window', '>= 86400', 5),
+    ('OD-B3 reference guard issued head',
+     "head_row.last_mutation_kind = 'challenge_issued'", 1),
+    ('OD-B3 reference guard begun head',
+     "head_row.last_mutation_kind = 'verification_begun'", 1),
+    ('OD-B3 refs guard append only',
+     "IF TG_OP = 'DELETE' THEN result_row := OLD; "
+     "PERFORM app.guard_fail(); ELSIF TG_OP = 'UPDATE' THEN "
+     'PERFORM app.guard_fail();', 1),
+    ('OD-B3 refs primary key composite account identifier',
+     'pk_account_otp_defence_refs PRIMARY KEY '
+     '(account_id, identifier)', 1),
+    ('OD-B3 reference guard head read share-locked by account',
+     'WHERE account_id = NEW.account_id FOR SHARE', 2),
+    ('OD-B4 check active distinct from last attempt',
+     'sign_in_challenge_id <> last_attempt_id', 1),
+    ('OD-B4 generation floor burns term',
+     'generation >= 1 + 6 * (CASE WHEN '
+     'last_burn_witness_at IS NOT NULL THEN '
+     'suppressed_burns + 1 ELSE 0 END)', 1),
+    ('OD-B4 generation floor slot term',
+     'THEN 1 + sign_in_failed_attempts', 1),
+    ('OD-B4 generation floor closing term',
+     'THEN 1 ELSE 0 END) ) IS TRUE)', 1),
+    ('OD-B2 issue sort purpose order',
+     'issue_purpose[1] > issue_purpose[2]', 1),
+    ('OD-B6 validator genesis skipped',
+     'NEW.last_mutation_kind IS NOT NULL', 1),
+    ('OD-B6 validator challenge reference demand',
+     "identifier_kind = 'challenge' AND purpose = 'sign_in'",
+     2),
+    ('OD-B6 validator attempt reference demand',
+     "identifier_kind = 'attempt' AND purpose = 'sign_in'",
+     2),
+    ('OD-B6 validator last attempt reference',
+     "identifier = NEW.last_attempt_id AND "
+     "identifier_kind = 'attempt'", 1),
+    ('OD-B6 validator snapshot reference generation exact',
+     'resulting_generation = NEW.generation', 10),
+    ('OD-B6 validator queued reference not ahead of head',
+     'NEW.resulting_generation > head_row.generation OR '
+     'NEW.recorded_at > head_row.last_event_at', 1),
+    ('preflight exact 22 applied rows', '<> 22', 1),
+    ('preflight own state row',
+     "'22:0022_account_otp_defence.sql'", 1),
+    ('preflight migrator session',
+     "session_user <> 'duetvault_migrator'", 1),
+    ('preflight owner role',
+     "current_user <> 'duetvault_owner'", 1),
+]
+BOUND_MARKERS_0022 = [
+    ('challenge life 600', r'\b600\b', 10),
+    ('admission stale thirty', r'\b30\b', 5),
+    ('cooldown and spacing sixty', r'\b60\b', 17),
+    ('issue window 3600', r'\b3600\b', 10),
+    ('witness window 86400', r'\b86400\b', 5),
+    ('generation ceiling', r'\b1000000000\b', 2),
+    ('suppressed ceiling', r'\b4294967295\b', 6),
+    ('clock window ahead', "interval '60 seconds'", 2),
+    ('clock window behind', "interval '300 seconds'", 2),
+    ('challenge expiry interval', "interval '600 seconds'", 5),
+]
+
+# The exact append-after-grants ACL of slice 0022: PUBLIC
+# revoked on the two tables and three functions, the app role
+# granted exactly the guard-gated privileges, the worker role
+# granted nothing. Parsed with the same matrix parser as
+# bootstrap 0000 and slice 0019.
+EXPECTED_GRANTS_0022 = {
+    ("select", "app.account_otp_defences", "duetvault_app"),
+    ("insert", "app.account_otp_defences", "duetvault_app"),
+    ("update", "app.account_otp_defences", "duetvault_app"),
+    ("select", "app.account_otp_defence_refs",
+     "duetvault_app"),
+    ("insert", "app.account_otp_defence_refs",
+     "duetvault_app"),
+}
+EXPECTED_REVOKES_0022 = {
+    ("all", "table app.account_otp_defences", "public"),
+    ("all", "table app.account_otp_defence_refs", "public"),
+    ("all", "function app.guard_account_otp_defences()",
+     "public"),
+    ("all", "function app.guard_account_otp_defence_refs()",
+     "public"),
+    ("all", "function app.validate_account_otp_defences()",
+     "public"),
+}
+
+
+def validate_0022(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0022."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0022 no ALTER in slice 0022 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0022 ")
+    check("append-after-grants" in lower
+          and "0019 is immutable" in lower
+          and "22:0022_account_otp_defence.sql" in lower,
+          "0022 header states the append-after-grants shape")
+    check("unknown, never" in lower
+          and "backfills nothing" in lower,
+          "0022 header states lazy genesis fail-closed, "
+          "no backfill")
+    _check_guard_markers(
+        check, sql, "0022",
+        ("OD-B1", "OD-B2", "OD-B3", "OD-B4", "OD-B5", "OD-B6",
+         "OD-B7"))
+
+    check(kinds == EXPECTED_KINDS_0022,
+          f"0022 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0022, "0022 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0022,
+        EXPECTED_COLUMNS_0022, EXPECTED_CONSTRAINTS_0022,
+        "0022 ",
+        f"0022 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "created_at", "sequence"):
+        check(absent not in scan,
+              f"0022 has no {absent} column or axis")
+    check(re.search(r"\bfence\b", scan) is None,
+          "0022 has no fence column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0022,
+          "0022 no index beyond the primary keys "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0022,
+        "0022 ", "0022 no SET other than search_path pins")
+    # Guard rejections reuse the one generic guard_fail; the
+    # only RAISE EXCEPTION statements are the seven preflight
+    # raises with their one generic message.
+    check(flat.count("PERFORM app.guard_fail()") == 9
+          and flat.count("RAISE EXCEPTION") == 7
+          and flat.count(
+              "RAISE EXCEPTION "
+              "'duetvault account otp defence preflight "
+              "failed'") == 7,
+          "0022 guard errors reuse guard_fail, preflight "
+          "raises are the seven generic ones")
+    check("DETAIL" not in code,
+          "0022 no DETAIL in guard errors")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0022,
+                    "0022 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
+          "0022 deferred: two bundle-validator constraint "
+          "triggers only, no deferred foreign key")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0022,
+        EXPECTED_RETURN_COUNTS_0022, len(EXPECTED_TRIGGERS_0022),
+        "0022 ", "0022 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0022,
+                   BOUND_MARKERS_0022, "0022 ")
+    head_guard_body = strip_sql(function_bodies.get(
+        "guard_account_otp_defences", ""),
+        strip_strings=False)
+    check(flat.count("FOR SHARE") == 2
+          and flat.count("FROM app.accounts") == 1
+          and "FROM app.accounts" in head_guard_body
+          and "account_otp_defence_refs" not in head_guard_body
+          and "FROM app.account_locks" not in flat
+          and "FROM app.account_recovery_key_attempts"
+          not in flat,
+          "0022 guards read only the accounts presence at "
+          "genesis and their own head row (lock, recovery and "
+          "code material are the caller's side)")
+
+    _check_references_and_instants(check, scan, "0022 ",
+                                   expected_references=2)
+
+    # Forbidden words and phrases, with two preflight-only
+    # exceptions pinned by exact count instead: quote_ident
+    # appears only in the two empty-search_path pins of the
+    # preflight (as in slice 0019, never dynamic SQL), and
+    # IF NOT EXISTS only as its schema-owner assert (never a
+    # create-if-missing). The fragment scan strips the one
+    # allowlisted email_identity_id identifier exact (and
+    # the fixed purpose names carrying the word email, plus
+    # the preflight catalog session_user) before
+    # judging secret-bearing fragments, so no other email axis
+    # can hide behind the opaque identity identifier.
+    for word in FORBIDDEN_WORDS_0022:
+        check(re.search(rf"\b{word}\b", scan) is None,
+              f"0022 absent in code: {word!r}")
+    for phrase in FORBIDDEN_PHRASES:
+        if phrase in ("if not exists", "quote_ident"):
+            continue
+        check(phrase not in scan,
+              f"0022 absent in code: {phrase!r}")
+    for pattern, label in FORBIDDEN_PATTERNS:
+        check(re.search(pattern, scan) is None,
+              f"0022 absent in code: {label}")
+    check(scan.count("quote_ident") == 2
+          and scan.count("if not exists") == 1,
+          "0022 quote_ident and IF NOT EXISTS only in the "
+          "preflight pins")
+    check(re.search(r"\bpublic_\w+", scan) is None,
+          "0022 absent in code: 'public_*' identifier")
+    check(re.search(r"\b\w+_token\b", scan) is None,
+          "0022 absent in code: '*_token' identifier")
+    identifiers = re.findall(r"[a-z][a-z0-9_]*", scan)
+    check(all(
+        not any(fragment in identifier.replace(
+                    "email_identity_id", "").replace(
+                    "old_email_for_change", "").replace(
+                    "new_email_for_change", "").replace(
+                    "defensive_old_email", "").replace(
+                    "session_user", "")
+                for fragment in (
+                    "secret", "plaintext", "digest", "password",
+                    "token", "pii", "hmac", "pepper", "passkey",
+                    "session", "payload", "email", "code",
+                    "device", "credential", "address", "phone",
+                    "signature", "bearer", "jwt", "salt",
+                    "nonce", "cookie", "url", "location",
+                    "private", "label", "manifest",
+                    "ciphertext", "assertion", "attestation",
+                    "evidence", "wipe", "push", "content",
+                    "verification"))
+        for identifier in identifiers),
+        "0022 no secret-bearing identifier fragment outside "
+        "the email_identity_id allowlist")
+    # PUBLIC appears only as the revoke target of the five
+    # append-after-grants revokes, and the parsed grant/revoke
+    # matrices are exact: no worker grant, no delete on either
+    # table, no update on the references, no grant option, no
+    # ALL PRIVILEGES, no TRUNCATE, REFERENCES, TRIGGER or
+    # MAINTAIN privilege.
+    check(len(re.findall(r"\bpublic\b", scan)) == 5
+          and scan.count("from public") == 5,
+          "0022 PUBLIC only as the five revoke targets")
+    statements = _grant_statements(sql)
+    grant_matrix, grant_unparsed = _parse_grant_matrix(
+        statements, "grant")
+    revoke_matrix, revoke_unparsed = _parse_grant_matrix(
+        statements, "revoke")
+    check(grant_matrix == EXPECTED_GRANTS_0022
+          and not grant_unparsed,
+          "0022 grant matrix exact, app only "
+          f"(found {sorted(grant_matrix)}, "
+          f"unparsed {grant_unparsed})")
+    check(revoke_matrix == EXPECTED_REVOKES_0022
+          and not revoke_unparsed,
+          "0022 revoke matrix exact, PUBLIC only "
+          f"(found {sorted(revoke_matrix)}, "
+          f"unparsed {revoke_unparsed})")
+    check("duetvault_worker" not in scan
+          and "with grant option" not in scan
+          and "all privileges" not in scan
+          and re.search(r"\btruncate\b|\bmaintain\b",
+                        scan) is None,
+          "0022 no worker grant, grant option, ALL PRIVILEGES "
+          "or TRUNCATE/MAINTAIN privilege")
+    check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
+                                 scan))) == ["duetvault_app"],
+          "0022 only the app role is named in code")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0022, EXPECTED_INDEXES_0022,
+        EXPECTED_TRIGGERS_0022, EXPECTED_TABLES_0022,
+        EXPECTED_FUNCTIONS_0022,
+        "0022 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0022 identifiers fit the 63-byte PostgreSQL limit",
+        "0022 ")
+
+    # Parentheses balance plus dollar-quote pairing: the three
+    # functions and the one preflight DO block.
+    depth, balanced = 0, True
+    for char in bare:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            balanced = False
+            break
+    check(balanced and depth == 0,
+          "0022 parentheses are balanced")
+    check(bare.count("$$") == 2 * (len(EXPECTED_FUNCTIONS_0022)
+                                   + 1),
+          "0022 dollar-quote markers pair with function and "
+          "preflight inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0022(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0022."""
+    once = _fixture_once(sql, "0022 ")
+    nth = _fixture_nth(sql, "0022 ")
+    fixtures = [
+        ("0022 genesis generation 2 allowed rejected",
+         once("NEW.generation <> 1", "NEW.generation <> 2"),
+         True),
+        ("0022 genesis suppressed allowed rejected",
+         once("NEW.suppressed_burns <> 0",
+              "NEW.suppressed_burns <> 1"), True),
+        ("0022 generation step two allowed rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0022 event instant backwards allowed rejected",
+         once("NEW.last_event_at < OLD.last_event_at",
+              "NEW.last_event_at <= OLD.last_event_at"), True),
+        ("0022 time observed no mutate update allowed rejected",
+         once("NEW.last_mutation_id IS NULL\n"
+              "                AND observed_mutated",
+              "NEW.last_mutation_id IS NULL"), True),
+        ("0022 time observed lower bound exemption widened "
+         "rejected",
+         once("NEW.last_mutation_kind = 'time_observed'",
+              "NEW.last_mutation_kind IS NOT NULL"), True),
+        ("0022 head delete allowed rejected",
+         once("IF TG_OP = 'DELETE' THEN\n"
+              "        PERFORM app.guard_fail();\n"
+              "    ELSIF TG_OP = 'INSERT' THEN",
+              "IF TG_OP = 'DELETE' THEN\n"
+              "        RETURN OLD;\n"
+              "    ELSIF TG_OP = 'INSERT' THEN"), True),
+        ("0022 references update allowed rejected",
+         once("ELSIF TG_OP = 'UPDATE' THEN\n"
+              "        PERFORM app.guard_fail();\n"
+              "    ELSE\n"
+              "        SELECT * INTO head_row",
+              "ELSIF TG_OP = 'UPDATE' THEN\n"
+              "        result_row := NEW;\n"
+              "    ELSE\n"
+              "        SELECT * INTO head_row"), True),
+        ("0022 references delete allowed rejected",
+         once("IF TG_OP = 'DELETE' THEN\n"
+              "        result_row := OLD;\n"
+              "        PERFORM app.guard_fail();",
+              "IF TG_OP = 'DELETE' THEN\n"
+              "        result_row := OLD;"), True),
+        ("0022 issue cap raised to six rejected",
+         once(") < 5;", ") < 6;"), True),
+        ("0022 resend cooldown lowered to 59 rejected",
+         nth("< 60", "< 59", 1), True),
+        ("0022 issue spacing lowered to 59 rejected",
+         nth(">= 60", ">= 59", 1), True),
+        ("0022 challenge life widened rejected",
+         nth("= 600", "= 601", 1), True),
+        ("0022 challenge expiry interval widened rejected",
+         once("interval '600 seconds'",
+              "interval '601 seconds'"), True),
+        ("0022 admission stale widened rejected",
+         nth(">= 30", ">= 31", 1), True),
+        ("0022 witness window narrowed rejected",
+         nth(">= 86400", ">= 86399", 1), True),
+        ("0022 burn cap raised rejected",
+         nth(">= 5 THEN", ">= 6 THEN", 1), True),
+        ("0022 failed attempts ceiling raised rejected",
+         once("BETWEEN 0 AND 4", "BETWEEN 0 AND 5"), True),
+        ("0022 generation floor burn term lowered rejected",
+         once("generation >= 1 + 6 *",
+              "generation >= 1 + 5 *"), True),
+        ("0022 generation floor suppressed term dropped "
+         "rejected",
+         once("THEN suppressed_burns + 1",
+              "THEN suppressed_burns"), True),
+        ("0022 generation floor slot term lowered rejected",
+         once("THEN 1 + sign_in_failed_attempts",
+              "THEN 0 + sign_in_failed_attempts"), True),
+        ("0022 generation floor closing term dropped rejected",
+         nth("THEN 1 ELSE 0 END", "THEN 0 ELSE 0 END", 6),
+         True),
+        ("0022 witness reset dropped rejected",
+         nth("st_suppressed := 0;", "st_suppressed := 1;", 1),
+         True),
+        ("0022 suppressed saturation dropped rejected",
+         once("LEAST(st_suppressed + 1,\n"
+              "                    4294967295)",
+              "st_suppressed + 1"), True),
+        ("0022 witness purpose order swapped rejected",
+         once("IF burn_present[1] THEN\n"
+              "            IF st_witness IS NULL",
+              "IF burn_present[2] THEN\n"
+              "            IF st_witness IS NULL"), True),
+        ("0022 observe burn dropped rejected",
+         nth("burn_present[1] := TRUE;",
+             "burn_present[1] := FALSE;", 1), True),
+        ("0022 issue prune boundary widened rejected",
+         nth("OLD.issue_1_issued_at) < 3600",
+             "OLD.issue_1_issued_at) <= 3600", 1), True),
+        ("0022 issue sort comparator flipped rejected",
+         once("issue_purpose[1]\n"
+              "                                > issue_purpose[2]",
+              "issue_purpose[1]\n"
+              "                                < issue_purpose[2]"),
+         True),
+        ("0022 supersede terminal dropped rejected",
+         nth("st_terminal := st_challenge[1];",
+             "st_terminal := st_terminal;", 4), True),
+        ("0022 cross-kind identifier reuse allowed rejected",
+         once("PRIMARY KEY (account_id, identifier)",
+              "PRIMARY KEY (account_id, identifier, "
+              "identifier_kind)"), True),
+        ("0022 refs primary key account dropped rejected",
+         once("PRIMARY KEY (account_id, identifier)",
+              "PRIMARY KEY (identifier)"), True),
+        ("0022 validator issued reference generation skewed "
+         "rejected",
+         nth("resulting_generation = NEW.generation",
+             "resulting_generation <> NEW.generation", 1),
+         True),
+        ("0022 validator active reference demand dropped "
+         "rejected",
+         nth("identifier_kind = 'challenge'\n"
+             "                                AND purpose = 'sign_in'",
+             "identifier_kind = 'challenge'\n"
+             "                                AND purpose = "
+             "'account_creation'", 2), True),
+        ("0022 validator last attempt reference dropped "
+         "rejected",
+         once("identifier = NEW.last_attempt_id\n"
+              "                                AND identifier_kind "
+              "= 'attempt'",
+              "identifier = NEW.last_attempt_id\n"
+              "                                AND identifier_kind "
+              "= 'challenge'"), True),
+        ("0022 validator queued reference ahead allowed "
+         "rejected",
+         once("NEW.resulting_generation > head_row.generation",
+              "NEW.resulting_generation "
+              "> head_row.generation + 1"), True),
+        ("0022 reference guard issued pin dropped rejected",
+         once("head_row.last_mutation_kind\n"
+              "                        = 'challenge_issued'",
+              "head_row.last_mutation_kind\n"
+              "                        = 'verification_begun'"),
+         True),
+        ("0022 reference guard begun pin dropped rejected",
+         once("head_row.last_mutation_kind\n"
+              "                        = 'verification_begun'",
+              "head_row.last_mutation_kind\n"
+              "                        = 'challenge_issued'"),
+         True),
+        ("0022 check distinctness dropped rejected",
+         once("sign_in_challenge_id <> last_attempt_id",
+              "sign_in_challenge_id = last_attempt_id"), True),
+        ("0022 check active issue exact dropped rejected",
+         once("issue_1_purpose = 'sign_in'",
+              "issue_1_purpose = 'account_creation'"), True),
+        ("0022 check witness implication dropped rejected",
+         once("suppressed_burns = 0\n"
+              "                OR last_burn_witness_at IS NOT NULL",
+              "suppressed_burns = 0\n"
+              "                OR last_burn_witness_at IS NULL"),
+         True),
+        ("0022 check mutation time observed identifier allowed "
+         "rejected",
+         once("last_mutation_kind = 'time_observed'\n"
+              "                AND generation > 1\n"
+              "                AND last_mutation_id IS NULL",
+              "last_mutation_kind = 'time_observed'\n"
+              "                AND generation > 1"), True),
+        ("0022 nil email identity allowed rejected",
+         once("sign_in_email_identity_id IS DISTINCT FROM",
+              "sign_in_email_identity_id IS NOT DISTINCT FROM"),
+         True),
+        ("0022 preflight row count lowered to 21 rejected",
+         once("<> 22", "<> 21"), True),
+        ("0022 preflight row count raised to 23 rejected",
+         once("<> 22", "<> 23"), True),
+        ("0022 preflight own state row renamed rejected",
+         once("'22:0022_account_otp_defence.sql'",
+              "'22:0022_account_otp_defences.sql'"), True),
+        ("0022 preflight session check dropped rejected",
+         once("session_user <> 'duetvault_migrator'",
+              "session_user = 'duetvault_migrator'"), True),
+        ("0022 worker grant added rejected",
+         once("GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_otp_defences TO duetvault_app;",
+              "GRANT SELECT ON app.account_otp_defences "
+              "TO duetvault_worker;\n"
+              "GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_otp_defences "
+              "TO duetvault_app;"), True),
+        ("0022 head delete grant added rejected",
+         once("GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_otp_defences",
+              "GRANT SELECT, INSERT, UPDATE, DELETE\n"
+              "    ON app.account_otp_defences"), True),
+        ("0022 references update grant added rejected",
+         once("GRANT SELECT, INSERT\n"
+              "    ON app.account_otp_defence_refs",
+              "GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_otp_defence_refs"), True),
+        ("0022 references delete grant added rejected",
+         once("GRANT SELECT, INSERT\n"
+              "    ON app.account_otp_defence_refs",
+              "GRANT SELECT, INSERT, DELETE\n"
+              "    ON app.account_otp_defence_refs"), True),
+        ("0022 public revoke dropped rejected",
+         once("REVOKE ALL ON TABLE app.account_otp_defences",
+              "REVOKE SELECT ON TABLE "
+              "app.account_otp_defences"), True),
+        ("0022 grant option added rejected",
+         once("ON app.account_otp_defence_refs "
+              "TO duetvault_app;",
+              "ON app.account_otp_defence_refs "
+              "TO duetvault_app WITH GRANT OPTION;"), True),
+        ("0022 secret column added rejected",
+         once("    last_mutation_id uuid,\n"
+              "    CONSTRAINT pk_account_otp_defences",
+              "    last_mutation_id uuid,\n"
+              "    secret_value text,\n"
+              "    CONSTRAINT pk_account_otp_defences"), True),
+        ("0022 code column added rejected",
+         once("    last_mutation_id uuid,\n"
+              "    CONSTRAINT pk_account_otp_defences",
+              "    last_mutation_id uuid,\n"
+              "    code_value text,\n"
+              "    CONSTRAINT pk_account_otp_defences"), True),
+        ("0022 email address column added rejected",
+         once("    last_mutation_id uuid,\n"
+              "    CONSTRAINT pk_account_otp_defences",
+              "    last_mutation_id uuid,\n"
+              "    email_address text,\n"
+              "    CONSTRAINT pk_account_otp_defences"), True),
+        ("0022 updated_at column added rejected",
+         once("    last_mutation_id uuid,\n"
+              "    CONSTRAINT pk_account_otp_defences",
+              "    last_mutation_id uuid,\n"
+              "    updated_at timestamptz,\n"
+              "    CONSTRAINT pk_account_otp_defences"), True),
+        ("0022 alter added rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_otp_defences "
+              "ADD CONSTRAINT ck_extra CHECK (generation > 0);"
+              "\nCOMMIT;"), True),
+        ("0022 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- secret plaintext digest password token "
+              "alter drop grant\nCOMMIT;"), False),
+        ("0022 reformat-only accepted",
+         once("CREATE TABLE app.account_otp_defences (\n",
+              'create\n    table "app".'
+              '"account_otp_defences" (\n'), False),
+    ]
+    # The semantic fixture groups of the slice spec (preflight
+    # row count, worker and reference grants, secret axes,
+    # ALTER, issue cap and cooldown, the 600/30/86400 bounds,
+    # the burn cap, every generation floor term, multi-burn
+    # witness order, prune and sort, supersede, cross-kind
+    # reuse, dropped snapshot references and the exact-retry
+    # no-write update) must be rejected on a semantic
+    # marker/check, not only on the frozen hash: assert a
+    # non-hash failure for each listed fixture so a future
+    # marker removal cannot silently demote these groups back
+    # to hash-only cover.
+    semantic_labels = {
+        "0022 time observed no mutate update allowed rejected",
+        "0022 references update allowed rejected",
+        "0022 references delete allowed rejected",
+        "0022 issue cap raised to six rejected",
+        "0022 resend cooldown lowered to 59 rejected",
+        "0022 issue spacing lowered to 59 rejected",
+        "0022 challenge life widened rejected",
+        "0022 challenge expiry interval widened rejected",
+        "0022 admission stale widened rejected",
+        "0022 witness window narrowed rejected",
+        "0022 burn cap raised rejected",
+        "0022 generation floor burn term lowered rejected",
+        "0022 generation floor suppressed term dropped "
+        "rejected",
+        "0022 generation floor slot term lowered rejected",
+        "0022 generation floor closing term dropped rejected",
+        "0022 witness reset dropped rejected",
+        "0022 suppressed saturation dropped rejected",
+        "0022 witness purpose order swapped rejected",
+        "0022 observe burn dropped rejected",
+        "0022 issue prune boundary widened rejected",
+        "0022 issue sort comparator flipped rejected",
+        "0022 supersede terminal dropped rejected",
+        "0022 cross-kind identifier reuse allowed rejected",
+        "0022 refs primary key account dropped rejected",
+        "0022 validator issued reference generation skewed "
+        "rejected",
+        "0022 validator active reference demand dropped "
+        "rejected",
+        "0022 validator last attempt reference dropped "
+        "rejected",
+        "0022 validator queued reference ahead allowed "
+        "rejected",
+        "0022 reference guard issued pin dropped rejected",
+        "0022 reference guard begun pin dropped rejected",
+        "0022 check distinctness dropped rejected",
+        "0022 preflight row count lowered to 21 rejected",
+        "0022 preflight row count raised to 23 rejected",
+        "0022 worker grant added rejected",
+        "0022 references update grant added rejected",
+        "0022 references delete grant added rejected",
+        "0022 secret column added rejected",
+        "0022 updated_at column added rejected",
+        "0022 alter added rejected",
+    }
+    by_label = {label: mutated for label, mutated, _ in fixtures}
+    for label in sorted(semantic_labels):
+        assert label in by_label, (
+            f"0022 semantic fixture missing: {label}")
+        _, failures = validate_0022(by_label[label])
+        assert any("frozen object hashes" not in failure
+                   for failure in failures), (
+            f"0022 fixture rejected only by hash: {label} "
+            f"(failures: {failures[:3]})")
+    fixtures += _dollar_quote_comment_fixtures(sql, "0022 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(
+        sql, "0022 ")
+    _assert_fixtures_mutated(sql, fixtures, "0022 ")
+    return fixtures
+
+
 # Single enumeration of the frozen 0001..0018 constraint and
 # trigger inventories, shared by the constraint-index and
 # trigger-binding derivations below and by the definition
@@ -19719,6 +20659,8 @@ def main() -> int:
          mutation_fixtures_0020),
         ("0021_account_recovery_key_attempts", MIGRATION_0021,
          validate_0021, mutation_fixtures_0021),
+        ("0022_account_otp_defence", MIGRATION_0022,
+         validate_0022, mutation_fixtures_0022),
         ("migration_runner STATE_INVENTORY_ASSERT_SQL "
          "(executor contract, not executed)", MIGRATION_RUNNER,
          validate_state_inventory_assert,

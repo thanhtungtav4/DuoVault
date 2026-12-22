@@ -3,9 +3,10 @@
 Trạng thái: **schema nháp; đã chạy trên PostgreSQL 17 dùng một lần,
 chưa triển khai production**. Bootstrap 0000 và chuỗi 0001–0019 đã
 qua lượt áp dụng mới và lượt kết nối lại không còn migration pending.
-Slice 0020 (khóa tài khoản, append-after-grants đầu tiên) và
+Slice 0020 (khóa tài khoản, append-after-grants đầu tiên),
 slice 0021 (giới hạn lần thử khóa khôi phục, append-after-grants
-thứ hai) là nháp chưa áp dụng, chưa parser-verified.
+thứ hai) và slice 0022 (phòng thủ OTP, append-after-grants thứ
+ba) là nháp chưa áp dụng, chưa parser-verified.
 [Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
 Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
 Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
@@ -655,19 +656,19 @@ là trạng thái lịch sử ở thời điểm viết slice.
   (chưa code) kết nối migrator, `SET ROLE` owner, advisory lock,
   đọc ba sự kiện catalog riêng (`migration_schema_exists`/
   `state_table_exists`/`app_schema_exists`), mỗi lần bảng state
-  tồn tại (resume rỗng/một phần/đủ 21 gồm cả) chạy hằng đóng băng
+  tồn tại (resume rỗng/một phần/đủ 22 gồm cả) chạy hằng đóng băng
   `STATE_INVENTORY_ASSERT_SQL` (đúng IF inventory state của 0019
   cộng assert kề chạm state, không đọc hàng, chỉ raise
   `inconsistent_state`) **trước khi đọc/tin hàng** và trước plan
-  — bảng giả đủ 21 hàng nhưng owner lạ/trigger trồng hàng fail
-  ngay, không bỏ qua chuỗi tới 0019/0021 — chỉ tạo state khi schema
+  — bảng giả đủ 22 hàng nhưng owner lạ/trigger trồng hàng fail
+  ngay, không bỏ qua chuỗi tới 0019/0022 — chỉ tạo state khi schema
   `migration` vắng + state vắng + `app` vắng + applied rỗng
   trong transaction riêng rồi assert lại/re-read/plan/apply
   0001 kèm hàng state; resume state có/`app` chưa/applied rỗng
   đi tiếp sau assert, `app` có/state vắng là
   `baseline_forbidden`, schema `migration` có/bảng vắng là
   `inconsistent_state`, cấm repair/baseline/backfill/force/skip.
-  Chạy tay 0001–0021 không còn hợp lệ, thiếu state thì 0019 và
+  Chạy tay 0001–0022 không còn hợp lệ, thiếu state thì 0019 và
   slice append-after-grants sau nó fail có chủ đích.
 - `migrations/0019_grants.sql` — chạy cuối sau 0001–0018 trong
   session migrator đã `SET ROLE duetvault_owner`: DO preflight
@@ -846,12 +847,77 @@ là trạng thái lịch sử ở thời điểm viết slice.
   option. Không cột secret/plaintext/digest/password/token/PII.
   Thiết kế:
   `docs/design-notes/postgres-schema-account-recovery-key-attempts.md`.
+- `migrations/0022_account_otp_defence.sql` — slice phòng thủ
+  OTP, append-after-grants thứ ba chạy sau 0001–0021
+  (0019/0020/0021 bất biến), không ALTER nào, không chạm bảng
+  passkey/nối endpoint-audit-notify: preflight fail-closed
+  session/role exact + đúng 22 hàng state gồm hàng của chính
+  nó (inventory bump 21→22) + tiền điều kiện
+  `accounts`/`guard_fail` + không object OTP có sẵn, không
+  khẳng định inventory 46/0019; hai bảng
+  `account_otp_defences` (đầu sổ một hàng/tài khoản trải phẳng
+  năm slot mục đích cố định sign_in/account_creation/
+  old_email_for_change/new_email_for_change/
+  defensive_old_email, mỗi slot challenge/danh tính email mờ
+  không FK/mốc phát hành-hết hạn 600/sai 0..4/attempt đang
+  bay all-or-none, năm issue compact sắp xếp
+  (issued_at, thứ tự mục đích, danh tính) cooldown 60/trần
+  5/giờ, terminal/lần thử cuối/witness/nén bão hòa, hai trục
+  `last_mutation_*` DB-only kind đóng 5 gồm `time_observed`
+  không định danh, sàn generation exact
+  1+6×burns+Σ(1+sai+đang bay)+closing, trần generation
+  1000000000 + suppressed 4294967295, không `created_at`/
+  `updated_at`) và `account_otp_defence_refs` (append-only PK
+  tài khoản+identifier một namespace UUID thô chung
+  challenge/attempt chống A-B-A chéo, mục đích đóng 5,
+  `challenge_id` chỉ attempt, không update/delete/purge);
+  genesis lười hình rỗng generation 1 trong cửa sổ đồng hồ,
+  `accounts` đọc `FOR SHARE` chỉ đòi hiện diện không so
+  `created_at`, vắng hàng là unknown fail-closed, không
+  backfill/default/trigger tự tạo, `account_creation` không
+  aggregate tiền-tài-khoản; CAS một chuyển gộp tại
+  `t = last_event_at`: quan sát thời gian thứ tự mục đích
+  trước (admission stale `t ≥ expires` hoặc `t − begun ≥ 30`
+  tính sai fail-closed chạm 5 đốt+terminal, challenge hết hạn
+  gỡ+terminal, ghi đè lần thử cuối/terminal thứ tự mục đích)
+  rồi nhánh mutation — `time_observed` chỉ quan sát và bắt
+  buộc mutate (giữ `last_event_at` miễn cận dưới cửa sổ đồng
+  hồ), `challenge_issued` cooldown 60 cùng mục đích bất kể
+  danh tính + trần 5/giờ xét trước prune, supersede cũ vào
+  terminal, prune gap<3600 sắp compact, `verification_begun`
+  đúng slot đang bay tại `t`, `outcome_verified` tiêu thụ
+  challenge vào terminal, `outcome_failed` sai+1 chạm 5 đốt;
+  witness/nén toàn bộ lần đốt của lần gọi thứ tự mục đích,
+  cửa sổ nửa mở 86400, thành công không reset; no-write
+  exact-retry/rejected không mutate không UPDATE, replay fail
+  generation/transition; validator deferred hai bảng, xét
+  từng snapshot đầu sổ xếp hàng (genesis bỏ qua): snapshot
+  issued/begun đòi ref exact `resulting_generation` =
+  generation snapshot, mọi snapshot đòi ref khớp
+  active/đang bay/lần thử cuối, ref xếp hàng không trước đầu
+  hiện tại, bỏ ref trung gian mutate tiếp cùng transaction
+  không commit; thứ tự khóa lớp 5 theo pha không xen kẽ theo
+  tài khoản: mọi đầu khóa tài khoản `account_id` tăng dần
+  (mỗi đầu kèm operation/history) xong mọi đầu recovery
+  (mỗi đầu kèm ref) rồi mới mọi đầu OTP (mỗi đầu kèm ngay
+  ref), trước đổi email/cloud/space, audit/outbox sau; ACL tự
+  mang cuối file: REVOKE PUBLIC hai bảng/ba function, app
+  SELECT/INSERT/UPDATE đầu + SELECT/INSERT refs, worker không
+  gì, không grant option. Không cột
+  code/HMAC/pepper/email/passkey/IP/thiết bị/session/token/
+  payload, chỉ `email_identity_id` mờ; audit/thông báo nhân
+  chứng + người nhận là nghĩa vụ tầng gọi cùng transaction
+  (chỉ đốt đủ witness mới cặp audit+thông báo, đúng sau ≥1
+  sai chỉ audit), ra ngoài chỉ `otp.not_available` generic,
+  `retry_after` chỉ phiên đã xác thực của chính tài khoản.
+  Thiết kế:
+  `docs/design-notes/postgres-schema-account-otp-defence.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
   0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng;
-  slice 0020 và 0021 append-after-grants có inventory/hash/
+  slice 0020, 0021 và 0022 append-after-grants có inventory/hash/
   marker/fixture riêng cộng hash DO preflight/từng câu
   grant-revoke theo vị trí và ma trận grant/revoke parse exact
   (worker không grant);
@@ -1201,11 +1267,11 @@ là trạng thái lịch sử ở thời điểm viết slice.
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi mốt
-migration + hằng assert của runner; tổng 3807 kiểm tra/1736
+Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi hai
+migration + hằng assert của runner; tổng 3987 kiểm tra/1801
 fixture, test runner 65 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
-đột biến. Riêng bootstrap 0000 có 67 kiểm
+đột biến, slice 0022 có 180 kiểm tra và 65 fixture đột biến. Riêng bootstrap 0000 có 67 kiểm
 tra và 73 fixture đột biến, slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm
 tra và 17 fixture đột biến,
