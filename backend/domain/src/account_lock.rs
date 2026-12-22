@@ -828,13 +828,36 @@ impl AccountAccountLock {
         if matches!(snapshot.restriction, AccountRestriction::Unknown) {
             return Err(AccountLockError::RestrictionUnknown);
         }
+        // Ảnh chụp hạn chế phải khớp trục khóa của chính
+        // aggregate này: mở thì không mang trục `Locked`, khóa/
+        // chờ mở thì bắt buộc trục `Locked` (kèm trục chờ đổi
+        // email nếu có). Lệch là ảnh chụp hỏng/cũ, fail-closed.
+        let restriction_matches_state = match self.state.lock_state {
+            AccountLockState::Unlocked => matches!(
+                snapshot.restriction,
+                AccountRestriction::None
+                    | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
+            ),
+            AccountLockState::Locked { .. } | AccountLockState::UnlockPending { .. } => {
+                matches!(snapshot.restriction, AccountRestriction::Locked { .. })
+            }
+        };
+        if !restriction_matches_state {
+            return Err(AccountLockError::SnapshotMismatch);
+        }
         // Trục khởi tạo chờ đổi email: chuyển trạng thái phòng
         // thủ (khóa/hủy mở/khởi tạo mở) cấm từ phía khởi tạo và
-        // initiator Unknown, như cổng §4.4.
+        // initiator Unknown, như cổng §4.4. Presenter xét theo
+        // thiết bị đang trình thao tác như cổng: actor của grant
+        // nếu có, ngược lại `snapshot.device_id` — cặp phòng thủ/
+        // khóa khôi phục actor `None` nhưng trình trên thiết bị
+        // khởi tạo vẫn là phía khởi tạo, còn trình trên thiết bị
+        // đăng ký khi initiator `Known(None)` (máy lạ) thì không.
+        let presenter = actor.or(snapshot.device_id);
         if let Some(initiator) = pending_initiator(snapshot.restriction) {
             let presenter_is_initiator = match initiator {
-                RestrictionInitiator::Known(Some(device)) => actor == Some(device),
-                RestrictionInitiator::Known(None) => actor.is_none(),
+                RestrictionInitiator::Known(Some(device)) => presenter == Some(device),
+                RestrictionInitiator::Known(None) => presenter.is_none(),
                 RestrictionInitiator::Unknown => true,
             };
             if presenter_is_initiator {
@@ -1006,7 +1029,9 @@ impl AccountAccountLock {
     }
 
     /// Hủy lần mở đang chờ tường minh, về `Locked` cùng episode.
-    /// Không đang chờ là lỗi, không tự thành khóa mới.
+    /// Không đang chờ là lỗi, không tự thành khóa mới. `reason`
+    /// chỉ vào fingerprint idempotency của thao tác hủy, không
+    /// thay lý do episode gốc và không vào audit/thông báo.
     ///
     /// # Errors
     ///
@@ -1447,7 +1472,8 @@ impl AccountAccountLock {
     /// exact, `locked_at <= initiated_at <= deadline`, lịch sử
     /// khởi tạo tối đa 3 sắp xếp không giảm và còn trong cửa sổ
     /// của mốc cuối (mốc cũ hơn đã bị cắt khi khởi tạo kế),
-    /// `lock_epoch` lẻ từ 1 khi khóa/chờ và chẵn khi mở, actor
+    /// `lock_epoch` lẻ từ 1 khi khóa/chờ và chẵn khi mở (mở với
+    /// epoch từ 2 bắt buộc lịch sử khởi tạo không rỗng), actor
     /// khớp lớp thẩm quyền, thao tác cuối khớp trạng thái, mốc
     /// sự kiện đơn điệu, sàn `generation` khả thi từ số chuyển
     /// trạng thái tối thiểu suy được (khóa + effectuate theo
@@ -1499,7 +1525,14 @@ impl AccountAccountLock {
         let mut cancels_min: u64 = 0;
         match record.state {
             AccountLockState::Unlocked => {
-                if !record.lock_epoch.is_multiple_of(2) || record.lock_epoch == 0 && last.is_some()
+                // Epoch >= 2 nghĩa là đã khóa + effectuate ít
+                // nhất một episode; effectuate chỉ sau một lần
+                // khởi tạo mở và lịch sử khởi tạo chỉ bị cắt ở
+                // lần khởi tạo kế, nên lịch sử rỗng là bản ghi
+                // hỏng.
+                if !record.lock_epoch.is_multiple_of(2)
+                    || record.lock_epoch == 0 && last.is_some()
+                    || record.lock_epoch >= 2 && history.is_empty()
                 {
                     return Err(invalid);
                 }
@@ -2760,6 +2793,185 @@ mod tests {
     }
 
     #[test]
+    fn presenter_device_axis_pair_and_recovery_on_initiator_device_blocked() {
+        // Cặp phòng thủ actor None nhưng trình trên chính thiết
+        // bị khởi tạo chờ đổi email: vẫn là phía khởi tạo như
+        // cổng §4.4, bị chặn không mutate.
+        let pending_primary = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(Some(primary())),
+        };
+        let mut aggregate = fresh(0);
+        let before = aggregate.to_record();
+        assert_eq!(
+            aggregate
+                .lock_account(
+                    op(100),
+                    lock_id(200),
+                    AccountLockReason::Precautionary,
+                    AccountLockAuthority::DefensivePair(
+                        pair(5_000, DefensiveGoal::LockAccount, 0,)
+                    ),
+                    &snapshot(
+                        Some(primary()),
+                        DeviceTrustState::TrustedPrimary,
+                        pending_primary,
+                    ),
+                    at(0),
+                )
+                .err(),
+            Some(AccountLockError::AccountRestricted)
+        );
+        assert_eq!(aggregate.to_record(), before);
+        // Cùng cặp trình trên thiết bị khác phía khởi tạo: qua.
+        aggregate
+            .lock_account(
+                op(100),
+                lock_id(200),
+                AccountLockReason::Precautionary,
+                AccountLockAuthority::DefensivePair(pair(5_100, DefensiveGoal::LockAccount, 0)),
+                &snapshot(
+                    Some(secondary()),
+                    DeviceTrustState::TrustedSecondary,
+                    pending_primary,
+                ),
+                at(0),
+            )
+            .unwrap();
+        // Khóa khôi phục khởi tạo mở actor None nhưng trình trên
+        // thiết bị khởi tạo (khóa + chờ): bị chặn, vẫn Locked.
+        let locked_pending_primary = AccountRestriction::Locked {
+            pending_email_change_initiator: Some(RestrictionInitiator::Known(Some(primary()))),
+        };
+        let before = aggregate.to_record();
+        assert_eq!(
+            aggregate
+                .initiate_unlock(
+                    op(101),
+                    lock_id(200),
+                    recovery_unlock(op(101), 10),
+                    &snapshot(
+                        Some(primary()),
+                        DeviceTrustState::TrustedPrimary,
+                        locked_pending_primary,
+                    ),
+                    at(10),
+                )
+                .err(),
+            Some(AccountLockError::AccountRestricted)
+        );
+        assert_eq!(aggregate.to_record(), before);
+        // Initiator Known(None) là máy lạ: presenter có thiết bị
+        // đăng ký không phải phía khởi tạo (như cổng §4.4), cặp
+        // phòng thủ khóa được; presenter None đã bị chặn ở test
+        // trục khởi tạo phía trên.
+        let pending_stranger = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(None),
+        };
+        let mut aggregate = fresh(0);
+        aggregate
+            .lock_account(
+                op(100),
+                lock_id(200),
+                AccountLockReason::Precautionary,
+                AccountLockAuthority::DefensivePair(pair(5_200, DefensiveGoal::LockAccount, 0)),
+                &snapshot(
+                    Some(primary()),
+                    DeviceTrustState::TrustedPrimary,
+                    pending_stranger,
+                ),
+                at(0),
+            )
+            .unwrap();
+        assert!(aggregate.state().is_locked());
+    }
+
+    #[test]
+    fn snapshot_restriction_cross_checked_against_aggregate_state() {
+        // Unlocked nhưng ảnh chụp mang trục Locked: lệch.
+        let mut aggregate = fresh(0);
+        let before = aggregate.to_record();
+        assert_eq!(
+            aggregate
+                .lock_account(
+                    op(100),
+                    lock_id(200),
+                    AccountLockReason::Precautionary,
+                    recovery_lock(op(100), RecoveryKeyLockScope::Lock, 0),
+                    &snapshot(
+                        None,
+                        DeviceTrustState::Untrusted,
+                        AccountRestriction::Locked {
+                            pending_email_change_initiator: None,
+                        },
+                    ),
+                    at(0),
+                )
+                .err(),
+            Some(AccountLockError::SnapshotMismatch)
+        );
+        assert_eq!(aggregate.to_record(), before);
+        // Locked nhưng ảnh chụp None / chỉ chờ đổi email: lệch.
+        lock_now(&mut aggregate, 100, 200, 0);
+        for restriction in [
+            AccountRestriction::None,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(secondary())),
+            },
+        ] {
+            let before = aggregate.to_record();
+            assert_eq!(
+                aggregate
+                    .initiate_unlock(
+                        op(101),
+                        lock_id(200),
+                        recovery_unlock(op(101), 10),
+                        &snapshot(None, DeviceTrustState::Untrusted, restriction),
+                        at(10),
+                    )
+                    .err(),
+                Some(AccountLockError::SnapshotMismatch)
+            );
+            assert_eq!(aggregate.to_record(), before);
+        }
+        // UnlockPending nhưng ảnh chụp không mang trục Locked:
+        // hủy mở lệch, lần chờ giữ nguyên.
+        initiate_now(&mut aggregate, 101, 200, 20);
+        let before = aggregate.to_record();
+        assert_eq!(
+            aggregate
+                .cancel_unlock(
+                    op(102),
+                    lock_id(200),
+                    AccountLockReason::Precautionary,
+                    recovery_lock(op(102), RecoveryKeyLockScope::CancelUnlock, 30),
+                    &snapshot(None, DeviceTrustState::Untrusted, AccountRestriction::None),
+                    at(30),
+                )
+                .err(),
+            Some(AccountLockError::SnapshotMismatch)
+        );
+        assert_eq!(aggregate.to_record(), before);
+        // Khớp trục vẫn qua: hủy với Locked, khóa lại sau
+        // effectuate với None đã phủ ở các test khác.
+        aggregate
+            .cancel_unlock(
+                op(102),
+                lock_id(200),
+                AccountLockReason::Precautionary,
+                recovery_lock(op(102), RecoveryKeyLockScope::CancelUnlock, 30),
+                &snapshot(
+                    None,
+                    DeviceTrustState::Untrusted,
+                    AccountRestriction::Locked {
+                        pending_email_change_initiator: None,
+                    },
+                ),
+                at(30),
+            )
+            .unwrap();
+    }
+
+    #[test]
     fn restriction_mapping_dual_axis() {
         let mut aggregate = fresh(0);
         assert_eq!(aggregate.restriction(None), AccountRestriction::None);
@@ -2981,6 +3193,24 @@ mod tests {
         corrupt.state = AccountLockState::Unlocked;
         corrupt.lock_epoch = 0;
         corrupt.last_operation = None;
+        assert_eq!(
+            AccountAccountLock::rehydrate(corrupt, account()).err(),
+            Some(AccountLockError::InvalidRecord)
+        );
+        // Mở lại sau effectuate (epoch 2) mà lịch sử khởi tạo
+        // rỗng: hỏng, vì effectuate chỉ sau một lần khởi tạo và
+        // lịch sử chỉ cắt ở lần khởi tạo kế.
+        let mut aggregate = fresh(0);
+        lock_now(&mut aggregate, 100, 200, 0);
+        initiate_now(&mut aggregate, 101, 200, 100);
+        aggregate
+            .effectuate_unlock(op(102), lock_id(200), at(100 + 86_400))
+            .unwrap();
+        assert_eq!(aggregate.lock_epoch(), 2);
+        let unlocked_record = aggregate.to_record();
+        assert!(AccountAccountLock::rehydrate(clone_record(&unlocked_record), account()).is_ok());
+        let mut corrupt = clone_record(&unlocked_record);
+        corrupt.unlock_initiate_history = Vec::new();
         assert_eq!(
             AccountAccountLock::rehydrate(corrupt, account()).err(),
             Some(AccountLockError::InvalidRecord)
