@@ -504,9 +504,15 @@
 //!   grant/không tiêu hao định danh nhạy cảm, đăng ký/khôi phục sao
 //!   lưu không dùng `SensitiveOperationId`;
 //!   từ chối không tiêu hao định danh nhưng bằng chứng cháy. Hiệu
-//!   ứng thông báo mang `device_id` chủ thể sự kiện, không phải
-//!   người nhận (tập người nhận chờ Smith/AC-28, outbox chốt tại sự
-//!   kiện); yêu cầu xóa két là cờ bền vững giao dù phiên đã vô
+//!   ứng thông báo mang `device_id`/`candidate_device_id` chủ thể
+//!   sự kiện, không phải người nhận; bảng người nhận ba kind đăng
+//!   ký thiết bị (pending bắt đầu/hủy, đã đăng ký — AC-28) đã đóng
+//!   ở [`device_registry::AccountDeviceRegistry::device_enrollment_notification_recipients`]
+//!   (push mọi `Active` trừ chủ thể + đúng một email hiện tại,
+//!   chốt sau mutation cùng giao dịch, đóng băng tại sự kiện;
+//!   pending hết hạn không thông báo), bảng thu hồi/chuyển máy
+//!   chính còn residual; yêu cầu xóa két là cờ bền vững giao dù
+//!   phiên đã vô
 //!   hiệu, chỉ xóa sau ack wipe G2; cấp khóa thiết bị cho máy phụ
 //!   không cấp khóa két/VMK. Rủi ro tồn dư Low: hiệu ứng thu hồi
 //!   không vô hiệu grant nhạy cảm §4.4 đã mint cho thiết bị bị thu
@@ -530,8 +536,9 @@
 //!   bị — security-rules §5.3 đòi, khẳng định phê duyệt không mang
 //!   phương thức, [`sensitive_action`] đã ghi chờ Smith; không máy
 //!   chính hoạt động sau thu hồi máy chính, tự thu hồi, trần thiết
-//!   bị/TTL đăng ký chờ/người nhận thông báo AC-28/cấp khóa thất
-//!   bại/đóng tài khoản, `VaultSnapshotId`/manifest/ack wipe G2,
+//!   bị/TTL đăng ký chờ/bảng người nhận thu hồi-chuyển máy chính/
+//!   cấp khóa thất bại/đóng tài khoản, `VaultSnapshotId`/manifest/
+//!   ack wipe G2,
 //!   hai trần cửa sổ).
 //! - **Tư cách thành viên duy nhất FR-05/FR-06**
 //!   ([`membership::SpaceMembership`]): genesis rỗng nguyên tử cùng

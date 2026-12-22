@@ -7,9 +7,11 @@
 //! (`NotifyOldEmailAddress`/`NotifyNewEmailAddress`/
 //! `NotifyAllTrustedDevices`/
 //! `NotifySpaceCounterpartsEmailDisplayChanged` của
-//! [`crate::email_change`]), sổ thiết bị (`NotifyDeviceEnrolled`/
-//! `NotifyDeviceRevoked`/`NotifyPrimaryTransferred` của
-//! [`crate::device_registry`]), kết nối cloud (`NotifyOwner`/
+//! [`crate::email_change`]), sổ thiết bị
+//! (`NotifyPendingDeviceBegun`/`NotifyPendingDeviceCancelled`/
+//! `NotifyDeviceEnrolled`/`NotifyDeviceRevoked`/
+//! `NotifyPrimaryTransferred` của [`crate::device_registry`]),
+//! kết nối cloud (`NotifyOwner`/
 //! `NotifyOwnerSecurityEvent` của [`crate::cloud_connection`]), sao
 //! lưu két (`NotifyOwner`/`NotifyOwnerSecurityEvent` của
 //! [`crate::vault_backup`]), chuyển két (`NotifyTransferEvent` của
@@ -21,7 +23,9 @@
 //! trong ứng dụng chặn trước lần xem kế tiếp, ngữ nghĩa trình
 //! diện/xác nhận chờ Smith chốt thông báo cấu hình, **không** vào sổ
 //! này. Module này không tuyên bố AC nào đạt: còn thiếu DB/hàng
-//! đợi/provider/UI và quyết định tập thông báo của Smith.
+//! đợi/provider/UI và quyết định tập thông báo của Smith (riêng
+//! bảng người nhận ba kind đăng ký thiết bị AC-28 đã đóng, đoạn
+//! ma trận dưới).
 //!
 //! Một bản ghi giao cho đúng một bộ ba (hiệu ứng thông báo nguồn,
 //! người nhận cụ thể đã chốt lúc sự kiện, kênh suy từ dạng người
@@ -33,10 +37,12 @@
 //! là một bản ghi tường minh. Domain không fan-out ẩn, không suy
 //! người nhận từ trường chủ thể của hiệu ứng (thiết bị trong
 //! `NotifyDeviceEnrolled`, cặp máy chuyển két là chủ thể, không phải
-//! người nhận), không tự chọn tập người nhận/kênh theo kind: nối dây
-//! sản phẩm (kind nào gửi push, kind nào gửi email, gửi cho thiết bị
-//! nào) vẫn đóng fail-closed chờ Smith chốt tập thông báo; domain
-//! chỉ ép ràng buộc cấu trúc dạng người nhận ↔ họ hiệu ứng (ma trận
+//! người nhận), không tự chọn tập người nhận/kênh theo kind ngoài
+//! bảng đã đóng của ba kind đăng ký thiết bị: nối dây sản phẩm
+//! (kind nào gửi push, kind nào gửi email, gửi cho thiết bị nào)
+//! của các kind còn lại vẫn đóng fail-closed chờ Smith chốt tập
+//! thông báo; domain chỉ ép ràng buộc cấu trúc dạng người nhận ↔
+//! họ hiệu ứng (ma trận
 //! dưới) và nội dung allowlist. Bản ghi chỉ giữ kind đóng bọc nguyên
 //! các enum kind hiện có + định danh ngữ cảnh tối thiểu: không chuỗi
 //! tự do, không kind lượt xem (§11 không push từng lượt xem), không
@@ -101,7 +107,9 @@
 //! | EmailChange `NewEmailAddress` | `EmailIdentity` (danh tính mới) | `Account` | còn đủ điều kiện |
 //! | EmailChange `AllTrustedDevices` | `PushDevice` từng thiết bị | `Account` | còn đủ điều kiện |
 //! | EmailChange `SpaceCounterparts…` | `PushDevice`/`EmailIdentity` phía còn lại, khác tài khoản ngữ cảnh | `Account` tài khoản đã đổi | còn đủ điều kiện |
-//! | Device (`Enrolled`/`Revoked`/`PrimaryTransferred`) | `PushDevice`/`EmailIdentity` | `Account` | còn đủ điều kiện |
+//! | Device `PendingBegun`/`PendingCancelled` (nguồn `PendingDevice(id)`, `id` khớp kind) | `PushDevice`/`EmailIdentity` cùng tài khoản, push ứng viên bị từ chối | `Account` đúng tài khoản | còn đủ điều kiện |
+//! | Device `Enrolled` (nguồn `DeviceRegistry`) | `PushDevice`/`EmailIdentity` cùng tài khoản, push thiết bị chủ thể bị từ chối | `Account` đúng tài khoản | còn đủ điều kiện |
+//! | Device (`Revoked`/`PrimaryTransferred`, nguồn `DeviceRegistry`) | `PushDevice`/`EmailIdentity` | `Account` | còn đủ điều kiện |
 //! | Device `EnrollmentRateLimitWarning` | `EmailIdentity` của tài khoản, hoặc `PushDevice` đúng máy chính trong kind | `Account` đúng tài khoản | còn đủ điều kiện |
 //! | Cloud/Backup `Owner`/`OwnerSecurityEvent` | `PushDevice`/`EmailIdentity` | `Account` | còn đủ điều kiện |
 //! | VaultTransfer (mọi kind thông báo) | `PushDevice`/`EmailIdentity` | `Account` | còn đủ điều kiện |
@@ -125,6 +133,32 @@
 //! người nhận là chủ/thành viên đúng vai trò — khẳng định enqueue
 //! chịu trách nhiệm
 //! đó (rủi ro tồn dư dưới).
+//!
+//! Bảng người nhận ba kind đăng ký thiết bị (`PendingBegun`/
+//! `PendingCancelled`/`Enrolled`, AC-28) đã đóng phía sổ thiết bị:
+//! ảnh chụp tại sự kiện trong cùng giao dịch `Applied`, push mọi
+//! thiết bị `Active` của đúng tài khoản trừ ứng viên/chủ thể (máy
+//! chính + máy phụ tin cậy, trần 10) + đúng một danh tính email
+//! hiện tại; ứng viên không bao giờ nhận push/email của cả ba
+//! kind kể cả sau đăng ký; loại tuyệt đối `Revoked`/máy lạ/OTP/
+//! thành viên-cựu thành viên space/ops/tài khoản khác; actor
+//! không bị loại; máy chính `Revoked` thì máy phụ + email, không
+//! máy `Active` nào thì chỉ email, không chặn begin/đăng ký;
+//! người nhận đóng băng tại sự kiện, ức chế lúc claim theo cơ chế
+//! sẵn có dưới đây. Pending hết hạn theo đồng hồ **không thông
+//! báo** (suy đồng hồ, không transition); mismatch/rejected/retry
+//! không enqueue. Ma trận trên ép phần kiểm được từ bản ghi giao
+//! (nguồn/kind/ngữ cảnh/tài khoản người nhận/cấm push chủ thể) ở
+//! cả enqueue lẫn rehydrate, không grandfather: nguồn
+//! `DeviceRegistry` + kind pending, nguồn `PendingDevice` + kind
+//! `Enrolled`/`Revoked`/`PrimaryTransferred`/cảnh báo tần suất,
+//! ngữ cảnh `Space`, `FormerOwnerEmail`/`RetainedClosureContact`
+//! và push ứng viên/chủ thể đều bị từ chối. Cảnh báo tần suất
+//! đăng ký giữ nguyên bảng riêng email + push máy chính. Bảng
+//! cựu người nhận H4 giữ nguyên (`FormerMember` 0/27,
+//! `FormerOwner` 3, `FormerOwnerEmail` 9), không kind/nguồn/
+//! người nhận former mới, `SendFormerMemberNotice` chưa consumer
+//! giữ nguyên và interim không gửi; ops không nhận thông báo.
 //!
 //! Ưu tiên suy đóng từ kind ([`NotificationPriority`], không bool
 //! tầng gọi trình): sự kiện bảo mật gồm mọi kind thiết bị, đổi
@@ -251,7 +285,13 @@
 //!   áp cho lớp cựu người
 //!   nhận, `RecipientUnreachable` chỉ qua `record_outcome` (không
 //!   trình trực tiếp ở `suppress`). Không lý do tùy chọn/bật-tắt
-//!   (chờ Smith).
+//!   (chờ Smith). Riêng hai kind pending đăng ký thiết bị: **không
+//!   ức chế chỉ vì pending đã hết hạn/bị hủy** (hay đã đăng ký) —
+//!   bản ghi giao muộn vẫn là nhân chứng của sự kiện bắt đầu/hủy
+//!   đã xảy ra, theo mẫu thư quá khứ; chỉ ức chế theo lý do đóng
+//!   trên (thiết bị người nhận bị thu hồi/đăng xuất, mất push
+//!   token, danh tính email đã bị thay trước claim, tài khoản
+//!   đóng).
 //! - **Observe time**: `Pending`/`RetryScheduled` quá tuổi giao
 //!   (`now > occurred_at + max_delivery_age_seconds`) → `Expired`;
 //!   `Claimed` hết hạn claim ở lần thử cuối → `DeadLetter` như claim
@@ -371,10 +411,16 @@
 //! đúng thiết bị đó, và `InvalidatePushToken` chỉ xóa token nếu còn
 //! đúng token đã dùng ở lần thử đó (tầng gọi so phiên bản token
 //! trong CSDL), không xóa token mới. Payload phía provider theo
-//! allowlist data map mục 7: push chỉ mã loại thông báo + ID nội bộ
-//! cần mở app; email chỉ địa chỉ nhận + mẫu cố định theo kind; cấm
-//! ảnh, tên tệp, tên space, tên thành viên, nội dung nhạy cảm, pixel
-//! theo dõi mở. Rate-limit enqueue/dispatch và trần fan-out mỗi
+//! allowlist data map mục 7: push chỉ mã loại thông báo + tham
+//! chiếu mờ cần mở app; email chỉ địa chỉ nhận + mẫu cố định theo
+//! kind; cấm ảnh, tên tệp, tên space, tên thành viên, nội dung
+//! nhạy cảm, pixel theo dõi mở. Riêng ba kind đăng ký thiết bị:
+//! payload provider chỉ mã kind + tham chiếu mờ, cấm
+//! `pending_id`/ứng viên/digest fingerprint-nền tảng/tên thiết
+//! bị/`SpaceId`/tên space/thành viên/tệp — các định danh đó chỉ
+//! nằm trong bản ghi domain. Payload `AlertOperations` chỉ số
+//! lần thử + lớp thất bại (tối đa mã kind/kênh aggregate), cấm
+//! mọi định danh. Rate-limit enqueue/dispatch và trần fan-out mỗi
 //! hiệu ứng thuộc tầng gọi/cấu hình (chờ Smith). Số đo/log phía vận
 //! hành chỉ trường allowlist (mã loại, kênh, lớp kết cục, độ trễ),
 //! nhãn không chứa định danh người dùng/space/thiết bị; dead-letter
@@ -396,8 +442,9 @@
 //!
 //! # Điểm chờ Smith (đóng fail-closed / tham số hóa)
 //!
-//! Tập thông báo sản phẩm (kind nào gửi push/email/cả hai, gửi cho
-//! thiết bị nào, phía còn lại nhận kênh nào) kèm mẫu thư/push, tiêu
+//! Tập thông báo sản phẩm ngoài ba kind đăng ký thiết bị đã đóng
+//! bảng người nhận (kind nào gửi push/email/cả hai, gửi cho thiết
+//! bị nào, phía còn lại nhận kênh nào) kèm mẫu thư/push, tiêu
 //! đề, ngôn ngữ, deep link và nhà cung cấp email/push (D11); hành vi
 //! khi thông báo bảo mật hết tuổi giao chưa giao được (hiện
 //! `Expired` fail-closed) và kênh
@@ -635,13 +682,14 @@ use uuid::Uuid;
 
 use crate::account_closure::{DeletionTaskOutcome, ObligationRef};
 use crate::cloud_connection::CloudConnectionNotificationKind;
+use crate::device_registry::PendingDeviceCanceller;
 use crate::email_change::EmailChangeNotificationKind;
 use crate::ids::{
     AccountClosureId, AccountClosureOperationId, AccountId, CloudConnectionOperationId, DeviceId,
     DeviceOperationId, EmailChangeOperationId, EmailIdentityId, ItemOperationId,
     LifecycleOperationId, NotificationClaimId, NotificationDeliveryId, NotificationOperationId,
-    RecoveryKeyAttemptId, SpaceCloudMigrationOperationId, SpaceId, UploadOperationId,
-    VaultBackupOperationId, VaultTransferOperationId,
+    PendingDeviceEnrollmentId, RecoveryKeyAttemptId, SpaceCloudMigrationOperationId, SpaceId,
+    UploadOperationId, VaultBackupOperationId, VaultTransferOperationId,
 };
 use crate::invite::UnixSeconds;
 use crate::item_deletion::{ItemAuditKind, ItemNotifyTarget};
@@ -763,6 +811,12 @@ pub enum NotificationSource {
     Upload(UploadOperationId),
     EmailChange(EmailChangeOperationId),
     DeviceRegistry(DeviceOperationId),
+    /// Pending đăng ký thiết bị bắt đầu/bị hủy: nguồn là đúng
+    /// định danh pending của sự kiện (begin/hủy không có định
+    /// danh thao tác sổ thiết bị), chỉ cặp kind pending của
+    /// [`DeviceNotificationKind`] qua ma trận và định danh trong
+    /// kind phải khớp exact nguồn này.
+    PendingDevice(PendingDeviceEnrollmentId),
     CloudConnection(CloudConnectionOperationId),
     VaultBackup(VaultBackupOperationId),
     VaultTransfer(VaultTransferOperationId),
@@ -779,6 +833,7 @@ impl NotificationSource {
             Self::Upload(id) => id.as_uuid(),
             Self::EmailChange(id) => id.as_uuid(),
             Self::DeviceRegistry(id) => id.as_uuid(),
+            Self::PendingDevice(id) => id.as_uuid(),
             Self::CloudConnection(id) => id.as_uuid(),
             Self::VaultBackup(id) => id.as_uuid(),
             Self::VaultTransfer(id) => id.as_uuid(),
@@ -800,11 +855,43 @@ pub enum EmailChangeNotificationDeliveryKind {
     SpaceCounterpartsEmailDisplayChanged { to: EmailIdentityId },
 }
 
-/// Bốn hiệu ứng thông báo sổ thiết bị; `device_id`/cặp máy là chủ
-/// thể sự kiện, **không phải người nhận** (trừ ràng buộc người nhận
-/// của cảnh báo tần suất đăng ký ở biến thể đó).
+/// Hiệu ứng thông báo sổ thiết bị; `device_id`/cặp máy/
+/// `candidate_device_id` là chủ thể sự kiện, **không phải người
+/// nhận** (trừ ràng buộc người nhận đóng của cảnh báo tần suất
+/// đăng ký và cấm push tới chủ thể ở ba kind đăng ký thiết bị,
+/// ghi ở từng biến thể).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeviceNotificationKind {
+    /// Pending đăng ký thiết bị vừa bắt đầu (AC-28): nguồn bắt
+    /// buộc `PendingDevice(pending_id)` khớp exact, ngữ cảnh
+    /// `Account` của tài khoản, người nhận push/email của đúng
+    /// tài khoản đó và push tới `candidate_device_id` bị từ chối
+    /// — ứng viên không bao giờ nhận thông báo này. Bảng người
+    /// nhận đóng (mọi máy `Active` trừ ứng viên + đúng một email
+    /// hiện tại) do
+    /// [`crate::device_registry::AccountDeviceRegistry::device_enrollment_notification_recipients`]
+    /// chốt tại sự kiện; ma trận ở đây ép phần kiểm được từ bản
+    /// ghi giao. Pending hết hạn theo đồng hồ không có kind
+    /// thông báo: hết hạn không phải transition.
+    PendingBegun {
+        pending_id: PendingDeviceEnrollmentId,
+        candidate_device_id: DeviceId,
+    },
+    /// Pending đăng ký thiết bị vừa bị hủy: như
+    /// [`DeviceNotificationKind::PendingBegun`], thêm lớp actor
+    /// hủy (không định danh actor). Không ức chế bản ghi này hay
+    /// bản ghi bắt đầu chỉ vì pending đã hủy/hết hạn: giao muộn
+    /// vẫn là nhân chứng của sự kiện đã xảy ra (mẫu thư quá khứ).
+    PendingCancelled {
+        pending_id: PendingDeviceEnrollmentId,
+        candidate_device_id: DeviceId,
+        cancelled_by: PendingDeviceCanceller,
+    },
+    /// Thiết bị vừa đăng ký: nguồn `DeviceRegistry`, người nhận
+    /// push/email của đúng tài khoản ngữ cảnh, push tới chính
+    /// `device_id` chủ thể bị từ chối (email và push máy khác
+    /// qua) — thiết bị mới không nhận thông báo đăng ký của
+    /// chính nó.
     Enrolled {
         device_id: DeviceId,
     },
@@ -1266,6 +1353,11 @@ pub enum NotificationDeliveryEffect {
     },
     /// Nghĩa vụ cảnh báo vận hành cho dead-letter, phát ngay sau
     /// `NotificationDeadLettered` (§12.1, không im lặng bỏ qua).
+    /// Ops **không** là người nhận thông báo của bất kỳ kind nào:
+    /// payload cảnh báo vận hành chỉ gồm số lần thử + lớp thất
+    /// bại (cộng tối đa mã kind/kênh dạng aggregate), cấm mọi
+    /// định danh — tài khoản/thiết bị/pending/space/delivery/
+    /// người nhận — trong payload/log/nhãn vận hành.
     AlertOperations {
         attempts: u32,
         last_failure: NotificationFailureClass,
@@ -1663,19 +1755,69 @@ fn validate_matrix(
                 }
             }
         },
+        (NotificationSource::PendingDevice(source_pending_id), NotificationKind::Device(sub)) => {
+            // Hai kind pending chỉ đi với nguồn đúng định danh
+            // pending của chúng, ngữ cảnh tài khoản, người nhận
+            // push/email cùng tài khoản và không push tới ứng
+            // viên chủ thể. Mọi kind thiết bị khác với nguồn này
+            // (đã đăng ký/thu hồi/chuyển máy chính/cảnh báo tần
+            // suất) là lệch ma trận, không grandfather.
+            let (pending_id, candidate_device_id) = match sub {
+                DeviceNotificationKind::PendingBegun {
+                    pending_id,
+                    candidate_device_id,
+                }
+                | DeviceNotificationKind::PendingCancelled {
+                    pending_id,
+                    candidate_device_id,
+                    ..
+                } => (pending_id, candidate_device_id),
+                DeviceNotificationKind::Enrolled { .. }
+                | DeviceNotificationKind::Revoked { .. }
+                | DeviceNotificationKind::PrimaryTransferred { .. }
+                | DeviceNotificationKind::EnrollmentRateLimitWarning { .. } => {
+                    return Err(mismatch);
+                }
+            };
+            if *pending_id == source_pending_id
+                && account_recipient_ok
+                && !matches!(
+                    recipient,
+                    NotificationRecipient::PushDevice { device_id, .. }
+                        if device_id == *candidate_device_id
+                )
+            {
+                Ok(RecipientStillEligible)
+            } else {
+                Err(mismatch)
+            }
+        }
         (NotificationSource::DeviceRegistry(_), NotificationKind::Device(sub)) => {
             // Cảnh báo tần suất đăng ký: hai máy chủ thể khác nhau,
             // ngữ cảnh đúng tài khoản người nhận, và người nhận là
             // email của tài khoản đó hoặc push đúng máy chính
             // trong kind — push máy phụ (kể cả thiết bị vừa đăng
-            // ký) là lệch ma trận.
+            // ký) là lệch ma trận. Hai kind pending không đi với
+            // nguồn thao tác sổ thiết bị. Đã đăng ký: push tới
+            // chính thiết bị chủ thể bị từ chối.
             let device_ok = match sub {
+                DeviceNotificationKind::PendingBegun { .. }
+                | DeviceNotificationKind::PendingCancelled { .. } => false,
                 DeviceNotificationKind::PrimaryTransferred {
                     from_device_id,
                     to_device_id,
                 } => from_device_id != to_device_id && account_recipient_ok,
-                DeviceNotificationKind::Enrolled { .. }
-                | DeviceNotificationKind::Revoked { .. } => account_recipient_ok,
+                DeviceNotificationKind::Enrolled { device_id } => {
+                    account_recipient_ok
+                        && !matches!(
+                            recipient,
+                            NotificationRecipient::PushDevice {
+                                device_id: recipient_device,
+                                ..
+                            } if recipient_device == *device_id
+                        )
+                }
+                DeviceNotificationKind::Revoked { .. } => account_recipient_ok,
                 DeviceNotificationKind::EnrollmentRateLimitWarning {
                     device_id,
                     primary_device_id,
@@ -10002,5 +10144,416 @@ mod tests {
             assert_eq!(error.to_string(), "notification delivery not available");
             assert!(!format!("{error:?}").contains(&claim_uuid));
         }
+    }
+
+    fn pending_id(n: u128) -> PendingDeviceEnrollmentId {
+        PendingDeviceEnrollmentId::from_uuid(Uuid::from_u128(n)).unwrap()
+    }
+
+    fn pending_begun_kind() -> NotificationKind {
+        NotificationKind::Device(DeviceNotificationKind::PendingBegun {
+            pending_id: pending_id(50),
+            candidate_device_id: device(9),
+        })
+    }
+
+    fn pending_cancelled_kind(cancelled_by: PendingDeviceCanceller) -> NotificationKind {
+        NotificationKind::Device(DeviceNotificationKind::PendingCancelled {
+            pending_id: pending_id(50),
+            candidate_device_id: device(9),
+            cancelled_by,
+        })
+    }
+
+    fn device_registry_source() -> NotificationSource {
+        NotificationSource::DeviceRegistry(
+            DeviceOperationId::from_uuid(Uuid::from_u128(60)).unwrap(),
+        )
+    }
+
+    #[test]
+    fn pending_device_kinds_enqueue_rehydrate_claim_ac28() {
+        // Begun/cancelled (cả hai lớp hủy) tới push máy chính, push
+        // máy phụ và email cùng tài khoản: enqueue + rehydrate qua,
+        // ưu tiên Security tự suy nhánh Device, lớp còn đủ điều
+        // kiện; claim lớp cựu người nhận bị từ chối.
+        let recipients = [
+            push_recipient(),
+            NotificationRecipient::PushDevice {
+                account_id: account(1),
+                device_id: device(3),
+            },
+            email_recipient(),
+        ];
+        for kind in [
+            pending_begun_kind(),
+            pending_cancelled_kind(PendingDeviceCanceller::Primary),
+            pending_cancelled_kind(PendingDeviceCanceller::Candidate),
+        ] {
+            for recipient in recipients {
+                let mut delivery = create_ok(
+                    NotificationSource::PendingDevice(pending_id(50)),
+                    kind.clone(),
+                    recipient,
+                    NotificationContext::Account(account(1)),
+                );
+                assert_eq!(delivery.priority(), NotificationPriority::Security);
+                let mut restored = rehydrate_ok(&delivery, OCC);
+                assert_eq!(
+                    claim_as(
+                        &mut restored,
+                        200,
+                        300,
+                        NotificationEligibilityClass::FormerRecipientNotice,
+                        OCC,
+                    ),
+                    Err(NotificationDeliveryError::AssertionMismatch)
+                );
+                let effects = applied_effects(claim_still(&mut delivery, 200, 300, OCC).unwrap());
+                assert_eq!(
+                    effects,
+                    vec![NotificationDeliveryEffect::Dispatch {
+                        attempt: 1,
+                        claim_id: claim_id(300),
+                        claim_expires_at: ts(OCC + 60),
+                        priority: NotificationPriority::Security,
+                    }]
+                );
+            }
+        }
+        // Enrolled: email và push máy khác qua, Security.
+        for recipient in recipients {
+            let delivery = create_ok(
+                device_registry_source(),
+                NotificationKind::Device(DeviceNotificationKind::Enrolled {
+                    device_id: device(9),
+                }),
+                recipient,
+                NotificationContext::Account(account(1)),
+            );
+            assert_eq!(delivery.priority(), NotificationPriority::Security);
+            rehydrate_ok(&delivery, OCC);
+        }
+    }
+
+    #[test]
+    fn pending_device_matrix_negative_enqueue_and_rehydrate_ac28() {
+        let account_context = NotificationContext::Account(account(1));
+        let candidate_push = NotificationRecipient::PushDevice {
+            account_id: account(1),
+            device_id: device(9),
+        };
+        let invalid: Vec<(
+            NotificationSource,
+            NotificationKind,
+            NotificationRecipient,
+            NotificationContext,
+        )> = vec![
+            // Push ứng viên: cả begun lẫn cancelled.
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+                candidate_push,
+                account_context,
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_cancelled_kind(PendingDeviceCanceller::Primary),
+                candidate_push,
+                account_context,
+            ),
+            // Người nhận khác tài khoản / ngữ cảnh khác tài khoản.
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+                NotificationRecipient::PushDevice {
+                    account_id: account(11),
+                    device_id: device(2),
+                },
+                account_context,
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+                NotificationRecipient::EmailIdentity {
+                    account_id: account(11),
+                    email_identity_id: email_identity(4),
+                },
+                account_context,
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+                push_recipient(),
+                NotificationContext::Account(account(11)),
+            ),
+            // Ngữ cảnh Space.
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+                push_recipient(),
+                NotificationContext::Space(space(3)),
+            ),
+            // Người nhận cựu/đóng tài khoản.
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+                NotificationRecipient::FormerOwnerEmail {
+                    account_id: account(1),
+                },
+                account_context,
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+                NotificationRecipient::RetainedClosureContact {
+                    account_id: account(1),
+                    closure_id: AccountClosureId::from_uuid(Uuid::from_u128(70)).unwrap(),
+                },
+                account_context,
+            ),
+            // Nguồn lệch định danh pending trong kind.
+            (
+                NotificationSource::PendingDevice(pending_id(51)),
+                pending_begun_kind(),
+                push_recipient(),
+                account_context,
+            ),
+            // Nguồn thao tác sổ thiết bị + kind pending.
+            (
+                device_registry_source(),
+                pending_begun_kind(),
+                push_recipient(),
+                account_context,
+            ),
+            (
+                device_registry_source(),
+                pending_cancelled_kind(PendingDeviceCanceller::Candidate),
+                email_recipient(),
+                account_context,
+            ),
+            // Nguồn pending + kind thiết bị khác.
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                NotificationKind::Device(DeviceNotificationKind::Enrolled {
+                    device_id: device(9),
+                }),
+                push_recipient(),
+                account_context,
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                NotificationKind::Device(DeviceNotificationKind::Revoked {
+                    device_id: device(9),
+                }),
+                push_recipient(),
+                account_context,
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                NotificationKind::Device(DeviceNotificationKind::PrimaryTransferred {
+                    from_device_id: device(2),
+                    to_device_id: device(3),
+                }),
+                push_recipient(),
+                account_context,
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                NotificationKind::Device(DeviceNotificationKind::EnrollmentRateLimitWarning {
+                    device_id: device(9),
+                    primary_device_id: device(2),
+                }),
+                email_recipient(),
+                account_context,
+            ),
+            // Enrolled push tới chính thiết bị chủ thể.
+            (
+                device_registry_source(),
+                NotificationKind::Device(DeviceNotificationKind::Enrolled {
+                    device_id: device(9),
+                }),
+                candidate_push,
+                account_context,
+            ),
+        ];
+        for (source, kind, recipient, context) in invalid {
+            assert_eq!(
+                NotificationDelivery::create(
+                    assertion(source, kind.clone(), recipient, context),
+                    ts(OCC),
+                )
+                .map(|_| ()),
+                Err(NotificationDeliveryError::AssertionMismatch),
+                "enqueue {kind:?}"
+            );
+            // Rehydrate cùng ma trận, không grandfather: bản ghi
+            // giả mang đúng bộ bốn trục lệch, binding khớp để
+            // SnapshotMismatch không che validate_matrix.
+            let delivery = create_ok(
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+                push_recipient(),
+                account_context,
+            );
+            let mut record = delivery.to_record();
+            record.source = source;
+            record.kind = kind;
+            record.recipient = recipient;
+            record.context = context;
+            let mut binding = binding_of(&delivery);
+            binding.source = source;
+            binding.kind = record.kind.clone();
+            binding.recipient = recipient;
+            binding.context = context;
+            assert_eq!(
+                NotificationDelivery::rehydrate(record, binding, ts(OCC)).map(|_| ()),
+                Err(NotificationDeliveryError::InvalidRecord)
+            );
+        }
+    }
+
+    #[test]
+    fn pending_device_h4_regression_suppress_and_late_claim_ac28() {
+        // H4 giữ nguyên: FormerOwner đúng 3, FormerOwnerEmail
+        // đúng 9, FormerMember 0 trên chính các kind đó.
+        let space_context = NotificationContext::Space(space(3));
+        for kind in [
+            LifecycleEventKind::TransferCommitted,
+            LifecycleEventKind::SourceDeletionConfirmed,
+            LifecycleEventKind::SourceDeletionFailed,
+        ] {
+            create_ok(
+                lifecycle_source(),
+                NotificationKind::Lifecycle {
+                    target: NotifyTarget::FormerOwner,
+                    kind,
+                },
+                push_recipient(),
+                space_context,
+            );
+            assert_eq!(
+                NotificationDelivery::create(
+                    assertion(
+                        lifecycle_source(),
+                        NotificationKind::Lifecycle {
+                            target: NotifyTarget::FormerMember,
+                            kind,
+                        },
+                        push_recipient(),
+                        space_context,
+                    ),
+                    ts(OCC),
+                )
+                .map(|_| ()),
+                Err(NotificationDeliveryError::AssertionMismatch)
+            );
+        }
+        for kind in [
+            LifecycleEventKind::AccountClosedDeletingSpace,
+            LifecycleEventKind::AccountClosureTransferStarted,
+            LifecycleEventKind::TransferCopyStarted,
+            LifecycleEventKind::TransferCommitted,
+            LifecycleEventKind::TransferTimedOut,
+            LifecycleEventKind::SourceDeletionConfirmed,
+            LifecycleEventKind::SourceDeletionFailed,
+            LifecycleEventKind::ProviderDeletionFailed,
+            LifecycleEventKind::SpaceDeleted,
+        ] {
+            create_ok(
+                lifecycle_source(),
+                NotificationKind::Lifecycle {
+                    target: NotifyTarget::FormerOwnerEmail(account(1)),
+                    kind,
+                },
+                NotificationRecipient::FormerOwnerEmail {
+                    account_id: account(1),
+                },
+                space_context,
+            );
+            assert_eq!(
+                NotificationDelivery::create(
+                    assertion(
+                        lifecycle_source(),
+                        NotificationKind::Lifecycle {
+                            target: NotifyTarget::FormerMember,
+                            kind,
+                        },
+                        email_recipient(),
+                        space_context,
+                    ),
+                    ts(OCC),
+                )
+                .map(|_| ()),
+                Err(NotificationDeliveryError::AssertionMismatch)
+            );
+        }
+        // Suppress theo cơ chế sẵn có: thiết bị người nhận bị thu
+        // hồi trước claim (push), danh tính email bị thay trước
+        // claim (email); lý do lệch dạng người nhận bị từ chối.
+        let mut push_delivery = create_ok(
+            NotificationSource::PendingDevice(pending_id(50)),
+            pending_begun_kind(),
+            push_recipient(),
+            NotificationContext::Account(account(1)),
+        );
+        assert_eq!(
+            push_delivery.suppress(
+                operation_id(200),
+                NotificationSuppressionReason::EmailIdentitySuperseded,
+                ts(OCC),
+            ),
+            Err(NotificationDeliveryError::AssertionMismatch)
+        );
+        assert_eq!(
+            applied_effects(
+                push_delivery
+                    .suppress(
+                        operation_id(201),
+                        NotificationSuppressionReason::DeviceRevokedOrLoggedOut,
+                        ts(OCC),
+                    )
+                    .unwrap()
+            ),
+            vec![NotificationDeliveryEffect::NotificationSuppressed {
+                reason: NotificationSuppressionReason::DeviceRevokedOrLoggedOut,
+            }]
+        );
+        let mut email_delivery = create_ok(
+            NotificationSource::PendingDevice(pending_id(50)),
+            pending_cancelled_kind(PendingDeviceCanceller::Primary),
+            email_recipient(),
+            NotificationContext::Account(account(1)),
+        );
+        assert_eq!(
+            applied_effects(
+                email_delivery
+                    .suppress(
+                        operation_id(202),
+                        NotificationSuppressionReason::EmailIdentitySuperseded,
+                        ts(OCC),
+                    )
+                    .unwrap()
+            ),
+            vec![NotificationDeliveryEffect::NotificationSuppressed {
+                reason: NotificationSuppressionReason::EmailIdentitySuperseded,
+            }]
+        );
+        // Begun claim được sau mốc hết hạn pending (TTL 900 giây):
+        // không ức chế vì pending hết hạn, giao muộn vẫn nhân chứng.
+        let mut late = create_ok(
+            NotificationSource::PendingDevice(pending_id(50)),
+            pending_begun_kind(),
+            push_recipient(),
+            NotificationContext::Account(account(1)),
+        );
+        let effects = applied_effects(claim_still(&mut late, 203, 303, OCC + 901).unwrap());
+        assert!(matches!(
+            effects.as_slice(),
+            [NotificationDeliveryEffect::Dispatch {
+                priority: NotificationPriority::Security,
+                ..
+            }]
+        ));
     }
 }
