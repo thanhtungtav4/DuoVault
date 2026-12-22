@@ -162,6 +162,18 @@
 //!   báo của tầng gọi. Rate-limit endpoint theo IP/
 //!   session và mint khẳng định yêu cầu pending là residual tầng
 //!   gọi (G1/G4), không phải hành vi domain đang chạy.
+//! - **Đã thực thi — cooldown + trần khởi tạo đổi email domain**
+//!   (CTO-EMAIL-01 mục 5): sau hủy lần chờ, cả hai đường còn/mất
+//!   email cũ bị chặn [`EMAIL_CHANGE_REINITIATION_COOLDOWN_SECS`]
+//!   24 giờ (đúng +24 giờ qua); khởi tạo thành công tối đa
+//!   [`EMAIL_CHANGE_MAX_INITIATIONS_PER_WINDOW`] lần/
+//!   [`EMAIL_CHANGE_INITIATION_WINDOW_SECS`] 30 ngày cửa sổ trượt
+//!   nửa mở `(now - window, now]`, tính chung hai đường gồm lần
+//!   bị hủy/hoàn tất, thử lại exact/từ chối/hủy/hoàn tất không
+//!   tính thêm, prune chỉ khi khởi tạo thành công, lỗi generic
+//!   không `retry-after`. Residual G1: persistence lịch sử khởi
+//!   tạo + mốc hủy cuối (migration 0012 chưa có cột), endpoint/
+//!   rate-limit IP/session là tầng gọi.
 use crate::access_ticket::AccessTicketPolicy;
 use crate::account_audit_log::AccountAuditLogPolicy;
 use crate::account_closure::AccountClosurePolicy;
@@ -383,6 +395,28 @@ pub const ACCOUNT_UNLOCK_INITIATE_WINDOW_SECS: i64 = 24 * SECS_PER_HOUR;
 /// Thời gian chờ an toàn khi đổi email mất email cũ: 72 giờ
 /// (CTO-EMAIL-01).
 pub const EMAIL_CHANGE_SAFETY_WAIT_SECS: i64 = 72 * SECS_PER_HOUR;
+/// Cooldown khởi tạo lại đổi email sau khi một lần chờ bị hủy:
+/// 24 giờ kể từ mốc hủy (CTO-EMAIL-01 mục 5), chặn cả đường còn
+/// email cũ lẫn mất email cũ khi `now < last_cancelled_at + 86_400`
+/// (đúng mốc +24 giờ qua được). Không phải trường policy: hằng
+/// đóng thực thi ở [`crate::email_change::AccountEmailChange`] +
+/// rehydrate; lỗi ra ngoài generic, không lộ `retry-after`.
+/// Residual G1: persistence hai trường trạng thái (lịch sử khởi
+/// tạo + mốc hủy cuối) chưa có cột ở migration 0012.
+pub const EMAIL_CHANGE_REINITIATION_COOLDOWN_SECS: i64 = 24 * SECS_PER_HOUR;
+/// Trần khởi tạo đổi email thành công mỗi tài khoản trong một cửa
+/// sổ trượt (CTO-EMAIL-01 mục 5): 3 lần, tính chung cả hai đường
+/// còn/mất email cũ và cả lần sau đó bị hủy/hết chờ/hoàn tất;
+/// thử lại exact, từ chối, hủy và hoàn tất không tính thêm.
+/// Không phải trường policy: hằng đóng thực thi ở
+/// [`crate::email_change::AccountEmailChange`] + rehydrate.
+pub const EMAIL_CHANGE_MAX_INITIATIONS_PER_WINDOW: u32 = 3;
+/// Độ dài cửa sổ trượt trần khởi tạo đổi email: 30 ngày
+/// (CTO-EMAIL-01 mục 5), nửa mở `(now - 2_592_000, now]` theo giờ
+/// server — mốc đúng 30 ngày tuổi hết tính. Lịch sử giữ tối đa
+/// [`EMAIL_CHANGE_MAX_INITIATIONS_PER_WINDOW`] mốc gần nhất,
+/// prune mốc hết cửa sổ chỉ khi khởi tạo thành công.
+pub const EMAIL_CHANGE_INITIATION_WINDOW_SECS: i64 = 30 * SECS_PER_DAY;
 
 // --- CTO-DEVICE-01 / CTO-BACKUP-01 ---
 
@@ -1091,6 +1125,11 @@ mod tests {
         assert_eq!(PROVIDER_ASSERTION_WINDOW_SECS, 900);
         assert_eq!(SYSTEM_EVIDENCE_WINDOW_SECS, 900);
         assert_eq!(EMAIL_CHANGE_SAFETY_WAIT_SECS, 259_200);
+        // CTO-EMAIL-01 mục 5: cooldown khởi tạo lại sau hủy
+        // 24 giờ, trần 3 lần khởi tạo thành công/30 ngày.
+        assert_eq!(EMAIL_CHANGE_REINITIATION_COOLDOWN_SECS, 86_400);
+        assert_eq!(EMAIL_CHANGE_MAX_INITIATIONS_PER_WINDOW, 3);
+        assert_eq!(EMAIL_CHANGE_INITIATION_WINDOW_SECS, 2_592_000);
         // CTO bổ sung 22/12/2026: giới hạn lần thử khóa khôi
         // phục — sai 1–4 không chờ, 5→900, 6→3.600, 7→14.400,
         // 8→43.200, từ 9→86.400 trần; decay 30 ngày; TTL lần

@@ -33,6 +33,26 @@
 //!   gắn ID tài khoản nên không xác minh lại khóa, quyền/nội dung
 //!   không đổi; hiệu ứng chỉ thông báo phía còn lại email hiển thị đã
 //!   đổi. Lời mời đang chờ vẫn dùng được.
+//! - **Cooldown + trần khởi tạo** (CTO-EMAIL-01 mục 5, hằng đóng ở
+//!   [`crate::cto_policy`], không phải trường chính sách): sau khi
+//!   một lần chờ bị hủy, **cả hai đường** còn/mất email cũ bị chặn
+//!   khởi tạo lại trong
+//!   [`crate::cto_policy::EMAIL_CHANGE_REINITIATION_COOLDOWN_SECS`]
+//!   24 giờ kể từ mốc hủy cuối (`now < last_cancelled_at + 86_400`
+//!   là `ReinitiationCooldown`, đúng +24 giờ qua được); khởi tạo
+//!   **thành công** tối đa
+//!   [`crate::cto_policy::EMAIL_CHANGE_MAX_INITIATIONS_PER_WINDOW`]
+//!   3 lần trong cửa sổ trượt nửa mở
+//!   `(now - EMAIL_CHANGE_INITIATION_WINDOW_SECS, now]` 30 ngày
+//!   (mốc đúng 30 ngày tuổi hết tính), tính chung hai đường và cả
+//!   lần sau đó bị hủy/hết chờ/hoàn tất — lần thứ 4 trong cửa sổ là
+//!   `InitiationRateLimited`. Aggregate giữ `initiation_history`
+//!   (tối đa 3 mốc gần nhất, prune mốc hết cửa sổ chỉ khi khởi tạo
+//!   thành công) + `last_cancelled_at`; chỉ khởi tạo thành công mới
+//!   ghi mốc, thử lại exact/từ chối/hủy/hoàn tất không ghi thêm
+//!   (hủy chỉ cập nhật mốc hủy cuối). Lỗi ra ngoài vẫn
+//!   [`EmailChangeError::public_code`] generic duy nhất, không lộ
+//!   `retry-after`/số đếm/mốc hủy.
 //!
 //! **Domain không chứa địa chỉ email hay PII nào**: email chỉ xuất
 //! hiện dưới dạng [`EmailIdentityId`] (định danh bản ghi phía server
@@ -111,7 +131,14 @@
 //!    chứa `now`, không quan sát trước mốc sự kiện cuối.
 //! 6. Điều kiện riêng: đích khác email hiện tại, deadline khởi tạo
 //!    tính checked, hoàn tất chỉ khi `now >= effective_at` (biên bằng
-//!    qua được), `generation` tăng checked.
+//!    qua được), `generation` tăng checked. Riêng hai đường khởi tạo
+//!    (áp dụng ngay + khởi tạo chờ): sau nhận diện thử lại, ảnh
+//!    chụp/`Locked`/trạng thái, khả dụng, chính sách, grant, khẳng
+//!    định OTP và đích khác email hiện tại — tức chỉ trình bày đầy
+//!    đủ bằng chứng tươi mới chạm tới — cooldown sau hủy rồi trần
+//!    3 lần/30 ngày được xét **trước mọi mutation** (thử lại exact
+//!    nhận `AlreadyPending`/`AlreadyApplied` trước bước này nên
+//!    không bị cooldown/trần chặn ngược, cũng không ghi mốc mới).
 //!
 //! # Thử lại và fingerprint
 //!
@@ -250,6 +277,19 @@
 //!   ra API hay log (đã che). Endpoint đổi email/OTP/hủy phải
 //!   rate-limit và không lộ tồn tại email qua thời gian phản hồi
 //!   (§4.4).
+//! - **Persistence cooldown/trần (residual G1)**: `initiation_history`
+//!   và `last_cancelled_at` là một phần bản ghi aggregate, phải lưu
+//!   nguyên tử cùng giao dịch/CAS `generation` với hiệu ứng và khôi
+//!   phục exact khi dựng lại — migration 0012 hiện **chưa có cột**
+//!   cho hai trường này nên G1 phải bổ sung cột + backfill
+//!   fail-closed trước khi nối persistence thật (không chạm
+//!   migration 0012 trong phần domain này). Hàng lưu trữ thiếu
+//!   trường (cột `NULL`/không đọc được) **không** được mặc định
+//!   lịch sử rỗng/mốc hủy `None` để dựng bản ghi: tầng gọi phải coi
+//!   là [`EmailChangeError::InvalidRecord`] và đóng băng đường đổi
+//!   email của tài khoản đó, vì mặc định rỗng sẽ xóa cooldown/trần
+//!   đã tích lũy. Rate-limit endpoint theo IP/session vẫn là tầng
+//!   gọi, không thay cooldown/trần theo tài khoản ở domain.
 //! - Aggregate/bản ghi/khẳng định không `Clone`/cache qua request;
 //!   dựng lại bằng [`AccountEmailChange::rehydrate`] đối chiếu hàng
 //!   rào kỳ vọng độc lập (tài khoản/email hiện tại/`generation` từ
@@ -968,6 +1008,16 @@ pub enum EmailChangeError {
     CancellationNotAllowed,
     #[error("email change not available")]
     SafetyWaitNotElapsed,
+    /// Khởi tạo lại trong cooldown 24 giờ sau hủy lần chờ
+    /// (CTO-EMAIL-01 mục 5), cả hai đường còn/mất email cũ. Nội bộ
+    /// phân biệt được; ra ngoài generic, không kèm `retry-after`.
+    #[error("email change not available")]
+    ReinitiationCooldown,
+    /// Đã đủ 3 lần khởi tạo thành công trong cửa sổ trượt 30 ngày
+    /// (CTO-EMAIL-01 mục 5), tính chung hai đường. Nội bộ phân biệt
+    /// được; ra ngoài generic, không kèm số đếm/`retry-after`.
+    #[error("email change not available")]
+    InitiationRateLimited,
     #[error("email change not available")]
     Overflow,
     #[error("email change not available")]
@@ -1131,6 +1181,17 @@ pub struct AccountEmailChange {
     last_event_at: UnixSeconds,
     state: EmailChangeState,
     last_operation: Option<EmailChangeLastOperation>,
+    /// Mốc khởi tạo thành công gần nhất (cả hai đường), đơn điệu
+    /// không giảm, tối đa
+    /// [`crate::cto_policy::EMAIL_CHANGE_MAX_INITIATIONS_PER_WINDOW`]
+    /// mốc; prune mốc hết cửa sổ 30 ngày chỉ khi khởi tạo thành
+    /// công. Nguồn đếm trần CTO-EMAIL-01 mục 5.
+    initiation_history: Vec<UnixSeconds>,
+    /// Mốc hủy lần chờ gần nhất, `None` nếu chưa từng hủy; nguồn
+    /// cooldown khởi tạo lại 24 giờ. Không xóa khi khởi tạo lại
+    /// thành công sau cooldown (mốc cũ tự hết hiệu lực theo thời
+    /// gian), chỉ ghi đè khi hủy lần chờ tiếp theo.
+    last_cancelled_at: Option<UnixSeconds>,
 }
 
 impl fmt::Debug for AccountEmailChange {
@@ -1171,6 +1232,8 @@ impl AccountEmailChange {
             last_event_at: now,
             state: EmailChangeState::Idle,
             last_operation: None,
+            initiation_history: Vec::new(),
+            last_cancelled_at: None,
         }
     }
 
@@ -1235,6 +1298,23 @@ impl AccountEmailChange {
     #[must_use]
     pub const fn last_operation(&self) -> Option<EmailChangeLastOperation> {
         self.last_operation
+    }
+
+    /// Mốc khởi tạo đổi email thành công gần nhất (cả hai đường),
+    /// đơn điệu không giảm, tối đa 3 mốc — nguồn đếm trần 3
+    /// lần/30 ngày CTO-EMAIL-01 mục 5. Chỉ để tầng gọi lưu/khôi
+    /// phục cùng bản ghi; cấm trả ra API (lộ nhịp đổi email).
+    #[must_use]
+    pub fn initiation_history(&self) -> &[UnixSeconds] {
+        &self.initiation_history
+    }
+
+    /// Mốc hủy lần chờ gần nhất nếu có — nguồn cooldown khởi tạo
+    /// lại 24 giờ. Chỉ để tầng gọi lưu/khôi phục cùng bản ghi; cấm
+    /// trả ra API/`retry-after` suy từ mốc này.
+    #[must_use]
+    pub const fn last_cancelled_at(&self) -> Option<UnixSeconds> {
+        self.last_cancelled_at
     }
 
     fn check_clock(&self, now: UnixSeconds) -> Result<(), EmailChangeError> {
@@ -1423,6 +1503,58 @@ impl AccountEmailChange {
             .ok_or(EmailChangeError::Overflow)
     }
 
+    /// Cổng cooldown + trần khởi tạo CTO-EMAIL-01 mục 5, chung hai
+    /// đường khởi tạo: cooldown 24 giờ sau hủy xét trước (đúng
+    /// `last_cancelled_at + 86_400` qua được), rồi trần 3 mốc
+    /// trong cửa sổ trượt nửa mở `(now - 2_592_000, now]` (mốc
+    /// đúng 30 ngày tuổi hết tính). Chỉ đọc, không prune ở đây —
+    /// prune chỉ khi khởi tạo thành công
+    /// ([`AccountEmailChange::record_initiation`]). Tính `i128`
+    /// không tràn ở cực trị. Gọi sau nhận diện thử lại, ảnh
+    /// chụp/`Locked`/trạng thái, khả dụng, chính sách, grant,
+    /// khẳng định OTP và đích khác email hiện tại, trước mọi
+    /// mutation: từ chối ở đây không đổi trạng thái/`generation`/
+    /// lịch sử và không lộ `retry-after` ra ngoài.
+    fn check_reinitiation_limits(&self, now: UnixSeconds) -> Result<(), EmailChangeError> {
+        let now = i128::from(now.get());
+        if let Some(cancelled_at) = self.last_cancelled_at {
+            let cooldown_until = i128::from(cancelled_at.get())
+                + i128::from(crate::cto_policy::EMAIL_CHANGE_REINITIATION_COOLDOWN_SECS);
+            if now < cooldown_until {
+                return Err(EmailChangeError::ReinitiationCooldown);
+            }
+        }
+        let floor = now - i128::from(crate::cto_policy::EMAIL_CHANGE_INITIATION_WINDOW_SECS);
+        let in_window = self
+            .initiation_history
+            .iter()
+            .filter(|at| {
+                let at = i128::from(at.get());
+                at > floor && at <= now
+            })
+            .count();
+        if in_window
+            >= usize::try_from(crate::cto_policy::EMAIL_CHANGE_MAX_INITIATIONS_PER_WINDOW)
+                .unwrap_or(usize::MAX)
+        {
+            return Err(EmailChangeError::InitiationRateLimited);
+        }
+        Ok(())
+    }
+
+    /// Ghi mốc một khởi tạo vừa thành công (cả hai đường): prune
+    /// mốc `<= now - 2_592_000` rồi thêm `now`. Chỉ gọi sau khi
+    /// mọi cổng (gồm cooldown/trần và tràn `generation`) đã qua;
+    /// cổng trần bảo đảm sau ghi lịch sử tối đa 3 mốc. Thử lại
+    /// exact/từ chối/hủy/hoàn tất không gọi hàm này.
+    fn record_initiation(&mut self, now: UnixSeconds) {
+        let floor = i128::from(now.get())
+            - i128::from(crate::cto_policy::EMAIL_CHANGE_INITIATION_WINDOW_SECS);
+        self.initiation_history
+            .retain(|at| i128::from(at.get()) > floor);
+        self.initiation_history.push(now);
+    }
+
     /// Đổi email còn truy cập email cũ, hiệu lực ngay (FR-02b,
     /// AC-46): chỉ từ `Idle`, grant §4.4 `WithOldEmailAccess` gắn cặp
     /// danh tính hiện tại/đích + khẳng định OTP email cũ **và** email
@@ -1434,7 +1566,11 @@ impl AccountEmailChange {
     /// lại đang chờ `false`: sau áp dụng aggregate `Idle`/hạn chế
     /// `None` nên thử lại mint đường thường, không cần đường thử lại
     /// riêng của khởi tạo đang chờ (bất đối xứng có chủ đích); grant
-    /// cờ `true` trình vào đây là `GrantMismatch`.
+    /// cờ `true` trình vào đây là `GrantMismatch`. Áp dụng mới là
+    /// một lần khởi tạo cho cooldown sau hủy + trần 3 lần/30 ngày
+    /// CTO-EMAIL-01 mục 5 (xét sau bằng chứng tươi, trước
+    /// mutation; thử lại exact không bị chặn ngược, không ghi mốc
+    /// mới).
     ///
     /// # Errors
     ///
@@ -1527,6 +1663,9 @@ impl AccountEmailChange {
         if new_email == self.current_email {
             return Err(EmailChangeError::SameEmailIdentity);
         }
+        // Cooldown sau hủy + trần 3 lần/30 ngày: sau thử lại/ảnh
+        // chụp/Locked/trạng thái/bằng chứng, trước mutation.
+        self.check_reinitiation_limits(now)?;
         let generation = self.next_generation()?;
         let effects = change_completed_effects(
             EmailChangeAuditKind::ChangedWithOldEmailAccess,
@@ -1535,6 +1674,7 @@ impl AccountEmailChange {
             false,
         );
         self.current_email = new_email;
+        self.record_initiation(now);
         self.record_operation(
             generation,
             operation_id,
@@ -1568,7 +1708,10 @@ impl AccountEmailChange {
     /// `GrantMismatch`, grant cờ `true` trình cho khởi tạo mới cũng
     /// vậy). Chính sách thử lại trình `safety_wait_secs` bằng đúng
     /// `pending_change().safety_wait_secs` gốc và trần OTP hiện hành
-    /// lúc thử lại.
+    /// lúc thử lại. Khởi tạo mới chịu cooldown sau hủy + trần 3
+    /// lần/30 ngày CTO-EMAIL-01 mục 5 như đường còn email cũ (xét
+    /// sau bằng chứng tươi, trước mutation; thử lại exact trong
+    /// cooldown vẫn nhận `AlreadyPending`, không ghi mốc mới).
     ///
     /// # Errors
     ///
@@ -1662,6 +1805,9 @@ impl AccountEmailChange {
         if new_email == self.current_email {
             return Err(EmailChangeError::SameEmailIdentity);
         }
+        // Cooldown sau hủy + trần 3 lần/30 ngày: sau thử lại/ảnh
+        // chụp/Locked/trạng thái/bằng chứng, trước mutation.
+        self.check_reinitiation_limits(now)?;
         let effective_at = now
             .get()
             .checked_add(policy.safety_wait_secs)
@@ -1690,6 +1836,7 @@ impl AccountEmailChange {
             initiated_by_device: grant.device_id(),
             initiation_method: grant.method(),
         });
+        self.record_initiation(now);
         self.record_operation(
             generation,
             operation_id,
@@ -1927,6 +2074,10 @@ impl AccountEmailChange {
             },
         ];
         self.state = EmailChangeState::Idle;
+        // Mốc hủy cuối cho cooldown khởi tạo lại 24 giờ; hủy không
+        // ghi mốc khởi tạo mới (lần khởi tạo bị hủy đã tính lúc
+        // khởi tạo) và thử lại hủy không chạm mốc này.
+        self.last_cancelled_at = Some(now);
         self.record_operation(
             generation,
             operation_id,
@@ -1957,12 +2108,21 @@ pub struct AccountEmailChangeRecord {
     last_event_at: UnixSeconds,
     state: EmailChangeState,
     last_operation: Option<EmailChangeLastOperation>,
+    initiation_history: Vec<UnixSeconds>,
+    last_cancelled_at: Option<UnixSeconds>,
 }
 
 impl AccountEmailChangeRecord {
     /// Dựng bản ghi từ một hàng CSDL. Tính nhất quán kiểm ở
-    /// [`AccountEmailChange::rehydrate`], không ở đây.
+    /// [`AccountEmailChange::rehydrate`], không ở đây. Hai trường
+    /// `initiation_history`/`last_cancelled_at` bắt buộc lấy exact
+    /// từ hàng lưu trữ: hàng thiếu trường (cột `NULL`/không đọc
+    /// được, residual G1 migration 0012 chưa có cột) không được
+    /// mặc định rỗng/`None` tại đây — tầng gọi phải coi là
+    /// [`EmailChangeError::InvalidRecord`] thay vì dựng bản ghi,
+    /// vì mặc định sẽ xóa cooldown/trần đã tích lũy.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub const fn from_storage(
         account_id: AccountId,
         current_email: EmailIdentityId,
@@ -1971,6 +2131,8 @@ impl AccountEmailChangeRecord {
         last_event_at: UnixSeconds,
         state: EmailChangeState,
         last_operation: Option<EmailChangeLastOperation>,
+        initiation_history: Vec<UnixSeconds>,
+        last_cancelled_at: Option<UnixSeconds>,
     ) -> Self {
         Self {
             account_id,
@@ -1980,6 +2142,8 @@ impl AccountEmailChangeRecord {
             last_event_at,
             state,
             last_operation,
+            initiation_history,
+            last_cancelled_at,
         }
     }
 
@@ -2017,13 +2181,25 @@ impl AccountEmailChangeRecord {
     pub const fn last_operation(&self) -> Option<EmailChangeLastOperation> {
         self.last_operation
     }
+
+    #[must_use]
+    pub fn initiation_history(&self) -> &[UnixSeconds] {
+        &self.initiation_history
+    }
+
+    #[must_use]
+    pub const fn last_cancelled_at(&self) -> Option<UnixSeconds> {
+        self.last_cancelled_at
+    }
 }
 
 impl AccountEmailChange {
     /// Bản ghi để tầng gọi lưu trong cùng giao dịch/CAS `generation`
-    /// với hiệu ứng đã phát.
+    /// với hiệu ứng đã phát, gồm `initiation_history` +
+    /// `last_cancelled_at` exact (residual G1: migration 0012 chưa
+    /// có cột cho hai trường này).
     #[must_use]
-    pub const fn to_record(&self) -> AccountEmailChangeRecord {
+    pub fn to_record(&self) -> AccountEmailChangeRecord {
         AccountEmailChangeRecord {
             account_id: self.account_id,
             current_email: self.current_email,
@@ -2032,6 +2208,8 @@ impl AccountEmailChange {
             last_event_at: self.last_event_at,
             state: self.state,
             last_operation: self.last_operation,
+            initiation_history: self.initiation_history.clone(),
+            last_cancelled_at: self.last_cancelled_at,
         }
     }
 
@@ -2050,7 +2228,25 @@ impl AccountEmailChange {
     /// nhất quán, `generation >= 2` (hủy/hoàn tất `>= 3` vì cần lần
     /// khởi tạo chờ trước đó, hoàn tất còn ghi sau mốc tạo vì chờ
     /// dương); chưa thao tác nào thì
-    /// `generation == 1`, `Idle`, mốc sự kiện cuối là mốc tạo.
+    /// `generation == 1`, `Idle`, mốc sự kiện cuối là mốc tạo,
+    /// lịch sử khởi tạo rỗng và chưa từng hủy. Lịch sử khởi tạo/
+    /// mốc hủy (CTO-EMAIL-01 mục 5) kiểm fail-closed: lịch sử đơn
+    /// điệu không giảm, tối đa 3 mốc, mọi mốc trong
+    /// `[created_at, last_event_at]` và trong cửa sổ 30 ngày tính
+    /// ngược từ mốc cuối (`first > last - 2_592_000`, hệ quả prune
+    /// lúc khởi tạo mốc cuối); đang chờ thì mốc cuối đúng
+    /// `pending.initiated_at`; có thao tác cuối thì lịch sử không
+    /// rỗng, áp dụng/khởi tạo mốc cuối đúng `recorded_at`, hủy/
+    /// hoàn tất mốc cuối không sau `recorded_at`;
+    /// `last_cancelled_at` trong `[created_at, last_event_at]`,
+    /// kéo theo lịch sử không rỗng + `generation >= 3`, không mốc
+    /// khởi tạo nào trong `(last_cancelled_at, last_cancelled_at
+    /// + 86_400)` (cooldown), thao tác cuối là hủy thì mốc hủy
+    /// đúng `recorded_at`, thao tác cuối khác thì mốc khởi tạo
+    /// cuối sau mốc hủy (tức đã qua cooldown). Bản ghi thiếu hai
+    /// trường này ở tầng lưu trữ không dựng được tại đây: tầng gọi
+    /// coi là `InvalidRecord`, cấm mặc định rỗng/`None` (xem
+    /// [`AccountEmailChangeRecord::from_storage`]).
     ///
     /// # Errors
     ///
@@ -2074,6 +2270,91 @@ impl AccountEmailChange {
             || record.last_event_at > now
         {
             return Err(invalid);
+        }
+        // Lịch sử khởi tạo + mốc hủy cuối (CTO-EMAIL-01 mục 5),
+        // fail-closed: mọi bản ghi aggregate thật tự sinh đều thỏa
+        // các bất biến này (xem doc hàm), lệch bất kỳ điều nào là
+        // bản ghi hỏng/bị sửa, không nới để "cứu" cooldown/trần.
+        let history = &record.initiation_history;
+        let max_history =
+            usize::try_from(crate::cto_policy::EMAIL_CHANGE_MAX_INITIATIONS_PER_WINDOW)
+                .unwrap_or(usize::MAX);
+        if history.len() > max_history
+            || history.windows(2).any(|pair| pair[0] > pair[1])
+            || history
+                .iter()
+                .any(|at| *at < record.created_at || *at > record.last_event_at)
+        {
+            return Err(invalid);
+        }
+        // Prune lúc khởi tạo mốc cuối giữ đúng mốc trong cửa sổ
+        // `(last - 30 ngày, last]`; mốc đầu cũ hơn là lịch sử
+        // không thể do aggregate sinh ra.
+        if let (Some(first), Some(last_entry)) = (history.first(), history.last()) {
+            let floor = i128::from(last_entry.get())
+                - i128::from(crate::cto_policy::EMAIL_CHANGE_INITIATION_WINDOW_SECS);
+            if i128::from(first.get()) <= floor {
+                return Err(invalid);
+            }
+        }
+        if let Some(cancelled_at) = record.last_cancelled_at {
+            let cooldown_until = i128::from(cancelled_at.get())
+                + i128::from(crate::cto_policy::EMAIL_CHANGE_REINITIATION_COOLDOWN_SECS);
+            // Hủy cần lần khởi tạo chờ trước đó (lịch sử không
+            // rỗng, generation >= 3 như nhánh hủy bên dưới) và
+            // không khởi tạo nào lọt vào cooldown sau mốc hủy.
+            if cancelled_at < record.created_at
+                || cancelled_at > record.last_event_at
+                || history.is_empty()
+                || record.generation < 3
+                || history.iter().any(|at| {
+                    let at = i128::from(at.get());
+                    at > i128::from(cancelled_at.get()) && at < cooldown_until
+                })
+            {
+                return Err(invalid);
+            }
+        }
+        // Neo lịch sử/mốc hủy vào trạng thái + thao tác cuối.
+        match (record.state, record.last_operation) {
+            (EmailChangeState::PendingSafetyWait(pending), _) => {
+                if history.last() != Some(&pending.initiated_at) {
+                    return Err(invalid);
+                }
+            }
+            (EmailChangeState::Idle, None) => {
+                if !history.is_empty() || record.last_cancelled_at.is_some() {
+                    return Err(invalid);
+                }
+            }
+            (EmailChangeState::Idle, Some(_)) => {}
+        }
+        if let Some(last) = record.last_operation {
+            let Some(last_entry) = history.last() else {
+                return Err(invalid);
+            };
+            let anchored = match last.fingerprint {
+                EmailChangeOperationFingerprint::ApplyWithOldEmailAccess { .. }
+                | EmailChangeOperationFingerprint::InitiateWithoutOldEmailAccess { .. } => {
+                    *last_entry == last.recorded_at
+                        && record
+                            .last_cancelled_at
+                            .is_none_or(|cancelled_at| cancelled_at < *last_entry)
+                }
+                EmailChangeOperationFingerprint::CancelPending { .. } => {
+                    *last_entry <= last.recorded_at
+                        && record.last_cancelled_at == Some(last.recorded_at)
+                }
+                EmailChangeOperationFingerprint::CompletePending { .. } => {
+                    *last_entry <= last.recorded_at
+                        && record
+                            .last_cancelled_at
+                            .is_none_or(|cancelled_at| cancelled_at < *last_entry)
+                }
+            };
+            if !anchored {
+                return Err(invalid);
+            }
         }
         match (record.state, record.last_operation) {
             (EmailChangeState::PendingSafetyWait(pending), Some(last)) => {
@@ -2214,6 +2495,8 @@ impl AccountEmailChange {
             last_event_at: record.last_event_at,
             state: record.state,
             last_operation: record.last_operation,
+            initiation_history: record.initiation_history,
+            last_cancelled_at: record.last_cancelled_at,
         })
     }
 }
@@ -2231,6 +2514,11 @@ mod tests {
     const T0: UnixSeconds = UnixSeconds::new(1_700_000_000);
     const WAIT: i64 = 259_200;
     const OTP_CAP: i64 = 600;
+    /// Cooldown khởi tạo lại sau hủy 24 giờ + cửa sổ trần khởi tạo
+    /// 30 ngày (CTO-EMAIL-01 mục 5), giá trị tuyệt đối khóa ở
+    /// `cto_policy` test.
+    const COOLDOWN: i64 = 86_400;
+    const WINDOW: i64 = 2_592_000;
 
     fn at(offset_secs: i64) -> UnixSeconds {
         UnixSeconds::new(T0.get() + offset_secs)
@@ -2638,6 +2926,97 @@ mod tests {
         (aggregate, operation, change)
     }
 
+    /// Áp dụng ngay với bằng chứng tươi hợp lệ, trả nguyên kết quả
+    /// (cho ca bị cooldown/trần chặn).
+    fn apply_attempt(
+        f: &Fx,
+        aggregate: &mut AccountEmailChange,
+        to: EmailIdentityId,
+        now: UnixSeconds,
+    ) -> Result<EmailChangeOutcome, EmailChangeError> {
+        let operation = EmailChangeOperationId::new();
+        let from = aggregate.current_email_identity();
+        let snap = snapshot(f, aggregate);
+        apply_with(
+            f,
+            aggregate,
+            operation,
+            to,
+            &snap,
+            EmailIdentityAvailability::Available,
+            grant(
+                f,
+                AccountRestriction::None,
+                EmailChangeVariant::WithOldEmailAccess,
+                from,
+                to,
+                operation,
+                now,
+            ),
+            otp_fresh(f, operation, EmailOtpPurpose::OldEmailForChange, from, now),
+            otp_fresh(f, operation, EmailOtpPurpose::NewEmailForChange, to, now),
+            policy(),
+            now,
+        )
+    }
+
+    /// Khởi tạo chờ với bằng chứng tươi hợp lệ, trả nguyên kết quả
+    /// (cho ca bị cooldown/trần chặn).
+    fn initiate_attempt(
+        f: &Fx,
+        aggregate: &mut AccountEmailChange,
+        to: EmailIdentityId,
+        now: UnixSeconds,
+    ) -> Result<EmailChangeOutcome, EmailChangeError> {
+        let operation = EmailChangeOperationId::new();
+        let from = aggregate.current_email_identity();
+        let snap = snapshot(f, aggregate);
+        initiate_with(
+            aggregate,
+            operation,
+            EmailChangeId::new(),
+            to,
+            &snap,
+            EmailIdentityAvailability::Available,
+            grant(
+                f,
+                AccountRestriction::None,
+                EmailChangeVariant::WithoutOldEmailAccess,
+                from,
+                to,
+                operation,
+                now,
+            ),
+            otp_fresh(f, operation, EmailOtpPurpose::NewEmailForChange, to, now),
+            policy(),
+            now,
+        )
+    }
+
+    /// Hủy lần chờ bằng OTP email cũ, trả operation hủy cho thử lại
+    /// exact.
+    fn cancel_ok(
+        f: &Fx,
+        aggregate: &mut AccountEmailChange,
+        change: EmailChangeId,
+        now: UnixSeconds,
+    ) -> EmailChangeOperationId {
+        let operation = EmailChangeOperationId::new();
+        let snap = snapshot(f, aggregate);
+        let from = aggregate.current_email_identity();
+        aggregate
+            .cancel_pending(
+                operation,
+                change,
+                &snap,
+                old_email_cancel(f, operation, change, from, now),
+                policy(),
+                now,
+            )
+            .unwrap();
+        operation
+    }
+
     fn old_email_cancel(
         f: &Fx,
         operation: EmailChangeOperationId,
@@ -2680,22 +3059,27 @@ mod tests {
         )
     }
 
-    /// Trạng thái quan sát được để assert từ chối không đổi gì.
-    fn state(
-        aggregate: &AccountEmailChange,
-    ) -> (
+    /// Trạng thái quan sát được để assert từ chối không đổi gì,
+    /// gồm lịch sử khởi tạo + mốc hủy cuối.
+    type ObservedState = (
         u64,
         EmailIdentityId,
         Option<PendingEmailChange>,
         UnixSeconds,
         Option<EmailChangeLastOperation>,
-    ) {
+        Vec<UnixSeconds>,
+        Option<UnixSeconds>,
+    );
+
+    fn state(aggregate: &AccountEmailChange) -> ObservedState {
         (
             aggregate.generation(),
             aggregate.current_email_identity(),
             aggregate.pending_change(),
             aggregate.last_event_at(),
             aggregate.last_operation(),
+            aggregate.initiation_history().to_vec(),
+            aggregate.last_cancelled_at(),
         )
     }
 
@@ -4727,9 +5111,9 @@ mod tests {
             ),
             Err(EmailChangeError::NoPendingChange)
         );
-        // Lần chờ cũ bị hủy, lần chờ mới khởi tạo; hủy/hoàn tất của
-        // lần cũ phát lại (định danh thao tác mới) là stale, không
-        // chạm lần chờ mới.
+        // Lần chờ cũ bị hủy, hết cooldown 24 giờ lần chờ mới khởi
+        // tạo; hủy/hoàn tất của lần cũ phát lại (định danh thao tác
+        // mới) là stale, không chạm lần chờ mới.
         let (mut aggregate, _op, old_change) = pending_agg(&f);
         let cancel_op = EmailChangeOperationId::new();
         let snap = snapshot(&f, &aggregate);
@@ -4750,7 +5134,7 @@ mod tests {
             EmailChangeOperationId::new(),
             new_change,
             f.third_email,
-            at(30),
+            at(20 + COOLDOWN),
         );
         let before = state(&aggregate);
         let replay_op = EmailChangeOperationId::new();
@@ -4760,9 +5144,9 @@ mod tests {
                 replay_op,
                 old_change,
                 &snap,
-                old_email_cancel(&f, replay_op, old_change, f.current, at(40)),
+                old_email_cancel(&f, replay_op, old_change, f.current, at(30 + COOLDOWN)),
                 policy(),
-                at(40),
+                at(30 + COOLDOWN),
             ),
             Err(EmailChangeError::StaleChangeId)
         );
@@ -4772,7 +5156,7 @@ mod tests {
                 old_change,
                 &snap,
                 EmailIdentityAvailability::Available,
-                at(30 + WAIT),
+                at(20 + COOLDOWN + WAIT),
             ),
             Err(EmailChangeError::StaleChangeId)
         );
@@ -6039,6 +6423,8 @@ mod tests {
                 base.last_event_at,
                 base.state,
                 base.last_operation,
+                base.initiation_history.clone(),
+                base.last_cancelled_at,
             );
             mutate(&mut record);
             // Hàng rào neo theo bản ghi hỏng để lỗi là InvalidRecord,
@@ -6140,6 +6526,8 @@ mod tests {
                 fresh.last_event_at,
                 fresh.state,
                 fresh.last_operation,
+                fresh.initiation_history.clone(),
+                fresh.last_cancelled_at,
             );
             mutate(&mut record);
             let expected = ExpectedEmailChangeBinding {
@@ -6210,6 +6598,8 @@ mod tests {
                     base.last_event_at,
                     base.state,
                     base.last_operation,
+                    base.initiation_history.clone(),
+                    base.last_cancelled_at,
                 );
                 mutate(&mut record);
                 let expected = ExpectedEmailChangeBinding {
@@ -6257,6 +6647,8 @@ mod tests {
                 base.last_event_at,
                 base.state,
                 base.last_operation,
+                base.initiation_history.clone(),
+                base.last_cancelled_at,
             );
             if let Some(last) = &mut record.last_operation {
                 last.fingerprint = fingerprint;
@@ -6332,6 +6724,8 @@ mod tests {
                 base.last_event_at,
                 base.state,
                 base.last_operation,
+                base.initiation_history.clone(),
+                base.last_cancelled_at,
             );
             if let Some(last) = &mut record.last_operation {
                 last.fingerprint = fingerprint;
@@ -7977,6 +8371,8 @@ mod tests {
                     recorded_at,
                     resulting_current_email: f.current,
                 }),
+                vec![T0],
+                Some(recorded_at),
             )
         };
         let complete_record = |generation: u64, recorded_at: UnixSeconds| {
@@ -7998,6 +8394,8 @@ mod tests {
                     recorded_at,
                     resulting_current_email: f.new_email,
                 }),
+                vec![T0],
+                None,
             )
         };
         let rehydrate = |record: AccountEmailChangeRecord| {
@@ -8050,13 +8448,14 @@ mod tests {
                 at(20),
             )
             .unwrap();
+        // Hết cooldown 24 giờ sau hủy mới khởi tạo lần chờ mới.
         initiate_ok(
             &f,
             &mut aggregate,
             EmailChangeOperationId::new(),
             EmailChangeId::new(),
             f.third_email,
-            at(30),
+            at(20 + COOLDOWN),
         );
         let before = state(&aggregate);
         let snap = snapshot(&f, &aggregate);
@@ -8065,9 +8464,9 @@ mod tests {
                 cancel_op,
                 change,
                 &snap,
-                old_email_cancel(&f, cancel_op, change, f.current, at(40)),
+                old_email_cancel(&f, cancel_op, change, f.current, at(30 + COOLDOWN)),
                 policy(),
-                at(40),
+                at(30 + COOLDOWN),
             ),
             Err(EmailChangeError::StaleChangeId)
         );
@@ -8193,13 +8592,14 @@ mod tests {
             .unwrap();
         let new_operation = EmailChangeOperationId::new();
         let new_change = EmailChangeId::new();
+        // Hết cooldown 24 giờ sau hủy mới khởi tạo lần chờ mới.
         initiate_ok(
             &f,
             &mut aggregate,
             new_operation,
             new_change,
             f.new_email,
-            at(50 + WAIT),
+            at(40 + WAIT + COOLDOWN),
         );
         let before = state(&aggregate);
         let snap = snapshot(&f, &aggregate);
@@ -8219,10 +8619,10 @@ mod tests {
                     new_operation,
                     EmailOtpPurpose::NewEmailForChange,
                     f.new_email,
-                    at(60 + WAIT)
+                    at(50 + WAIT + COOLDOWN)
                 ),
                 policy(),
-                at(60 + WAIT),
+                at(50 + WAIT + COOLDOWN),
             ),
             Err(EmailChangeError::GrantMismatch)
         );
@@ -10372,7 +10772,8 @@ mod tests {
                 AccountEmailChange::rehydrate(record, &expected, now).unwrap()
             };
 
-        // Idle sau hủy ở MAX: thử lại hủy qua, áp dụng/khởi tạo mới tràn.
+        // Idle sau hủy ở MAX, xét sau cooldown 24 giờ để cô lập tràn:
+        // thử lại hủy qua, áp dụng/khởi tạo mới tràn.
         let (mut cancelled, _op, change) = pending_agg(&f);
         let cancel_op = EmailChangeOperationId::new();
         let snap = snapshot(&f, &cancelled);
@@ -10386,7 +10787,7 @@ mod tests {
                 at(20),
             )
             .unwrap();
-        let mut aggregate = with_generation(&cancelled, u64::MAX, at(30));
+        let mut aggregate = with_generation(&cancelled, u64::MAX, at(20 + COOLDOWN));
         let before = state(&aggregate);
         let snap = snapshot(&f, &aggregate);
         assert_eq!(
@@ -10394,9 +10795,9 @@ mod tests {
                 cancel_op,
                 change,
                 &snap,
-                old_email_cancel(&f, cancel_op, change, f.current, at(30)),
+                old_email_cancel(&f, cancel_op, change, f.current, at(20 + COOLDOWN)),
                 policy(),
-                at(30),
+                at(20 + COOLDOWN),
             ),
             Ok(EmailChangeOutcome::AlreadyCancelled)
         );
@@ -10420,24 +10821,24 @@ mod tests {
                         f.current,
                         f.new_email,
                         operation,
-                        at(30),
+                        at(20 + COOLDOWN),
                     ),
                     otp_fresh(
                         &f,
                         operation,
                         EmailOtpPurpose::OldEmailForChange,
                         f.current,
-                        at(30),
+                        at(20 + COOLDOWN),
                     ),
                     otp_fresh(
                         &f,
                         operation,
                         EmailOtpPurpose::NewEmailForChange,
                         f.new_email,
-                        at(30),
+                        at(20 + COOLDOWN),
                     ),
                     policy(),
-                    at(30),
+                    at(20 + COOLDOWN),
                 )
                 .map(|_| ()),
                 EmailChangeVariant::WithoutOldEmailAccess => initiate_with(
@@ -10454,17 +10855,17 @@ mod tests {
                         f.current,
                         f.new_email,
                         operation,
-                        at(30),
+                        at(20 + COOLDOWN),
                     ),
                     otp_fresh(
                         &f,
                         operation,
                         EmailOtpPurpose::NewEmailForChange,
                         f.new_email,
-                        at(30),
+                        at(20 + COOLDOWN),
                     ),
                     policy(),
-                    at(30),
+                    at(20 + COOLDOWN),
                 )
                 .map(|_| ()),
             };
@@ -10645,14 +11046,22 @@ mod tests {
         );
         assert_eq!(aggregate.generation(), u64::MAX);
 
-        let mut aggregate = with_generation(&cancelled, u64::MAX - 1, at(30));
+        // Sau cooldown hủy: khởi tạo mới lên đúng MAX.
+        let mut aggregate = with_generation(&cancelled, u64::MAX - 1, at(20 + COOLDOWN));
         let operation = EmailChangeOperationId::new();
         let change = EmailChangeId::new();
-        initiate_ok(&f, &mut aggregate, operation, change, f.new_email, at(40));
+        initiate_ok(
+            &f,
+            &mut aggregate,
+            operation,
+            change,
+            f.new_email,
+            at(20 + COOLDOWN),
+        );
         assert_eq!(aggregate.generation(), u64::MAX);
         let snap = snapshot(&f, &aggregate);
         let binding = retry_binding(&aggregate);
-        let retry_grant = mint_pending_retry(&aggregate, binding, at(50));
+        let retry_grant = mint_pending_retry(&aggregate, binding, at(30 + COOLDOWN));
         assert_eq!(
             initiate_with(
                 &mut aggregate,
@@ -10667,10 +11076,10 @@ mod tests {
                     operation,
                     EmailOtpPurpose::NewEmailForChange,
                     f.new_email,
-                    at(50)
+                    at(30 + COOLDOWN)
                 ),
                 policy(),
-                at(50),
+                at(30 + COOLDOWN),
             ),
             Ok(EmailChangeOutcome::AlreadyPending)
         );
@@ -10680,7 +11089,7 @@ mod tests {
                 change,
                 &snap,
                 EmailIdentityAvailability::Available,
-                at(40 + WAIT),
+                at(20 + COOLDOWN + WAIT),
             ),
             Err(EmailChangeError::Overflow)
         );
@@ -10736,6 +11145,8 @@ mod tests {
                 stored.last_event_at,
                 stored.state,
                 stored.last_operation,
+                stored.initiation_history.clone(),
+                stored.last_cancelled_at,
             );
             mutate(&mut record);
             let expected = ExpectedEmailChangeBinding {
@@ -11558,8 +11969,10 @@ mod tests {
         assert_eq!(gate(&aggregate, SensitiveAction::DeleteAccount, T0), Ok(()));
         check_rehydrate(&aggregate, T0);
 
-        // 4. Khởi tạo lại đúng đích vừa hủy cùng giây, hoàn tất đúng
-        // deadline, áp dụng ngược email cũ cùng giây hoàn tất.
+        // 4. Khởi tạo lại đúng đích vừa hủy tại đúng biên cooldown
+        // +24 giờ (lần khởi tạo thứ 3 trong cửa sổ), hoàn tất đúng
+        // deadline; áp dụng ngược email cũ chờ hai mốc khởi tạo tại
+        // T0 hết cửa sổ 30 ngày (đúng T0 + WINDOW hết tính).
         let change = EmailChangeId::new();
         let outcome = initiate_ok(
             &f,
@@ -11567,11 +11980,11 @@ mod tests {
             EmailChangeOperationId::new(),
             change,
             f.third_email,
-            T0,
+            at(COOLDOWN),
         );
         assert!(!counterpart_notified(&outcome));
         assert_eq!(aggregate.generation(), 5);
-        check_rehydrate(&aggregate, T0);
+        check_rehydrate(&aggregate, at(COOLDOWN));
         let snap = snapshot(&f, &aggregate);
         let outcome = aggregate
             .complete_pending(
@@ -11579,26 +11992,30 @@ mod tests {
                 change,
                 &snap,
                 EmailIdentityAvailability::Available,
-                at(WAIT),
+                at(COOLDOWN + WAIT),
             )
             .unwrap();
         assert!(counterpart_notified(&outcome));
         assert_eq!(aggregate.current_email_identity(), f.third_email);
         assert_eq!(aggregate.generation(), 6);
         assert_eq!(aggregate.restriction(), AccountRestriction::None);
-        check_rehydrate(&aggregate, at(WAIT));
+        check_rehydrate(&aggregate, at(COOLDOWN + WAIT));
         let outcome = apply_ok(
             &f,
             &mut aggregate,
             EmailChangeOperationId::new(),
             f.current,
-            at(WAIT),
+            at(WINDOW),
         );
         assert!(counterpart_notified(&outcome));
         assert_eq!(aggregate.current_email_identity(), f.current);
         assert_eq!(aggregate.generation(), 7);
-        assert_eq!(aggregate.last_event_at(), at(WAIT));
-        check_rehydrate(&aggregate, at(WAIT));
+        assert_eq!(aggregate.last_event_at(), at(WINDOW));
+        assert_eq!(
+            aggregate.initiation_history(),
+            [at(COOLDOWN), at(WINDOW)].as_slice()
+        );
+        check_rehydrate(&aggregate, at(WINDOW));
     }
     /// QA Debug exact mọi kiểu mang định danh của aggregate/cổng:
     /// chỉ tên kiểu đã che (aggregate thêm generation), không UUID
@@ -12264,5 +12681,786 @@ mod tests {
             Err(EmailChangeError::SnapshotMismatch)
         );
         assert_eq!(state(&aggregate), before);
+    }
+
+    /// CTO-EMAIL-01 mục 5: cooldown khởi tạo lại 24 giờ sau hủy
+    /// chặn cả hai đường tại `+24 giờ - 1 giây`, đúng `+24 giờ`
+    /// qua được; lần bị chặn không đổi trạng thái/lịch sử, lỗi
+    /// công khai generic không lộ `retry-after`. Ảnh chụp lệch/
+    /// khóa phòng thủ xét trước cooldown.
+    #[test]
+    fn reinitiation_cooldown_boundary_both_paths_ac47() {
+        let f = fx();
+        let (mut aggregate, _op, change) = pending_agg(&f);
+        assert_eq!(aggregate.initiation_history(), [at(10)].as_slice());
+        assert_eq!(aggregate.last_cancelled_at(), None);
+        let cancel_op = cancel_ok(&f, &mut aggregate, change, at(20));
+        // Hủy không ghi mốc khởi tạo mới, chỉ mốc hủy cuối.
+        assert_eq!(aggregate.initiation_history(), [at(10)].as_slice());
+        assert_eq!(aggregate.last_cancelled_at(), Some(at(20)));
+
+        // Thử lại exact hủy trong cooldown: AlreadyCancelled, mốc
+        // hủy/lịch sử nguyên.
+        let before = state(&aggregate);
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.cancel_pending(
+                cancel_op,
+                change,
+                &snap,
+                old_email_cancel(&f, cancel_op, change, f.current, at(30)),
+                policy(),
+                at(30),
+            ),
+            Ok(EmailChangeOutcome::AlreadyCancelled)
+        );
+        assert_eq!(state(&aggregate), before);
+
+        // Ảnh chụp lệch và khóa phòng thủ xét trước cooldown.
+        let operation = EmailChangeOperationId::new();
+        let bad_snap = EmailChangeSnapshot {
+            current_email: f.other_email,
+            ..snap
+        };
+        assert_eq!(
+            initiate_with(
+                &mut aggregate,
+                operation,
+                EmailChangeId::new(),
+                f.third_email,
+                &bad_snap,
+                EmailIdentityAvailability::Available,
+                grant(
+                    &f,
+                    AccountRestriction::None,
+                    EmailChangeVariant::WithoutOldEmailAccess,
+                    f.current,
+                    f.third_email,
+                    operation,
+                    at(30),
+                ),
+                otp_fresh(
+                    &f,
+                    operation,
+                    EmailOtpPurpose::NewEmailForChange,
+                    f.third_email,
+                    at(30),
+                ),
+                policy(),
+                at(30),
+            ),
+            Err(EmailChangeError::SnapshotMismatch)
+        );
+        let locked_snap = EmailChangeSnapshot {
+            restriction: AccountRestriction::Locked {
+                pending_email_change_initiator: None,
+            },
+            ..snap
+        };
+        let operation = EmailChangeOperationId::new();
+        assert_eq!(
+            initiate_with(
+                &mut aggregate,
+                operation,
+                EmailChangeId::new(),
+                f.third_email,
+                &locked_snap,
+                EmailIdentityAvailability::Available,
+                grant(
+                    &f,
+                    AccountRestriction::None,
+                    EmailChangeVariant::WithoutOldEmailAccess,
+                    f.current,
+                    f.third_email,
+                    operation,
+                    at(30),
+                ),
+                otp_fresh(
+                    &f,
+                    operation,
+                    EmailOtpPurpose::NewEmailForChange,
+                    f.third_email,
+                    at(30),
+                ),
+                policy(),
+                at(30),
+            ),
+            Err(EmailChangeError::AccountRestricted)
+        );
+        assert_eq!(state(&aggregate), before);
+
+        // +24 giờ - 1 giây: cả hai đường bị chặn, không đổi gì.
+        let blocked_at = at(20 + COOLDOWN - 1);
+        assert_eq!(
+            initiate_attempt(&f, &mut aggregate, f.third_email, blocked_at),
+            Err(EmailChangeError::ReinitiationCooldown)
+        );
+        assert_eq!(state(&aggregate), before);
+        assert_eq!(
+            apply_attempt(&f, &mut aggregate, f.third_email, blocked_at),
+            Err(EmailChangeError::ReinitiationCooldown)
+        );
+        assert_eq!(state(&aggregate), before);
+        assert_eq!(
+            EmailChangeError::ReinitiationCooldown.public_code(),
+            EmailChangeError::SnapshotMismatch.public_code()
+        );
+
+        // Đúng +24 giờ: đường mất email cũ qua, ghi mốc mới, mốc
+        // hủy cũ giữ nguyên (tự hết hiệu lực).
+        initiate_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            EmailChangeId::new(),
+            f.third_email,
+            at(20 + COOLDOWN),
+        );
+        assert_eq!(
+            aggregate.initiation_history(),
+            [at(10), at(20 + COOLDOWN)].as_slice()
+        );
+        assert_eq!(aggregate.last_cancelled_at(), Some(at(20)));
+
+        // Đúng +24 giờ ở đường còn email cũ cũng qua.
+        let (mut aggregate, _op, change) = pending_agg(&f);
+        cancel_ok(&f, &mut aggregate, change, at(20));
+        assert_eq!(
+            apply_attempt(&f, &mut aggregate, f.third_email, at(20 + COOLDOWN - 1)),
+            Err(EmailChangeError::ReinitiationCooldown)
+        );
+        apply_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            f.third_email,
+            at(20 + COOLDOWN),
+        );
+        assert_eq!(aggregate.current_email_identity(), f.third_email);
+        assert_eq!(
+            aggregate.initiation_history(),
+            [at(10), at(20 + COOLDOWN)].as_slice()
+        );
+    }
+
+    /// Thử lại exact không bị cooldown/trần chặn ngược và không
+    /// ghi mốc mới: trạng thái pending kèm mốc hủy gần (không tới
+    /// được qua chuyển thường vì khởi tạo đã bị cooldown chặn —
+    /// dựng white-box để khóa thứ tự xét thử lại trước giới hạn,
+    /// phòng chính sách/đồng hồ đổi) vẫn nhận `AlreadyPending`;
+    /// thử lại áp dụng exact tương tự `AlreadyApplied`.
+    #[test]
+    fn exact_retry_not_blocked_by_cooldown_or_rate_limit_ac47() {
+        let f = fx();
+        let (mut aggregate, operation, change) = pending_agg(&f);
+        aggregate.last_cancelled_at = Some(at(15));
+        aggregate.initiation_history = vec![at(10), at(10), at(10)];
+        let before = state(&aggregate);
+        let snap = snapshot(&f, &aggregate);
+        let binding = retry_binding(&aggregate);
+        let retry_grant = mint_pending_retry(&aggregate, binding, at(20));
+        assert_eq!(
+            initiate_with(
+                &mut aggregate,
+                operation,
+                change,
+                f.new_email,
+                &snap,
+                EmailIdentityAvailability::Available,
+                retry_grant,
+                otp_fresh(
+                    &f,
+                    operation,
+                    EmailOtpPurpose::NewEmailForChange,
+                    f.new_email,
+                    at(20),
+                ),
+                policy(),
+                at(20),
+            ),
+            Ok(EmailChangeOutcome::AlreadyPending)
+        );
+        assert_eq!(state(&aggregate), before);
+
+        let mut aggregate = agg(&f);
+        let operation = EmailChangeOperationId::new();
+        apply_ok(&f, &mut aggregate, operation, f.new_email, at(10));
+        aggregate.last_cancelled_at = Some(at(15));
+        aggregate.initiation_history = vec![at(10), at(10), at(10)];
+        let before = state(&aggregate);
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            apply_with(
+                &f,
+                &mut aggregate,
+                operation,
+                f.new_email,
+                &snap,
+                EmailIdentityAvailability::Available,
+                grant(
+                    &f,
+                    AccountRestriction::None,
+                    EmailChangeVariant::WithOldEmailAccess,
+                    f.current,
+                    f.new_email,
+                    operation,
+                    at(20),
+                ),
+                otp_fresh(
+                    &f,
+                    operation,
+                    EmailOtpPurpose::OldEmailForChange,
+                    f.current,
+                    at(20),
+                ),
+                otp_fresh(
+                    &f,
+                    operation,
+                    EmailOtpPurpose::NewEmailForChange,
+                    f.new_email,
+                    at(20),
+                ),
+                policy(),
+                at(20),
+            ),
+            Ok(EmailChangeOutcome::AlreadyApplied)
+        );
+        assert_eq!(state(&aggregate), before);
+    }
+
+    /// CTO-EMAIL-01 mục 5: trần 3 lần khởi tạo thành công/30
+    /// ngày tính chung hai đường — lần thứ 4 bị chặn ở cả hai
+    /// đường, mốc đúng 30 ngày tuổi hết tính (cửa sổ nửa mở),
+    /// prune chỉ khi khởi tạo thành công.
+    #[test]
+    fn initiation_rate_limit_fourth_and_window_expiry_ac47() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        apply_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            f.new_email,
+            at(10),
+        );
+        apply_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            f.current,
+            at(20),
+        );
+        apply_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            f.third_email,
+            at(30),
+        );
+        assert_eq!(
+            aggregate.initiation_history(),
+            [at(10), at(20), at(30)].as_slice()
+        );
+
+        // Lần thứ 4 trong cửa sổ: cả hai đường bị chặn, không đổi
+        // trạng thái/lịch sử (không prune khi bị chặn).
+        let before = state(&aggregate);
+        assert_eq!(
+            initiate_attempt(&f, &mut aggregate, f.new_email, at(40)),
+            Err(EmailChangeError::InitiationRateLimited)
+        );
+        assert_eq!(state(&aggregate), before);
+        assert_eq!(
+            apply_attempt(&f, &mut aggregate, f.new_email, at(40)),
+            Err(EmailChangeError::InitiationRateLimited)
+        );
+        assert_eq!(state(&aggregate), before);
+        assert_eq!(
+            EmailChangeError::InitiationRateLimited.public_code(),
+            EmailChangeError::SnapshotMismatch.public_code()
+        );
+
+        // Mốc đầu 29 ngày 23:59:59 tuổi vẫn tính: vẫn đủ 3.
+        assert_eq!(
+            initiate_attempt(&f, &mut aggregate, f.new_email, at(10 + WINDOW - 1)),
+            Err(EmailChangeError::InitiationRateLimited)
+        );
+        assert_eq!(state(&aggregate), before);
+
+        // Mốc đầu đúng 30 ngày tuổi hết tính: khởi tạo qua, mốc
+        // hết cửa sổ bị prune đúng lúc thành công này.
+        initiate_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            EmailChangeId::new(),
+            f.new_email,
+            at(10 + WINDOW),
+        );
+        assert_eq!(
+            aggregate.initiation_history(),
+            [at(20), at(30), at(10 + WINDOW)].as_slice()
+        );
+    }
+
+    /// Trần tính cả lần khởi tạo sau đó bị hủy/hoàn tất, hoàn tất
+    /// và hủy không ghi mốc thêm: ba lần khởi tạo (áp dụng, chờ
+    /// rồi hoàn tất, áp dụng) đủ trần; chuỗi hủy ba lần cũng đủ
+    /// trần dù mỗi lần đều chờ hết cooldown.
+    #[test]
+    fn initiation_rate_limit_counts_cancelled_and_completed_ac47() {
+        let f = fx();
+        // Áp dụng + khởi tạo chờ + hoàn tất (không ghi mốc) + áp
+        // dụng = 3 mốc; lần thứ 4 bị chặn.
+        let mut aggregate = agg(&f);
+        apply_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            f.new_email,
+            at(10),
+        );
+        let change = EmailChangeId::new();
+        initiate_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            change,
+            f.third_email,
+            at(20),
+        );
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .complete_pending(
+                EmailChangeOperationId::new(),
+                change,
+                &snap,
+                EmailIdentityAvailability::Available,
+                at(20 + WAIT),
+            )
+            .unwrap();
+        assert_eq!(aggregate.initiation_history(), [at(10), at(20)].as_slice());
+        apply_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            f.current,
+            at(30 + WAIT),
+        );
+        assert_eq!(
+            aggregate.initiation_history(),
+            [at(10), at(20), at(30 + WAIT)].as_slice()
+        );
+        let before = state(&aggregate);
+        assert_eq!(
+            initiate_attempt(&f, &mut aggregate, f.new_email, at(40 + WAIT)),
+            Err(EmailChangeError::InitiationRateLimited)
+        );
+        assert_eq!(state(&aggregate), before);
+
+        // Ba lần khởi tạo đều bị hủy (mỗi lần chờ hết cooldown):
+        // lần thứ 4 hết cooldown vẫn bị trần chặn.
+        let mut aggregate = agg(&f);
+        let mut now = 10;
+        for _ in 0..3 {
+            let change = EmailChangeId::new();
+            initiate_ok(
+                &f,
+                &mut aggregate,
+                EmailChangeOperationId::new(),
+                change,
+                f.new_email,
+                at(now),
+            );
+            cancel_ok(&f, &mut aggregate, change, at(now + 10));
+            now += 10 + COOLDOWN;
+        }
+        assert_eq!(aggregate.initiation_history().len(), 3);
+        assert_eq!(aggregate.last_cancelled_at(), Some(at(now - COOLDOWN)));
+        let before = state(&aggregate);
+        assert_eq!(
+            initiate_attempt(&f, &mut aggregate, f.new_email, at(now)),
+            Err(EmailChangeError::InitiationRateLimited)
+        );
+        assert_eq!(
+            apply_attempt(&f, &mut aggregate, f.new_email, at(now)),
+            Err(EmailChangeError::InitiationRateLimited)
+        );
+        assert_eq!(state(&aggregate), before);
+    }
+
+    /// Từ chối ở mọi cổng trước mutation không ghi mốc khởi tạo
+    /// và không chạm mốc hủy: khả dụng, đích trùng, khẳng định
+    /// lệch, ảnh chụp lệch — sau các lần từ chối vẫn khởi tạo đủ
+    /// 3 lần thành công mới chạm trần.
+    #[test]
+    fn rejected_initiations_do_not_count_toward_rate_limit_ac47() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let before = state(&aggregate);
+        // Khả dụng không có/không rõ ở cả hai đường.
+        for availability in [
+            EmailIdentityAvailability::Unavailable,
+            EmailIdentityAvailability::Unknown,
+        ] {
+            let operation = EmailChangeOperationId::new();
+            let snap = snapshot(&f, &aggregate);
+            assert!(matches!(
+                apply_with(
+                    &f,
+                    &mut aggregate,
+                    operation,
+                    f.new_email,
+                    &snap,
+                    availability,
+                    grant(
+                        &f,
+                        AccountRestriction::None,
+                        EmailChangeVariant::WithOldEmailAccess,
+                        f.current,
+                        f.new_email,
+                        operation,
+                        at(10),
+                    ),
+                    otp_fresh(
+                        &f,
+                        operation,
+                        EmailOtpPurpose::OldEmailForChange,
+                        f.current,
+                        at(10),
+                    ),
+                    otp_fresh(
+                        &f,
+                        operation,
+                        EmailOtpPurpose::NewEmailForChange,
+                        f.new_email,
+                        at(10),
+                    ),
+                    policy(),
+                    at(10),
+                ),
+                Err(EmailChangeError::EmailUnavailable | EmailChangeError::EmailAvailabilityUnknown)
+            ));
+            let operation = EmailChangeOperationId::new();
+            assert!(matches!(
+                initiate_with(
+                    &mut aggregate,
+                    operation,
+                    EmailChangeId::new(),
+                    f.new_email,
+                    &snap,
+                    availability,
+                    grant(
+                        &f,
+                        AccountRestriction::None,
+                        EmailChangeVariant::WithoutOldEmailAccess,
+                        f.current,
+                        f.new_email,
+                        operation,
+                        at(10),
+                    ),
+                    otp_fresh(
+                        &f,
+                        operation,
+                        EmailOtpPurpose::NewEmailForChange,
+                        f.new_email,
+                        at(10),
+                    ),
+                    policy(),
+                    at(10),
+                ),
+                Err(EmailChangeError::EmailUnavailable | EmailChangeError::EmailAvailabilityUnknown)
+            ));
+        }
+        // Đích trùng email hiện tại ở cả hai đường.
+        assert_eq!(
+            apply_attempt(&f, &mut aggregate, f.current, at(10)),
+            Err(EmailChangeError::SameEmailIdentity)
+        );
+        assert_eq!(
+            initiate_attempt(&f, &mut aggregate, f.current, at(10)),
+            Err(EmailChangeError::SameEmailIdentity)
+        );
+        // Khẳng định OTP lệch danh tính.
+        let operation = EmailChangeOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            initiate_with(
+                &mut aggregate,
+                operation,
+                EmailChangeId::new(),
+                f.new_email,
+                &snap,
+                EmailIdentityAvailability::Available,
+                grant(
+                    &f,
+                    AccountRestriction::None,
+                    EmailChangeVariant::WithoutOldEmailAccess,
+                    f.current,
+                    f.new_email,
+                    operation,
+                    at(10),
+                ),
+                otp_fresh(
+                    &f,
+                    operation,
+                    EmailOtpPurpose::NewEmailForChange,
+                    f.third_email,
+                    at(10),
+                ),
+                policy(),
+                at(10),
+            ),
+            Err(EmailChangeError::AssertionMismatch)
+        );
+        assert_eq!(state(&aggregate), before);
+        assert!(aggregate.initiation_history().is_empty());
+        assert_eq!(aggregate.last_cancelled_at(), None);
+
+        // Ba lần thành công sau đó mới đủ trần, lần thứ 4 bị chặn:
+        // các lần từ chối trên không ăn hạn mức.
+        apply_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            f.new_email,
+            at(20),
+        );
+        apply_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            f.current,
+            at(30),
+        );
+        apply_ok(
+            &f,
+            &mut aggregate,
+            EmailChangeOperationId::new(),
+            f.new_email,
+            at(40),
+        );
+        assert_eq!(
+            aggregate.initiation_history(),
+            [at(20), at(30), at(40)].as_slice()
+        );
+        assert_eq!(
+            apply_attempt(&f, &mut aggregate, f.current, at(50)),
+            Err(EmailChangeError::InitiationRateLimited)
+        );
+    }
+
+    /// Rehydrate fail-closed từng bất biến lịch sử khởi tạo/mốc
+    /// hủy CTO-EMAIL-01 mục 5: sửa một trường của bản ghi hợp lệ
+    /// là `InvalidRecord`; bản ghi nguyên vẹn mọi trạng thái dựng
+    /// lại khớp exact lịch sử/mốc hủy.
+    #[test]
+    fn rehydrate_initiation_history_and_last_cancelled_invariants_ac47() {
+        let f = fx();
+        // Đối chứng hợp lệ: mới, đang chờ, sau hủy, sau áp dụng,
+        // sau hoàn tất, áp dụng sau hết cooldown, hoàn tất sau
+        // hủy + khởi tạo lại.
+        let fresh = agg(&f);
+        let (pending, _op, _change) = pending_agg(&f);
+        let (mut cancelled, _op, change) = pending_agg(&f);
+        cancel_ok(&f, &mut cancelled, change, at(20));
+        let mut applied = agg(&f);
+        apply_ok(
+            &f,
+            &mut applied,
+            EmailChangeOperationId::new(),
+            f.new_email,
+            at(10),
+        );
+        let (mut completed, _op, change) = pending_agg(&f);
+        let snap = snapshot(&f, &completed);
+        completed
+            .complete_pending(
+                EmailChangeOperationId::new(),
+                change,
+                &snap,
+                EmailIdentityAvailability::Available,
+                at(10 + WAIT),
+            )
+            .unwrap();
+        let (mut applied_after_cancel, _op, change) = pending_agg(&f);
+        cancel_ok(&f, &mut applied_after_cancel, change, at(20));
+        apply_ok(
+            &f,
+            &mut applied_after_cancel,
+            EmailChangeOperationId::new(),
+            f.third_email,
+            at(20 + COOLDOWN),
+        );
+        let (mut completed_after_cancel, _op, change) = pending_agg(&f);
+        cancel_ok(&f, &mut completed_after_cancel, change, at(20));
+        let change = EmailChangeId::new();
+        initiate_ok(
+            &f,
+            &mut completed_after_cancel,
+            EmailChangeOperationId::new(),
+            change,
+            f.third_email,
+            at(20 + COOLDOWN),
+        );
+        let snap = snapshot(&f, &completed_after_cancel);
+        completed_after_cancel
+            .complete_pending(
+                EmailChangeOperationId::new(),
+                change,
+                &snap,
+                EmailIdentityAvailability::Available,
+                at(20 + COOLDOWN + WAIT),
+            )
+            .unwrap();
+        for aggregate in [
+            &fresh,
+            &pending,
+            &cancelled,
+            &applied,
+            &completed,
+            &applied_after_cancel,
+            &completed_after_cancel,
+        ] {
+            let expected = ExpectedEmailChangeBinding {
+                account_id: aggregate.account_id(),
+                current_email: aggregate.current_email_identity(),
+                generation: aggregate.generation(),
+            };
+            let rebuilt = AccountEmailChange::rehydrate(
+                aggregate.to_record(),
+                &expected,
+                at(20 + COOLDOWN + WAIT),
+            )
+            .unwrap();
+            assert_eq!(state(&rebuilt), state(aggregate));
+        }
+
+        let invalid = Err(EmailChangeError::InvalidRecord);
+        let corrupt = |base: &AccountEmailChange,
+                       mutate: &dyn Fn(&mut AccountEmailChangeRecord)| {
+            let mut record = base.to_record();
+            mutate(&mut record);
+            let expected = ExpectedEmailChangeBinding {
+                account_id: record.account_id,
+                current_email: record.current_email,
+                generation: record.generation,
+            };
+            AccountEmailChange::rehydrate(record, &expected, at(10 + WINDOW)).map(|_| ())
+        };
+
+        // Generation 1: lịch sử phải rỗng, chưa từng hủy.
+        assert_eq!(
+            corrupt(&fresh, &|r| r.initiation_history = vec![T0]),
+            invalid
+        );
+        assert_eq!(
+            corrupt(&fresh, &|r| r.last_cancelled_at = Some(T0)),
+            invalid
+        );
+        // Độ dài > 3, không đơn điệu, mốc ngoài
+        // [created_at, last_event_at].
+        assert_eq!(
+            corrupt(&pending, &|r| {
+                r.initiation_history = vec![at(0), at(1), at(2), at(10)]
+            }),
+            invalid
+        );
+        assert_eq!(
+            corrupt(&cancelled, &|r| {
+                r.initiation_history = vec![at(10), at(5)]
+            }),
+            invalid
+        );
+        assert_eq!(
+            corrupt(&pending, &|r| {
+                r.initiation_history = vec![at(-1), at(10)]
+            }),
+            invalid
+        );
+        assert_eq!(
+            corrupt(&cancelled, &|r| {
+                r.initiation_history = vec![at(10), at(21)]
+            }),
+            invalid
+        );
+        // Đang chờ: mốc cuối phải đúng initiated_at, không rỗng.
+        assert_eq!(
+            corrupt(&pending, &|r| r.initiation_history = vec![at(9)]),
+            invalid
+        );
+        assert_eq!(
+            corrupt(&pending, &|r| r.initiation_history = Vec::new()),
+            invalid
+        );
+        // Có thao tác cuối: lịch sử không rỗng, áp dụng neo mốc
+        // cuối đúng recorded_at.
+        assert_eq!(
+            corrupt(&applied, &|r| r.initiation_history = Vec::new()),
+            invalid
+        );
+        assert_eq!(
+            corrupt(&applied, &|r| r.initiation_history = vec![at(9)]),
+            invalid
+        );
+        // Mốc hủy: ngoài [created_at, last_event_at], thiếu/lệch
+        // khi thao tác cuối là hủy.
+        assert_eq!(
+            corrupt(&cancelled, &|r| r.last_cancelled_at = Some(at(21))),
+            invalid
+        );
+        assert_eq!(
+            corrupt(&cancelled, &|r| r.last_cancelled_at = Some(at(-1))),
+            invalid
+        );
+        assert_eq!(
+            corrupt(&cancelled, &|r| r.last_cancelled_at = None),
+            invalid
+        );
+        assert_eq!(
+            corrupt(&cancelled, &|r| r.last_cancelled_at = Some(at(19))),
+            invalid
+        );
+        // Mốc khởi tạo lọt vào cooldown sau hủy (cô lập: hoàn tất
+        // sau hủy, dời mốc khởi tạo cuối vào trong 24 giờ sau
+        // hủy, mọi bất biến khác vẫn thỏa).
+        assert_eq!(
+            corrupt(&completed_after_cancel, &|r| {
+                r.initiation_history = vec![at(10), at(30)]
+            }),
+            invalid
+        );
+        // Thao tác cuối không phải hủy mà mốc hủy bằng mốc khởi
+        // tạo cuối (khởi tạo tại đúng mốc hủy là không thể).
+        assert_eq!(
+            corrupt(&applied_after_cancel, &|r| {
+                r.last_cancelled_at = Some(at(20 + COOLDOWN))
+            }),
+            invalid
+        );
+        // Lịch sử trải quá cửa sổ 30 ngày tính ngược từ mốc cuối
+        // (prune lúc khởi tạo mốc cuối không thể giữ mốc đầu).
+        let mut pruned = agg(&f);
+        apply_ok(
+            &f,
+            &mut pruned,
+            EmailChangeOperationId::new(),
+            f.new_email,
+            at(10),
+        );
+        apply_ok(
+            &f,
+            &mut pruned,
+            EmailChangeOperationId::new(),
+            f.current,
+            at(10 + WINDOW),
+        );
+        assert_eq!(pruned.initiation_history(), [at(10 + WINDOW)].as_slice());
+        assert_eq!(
+            corrupt(&pruned, &|r| {
+                r.initiation_history = vec![at(10), at(10 + WINDOW)]
+            }),
+            invalid
+        );
     }
 }
