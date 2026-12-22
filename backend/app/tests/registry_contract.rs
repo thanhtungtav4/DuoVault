@@ -1028,10 +1028,29 @@ fn multi_code_enums_match_exhaustive_expectations() {
 //   không bị quét thấy. Token `include!` trong thân `macro_rules!`
 //   panic bất kể gate, trong thân macro invocation cũng panic trừ
 //   khi invocation nằm trong inline module/inner-gate đã gated
-//   (khi đó lời gọi được ghi gated như `mod <tên>`). Khai báo
+//   (khi đó lời gọi được ghi gated như `mod <tên>`). Alias
+//   `include`/`include_str`/`include_bytes` qua `use`/re-export
+//   (kể cả rename `use std::include as inc;`, grouped/raw
+//   identifier, `pub use std::include;` rồi `crate::include!`,
+//   rename crate `use std as foo;`/`extern crate std as foo;`,
+//   glob `pub use std::*;`) và mọi invocation đường dẫn lạ kết
+//   thúc bằng `include`/`include_str`/`include_bytes`
+//   (`foo::include!`, `self::include!`, `a::std::include!`) đều
+//   fail-closed panic bất kể gate/ngữ cảnh/file test, kể cả trong
+//   thân macro: chỉ gọi trực tiếp `include!`/`std::include!`/
+//   `core::include!` (tương tự `include_str!`/`include_bytes!`)
+//   để parser đăng ký/xoá trắng đúng. Khai báo
 //   `mod` thường (kèm `#[path = "..."]` kể cả escape, `#[path]`
 //   trên inline module, `name.rs`/`name/mod.rs`, module con của
-//   file test) thì được phân giải và loại đúng; nhưng khai báo
+//   file test) thì được phân giải theo từng cạnh nạp và loại
+//   đúng: cùng một file nạp bằng nhiều cạnh (mod thường,
+//   `#[path]`, `include!`, gốc `lib.rs`/`main.rs`/`src/bin/*.rs`/
+//   `src/bin/*/main.rs`, hay `lib.rs`/`main.rs` làm submodule)
+//   có ngữ cảnh thư mục module riêng cho từng cạnh, gate cũng
+//   theo từng cạnh — `mod` con trong file nạp bằng
+//   `#[path]`/`include!` phân giải theo thư mục chứa file đó,
+//   `mod main;`/`mod lib;` phân giải theo thư mục stem, bin root
+//   `src/bin/tool.rs` phân giải theo `src/bin/`. Nhưng khai báo
 //   `mod` phía production (kể cả trong file mồ côi trong gốc quét)
 //   mà không phân giải được vào tập quét — `#[path]` trỏ file
 //   `.txt`/file ngoài gốc quét/đường dẫn tuyệt đối, hay `mod x;`
@@ -1906,9 +1925,11 @@ fn macro_invocation_segments(source: &str, index: usize) -> Option<Vec<String>> 
 /// Macro invocation tại `index` có phải `include!` dựng sẵn của
 /// Rust không (`include!`/`std::include!`/`core::include!`, kể cả
 /// tiền tố `::` và khoảng trắng/comment `Pattern_White_Space` giữa
-/// các token). Macro người dùng tên `include` ở đường dẫn khác
-/// (`foo::include!`) không phải `include!` dựng sẵn nên không đăng
-/// ký file theo đối số của nó.
+/// các token). Macro tên `include` ở đường dẫn khác
+/// (`foo::include!`, `crate::include!`, `a::std::include!`) có
+/// thể là re-export/alias của `include!` dựng sẵn nên bị
+/// [`assert_no_include_alias_anywhere`] fail-closed panic, không
+/// đăng ký file theo đối số của nó.
 fn is_builtin_include_invocation(source: &str, index: usize) -> bool {
     macro_invocation_segments(source, index).is_some_and(|segments| {
         matches!(
@@ -1942,6 +1963,200 @@ fn is_builtin_path_macro_invocation(source: &str, index: usize) -> bool {
                 | ["core", "include" | "include_str" | "include_bytes"]
         )
     })
+}
+
+/// Token thô cho quét alias `include` toàn file: định danh (raw
+/// identifier đã bỏ `r#`), `::`, `!`, `;`, ngoặc nhọn, `*`, và mọi
+/// token khác gộp thành `Other` (chuỗi/char/attribute cũng là
+/// `Other` để cắt đường dẫn). Comment/khoảng trắng bị bỏ.
+#[derive(Clone, PartialEq, Eq)]
+enum AliasToken {
+    Ident(String),
+    ColonColon,
+    Bang,
+    Semi,
+    OpenBrace,
+    CloseBrace,
+    Star,
+    Other,
+}
+
+fn alias_tokens(source: &str) -> Vec<AliasToken> {
+    let bytes = source.as_bytes();
+    let mut tokens = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let skipped = skip_ws_comments(bytes, index);
+        if skipped != index {
+            index = skipped;
+            continue;
+        }
+        if let Some((_, after)) =
+            consume_raw_string(bytes, index).or_else(|| consume_quoted_string(bytes, index))
+        {
+            tokens.push(AliasToken::Other);
+            index = after;
+            continue;
+        }
+        if bytes[index] == b'\''
+            && let Some(after) = consume_char_literal(source, bytes, index)
+        {
+            tokens.push(AliasToken::Other);
+            index = after;
+            continue;
+        }
+        if bytes[index] == b'#'
+            && let Some(attribute) = parse_attribute(source, index)
+        {
+            tokens.push(AliasToken::Other);
+            index = attribute.end;
+            continue;
+        }
+        if bytes[index..].starts_with(b"::") {
+            tokens.push(AliasToken::ColonColon);
+            index += 2;
+            continue;
+        }
+        if let Some((ident, after_ident)) = parse_ident(source, index) {
+            tokens.push(AliasToken::Ident(ident));
+            index = after_ident;
+            continue;
+        }
+        tokens.push(match bytes[index] {
+            b'!' => AliasToken::Bang,
+            b';' => AliasToken::Semi,
+            b'{' => AliasToken::OpenBrace,
+            b'}' => AliasToken::CloseBrace,
+            b'*' => AliasToken::Star,
+            _ => AliasToken::Other,
+        });
+        index += source[index..].chars().next().map_or(1, char::len_utf8);
+    }
+    tokens
+}
+
+/// Alias `include`/`include_str`/`include_bytes` qua
+/// `use`/re-export/rename là fail-closed panic bất kể gate, ngữ
+/// cảnh gated, thân macro hay file test tách riêng: parser chỉ
+/// đăng ký/xoá trắng lời gọi trực tiếp dựng sẵn
+/// (`include!`/`std::include!`/`core::include!` và tương tự
+/// `include_str!`/`include_bytes!`), nên mọi đường vòng đều có
+/// thể nạp file/đọc dữ liệu mà tập quét không thấy, hoặc để đối
+/// số đường dẫn kiểu `"prod.code"` bị trích như literal mã che
+/// mã mồ côi. Bắt mọi dạng:
+/// - cây `use` chứa đoạn/đích rename `include`/`include_str`/
+///   `include_bytes` (`use std::include as inc;`,
+///   `pub use std::include;`, grouped `use std::{include as
+///   inc};`, raw `r#include`, rename ngược `use foo::bar as
+///   include;`, re-export chuỗi qua module trung gian — mắt xích
+///   đầu tiên chứa `include` đã panic);
+/// - rename/glob crate `std`/`core` (`use std as foo;`,
+///   `use std::{self as foo};`, `pub use std::*;`,
+///   `extern crate core as c;`) mở đường `foo::include!`;
+/// - invocation đường dẫn lạ kết thúc bằng
+///   `include`/`include_str`/`include_bytes` (`crate::include!`,
+///   `self::include!`, `super::include!`, `foo::include!`,
+///   `a::std::include!`, `foo::include_str!`).
+///
+/// Token trong comment/chuỗi/char literal/attribute không tính;
+/// trường/param tên `include` và `use` thường (kể cả rename kiểu
+/// `use std::collections::HashMap as Map;`) không panic.
+fn assert_no_include_alias_anywhere(source: &str) {
+    let tokens = alias_tokens(source);
+    let ident_at_token = |index: usize| match tokens.get(index) {
+        Some(AliasToken::Ident(name)) => Some(name.as_str()),
+        _ => None,
+    };
+    let is_include_name = |name: &str| matches!(name, "include" | "include_str" | "include_bytes");
+    for index in 0..tokens.len() {
+        let Some(name) = ident_at_token(index) else {
+            continue;
+        };
+        // Invocation đường dẫn lạ kết thúc bằng include*.
+        if is_include_name(name) && tokens.get(index + 1) == Some(&AliasToken::Bang) {
+            let mut segments = vec![name];
+            let mut cursor = index;
+            while cursor >= 2
+                && tokens.get(cursor - 1) == Some(&AliasToken::ColonColon)
+                && let Some(segment) = ident_at_token(cursor - 2)
+            {
+                segments.push(segment);
+                cursor -= 2;
+            }
+            segments.reverse();
+            assert!(
+                matches!(segments.as_slice(), [_] | ["std" | "core", _]),
+                "alias include qua đường dẫn macro lạ `{}` không được parser drift phân giải \
+                 bất kể gate: gọi trực tiếp include!/std::include!/core::include! \
+                 (tương tự include_str!/include_bytes!) thay vì re-export/rename",
+                segments.join("::")
+            );
+        }
+        // `extern crate std/core as <tên>;`
+        if name == "extern"
+            && ident_at_token(index + 1) == Some("crate")
+            && matches!(ident_at_token(index + 2), Some("std" | "core"))
+            && ident_at_token(index + 3) == Some("as")
+        {
+            panic!(
+                "alias include qua rename crate `extern crate {} as ...` không được parser \
+                 drift phân giải bất kể gate: gọi trực tiếp std::include!/core::include!",
+                ident_at_token(index + 2).unwrap_or("")
+            );
+        }
+        // Cây `use ...;` (không phải đoạn đường dẫn `foo::use`).
+        if name != "use" || (index > 0 && tokens.get(index - 1) == Some(&AliasToken::ColonColon)) {
+            continue;
+        }
+        let mut depth = 0_usize;
+        let mut end = index + 1;
+        while end < tokens.len() {
+            match tokens[end] {
+                AliasToken::OpenBrace => depth += 1,
+                AliasToken::CloseBrace => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                AliasToken::Semi if depth == 0 => break,
+                _ => {}
+            }
+            end += 1;
+        }
+        let tree = &tokens[index + 1..end];
+        let tree_ident = |offset: usize| match tree.get(offset) {
+            Some(AliasToken::Ident(segment)) => Some(segment.as_str()),
+            _ => None,
+        };
+        for offset in 0..tree.len() {
+            let Some(segment) = tree_ident(offset) else {
+                continue;
+            };
+            assert!(
+                !is_include_name(segment),
+                "alias include qua use/re-export rename không được parser drift phân giải \
+                 bất kể gate: gọi trực tiếp include!/std::include!/core::include! \
+                 (tương tự include_str!/include_bytes!) thay vì use/re-export/rename"
+            );
+            if matches!(segment, "std" | "core") {
+                let renamed_crate = tree_ident(offset + 1) == Some("as")
+                    || (tree.get(offset + 1) == Some(&AliasToken::ColonColon)
+                        && tree_ident(offset + 2) == Some("self")
+                        && tree_ident(offset + 3) == Some("as"));
+                let glob_crate = tree.get(offset + 1) == Some(&AliasToken::ColonColon)
+                    && (tree.get(offset + 2) == Some(&AliasToken::Star)
+                        || (tree.get(offset + 2) == Some(&AliasToken::OpenBrace)
+                            && tree.get(offset + 3) == Some(&AliasToken::Star)));
+                assert!(
+                    !renamed_crate && !glob_crate,
+                    "alias include qua rename/glob crate `{segment}` trong use/re-export \
+                     không được parser drift phân giải bất kể gate: gọi trực tiếp \
+                     std::include!/core::include!"
+                );
+            }
+        }
+    }
 }
 
 /// Đường dẫn tĩnh của `include!(...)` có thân delimiter
@@ -2593,6 +2808,9 @@ fn enclosing_block_end(source: &str, start: usize, brace_depth: usize) -> usize 
 /// `include_bytes!` phía production bị xoá trắng: đó là đường dẫn
 /// file (kiểu `"checks.rs"`), không phải literal mã công khai.
 fn production_source(source: &str) -> String {
+    // Alias `include*` qua use/re-export/rename/đường dẫn lạ panic
+    // bất kể gate, kể cả trong span gated bao quanh.
+    assert_no_include_alias_anywhere(source);
     // `macro_rules!` chứa `mod`/`include!` panic bất kể gate, kể cả
     // trong span gated bao quanh mà vòng quét chính sẽ bỏ qua.
     assert_no_macro_rules_mod_or_include_anywhere(source);
@@ -2941,6 +3159,9 @@ fn macro_body_has_include_macro(source: &str, start: usize, end: usize) -> bool 
 /// cảnh gated (inline module/inner-gate/item bị gate bao quanh)
 /// thì gate của nó thừa và không panic.
 fn file_declarations(source: &str) -> FileDeclarations {
+    // Alias `include*` panic bất kể gate/file test: hàm này quét
+    // mọi file trong tập quét để phân giải khai báo.
+    assert_no_include_alias_anywhere(source);
     let bytes = source.as_bytes();
     let mut declarations = Vec::new();
     let mut includes = Vec::new();
@@ -3313,171 +3534,378 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
-/// Các file con ứng viên của một khai báo `mod` theo luật phân giải
-/// module của Rust: `name.rs`/`name/mod.rs` dưới thư mục module của
-/// file khai báo (file `foo.rs` → `foo/`, `lib.rs`/`main.rs`/
-/// `mod.rs` → thư mục chứa nó, cộng đường module inline);
-/// `#[path = "..."]` thì đúng một file, tương đối với thư mục module
-/// bao quanh (thư mục chứa file khai báo khi không có inline module).
-/// Segment inline từ `#[path]` trên inline module thay segment tên,
-/// và ở cấp inline đầu tiên trong file `foo.rs` thì không cộng stem
-/// `foo` (rustc phân giải `#[path]` cấp đầu tương đối với thư mục
-/// chứa file, còn segment tên cấp đầu thì dưới `foo/`).
-fn module_child_candidates(parent: &Path, decl: &ModuleDecl) -> Vec<PathBuf> {
-    let parent_dir = parent.parent().unwrap_or_else(|| Path::new(""));
-    let stem = parent
+/// Thư mục chứa file (rỗng nếu file trần không có thư mục cha).
+fn parent_dir(path: &Path) -> PathBuf {
+    path.parent()
+        .map_or_else(PathBuf::new, |parent| parent.to_path_buf())
+}
+
+/// Ngữ cảnh nạp của một lần một file được biên dịch: thư mục
+/// module (`mod child;` không `#[path]` tìm `child.rs`/
+/// `child/mod.rs` dưới đó) và gốc tương đối của `#[path]`
+/// (khai báo `#[path = "..."]` và `#[path]` trên inline module
+/// phân giải tương đối với gốc này). Hai thư mục khác nhau ở
+/// file module thường `foo.rs` (module `foo/`, gốc `#[path]` là
+/// thư mục chứa `foo.rs`) và trùng nhau ở gốc crate, file
+/// `foo/mod.rs`, file nạp bằng `#[path]`/`include!` (cả hai là
+/// thư mục chứa file đó — `mod` con trong file như vậy không
+/// cộng stem/tên module). Cùng một file nạp bằng nhiều cạnh có
+/// nhiều ngữ cảnh: `main.rs` vừa là bin root (thư mục `src/`)
+/// vừa là submodule qua `mod main;` (thư mục `src/main/`),
+/// `foo.rs` vừa qua `mod foo;` vừa qua `#[path = "foo.rs"]`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct LoadContext {
+    module_dir: PathBuf,
+    path_base: PathBuf,
+}
+
+impl LoadContext {
+    fn same_dir(dir: PathBuf) -> Self {
+        Self {
+            module_dir: dir.clone(),
+            path_base: dir,
+        }
+    }
+}
+
+/// Một lần nạp một file: file, ngữ cảnh của cạnh nạp, và cạnh
+/// đó có bị gate phía test không (khai báo/lời gọi gated, hoặc
+/// file cha của cạnh này chỉ nạp phía test). File là test-only
+/// khi mọi lần nạp của nó đều gated; một lần nạp production là
+/// đủ để quét literal và để `mod`/`include!` production trong
+/// đó phải phân giải được trong đúng ngữ cảnh của cạnh đó.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct FileInstance {
+    file: PathBuf,
+    context: LoadContext,
+    gated: bool,
+}
+
+/// Ngữ cảnh giả định cho file mồ côi trong gốc quét (không cạnh
+/// nạp nào trong tập quét trỏ tới nó, không phải gốc crate):
+/// như module thường theo stem (`foo.rs` → module `foo/`, gốc
+/// `#[path]` là thư mục chứa; `lib.rs`/`main.rs`/`mod.rs` ngoài
+/// vị trí gốc → cả hai là thư mục chứa). File mồ côi vẫn quét
+/// như production và khai báo production trong đó vẫn phải
+/// phân giải được, như trước; file có cạnh nạp thật thì chỉ
+/// dùng ngữ cảnh của các cạnh đó, không cộng ngữ cảnh mồ côi.
+fn orphan_context(file: &Path) -> LoadContext {
+    let dir = parent_dir(file);
+    let stem = file
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("");
-    let stem_is_dir = !matches!(stem, "lib" | "main" | "mod" | "");
-    // Thư mục của inline module trong cùng bao quanh khai báo.
-    let enclosing_dir = if decl.inline_path.is_empty() {
-        None
+    if matches!(stem, "lib" | "main" | "mod" | "") {
+        LoadContext::same_dir(dir)
     } else {
-        let mut dir = parent_dir.to_path_buf();
-        for (level, segment) in decl.inline_path.iter().enumerate() {
-            if level == 0 && stem_is_dir && !segment.from_path {
-                dir.push(stem);
-            }
-            dir.push(&segment.segment);
+        LoadContext {
+            module_dir: normalize_path(&dir.join(stem)),
+            path_base: dir,
         }
-        Some(dir)
-    };
-    if let Some(path_attr) = &decl.path_attr {
-        let base = enclosing_dir.unwrap_or_else(|| parent_dir.to_path_buf());
-        return vec![normalize_path(&base.join(path_attr))];
     }
-    let mut module_dir = enclosing_dir.unwrap_or_else(|| {
-        let mut dir = parent_dir.to_path_buf();
-        if stem_is_dir {
-            dir.push(stem);
-        }
-        dir
-    });
-    module_dir = normalize_path(&module_dir);
+}
+
+/// Ngữ cảnh của inline module trong cùng bao quanh một khai báo,
+/// suy từ ngữ cảnh nạp của file chứa khai báo: segment tên cộng
+/// vào thư mục module, segment `#[path]` trên inline module
+/// phân giải tương đối với gốc `#[path]` của module bao quanh
+/// (trong `foo.rs` là thư mục chứa `foo.rs`, không cộng stem;
+/// trong inline module thường là thư mục của inline đó).
+fn enclosing_context(context: &LoadContext, decl: &ModuleDecl) -> LoadContext {
+    let mut module_dir = context.module_dir.clone();
+    let mut path_base = context.path_base.clone();
+    for segment in &decl.inline_path {
+        module_dir = if segment.from_path {
+            normalize_path(&path_base.join(&segment.segment))
+        } else {
+            normalize_path(&module_dir.join(&segment.segment))
+        };
+        path_base.clone_from(&module_dir);
+    }
+    LoadContext {
+        module_dir,
+        path_base,
+    }
+}
+
+/// Các file con ứng viên của một khai báo `mod` trong một ngữ
+/// cảnh nạp cụ thể, kèm ngữ cảnh nạp của từng ứng viên:
+/// `#[path = "..."]` là đúng một file tương đối với gốc
+/// `#[path]` của module bao quanh, và file đó nạp với cả hai
+/// thư mục là thư mục chứa nó; không `#[path]` là
+/// `name.rs`/`name/mod.rs` dưới thư mục module bao quanh, nạp
+/// với thư mục module `name/` và gốc `#[path]` lần lượt là thư
+/// mục module bao quanh (file `name.rs`) / chính `name/`
+/// (file `name/mod.rs`).
+fn module_child_candidates(
+    context: &LoadContext,
+    decl: &ModuleDecl,
+) -> Vec<(PathBuf, LoadContext)> {
+    let enclosing = enclosing_context(context, decl);
+    if let Some(path_attr) = &decl.path_attr {
+        let child = normalize_path(&enclosing.path_base.join(path_attr));
+        let child_context = LoadContext::same_dir(parent_dir(&child));
+        return vec![(child, child_context)];
+    }
+    let child_module_dir = normalize_path(&enclosing.module_dir.join(&decl.name));
     vec![
-        normalize_path(&module_dir.join(format!("{}.rs", decl.name))),
-        normalize_path(&module_dir.join(&decl.name).join("mod.rs")),
+        (
+            normalize_path(&enclosing.module_dir.join(format!("{}.rs", decl.name))),
+            LoadContext {
+                module_dir: child_module_dir.clone(),
+                path_base: enclosing.module_dir.clone(),
+            },
+        ),
+        (
+            normalize_path(&child_module_dir.join("mod.rs")),
+            LoadContext::same_dir(child_module_dir),
+        ),
     ]
 }
 
 /// File ứng viên của một lời gọi `include!("...")` theo luật
 /// rustc: đường dẫn tương đối với thư mục chứa file gọi (không
 /// phải thư mục module inline bao quanh), đường dẫn tuyệt đối giữ
-/// nguyên.
+/// nguyên. File nạp vào có ngữ cảnh cả hai thư mục là thư mục
+/// chứa nó: `mod` con/`#[path]` trong file `include!` phân
+/// giải theo thư mục đó, không theo module/file gọi.
 fn include_child_candidate(parent: &Path, path: &str) -> PathBuf {
-    let parent_dir = parent.parent().unwrap_or_else(|| Path::new(""));
-    normalize_path(&parent_dir.join(path))
+    normalize_path(&parent_dir(parent).join(path))
 }
 
-/// File gốc crate (`src/lib.rs`/`src/main.rs`) luôn là production,
-/// kể cả khi có khai báo lạ trỏ tới nó.
+/// File gốc crate luôn là production, kể cả khi có khai báo lạ
+/// trỏ tới nó: `src/lib.rs`/`src/main.rs` (kể cả file trần
+/// `lib.rs`/`main.rs` trong synthetic), bin root
+/// `src/bin/<tên>.rs` và `src/bin/<tên>/main.rs` (kể cả dạng
+/// trần `bin/...`). Ngữ cảnh gốc là thư mục chứa file:
+/// `src/bin/tool.rs` phân giải `mod helper;` thành
+/// `src/bin/helper.rs` (không cộng stem `tool`), còn
+/// `src/bin/tool/main.rs` thành `src/bin/tool/helper.rs`.
+/// `lib.rs`/`main.rs` làm submodule (`mod lib;`/`mod main;`)
+/// là một cạnh nạp riêng với thư mục stem, cộng thêm vào lần
+/// nạp gốc chứ không thay thế.
 fn is_crate_root(path: &Path) -> bool {
     let name = path.file_name().and_then(|name| name.to_str());
-    if !matches!(name, Some("lib.rs" | "main.rs")) {
-        return false;
+    let dir_name = |path: &Path| {
+        path.file_name()
+            .and_then(|dir| dir.to_str())
+            .map(str::to_owned)
+    };
+    let parent = parent_dir(path);
+    if matches!(name, Some("lib.rs" | "main.rs"))
+        && (parent.as_os_str().is_empty() || dir_name(&parent).as_deref() == Some("src"))
+    {
+        return true;
     }
-    match path.parent() {
-        None => true,
-        Some(parent) => {
-            parent.as_os_str().is_empty() || parent.file_name().is_some_and(|dir| dir == "src")
+    // `src/bin/<tên>.rs` / `bin/<tên>.rs`
+    if dir_name(&parent).as_deref() == Some("bin") {
+        let grandparent = parent_dir(&parent);
+        if grandparent.as_os_str().is_empty() || dir_name(&grandparent).as_deref() == Some("src") {
+            return true;
         }
     }
+    // `src/bin/<tên>/main.rs` / `bin/<tên>/main.rs`
+    if name == Some("main.rs") {
+        let grandparent = parent_dir(&parent);
+        if dir_name(&grandparent).as_deref() == Some("bin") {
+            let great_grandparent = parent_dir(&grandparent);
+            if great_grandparent.as_os_str().is_empty()
+                || dir_name(&great_grandparent).as_deref() == Some("src")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Tập literal mã production quét được từ một tập file `(đường dẫn,
-/// nội dung)`: loại file module con/file `include!` được khai báo
-/// dưới gate `cfg(test)`/hằng-sai (file test tách riêng) cùng
-/// module con của chúng, trừ khi file đó cũng được khai báo/
-/// `include!` ở production (dùng chung thì vẫn quét). Khai báo/
+/// nội dung)`, phân giải theo từng cạnh nạp: mỗi lần một file
+/// được nạp (gốc crate, `mod` thường, `#[path]`, `include!`,
+/// file mồ côi) là một instance với ngữ cảnh thư mục và gate
+/// riêng, lan truyền tới điểm cố định. File chỉ nạp phía test
+/// (mọi instance gated) cùng module con/file `include!` của
+/// riêng cạnh test đó bị loại; file cũng nạp production thì
+/// vẫn quét, và `mod` con của cạnh production phân giải theo
+/// ngữ cảnh cạnh production (không bị cạnh test che, không
+/// mượn ứng viên của ngữ cảnh khác làm vật thế thân). Khai báo/
 /// lời gọi production nằm sau một item `cfg(test)` trong cùng
-/// file vẫn là production. Khai báo `mod` production mà không
-/// phân giải được vào tập quét (file `.txt`/ngoài gốc quét/thiếu
-/// file ứng viên) và `include!` production không tĩnh hoặc trỏ
-/// ngoài tập quét là fail-closed panic: rustc vẫn biên dịch file
-/// đó mà literal trong đó không bị quét thấy. File còn lại chỉ
-/// quét phần production (`production_source`).
+/// file vẫn là production. Khai báo `mod` production trong bất
+/// kỳ instance production nào mà không phân giải được vào tập
+/// quét (file `.txt`/ngoài gốc quét/thiếu file ứng viên trong
+/// đúng ngữ cảnh đó) và `include!` production không tĩnh hoặc
+/// trỏ ngoài tập quét là fail-closed panic: rustc vẫn biên
+/// dịch file đó mà literal trong đó không bị quét thấy. Khai
+/// báo/lời gọi gated, hoặc trong instance gated, không phân
+/// giải được thì bỏ qua. File còn lại chỉ quét phần production
+/// (`production_source`).
 fn production_codes_from_files(files: &[(PathBuf, String)]) -> BTreeSet<String> {
     let sources: BTreeMap<PathBuf, &str> = files
         .iter()
         .map(|(path, source)| (normalize_path(path), source.as_str()))
         .collect();
-    // Khai báo/lời gọi đã phân giải vào tập quét:
-    // (file khai báo/gọi, bị gate, file con/nạp vào)
-    let mut resolved: Vec<(PathBuf, bool, PathBuf)> = Vec::new();
-    let mut declarations_by_file: Vec<(PathBuf, FileDeclarations)> = Vec::new();
-    for (parent, source) in &sources {
-        let declarations = file_declarations(source);
-        for decl in &declarations.modules {
-            for child in module_child_candidates(parent, decl) {
-                if sources.contains_key(&child) {
-                    resolved.push((parent.clone(), decl.gated, child));
-                }
-            }
-        }
-        for include in &declarations.includes {
-            if let Some(path) = &include.path {
-                let child = include_child_candidate(parent, path);
-                if sources.contains_key(&child) {
-                    resolved.push((parent.clone(), include.gated, child));
-                }
-            }
-        }
-        declarations_by_file.push((parent.clone(), declarations));
-    }
-    let roots: BTreeSet<PathBuf> = sources
-        .keys()
-        .filter(|path| is_crate_root(path))
-        .cloned()
+    let declarations_by_file: BTreeMap<PathBuf, FileDeclarations> = sources
+        .iter()
+        .map(|(path, source)| (path.clone(), file_declarations(source)))
         .collect();
 
-    // Điểm cố định: file test kéo theo module con/file include của
-    // nó thành test, nhưng khai báo/lời gọi production (từ file
-    // không phải test) luôn thắng phía test.
-    let mut test_only: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut instances: BTreeSet<FileInstance> = BTreeSet::new();
+    for path in sources.keys() {
+        if is_crate_root(path) {
+            instances.insert(FileInstance {
+                file: path.clone(),
+                context: LoadContext::same_dir(parent_dir(path)),
+                gated: false,
+            });
+        }
+    }
+
+    // Lan truyền instance theo cạnh nạp tới điểm cố định; file
+    // chưa có instance nào sau lan truyền từ gốc là thành phần
+    // mồ côi: chỉ file nguồn của thành phần (không file mồ côi
+    // nào khác khai báo/include tới nó theo ngữ cảnh mồ côi)
+    // mới nhận instance mồ côi production, rồi lan truyền tiếp
+    // để file con của nó nhận đúng ngữ cảnh cạnh nạp thật thay
+    // vì ngữ cảnh mồ côi theo stem. Chu trình mồ côi (không có
+    // file nguồn) nhận instance mồ côi cho mọi file còn lại:
+    // bảo thủ phía production.
     loop {
-        let mut production_declared: BTreeSet<PathBuf> = roots.clone();
-        let mut test_declared: BTreeSet<PathBuf> = BTreeSet::new();
-        for (parent, gated, child) in &resolved {
-            if *gated || test_only.contains(parent) {
-                test_declared.insert(child.clone());
-            } else {
-                production_declared.insert(child.clone());
+        loop {
+            let mut added = false;
+            for instance in instances.clone() {
+                let declarations = &declarations_by_file[&instance.file];
+                for decl in &declarations.modules {
+                    for (child, child_context) in module_child_candidates(&instance.context, decl) {
+                        if sources.contains_key(&child) {
+                            added |= instances.insert(FileInstance {
+                                file: child,
+                                context: child_context,
+                                gated: instance.gated || decl.gated,
+                            });
+                        }
+                    }
+                }
+                for include in &declarations.includes {
+                    if let Some(path) = &include.path {
+                        let child = include_child_candidate(&instance.file, path);
+                        if sources.contains_key(&child) {
+                            let child_context = LoadContext::same_dir(parent_dir(&child));
+                            added |= instances.insert(FileInstance {
+                                file: child,
+                                context: child_context,
+                                gated: instance.gated || include.gated,
+                            });
+                        }
+                    }
+                }
+            }
+            assert!(
+                instances.len() <= 100_000,
+                "ngữ cảnh nạp module bùng nổ quá giới hạn parser drift: \
+                 đơn giản hoá cạnh nạp mod/#[path]/include!"
+            );
+            if !added {
+                break;
             }
         }
-        let next: BTreeSet<PathBuf> = test_declared
-            .difference(&production_declared)
+        let remaining: BTreeSet<PathBuf> = sources
+            .keys()
+            .filter(|path| !instances.iter().any(|instance| &instance.file == *path))
             .cloned()
             .collect();
-        if next == test_only {
+        if remaining.is_empty() {
             break;
         }
-        test_only = next;
+        // File còn lại bị một file còn lại khác trỏ tới dưới bất
+        // kỳ ngữ cảnh nạp plausible nào (thư mục chứa cho
+        // gốc/`#[path]`/`include!`/`mod.rs`, thư mục stem cho
+        // mod thường/submodule `lib`/`main`) thì không phải
+        // nguồn mồ côi: nó phải nhận instance từ cạnh nạp thật
+        // (kể cả cạnh gated) thay vì instance mồ côi production
+        // cấp trước. Ứng viên plausible thừa chỉ trì hoãn một
+        // vòng: file không được cạnh thật nào tới sẽ thành
+        // nguồn ở vòng sau khi file trỏ tới nó đã có instance.
+        let mut targeted: BTreeSet<PathBuf> = BTreeSet::new();
+        for file in &remaining {
+            let dir = parent_dir(file);
+            let stem = file
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("");
+            let stem_dir = normalize_path(&dir.join(stem));
+            let plausible_contexts = [
+                LoadContext::same_dir(dir.clone()),
+                orphan_context(file),
+                LoadContext {
+                    module_dir: stem_dir.clone(),
+                    path_base: dir,
+                },
+                LoadContext::same_dir(stem_dir),
+            ];
+            let declarations = &declarations_by_file[file];
+            for decl in &declarations.modules {
+                for context in &plausible_contexts {
+                    for (child, _) in module_child_candidates(context, decl) {
+                        if child != *file && remaining.contains(&child) {
+                            targeted.insert(child);
+                        }
+                    }
+                }
+            }
+            for include in &declarations.includes {
+                if let Some(path) = &include.path {
+                    let child = include_child_candidate(file, path);
+                    if child != *file && remaining.contains(&child) {
+                        targeted.insert(child);
+                    }
+                }
+            }
+        }
+        let sources_of_orphans: Vec<PathBuf> = remaining.difference(&targeted).cloned().collect();
+        let orphan_files = if sources_of_orphans.is_empty() {
+            remaining.into_iter().collect::<Vec<_>>()
+        } else {
+            sources_of_orphans
+        };
+        for file in orphan_files {
+            instances.insert(FileInstance {
+                context: orphan_context(&file),
+                file,
+                gated: false,
+            });
+        }
     }
 
     // Fail-closed cho khai báo/lời gọi production không phân giải
-    // được vào tập quét. File khai báo/gọi là file test tách riêng
-    // (`test_only`) thì khai báo/lời gọi trong đó là phía test dù
-    // không có gate tường minh, nên không panic; khai báo/lời gọi
-    // gated tường minh cũng không panic khi không phân giải được
-    // (file ngoài tập quét không bị quét, không che mã mồ côi).
-    for (parent, declarations) in &declarations_by_file {
-        if test_only.contains(parent) {
+    // được vào tập quét trong đúng ngữ cảnh của instance
+    // production chứa nó. Instance gated (file test tách riêng
+    // theo cạnh đó) và khai báo/lời gọi gated tường minh thì bỏ
+    // qua: file ngoài tập quét phía test không bị quét nên không
+    // che mã mồ côi, và ứng viên của ngữ cảnh khác không thế
+    // thân được cho ngữ cảnh production này.
+    for instance in &instances {
+        if instance.gated {
             continue;
         }
+        let declarations = &declarations_by_file[&instance.file];
         for decl in &declarations.modules {
             if decl.gated {
                 continue;
             }
-            let candidates = module_child_candidates(parent, decl);
+            let candidates: Vec<PathBuf> = module_child_candidates(&instance.context, decl)
+                .into_iter()
+                .map(|(child, _)| child)
+                .collect();
             assert!(
                 candidates.iter().any(|child| sources.contains_key(child)),
                 "khai báo `mod {}` production trong {} không phân giải vào tập quét \
-                 (ứng viên {candidates:?}): file .txt/ngoài gốc quét vẫn được rustc biên \
-                 dịch mà literal trong đó không bị quét; đưa file vào gốc quét hoặc \
-                 gate khai báo phía test",
+                 (ứng viên {candidates:?}, thư mục module {}, gốc #[path] {}): file \
+                 .txt/ngoài gốc quét vẫn được rustc biên dịch mà literal trong đó không \
+                 bị quét; đưa file vào gốc quét hoặc gate khai báo phía test",
                 decl.name,
-                parent.display()
+                instance.file.display(),
+                instance.context.module_dir.display(),
+                instance.context.path_base.display()
             );
         }
         for include in &declarations.includes {
@@ -3489,21 +3917,31 @@ fn production_codes_from_files(files: &[(PathBuf, String)]) -> BTreeSet<String> 
                     "include! production trong {} không phải string literal đường dẫn \
                      tĩnh: file nạp vào không phân giải được vào tập quét; dùng \
                      include!(\"đường/dẫn.rs\") tĩnh trong gốc quét",
-                    parent.display()
+                    instance.file.display()
                 );
             };
-            let child = include_child_candidate(parent, path);
+            let child = include_child_candidate(&instance.file, path);
             assert!(
                 sources.contains_key(&child),
                 "include! production trong {} trỏ tới {} ngoài tập quét: literal trong \
                  file nạp vào không bị quét; đưa file vào gốc quét hoặc gate lời gọi \
                  phía test",
-                parent.display(),
+                instance.file.display(),
                 child.display()
             );
         }
     }
 
+    let test_only: BTreeSet<PathBuf> = sources
+        .keys()
+        .filter(|path| {
+            instances
+                .iter()
+                .filter(|instance| &instance.file == *path)
+                .all(|instance| instance.gated)
+        })
+        .cloned()
+        .collect();
     let mut codes = BTreeSet::new();
     for (path, source) in &sources {
         if !test_only.contains(path) {
@@ -5536,6 +5974,467 @@ fn production_mod_decl_unresolved_is_fail_closed() {
             ("src/prod.rs", "pub const B: &str = \"other.code\";\n"),
         ])),
         BTreeSet::from(["other.code".to_owned(), "prod.code".to_owned()])
+    );
+}
+
+#[test]
+fn include_alias_via_use_reexport_rename_is_fail_closed() {
+    // BLOCK vòng 7 (lỗ 1): alias `include`/`include_str`/
+    // `include_bytes` qua `use`/re-export/rename, rename/glob
+    // crate `std`/`core`, và invocation đường dẫn lạ kết thúc
+    // bằng `include*` đều fail-closed panic bất kể gate/ngữ
+    // cảnh/file test/thân macro: chỉ lời gọi trực tiếp dựng sẵn
+    // mới được đăng ký/xoá trắng đúng.
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    for lib in [
+        "use std::include as inc;\ninc!(\"gen.rs\");\n",
+        "use core::include as inc;\ninc!(\"gen.rs\");\n",
+        "pub use std::include as load;\n",
+        "pub use std::include;\ncrate::include!(\"gen.rs\");\n",
+        "use std::include;\nself::include!(\"gen.rs\");\n",
+        "use std::{include as inc};\ninc!(\"gen.rs\");\n",
+        "use std::{fmt, include as inc};\ninc!(\"gen.rs\");\n",
+        "use ::std::r#include as inc;\ninc!(\"gen.rs\");\n",
+        "use std::prelude::v1::include as inc;\ninc!(\"gen.rs\");\n",
+        "use foo::bar as include;\ninclude!(\"gen.rs\");\n",
+        "use std::include_str as s;\npub const S: &str = s!(\"prod.code\");\n",
+        "use std::include_bytes as b;\npub const B: &[u8] = b!(\"prod.code\");\n",
+        "pub use std::*;\ncrate::include!(\"gen.rs\");\n",
+        "use std as foo;\nfoo::include!(\"gen.rs\");\n",
+        "use std::{self as foo};\nfoo::include!(\"gen.rs\");\n",
+        "extern crate std as foo;\nfoo::include!(\"gen.rs\");\n",
+        "extern crate core as c;\nc::include!(\"gen.rs\");\n",
+        "crate::include!(\"gen.rs\");\n",
+        "self::include!(\"gen.rs\");\n",
+        "mod inner {\n    pub fn f() {\n        super::include!(\"gen.rs\");\n    }\n}\n",
+        "foo::include!(\"gen.rs\");\n",
+        "a::std::include!(\"gen.rs\");\n",
+        "foo::include_str!(\"prod.code\");\n",
+        "crate::include_bytes!(\"prod.code\");\n",
+        "#[cfg(test)]\nuse std::include as inc;\n",
+        "#[cfg(any())]\npub use std::include as load;\n",
+        "#[cfg(test)]\nmod tests {\n    use std::include as inc;\n    inc!(\"gen.rs\");\n}\n",
+        "#[cfg(test)]\nmod tests {\n    crate::include!(\"gen.rs\");\n}\n",
+        "macro_rules! m {\n    () => {\n        use std::include as inc;\n    };\n}\n",
+        "some_macro! {\n    use std::include as inc;\n}\n",
+        "macro_rules! m {\n    () => {\n        foo::include!(\"gen.rs\");\n    };\n}\n",
+        "pub mod a {\n    pub use std::include as load;\n}\nuse a::load;\nload!(\"gen.rs\");\n",
+        "fn f() {\n    use std::include as inc;\n    inc!(\"gen.rs\");\n}\n",
+    ] {
+        let entries = files(&[("src/lib.rs", lib)]);
+        let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+        let payload = result.expect_err("alias include phải panic fail-closed");
+        assert!(
+            panic_message(payload).contains("alias include"),
+            "lib {lib:?} phải panic vì alias include"
+        );
+    }
+    // Alias trong file test tách riêng cũng panic (quét mọi file).
+    let entries = files(&[
+        ("src/lib.rs", "pub mod prod;\n#[cfg(test)]\nmod tests;\n"),
+        ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+        (
+            "src/tests.rs",
+            "use std::include as inc;\ninc!(\"checks.rs\");\n",
+        ),
+        ("src/checks.rs", "pub const T: &str = \"orphan.code\";\n"),
+    ]);
+    let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+    let payload = result.expect_err("alias include trong file test phải panic");
+    assert!(panic_message(payload).contains("alias include"));
+
+    // Đối chứng: `use` thường/rename không phải include, glob
+    // module con, trường/param tên `include`, mẫu alias trong
+    // comment/chuỗi/doc, và lời gọi trực tiếp dựng sẵn vẫn quét
+    // đúng, không panic.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "use std::collections::HashMap as Map;\n\
+                 use std::collections::*;\n\
+                 use std::error::Error as _;\n\
+                 use foo::bar as inc;\n\
+                 extern crate std;\n\
+                 pub struct S {\n    pub include: bool,\n}\n\
+                 pub fn f(include: bool) -> bool {\n    include\n}\n\
+                 // use std::include as inc;\n\
+                 pub const DOC: &str = \"use std::include as inc;\";\n\
+                 pub const S2: &str = include_str!(\"notes.txt\");\n\
+                 include!(\"gen.rs\");\n\
+                 pub mod prod;\n",
+            ),
+            ("src/gen.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/prod.rs", "pub const B: &str = \"other.code\";\n"),
+        ])),
+        BTreeSet::from(["other.code".to_owned(), "prod.code".to_owned()])
+    );
+}
+
+#[test]
+fn child_mod_resolves_by_loading_edge_context() {
+    // BLOCK vòng 7 (lỗ 2): `mod` con phân giải theo ngữ cảnh
+    // của từng cạnh nạp (mod thường/`#[path]`/`include!`/gốc
+    // lib/main/bin/submodule lib/main), gate cũng theo từng
+    // cạnh. Mỗi trường hợp đặt file thật đồng thời dưới khai
+    // báo phía test và file mồi ở ứng viên của ngữ cảnh sai
+    // cũng dưới khai báo phía test: phân giải sai ngữ cảnh sẽ
+    // loại file thật, quét file mồi, hoặc không panic khi ứng
+    // viên đúng thiếu.
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    let codes = |entries: &[(&str, &str)]| production_codes_from_files(&files(entries));
+    let set = |expected: &[&str]| {
+        expected
+            .iter()
+            .map(|code| (*code).to_owned())
+            .collect::<BTreeSet<String>>()
+    };
+
+    // File nạp bằng `#[path]`: `mod bar;` theo thư mục chứa
+    // file đó (`sub/bar.rs`), không cộng stem `renamed`/tên
+    // module `foo`.
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "#[path = \"sub/renamed.rs\"]\npub mod foo;\n\
+                 #[cfg(test)]\n#[path = \"sub/bar.rs\"]\nmod bar_test;\n\
+                 #[cfg(test)]\n#[path = \"sub/renamed/bar.rs\"]\nmod decoy_test;\n",
+            ),
+            ("src/sub/renamed.rs", "pub mod bar;\n"),
+            ("src/sub/bar.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/sub/renamed/bar.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ]),
+        set(&["prod.code"])
+    );
+    // File nạp bằng `include!`: `mod bar;` theo thư mục chứa
+    // file include, không theo file/module gọi, không cộng stem.
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "include!(\"sub/inc.rs\");\n\
+                 #[cfg(test)]\n#[path = \"sub/bar.rs\"]\nmod bar_test;\n\
+                 #[cfg(test)]\n#[path = \"sub/inc/bar.rs\"]\nmod decoy_test;\n",
+            ),
+            ("src/sub/inc.rs", "pub mod bar;\n"),
+            ("src/sub/bar.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/sub/inc/bar.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ]),
+        set(&["prod.code"])
+    );
+    // Cạnh `#[path]`/`include!` phía test kéo module con của
+    // file nạp vào thành phía test theo đúng ngữ cảnh đó.
+    for lib in [
+        "pub mod prod;\n#[cfg(test)]\n#[path = \"sub/renamed.rs\"]\nmod foo;\n",
+        "pub mod prod;\n#[cfg(test)]\ninclude!(\"sub/renamed.rs\");\n",
+        "pub mod prod;\n#[cfg(test)]\nmod tests;\n",
+    ] {
+        let mut entries = vec![
+            ("src/lib.rs", lib),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/sub/renamed.rs", "pub mod bar;\n"),
+            ("src/sub/bar.rs", "pub const T: &str = \"orphan.code\";\n"),
+        ];
+        if lib.contains("mod tests") {
+            entries.push((
+                "src/tests.rs",
+                "#[path = \"sub/renamed.rs\"]\nmod helper;\n",
+            ));
+        }
+        assert_eq!(codes(&entries), set(&["prod.code"]), "lib {lib:?}");
+    }
+    // Cùng một file nạp bằng hai cạnh khác ngữ cảnh: cả hai
+    // module con của hai ngữ cảnh đều production.
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "pub mod foo;\n#[path = \"foo.rs\"]\npub mod bar;\n\
+                 #[cfg(test)]\n#[path = \"foo/baz.rs\"]\nmod baz_test;\n\
+                 #[cfg(test)]\n#[path = \"baz.rs\"]\nmod baz_test2;\n",
+            ),
+            ("src/foo.rs", "pub mod baz;\n"),
+            ("src/foo/baz.rs", "pub const A: &str = \"prod.one\";\n"),
+            ("src/baz.rs", "pub const B: &str = \"prod.two\";\n"),
+        ]),
+        set(&["prod.one", "prod.two"])
+    );
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "pub mod inc;\ninclude!(\"inc.rs\");\n\
+                 #[cfg(test)]\n#[path = \"inc/bar.rs\"]\nmod bar_test;\n\
+                 #[cfg(test)]\n#[path = \"bar.rs\"]\nmod bar_test2;\n",
+            ),
+            ("src/inc.rs", "pub mod bar;\n"),
+            ("src/inc/bar.rs", "pub const A: &str = \"prod.one\";\n"),
+            ("src/bar.rs", "pub const B: &str = \"prod.two\";\n"),
+        ]),
+        set(&["prod.one", "prod.two"])
+    );
+    // Gate theo từng cạnh: cạnh production và cạnh test của
+    // cùng một file cho hai module con khác nhau, chỉ module
+    // con của cạnh production được quét (cả hai chiều).
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "pub mod foo;\n#[cfg(test)]\n#[path = \"foo.rs\"]\nmod foo_test;\n",
+            ),
+            ("src/foo.rs", "pub mod baz;\n"),
+            ("src/foo/baz.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/baz.rs", "pub const T: &str = \"orphan.code\";\n"),
+        ]),
+        set(&["prod.code"])
+    );
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "#[path = \"foo.rs\"]\npub mod bar;\n#[cfg(test)]\npub mod foo;\n",
+            ),
+            ("src/foo.rs", "pub mod baz;\n"),
+            ("src/baz.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/foo/baz.rs", "pub const T: &str = \"orphan.code\";\n",),
+        ]),
+        set(&["prod.code"])
+    );
+    // `main.rs` vừa bin root vừa submodule qua `mod main;`:
+    // cả `src/helper.rs` (gốc) lẫn `src/main/helper.rs`
+    // (submodule) đều production.
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "pub mod main;\n\
+                 #[cfg(test)]\n#[path = \"helper.rs\"]\nmod helper_test;\n\
+                 #[cfg(test)]\n#[path = \"main/helper.rs\"]\nmod helper_test2;\n",
+            ),
+            ("src/main.rs", "pub mod helper;\nfn main() {}\n"),
+            ("src/helper.rs", "pub const A: &str = \"root.code\";\n"),
+            ("src/main/helper.rs", "pub const B: &str = \"sub.code\";\n",),
+        ]),
+        set(&["root.code", "sub.code"])
+    );
+    // `lib.rs` vừa lib root vừa submodule qua `mod lib;` trong
+    // `main.rs`: cả hai ngữ cảnh helper đều production.
+    assert_eq!(
+        codes(&[
+            (
+                "src/main.rs",
+                "pub mod lib;\nfn main() {}\n\
+                 #[cfg(test)]\n#[path = \"helper.rs\"]\nmod helper_test;\n\
+                 #[cfg(test)]\n#[path = \"lib/helper.rs\"]\nmod helper_test2;\n",
+            ),
+            ("src/lib.rs", "pub mod helper;\n"),
+            ("src/helper.rs", "pub const A: &str = \"root.code\";\n"),
+            ("src/lib/helper.rs", "pub const B: &str = \"sub.code\";\n",),
+        ]),
+        set(&["root.code", "sub.code"])
+    );
+    // Bin root `src/bin/tool.rs`: `mod helper;` thành
+    // `src/bin/helper.rs`, không cộng stem `tool`; khai báo
+    // phía test trỏ tới chính bin root không giấu được nó.
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "pub mod prod;\n\
+                 #[cfg(test)]\n#[path = \"bin/tool.rs\"]\nmod tool_test;\n\
+                 #[cfg(test)]\n#[path = \"bin/helper.rs\"]\nmod helper_test;\n\
+                 #[cfg(test)]\n#[path = \"bin/tool/helper.rs\"]\nmod decoy_test;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/bin/tool.rs",
+                "pub mod helper;\npub const T: &str = \"bin.code\";\nfn main() {}\n",
+            ),
+            (
+                "src/bin/helper.rs",
+                "pub const B: &str = \"helper.code\";\n",
+            ),
+            (
+                "src/bin/tool/helper.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ]),
+        set(&["bin.code", "helper.code", "prod.code"])
+    );
+    // Bin root `src/bin/tool/main.rs`: helper dưới `tool/`.
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "pub mod prod;\n\
+                 #[cfg(test)]\n#[path = \"bin/tool/helper.rs\"]\nmod helper_test;\n\
+                 #[cfg(test)]\n#[path = \"bin/tool/main/helper.rs\"]\nmod decoy_test;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/bin/tool/main.rs", "pub mod helper;\nfn main() {}\n",),
+            (
+                "src/bin/tool/helper.rs",
+                "pub const B: &str = \"helper.code\";\n",
+            ),
+            (
+                "src/bin/tool/main/helper.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ]),
+        set(&["helper.code", "prod.code"])
+    );
+    // Submodule tên `main` dưới module thường: helper dưới
+    // `foo/main/`, không phải `foo/`.
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "pub mod foo;\n\
+                 #[cfg(test)]\n#[path = \"foo/main/helper.rs\"]\nmod helper_test;\n\
+                 #[cfg(test)]\n#[path = \"foo/helper.rs\"]\nmod decoy_test;\n",
+            ),
+            ("src/foo.rs", "pub mod main;\n"),
+            ("src/foo/main.rs", "pub mod helper;\n"),
+            (
+                "src/foo/main/helper.rs",
+                "pub const A: &str = \"prod.code\";\n",
+            ),
+            (
+                "src/foo/helper.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ]),
+        set(&["prod.code"])
+    );
+    // Inline module/`#[path]` lồng trong file nạp bằng
+    // `#[path]`/`include!` vẫn theo thư mục chứa file đó.
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "#[path = \"sub/renamed.rs\"]\npub mod foo;\n\
+                 #[cfg(test)]\n#[path = \"sub/inner/bar.rs\"]\nmod bar_test;\n\
+                 #[cfg(test)]\n#[path = \"sub/renamed/inner/bar.rs\"]\nmod decoy_test;\n",
+            ),
+            (
+                "src/sub/renamed.rs",
+                "pub mod inner {\n    pub mod bar;\n}\n",
+            ),
+            (
+                "src/sub/inner/bar.rs",
+                "pub const A: &str = \"prod.code\";\n",
+            ),
+            (
+                "src/sub/renamed/inner/bar.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ]),
+        set(&["prod.code"])
+    );
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "include!(\"sub/inc.rs\");\n\
+                 #[cfg(test)]\n#[path = \"sub/alt/bar.rs\"]\nmod bar_test;\n",
+            ),
+            (
+                "src/sub/inc.rs",
+                "#[path = \"alt\"]\npub mod inner {\n    pub mod bar;\n}\n",
+            ),
+            ("src/sub/alt/bar.rs", "pub const A: &str = \"prod.code\";\n",),
+        ]),
+        set(&["prod.code"])
+    );
+
+    // Loader mồ côi (không phải gốc crate) nạp gated bằng
+    // `#[path]`/`include!`: module con của file nạp vào vẫn
+    // phía test theo cạnh đó, không nhận instance mồ côi
+    // production cấp trước cạnh nạp.
+    for loader in [
+        "pub const A: &str = \"prod.code\";\n\
+         #[cfg(test)]\n#[path = \"sub/renamed.rs\"]\nmod foo;\n",
+        "pub const A: &str = \"prod.code\";\n\
+         #[cfg(test)]\ninclude!(\"sub/renamed.rs\");\n",
+    ] {
+        assert_eq!(
+            codes(&[
+                ("src/zzz.rs", loader),
+                ("src/sub/renamed.rs", "pub mod bar;\n"),
+                ("src/sub/bar.rs", "pub const T: &str = \"orphan.code\";\n"),
+            ]),
+            set(&["prod.code"]),
+            "loader {loader:?}"
+        );
+    }
+
+    // Ứng viên đúng của ngữ cảnh production thiếu thì panic,
+    // file mồi ở ứng viên ngữ cảnh sai không thế thân được.
+    for entries in [
+        files(&[
+            ("src/lib.rs", "#[path = \"sub/renamed.rs\"]\npub mod foo;\n"),
+            ("src/sub/renamed.rs", "pub mod bar;\n"),
+            (
+                "src/sub/renamed/bar.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ]),
+        files(&[
+            ("src/lib.rs", "include!(\"sub/inc.rs\");\n"),
+            ("src/sub/inc.rs", "pub mod bar;\n"),
+            (
+                "src/sub/inc/bar.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ]),
+        files(&[
+            ("src/lib.rs", "pub mod main;\n"),
+            ("src/main.rs", "pub mod helper;\nfn main() {}\n"),
+            ("src/helper.rs", "pub const A: &str = \"root.code\";\n"),
+        ]),
+        files(&[
+            ("src/bin/tool.rs", "pub mod helper;\nfn main() {}\n"),
+            (
+                "src/bin/tool/helper.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ]),
+    ] {
+        let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+        let payload = result.expect_err("mod con thiếu ứng viên đúng ngữ cảnh phải panic");
+        assert!(
+            panic_message(payload).contains("không phân giải vào tập quét"),
+            "phải panic vì không phân giải vào tập quét"
+        );
+    }
+    // Đối chứng: cạnh gated thiếu ứng viên thì bỏ qua.
+    assert_eq!(
+        codes(&[
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\n#[path = \"sub/renamed.rs\"]\nmod foo;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/sub/renamed.rs", "pub mod bar;\n"),
+        ]),
+        set(&["prod.code"])
     );
 }
 
