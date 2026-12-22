@@ -2025,8 +2025,7 @@ impl AccountDeviceRegistry {
         &self,
         subject_device_id: DeviceId,
     ) -> Vec<DeviceEnrollmentNotificationRecipient> {
-        let mut recipients: Vec<DeviceEnrollmentNotificationRecipient> = self
-            .devices
+        self.devices
             .iter()
             .filter(|entry| {
                 entry.status == DeviceStatus::Active && entry.device_id != subject_device_id
@@ -2034,9 +2033,10 @@ impl AccountDeviceRegistry {
             .map(|entry| DeviceEnrollmentNotificationRecipient::PushDevice {
                 device_id: entry.device_id,
             })
-            .collect();
-        recipients.push(DeviceEnrollmentNotificationRecipient::CurrentEmailIdentity);
-        recipients
+            .chain(std::iter::once(
+                DeviceEnrollmentNotificationRecipient::CurrentEmailIdentity,
+            ))
+            .collect()
     }
 
     fn is_trusted(&self, device_id: DeviceId) -> bool {

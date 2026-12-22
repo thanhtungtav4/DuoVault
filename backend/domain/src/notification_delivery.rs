@@ -1074,6 +1074,12 @@ impl NotificationRecipient {
     const fn is_push_or_email_identity(self) -> bool {
         matches!(self, Self::PushDevice { .. } | Self::EmailIdentity { .. })
     }
+
+    /// Push tới đúng thiết bị này (chủ thể bị loại khỏi bảng người
+    /// nhận đăng ký thiết bị, máy chính nhận cảnh báo tần suất).
+    fn is_push_to(self, device_id: DeviceId) -> bool {
+        matches!(self, Self::PushDevice { device_id: recipient, .. } if recipient == device_id)
+    }
 }
 
 /// Ngữ cảnh tối thiểu cho mẫu thư/deep link (mã loại + ID nội bộ):
@@ -1781,11 +1787,7 @@ fn validate_matrix(
             };
             if *pending_id == source_pending_id
                 && account_recipient_ok
-                && !matches!(
-                    recipient,
-                    NotificationRecipient::PushDevice { device_id, .. }
-                        if device_id == *candidate_device_id
-                )
+                && !recipient.is_push_to(*candidate_device_id)
             {
                 Ok(RecipientStillEligible)
             } else {
@@ -1808,14 +1810,7 @@ fn validate_matrix(
                     to_device_id,
                 } => from_device_id != to_device_id && account_recipient_ok,
                 DeviceNotificationKind::Enrolled { device_id } => {
-                    account_recipient_ok
-                        && !matches!(
-                            recipient,
-                            NotificationRecipient::PushDevice {
-                                device_id: recipient_device,
-                                ..
-                            } if recipient_device == *device_id
-                        )
+                    account_recipient_ok && !recipient.is_push_to(*device_id)
                 }
                 DeviceNotificationKind::Revoked { .. } => account_recipient_ok,
                 DeviceNotificationKind::EnrollmentRateLimitWarning {
@@ -1824,15 +1819,8 @@ fn validate_matrix(
                 } => {
                     device_id != primary_device_id
                         && account_recipient_ok
-                        && match recipient {
-                            NotificationRecipient::EmailIdentity { .. } => true,
-                            NotificationRecipient::PushDevice {
-                                device_id: recipient_device,
-                                ..
-                            } => recipient_device == *primary_device_id,
-                            NotificationRecipient::FormerOwnerEmail { .. }
-                            | NotificationRecipient::RetainedClosureContact { .. } => false,
-                        }
+                        && (matches!(recipient, NotificationRecipient::EmailIdentity { .. })
+                            || recipient.is_push_to(*primary_device_id))
                 }
             };
             if device_ok {
@@ -10165,6 +10153,32 @@ mod tests {
         })
     }
 
+    fn enrolled_kind() -> NotificationKind {
+        NotificationKind::Device(DeviceNotificationKind::Enrolled {
+            device_id: device(9),
+        })
+    }
+
+    /// Bốn biến thể kind đăng ký thiết bị AC-28 kèm nguồn đúng của
+    /// chúng (begun, cancelled hai lớp actor, enrolled).
+    fn device_enrollment_kinds() -> [(NotificationSource, NotificationKind); 4] {
+        [
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_cancelled_kind(PendingDeviceCanceller::Primary),
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_cancelled_kind(PendingDeviceCanceller::Candidate),
+            ),
+            (device_registry_source(), enrolled_kind()),
+        ]
+    }
+
     fn device_registry_source() -> NotificationSource {
         NotificationSource::DeviceRegistry(
             DeviceOperationId::from_uuid(Uuid::from_u128(60)).unwrap(),
@@ -10225,9 +10239,7 @@ mod tests {
         for recipient in recipients {
             let delivery = create_ok(
                 device_registry_source(),
-                NotificationKind::Device(DeviceNotificationKind::Enrolled {
-                    device_id: device(9),
-                }),
+                enrolled_kind(),
                 recipient,
                 NotificationContext::Account(account(1)),
             );
@@ -10335,9 +10347,7 @@ mod tests {
             // Nguồn pending + kind thiết bị khác.
             (
                 NotificationSource::PendingDevice(pending_id(50)),
-                NotificationKind::Device(DeviceNotificationKind::Enrolled {
-                    device_id: device(9),
-                }),
+                enrolled_kind(),
                 push_recipient(),
                 account_context,
             ),
@@ -10370,9 +10380,7 @@ mod tests {
             // Enrolled push tới chính thiết bị chủ thể.
             (
                 device_registry_source(),
-                NotificationKind::Device(DeviceNotificationKind::Enrolled {
-                    device_id: device(9),
-                }),
+                enrolled_kind(),
                 candidate_push,
                 account_context,
             ),
@@ -10567,26 +10575,7 @@ mod tests {
         // trùng UUID nguồn. Mọi ca bị từ chối ở cả enqueue lẫn
         // rehydrate, không grandfather.
         let account_context = NotificationContext::Account(account(1));
-        let kinds: Vec<(NotificationSource, NotificationKind)> = vec![
-            (
-                NotificationSource::PendingDevice(pending_id(50)),
-                pending_begun_kind(),
-            ),
-            (
-                NotificationSource::PendingDevice(pending_id(50)),
-                pending_cancelled_kind(PendingDeviceCanceller::Primary),
-            ),
-            (
-                NotificationSource::PendingDevice(pending_id(50)),
-                pending_cancelled_kind(PendingDeviceCanceller::Candidate),
-            ),
-            (
-                device_registry_source(),
-                NotificationKind::Device(DeviceNotificationKind::Enrolled {
-                    device_id: device(9),
-                }),
-            ),
-        ];
+        let kinds = device_enrollment_kinds();
         let invalid_recipients: Vec<(NotificationRecipient, NotificationContext)> = vec![
             (
                 NotificationRecipient::FormerOwnerEmail {
@@ -10657,9 +10646,7 @@ mod tests {
             // kind vòng đời.
             (
                 NotificationSource::PendingDevice(pending_id(50)),
-                NotificationKind::Device(DeviceNotificationKind::Enrolled {
-                    device_id: device(9),
-                }),
+                enrolled_kind(),
                 push_recipient(),
                 account_context,
             ),
@@ -10734,13 +10721,7 @@ mod tests {
                 NotificationSource::PendingDevice(pending_id(50)),
                 pending_begun_kind(),
             ),
-            (
-                delivery_id(60),
-                device_registry_source(),
-                NotificationKind::Device(DeviceNotificationKind::Enrolled {
-                    device_id: device(9),
-                }),
-            ),
+            (delivery_id(60), device_registry_source(), enrolled_kind()),
         ] {
             let assertion = VerifiedNotificationEnqueueAssertion::from_server_verification(
                 delivery,
@@ -10766,26 +10747,7 @@ mod tests {
         // đóng tài khoản/email đã thay; lý do không gian và
         // không tới được trình trực tiếp luôn bị từ chối. Lý do
         // sai không mutate: claim sau đó vẫn qua.
-        let kinds: Vec<(NotificationSource, NotificationKind)> = vec![
-            (
-                NotificationSource::PendingDevice(pending_id(50)),
-                pending_begun_kind(),
-            ),
-            (
-                NotificationSource::PendingDevice(pending_id(50)),
-                pending_cancelled_kind(PendingDeviceCanceller::Primary),
-            ),
-            (
-                NotificationSource::PendingDevice(pending_id(50)),
-                pending_cancelled_kind(PendingDeviceCanceller::Candidate),
-            ),
-            (
-                device_registry_source(),
-                NotificationKind::Device(DeviceNotificationKind::Enrolled {
-                    device_id: device(9),
-                }),
-            ),
-        ];
+        let kinds = device_enrollment_kinds();
         let reasons = [
             (NotificationSuppressionReason::AccountClosed, true, true),
             (
