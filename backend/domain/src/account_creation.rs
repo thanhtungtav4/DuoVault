@@ -411,7 +411,7 @@ use crate::operation_ledger::{
 use crate::quota_ledger::{
     AccountQuotaLedger, AccountQuotaLedgerPolicy, QuotaLedgerError, QuotaLedgerPhase,
 };
-use crate::sensitive_action::{AccountRestriction, DeviceTrustState};
+use crate::sensitive_action::{AccountRestriction, DeviceTrustState, RestrictionInitiator};
 use crate::vault_backup::{
     AccountVaultBackup, VaultBackupError, VaultBackupFingerprintKind,
     VaultBackupOperationFingerprint, VaultBackupPolicy, VaultBackupRecordedOutcome,
@@ -3374,7 +3374,9 @@ mod tests {
         assert_eq!(parts.email_change.current_email_identity(), email());
         assert_eq!(
             parts.email_change.restriction(),
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(device())),
+            }
         );
         // Chờ đổi email mất email cũ không chặn xem nhật ký bảo mật
         // (không thuộc danh sách hẹp FR-02b).
@@ -5156,7 +5158,9 @@ mod tests {
         assert_eq!(parts.email_change.current_email_identity(), email());
         assert_eq!(
             parts.email_change.restriction(),
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(device())),
+            }
         );
         assert_eq!(parts.account_closure.account_state(), AccountState::Active);
         assert_eq!(

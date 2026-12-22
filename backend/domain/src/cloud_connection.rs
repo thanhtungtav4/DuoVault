@@ -420,8 +420,8 @@ use crate::ids::{
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionGrant, SensitiveActionPolicy,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
+    SensitiveAction, SensitiveActionGrant, SensitiveActionPolicy,
 };
 
 const PUBLIC_CODE: &str = "cloud.connection_not_available";
@@ -1453,12 +1453,13 @@ impl AccountCloudConnection {
             AccountRestriction::Unknown => {
                 return Err(CloudConnectionError::RestrictionUnknown);
             }
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
                 if path == AuthorityPath::CreateOrReconnect =>
             {
                 return Err(CloudConnectionError::AccountRestricted);
             }
-            AccountRestriction::None | AccountRestriction::PendingEmailChangeWithoutOldEmail => {}
+            AccountRestriction::None
+            | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => {}
         }
         if path == AuthorityPath::BrokerHealth {
             return Ok(());
@@ -2880,7 +2881,9 @@ mod tests {
                     AccountState::Active,
                     Some(primary()),
                     DeviceTrustState::TrustedPrimary,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                 ),
                 CloudConnectionError::AccountRestricted,
             ),
@@ -3591,7 +3594,9 @@ mod tests {
             AccountState::Inactive,
             None,
             DeviceTrustState::Untrusted,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         assert_eq!(
             agg.observe_broker_health(
@@ -3898,7 +3903,9 @@ mod tests {
             AccountState::Active,
             Some(primary()),
             DeviceTrustState::TrustedPrimary,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         assert_eq!(
             agg.disconnect(
@@ -4336,7 +4343,9 @@ mod tests {
             AccountState::Active,
             Some(primary()),
             DeviceTrustState::TrustedPrimary,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         assert_eq!(
             agg.reconnect(
@@ -8941,7 +8950,9 @@ mod tests {
                     AccountState::Inactive,
                     None,
                     DeviceTrustState::Untrusted,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                 ),
                 health_evidence(op(2), 2, BrokerHealthConclusion::RefreshFailing, 1020),
                 policy(),
@@ -8979,7 +8990,9 @@ mod tests {
                     AccountState::Active,
                     Some(primary()),
                     DeviceTrustState::TrustedPrimary,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                 ),
                 grant(op(2), 1020),
                 policy(),
@@ -8997,7 +9010,9 @@ mod tests {
                     AccountState::Active,
                     Some(primary()),
                     DeviceTrustState::TrustedPrimary,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                 ),
                 assertion(op(3), 3, 1030),
                 policy(),
@@ -9165,7 +9180,9 @@ mod tests {
         ];
         let restrictions = [
             AccountRestriction::None,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             AccountRestriction::Unknown,
         ];
         let devices: [(DeviceTrustState, Option<DeviceId>); 9] = [
@@ -9199,7 +9216,10 @@ mod tests {
                         } else if restriction == AccountRestriction::Unknown {
                             Err(CloudConnectionError::RestrictionUnknown)
                         } else if matches!(path, Path::Create | Path::Reconnect)
-                            && restriction == AccountRestriction::PendingEmailChangeWithoutOldEmail
+                            && matches!(
+                                restriction,
+                                AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
+                            )
                         {
                             Err(CloudConnectionError::AccountRestricted)
                         } else if path == Path::Health {

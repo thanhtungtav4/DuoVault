@@ -308,8 +308,8 @@ use crate::lease::AccountState;
 use crate::lifecycle::{ACCOUNT_CLOSURE_TRANSFER_SECS, BACKGROUND_DELETION_RETENTION_SECS};
 use crate::membership::LeaveChoice;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionGrant,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
+    SensitiveAction, SensitiveActionGrant,
 };
 
 const PUBLIC_CODE: &str = "account.closure_not_available";
@@ -1237,7 +1237,7 @@ impl AccountClosure {
         }
         match snapshot.restriction {
             AccountRestriction::None => {}
-            AccountRestriction::PendingEmailChangeWithoutOldEmail => {
+            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => {
                 return Err(AccountClosureError::AccountRestricted);
             }
             AccountRestriction::Unknown => {
@@ -3579,7 +3579,9 @@ mod tests {
                 snapshot_axes(
                     account(),
                     AccountState::Active,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                     email(),
                     ActiveVaultTransferState::None,
                     Some(primary()),
@@ -4630,7 +4632,9 @@ mod tests {
         let restricted = snapshot_axes(
             account(),
             AccountState::Active,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             email(),
             ActiveVaultTransferState::None,
             Some(primary()),
@@ -10686,7 +10690,9 @@ mod tests {
                 snapshot_axes(
                     account(),
                     AccountState::Active,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                     email(),
                     ActiveVaultTransferState::Active,
                     None,

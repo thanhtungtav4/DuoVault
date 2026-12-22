@@ -83,14 +83,25 @@
 //!   từ chối. Enum mới chưa có aggregate tiêu thụ: không aggregate nào
 //!   nhận enum mới ở phần này, chỉ enum + mint grant.
 //! - Hạn chế [`AccountRestriction::PendingEmailChangeWithoutOldEmail`]
-//!   chặn **hợp hai danh sách** CTO-EMAIL-01 mục 5 trên **mọi thiết
-//!   bị** (siết thêm chủ đích CTO; ngữ cảnh không mang trục thiết
-//!   bị/phiên khởi tạo — residual trục khởi tạo), trừ đúng bốn enum
-//!   phòng thủ `CancelEmailChange`/`LockAccount`/`RevokeDevice`/
-//!   `RevokeMember`. Ở đường thường
-//!   ([`authorize_sensitive_action`]) hạn chế này chặn **mọi**
-//!   `ChangeEmail`, kể cả thử lại exact của lần khởi tạo đang chờ:
-//!   không cờ nào của caller miễn hạn chế. Ngoại lệ duy nhất là đường
+//!   mang trục thiết bị khởi tạo [`RestrictionInitiator`]
+//!   (CTO-EMAIL-01 bổ sung; tầng gọi suy trục từ aggregate đổi email
+//!   cùng giao dịch, cấm chép request, cấm mặc định `Known`): lớp
+//!   `InitiatorBlocked` (danh sách thiết bị/phiên khởi tạo mục 5,
+//!   gồm `ChangeEmail` cả hai biến thể) chỉ chặn phía khởi tạo
+//!   (`Known(None)` = khóa khôi phục máy lạ, presenter `None` là
+//!   phía khởi tạo); lớp `AccountWideBlocked` (danh sách toàn tài
+//!   khoản mục 5 + enum không liệt kê, fail-closed) chặn mọi thiết
+//!   bị; phòng thủ `CancelEmailChange` qua mọi thiết bị còn
+//!   `LockAccount`/`RevokeDevice`/`RevokeMember` bị cấm từ phía
+//!   khởi tạo (chống phòng thủ phá hoại) và qua từ thiết bị khác,
+//!   vẫn qua trust/method/evidence sau. Initiator `Unknown`
+//!   fail-closed không nới hơn cũ: mọi enum bị chặn trừ
+//!   `CancelEmailChange`. Ở đường thường
+//!   ([`authorize_sensitive_action`]) `ChangeEmail` từ phía khởi
+//!   tạo/`Unknown` bị chặn kể cả thử lại exact của lần khởi tạo
+//!   đang chờ; thiết bị khác qua hạn chế này nhưng aggregate đổi
+//!   email đang chờ vẫn chặn khởi tạo/áp dụng lần hai. Không cờ nào
+//!   của caller miễn hạn chế. Ngoại lệ duy nhất là đường
 //!   riêng [`authorize_pending_email_change_retry`] dưới đây, chỉ mint
 //!   grant thử lại khi hạn chế đang là đúng
 //!   `PendingEmailChangeWithoutOldEmail` thật và mọi trục gắn kết khớp
@@ -395,8 +406,9 @@
 //! [`SensitiveGrantBinding`], aggregate chưa đối chiếu); thông báo
 //! ops cho `SendFormerMemberNotice` (không nhánh ops interim);
 //! phòng thủ OTP email cũ + passkey (không nhánh interim); trục
-//! thiết bị/phiên khởi tạo của hạn chế chờ đổi email (hiện chặn hợp
-//! mọi thiết bị); `RestoreBackup` trên máy chính mới; chuẩn hóa/
+//! **phiên** khởi tạo của hạn chế chờ đổi email (trục thiết bị đã
+//! thực thi, phiên residual G1); `RestoreBackup` trên máy chính
+//! mới; chuẩn hóa/
 //! tính digest fingerprint/nền tảng + hiển thị đối chiếu
 //! `AddDevice` (pending 15 phút dùng một lần khớp exact digest đã
 //! thực thi ở sổ thiết bị [`crate::device_registry`], còn
@@ -612,14 +624,36 @@ pub enum SessionAuthentication {
     Unknown,
 }
 
+/// Trục thiết bị khởi tạo của hạn chế chờ đổi email mất email cũ
+/// (CTO-EMAIL-01 bổ sung): tầng gọi suy từ aggregate đổi email trong
+/// cùng giao dịch, **cấm chép từ request** và cấm mặc định `Known`
+/// khi không suy được.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RestrictionInitiator {
+    /// Đã biết thiết bị khởi tạo: `Some(device)` là thiết bị tin cậy
+    /// khởi tạo; `None` là khóa khôi phục trên máy lạ không thiết bị
+    /// đăng ký (presenter `device_id: None` là phía khởi tạo).
+    Known(Option<DeviceId>),
+    /// Không suy được trục khởi tạo. Fail-closed: không nới hơn hạn
+    /// chế cũ — mọi enum bị chặn trừ `CancelEmailChange` (phòng thủ
+    /// thuần qua mọi thiết bị, vẫn qua trust/method/evidence sau).
+    Unknown,
+}
+
 /// Hạn chế đang áp lên tài khoản, do server suy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountRestriction {
     None,
-    /// Đang trong thời gian chờ an toàn của đổi email mất email cũ:
-    /// chặn hợp hai danh sách mục 5 mọi thiết bị trừ bốn enum phòng
-    /// thủ (CTO-EMAIL-01).
-    PendingEmailChangeWithoutOldEmail,
+    /// Đang trong thời gian chờ an toàn của đổi email mất email cũ,
+    /// kèm trục thiết bị khởi tạo (CTO-EMAIL-01): lớp
+    /// `InitiatorBlocked` chỉ chặn phía khởi tạo, lớp
+    /// `AccountWideBlocked` chặn mọi thiết bị, phòng thủ phá hoại
+    /// (`LockAccount`/`RevokeDevice`/`RevokeMember`) bị cấm từ phía
+    /// khởi tạo/`Unknown` còn `CancelEmailChange` qua mọi thiết bị
+    /// (vẫn qua trust/method/evidence ở các bước sau).
+    PendingEmailChangeWithoutOldEmail {
+        initiator: RestrictionInitiator,
+    },
     /// Không tra cứu được. Fail-closed: chặn mọi thao tác.
     Unknown,
 }
@@ -1091,35 +1125,52 @@ enum Requirement {
     TrustedPrimaryBiometricOnly,
 }
 
+/// Lớp hạn chế chờ đổi email mất email cũ của một enum (CTO-EMAIL-01
+/// bổ sung, đóng 3 lớp): enum không liệt kê trong hai danh sách mục 5
+/// giữ `AccountWideBlocked` fail-closed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmailChangeWaitClass {
+    /// Phòng thủ: `CancelEmailChange` qua mọi thiết bị;
+    /// `LockAccount`/`RevokeDevice`/`RevokeMember` chỉ từ thiết bị
+    /// khác phía khởi tạo (chống phòng thủ phá hoại tự khóa/thu hồi).
+    Defensive,
+    /// Chỉ chặn phía khởi tạo (mục 5 danh sách thiết bị/phiên khởi
+    /// tạo); thiết bị tin cậy khác qua hạn chế này.
+    InitiatorBlocked,
+    /// Chặn mọi thiết bị (mục 5 danh sách toàn tài khoản + enum
+    /// không liệt kê, fail-closed).
+    AccountWideBlocked,
+}
+
 /// Phân loại một thao tác trên cả ba trục cổng xét: mức bảo đảm
-/// ([`Requirement`]), nghĩa vụ đóng của grant, và có qua được hạn chế
-/// chờ đổi email mất email cũ hay không (chỉ bốn enum phòng thủ).
-/// Một bảng đóng duy nhất cho cả ba trục: thêm biến thể
-/// [`SensitiveAction`] mới buộc phân loại đủ ba trục tại đây, thay vì
-/// chép danh sách biến thể ở ba bảng requirement/obligations/
-/// restriction riêng dễ lệch nhau.
+/// ([`Requirement`]), nghĩa vụ đóng của grant, và lớp hạn chế chờ
+/// đổi email mất email cũ. Một bảng đóng duy nhất cho cả ba trục:
+/// thêm biến thể [`SensitiveAction`] mới buộc phân loại đủ ba trục
+/// tại đây, thay vì chép danh sách biến thể ở ba bảng requirement/
+/// obligations/restriction riêng dễ lệch nhau.
 #[derive(Clone, Copy)]
 struct ActionClassification {
     requirement: Requirement,
     obligations: &'static [SensitiveActionObligation],
-    allowed_during_email_change_wait: bool,
+    email_change_wait_class: EmailChangeWaitClass,
 }
 
 const fn classified(
     requirement: Requirement,
     obligations: &'static [SensitiveActionObligation],
-    allowed_during_email_change_wait: bool,
+    email_change_wait_class: EmailChangeWaitClass,
 ) -> ActionClassification {
     ActionClassification {
         requirement,
         obligations,
-        allowed_during_email_change_wait,
+        email_change_wait_class,
     }
 }
 
 const fn classify(action: SensitiveAction) -> ActionClassification {
+    use EmailChangeWaitClass::{AccountWideBlocked, Defensive, InitiatorBlocked};
     match action {
-        // Máy chính + reauth, không nghĩa vụ đóng, bị hạn chế chờ chặn.
+        // InitiatorBlocked, máy chính + reauth, không nghĩa vụ đóng.
         SensitiveAction::DeleteAccount
         | SensitiveAction::DeleteSpace { .. }
         | SensitiveAction::DeleteItem { .. }
@@ -1129,26 +1180,31 @@ const fn classify(action: SensitiveAction) -> ActionClassification {
         | SensitiveAction::TransferVault { .. }
         | SensitiveAction::DisableBackup
         | SensitiveAction::AddDevice { .. }
-        | SensitiveAction::ConnectCloud { .. }
-        | SensitiveAction::ChangeBackupDestination { .. }
+        | SensitiveAction::ConnectCloud { .. } => {
+            classified(Requirement::TrustedPrimary, &[], InitiatorBlocked)
+        }
+        // AccountWideBlocked, máy chính + reauth, không nghĩa vụ đóng.
+        SensitiveAction::ChangeBackupDestination { .. }
         | SensitiveAction::ConfirmMember { .. }
         | SensitiveAction::AddPasskey
         | SensitiveAction::RemovePasskey { .. }
         | SensitiveAction::UnlockSuspectedExposure { .. }
         | SensitiveAction::ConfirmAnchor { .. }
         | SensitiveAction::SendFormerMemberNotice { .. } => {
-            classified(Requirement::TrustedPrimary, &[], false)
+            classified(Requirement::TrustedPrimary, &[], AccountWideBlocked)
         }
-        // Phòng thủ qua hạn chế chờ nhưng vẫn đòi máy chính (chủ space).
-        SensitiveAction::RevokeMember { .. } => classified(Requirement::TrustedPrimary, &[], true),
-        // Phòng thủ qua hạn chế chờ trên thiết bị tin cậy bất kỳ.
+        // Phòng thủ nhưng vẫn đòi máy chính (chủ space).
+        SensitiveAction::RevokeMember { .. } => {
+            classified(Requirement::TrustedPrimary, &[], Defensive)
+        }
+        // Phòng thủ trên thiết bị tin cậy bất kỳ.
         SensitiveAction::RevokeDevice { .. }
         | SensitiveAction::CancelEmailChange
-        | SensitiveAction::LockAccount => classified(Requirement::AnyTrusted, &[], true),
+        | SensitiveAction::LockAccount => classified(Requirement::AnyTrusted, &[], Defensive),
         SensitiveAction::PromoteVaultTransfer { .. } => classified(
             Requirement::TrustedDestination,
             &[SensitiveActionObligation::VaultTransferPromoteCancellationWindow],
-            false,
+            InitiatorBlocked,
         ),
         SensitiveAction::ChangeEmail {
             variant: EmailChangeVariant::WithOldEmailAccess,
@@ -1156,7 +1212,7 @@ const fn classify(action: SensitiveAction) -> ActionClassification {
         } => classified(
             Requirement::TrustedPrimary,
             email_change_obligations(EmailChangeVariant::WithOldEmailAccess),
-            false,
+            InitiatorBlocked,
         ),
         SensitiveAction::ChangeEmail {
             variant: EmailChangeVariant::WithoutOldEmailAccess,
@@ -1164,20 +1220,26 @@ const fn classify(action: SensitiveAction) -> ActionClassification {
         } => classified(
             Requirement::EmailChangeWithoutOldAccess,
             email_change_obligations(EmailChangeVariant::WithoutOldEmailAccess),
-            false,
+            InitiatorBlocked,
         ),
-        SensitiveAction::ExportVault => {
-            classified(Requirement::TrustedPrimaryVaultPasswordOnly, &[], false)
-        }
+        SensitiveAction::ExportVault => classified(
+            Requirement::TrustedPrimaryVaultPasswordOnly,
+            &[],
+            InitiatorBlocked,
+        ),
         SensitiveAction::ChangeVaultPassword
         | SensitiveAction::RotateRecoveryKey
         | SensitiveAction::RestoreBackup { .. }
-        | SensitiveAction::PromoteBackup => {
-            classified(Requirement::TrustedPrimaryPasswordOrRecoveryKey, &[], false)
-        }
-        SensitiveAction::ResetVaultPassword => {
-            classified(Requirement::TrustedPrimaryBiometricOnly, &[], false)
-        }
+        | SensitiveAction::PromoteBackup => classified(
+            Requirement::TrustedPrimaryPasswordOrRecoveryKey,
+            &[],
+            AccountWideBlocked,
+        ),
+        SensitiveAction::ResetVaultPassword => classified(
+            Requirement::TrustedPrimaryBiometricOnly,
+            &[],
+            AccountWideBlocked,
+        ),
     }
 }
 
@@ -1199,41 +1261,59 @@ pub(crate) const fn email_change_obligations(
     }
 }
 
-/// Hạn chế chờ đổi email mất email cũ chặn **hợp hai danh sách**
-/// CTO-EMAIL-01 mục 5 trên **mọi thiết bị** (siết thêm chủ đích CTO:
-/// ngữ cảnh không mang trục thiết bị/phiên khởi tạo nên không phân
-/// biệt được thiết bị khởi tạo với thiết bị tin cậy khác — residual
-/// trục khởi tạo), trừ đúng bốn enum phòng thủ
-/// `CancelEmailChange`/`LockAccount`/`RevokeDevice`/`RevokeMember`;
-/// mọi enum còn lại bị chặn fail-closed. Hạn chế `Unknown` chặn mọi
-/// thao tác.
+/// Hạn chế chờ đổi email mất email cũ theo trục thiết bị khởi tạo
+/// (CTO-EMAIL-01 bổ sung), xét sau trạng thái tài khoản, trước
+/// thiết bị/phiên/trust/method/evidence: `None` qua; hạn chế
+/// `Unknown` chặn mọi enum; `AccountWideBlocked` chặn mọi thiết bị;
+/// `InitiatorBlocked` chặn đúng khi presenter là phía khởi tạo
+/// (`Known(Some(d))` + `device_id == Some(d)`, hoặc `Known(None)` +
+/// `device_id == None`) hoặc initiator `Unknown`; phòng thủ
+/// `CancelEmailChange` qua mọi thiết bị, còn
+/// `LockAccount`/`RevokeDevice`/`RevokeMember` bị chặn từ phía
+/// khởi tạo/`Unknown` (chống phòng thủ phá hoại) và qua từ thiết bị
+/// khác — vẫn phải qua trust/method/evidence ở các bước sau.
 fn check_restriction(
     restriction: AccountRestriction,
     action: SensitiveAction,
+    presenter_device: Option<DeviceId>,
 ) -> Result<(), SensitiveActionDenial> {
     match restriction {
         AccountRestriction::None => Ok(()),
         AccountRestriction::Unknown => Err(SensitiveActionDenial::RestrictionUnknown),
-        AccountRestriction::PendingEmailChangeWithoutOldEmail => {
-            if classify(action).allowed_during_email_change_wait {
-                Ok(())
-            } else {
+        AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator } => {
+            let presenter_is_initiator = match initiator {
+                RestrictionInitiator::Known(Some(device)) => presenter_device == Some(device),
+                RestrictionInitiator::Known(None) => presenter_device.is_none(),
+                RestrictionInitiator::Unknown => true,
+            };
+            let blocked = match classify(action).email_change_wait_class {
+                EmailChangeWaitClass::AccountWideBlocked => true,
+                EmailChangeWaitClass::InitiatorBlocked => presenter_is_initiator,
+                EmailChangeWaitClass::Defensive => {
+                    presenter_is_initiator && !matches!(action, SensitiveAction::CancelEmailChange)
+                }
+            };
+            if blocked {
                 Err(SensitiveActionDenial::AccountRestricted)
+            } else {
+                Ok(())
             }
         }
     }
 }
 
 /// Bước hạn chế của đường thử lại khởi tạo đang chờ: chỉ đúng hạn chế
-/// chờ thật mới qua. `None` là `AccountRestricted` (đường này không
-/// dùng khi không có lần chờ), `Unknown` fail-closed. Đây không phải
-/// miễn hạn chế theo cờ caller: action do cổng tự dựng từ binding và
-/// aggregate kiểm lại cờ + fingerprint + lần chờ khi trình grant.
+/// chờ thật mới qua, bất kể trục khởi tạo (binding exact đã neo thiết
+/// bị/phương thức của lần khởi tạo; ngữ nghĩa thử lại không đổi).
+/// `None` là `AccountRestricted` (đường này không dùng khi không có
+/// lần chờ), `Unknown` fail-closed. Đây không phải miễn hạn chế theo
+/// cờ caller: action do cổng tự dựng từ binding và aggregate kiểm
+/// lại cờ + fingerprint + lần chờ khi trình grant.
 fn check_pending_retry_restriction(
     restriction: AccountRestriction,
 ) -> Result<(), SensitiveActionDenial> {
     match restriction {
-        AccountRestriction::PendingEmailChangeWithoutOldEmail => Ok(()),
+        AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => Ok(()),
         AccountRestriction::None => Err(SensitiveActionDenial::AccountRestricted),
         AccountRestriction::Unknown => Err(SensitiveActionDenial::RestrictionUnknown),
     }
@@ -1505,9 +1585,12 @@ fn authorize_inner(
         AccountState::Unknown => return Err(SensitiveActionDenial::AccountStateUnknown),
     }
     match mode {
-        // Đường thường: hạn chế chờ chặn mọi ChangeEmail kể cả thử
-        // lại exact; thử lại khởi tạo đang chờ phải đi đường riêng.
-        AuthorizeMode::Normal => check_restriction(context.restriction, action)?,
+        // Đường thường: hạn chế chờ chặn ChangeEmail từ phía khởi
+        // tạo/Unknown kể cả thử lại exact; thử lại khởi tạo đang chờ
+        // phải đi đường riêng.
+        AuthorizeMode::Normal => {
+            check_restriction(context.restriction, action, context.device_id)?;
+        }
         AuthorizeMode::PendingRetry(_) => {
             check_pending_retry_restriction(context.restriction)?;
         }
@@ -1573,9 +1656,11 @@ fn authorize_inner(
 ///
 /// Thứ tự kiểm cố định ghi ở doc module: chính sách → tài khoản → hạn
 /// chế → thiết bị/phiên → phương thức → gắn kết bằng chứng → độ dài
-/// cửa sổ → cửa sổ chứa `now`. Hạn chế chờ đổi email chặn mọi
-/// `ChangeEmail` ở đường này kể cả thử lại exact của lần khởi tạo đang
-/// chờ (đường riêng là [`authorize_pending_email_change_retry`]).
+/// cửa sổ → cửa sổ chứa `now`. Hạn chế chờ đổi email chặn
+/// `ChangeEmail` từ phía khởi tạo/initiator `Unknown` ở đường này kể
+/// cả thử lại exact của lần khởi tạo đang chờ (đường riêng là
+/// [`authorize_pending_email_change_retry`]); thiết bị khác qua hạn
+/// chế nhưng aggregate đang chờ vẫn chặn khởi tạo/áp dụng lần hai.
 /// Grant trả về là một thao tác trên một đích, cờ thử lại đang chờ
 /// `false`, dùng trong cùng giao dịch trước `valid_until`, kèm nghĩa
 /// vụ đóng; cổng quyền đích riêng vẫn bắt buộc và cảnh báo/rate-limit
@@ -2069,7 +2154,9 @@ mod tests {
     /// Ngữ cảnh đang chờ thật khớp binding mẫu.
     fn pending_context(f: &Fixture) -> SensitiveActionContext {
         let mut ctx = context(f, DeviceTrustState::TrustedPrimary);
-        ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(Some(f.device)),
+        };
         ctx
     }
 
@@ -2384,7 +2471,9 @@ mod tests {
         );
         // Chờ đổi email mất email cũ chặn cả enum này.
         let mut restricted = ctx;
-        restricted.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        restricted.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Unknown,
+        };
         assert_eq!(
             authorize(
                 restricted,
@@ -2868,17 +2957,13 @@ mod tests {
                 Some(SensitiveActionDenial::RestrictionUnknown)
             );
         }
-        // Hạn chế chờ đổi email chặn hợp hai danh sách mục 5 mọi thiết
-        // bị: chỉ bốn enum phòng thủ qua cổng.
-        ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        // Initiator Unknown fail-closed, không nới hơn cũ: mọi enum
+        // bị chặn trừ CancelEmailChange phòng thủ thuần.
+        ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Unknown,
+        };
         for action in actions(&f) {
-            let blocked = !matches!(
-                action,
-                SensitiveAction::CancelEmailChange
-                    | SensitiveAction::LockAccount
-                    | SensitiveAction::RevokeDevice { .. }
-                    | SensitiveAction::RevokeMember { .. }
-            );
+            let blocked = !matches!(action, SensitiveAction::CancelEmailChange);
             let result = authorize(
                 ctx,
                 action,
@@ -2897,7 +2982,9 @@ mod tests {
         }
         // Hạn chế xét trước thiết bị: máy lạ xóa tài khoản lúc chờ đổi email.
         let mut untrusted = context(&f, DeviceTrustState::Untrusted);
-        untrusted.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        untrusted.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Unknown,
+        };
         assert_eq!(
             authorize(untrusted, SensitiveAction::DeleteAccount, None).err(),
             Some(SensitiveActionDenial::AccountRestricted)
@@ -4350,7 +4437,9 @@ mod tests {
         ] {
             for action in blocked {
                 let mut ctx = context(&f, trust);
-                ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+                ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                };
                 for method in [
                     ReauthenticationMethod::VaultPassword,
                     ReauthenticationMethod::BiometricCurrentSet,
@@ -4689,7 +4778,9 @@ mod tests {
         };
         let mut stranger = context(&f, DeviceTrustState::Untrusted);
         stranger.device_id = None;
-        stranger.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        stranger.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(None),
+        };
         let grant = authorize_retry(
             stranger,
             stranger_binding,
@@ -4850,7 +4941,9 @@ mod tests {
         );
         let mut ctx = context(&f, DeviceTrustState::Untrusted);
         ctx.session_authentication = SessionAuthentication::TrustedDevice;
-        ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(Some(f.device)),
+        };
         assert_eq!(
             authorize_retry(ctx, binding, None).err(),
             Some(SensitiveActionDenial::ContextInconsistent)
@@ -4908,7 +5001,9 @@ mod tests {
         };
         let mut stranger = context(&f, DeviceTrustState::Untrusted);
         stranger.device_id = None;
-        stranger.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        stranger.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(None),
+        };
         assert_eq!(
             authorize_retry(
                 stranger,
@@ -5318,7 +5413,9 @@ mod tests {
         );
         // Phòng thủ qua hạn chế chờ trên máy phụ; enum khác bị chặn.
         let mut pending_secondary = secondary;
-        pending_secondary.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        pending_secondary.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(Some(f.other_device)),
+        };
         for action in [
             SensitiveAction::CancelEmailChange,
             SensitiveAction::LockAccount,
@@ -5507,10 +5604,11 @@ mod tests {
             );
         }
     }
-    /// QA độc lập: 29 enum (30 ca vì `ChangeEmail` hai biến thể);
-    /// hạn chế chờ chặn đúng 25 ca, chỉ 4 enum phòng thủ qua trên
-    /// máy chính; trên máy phụ `RevokeMember` dừng ở mức tin cậy
-    /// chứ không phải hạn chế; hạn chế `Unknown` chặn cả 30 ca.
+    /// QA độc lập: 29 enum (30 ca vì `ChangeEmail` hai biến thể),
+    /// presenter khác phía khởi tạo: hạn chế chờ chỉ chặn đúng 12 ca
+    /// AccountWideBlocked; trên máy chính 18 ca còn lại qua, trên
+    /// máy phụ các ca đòi máy chính dừng ở mức tin cậy chứ không
+    /// phải hạn chế; hạn chế `Unknown` chặn cả 30 ca.
     #[test]
     fn qa_sensitive_29_variants_restriction_defensive_exactly_four() {
         let f = fixture();
@@ -5521,7 +5619,9 @@ mod tests {
             DeviceTrustState::TrustedSecondary,
         ] {
             let mut ctx = context(&f, trust);
-            ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+            ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(f.other_device)),
+            };
             let (mut ok, mut restricted, mut insufficient) = (0, 0, 0);
             for action in &all {
                 let result = authorize(
@@ -5541,13 +5641,15 @@ mod tests {
                     Err(other) => panic!("trust {trust:?} action {action:?}: {other:?}"),
                 }
             }
-            assert_eq!(restricted, 26, "trust {trust:?}");
+            assert_eq!(restricted, 12, "trust {trust:?}");
             if trust == DeviceTrustState::TrustedPrimary {
-                assert_eq!((ok, insufficient), (4, 0));
+                assert_eq!((ok, insufficient), (18, 0));
             } else {
-                // Cancel/Lock/RevokeDevice qua; RevokeMember qua hạn
-                // chế nhưng đòi máy chính.
-                assert_eq!((ok, insufficient), (3, 1));
+                // Defensive Cancel/Lock/RevokeDevice + Promote đúng
+                // máy đích + ChangeEmail mất cũ qua; RevokeMember và
+                // 12 ca InitiatorBlocked đòi máy chính dừng ở mức
+                // tin cậy.
+                assert_eq!((ok, insufficient), (5, 13));
             }
         }
         let mut ctx = context(&f, DeviceTrustState::TrustedPrimary);
@@ -5569,6 +5671,291 @@ mod tests {
                 "{action:?}"
             );
         }
+    }
+
+    /// Lớp kỳ vọng độc lập cho ma trận trục khởi tạo (29 enum, 30 ca
+    /// vì `ChangeEmail` hai biến thể): Defensive 4, InitiatorBlocked
+    /// 13 enum/14 ca, AccountWideBlocked 12.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum WaitClass {
+        Defensive,
+        InitiatorBlocked,
+        AccountWideBlocked,
+    }
+
+    fn wait_class(action: SensitiveAction) -> WaitClass {
+        match action {
+            SensitiveAction::CancelEmailChange
+            | SensitiveAction::LockAccount
+            | SensitiveAction::RevokeDevice { .. }
+            | SensitiveAction::RevokeMember { .. } => WaitClass::Defensive,
+            SensitiveAction::AddDevice { .. }
+            | SensitiveAction::ExportVault
+            | SensitiveAction::DeleteAccount
+            | SensitiveAction::DeleteSpace { .. }
+            | SensitiveAction::DeleteItem { .. }
+            | SensitiveAction::ChangeSpaceConfiguration { .. }
+            | SensitiveAction::TransferOwnership { .. }
+            | SensitiveAction::TransferVault { .. }
+            | SensitiveAction::PromoteVaultTransfer { .. }
+            | SensitiveAction::DisconnectCloud { .. }
+            | SensitiveAction::ConnectCloud { .. }
+            | SensitiveAction::DisableBackup
+            | SensitiveAction::ChangeEmail { .. } => WaitClass::InitiatorBlocked,
+            SensitiveAction::ConfirmMember { .. }
+            | SensitiveAction::AddPasskey
+            | SensitiveAction::RemovePasskey { .. }
+            | SensitiveAction::ChangeVaultPassword
+            | SensitiveAction::ResetVaultPassword
+            | SensitiveAction::RotateRecoveryKey
+            | SensitiveAction::ChangeBackupDestination { .. }
+            | SensitiveAction::RestoreBackup { .. }
+            | SensitiveAction::PromoteBackup
+            | SensitiveAction::UnlockSuspectedExposure { .. }
+            | SensitiveAction::ConfirmAnchor { .. }
+            | SensitiveAction::SendFormerMemberNotice { .. } => WaitClass::AccountWideBlocked,
+        }
+    }
+
+    /// Ma trận 29 enum × {initiator, other trusted, Known(None)+None,
+    /// Known(None)+trusted, initiator Unknown}: thứ tự hạn chế sau
+    /// account-state, trước device/session (presenter máy lạ bị chặn
+    /// AccountRestricted chứ không phải lỗi trust, trừ Cancel qua
+    /// hạn chế rồi dừng ở trust).
+    #[test]
+    fn email_change_wait_initiator_axis_matrix_29_enums() {
+        let f = fixture();
+        let all = actions(&f);
+        assert_eq!(all.len(), 30);
+        let (mut defensive, mut initiator_blocked, mut account_wide) = (0, 0, 0);
+        for action in &all {
+            match wait_class(*action) {
+                WaitClass::Defensive => defensive += 1,
+                WaitClass::InitiatorBlocked => initiator_blocked += 1,
+                WaitClass::AccountWideBlocked => account_wide += 1,
+            }
+        }
+        assert_eq!((defensive, initiator_blocked, account_wide), (4, 14, 12));
+
+        // Presenter máy chính f.device trong 4 kịch bản đầu/cuối.
+        let scenarios: [(RestrictionInitiator, bool); 4] = [
+            // Initiator trình: chỉ Cancel qua.
+            (RestrictionInitiator::Known(Some(f.device)), true),
+            // Thiết bị tin cậy khác trình: Defensive+InitiatorBlocked qua.
+            (RestrictionInitiator::Known(Some(f.other_device)), false),
+            // Khóa khôi phục máy lạ khởi tạo, thiết bị tin cậy trình.
+            (RestrictionInitiator::Known(None), false),
+            // Initiator Unknown: như initiator trình, không nới hơn cũ.
+            (RestrictionInitiator::Unknown, true),
+        ];
+        for (initiator, presenter_is_initiator) in scenarios {
+            for action in &all {
+                let mut ctx = context(&f, DeviceTrustState::TrustedPrimary);
+                ctx.restriction =
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+                let result = authorize(
+                    ctx,
+                    *action,
+                    Some(evidence(&f, ctx, *action, method_for(*action))),
+                );
+                let expect_ok = match wait_class(*action) {
+                    WaitClass::AccountWideBlocked => false,
+                    WaitClass::InitiatorBlocked => !presenter_is_initiator,
+                    WaitClass::Defensive => {
+                        !presenter_is_initiator
+                            || matches!(action, SensitiveAction::CancelEmailChange)
+                    }
+                };
+                if expect_ok {
+                    assert!(result.is_ok(), "{initiator:?} {action:?}");
+                } else {
+                    assert_eq!(
+                        result.err(),
+                        Some(SensitiveActionDenial::AccountRestricted),
+                        "{initiator:?} {action:?}"
+                    );
+                }
+            }
+        }
+
+        // Known(None) + presenter None (máy lạ khóa khôi phục là phía
+        // khởi tạo): mọi enum AccountRestricted trước trust/method,
+        // trừ Cancel qua hạn chế rồi bị DeviceNotTrusted.
+        for action in &all {
+            let mut ctx = context(&f, DeviceTrustState::Untrusted);
+            ctx.device_id = None;
+            ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(None),
+            };
+            let result = authorize(
+                ctx,
+                *action,
+                Some(evidence(
+                    &f,
+                    ctx,
+                    *action,
+                    ReauthenticationMethod::RecoveryKey,
+                )),
+            );
+            if matches!(action, SensitiveAction::CancelEmailChange) {
+                assert_eq!(
+                    result.err(),
+                    Some(SensitiveActionDenial::DeviceNotTrusted),
+                    "{action:?}"
+                );
+            } else {
+                assert_eq!(
+                    result.err(),
+                    Some(SensitiveActionDenial::AccountRestricted),
+                    "{action:?}"
+                );
+            }
+        }
+
+        // Thứ tự: account-state trước hạn chế trục; hạn chế Unknown
+        // (không phải initiator Unknown) chặn hết RestrictionUnknown.
+        let mut ctx = context(&f, DeviceTrustState::TrustedPrimary);
+        ctx.account_state = AccountState::Inactive;
+        ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(Some(f.device)),
+        };
+        assert_eq!(
+            authorize(ctx, SensitiveAction::CancelEmailChange, None).err(),
+            Some(SensitiveActionDenial::AccountNotActive)
+        );
+        ctx.account_state = AccountState::Active;
+        ctx.restriction = AccountRestriction::Unknown;
+        for action in &all {
+            assert_eq!(
+                authorize(
+                    ctx,
+                    *action,
+                    Some(evidence(&f, ctx, *action, method_for(*action))),
+                )
+                .err(),
+                Some(SensitiveActionDenial::RestrictionUnknown),
+                "{action:?}"
+            );
+        }
+    }
+
+    /// Chống phòng thủ phá hoại: phía khởi tạo không tự khóa/thu hồi
+    /// được trong lúc chờ, thiết bị tin cậy khác mint được cả
+    /// RevokeDevice nhắm chính thiết bị khởi tạo, phía khởi tạo vẫn
+    /// hủy được lần chờ của mình.
+    #[test]
+    fn email_change_wait_initiator_cannot_destructive_defence() {
+        let f = fixture();
+        let destructive = [
+            SensitiveAction::LockAccount,
+            SensitiveAction::RevokeDevice {
+                target_device: f.third_device,
+            },
+            SensitiveAction::RevokeMember {
+                space: f.space,
+                member: f.other_account,
+            },
+        ];
+        let mut initiator_ctx = context(&f, DeviceTrustState::TrustedPrimary);
+        initiator_ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(Some(f.device)),
+        };
+        for action in destructive {
+            assert_eq!(
+                authorize(
+                    initiator_ctx,
+                    action,
+                    Some(evidence(
+                        &f,
+                        initiator_ctx,
+                        action,
+                        ReauthenticationMethod::VaultPassword,
+                    )),
+                )
+                .err(),
+                Some(SensitiveActionDenial::AccountRestricted),
+                "{action:?}"
+            );
+        }
+        assert!(
+            authorize(
+                initiator_ctx,
+                SensitiveAction::CancelEmailChange,
+                Some(evidence(
+                    &f,
+                    initiator_ctx,
+                    SensitiveAction::CancelEmailChange,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .is_ok()
+        );
+        // Thiết bị khác (máy chính other_device): mint được cả ba,
+        // gồm thu hồi chính thiết bị khởi tạo f.device.
+        let mut other_ctx = context(&f, DeviceTrustState::TrustedPrimary);
+        other_ctx.device_id = Some(f.other_device);
+        other_ctx.restriction = initiator_ctx.restriction;
+        for action in [
+            SensitiveAction::LockAccount,
+            SensitiveAction::RevokeDevice {
+                target_device: f.device,
+            },
+            SensitiveAction::RevokeMember {
+                space: f.space,
+                member: f.other_account,
+            },
+            SensitiveAction::CancelEmailChange,
+        ] {
+            let grant = authorize(
+                other_ctx,
+                action,
+                Some(evidence(
+                    &f,
+                    other_ctx,
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .unwrap();
+            assert_eq!(grant.action(), action);
+            assert_eq!(grant.device_id(), Some(f.other_device));
+        }
+        // Initiator Unknown: không thiết bị nào khóa/thu hồi phòng
+        // thủ được, Cancel vẫn qua.
+        let mut unknown_ctx = other_ctx;
+        unknown_ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Unknown,
+        };
+        for action in destructive {
+            assert_eq!(
+                authorize(
+                    unknown_ctx,
+                    action,
+                    Some(evidence(
+                        &f,
+                        unknown_ctx,
+                        action,
+                        ReauthenticationMethod::VaultPassword,
+                    )),
+                )
+                .err(),
+                Some(SensitiveActionDenial::AccountRestricted),
+                "{action:?}"
+            );
+        }
+        assert!(
+            authorize(
+                unknown_ctx,
+                SensitiveAction::CancelEmailChange,
+                Some(evidence(
+                    &f,
+                    unknown_ctx,
+                    SensitiveAction::CancelEmailChange,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+            .is_ok()
+        );
     }
 
     /// QA độc lập: binding phiên bản cực trị (`u16::MAX`) bị từ
@@ -5698,7 +6085,9 @@ mod tests {
             .is_ok()
         );
         let mut pending = secondary;
-        pending.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        pending.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(Some(f.device)),
+        };
         assert_eq!(
             authorize(
                 pending,

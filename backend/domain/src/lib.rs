@@ -331,8 +331,15 @@
 //!   ngoại lệ; đăng ký thiết bị, chuyển máy chính từ bản sao lưu,
 //!   hoàn tất tham gia, tự rời và rời hệ thống không dùng
 //!   `SensitiveOperationId`. Khác trục là xung đột, A-B-A bị sổ chặn
-//!   trước khi mint. Đường thường vẫn chặn mọi `ChangeEmail` khi đang
-//!   chờ kể cả thử lại exact, không cờ caller nào miễn hạn chế. Thử
+//!   trước khi mint. Hạn chế chờ đổi email mang trục thiết bị khởi
+//!   tạo suy từ aggregate cùng giao dịch (cấm chép request, cấm mặc
+//!   định `Known`; initiator `Unknown` fail-closed trừ
+//!   `CancelEmailChange`, phòng thủ phá hoại cấm từ phía khởi tạo,
+//!   enum không liệt kê giữ chặn toàn tài khoản, trục phiên residual
+//!   G1): đường thường chặn `ChangeEmail` từ phía khởi tạo/`Unknown`
+//!   khi đang chờ kể cả thử lại exact, thiết bị khác qua hạn chế
+//!   nhưng aggregate đang chờ vẫn chặn lần hai, không cờ caller nào
+//!   miễn hạn chế. Thử
 //!   lại đúng thao tác/đích/tham số ngoài bảy ngoại lệ trên chỉ sau
 //!   kiểm quyền hiện tại + bằng chứng tươi; bị từ chối không tiêu
 //!   hao định danh/không đổi sổ nhưng bằng chứng/grant đã trình bị
@@ -378,8 +385,10 @@
 //!   danh tính hiện tại/đích + OTP cả hai email, hiệu lực ngay; mất
 //!   email cũ thì grant mật khẩu két thiết bị tin cậy/khóa khôi phục
 //!   (sinh trắc học bị từ chối) + OTP email mới vào chờ an toàn tối đa
-//!   một lần chờ, email cũ chưa đổi, hạn chế suy từ trạng thái để cổng
-//!   §4.4 chặn đúng tập FR-02b, hủy bằng OTP email cũ hoặc thiết bị
+//!   một lần chờ, email cũ chưa đổi, hạn chế kèm trục thiết bị khởi
+//!   tạo exact suy từ trạng thái để cổng §4.4 chặn theo trục
+//!   (ảnh chụp lệch trục `SnapshotMismatch`), hủy bằng OTP email cũ
+//!   hoặc thiết bị
 //!   tin cậy (OTP email mới/khóa khôi phục/passkey-only không hủy
 //!   được), hết chờ hoàn tất không nhận chính sách. Chính sách chờ/
 //!   trần cửa sổ OTP truyền tường minh, không `Default`/hằng số,

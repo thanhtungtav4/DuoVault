@@ -484,8 +484,8 @@ use crate::ids::{AccountId, DeviceId, VaultSnapshotId, VaultTransferId, VaultTra
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionGrant, SensitiveActionObligation,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
+    SensitiveAction, SensitiveActionGrant, SensitiveActionObligation,
 };
 
 const PUBLIC_CODE: &str = "vault.transfer_not_available";
@@ -1997,14 +1997,13 @@ impl VaultTransfer {
         }
         match snapshot.restriction {
             AccountRestriction::Unknown => Err(VaultTransferError::RestrictionUnknown),
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
                 if path == AuthorityPath::ActiveNoRestriction =>
             {
                 Err(VaultTransferError::AccountRestricted)
             }
-            AccountRestriction::None | AccountRestriction::PendingEmailChangeWithoutOldEmail => {
-                Ok(())
-            }
+            AccountRestriction::None
+            | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => Ok(()),
         }
     }
 
@@ -7698,7 +7697,9 @@ mod tests {
         let f = fx();
         let active = AccountState::Active;
         let none = AccountRestriction::None;
-        let pending = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        let pending = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Unknown,
+        };
         let tp = DeviceTrustState::TrustedPrimary;
         let ts = DeviceTrustState::TrustedSecondary;
         let cases = [
@@ -8064,7 +8065,9 @@ mod tests {
             device_id: Some(f.source),
             device_trust: DeviceTrustState::TrustedPrimary,
             session_authentication: SessionAuthentication::TrustedDevice,
-            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         };
         let evidence = VerifiedReauthentication::from_server_verification_with_binding(
             f.account,
@@ -9105,7 +9108,9 @@ mod tests {
         let snapshot = snap_custom(
             &f,
             AccountState::Active,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             f.source,
             DeviceTrustState::TrustedPrimary,
             DeviceTrustState::TrustedSecondary,
@@ -9459,7 +9464,9 @@ mod tests {
         for (state, restriction, expected) in [
             (
                 AccountState::Active,
-                AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
                 VaultTransferError::AccountRestricted,
             ),
             (
@@ -10373,7 +10380,9 @@ mod tests {
         let snapshot = snap_custom(
             &f,
             AccountState::Active,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             f.destination,
             DeviceTrustState::Revoked,
             DeviceTrustState::TrustedPrimary,
@@ -10400,7 +10409,9 @@ mod tests {
             snap_custom(
                 f,
                 AccountState::Inactive,
-                AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
                 f.source,
                 DeviceTrustState::TrustedPrimary,
                 DeviceTrustState::TrustedSecondary,
@@ -11069,7 +11080,9 @@ mod tests {
         let snapshot = registry_snapshot(
             &f,
             &registry,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         assert_eq!(
             registry.promote_primary(
@@ -15049,7 +15062,9 @@ mod tests {
         let inactive_pending_revoked = snap_custom(
             &f,
             AccountState::Inactive,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             f.source,
             DeviceTrustState::TrustedPrimary,
             DeviceTrustState::Revoked,
@@ -15165,7 +15180,9 @@ mod tests {
             snap_custom(
                 &f,
                 AccountState::Active,
-                AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
                 f.source,
                 DeviceTrustState::TrustedPrimary,
                 DeviceTrustState::TrustedSecondary,
@@ -15805,7 +15822,9 @@ mod tests {
         let pending = snap_custom(
             &f,
             AccountState::Active,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             f.source,
             DeviceTrustState::TrustedPrimary,
             DeviceTrustState::TrustedSecondary,
@@ -17243,7 +17262,9 @@ mod tests {
         let snapshot = snap_custom(
             &f,
             AccountState::Active,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             f.source,
             DeviceTrustState::TrustedPrimary,
             DeviceTrustState::TrustedSecondary,
@@ -17254,7 +17275,9 @@ mod tests {
         assert_eq!(snapshot.account_state(), AccountState::Active);
         assert_eq!(
             snapshot.restriction(),
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            }
         );
         assert_eq!(snapshot.primary_device_id(), f.source);
         assert_eq!(snapshot.source_trust(), DeviceTrustState::TrustedPrimary);
@@ -18079,7 +18102,9 @@ mod tests {
         let pending_snapshot = registry_snapshot(
             &f,
             &registry,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         assert_eq!(
             registry.promote_primary(
@@ -18653,7 +18678,9 @@ mod tests {
         for (state, restriction, expected) in [
             (
                 AccountState::Active,
-                AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
                 VaultTransferError::AccountRestricted,
             ),
             (
@@ -18836,7 +18863,9 @@ mod tests {
         let pending = snap_custom(
             &f,
             AccountState::Active,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             f.source,
             DeviceTrustState::TrustedPrimary,
             DeviceTrustState::TrustedSecondary,
@@ -19154,7 +19183,9 @@ mod tests {
         let snapshot = snap_custom(
             &f,
             AccountState::Inactive,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             f.source,
             DeviceTrustState::TrustedPrimary,
             DeviceTrustState::TrustedSecondary,
@@ -19833,7 +19864,9 @@ mod tests {
                 _ => DeviceTrustState::TrustedSecondary,
             };
             let restriction = match next() % 10 {
-                0 => AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                0 => AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
                 1 => AccountRestriction::Unknown,
                 _ => AccountRestriction::None,
             };

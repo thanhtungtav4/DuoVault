@@ -400,8 +400,8 @@ use crate::ids::{
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionGrant, SensitiveActionPolicy,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
+    SensitiveAction, SensitiveActionGrant, SensitiveActionPolicy,
 };
 
 const PUBLIC_CODE: &str = "vault.backup_not_available";
@@ -1860,10 +1860,11 @@ impl AccountVaultBackup {
         );
         match snapshot.restriction {
             AccountRestriction::Unknown => return Err(VaultBackupError::RestrictionUnknown),
-            AccountRestriction::PendingEmailChangeWithoutOldEmail if block_pending => {
+            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } if block_pending => {
                 return Err(VaultBackupError::AccountRestricted);
             }
-            AccountRestriction::None | AccountRestriction::PendingEmailChangeWithoutOldEmail => {}
+            AccountRestriction::None
+            | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => {}
         }
         match path {
             AuthorityPath::System => Ok(()),
@@ -5070,7 +5071,9 @@ mod tests {
                     AccountState::Active,
                     Some(primary()),
                     DeviceTrustState::TrustedPrimary,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                 ),
                 VaultBackupError::AccountRestricted,
             ),
@@ -5192,7 +5195,9 @@ mod tests {
             AccountState::Active,
             Some(primary()),
             DeviceTrustState::TrustedPrimary,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         assert_eq!(
             backup.configure(op(2), &pending, settings(), policy(), at(1010)),
@@ -5560,7 +5565,9 @@ mod tests {
             AccountState::Active,
             Some(primary()),
             DeviceTrustState::TrustedPrimary,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         assert_eq!(
             backup.start(
@@ -6410,7 +6417,9 @@ mod tests {
             AccountState::Active,
             Some(primary()),
             DeviceTrustState::TrustedPrimary,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         let assertion = restore_assertion(
             &backup,
@@ -8274,7 +8283,9 @@ mod tests {
         ];
         let restrictions = [
             AccountRestriction::None,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             AccountRestriction::Unknown,
         ];
         for (device_id, trust) in trusts {
@@ -8952,7 +8963,9 @@ mod tests {
                     AccountState::Active,
                     Some(primary()),
                     DeviceTrustState::TrustedPrimary,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                 ),
                 BackupNetworkObservation::Wifi,
                 4,
@@ -9696,7 +9709,9 @@ mod tests {
             AccountState::Active,
             Some(primary()),
             DeviceTrustState::TrustedPrimary,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         let mut moved = settings();
         moved.destination = other_destination();
@@ -10567,7 +10582,9 @@ mod tests {
                     AccountState::Active,
                     Some(primary()),
                     DeviceTrustState::TrustedPrimary,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                 ),
                 VaultBackupError::AccountRestricted,
             ),
@@ -11536,7 +11553,9 @@ mod tests {
             AccountState::Active,
             Some(primary()),
             DeviceTrustState::TrustedPrimary,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         )
     }
 
@@ -11580,7 +11599,9 @@ mod tests {
         ] {
             for restriction in [
                 AccountRestriction::None,
-                AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
                 AccountRestriction::Unknown,
             ] {
                 for (device_id, trust) in trusts {
@@ -11592,7 +11613,7 @@ mod tests {
                             AccountRestriction::Unknown => {
                                 Err(VaultBackupError::RestrictionUnknown)
                             }
-                            AccountRestriction::PendingEmailChangeWithoutOldEmail => {
+                            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => {
                                 Err(VaultBackupError::AccountRestricted)
                             }
                             AccountRestriction::None => match trust {
@@ -11630,7 +11651,9 @@ mod tests {
         for account_state in [AccountState::Active, AccountState::Inactive] {
             for restriction in [
                 AccountRestriction::None,
-                AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
             ] {
                 for (device_id, trust) in trusts {
                     let mut backup = enabled();
@@ -11721,7 +11744,9 @@ mod tests {
                     AccountState::Active,
                     Some(secondary()),
                     DeviceTrustState::Untrusted,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    }
                 ),
                 assertion,
                 1,
@@ -14266,7 +14291,9 @@ mod tests {
                     AccountState::Active,
                     Some(secondary()),
                     DeviceTrustState::TrustedSecondary,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                 ),
                 restore_completion(&backup, op(21), secondary(), snap(1), 1070),
                 policy(),

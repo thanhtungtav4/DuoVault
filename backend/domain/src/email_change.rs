@@ -18,10 +18,12 @@
 //!   cậy, hoặc khóa khôi phục kể cả máy lạ; sinh trắc học bị từ chối)
 //!   kèm OTP email mới, vào trạng thái chờ an toàn: email hiện tại
 //!   **chưa đổi**, hạn chế
-//!   [`AccountRestriction::PendingEmailChangeWithoutOldEmail`] suy ra
-//!   từ trạng thái để cổng §4.4 chặn đúng tập FR-02b (thêm thiết bị ở
-//!   tầng gọi, xóa tài khoản, chuyển chủ, chuyển két, đổi email lần
-//!   nữa). Hết chờ mà không bị hủy thì
+//!   [`AccountRestriction::PendingEmailChangeWithoutOldEmail`] kèm
+//!   trục thiết bị khởi tạo exact suy ra từ trạng thái để cổng §4.4
+//!   chặn theo trục (lớp phía khởi tạo/toàn tài khoản/phòng thủ
+//!   CTO-EMAIL-01 bổ sung; thêm thiết bị ở tầng gọi vẫn chặn theo
+//!   hạn chế suy từ aggregate). Ảnh chụp lệch trục là
+//!   `SnapshotMismatch`. Hết chờ mà không bị hủy thì
 //!   [`AccountEmailChange::complete_pending`] áp dụng; trong chờ, email
 //!   cũ (OTP) hoặc bất kỳ thiết bị tin cậy nào cũng hủy được qua
 //!   [`AccountEmailChange::cancel_pending`] — hai kênh hủy là hai kiểu
@@ -152,7 +154,9 @@
 //! lại khởi tạo suy từ bản ghi `last_operation`/`pending_change`
 //! trong cùng giao dịch, không chép request, và chỉ gọi đường thử
 //! lại sau khi sổ + bản ghi đã nhận diện exact; đường thường ở cổng
-//! §4.4 vẫn chặn mọi `ChangeEmail` khi đang chờ kể cả thử lại exact.
+//! §4.4 chặn `ChangeEmail` từ phía khởi tạo/initiator `Unknown` khi
+//! đang chờ kể cả thử lại exact, thiết bị khác qua hạn chế nhưng
+//! aggregate đang chờ vẫn chặn khởi tạo/áp dụng lần hai.
 //! Khi thử lại khởi tạo, chính sách trình lại phải có
 //! `safety_wait_secs` bằng đúng `pending_change().safety_wait_secs`
 //! gốc (khác là `OperationConflict`, kể cả 0/âm/cực lớn) còn
@@ -377,7 +381,8 @@ use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
     AccountRestriction, DeviceTrustState, EmailChangeVariant, ReauthenticationMethod,
-    SensitiveAction, SensitiveActionGrant, SessionAuthentication, email_change_obligations,
+    RestrictionInitiator, SensitiveAction, SensitiveActionGrant, SessionAuthentication,
+    email_change_obligations,
 };
 
 const PUBLIC_CODE: &str = "email_change.not_available";
@@ -1203,16 +1208,22 @@ impl AccountEmailChange {
         }
     }
 
-    /// Hạn chế tài khoản suy thuần từ trạng thái: đang chờ đổi email
-    /// mất email cũ thì cổng §4.4 chặn đúng tập FR-02b, ngược lại
-    /// không hạn chế. Tầng gọi trình đúng giá trị này trên ảnh chụp
-    /// mọi thao tác nhạy cảm trong chờ.
+    /// Hạn chế tài khoản suy thuần từ trạng thái, kèm trục thiết bị
+    /// khởi tạo exact `pending.initiated_by_device`
+    /// (`Known(None)` = khóa khôi phục máy lạ): đang chờ đổi email
+    /// mất email cũ thì cổng §4.4 chặn theo trục đó, ngược lại không
+    /// hạn chế. Tầng gọi trình đúng giá trị này — suy từ aggregate
+    /// trong cùng giao dịch, cấm chép từ request — trên ảnh chụp
+    /// mọi thao tác nhạy cảm trong chờ; ảnh chụp lệch trục là
+    /// `SnapshotMismatch`.
     #[must_use]
     pub const fn restriction(&self) -> AccountRestriction {
         match self.state {
             EmailChangeState::Idle => AccountRestriction::None,
-            EmailChangeState::PendingSafetyWait(_) => {
-                AccountRestriction::PendingEmailChangeWithoutOldEmail
+            EmailChangeState::PendingSafetyWait(pending) => {
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Known(pending.initiated_by_device),
+                }
             }
         }
     }
@@ -2806,7 +2817,9 @@ mod tests {
         assert_eq!(aggregate.generation(), 2);
         assert_eq!(
             aggregate.restriction(),
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(f.device)),
+            }
         );
         let pending = aggregate.pending_change().unwrap();
         assert_eq!(pending.change_id, change);
@@ -3075,13 +3088,15 @@ mod tests {
     }
 
     #[test]
-    fn restriction_from_pending_blocks_union_except_defensive_at_gate() {
+    fn restriction_from_pending_initiator_axis_at_gate() {
         let f = fx();
         let (aggregate, _op, _change) = pending_agg(&f);
         let restriction = aggregate.restriction();
         assert_eq!(
             restriction,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(f.device)),
+            }
         );
         let space = SpaceId::new();
         let actions: Vec<(SensitiveAction, bool)> = vec![
@@ -3094,19 +3109,22 @@ mod tests {
                 },
                 true,
             ),
+            // Phòng thủ phá hoại từ chính phía khởi tạo bị chặn.
             (
                 SensitiveAction::RevokeMember {
                     space,
                     member: f.other_account,
                 },
-                false,
+                true,
             ),
             (
                 SensitiveAction::RevokeDevice {
                     target_device: f.third_device,
                 },
-                false,
+                true,
             ),
+            (SensitiveAction::LockAccount, true),
+            (SensitiveAction::CancelEmailChange, false),
             (SensitiveAction::ChangeSpaceConfiguration { space }, true),
             (
                 SensitiveAction::TransferOwnership {
@@ -3185,8 +3203,197 @@ mod tests {
                 assert!(result.is_ok(), "action {action:?} must not be blocked");
             }
         }
+        // Thiết bị tin cậy khác trình: InitiatorBlocked + phòng thủ
+        // phá hoại qua hạn chế (vẫn qua trust/method/evidence).
+        for action in [
+            SensitiveAction::DeleteAccount,
+            SensitiveAction::LockAccount,
+            SensitiveAction::RevokeDevice {
+                target_device: f.device,
+            },
+            SensitiveAction::RevokeMember {
+                space,
+                member: f.other_account,
+            },
+        ] {
+            let context = SensitiveActionContext {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                device_id: Some(f.other_device),
+                device_trust: DeviceTrustState::TrustedPrimary,
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction,
+            };
+            let evidence = VerifiedReauthentication::from_server_verification_with_binding(
+                f.account,
+                Some(f.other_device),
+                crate::ids::SensitiveOperationId::new(),
+                action,
+                ReauthenticationMethod::VaultPassword,
+                at(20),
+                at(320),
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
+            );
+            assert!(
+                authorize_sensitive_action(
+                    context,
+                    action,
+                    Some(evidence),
+                    SensitiveActionPolicy {
+                        max_reauthentication_window_secs: 300,
+                    },
+                    at(20),
+                )
+                .is_ok(),
+                "other presenter {action:?} must pass restriction"
+            );
+        }
         // Idle: không hạn chế.
         assert_eq!(agg(&f).restriction(), AccountRestriction::None);
+    }
+
+    /// Ảnh chụp lệch trục khởi tạo (thiết bị khác/`Known(None)`/
+    /// `Unknown` so với `Known(Some(device))` của aggregate) là
+    /// `SnapshotMismatch`; thử lại exact nhận `AlreadyPending`, thử
+    /// lại từ thiết bị khác và grant đường thường trình cho thử lại
+    /// bị từ chối, mọi từ chối không đổi state.
+    #[test]
+    fn restriction_initiator_axis_snapshot_and_retry_gates() {
+        let f = fx();
+        let (mut aggregate, operation, change) = pending_agg(&f);
+        let before = state(&aggregate);
+        let base = snapshot(&f, &aggregate);
+        assert_eq!(
+            base.restriction,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(f.device)),
+            }
+        );
+        for initiator in [
+            RestrictionInitiator::Known(Some(f.other_device)),
+            RestrictionInitiator::Known(None),
+            RestrictionInitiator::Unknown,
+        ] {
+            let snap = EmailChangeSnapshot {
+                restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator },
+                ..base
+            };
+            let cancel_op = EmailChangeOperationId::new();
+            assert_eq!(
+                aggregate.cancel_pending(
+                    cancel_op,
+                    change,
+                    &snap,
+                    old_email_cancel(&f, cancel_op, change, f.current, at(20)),
+                    policy(),
+                    at(20),
+                ),
+                Err(EmailChangeError::SnapshotMismatch),
+                "{initiator:?}"
+            );
+            assert_eq!(state(&aggregate), before);
+        }
+        // Thử lại exact: AlreadyPending, không đổi state.
+        let binding = retry_binding(&aggregate);
+        let retry_grant = mint_pending_retry(&aggregate, binding, at(20));
+        assert_eq!(
+            initiate_with(
+                &mut aggregate,
+                operation,
+                change,
+                f.new_email,
+                &base,
+                EmailIdentityAvailability::Available,
+                retry_grant,
+                otp_fresh(
+                    &f,
+                    operation,
+                    EmailOtpPurpose::NewEmailForChange,
+                    f.new_email,
+                    at(20)
+                ),
+                policy(),
+                at(20),
+            ),
+            Ok(EmailChangeOutcome::AlreadyPending)
+        );
+        assert_eq!(state(&aggregate), before);
+        // Grant thử lại tự nhất quán nhưng từ thiết bị khác: cổng
+        // mint được, aggregate từ chối xung đột fingerprint.
+        let other_binding = PendingEmailChangeRetryBinding {
+            device_id: Some(f.other_device),
+            ..binding
+        };
+        let mut other_ctx = retry_context(&aggregate, binding);
+        other_ctx.device_id = Some(f.other_device);
+        let other_grant = mint_pending_retry_with(
+            other_ctx,
+            other_binding,
+            retry_evidence(other_binding, at(20), at(320)),
+            at(20),
+        )
+        .unwrap();
+        assert_eq!(
+            initiate_with(
+                &mut aggregate,
+                operation,
+                change,
+                f.new_email,
+                &base,
+                EmailIdentityAvailability::Available,
+                other_grant,
+                otp_fresh(
+                    &f,
+                    operation,
+                    EmailOtpPurpose::NewEmailForChange,
+                    f.new_email,
+                    at(20)
+                ),
+                policy(),
+                at(20),
+            ),
+            Err(EmailChangeError::OperationConflict)
+        );
+        assert_eq!(state(&aggregate), before);
+        // Grant đường thường (cờ false, mint khi không hạn chế)
+        // trình cho thử lại exact: GrantMismatch.
+        let normal_grant = grant(
+            &f,
+            AccountRestriction::None,
+            EmailChangeVariant::WithoutOldEmailAccess,
+            f.current,
+            f.new_email,
+            operation,
+            at(20),
+        );
+        assert!(!normal_grant.is_pending_email_change_retry());
+        assert_eq!(
+            initiate_with(
+                &mut aggregate,
+                operation,
+                change,
+                f.new_email,
+                &base,
+                EmailIdentityAvailability::Available,
+                normal_grant,
+                otp_fresh(
+                    &f,
+                    operation,
+                    EmailOtpPurpose::NewEmailForChange,
+                    f.new_email,
+                    at(20)
+                ),
+                policy(),
+                at(20),
+            ),
+            Err(EmailChangeError::GrantMismatch)
+        );
+        assert_eq!(state(&aggregate), before);
     }
 
     #[test]
@@ -4171,7 +4378,9 @@ mod tests {
         let snap = snapshot(&f, &aggregate);
         assert_eq!(
             snap.restriction,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(f.device)),
+            }
         );
         // Cổng đường thường với hạn chế pending thật chặn thao tác mới
         // cả hai biến thể, không mint được grant để trình.
@@ -4183,7 +4392,9 @@ mod tests {
                 mint(
                     &f,
                     f.account,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Known(Some(f.device)),
+                    },
                     variant,
                     f.current,
                     f.third_email,
@@ -4546,7 +4757,9 @@ mod tests {
             ),
             (
                 EmailChangeSnapshot {
-                    restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                     ..base
                 },
                 EmailChangeError::SnapshotMismatch,
@@ -5820,6 +6033,11 @@ mod tests {
             invalid
         );
         assert_eq!(with_pending(&|p| p.initiated_by_device = None), invalid);
+        // Sửa trục khởi tạo lệch fingerprint đã ghi: InvalidRecord.
+        assert_eq!(
+            with_pending(&|p| p.initiated_by_device = Some(f.other_device)),
+            invalid
+        );
         assert_eq!(
             with_pending(&|p| p.change_id = EmailChangeId::new()),
             invalid
@@ -6304,7 +6522,9 @@ mod tests {
         let ctx = retry_context(&aggregate, binding);
         assert_eq!(
             ctx.restriction,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(f.device)),
+            }
         );
         // Đổi email mới cả hai biến thể ở cổng thường khi đang chờ
         // thật: AccountRestricted, không mint được.
@@ -6316,7 +6536,9 @@ mod tests {
                 mint(
                     &f,
                     f.account,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Known(Some(f.device)),
+                    },
                     variant,
                     f.current,
                     f.third_email,
@@ -9379,7 +9601,9 @@ mod tests {
                 let base = snapshot(&f, &aggregate);
                 let wrong_restriction = match base.restriction {
                     AccountRestriction::None => {
-                        AccountRestriction::PendingEmailChangeWithoutOldEmail
+                        AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                            initiator: RestrictionInitiator::Unknown,
+                        }
                     }
                     _ => AccountRestriction::None,
                 };
@@ -9534,7 +9758,9 @@ mod tests {
             ),
             (
                 EmailChangeSnapshot {
-                    restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                     ..base
                 },
                 EmailIdentityAvailability::Available,
@@ -9729,7 +9955,9 @@ mod tests {
             ),
             (
                 EmailChangeSnapshot {
-                    restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                     ..base
                 },
                 EmailIdentityAvailability::Available,
@@ -11197,15 +11425,15 @@ mod tests {
         assert_eq!(aggregate.generation(), 3);
         assert_eq!(
             aggregate.restriction(),
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(f.third_device)),
+            }
         );
         check_rehydrate(&aggregate, T0);
-        // Cổng thật với hạn chế suy từ aggregate: xóa tài khoản và
-        // xóa space đều bị chặn hợp hai danh sách mục 5.
-        assert_eq!(
-            gate(&aggregate, SensitiveAction::DeleteAccount, T0),
-            Err(SensitiveActionDenial::AccountRestricted)
-        );
+        // Cổng thật với hạn chế suy từ aggregate (initiator là máy lạ
+        // third_device): presenter máy chính f.device là thiết bị
+        // khác nên InitiatorBlocked xóa tài khoản/space qua hạn chế.
+        assert_eq!(gate(&aggregate, SensitiveAction::DeleteAccount, T0), Ok(()));
         assert_eq!(
             gate(
                 &aggregate,
@@ -11214,7 +11442,7 @@ mod tests {
                 },
                 T0,
             ),
-            Err(SensitiveActionDenial::AccountRestricted)
+            Ok(())
         );
         // Thử lại exact khóa khôi phục kèm thiết bị máy lạ.
         let binding = retry_binding(&aggregate);

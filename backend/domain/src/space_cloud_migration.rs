@@ -397,7 +397,8 @@ use crate::invite::UnixSeconds;
 use crate::lease::{AccountState, PolicyVersion};
 use crate::lifecycle::LifecyclePhase;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SessionAuthentication,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
+    SessionAuthentication,
 };
 use crate::space::Epoch;
 use crate::status::{LockReason, SpaceStatus};
@@ -2216,14 +2217,13 @@ impl SpaceCloudStorage {
         }
         match snapshot.restriction {
             AccountRestriction::Unknown => Err(SpaceCloudMigrationError::RestrictionUnknown),
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
                 if path != AuthorityPath::Continue =>
             {
                 Err(SpaceCloudMigrationError::AccountRestricted)
             }
-            AccountRestriction::None | AccountRestriction::PendingEmailChangeWithoutOldEmail => {
-                Ok(())
-            }
+            AccountRestriction::None
+            | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => Ok(()),
         }
     }
 
@@ -4865,7 +4865,9 @@ mod tests {
             ),
             (
                 SnapAxes {
-                    restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                    restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                        initiator: RestrictionInitiator::Unknown,
+                    },
                     ..manual_axes()
                 },
                 SpaceCloudMigrationError::AccountRestricted,
@@ -6200,7 +6202,9 @@ mod tests {
         // Chờ đổi email chặn commit nhưng hủy vẫn chạy.
         let (mut agg, _s, dest) = verified();
         let axes = SnapAxes {
-            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             ..system_axes()
         };
         assert_eq!(
@@ -6209,7 +6213,9 @@ mod tests {
             SpaceCloudMigrationError::AccountRestricted
         );
         let axes = SnapAxes {
-            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             ..system_axes()
         };
         agg.abort(
@@ -6595,7 +6601,9 @@ mod tests {
     #[test]
     fn pending_email_restriction_progress_verify_cleanup_abort_still_run() {
         let pending_axes = || SnapAxes {
-            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             ..system_axes()
         };
         let (mut agg, _s, _d) = copying();
@@ -9670,7 +9678,9 @@ mod tests {
             (AccountState::Active, AccountRestriction::None, None),
             (
                 AccountState::Inactive,
-                AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
                 None,
             ),
             (
@@ -9711,7 +9721,9 @@ mod tests {
             ),
             (
                 AccountState::Active,
-                AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
                 E::AccountRestricted,
             ),
             (
@@ -10874,7 +10886,9 @@ mod tests {
         // kiểm trước nhận diện thử lại, không AlreadyApplied.
         let (mut agg, source, dest) = copying();
         let restricted = snap(SnapAxes {
-            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             ..manual_axes()
         });
         let parts = begin_parts(op(1), &source, &dest, 1012);
@@ -10922,7 +10936,9 @@ mod tests {
         .unwrap();
         let restricted_new = snap(SnapAxes {
             owner: new_owner(),
-            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
             ..system_axes()
         });
         assert_eq!(

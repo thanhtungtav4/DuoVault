@@ -1367,9 +1367,9 @@ mod tests {
     };
     use crate::permission::{DeviceContext, MemberPermissions};
     use crate::sensitive_action::{
-        AccountRestriction, EmailChangeVariant, ReauthenticationMethod, SensitiveAction,
-        SensitiveActionContext, SensitiveActionGrant, SensitiveActionPolicy, SessionAuthentication,
-        VerifiedReauthentication, authorize_sensitive_action,
+        AccountRestriction, EmailChangeVariant, ReauthenticationMethod, RestrictionInitiator,
+        SensitiveAction, SensitiveActionContext, SensitiveActionGrant, SensitiveActionPolicy,
+        SessionAuthentication, VerifiedReauthentication, authorize_sensitive_action,
     };
     use crate::space::Role;
     use crate::space_audit_log::ExpectedSpaceAuditLogBinding;
@@ -2648,7 +2648,9 @@ mod tests {
         fixture.email_change = pending_email_change();
         assert_eq!(
             fixture.email_change.restriction(),
-            AccountRestriction::PendingEmailChangeWithoutOldEmail
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(primary())),
+            }
         );
         let bundle = fixture.plan_default();
         assert_genesis_exact(&bundle);

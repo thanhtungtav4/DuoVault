@@ -569,8 +569,8 @@ use crate::ids::{
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionGrant,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
+    SensitiveAction, SensitiveActionGrant,
 };
 
 const PUBLIC_CODE: &str = "device_registry.not_available";
@@ -2268,7 +2268,7 @@ impl AccountDeviceRegistry {
         match snapshot.restriction {
             AccountRestriction::None => Ok(()),
             AccountRestriction::Unknown => Err(DeviceRegistryError::RestrictionUnknown),
-            AccountRestriction::PendingEmailChangeWithoutOldEmail => match kind {
+            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => match kind {
                 OperationKind::Revoke | OperationKind::PendingCancel => Ok(()),
                 OperationKind::Enroll | OperationKind::Promote => {
                     Err(DeviceRegistryError::AccountRestricted)
@@ -9253,11 +9253,15 @@ mod tests {
     #[test]
     fn exact_retry_snapshot_gates_pending_inactive_unknown_restriction() {
         // Cổng ảnh chụp áp cả cho thử lại exact: chờ đổi email mất
-        // email cũ chặn thử lại đăng ký/chuyển máy chính nhưng cho
-        // thử lại thu hồi; tài khoản không hoạt động/không rõ và
-        // hạn chế Unknown chặn cả ba. Bằng chứng tươi exact mỗi lượt
-        // (bằng chứng bị từ chối cháy), trạng thái không đổi.
-        let pending = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        // email cũ (khóa khôi phục máy lạ khởi tạo, presenter máy
+        // chính là thiết bị khác) chặn thử lại đăng ký/chuyển máy
+        // chính nhưng cho thử lại thu hồi phòng thủ; tài khoản không
+        // hoạt động/không rõ và hạn chế Unknown chặn cả ba. Bằng
+        // chứng tươi exact mỗi lượt (bằng chứng bị từ chối cháy),
+        // trạng thái không đổi.
+        let pending = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(None),
+        };
         let gates = [
             (
                 AccountState::Active,
@@ -9745,7 +9749,11 @@ mod tests {
     fn poc_pending_email_change_blocks_enroll_and_promote_allows_revoke() {
         let f = fx();
         let mut aggregate = with_secondary(&f);
-        let pending = AccountRestriction::PendingEmailChangeWithoutOldEmail;
+        // Máy phụ khởi tạo chờ; máy chính presenter là thiết bị khác
+        // nên thu hồi phòng thủ chính máy khởi tạo qua được cổng.
+        let pending = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Known(Some(f.secondary)),
+        };
         let snap = snapshot_with(&f, &aggregate, AccountState::Active, pending);
         // Đăng ký khi đang chờ đổi email mất email cũ: chặn (FR-02b),
         // cả đường khóa khôi phục.
@@ -12358,7 +12366,9 @@ mod tests {
             &f,
             &aggregate,
             AccountState::Active,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         assert_eq!(
             aggregate.begin_pending_device(
@@ -12585,7 +12595,9 @@ mod tests {
             ),
             (
                 AccountState::Active,
-                AccountRestriction::PendingEmailChangeWithoutOldEmail,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
                 DeviceRegistryError::AccountRestricted,
             ),
         ] {
@@ -15554,7 +15566,9 @@ mod tests {
             &f,
             &aggregate,
             AccountState::Active,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         assert_eq!(
             aggregate.begin_pending_device(
@@ -15647,7 +15661,9 @@ mod tests {
             &f,
             &aggregate,
             AccountState::Active,
-            AccountRestriction::PendingEmailChangeWithoutOldEmail,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            },
         );
         let operation = DeviceOperationId::new();
         assert_eq!(
