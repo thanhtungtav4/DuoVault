@@ -36,7 +36,12 @@
 //! tính trùng có điều kiện trong TTL miễn trừ 7 ngày (kể cả
 //! `total_bytes = 0` vẫn ghi mục `Held`), hết TTL còn `Held` tính
 //! lại vào admission; domain không tự xóa bản sao phía provider khi
-//! hết TTL (nghĩa vụ tầng gọi).
+//! hết TTL (nghĩa vụ tầng gọi): hết TTL không tự xóa, sổ chỉ chiếu
+//! mục `Held` tới hạn qua truy vấn thuần
+//! [`AccountQuotaLedger::expired_migration_copies_at`] cho scheduler
+//! tầng gọi (G1) quan sát hết hạn ở aggregate chuyển cloud — pha lần
+//! chuyển quyết định phía dọn, quota chỉ nhả khi dọn `Confirmed`
+//! terminal.
 //!
 //! # Mục, tổng và xét dung lượng
 //!
@@ -281,7 +286,8 @@
 //! ([`AccountQuotaLedger::totals`],
 //! [`AccountQuotaLedger::provider_reserved_bytes`],
 //! [`AccountQuotaLedger::expected_upload_binding`],
-//! [`AccountQuotaLedger::expected_item_binding`], trạng thái mục) tự
+//! [`AccountQuotaLedger::expected_item_binding`],
+//! [`AccountQuotaLedger::expired_migration_copies_at`], trạng thái mục) tự
 //! thân không cấp quyền gì; tầng gọi vẫn phải ủy quyền theo actor +
 //! space + `policy_version` hiện tại ở aggregate nguồn.
 //!
@@ -314,9 +320,12 @@
 //! `terminal_retention_seconds` và hành vi sản phẩm khi sổ đầy (hiện
 //! fail-closed chặn đặt chỗ/giữ mới); `limit` gói trả phí (O12) +
 //! wiring limit theo gói (đơn vị GiB byte canonical đã chốt
-//! CTO-QUOTA-01); xóa bản sao phía provider khi hết TTL miễn trừ
-//! (residual tầng gọi, docs CTO mục 16 #13; lịch sử đếm tần suất đã
-//! có sàn purge `held_at + 30 ngày` ở domain); trần chống lạm dụng
+//! CTO-QUOTA-01); scheduler/DB/provider thật xóa bản sao phía
+//! provider khi hết TTL miễn trừ (G1; domain đã có chiếu tới hạn +
+//! quan sát hết hạn ở aggregate chuyển cloud, hết TTL không tự xóa,
+//! quota chỉ nhả khi dọn `Confirmed` terminal; lịch sử đếm tần suất
+//! đã có sàn purge `held_at + 30 ngày` ở domain — mốc 30 ngày là leo
+//! thang kiểm toán, không tự `Deleted`/giải phóng); trần chống lạm dụng
 //! relay/lưu tạm
 //! chuyển két (#17, không tuyên bố AC-34); downgrade/quá hạn thanh
 //! toán/quota space khóa
@@ -375,6 +384,17 @@
 //! ```compile_fail
 //! use duovault_domain::quota_ledger::ExpectedItemBinding;
 //! let _value = ExpectedItemBinding::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::quota_ledger::ExpiredMigrationCopy;
+//! let _value = ExpiredMigrationCopy::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::quota_ledger::ExpiredMigrationCopy;
+//! fn needs_serialize<T: serde::Serialize>() {}
+//! needs_serialize::<ExpiredMigrationCopy>();
 //! ```
 //!
 //! ```compile_fail
@@ -1090,6 +1110,40 @@ pub struct ExpectedItemBinding {
     pub bytes: ByteCount,
     pub classification: QuotaItemClassification,
 }
+
+/// Một mục bản sao di chuyển còn `Held` đã tới hạn TTL miễn trừ tại
+/// thời điểm truy vấn
+/// [`AccountQuotaLedger::expired_migration_copies_at`]: trục mờ tối
+/// thiểu để tầng gọi (scheduler G1) mint khẳng định quan sát hết hạn
+/// cho aggregate chuyển cloud trong cùng giao dịch. Truy vấn thuần:
+/// tự thân **không** cấp quyền xóa bản sao phía provider, không giải
+/// phóng quota và không đổi trạng thái lần chuyển — pha của lần
+/// chuyển quyết định phía nào được dọn, quota chỉ nhả khi dọn
+/// `Confirmed` terminal. `deadline` là `held_at + TTL` trên `i128`
+/// để mốc cực trị không tràn miền `UnixSeconds`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ExpiredMigrationCopy {
+    owner: AccountId,
+    migration_id: SpaceCloudMigrationId,
+    space_id: SpaceId,
+    from: StorageConnectionId,
+    to: StorageConnectionId,
+    bytes: ByteCount,
+    held_at: UnixSeconds,
+    deadline: i128,
+}
+
+copy_getters!(
+    ExpiredMigrationCopy;
+    owner: AccountId,
+    migration_id: SpaceCloudMigrationId,
+    space_id: SpaceId,
+    from: StorageConnectionId,
+    to: StorageConnectionId,
+    bytes: ByteCount,
+    held_at: UnixSeconds,
+    deadline: i128
+);
 
 /// Bộ đếm tích lũy của sổ, đủ phương trình `generation` exact khi
 /// dựng lại: `generation = 1 +` tổng số lần ghi theo loại, mục hiện
@@ -2111,6 +2165,7 @@ redacted_debug!(
     QuotaLedgerMarker,
     QuotaLedgerTotals,
     ExpectedItemBinding,
+    ExpiredMigrationCopy,
     QuotaLedgerCounters,
     VerifiedQuotaReserveAssertion,
     VerifiedQuotaConvertAssertion,
@@ -2442,6 +2497,58 @@ impl AccountQuotaLedger {
             })
             .sum();
         totals
+    }
+
+    /// Chiếu các mục bản sao di chuyển còn `Held` đã hết TTL miễn
+    /// trừ tại `now` (`now >= held_at + TTL`, hết hạn tại đúng mốc;
+    /// phép so trên `i128` nên `held_at` cực trị không tràn), gồm cả
+    /// mục `bytes = 0`, sắp xếp theo `(deadline, migration_id)` để
+    /// scheduler tầng gọi xử lý xác định. Truy vấn **thuần**: không
+    /// mutate sổ, không giải phóng quota, không cấp quyền xóa bản
+    /// sao phía provider và không đổi pha lần chuyển — hết TTL
+    /// không tự xóa; tầng gọi mint khẳng định quan sát hết hạn từ
+    /// đúng mục `Held` này trong cùng giao dịch với aggregate
+    /// chuyển cloud, pha của lần chuyển quyết định phía dọn, quota
+    /// chỉ nhả khi dọn `Confirmed` terminal. Mục đã `Released`
+    /// không xuất hiện.
+    #[must_use]
+    pub fn expired_migration_copies_at(&self, now: UnixSeconds) -> Vec<ExpiredMigrationCopy> {
+        let mut due: Vec<ExpiredMigrationCopy> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match *entry {
+                QuotaLedgerEntry::MigrationCopy {
+                    migration_id,
+                    space_id,
+                    from,
+                    to,
+                    bytes,
+                    held_at,
+                    state,
+                } if matches!(state, QuotaMigrationEntryState::Held)
+                    && migration_exemption_expired(held_at, now) =>
+                {
+                    Some(ExpiredMigrationCopy {
+                        owner: self.account_id,
+                        migration_id,
+                        space_id,
+                        from,
+                        to,
+                        bytes,
+                        held_at,
+                        deadline: i128::from(held_at.get())
+                            + i128::from(crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        due.sort_by(|a, b| {
+            a.deadline
+                .cmp(&b.deadline)
+                .then_with(|| a.migration_id.cmp(&b.migration_id))
+        });
+        due
     }
 
     /// Byte đang đặt chỗ ở provider tại đúng đích: chỉ mục `Reserved`
@@ -13157,5 +13264,428 @@ mod tests {
             AccountQuotaLedger::rehydrate(tampered, expected, at(10 + window + 2)).err(),
             Some(QuotaLedgerError::InvalidRecord)
         );
+    }
+
+    /// Chiếu tới hạn TTL miễn trừ: biên đúng deadline, gồm byte 0,
+    /// loại mục đã `Released`/Item, sắp xếp `(deadline,
+    /// migration_id)`, thuần (không mutate/nhả quota), mốc cực trị
+    /// không tràn, `Debug` che.
+    #[test]
+    fn expired_migration_copies_at_boundary_sort_zero_and_pure() {
+        let ttl = crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS;
+        let mut ledger = new_ledger(owner());
+        let held =
+            |raw: u128, space_raw: u128, bytes: u64, t: i64| QuotaLedgerEntry::MigrationCopy {
+                migration_id: migration(raw),
+                space_id: space(space_raw),
+                from: destination(1),
+                to: destination(2),
+                bytes: ByteCount::new(bytes),
+                held_at: at(t),
+                state: QuotaMigrationEntryState::Held,
+            };
+        // Chèn ngược thứ tự sắp xếp kỳ vọng; mục Released/Item không
+        // bao giờ xuất hiện dù đã quá hạn.
+        ledger.entries.push(held(2, 2, 0, 10));
+        ledger.entries.push(held(1, 1, 100, 10));
+        ledger.entries.push(held(3, 3, 50, 0));
+        ledger.entries.push(QuotaLedgerEntry::MigrationCopy {
+            migration_id: migration(4),
+            space_id: space(4),
+            from: destination(1),
+            to: destination(2),
+            bytes: ByteCount::new(70),
+            held_at: at(0),
+            state: QuotaMigrationEntryState::Released {
+                cause: QuotaReleaseCause::MigrationTerminal,
+                released_at: at(5),
+            },
+        });
+        ledger.entries.push(QuotaLedgerEntry::Item {
+            binding: binding(9, 9, owner(), owner(), 10, 0, false),
+            state: QuotaItemEntryState::Used {
+                converted_at: at(1),
+            },
+        });
+        // Trước deadline sớm nhất 1 giây: chưa mục nào tới hạn.
+        assert!(ledger.expired_migration_copies_at(at(ttl - 1)).is_empty());
+        // Đúng deadline của mục giữ tại 0: chỉ mục đó.
+        let due = ledger.expired_migration_copies_at(at(ttl));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].migration_id(), migration(3));
+        // Đúng deadline chung của hai mục giữ tại 10: sắp xếp theo
+        // deadline rồi migration_id, gồm mục byte 0.
+        let generation = ledger.generation();
+        let totals = ledger.totals();
+        let due = ledger.expired_migration_copies_at(at(10 + ttl));
+        assert_eq!(
+            due.iter()
+                .map(|copy| copy.migration_id())
+                .collect::<Vec<_>>(),
+            vec![migration(3), migration(1), migration(2)]
+        );
+        assert_eq!(due[1].owner(), owner());
+        assert_eq!(due[1].space_id(), space(1));
+        assert_eq!(due[1].from(), destination(1));
+        assert_eq!(due[1].to(), destination(2));
+        assert_eq!(due[1].bytes(), ByteCount::new(100));
+        assert_eq!(due[1].held_at(), at(10));
+        assert_eq!(due[1].deadline(), i128::from(T0 + 10 + ttl));
+        assert_eq!(due[2].bytes(), ByteCount::new(0));
+        // Thuần: lặp lại cùng kết quả, sổ/quota/trạng thái không đổi.
+        assert_eq!(ledger.expired_migration_copies_at(at(10 + ttl)), due);
+        assert_eq!(ledger.generation(), generation);
+        assert_eq!(ledger.totals(), totals);
+        assert_eq!(
+            ledger.migration_entry_state(migration(1)),
+            Some(QuotaMigrationEntryState::Held)
+        );
+        assert_eq!(format!("{:?}", due[0]), "ExpiredMigrationCopy(..)");
+        // Mốc cực trị: deadline trên i128, không tràn/không tới hạn
+        // giả ở cuối miền, tới hạn đúng mốc ở đầu miền.
+        let mut extreme = new_ledger(owner());
+        extreme.entries.push(QuotaLedgerEntry::MigrationCopy {
+            migration_id: migration(5),
+            space_id: space(5),
+            from: destination(1),
+            to: destination(2),
+            bytes: ByteCount::new(1),
+            held_at: UnixSeconds::new(i64::MAX - 10),
+            state: QuotaMigrationEntryState::Held,
+        });
+        assert!(
+            extreme
+                .expired_migration_copies_at(UnixSeconds::new(i64::MAX))
+                .is_empty()
+        );
+        extreme.entries.push(QuotaLedgerEntry::MigrationCopy {
+            migration_id: migration(6),
+            space_id: space(6),
+            from: destination(1),
+            to: destination(2),
+            bytes: ByteCount::new(1),
+            held_at: UnixSeconds::new(i64::MIN),
+            state: QuotaMigrationEntryState::Held,
+        });
+        let due = extreme.expired_migration_copies_at(UnixSeconds::new(i64::MIN + ttl));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].migration_id(), migration(6));
+        assert_eq!(due[0].deadline(), i128::from(i64::MIN) + i128::from(ttl));
+    }
+
+    /// Recovery hold space/item đã có: deadline 24 giờ, không khôi
+    /// phục tại/sau deadline, quota tính đủ suốt hold/chờ provider
+    /// và chỉ nhả ở `Deleted` sau `Complete` đúng một lần (kiểm tích
+    /// hợp, không sửa aggregate vòng đời/xóa tệp).
+    #[test]
+    fn recovery_hold_space_and_item_quota_released_only_at_deleted() {
+        use crate::ids::{DeviceId, ItemOperationId, LifecycleOperationId};
+        use crate::item_deletion::{
+            ExpectedItemBinding as ItemBinding, ItemDeletion, ItemDeletionCause,
+            ItemDeletionEffect, ItemDeletionOutcome, ItemDeletionRecord, ItemDeletionState,
+            ItemLastOperation, ItemOperationKind, ItemProviderEvidence, ItemProviderOutcome,
+            ItemSensitiveEvidence, ItemSensitiveKind,
+        };
+        use crate::lease::{AccountState, DeviceState, MembershipState};
+        use crate::lifecycle::{
+            DeleteMode, LifecycleEffect, LifecyclePhase, LifecycleSnapshot,
+            ProviderDeletionEvidence, ProviderDeletionOutcome, SensitiveOperationEvidence,
+            SensitiveOperationKind, SpaceLifecycle, TransitionOutcome,
+        };
+        use crate::permission::{DeviceContext, MemberPermissions};
+        use crate::space::Role;
+
+        let hold_secs = crate::lifecycle::RECOVERY_HOLD_SECS;
+        let deadline = 100 + hold_secs;
+        let device = id(50, DeviceId::from_uuid);
+        let permissions = MemberPermissions {
+            can_view: true,
+            can_add: true,
+            can_delete_own_items: true,
+            can_delete_space: true,
+        };
+        let snapshot = |space_id: SpaceId, member: Option<AccountId>| LifecycleSnapshot {
+            space_id,
+            actor: owner(),
+            device_id: device,
+            account: AccountState::Active,
+            membership: MembershipState::Active(Role::Owner),
+            member_permissions: permissions,
+            device: DeviceState::Active(DeviceContext::Primary),
+            expected_owner: owner(),
+            expected_member: member,
+            epoch: Epoch::INITIAL,
+            policy_version: PolicyVersion::new(1),
+        };
+
+        // --- Space: hold -> chờ provider -> Deleted sau Complete.
+        let mut ledger = new_ledger(owner());
+        reserve(&mut ledger, 1, 1, owner(), 300, 10).unwrap();
+        convert(&mut ledger, 1, 1, 300, 20).unwrap();
+        let mut lifecycle = SpaceLifecycle::new(
+            space(1),
+            owner(),
+            Some(member()),
+            DeleteMode::Recovery24h,
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            at(0),
+        )
+        .unwrap();
+        let operation = id(7001, LifecycleOperationId::from_uuid);
+        let outcome = lifecycle
+            .request_delete(
+                &snapshot(space(1), Some(member())),
+                operation,
+                &SensitiveOperationEvidence {
+                    actor: owner(),
+                    device_id: device,
+                    space_id: space(1),
+                    operation_id: operation,
+                    kind: SensitiveOperationKind::DeleteSpace,
+                    observed_at: at(90),
+                    valid_until: at(390),
+                },
+                at(100),
+            )
+            .unwrap();
+        let TransitionOutcome::Applied { effects } = outcome else {
+            panic!("request_delete must apply");
+        };
+        assert!(!effects.contains(&LifecycleEffect::ReleaseQuota));
+        assert!(matches!(
+            lifecycle.phase(),
+            LifecyclePhase::RecoveryHold { deadline: d, .. } if d == at(deadline)
+        ));
+        assert_totals(&ledger, 300, 0, 0);
+        assert_eq!(
+            lifecycle.observe_time(at(deadline - 1)).unwrap(),
+            TransitionOutcome::NoChange
+        );
+        // Tại deadline không khôi phục được nữa.
+        let operation = id(7002, LifecycleOperationId::from_uuid);
+        assert!(
+            lifecycle
+                .recover(
+                    &snapshot(space(1), Some(member())),
+                    operation,
+                    &SensitiveOperationEvidence {
+                        actor: owner(),
+                        device_id: device,
+                        space_id: space(1),
+                        operation_id: operation,
+                        kind: SensitiveOperationKind::Recover,
+                        observed_at: at(deadline - 10),
+                        valid_until: at(deadline + 290),
+                    },
+                    at(deadline),
+                )
+                .is_err()
+        );
+        let outcome = lifecycle.observe_time(at(deadline)).unwrap();
+        let TransitionOutcome::Applied { effects } = outcome else {
+            panic!("observe_time at deadline must apply");
+        };
+        assert!(effects.contains(&LifecycleEffect::BeginProviderDeletion));
+        assert!(!effects.contains(&LifecycleEffect::ReleaseQuota));
+        assert_totals(&ledger, 300, 0, 0);
+        // Tiến độ chưa Complete: chưa Deleted, chưa nhả quota.
+        let provider =
+            |deleted: u64, outcome: ProviderDeletionOutcome, now: i64| ProviderDeletionEvidence {
+                space_id: space(1),
+                total: ByteCount::new(300),
+                deleted: ByteCount::new(deleted),
+                outcome,
+                observed_at: at(now - 10),
+                valid_until: at(now + 290),
+            };
+        let outcome = lifecycle
+            .confirm_provider_deletion(
+                &provider(100, ProviderDeletionOutcome::Progress, deadline + 10),
+                at(deadline + 10),
+            )
+            .unwrap();
+        let TransitionOutcome::Applied { effects } = outcome else {
+            panic!("progress must apply");
+        };
+        assert!(!effects.contains(&LifecycleEffect::ReleaseQuota));
+        assert_totals(&ledger, 300, 0, 0);
+        // Complete đủ số: Deleted + ReleaseQuota đúng một lần, chỉ
+        // lúc này sổ mới nhả đúng byte một lần.
+        let outcome = lifecycle
+            .confirm_provider_deletion(
+                &provider(300, ProviderDeletionOutcome::Complete, deadline + 20),
+                at(deadline + 20),
+            )
+            .unwrap();
+        let TransitionOutcome::Applied { effects } = outcome else {
+            panic!("complete must apply");
+        };
+        assert!(matches!(lifecycle.phase(), LifecyclePhase::Deleted { .. }));
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| **effect == LifecycleEffect::ReleaseQuota)
+                .count(),
+            1
+        );
+        assert_totals(&ledger, 300, 0, 0);
+        assert_applied(
+            do_release_space(&mut ledger, 1, deadline + 20).unwrap(),
+            QuotaLedgerEffect::SpaceQuotaReleased {
+                space_id: space(1),
+                entry_count: 1,
+                bytes: 300,
+            },
+        );
+        assert_totals(&ledger, 0, 0, 0);
+        assert_eq!(
+            do_release_space(&mut ledger, 1, deadline + 20).unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+
+        // --- Item: hold -> chờ provider -> Deleted sau Complete.
+        let mut ledger = new_ledger(owner());
+        reserve(&mut ledger, 2, 2, owner(), 200, 10).unwrap();
+        convert(&mut ledger, 2, 2, 200, 20).unwrap();
+        let request_operation = id(8001, ItemOperationId::from_uuid);
+        let mut deletion = ItemDeletion::rehydrate(
+            ItemDeletionRecord::from_storage(
+                space(2),
+                item(2),
+                owner(),
+                ByteCount::new(200),
+                ItemDeletionState::RecoveryHold {
+                    requested_by: owner(),
+                    cause: ItemDeletionCause::Ordinary,
+                    requested_at: at(100),
+                    deadline: at(deadline),
+                },
+                None,
+                1,
+                at(100),
+                Some(ItemLastOperation {
+                    id: request_operation,
+                    kind: ItemOperationKind::RequestDeletion {
+                        cause: ItemDeletionCause::Ordinary,
+                    },
+                    actor: owner(),
+                }),
+            ),
+            &ItemBinding {
+                space_id: space(2),
+                item_id: item(2),
+                added_by: owner(),
+                quota_bytes: ByteCount::new(200),
+            },
+            at(100),
+        )
+        .unwrap();
+        assert_totals(&ledger, 200, 0, 0);
+        assert_eq!(
+            deletion.observe_time(at(deadline - 1)).unwrap(),
+            ItemDeletionOutcome::NoChange
+        );
+        // Tại deadline không khôi phục được nữa.
+        let mut item_lifecycle = SpaceLifecycle::new(
+            space(2),
+            owner(),
+            None,
+            DeleteMode::Recovery24h,
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            at(0),
+        )
+        .unwrap();
+        let restore_operation = id(8002, ItemOperationId::from_uuid);
+        assert!(
+            deletion
+                .restore(
+                    &item_lifecycle,
+                    &snapshot(space(2), None),
+                    restore_operation,
+                    &ItemSensitiveEvidence {
+                        actor: owner(),
+                        device_id: device,
+                        space_id: space(2),
+                        item_id: item(2),
+                        operation_id: restore_operation,
+                        kind: ItemSensitiveKind::RestoreItem,
+                        observed_at: at(deadline - 10),
+                        valid_until: at(deadline + 290),
+                    },
+                    at(deadline),
+                )
+                .is_err()
+        );
+        let outcome = deletion.observe_time(at(deadline)).unwrap();
+        let ItemDeletionOutcome::Applied { effects } = outcome else {
+            panic!("item observe_time at deadline must apply");
+        };
+        assert!(effects.contains(&ItemDeletionEffect::BeginProviderDeletion { item_id: item(2) }));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, ItemDeletionEffect::ReleaseItemQuota { .. }))
+        );
+        assert_totals(&ledger, 200, 0, 0);
+        let provider =
+            |deleted: u64, outcome: ItemProviderOutcome, now: i64| ItemProviderEvidence {
+                space_id: space(2),
+                item_id: item(2),
+                total: ByteCount::new(200),
+                deleted: ByteCount::new(deleted),
+                outcome,
+                observed_at: at(now - 10),
+                valid_until: at(now + 290),
+            };
+        let outcome = deletion
+            .confirm_provider_deletion(
+                &provider(50, ItemProviderOutcome::Progress, deadline + 10),
+                at(deadline + 10),
+            )
+            .unwrap();
+        let ItemDeletionOutcome::Applied { effects } = outcome else {
+            panic!("item progress must apply");
+        };
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, ItemDeletionEffect::ReleaseItemQuota { .. }))
+        );
+        assert_totals(&ledger, 200, 0, 0);
+        let outcome = deletion
+            .confirm_provider_deletion(
+                &provider(200, ItemProviderOutcome::Complete, deadline + 20),
+                at(deadline + 20),
+            )
+            .unwrap();
+        let ItemDeletionOutcome::Applied { effects } = outcome else {
+            panic!("item complete must apply");
+        };
+        assert!(matches!(
+            deletion.state(),
+            ItemDeletionState::Deleted { .. }
+        ));
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| matches!(effect, ItemDeletionEffect::ReleaseItemQuota { .. }))
+                .count(),
+            1
+        );
+        assert_totals(&ledger, 200, 0, 0);
+        release_item_deleted(&mut ledger, 2, 2, owner(), 200, deadline + 20).unwrap();
+        assert_totals(&ledger, 0, 0, 0);
+        assert_eq!(
+            release_item_deleted(&mut ledger, 2, 2, owner(), 200, deadline + 20).unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+        // Nhả lần hai khác mốc: xung đột, không nhả đôi.
+        assert_eq!(
+            release_item_deleted(&mut ledger, 2, 2, owner(), 200, deadline + 21).err(),
+            Some(QuotaLedgerError::OperationConflict)
+        );
+        let _ = &mut item_lifecycle;
     }
 }

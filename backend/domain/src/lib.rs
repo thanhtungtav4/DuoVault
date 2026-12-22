@@ -963,9 +963,12 @@
 //!   CTO-QUOTA-01, đã vượt quota thì chặn fail-closed) qua khẳng định broker
 //!   trường riêng tư gắn exact hàng rào chủ/epoch/`policy_version`;
 //!   tiến trình đơn điệu hai trục không tự hoàn tất, kiểm chứng/dọn
-//!   chỉ kết luận broker đóng, mất ủy quyền giữa chừng chờ dọn bản
-//!   đích dở không đổi con trỏ/không xóa nguồn, chỉ dọn `Confirmed`
-//!   mới terminal hóa/mở băng. Hiệu ứng đóng thứ tự cố định audit đầu
+//!   chỉ kết luận broker đóng, mất ủy quyền/hết TTL miễn trừ quota
+//!   giữa chừng chờ dọn bản đích dở không đổi con trỏ/không xóa
+//!   nguồn (hết TTL không tự xóa bản sao provider, pha quyết định
+//!   phía dọn, đã commit chỉ dọn nguồn; quota chỉ nhả khi dọn
+//!   `Confirmed` terminal), chỉ dọn `Confirmed` mới terminal
+//!   hóa/mở băng. Hiệu ứng đóng thứ tự cố định audit đầu
 //!   đúng một lần, phi-hiệu-ứng không xoay epoch/hủy
 //!   lease/lời mời/thiết bị/passkey/gói, không đụng sao lưu két/ngắt
 //!   kết nối/giải phóng quota; ghi bản ghi CAS `generation` + audit +
@@ -978,11 +981,11 @@
 //!   chiếu hàng rào kỳ vọng độc lập + chính sách chỉ kiểm nội tại;
 //!   `Debug` che, ra ngoài chỉ `public_code` generic duy nhất
 //!   `space.cloud_migration_not_available`. Điểm chờ Smith đóng
-//!   fail-closed trong doc của [`space_cloud_migration`] (quota bản
-//!   sao, khôi phục một phần, đồng ý dự phòng + ngưỡng suy giảm, xác
-//!   thực lại/máy chính, phạm vi đóng băng + epoch đổi, TTL treo/dọn,
-//!   đích suy giảm/cùng tài khoản provider/free `Unknown`/chi phí,
-//!   thông báo, trần cửa sổ).
+//!   fail-closed trong doc của [`space_cloud_migration`] (scheduler
+//!   xóa bản sao hết TTL G1, khôi phục một phần, đồng ý dự phòng +
+//!   ngưỡng suy giảm, xác thực lại/máy chính, phạm vi đóng băng +
+//!   epoch đổi, dọn treo/leo thang, đích suy giảm/cùng tài khoản
+//!   provider/free `Unknown`/chi phí, thông báo, trần cửa sổ).
 //! - **Sổ nhật ký space §11** ([`space_audit_log::SpaceAuditLog`]):
 //!   đích tiêu thụ phía server của hiệu ứng audit vòng đời/xóa tệp/
 //!   upload/cấu hình/chuyển cloud, genesis rỗng nguyên tử cùng tạo
@@ -1239,7 +1242,9 @@
 //!   `Used` tính đủ kể cả recovery hold, không thao tác sổ lúc hold),
 //!   giải phóng quota space `Deleted`, chuyển hạch toán khi chuyển
 //!   chủ và giữ quota bản sao di chuyển cloud tới terminal sau dọn
-//!   `Confirmed` cả hai hướng. Chỉ mint khẳng định
+//!   `Confirmed` cả hai hướng (chiếu thuần mục `Held` hết TTL miễn
+//!   trừ cho scheduler quan sát hết hạn, hết TTL không tự xóa/nhả
+//!   quota). Chỉ mint khẳng định
 //!   `VerifiedQuota*Assertion` từ kết cục `Applied` của aggregate
 //!   nguồn trong cùng giao dịch mà hiệu ứng quota bằng đúng thao tác
 //!   đó; mục Item lưu đủ trục

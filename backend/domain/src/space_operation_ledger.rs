@@ -108,10 +108,11 @@
 //!   instance = họ, aggregate con trỏ duy nhất của space):
 //!   `Genesis` (chỉ sequence 2), `Begin`, `Progress`, `Verify`,
 //!   `Abort`, `Commit`, `ConfirmCleanup`,
-//!   `ObserveAuthorizationLost`, `ObserveOwnershipTransfer` (đúng 8
+//!   `ObserveAuthorizationLost`, `ObserveCopyExemptionExpiry`,
+//!   `ObserveOwnershipTransfer` (đúng 9
 //!   kind fingerprint nguồn trừ genesis) → chỉ `Applied`.
 //!   `NoChange` không ghi phía nguồn (tiến trình bằng cũ, quan sát
-//!   mất ủy quyền khi đã chờ dọn) không ghi sổ. Actor: chủ cho
+//!   mất ủy quyền/hết TTL khi đã chờ dọn) không ghi sổ. Actor: chủ cho
 //!   `Begin` thủ công/`Abort` bởi chủ/`Commit` bởi chủ, `None` cho
 //!   tự động/hệ thống/broker theo fingerprint nguồn; fingerprint
 //!   ràng buộc `migration_id` mọi kind mang nó và mọi trục bằng
@@ -615,7 +616,7 @@ pub enum SpaceConfigurationOperationKind {
     Change,
 }
 
-/// Kind chuyển cloud đóng: genesis chỉ sequence 2, đúng 8 kind
+/// Kind chuyển cloud đóng: genesis chỉ sequence 2, đúng 9 kind
 /// fingerprint nguồn còn lại.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpaceCloudMigrationOperationKind {
@@ -627,6 +628,10 @@ pub enum SpaceCloudMigrationOperationKind {
     Commit,
     ConfirmCleanup,
     ObserveAuthorizationLost,
+    /// Quan sát hết TTL miễn trừ quota khi chưa commit kết cục
+    /// `Applied` (làn thường, actor hệ thống, đích `migration_id`);
+    /// quan sát `NoChange` khi đã chờ dọn không ghi sổ.
+    ObserveCopyExemptionExpiry,
     ObserveOwnershipTransfer,
 }
 
@@ -739,6 +744,9 @@ const fn is_emergency_kind(kind: SpaceOperationKind) -> bool {
         ) => false,
         SpaceOperationKind::SpaceCloudMigration(
             SpaceCloudMigrationOperationKind::ObserveAuthorizationLost,
+        ) => false,
+        SpaceOperationKind::SpaceCloudMigration(
+            SpaceCloudMigrationOperationKind::ObserveCopyExemptionExpiry,
         ) => false,
         SpaceOperationKind::SpaceCloudMigration(
             SpaceCloudMigrationOperationKind::ObserveOwnershipTransfer,
@@ -1281,7 +1289,8 @@ fn axes_matrix_valid(space_id: SpaceId, axes: IntentAxes) -> bool {
                 SpaceCloudMigrationOperationKind::Progress
                 | SpaceCloudMigrationOperationKind::Verify
                 | SpaceCloudMigrationOperationKind::ConfirmCleanup
-                | SpaceCloudMigrationOperationKind::ObserveAuthorizationLost => {
+                | SpaceCloudMigrationOperationKind::ObserveAuthorizationLost
+                | SpaceCloudMigrationOperationKind::ObserveCopyExemptionExpiry => {
                     matches!(target, SpaceOperationTarget::Migration { .. }) && actor.is_none()
                 }
                 SpaceCloudMigrationOperationKind::ObserveOwnershipTransfer => {
@@ -2693,7 +2702,7 @@ mod tests {
             SpaceConfigurationRecordedOutcome::NoChangeRecorded,
         );
         record_ok(&mut ledger, no_change, tick());
-        // Migration 8 kind trừ genesis, generation tăng từ 2.
+        // Migration 9 kind trừ genesis, generation tăng từ 2.
         for (index, kind) in [
             SpaceCloudMigrationOperationKind::Begin,
             SpaceCloudMigrationOperationKind::Progress,
@@ -2702,6 +2711,7 @@ mod tests {
             SpaceCloudMigrationOperationKind::Commit,
             SpaceCloudMigrationOperationKind::ConfirmCleanup,
             SpaceCloudMigrationOperationKind::ObserveAuthorizationLost,
+            SpaceCloudMigrationOperationKind::ObserveCopyExemptionExpiry,
             SpaceCloudMigrationOperationKind::ObserveOwnershipTransfer,
         ]
         .into_iter()
@@ -4068,6 +4078,7 @@ mod tests {
             SpaceCloudMigrationOperationKind::Commit,
             SpaceCloudMigrationOperationKind::ConfirmCleanup,
             SpaceCloudMigrationOperationKind::ObserveAuthorizationLost,
+            SpaceCloudMigrationOperationKind::ObserveCopyExemptionExpiry,
             SpaceCloudMigrationOperationKind::ObserveOwnershipTransfer,
         ] {
             all.push(migration_axes(next(), kind, 2));
@@ -4388,7 +4399,8 @@ mod tests {
                         | SpaceCloudMigrationOperationKind::Abort
                         | SpaceCloudMigrationOperationKind::Commit
                         | SpaceCloudMigrationOperationKind::ConfirmCleanup
-                        | SpaceCloudMigrationOperationKind::ObserveAuthorizationLost,
+                        | SpaceCloudMigrationOperationKind::ObserveAuthorizationLost
+                        | SpaceCloudMigrationOperationKind::ObserveCopyExemptionExpiry,
                     ),
                     SpaceOperationTarget::Migration { .. },
                 ) => true,
@@ -6060,6 +6072,7 @@ mod tests {
             SpaceCloudMigrationOperationKind::Commit,
             SpaceCloudMigrationOperationKind::ConfirmCleanup,
             SpaceCloudMigrationOperationKind::ObserveAuthorizationLost,
+            SpaceCloudMigrationOperationKind::ObserveCopyExemptionExpiry,
             SpaceCloudMigrationOperationKind::ObserveOwnershipTransfer,
         ];
         let mut state = 0x9E37_79B9_7F4A_7C15_u64;
@@ -6236,6 +6249,98 @@ mod tests {
             overflow_axes,
             at(1_001),
             SpaceOperationLedgerError::LedgerFull,
+        );
+    }
+
+    /// Kind quan sát hết TTL miễn trừ: làn thường (không khẩn cấp),
+    /// actor hệ thống, đích `migration_id`, chỉ ghi sau kết cục
+    /// `Applied` phía nguồn; trục ngoài ma trận bị từ chối ở ghi/tra
+    /// cứu/dựng lại.
+    #[test]
+    fn migration_exemption_expiry_kind_normal_lane_system_actor() {
+        let kind = SpaceCloudMigrationOperationKind::ObserveCopyExemptionExpiry;
+        assert!(!is_emergency_kind(SpaceOperationKind::SpaceCloudMigration(
+            kind
+        )));
+        let mut ledger = genesis_ledger(100);
+        let axes = migration_axes(2001, kind, 3);
+        assert_eq!(axes.actor, None);
+        assert_eq!(
+            axes.target,
+            SpaceOperationTarget::Migration {
+                migration_id: migration(300)
+            }
+        );
+        assert_eq!(
+            ledger.lookup(&axes.lookup_assertion()),
+            SpaceOperationLookupOutcome::Unseen
+        );
+        record_ok(&mut ledger, axes, at(10));
+        match ledger.lookup(&axes.lookup_assertion()) {
+            SpaceOperationLookupOutcome::ExactRetry(summary) => {
+                assert_eq!(summary.sequence(), 3);
+                assert_eq!(
+                    summary.kind(),
+                    SpaceOperationKind::SpaceCloudMigration(kind)
+                );
+                assert_eq!(summary.actor(), None);
+                assert_eq!(
+                    summary.target(),
+                    SpaceOperationTarget::Migration {
+                        migration_id: migration(300)
+                    }
+                );
+                assert_eq!(summary.resulting_generation(), 3);
+            }
+            _ => panic!("expiry kind exact phải ExactRetry"),
+        }
+        // Ghi lại exact AlreadyApplied; cùng UUID khác đích xung đột.
+        assert_eq!(
+            ledger.record(axes.record_assertion(), at(11)).unwrap(),
+            SpaceOperationLedgerOutcome::AlreadyApplied
+        );
+        let mut conflict = axes;
+        conflict.target = SpaceOperationTarget::Migration {
+            migration_id: migration(301),
+        };
+        assert_eq!(
+            ledger.lookup(&conflict.lookup_assertion()),
+            SpaceOperationLookupOutcome::Conflict
+        );
+        // Actor người dùng/đích space/cặp nhạy cảm ngoài ma trận.
+        for mutate in [
+            (|axes: &mut Axes| axes.actor = Some(owner())) as fn(&mut Axes),
+            |axes: &mut Axes| axes.target = SpaceOperationTarget::Space(space()),
+            |axes: &mut Axes| {
+                axes.sensitive = Some(SensitiveAction::DeleteSpace { space: space() })
+            },
+        ] {
+            let mut ledger = genesis_ledger(100);
+            let mut invalid = migration_axes(2001, kind, 3);
+            mutate(&mut invalid);
+            assert_eq!(
+                ledger.lookup(&invalid.lookup_assertion()),
+                SpaceOperationLookupOutcome::Conflict
+            );
+            assert_eq!(
+                ledger.record(invalid.record_assertion(), at(10)).err(),
+                Some(SpaceOperationLedgerError::InvalidMatrix)
+            );
+            assert_unchanged(&ledger, 2, 3);
+        }
+        // Dựng lại giữ mục; sửa actor trong bản ghi bị từ chối.
+        let expected = expected_binding(&ledger);
+        let record = ledger.to_record();
+        let restored = SpaceOperationLedger::rehydrate(record, expected).unwrap();
+        assert!(matches!(
+            restored.lookup(&axes.lookup_assertion()),
+            SpaceOperationLookupOutcome::ExactRetry(_)
+        ));
+        let mut record = ledger.to_record();
+        record.entries[2].actor = Some(owner());
+        assert_eq!(
+            SpaceOperationLedger::rehydrate(record, expected).err(),
+            Some(SpaceOperationLedgerError::InvalidRecord)
         );
     }
 }

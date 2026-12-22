@@ -47,9 +47,10 @@
 //! - `Verified` — broker kết luận `Verified` và chép đủ cả hai trục;
 //!   chỉ từ đây mới commit được.
 //! - `FailedCleanupPending` / `AbortedCleanupPending` — kiểm chứng
-//!   `Missing`/`Mismatch`, mất ủy quyền nguồn/đích, hoặc hủy trước
-//!   commit: con trỏ giữ nguyên ở nguồn, nghĩa vụ dọn bản đích dở
-//!   (`cleanup = to`) còn treo, ghi vẫn đóng băng.
+//!   `Missing`/`Mismatch`, mất ủy quyền nguồn/đích, hết TTL miễn trừ
+//!   quota khi chưa commit, hoặc hủy trước commit: con trỏ giữ
+//!   nguyên ở nguồn, nghĩa vụ dọn bản đích dở (`cleanup = to`) còn
+//!   treo và đến hạn ngay, ghi vẫn đóng băng.
 //! - `SourceCleanupPending` — đã commit, con trỏ đã sang đích, nghĩa
 //!   vụ dọn bản nguồn (`cleanup = from`) phát đúng một lần; sau commit
 //!   không hủy được nữa.
@@ -61,9 +62,12 @@
 //! `Unknown` ở mọi kết luận broker bị từ chối không đổi trạng thái.
 //! Thất bại/hủy không tự retry: lần chuyển mới cần định danh chuyển
 //! mới (không tái dùng kể cả định danh của lần vừa terminal; dấu vết
-//! thao tác cuối + định danh chuyển cuối giữ ở `Idle`). Không TTL tự
-//! đặt, không `observe_time`: lần chuyển treo không tự hết hạn ở
-//! domain (điểm chờ Smith dưới đây).
+//! thao tác cuối + định danh chuyển cuối giữ ở `Idle`). Không
+//! `observe_time` tự phát: hết TTL miễn trừ quota chỉ có hiệu lực
+//! khi tầng gọi quan sát qua
+//! [`SpaceCloudStorage::observe_copy_exemption_expiry`] bằng khẳng
+//! định mint từ đúng mục quota `Held`; hết TTL không tự xóa bản sao
+//! phía provider.
 //!
 //! # Thẩm quyền bắt đầu: thủ công và tự động, fail-closed mọi trục
 //!
@@ -136,8 +140,20 @@
 //! TTL); commit chưa terminal không giải phóng. Ảnh chụp quota tại
 //! bắt đầu suy từ tổng đã tính tại `now` của chính sổ đó trong cùng
 //! giao dịch/CAS; sổ thực thi một lần chạy/space + tần suất 3 lần
-//! bắt đầu/30 ngày. Domain không tự xóa bản sao phía provider khi
-//! hết TTL (nghĩa vụ tầng gọi).
+//! bắt đầu/30 ngày. Hết TTL miễn trừ không tự xóa bản sao phía
+//! provider và không giải phóng quota: sổ quota chiếu mục `Held`
+//! tới hạn (truy vấn thuần, gồm byte 0, sắp xếp xác định), scheduler
+//! tầng gọi (G1) mint
+//! [`VerifiedCopyExemptionExpiryAssertion`] từ đúng mục đó trong
+//! cùng giao dịch quan sát hết hạn ở aggregate này — pha quyết định
+//! phía dọn (`Copying`/`Verified` thất bại dọn bản đích; đã chờ dọn
+//! bản đích `NoChange` không hiệu ứng lần hai; đã commit chỉ dọn bản
+//! nguồn, không xóa bản đích đang sống; `Idle` + mục `Held` từ chối
+//! fail-closed), race với commit theo tuyến tính hóa, quota chỉ nhả
+//! khi dọn `Confirmed` terminal đúng byte một lần. Nghĩa vụ dọn qua
+//! [`SpaceCloudStorage::cleanup_obligation`] đến hạn ngay khi vào
+//! pha chờ dọn, không chờ TTL; mốc 30 ngày của sổ quota là leo thang
+//! kiểm toán/sàn purge lịch sử, không tự `Deleted`/giải phóng.
 //!
 //! # Hàng rào epoch/policy/chủ, mất ủy quyền, đóng băng ghi
 //!
@@ -197,8 +213,8 @@
 //! khác); tầng gọi khử trùng lặp định danh thao tác vĩnh viễn theo
 //! `(space_id, operation UUID)` và định danh chuyển theo space
 //! (A-B-A ở tầng gọi, domain chỉ nhận diện thao tác cuối). `NoChange`
-//! (tiến trình bằng cũ, quan sát mất ủy quyền khi đã chờ dọn) không
-//! ghi/không tiêu hao/không hiệu ứng.
+//! (tiến trình bằng cũ, quan sát mất ủy quyền/hết TTL khi đã chờ
+//! dọn) không ghi fingerprint/không tiêu hao/không hiệu ứng lần hai.
 //!
 //! Thứ tự kiểm cố định mọi mutation: chính sách dương → đồng hồ đơn
 //! điệu (`now` không trước mốc sự kiện cuối, kể cả thử lại) → ảnh
@@ -231,16 +247,19 @@
 //! Đích tiêu thụ khử trùng lặp: sổ
 //! [`crate::space_operation_ledger::SpaceOperationLedger`] của
 //! space, khóa `(space_id, operation UUID)` — genesis đích cloud
-//! là mục sequence 2 trong bundle tạo space, 8 kind fingerprint
+//! là mục sequence 2 trong bundle tạo space, 9 kind fingerprint
 //! còn lại ghi sổ sau kết cục `Applied` trong cùng giao dịch;
 //! `NoChange` không ghi phía nguồn không ghi sổ. Module này không
 //! đổi hành vi/API vì đích đó.
 //!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
-//! Xóa bản sao phía provider khi hết TTL miễn trừ 7 ngày (residual
-//! tầng gọi; lịch sử đếm tần suất có sàn purge 30 ngày ở sổ quota);
-//! khôi phục một phần khi chép dở (hiện chỉ
+//! Scheduler/DB/provider thật thực thi xóa bản sao phía provider
+//! khi hết TTL miễn trừ 7 ngày (G1; domain đã có chiếu tới hạn +
+//! quan sát hết hạn + nghĩa vụ dọn theo pha, hết TTL không tự xóa,
+//! quota chỉ nhả khi dọn `Confirmed` terminal; lịch sử đếm tần suất
+//! có sàn purge 30 ngày ở sổ quota, mốc 30 ngày là leo thang không
+//! tự `Deleted`/giải phóng); khôi phục một phần khi chép dở (hiện chỉ
 //! dọn bản đích dở rồi bắt đầu lại từ đầu); đồng ý dự phòng lưu/thu
 //! hồi thế nào + ngưỡng suy giảm nào kích hoạt tự động; xác thực lại
 //! cục bộ + yêu cầu máy chính khi bắt đầu thủ công (hiện đóng như
@@ -253,9 +272,9 @@
 //! sát commit chuyển chủ khi chủ mới không `Active`/có hạn chế/vòng
 //! đời chưa `Open` đủ điều kiện (hiện đều chặn fail-closed); dọn
 //! `AuthorizationLost` ghi `Applied` audit mỗi lần thử (hiện giữ pha
-//! cùng nghĩa vụ, tăng `generation`, không thông báo); TTL lần chuyển
-//! treo/dọn không xong (hiện không tự hết hạn, ghi đóng băng tới khi
-//! dọn `Confirmed`); đích suy giảm, đích cùng tài khoản provider,
+//! cùng nghĩa vụ, tăng `generation`, không thông báo); dọn không
+//! xong treo vô hạn (ghi đóng băng tới khi dọn `Confirmed`, leo
+//! thang vận hành thuộc G1); đích suy giảm, đích cùng tài khoản provider,
 //! dung lượng trống `Unknown`, chi phí provider khi chép/dọn; tập
 //! người nhận/nội dung thông báo. Trần cửa sổ khẳng định đã chốt
 //! CTO 300 giây (xem [`SpaceCloudMigrationPolicy`]).
@@ -276,6 +295,40 @@
 //! use duovault_domain::space_cloud_migration::VerifiedMigrationProgressAssertion;
 //! fn needs_clone<T: Clone>() {}
 //! needs_clone::<VerifiedMigrationProgressAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_cloud_migration::VerifiedCopyExemptionExpiryAssertion;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<VerifiedCopyExemptionExpiryAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_cloud_migration::VerifiedCopyExemptionExpiryAssertion;
+//! fn needs_copy<T: Copy>() {}
+//! needs_copy::<VerifiedCopyExemptionExpiryAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_cloud_migration::VerifiedCopyExemptionExpiryAssertion;
+//! let _assertion = VerifiedCopyExemptionExpiryAssertion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_cloud_migration::VerifiedCopyExemptionExpiryAssertion;
+//! fn needs_serialize<T: serde::Serialize>() {}
+//! needs_serialize::<VerifiedCopyExemptionExpiryAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_cloud_migration::MigrationCleanupObligation;
+//! let _obligation = MigrationCleanupObligation::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_cloud_migration::MigrationCleanupObligation;
+//! fn needs_serialize<T: serde::Serialize>() {}
+//! needs_serialize::<MigrationCleanupObligation>();
 //! ```
 //!
 //! ```compile_fail
@@ -599,6 +652,38 @@ pub enum MigrationCleanupConclusion {
     Unknown,
 }
 
+/// Nghĩa vụ dọn còn treo của lần chuyển đang chờ dọn, truy vấn qua
+/// [`SpaceCloudStorage::cleanup_obligation`]: định danh lần chuyển,
+/// loại dọn và cặp kết nối đích dọn mờ. Nghĩa vụ đến hạn **ngay** khi
+/// vào pha chờ dọn, không chờ TTL miễn trừ quota; chỉ khẳng định dọn
+/// `Confirmed` đúng loại/kết nối mới làm mất nghĩa vụ (và chỉ lúc
+/// terminal đó quota mới được giải phóng ở sổ quota). Truy vấn tự
+/// thân không cấp quyền xóa phía provider. Trường riêng tư, không
+/// `Default`/`Serialize`, `Debug` đã che.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MigrationCleanupObligation {
+    migration_id: SpaceCloudMigrationId,
+    kind: MigrationCleanupKind,
+    destination: SpaceCloudDestination,
+}
+
+impl MigrationCleanupObligation {
+    #[must_use]
+    pub const fn migration_id(&self) -> SpaceCloudMigrationId {
+        self.migration_id
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> MigrationCleanupKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn destination(&self) -> SpaceCloudDestination {
+        self.destination
+    }
+}
+
 /// Dung lượng trống đích đóng do broker khẳng định. `Unknown` là
 /// không khẳng định được dung lượng trống và luôn bị từ chối
 /// fail-closed ở bắt đầu (điểm chờ Smith).
@@ -636,6 +721,11 @@ pub enum MigrationFailureCause {
     AuthorizationLost {
         side: MigrationAuthorizationLostSide,
     },
+    /// TTL miễn trừ quota của bản sao di chuyển hết hạn khi lần
+    /// chuyển chưa commit (`Copying`/`Verified`): thất bại chờ dọn
+    /// bản đích dở, con trỏ giữ ở nguồn. Hết TTL tự thân không xóa
+    /// bản sao phía provider và không giải phóng quota.
+    ExemptionExpired,
 }
 
 /// Ảnh chụp thẩm quyền tại thời điểm xét, do server suy độc lập từ
@@ -1337,6 +1427,121 @@ impl VerifiedMigrationCleanupAssertion {
     }
 }
 
+/// Khẳng định quan sát hết TTL miễn trừ quota của bản sao di chuyển,
+/// đã được **server xác minh** từ đúng mục `Held` của sổ quota
+/// ([`crate::quota_ledger::AccountQuotaLedger::expired_migration_copies_at`])
+/// trong cùng giao dịch: gắn exact lần chuyển/space/chủ/nguồn/đích/
+/// epoch/`policy_version` hàng rào/`total_bytes`/`held_at`/thao tác
+/// trong cửa sổ `observed_at <= now < valid_until` (trần chính sách
+/// ≤300 giây). Chỉ mint khi mục quota còn `Held` và mọi trục khớp
+/// exact mục đó (kể cả `from`/`to` phía lưu trữ của cặp kết nối) cùng
+/// hàng rào lần chuyển đang chạy; khẳng định tự thân không cấp quyền
+/// xóa bản sao phía provider và không giải phóng quota — pha của lần
+/// chuyển quyết định phía dọn ở
+/// [`SpaceCloudStorage::observe_copy_exemption_expiry`]. Trường riêng
+/// tư, không `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che,
+/// đường dựng duy nhất `from_server_verification`; tiêu hao theo giá
+/// trị khi trình kể cả bị từ chối/`NoChange`.
+pub struct VerifiedCopyExemptionExpiryAssertion {
+    migration_id: SpaceCloudMigrationId,
+    space_id: SpaceId,
+    owner: AccountId,
+    from: SpaceCloudDestination,
+    to: SpaceCloudDestination,
+    epoch: Epoch,
+    policy_version: PolicyVersion,
+    total_bytes: u64,
+    held_at: UnixSeconds,
+    operation_id: SpaceCloudMigrationOperationId,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl VerifiedCopyExemptionExpiryAssertion {
+    /// Dựng khẳng định từ mục quota `Held` **server đã xác minh**
+    /// trong cùng giao dịch quan sát hết hạn. Rủi ro tồn dư: domain
+    /// không tự đọc được sổ quota/provider; mint từ mục không còn
+    /// `Held` hoặc lệch trục là quan sát hết hạn giả — gắn kết exact
+    /// với lần chuyển đang chạy + deadline `held_at + TTL` + cửa sổ
+    /// tươi là chốt chặn ở domain, mint đúng mục là bất biến tầng gọi.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification(
+        migration_id: SpaceCloudMigrationId,
+        space_id: SpaceId,
+        owner: AccountId,
+        from: SpaceCloudDestination,
+        to: SpaceCloudDestination,
+        epoch: Epoch,
+        policy_version: PolicyVersion,
+        total_bytes: u64,
+        held_at: UnixSeconds,
+        operation_id: SpaceCloudMigrationOperationId,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            migration_id,
+            space_id,
+            owner,
+            from,
+            to,
+            epoch,
+            policy_version,
+            total_bytes,
+            held_at,
+            operation_id,
+            observed_at,
+            valid_until,
+        }
+    }
+
+    #[must_use]
+    pub const fn migration_id(&self) -> SpaceCloudMigrationId {
+        self.migration_id
+    }
+
+    #[must_use]
+    pub const fn space_id(&self) -> SpaceId {
+        self.space_id
+    }
+
+    #[must_use]
+    pub const fn owner(&self) -> AccountId {
+        self.owner
+    }
+
+    #[must_use]
+    pub const fn from(&self) -> SpaceCloudDestination {
+        self.from
+    }
+
+    #[must_use]
+    pub const fn to(&self) -> SpaceCloudDestination {
+        self.to
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> Epoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn policy_version(&self) -> PolicyVersion {
+        self.policy_version
+    }
+
+    #[must_use]
+    pub const fn total_bytes(&self) -> u64 {
+        self.total_bytes
+    }
+
+    #[must_use]
+    pub const fn held_at(&self) -> UnixSeconds {
+        self.held_at
+    }
+}
+
 /// Khẳng định commit chuyển chủ đã xảy ra ở vòng đời FR-15, do
 /// **server xác minh** trong cùng giao dịch commit: gắn exact
 /// space/chủ cũ/chủ mới/đích mới/epoch/`policy_version` hậu commit/
@@ -1398,6 +1603,7 @@ assertion_getters!(
     VerifiedMigrationProgressAssertion,
     VerifiedMigrationVerificationAssertion,
     VerifiedMigrationCleanupAssertion,
+    VerifiedCopyExemptionExpiryAssertion,
     VerifiedOwnershipTransferCommitAssertion
 );
 
@@ -1609,6 +1815,17 @@ pub enum SpaceCloudMigrationFingerprintKind {
         policy_version: PolicyVersion,
         side: Option<MigrationAuthorizationLostSide>,
     },
+    ObserveCopyExemptionExpiry {
+        migration_id: SpaceCloudMigrationId,
+        space_id: SpaceId,
+        owner: AccountId,
+        from: SpaceCloudDestination,
+        to: SpaceCloudDestination,
+        epoch: Epoch,
+        policy_version: PolicyVersion,
+        total_bytes: u64,
+        held_at: UnixSeconds,
+    },
     ObserveOwnershipTransfer {
         old_owner: AccountId,
         new_owner: AccountId,
@@ -1762,7 +1979,9 @@ redacted_debug!(
     VerifiedMigrationProgressAssertion,
     VerifiedMigrationVerificationAssertion,
     VerifiedMigrationCleanupAssertion,
+    VerifiedCopyExemptionExpiryAssertion,
     VerifiedOwnershipTransferCommitAssertion,
+    MigrationCleanupObligation,
     SpaceCloudMigrationAuditKind,
     SpaceCloudMigrationNotificationKind,
     SpaceCloudMigrationEffect,
@@ -2102,21 +2321,25 @@ impl SpaceCloudStorage {
         }
     }
 
-    /// Nghĩa vụ dọn còn treo (loại + kết nối đích dọn), `None` khi
-    /// không chờ dọn. Nghĩa vụ chỉ mất ở khẳng định dọn `Confirmed`
-    /// đúng kết nối/loại.
+    /// Nghĩa vụ dọn còn treo (định danh lần chuyển + loại + cặp kết
+    /// nối đích dọn mờ), `None` khi không chờ dọn. Nghĩa vụ đến hạn
+    /// ngay khi vào pha chờ dọn, không chờ TTL miễn trừ quota; chỉ
+    /// khẳng định dọn `Confirmed` đúng kết nối/loại mới làm mất
+    /// nghĩa vụ.
     #[must_use]
-    pub const fn cleanup_obligation(
-        &self,
-    ) -> Option<(MigrationCleanupKind, SpaceCloudDestination)> {
+    pub const fn cleanup_obligation(&self) -> Option<MigrationCleanupObligation> {
         match self.state {
             MigrationState::FailedCleanupPending(active)
-            | MigrationState::AbortedCleanupPending(active) => {
-                Some((MigrationCleanupKind::PartialDestinationCopy, active.to))
-            }
-            MigrationState::SourceCleanupPending(active) => {
-                Some((MigrationCleanupKind::SourceCopy, active.from))
-            }
+            | MigrationState::AbortedCleanupPending(active) => Some(MigrationCleanupObligation {
+                migration_id: active.migration_id,
+                kind: MigrationCleanupKind::PartialDestinationCopy,
+                destination: active.to,
+            }),
+            MigrationState::SourceCleanupPending(active) => Some(MigrationCleanupObligation {
+                migration_id: active.migration_id,
+                kind: MigrationCleanupKind::SourceCopy,
+                destination: active.from,
+            }),
             MigrationState::Idle | MigrationState::Copying(_) | MigrationState::Verified(_) => None,
         }
     }
@@ -2918,6 +3141,114 @@ impl SpaceCloudStorage {
         self.commit_record(operation_id, kind, generation, now);
         Ok(failed_cleanup_outcome(active, cause))
     }
+
+    /// Quan sát TTL miễn trừ quota của bản sao di chuyển hết hạn (hệ
+    /// thống nội bộ, cấm endpoint người dùng; khẳng định mint từ
+    /// đúng mục quota `Held` trong cùng giao dịch). Hết TTL **không
+    /// tự xóa** bản sao phía provider và không giải phóng quota: pha
+    /// của lần chuyển quyết định phía dọn.
+    ///
+    /// - `Copying`/`Verified` tại/sau `held_at + TTL` (hết hạn tại
+    ///   đúng mốc, so trên `i128`): sang `FailedCleanupPending`,
+    ///   hiệu ứng đúng thứ tự audit
+    ///   `Failed{ExemptionExpired}` → `CleanupDestinationCopy` đích
+    ///   → thông báo `Failed{ExemptionExpired}`; con trỏ giữ ở
+    ///   nguồn, ghi vẫn đóng băng, quota vẫn `Held` tới dọn
+    ///   `Confirmed` terminal.
+    /// - Đã `FailedCleanupPending`/`AbortedCleanupPending`: `NoChange`
+    ///   không ghi fingerprint/không hiệu ứng lần hai (nghĩa vụ dọn
+    ///   bản đích đã treo và đến hạn ngay, không chờ TTL).
+    /// - `SourceCleanupPending` (commit tuyến tính hóa trước quan
+    ///   sát hết hạn): `NoChange`, chỉ dọn bản nguồn theo nghĩa vụ
+    ///   đã phát, không xóa bản đích đang sống.
+    /// - `Idle` mà khẳng định trình mục `Held`: từ chối fail-closed.
+    /// - Chưa tới deadline: từ chối, không đổi trạng thái. Race với
+    ///   commit theo tuyến tính hóa: quan sát hết hạn ghi trước thì
+    ///   commit sau bị từ chối vì pha đã chờ dọn; commit ghi trước
+    ///   thì quan sát hết hạn là `NoChange` ở trên.
+    ///
+    /// Tài khoản `Inactive` vẫn quan sát/dọn được; hạn chế
+    /// `Unknown`, trạng thái tài khoản `Unknown`, actor người dùng
+    /// và ảnh chụp lệch space/chủ đều fail-closed. Ảnh chụp đã đổi
+    /// epoch/`policy_version` so hàng rào vẫn quan sát được như
+    /// hủy/dọn (khẳng định gắn exact hàng rào lần chuyển), để hết
+    /// TTL không kẹt sau khi hàng rào đổi. Thử lại exact
+    /// thao tác cuối nhận `AlreadyApplied` sau khẳng định tươi khớp
+    /// mọi trục fingerprint (trừ cửa sổ tươi); cùng định danh khác
+    /// trục là xung đột; đồng hồ lùi bị từ chối kể cả thử lại.
+    ///
+    /// # Errors
+    ///
+    /// [`SpaceCloudMigrationError`] theo thứ tự kiểm ở doc module.
+    pub fn observe_copy_exemption_expiry(
+        &mut self,
+        operation_id: SpaceCloudMigrationOperationId,
+        snapshot: &SpaceCloudMigrationSnapshot,
+        assertion: VerifiedCopyExemptionExpiryAssertion,
+        policy: SpaceCloudMigrationPolicy,
+        now: UnixSeconds,
+    ) -> Result<SpaceCloudMigrationOutcome, SpaceCloudMigrationError> {
+        self.check_preamble_and_owner(snapshot, policy, now)?;
+        Self::check_account_authority(snapshot, AuthorityPath::Continue)?;
+        Self::check_system_actor(snapshot)?;
+        let kind = SpaceCloudMigrationFingerprintKind::ObserveCopyExemptionExpiry {
+            migration_id: assertion.migration_id,
+            space_id: assertion.space_id,
+            owner: assertion.owner,
+            from: assertion.from,
+            to: assertion.to,
+            epoch: assertion.epoch,
+            policy_version: assertion.policy_version,
+            total_bytes: assertion.total_bytes,
+            held_at: assertion.held_at,
+        };
+        let is_retry = self.identify_retry(operation_id, &kind)?;
+        let Some(active) = self.state.active() else {
+            // Idle + mục Held trình vào: không lần chuyển nào để
+            // thất bại/dọn, fail-closed thay vì NoChange nuốt nghĩa vụ.
+            return Err(SpaceCloudMigrationError::InvalidPhase);
+        };
+        if assertion.migration_id != active.migration_id
+            || assertion.space_id != self.space_id
+            || assertion.owner != active.fence_owner
+            || assertion.from != active.from
+            || assertion.to != active.to
+            || assertion.epoch != active.fence_epoch
+            || assertion.policy_version != active.fence_policy_version
+            || assertion.total_bytes != active.total_bytes
+            || assertion.operation_id != operation_id
+            || assertion.held_at < self.created_at
+            || assertion.held_at > self.last_event_at
+        {
+            return Err(SpaceCloudMigrationError::AssertionMismatch);
+        }
+        self.check_assertion_window(assertion.observed_at, assertion.valid_until, policy, now)?;
+        if is_retry {
+            return self.retry_outcome();
+        }
+        let deadline = i128::from(assertion.held_at.get())
+            + i128::from(crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS);
+        if i128::from(now.get()) < deadline {
+            return Err(SpaceCloudMigrationError::ObservationMismatch);
+        }
+        match self.phase() {
+            SpaceCloudMigrationPhase::Copying | SpaceCloudMigrationPhase::Verified => {
+                let generation = self.next_generation()?;
+                self.state = MigrationState::FailedCleanupPending(active);
+                self.commit_record(operation_id, kind, generation, now);
+                Ok(failed_cleanup_outcome(
+                    active,
+                    MigrationFailureCause::ExemptionExpired,
+                ))
+            }
+            SpaceCloudMigrationPhase::FailedCleanupPending
+            | SpaceCloudMigrationPhase::AbortedCleanupPending
+            | SpaceCloudMigrationPhase::SourceCleanupPending => {
+                Ok(SpaceCloudMigrationOutcome::NoChange)
+            }
+            SpaceCloudMigrationPhase::Idle => Err(SpaceCloudMigrationError::InvalidPhase),
+        }
+    }
 }
 
 impl SpaceCloudStorage {
@@ -3094,9 +3425,11 @@ impl SpaceCloudStorage {
         if is_retry {
             return self.retry_outcome();
         }
-        let Some((obligation_kind, obligation_destination)) = self.cleanup_obligation() else {
+        let Some(obligation) = self.cleanup_obligation() else {
             return Err(SpaceCloudMigrationError::InvalidPhase);
         };
+        let obligation_kind = obligation.kind();
+        let obligation_destination = obligation.destination();
         if assertion.cleanup_kind != obligation_kind
             || assertion.cleanup_destination != obligation_destination
         {
@@ -3391,12 +3724,16 @@ impl SpaceCloudStorage {
     ///   ma trận chuyển trạng thái và sàn `generation` theo số ghi
     ///   tối thiểu của lịch sử ngắn nhất tới thao tác cuối đó
     ///   (genesis 1; bắt đầu/quan sát chuyển chủ 2; tiến trình/kiểm
-    ///   chứng/hủy/mất ủy quyền 3; commit/dọn bản đích dở 4; dọn bản
-    ///   nguồn 5; đã chép khác 0 cộng thêm một ghi tiến trình vào
-    ///   sàn của kiểm chứng/hủy/mất ủy quyền/commit/dọn
-    ///   `AuthorizationLost`, quan sát chuyển chủ còn dấu lần chuyển
-    ///   trước sàn 5). Sàn không chứng minh toàn bộ lịch sử ngoài số
-    ///   ghi tối thiểu đó.
+    ///   chứng/hủy/mất ủy quyền/quan sát hết TTL 3; commit/dọn bản
+    ///   đích dở 4; dọn bản nguồn 5; đã chép khác 0 cộng thêm một ghi
+    ///   tiến trình vào sàn của kiểm chứng/hủy/mất ủy quyền/hết
+    ///   TTL/commit/dọn `AuthorizationLost`, quan sát chuyển chủ còn
+    ///   dấu lần chuyển trước sàn 5). Fingerprint quan sát hết TTL chỉ
+    ///   hợp lệ ở `FailedCleanupPending` khớp lần chuyển đang chạy
+    ///   với `recorded_at >= held_at + TTL` (so trên `i128`) và
+    ///   `generation` kết quả khớp exact; bản ghi cũ không mang
+    ///   fingerprint này dựng lại như cũ. Sàn không chứng minh toàn
+    ///   bộ lịch sử ngoài số ghi tối thiểu đó.
     ///
     /// # Errors
     ///
@@ -3527,6 +3864,7 @@ impl SpaceCloudStorage {
         }
         let floor = recorded_floor(
             &fingerprint.kind,
+            record.space_id,
             record.phase,
             record.owner,
             record.destination,
@@ -3578,6 +3916,7 @@ impl SpaceCloudStorage {
 #[allow(clippy::too_many_arguments)]
 fn recorded_floor(
     kind: &SpaceCloudMigrationFingerprintKind,
+    space_id: SpaceId,
     phase: SpaceCloudMigrationPhase,
     owner: AccountId,
     destination: SpaceCloudDestination,
@@ -3864,6 +4203,33 @@ fn recorded_floor(
             (phase == Phase::FailedCleanupPending && side.is_some())
                 .then_some(floor_with_progress(3, &a))
         }
+        Kind::ObserveCopyExemptionExpiry {
+            migration_id,
+            space_id: kind_space_id,
+            owner: kind_owner,
+            from,
+            to,
+            epoch,
+            policy_version,
+            total_bytes,
+            held_at,
+        } => {
+            let a = active_matches(*migration_id, *kind_owner, *from, *to)?;
+            // Fingerprint hết TTL chỉ hợp lệ ở FailedCleanupPending
+            // khớp lần chuyển đang chạy, ghi tại/sau deadline trên
+            // i128; generation kết quả khớp exact đã kiểm ở caller,
+            // sàn ở đây là số ghi tối thiểu tới thao tác này. Bản ghi
+            // cũ không mang fingerprint này đi các nhánh trên như cũ.
+            let deadline = i128::from(held_at.get())
+                + i128::from(crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS);
+            (phase == Phase::FailedCleanupPending
+                && *kind_space_id == space_id
+                && fence_matches(&a, epoch, policy_version)
+                && a.total_bytes == *total_bytes
+                && *held_at >= created_at
+                && i128::from(recorded_at.get()) >= deadline)
+                .then_some(floor_with_progress(3, &a))
+        }
         Kind::ObserveOwnershipTransfer {
             old_owner,
             new_owner,
@@ -4091,6 +4457,27 @@ fn copy_last_operation(
             epoch: *epoch,
             policy_version: *policy_version,
             side: *side,
+        },
+        Kind::ObserveCopyExemptionExpiry {
+            migration_id,
+            space_id,
+            owner,
+            from,
+            to,
+            epoch,
+            policy_version,
+            total_bytes,
+            held_at,
+        } => Kind::ObserveCopyExemptionExpiry {
+            migration_id: *migration_id,
+            space_id: *space_id,
+            owner: *owner,
+            from: *from,
+            to: *to,
+            epoch: *epoch,
+            policy_version: *policy_version,
+            total_bytes: *total_bytes,
+            held_at: *held_at,
         },
         Kind::ObserveOwnershipTransfer {
             old_owner,
@@ -4643,6 +5030,18 @@ mod tests {
         (agg, source, dest)
     }
 
+    fn obligation(
+        migration_id: SpaceCloudMigrationId,
+        kind: MigrationCleanupKind,
+        destination: SpaceCloudDestination,
+    ) -> MigrationCleanupObligation {
+        MigrationCleanupObligation {
+            migration_id,
+            kind,
+            destination,
+        }
+    }
+
     fn cleanup_assertion(
         operation: SpaceCloudMigrationOperationId,
         agg: &SpaceCloudStorage,
@@ -4650,7 +5049,8 @@ mod tests {
         now: i64,
     ) -> VerifiedMigrationCleanupAssertion {
         let (from, to) = agg.migration_route().unwrap();
-        let (kind, destination) = agg.cleanup_obligation().unwrap();
+        let obligation = agg.cleanup_obligation().unwrap();
+        let (kind, destination) = (obligation.kind(), obligation.destination());
         VerifiedMigrationCleanupAssertion::from_server_verification(
             agg.active_migration_id().unwrap(),
             space(),
@@ -4663,6 +5063,33 @@ mod tests {
             destination,
             kind,
             conclusion,
+            at(now),
+            at(now + 100),
+        )
+    }
+
+    /// Mốc giữ quota của `copying()`/`verified()` (bắt đầu tại 1010)
+    /// và deadline TTL miễn trừ tương ứng.
+    const HELD_AT: i64 = 1010;
+    const EXPIRY_DEADLINE: i64 = HELD_AT + crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS;
+
+    fn expiry_assertion(
+        operation: SpaceCloudMigrationOperationId,
+        agg: &SpaceCloudStorage,
+        now: i64,
+    ) -> VerifiedCopyExemptionExpiryAssertion {
+        let (from, to) = agg.migration_route().unwrap();
+        VerifiedCopyExemptionExpiryAssertion::from_server_verification(
+            agg.active_migration_id().unwrap(),
+            space(),
+            owner(),
+            from,
+            to,
+            epoch(),
+            pv(),
+            agg.migration_totals().unwrap().1,
+            at(HELD_AT),
+            operation,
             at(now),
             at(now + 100),
         )
@@ -5913,7 +6340,11 @@ mod tests {
             assert!(agg.write_freeze());
             assert_eq!(
                 agg.cleanup_obligation(),
-                Some((MigrationCleanupKind::PartialDestinationCopy, pair(&dest)))
+                Some(obligation(
+                    mig(1),
+                    MigrationCleanupKind::PartialDestinationCopy,
+                    pair(&dest)
+                ))
             );
         }
     }
@@ -6186,7 +6617,11 @@ mod tests {
         assert!(agg.write_freeze());
         assert_eq!(
             agg.cleanup_obligation(),
-            Some((MigrationCleanupKind::SourceCopy, pair(&source)))
+            Some(obligation(
+                mig(1),
+                MigrationCleanupKind::SourceCopy,
+                pair(&source)
+            ))
         );
         // Sau commit không hủy được, cả chủ lẫn hệ thống.
         for (snapshot, by) in [
@@ -7929,7 +8364,7 @@ mod tests {
         bool,
         Vec<SpaceCloudDestination>,
         Option<(u64, u64)>,
-        Option<(MigrationCleanupKind, SpaceCloudDestination)>,
+        Option<MigrationCleanupObligation>,
         Option<SpaceCloudMigrationId>,
         Option<SpaceCloudMigrationId>,
     ) {
@@ -8108,10 +8543,16 @@ mod tests {
                 "refs {phase:?}"
             );
             let expected_obligation = match phase {
-                P::FailedCleanupPending | P::AbortedCleanupPending => {
-                    Some((MigrationCleanupKind::PartialDestinationCopy, pair(&dest)))
-                }
-                P::SourceCleanupPending => Some((MigrationCleanupKind::SourceCopy, pair(&source))),
+                P::FailedCleanupPending | P::AbortedCleanupPending => Some(obligation(
+                    mig(1),
+                    MigrationCleanupKind::PartialDestinationCopy,
+                    pair(&dest),
+                )),
+                P::SourceCleanupPending => Some(obligation(
+                    mig(1),
+                    MigrationCleanupKind::SourceCopy,
+                    pair(&source),
+                )),
                 _ => None,
             };
             assert_eq!(agg.cleanup_obligation(), expected_obligation);
@@ -10469,7 +10910,11 @@ mod tests {
                 assert_eq!(agg.destination(), pair(&next));
                 assert_eq!(
                     agg.cleanup_obligation(),
-                    Some((MigrationCleanupKind::SourceCopy, pair(&current)))
+                    Some(obligation(
+                        migration,
+                        MigrationCleanupKind::SourceCopy,
+                        pair(&current)
+                    ))
                 );
                 confirm_cleanup_ok(&mut agg, 108 + cycle * 10, now);
                 expected_generation += 1;
@@ -10490,7 +10935,11 @@ mod tests {
                 assert_eq!(agg.destination(), pair(&current));
                 assert_eq!(
                     agg.cleanup_obligation(),
-                    Some((MigrationCleanupKind::PartialDestinationCopy, pair(&next)))
+                    Some(obligation(
+                        migration,
+                        MigrationCleanupKind::PartialDestinationCopy,
+                        pair(&next)
+                    ))
                 );
                 confirm_cleanup_ok(&mut agg, 107 + cycle * 10, now);
                 expected_generation += 1;
@@ -11009,5 +11458,1113 @@ mod tests {
         confirm_cleanup_ok(&mut agg, 30, 1200);
         assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Idle);
         assert!(!agg.write_freeze());
+    }
+
+    // ---- Hết TTL miễn trừ bản sao di chuyển ----
+
+    fn expiry_effects(dest: &AccountCloudConnection) -> Vec<SpaceCloudMigrationEffect> {
+        vec![
+            audit(SpaceCloudMigrationAuditKind::Failed {
+                cause: MigrationFailureCause::ExemptionExpired,
+            }),
+            SpaceCloudMigrationEffect::CleanupDestinationCopy {
+                migration_id: mig(1),
+                destination: pair(dest),
+            },
+            SpaceCloudMigrationEffect::NotifySpaceMembers {
+                kind: SpaceCloudMigrationNotificationKind::Failed {
+                    cause: MigrationFailureCause::ExemptionExpired,
+                },
+            },
+        ]
+    }
+
+    #[test]
+    fn expiry_copying_verified_boundary_effect_order_and_zero_bytes() {
+        // Copying: trước deadline 1 giây từ chối không đổi trạng
+        // thái/không tiêu hao định danh; đúng deadline Applied đúng
+        // thứ tự hiệu ứng, con trỏ giữ nguồn, ghi vẫn đóng băng.
+        let (mut agg, source, dest) = copying();
+        let generation = agg.generation();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE - 1);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE - 1),
+            ),
+            Err(SpaceCloudMigrationError::ObservationMismatch)
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Copying);
+        assert_eq!(agg.generation(), generation);
+        assert_eq!(agg.cleanup_obligation(), None);
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::Applied {
+                effects: expiry_effects(&dest)
+            }
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+        assert_eq!(agg.destination(), pair(&source));
+        assert!(agg.write_freeze());
+        assert_eq!(agg.generation(), generation + 1);
+        assert_eq!(
+            agg.cleanup_obligation(),
+            Some(obligation(
+                mig(1),
+                MigrationCleanupKind::PartialDestinationCopy,
+                pair(&dest)
+            ))
+        );
+        rehydrate_round_trip(&agg);
+
+        // Verified hết TTL cũng thất bại dọn bản đích, không commit.
+        let (mut agg, source, dest) = verified();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::Applied {
+                effects: expiry_effects(&dest)
+            }
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+        assert_eq!(agg.destination(), pair(&source));
+
+        // Space rỗng total_bytes = 0 vẫn có mục Held và hết hạn như
+        // thường.
+        let (mut agg, _source, dest) = genesis();
+        let parts = BeginParts {
+            reauth: reauth(op(1), pair(&_source), pair(&dest), 1010),
+            inventory: inventory(op(1), pair(&_source), 0, 0, 1010),
+            free: free_assertion(
+                op(1),
+                pair(&dest),
+                DestinationFreeSpace::Known { free_bytes: 0 },
+                1010,
+            ),
+            quota: quota(pair(&dest), 0, 0, 0),
+        };
+        begin_with_parts(
+            &mut agg,
+            op(1),
+            mig(1),
+            &manual_snap(),
+            parts,
+            &_source,
+            &dest,
+            1010,
+        )
+        .unwrap();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        assert_eq!(assertion.total_bytes(), 0);
+        assert!(matches!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::Applied { .. }
+        ));
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+    }
+
+    #[test]
+    fn expiry_nochange_cleanup_pending_source_and_idle_rejected() {
+        // Đã Failed (kiểm chứng Missing) trước TTL: nghĩa vụ dọn đến
+        // hạn ngay; quan sát hết hạn là NoChange không ghi/không hiệu
+        // ứng lần hai, lặp lại vẫn NoChange.
+        let (mut agg, _source, dest) = copying();
+        let assertion =
+            verify_assertion(op(2), &agg, MigrationVerificationConclusion::Missing, 1020);
+        agg.verify(op(2), &system_snap(), assertion, policy(), at(1020))
+            .unwrap();
+        assert_eq!(
+            agg.cleanup_obligation(),
+            Some(obligation(
+                mig(1),
+                MigrationCleanupKind::PartialDestinationCopy,
+                pair(&dest)
+            ))
+        );
+        // Quan sát sai sự thật trước deadline vẫn bị từ chối.
+        let assertion = expiry_assertion(op(9), &agg, EXPIRY_DEADLINE - 1);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(9),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE - 1),
+            ),
+            Err(SpaceCloudMigrationError::ObservationMismatch)
+        );
+        for operation in [10_u128, 11] {
+            let generation = agg.generation();
+            let last_operation = agg.last_operation().id;
+            let assertion = expiry_assertion(op(operation), &agg, EXPIRY_DEADLINE);
+            assert_eq!(
+                agg.observe_copy_exemption_expiry(
+                    op(operation),
+                    &system_snap(),
+                    assertion,
+                    policy(),
+                    at(EXPIRY_DEADLINE),
+                )
+                .unwrap(),
+                SpaceCloudMigrationOutcome::NoChange
+            );
+            assert_eq!(agg.generation(), generation);
+            assert_eq!(agg.last_operation().id, last_operation);
+            assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+        }
+        // NoChange không tiêu hao định danh: dùng lại op(10) cho dọn
+        // Confirmed terminal được.
+        confirm_cleanup_ok(&mut agg, 10, EXPIRY_DEADLINE + 10);
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Idle);
+        // Idle + khẳng định mục Held trình vào: fail-closed.
+        let assertion = VerifiedCopyExemptionExpiryAssertion::from_server_verification(
+            mig(1),
+            space(),
+            owner(),
+            pair(&_source),
+            pair(&dest),
+            epoch(),
+            pv(),
+            1000,
+            at(HELD_AT),
+            op(12),
+            at(EXPIRY_DEADLINE + 20),
+            at(EXPIRY_DEADLINE + 120),
+        );
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(12),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 20),
+            ),
+            Err(SpaceCloudMigrationError::InvalidPhase)
+        );
+
+        // Đã Aborted chờ dọn bản đích: NoChange.
+        let (mut agg, _source, _dest) = copying();
+        agg.abort(
+            op(2),
+            mig(1),
+            &system_snap(),
+            MigrationAborter::System,
+            policy(),
+            at(1020),
+        )
+        .unwrap();
+        let generation = agg.generation();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::NoChange
+        );
+        assert_eq!(agg.generation(), generation);
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::AbortedCleanupPending);
+
+        // Đã commit chờ dọn bản nguồn: NoChange, chỉ dọn nguồn, đích
+        // đang sống không bị xóa, con trỏ ở đích.
+        let (mut agg, source, dest) = committed();
+        let generation = agg.generation();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::NoChange
+        );
+        assert_eq!(agg.generation(), generation);
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::SourceCleanupPending);
+        assert_eq!(agg.destination(), pair(&dest));
+        assert_eq!(
+            agg.cleanup_obligation(),
+            Some(obligation(
+                mig(1),
+                MigrationCleanupKind::SourceCopy,
+                pair(&source)
+            ))
+        );
+
+        // Genesis Idle chưa từng chuyển: từ chối.
+        let (mut agg, source, dest) = genesis();
+        let assertion = VerifiedCopyExemptionExpiryAssertion::from_server_verification(
+            mig(1),
+            space(),
+            owner(),
+            pair(&source),
+            pair(&dest),
+            epoch(),
+            pv(),
+            1000,
+            at(1000),
+            op(10),
+            at(1000 + crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS),
+            at(1100 + crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS),
+        );
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(1000 + crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS),
+            ),
+            Err(SpaceCloudMigrationError::InvalidPhase)
+        );
+    }
+
+    #[test]
+    fn expiry_assertion_transplant_every_axis_and_authority() {
+        use SpaceCloudMigrationError as E;
+        struct Axes {
+            migration_id: SpaceCloudMigrationId,
+            space_id: SpaceId,
+            owner: AccountId,
+            from: SpaceCloudDestination,
+            to: SpaceCloudDestination,
+            epoch: Epoch,
+            policy_version: PolicyVersion,
+            total_bytes: u64,
+            held_at: i64,
+            operation_id: SpaceCloudMigrationOperationId,
+            observed_at: i64,
+            valid_until: i64,
+        }
+        let build = |axes: Axes| {
+            VerifiedCopyExemptionExpiryAssertion::from_server_verification(
+                axes.migration_id,
+                axes.space_id,
+                axes.owner,
+                axes.from,
+                axes.to,
+                axes.epoch,
+                axes.policy_version,
+                axes.total_bytes,
+                at(axes.held_at),
+                axes.operation_id,
+                at(axes.observed_at),
+                at(axes.valid_until),
+            )
+        };
+        let base = |agg: &SpaceCloudStorage| {
+            let (from, to) = agg.migration_route().unwrap();
+            Axes {
+                migration_id: mig(1),
+                space_id: space(),
+                owner: owner(),
+                from,
+                to,
+                epoch: epoch(),
+                policy_version: pv(),
+                total_bytes: 1000,
+                held_at: HELD_AT,
+                operation_id: op(10),
+                observed_at: EXPIRY_DEADLINE,
+                valid_until: EXPIRY_DEADLINE + 100,
+            }
+        };
+        let mutators: Vec<(Mutator<Axes>, E)> = vec![
+            (Box::new(|a| a.migration_id = mig(2)), E::AssertionMismatch),
+            (
+                Box::new(|a| a.space_id = id(21, SpaceId::from_uuid)),
+                E::AssertionMismatch,
+            ),
+            (Box::new(|a| a.owner = member()), E::AssertionMismatch),
+            (
+                Box::new(|a| std::mem::swap(&mut a.from, &mut a.to)),
+                E::AssertionMismatch,
+            ),
+            (
+                Box::new(|a| a.epoch = Epoch::from_raw(2).unwrap()),
+                E::AssertionMismatch,
+            ),
+            (
+                Box::new(|a| a.policy_version = PolicyVersion::new(2)),
+                E::AssertionMismatch,
+            ),
+            (Box::new(|a| a.total_bytes = 999), E::AssertionMismatch),
+            (Box::new(|a| a.total_bytes = 1001), E::AssertionMismatch),
+            // held_at trước genesis / sau mốc sự kiện cuối: không
+            // thể là mục Held của lần chuyển này.
+            (Box::new(|a| a.held_at = 999), E::AssertionMismatch),
+            (
+                Box::new(|a| a.held_at = EXPIRY_DEADLINE),
+                E::AssertionMismatch,
+            ),
+            (Box::new(|a| a.operation_id = op(11)), E::AssertionMismatch),
+            // Cửa sổ: quá trần 300, hết hiệu lực đúng now, quan sát
+            // tương lai, quan sát trước mốc sự kiện cuối.
+            (
+                Box::new(|a| a.valid_until = EXPIRY_DEADLINE + 301),
+                E::AssertionWindowTooLong,
+            ),
+            (
+                Box::new(|a| {
+                    a.observed_at = EXPIRY_DEADLINE - 100;
+                    a.valid_until = EXPIRY_DEADLINE;
+                }),
+                E::AssertionOutsideValidityWindow,
+            ),
+            (
+                Box::new(|a| {
+                    a.observed_at = EXPIRY_DEADLINE + 1;
+                    a.valid_until = EXPIRY_DEADLINE + 101;
+                }),
+                E::AssertionOutsideValidityWindow,
+            ),
+            (
+                Box::new(|a| {
+                    a.observed_at = 1009;
+                    a.valid_until = 1109;
+                }),
+                E::AssertionOutsideValidityWindow,
+            ),
+        ];
+        for (mutate, expected) in mutators {
+            let (mut agg, _source, _dest) = copying();
+            let generation = agg.generation();
+            let mut axes = base(&agg);
+            mutate(&mut axes);
+            assert_eq!(
+                agg.observe_copy_exemption_expiry(
+                    op(10),
+                    &system_snap(),
+                    build(axes),
+                    policy(),
+                    at(EXPIRY_DEADLINE),
+                ),
+                Err(expected)
+            );
+            assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Copying);
+            assert_eq!(agg.generation(), generation);
+        }
+        // Chính sách cửa sổ: trần nhỏ hơn cửa sổ trình, chính sách
+        // không dương/vượt trần CTO.
+        for (max_window, expected) in [
+            (99, E::AssertionWindowTooLong),
+            (0, E::InvalidPolicy),
+            (301, E::InvalidPolicy),
+        ] {
+            let (mut agg, _source, _dest) = copying();
+            let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+            assert_eq!(
+                agg.observe_copy_exemption_expiry(
+                    op(10),
+                    &system_snap(),
+                    assertion,
+                    SpaceCloudMigrationPolicy {
+                        max_assertion_window_secs: max_window,
+                    },
+                    at(EXPIRY_DEADLINE),
+                ),
+                Err(expected)
+            );
+        }
+        // Thẩm quyền ảnh chụp: actor người dùng, chủ/space lệch,
+        // tài khoản/hạn chế Unknown fail-closed; Inactive và chờ đổi
+        // email vẫn dọn được như các đường tiếp tục khác.
+        let (mut agg, _source, _dest) = copying();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &manual_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE),
+            ),
+            Err(E::ActorNotOwner)
+        );
+        let (mut agg, _source, _dest) = copying();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &snap(SnapAxes {
+                    owner: member(),
+                    ..system_axes()
+                }),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE),
+            ),
+            Err(E::SnapshotMismatch)
+        );
+        let (mut agg, _source, _dest) = copying();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        let wrong_space = SpaceCloudMigrationSnapshot::new(
+            id(21, SpaceId::from_uuid),
+            owner(),
+            None,
+            None,
+            DeviceTrustState::Untrusted,
+            SessionAuthentication::Unknown,
+            epoch(),
+            pv(),
+            SpaceCloudMigrationLifecyclePhase::Open,
+            Some(SpaceStatus::Active),
+            false,
+            false,
+            AccountState::Active,
+            AccountRestriction::None,
+        );
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &wrong_space,
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE),
+            ),
+            Err(E::SnapshotMismatch)
+        );
+        for (axes, expected) in [
+            (
+                SnapAxes {
+                    account: AccountState::Unknown,
+                    ..system_axes()
+                },
+                E::AccountStateUnknown,
+            ),
+            (
+                SnapAxes {
+                    restriction: AccountRestriction::Unknown,
+                    ..system_axes()
+                },
+                E::RestrictionUnknown,
+            ),
+        ] {
+            let (mut agg, _source, _dest) = copying();
+            let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+            assert_eq!(
+                agg.observe_copy_exemption_expiry(
+                    op(10),
+                    &snap(axes),
+                    assertion,
+                    policy(),
+                    at(EXPIRY_DEADLINE),
+                ),
+                Err(expected)
+            );
+            assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Copying);
+        }
+        for axes in [
+            SnapAxes {
+                account: AccountState::Inactive,
+                ..system_axes()
+            },
+            SnapAxes {
+                restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
+                ..system_axes()
+            },
+        ] {
+            let (mut agg, _source, _dest) = copying();
+            let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+            assert!(matches!(
+                agg.observe_copy_exemption_expiry(
+                    op(10),
+                    &snap(axes),
+                    assertion,
+                    policy(),
+                    at(EXPIRY_DEADLINE),
+                )
+                .unwrap(),
+                SpaceCloudMigrationOutcome::Applied { .. }
+            ));
+        }
+        // Ảnh chụp đã đổi epoch/policy so hàng rào: vẫn quan sát
+        // được (khẳng định gắn hàng rào), như hủy/dọn.
+        let (mut agg, _source, _dest) = copying();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        assert!(matches!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &snap(SnapAxes {
+                    epoch: Epoch::from_raw(2).unwrap(),
+                    policy_version: PolicyVersion::new(2),
+                    ..system_axes()
+                }),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::Applied { .. }
+        ));
+        // Đồng hồ lùi bị từ chối kể cả trước mọi kiểm khác.
+        let (mut agg, _source, _dest) = copying();
+        let assertion = expiry_assertion(op(10), &agg, 1009);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(1009)
+            ),
+            Err(E::ClockRollback)
+        );
+    }
+
+    #[test]
+    fn expiry_exact_retry_conflict_clock_and_generation_max() {
+        use SpaceCloudMigrationError as E;
+        let (mut agg, _source, _dest) = copying();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        agg.observe_copy_exemption_expiry(
+            op(10),
+            &system_snap(),
+            assertion,
+            policy(),
+            at(EXPIRY_DEADLINE),
+        )
+        .unwrap();
+        let generation = agg.generation();
+        // Thử lại exact với khẳng định tươi (cửa sổ mới) tại mốc sau:
+        // AlreadyApplied, không hiệu ứng/tăng generation.
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE + 10);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 10),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::AlreadyApplied
+        );
+        assert_eq!(agg.generation(), generation);
+        // Cùng UUID khác bất kỳ trục fingerprint nào: xung đột.
+        for (held_at, total_bytes, migration_id) in [
+            (HELD_AT - 1, 1000, mig(1)),
+            (HELD_AT, 999, mig(1)),
+            (HELD_AT, 1000, mig(2)),
+        ] {
+            let (from, to) = agg.migration_route().unwrap();
+            let assertion = VerifiedCopyExemptionExpiryAssertion::from_server_verification(
+                migration_id,
+                space(),
+                owner(),
+                from,
+                to,
+                epoch(),
+                pv(),
+                total_bytes,
+                at(held_at),
+                op(10),
+                at(EXPIRY_DEADLINE + 20),
+                at(EXPIRY_DEADLINE + 120),
+            );
+            assert_eq!(
+                agg.observe_copy_exemption_expiry(
+                    op(10),
+                    &system_snap(),
+                    assertion,
+                    policy(),
+                    at(EXPIRY_DEADLINE + 20),
+                ),
+                Err(E::OperationConflict)
+            );
+        }
+        // Đồng hồ lùi từ chối kể cả thử lại exact.
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE - 1);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE - 1),
+            ),
+            Err(E::ClockRollback)
+        );
+        // Generation cực đại: ghi mới tràn không đổi pha, NoChange và
+        // thử lại exact vẫn qua vì không ghi.
+        let (agg, _source, _dest) = copying();
+        let mut agg = qa_rehydrate_at_generation(&agg, u64::MAX);
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE),
+            ),
+            Err(E::Overflow)
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Copying);
+        let (mut agg, _source, _dest) = copying();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        agg.observe_copy_exemption_expiry(
+            op(10),
+            &system_snap(),
+            assertion,
+            policy(),
+            at(EXPIRY_DEADLINE),
+        )
+        .unwrap();
+        let mut agg = qa_rehydrate_at_generation(&agg, u64::MAX);
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE + 10);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 10),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::AlreadyApplied
+        );
+        let assertion = expiry_assertion(op(11), &agg, EXPIRY_DEADLINE + 20);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(11),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 20),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::NoChange
+        );
+        assert_eq!(agg.generation(), u64::MAX);
+    }
+
+    #[test]
+    fn expiry_race_commit_linearization_both_orders() {
+        // Hết hạn ghi trước: commit sau bị từ chối, con trỏ ở nguồn.
+        let (mut agg, source, dest) = verified();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        agg.observe_copy_exemption_expiry(
+            op(10),
+            &system_snap(),
+            assertion,
+            policy(),
+            at(EXPIRY_DEADLINE),
+        )
+        .unwrap();
+        assert_eq!(
+            agg.commit(
+                op(11),
+                mig(1),
+                &system_snap(),
+                &dest,
+                policy(),
+                at(EXPIRY_DEADLINE + 10),
+            ),
+            Err(SpaceCloudMigrationError::InvalidPhase)
+        );
+        assert_eq!(agg.destination(), pair(&source));
+        // Commit ghi trước tại đúng deadline: quan sát hết hạn sau là
+        // NoChange, chỉ nghĩa vụ dọn nguồn.
+        let (mut agg, source, dest) = verified();
+        agg.commit(
+            op(10),
+            mig(1),
+            &system_snap(),
+            &dest,
+            policy(),
+            at(EXPIRY_DEADLINE),
+        )
+        .unwrap();
+        let assertion = expiry_assertion(op(11), &agg, EXPIRY_DEADLINE + 10);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(11),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 10),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::NoChange
+        );
+        assert_eq!(agg.destination(), pair(&dest));
+        assert_eq!(
+            agg.cleanup_obligation(),
+            Some(obligation(
+                mig(1),
+                MigrationCleanupKind::SourceCopy,
+                pair(&source)
+            ))
+        );
+    }
+
+    #[test]
+    fn expiry_quota_released_only_at_confirmed_terminal_once() {
+        use crate::ids::QuotaOperationId;
+        use crate::quota_ledger::{
+            AccountQuotaLedger, AccountQuotaLedgerPolicy, QuotaLedgerOutcome,
+            QuotaMigrationEntryState, VerifiedQuotaMigrationHoldAssertion,
+            VerifiedQuotaReleaseAssertion, VerifiedQuotaReleaseCause,
+        };
+        let (mut agg, source, dest) = copying();
+        let mut ledger = AccountQuotaLedger::create(
+            owner(),
+            AccountQuotaLedgerPolicy {
+                max_tracked_entries: 100,
+                terminal_retention_seconds: 100,
+            },
+            at(1000),
+        )
+        .unwrap();
+        ledger
+            .hold_migration_copy(
+                VerifiedQuotaMigrationHoldAssertion::from_server_verification(
+                    owner(),
+                    mig(1),
+                    space(),
+                    pair(&source).storage_connection_id(),
+                    pair(&dest).storage_connection_id(),
+                    ByteCount::new(1000),
+                    ByteCount::new(100_000),
+                    at(HELD_AT),
+                ),
+                id(9001, QuotaOperationId::from_uuid),
+                at(HELD_AT),
+            )
+            .unwrap();
+        // Chiếu tới hạn của sổ khớp khẳng định quan sát hết hạn.
+        let due = ledger.expired_migration_copies_at(at(EXPIRY_DEADLINE));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].migration_id(), mig(1));
+        assert_eq!(due[0].held_at(), at(HELD_AT));
+        assert_eq!(due[0].bytes(), ByteCount::new(1000));
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        agg.observe_copy_exemption_expiry(
+            op(10),
+            &system_snap(),
+            assertion,
+            policy(),
+            at(EXPIRY_DEADLINE),
+        )
+        .unwrap();
+        // Hết TTL + thất bại chưa nhả quota.
+        assert_eq!(
+            ledger.migration_entry_state(mig(1)),
+            Some(QuotaMigrationEntryState::Held)
+        );
+        assert_eq!(ledger.totals().migration_held_bytes, 1000);
+        // Dọn AuthorizationLost giữ pha/quota; Unknown bị từ chối.
+        let assertion = cleanup_assertion(
+            op(11),
+            &agg,
+            MigrationCleanupConclusion::AuthorizationLost,
+            EXPIRY_DEADLINE + 10,
+        );
+        agg.confirm_cleanup(
+            op(11),
+            &system_snap(),
+            assertion,
+            policy(),
+            at(EXPIRY_DEADLINE + 10),
+        )
+        .unwrap();
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+        assert_eq!(
+            ledger.migration_entry_state(mig(1)),
+            Some(QuotaMigrationEntryState::Held)
+        );
+        let assertion = cleanup_assertion(
+            op(12),
+            &agg,
+            MigrationCleanupConclusion::Unknown,
+            EXPIRY_DEADLINE + 20,
+        );
+        assert_eq!(
+            agg.confirm_cleanup(
+                op(12),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 20),
+            ),
+            Err(SpaceCloudMigrationError::UnknownConclusion)
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+        assert_eq!(
+            ledger.migration_entry_state(mig(1)),
+            Some(QuotaMigrationEntryState::Held)
+        );
+        // Chỉ Confirmed terminal Idle mới nhả đúng byte một lần.
+        confirm_cleanup_ok(&mut agg, 13, EXPIRY_DEADLINE + 30);
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Idle);
+        assert!(!agg.write_freeze());
+        let release = |ledger: &mut AccountQuotaLedger, operation: u128, now: i64| {
+            ledger.release_migration_copy(
+                VerifiedQuotaReleaseAssertion::from_server_verification(
+                    owner(),
+                    VerifiedQuotaReleaseCause::MigrationTerminal {
+                        migration_id: mig(1),
+                        space_id: space(),
+                        bytes: ByteCount::new(1000),
+                    },
+                    at(now),
+                ),
+                id(operation, QuotaOperationId::from_uuid),
+                at(now),
+            )
+        };
+        assert!(matches!(
+            release(&mut ledger, 9002, EXPIRY_DEADLINE + 30).unwrap(),
+            QuotaLedgerOutcome::Applied { .. }
+        ));
+        assert_eq!(ledger.totals().migration_held_bytes, 0);
+        assert_eq!(
+            release(&mut ledger, 9002, EXPIRY_DEADLINE + 30).unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+        assert!(release(&mut ledger, 9003, EXPIRY_DEADLINE + 31).is_err());
+        assert_eq!(ledger.totals().migration_held_bytes, 0);
+    }
+
+    #[test]
+    fn expiry_rehydrate_tamper_and_old_records() {
+        use SpaceCloudMigrationError as E;
+        let (mut agg, _source, _dest) = verified();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        agg.observe_copy_exemption_expiry(
+            op(10),
+            &system_snap(),
+            assertion,
+            policy(),
+            at(EXPIRY_DEADLINE),
+        )
+        .unwrap();
+        rehydrate_round_trip(&agg);
+        let expect_invalid = |record: SpaceCloudStorageRecord| {
+            let expected = ExpectedSpaceCloudStorageBinding {
+                space_id: record.space_id,
+                owner: record.owner,
+                destination: record.destination,
+                generation: record.generation,
+            };
+            assert_eq!(
+                SpaceCloudStorage::rehydrate(record, &expected, policy()).err(),
+                Some(E::InvalidRecord)
+            );
+        };
+        // Pha khác FailedCleanupPending dù fingerprint kết quả đã sửa
+        // khớp pha đó.
+        for phase in [
+            SpaceCloudMigrationPhase::Copying,
+            SpaceCloudMigrationPhase::Verified,
+            SpaceCloudMigrationPhase::AbortedCleanupPending,
+        ] {
+            let mut record = agg.to_record();
+            record.phase = phase;
+            record
+                .last_operation
+                .as_mut()
+                .unwrap()
+                .fingerprint
+                .resulting_phase = phase;
+            expect_invalid(record);
+        }
+        // SourceCleanupPending với con trỏ/kết quả đã sửa sang đích.
+        let mut record = agg.to_record();
+        record.phase = SpaceCloudMigrationPhase::SourceCleanupPending;
+        record.destination = record.to.unwrap();
+        let fingerprint = &mut record.last_operation.as_mut().unwrap().fingerprint;
+        fingerprint.resulting_phase = SpaceCloudMigrationPhase::SourceCleanupPending;
+        fingerprint.resulting_destination = record.destination;
+        expect_invalid(record);
+        // Từng trục fingerprint lệch lần chuyển đang chạy/deadline.
+        let tamperers: Vec<Mutator<SpaceCloudStorageRecord>> = vec![
+            Box::new(|r| {
+                if let SpaceCloudMigrationFingerprintKind::ObserveCopyExemptionExpiry {
+                    migration_id,
+                    ..
+                } = &mut r.last_operation.as_mut().unwrap().fingerprint.kind
+                {
+                    *migration_id = mig(2);
+                }
+            }),
+            Box::new(|r| {
+                if let SpaceCloudMigrationFingerprintKind::ObserveCopyExemptionExpiry {
+                    space_id,
+                    ..
+                } = &mut r.last_operation.as_mut().unwrap().fingerprint.kind
+                {
+                    *space_id = id(21, SpaceId::from_uuid);
+                }
+            }),
+            Box::new(|r| {
+                if let SpaceCloudMigrationFingerprintKind::ObserveCopyExemptionExpiry {
+                    owner: kind_owner,
+                    ..
+                } = &mut r.last_operation.as_mut().unwrap().fingerprint.kind
+                {
+                    *kind_owner = member();
+                }
+            }),
+            Box::new(|r| {
+                if let SpaceCloudMigrationFingerprintKind::ObserveCopyExemptionExpiry {
+                    from,
+                    to,
+                    ..
+                } = &mut r.last_operation.as_mut().unwrap().fingerprint.kind
+                {
+                    std::mem::swap(from, to);
+                }
+            }),
+            Box::new(|r| {
+                if let SpaceCloudMigrationFingerprintKind::ObserveCopyExemptionExpiry {
+                    epoch: kind_epoch,
+                    ..
+                } = &mut r.last_operation.as_mut().unwrap().fingerprint.kind
+                {
+                    *kind_epoch = Epoch::from_raw(2).unwrap();
+                }
+            }),
+            Box::new(|r| {
+                if let SpaceCloudMigrationFingerprintKind::ObserveCopyExemptionExpiry {
+                    policy_version,
+                    ..
+                } = &mut r.last_operation.as_mut().unwrap().fingerprint.kind
+                {
+                    *policy_version = PolicyVersion::new(2);
+                }
+            }),
+            Box::new(|r| {
+                if let SpaceCloudMigrationFingerprintKind::ObserveCopyExemptionExpiry {
+                    total_bytes,
+                    ..
+                } = &mut r.last_operation.as_mut().unwrap().fingerprint.kind
+                {
+                    *total_bytes = 999;
+                }
+            }),
+            // held_at lùi tới mức recorded_at chưa tới deadline, và
+            // held_at trước genesis.
+            Box::new(|r| {
+                if let SpaceCloudMigrationFingerprintKind::ObserveCopyExemptionExpiry {
+                    held_at,
+                    ..
+                } = &mut r.last_operation.as_mut().unwrap().fingerprint.kind
+                {
+                    *held_at = at(EXPIRY_DEADLINE);
+                }
+            }),
+            Box::new(|r| {
+                if let SpaceCloudMigrationFingerprintKind::ObserveCopyExemptionExpiry {
+                    held_at,
+                    ..
+                } = &mut r.last_operation.as_mut().unwrap().fingerprint.kind
+                {
+                    *held_at = at(999);
+                }
+            }),
+            // recorded_at trước deadline.
+            Box::new(|r| {
+                r.last_event_at = at(EXPIRY_DEADLINE - 1);
+                r.last_operation.as_mut().unwrap().recorded_at = at(EXPIRY_DEADLINE - 1);
+            }),
+            // Generation dưới sàn lịch sử tối thiểu.
+            Box::new(|r| {
+                r.generation = 2;
+                let fingerprint = &mut r.last_operation.as_mut().unwrap().fingerprint;
+                fingerprint.base_generation = 1;
+                fingerprint.resulting_generation = 2;
+            }),
+            // Generation kết quả lệch generation bản ghi.
+            Box::new(|r| {
+                r.generation += 1;
+            }),
+        ];
+        for tamper in tamperers {
+            let mut record = agg.to_record();
+            tamper(&mut record);
+            expect_invalid(record);
+        }
+        // Bản ghi cũ không fingerprint hết TTL vẫn dựng lại: Failed
+        // qua kiểm chứng, Aborted, SourceCleanup, Idle terminal.
+        let (mut old, _s, _d) = copying();
+        let assertion =
+            verify_assertion(op(2), &old, MigrationVerificationConclusion::Missing, 1020);
+        old.verify(op(2), &system_snap(), assertion, policy(), at(1020))
+            .unwrap();
+        rehydrate_round_trip(&old);
+        let (old, _s, _d) = committed();
+        rehydrate_round_trip(&old);
+    }
+
+    #[test]
+    fn expiry_debug_redacted() {
+        let (agg, _source, dest) = copying();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        assert_eq!(
+            format!("{assertion:?}"),
+            "VerifiedCopyExemptionExpiryAssertion(..)"
+        );
+        assert_eq!(assertion.migration_id(), mig(1));
+        assert_eq!(assertion.held_at(), at(HELD_AT));
+        let obligation = obligation(
+            mig(1),
+            MigrationCleanupKind::PartialDestinationCopy,
+            pair(&dest),
+        );
+        assert_eq!(format!("{obligation:?}"), "MigrationCleanupObligation(..)");
+        assert_eq!(
+            format!("{:?}", MigrationFailureCause::ExemptionExpired),
+            "MigrationFailureCause(..)"
+        );
+        let kind = SpaceCloudMigrationFingerprintKind::ObserveCopyExemptionExpiry {
+            migration_id: mig(1),
+            space_id: space(),
+            owner: owner(),
+            from: agg.migration_route().unwrap().0,
+            to: agg.migration_route().unwrap().1,
+            epoch: epoch(),
+            policy_version: pv(),
+            total_bytes: 1000,
+            held_at: at(HELD_AT),
+        };
+        assert_eq!(
+            format!("{kind:?}"),
+            "SpaceCloudMigrationFingerprintKind(..)"
+        );
     }
 }
