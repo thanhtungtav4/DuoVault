@@ -3,18 +3,24 @@
 //!
 //! Phạm vi hiện tại cố ý hẹp: [`SERVICE_INFO`], [`build_router`] rỗng
 //! route nghiệp vụ (chỉ `GET /v1/health` do `duovault-runtime` gắn khi
-//! chạy), [`in_memory_dev_store`] — kho dev trong bộ nhớ cho đúng hai
-//! slot (sổ khử trùng lặp cấp tài khoản và ô lời mời của space), và
+//! chạy), [`auth_scope`] — phạm vi đã xác thực ở mức kiểu (danh tính đích
+//! suy từ scope, chống chiếm slot; kỷ luật mint call-site, chưa có xác
+//! thực thật), [`in_memory_dev_store`] — kho dev trong bộ nhớ cho đúng
+//! hai slot (sổ khử trùng lặp cấp tài khoản và ô lời mời của space), và
 //! [`caller_guard`] — logic thuần canh tầng gọi cho lease/vé (residual
-//! spike S10). Chưa có endpoint nghiệp vụ, DTO, xác thực hay
-//! persistence; kho dev và caller guard chưa được nối vào
+//! spike S10). Chưa có endpoint nghiệp vụ, DTO, xác thực thật hay
+//! persistence; auth scope, kho dev và caller guard chưa được nối vào
 //! binary/`main`/router/proxy và không phải bằng chứng
 //! G1/production/AC nào.
 #![forbid(unsafe_code)]
 
+pub mod auth_scope;
 pub mod caller_guard;
 pub mod in_memory_dev_store;
 
+pub use auth_scope::{
+    AuthScopeError, AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion,
+};
 pub use in_memory_dev_store::{DevStoreLimits, InMemoryDevStore, StoreError};
 
 use duovault_runtime::{Router, ServiceInfo};
