@@ -6343,4 +6343,102 @@ mod tests {
             Some(SpaceOperationLedgerError::InvalidRecord)
         );
     }
+
+    /// QA biên kind hết TTL: từ chối ma trận/generation nguồn
+    /// trùng không tiêu hao UUID; generation nguồn tăng nghiêm
+    /// ngặt Begin(2) -> hết TTL(3) -> dọn(4); ghi lại exact
+    /// `AlreadyApplied`, lệch fingerprint/generation cùng UUID
+    /// xung đột; generation nguồn `MAX` ghi/dựng lại được và chặn
+    /// mục cùng instance kế tiếp.
+    #[test]
+    fn qa_migration_exemption_expiry_id_reuse_and_generation_sequence() {
+        let kind = SpaceCloudMigrationOperationKind::ObserveCopyExemptionExpiry;
+        let mut ledger = genesis_ledger(100);
+        record_ok(
+            &mut ledger,
+            migration_axes(2000, SpaceCloudMigrationOperationKind::Begin, 2),
+            at(10),
+        );
+        // Actor người dùng ngoài ma trận: từ chối, UUID chưa tiêu hao.
+        let mut invalid = migration_axes(2001, kind, 3);
+        invalid.actor = Some(owner());
+        assert_eq!(
+            ledger.record(invalid.record_assertion(), at(11)).err(),
+            Some(SpaceOperationLedgerError::InvalidMatrix)
+        );
+        assert_unchanged(&ledger, 3, 4);
+        // Generation nguồn trùng Begin (2): xung đột lịch sử, UUID
+        // vẫn chưa tiêu hao.
+        assert_eq!(
+            ledger
+                .record(migration_axes(2001, kind, 2).record_assertion(), at(11))
+                .err(),
+            Some(SpaceOperationLedgerError::OperationConflict)
+        );
+        assert_unchanged(&ledger, 3, 4);
+        // Đúng generation kế tiếp với cùng UUID: ghi được.
+        let axes = migration_axes(2001, kind, 3);
+        record_ok(&mut ledger, axes, at(11));
+        assert_eq!(
+            ledger.record(axes.record_assertion(), at(12)).unwrap(),
+            SpaceOperationLedgerOutcome::AlreadyApplied
+        );
+        // Cùng UUID lệch fingerprint hoặc generation kết quả: xung
+        // đột, sổ không đổi.
+        let mut conflict = axes;
+        conflict.fingerprint = 26;
+        assert_eq!(
+            ledger.lookup(&conflict.lookup_assertion()),
+            SpaceOperationLookupOutcome::Conflict
+        );
+        assert_eq!(
+            ledger.record(conflict.record_assertion(), at(12)).err(),
+            Some(SpaceOperationLedgerError::OperationConflict)
+        );
+        let mut conflict = axes;
+        conflict.generation = 4;
+        assert_eq!(
+            ledger.record(conflict.record_assertion(), at(12)).err(),
+            Some(SpaceOperationLedgerError::OperationConflict)
+        );
+        assert_unchanged(&ledger, 4, 5);
+        // Dọn terminal cùng instance phải tăng generation tiếp:
+        // trùng 3 xung đột (UUID chưa tiêu hao), 4 ghi được.
+        let cleanup = SpaceCloudMigrationOperationKind::ConfirmCleanup;
+        assert_eq!(
+            ledger
+                .record(migration_axes(2002, cleanup, 3).record_assertion(), at(13))
+                .err(),
+            Some(SpaceOperationLedgerError::OperationConflict)
+        );
+        record_ok(&mut ledger, migration_axes(2002, cleanup, 4), at(13));
+
+        // Generation nguồn cực đại: hết TTL tại MAX ghi và dựng lại
+        // được, thử lại exact qua, mục cùng instance kế tiếp không
+        // còn generation lớn hơn nên xung đột.
+        let mut ledger = genesis_ledger(100);
+        let axes = migration_axes(2001, kind, u64::MAX);
+        record_ok(&mut ledger, axes, at(10));
+        assert_eq!(
+            ledger.record(axes.record_assertion(), at(11)).unwrap(),
+            SpaceOperationLedgerOutcome::AlreadyApplied
+        );
+        assert_eq!(
+            ledger
+                .record(
+                    migration_axes(2002, cleanup, u64::MAX).record_assertion(),
+                    at(11),
+                )
+                .err(),
+            Some(SpaceOperationLedgerError::OperationConflict)
+        );
+        let expected = expected_binding(&ledger);
+        let restored = SpaceOperationLedger::rehydrate(ledger.to_record(), expected).unwrap();
+        match restored.lookup(&axes.lookup_assertion()) {
+            SpaceOperationLookupOutcome::ExactRetry(summary) => {
+                assert_eq!(summary.resulting_generation(), u64::MAX);
+            }
+            _ => panic!("expiry generation MAX phải ExactRetry sau dựng lại"),
+        }
+    }
 }

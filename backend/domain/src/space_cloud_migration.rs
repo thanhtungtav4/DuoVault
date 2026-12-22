@@ -12567,4 +12567,456 @@ mod tests {
             "SpaceCloudMigrationFingerprintKind(..)"
         );
     }
+
+    /// QA biên: quan sát lần đầu tại deadline + 1 vẫn `Applied`;
+    /// `held_at` chỉ bind theo khoảng `[created_at, last_event_at]`
+    /// ở domain (finding Low đã biết: mint exact từ mục `Held` là
+    /// bất biến tầng gọi) nên hai đầu khoảng qua, ngoài khoảng một
+    /// giây bị từ chối và không tiêu hao định danh/đồng hồ.
+    #[test]
+    fn qa_expiry_deadline_plus_one_and_held_at_interval_edges() {
+        use SpaceCloudMigrationError as E;
+        let ttl = crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS;
+        // held_at = last_event_at + 1 (1011) bị từ chối; dùng lại
+        // đúng định danh đó tại deadline + 1 với held_at exact qua.
+        let (mut agg, _source, dest) = copying();
+        let generation = agg.generation();
+        let mut assertion = expiry_assertion(op(10), &agg, 1011 + ttl);
+        assertion.held_at = at(1011);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(1011 + ttl),
+            ),
+            Err(E::AssertionMismatch)
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Copying);
+        assert_eq!(agg.generation(), generation);
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE + 1);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 1),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::Applied {
+                effects: expiry_effects(&dest)
+            }
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+        assert_eq!(agg.generation(), generation + 1);
+
+        // Đầu dưới khoảng: held_at = created_at (1000) qua tại
+        // deadline suy từ chính mốc trình đó.
+        let (mut agg, _source, _dest) = copying();
+        let mut assertion = expiry_assertion(op(10), &agg, 1000 + ttl);
+        assertion.held_at = at(1000);
+        assert!(matches!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(1000 + ttl),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::Applied { .. }
+        ));
+
+        // Đầu trên khoảng ở Verified (last_event_at = 1030):
+        // 1031 bị từ chối, 1030 qua tại deadline của nó, cùng một
+        // định danh dùng lại sau lần từ chối.
+        let (mut agg, _source, _dest) = verified();
+        let mut assertion = expiry_assertion(op(10), &agg, 1031 + ttl);
+        assertion.held_at = at(1031);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(1031 + ttl),
+            ),
+            Err(E::AssertionMismatch)
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Verified);
+        let mut assertion = expiry_assertion(op(10), &agg, 1030 + ttl);
+        assertion.held_at = at(1030);
+        assert!(matches!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(1030 + ttl),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::Applied { .. }
+        ));
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+    }
+
+    /// QA biên: cùng định danh với thao tác cuối khác loại là xung
+    /// đột; thử lại hết TTL sau một thao tác dọn chen giữa là
+    /// `NoChange` (không hiệu ứng lần hai); từ chối ở `Idle` không
+    /// tiêu hao định danh cho lần bắt đầu kế tiếp.
+    #[test]
+    fn qa_expiry_retry_after_intervening_cleanup_and_id_reuse() {
+        use SpaceCloudMigrationError as E;
+        let (mut agg, source, dest) = copying();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        agg.observe_copy_exemption_expiry(
+            op(10),
+            &system_snap(),
+            assertion,
+            policy(),
+            at(EXPIRY_DEADLINE),
+        )
+        .unwrap();
+        let obligation = agg.cleanup_obligation();
+        // Dọn Confirmed trùng định danh quan sát hết TTL: xung đột,
+        // pha/nghĩa vụ nguyên vẹn.
+        let assertion = cleanup_assertion(
+            op(10),
+            &agg,
+            MigrationCleanupConclusion::Confirmed,
+            EXPIRY_DEADLINE + 10,
+        );
+        assert_eq!(
+            agg.confirm_cleanup(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 10),
+            ),
+            Err(E::OperationConflict)
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+        assert_eq!(agg.cleanup_obligation(), obligation);
+        // Dọn AuthorizationLost chen giữa ghi thao tác cuối mới;
+        // trình lại quan sát hết TTL gốc sau đó là NoChange, không
+        // tăng generation/không phát hiệu ứng lần hai.
+        let assertion = cleanup_assertion(
+            op(11),
+            &agg,
+            MigrationCleanupConclusion::AuthorizationLost,
+            EXPIRY_DEADLINE + 20,
+        );
+        agg.confirm_cleanup(
+            op(11),
+            &system_snap(),
+            assertion,
+            policy(),
+            at(EXPIRY_DEADLINE + 20),
+        )
+        .unwrap();
+        let generation = agg.generation();
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE + 30);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 30),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::NoChange
+        );
+        assert_eq!(agg.generation(), generation);
+        assert_eq!(agg.cleanup_obligation(), obligation);
+        // Nhưng định danh của thao tác dọn chen giữa trình cho hết
+        // TTL là xung đột, không phải NoChange.
+        let assertion = expiry_assertion(op(11), &agg, EXPIRY_DEADLINE + 40);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(11),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 40),
+            ),
+            Err(E::OperationConflict)
+        );
+        // Terminal rồi trình hết TTL ở Idle bị từ chối; định danh
+        // đó dùng lại cho lần bắt đầu mới được.
+        confirm_cleanup_ok(&mut agg, 12, EXPIRY_DEADLINE + 50);
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Idle);
+        let assertion = VerifiedCopyExemptionExpiryAssertion::from_server_verification(
+            mig(1),
+            space(),
+            owner(),
+            pair(&source),
+            pair(&dest),
+            epoch(),
+            pv(),
+            1000,
+            at(HELD_AT),
+            op(13),
+            at(EXPIRY_DEADLINE + 60),
+            at(EXPIRY_DEADLINE + 160),
+        );
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(13),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 60),
+            ),
+            Err(E::InvalidPhase)
+        );
+        let parts = begin_parts(op(13), &source, &dest, EXPIRY_DEADLINE + 70);
+        begin_with_parts(
+            &mut agg,
+            op(13),
+            mig(2),
+            &manual_snap(),
+            parts,
+            &source,
+            &dest,
+            EXPIRY_DEADLINE + 70,
+        )
+        .unwrap();
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Copying);
+        assert_eq!(agg.active_migration_id(), Some(mig(2)));
+    }
+
+    /// QA biên: generation `MAX - 1` hết TTL ghi đúng tới `MAX`;
+    /// dọn terminal sau đó tràn không đổi pha/nghĩa vụ, còn thử lại
+    /// exact và `NoChange` (kể cả dùng lại định danh vừa tràn) qua.
+    #[test]
+    fn qa_expiry_generation_max_minus_one_then_cleanup_overflow() {
+        use SpaceCloudMigrationError as E;
+        let (agg, _source, _dest) = copying();
+        let mut agg = qa_rehydrate_at_generation(&agg, u64::MAX - 1);
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE);
+        assert!(matches!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::Applied { .. }
+        ));
+        assert_eq!(agg.generation(), u64::MAX);
+        let obligation = agg.cleanup_obligation();
+        let assertion = cleanup_assertion(
+            op(11),
+            &agg,
+            MigrationCleanupConclusion::Confirmed,
+            EXPIRY_DEADLINE + 10,
+        );
+        assert_eq!(
+            agg.confirm_cleanup(
+                op(11),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 10),
+            ),
+            Err(E::Overflow)
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+        assert_eq!(agg.cleanup_obligation(), obligation);
+        assert_eq!(agg.generation(), u64::MAX);
+        // Không ghi nên vẫn qua ở MAX: thử lại exact, rồi NoChange
+        // dùng lại định danh dọn vừa bị tràn từ chối.
+        let assertion = expiry_assertion(op(10), &agg, EXPIRY_DEADLINE + 20);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 20),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::AlreadyApplied
+        );
+        let assertion = expiry_assertion(op(11), &agg, EXPIRY_DEADLINE + 30);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(11),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(EXPIRY_DEADLINE + 30),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::NoChange
+        );
+        assert_eq!(agg.generation(), u64::MAX);
+    }
+
+    /// QA biên cực trị thời gian: `held_at = i64::MIN` hết hạn
+    /// đúng `MIN + TTL`; deadline đúng `i64::MAX - 1` ghi được với
+    /// cửa sổ một giây; deadline vượt `i64::MAX` so trên `i128`
+    /// nên chưa tới hạn chứ không tràn/tới hạn giả.
+    #[test]
+    fn qa_expiry_held_at_time_extremes_min_and_beyond_max() {
+        use SpaceCloudMigrationError as E;
+        let ttl = crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS;
+        // Đầu miền: genesis/begin tại MIN, held_at = MIN.
+        let source = source_conn();
+        let dest = dest_conn();
+        let mut agg =
+            SpaceCloudStorage::create(op(0), space(), owner(), &source, at(i64::MIN)).unwrap();
+        let mut parts = begin_parts(op(1), &source, &dest, i64::MIN + 1000);
+        parts.reauth.observed_at = at(i64::MIN);
+        parts.reauth.valid_until = at(i64::MIN + 100);
+        parts.inventory.observed_at = at(i64::MIN);
+        parts.inventory.valid_until = at(i64::MIN + 100);
+        parts.free.observed_at = at(i64::MIN);
+        parts.free.valid_until = at(i64::MIN + 100);
+        begin_with_parts(
+            &mut agg,
+            op(1),
+            mig(1),
+            &manual_snap(),
+            parts,
+            &source,
+            &dest,
+            i64::MIN,
+        )
+        .unwrap();
+        let deadline = i64::MIN + ttl;
+        let mut assertion = expiry_assertion(op(10), &agg, deadline - 1);
+        assertion.held_at = at(i64::MIN);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(deadline - 1),
+            ),
+            Err(E::ObservationMismatch)
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Copying);
+        let mut assertion = expiry_assertion(op(10), &agg, deadline);
+        assertion.held_at = at(i64::MIN);
+        assert!(matches!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(deadline),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::Applied { .. }
+        ));
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+
+        // Deadline đúng MAX - 1: cửa sổ [MAX - 1, MAX) một giây.
+        let source = source_conn();
+        let dest = dest_conn();
+        let begin_now = i64::MAX - 1 - ttl;
+        let mut agg =
+            SpaceCloudStorage::create(op(0), space(), owner(), &source, at(begin_now - 1000))
+                .unwrap();
+        let parts = begin_parts(op(1), &source, &dest, begin_now);
+        begin_with_parts(
+            &mut agg,
+            op(1),
+            mig(1),
+            &manual_snap(),
+            parts,
+            &source,
+            &dest,
+            begin_now,
+        )
+        .unwrap();
+        let mut assertion = expiry_assertion(op(10), &agg, i64::MAX - 101);
+        assertion.held_at = at(begin_now);
+        assertion.observed_at = at(i64::MAX - 1);
+        assertion.valid_until = at(i64::MAX);
+        assert!(matches!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(i64::MAX - 1),
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::Applied { .. }
+        ));
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::FailedCleanupPending);
+        assert!(agg.cleanup_obligation().is_some());
+
+        // Deadline ngoài miền: held_at sát MAX chưa tới hạn tại
+        // MAX - 1; held_at = MAX ngoài khoảng bind bị từ chối;
+        // định danh dùng lại cho hủy tại MAX được.
+        let source = source_conn();
+        let dest = dest_conn();
+        let mut agg =
+            SpaceCloudStorage::create(op(0), space(), owner(), &source, at(i64::MAX - 1000))
+                .unwrap();
+        let begin_now = i64::MAX - 500;
+        let parts = begin_parts(op(1), &source, &dest, begin_now);
+        begin_with_parts(
+            &mut agg,
+            op(1),
+            mig(1),
+            &manual_snap(),
+            parts,
+            &source,
+            &dest,
+            begin_now,
+        )
+        .unwrap();
+        let generation = agg.generation();
+        let mut assertion = expiry_assertion(op(10), &agg, i64::MAX - 101);
+        assertion.held_at = at(i64::MAX);
+        assertion.observed_at = at(i64::MAX - 1);
+        assertion.valid_until = at(i64::MAX);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(i64::MAX - 1),
+            ),
+            Err(E::AssertionMismatch)
+        );
+        let mut assertion = expiry_assertion(op(10), &agg, i64::MAX - 101);
+        assertion.held_at = at(begin_now);
+        assertion.observed_at = at(i64::MAX - 1);
+        assertion.valid_until = at(i64::MAX);
+        assert_eq!(
+            agg.observe_copy_exemption_expiry(
+                op(10),
+                &system_snap(),
+                assertion,
+                policy(),
+                at(i64::MAX - 1),
+            ),
+            Err(E::ObservationMismatch)
+        );
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::Copying);
+        assert_eq!(agg.generation(), generation);
+        agg.abort(
+            op(10),
+            mig(1),
+            &system_snap(),
+            MigrationAborter::System,
+            policy(),
+            at(i64::MAX),
+        )
+        .unwrap();
+        assert_eq!(agg.phase(), SpaceCloudMigrationPhase::AbortedCleanupPending);
+    }
 }

@@ -13688,4 +13688,460 @@ mod tests {
         );
         let _ = &mut item_lifecycle;
     }
+
+    /// QA biên: nhiều mục tới hạn theo từng mốc (trước deadline
+    /// một giây, đúng deadline, sau deadline một giây ở từng
+    /// nhóm), sắp xếp theo deadline rồi `migration_id` kể cả hòa
+    /// deadline và byte 0; deadline cực trị hai đầu miền không
+    /// tràn; mục 0 byte hết hạn rồi nhả đúng một lần và rời chiếu.
+    #[test]
+    fn qa_expired_migration_copies_many_sort_stepwise_and_extremes() {
+        let ttl = crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS;
+        let mut ledger = new_ledger(owner());
+        // Chèn xáo trộn: (migration, held_at offset, bytes). Nhóm
+        // deadline: -10 -> {3, 8}, 0 -> {5, 6}, 20 -> {1, 7, 9},
+        // 30 -> {2}; byte 0 nằm trong nhóm hòa deadline.
+        for (raw, held_offset, bytes) in [
+            (9_u128, 20_i64, 90_u64),
+            (3, -10, 30),
+            (7, 20, 0),
+            (1, 20, 10),
+            (5, 0, 50),
+            (8, -10, 0),
+            (2, 30, 20),
+            (6, 0, 60),
+        ] {
+            ledger.entries.push(QuotaLedgerEntry::MigrationCopy {
+                migration_id: migration(raw),
+                space_id: space(raw),
+                from: destination(1),
+                to: destination(2),
+                bytes: ByteCount::new(bytes),
+                held_at: at(held_offset),
+                state: QuotaMigrationEntryState::Held,
+            });
+        }
+        let due_ids = |ledger: &AccountQuotaLedger, offset: i64| {
+            ledger
+                .expired_migration_copies_at(at(offset))
+                .iter()
+                .map(|copy| copy.migration_id())
+                .collect::<Vec<_>>()
+        };
+        let generation = ledger.generation();
+        // Từng nhóm: trước deadline 1 giây chưa thêm, đúng deadline
+        // thêm theo migration_id, deadline + 1 giữ nguyên nhóm.
+        assert!(due_ids(&ledger, ttl - 11).is_empty());
+        assert_eq!(due_ids(&ledger, ttl - 10), vec![migration(3), migration(8)]);
+        assert_eq!(due_ids(&ledger, ttl - 9), vec![migration(3), migration(8)]);
+        assert_eq!(due_ids(&ledger, ttl - 1), vec![migration(3), migration(8)]);
+        assert_eq!(
+            due_ids(&ledger, ttl),
+            vec![migration(3), migration(8), migration(5), migration(6)]
+        );
+        assert_eq!(
+            due_ids(&ledger, ttl + 1),
+            vec![migration(3), migration(8), migration(5), migration(6)]
+        );
+        assert_eq!(
+            due_ids(&ledger, ttl + 19),
+            vec![migration(3), migration(8), migration(5), migration(6)]
+        );
+        assert_eq!(
+            due_ids(&ledger, ttl + 20),
+            vec![
+                migration(3),
+                migration(8),
+                migration(5),
+                migration(6),
+                migration(1),
+                migration(7),
+                migration(9),
+            ]
+        );
+        assert_eq!(
+            due_ids(&ledger, ttl + 30),
+            vec![
+                migration(3),
+                migration(8),
+                migration(5),
+                migration(6),
+                migration(1),
+                migration(7),
+                migration(9),
+                migration(2),
+            ]
+        );
+        // Chiếu thuần: sổ không đổi sau mọi lần chiếu.
+        assert_eq!(ledger.generation(), generation);
+        assert_eq!(ledger.totals().migration_held_bytes, 260);
+
+        // Cực trị: held_at = MAX - TTL tới hạn đúng MAX;
+        // MAX - TTL + 1 và MAX chưa tới hạn tại MAX (deadline trên
+        // i128 vượt miền); MIN tới hạn đúng MIN + TTL.
+        let mut extreme = new_ledger(owner());
+        for (raw, held_at, bytes) in [
+            (1_u128, i64::MAX, 1_u64),
+            (2, i64::MAX - ttl + 1, 1),
+            (3, i64::MAX - ttl, 10),
+            (4, i64::MIN, 0),
+        ] {
+            extreme.entries.push(QuotaLedgerEntry::MigrationCopy {
+                migration_id: migration(raw),
+                space_id: space(raw),
+                from: destination(1),
+                to: destination(2),
+                bytes: ByteCount::new(bytes),
+                held_at: UnixSeconds::new(held_at),
+                state: QuotaMigrationEntryState::Held,
+            });
+        }
+        assert!(
+            extreme
+                .expired_migration_copies_at(UnixSeconds::new(i64::MIN + ttl - 1))
+                .is_empty()
+        );
+        let due = extreme.expired_migration_copies_at(UnixSeconds::new(i64::MIN + ttl));
+        assert_eq!(
+            due.iter()
+                .map(|copy| copy.migration_id())
+                .collect::<Vec<_>>(),
+            vec![migration(4)]
+        );
+        assert_eq!(due[0].bytes(), ByteCount::ZERO);
+        let due = extreme.expired_migration_copies_at(UnixSeconds::new(i64::MAX));
+        assert_eq!(
+            due.iter()
+                .map(|copy| copy.migration_id())
+                .collect::<Vec<_>>(),
+            vec![migration(4), migration(3)]
+        );
+        assert_eq!(due[1].deadline(), i128::from(i64::MAX));
+        // totals_at cùng biên: chỉ byte của mục đã tới hạn tính lại.
+        assert_eq!(
+            extreme
+                .totals_at(UnixSeconds::new(i64::MIN + ttl - 1))
+                .migration_held_bytes,
+            0
+        );
+        assert_eq!(
+            extreme
+                .totals_at(UnixSeconds::new(i64::MAX))
+                .migration_held_bytes,
+            10
+        );
+
+        // Mục 0 byte qua đường công khai: hết hạn xuất hiện trong
+        // chiếu, nhả terminal một lần thì rời chiếu; thử lại exact
+        // AlreadyApplied, lệch mốc xung đột, không nhả đôi.
+        let mut ledger = new_ledger(owner());
+        hold(&mut ledger, 1, 1, 0, 1000, 30).unwrap();
+        assert!(
+            ledger
+                .expired_migration_copies_at(at(30 + ttl - 1))
+                .is_empty()
+        );
+        assert_eq!(ledger.expired_migration_copies_at(at(30 + ttl)).len(), 1);
+        assert_eq!(
+            ledger.expired_migration_copies_at(at(30 + ttl + 1)).len(),
+            1
+        );
+        release_migration(&mut ledger, 1, 1, 0, 30 + ttl + 1).unwrap();
+        assert!(
+            ledger
+                .expired_migration_copies_at(at(30 + ttl + 1))
+                .is_empty()
+        );
+        assert_eq!(
+            release_migration(&mut ledger, 1, 1, 0, 30 + ttl + 1).unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+        assert_eq!(
+            release_migration(&mut ledger, 1, 1, 0, 30 + ttl + 2).err(),
+            Some(QuotaLedgerError::OperationConflict)
+        );
+        assert!(matches!(
+            ledger.migration_entry_state(migration(1)),
+            Some(QuotaMigrationEntryState::Released { .. })
+        ));
+    }
+
+    /// QA biên recovery hold: scheduler quan sát muộn lần đầu tại
+    /// deadline + 1 (space lẫn item) vẫn chuyển chờ provider,
+    /// khôi phục tại deadline + 1 bị từ chối, quota chỉ nhả ở
+    /// `Deleted` sau `Complete` đúng một lần.
+    #[test]
+    fn qa_recovery_hold_late_observe_deadline_plus_one_release_once() {
+        use crate::ids::{DeviceId, ItemOperationId, LifecycleOperationId};
+        use crate::item_deletion::{
+            ExpectedItemBinding as ItemBinding, ItemDeletion, ItemDeletionCause,
+            ItemDeletionEffect, ItemDeletionOutcome, ItemDeletionRecord, ItemDeletionState,
+            ItemLastOperation, ItemOperationKind, ItemProviderEvidence, ItemProviderOutcome,
+            ItemSensitiveEvidence, ItemSensitiveKind,
+        };
+        use crate::lease::{AccountState, DeviceState, MembershipState};
+        use crate::lifecycle::{
+            DeleteMode, LifecycleEffect, LifecyclePhase, LifecycleSnapshot,
+            ProviderDeletionEvidence, ProviderDeletionOutcome, SensitiveOperationEvidence,
+            SensitiveOperationKind, SpaceLifecycle, TransitionOutcome,
+        };
+        use crate::permission::{DeviceContext, MemberPermissions};
+        use crate::space::Role;
+
+        let deadline = 100 + crate::lifecycle::RECOVERY_HOLD_SECS;
+        let device = id(50, DeviceId::from_uuid);
+        let snapshot = |space_id: SpaceId, member: Option<AccountId>| LifecycleSnapshot {
+            space_id,
+            actor: owner(),
+            device_id: device,
+            account: AccountState::Active,
+            membership: MembershipState::Active(Role::Owner),
+            member_permissions: MemberPermissions {
+                can_view: true,
+                can_add: true,
+                can_delete_own_items: true,
+                can_delete_space: true,
+            },
+            device: DeviceState::Active(DeviceContext::Primary),
+            expected_owner: owner(),
+            expected_member: member,
+            epoch: Epoch::INITIAL,
+            policy_version: PolicyVersion::new(1),
+        };
+
+        // --- Space: quan sát muộn deadline + 1.
+        let mut ledger = new_ledger(owner());
+        reserve(&mut ledger, 1, 1, owner(), 300, 10).unwrap();
+        convert(&mut ledger, 1, 1, 300, 20).unwrap();
+        let mut lifecycle = SpaceLifecycle::new(
+            space(1),
+            owner(),
+            Some(member()),
+            DeleteMode::Recovery24h,
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            at(0),
+        )
+        .unwrap();
+        let operation = id(7101, LifecycleOperationId::from_uuid);
+        lifecycle
+            .request_delete(
+                &snapshot(space(1), Some(member())),
+                operation,
+                &SensitiveOperationEvidence {
+                    actor: owner(),
+                    device_id: device,
+                    space_id: space(1),
+                    operation_id: operation,
+                    kind: SensitiveOperationKind::DeleteSpace,
+                    observed_at: at(90),
+                    valid_until: at(390),
+                },
+                at(100),
+            )
+            .unwrap();
+        assert_eq!(
+            lifecycle.observe_time(at(deadline - 1)).unwrap(),
+            TransitionOutcome::NoChange
+        );
+        // Khôi phục muộn tại deadline + 1 (chưa quan sát) bị từ chối.
+        let operation = id(7102, LifecycleOperationId::from_uuid);
+        assert!(
+            lifecycle
+                .recover(
+                    &snapshot(space(1), Some(member())),
+                    operation,
+                    &SensitiveOperationEvidence {
+                        actor: owner(),
+                        device_id: device,
+                        space_id: space(1),
+                        operation_id: operation,
+                        kind: SensitiveOperationKind::Recover,
+                        observed_at: at(deadline - 10),
+                        valid_until: at(deadline + 290),
+                    },
+                    at(deadline + 1),
+                )
+                .is_err()
+        );
+        assert_totals(&ledger, 300, 0, 0);
+        // Quan sát lần đầu tại deadline + 1: chuyển chờ provider,
+        // chưa nhả quota; quan sát lại không phát hiệu ứng lần hai.
+        let outcome = lifecycle.observe_time(at(deadline + 1)).unwrap();
+        let TransitionOutcome::Applied { effects } = outcome else {
+            panic!("late observe_time must apply");
+        };
+        assert!(effects.contains(&LifecycleEffect::BeginProviderDeletion));
+        assert!(!effects.contains(&LifecycleEffect::ReleaseQuota));
+        assert_eq!(
+            lifecycle.observe_time(at(deadline + 2)).unwrap(),
+            TransitionOutcome::NoChange
+        );
+        assert_totals(&ledger, 300, 0, 0);
+        let outcome = lifecycle
+            .confirm_provider_deletion(
+                &ProviderDeletionEvidence {
+                    space_id: space(1),
+                    total: ByteCount::new(300),
+                    deleted: ByteCount::new(300),
+                    outcome: ProviderDeletionOutcome::Complete,
+                    observed_at: at(deadline),
+                    valid_until: at(deadline + 300),
+                },
+                at(deadline + 10),
+            )
+            .unwrap();
+        let TransitionOutcome::Applied { effects } = outcome else {
+            panic!("complete must apply");
+        };
+        assert!(matches!(lifecycle.phase(), LifecyclePhase::Deleted { .. }));
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| **effect == LifecycleEffect::ReleaseQuota)
+                .count(),
+            1
+        );
+        assert_totals(&ledger, 300, 0, 0);
+        do_release_space(&mut ledger, 1, deadline + 10).unwrap();
+        assert_totals(&ledger, 0, 0, 0);
+        assert_eq!(
+            do_release_space(&mut ledger, 1, deadline + 10).unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+        // Nhả lần hai khác mốc: xung đột, không nhả đôi.
+        assert_eq!(
+            do_release_space(&mut ledger, 1, deadline + 11).err(),
+            Some(QuotaLedgerError::OperationConflict)
+        );
+        assert_totals(&ledger, 0, 0, 0);
+
+        // --- Item: quan sát muộn deadline + 1.
+        let mut ledger = new_ledger(owner());
+        reserve(&mut ledger, 2, 2, owner(), 200, 10).unwrap();
+        convert(&mut ledger, 2, 2, 200, 20).unwrap();
+        let request_operation = id(8101, ItemOperationId::from_uuid);
+        let mut deletion = ItemDeletion::rehydrate(
+            ItemDeletionRecord::from_storage(
+                space(2),
+                item(2),
+                owner(),
+                ByteCount::new(200),
+                ItemDeletionState::RecoveryHold {
+                    requested_by: owner(),
+                    cause: ItemDeletionCause::Ordinary,
+                    requested_at: at(100),
+                    deadline: at(deadline),
+                },
+                None,
+                1,
+                at(100),
+                Some(ItemLastOperation {
+                    id: request_operation,
+                    kind: ItemOperationKind::RequestDeletion {
+                        cause: ItemDeletionCause::Ordinary,
+                    },
+                    actor: owner(),
+                }),
+            ),
+            &ItemBinding {
+                space_id: space(2),
+                item_id: item(2),
+                added_by: owner(),
+                quota_bytes: ByteCount::new(200),
+            },
+            at(100),
+        )
+        .unwrap();
+        assert_eq!(
+            deletion.observe_time(at(deadline - 1)).unwrap(),
+            ItemDeletionOutcome::NoChange
+        );
+        let item_lifecycle = SpaceLifecycle::new(
+            space(2),
+            owner(),
+            None,
+            DeleteMode::Recovery24h,
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            at(0),
+        )
+        .unwrap();
+        let restore_operation = id(8102, ItemOperationId::from_uuid);
+        assert!(
+            deletion
+                .restore(
+                    &item_lifecycle,
+                    &snapshot(space(2), None),
+                    restore_operation,
+                    &ItemSensitiveEvidence {
+                        actor: owner(),
+                        device_id: device,
+                        space_id: space(2),
+                        item_id: item(2),
+                        operation_id: restore_operation,
+                        kind: ItemSensitiveKind::RestoreItem,
+                        observed_at: at(deadline - 10),
+                        valid_until: at(deadline + 290),
+                    },
+                    at(deadline + 1),
+                )
+                .is_err()
+        );
+        assert_totals(&ledger, 200, 0, 0);
+        let outcome = deletion.observe_time(at(deadline + 1)).unwrap();
+        let ItemDeletionOutcome::Applied { effects } = outcome else {
+            panic!("late item observe_time must apply");
+        };
+        assert!(effects.contains(&ItemDeletionEffect::BeginProviderDeletion { item_id: item(2) }));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, ItemDeletionEffect::ReleaseItemQuota { .. }))
+        );
+        assert_eq!(
+            deletion.observe_time(at(deadline + 2)).unwrap(),
+            ItemDeletionOutcome::NoChange
+        );
+        assert_totals(&ledger, 200, 0, 0);
+        let outcome = deletion
+            .confirm_provider_deletion(
+                &ItemProviderEvidence {
+                    space_id: space(2),
+                    item_id: item(2),
+                    total: ByteCount::new(200),
+                    deleted: ByteCount::new(200),
+                    outcome: ItemProviderOutcome::Complete,
+                    observed_at: at(deadline),
+                    valid_until: at(deadline + 300),
+                },
+                at(deadline + 10),
+            )
+            .unwrap();
+        let ItemDeletionOutcome::Applied { effects } = outcome else {
+            panic!("item complete must apply");
+        };
+        assert!(matches!(
+            deletion.state(),
+            ItemDeletionState::Deleted { .. }
+        ));
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| matches!(effect, ItemDeletionEffect::ReleaseItemQuota { .. }))
+                .count(),
+            1
+        );
+        assert_totals(&ledger, 200, 0, 0);
+        release_item_deleted(&mut ledger, 2, 2, owner(), 200, deadline + 10).unwrap();
+        assert_totals(&ledger, 0, 0, 0);
+        assert_eq!(
+            release_item_deleted(&mut ledger, 2, 2, owner(), 200, deadline + 10).unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+        assert_eq!(
+            release_item_deleted(&mut ledger, 2, 2, owner(), 200, deadline + 11).err(),
+            Some(QuotaLedgerError::OperationConflict)
+        );
+    }
 }
