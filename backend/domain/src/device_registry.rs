@@ -680,6 +680,14 @@ const fn is_zero_digest(digest: &[u8; 32]) -> bool {
     true
 }
 
+/// Trần policy `u32` sang `usize` để so với số đếm: bão hòa
+/// `usize::MAX` khi không vừa (nền tảng hẹp hơn 32-bit), giữ
+/// nguyên ngữ nghĩa `try_from(..).unwrap_or(usize::MAX)` tại
+/// mọi điểm dùng trần begin pending.
+fn policy_count(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
 /// Trạng thái slot pending đăng ký thiết bị. `Consumed`/`Cancelled`
 /// là terminal: slot giữ nguyên tới begin định danh mới thay thế.
 /// Hết hạn không phải trạng thái lưu: suy theo đồng hồ, `Pending`
@@ -2372,11 +2380,9 @@ impl AccountDeviceRegistry {
                 .count()
         };
         count_in(crate::cto_policy::PENDING_DEVICE_BEGIN_HOUR_WINDOW_SECS)
-            >= usize::try_from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_HOUR)
-                .unwrap_or(usize::MAX)
+            >= policy_count(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_HOUR)
             || count_in(crate::cto_policy::PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS)
-                >= usize::try_from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY)
-                    .unwrap_or(usize::MAX)
+                >= policy_count(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY)
     }
 
     /// Ghi mốc một begin vừa thành công: prune mốc
@@ -2391,8 +2397,7 @@ impl AccountDeviceRegistry {
         self.pending_begin_history
             .retain(|at| i128::from(at.get()) > floor);
         self.pending_begin_history.push(now);
-        let max_history = usize::try_from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY)
-            .unwrap_or(usize::MAX);
+        let max_history = policy_count(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY);
         if self.pending_begin_history.len() > max_history {
             let excess = self.pending_begin_history.len() - max_history;
             self.pending_begin_history.drain(..excess);
@@ -3533,10 +3538,8 @@ impl AccountDeviceRegistry {
         // dưới đây.
         {
             let history = &record.pending_begin_history;
-            let max_history = usize::try_from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY)
-                .unwrap_or(usize::MAX);
-            let hour_span = usize::try_from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_HOUR)
-                .unwrap_or(usize::MAX);
+            let max_history = policy_count(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY);
+            let hour_span = policy_count(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_HOUR);
             let history_ok = history.len() <= max_history
                 && history.windows(2).all(|pair| pair[0] <= pair[1])
                 && history
@@ -10274,6 +10277,23 @@ mod tests {
         }
     }
 
+    /// Sao chép từng trường bản ghi cho test corrupt/rehydrate:
+    /// bản ghi cố ý không `Clone` ở API thật (một bản sao là một
+    /// sổ song song), helper này chỉ tồn tại trong test.
+    fn clone_record(base: &AccountDeviceRegistryRecord) -> AccountDeviceRegistryRecord {
+        AccountDeviceRegistryRecord {
+            account_id: base.account_id,
+            primary_device_id: base.primary_device_id,
+            devices: base.devices.clone(),
+            pending_device: base.pending_device,
+            pending_begin_history: base.pending_begin_history.clone(),
+            generation: base.generation,
+            created_at: base.created_at,
+            last_event_at: base.last_event_at,
+            last_operation: base.last_operation,
+        }
+    }
+
     /// Bản ghi nền hợp lệ: máy chính + máy phụ đăng ký at(10) bằng
     /// phê duyệt, generation 2. Test corrupt sửa từng trường từ đây.
     fn base_record(f: &Fx) -> AccountDeviceRegistryRecord {
@@ -10702,17 +10722,6 @@ mod tests {
             )
             .unwrap();
         let base = aggregate.to_record();
-        let clone_record = |base: &AccountDeviceRegistryRecord| AccountDeviceRegistryRecord {
-            account_id: base.account_id,
-            primary_device_id: base.primary_device_id,
-            devices: base.devices.clone(),
-            pending_device: base.pending_device,
-            pending_begin_history: base.pending_begin_history.clone(),
-            generation: base.generation,
-            created_at: base.created_at,
-            last_event_at: base.last_event_at,
-            last_operation: base.last_operation,
-        };
         let promote_fp =
             |record: &AccountDeviceRegistryRecord| match record.last_operation.unwrap().fingerprint
             {
@@ -17722,17 +17731,6 @@ mod tests {
         );
 
         let base = aggregate.to_record();
-        let clone_base = |base: &AccountDeviceRegistryRecord| AccountDeviceRegistryRecord {
-            account_id: base.account_id,
-            primary_device_id: base.primary_device_id,
-            devices: base.devices.clone(),
-            pending_device: base.pending_device,
-            pending_begin_history: base.pending_begin_history.clone(),
-            generation: base.generation,
-            created_at: base.created_at,
-            last_event_at: base.last_event_at,
-            last_operation: base.last_operation,
-        };
         let reject = |record: AccountDeviceRegistryRecord| {
             assert_eq!(
                 rehydrate_at(record, at(86_400)).err(),
@@ -17741,31 +17739,31 @@ mod tests {
         };
         // Hơn 10 mốc: thêm mốc 0 đã bị prune trở lại, mọi trục
         // khác vẫn hợp lệ nên độ dài là trục quyết định.
-        let mut record = clone_base(&base);
+        let mut record = clone_record(&base);
         record.pending_begin_history.insert(0, at(0));
         reject(record);
         // Giảm dần.
-        let mut record = clone_base(&base);
+        let mut record = clone_record(&base);
         record.pending_begin_history.swap(0, 1);
         reject(record);
         // Mốc trước created_at của sổ.
-        let mut record = clone_base(&base);
+        let mut record = clone_record(&base);
         record.pending_begin_history[0] = at(-1);
         reject(record);
         // Mốc sau last_event_at (đồng thời lệch mốc cuối slot).
-        let mut record = clone_base(&base);
+        let mut record = clone_record(&base);
         *record.pending_begin_history.last_mut().unwrap() = at(86_401);
         reject(record);
         // Sáu mốc trong một giờ: t[5] - t[0] = 5 < 3_600.
-        let mut record = clone_base(&base);
+        let mut record = clone_record(&base);
         record.pending_begin_history = (86_395..=86_400).map(at).collect();
         reject(record);
         // Có slot nhưng lịch sử rỗng.
-        let mut record = clone_base(&base);
+        let mut record = clone_record(&base);
         record.pending_begin_history.clear();
         reject(record);
         // Có slot nhưng mốc cuối khác slot.created_at.
-        let mut record = clone_base(&base);
+        let mut record = clone_record(&base);
         *record.pending_begin_history.last_mut().unwrap() = at(86_399);
         reject(record);
         // Không slot nhưng lịch sử không rỗng.
@@ -17776,7 +17774,7 @@ mod tests {
             Some(DeviceRegistryError::InvalidRecord)
         );
         // Đối chứng biên: sáu mốc span giờ đúng 3_600 hợp lệ.
-        let mut record = clone_base(&base);
+        let mut record = clone_record(&base);
         record.pending_begin_history = [82_800, 82_801, 82_802, 82_803, 82_804, 86_400]
             .into_iter()
             .map(at)
@@ -17802,17 +17800,6 @@ mod tests {
                 primary_device_id: record.primary_device_id,
             };
             AccountDeviceRegistry::rehydrate(record, &expected, now)
-        };
-        let clone_record = |base: &AccountDeviceRegistryRecord| AccountDeviceRegistryRecord {
-            account_id: base.account_id,
-            primary_device_id: base.primary_device_id,
-            devices: base.devices.clone(),
-            pending_device: base.pending_device,
-            pending_begin_history: base.pending_begin_history.clone(),
-            generation: base.generation,
-            created_at: base.created_at,
-            last_event_at: base.last_event_at,
-            last_operation: base.last_operation,
         };
         let cycle = |aggregate: &mut AccountDeviceRegistry, now: i64, cancel: bool| {
             let candidate = DeviceId::new();
@@ -18059,17 +18046,6 @@ mod tests {
                 primary_device_id: record.primary_device_id,
             };
             AccountDeviceRegistry::rehydrate(record, &expected, now)
-        };
-        let clone_record = |base: &AccountDeviceRegistryRecord| AccountDeviceRegistryRecord {
-            account_id: base.account_id,
-            primary_device_id: base.primary_device_id,
-            devices: base.devices.clone(),
-            pending_device: base.pending_device,
-            pending_begin_history: base.pending_begin_history.clone(),
-            generation: base.generation,
-            created_at: base.created_at,
-            last_event_at: base.last_event_at,
-            last_operation: base.last_operation,
         };
         let cycle = |aggregate: &mut AccountDeviceRegistry, now: i64| {
             let candidate = DeviceId::new();
@@ -18580,17 +18556,6 @@ mod tests {
                 primary_device_id: record.primary_device_id,
             };
             AccountDeviceRegistry::rehydrate(record, &expected, now)
-        };
-        let clone_record = |base: &AccountDeviceRegistryRecord| AccountDeviceRegistryRecord {
-            account_id: base.account_id,
-            primary_device_id: base.primary_device_id,
-            devices: base.devices.clone(),
-            pending_device: base.pending_device,
-            pending_begin_history: base.pending_begin_history.clone(),
-            generation: base.generation,
-            created_at: base.created_at,
-            last_event_at: base.last_event_at,
-            last_operation: base.last_operation,
         };
         let cycle = |aggregate: &mut AccountDeviceRegistry, now: i64| {
             let pending_id = PendingDeviceEnrollmentId::new();
