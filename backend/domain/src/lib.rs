@@ -145,8 +145,15 @@
 //!   không lưu khóa/plaintext/digest, ra ngoài chỉ
 //!   `public_code` generic `recovery_key.not_available`;
 //!   `retry_after` chỉ hiển thị cho phiên đã xác thực của
-//!   chính tài khoản (residual tầng gọi G1/G2, chưa nối
-//!   endpoint/DB, không chọn crypto/KDF/entropy).
+//!   chính tài khoản. Persistence nháp slice
+//!   `0021_account_recovery_key_attempts` (append-after-grants,
+//!   genesis lười vắng hàng unknown fail-closed, đầu sổ mười
+//!   hai trục record + trục mutation DB-only, namespace ref
+//!   một không gian UUID thô attempt/xoay chống A-B-A chéo,
+//!   guard bảy chuyển gộp decay/expire/cooldown/xoay exact,
+//!   validator deferred đòi ref từng snapshot; chưa áp
+//!   PostgreSQL thật) — residual tầng gọi G1/G2: chưa nối
+//!   endpoint/CAS thật, không chọn crypto/KDF/entropy.
 //! - **Phòng thủ OTP + passkey**
 //!   ([`otp_passkey_defence::AccountOtpDefence`], CTO-AUTH-01
 //!   bổ sung 22/12/2026): aggregate cấp tài khoản genesis lười,

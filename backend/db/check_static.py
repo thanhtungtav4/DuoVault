@@ -2,8 +2,10 @@
 """Static checks for the draft role bootstrap 0000 (not a
 migration), the draft migrations 0001, 0002, 0003,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013,
-0014, 0015, 0016, 0017, 0018, 0019 (grants) and 0020
-(account lock, the first append-after-grants slice).
+0014, 0015, 0016, 0017, 0018, 0019 (grants), 0020
+(account lock, the first append-after-grants slice) and
+0021 (account recovery key attempts, the second
+append-after-grants slice).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -55,8 +57,16 @@ fail-closed preflight DO block (exact session and roles, the
 exact 20 applied rows including its own, no pre-existing
 account lock object) and its own ACL block, checked by parsed
 grant/revoke matrices exact for its three tables and four
-functions with the worker role granted nothing; slice 0019
-stays immutable and neither slice loosens the other.
+functions with the worker role granted nothing; slice 0021
+(account recovery key attempts) is the second
+append-after-grants slice in the same shape: its own
+inventories, hashes, markers and fixtures, its own preflight
+asserting the exact 21 applied rows including its own with no
+pre-existing recovery key attempts object, and its own ACL
+block checked by parsed grant/revoke matrices exact for its
+two tables and three functions with the worker role granted
+nothing; slice 0019 stays immutable and no slice loosens
+another.
 Bootstrap 0000 (four roles, sole membership, fail-closed drift
 assert outside the future schemas app and migration -- including
 no unknown grantee on the current database's datacl (only PUBLIC
@@ -172,6 +182,7 @@ MIGRATION_0016 = MIGRATIONS_DIR / "0016_account_vault_backup.sql"
 MIGRATION_0017 = MIGRATIONS_DIR / "0017_space_lifecycle.sql"
 MIGRATION_0018 = MIGRATIONS_DIR / "0018_account_access_tickets.sql"
 MIGRATION_0020 = MIGRATIONS_DIR / "0020_account_lock.sql"
+MIGRATION_0021 = MIGRATIONS_DIR / "0021_account_recovery_key_attempts.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -16204,6 +16215,723 @@ _ALL_EXPLICIT_INDEXES_0001_0018 = sorted(
     | EXPECTED_INDEXES_0015 | EXPECTED_INDEXES_0016
     | EXPECTED_INDEXES_0017 | EXPECTED_INDEXES_0018)
 
+# ---------------------------------------------------------------------
+# Slice 0021 (account recovery key attempts), the second
+# append-after-grants slice: own inventories, hashes, markers
+# and fixtures like slice 0020, plus its preflight DO block and
+# ACL statements hash-frozen by position and its grant/revoke
+# matrices parsed exact. Nothing here loosens any 0001..0020
+# inventory, hash or grant matrix.
+# ---------------------------------------------------------------------
+
+EXPECTED_COLUMNS_0021 = {'account_recovery_key_attempt_refs': [('account_id', 'uuid', True),
+                                       ('identifier', 'uuid', True),
+                                       ('identifier_kind',
+                                        'text',
+                                        True),
+                                       ('purpose', 'text', False),
+                                       ('recovery_key_version',
+                                        'bigint',
+                                        True),
+                                       ('resulting_generation',
+                                        'bigint',
+                                        True),
+                                       ('recorded_at',
+                                        'timestamptz',
+                                        True)],
+ 'account_recovery_key_attempts': [('account_id', 'uuid', True),
+                                   ('recovery_key_version',
+                                    'bigint',
+                                    True),
+                                   ('consecutive_failures',
+                                    'bigint',
+                                    True),
+                                   ('last_failure_at',
+                                    'timestamptz',
+                                    False),
+                                   ('cooldown_until',
+                                    'timestamptz',
+                                    False),
+                                   ('in_flight_attempt_id',
+                                    'uuid',
+                                    False),
+                                   ('in_flight_purpose', 'text', False),
+                                   ('in_flight_begun_at',
+                                    'timestamptz',
+                                    False),
+                                   ('last_attempt_id', 'uuid', False),
+                                   ('last_attempt_outcome',
+                                    'text',
+                                    False),
+                                   ('last_event_at',
+                                    'timestamptz',
+                                    True),
+                                   ('generation', 'bigint', True),
+                                   ('last_mutation_kind',
+                                    'text',
+                                    False),
+                                   ('last_mutation_id', 'uuid', False)]}
+EXPECTED_CONSTRAINTS_0021 = {'account_recovery_key_attempt_refs': ['pk_account_recovery_key_attempt_refs',
+                                       'fk_account_recovery_key_attempt_refs_head',
+                                       'ck_account_recovery_key_attempt_refs_ids_not_nil',
+                                       'ck_account_recovery_key_attempt_refs_kind',
+                                       'ck_account_recovery_key_attempt_refs_purpose',
+                                       'ck_account_recovery_key_attempt_refs_version',
+                                       'ck_account_recovery_key_attempt_refs_generation',
+                                       'ck_account_recovery_key_attempt_refs_whole_seconds',
+                                       'ck_account_recovery_key_attempt_refs_matrix'],
+ 'account_recovery_key_attempts': ['pk_account_recovery_key_attempts',
+                                   'fk_account_recovery_key_attempts_account',
+                                   'ck_account_recovery_key_attempts_ids_not_nil',
+                                   'ck_account_recovery_key_attempts_version',
+                                   'ck_account_recovery_key_attempts_failures',
+                                   'ck_account_recovery_key_attempts_generation',
+                                   'ck_account_recovery_key_attempts_purpose',
+                                   'ck_account_recovery_key_attempts_outcome',
+                                   'ck_account_recovery_key_attempts_mutation_kind',
+                                   'ck_account_recovery_key_attempts_whole_seconds',
+                                   'ck_account_recovery_key_attempts_chain',
+                                   'ck_account_recovery_key_attempts_in_flight',
+                                   'ck_account_recovery_key_attempts_last',
+                                   'ck_account_recovery_key_attempts_mutation',
+                                   'ck_account_recovery_key_attempts_floor']}
+EXPECTED_TABLES_0021 = set(EXPECTED_COLUMNS_0021)
+EXPECTED_INDEXES_0021 = set()
+EXPECTED_FUNCTIONS_0021 = ['guard_account_recovery_key_attempts',
+ 'guard_account_recovery_key_attempt_refs',
+ 'validate_account_recovery_key_attempts']
+EXPECTED_TRIGGERS_0021 = {'trg_account_recovery_key_attempt_refs_guard': (False,
+                                                 'BEFORE INSERT OR '
+                                                 'UPDATE OR DELETE',
+                                                 'account_recovery_key_attempt_refs',
+                                                 False,
+                                                 'guard_account_recovery_key_attempt_refs'),
+ 'trg_account_recovery_key_attempt_refs_valid': (True,
+                                                 'AFTER INSERT',
+                                                 'account_recovery_key_attempt_refs',
+                                                 True,
+                                                 'validate_account_recovery_key_attempts'),
+ 'trg_account_recovery_key_attempts_guard': (False,
+                                             'BEFORE INSERT OR UPDATE '
+                                             'OR DELETE',
+                                             'account_recovery_key_attempts',
+                                             False,
+                                             'guard_account_recovery_key_attempts'),
+ 'trg_account_recovery_key_attempts_valid': (True,
+                                             'AFTER INSERT OR UPDATE',
+                                             'account_recovery_key_attempts',
+                                             True,
+                                             'validate_account_recovery_key_attempts')}
+EXPECTED_HASHES_0021 = {'constraint:account_recovery_key_attempt_refs.ck_account_recovery_key_attempt_refs_generation': '21fb14fd340b407f',
+ 'constraint:account_recovery_key_attempt_refs.ck_account_recovery_key_attempt_refs_ids_not_nil': 'c40a81e4339120ce',
+ 'constraint:account_recovery_key_attempt_refs.ck_account_recovery_key_attempt_refs_kind': '5e9d703a12dc60f4',
+ 'constraint:account_recovery_key_attempt_refs.ck_account_recovery_key_attempt_refs_matrix': '5f3aa978a1eb1cce',
+ 'constraint:account_recovery_key_attempt_refs.ck_account_recovery_key_attempt_refs_purpose': '3f3ce61b3cd5251f',
+ 'constraint:account_recovery_key_attempt_refs.ck_account_recovery_key_attempt_refs_version': '59270559139ac028',
+ 'constraint:account_recovery_key_attempt_refs.ck_account_recovery_key_attempt_refs_whole_seconds': 'efa450aff0ad85dc',
+ 'constraint:account_recovery_key_attempt_refs.fk_account_recovery_key_attempt_refs_head': '338f460aadc02cc4',
+ 'constraint:account_recovery_key_attempt_refs.pk_account_recovery_key_attempt_refs': '3b10d77261a230d2',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_chain': '0adc7af0abdefaa8',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_failures': '3046f55d8ea2bec5',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_floor': '526df9c4fea34201',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_generation': '89ff77b84cf19abf',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_ids_not_nil': '6d658e7adcfc17d6',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_in_flight': '6b8c43f98a31782b',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_last': '99bc1559291298b4',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_mutation': 'd9b9c1043b0bf868',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_mutation_kind': '111ee7b5f82a3cfc',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_outcome': 'b75b84cb7bb04b2b',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_purpose': '5bf59ed844de2298',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_version': 'a62ab86bddade764',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_whole_seconds': '0368f2ad8b487d23',
+ 'constraint:account_recovery_key_attempts.fk_account_recovery_key_attempts_account': 'd2d16af6a140dc1a',
+ 'constraint:account_recovery_key_attempts.pk_account_recovery_key_attempts': 'f7f260051b13882c',
+ 'function-body:guard_account_recovery_key_attempt_refs': '52fbe0c27074e532',
+ 'function-body:guard_account_recovery_key_attempts': '0aa4940e406ce9c2',
+ 'function-body:validate_account_recovery_key_attempts': '798e6160612890c6',
+ 'function:guard_account_recovery_key_attempt_refs': '0d38a14a46a677bb',
+ 'function:guard_account_recovery_key_attempts': '773aea9b4353bbf2',
+ 'function:validate_account_recovery_key_attempts': 'fae6dcec4177b27d',
+ 'migration:normalized': 'd13a806b04e7a3b2',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'statement:do:0': '1bbabebcf3558825',
+ 'statement:grant:0': '32fecb7474bfe713',
+ 'statement:grant:1': '46b2520c7f047dfd',
+ 'statement:revoke:0': '3fd3081d166b6852',
+ 'statement:revoke:1': 'dbf0534fec0462b4',
+ 'statement:revoke:2': '5e6aa3c09fd6ecd9',
+ 'statement:revoke:3': '94b80d5911b8ec29',
+ 'statement:revoke:4': 'bcf941c8ff7d7a81',
+ 'table:account_recovery_key_attempt_refs': '56c16d15faa6d4e1',
+ 'table:account_recovery_key_attempts': 'a3582c9a03aa5335',
+ 'trigger:trg_account_recovery_key_attempt_refs_guard': '2dac00ee23e5af78',
+ 'trigger:trg_account_recovery_key_attempt_refs_valid': '9a9275f751883088',
+ 'trigger:trg_account_recovery_key_attempts_guard': '73ca6aebd74267b7',
+ 'trigger:trg_account_recovery_key_attempts_valid': 'f543c4bce8f26a8d'}
+EXPECTED_KINDS_0021 = ['begin',
+ 'do',
+ 'table',
+ 'table',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'trigger',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'grant',
+ 'grant',
+ 'commit']
+
+EXPECTED_RETURN_COUNTS_0021 = {
+    'guard_account_recovery_key_attempts': 1,
+    'guard_account_recovery_key_attempt_refs': 1,
+    'validate_account_recovery_key_attempts': 1,
+}
+
+# Slice 0021 is append-after-grants: grant, revoke and public
+# are its own ACL vocabulary, pinned exact by the parsed
+# matrices in validate_0021 instead of the forbidden list.
+# Every other base word stays forbidden (including "alter":
+# this slice alters nothing, and "default": no column default
+# may ever create a head row), plus the content, identity and
+# evidence axes the attempt rows must never carry. The
+# recovery_key_* identifier family is the one allowlisted
+# naming family of the slice, checked by fragment scan in
+# validate_0021 with that prefix stripped.
+FORBIDDEN_WORDS_0021 = [
+    word for word in FORBIDDEN_WORDS
+    if word not in ("grant", "revoke")
+] + [
+    "push", "attestation", "assertion", "digest", "pii",
+    "wipe", "evidence", "verification", "otp", "address",
+    "session", "cookie", "credential", "payload", "content",
+    "signature", "bearer", "jwt", "salt", "nonce", "endpoint",
+    "url", "phone", "location", "private", "label", "manifest",
+    "ciphertext",
+]
+MARKERS_0021 = [('RK-B1 genesis generation 1', 'NEW.generation <> 1', 1),
+ ('RK-B1 genesis chain zero', 'NEW.consecutive_failures <> 0', 1),
+ ('RK-B2 generation step one',
+  'NEW.generation <> OLD.generation + 1',
+  1),
+ ('RK-B2 event instant monotonic',
+  'NEW.last_event_at < OLD.last_event_at',
+  1),
+ ('RK-B2 fresh begin cooldown gate',
+  'fresh_failures = 0 OR now_epoch >= EXTRACT(EPOCH FROM '
+  'OLD.cooldown_until)',
+  1),
+ ('RK-B2 begin after expire cooldown gate',
+  'expire_failures = 0 OR now_epoch >= expire_epoch + expire_schedule',
+  1),
+ ('RK-B2 outcome inside TTL', 'now_epoch < expire_epoch', 2),
+ ('RK-B2 expiry observed at or after TTL',
+  'now_epoch >= expire_epoch',
+  4),
+ ('RK-B2 rotation version step one',
+  'NEW.recovery_key_version = OLD.recovery_key_version + 1',
+  2),
+ ('RK-B2 counting overflow ceiling', '< max_failures', 3),
+ ('RK-B3 reference guard begun head',
+  "head_row.last_mutation_kind = 'attempt_begun'",
+  1),
+ ('RK-B3 reference guard rotated head',
+  "head_row.last_mutation_kind = 'key_rotated'",
+  1),
+ ('RK-B6 validator genesis skipped',
+  'NEW.last_mutation_kind IS NOT NULL',
+  1),
+ ('RK-B6 validator in-flight reference exact',
+  'identifier = NEW.in_flight_attempt_id AND identifier_kind = '
+  "'attempt' AND purpose = NEW.in_flight_purpose",
+  1),
+ ('RK-B6 validator rotation reference exact',
+  "identifier = NEW.last_mutation_id AND identifier_kind = 'rotation'",
+  1),
+ ('RK-B6 validator last attempt reference',
+  "identifier = NEW.last_attempt_id AND identifier_kind = 'attempt' )",
+  1),
+ ('preflight exact 21 applied rows', '<> 21', 1),
+ ('preflight own state row',
+  "'21:0021_account_recovery_key_attempts.sql'",
+  1),
+ ('preflight migrator session',
+  "session_user <> 'duetvault_migrator'",
+  1),
+ ('preflight owner role', "current_user <> 'duetvault_owner'", 1)]
+BOUND_MARKERS_0021 = [('attempt TTL 120', '\\b120\\b', 1),
+ ('failure decay 2592000', '\\b2592000\\b', 3),
+ ('cooldown schedule 900', '\\b900\\b', 3),
+ ('cooldown schedule 3600', '\\b3600\\b', 3),
+ ('cooldown schedule 14400', '\\b14400\\b', 3),
+ ('cooldown schedule 43200', '\\b43200\\b', 3),
+ ('cooldown schedule cap 86400', '\\b86400\\b', 3),
+ ('version and generation ceiling', '\\b1000000000\\b', 4),
+ ('failure chain ceiling', '\\b4294967295\\b', 2),
+ ('clock window ahead', "interval '60 seconds'", 2),
+ ('clock window behind', "interval '300 seconds'", 2)]
+
+# The exact append-after-grants ACL of slice 0021: PUBLIC
+# revoked on the two tables and three functions, the app role
+# granted exactly the guard-gated privileges, the worker role
+# granted nothing. Parsed with the same matrix parser as
+# bootstrap 0000 and slice 0019.
+EXPECTED_GRANTS_0021 = {
+    ("select", "app.account_recovery_key_attempts",
+     "duetvault_app"),
+    ("insert", "app.account_recovery_key_attempts",
+     "duetvault_app"),
+    ("update", "app.account_recovery_key_attempts",
+     "duetvault_app"),
+    ("select", "app.account_recovery_key_attempt_refs",
+     "duetvault_app"),
+    ("insert", "app.account_recovery_key_attempt_refs",
+     "duetvault_app"),
+}
+EXPECTED_REVOKES_0021 = {
+    ("all", "table app.account_recovery_key_attempts", "public"),
+    ("all", "table app.account_recovery_key_attempt_refs",
+     "public"),
+    ("all",
+     "function app.guard_account_recovery_key_attempts()",
+     "public"),
+    ("all",
+     "function app.guard_account_recovery_key_attempt_refs()",
+     "public"),
+    ("all",
+     "function app.validate_account_recovery_key_attempts()",
+     "public"),
+}
+
+
+def validate_0021(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0021."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0021 no ALTER in slice 0021 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0021 ")
+    check("append-after-grants" in lower
+          and "0019 is immutable" in lower
+          and "21:0021_account_recovery_key_attempts.sql"
+          in lower,
+          "0021 header states the append-after-grants shape")
+    check("unknown, never" in lower
+          and "backfills nothing" in lower,
+          "0021 header states lazy genesis fail-closed, "
+          "no backfill")
+    _check_guard_markers(
+        check, sql, "0021",
+        ("RK-B1", "RK-B2", "RK-B3", "RK-B4", "RK-B5", "RK-B6",
+         "RK-B7"))
+
+    check(kinds == EXPECTED_KINDS_0021,
+          f"0021 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0021, "0021 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0021,
+        EXPECTED_COLUMNS_0021, EXPECTED_CONSTRAINTS_0021,
+        "0021 ",
+        f"0021 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "created_at", "fence",
+                   "sequence"):
+        check(absent not in scan,
+              f"0021 has no {absent} column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0021,
+          "0021 no index beyond the primary keys "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0021,
+        "0021 ", "0021 no SET other than search_path pins")
+    # Guard rejections reuse the one generic guard_fail; the
+    # only RAISE EXCEPTION statements are the seven preflight
+    # raises with their one generic message.
+    check(flat.count("PERFORM app.guard_fail()") == 9
+          and flat.count("RAISE EXCEPTION") == 7
+          and flat.count(
+              "RAISE EXCEPTION "
+              "'duetvault recovery key attempts preflight "
+              "failed'") == 7,
+          "0021 guard errors reuse guard_fail, preflight "
+          "raises are the seven generic ones")
+    check("DETAIL" not in code,
+          "0021 no DETAIL in guard errors")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0021,
+                    "0021 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
+          "0021 deferred: two bundle-validator constraint "
+          "triggers only, no deferred foreign key")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0021,
+        EXPECTED_RETURN_COUNTS_0021, len(EXPECTED_TRIGGERS_0021),
+        "0021 ", "0021 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0021,
+                   BOUND_MARKERS_0021, "0021 ")
+    head_guard_body = strip_sql(function_bodies.get(
+        "guard_account_recovery_key_attempts", ""),
+        strip_strings=False)
+    check(flat.count("FOR SHARE") == 2
+          and flat.count("FROM app.accounts") == 1
+          and "FROM app.accounts" in head_guard_body
+          and "account_recovery_key_attempt_refs"
+          not in head_guard_body
+          and "FROM app.account_locks" not in flat,
+          "0021 guards read only the accounts presence at "
+          "genesis and their own head row (key material and "
+          "lock state are the caller's side)")
+
+    _check_references_and_instants(check, scan, "0021 ",
+                                   expected_references=2)
+
+    # Forbidden words and phrases, with two preflight-only
+    # exceptions pinned by exact count instead: quote_ident
+    # appears only in the two empty-search_path pins of the
+    # preflight (as in slice 0019, never dynamic SQL), and
+    # IF NOT EXISTS only as its schema-owner assert (never a
+    # create-if-missing). The fragment scan strips the one
+    # allowlisted recovery_key_ identifier prefix before
+    # judging secret-bearing fragments.
+    for word in FORBIDDEN_WORDS_0021:
+        check(re.search(rf"\b{word}\b", scan) is None,
+              f"0021 absent in code: {word!r}")
+    for phrase in FORBIDDEN_PHRASES:
+        if phrase in ("if not exists", "quote_ident"):
+            continue
+        check(phrase not in scan,
+              f"0021 absent in code: {phrase!r}")
+    for pattern, label in FORBIDDEN_PATTERNS:
+        check(re.search(pattern, scan) is None,
+              f"0021 absent in code: {label}")
+    check(scan.count("quote_ident") == 2
+          and scan.count("if not exists") == 1,
+          "0021 quote_ident and IF NOT EXISTS only in the "
+          "preflight pins")
+    check(re.search(r"\bpublic_\w+", scan) is None,
+          "0021 absent in code: 'public_*' identifier")
+    check(re.search(r"\b\w+_token\b", scan) is None,
+          "0021 absent in code: '*_token' identifier")
+    identifiers = re.findall(r"[a-z][a-z0-9_]*", scan)
+    check(all(
+        not any(fragment in identifier.replace(
+                    "recovery_key_", "")
+                for fragment in ("secret", "plaintext",
+                                 "digest", "password",
+                                 "token", "pii"))
+        for identifier in identifiers),
+        "0021 no secret-bearing identifier fragment outside "
+        "the recovery_key_* allowlist")
+    # PUBLIC appears only as the revoke target of the five
+    # append-after-grants revokes, and the parsed grant/revoke
+    # matrices are exact: no worker grant, no delete on either
+    # table, no update on the references, no grant option, no
+    # ALL PRIVILEGES, no TRUNCATE, REFERENCES, TRIGGER or
+    # MAINTAIN privilege.
+    check(len(re.findall(r"\bpublic\b", scan)) == 5
+          and scan.count("from public") == 5,
+          "0021 PUBLIC only as the five revoke targets")
+    statements = _grant_statements(sql)
+    grant_matrix, grant_unparsed = _parse_grant_matrix(
+        statements, "grant")
+    revoke_matrix, revoke_unparsed = _parse_grant_matrix(
+        statements, "revoke")
+    check(grant_matrix == EXPECTED_GRANTS_0021
+          and not grant_unparsed,
+          "0021 grant matrix exact, app only "
+          f"(found {sorted(grant_matrix)}, "
+          f"unparsed {grant_unparsed})")
+    check(revoke_matrix == EXPECTED_REVOKES_0021
+          and not revoke_unparsed,
+          "0021 revoke matrix exact, PUBLIC only "
+          f"(found {sorted(revoke_matrix)}, "
+          f"unparsed {revoke_unparsed})")
+    check("duetvault_worker" not in scan
+          and "with grant option" not in scan
+          and "all privileges" not in scan
+          and re.search(r"\btruncate\b|\bmaintain\b",
+                        scan) is None,
+          "0021 no worker grant, grant option, ALL PRIVILEGES "
+          "or TRUNCATE/MAINTAIN privilege")
+    check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
+                                 scan))) == ["duetvault_app"],
+          "0021 only the app role is named in code")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0021, EXPECTED_INDEXES_0021,
+        EXPECTED_TRIGGERS_0021, EXPECTED_TABLES_0021,
+        EXPECTED_FUNCTIONS_0021,
+        "0021 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0021 identifiers fit the 63-byte PostgreSQL limit",
+        "0021 ")
+
+    # Parentheses balance plus dollar-quote pairing: the three
+    # functions and the one preflight DO block.
+    depth, balanced = 0, True
+    for char in bare:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            balanced = False
+            break
+    check(balanced and depth == 0,
+          "0021 parentheses are balanced")
+    check(bare.count("$$") == 2 * (len(EXPECTED_FUNCTIONS_0021)
+                                   + 1),
+          "0021 dollar-quote markers pair with function and "
+          "preflight inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0021(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0021."""
+    once = _fixture_once(sql, "0021 ")
+    nth = _fixture_nth(sql, "0021 ")
+    fixtures = [
+        ("0021 genesis generation 2 allowed rejected",
+         once("NEW.generation <> 1", "NEW.generation <> 2"),
+         True),
+        ("0021 genesis chain allowed rejected",
+         once("NEW.consecutive_failures <> 0",
+              "NEW.consecutive_failures < 0"), True),
+        ("0021 genesis backfill window widened rejected",
+         nth("interval '300 seconds'", "interval '31536000 seconds'",
+             1), True),
+        ("0021 genesis account read without share lock rejected",
+         once("        FOR SHARE;\n        IF account_found",
+              "        ;\n        IF account_found"), True),
+        ("0021 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0021 event instant moving backwards allowed rejected",
+         once("NEW.last_event_at < OLD.last_event_at",
+              "NEW.last_event_at + interval '1 second' "
+              "< OLD.last_event_at"), True),
+        ("0021 branch 1 decay threshold lowered rejected",
+         nth(">= 2592000", ">= 2591999", 1), True),
+        ("0021 branch 1 cooldown gate widened rejected",
+         once(">= EXTRACT(EPOCH FROM OLD.cooldown_until)",
+              ">= EXTRACT(EPOCH FROM OLD.cooldown_until) - 1"),
+         True),
+        ("0021 branch 1 chain exact dropped rejected",
+         once("AND fresh_chain_ok", "AND fresh_failures >= 0"),
+         True),
+        ("0021 branch 2 attempt TTL shortened rejected",
+         once("+ 120", "+ 119"), True),
+        ("0021 branch 2 decay at expiry lowered rejected",
+         nth(">= 2592000", ">= 2591999", 2), True),
+        ("0021 branch 2 decay at observation lowered rejected",
+         nth(">= 2592000", ">= 2591999", 3), True),
+        ("0021 branch 2 admission cooldown widened rejected",
+         once("now_epoch >= expire_epoch + expire_schedule",
+              "now_epoch >= expire_epoch + expire_schedule - 1"),
+         True),
+        ("0021 branch 2 new attempt reusing expired rejected",
+         nth("IS DISTINCT FROM OLD.in_flight_attempt_id",
+             "IS DISTINCT FROM OLD.account_id", 1), True),
+        ("0021 branch 3 chain reset dropped rejected",
+         nth("AND zero_chain_ok",
+             "AND NEW.consecutive_failures >= 0", 1), True),
+        ("0021 branch 3 outcome at TTL allowed rejected",
+         nth("now_epoch < expire_epoch",
+             "now_epoch <= expire_epoch", 1), True),
+        ("0021 branch 4 decay before count dropped rejected",
+         once("failed_failures := fresh_failures + 1",
+              "failed_failures := OLD.consecutive_failures + 1"),
+         True),
+        ("0021 branch 4 cooldown schedule skewed rejected",
+         nth("THEN 900", "THEN 901", 3), True),
+        ("0021 branch 4 overflow count allowed rejected",
+         once("fresh_failures < max_failures",
+              "fresh_failures <= max_failures"), True),
+        ("0021 branch 5 expire-only kind flipped rejected",
+         once("NEW.last_mutation_kind = 'attempt_expired'",
+              "NEW.last_mutation_kind = 'outcome_failed'"),
+         True),
+        ("0021 branch 5 overflow count allowed rejected",
+         nth("expire_pre_failures < max_failures",
+             "expire_pre_failures <= max_failures", 2), True),
+        ("0021 branch 6 rotation version jump rejected",
+         nth("= OLD.recovery_key_version + 1",
+             "= OLD.recovery_key_version + 2", 1), True),
+        ("0021 branch 6 rotation reusing last attempt rejected",
+         nth("IS DISTINCT FROM OLD.last_attempt_id",
+             "IS DISTINCT FROM OLD.account_id", 3), True),
+        ("0021 branch 7 rotation version jump rejected",
+         nth("= OLD.recovery_key_version + 1",
+             "= OLD.recovery_key_version + 2", 2), True),
+        ("0021 branch 7 rotation reusing expired rejected",
+         nth("IS DISTINCT FROM OLD.in_flight_attempt_id",
+             "IS DISTINCT FROM OLD.account_id", 2), True),
+        ("0021 branch 7 rotation reusing last attempt rejected",
+         nth("IS DISTINCT FROM OLD.last_attempt_id",
+             "IS DISTINCT FROM OLD.account_id", 4), True),
+        ("0021 branch 7 expired outcome flipped rejected",
+         once("AND NEW.last_attempt_outcome = 'failed'\n"
+              "            AND NEW.recovery_key_version\n"
+              "                = OLD.recovery_key_version + 1",
+              "AND NEW.last_attempt_outcome = 'succeeded'\n"
+              "            AND NEW.recovery_key_version\n"
+              "                = OLD.recovery_key_version + 1"),
+         True),
+        ("0021 check cooldown schedule skewed rejected",
+         nth("THEN 900", "THEN 901", 1), True),
+        ("0021 check generation floor lowered rejected",
+         once("THEN consecutive_failures + 2",
+              "THEN consecutive_failures + 1"), True),
+        ("0021 check genesis shape widened rejected",
+         once("AND generation = 1\n"
+              "                AND consecutive_failures = 0",
+              "AND generation >= 1\n"
+              "                AND consecutive_failures = 0"),
+         True),
+        ("0021 validator in-flight reference demand dropped "
+         "rejected",
+         once("NEW.in_flight_attempt_id IS NOT NULL\n"
+              "                    AND NOT EXISTS",
+              "NEW.in_flight_attempt_id IS NULL\n"
+              "                    AND NOT EXISTS"), True),
+        ("0021 validator rotation reference demand dropped "
+         "rejected",
+         once("NEW.last_mutation_kind = 'key_rotated'\n"
+              "                    AND NOT EXISTS",
+              "NEW.last_mutation_kind = 'attempt_begun'\n"
+              "                    AND NOT EXISTS"), True),
+        ("0021 validator last attempt reference dropped rejected",
+         once("NEW.last_attempt_id IS NOT NULL\n"
+              "                    AND NOT EXISTS",
+              "NEW.last_attempt_id IS NULL\n"
+              "                    AND NOT EXISTS"), True),
+        ("0021 validator outcome reference generation skewed "
+         "rejected",
+         once("= NEW.generation - 1", "= NEW.generation"),
+         True),
+        ("0021 reference guard purpose unpinned rejected",
+         once("head_row.in_flight_purpose = NEW.purpose",
+              "head_row.in_flight_purpose <> NEW.purpose"),
+         True),
+        ("0021 reference guard version unpinned rejected",
+         nth("head_row.recovery_key_version\n"
+             "                        = NEW.recovery_key_version",
+             "head_row.recovery_key_version\n"
+             "                        <> NEW.recovery_key_version",
+             1), True),
+        ("0021 reference guard recorded instant unpinned "
+         "rejected",
+         once("head_row.in_flight_begun_at\n"
+              "                        = NEW.recorded_at",
+              "head_row.in_flight_begun_at\n"
+              "                        <> NEW.recorded_at"), True),
+        ("0021 rotation reference recorded instant unpinned "
+         "rejected",
+         once("head_row.last_event_at = NEW.recorded_at",
+              "head_row.last_event_at <> NEW.recorded_at"),
+         True),
+        ("0021 cross-kind identifier reuse allowed rejected",
+         once("PRIMARY KEY (account_id, identifier)",
+              "PRIMARY KEY (account_id, identifier, "
+              "identifier_kind)"), True),
+        ("0021 reference update allowed rejected",
+         once("ELSIF TG_OP = 'UPDATE' THEN\n"
+              "        PERFORM app.guard_fail();\n"
+              "    ELSE\n"
+              "        SELECT * INTO head_row",
+              "ELSIF TG_OP = 'UPDATE' THEN\n"
+              "        result_row := NEW;\n"
+              "    ELSE\n"
+              "        SELECT * INTO head_row"), True),
+        ("0021 preflight row count lowered to 20 rejected",
+         once("<> 21", "<> 20"), True),
+        ("0021 preflight row count raised to 22 rejected",
+         once("<> 21", "<> 22"), True),
+        ("0021 preflight own state row renamed rejected",
+         once("'21:0021_account_recovery_key_attempts.sql'",
+              "'21:0021_account_recovery_key_attempt.sql'"),
+         True),
+        ("0021 preflight session check dropped rejected",
+         once("session_user <> 'duetvault_migrator'",
+              "session_user = 'duetvault_migrator'"), True),
+        ("0021 worker grant added rejected",
+         once("GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_recovery_key_attempts "
+              "TO duetvault_app;",
+              "GRANT SELECT ON app.account_recovery_key_attempts "
+              "TO duetvault_worker;\n"
+              "GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_recovery_key_attempts "
+              "TO duetvault_app;"), True),
+        ("0021 head delete grant added rejected",
+         once("GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_recovery_key_attempts",
+              "GRANT SELECT, INSERT, UPDATE, DELETE\n"
+              "    ON app.account_recovery_key_attempts"),
+         True),
+        ("0021 references update grant added rejected",
+         once("GRANT SELECT, INSERT\n"
+              "    ON app.account_recovery_key_attempt_refs",
+              "GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_recovery_key_attempt_refs"),
+         True),
+        ("0021 public revoke dropped rejected",
+         once("REVOKE ALL ON TABLE "
+              "app.account_recovery_key_attempts",
+              "REVOKE SELECT ON TABLE "
+              "app.account_recovery_key_attempts"), True),
+        ("0021 grant option added rejected",
+         once("ON app.account_recovery_key_attempt_refs "
+              "TO duetvault_app;",
+              "ON app.account_recovery_key_attempt_refs "
+              "TO duetvault_app WITH GRANT OPTION;"), True),
+        ("0021 secret column added rejected",
+         once("    last_mutation_id uuid,\n"
+              "    CONSTRAINT pk_account_recovery_key_attempts",
+              "    last_mutation_id uuid,\n"
+              "    secret_value text,\n"
+              "    CONSTRAINT pk_account_recovery_key_attempts"),
+         True),
+        ("0021 updated_at column added rejected",
+         once("    last_mutation_id uuid,\n"
+              "    CONSTRAINT pk_account_recovery_key_attempts",
+              "    last_mutation_id uuid,\n"
+              "    updated_at timestamptz,\n"
+              "    CONSTRAINT pk_account_recovery_key_attempts"),
+         True),
+        ("0021 alter added rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_recovery_key_attempts "
+              "ADD CONSTRAINT ck_extra CHECK (generation > 0);"
+              "\nCOMMIT;"), True),
+        ("0021 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- secret plaintext digest password token "
+              "alter drop grant\nCOMMIT;"), False),
+        ("0021 reformat-only accepted",
+         once("CREATE TABLE app.account_recovery_key_attempts (\n",
+              'create\n    table "app".'
+              '"account_recovery_key_attempts" (\n'), False),
+    ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0021 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(
+        sql, "0021 ")
+    _assert_fixtures_mutated(sql, fixtures, "0021 ")
+    return fixtures
+
 
 # Single enumeration of the frozen 0001..0018 constraint and
 # trigger inventories, shared by the constraint-index and
@@ -18621,6 +19349,8 @@ def main() -> int:
          mutation_fixtures_0019),
         ("0020_account_lock", MIGRATION_0020, validate_0020,
          mutation_fixtures_0020),
+        ("0021_account_recovery_key_attempts", MIGRATION_0021,
+         validate_0021, mutation_fixtures_0021),
         ("migration_runner STATE_INVENTORY_ASSERT_SQL "
          "(executor contract, not executed)", MIGRATION_RUNNER,
          validate_state_inventory_assert,

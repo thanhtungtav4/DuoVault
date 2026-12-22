@@ -3,8 +3,9 @@
 Trạng thái: **schema nháp; đã chạy trên PostgreSQL 17 dùng một lần,
 chưa triển khai production**. Bootstrap 0000 và chuỗi 0001–0019 đã
 qua lượt áp dụng mới và lượt kết nối lại không còn migration pending.
-Slice 0020 (khóa tài khoản, append-after-grants đầu tiên) là nháp
-chưa áp dụng, chưa parser-verified.
+Slice 0020 (khóa tài khoản, append-after-grants đầu tiên) và
+slice 0021 (giới hạn lần thử khóa khôi phục, append-after-grants
+thứ hai) là nháp chưa áp dụng, chưa parser-verified.
 [Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
 Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
 Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
@@ -654,19 +655,19 @@ là trạng thái lịch sử ở thời điểm viết slice.
   (chưa code) kết nối migrator, `SET ROLE` owner, advisory lock,
   đọc ba sự kiện catalog riêng (`migration_schema_exists`/
   `state_table_exists`/`app_schema_exists`), mỗi lần bảng state
-  tồn tại (resume rỗng/một phần/đủ 20 gồm cả) chạy hằng đóng băng
+  tồn tại (resume rỗng/một phần/đủ 21 gồm cả) chạy hằng đóng băng
   `STATE_INVENTORY_ASSERT_SQL` (đúng IF inventory state của 0019
   cộng assert kề chạm state, không đọc hàng, chỉ raise
   `inconsistent_state`) **trước khi đọc/tin hàng** và trước plan
-  — bảng giả đủ 20 hàng nhưng owner lạ/trigger trồng hàng fail
-  ngay, không bỏ qua chuỗi tới 0019/0020 — chỉ tạo state khi schema
+  — bảng giả đủ 21 hàng nhưng owner lạ/trigger trồng hàng fail
+  ngay, không bỏ qua chuỗi tới 0019/0021 — chỉ tạo state khi schema
   `migration` vắng + state vắng + `app` vắng + applied rỗng
   trong transaction riêng rồi assert lại/re-read/plan/apply
   0001 kèm hàng state; resume state có/`app` chưa/applied rỗng
   đi tiếp sau assert, `app` có/state vắng là
   `baseline_forbidden`, schema `migration` có/bảng vắng là
   `inconsistent_state`, cấm repair/baseline/backfill/force/skip.
-  Chạy tay 0001–0020 không còn hợp lệ, thiếu state thì 0019 và
+  Chạy tay 0001–0021 không còn hợp lệ, thiếu state thì 0019 và
   slice append-after-grants sau nó fail có chủ đích.
 - `migrations/0019_grants.sql` — chạy cuối sau 0001–0018 trong
   session migrator đã `SET ROLE duetvault_owner`: DO preflight
@@ -794,14 +795,50 @@ là trạng thái lịch sử ở thời điểm viết slice.
   option. Không cột secret/plaintext/token/email/password/
   digest/session/payload/content/PII. Thiết kế:
   `docs/design-notes/postgres-schema-account-lock.md`.
+- `migrations/0021_account_recovery_key_attempts.sql` — slice
+  giới hạn lần thử khóa khôi phục, append-after-grants thứ hai
+  chạy sau 0001–0020 (0019/0020 bất biến), không ALTER nào:
+  preflight fail-closed session/role exact + đúng 21 hàng state
+  gồm hàng của chính nó (inventory bump 20→21) + tiền điều kiện
+  `accounts`/`guard_fail` + không object recovery có sẵn, không
+  khẳng định inventory 46/0019; hai bảng
+  `account_recovery_key_attempts` (đầu sổ một hàng/tài khoản
+  trải phẳng mười hai trục record + hai trục `last_mutation_*`
+  DB-only kind đóng 5, chuỗi sai/cooldown lịch exact
+  0/900/3600/14400/43200/86400, lần đang bay/lần cuối
+  all-or-none, sàn generation rehydrate, trần version/generation
+  1000000000 + failures 4294967295, không `created_at`/
+  `updated_at`) và `account_recovery_key_attempt_refs`
+  (append-only PK tài khoản+identifier một namespace UUID thô
+  chung attempt/xoay chống A-B-A chéo, purpose đóng 6 chỉ
+  attempt, không update/delete/purge); genesis lười hình rỗng
+  generation 1 trong cửa sổ đồng hồ, `accounts` đọc `FOR SHARE`
+  chỉ đòi hiện diện không so `created_at`, vắng hàng là unknown
+  fail-closed, không backfill/default/trigger tự tạo; CAS bảy
+  chuyển gộp begin tươi (giữ chuỗi qua cooldown hoặc decay
+  2592000 về 0)/begin sau expire (đếm sai tại begun+120, decay
+  tại mốc hết TTL rồi tại mốc quan sát, admission sau cooldown
+  hoặc expire-only)/thành công/thất bại decay trước đếm/
+  expire-only/xoay qua cooldown/xoay sau expire, tràn trần
+  chuỗi chỉ rotation qua được, validator deferred hai bảng đòi
+  ref exact từng snapshot (lần đang bay/lần cuối/rotation),
+  genesis bỏ qua; thứ tự khóa lớp 5 sau đầu khóa tài khoản,
+  trước đổi email/cloud/space, nhiều tài khoản tăng dần, đầu
+  trước ref sau, audit/outbox sau; ACL tự mang cuối file:
+  REVOKE PUBLIC hai bảng/ba function, app SELECT/INSERT/UPDATE
+  đầu + SELECT/INSERT refs, worker không gì, không grant
+  option. Không cột secret/plaintext/digest/password/token/PII.
+  Thiết kế:
+  `docs/design-notes/postgres-schema-account-recovery-key-attempts.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
   0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng;
-  slice 0020 append-after-grants có inventory/hash/marker/fixture
-  riêng cộng hash DO preflight/từng câu grant-revoke theo vị trí
-  và ma trận grant/revoke parse exact (worker không grant);
+  slice 0020 và 0021 append-after-grants có inventory/hash/
+  marker/fixture riêng cộng hash DO preflight/từng câu
+  grant-revoke theo vị trí và ma trận grant/revoke parse exact
+  (worker không grant);
   bootstrap 0000 và slice 0019 có validator whitelist statement
   đóng riêng, hằng `STATE_INVENTORY_ASSERT_SQL` trong
   `migration_runner.py` có validator hash/marker riêng đối chiếu
@@ -1148,10 +1185,11 @@ là trạng thái lịch sử ở thời điểm viết slice.
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-migration + hằng assert của runner; tổng 3629 kiểm tra/1642
+Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi mốt
+migration + hằng assert của runner; tổng 3786 kiểm tra/1702
 fixture, test runner 65 test). Slice 0020 có 162 kiểm tra và
-54 fixture đột biến. Riêng bootstrap 0000 có 67 kiểm
+54 fixture đột biến, slice 0021 có 157 kiểm tra và 60 fixture
+đột biến. Riêng bootstrap 0000 có 67 kiểm
 tra và 73 fixture đột biến, slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm
 tra và 17 fixture đột biến,
