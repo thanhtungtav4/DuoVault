@@ -10733,6 +10733,66 @@ mod tests {
     }
 
     #[test]
+    fn qa_revoked_transferred_no_grandfather_terminal_and_cross_account_subject() {
+        // QA biên: bản ghi đã terminal (suppressed) bị sửa thành
+        // push chủ thể vẫn không rehydrate được — ma trận xét
+        // trước trạng thái, không grandfather theo tuổi/trạng
+        // thái bản ghi. Push chủ thể mang account_id khác nhưng
+        // ngữ cảnh khớp account_id đó cũng bị từ chối: cấm push
+        // chủ thể không phụ thuộc tài khoản trình bày.
+        let account_context = NotificationContext::Account(account(1));
+        for (kind, subject) in [
+            (revoked_kind(), device(9)),
+            (primary_transferred_kind(), device(8)),
+            (primary_transferred_kind(), device(9)),
+        ] {
+            let mut delivery = create_ok(
+                device_registry_source(),
+                kind.clone(),
+                push_recipient(),
+                account_context,
+            );
+            delivery
+                .suppress(
+                    operation_id(220),
+                    NotificationSuppressionReason::DeviceRevokedOrLoggedOut,
+                    ts(OCC),
+                )
+                .unwrap();
+            let subject_push = NotificationRecipient::PushDevice {
+                account_id: account(1),
+                device_id: subject,
+            };
+            let mut record = delivery.to_record();
+            record.recipient = subject_push;
+            let mut binding = binding_of(&delivery);
+            binding.recipient = subject_push;
+            assert_eq!(
+                NotificationDelivery::rehydrate(record, binding, ts(OCC)).map(|_| ()),
+                Err(NotificationDeliveryError::InvalidRecord)
+            );
+            // Chủ thể trình dưới tài khoản khác, ngữ cảnh khớp
+            // tài khoản đó: vẫn lệch ma trận ở enqueue.
+            assert_eq!(
+                NotificationDelivery::create(
+                    assertion(
+                        device_registry_source(),
+                        kind,
+                        NotificationRecipient::PushDevice {
+                            account_id: account(11),
+                            device_id: subject,
+                        },
+                        NotificationContext::Account(account(11)),
+                    ),
+                    ts(OCC),
+                )
+                .map(|_| ()),
+                Err(NotificationDeliveryError::AssertionMismatch)
+            );
+        }
+    }
+
+    #[test]
     fn pending_device_h4_regression_suppress_and_late_claim_ac28() {
         // H4 giữ nguyên: FormerOwner đúng 3, FormerOwnerEmail
         // đúng 9, FormerMember 0 trên chính các kind đó.

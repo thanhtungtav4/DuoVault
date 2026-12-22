@@ -16175,6 +16175,81 @@ mod tests {
     }
 
     #[test]
+    fn qa_revoked_transferred_recipients_cap_and_order_boundaries() {
+        // QA biên: đủ trần 10 Active, thứ tự DeviceId tăng dần
+        // không theo vai/thứ tự đăng ký; thu hồi một máy phụ thì
+        // bảng còn 9 push + email; chuyển máy chính tiếp thì
+        // bảng còn 7 push nhân chứng + email, cả cặp chủ thể và
+        // máy đã thu hồi đều vắng mặt, không trùng push.
+        let dev = |n: u128| DeviceId::from_uuid(uuid::Uuid::from_u128(n)).unwrap();
+        let f = Fx {
+            account: AccountId::new(),
+            other_account: AccountId::new(),
+            primary: dev(900),
+            secondary: dev(800),
+            third: dev(700),
+            fourth: dev(600),
+            stranger: dev(999),
+        };
+        let mut aggregate = agg(&f);
+        for (index, n) in [800_u128, 700, 600, 500, 400, 300, 200, 100, 50]
+            .into_iter()
+            .enumerate()
+        {
+            enroll_ok(&f, &mut aggregate, dev(n), at(10 + index as i64 * 86_400));
+        }
+        let cap_at = 10 + 8 * 86_400 + 10;
+        revoke_ok(&f, &mut aggregate, f.primary, dev(50), at(cap_at));
+        let after_revoke = aggregate.device_revoked_notification_recipients(dev(50));
+        assert_eq!(
+            after_revoke,
+            expected_recipients(
+                [100_u128, 200, 300, 400, 500, 600, 700, 800, 900]
+                    .into_iter()
+                    .map(dev)
+                    .collect()
+            )
+        );
+        assert_eq!(after_revoke.len(), 10);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(
+                    &f,
+                    operation,
+                    f.secondary,
+                    VaultSnapshotId::new(),
+                    at(cap_at + 10),
+                ),
+                policy(),
+                at(cap_at + 10),
+            )
+            .unwrap();
+        let after_transfer =
+            aggregate.primary_transferred_notification_recipients(f.primary, f.secondary);
+        assert_eq!(
+            after_transfer,
+            expected_recipients(
+                [100_u128, 200, 300, 400, 500, 600, 700]
+                    .into_iter()
+                    .map(dev)
+                    .collect()
+            )
+        );
+        assert_eq!(after_transfer.len(), 8);
+        // Hỏi bảng với cặp chủ thể đảo thứ tự vẫn loại cả hai
+        // máy (tập chủ thể, không phụ thuộc thứ tự tham số).
+        assert_eq!(
+            aggregate.primary_transferred_notification_recipients(f.secondary, f.primary),
+            after_transfer
+        );
+    }
+
+    #[test]
     fn pending_begun_effect_once_retry_and_replacement_ac28() {
         let f = fx();
         let mut aggregate = agg(&f);
