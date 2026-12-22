@@ -2,7 +2,8 @@
 """Static checks for the draft role bootstrap 0000 (not a
 migration), the draft migrations 0001, 0002, 0003,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013,
-0014, 0015, 0016, 0017, 0018 and 0019 (grants).
+0014, 0015, 0016, 0017, 0018, 0019 (grants) and 0020
+(account lock, the first append-after-grants slice).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -46,7 +47,16 @@ slice 0017 (space lifecycle) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing;
 slice 0018 (account access tickets) likewise carries its own
 inventories, hashes, markers and fixtures and alters nothing
--- every other ALTER is rejected in all eighteen files.
+-- every other ALTER is rejected in all eighteen files. Slice
+0020 (account lock) is the first append-after-grants slice: it
+likewise carries its own inventories, hashes, markers and
+fixtures and alters nothing, and additionally its own
+fail-closed preflight DO block (exact session and roles, the
+exact 20 applied rows including its own, no pre-existing
+account lock object) and its own ACL block, checked by parsed
+grant/revoke matrices exact for its three tables and four
+functions with the worker role granted nothing; slice 0019
+stays immutable and neither slice loosens the other.
 Bootstrap 0000 (four roles, sole membership, fail-closed drift
 assert outside the future schemas app and migration -- including
 no unknown grantee on the current database's datacl (only PUBLIC
@@ -161,6 +171,7 @@ MIGRATION_0015 = MIGRATIONS_DIR / "0015_account_closure.sql"
 MIGRATION_0016 = MIGRATIONS_DIR / "0016_account_vault_backup.sql"
 MIGRATION_0017 = MIGRATIONS_DIR / "0017_space_lifecycle.sql"
 MIGRATION_0018 = MIGRATIONS_DIR / "0018_account_access_tickets.sql"
+MIGRATION_0020 = MIGRATIONS_DIR / "0020_account_lock.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -1451,7 +1462,11 @@ def classify(code: str):
     """Classify every statement; return (objects, failures) where
     objects maps hash keys to statement/segment text, plus parsed
     inventories. Unclassifiable statements are failures, never
-    silently skipped."""
+    silently skipped. Append-after-grants slices (0020 on) also
+    classify their one preflight DO block and their own
+    GRANT/REVOKE statements, hash-frozen by position; slices
+    0001..0018 carry none of those statements, so their kinds
+    and hashes are unchanged."""
     objects: dict[str, str] = {}
     failures: list[str] = []
     tables: dict[str, str] = {}
@@ -1533,6 +1548,15 @@ def classify(code: str):
                 failures.append(f"duplicate alter {name}")
             alters[name] = (m.group(1).lower(), norm(m.group(3)))
             objects[f"alter:{name}"] = stmt
+        elif re.match(r'do\s+\$\$', flat_stmt, re.I):
+            kinds.append("do")
+            key = f"statement:do:{kinds.count('do') - 1}"
+            objects[key] = stmt
+        elif re.match(r'(grant|revoke)\s', flat_stmt, re.I):
+            verb = flat_stmt.split(None, 1)[0].lower()
+            kinds.append(verb)
+            key = f"statement:{verb}:{kinds.count(verb) - 1}"
+            objects[key] = stmt
         else:
             failures.append(
                 f"unclassified statement: {flat_stmt[:80]!r}")
@@ -15327,6 +15351,676 @@ def mutation_fixtures_0018(sql: str) -> list[tuple[str, str, bool]]:
 
 
 # ---------------------------------------------------------------------
+# Slice 0020 (account lock), the first append-after-grants
+# slice: own inventories, hashes, markers and fixtures like
+# slices 0002..0018, plus its preflight DO block and ACL
+# statements hash-frozen by position and its grant/revoke
+# matrices parsed exact. Nothing here loosens any 0001..0019
+# inventory, hash or grant matrix.
+# ---------------------------------------------------------------------
+
+EXPECTED_COLUMNS_0020 = {'account_lock_operations': [('account_id', 'uuid', True),
+                             ('operation_id', 'uuid', True),
+                             ('operation_kind', 'text', True),
+                             ('lock_id', 'uuid', True),
+                             ('reason', 'text', False),
+                             ('authority', 'text', False),
+                             ('actor_device_id', 'uuid', False),
+                             ('occurred_at', 'timestamptz', True),
+                             ('resulting_state_kind', 'text', True),
+                             ('resulting_lock_epoch', 'bigint', True),
+                             ('resulting_generation', 'bigint', True)],
+ 'account_locks': [('account_id', 'uuid', True),
+                   ('state_kind', 'text', True),
+                   ('lock_id', 'uuid', False),
+                   ('locked_at', 'timestamptz', False),
+                   ('lock_reason', 'text', False),
+                   ('lock_authority', 'text', False),
+                   ('lock_actor_device_id', 'uuid', False),
+                   ('unlock_initiated_at', 'timestamptz', False),
+                   ('unlock_deadline', 'timestamptz', False),
+                   ('unlock_initiator_kind', 'text', False),
+                   ('unlock_initiator_device_id', 'uuid', False),
+                   ('lock_epoch', 'bigint', True),
+                   ('generation', 'bigint', True),
+                   ('created_at', 'timestamptz', True),
+                   ('last_event_at', 'timestamptz', True),
+                   ('last_operation_id', 'uuid', False),
+                   ('last_operation_kind', 'text', False),
+                   ('last_operation_lock_id', 'uuid', False),
+                   ('last_operation_reason', 'text', False),
+                   ('last_operation_authority', 'text', False),
+                   ('last_operation_actor_device_id', 'uuid', False)],
+ 'account_unlock_initiate_history': [('account_id', 'uuid', True),
+                                     ('operation_id', 'uuid', True),
+                                     ('initiated_at',
+                                      'timestamptz',
+                                      True)]}
+EXPECTED_CONSTRAINTS_0020 = {'account_lock_operations': ['pk_account_lock_operations',
+                             'fk_account_lock_operations_head',
+                             'fk_account_lock_operations_actor',
+                             'ck_account_lock_operations_ids_not_nil',
+                             'ck_account_lock_operations_kind',
+                             'ck_account_lock_operations_reason',
+                             'ck_account_lock_operations_authority',
+                             'ck_account_lock_operations_resulting_state',
+                             'ck_account_lock_operations_resulting_epoch',
+                             'ck_account_lock_operations_resulting_generation',
+                             'ck_account_lock_operations_whole_seconds',
+                             'ck_account_lock_operations_matrix'],
+ 'account_locks': ['pk_account_locks',
+                   'fk_account_locks_account',
+                   'fk_account_locks_lock_actor',
+                   'fk_account_locks_unlock_initiator',
+                   'fk_account_locks_last_operation_actor',
+                   'ck_account_locks_ids_not_nil',
+                   'ck_account_locks_generation',
+                   'ck_account_locks_lock_epoch',
+                   'ck_account_locks_state_kind',
+                   'ck_account_locks_lock_reason',
+                   'ck_account_locks_lock_authority',
+                   'ck_account_locks_unlock_initiator_kind',
+                   'ck_account_locks_operation_kind',
+                   'ck_account_locks_operation_reason',
+                   'ck_account_locks_operation_authority',
+                   'ck_account_locks_whole_seconds',
+                   'ck_account_locks_instant_order',
+                   'ck_account_locks_state_matrix',
+                   'ck_account_locks_operation_matrix'],
+ 'account_unlock_initiate_history': ['pk_account_unlock_initiate_history',
+                                     'fk_account_unlock_initiate_history_operation',
+                                     'ck_account_unlock_initiate_history_ids_not_nil',
+                                     'ck_account_unlock_initiate_history_whole_seconds']}
+EXPECTED_TABLES_0020 = set(EXPECTED_COLUMNS_0020)
+EXPECTED_INDEXES_0020 = {'ix_account_locks_unlock_deadline',
+ 'ix_account_unlock_initiate_history_initiated'}
+EXPECTED_FUNCTIONS_0020 = ['guard_account_locks',
+ 'guard_account_lock_operations',
+ 'guard_account_unlock_initiate_history',
+ 'validate_account_lock']
+EXPECTED_TRIGGERS_0020 = {'trg_account_lock_operations_guard': (False,
+                                       'BEFORE INSERT OR UPDATE OR '
+                                       'DELETE',
+                                       'account_lock_operations',
+                                       False,
+                                       'guard_account_lock_operations'),
+ 'trg_account_lock_operations_valid': (True,
+                                       'AFTER INSERT',
+                                       'account_lock_operations',
+                                       True,
+                                       'validate_account_lock'),
+ 'trg_account_locks_guard': (False,
+                             'BEFORE INSERT OR UPDATE OR DELETE',
+                             'account_locks',
+                             False,
+                             'guard_account_locks'),
+ 'trg_account_locks_valid': (True,
+                             'AFTER INSERT OR UPDATE',
+                             'account_locks',
+                             True,
+                             'validate_account_lock'),
+ 'trg_account_unlock_initiate_history_guard': (False,
+                                               'BEFORE INSERT OR '
+                                               'UPDATE OR DELETE',
+                                               'account_unlock_initiate_history',
+                                               False,
+                                               'guard_account_unlock_initiate_history'),
+ 'trg_account_unlock_initiate_history_valid': (True,
+                                               'AFTER INSERT OR DELETE',
+                                               'account_unlock_initiate_history',
+                                               True,
+                                               'validate_account_lock')}
+EXPECTED_HASHES_0020 = {'constraint:account_lock_operations.ck_account_lock_operations_authority': 'cb0353e6ec1d6729',
+ 'constraint:account_lock_operations.ck_account_lock_operations_ids_not_nil': 'f0b0abd76e0169b7',
+ 'constraint:account_lock_operations.ck_account_lock_operations_kind': '8bdc61d3114e3a08',
+ 'constraint:account_lock_operations.ck_account_lock_operations_matrix': 'a0daddacb8245774',
+ 'constraint:account_lock_operations.ck_account_lock_operations_reason': '4def13bf477e5fc5',
+ 'constraint:account_lock_operations.ck_account_lock_operations_resulting_epoch': 'e4b83cff0005ef2d',
+ 'constraint:account_lock_operations.ck_account_lock_operations_resulting_generation': '62037f86a7d9b508',
+ 'constraint:account_lock_operations.ck_account_lock_operations_resulting_state': 'd3b99744a2b66420',
+ 'constraint:account_lock_operations.ck_account_lock_operations_whole_seconds': '3d9f73eb9a146eff',
+ 'constraint:account_lock_operations.fk_account_lock_operations_actor': 'cdad6814dfb9bc16',
+ 'constraint:account_lock_operations.fk_account_lock_operations_head': '7074c452d8c6ce4b',
+ 'constraint:account_lock_operations.pk_account_lock_operations': '34b7954b95336266',
+ 'constraint:account_locks.ck_account_locks_generation': 'c5b567c0d80a7862',
+ 'constraint:account_locks.ck_account_locks_ids_not_nil': '8f26dffc7d8258f4',
+ 'constraint:account_locks.ck_account_locks_instant_order': '541742dda6bde380',
+ 'constraint:account_locks.ck_account_locks_lock_authority': '03f77261601ec9bc',
+ 'constraint:account_locks.ck_account_locks_lock_epoch': 'b9fea4f65f084ceb',
+ 'constraint:account_locks.ck_account_locks_lock_reason': '92dbf29a2656b0d2',
+ 'constraint:account_locks.ck_account_locks_operation_authority': '5c8b779ed344225e',
+ 'constraint:account_locks.ck_account_locks_operation_kind': '08409448689b9300',
+ 'constraint:account_locks.ck_account_locks_operation_matrix': '1d6e88b533831900',
+ 'constraint:account_locks.ck_account_locks_operation_reason': 'da388d51aa9005ca',
+ 'constraint:account_locks.ck_account_locks_state_kind': '1cfaf8f57523793d',
+ 'constraint:account_locks.ck_account_locks_state_matrix': 'b42fbbd223b8f3aa',
+ 'constraint:account_locks.ck_account_locks_unlock_initiator_kind': '0e224638dab217ef',
+ 'constraint:account_locks.ck_account_locks_whole_seconds': 'e172a02d269f13da',
+ 'constraint:account_locks.fk_account_locks_account': 'ab9864a27729f34d',
+ 'constraint:account_locks.fk_account_locks_last_operation_actor': '20625a86736a2f75',
+ 'constraint:account_locks.fk_account_locks_lock_actor': '827597a69bebf049',
+ 'constraint:account_locks.fk_account_locks_unlock_initiator': 'fab9b9dc044de3f3',
+ 'constraint:account_locks.pk_account_locks': '15922ebfe8cbece9',
+ 'constraint:account_unlock_initiate_history.ck_account_unlock_initiate_history_ids_not_nil': '0385fededea85a24',
+ 'constraint:account_unlock_initiate_history.ck_account_unlock_initiate_history_whole_seconds': '6f6c892325b08ead',
+ 'constraint:account_unlock_initiate_history.fk_account_unlock_initiate_history_operation': '17f44f787a8ddd01',
+ 'constraint:account_unlock_initiate_history.pk_account_unlock_initiate_history': '4142a7ff55dafbbb',
+ 'function-body:guard_account_lock_operations': '7153bb82e7aadc1b',
+ 'function-body:guard_account_locks': '516ac524d3bc3fe1',
+ 'function-body:guard_account_unlock_initiate_history': 'bc353e0b36135ea5',
+ 'function-body:validate_account_lock': 'f5c3d639f9a38de7',
+ 'function:guard_account_lock_operations': 'c2e91a879d90c98e',
+ 'function:guard_account_locks': '6d0a21ce89d60937',
+ 'function:guard_account_unlock_initiate_history': '6df6b93d6a3f0b65',
+ 'function:validate_account_lock': '236a1ee1645333d2',
+ 'index:ix_account_locks_unlock_deadline': '862fde30756f867d',
+ 'index:ix_account_unlock_initiate_history_initiated': '3b6319d2854bf0da',
+ 'migration:normalized': '83ec4e89f81d0ff7',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'statement:do:0': '5c1f89da4b9c9313',
+ 'statement:grant:0': 'a84ac7a22eddd9db',
+ 'statement:grant:1': '89851b98a3fa360e',
+ 'statement:grant:2': '00f5c19cbe776b05',
+ 'statement:revoke:0': '0a0f923848e56140',
+ 'statement:revoke:1': '8937f75195eeec57',
+ 'statement:revoke:2': 'c7d26571479c7479',
+ 'statement:revoke:3': 'a54f2c52d06c2957',
+ 'statement:revoke:4': '331c93fe1a36eccf',
+ 'statement:revoke:5': '3d034cc8027221a1',
+ 'statement:revoke:6': '2cdc031bf3285918',
+ 'table:account_lock_operations': '3ee3141c55d76cd8',
+ 'table:account_locks': 'ac048228cc41f938',
+ 'table:account_unlock_initiate_history': 'b3df37409bbca262',
+ 'trigger:trg_account_lock_operations_guard': '209dd442138cf0bb',
+ 'trigger:trg_account_lock_operations_valid': '4f588e46e5ea6e8f',
+ 'trigger:trg_account_locks_guard': 'd0fb0cf79805b391',
+ 'trigger:trg_account_locks_valid': '6d159bdea20357f7',
+ 'trigger:trg_account_unlock_initiate_history_guard': '9ffab14017191128',
+ 'trigger:trg_account_unlock_initiate_history_valid': 'c4699763d21a448d'}
+EXPECTED_KINDS_0020 = ['begin',
+ 'do',
+ 'table',
+ 'index',
+ 'table',
+ 'table',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'trigger',
+ 'trigger',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'grant',
+ 'grant',
+ 'grant',
+ 'commit']
+
+EXPECTED_RETURN_COUNTS_0020 = {
+    'guard_account_locks': 1,
+    'guard_account_lock_operations': 1,
+    'guard_account_unlock_initiate_history': 1,
+    'validate_account_lock': 1,
+}
+
+# Slice 0020 is append-after-grants: grant, revoke and public
+# are its own ACL vocabulary, pinned exact by the parsed
+# matrices in validate_0020 instead of the forbidden list, and
+# the state column name is read once in the preflight. Every
+# other base word stays forbidden (including "alter": this
+# slice alters nothing, and "default": no column default may
+# ever create a head row), plus the content, identity and
+# evidence axes the lock rows must never carry.
+FORBIDDEN_WORDS_0020 = [
+    word for word in FORBIDDEN_WORDS
+    if word not in ("grant", "revoke")
+] + [
+    "push", "attestation", "assertion", "digest", "pii",
+    "wipe", "evidence", "verification", "otp", "address",
+    "session", "cookie", "credential", "payload", "content",
+    "signature", "bearer", "jwt", "salt", "nonce", "endpoint",
+    "url", "phone", "location", "private", "label", "manifest",
+    "ciphertext",
+]
+MARKERS_0020 = [
+    ("AL-B1 genesis generation 1", "NEW.generation <> 1", 1),
+    ("AL-B1 genesis unlocked only",
+     "NEW.state_kind <> 'unlocked'", 1),
+    ("AL-B1 genesis epoch 0", "NEW.lock_epoch <> 0", 1),
+    ("AL-B1 genesis created equals event instant",
+     "NEW.created_at <> NEW.last_event_at", 1),
+    ("AL-B1 genesis created equals account created instant",
+     "NEW.created_at <> account_created_at", 1),
+    ("AL-B2 generation step one",
+     "NEW.generation <> OLD.generation + 1", 1),
+    ("AL-B2 operation identifier fresh",
+     "IS NOT DISTINCT FROM OLD.last_operation_id", 1),
+    ("AL-B2 event instant monotonic",
+     "NEW.last_event_at < OLD.last_event_at", 1),
+    ("AL-B2 lock only from unlocked",
+     "OLD.state_kind = 'unlocked'", 1),
+    ("AL-B2 initiate only from locked",
+     "OLD.state_kind = 'locked'", 1),
+    ("AL-B2 epoch steps on lock and effectuate",
+     "NEW.lock_epoch = OLD.lock_epoch + 1", 2),
+    ("AL-B2 cancel strictly before deadline",
+     "NEW.last_event_at < OLD.unlock_deadline", 1),
+    ("AL-B2 effectuate at or after deadline",
+     "NEW.last_event_at >= OLD.unlock_deadline", 1),
+    ("AL-B3 history cap three", "history_count > 3", 1),
+    ("AL-B6 validator judges current head",
+     "WHERE account_id = NEW.account_id; SELECT count(*)",
+     1),
+    ("preflight exact 20 applied rows", "<> 20", 1),
+    ("preflight own state row",
+     "'20:0020_account_lock.sql'", 1),
+    ("preflight migrator session",
+     "session_user <> 'duetvault_migrator'", 1),
+    ("preflight owner role",
+     "current_user <> 'duetvault_owner'", 1),
+]
+BOUND_MARKERS_0020 = [
+    ("unlock wait and window 86400", r"\b86400\b", 7),
+    ("generation and epoch ceiling", r"\b1000000000\b", 4),
+    ("clock window ahead", r"interval '60 seconds'", 2),
+    ("clock window behind", r"interval '300 seconds'", 2),
+    ("even epoch shapes", r"lock_epoch % 2 = 0", 2),
+    ("odd epoch shapes", r"lock_epoch % 2 = 1", 4),
+]
+
+# The exact append-after-grants ACL of slice 0020: PUBLIC
+# revoked on the three tables and four functions, the app role
+# granted exactly the guard-gated privileges, the worker role
+# granted nothing. Parsed with the same matrix parser as
+# bootstrap 0000 and slice 0019.
+EXPECTED_GRANTS_0020 = {
+    ("select", "app.account_locks", "duetvault_app"),
+    ("insert", "app.account_locks", "duetvault_app"),
+    ("update", "app.account_locks", "duetvault_app"),
+    ("select", "app.account_lock_operations",
+     "duetvault_app"),
+    ("insert", "app.account_lock_operations",
+     "duetvault_app"),
+    ("select", "app.account_unlock_initiate_history",
+     "duetvault_app"),
+    ("insert", "app.account_unlock_initiate_history",
+     "duetvault_app"),
+    ("delete", "app.account_unlock_initiate_history",
+     "duetvault_app"),
+}
+EXPECTED_REVOKES_0020 = {
+    ("all", "table app.account_locks", "public"),
+    ("all", "table app.account_lock_operations", "public"),
+    ("all", "table app.account_unlock_initiate_history",
+     "public"),
+    ("all", "function app.guard_account_locks()", "public"),
+    ("all", "function app.guard_account_lock_operations()",
+     "public"),
+    ("all",
+     "function app.guard_account_unlock_initiate_history()",
+     "public"),
+    ("all", "function app.validate_account_lock()", "public"),
+}
+
+
+def validate_0020(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0020."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0020 no ALTER in slice 0020 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0020 ")
+    check("append-after-grants" in lower
+          and "0019 is immutable" in lower
+          and "20:0020_account_lock.sql" in lower,
+          "0020 header states the append-after-grants shape")
+    check("never unlocked" in lower
+          and "backfills nothing" in lower,
+          "0020 header states genesis fail-closed, no backfill")
+    _check_guard_markers(
+        check, sql, "0020",
+        ("AL-B1", "AL-B2", "AL-B3", "AL-B4", "AL-B5", "AL-B6",
+         "AL-B7"))
+
+    check(kinds == EXPECTED_KINDS_0020,
+          f"0020 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0020, "0020 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0020, EXPECTED_COLUMNS_0020,
+        EXPECTED_CONSTRAINTS_0020, "0020 ",
+        f"0020 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "base_generation",
+                   "resulting_current", "fence", "sequence"):
+        check(absent not in scan,
+              f"0020 has no {absent} column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0020,
+          "0020 deadline plus history indexes only "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0020,
+        "0020 ", "0020 no SET other than search_path pins")
+    # Guard rejections reuse the one generic guard_fail; the
+    # only RAISE EXCEPTION statements are the seven preflight
+    # raises with their one generic message.
+    check(flat.count("PERFORM app.guard_fail()") == 12
+          and flat.count("RAISE EXCEPTION") == 7
+          and flat.count(
+              "RAISE EXCEPTION "
+              "'duetvault account lock preflight failed'") == 7,
+          "0020 guard errors reuse guard_fail, preflight raises "
+          "are the seven generic ones")
+    check("DETAIL" not in code,
+          "0020 no DETAIL in guard errors")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0020,
+                    "0020 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 3,
+          "0020 deferred: three bundle-validator constraint "
+          "triggers only, no deferred foreign key")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0020,
+        EXPECTED_RETURN_COUNTS_0020, len(EXPECTED_TRIGGERS_0020),
+        "0020 ", "0020 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0020, BOUND_MARKERS_0020,
+                   "0020 ")
+    head_guard_body = strip_sql(function_bodies.get(
+        "guard_account_locks", ""), strip_strings=False)
+    check(flat.count("FOR SHARE") == 4
+          and flat.count("FROM app.accounts") == 1
+          and "FROM app.accounts" in head_guard_body
+          and "account_lock_operations" not in head_guard_body
+          and "FROM app.spaces" not in flat
+          and "FROM app.account_devices" not in flat,
+          "0020 guards read only the accounts created instant "
+          "at genesis and their own head row (authority is the "
+          "caller's side)")
+
+    _check_references_and_instants(check, scan, "0020 ",
+                                   expected_references=7)
+
+    # Forbidden words and phrases, with two preflight-only
+    # exceptions pinned by exact count instead: quote_ident
+    # appears only in the two empty-search_path pins of the
+    # preflight (as in slice 0019, never dynamic SQL), and
+    # IF NOT EXISTS only as its schema-owner assert (never a
+    # create-if-missing).
+    for word in FORBIDDEN_WORDS_0020:
+        check(re.search(rf"\b{word}\b", scan) is None,
+              f"0020 absent in code: {word!r}")
+    for phrase in FORBIDDEN_PHRASES:
+        if phrase in ("if not exists", "quote_ident"):
+            continue
+        check(phrase not in scan,
+              f"0020 absent in code: {phrase!r}")
+    for pattern, label in FORBIDDEN_PATTERNS:
+        check(re.search(pattern, scan) is None,
+              f"0020 absent in code: {label}")
+    check(scan.count("quote_ident") == 2
+          and scan.count("if not exists") == 1,
+          "0020 quote_ident and IF NOT EXISTS only in the "
+          "preflight pins")
+    check(re.search(r"\bpublic_\w+", scan) is None,
+          "0020 absent in code: 'public_*' identifier")
+    check(re.search(r"\b\w+_token\b", scan) is None,
+          "0020 absent in code: '*_token' identifier")
+    # PUBLIC appears only as the revoke target of the seven
+    # append-after-grants revokes, and the parsed grant/revoke
+    # matrices are exact: no worker grant, no delete on the head
+    # or operations, no update on operations or history, no
+    # grant option, no ALL PRIVILEGES, no TRUNCATE, REFERENCES,
+    # TRIGGER or MAINTAIN privilege.
+    check(len(re.findall(r"\bpublic\b", scan)) == 7
+          and scan.count("from public") == 7,
+          "0020 PUBLIC only as the seven revoke targets")
+    statements = _grant_statements(sql)
+    grant_matrix, grant_unparsed = _parse_grant_matrix(
+        statements, "grant")
+    revoke_matrix, revoke_unparsed = _parse_grant_matrix(
+        statements, "revoke")
+    check(grant_matrix == EXPECTED_GRANTS_0020
+          and not grant_unparsed,
+          "0020 grant matrix exact, app only "
+          f"(found {sorted(grant_matrix)}, "
+          f"unparsed {grant_unparsed})")
+    check(revoke_matrix == EXPECTED_REVOKES_0020
+          and not revoke_unparsed,
+          "0020 revoke matrix exact, PUBLIC only "
+          f"(found {sorted(revoke_matrix)}, "
+          f"unparsed {revoke_unparsed})")
+    check("duetvault_worker" not in scan
+          and "with grant option" not in scan
+          and "all privileges" not in scan
+          and re.search(r"\btruncate\b|\bmaintain\b",
+                        scan) is None,
+          "0020 no worker grant, grant option, ALL PRIVILEGES "
+          "or TRUNCATE/MAINTAIN privilege")
+    check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
+                                 scan))) == ["duetvault_app"],
+          "0020 only the app role is named in code")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0020, EXPECTED_INDEXES_0020,
+        EXPECTED_TRIGGERS_0020, EXPECTED_TABLES_0020,
+        EXPECTED_FUNCTIONS_0020,
+        "0020 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0020 identifiers fit the 63-byte PostgreSQL limit",
+        "0020 ")
+
+    # Parentheses balance plus dollar-quote pairing: the four
+    # functions and the one preflight DO block.
+    depth, balanced = 0, True
+    for char in bare:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            balanced = False
+            break
+    check(balanced and depth == 0,
+          "0020 parentheses are balanced")
+    check(bare.count("$$") == 2 * (len(EXPECTED_FUNCTIONS_0020)
+                                   + 1),
+          "0020 dollar-quote markers pair with function and "
+          "preflight inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0020(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0020."""
+    once = _fixture_once(sql, "0020 ")
+    nth = _fixture_nth(sql, "0020 ")
+
+    def add_column(column: str) -> str:
+        return once(
+            "    account_id uuid NOT NULL,\n"
+            "    state_kind text NOT NULL,",
+            "    account_id uuid NOT NULL,\n"
+            f"    {column} text,\n"
+            "    state_kind text NOT NULL,")
+
+    fixtures = [
+        ("0020 genesis generation 2 allowed rejected",
+         once("NEW.generation <> 1", "NEW.generation <> 2"),
+         True),
+        ("0020 genesis locked allowed rejected",
+         once("OR NEW.state_kind <> 'unlocked'",
+              "OR NEW.state_kind = 'unlocked'"), True),
+        ("0020 genesis epoch 1 allowed rejected",
+         once("OR NEW.lock_epoch <> 0",
+              "OR NEW.lock_epoch <> 1"), True),
+        ("0020 genesis with an episode axis allowed rejected",
+         once("NEW.unlock_initiator_device_id\n"
+              "            ) <> 0",
+              "NEW.unlock_initiator_device_id\n"
+              "            ) = 0"), True),
+        ("0020 genesis with a last operation allowed rejected",
+         once("NEW.last_operation_actor_device_id\n"
+              "            ) <> 0",
+              "NEW.last_operation_actor_device_id\n"
+              "            ) = 0"), True),
+        ("0020 genesis created apart from event rejected",
+         once("OR NEW.created_at <> NEW.last_event_at",
+              "OR NEW.created_at < NEW.last_event_at"), True),
+        ("0020 genesis created apart from account rejected",
+         once("OR NEW.created_at <> account_created_at",
+              "OR NEW.created_at < account_created_at"), True),
+        ("0020 genesis account read without share lock "
+         "rejected",
+         nth("        FOR SHARE;", ";", 1), True),
+        ("0020 generation step widened to +2 rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0020 operation identifier reuse allowed rejected",
+         once("IS NOT DISTINCT FROM OLD.last_operation_id",
+              "IS DISTINCT FROM OLD.last_operation_id"), True),
+        ("0020 event instant moving backwards allowed "
+         "rejected",
+         once("OR NEW.last_event_at < OLD.last_event_at",
+              "OR NEW.last_event_at < OLD.last_event_at "
+              "- interval '1 second'"), True),
+        ("0020 lock from locked allowed rejected",
+         once("OLD.state_kind = 'unlocked'\n"
+              "                AND NEW.state_kind = 'locked'",
+              "OLD.state_kind = 'locked'\n"
+              "                AND NEW.state_kind = 'locked'"),
+         True),
+        ("0020 initiate from pending allowed rejected",
+         once("OLD.state_kind = 'locked'\n"
+              "                AND NEW.state_kind = "
+              "'unlock_pending'",
+              "OLD.state_kind = 'unlock_pending'\n"
+              "                AND NEW.state_kind = "
+              "'unlock_pending'"), True),
+        ("0020 cancel at deadline allowed rejected",
+         once("AND NEW.last_event_at < OLD.unlock_deadline",
+              "AND NEW.last_event_at <= OLD.unlock_deadline"),
+         True),
+        ("0020 effectuate before deadline allowed rejected",
+         once("AND NEW.last_event_at >= OLD.unlock_deadline",
+              "AND NEW.last_event_at > OLD.unlock_deadline"),
+         True),
+        ("0020 epoch step dropped on lock rejected",
+         nth("AND NEW.lock_epoch = OLD.lock_epoch + 1",
+             "AND NEW.lock_epoch = OLD.lock_epoch", 1), True),
+        ("0020 epoch step dropped on effectuate rejected",
+         nth("AND NEW.lock_epoch = OLD.lock_epoch + 1",
+             "AND NEW.lock_epoch = OLD.lock_epoch", 2), True),
+        ("0020 deadline wait shortened rejected",
+         once("- EXTRACT(EPOCH FROM unlock_initiated_at)\n"
+              "                = 86400",
+              "- EXTRACT(EPOCH FROM unlock_initiated_at)\n"
+              "                = 86399"), True),
+        ("0020 history cap widened to four rejected",
+         once("OR history_count > 3", "OR history_count > 4"),
+         True),
+        ("0020 history span widened rejected",
+         once("- EXTRACT(EPOCH FROM history_min) >= 86400",
+              "- EXTRACT(EPOCH FROM history_min) > 86400"),
+         True),
+        ("0020 retention floor lowered rejected",
+         once("- EXTRACT(EPOCH FROM OLD.initiated_at)\n"
+              "                < 86400",
+              "- EXTRACT(EPOCH FROM OLD.initiated_at)\n"
+              "                < 0"), True),
+        ("0020 history insert unpinned from head rejected",
+         once("OR head_row.last_operation_id\n"
+              "                IS DISTINCT FROM NEW.operation_id",
+              "OR head_row.last_operation_id\n"
+              "                IS NOT DISTINCT FROM "
+              "NEW.operation_id"), True),
+        ("0020 operation insert unpinned from head rejected",
+         once("OR head_row.generation <> NEW.resulting_generation",
+              "OR head_row.generation < NEW.resulting_generation"),
+         True),
+        ("0020 validator operation demand dropped rejected",
+         once("AND resulting_generation = NEW.generation",
+              "AND resulting_generation >= NEW.generation"),
+         True),
+        ("0020 generation floor history term dropped rejected",
+         once("< 1 + head_row.lock_epoch + history_count",
+              "< 1 + head_row.lock_epoch"), True),
+        ("0020 preflight row count lowered to 19 rejected",
+         once("FROM migration.applied_migrations) <> 20",
+              "FROM migration.applied_migrations) <> 19"), True),
+        ("0020 preflight own state row renamed rejected",
+         once("'20:0020_account_lock.sql'",
+              "'20:0020_account_locks.sql'"), True),
+        ("0020 preflight session check dropped rejected",
+         once("IF session_user <> 'duetvault_migrator'",
+              "IF session_user <> 'duetvault_app'"), True),
+        ("0020 worker grant added rejected",
+         once("GRANT SELECT, INSERT, UPDATE ON app.account_locks",
+              "GRANT SELECT ON app.account_locks "
+              "TO duetvault_worker;\n"
+              "GRANT SELECT, INSERT, UPDATE "
+              "ON app.account_locks"),
+         True),
+        ("0020 head delete grant added rejected",
+         once("GRANT SELECT, INSERT, UPDATE ON app.account_locks",
+              "GRANT SELECT, INSERT, UPDATE, DELETE "
+              "ON app.account_locks"), True),
+        ("0020 operations update grant added rejected",
+         once("GRANT SELECT, INSERT ON "
+              "app.account_lock_operations",
+              "GRANT SELECT, INSERT, UPDATE ON "
+              "app.account_lock_operations"), True),
+        ("0020 public revoke dropped rejected",
+         once("REVOKE ALL ON TABLE app.account_locks "
+              "FROM PUBLIC;\n", ""), True),
+        ("0020 grant option added rejected",
+         once("ON app.account_unlock_initiate_history "
+              "TO duetvault_app;",
+              "ON app.account_unlock_initiate_history "
+              "TO duetvault_app WITH GRANT OPTION;"), True),
+        ("0020 secret column added rejected",
+         add_column("secret_note"), True),
+        ("0020 updated_at column added rejected",
+         add_column("updated_at"), True),
+        ("0020 alter added rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_locks "
+              "ADD CONSTRAINT ck_extra CHECK (true);\n"
+              "\nCOMMIT;"), True),
+        ("0020 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- alter token email assertion evidence "
+              "secret\n\nCOMMIT;"), False),
+        ("0020 reformat-only accepted",
+         once("CREATE TABLE app.account_locks (\n"
+              "    account_id uuid NOT NULL,",
+              'create\n    table "app"."account_locks" (\n'
+              '        "account_id"   uuid   NOT NULL,'),
+         False),
+    ]
+    fixtures += _dollar_quote_comment_fixtures(sql, "0020 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(
+        sql, "0020 ")
+    _assert_fixtures_mutated(sql, fixtures, "0020 ")
+    return fixtures
+
+
+
+# ---------------------------------------------------------------------
 # Bootstrap 0000 (roles) and slice 0019 (grants). Neither file
 # creates a schema object or inserts a state row (only the
 # future executor inserts into migration.applied_migrations,
@@ -16301,11 +16995,14 @@ def validate_0019(sql: str) -> tuple[int, list[str]]:
     # regex above does not capture digits, so the 19
     # version:name rows would otherwise be invisible to it)
     # and compared with the real migration filenames in
-    # order. Checksums are deliberately not in 0019.
+    # order, exactly the first 19: append-after-grants slices
+    # from 0020 on assert their own bumped row count in their
+    # own preflight and never extend this immutable list.
+    # Checksums are deliberately not in 0019.
     state_rows = re.findall(
         r"'(\d+:[0-9]{4}_[a-z0-9_]+\.sql)'", do_stmt)
     migration_names = sorted(
-        path.name for path in MIGRATIONS_DIR.glob("*.sql"))
+        path.name for path in MIGRATIONS_DIR.glob("*.sql"))[:19]
     check(state_rows == [
               f"{index}:{name}" for index, name in
               enumerate(migration_names, start=1)]
@@ -17838,6 +18535,8 @@ def main() -> int:
          validate_0018, mutation_fixtures_0018),
         ("0019_grants", MIGRATION_0019, validate_0019,
          mutation_fixtures_0019),
+        ("0020_account_lock", MIGRATION_0020, validate_0020,
+         mutation_fixtures_0020),
         ("migration_runner STATE_INVENTORY_ASSERT_SQL "
          "(executor contract, not executed)", MIGRATION_RUNNER,
          validate_state_inventory_assert,

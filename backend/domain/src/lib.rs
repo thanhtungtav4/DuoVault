@@ -204,10 +204,14 @@
 //!   bị, đóng băng đổi email), `lock_epoch` tăng mỗi khóa/
 //!   effectuate fence grant cũ, lease không cấp/làm mới khi khóa
 //!   phía tầng gọi. Genesis bundle tạo tài khoản, thiếu bản ghi
-//!   tài khoản cũ không suy `Unlocked`; khử trùng lặp vĩnh viễn
-//!   một không gian định danh thao tác ở CSDL, endpoint/DB/
-//!   phiên/vé/outbox/scheduler/mẫu thư residual G1/G2, ra ngoài
-//!   chỉ `account_lock.not_available` generic.
+//!   tài khoản cũ không suy `Unlocked`; persistence nháp slice
+//!   `0020_account_lock` (đầu sổ ba pha + operations append-only
+//!   một không gian định danh thao tác khử trùng lặp vĩnh viễn
+//!   A-B-A + lịch sử khởi tạo trần 3/24 giờ sàn retention,
+//!   genesis fail-closed không backfill) chưa áp PostgreSQL
+//!   thật; endpoint/hiệu ứng phiên/vé/outbox/scheduler/mẫu thư
+//!   residual G1/G2, ra ngoài chỉ `account_lock.not_available`
+//!   generic.
 //! - **Vòng đời space FR-14/FR-15** ([`lifecycle::SpaceLifecycle`]):
 //!   aggregate tự tính trạng thái hiệu lực từ pha + điều kiện nền bị che
 //!   và không nhận trạng thái từ ảnh chụp; cấp quyền nội dung qua

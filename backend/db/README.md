@@ -3,6 +3,8 @@
 Trạng thái: **schema nháp; đã chạy trên PostgreSQL 17 dùng một lần,
 chưa triển khai production**. Bootstrap 0000 và chuỗi 0001–0019 đã
 qua lượt áp dụng mới và lượt kết nối lại không còn migration pending.
+Slice 0020 (khóa tài khoản, append-after-grants đầu tiên) là nháp
+chưa áp dụng, chưa parser-verified.
 [Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
 Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
 Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
@@ -652,20 +654,20 @@ là trạng thái lịch sử ở thời điểm viết slice.
   (chưa code) kết nối migrator, `SET ROLE` owner, advisory lock,
   đọc ba sự kiện catalog riêng (`migration_schema_exists`/
   `state_table_exists`/`app_schema_exists`), mỗi lần bảng state
-  tồn tại (resume rỗng/một phần/đủ 19 gồm cả) chạy hằng đóng băng
+  tồn tại (resume rỗng/một phần/đủ 20 gồm cả) chạy hằng đóng băng
   `STATE_INVENTORY_ASSERT_SQL` (đúng IF inventory state của 0019
   cộng assert kề chạm state, không đọc hàng, chỉ raise
   `inconsistent_state`) **trước khi đọc/tin hàng** và trước plan
-  — bảng giả đủ 19 hàng nhưng owner lạ/trigger trồng hàng fail
-  ngay, không bỏ qua chuỗi tới 0019 — chỉ tạo state khi schema
+  — bảng giả đủ 20 hàng nhưng owner lạ/trigger trồng hàng fail
+  ngay, không bỏ qua chuỗi tới 0019/0020 — chỉ tạo state khi schema
   `migration` vắng + state vắng + `app` vắng + applied rỗng
   trong transaction riêng rồi assert lại/re-read/plan/apply
   0001 kèm hàng state; resume state có/`app` chưa/applied rỗng
   đi tiếp sau assert, `app` có/state vắng là
   `baseline_forbidden`, schema `migration` có/bảng vắng là
   `inconsistent_state`, cấm repair/baseline/backfill/force/skip.
-  Chạy tay 0001–0019 không còn hợp lệ, thiếu state thì 0019 fail
-  có chủ đích.
+  Chạy tay 0001–0020 không còn hợp lệ, thiếu state thì 0019 và
+  slice append-after-grants sau nó fail có chủ đích.
 - `migrations/0019_grants.sql` — chạy cuối sau 0001–0018 trong
   session migrator đã `SET ROLE duetvault_owner`: DO preflight
   fail-closed (không dynamic SQL) khẳng định session/role/membership
@@ -758,11 +760,44 @@ là trạng thái lịch sử ở thời điểm viết slice.
   design note), broker schema riêng sau, proxy/relay qua API nội
   bộ, readonly hoãn vì metadata. Thiết kế:
   `docs/design-notes/postgres-schema-roles-grants.md`.
+- `migrations/0020_account_lock.sql` — slice khóa tài khoản
+  phòng thủ, append-after-grants đầu tiên chạy sau 0001–0019
+  (0019 bất biến), không ALTER nào: preflight fail-closed
+  session/role exact + đúng 20 hàng state gồm hàng của chính
+  nó (inventory bump 19→20) + tiền điều kiện
+  `accounts`/`account_devices`/`guard_fail` + không object
+  khóa có sẵn; ba bảng `account_locks` (đầu sổ một hàng/tài
+  khoản trải phẳng `AccountAccountLockRecord` ba pha
+  unlocked/locked/unlock_pending, episode/lý do đóng 3/thẩm
+  quyền đóng 3/initiator đóng 2, deadline hiệu epoch đúng
+  86400, epoch chẵn/lẻ theo pha, thao tác cuối sáu trục
+  all-or-none ghim fingerprint, ba FK composite actor, partial
+  index deadline), `account_lock_operations` (append-only PK
+  tài khoản+thao tác một namespace A-B-A vĩnh viễn,
+  fingerprint + kết quả exact, không update/delete/purge) và
+  `account_unlock_initiate_history` (một hàng/mốc khởi tạo còn
+  giữ khóa theo thao tác, trần 3/span <86400, sàn retention
+  xóa chỉ trong bundle initiate sau khi ngoài cửa sổ nửa mở);
+  genesis chỉ trong bundle tạo tài khoản đúng hình unlocked
+  `created_at` bằng `accounts` trong cửa sổ đồng hồ, vắng hàng
+  là unknown không suy unlocked, không backfill/default/trigger
+  tự tạo; CAS bốn chuyển đóng khóa/khởi tạo/hủy trước
+  deadline/effectuate tại-sau deadline, validator deferred ba
+  bảng gương rehydrate gồm sàn generation + lịch sử; ACL tự
+  mang cuối file: REVOKE PUBLIC ba bảng/bốn function, app
+  SELECT/INSERT/UPDATE đầu + SELECT/INSERT operations +
+  SELECT/INSERT/DELETE lịch sử, worker không gì, không grant
+  option. Không cột secret/plaintext/token/email/password/
+  digest/session/payload/content/PII. Thiết kế:
+  `docs/design-notes/postgres-schema-account-lock.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
   0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng;
+  slice 0020 append-after-grants có inventory/hash/marker/fixture
+  riêng cộng hash DO preflight/từng câu grant-revoke theo vị trí
+  và ma trận grant/revoke parse exact (worker không grant);
   bootstrap 0000 và slice 0019 có validator whitelist statement
   đóng riêng, hằng `STATE_INVENTORY_ASSERT_SQL` trong
   `migration_runner.py` có validator hash/marker riêng đối chiếu
@@ -1109,9 +1144,10 @@ là trạng thái lịch sử ở thời điểm viết slice.
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + mười chín
-migration + hằng assert của runner; tổng 3467 kiểm tra/1588
-fixture, test runner 65 test). Riêng bootstrap 0000 có 67 kiểm
+Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
+migration + hằng assert của runner; tổng 3624 kiểm tra/1632
+fixture, test runner 65 test). Slice 0020 có 157 kiểm tra và
+44 fixture đột biến. Riêng bootstrap 0000 có 67 kiểm
 tra và 73 fixture đột biến, slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm
 tra và 17 fixture đột biến,

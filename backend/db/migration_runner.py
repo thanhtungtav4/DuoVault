@@ -60,8 +60,11 @@ ACLs and side-effect objects (trigger/rule/policy/FK/publication/
 statistics/inheritance/extra objects) are asserted exact, exactly
 as in 0019's state-inventory IF, before ``STATE_READ_STATEMENT``
 is allowed to feed the plan; row count, names and checksums are
-then the plan's check, and 0019 re-asserts inventory plus its 19
-rows.  A planted state table with all 19 rows but an unknown
+then the plan's check, 0019 re-asserts inventory plus its 19
+rows at its own point, and append-after-grants slices from
+0020 on re-assert the exact applied rows including their own
+(20 rows at 0020) in their own preflight.  A planted state
+table with all 20 rows but an unknown
 owner, or a trigger that plants rows, therefore fails as
 ``inconsistent_state`` before any row is believed, never as a
 skipped chain discovered only at 0019.  It may create the state
@@ -79,9 +82,13 @@ assert failure, may be repaired, backfilled or baselined, and
 state may never live in ``public``/``app`` or be created after
 0019.  The offline JSON contract in this module is deliberately
 not extended with the ``migration``-schema fact; the executor
-passes it to ``plan_migrations`` directly.  Running 0001..0019
+passes it to ``plan_migrations`` directly.  Running 0001..0020
 by hand (for example in psql) is no longer valid: without
-executor-created state, 0019 fails its preflight on purpose.  See
+executor-created state, 0019 and every append-after-grants
+slice after it fail their preflights on purpose.  Slice 0019
+is immutable; a slice after it carries its own preflight and
+its own ACL block for its own objects, and this runner grants
+nothing on new objects.  See
 ``docs/design-notes/postgres-migration-runner.md``.
 
 A plan is not a guarantee.  It is computed from files and an exported
@@ -258,7 +265,7 @@ REVOKE ALL ON TABLE migration.applied_migrations FROM PUBLIC;
 #: state table, schema ``app``), run this assert, only then
 #: ``STATE_READ_STATEMENT``, then plan.  Reading rows first would
 #: trust a possibly planted table: a fake state table carrying all
-#: 19 rows but owned by an unknown role, or carrying a trigger that
+#: 20 rows but owned by an unknown role, or carrying a trigger that
 #: plants/rewrites rows on the executor's inserts, must fail here
 #: before any row is believed, not at 0019 after the chain was
 #: skipped on its word.
@@ -274,7 +281,9 @@ REVOKE ALL ON TABLE migration.applied_migrations FROM PUBLIC;
 #: and the bootstrap side-effect bans (event trigger, subscription
 #: in this database).  It deliberately does NOT read the state rows:
 #: row count, version/name prefix and checksums are the plan's job
-#: (and 0019 re-asserts the 19 version:name rows), so this statement
+#: (0019 re-asserts the 19 version:name rows at its own point and
+#: append-after-grants slices from 0020 re-assert the exact rows
+#: including their own), so this statement
 #: contains no ``FROM migration.applied_migrations``, no INSERT, no
 #: GRANT/REVOKE and no DDL -- it can only raise.  Any raise is
 #: ``inconsistent_state``: stop, never repair, baseline, backfill,
