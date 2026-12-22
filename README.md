@@ -2,12 +2,14 @@
 
 Két ảnh/video riêng tư mã hóa đầu cuối, kèm space chia sẻ có kiểm soát cho hai người (iOS + Android). Tên công khai là **DuetVault**; **DuoVault** chỉ còn là codename nội bộ và tên repo hiện tại (không đổi tên repo/package trong đợt đồng bộ docs này). Mockup đã đồng bộ tên DuetVault/spec 1.20 (20/12/2026), 54 màn (nguồn `design/mockup/flow-audit.md`); giá chỉ là placeholder “Chưa công bố giá” vì O11/O12 chưa chốt, tên chưa tra cứu thương hiệu chính thức, không tick gate nào.
 
+**Trạng thái 22/12/2026 (main `ded252e`):** workspace 2.557 test local xanh; AC 25 phủ-chính / 24 một-phần / 20 chưa / 0 đạt. Ba nhánh Ember (`ember/contracts-transport`, `ember/pending-device`, `ember/app-auth-scope`) đã merge vào main ngày 22/12 theo ngoại lệ Smith ra lệnh khi Dot bận — **Dot chưa cross-review**, quy trình review chéo không bị bỏ. CI chưa chạy do push trực tiếp bypass ruleset (không phải CI xanh). Mobile chưa biên dịch thật trên Mac; migration draft `0000–0019` chưa áp PostgreSQL thật. Residual chính: G1 persistence/API/giao dịch DB, staging/provider/thiết bị thật; G2 crypto chưa khóa. Không gate nào tick thêm vì trạng thái này.
+
 ## Tài liệu
 
 | Thư mục | Nội dung |
 |---|---|
-| `spec/` | Đặc tả sản phẩm và nghiệp vụ — bản hiện hành **v1.20** (`.md` là bản gốc, `.docx` xuất từ đó). `spec/archive/` giữ bản v1.0 ban đầu. |
-| `docs/plan/` | Kế hoạch triển khai và lựa chọn công nghệ — **v1.9**, dựa trên spec 1.20 (Laravel Rust, lõi Rust + Swift/Kotlin, Docker cục bộ G0, staging VPS Oracle ARM Singapore từ đầu G1). |
+| `spec/` | Đặc tả sản phẩm và nghiệp vụ — bản hiện hành **v1.21** (`.md` là bản gốc, `.docx` xuất từ đó). `spec/archive/` giữ bản v1.0 ban đầu. |
+| `docs/plan/` | Kế hoạch triển khai và lựa chọn công nghệ — **v1.10**, dựa trên spec 1.21 (Laravel Rust, lõi Rust + Swift/Kotlin, Docker cục bộ G0, staging VPS Oracle ARM Singapore từ đầu G1). |
 | `design/mockup/` | Mockup v2 (tối sang trọng, 54 màn): `mockup-app.html` xem toàn bộ, `prototype.html` bấm chuyển màn, `flow-audit.md` danh sách luồng so với spec. `v1/` là bản sáng đầu tiên. Đã đồng bộ tên DuetVault/spec 1.20 (20/12/2026); giá placeholder “Chưa công bố giá” (O11/O12 chưa chốt), chưa tra cứu thương hiệu chính thức, không tick gate nào. |
 | `design/tools/` | `build_mockup.py` sinh lại cả hai file mockup từ một nguồn; `icons.svg` là bộ icon. |
 | `tools/docs/` | `md2docx.js` xuất `.md` sang `.docx`. |

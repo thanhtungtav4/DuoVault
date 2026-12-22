@@ -27,7 +27,7 @@ Một ô không đạt nhưng vẫn muốn đi tiếp → ghi quyết định ch
 
 ### Chưa đủ điều kiện ký G0
 
-**Chưa ký G0.** Còn thiếu: bằng chứng ô monorepo/CI/Docker cục bộ ở trên, và duyệt timebox spike + danh sách kiểm thử âm B-S4 (tick backlog chỉ khẳng định backlog tồn tại, chưa khẳng định tiêu chí bảo mật đủ). Các điểm mở B-S1/B-S3 ghi nhận với hạn chốt G2; chính sách B-S2 đã chốt 20/12/2026 nhưng định dạng/thuật toán chờ ADR G1/thẩm định G2.
+**Chưa ký G0.** Trạng thái 22/12/2026 (main `ded252e`, AC 25/24/20/0): CI chưa chạy do push trực tiếp bypass ruleset, migration draft `0000–0019` chưa áp PostgreSQL thật, mobile chưa biên dịch thật — không ô nào tick thêm. Còn thiếu: bằng chứng ô monorepo/CI/Docker cục bộ ở trên, và duyệt timebox spike + danh sách kiểm thử âm B-S4 (tick backlog chỉ khẳng định backlog tồn tại, chưa khẳng định tiêu chí bảo mật đủ). Các điểm mở B-S1/B-S3 ghi nhận với hạn chốt G2; chính sách B-S2 đã chốt 20/12/2026 nhưng định dạng/thuật toán chờ ADR G1/thẩm định G2.
 
 Quy tắc ký: khi mọi ô G0 có bằng chứng đạt, **Ember CTO ký phần kỹ thuật**; **Smith xác nhận phần chi tiền/pháp lý/phát hành** (mua VPS, thương hiệu/pháp lý, mốc phát hành — [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 15). Không tick ô chưa có bằng chứng và không ký trước khi bằng chứng đạt.
 
@@ -77,7 +77,7 @@ Ký duyệt kỹ thuật (Ember CTO): ____________________ Ngày: __________ · 
 
 ## G4 — Kiểm thử nghiệp vụ
 
-- [ ] [Ma trận truy vết](ac-traceability.md): AC-01…AC-69 đều có test và đạt.
+- [ ] [Ma trận truy vết](ac-traceability.md): AC-01…AC-69 đều có test và đạt. Kiểm thử âm còn thiếu gồm recovery-key cooldown, begin pending 5/giờ + 10/ngày, người nhận pending/revoked/transferred, registry mã lạ fail-closed, relay declared cap/digest 0, grant ledger exactly-once cùng giao dịch DB (ledger tầng app 22/12/2026 chưa đủ).
 - [ ] Kiểm thử tải, truy cập đồng thời, retry.
 - [ ] Tiêm lỗi: provider 429/503, mất vùng, ngắt mạng, tắt app giữa chừng.
 - [ ] Nâng cấp từ bản app cũ.
