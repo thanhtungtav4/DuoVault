@@ -42,7 +42,7 @@ use std::collections::BTreeSet;
 use duovault_app::caller_guard::{CallerGuardError, CoOnlineExitApplyError};
 use duovault_contracts::{
     ApiError, ApiErrorBody, ErrorTransport, HealthResponse, PUBLIC_ERROR_REGISTRY, REQUEST_INVALID,
-    REQUEST_TOO_LARGE, REQUEST_UNSUPPORTED_VERSION, SERVICE_UNAVAILABLE,
+    REQUEST_TOO_LARGE, REQUEST_UNSUPPORTED_VERSION, RetryAfterSeconds, SERVICE_UNAVAILABLE,
 };
 use duovault_domain::access_ticket::AccessTicketError;
 use duovault_domain::account_audit_log::AccountAuditLogError;
@@ -851,5 +851,175 @@ async fn qa_app_router_alone_has_no_health_route() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+    }
+}
+
+#[test]
+fn qa_caller_guard_near_miss_matrix_and_wire_old_code_is_opaque() {
+    // Mã riêng tầng guard (kể cả dạng cũ trước c7cb526) và mọi gần
+    // đúng của nó/mã dùng chung/mã mới đều không dựng được ApiError
+    // phía server và không có transport: không oracle tầng chặn,
+    // không khớp mờ hoa/thường/khoảng trắng/dấu nối.
+    for near_miss in [
+        "caller_guard.not_available",
+        "caller_guard.not_available ",
+        " caller_guard.not_available",
+        "caller_guard.not_available\n",
+        "caller_guard.not_available\u{0}",
+        "CALLER_GUARD.NOT_AVAILABLE",
+        "Caller_Guard.not_available",
+        "caller-guard.not_available",
+        "callerguard.not_available",
+        "caller_guard.invalid",
+        "caller_guard.not_available2",
+        "caller_guard..not_available",
+        "access_ticket.not_available2",
+        "access_ticket.invalid",
+        "access-ticket.not_available",
+        "recovery_key.not_available2",
+        "recovery-key.not_available",
+        "recovery_key.invalid",
+    ] {
+        assert!(
+            ApiError::from_public_code(near_miss).is_none(),
+            "mã gần đúng {near_miss:?} không được nhận"
+        );
+        assert_eq!(
+            ErrorTransport::for_code(near_miss),
+            None,
+            "mã gần đúng {near_miss:?} không có transport"
+        );
+    }
+
+    // Mã cũ đến từ dây (server cũ/lạ) kèm retryable/status/Retry-After
+    // giả: chỉ parse opaque, retryable bị ép false, không transport
+    // và không tái phát hành như lỗi server được.
+    let parsed = ApiErrorBody::from_json_bytes(
+        br#"{"error":{"code":"caller_guard.not_available","message":"caller guard not available","retryable":true,"http_status":503,"retry_after":30}}"#,
+    )
+    .unwrap();
+    assert_eq!(parsed.error().code(), "caller_guard.not_available");
+    assert!(!parsed.error().retryable());
+    assert_eq!(ErrorTransport::for_error(parsed.error()), None);
+    assert!(serde_json::to_string(&parsed).is_err());
+    assert!(serde_json::to_string(parsed.error()).is_err());
+
+    // Gần đúng sai định dạng trên dây bị từ chối hẳn, không parse opaque.
+    assert!(
+        ApiErrorBody::from_json_bytes(
+            br#"{"error":{"code":"caller_guard.not_available ","message":"x","retryable":false}}"#,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn qa_co_online_wrapper_exhaustive_inner_and_handwritten_wire_golden() {
+    // Mọi biến thể trong của cả hai nhánh wrapper (21 guard + 16 vé),
+    // không chỉ một đại diện mỗi nhánh: mã/Display/Debug che đồng nhất,
+    // Debug không lộ biến thể/lý do nội bộ.
+    let guard_errors = [
+        CallerGuardError::PresenceEvidenceWindowTooLong,
+        CallerGuardError::PresenceEvidenceStale,
+        CallerGuardError::InvalidViewingContext,
+        CallerGuardError::WrongItem,
+        CallerGuardError::OutsideViewingSegments,
+        CallerGuardError::BindingMismatch,
+        CallerGuardError::DerivedSessionStale,
+        CallerGuardError::ExitPlanAlreadyApplied,
+        CallerGuardError::LeaseNotCoOnlineActive,
+        CallerGuardError::FenceRollback,
+        CallerGuardError::RevocationPlanStale,
+        CallerGuardError::ExpectedRegistryFull,
+        CallerGuardError::ExpectedDuplicate,
+        CallerGuardError::ExpectedWindowInvalid,
+        CallerGuardError::ExpectedAccountMismatch,
+        CallerGuardError::ExpectedNotFound,
+        CallerGuardError::ExpectedMismatch,
+        CallerGuardError::ExpectedExpired,
+        CallerGuardError::ClockRollback,
+        CallerGuardError::InvalidChunk,
+        CallerGuardError::DeadlineReached,
+    ];
+    assert_eq!(guard_errors.len(), 21);
+    for error in guard_errors {
+        assert_eq!(format!("{error:?}"), "CallerGuardError { .. }");
+        let wrapped = CoOnlineExitApplyError::Guard(error);
+        assert_eq!(wrapped.public_code(), "access_ticket.not_available");
+        assert_eq!(format!("{wrapped}"), "access ticket not available");
+        assert_eq!(format!("{wrapped:?}"), "CoOnlineExitApplyError { .. }");
+    }
+
+    let ticket_errors = [
+        AccessTicketError::InvalidPolicy,
+        AccessTicketError::ClockRollback,
+        AccessTicketError::InvalidBinding,
+        AccessTicketError::SnapshotMismatch,
+        AccessTicketError::NotAuthorized,
+        AccessTicketError::RevocationBlocked,
+        AccessTicketError::OutstandingLimit,
+        AccessTicketError::IssueRateLimit,
+        AccessTicketError::TicketNotAvailable,
+        AccessTicketError::OperationConflict,
+        AccessTicketError::AlreadyConsumed,
+        AccessTicketError::AssertionMismatch,
+        AccessTicketError::ChallengeReplay,
+        AccessTicketError::PostRevocationLimit,
+        AccessTicketError::Overflow,
+        AccessTicketError::InvalidRecord,
+    ];
+    assert_eq!(ticket_errors.len(), 16);
+    for error in ticket_errors {
+        assert_eq!(error.public_code(), "access_ticket.not_available");
+        let wrapped = CoOnlineExitApplyError::Ticket(error);
+        assert_eq!(wrapped.public_code(), "access_ticket.not_available");
+        assert_eq!(format!("{wrapped}"), "access ticket not available");
+        assert_eq!(format!("{wrapped:?}"), "CoOnlineExitApplyError { .. }");
+    }
+
+    // Recovery key: Display/Debug generic cho đủ 9 biến thể ở tầng
+    // registry (test phía trên mới khóa public_code).
+    for error in [
+        RecoveryKeyAttemptError::ClockRollback,
+        RecoveryKeyAttemptError::InvalidVersion,
+        RecoveryKeyAttemptError::InvalidRotation,
+        RecoveryKeyAttemptError::UnknownAttempt,
+        RecoveryKeyAttemptError::OutcomeConflict,
+        RecoveryKeyAttemptError::CounterOverflow,
+        RecoveryKeyAttemptError::GenerationExhausted,
+        RecoveryKeyAttemptError::SnapshotMismatch,
+        RecoveryKeyAttemptError::InvalidRecord,
+    ] {
+        assert_eq!(format!("{error}"), "recovery key not available");
+        assert_eq!(format!("{error:?}"), "RecoveryKeyAttemptError { .. }");
+    }
+
+    // Golden wire viết tay (không suy từ registry) cho mã dùng chung
+    // của caller_guard và mã registry mới: đúng ba trường, message
+    // chốt cứng, 404, không retryable, không gắn được Retry-After ở
+    // cả hai biên giá trị.
+    for (code, golden) in [
+        (
+            "access_ticket.not_available",
+            r#"{"error":{"code":"access_ticket.not_available","message":"The access ticket is not available.","retryable":false}}"#,
+        ),
+        (
+            "recovery_key.not_available",
+            r#"{"error":{"code":"recovery_key.not_available","message":"The recovery key is not available.","retryable":false}}"#,
+        ),
+    ] {
+        let body = ApiError::from_public_code(code).unwrap().into_body();
+        assert_eq!(serde_json::to_string(&body).unwrap(), golden, "{code}");
+        let transport = ErrorTransport::for_code(code).unwrap();
+        assert_eq!(transport.http_status(), 404, "{code}");
+        assert!(!transport.retryable(), "{code}");
+        assert_eq!(transport.retry_after(), None, "{code}");
+        for seconds in [1, 3600] {
+            assert_eq!(
+                transport.with_retry_after(RetryAfterSeconds::new(seconds).unwrap()),
+                None,
+                "{code} with {seconds}s"
+            );
+        }
     }
 }
