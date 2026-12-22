@@ -17589,6 +17589,28 @@ FORBIDDEN_WORDS_0022 = [
     "hmac", "pepper", "passkey", "device", "ip", "code",
     "verification",
 ]
+# The five fixed purpose slots of the flattened head, in
+# purpose order; the per-slot semantic markers and fixtures
+# below iterate this one table so no slot can drift out of
+# the semantic cover the first slot already had.
+_PURPOSES_0022 = (
+    (1, 'sign_in'),
+    (2, 'account_creation'),
+    (3, 'old_email_for_change'),
+    (4, 'new_email_for_change'),
+    (5, 'defensive_old_email'),
+)
+# The seven state axes of one purpose slot, each compared
+# exact against its st_* array cell in the guard's exact_ok.
+_EXACT_AXES_0022 = (
+    ('challenge_id', 'st_challenge'),
+    ('email_identity_id', 'st_identity'),
+    ('issued_at', 'st_issued'),
+    ('expires_at', 'st_expires'),
+    ('failed_attempts', 'st_failed'),
+    ('in_flight_attempt_id', 'st_in_flight'),
+    ('in_flight_begun_at', 'st_begun'),
+)
 MARKERS_0022 = [
     ('OD-B1 genesis generation 1', 'NEW.generation <> 1', 1),
     ('OD-B1 genesis suppressed zero',
@@ -17642,8 +17664,6 @@ MARKERS_0022 = [
      'generation >= 1 + 6 * (CASE WHEN '
      'last_burn_witness_at IS NOT NULL THEN '
      'suppressed_burns + 1 ELSE 0 END)', 1),
-    ('OD-B4 generation floor slot term',
-     'THEN 1 + sign_in_failed_attempts', 1),
     ('OD-B4 generation floor closing term',
      'THEN 1 ELSE 0 END) ) IS TRUE)', 1),
     ('OD-B2 issue sort purpose order',
@@ -17671,6 +17691,62 @@ MARKERS_0022 = [
      "session_user <> 'duetvault_migrator'", 1),
     ('preflight owner role',
      "current_user <> 'duetvault_owner'", 1),
+]
+# Per-slot semantic markers: a mutation in any one purpose
+# slot must fail on meaning, not only on the frozen hash.
+# Conflict-before (the in-flight term of both the issued and
+# begun branches), the exact state compare over all seven
+# axes and the generation floor term are pinned for every
+# slot; the burn assignment (observe and outcome_failed),
+# the witness judgement, the terminal overwrite (observe x3,
+# supersede, verified, failed) and the validator purpose
+# demand (issued/active challenge, begun/in-flight attempt)
+# are pinned for slots 2..5 beside the slot 1 markers above.
+# mutation_fixtures_0022 asserts a non-hash failure for one
+# fixture of each group in each slot.
+MARKERS_0022 += [
+    (f'OD-B2 conflict before slot {slot} {purpose} in-flight',
+     f'OLD.{purpose}_in_flight_attempt_id '
+     '= NEW.last_mutation_id', 2)
+    for slot, purpose in _PURPOSES_0022
+] + [
+    (f'OD-B2 exact state compare slot {slot} {purpose}',
+     ' AND '.join(
+         f'NEW.{purpose}_{column} IS NOT DISTINCT FROM '
+         f'{array}[{slot}]'
+         for column, array in _EXACT_AXES_0022), 1)
+    for slot, purpose in _PURPOSES_0022
+] + [
+    (f'OD-B4 generation floor slot {slot} {purpose} term',
+     f'(CASE WHEN {purpose}_challenge_id IS NOT NULL '
+     f'THEN 1 + {purpose}_failed_attempts '
+     f'+ (CASE WHEN {purpose}_in_flight_attempt_id '
+     'IS NOT NULL THEN 1 ELSE 0 END) ELSE 0 END)', 1)
+    for slot, purpose in _PURPOSES_0022
+] + [
+    (f'OD-B2 burn recorded slot {slot} {purpose}',
+     f'burn_present[{slot}] := TRUE', 2)
+    for slot, purpose in _PURPOSES_0022[1:]
+] + [
+    (f'OD-B2 witness judged slot {slot} {purpose}',
+     f'IF burn_present[{slot}] THEN', 1)
+    for slot, purpose in _PURPOSES_0022[1:]
+] + [
+    (f'OD-B2 terminal overwrite slot {slot} {purpose}',
+     f'st_terminal := st_challenge[{slot}]', 6)
+    for slot, purpose in _PURPOSES_0022[1:]
+] + [
+    (f'OD-B6 validator challenge purpose slot {slot} '
+     f'{purpose}',
+     f"identifier_kind = 'challenge' AND purpose = "
+     f"'{purpose}'", 2)
+    for slot, purpose in _PURPOSES_0022[1:]
+] + [
+    (f'OD-B6 validator attempt purpose slot {slot} '
+     f'{purpose}',
+     f"identifier_kind = 'attempt' AND purpose = "
+     f"'{purpose}'", 2)
+    for slot, purpose in _PURPOSES_0022[1:]
 ]
 BOUND_MARKERS_0022 = [
     ('challenge life 600', r'\b600\b', 10),
@@ -18168,17 +18244,84 @@ def mutation_fixtures_0022(sql: str) -> list[tuple[str, str, bool]]:
               'create\n    table "app".'
               '"account_otp_defences" (\n'), False),
     ]
+    # Per-slot semantic fixtures, mirroring the slot 1
+    # fixtures above for slots 2..5 (observe burn, witness
+    # judgement, supersede terminal overwrite, generation
+    # floor term, validator active purpose) and adding the
+    # conflict-before and exact state compare groups for
+    # every slot: each mutation must be rejected on its
+    # per-slot marker, not only on the frozen hash, which
+    # the semantic assertion below enforces for every label
+    # collected here. Occurrence picks follow the guard's
+    # own order: burn_present is first assigned by time
+    # observation, st_terminal is assigned three times by
+    # observation before the supersede assignment, the
+    # conflict-before in-flight term first appears in the
+    # issued branch, and the validator challenge purpose
+    # first in the issued snapshot demand, then the active
+    # challenge demand.
+    slot_fixtures = []
+    for slot, purpose in _PURPOSES_0022:
+        slot_fixtures += [
+            (f"0022 conflict before slot {slot} {purpose} "
+             "in-flight dropped rejected",
+             nth(f"OLD.{purpose}_in_flight_attempt_id "
+                 "= NEW.last_mutation_id",
+                 f"OLD.{purpose}_in_flight_attempt_id "
+                 "<> NEW.last_mutation_id", 1), True),
+            (f"0022 exact state compare slot {slot} "
+             f"{purpose} dropped rejected",
+             once(f"NEW.{purpose}_challenge_id\n"
+                  "                IS NOT DISTINCT FROM\n"
+                  f"                st_challenge[{slot}]",
+                  f"NEW.{purpose}_challenge_id\n"
+                  "                IS DISTINCT FROM\n"
+                  f"                st_challenge[{slot}]"),
+             True),
+        ]
+        if slot == 1:
+            continue
+        slot_fixtures += [
+            (f"0022 observe burn slot {slot} {purpose} "
+             "dropped rejected",
+             nth(f"burn_present[{slot}] := TRUE;",
+                 f"burn_present[{slot}] := FALSE;", 1), True),
+            (f"0022 witness burn_present slot {slot} "
+             f"{purpose} dropped rejected",
+             once(f"IF burn_present[{slot}] THEN\n"
+                  "            IF st_witness IS NULL",
+                  "IF burn_present[1] THEN\n"
+                  "            IF st_witness IS NULL"), True),
+            (f"0022 supersede terminal slot {slot} "
+             f"{purpose} dropped rejected",
+             nth(f"st_terminal := st_challenge[{slot}];",
+                 "st_terminal := st_terminal;", 4), True),
+            (f"0022 generation floor slot {slot} {purpose} "
+             "term lowered rejected",
+             once(f"THEN 1 + {purpose}_failed_attempts",
+                  f"THEN 0 + {purpose}_failed_attempts"),
+             True),
+            (f"0022 validator active reference purpose slot "
+             f"{slot} {purpose} dropped rejected",
+             nth("identifier_kind = 'challenge'\n"
+                 f"                                AND purpose "
+                 f"= '{purpose}'",
+                 "identifier_kind = 'challenge'\n"
+                 "                                AND purpose "
+                 "= 'sign_in'", 2), True),
+        ]
+    fixtures += slot_fixtures
     # The semantic fixture groups of the slice spec (preflight
     # row count, worker and reference grants, secret axes,
     # ALTER, issue cap and cooldown, the 600/30/86400 bounds,
     # the burn cap, every generation floor term, multi-burn
     # witness order, prune and sort, supersede, cross-kind
-    # reuse, dropped snapshot references and the exact-retry
-    # no-write update) must be rejected on a semantic
-    # marker/check, not only on the frozen hash: assert a
-    # non-hash failure for each listed fixture so a future
-    # marker removal cannot silently demote these groups back
-    # to hash-only cover.
+    # reuse, dropped snapshot references, the exact-retry
+    # no-write update and every per-slot fixture above) must
+    # be rejected on a semantic marker/check, not only on
+    # the frozen hash: assert a non-hash failure for each
+    # listed fixture so a future marker removal cannot
+    # silently demote these groups back to hash-only cover.
     semantic_labels = {
         "0022 time observed no mutate update allowed rejected",
         "0022 references update allowed rejected",
@@ -18225,6 +18368,8 @@ def mutation_fixtures_0022(sql: str) -> list[tuple[str, str, bool]]:
         "0022 updated_at column added rejected",
         "0022 alter added rejected",
     }
+    semantic_labels.update(
+        label for label, _, _ in slot_fixtures)
     by_label = {label: mutated for label, mutated, _ in fixtures}
     for label in sorted(semantic_labels):
         assert label in by_label, (

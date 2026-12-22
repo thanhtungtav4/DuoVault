@@ -1268,10 +1268,15 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi hai
-migration + hằng assert của runner; tổng 3987 kiểm tra/1801
+migration + hằng assert của runner; tổng 4021 kiểm tra/1831
 fixture, test runner 65 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
-đột biến, slice 0022 có 180 kiểm tra và 65 fixture đột biến. Riêng bootstrap 0000 có 67 kiểm
+đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
+(marker/fixture semantic từng slot mục đích: `burn_present[i]`
+ghi + xét witness, gán terminal, conflict-before, exact-compare
+bảy trục, hạng sàn generation từng purpose, purpose validator
+challenge/attempt, observe-burn — đột biến slot 2–5 đỏ semantic
+không chỉ hash). Riêng bootstrap 0000 có 67 kiểm
 tra và 73 fixture đột biến, slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm
 tra và 17 fixture đột biến,

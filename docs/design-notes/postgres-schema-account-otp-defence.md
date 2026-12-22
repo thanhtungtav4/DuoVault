@@ -581,6 +581,7 @@ trước merge; Dot không chồng phần này.
 ## Kiểm thử
 
 - `python3 backend/db/check_static.py`: suite 0022
+  214 kiểm tra/95 fixture đột biến —
   inventory/hash/marker OD-B1..B7/ma trận grant + fixture
   đột biến (preflight 21/23, grant worker, DELETE/UPDATE
   refs, cột secret/`updated_at`, ALTER, trần issue 5→6,
@@ -588,7 +589,12 @@ trước merge; Dot không chồng phần này.
   hạng sàn generation, witness đa đốt/thứ tự, prune/sắp
   xếp, supersede, A-B-A chéo kind, bỏ ref snapshot,
   exact-retry UPDATE, comment/reformat chấp nhận,
-  dollar-quote dùng chung).
+  dollar-quote dùng chung; marker/fixture semantic từng
+  slot mục đích — `burn_present[i]` ghi + xét witness, gán
+  terminal, conflict-before, exact-compare bảy trục, hạng
+  sàn generation từng purpose, purpose validator
+  challenge/attempt, observe-burn — để đột biến slot 2–5
+  đỏ semantic không chỉ hash).
 - `python3 -m unittest backend.db.test_migration_runner`:
   discovery thật 0001–0022 liên tục.
 - `cargo test --workspace`, `cargo fmt --check`, clippy:
