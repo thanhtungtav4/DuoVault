@@ -292,18 +292,29 @@
 //!   gọi, không thay cooldown/trần theo tài khoản ở domain.
 //!   `rehydrate` neo độ dài lịch sử vào `generation` (trần mọi tuổi,
 //!   sàn khi tài khoản còn trẻ hơn cửa sổ nên chưa prune được —
-//!   công thức ở doc `rehydrate`) để cắt lịch sử reset trần hay
-//!   phồng lịch sử bị từ chối trong các biên đó. **Residual**: tài
-//!   khoản già hơn cửa sổ (`mốc khởi tạo cuối - created_at >=
-//!   2_592_000`) cắt lịch sử xuống một độ dài vẫn trong trần không
-//!   phân biệt được với prune thật bằng chính bản ghi, và sửa toàn
-//!   bản ghi nhất quán nội bộ (kể cả `created_at`/`generation`/
+//!   công thức ở doc `rehydrate`), nhưng neo này **chỉ chặn sửa đưa
+//!   độ dài ra ngoài biên [sàn, trần] áp dụng được**, không chứng
+//!   thực độ dài/mốc trong biên là lịch sử thật. **Residual**: mọi
+//!   độ dài còn trong [sàn, trần] — kể cả tài khoản trẻ có sàn, và
+//!   tài khoản già hơn cửa sổ (`mốc khởi tạo cuối - created_at >=
+//!   2_592_000`) vốn không có sàn ngoài các bất biến khác — cùng
+//!   các mốc thỏa mọi bất biến (đơn điệu, trong
+//!   `[created_at, last_event_at]`, quan hệ cửa sổ/cooldown, mốc
+//!   cuối khớp thao tác cuối) đều không phân biệt được với một lịch
+//!   sử thật khác có đúng độ dài/mốc đó bằng chính bản ghi. Khi
+//!   biên cho phép, cắt lịch sử 3 -> 2 mở đường cho lần khởi tạo
+//!   thứ 4 trong 30 ngày (reset trần), phồng 2 -> 3 giả lập đã
+//!   chạm trần để DoS khóa đường đổi email, và dịch các mốc khởi
+//!   tạo không bị neo exact sớm/muộn hơn trong giới hạn bất biến
+//!   làm trần hết hạn sớm/muộn hơn lịch sử thật. Sửa toàn bản ghi
+//!   nhất quán nội bộ (kể cả `created_at`/`generation`/
 //!   `last_cancelled_at`) cũng vậy — `rehydrate` chỉ kiểm nhất quán
 //!   nội bộ + hàng rào kỳ vọng (tài khoản/email/`generation`), **không**
-//!   tuyên bố chống sửa toàn bản ghi. Muốn đóng residual này G1 phải
-//!   neo ngoài bản ghi: đối chiếu audit log/sổ khử trùng lặp thao
-//!   tác, hoặc hash/chuỗi hash của bản ghi đưa vào hàng rào kỳ vọng
-//!   độc lập, trước khi tin cooldown/trần khôi phục.
+//!   tuyên bố chống sửa lịch sử trong biên hay sửa toàn bản ghi.
+//!   Muốn đóng residual này G1 phải neo ngoài bản ghi: đối chiếu
+//!   audit log/sổ khử trùng lặp thao tác, hoặc hash/chuỗi hash của
+//!   bản ghi đưa vào hàng rào kỳ vọng độc lập, trước khi tin
+//!   cooldown/trần khôi phục.
 //! - Aggregate/bản ghi/khẳng định không `Clone`/cache qua request;
 //!   dựng lại bằng [`AccountEmailChange::rehydrate`] đối chiếu hàng
 //!   rào kỳ vọng độc lập (tài khoản/email hiện tại/`generation` từ
@@ -1075,8 +1086,11 @@ redacted_debug!(
 );
 
 /// Neo độ dài `initiation_history` vào `generation` khi dựng lại,
-/// để sửa riêng lịch sử không reset trần 3 lần/30 ngày (cắt lịch
-/// sử) hay phồng lịch sử DoS khóa đường đổi email. Đặt
+/// chỉ để từ chối sửa riêng lịch sử đưa độ dài ra ngoài biên
+/// [sàn, trần] suy từ `generation` dưới đây. Trong biên đó, cắt
+/// lịch sử vẫn có thể reset trần 3 lần/30 ngày và phồng lịch sử
+/// vẫn có thể DoS khóa đường đổi email (residual ở cuối doc này
+/// và doc module) — helper không chứng thực lịch sử thật. Đặt
 /// `T = generation - 1` là tổng số chuyển thành công, `I` là tổng
 /// số khởi tạo thành công (áp dụng + khởi tạo chờ), `N = T - I` là
 /// số hủy/hoàn tất. Mỗi hủy/hoàn tất khớp đúng một khởi tạo chờ
@@ -1096,11 +1110,17 @@ redacted_debug!(
 ///   khớp nó nên `N <= I - 1`), hủy/hoàn tất thì
 ///   `I >= ceil(T / 2)` (`N <= I`).
 ///
-/// Tài khoản già hơn cửa sổ không có sàn: prune thật có thể đã cắt
-/// lịch sử xuống bất kỳ độ dài nào trong trần, nên cắt lịch sử ở
-/// đó không phân biệt được nếu không neo ngoài bản ghi (residual
-/// G1 ở doc module). `last_is_initiation` là `None` khi chưa thao
-/// tác nào (lịch sử phải rỗng, kiểm riêng ở `rehydrate`).
+/// Trong biên, kể cả tài khoản trẻ có sàn, một độ dài khác vẫn có
+/// thể là lịch sử thật khác nên không phân biệt được bằng chính
+/// bản ghi: khi biên cho phép, cắt 3 -> 2 mở đường khởi tạo thứ 4
+/// trong 30 ngày, phồng 2 -> 3 giả lập đã chạm trần (DoS). Helper
+/// cũng không xét mốc thời gian, nên dịch mốc thỏa các bất biến ở
+/// `rehydrate` cũng qua. Tài khoản già hơn cửa sổ còn không có
+/// sàn: prune thật có thể đã cắt lịch sử xuống bất kỳ độ dài nào
+/// trong trần. Neo này chỉ chặn sửa ngoài biên; đóng residual cần
+/// neo ngoài bản ghi ở G1 (doc module). `last_is_initiation` là
+/// `None` khi chưa thao tác nào (lịch sử phải rỗng, kiểm riêng ở
+/// `rehydrate`).
 fn history_anchored_to_generation(
     generation: u64,
     history_len: usize,
@@ -2324,13 +2344,20 @@ impl AccountEmailChange {
     /// khởi tạo cuối trừ `created_at` nhỏ hơn cửa sổ 30 ngày, khi
     /// đó độ dài lịch sử bằng tổng số khởi tạo) là
     /// `ceil((T + 1) / 2)` cho áp dụng/khởi tạo chờ và
-    /// `ceil(T / 2)` cho hủy/hoàn tất — cắt lịch sử reset trần hay
-    /// phồng lịch sử ngoài các biên này là `InvalidRecord`. Tài
-    /// khoản già hơn cửa sổ cắt lịch sử trong trần không phân biệt
-    /// được với prune thật nếu không neo ngoài bản ghi
-    /// (audit/sổ thao tác/hash ở hàng rào kỳ vọng, residual G1 ở
-    /// doc module); hàm này không chống sửa toàn bản ghi nhất
-    /// quán nội bộ. Bản ghi thiếu hai
+    /// `ceil(T / 2)` cho hủy/hoàn tất — cắt/phồng lịch sử đưa độ
+    /// dài ra ngoài các biên này là `InvalidRecord`, nhưng neo chỉ
+    /// chặn sửa ngoài biên. Độ dài còn trong [sàn, trần] áp dụng
+    /// được — kể cả tài khoản trẻ có sàn; tài khoản già hơn cửa sổ
+    /// không có sàn ngoài các bất biến khác — cùng các mốc thỏa
+    /// mọi bất biến trên không phân biệt được với một lịch sử thật
+    /// khác: khi biên cho phép, cắt 3 -> 2 mở đường khởi tạo thứ 4
+    /// trong 30 ngày, phồng 2 -> 3 giả lập đã chạm trần để DoS
+    /// khóa đường đổi email, dịch mốc khởi tạo không bị neo exact
+    /// sớm/muộn hơn trong giới hạn bất biến làm trần hết hạn
+    /// sớm/muộn hơn lịch sử thật. Đóng residual này cần neo ngoài
+    /// bản ghi ở G1 (audit/sổ thao tác/hash ở hàng rào kỳ vọng,
+    /// doc module); hàm này không chống sửa lịch sử trong biên
+    /// hay sửa toàn bản ghi nhất quán nội bộ. Bản ghi thiếu hai
     /// trường này ở tầng lưu trữ không dựng được tại đây: tầng gọi
     /// coi là `InvalidRecord`, cấm mặc định rỗng/`None` (xem
     /// [`AccountEmailChangeRecord::from_storage`]).
