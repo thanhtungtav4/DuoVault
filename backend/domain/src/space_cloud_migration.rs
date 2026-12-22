@@ -397,8 +397,7 @@ use crate::invite::UnixSeconds;
 use crate::lease::{AccountState, PolicyVersion};
 use crate::lifecycle::LifecyclePhase;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
-    SessionAuthentication,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SessionAuthentication,
 };
 use crate::space::Epoch;
 use crate::status::{LockReason, SpaceStatus};
@@ -4147,6 +4146,7 @@ mod tests {
     use crate::lifecycle::{DeleteMode, LifecycleSnapshot, SpaceLifecycle};
     use crate::permission::{DeviceContext, MemberPermissions};
     use crate::quota::ByteCount;
+    use crate::sensitive_action::RestrictionInitiator;
     use crate::space::Role;
     use crate::upload::{SpaceItemUpload, UploadBundle, UploadPolicy, UploadQuotaSnapshot};
     use uuid::Uuid;

@@ -569,8 +569,8 @@ use crate::ids::{
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
-    SensitiveAction, SensitiveActionGrant,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
+    SensitiveActionGrant,
 };
 
 const PUBLIC_CODE: &str = "device_registry.not_available";
@@ -4500,7 +4500,7 @@ mod tests {
     use super::*;
     use crate::ids::{SensitiveOperationId, VaultTransferId, VaultTransferOperationId};
     use crate::sensitive_action::{
-        SensitiveActionContext, SensitiveActionPolicy, SessionAuthentication,
+        RestrictionInitiator, SensitiveActionContext, SensitiveActionPolicy, SessionAuthentication,
         VerifiedReauthentication, authorize_sensitive_action,
     };
     use crate::vault_transfer::{

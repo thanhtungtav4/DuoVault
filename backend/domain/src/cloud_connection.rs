@@ -420,8 +420,8 @@ use crate::ids::{
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
-    SensitiveAction, SensitiveActionGrant, SensitiveActionPolicy,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
+    SensitiveActionGrant, SensitiveActionPolicy,
 };
 
 const PUBLIC_CODE: &str = "cloud.connection_not_available";
@@ -2462,8 +2462,8 @@ mod tests {
     };
     use crate::quota::ByteCount;
     use crate::sensitive_action::{
-        SensitiveActionContext, SessionAuthentication, VerifiedReauthentication,
-        authorize_sensitive_action,
+        RestrictionInitiator, SensitiveActionContext, SessionAuthentication,
+        VerifiedReauthentication, authorize_sensitive_action,
     };
     use crate::space::Epoch;
     use crate::upload::UploadQuotaSnapshot;

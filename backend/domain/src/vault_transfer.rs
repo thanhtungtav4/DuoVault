@@ -484,8 +484,8 @@ use crate::ids::{AccountId, DeviceId, VaultSnapshotId, VaultTransferId, VaultTra
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
-    SensitiveAction, SensitiveActionGrant, SensitiveActionObligation,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
+    SensitiveActionGrant, SensitiveActionObligation,
 };
 
 const PUBLIC_CODE: &str = "vault.transfer_not_available";
@@ -4723,9 +4723,9 @@ mod tests {
     };
     use crate::ids::{DeviceOperationId, EmailIdentityId, SensitiveOperationId};
     use crate::sensitive_action::{
-        EmailChangeVariant, PendingEmailChangeRetryBinding, SensitiveActionContext,
-        SensitiveActionPolicy, SessionAuthentication, VerifiedReauthentication,
-        authorize_pending_email_change_retry, authorize_sensitive_action,
+        EmailChangeVariant, PendingEmailChangeRetryBinding, RestrictionInitiator,
+        SensitiveActionContext, SensitiveActionPolicy, SessionAuthentication,
+        VerifiedReauthentication, authorize_pending_email_change_retry, authorize_sensitive_action,
     };
 
     const CAP: i64 = 600;

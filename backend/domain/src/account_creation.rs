@@ -411,7 +411,7 @@ use crate::operation_ledger::{
 use crate::quota_ledger::{
     AccountQuotaLedger, AccountQuotaLedgerPolicy, QuotaLedgerError, QuotaLedgerPhase,
 };
-use crate::sensitive_action::{AccountRestriction, DeviceTrustState, RestrictionInitiator};
+use crate::sensitive_action::{AccountRestriction, DeviceTrustState};
 use crate::vault_backup::{
     AccountVaultBackup, VaultBackupError, VaultBackupFingerprintKind,
     VaultBackupOperationFingerprint, VaultBackupPolicy, VaultBackupRecordedOutcome,
@@ -1551,8 +1551,8 @@ mod tests {
     use crate::lifecycle::DeleteMode;
     use crate::permission::MemberPermissions;
     use crate::sensitive_action::{
-        EmailChangeVariant, ReauthenticationMethod, SensitiveAction, SensitiveActionContext,
-        SensitiveActionGrant, SensitiveActionPolicy, SessionAuthentication,
+        EmailChangeVariant, ReauthenticationMethod, RestrictionInitiator, SensitiveAction,
+        SensitiveActionContext, SensitiveActionGrant, SensitiveActionPolicy, SessionAuthentication,
         VerifiedReauthentication, authorize_sensitive_action,
     };
     use crate::space_audit_log::SpaceAuditLogPolicy;

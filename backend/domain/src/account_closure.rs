@@ -308,8 +308,8 @@ use crate::lease::AccountState;
 use crate::lifecycle::{ACCOUNT_CLOSURE_TRANSFER_SECS, BACKGROUND_DELETION_RETENTION_SECS};
 use crate::membership::LeaveChoice;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
-    SensitiveAction, SensitiveActionGrant,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
+    SensitiveActionGrant,
 };
 
 const PUBLIC_CODE: &str = "account.closure_not_available";
@@ -2811,8 +2811,8 @@ mod tests {
     use super::*;
     use crate::ids::SensitiveOperationId;
     use crate::sensitive_action::{
-        EmailChangeVariant, SensitiveActionContext, SensitiveActionPolicy, SessionAuthentication,
-        VerifiedReauthentication, authorize_sensitive_action,
+        EmailChangeVariant, RestrictionInitiator, SensitiveActionContext, SensitiveActionPolicy,
+        SessionAuthentication, VerifiedReauthentication, authorize_sensitive_action,
     };
     use uuid::Uuid;
 
