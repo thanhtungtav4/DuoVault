@@ -1441,13 +1441,22 @@ fn check_restriction(
 /// được lách trục khởi tạo/khóa khi trình tiêu thụ, kể cả thử lại
 /// exact còn là thao tác cuối. Aggregate truyền hạn chế từ ảnh chụp
 /// thẩm quyền hiện tại (suy cùng giao dịch, cấm chép request),
-/// action exact của grant và thiết bị trình grant
-/// (`grant.device_id()`); hàm này chỉ bọc [`check_restriction`] —
-/// cùng bảng phân loại, không nới bất kỳ lớp nào. Aggregate gọi sau
-/// cổng ảnh chụp/thẩm quyền của nó và trước nhận diện/kết cục thử
-/// lại exact, gắn kết và mọi mutate: bị từ chối thì không đổi trạng
-/// thái/`generation`/`last_event_at` và không tiêu hao định danh
-/// thao tác (grant đã trình cháy theo giá trị như mọi từ chối).
+/// action do chính caller dựng cho thao tác đang tiêu thụ từ
+/// aggregate/đích của nó (thu hồi: đích truyền vào; ngắt cloud:
+/// kết nối của chính aggregate; tắt sao lưu: hằng `DisableBackup`)
+/// — không lấy action exact từ grant, gắn kết grant với action đó
+/// kiểm riêng ở bước gắn kết của aggregate — và thiết bị
+/// trình grant (`grant.device_id()`); hàm này chỉ bọc
+/// [`check_restriction`] — cùng bảng phân loại, không nới bất kỳ
+/// lớp nào. Aggregate gọi sau cổng ảnh chụp/thẩm quyền của nó;
+/// riêng thu hồi thiết bị nhận diện thử lại exact
+/// (`identify_retry`, chỉ đọc) chạy trước bước này, còn ngắt
+/// cloud/tắt sao lưu gọi trước nhận diện thử lại — điểm chung là
+/// luôn chặn trước kết cục `AlreadyApplied` của thử lại exact,
+/// trước gắn kết/cửa sổ và mọi mutate: bị từ chối thì không đổi
+/// trạng thái/`generation`/`last_event_at` và không tiêu hao định
+/// danh thao tác (grant đã trình cháy theo giá trị như mọi từ
+/// chối).
 pub(crate) fn check_restriction_at_consume(
     restriction: AccountRestriction,
     action: SensitiveAction,
