@@ -30,7 +30,7 @@
 //! aggregate, bản ghi, khẳng định, hiệu ứng, lỗi hay log. Entry chỉ
 //! giữ payload tối thiểu đóng: sequence, nguồn (định danh thao tác
 //! nguồn), kind (union đóng bọc nguyên bảy enum kind hiện có cộng
-//! `AccountCreated` genesis, tổng 37 kind), actor đóng, chủ thể đóng
+//! `AccountCreated` genesis, tổng 38 kind), actor đóng, chủ thể đóng
 //! và `occurred_at`. Không kind đăng nhập/OTP/passkey/phiên (chưa
 //! aggregate nguồn sở hữu), không entry lượt xem space/tệp (§11:
 //! không ghi từng lượt xem, xem nhật ký không ghi entry), không kind
@@ -655,7 +655,7 @@ impl AccountAuditSource {
 
 /// Loại sự kiện của entry: `AccountCreated` genesis do module này sở
 /// hữu cộng union đóng bọc nguyên bảy enum kind hiện có của aggregate
-/// nguồn (tổng 37 kind), không sao chép biến thể, không kind tự
+/// nguồn (tổng 38 kind), không sao chép biến thể, không kind tự
 /// do/chuỗi, không biến thể lượt xem/đăng nhập/OTP/passkey/phiên.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountAuditKind {
@@ -1175,6 +1175,7 @@ impl EntryAxes {
                 | VaultBackupAuditKind::SnapshotFailed
                 | VaultBackupAuditKind::RestoreStarted
                 | VaultBackupAuditKind::RestoreCompleted
+                | VaultBackupAuditKind::RestoreFailed
                 | VaultBackupAuditKind::RestoreAborted => account_with_device && subject_snapshot,
                 VaultBackupAuditKind::CleanupConfirmed
                 | VaultBackupAuditKind::RestorePinExpired => system && subject_snapshot,
@@ -2142,7 +2143,7 @@ mod tests {
         )
     }
 
-    /// Toàn bộ 37 kind đúng ma trận, genesis đầu, hai kind đóng cuối
+    /// Toàn bộ 38 kind đúng ma trận, genesis đầu, hai kind đóng cuối
     /// theo thứ tự append được trong một sổ.
     fn all_kinds() -> Vec<Axes> {
         let dev = |raw| AccountAuditSource::Device(id(raw, DeviceOperationId::from_uuid));
@@ -2308,6 +2309,12 @@ mod tests {
             (
                 backup(2021),
                 AccountAuditKind::VaultBackup(BackupKind::RestoreCompleted),
+                a,
+                ssub,
+            ),
+            (
+                backup(2099),
+                AccountAuditKind::VaultBackup(BackupKind::RestoreFailed),
                 a,
                 ssub,
             ),
@@ -2621,10 +2628,10 @@ mod tests {
     }
 
     #[test]
-    fn matrix_all_37_kinds_append_success() {
-        // 37 kind, 38 hàng: hủy đổi email có hai kênh actor riêng.
+    fn matrix_all_38_kinds_append_success() {
+        // 38 kind, 39 hàng: hủy đổi email có hai kênh actor riêng.
         let kinds = all_kinds();
-        assert_eq!(kinds.len(), 38);
+        assert_eq!(kinds.len(), 39);
         let mut log = empty_log_with(default_policy());
         for (index, axes) in kinds.into_iter().enumerate() {
             let offset = i64::try_from(index).unwrap() * 10;
@@ -2632,9 +2639,9 @@ mod tests {
             assert_eq!(sequence, u64::try_from(index).unwrap() + 1);
         }
         assert_eq!(log.phase(), AccountAuditLogPhase::Finished);
-        assert_eq!(log.generation(), 39);
-        assert_eq!(log.last_sequence(), 38);
-        assert_eq!(log.tracked_count(), 38);
+        assert_eq!(log.generation(), 40);
+        assert_eq!(log.last_sequence(), 39);
+        assert_eq!(log.tracked_count(), 39);
     }
 
     fn wrong_source(source: AccountAuditSource) -> AccountAuditSource {

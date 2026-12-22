@@ -1393,6 +1393,7 @@ mod tests {
             AccountState::Active,
             Some(DeviceId::new()),
             DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedPrimary,
             AccountRestriction::None,
         );
         let mut backup_policy = VaultBackupPolicy::cto_with(6, 100).unwrap();
@@ -1522,6 +1523,7 @@ mod tests {
             account,
             AccountState::Active,
             Some(DeviceId::new()),
+            DeviceTrustState::TrustedPrimary,
             DeviceTrustState::TrustedPrimary,
             AccountRestriction::None,
         );

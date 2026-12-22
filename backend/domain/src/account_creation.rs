@@ -1137,6 +1137,8 @@ pub fn plan_account_creation(
         account_closure.account_state(),
         Some(request.device_id),
         device_registry.trust_state(Some(request.device_id)),
+        // Genesis: thiết bị đầu tiên là máy chính (CTO D3).
+        device_registry.trust_state(Some(device_registry.primary_device_id())),
         email_change.restriction(),
     );
     let vault_backup = AccountVaultBackup::create(
@@ -3403,6 +3405,9 @@ mod tests {
             parts.account_closure.account_state(),
             Some(device()),
             parts.device_registry.trust_state(Some(device())),
+            parts
+                .device_registry
+                .trust_state(Some(parts.device_registry.primary_device_id())),
             parts.email_change.restriction(),
         );
         let settings = BackupSettings {
@@ -4995,6 +5000,9 @@ mod tests {
             parts.account_closure.account_state(),
             Some(device()),
             parts.device_registry.trust_state(Some(device())),
+            parts
+                .device_registry
+                .trust_state(Some(parts.device_registry.primary_device_id())),
             parts.email_change.restriction(),
         );
         let settings = BackupSettings {
