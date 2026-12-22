@@ -63,8 +63,9 @@
 //!   `suppressed_burns_since_last_witness` tích lũy từ lần
 //!   witness trước rồi reset bộ đếm. Thành công không reset
 //!   cửa sổ hay bộ đếm. Thứ tự hiệu ứng audit rồi thông báo,
-//!   `occurred_at` là `now` của lần gọi phát hiệu ứng (mốc
-//!   quan sát với admission hết TTL, không phải mốc hết TTL).
+//!   `occurred_at` là mốc quan sát của lần gọi phát hiệu ứng
+//!   (`now`, riêng đường đồng hồ lùi là mốc sự kiện cuối đã
+//!   biết — xem bất biến tầng gọi; không phải mốc hết TTL).
 //! - **Mã đúng sau ít nhất một lần sai** trên chính challenge
 //!   đó: audit `VerifiedAfterFailures` với
 //!   `previous_failed_attempts` 1..=4, không thông báo.
@@ -142,6 +143,27 @@
 //!   sát của challenge khác trong lần thử lại đó vẫn phát
 //!   đúng một lần. `generation` tăng đúng một khi lần gọi
 //!   mutate bất kỳ trục nào, không tăng khi không mutate.
+//!   Hợp đồng này gồm cả từ chối tràn thời gian (hạn
+//!   challenge/khẳng định vượt `i64::MAX`) và đồng hồ lùi:
+//!   quan sát + xét witness chạy **trước** khi từ chối, hiệu
+//!   ứng đi kèm kết cục `Rejected`, thao tác chính không thực
+//!   thi (không phát hành, không cấp admission, mã đúng không
+//!   sinh khẳng định) nên không mở đường đoán. Đồng hồ lùi
+//!   quan sát tại mốc sự kiện cuối đã biết
+//!   (`last_event_at`), không tại `now` đã lùi: mốc sự kiện
+//!   cuối và mốc witness không bao giờ đi ngược, trạng thái
+//!   thật tới được không mutate ở đường này (admission/
+//!   challenge còn sống đều chưa hết hạn tại mốc đó), chỉ
+//!   admission đã hết TTL tại mốc đó trong bản ghi dựng lại
+//!   mới bị tính sai/đốt fail-closed. **Ngoại lệ duy nhất:**
+//!   `generation == u64::MAX` không còn headroom cho `+1`
+//!   nên cả ba đường từ chối (`Overflow`, hoặc
+//!   `ClockRollback` khi đồng hồ cũng lùi) **không** quan
+//!   sát/mutate/hiệu ứng — mutate mà không tăng được
+//!   `generation` sẽ phá CAS và mở nguy cơ phát nhân chứng
+//!   trùng; bản ghi `generation` cực đại cũng không dựng lại
+//!   được (`InvalidRecord`), tầng gọi phải cách ly tài khoản
+//!   thay vì ghi đè cùng `generation`.
 //! - **Không kiểm mã ngoài admission:** cấm kiểm nhiều ứng
 //!   viên dưới một admission, cấm dùng admission trả lại
 //!   (retry exact) để kiểm mã khác, không rõ kết cục lần
@@ -189,6 +211,26 @@
 //! use duovault_domain::otp_passkey_defence::OtpRecordOutcome;
 //! fn needs_clone<T: Clone>() {}
 //! needs_clone::<OtpRecordOutcome>();
+//! ```
+//!
+//! Kết cục mang hiệu ứng là `#[must_use]`: bỏ kết cục (mất
+//! hiệu ứng nhân chứng/mutate fail-closed) là lỗi biên dịch
+//! dưới `deny(unused_must_use)` của workspace.
+//!
+//! ```compile_fail
+//! #![deny(unused_must_use)]
+//! use duovault_domain::otp_passkey_defence::{
+//!     OtpBeginOutcome, OtpIssueOutcome, OtpRecordOutcome,
+//! };
+//! fn drop_issue(outcome: OtpIssueOutcome) {
+//!     outcome;
+//! }
+//! fn drop_begin(outcome: OtpBeginOutcome) {
+//!     outcome;
+//! }
+//! fn drop_record(outcome: OtpRecordOutcome) {
+//!     outcome;
+//! }
 //! ```
 //!
 //! ```compile_fail
@@ -801,6 +843,7 @@ pub enum OtpDefenceEffect {
 /// quan sát thời gian của chính lần gọi (đốt challenge khác
 /// do admission hết TTL): tầng gọi luôn ghi CAS + thực thi
 /// hiệu ứng kể cả `AlreadyIssued`/`Rejected`.
+#[must_use]
 pub enum OtpIssueOutcome {
     /// Challenge mới đã phát hành; challenge cũ cùng mục đích
     /// (nếu có) đã bị hủy. Tầng gọi gửi mã của đúng challenge
@@ -843,6 +886,7 @@ impl OtpIssueOutcome {
 
 /// Kết cục bắt đầu kiểm mã. Mọi nhánh mang hiệu ứng quan sát
 /// thời gian của chính lần gọi như [`OtpIssueOutcome`].
+#[must_use]
 pub enum OtpBeginOutcome {
     /// Admission một lần kiểm đã cấp (hoặc trả lại exact khi
     /// thử lại cùng `attempt_id`, không gia hạn, không phát
@@ -921,6 +965,7 @@ pub enum OtpVerificationOutcome {
 /// chính lần gọi (quan sát đốt challenge khác, đốt/đúng sau
 /// sai của chính lần ghi này): tầng gọi luôn ghi CAS + thực
 /// thi hiệu ứng kể cả `AlreadyRecorded`/`Rejected`.
+#[must_use]
 pub enum OtpRecordOutcome {
     /// Mã đúng: challenge đã tiêu thụ đúng một lần, khẳng định
     /// gắn mục đích/danh tính. Đúng sau ít nhất một lần sai
@@ -1101,10 +1146,19 @@ impl AccountOtpDefence {
                     || record.suppressed_burns > 0))
             // Nhân chứng đốt: mốc witness không sau sự kiện
             // cuối, bộ đếm nén chỉ tồn tại sau một witness.
+            // Witness/nén chỉ sinh ra từ một lần đốt thật: lần
+            // đốt đó đặt challenge terminal cuối + lần thử cuối
+            // (kèm challenge/kết cục, kiểm đủ bộ ba ở dưới) và
+            // hai trục này không bao giờ bị xóa về `None`, nên
+            // witness/nén mà thiếu một trục là trạng thái
+            // không tới được.
             || record
                 .last_burn_witness_at
                 .is_some_and(|witness_at| witness_at > record.last_event_at)
             || (record.suppressed_burns > 0 && record.last_burn_witness_at.is_none())
+            || ((record.last_burn_witness_at.is_some() || record.suppressed_burns > 0)
+                && (record.last_terminal_challenge_id.is_none()
+                    || record.last_attempt_id.is_none()))
         {
             return Err(invalid);
         }
@@ -1301,21 +1355,67 @@ impl AccountOtpDefence {
 
     /// Tăng generation đúng một lần cho một lần gọi có mutate.
     /// Mọi đường mutate kiểm headroom trước khi sửa trạng
-    /// thái ([`AccountOtpDefence::check_entry`]) nên bump ở
-    /// đây không lỗi sau mutate.
+    /// thái ([`AccountOtpDefence::entry_rejection`]) nên bump
+    /// ở đây không lỗi sau mutate. Mốc sự kiện cuối đơn điệu:
+    /// không bao giờ đi ngược kể cả đường đồng hồ lùi quan
+    /// sát tại mốc đã biết.
     fn bump(&mut self, now: UnixSeconds) {
         self.state.generation += 1;
-        self.state.last_event_at = now;
+        self.state.last_event_at = self.state.last_event_at.max(now);
     }
 
-    fn check_entry(&self, now: UnixSeconds) -> Result<(), OtpDefenceError> {
-        if now < self.state.last_event_at {
-            return Err(OtpDefenceError::ClockRollback);
-        }
+    /// Cổng vào chung của ba đường: trả `Some((lỗi, hiệu
+    /// ứng))` khi lần gọi phải từ chối trước thao tác chính,
+    /// `None` khi được đi tiếp (caller tự quan sát tại `now`
+    /// như thường). Thứ tự lỗi giữ nguyên lịch sử: đồng hồ
+    /// lùi trước tràn.
+    ///
+    /// - `generation == u64::MAX`: ngoại lệ duy nhất không
+    ///   quan sát/mutate/hiệu ứng (không headroom cho `+1`,
+    ///   mutate không tăng generation phá CAS/mở nhân chứng
+    ///   trùng; doc module).
+    /// - Đồng hồ lùi: quan sát + xét witness tại mốc sự kiện
+    ///   cuối đã biết, không tại `now` đã lùi; mutate thì
+    ///   generation tăng đúng một, mốc sự kiện cuối giữ
+    ///   nguyên.
+    /// - Tràn thời gian của thao tác chính (`time_overflow`:
+    ///   hạn challenge/khẳng định vượt `i64::MAX`): quan sát
+    ///   và xét witness tại `now` trước khi từ chối; thao tác
+    ///   chính không thực thi nên không mở đường đoán.
+    fn entry_rejection(
+        &mut self,
+        now: UnixSeconds,
+        time_overflow: bool,
+    ) -> Option<(OtpDefenceError, Vec<OtpDefenceEffect>)> {
+        let rollback = now < self.state.last_event_at;
         if self.state.generation == u64::MAX {
-            return Err(OtpDefenceError::Overflow);
+            let error = if rollback {
+                OtpDefenceError::ClockRollback
+            } else {
+                OtpDefenceError::Overflow
+            };
+            return Some((error, Vec::new()));
         }
-        Ok(())
+        if rollback {
+            let observe_at = self.state.last_event_at;
+            let (mutated, burns) = self.observe_time(observe_at);
+            let mut effects = Vec::new();
+            self.register_burns(burns, observe_at, &mut effects);
+            if mutated {
+                self.bump(observe_at);
+            }
+            return Some((OtpDefenceError::ClockRollback, effects));
+        }
+        if time_overflow {
+            let (mutated, burns) = self.observe_time(now);
+            let mut effects = Vec::new();
+            self.register_burns(burns, now, &mut effects);
+            if mutated {
+                self.bump(now);
+            }
+            return Some((OtpDefenceError::Overflow, effects));
+        }
+        None
     }
 
     /// Quan sát thời gian tại `now`: admission hết TTL tính
@@ -1337,12 +1437,18 @@ impl AccountOtpDefence {
             else {
                 continue;
             };
+            // Hết TTL chỉ khi `now` không trước mốc bắt đầu và
+            // khoảng cách đạt TTL; khoảng cách tràn `i64`
+            // (mốc bắt đầu cực âm, `now` cực dương) là hết hạn
+            // thật, còn `now` trước mốc bắt đầu không bao giờ
+            // tính sai.
             let stale_attempt = match self.state.challenges[index].in_flight {
                 Some((attempt_id, begun_at))
-                    if now
-                        .get()
-                        .checked_sub(begun_at.get())
-                        .is_none_or(|gap| gap >= OTP_VERIFICATION_ADMISSION_TTL_SECS) =>
+                    if now >= begun_at
+                        && now
+                            .get()
+                            .checked_sub(begun_at.get())
+                            .is_none_or(|gap| gap >= OTP_VERIFICATION_ADMISSION_TTL_SECS) =>
                 {
                     Some(attempt_id)
                 }
@@ -1400,10 +1506,15 @@ impl AccountOtpDefence {
                 .unwrap_or(usize::MAX)
         });
         for burn in burns {
+            // Đủ cửa sổ chỉ khi mốc quan sát không trước
+            // witness trước và khoảng cách đạt cửa sổ; khoảng
+            // cách tràn `i64` là đủ cửa sổ thật.
             let witness_due = self.state.last_burn_witness_at.is_none_or(|witness_at| {
-                now.get()
-                    .checked_sub(witness_at.get())
-                    .is_some_and(|gap| gap >= OTP_BURN_WITNESS_WINDOW_SECS)
+                now >= witness_at
+                    && now
+                        .get()
+                        .checked_sub(witness_at.get())
+                        .is_none_or(|gap| gap >= OTP_BURN_WITNESS_WINDOW_SECS)
             });
             if witness_due {
                 let suppressed = self.state.suppressed_burns;
@@ -1438,7 +1549,9 @@ impl AccountOtpDefence {
     /// `Rejected`, bản ghi có thể đã mutate fail-closed
     /// (admission/challenge hết hạn) và tầng gọi vẫn phải ghi
     /// CAS + thực thi hiệu ứng; `generation` tăng đúng một
-    /// khi có mutate.
+    /// khi có mutate. Gồm từ chối tràn hạn challenge/đồng hồ
+    /// lùi: quan sát + witness trước khi từ chối, không phát
+    /// hành (ngoại lệ `generation` cực đại ở doc module).
     pub fn issue(
         &mut self,
         challenge_id: OtpChallengeId,
@@ -1446,22 +1559,14 @@ impl AccountOtpDefence {
         email_identity: EmailIdentityId,
         now: UnixSeconds,
     ) -> OtpIssueOutcome {
-        if let Err(error) = self.check_entry(now) {
-            return OtpIssueOutcome::Rejected {
-                error,
-                effects: Vec::new(),
-            };
-        }
-        let Some(expires_at) = now
+        let expires_at = now
             .get()
             .checked_add(OTP_CHALLENGE_TTL_SECS)
-            .map(UnixSeconds::new)
-        else {
-            return OtpIssueOutcome::Rejected {
-                error: OtpDefenceError::Overflow,
-                effects: Vec::new(),
-            };
-        };
+            .map(UnixSeconds::new);
+        if let Some((error, effects)) = self.entry_rejection(now, expires_at.is_none()) {
+            return OtpIssueOutcome::Rejected { error, effects };
+        }
+        let expires_at = expires_at.expect("overflow rejected at entry");
         let (mut mutated, burns) = self.observe_time(now);
         let mut effects = Vec::new();
         self.register_burns(burns, now, &mut effects);
@@ -1595,7 +1700,10 @@ impl AccountOtpDefence {
     /// kết/hết hạn, `VerificationInFlight` khi lần kiểm khác
     /// đang bay, `Conflict` khi tái dùng attempt; kể cả khi
     /// `Rejected`, bản ghi có thể đã mutate fail-closed và
-    /// tầng gọi vẫn phải ghi CAS + thực thi hiệu ứng.
+    /// tầng gọi vẫn phải ghi CAS + thực thi hiệu ứng. Đồng hồ
+    /// lùi quan sát tại mốc sự kiện cuối đã biết trước khi
+    /// từ chối, không cấp admission (ngoại lệ `generation`
+    /// cực đại ở doc module).
     pub fn begin_verification(
         &mut self,
         challenge_id: OtpChallengeId,
@@ -1604,11 +1712,8 @@ impl AccountOtpDefence {
         email_identity: EmailIdentityId,
         now: UnixSeconds,
     ) -> OtpBeginOutcome {
-        if let Err(error) = self.check_entry(now) {
-            return OtpBeginOutcome::Rejected {
-                error,
-                effects: Vec::new(),
-            };
+        if let Some((error, effects)) = self.entry_rejection(now, false) {
+            return OtpBeginOutcome::Rejected { error, effects };
         }
         let (mut mutated, burns) = self.observe_time(now);
         let mut effects = Vec::new();
@@ -1715,7 +1820,10 @@ impl AccountOtpDefence {
     /// thứ 5) hay challenge hết hạn; kể cả khi `Rejected`,
     /// bản ghi có thể đã mutate và tầng gọi vẫn phải ghi CAS
     /// và thực thi hiệu ứng; `generation` tăng đúng một khi
-    /// có mutate. Nhiều lần đốt trong một lần gọi (quan sát
+    /// có mutate. Mã đúng mà hạn khẳng định tràn/đồng hồ lùi
+    /// cũng quan sát + witness trước khi từ chối, không sinh
+    /// khẳng định (ngoại lệ `generation` cực đại ở doc
+    /// module). Nhiều lần đốt trong một lần gọi (quan sát
     /// cộng chính lần ghi này) xét witness theo thứ tự
     /// [`OtpPurpose::ALL`], chỉ lần đầu đủ cửa sổ phát cặp.
     pub fn record_outcome(
@@ -1725,30 +1833,22 @@ impl AccountOtpDefence {
         outcome: OtpVerificationOutcome,
         now: UnixSeconds,
     ) -> OtpRecordOutcome {
-        if let Err(error) = self.check_entry(now) {
-            return OtpRecordOutcome::Rejected {
-                error,
-                effects: Vec::new(),
-            };
-        }
         let assertion_valid_until = match outcome {
-            OtpVerificationOutcome::CodeMatched => {
-                match now
-                    .get()
-                    .checked_add(OTP_ASSERTION_WINDOW_SECS)
-                    .map(UnixSeconds::new)
-                {
-                    Some(valid_until) => Some(valid_until),
-                    None => {
-                        return OtpRecordOutcome::Rejected {
-                            error: OtpDefenceError::Overflow,
-                            effects: Vec::new(),
-                        };
-                    }
-                }
-            }
+            OtpVerificationOutcome::CodeMatched => now
+                .get()
+                .checked_add(OTP_ASSERTION_WINDOW_SECS)
+                .map(UnixSeconds::new),
             OtpVerificationOutcome::CodeRejected => None,
         };
+        // Mã đúng mà hạn khẳng định tràn: quan sát + witness
+        // trước khi từ chối tràn, không sinh khẳng định, không
+        // tiêu thụ challenge của chính lần gọi ngoài quan sát
+        // fail-closed.
+        let time_overflow =
+            outcome == OtpVerificationOutcome::CodeMatched && assertion_valid_until.is_none();
+        if let Some((error, effects)) = self.entry_rejection(now, time_overflow) {
+            return OtpRecordOutcome::Rejected { error, effects };
+        }
         // Nhận diện thử lại exact/xung đột kết cục trước quan
         // sát: quan sát đốt challenge khác ghi đè lần thử cuối
         // trong aggregate, nhưng kết cục thử lại của chính lần
@@ -2155,7 +2255,7 @@ mod tests {
         let mut defence = AccountOtpDefence::genesis(account(), at(0));
         // 5 challenge trong một giờ qua các mục đích khác nhau.
         for (index, purpose) in OtpPurpose::ALL.into_iter().enumerate() {
-            defence
+            let outcome = defence
                 .issue(
                     challenge_id(100 + index as u128),
                     purpose,
@@ -2163,6 +2263,7 @@ mod tests {
                     at(index as i64),
                 )
                 .unwrap();
+            assert!(outcome.effects().is_empty());
         }
         // Challenge thứ 6 trong giờ bị chặn dù mục đích/danh
         // tính khác và đã qua cooldown của mục đích đó.
@@ -2174,7 +2275,7 @@ mod tests {
         );
         // Đúng mốc cửa sổ trượt nửa mở: lần phát hành đầu rời
         // cửa sổ tại 3600.
-        defence
+        let outcome = defence
             .issue(
                 challenge_id(200),
                 OtpPurpose::SignIn,
@@ -2182,6 +2283,7 @@ mod tests {
                 at(3_600),
             )
             .unwrap();
+        assert!(outcome.effects().is_empty());
     }
 
     #[test]
@@ -2634,7 +2736,7 @@ mod tests {
             );
             if offset < 4 {
                 assert!(outcome.effects().is_empty(), "fail 1-4 must be silent");
-                outcome.unwrap();
+                assert!(matches!(outcome, OtpRecordOutcome::Failed { .. }));
             } else {
                 let OtpRecordOutcome::Failed {
                     effects: burn_effects,
@@ -2749,12 +2851,16 @@ mod tests {
         ] {
             issued(&mut defence, challenge, purpose, base);
             for offset in 0..u128::from(failures) {
-                fail_once(
-                    &mut defence,
-                    challenge,
-                    attempt_base + offset,
-                    purpose,
-                    base + 1,
+                assert!(
+                    fail_once(
+                        &mut defence,
+                        challenge,
+                        attempt_base + offset,
+                        purpose,
+                        base + 1,
+                    )
+                    .effects()
+                    .is_empty()
                 );
             }
             defence
@@ -2783,7 +2889,7 @@ mod tests {
                 }]
                 .as_slice()
             );
-            outcome.unwrap();
+            assert!(matches!(outcome, OtpRecordOutcome::Verified { .. }));
         }
         assert_eq!(defence.to_record().last_burn_witness_at, None);
     }
@@ -2801,7 +2907,11 @@ mod tests {
         assert_eq!(defence.to_record().suppressed_burns, 1);
         // Thành công sau sai không reset cửa sổ/bộ đếm.
         issued(&mut defence, 102, OtpPurpose::OldEmailForChange, 300);
-        fail_once(&mut defence, 102, 220, OtpPurpose::OldEmailForChange, 300);
+        assert!(
+            fail_once(&mut defence, 102, 220, OtpPurpose::OldEmailForChange, 300)
+                .effects()
+                .is_empty()
+        );
         defence
             .begin_verification(
                 challenge_id(102),
@@ -2811,7 +2921,7 @@ mod tests {
                 at(300),
             )
             .unwrap();
-        defence
+        let outcome = defence
             .record_outcome(
                 challenge_id(102),
                 attempt_id(221),
@@ -2819,6 +2929,17 @@ mod tests {
                 at(300),
             )
             .unwrap();
+        assert_eq!(
+            outcome.effects(),
+            [OtpDefenceEffect::RecordAudit {
+                attempt_id: attempt_id(221),
+                kind: OtpAuditKind::VerifiedAfterFailures {
+                    purpose: OtpPurpose::OldEmailForChange,
+                    previous_failed_attempts: 1,
+                },
+            }]
+            .as_slice()
+        );
         assert_eq!(defence.to_record().suppressed_burns, 1);
         assert_eq!(defence.to_record().last_burn_witness_at, Some(at(100)));
         // Đúng witness + 86_399: vẫn nén.
@@ -2858,7 +2979,11 @@ mod tests {
         issued(&mut defence, 100, OtpPurpose::SignIn, 0);
         issued(&mut defence, 101, OtpPurpose::AccountCreation, 1);
         for offset in 0..4_u128 {
-            fail_once(&mut defence, 100, 200 + offset, OtpPurpose::SignIn, 2);
+            assert!(
+                fail_once(&mut defence, 100, 200 + offset, OtpPurpose::SignIn, 2)
+                    .effects()
+                    .is_empty()
+            );
         }
         defence
             .begin_verification(
@@ -3003,12 +3128,16 @@ mod tests {
         }
         for (index, purpose) in OtpPurpose::ALL.into_iter().rev().enumerate() {
             for offset in 0..4_u128 {
-                fail_once(
-                    &mut defence,
-                    100 + index as u128,
-                    200 + index as u128 * 10 + offset,
-                    purpose,
-                    10,
+                assert!(
+                    fail_once(
+                        &mut defence,
+                        100 + index as u128,
+                        200 + index as u128 * 10 + offset,
+                        purpose,
+                        10,
+                    )
+                    .effects()
+                    .is_empty()
                 );
             }
         }
@@ -3055,13 +3184,21 @@ mod tests {
         issued(&mut defence, 100, OtpPurpose::SignIn, 0);
         issued(&mut defence, 101, OtpPurpose::AccountCreation, 1);
         for offset in 0..4_u128 {
-            fail_once(&mut defence, 100, 200 + offset, OtpPurpose::SignIn, 2);
-            fail_once(
-                &mut defence,
-                101,
-                210 + offset,
-                OtpPurpose::AccountCreation,
-                2,
+            assert!(
+                fail_once(&mut defence, 100, 200 + offset, OtpPurpose::SignIn, 2)
+                    .effects()
+                    .is_empty()
+            );
+            assert!(
+                fail_once(
+                    &mut defence,
+                    101,
+                    210 + offset,
+                    OtpPurpose::AccountCreation,
+                    2,
+                )
+                .effects()
+                .is_empty()
             );
         }
         defence
@@ -3168,7 +3305,11 @@ mod tests {
         // Record exact-retry: AlreadyRecorded + cặp quan sát,
         // không đếm đôi sai của challenge 101.
         let mut defence = pending_expired_burn();
-        fail_once(&mut defence, 101, 300, OtpPurpose::AccountCreation, 20);
+        assert!(
+            fail_once(&mut defence, 101, 300, OtpPurpose::AccountCreation, 20)
+                .effects()
+                .is_empty()
+        );
         let outcome = defence.record_outcome(
             challenge_id(101),
             attempt_id(300),
@@ -3206,7 +3347,11 @@ mod tests {
         assert_eq!(defence.to_record().challenges[0].failed_attempts, 1);
         // Record exact-retry khác kết cục: xung đột + cặp.
         let mut defence = pending_expired_burn();
-        fail_once(&mut defence, 101, 300, OtpPurpose::AccountCreation, 20);
+        assert!(
+            fail_once(&mut defence, 101, 300, OtpPurpose::AccountCreation, 20)
+                .effects()
+                .is_empty()
+        );
         let outcome = defence.record_outcome(
             challenge_id(101),
             attempt_id(300),
@@ -3226,7 +3371,11 @@ mod tests {
     #[test]
     fn witness_verified_audit_after_observed_burn_pair_order() {
         let mut defence = pending_expired_burn();
-        fail_once(&mut defence, 101, 300, OtpPurpose::AccountCreation, 20);
+        assert!(
+            fail_once(&mut defence, 101, 300, OtpPurpose::AccountCreation, 20)
+                .effects()
+                .is_empty()
+        );
         defence
             .begin_verification(
                 challenge_id(101),
@@ -3291,6 +3440,68 @@ mod tests {
             AccountOtpDefence::rehydrate(broken, account()).unwrap_err(),
             OtpDefenceError::InvalidRecord
         );
+        // Witness/nén chế không lần đốt thật: generation 2,
+        // witness + nén 999_999 nhưng terminal/attempt đều
+        // `None` là không tới được.
+        let mut crafted = AccountOtpDefence::genesis(account(), at(999_999)).to_record();
+        crafted.generation = 2;
+        crafted.last_burn_witness_at = Some(at(999_999));
+        crafted.suppressed_burns = 999_999;
+        assert_eq!(crafted.last_terminal_challenge_id, None);
+        assert_eq!(crafted.last_attempt_id, None);
+        assert_eq!(
+            AccountOtpDefence::rehydrate(crafted, account()).unwrap_err(),
+            OtpDefenceError::InvalidRecord
+        );
+        // Thiếu từng trục trên bản ghi thật có witness + nén:
+        // terminal, rồi bộ ba attempt (từng trường và cả bộ).
+        assert!(record.last_terminal_challenge_id.is_some());
+        assert!(record.last_attempt_id.is_some());
+        assert!(record.last_attempt_challenge_id.is_some());
+        assert!(record.last_attempt_outcome.is_some());
+        let mut broken = record.clone();
+        broken.last_terminal_challenge_id = None;
+        assert_eq!(
+            AccountOtpDefence::rehydrate(broken, account()).unwrap_err(),
+            OtpDefenceError::InvalidRecord
+        );
+        let mut broken = record.clone();
+        broken.last_attempt_id = None;
+        broken.last_attempt_challenge_id = None;
+        broken.last_attempt_outcome = None;
+        assert_eq!(
+            AccountOtpDefence::rehydrate(broken, account()).unwrap_err(),
+            OtpDefenceError::InvalidRecord
+        );
+        for clear in 0..3 {
+            let mut broken = record.clone();
+            match clear {
+                0 => broken.last_attempt_id = None,
+                1 => broken.last_attempt_challenge_id = None,
+                _ => broken.last_attempt_outcome = None,
+            }
+            assert_eq!(
+                AccountOtpDefence::rehydrate(broken, account()).unwrap_err(),
+                OtpDefenceError::InvalidRecord
+            );
+        }
+        // Witness không nén và nén kèm witness đều đòi đủ trục.
+        let mut broken = record.clone();
+        broken.suppressed_burns = 0;
+        broken.last_terminal_challenge_id = None;
+        assert_eq!(
+            AccountOtpDefence::rehydrate(broken, account()).unwrap_err(),
+            OtpDefenceError::InvalidRecord
+        );
+        let mut broken = record.clone();
+        broken.last_attempt_id = None;
+        broken.last_attempt_challenge_id = None;
+        broken.last_attempt_outcome = None;
+        broken.suppressed_burns = 999_999;
+        assert_eq!(
+            AccountOtpDefence::rehydrate(broken, account()).unwrap_err(),
+            OtpDefenceError::InvalidRecord
+        );
         // Nén bão hòa tại u32::MAX, payload witness kế tiếp
         // báo đúng MAX rồi reset.
         let mut saturated = record;
@@ -3309,6 +3520,282 @@ mod tests {
             burn_pair(234, OtpPurpose::NewEmailForChange, u32::MAX, false)
         );
         assert_eq!(defence.to_record().suppressed_burns, 0);
+    }
+
+    /// Challenge 100 sai 4 lần, admission lần 5 bắt đầu tại
+    /// `begin_at` chưa quan sát hết TTL.
+    fn pending_burn_at(issued_at: i64, begin_at: i64) -> AccountOtpDefence {
+        let mut defence = AccountOtpDefence::genesis(account(), at(issued_at));
+        issued(&mut defence, 100, OtpPurpose::SignIn, issued_at);
+        for offset in 0..4_u128 {
+            assert!(
+                fail_once(
+                    &mut defence,
+                    100,
+                    200 + offset,
+                    OtpPurpose::SignIn,
+                    issued_at + 1,
+                )
+                .effects()
+                .is_empty()
+            );
+        }
+        defence
+            .begin_verification(
+                challenge_id(100),
+                attempt_id(204),
+                OtpPurpose::SignIn,
+                identity(10),
+                at(begin_at),
+            )
+            .unwrap();
+        defence
+    }
+
+    #[test]
+    fn witness_overflow_and_rollback_observe_before_reject() {
+        let pair = burn_pair(204, OtpPurpose::SignIn, 0, true);
+        // Issue tại i64::MAX-599 tràn hạn challenge: đốt hết
+        // TTL đang chờ vẫn quan sát + witness trước khi từ
+        // chối tràn, generation tăng đúng một, không phát
+        // hành challenge mới, thử lại không phát trùng.
+        let mut defence = pending_burn_at(i64::MAX - 1_300, i64::MAX - 730);
+        let generation = defence.generation();
+        let outcome = defence.issue(
+            challenge_id(101),
+            OtpPurpose::AccountCreation,
+            identity(10),
+            at(i64::MAX - 599),
+        );
+        assert!(matches!(
+            outcome,
+            OtpIssueOutcome::Rejected {
+                error: OtpDefenceError::Overflow,
+                ..
+            }
+        ));
+        assert_eq!(outcome.effects(), pair.as_slice());
+        assert_eq!(defence.generation(), generation + 1);
+        let record = defence.to_record();
+        assert!(record.challenges.is_empty());
+        assert_eq!(record.issues.len(), 1);
+        assert_eq!(record.last_burn_witness_at, Some(at(i64::MAX - 599)));
+        assert_eq!(record.last_terminal_challenge_id, Some(challenge_id(100)));
+        assert_eq!(record.last_attempt_id, Some(attempt_id(204)));
+        assert_eq!(
+            record.last_attempt_outcome,
+            Some(OtpRecordedOutcome::Failed)
+        );
+        // Bản ghi sau đốt tràn dựng lại được nguyên vẹn.
+        let rebuilt = AccountOtpDefence::rehydrate(record.clone(), account()).unwrap();
+        assert_eq!(rebuilt.to_record(), record);
+        let retry = defence.issue(
+            challenge_id(101),
+            OtpPurpose::AccountCreation,
+            identity(10),
+            at(i64::MAX - 599),
+        );
+        assert!(matches!(
+            retry,
+            OtpIssueOutcome::Rejected {
+                error: OtpDefenceError::Overflow,
+                ..
+            }
+        ));
+        assert!(retry.effects().is_empty());
+        assert_eq!(defence.generation(), generation + 1);
+        // Record mã đúng tại i64::MAX-599 tràn hạn khẳng
+        // định: admission hết TTL tính sai thứ 5 + witness
+        // trước khi từ chối, không khẳng định, không tiêu thụ
+        // ngoài quan sát fail-closed, thử lại im lặng.
+        let mut defence = pending_burn_at(i64::MAX - 1_239, i64::MAX - 640);
+        let generation = defence.generation();
+        let outcome = defence.record_outcome(
+            challenge_id(100),
+            attempt_id(204),
+            OtpVerificationOutcome::CodeMatched,
+            at(i64::MAX - 599),
+        );
+        assert!(matches!(
+            outcome,
+            OtpRecordOutcome::Rejected {
+                error: OtpDefenceError::Overflow,
+                ..
+            }
+        ));
+        assert_eq!(outcome.effects(), pair.as_slice());
+        assert_eq!(defence.generation(), generation + 1);
+        let record = defence.to_record();
+        assert!(record.challenges.is_empty());
+        assert_eq!(record.last_burn_witness_at, Some(at(i64::MAX - 599)));
+        assert_eq!(
+            record.last_attempt_outcome,
+            Some(OtpRecordedOutcome::Failed)
+        );
+        let retry = defence.record_outcome(
+            challenge_id(100),
+            attempt_id(204),
+            OtpVerificationOutcome::CodeMatched,
+            at(i64::MAX - 599),
+        );
+        assert!(matches!(
+            retry,
+            OtpRecordOutcome::Rejected {
+                error: OtpDefenceError::Overflow,
+                ..
+            }
+        ));
+        assert!(retry.effects().is_empty());
+        assert_eq!(defence.generation(), generation + 1);
+        // Đồng hồ lùi trên trạng thái thật tới được: không
+        // mutate/hiệu ứng, mốc không lùi, đốt đang chờ không
+        // mất — quan sát sau đó tại mốc hết TTL vẫn phát cặp.
+        let mut defence = pending_expired_burn();
+        let before = defence.to_record();
+        let outcome = defence.issue(
+            challenge_id(102),
+            OtpPurpose::OldEmailForChange,
+            identity(10),
+            at(9),
+        );
+        assert!(matches!(
+            outcome,
+            OtpIssueOutcome::Rejected {
+                error: OtpDefenceError::ClockRollback,
+                ..
+            }
+        ));
+        assert!(outcome.effects().is_empty());
+        assert_eq!(defence.to_record(), before);
+        let outcome = defence.issue(
+            challenge_id(102),
+            OtpPurpose::OldEmailForChange,
+            identity(10),
+            at(40),
+        );
+        assert!(matches!(outcome, OtpIssueOutcome::Issued { .. }));
+        assert_eq!(outcome.effects(), pair.as_slice());
+        // Đồng hồ lùi với admission đã hết TTL tại mốc sự
+        // kiện cuối trong bản ghi dựng lại: cả ba đường quan
+        // sát tại mốc đó + witness trước khi từ chối, thao
+        // tác chính không thực thi, generation tăng đúng
+        // một, mốc sự kiện cuối/witness không đi ngược, lần
+        // lùi thứ hai không phát trùng.
+        for path in 0..3 {
+            let mut record = pending_expired_burn().to_record();
+            record.last_event_at = at(100);
+            let mut defence = AccountOtpDefence::rehydrate(record, account()).unwrap();
+            let generation = defence.generation();
+            let effects = match path {
+                0 => {
+                    let OtpIssueOutcome::Rejected {
+                        error: OtpDefenceError::ClockRollback,
+                        effects,
+                    } = defence.issue(
+                        challenge_id(102),
+                        OtpPurpose::OldEmailForChange,
+                        identity(10),
+                        at(99),
+                    )
+                    else {
+                        panic!("expected issue clock rollback");
+                    };
+                    effects
+                }
+                1 => {
+                    let OtpBeginOutcome::Rejected {
+                        error: OtpDefenceError::ClockRollback,
+                        effects,
+                    } = defence.begin_verification(
+                        challenge_id(101),
+                        attempt_id(300),
+                        OtpPurpose::AccountCreation,
+                        identity(10),
+                        at(99),
+                    )
+                    else {
+                        panic!("expected begin clock rollback");
+                    };
+                    effects
+                }
+                _ => {
+                    let OtpRecordOutcome::Rejected {
+                        error: OtpDefenceError::ClockRollback,
+                        effects,
+                    } = defence.record_outcome(
+                        challenge_id(101),
+                        attempt_id(300),
+                        OtpVerificationOutcome::CodeMatched,
+                        at(99),
+                    )
+                    else {
+                        panic!("expected record clock rollback");
+                    };
+                    effects
+                }
+            };
+            assert_eq!(effects, pair);
+            assert_eq!(defence.generation(), generation + 1);
+            let record = defence.to_record();
+            assert_eq!(record.last_event_at, at(100));
+            assert_eq!(record.last_burn_witness_at, Some(at(100)));
+            assert_eq!(record.challenges.len(), 1);
+            assert_eq!(record.challenges[0].challenge_id, challenge_id(101));
+            assert_eq!(record.challenges[0].in_flight_attempt_id, None);
+            let retry = defence.issue(
+                challenge_id(102),
+                OtpPurpose::OldEmailForChange,
+                identity(10),
+                at(98),
+            );
+            assert!(matches!(
+                retry,
+                OtpIssueOutcome::Rejected {
+                    error: OtpDefenceError::ClockRollback,
+                    ..
+                }
+            ));
+            assert!(retry.effects().is_empty());
+            assert_eq!(defence.generation(), generation + 1);
+            assert_eq!(defence.to_record().last_event_at, at(100));
+        }
+        // Ngoại lệ generation cực đại: không headroom +1 nên
+        // từ chối không quan sát/mutate/hiệu ứng ở cả đường
+        // tràn lẫn đồng hồ lùi (lỗi lùi giữ ưu tiên).
+        let mut defence = pending_expired_burn();
+        defence.state.generation = u64::MAX;
+        let before = defence.to_record();
+        let outcome = defence.issue(
+            challenge_id(102),
+            OtpPurpose::OldEmailForChange,
+            identity(10),
+            at(40),
+        );
+        assert!(matches!(
+            outcome,
+            OtpIssueOutcome::Rejected {
+                error: OtpDefenceError::Overflow,
+                ..
+            }
+        ));
+        assert!(outcome.effects().is_empty());
+        assert_eq!(defence.to_record(), before);
+        let outcome = defence.begin_verification(
+            challenge_id(101),
+            attempt_id(300),
+            OtpPurpose::AccountCreation,
+            identity(10),
+            at(9),
+        );
+        assert!(matches!(
+            outcome,
+            OtpBeginOutcome::Rejected {
+                error: OtpDefenceError::ClockRollback,
+                ..
+            }
+        ));
+        assert!(outcome.effects().is_empty());
+        assert_eq!(defence.to_record(), before);
     }
 
     #[test]
@@ -3453,7 +3940,7 @@ mod tests {
                 .unwrap_err(),
             OtpDefenceError::Conflict
         );
-        defence
+        let outcome = defence
             .record_outcome(
                 challenge_id(100),
                 attempt_id(200),
@@ -3461,6 +3948,7 @@ mod tests {
                 at(4),
             )
             .unwrap();
+        assert!(outcome.effects().is_empty());
         // Retry exact ghi kết cục: AlreadyRecorded, không đếm đôi.
         let generation = defence.generation();
         let outcome = defence
@@ -3521,7 +4009,7 @@ mod tests {
         // Admission thứ nhất hết TTL tại 32; ghi đúng challenge
         // thứ hai tại 32: stale + verified trong một lần gọi,
         // generation tăng đúng một.
-        defence
+        let outcome = defence
             .record_outcome(
                 challenge_id(101),
                 attempt_id(201),
@@ -3529,6 +4017,7 @@ mod tests {
                 at(32),
             )
             .unwrap();
+        assert!(outcome.effects().is_empty());
         assert_eq!(defence.generation(), generation + 1);
     }
 
@@ -3698,7 +4187,7 @@ mod tests {
                 at(1),
             )
             .unwrap();
-        defence
+        let outcome = defence
             .record_outcome(
                 challenge_id(100),
                 attempt_id(200),
@@ -3706,6 +4195,7 @@ mod tests {
                 at(2),
             )
             .unwrap();
+        assert!(outcome.effects().is_empty());
         let mut record = defence.to_record();
         record.last_terminal_challenge_id = None;
         record.challenges.push(OtpChallengeRecord {
@@ -3725,7 +4215,11 @@ mod tests {
         // failed_attempts bị reset về 0 sau lần sai đã ghi.
         let mut defence = AccountOtpDefence::genesis(account(), at(0));
         issued(&mut defence, 100, OtpPurpose::SignIn, 0);
-        fail_once(&mut defence, 100, 200, OtpPurpose::SignIn, 1);
+        assert!(
+            fail_once(&mut defence, 100, 200, OtpPurpose::SignIn, 1)
+                .effects()
+                .is_empty()
+        );
         let mut record = defence.to_record();
         record.challenges[0].failed_attempts = 0;
         assert_eq!(

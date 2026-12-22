@@ -178,9 +178,12 @@
 //!   nghĩa vụ tầng gọi residual. Mã OTP/thẻ HMAC/WebAuthn
 //!   thật không chạm domain (pepper/entropy/thư viện G1/G2),
 //!   trần email/thiết bị/IP là residual G1; cả ba đường
-//!   issue/begin/record trả kết cục đóng mang hiệu ứng mọi
-//!   nhánh kể cả từ chối/thử lại exact, hợp đồng tầng gọi
-//!   nguyên tử một giao dịch/CAS `generation` + thực thi
+//!   issue/begin/record trả kết cục đóng `#[must_use]` mang
+//!   hiệu ứng mọi nhánh kể cả từ chối tràn thời gian/đồng hồ
+//!   lùi (quan sát trước khi từ chối; ngoại lệ `generation`
+//!   cực đại không mutate/hiệu ứng) và thử lại exact, hợp
+//!   đồng tầng gọi nguyên tử một giao dịch/CAS `generation`
+//!   + thực thi
 //!   hiệu ứng kể cả khi lỗi, khử trùng lặp challenge/attempt
 //!   vĩnh viễn ở CSDL, ra ngoài chỉ `otp.not_available`
 //!   generic.
