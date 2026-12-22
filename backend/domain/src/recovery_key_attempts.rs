@@ -221,6 +221,13 @@ use crate::invite::UnixSeconds;
 
 const PUBLIC_CODE: &str = "recovery_key.not_available";
 
+/// `later - earlier >= secs` so bằng `i128` để biên đồng hồ
+/// không tràn; dùng cho mọi mốc nửa mở (TTL, decay) của
+/// aggregate.
+fn elapsed_at_least(later: UnixSeconds, earlier: UnixSeconds, secs: i64) -> bool {
+    i128::from(later.get()) - i128::from(earlier.get()) >= i128::from(secs)
+}
+
 macro_rules! redacted_debug {
     ($($name:ty),+ $(,)?) => {$(
         impl fmt::Debug for $name {
@@ -498,10 +505,26 @@ impl InFlightAttempt {
     }
 
     fn is_expired_at(self, now: UnixSeconds) -> bool {
-        // So bằng i128 để biên đồng hồ không tràn: hết TTL khi
-        // now >= begun_at + TTL (nửa mở).
-        i128::from(now.get()) - i128::from(self.begun_at.get())
-            >= i128::from(RECOVERY_KEY_ATTEMPT_TTL_SECS)
+        // Hết TTL khi now >= begun_at + TTL (nửa mở).
+        elapsed_at_least(now, self.begun_at, RECOVERY_KEY_ATTEMPT_TTL_SECS)
+    }
+
+    /// Admission của lần thử này (mới cấp hoặc trả lại
+    /// idempotent): cùng một cách tính `expires_at` cho cả hai
+    /// đường, TTL không bao giờ gia hạn.
+    fn admission(
+        self,
+        recovery_key_version: u64,
+    ) -> Result<RecoveryKeyAttemptAdmission, RecoveryKeyAttemptError> {
+        Ok(RecoveryKeyAttemptAdmission {
+            attempt_id: self.attempt_id,
+            purpose: self.purpose,
+            recovery_key_version,
+            begun_at: self.begun_at,
+            expires_at: self
+                .expires_at()
+                .ok_or(RecoveryKeyAttemptError::CounterOverflow)?,
+        })
     }
 }
 
@@ -544,8 +567,7 @@ impl State {
     fn decay_if_due(&mut self, at: UnixSeconds) -> bool {
         if self.consecutive_failures > 0
             && let Some(last_failure_at) = self.last_failure_at
-            && i128::from(at.get()) - i128::from(last_failure_at.get())
-                >= i128::from(RECOVERY_KEY_FAILURE_DECAY_SECS)
+            && elapsed_at_least(at, last_failure_at, RECOVERY_KEY_FAILURE_DECAY_SECS)
         {
             self.reset_failure_chain();
             return true;
@@ -602,8 +624,8 @@ impl State {
                 attempt_expired,
             },
         }];
-        let decayed_by_observation = i128::from(observed_at.get()) - i128::from(failure_at.get())
-            >= i128::from(RECOVERY_KEY_FAILURE_DECAY_SECS);
+        let decayed_by_observation =
+            elapsed_at_least(observed_at, failure_at, RECOVERY_KEY_FAILURE_DECAY_SECS);
         if (consecutive_failures == RECOVERY_KEY_NOTIFY_FIRST_FAILURES
             || consecutive_failures == RECOVERY_KEY_NOTIFY_SECOND_FAILURES)
             && !decayed_by_observation
@@ -613,6 +635,32 @@ impl State {
                 consecutive_failures,
             });
         }
+        Ok(effects)
+    }
+
+    /// Quan sát một lần thử đang bay đã hết TTL tại `now`:
+    /// tính đúng một sai fail-closed tại mốc hết TTL, decay
+    /// ngay nếu quan sát muộn từ 30 ngày sau mốc đó, và ghi
+    /// `last_event_at = now`. Dùng chung cho `begin_attempt`
+    /// và `record_outcome`; `record_rotation` giữ đường riêng
+    /// vì ngoại lệ trần bộ đếm và reset ngay sau đó.
+    fn apply_expired_in_flight(
+        &mut self,
+        in_flight: InFlightAttempt,
+        now: UnixSeconds,
+    ) -> Result<Vec<RecoveryKeyAttemptEffect>, RecoveryKeyAttemptError> {
+        let expired_at = in_flight
+            .expires_at()
+            .ok_or(RecoveryKeyAttemptError::CounterOverflow)?;
+        let effects = self.apply_failure(
+            in_flight.attempt_id,
+            in_flight.purpose,
+            expired_at,
+            now,
+            true,
+        )?;
+        self.decay_if_due(now);
+        self.last_event_at = now;
         Ok(effects)
     }
 }
@@ -773,17 +821,8 @@ impl AccountRecoveryKeyAttempts {
                     if in_flight.purpose == purpose {
                         // Idempotent: đúng admission cũ, không
                         // gia hạn TTL, không mutate.
-                        let expires_at = in_flight
-                            .expires_at()
-                            .ok_or(RecoveryKeyAttemptError::CounterOverflow)?;
                         return Ok(RecoveryKeyBeginOutcome::Admitted {
-                            admission: RecoveryKeyAttemptAdmission {
-                                attempt_id,
-                                purpose,
-                                recovery_key_version,
-                                begun_at: in_flight.begun_at,
-                                expires_at,
-                            },
+                            admission: in_flight.admission(recovery_key_version)?,
                             effects,
                         });
                     }
@@ -802,18 +841,7 @@ impl AccountRecoveryKeyAttempts {
             // hiệu ứng mang định danh lần thử trước này. Quan
             // sát muộn từ 30 ngày sau mốc hết TTL thì chuỗi vừa
             // đếm decay ngay về 0 và không thông báo khóa tạm.
-            let expired_at = in_flight
-                .expires_at()
-                .ok_or(RecoveryKeyAttemptError::CounterOverflow)?;
-            effects = next.apply_failure(
-                in_flight.attempt_id,
-                in_flight.purpose,
-                expired_at,
-                now,
-                true,
-            )?;
-            next.decay_if_due(now);
-            next.last_event_at = now;
+            effects = next.apply_expired_in_flight(in_flight, now)?;
         }
         if next
             .last_attempt
@@ -843,28 +871,16 @@ impl AccountRecoveryKeyAttempts {
                 effects,
             });
         }
-        let expires_at = now
-            .get()
-            .checked_add(RECOVERY_KEY_ATTEMPT_TTL_SECS)
-            .map(UnixSeconds::new)
-            .ok_or(RecoveryKeyAttemptError::CounterOverflow)?;
-        next.in_flight = Some(InFlightAttempt {
+        let in_flight = InFlightAttempt {
             attempt_id,
             purpose,
             begun_at: now,
-        });
+        };
+        let admission = in_flight.admission(recovery_key_version)?;
+        next.in_flight = Some(in_flight);
         next.last_event_at = now;
         self.commit(next)?;
-        Ok(RecoveryKeyBeginOutcome::Admitted {
-            admission: RecoveryKeyAttemptAdmission {
-                attempt_id,
-                purpose,
-                recovery_key_version,
-                begun_at: now,
-                expires_at,
-            },
-            effects,
-        })
+        Ok(RecoveryKeyBeginOutcome::Admitted { admission, effects })
     }
 
     /// Ghi kết cục một lần thử đang bay. Decay xét tại `now`
@@ -892,13 +908,7 @@ impl AccountRecoveryKeyAttempts {
             && in_flight.attempt_id == attempt_id
         {
             if in_flight.is_expired_at(now) {
-                let expired_at = in_flight
-                    .expires_at()
-                    .ok_or(RecoveryKeyAttemptError::CounterOverflow)?;
-                let effects =
-                    next.apply_failure(attempt_id, in_flight.purpose, expired_at, now, true)?;
-                next.decay_if_due(now);
-                next.last_event_at = now;
+                let effects = next.apply_expired_in_flight(in_flight, now)?;
                 let consecutive_failures = next.consecutive_failures;
                 let cooldown_until = next.cooldown_until;
                 self.commit(next)?;
