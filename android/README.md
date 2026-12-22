@@ -2,17 +2,18 @@
 
 Android 10 (API 29)+, Compose, MVVM với ViewModel + StateFlow (ADR-0008). Phiên bản thư viện ở `gradle/libs.versions.toml` (Dependabot cập nhật hằng tuần).
 
-Mở thư mục `android/` bằng Android Studio. Lần đầu, tạo Gradle wrapper rồi commit:
+Mở thư mục `android/` bằng Android Studio. Wrapper đã có trong repo; dùng JDK 17, Android SDK Platform 35 và Android SDK Build-Tools theo Gradle.
+
+Từ root repo, build APK debug, chạy unit test và lint:
 
 ```bash
-cd android && gradle wrapper --gradle-version 8.11.1
+bash tools/mobile/verify.sh android
 ```
 
-Build và test:
-
-```bash
-./gradlew assembleDebug testDebugUnitTest lintDebug
-```
+Khi đã có cache đầy đủ, có thể thêm `--offline`. APK nằm ở
+`android/app/build/outputs/apk/debug/app-debug.apk`; unit test report ở
+`android/app/build/test-results/testDebugUnitTest/`. Lệnh này không chạy emulator
+hay instrumented tests.
 
 - `feature/shell|vault|space|settings|shared/` khung demo DuetVault (cổng khóa, tab Két/Space/Cài đặt, màn dung lượng; dữ liệu giả `DemoData`, chưa mã hóa, không máy chủ, điều hướng bằng trạng thái của `ShellViewModel`); `ui/theme/` token màu từ mockup v2, `ui/components/` dùng chung; chuỗi tiếng Việt ở `res/values/`, tiếng Anh ở `res/values-en/`. Tên hiển thị DuetVault, package giữ nguyên.
 - `allowBackup=false` để két không vào bản sao lưu của Android.
