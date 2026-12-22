@@ -51,9 +51,21 @@
 //! - **Máy chính + chỉ mật khẩu két**: `ExportVault` (sinh trắc học
 //!   bị từ chối).
 //! - **Máy chính + mật khẩu két hiện tại hoặc khóa khôi phục**:
-//!   `ChangeVaultPassword`, `RotateRecoveryKey`, `RestoreBackup`,
-//!   `PromoteBackup` (sinh trắc học bị từ chối; `ChangeVaultPassword`
-//!   không nới).
+//!   `ChangeVaultPassword`, `RotateRecoveryKey` (sinh trắc học bị từ
+//!   chối; `ChangeVaultPassword` không nới).
+//! - **Chính máy đích tin cậy** (exact `destination_device`, máy
+//!   chính hoặc máy phụ) + mật khẩu két hoặc khóa khôi phục tươi:
+//!   `RestoreBackup { snapshot, destination_device }` và
+//!   `PromoteBackup { snapshot, destination_device }` (CTO D1–D7
+//!   22/12/2026; snapshot/đích bắt buộc, không `Option`). Sai máy
+//!   đích là `InvalidActionTarget`; sinh trắc học/OTP/passkey/máy lạ
+//!   bị từ chối. Grant hai enum này chỉ là cổng §4.4 phía tầng gọi:
+//!   aggregate sao lưu/sổ thiết bị **không tiêu thụ** grant
+//!   `RestoreBackup`/`PromoteBackup` (chúng tiêu hao khẳng định/
+//!   biên nhận gắn exact chuỗi khôi phục), và grant tự thân không
+//!   cấp quyền khôi phục/promote khi máy chính cũ còn hoạt động —
+//!   cổng pha ở aggregate vẫn chặn (máy phụ chỉ khôi phục/promote
+//!   khi máy chính cũ đã `Revoked`).
 //! - **Máy chính + chỉ sinh trắc học tập hiện tại**:
 //!   `ResetVaultPassword` (quên mật khẩu két, AC-03; ngoại lệ F6 có
 //!   lý do ở docs CTO mục 4): chỉ
@@ -68,16 +80,22 @@
 //!   đặt mật khẩu mới/bọc lại/purge/notify chưa có: residual, thẩm
 //!   định G2/G5.
 //! - **Bất kỳ thiết bị tin cậy** (chính hoặc phụ) + mật khẩu két hoặc
-//!   sinh trắc học: `RevokeDevice`, `CancelEmailChange`,
-//!   `LockAccount` (không nhánh OTP email cũ + passkey interim —
-//!   siết thêm chủ đích CTO, residual ghi docs CTO mục 4/#22).
+//!   sinh trắc học: `CancelEmailChange`, `LockAccount` (không nhánh
+//!   OTP email cũ + passkey interim — siết thêm chủ đích CTO,
+//!   residual ghi docs CTO mục 4/#22).
+//! - **Bất kỳ thiết bị tin cậy** + mật khẩu két, sinh trắc học hoặc
+//!   khóa khôi phục: `RevokeDevice` (CTO D1–D7: khóa khôi phục mint
+//!   được grant thu hồi, nhưng aggregate sổ thiết bị chỉ nhận
+//!   phương thức khóa khôi phục khi đích đúng con trỏ máy chính —
+//!   thu hồi máy phụ bằng khóa khôi phục bị aggregate từ chối, tự
+//!   thu hồi/OTP/passkey vẫn cấm).
 //! - **`ChangeEmail` mất email cũ** (FR-02b, AC-47): chỉ mật khẩu két
 //!   trên thiết bị tin cậy, **hoặc** khóa khôi phục — kể cả trên thiết
 //!   bị mới/chưa tin cậy, `device_id` có thể `None` (máy lạ chỉ có
 //!   phiên OTP) miễn bằng chứng gắn đúng `device_id` đó. Sinh trắc học
 //!   bị từ chối ở biến thể này. Kèm nghĩa vụ OTP email mới + chờ an
 //!   toàn 72 giờ CTO-EMAIL-01.
-//! - Khóa khôi phục bị từ chối ở mọi thao tác ngoài hai nhóm trên.
+//! - Khóa khôi phục bị từ chối ở mọi thao tác ngoài các nhóm trên.
 //!   Phiên chỉ-OTP/chỉ-passkey (không bằng chứng xác thực lại) bị từ
 //!   chối toàn bộ; thiết bị tin cậy mà chưa xác thực lại tươi cũng bị
 //!   từ chối. Enum mới chưa có aggregate tiêu thụ: không aggregate nào
@@ -407,8 +425,8 @@
 //! ops cho `SendFormerMemberNotice` (không nhánh ops interim);
 //! phòng thủ OTP email cũ + passkey (không nhánh interim); trục
 //! **phiên** khởi tạo của hạn chế chờ đổi email (trục thiết bị đã
-//! thực thi, phiên residual G1); `RestoreBackup` trên máy chính
-//! mới; chuẩn hóa/
+//! thực thi, phiên residual G1); `RestoreBackup`/`PromoteBackup` trên chính máy đích tin cậy
+//! (CTO D1–D7 đã đóng ở cổng này + aggregate; consumer thật G1/G2); chuẩn hóa/
 //! tính digest fingerprint/nền tảng + hiển thị đối chiếu
 //! `AddDevice` (pending 15 phút dùng một lần khớp exact digest đã
 //! thực thi ở sổ thiết bị [`crate::device_registry`], còn
@@ -571,14 +589,20 @@ pub enum SensitiveAction {
     ResetVaultPassword,
     /// Xoay khóa khôi phục (máy chính + mật khẩu hiện tại/khóa khôi phục).
     RotateRecoveryKey,
-    /// Khôi phục sao lưu (máy chính + mật khẩu/khóa khôi phục;
-    /// `snapshot` là ảnh chụp đích nếu đã chốt, chỉ định danh).
+    /// Khôi phục sao lưu trên chính máy đích tin cậy (máy chính
+    /// hoặc máy phụ) + mật khẩu két/khóa khôi phục tươi; snapshot
+    /// và máy đích bắt buộc exact, không `Option` (CTO D6).
     RestoreBackup {
-        snapshot: Option<VaultSnapshotId>,
+        snapshot: VaultSnapshotId,
+        destination_device: DeviceId,
     },
-    /// Promote bản sao lưu thành két chính (máy chính + mật
-    /// khẩu/khóa khôi phục).
-    PromoteBackup,
+    /// Promote bản sao lưu thành két chính trên chính máy đích tin
+    /// cậy + mật khẩu két/khóa khôi phục tươi; snapshot và máy đích
+    /// bắt buộc exact (CTO D6). Aggregate không tiêu thụ grant này.
+    PromoteBackup {
+        snapshot: VaultSnapshotId,
+        destination_device: DeviceId,
+    },
     /// Mở khóa nghi lộ (máy chính + reauth).
     UnlockSuspectedExposure {
         space: SpaceId,
@@ -1111,6 +1135,15 @@ enum Requirement {
     /// trạng thái thật; exact `destination_device` kiểm ở bước
     /// đích hợp lệ).
     TrustedDestination,
+    /// Chính máy đích tin cậy (máy chính hoặc máy phụ, exact
+    /// `destination_device`) + mật khẩu két hoặc khóa khôi phục
+    /// (`RestoreBackup`/`PromoteBackup`, CTO D6; sinh trắc bị từ
+    /// chối, sai đích `InvalidActionTarget`).
+    TrustedDestinationPasswordOrRecoveryKey,
+    /// Bất kỳ thiết bị tin cậy + mật khẩu két, sinh trắc học hoặc
+    /// khóa khôi phục (chỉ `RevokeDevice`, CTO D6; aggregate chỉ
+    /// nhận khóa khôi phục khi đích là con trỏ máy chính).
+    AnyTrustedPasswordBiometricOrRecoveryKey,
     /// Mật khẩu két trên thiết bị tin cậy, hoặc khóa khôi phục kể cả
     /// thiết bị chưa tin cậy/máy lạ.
     EmailChangeWithoutOldAccess,
@@ -1197,10 +1230,16 @@ const fn classify(action: SensitiveAction) -> ActionClassification {
         SensitiveAction::RevokeMember { .. } => {
             classified(Requirement::TrustedPrimary, &[], Defensive)
         }
-        // Phòng thủ trên thiết bị tin cậy bất kỳ.
-        SensitiveAction::RevokeDevice { .. }
-        | SensitiveAction::CancelEmailChange
-        | SensitiveAction::LockAccount => classified(Requirement::AnyTrusted, &[], Defensive),
+        // Phòng thủ trên thiết bị tin cậy bất kỳ; RevokeDevice thêm
+        // khóa khôi phục (aggregate giới hạn đích máy chính).
+        SensitiveAction::RevokeDevice { .. } => classified(
+            Requirement::AnyTrustedPasswordBiometricOrRecoveryKey,
+            &[],
+            Defensive,
+        ),
+        SensitiveAction::CancelEmailChange | SensitiveAction::LockAccount => {
+            classified(Requirement::AnyTrusted, &[], Defensive)
+        }
         SensitiveAction::PromoteVaultTransfer { .. } => classified(
             Requirement::TrustedDestination,
             &[SensitiveActionObligation::VaultTransferPromoteCancellationWindow],
@@ -1227,14 +1266,21 @@ const fn classify(action: SensitiveAction) -> ActionClassification {
             &[],
             InitiatorBlocked,
         ),
-        SensitiveAction::ChangeVaultPassword
-        | SensitiveAction::RotateRecoveryKey
-        | SensitiveAction::RestoreBackup { .. }
-        | SensitiveAction::PromoteBackup => classified(
+        SensitiveAction::ChangeVaultPassword | SensitiveAction::RotateRecoveryKey => classified(
             Requirement::TrustedPrimaryPasswordOrRecoveryKey,
             &[],
             AccountWideBlocked,
         ),
+        // Khôi phục/promote sao lưu: chính máy đích tin cậy (chính
+        // hoặc phụ) + mật khẩu/khóa khôi phục; vẫn AccountWideBlocked
+        // chờ đổi email mất email cũ.
+        SensitiveAction::RestoreBackup { .. } | SensitiveAction::PromoteBackup { .. } => {
+            classified(
+                Requirement::TrustedDestinationPasswordOrRecoveryKey,
+                &[],
+                AccountWideBlocked,
+            )
+        }
         SensitiveAction::ResetVaultPassword => classified(
             Requirement::TrustedPrimaryBiometricOnly,
             &[],
@@ -1375,7 +1421,10 @@ fn check_device_session(
             DeviceTrustState::TrustedPrimary,
         )
         | (
-            Requirement::AnyTrusted | Requirement::TrustedDestination,
+            Requirement::AnyTrusted
+            | Requirement::TrustedDestination
+            | Requirement::TrustedDestinationPasswordOrRecoveryKey
+            | Requirement::AnyTrustedPasswordBiometricOrRecoveryKey,
             DeviceTrustState::TrustedPrimary | DeviceTrustState::TrustedSecondary,
         )
         | (
@@ -1399,7 +1448,9 @@ fn check_device_session(
             | Requirement::TrustedPrimaryPasswordOrRecoveryKey
             | Requirement::TrustedPrimaryBiometricOnly
             | Requirement::AnyTrusted
-            | Requirement::TrustedDestination,
+            | Requirement::TrustedDestination
+            | Requirement::TrustedDestinationPasswordOrRecoveryKey
+            | Requirement::AnyTrustedPasswordBiometricOrRecoveryKey,
             DeviceTrustState::Untrusted,
         ) => {
             return Err(SensitiveActionDenial::DeviceNotTrusted);
@@ -1427,6 +1478,15 @@ fn check_device_session(
         SensitiveAction::PromoteVaultTransfer { destination_device }
             if context.device_id != Some(destination_device) =>
         {
+            Err(SensitiveActionDenial::InvalidActionTarget)
+        }
+        // Khôi phục/promote sao lưu chỉ trên chính máy đích tin cậy.
+        SensitiveAction::RestoreBackup {
+            destination_device, ..
+        }
+        | SensitiveAction::PromoteBackup {
+            destination_device, ..
+        } if context.device_id != Some(destination_device) => {
             Err(SensitiveActionDenial::InvalidActionTarget)
         }
         // Đích tự trùng nguy hiểm chưa có aggregate tiêu thụ chặn:
@@ -1474,7 +1534,7 @@ fn check_device_session(
         | SensitiveAction::ResetVaultPassword
         | SensitiveAction::RotateRecoveryKey
         | SensitiveAction::RestoreBackup { .. }
-        | SensitiveAction::PromoteBackup
+        | SensitiveAction::PromoteBackup { .. }
         | SensitiveAction::UnlockSuspectedExposure { .. }
         | SensitiveAction::ConfirmAnchor { .. }
         | SensitiveAction::SendFormerMemberNotice { .. } => Ok(()),
@@ -1503,6 +1563,23 @@ fn check_method(
                 }
             }
         }
+        Requirement::TrustedDestinationPasswordOrRecoveryKey => match method {
+            ReauthenticationMethod::VaultPassword | ReauthenticationMethod::RecoveryKey => Ok(()),
+            ReauthenticationMethod::BiometricCurrentSet => {
+                Err(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+            }
+            ReauthenticationMethod::Unknown => {
+                Err(SensitiveActionDenial::ReauthenticationMethodUnknown)
+            }
+        },
+        Requirement::AnyTrustedPasswordBiometricOrRecoveryKey => match method {
+            ReauthenticationMethod::VaultPassword
+            | ReauthenticationMethod::BiometricCurrentSet
+            | ReauthenticationMethod::RecoveryKey => Ok(()),
+            ReauthenticationMethod::Unknown => {
+                Err(SensitiveActionDenial::ReauthenticationMethodUnknown)
+            }
+        },
         Requirement::TrustedPrimaryVaultPasswordOnly => match method {
             ReauthenticationMethod::VaultPassword => Ok(()),
             ReauthenticationMethod::BiometricCurrentSet | ReauthenticationMethod::RecoveryKey => {
@@ -1817,7 +1894,7 @@ impl SensitiveActionGrant {
             | SensitiveAction::ResetVaultPassword
             | SensitiveAction::RotateRecoveryKey
             | SensitiveAction::RestoreBackup { .. }
-            | SensitiveAction::PromoteBackup
+            | SensitiveAction::PromoteBackup { .. }
             | SensitiveAction::UnlockSuspectedExposure { .. }
             | SensitiveAction::ConfirmAnchor { .. }
             | SensitiveAction::SendFormerMemberNotice { .. } => false,
@@ -1897,7 +1974,7 @@ impl SensitiveActionGrant {
             | SensitiveAction::ResetVaultPassword
             | SensitiveAction::RotateRecoveryKey
             | SensitiveAction::RestoreBackup { .. }
-            | SensitiveAction::PromoteBackup
+            | SensitiveAction::PromoteBackup { .. }
             | SensitiveAction::UnlockSuspectedExposure { .. }
             | SensitiveAction::ConfirmAnchor { .. }
             | SensitiveAction::SendFormerMemberNotice { .. } => false,
@@ -2047,9 +2124,13 @@ mod tests {
             SensitiveAction::ResetVaultPassword,
             SensitiveAction::RotateRecoveryKey,
             SensitiveAction::RestoreBackup {
-                snapshot: Some(id(22, VaultSnapshotId::from_uuid)),
+                snapshot: id(22, VaultSnapshotId::from_uuid),
+                destination_device: f.device,
             },
-            SensitiveAction::PromoteBackup,
+            SensitiveAction::PromoteBackup {
+                snapshot: id(22, VaultSnapshotId::from_uuid),
+                destination_device: f.device,
+            },
             SensitiveAction::UnlockSuspectedExposure { space: f.space },
             SensitiveAction::ConfirmAnchor { space: f.space },
             SensitiveAction::SendFormerMemberNotice {
@@ -2203,6 +2284,8 @@ mod tests {
         PrimaryPasswordOnly,
         PrimaryPasswordOrRecovery,
         PrimaryBiometricOnly,
+        DestinationPasswordOrRecovery,
+        AnyTrustedWithRecovery,
     }
 
     fn category(action: SensitiveAction) -> Category {
@@ -2229,21 +2312,23 @@ mod tests {
                 variant: EmailChangeVariant::WithOldEmailAccess,
                 ..
             } => Category::Primary,
-            SensitiveAction::RevokeDevice { .. }
-            | SensitiveAction::CancelEmailChange
+            SensitiveAction::CancelEmailChange
             | SensitiveAction::LockAccount
             // Promote: máy đích tin cậy exact (phụ trước promote),
             // cùng mức phương thức với AnyTrusted trong ma trận này.
             | SensitiveAction::PromoteVaultTransfer { .. } => Category::AnyTrusted,
+            SensitiveAction::RevokeDevice { .. } => Category::AnyTrustedWithRecovery,
             SensitiveAction::ChangeEmail {
                 variant: EmailChangeVariant::WithoutOldEmailAccess,
                 ..
             } => Category::WithoutOld,
             SensitiveAction::ExportVault => Category::PrimaryPasswordOnly,
-            SensitiveAction::ChangeVaultPassword
-            | SensitiveAction::RotateRecoveryKey
-            | SensitiveAction::RestoreBackup { .. }
-            | SensitiveAction::PromoteBackup => Category::PrimaryPasswordOrRecovery,
+            SensitiveAction::ChangeVaultPassword | SensitiveAction::RotateRecoveryKey => {
+                Category::PrimaryPasswordOrRecovery
+            }
+            SensitiveAction::RestoreBackup { .. } | SensitiveAction::PromoteBackup { .. } => {
+                Category::DestinationPasswordOrRecovery
+            }
             SensitiveAction::ResetVaultPassword => Category::PrimaryBiometricOnly,
         }
     }
@@ -2278,7 +2363,9 @@ mod tests {
                 | Category::PrimaryPasswordOnly
                 | Category::PrimaryPasswordOrRecovery
                 | Category::PrimaryBiometricOnly
-                | Category::AnyTrusted,
+                | Category::AnyTrusted
+                | Category::DestinationPasswordOrRecovery
+                | Category::AnyTrustedWithRecovery,
                 Untrusted,
             ) => {
                 return Err(DeviceNotTrusted);
@@ -2290,7 +2377,12 @@ mod tests {
                 | Category::PrimaryBiometricOnly,
                 TrustedPrimary,
             )
-            | (Category::AnyTrusted, TrustedPrimary | TrustedSecondary)
+            | (
+                Category::AnyTrusted
+                | Category::DestinationPasswordOrRecovery
+                | Category::AnyTrustedWithRecovery,
+                TrustedPrimary | TrustedSecondary,
+            )
             | (Category::WithoutOld, TrustedPrimary | TrustedSecondary | Untrusted) => {}
         }
         // Bước phương thức.
@@ -2299,6 +2391,11 @@ mod tests {
             (_, _, Some(ReauthenticationMethod::Unknown)) => Err(ReauthenticationMethodUnknown),
             (Category::Primary | Category::AnyTrusted, _, Some(VaultPassword))
             | (Category::Primary | Category::AnyTrusted, _, Some(BiometricCurrentSet))
+            | (Category::DestinationPasswordOrRecovery, _, Some(VaultPassword))
+            | (Category::DestinationPasswordOrRecovery, _, Some(RecoveryKey))
+            | (Category::AnyTrustedWithRecovery, _, Some(VaultPassword))
+            | (Category::AnyTrustedWithRecovery, _, Some(BiometricCurrentSet))
+            | (Category::AnyTrustedWithRecovery, _, Some(RecoveryKey))
             | (Category::PrimaryPasswordOnly, _, Some(VaultPassword))
             | (Category::PrimaryPasswordOrRecovery, _, Some(VaultPassword))
             | (Category::PrimaryPasswordOrRecovery, _, Some(RecoveryKey))
@@ -2306,6 +2403,7 @@ mod tests {
             | (Category::WithoutOld, TrustedPrimary | TrustedSecondary, Some(VaultPassword))
             | (Category::WithoutOld, _, Some(RecoveryKey)) => Ok(()),
             (Category::Primary | Category::AnyTrusted, _, Some(RecoveryKey))
+            | (Category::DestinationPasswordOrRecovery, _, Some(BiometricCurrentSet))
             | (Category::PrimaryPasswordOnly, _, Some(BiometricCurrentSet))
             | (Category::PrimaryPasswordOnly, _, Some(RecoveryKey))
             | (Category::PrimaryPasswordOrRecovery, _, Some(BiometricCurrentSet))
@@ -4350,9 +4448,17 @@ mod tests {
         }
         let primary = context(&f, DeviceTrustState::TrustedPrimary);
         for action in actions(&f) {
-            // Khóa khôi phục chỉ cho đổi email mất email cũ + nhóm
-            // mật khẩu két/khóa khôi phục trên máy chính.
-            if action != email && category(action) != Category::PrimaryPasswordOrRecovery {
+            // Khóa khôi phục chỉ cho đổi email mất email cũ, nhóm
+            // mật khẩu két/khóa khôi phục trên máy chính, khôi
+            // phục/promote trên chính máy đích và RevokeDevice.
+            if action != email
+                && !matches!(
+                    category(action),
+                    Category::PrimaryPasswordOrRecovery
+                        | Category::DestinationPasswordOrRecovery
+                        | Category::AnyTrustedWithRecovery
+                )
+            {
                 assert_eq!(
                     authorize(
                         primary,
@@ -5710,7 +5816,7 @@ mod tests {
             | SensitiveAction::RotateRecoveryKey
             | SensitiveAction::ChangeBackupDestination { .. }
             | SensitiveAction::RestoreBackup { .. }
-            | SensitiveAction::PromoteBackup
+            | SensitiveAction::PromoteBackup { .. }
             | SensitiveAction::UnlockSuspectedExposure { .. }
             | SensitiveAction::ConfirmAnchor { .. }
             | SensitiveAction::SendFormerMemberNotice { .. } => WaitClass::AccountWideBlocked,
@@ -6632,6 +6738,227 @@ mod tests {
                 SensitiveAction::RevokeDevice {
                     target_device: f.other_device,
                 },
+            )
+            .err(),
+            Some(SensitiveActionDenial::InvalidActionTarget)
+        );
+    }
+
+    /// CTO D6: Restore/Promote chỉ chính máy đích tin cậy (chính
+    /// hoặc phụ) + mật khẩu/khóa khôi phục tươi, snapshot/đích bắt
+    /// buộc; sai đích InvalidActionTarget, sinh trắc/OTP/passkey/
+    /// máy lạ/thu hồi/Unknown chối, AccountWideBlocked chờ email
+    /// vẫn chặn mọi presenter. RevokeDevice mint thêm khóa khôi
+    /// phục trên thiết bị tin cậy bất kỳ; Cancel/Lock không nới.
+    #[test]
+    fn cto_d6_restore_promote_destination_and_revoke_recovery_matrix() {
+        let f = fixture();
+        let snapshot = id(22, VaultSnapshotId::from_uuid);
+        for action in [
+            SensitiveAction::RestoreBackup {
+                snapshot,
+                destination_device: f.device,
+            },
+            SensitiveAction::PromoteBackup {
+                snapshot,
+                destination_device: f.device,
+            },
+        ] {
+            for trust in [
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+            ] {
+                let ctx = context(&f, trust);
+                for method in [
+                    ReauthenticationMethod::VaultPassword,
+                    ReauthenticationMethod::RecoveryKey,
+                ] {
+                    let grant =
+                        authorize(ctx, action, Some(evidence(&f, ctx, action, method))).unwrap();
+                    assert_eq!(grant.action(), action);
+                    assert_eq!(grant.device_id(), Some(f.device));
+                    assert!(grant.obligations().is_empty());
+                }
+                assert_eq!(
+                    authorize(
+                        ctx,
+                        action,
+                        Some(evidence(
+                            &f,
+                            ctx,
+                            action,
+                            ReauthenticationMethod::BiometricCurrentSet
+                        ))
+                    )
+                    .err(),
+                    Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+                );
+                assert_eq!(
+                    authorize(ctx, action, None).err(),
+                    Some(SensitiveActionDenial::ReauthenticationRequired)
+                );
+                // Sai máy đích: presenter tin cậy khác đích.
+                let wrong = match action {
+                    SensitiveAction::RestoreBackup { snapshot, .. } => {
+                        SensitiveAction::RestoreBackup {
+                            snapshot,
+                            destination_device: f.third_device,
+                        }
+                    }
+                    SensitiveAction::PromoteBackup { snapshot, .. } => {
+                        SensitiveAction::PromoteBackup {
+                            snapshot,
+                            destination_device: f.third_device,
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    authorize(
+                        ctx,
+                        wrong,
+                        Some(evidence(
+                            &f,
+                            ctx,
+                            wrong,
+                            ReauthenticationMethod::VaultPassword
+                        ))
+                    )
+                    .err(),
+                    Some(SensitiveActionDenial::InvalidActionTarget)
+                );
+                // AccountWideBlocked: chờ đổi email chặn mọi presenter.
+                let mut restricted = ctx;
+                restricted.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Known(Some(f.other_device)),
+                };
+                assert_eq!(
+                    authorize(
+                        restricted,
+                        action,
+                        Some(evidence(
+                            &f,
+                            restricted,
+                            action,
+                            ReauthenticationMethod::RecoveryKey
+                        ))
+                    )
+                    .err(),
+                    Some(SensitiveActionDenial::AccountRestricted)
+                );
+            }
+            // Máy lạ (OTP/passkey) kể cả khai đúng đích, thu hồi, Unknown.
+            for (trust, session, expected) in [
+                (
+                    DeviceTrustState::Untrusted,
+                    SessionAuthentication::OtpOnly,
+                    SensitiveActionDenial::DeviceNotTrusted,
+                ),
+                (
+                    DeviceTrustState::Untrusted,
+                    SessionAuthentication::PasskeyOnly,
+                    SensitiveActionDenial::DeviceNotTrusted,
+                ),
+                (
+                    DeviceTrustState::Revoked,
+                    SessionAuthentication::TrustedDevice,
+                    SensitiveActionDenial::DeviceRevoked,
+                ),
+                (
+                    DeviceTrustState::Unknown,
+                    SessionAuthentication::TrustedDevice,
+                    SensitiveActionDenial::DeviceTrustUnknown,
+                ),
+            ] {
+                let mut ctx = context(&f, trust);
+                ctx.device_id = Some(f.device);
+                ctx.session_authentication = session;
+                assert_eq!(
+                    authorize(
+                        ctx,
+                        action,
+                        Some(evidence(
+                            &f,
+                            ctx,
+                            action,
+                            ReauthenticationMethod::RecoveryKey
+                        ))
+                    )
+                    .err(),
+                    Some(expected),
+                    "{trust:?} {session:?}"
+                );
+            }
+        }
+        // RevokeDevice: khóa khôi phục mint trên chính/phụ tin cậy;
+        // máy lạ/tự thu hồi chối. Cancel/Lock không nới recovery.
+        let revoke = SensitiveAction::RevokeDevice {
+            target_device: f.third_device,
+        };
+        for trust in [
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+        ] {
+            let ctx = context(&f, trust);
+            for method in [
+                ReauthenticationMethod::VaultPassword,
+                ReauthenticationMethod::BiometricCurrentSet,
+                ReauthenticationMethod::RecoveryKey,
+            ] {
+                assert!(
+                    authorize(ctx, revoke, Some(evidence(&f, ctx, revoke, method))).is_ok(),
+                    "{trust:?} {method:?}"
+                );
+            }
+            for action in [
+                SensitiveAction::CancelEmailChange,
+                SensitiveAction::LockAccount,
+            ] {
+                assert_eq!(
+                    authorize(
+                        ctx,
+                        action,
+                        Some(evidence(
+                            &f,
+                            ctx,
+                            action,
+                            ReauthenticationMethod::RecoveryKey
+                        ))
+                    )
+                    .err(),
+                    Some(SensitiveActionDenial::ReauthenticationMethodNotAllowed)
+                );
+            }
+        }
+        let stranger = context(&f, DeviceTrustState::Untrusted);
+        assert_eq!(
+            authorize(
+                stranger,
+                revoke,
+                Some(evidence(
+                    &f,
+                    stranger,
+                    revoke,
+                    ReauthenticationMethod::RecoveryKey
+                ))
+            )
+            .err(),
+            Some(SensitiveActionDenial::DeviceNotTrusted)
+        );
+        let secondary = context(&f, DeviceTrustState::TrustedSecondary);
+        let self_revoke = SensitiveAction::RevokeDevice {
+            target_device: f.device,
+        };
+        assert_eq!(
+            authorize(
+                secondary,
+                self_revoke,
+                Some(evidence(
+                    &f,
+                    secondary,
+                    self_revoke,
+                    ReauthenticationMethod::RecoveryKey
+                ))
             )
             .err(),
             Some(SensitiveActionDenial::InvalidActionTarget)
