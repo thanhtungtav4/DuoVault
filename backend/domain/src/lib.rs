@@ -1261,7 +1261,11 @@
 //!   giao tối đa, retention terminal) tầng gọi truyền tường minh,
 //!   không `Default`/hằng số, ảnh chụp lưu cùng bản ghi. Claim chỉ
 //!   khi đến hạn + trong tuổi giao kèm khẳng định đủ điều kiện đúng
-//!   lớp, claim hết hạn thu hồi tính lần thử đã tiêu hao (lần cuối
+//!   lớp kiểm lại tại chính mốc claim (`observed_at` bằng đúng
+//!   `now`, dung sai 0 giây; quan sát cũ từ enqueue/lần trước bị
+//!   chối, người nhận bị thu hồi/rời space/đổi email thì ức chế
+//!   bản ghi đang chờ thay vì dispatch), claim hết hạn thu hồi
+//!   tính lần thử đã tiêu hao (lần cuối
 //!   dead-letter + cảnh báo vận hành), kết cục chỉ qua claim hiện
 //!   hành (ghi muộn chưa bị thu hồi được nhận), `Delivered` là
 //!   provider đã chấp nhận không phải đã đọc, thử lại lùi hàm mũ +

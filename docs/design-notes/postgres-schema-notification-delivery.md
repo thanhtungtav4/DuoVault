@@ -222,8 +222,10 @@ tác cuối dựng lại được từ hàng cha + hàng con, trừ nguyên nhâ
 - Ma trận thao tác cuối hai chiều theo năm kind trên 14 trục
   fingerprint nullable, trói fingerprint exact vào trạng thái
   nó sinh ra: claim dispatch (claim/mốc/hết hạn exact, TTL
-  exact, lớp exact lớp suy, quan sát trong [created, mốc thao
-  tác], reclaimed null hoặc lần trước) hoặc dead-letter thu
+  exact, lớp exact lớp suy, quan sát bằng đúng mốc thao tác
+  claim — dung sai 0 giây, CTO-NOTIFY-01 bổ sung 23/12/2026,
+  quan sát cũ từ enqueue/lần trước bị CHECK + guard chối
+  fail-closed — reclaimed null hoặc lần trước) hoặc dead-letter thu
   hồi lần cuối; record outcome (delivered/suppressed
   unreachable/dead-letter không hẹn lại jitter 0 không
   backoff/lịch; hẹn lại backoff exact
@@ -333,7 +335,10 @@ kiện `IF` thành null rồi đi nhánh false để lọt qua:
   trình mới khác claim hiện hành, claim thao tác trước,
   nguồn, delivery và id thao tác; `claim_expires_at = now +
   claim_ttl`; lớp đủ điều kiện exact lớp suy từ kind;
-  `last_observed_at` trong [sự kiện trước, now].
+  `last_observed_at` bằng đúng `last_operation_at` (kiểm lại
+  đủ điều kiện tại chính mốc claim, dung sai 0 giây; người nhận
+  bị thu hồi/rời space/đổi email sau enqueue thì suppress bản
+  ghi đang chờ trong giao dịch kiểm lại, không dispatch).
 - **record_outcome**: chỉ claimed đúng `claim_id` hiện hành
   (ghi muộn sau hết hạn claim chưa bị thu hồi vẫn nhận, tranh
   với thu hồi bằng CAS), lần thử exact hàng trước, đích
@@ -452,12 +457,15 @@ như ND-B6 hứa.
   nhận từ trục chủ thể, không chọn tập người nhận/kênh theo
   kind — nối dây sản phẩm đóng fail-closed chờ Smith chốt tập
   thông báo.
-- Claim trong giao dịch kiểm đủ điều kiện thật của người nhận
-  hiện tại (tài khoản hoạt động, thiết bị tin cậy + còn địa
-  chỉ dispatch, danh tính hiện tại, tư cách thành viên — hoặc
-  lớp cựu người nhận theo ma trận), mint khẳng định đúng lớp
-  suy + `observed_at` tươi; không đủ điều kiện thì suppress
-  trong chính giao dịch đó, không gửi. Chỉ gửi sau khi ghi
+- Claim trong giao dịch kiểm lại đủ điều kiện thật của người
+  nhận tại chính mốc `now` của claim (tài khoản hoạt động,
+  thiết bị tin cậy + còn địa chỉ dispatch, danh tính hiện tại,
+  tư cách thành viên — hoặc lớp cựu người nhận theo ma trận),
+  mint khẳng định đúng lớp suy + `observed_at` bằng đúng mốc
+  claim (dung sai 0 giây, domain + CHECK/guard 0014 cùng ép,
+  không grandfather); không đủ điều kiện thì suppress bản ghi
+  `pending`/`retry_scheduled`/`claimed` trong chính giao dịch
+  đó, không gửi. Chỉ gửi sau khi ghi
   claim nguyên tử CAS; địa chỉ/token dispatch giải quyết lúc
   gửi từ CSDL ngoài schema này, token xoay thì gửi token hiện
   tại của đúng thiết bị, hiệu ứng vô hiệu token chỉ xóa token

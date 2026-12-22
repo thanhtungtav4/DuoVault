@@ -1205,7 +1205,7 @@ BEGIN
             JOIN pg_namespace AS tn ON tn.oid = t.typnamespace
             WHERE p.pronamespace = app_schema_oid), ''),
             'UTF8')), 'hex')
-            <> '9efd73f17eb146566d9908a5aff3c6e3ed6ee6abe28c4205de94c36aa1e6804c'
+            <> '29b9c8512d6be347b4406d80818d0861ab9068ba710de2cd3f1a7e91225732c3'
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(t.tgname || ':' || c.relname
                     || ':' || fn.nspname || '.' || p.proname

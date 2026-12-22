@@ -37,7 +37,11 @@
 -- never moving backwards inside the database clock window, in
 -- exactly one of five closed transitions -- claim from a due
 -- pending or retry row or reclaiming an expired claim (the
--- reclaimed final attempt dead-letters instead), record outcome
+-- reclaimed final attempt dead-letters instead; the recorded
+-- eligibility observation instant equals the claim instant
+-- exactly, zero tolerance, so a stale observation from enqueue
+-- or a previous attempt can never dispatch to a recipient
+-- revoked, departed or superseded since), record outcome
 -- of the current claim only (delivered, retry with the exact
 -- backoff, jitter bound and retry-after floor, dead letter,
 -- suppression of an unreachable recipient, or expiry when the
@@ -815,8 +819,7 @@ CREATE TABLE app.notification_deliveries (
                     source_kind = 'account_closure' THEN
                     'former_recipient_notice' ELSE
                     'recipient_still_eligible' END)
-                AND last_observed_at >= created_at
-                AND last_observed_at <= last_operation_at
+                AND last_observed_at = last_operation_at
                 AND ((state_kind = 'claimed'
                         AND last_attempt = attempt_count
                         AND last_claim_id = claim_id
@@ -1385,10 +1388,7 @@ BEGIN
                         'former_recipient_notice' ELSE
                         'recipient_still_eligible' END)
                 OR NEW.last_observed_at IS NULL
-                OR NEW.last_observed_at
-                    < COALESCE(OLD.last_operation_at,
-                        OLD.created_at)
-                OR NEW.last_observed_at > NEW.last_operation_at
+                OR NEW.last_observed_at IS DISTINCT FROM NEW.last_operation_at
                 OR NEW.last_claim_id IS NULL
                 OR NEW.last_claim_id
                     IS NOT DISTINCT FROM OLD.claim_id

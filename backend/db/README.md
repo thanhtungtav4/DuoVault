@@ -374,8 +374,11 @@ là trạng thái lịch sử ở thời điểm viết slice.
   (mọi so sánh guard nullable null-safe `IS DISTINCT FROM`/
   `IS NOT DISTINCT FROM` + pin `IS NULL`, hình dạng
   claim/observe bọc `NOT ((...) IS TRUE)`): claim đến hạn/
-  thu hồi hết hạn (lần
-  cuối dead-letter)/record outcome đúng claim/suppress ma
+  thu hồi hết hạn (lần cuối dead-letter; kiểm lại đủ điều kiện
+  đúng mốc claim, `last_observed_at = last_operation_at` exact
+  dung sai 0 giây ở CHECK + guard, quan sát cũ từ enqueue/lần
+  trước fail-closed, không đủ điều kiện thì suppress bản ghi
+  đang chờ)/record outcome đúng claim/suppress ma
   trận reason cấm unreachable trực tiếp/observe hết tuổi +
   dead-letter claim cuối/purge terminal hết retention giữ
   khóa-kind-người nhận-attempt-terminal-tóm tắt-con, cấm
