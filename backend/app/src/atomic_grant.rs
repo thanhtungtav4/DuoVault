@@ -1,0 +1,821 @@
+//! Tiêu thụ grant nhạy cảm nguyên tử (residual #22): một
+//! [`SensitiveActionGrant`] dùng đúng một lần cho đúng
+//! action/param/fence/audience/actor, ở tầng app dev-store.
+//!
+//! # Hợp đồng
+//!
+//! - Khóa tiêu thụ là `(account_id, operation_id)`: `operation_id` là
+//!   nonce dùng một lần của grant §4.4. Lần trình đầu tiên **chiếm**
+//!   khóa vĩnh viễn trong sổ, kể cả khi bị từ chối vì lệch
+//!   action/param/fence/audience/actor, cờ thử lại, binding không hợp
+//!   lệ hay ngoài cửa sổ — bằng chứng đã trình bị cháy, đúng ngữ nghĩa
+//!   cổng nhạy cảm. Lần trình sau với cùng khóa, kể cả exact-retry
+//!   trùng mọi trục hay A-B-A quay lại tuple cũ, đều
+//!   [`AtomicGrantError::AlreadyConsumed`]: exact-retry không dùng lại
+//!   grant, muốn thử lại phải xác thực lại và mint grant mới với
+//!   `operation_id` mới (trừ ngoại lệ thử lại đổi email đang chờ ở
+//!   domain, vẫn mint grant mới).
+//! - Tuple exact đối chiếu: tài khoản, thiết bị actor (`Option`, máy
+//!   lạ `None` không khớp thiết bị nào), action (gồm đích trong enum),
+//!   [`SensitiveGrantBinding`] nguyên khối (param/fence/audience
+//!   digest + phiên bản) và cờ `pending_email_change_retry`. Kỳ vọng
+//!   ([`ExpectedGrantUse`]) do aggregate đích suy từ trạng thái server
+//!   trong cùng giao dịch, **không** chép từ request/grant trình lên:
+//!   chép từ grant thì đối chiếu tự khớp và vô nghĩa.
+//! - Nguyên tử trong một tiến trình: kiểm-khóa + ghi bản ghi là một
+//!   critical section duy nhất dưới [`Mutex`] (mô phỏng CAS
+//!   `INSERT ... ON CONFLICT DO NOTHING` trên ràng buộc duy nhất của
+//!   CSDL), kèm `generation` tăng đơn điệu cho mỗi lần chiếm khóa để
+//!   tầng gọi/CSDL đối chiếu thứ tự. Hai thread trình cùng khóa đồng
+//!   thời: đúng một lần chiếm được, còn lại `AlreadyConsumed`.
+//! - Rehydrate fail-closed toàn phần: bất kỳ bản ghi nào trùng khóa,
+//!   trùng/hở `generation` (phải liên tục `1..=n`, hở số là bản ghi đã
+//!   bị xóa), binding lạ/digest 0, cửa sổ grant không hợp
+//!   lệ hay `consumed_at` mâu thuẫn kết cục đều từ chối **toàn bộ**
+//!   sổ, không nạp một phần. Sổ đầy/tràn generation/mutex poison đều
+//!   fail-closed, không ghi đè bản ghi cũ.
+//!
+//! # Giới hạn trung thực / residual G1
+//!
+//! - Đây là sổ dev trong bộ nhớ một tiến trình, chưa nối
+//!   endpoint/router/binary, không phải bằng chứng G1/production/AC.
+//!   G1 phải thay bằng giao dịch CSDL thật: chiếm khóa, đối chiếu
+//!   hash/fence/actor và hiệu ứng aggregate trong **cùng một giao
+//!   dịch** (ràng buộc duy nhất `(account_id, operation_id)`), nếu
+//!   không crash giữa tiêu thụ và hiệu ứng sẽ cháy grant không hiệu
+//!   ứng hoặc hiệu ứng không tiêu thụ. Sổ này chỉ khóa hợp đồng và
+//!   thứ tự kiểm.
+//! - Domain không tính lại digest: `param_digest`/`fence_digest`/
+//!   `audience_digest` do server tính (bảng chuẩn hóa CTO-AUTH-01 mục
+//!   4); sổ chỉ đối chiếu exact và kiểm phiên bản/digest khác 0.
+//!   Thuật toán digest khóa ở G2, module này không khóa crypto.
+//! - Bản ghi tiêu thụ giữ vĩnh viễn theo khóa (chống replay/A-B-A);
+//!   chính sách lưu trữ/xóa tombstone là quyết định G1/G6, sổ dev chỉ
+//!   có trần số bản ghi fail-closed khi đầy.
+//! - Lỗi phân biệt lý do chỉ cho nội bộ server; ra ngoài chỉ trả
+//!   [`AtomicGrantError::public_code`] generic duy nhất, cấm đưa
+//!   `Debug` của lỗi/bản ghi/grant ra API hay log (oracle trạng thái).
+//!
+//! [`Mutex`]: std::sync::Mutex
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::{Mutex, MutexGuard};
+
+use duovault_domain::ids::{AccountId, DeviceId, SensitiveOperationId};
+use duovault_domain::invite::UnixSeconds;
+use duovault_domain::sensitive_action::{
+    EmailChangeVariant, ReauthenticationMethod, SensitiveAction, SensitiveActionGrant,
+    SensitiveGrantBinding,
+};
+
+/// Trần độ dài cửa sổ grant (CTO-AUTH-01): bản ghi rehydrate có cửa sổ
+/// dài hơn là bất khả thi từ cổng thật, từ chối toàn sổ.
+const MAX_GRANT_WINDOW_SECS: i64 = duovault_domain::cto_policy::REAUTHENTICATION_WINDOW_SECS;
+
+/// Kỳ vọng exact của aggregate đích cho lần tiêu thụ này, suy từ trạng
+/// thái server trong cùng giao dịch. Không `Default`; `Debug` che.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ExpectedGrantUse {
+    pub account_id: AccountId,
+    /// Thiết bị actor kỳ vọng; `None` chỉ khớp grant máy lạ.
+    pub device_id: Option<DeviceId>,
+    pub action: SensitiveAction,
+    pub binding: SensitiveGrantBinding,
+    pub pending_email_change_retry: bool,
+}
+
+impl fmt::Debug for ExpectedGrantUse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ExpectedGrantUse(..)")
+    }
+}
+
+/// Kết cục lần chiếm khóa đầu tiên. Mọi kết cục đều cháy khóa vĩnh
+/// viễn; chỉ `Applied` cấp biên nhận cho hiệu ứng aggregate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GrantConsumptionOutcome {
+    Applied,
+    /// Lệch action/param/fence/audience/actor/cờ thử lại, hoặc binding
+    /// không hợp lệ, trong cửa sổ grant.
+    BurnedMismatch,
+    /// Trình ngoài cửa sổ `observed_at <= now < valid_until`.
+    BurnedOutsideWindow,
+}
+
+/// Bản ghi tiêu thụ đã chiếm khóa, để export/rehydrate sổ dev. Trường
+/// công khai vì đây là dữ liệu lưu trữ phía server (không bí mật:
+/// digest mờ, định danh bản ghi); cấm đưa ra API/log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ConsumedGrantRecord {
+    pub account_id: AccountId,
+    pub device_id: Option<DeviceId>,
+    pub operation_id: SensitiveOperationId,
+    pub action: SensitiveAction,
+    pub method: ReauthenticationMethod,
+    pub binding: SensitiveGrantBinding,
+    pub pending_email_change_retry: bool,
+    pub observed_at: UnixSeconds,
+    pub valid_until: UnixSeconds,
+    pub consumed_at: UnixSeconds,
+    pub outcome: GrantConsumptionOutcome,
+    /// Thứ tự chiếm khóa, bắt đầu từ 1, tăng đơn điệu, không tái dùng.
+    pub generation: u64,
+}
+
+impl fmt::Debug for ConsumedGrantRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConsumedGrantRecord(..)")
+    }
+}
+
+/// Biên nhận tiêu thụ thành công: aggregate chỉ áp hiệu ứng khi cầm
+/// biên nhận này trong cùng giao dịch. Trường riêng tư, không
+/// `Clone`/`Copy`/`Serialize`, `Debug` che.
+pub struct GrantConsumptionReceipt {
+    account_id: AccountId,
+    device_id: Option<DeviceId>,
+    operation_id: SensitiveOperationId,
+    action: SensitiveAction,
+    binding: SensitiveGrantBinding,
+    generation: u64,
+}
+
+impl GrantConsumptionReceipt {
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn device_id(&self) -> Option<DeviceId> {
+        self.device_id
+    }
+
+    #[must_use]
+    pub const fn operation_id(&self) -> SensitiveOperationId {
+        self.operation_id
+    }
+
+    /// Action exact đã tiêu thụ: aggregate đối chiếu trước hiệu ứng,
+    /// biên nhận không dùng cho action/đích khác được.
+    #[must_use]
+    pub const fn action(&self) -> SensitiveAction {
+        self.action
+    }
+
+    /// Binding exact đã tiêu thụ (param/fence/audience).
+    #[must_use]
+    pub const fn binding(&self) -> SensitiveGrantBinding {
+        self.binding
+    }
+
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+impl fmt::Debug for GrantConsumptionReceipt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GrantConsumptionReceipt(..)")
+    }
+}
+
+/// Lý do từ chối nội bộ. Ra ngoài chỉ [`Self::public_code`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtomicGrantError {
+    /// Trần sổ bằng 0 khi dựng/rehydrate.
+    InvalidLimit,
+    /// Bản ghi rehydrate bất khả thi/mâu thuẫn: từ chối toàn sổ.
+    InvalidRecord,
+    /// Khóa đã bị chiếm (exact-retry, replay hay A-B-A).
+    AlreadyConsumed,
+    /// Lệch tuple exact hoặc binding không hợp lệ; khóa đã cháy.
+    Mismatch,
+    /// Ngoài cửa sổ grant; khóa đã cháy.
+    OutsideWindow,
+    /// Sổ đầy: không chiếm khóa được, fail-closed (grant đã tiêu hao
+    /// theo giá trị; tầng gọi không được mint lại cùng `operation_id`).
+    LedgerFull,
+    /// `generation` tràn: fail-closed, không tái dùng số cũ.
+    GenerationExhausted,
+    /// Mutex poison: fail-closed toàn sổ.
+    Poisoned,
+}
+
+impl AtomicGrantError {
+    /// Mã công khai generic duy nhất, giống hệt mã của cổng nhạy cảm
+    /// để không phân biệt được tầng từ chối từ ngoài.
+    #[must_use]
+    pub const fn public_code(self) -> &'static str {
+        "sensitive_action.not_available"
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    records: HashMap<(AccountId, SensitiveOperationId), ConsumedGrantRecord>,
+    next_generation: u64,
+}
+
+/// Sổ tiêu thụ grant nguyên tử trong bộ nhớ (dev). Xem doc module về
+/// hợp đồng và residual G1 CSDL.
+pub struct AtomicGrantLedger {
+    limit: usize,
+    inner: Mutex<Inner>,
+}
+
+impl fmt::Debug for AtomicGrantLedger {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AtomicGrantLedger(..)")
+    }
+}
+
+impl AtomicGrantLedger {
+    /// Sổ rỗng với trần số bản ghi; trần 0 bị từ chối.
+    ///
+    /// # Errors
+    /// [`AtomicGrantError::InvalidLimit`] nếu `limit == 0`.
+    pub fn new(limit: usize) -> Result<Self, AtomicGrantError> {
+        if limit == 0 {
+            return Err(AtomicGrantError::InvalidLimit);
+        }
+        Ok(Self {
+            limit,
+            inner: Mutex::new(Inner {
+                records: HashMap::new(),
+                next_generation: 1,
+            }),
+        })
+    }
+
+    /// Nạp lại sổ từ bản ghi đã export, fail-closed toàn phần: trùng
+    /// khóa/`generation`, binding lạ, cửa sổ bất khả thi hay
+    /// `consumed_at` mâu thuẫn kết cục đều từ chối toàn bộ.
+    ///
+    /// # Errors
+    /// [`AtomicGrantError::InvalidLimit`] nếu trần 0 hoặc số bản ghi
+    /// vượt trần; [`AtomicGrantError::InvalidRecord`] nếu bất kỳ bản
+    /// ghi nào không hợp lệ.
+    pub fn rehydrate(
+        limit: usize,
+        records: Vec<ConsumedGrantRecord>,
+    ) -> Result<Self, AtomicGrantError> {
+        if limit == 0 || records.len() > limit {
+            return Err(AtomicGrantError::InvalidLimit);
+        }
+        let mut by_key: HashMap<(AccountId, SensitiveOperationId), ConsumedGrantRecord> =
+            HashMap::with_capacity(records.len());
+        let mut generations: HashSet<u64> = HashSet::with_capacity(records.len());
+        let mut max_generation = 0_u64;
+        for record in records {
+            validate_record(&record)?;
+            if by_key
+                .insert((record.account_id, record.operation_id), record)
+                .is_some()
+                || !generations.insert(record.generation)
+            {
+                return Err(AtomicGrantError::InvalidRecord);
+            }
+            max_generation = max_generation.max(record.generation);
+        }
+        // Generation phải liên tục 1..=n: hở số nghĩa bản ghi đã bị
+        // xóa, nạp lại sẽ mở replay cho khóa đã cháy.
+        if max_generation != by_key.len() as u64 {
+            return Err(AtomicGrantError::InvalidRecord);
+        }
+        let next_generation = max_generation
+            .checked_add(1)
+            .ok_or(AtomicGrantError::InvalidRecord)?;
+        Ok(Self {
+            limit,
+            inner: Mutex::new(Inner {
+                records: by_key,
+                next_generation,
+            }),
+        })
+    }
+
+    /// Tiêu thụ `grant` nguyên tử đối chiếu `expected` tại `now`.
+    /// Grant tiêu hao theo giá trị kể cả khi bị từ chối; lần trình đầu
+    /// chiếm khóa vĩnh viễn (xem doc module).
+    ///
+    /// # Errors
+    /// [`AtomicGrantError`] phân biệt lý do cho nội bộ; ra ngoài chỉ
+    /// trả `public_code`.
+    pub fn consume(
+        &self,
+        grant: SensitiveActionGrant,
+        expected: ExpectedGrantUse,
+        now: UnixSeconds,
+    ) -> Result<GrantConsumptionReceipt, AtomicGrantError> {
+        let mut inner = self.lock()?;
+        let key = (grant.account_id(), grant.operation_id());
+        if inner.records.contains_key(&key) {
+            return Err(AtomicGrantError::AlreadyConsumed);
+        }
+        if inner.records.len() >= self.limit {
+            return Err(AtomicGrantError::LedgerFull);
+        }
+        let generation = inner.next_generation;
+        let next_generation = generation
+            .checked_add(1)
+            .ok_or(AtomicGrantError::GenerationExhausted)?;
+
+        let binding = grant.binding();
+        let in_window = grant.observed_at() <= now && now < grant.valid_until();
+        let exact = grant.account_id() == expected.account_id
+            && grant.device_id() == expected.device_id
+            && grant.action() == expected.action
+            && binding == expected.binding
+            && grant.is_pending_email_change_retry() == expected.pending_email_change_retry;
+        let (outcome, result) = if !in_window {
+            (
+                GrantConsumptionOutcome::BurnedOutsideWindow,
+                Err(AtomicGrantError::OutsideWindow),
+            )
+        } else if !binding_valid(binding) || !exact {
+            (
+                GrantConsumptionOutcome::BurnedMismatch,
+                Err(AtomicGrantError::Mismatch),
+            )
+        } else {
+            (GrantConsumptionOutcome::Applied, Ok(()))
+        };
+
+        inner.records.insert(
+            key,
+            ConsumedGrantRecord {
+                account_id: grant.account_id(),
+                device_id: grant.device_id(),
+                operation_id: grant.operation_id(),
+                action: grant.action(),
+                method: grant.method(),
+                binding,
+                pending_email_change_retry: grant.is_pending_email_change_retry(),
+                observed_at: grant.observed_at(),
+                valid_until: grant.valid_until(),
+                consumed_at: now,
+                outcome,
+                generation,
+            },
+        );
+        inner.next_generation = next_generation;
+        result.map(|()| GrantConsumptionReceipt {
+            account_id: key.0,
+            device_id: grant.device_id(),
+            operation_id: key.1,
+            action: grant.action(),
+            binding,
+            generation,
+        })
+    }
+
+    /// Export bản ghi theo thứ tự `generation` để lưu/rehydrate.
+    ///
+    /// # Errors
+    /// [`AtomicGrantError::Poisoned`] nếu mutex poison.
+    pub fn export_records(&self) -> Result<Vec<ConsumedGrantRecord>, AtomicGrantError> {
+        let inner = self.lock()?;
+        let mut records: Vec<ConsumedGrantRecord> = inner.records.values().copied().collect();
+        records.sort_by_key(|record| record.generation);
+        Ok(records)
+    }
+
+    /// Số khóa đã chiếm.
+    ///
+    /// # Errors
+    /// [`AtomicGrantError::Poisoned`] nếu mutex poison.
+    pub fn len(&self) -> Result<usize, AtomicGrantError> {
+        Ok(self.lock()?.records.len())
+    }
+
+    /// Sổ chưa chiếm khóa nào.
+    ///
+    /// # Errors
+    /// [`AtomicGrantError::Poisoned`] nếu mutex poison.
+    pub fn is_empty(&self) -> Result<bool, AtomicGrantError> {
+        Ok(self.lock()?.records.is_empty())
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Inner>, AtomicGrantError> {
+        // Mutex poison: fail-closed toàn sổ, không lấy lại dữ liệu.
+        self.inner.lock().map_err(|_| AtomicGrantError::Poisoned)
+    }
+}
+
+fn binding_valid(binding: SensitiveGrantBinding) -> bool {
+    binding.digest_version == SensitiveGrantBinding::SUPPORTED_DIGEST_VERSION
+        && binding.param_digest != [0; 32]
+        && binding.fence_digest != [0; 32]
+        && binding.audience_digest != [0; 32]
+}
+
+fn validate_record(record: &ConsumedGrantRecord) -> Result<(), AtomicGrantError> {
+    let window = record
+        .valid_until
+        .get()
+        .checked_sub(record.observed_at.get())
+        .ok_or(AtomicGrantError::InvalidRecord)?;
+    if record.generation == 0
+        || !binding_valid(record.binding)
+        || window <= 0
+        || window > MAX_GRANT_WINDOW_SECS
+        || record.method == ReauthenticationMethod::Unknown
+        || (record.pending_email_change_retry
+            && !matches!(
+                record.action,
+                SensitiveAction::ChangeEmail {
+                    variant: EmailChangeVariant::WithoutOldEmailAccess,
+                    ..
+                }
+            ))
+    {
+        return Err(AtomicGrantError::InvalidRecord);
+    }
+    let in_window =
+        record.observed_at <= record.consumed_at && record.consumed_at < record.valid_until;
+    let consistent = match record.outcome {
+        GrantConsumptionOutcome::Applied | GrantConsumptionOutcome::BurnedMismatch => in_window,
+        GrantConsumptionOutcome::BurnedOutsideWindow => !in_window,
+    };
+    if consistent {
+        Ok(())
+    } else {
+        Err(AtomicGrantError::InvalidRecord)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use duovault_domain::ids::SpaceId;
+    use duovault_domain::lease::AccountState;
+    use duovault_domain::sensitive_action::{
+        AccountRestriction, DeviceTrustState, SensitiveActionContext, SensitiveActionPolicy,
+        SessionAuthentication, VerifiedReauthentication, authorize_sensitive_action,
+    };
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    fn id<T>(n: u128, f: fn(Uuid) -> Option<T>) -> T {
+        f(Uuid::from_u128(n)).unwrap()
+    }
+
+    fn account() -> AccountId {
+        id(1, AccountId::from_uuid)
+    }
+    fn device() -> DeviceId {
+        id(2, DeviceId::from_uuid)
+    }
+    fn other_device() -> DeviceId {
+        id(3, DeviceId::from_uuid)
+    }
+    fn operation(n: u128) -> SensitiveOperationId {
+        id(100 + n, SensitiveOperationId::from_uuid)
+    }
+    fn binding() -> SensitiveGrantBinding {
+        SensitiveGrantBinding {
+            param_digest: [1; 32],
+            fence_digest: [2; 32],
+            audience_digest: [3; 32],
+            digest_version: 1,
+        }
+    }
+    fn action() -> SensitiveAction {
+        SensitiveAction::UnlockSuspectedExposure {
+            space: id(9, SpaceId::from_uuid),
+        }
+    }
+
+    fn grant(op: u128) -> SensitiveActionGrant {
+        grant_with(op, account(), Some(device()), action(), binding())
+    }
+
+    fn grant_with(
+        op: u128,
+        acct: AccountId,
+        dev: Option<DeviceId>,
+        act: SensitiveAction,
+        bind: SensitiveGrantBinding,
+    ) -> SensitiveActionGrant {
+        let context = SensitiveActionContext {
+            account_id: acct,
+            account_state: AccountState::Active,
+            device_id: dev,
+            device_trust: DeviceTrustState::TrustedPrimary,
+            session_authentication: SessionAuthentication::TrustedDevice,
+            restriction: AccountRestriction::None,
+        };
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
+            acct,
+            dev,
+            operation(op),
+            act,
+            ReauthenticationMethod::VaultPassword,
+            UnixSeconds::new(1_000),
+            UnixSeconds::new(1_300),
+            bind,
+        );
+        authorize_sensitive_action(
+            context,
+            act,
+            Some(evidence),
+            SensitiveActionPolicy::cto(),
+            UnixSeconds::new(1_100),
+        )
+        .unwrap()
+    }
+
+    fn expected() -> ExpectedGrantUse {
+        ExpectedGrantUse {
+            account_id: account(),
+            device_id: Some(device()),
+            action: action(),
+            binding: binding(),
+            pending_email_change_retry: false,
+        }
+    }
+
+    fn now() -> UnixSeconds {
+        UnixSeconds::new(1_100)
+    }
+
+    #[test]
+    fn exact_consume_applies_once_and_exact_retry_is_rejected() {
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        let receipt = ledger.consume(grant(1), expected(), now()).unwrap();
+        assert_eq!(receipt.generation(), 1);
+        assert_eq!(receipt.operation_id(), operation(1));
+        assert_eq!(receipt.account_id(), account());
+        assert_eq!(receipt.device_id(), Some(device()));
+        assert_eq!(receipt.action(), action());
+        assert_eq!(receipt.binding(), binding());
+        // Exact-retry: grant mới mint cùng operation_id, trùng mọi trục.
+        assert_eq!(
+            ledger.consume(grant(1), expected(), now()).unwrap_err(),
+            AtomicGrantError::AlreadyConsumed
+        );
+        assert_eq!(ledger.len().unwrap(), 1);
+    }
+
+    #[test]
+    fn every_axis_mismatch_burns_the_key() {
+        let mut cases: Vec<ExpectedGrantUse> = Vec::new();
+        let mut e = expected();
+        e.account_id = id(7, AccountId::from_uuid);
+        cases.push(e);
+        let mut e = expected();
+        e.device_id = Some(other_device());
+        cases.push(e);
+        let mut e = expected();
+        e.device_id = None;
+        cases.push(e);
+        let mut e = expected();
+        e.action = SensitiveAction::ExportVault;
+        cases.push(e);
+        let mut e = expected();
+        e.binding.param_digest = [9; 32];
+        cases.push(e);
+        let mut e = expected();
+        e.binding.fence_digest = [9; 32];
+        cases.push(e);
+        let mut e = expected();
+        e.binding.audience_digest = [9; 32];
+        cases.push(e);
+        let mut e = expected();
+        e.binding.digest_version = 2;
+        cases.push(e);
+        let mut e = expected();
+        e.pending_email_change_retry = true;
+        cases.push(e);
+
+        for (i, exp) in cases.into_iter().enumerate() {
+            let ledger = AtomicGrantLedger::new(10).unwrap();
+            assert_eq!(
+                ledger.consume(grant(1), exp, now()).unwrap_err(),
+                AtomicGrantError::Mismatch,
+                "case {i}"
+            );
+            // Khóa đã cháy: trình lại exact cũng không dùng được.
+            assert_eq!(
+                ledger.consume(grant(1), expected(), now()).unwrap_err(),
+                AtomicGrantError::AlreadyConsumed,
+                "case {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn outside_window_burns_and_window_is_half_open() {
+        for at in [999, 1_300, 5_000] {
+            let ledger = AtomicGrantLedger::new(10).unwrap();
+            assert_eq!(
+                ledger
+                    .consume(grant(1), expected(), UnixSeconds::new(at))
+                    .unwrap_err(),
+                AtomicGrantError::OutsideWindow
+            );
+            assert_eq!(
+                ledger.consume(grant(1), expected(), now()).unwrap_err(),
+                AtomicGrantError::AlreadyConsumed
+            );
+        }
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        assert!(
+            ledger
+                .consume(grant(1), expected(), UnixSeconds::new(1_000))
+                .is_ok()
+        );
+        assert!(
+            ledger
+                .consume(grant(2), expected(), UnixSeconds::new(1_299))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn aba_and_cross_account_same_operation_are_distinct_keys() {
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        ledger.consume(grant(1), expected(), now()).unwrap();
+        // B: operation khác; quay lại A vẫn bị chặn.
+        ledger.consume(grant(2), expected(), now()).unwrap();
+        assert_eq!(
+            ledger.consume(grant(1), expected(), now()).unwrap_err(),
+            AtomicGrantError::AlreadyConsumed
+        );
+        // Cùng operation_id nhưng tài khoản khác là khóa khác.
+        let other_account = id(7, AccountId::from_uuid);
+        let mut exp = expected();
+        exp.account_id = other_account;
+        let g = grant_with(1, other_account, Some(device()), action(), binding());
+        assert!(ledger.consume(g, exp, now()).is_ok());
+    }
+
+    #[test]
+    fn concurrent_same_key_exactly_one_wins() {
+        let ledger = Arc::new(AtomicGrantLedger::new(100).unwrap());
+        let handles: Vec<_> = (0..16)
+            .map(|_| {
+                let ledger = Arc::clone(&ledger);
+                std::thread::spawn(move || ledger.consume(grant(1), expected(), now()))
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Err(AtomicGrantError::AlreadyConsumed)))
+                .count(),
+            15
+        );
+        assert_eq!(ledger.len().unwrap(), 1);
+    }
+
+    #[test]
+    fn qa_concurrent_exact_vs_mismatch_only_first_presentation_counts() {
+        let ledger = Arc::new(AtomicGrantLedger::new(100).unwrap());
+        let mut bad = expected();
+        bad.binding.fence_digest = [9; 32];
+        let l1 = Arc::clone(&ledger);
+        let exact_thread = std::thread::spawn(move || {
+            l1.consume(grant(1), expected(), now())
+                .map(|r| r.generation())
+        });
+        let l2 = Arc::clone(&ledger);
+        let mismatch_thread =
+            std::thread::spawn(move || l2.consume(grant(1), bad, now()).map(|r| r.generation()));
+        let results = [
+            exact_thread.join().unwrap(),
+            mismatch_thread.join().unwrap(),
+        ];
+        // Đúng một lần trình chiếm khóa; lần còn lại AlreadyConsumed.
+        // Nếu mismatch thắng, exact cũng cháy theo (fail-closed).
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Err(AtomicGrantError::AlreadyConsumed)))
+                .count(),
+            1
+        );
+        assert_eq!(ledger.len().unwrap(), 1);
+        // Generation tăng cả sau lần cháy: khóa mới nhận số tiếp theo.
+        let receipt = ledger.consume(grant(2), expected(), now()).unwrap();
+        assert_eq!(receipt.generation(), 2);
+    }
+
+    #[test]
+    fn ledger_full_fails_closed_without_overwriting() {
+        assert_eq!(
+            AtomicGrantLedger::new(0).unwrap_err(),
+            AtomicGrantError::InvalidLimit
+        );
+        let ledger = AtomicGrantLedger::new(1).unwrap();
+        ledger.consume(grant(1), expected(), now()).unwrap();
+        assert_eq!(
+            ledger.consume(grant(2), expected(), now()).unwrap_err(),
+            AtomicGrantError::LedgerFull
+        );
+        // Bản ghi cũ nguyên vẹn: khóa 1 vẫn AlreadyConsumed, không bị ghi đè.
+        assert_eq!(
+            ledger.consume(grant(1), expected(), now()).unwrap_err(),
+            AtomicGrantError::AlreadyConsumed
+        );
+    }
+
+    #[test]
+    fn rehydrate_roundtrip_preserves_burned_keys_and_generation() {
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        ledger.consume(grant(1), expected(), now()).unwrap();
+        let mut bad = expected();
+        bad.binding.fence_digest = [9; 32];
+        assert!(ledger.consume(grant(2), bad, now()).is_err());
+        let records = ledger.export_records().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].generation, 1);
+        assert_eq!(records[1].outcome, GrantConsumptionOutcome::BurnedMismatch);
+
+        let restored = AtomicGrantLedger::rehydrate(10, records).unwrap();
+        assert_eq!(
+            restored.consume(grant(1), expected(), now()).unwrap_err(),
+            AtomicGrantError::AlreadyConsumed
+        );
+        assert_eq!(
+            restored.consume(grant(2), expected(), now()).unwrap_err(),
+            AtomicGrantError::AlreadyConsumed
+        );
+        let receipt = restored.consume(grant(3), expected(), now()).unwrap();
+        assert_eq!(receipt.generation(), 3);
+    }
+
+    #[test]
+    fn rehydrate_rejects_impossible_records_wholesale() {
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        ledger.consume(grant(1), expected(), now()).unwrap();
+        let good = ledger.export_records().unwrap().remove(0);
+
+        let mut dup_key = good;
+        dup_key.generation = 2;
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(10, vec![good, dup_key]).unwrap_err(),
+            AtomicGrantError::InvalidRecord
+        );
+        let mut dup_gen = good;
+        dup_gen.operation_id = operation(2);
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(10, vec![good, dup_gen]).unwrap_err(),
+            AtomicGrantError::InvalidRecord
+        );
+        for mutate in [
+            (|r: &mut ConsumedGrantRecord| r.generation = 0) as fn(&mut ConsumedGrantRecord),
+            |r| r.binding.param_digest = [0; 32],
+            |r| r.binding.digest_version = 2,
+            |r| r.valid_until = UnixSeconds::new(1_301),
+            |r| r.valid_until = r.observed_at,
+            |r| r.consumed_at = UnixSeconds::new(1_300),
+            |r| r.outcome = GrantConsumptionOutcome::BurnedOutsideWindow,
+            |r| r.method = ReauthenticationMethod::Unknown,
+            |r| r.pending_email_change_retry = true,
+            // Generation hở: bản ghi bị xóa, nạp lại mở replay.
+            |r| r.generation = 2,
+        ] {
+            let mut record = good;
+            mutate(&mut record);
+            assert_eq!(
+                AtomicGrantLedger::rehydrate(10, vec![record]).unwrap_err(),
+                AtomicGrantError::InvalidRecord
+            );
+        }
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(0, vec![]).unwrap_err(),
+            AtomicGrantError::InvalidLimit
+        );
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(1, vec![good, dup_key]).unwrap_err(),
+            AtomicGrantError::InvalidLimit
+        );
+        // Generation chạm trần: next không dựng được, từ chối toàn sổ.
+        let mut maxed = good;
+        maxed.generation = u64::MAX;
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(10, vec![maxed]).unwrap_err(),
+            AtomicGrantError::InvalidRecord
+        );
+    }
+
+    #[test]
+    fn public_code_is_generic_and_debug_redacted() {
+        for error in [
+            AtomicGrantError::AlreadyConsumed,
+            AtomicGrantError::Mismatch,
+            AtomicGrantError::OutsideWindow,
+            AtomicGrantError::LedgerFull,
+            AtomicGrantError::Poisoned,
+        ] {
+            assert_eq!(error.public_code(), "sensitive_action.not_available");
+        }
+        assert_eq!(format!("{:?}", expected()), "ExpectedGrantUse(..)");
+    }
+}
