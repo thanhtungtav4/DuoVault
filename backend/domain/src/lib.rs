@@ -1021,7 +1021,15 @@
 //!   của [`vault_transfer`] (giá trị/chặn trên chính sách, kết nối
 //!   cục bộ chéo nền tảng, người nhận thông báo, cảnh báo chưa sao
 //!   lưu/thêm nội dung sau ảnh chụp, kiểm bộ nhớ đích, tiếp tục sau
-//!   ngắt).
+//!   ngắt). Persistence nháp slice 0023
+//!   (`account_vault_transfers` 39 cột trải phẳng bản ghi + trục
+//!   thao tác cuối khử suy ra, refs append-only chống A-B-A chéo
+//!   sổ chung, một chuyển active/tài khoản, CAS mười ba chuyển,
+//!   validator deferred đòi ref + mục sổ từng snapshot và
+//!   effectuate chỉ commit khi đã complete/invalidate, ACL tự
+//!   mang app-only kể cả `manifest_digest` mờ cấm ra API/log;
+//!   grant/khẳng định/hiệu ứng/relay admission tầng gọi, chưa
+//!   PostgreSQL 17 thật, residual #17 không đóng).
 //! - **Chuyển cloud của space FR-12**
 //!   ([`space_cloud_migration::SpaceCloudStorage`], biên AC-14/AC-18,
 //!   không tuyên bố AC đạt): phạm vi thu hẹp chuyển hoàn chỉnh cloud

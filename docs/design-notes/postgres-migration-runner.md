@@ -590,13 +590,17 @@ migration_runner.py [plan|verify] [--migrations-dir DIR]
   không bị echo vào lỗi nhưng cũng chưa có chính sách riêng.
 - Migration tương lai sau 0019 (0020+) chạm bảng mới vẫn phải cập
   nhật ma trận grant + checker cùng review như slice 0019 đã ghi;
-  runner không tự cấp quyền cho object mới. Giá/quyết định
-  O11/O12 vẫn của Smith, phần này không chốt thay.
+  runner không tự cấp quyền cho object mới. Slice 0020, 0021,
+  0022 và 0023 (chuyển két, append-after-grants thứ tư) đã theo
+  mẫu đó: mỗi slice tự mang preflight exact số hàng state gồm
+  hàng của chính nó (23 hàng tại 0023) + ACL object của mình,
+  runner chỉ đổi comment 22→23 và test discovery 0001–0023.
+  Giá/quyết định O11/O12 vẫn của Smith, phần này không chốt thay.
 
 ## Kiểm chứng của phần này
 
 `backend/db/test_migration_runner.py` (unittest, thư mục tạm):
-discovery thật 0001–0019 liên tục; gap/trùng/0000/tên sai (kể cả
+discovery thật 0001–0023 liên tục; gap/trùng/0000/tên sai (kể cả
 tên mang newline cuối)/symlink file-thư mục/entry lạ/FIFO không
 treo, symlink thành phần cha là residual đã ghi; từng vi phạm
 envelope (CR/BOM/NUL/thiếu newline/thiếu-thừa `BEGIN;`/`COMMIT;`,
@@ -638,5 +642,5 @@ từng assert state/ACL database (kể cả grantee lạ
 CONNECT/CREATE/TEMP trên DB và USAGE/CREATE trên `public` bị thu
 hẹp assert)/default-privileges `migration` và
 `INSERT INTO migration` bị reject ở cả hai file; comment/reformat
-thuần vẫn được chấp nhận. Tổng checker: 3467 kiểm tra/1588
+thuần vẫn được chấp nhận. Tổng checker: 4234 kiểm tra/1933
 fixture; test runner: 65 test.

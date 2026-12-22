@@ -5,8 +5,9 @@ chưa triển khai production**. Bootstrap 0000 và chuỗi 0001–0019 đã
 qua lượt áp dụng mới và lượt kết nối lại không còn migration pending.
 Slice 0020 (khóa tài khoản, append-after-grants đầu tiên),
 slice 0021 (giới hạn lần thử khóa khôi phục, append-after-grants
-thứ hai) và slice 0022 (phòng thủ OTP, append-after-grants thứ
-ba) là nháp chưa áp dụng, chưa parser-verified.
+thứ hai), slice 0022 (phòng thủ OTP, append-after-grants thứ
+ba) và slice 0023 (chuyển két, append-after-grants thứ tư)
+là nháp chưa áp dụng, chưa parser-verified.
 [Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
 Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
 Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
@@ -656,19 +657,19 @@ là trạng thái lịch sử ở thời điểm viết slice.
   (chưa code) kết nối migrator, `SET ROLE` owner, advisory lock,
   đọc ba sự kiện catalog riêng (`migration_schema_exists`/
   `state_table_exists`/`app_schema_exists`), mỗi lần bảng state
-  tồn tại (resume rỗng/một phần/đủ 22 gồm cả) chạy hằng đóng băng
+  tồn tại (resume rỗng/một phần/đủ 23 gồm cả) chạy hằng đóng băng
   `STATE_INVENTORY_ASSERT_SQL` (đúng IF inventory state của 0019
   cộng assert kề chạm state, không đọc hàng, chỉ raise
   `inconsistent_state`) **trước khi đọc/tin hàng** và trước plan
-  — bảng giả đủ 22 hàng nhưng owner lạ/trigger trồng hàng fail
-  ngay, không bỏ qua chuỗi tới 0019/0022 — chỉ tạo state khi schema
+  — bảng giả đủ 23 hàng nhưng owner lạ/trigger trồng hàng fail
+  ngay, không bỏ qua chuỗi tới 0019/0023 — chỉ tạo state khi schema
   `migration` vắng + state vắng + `app` vắng + applied rỗng
   trong transaction riêng rồi assert lại/re-read/plan/apply
   0001 kèm hàng state; resume state có/`app` chưa/applied rỗng
   đi tiếp sau assert, `app` có/state vắng là
   `baseline_forbidden`, schema `migration` có/bảng vắng là
   `inconsistent_state`, cấm repair/baseline/backfill/force/skip.
-  Chạy tay 0001–0022 không còn hợp lệ, thiếu state thì 0019 và
+  Chạy tay 0001–0023 không còn hợp lệ, thiếu state thì 0019 và
   slice append-after-grants sau nó fail có chủ đích.
 - `migrations/0019_grants.sql` — chạy cuối sau 0001–0018 trong
   session migrator đã `SET ROLE duetvault_owner`: DO preflight
@@ -912,12 +913,73 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `retry_after` chỉ phiên đã xác thực của chính tài khoản.
   Thiết kế:
   `docs/design-notes/postgres-schema-account-otp-defence.md`.
+- `migrations/0023_account_vault_transfers.sql` — slice chuyển
+  két, append-after-grants thứ tư chạy sau 0001–0022
+  (0019–0022 bất biến), không ALTER nào, không nối relay
+  admission/endpoint-audit-notify: preflight fail-closed
+  session/role exact + đúng 23 hàng state gồm hàng của chính
+  nó (inventory bump 22→23) + tiền điều kiện
+  `accounts`/`account_device_registries`/`account_devices`/
+  `account_operation_ledger_entries`/`guard_fail` + không
+  object chuyển két có sẵn (hai bảng/năm index/ba function),
+  không khẳng định inventory 46/0019; hai bảng
+  `account_vault_transfers` (một hàng/lần chuyển không DELETE,
+  39 cột trải phẳng record + trục thao tác cuối khử suy ra
+  kind đóng 14/actor nullable/method chỉ initiate/reason chỉ
+  cancel `user_cancelled`/cause chỉ fail đóng ba, byte
+  `numeric` nguyên u64, relay khai báo ≤5368709120 + tổng ≤
+  khai báo+floor(5%)+16777216, local không trần,
+  `manifest_digest` bytea 32 khác 0 mọi kênh allowlist duy
+  nhất app-only cấm API/log chỉ ràng nhất quán, năm TTL trần
+  CTO 900/86400/604800/604800/86400, CHECK null-safe gương
+  rehydrate phương trình deadline/ma trận trường-tiến
+  trình-cleanup-đồng hồ pha/kind khả thi/sàn generation exact
+  +1 cleanup confirmed, PK tài khoản+chuyển + UNIQUE chuyển +
+  FK composite nguồn/đích/actor cùng tài khoản, partial
+  unique một active sáu pha hoặc cleanup pending + bốn index
+  deadline partial pairing/relay/retention/received) và
+  `account_vault_transfer_operations` (append-only PK tài
+  khoản+operation chống A-B-A, FK composite hàng chuyển,
+  không update/delete/purge); genesis generation 1 paired
+  not_required 0/0 nulls trong cửa sổ đồng hồ, `accounts`
+  `FOR SHARE` hiện diện không so created, đầu sổ thiết bị
+  `FOR SHARE` trước mục: primary=nguồn + cặp máy active, định
+  danh tươi cả refs lẫn sổ chung, vắng hàng unknown
+  fail-closed, vắng active chỉ chứng minh khi khóa đầu sổ
+  thao tác; CAS mười ba chuyển pin OLD→NEW exact trục không
+  nêu giữ nguyên (begin/progress tăng nghiêm ngặt/mark
+  stored/begin receipt/confirm lưu tạm cleanup pending
+  ngay/initiate trong cửa sổ hủy/effectuate hai biên/
+  complete registry con trỏ=đích+đích active/cancel actor thứ
+  ba chỉ đã nhận đủ + chưa effectuated/fail bốn pha trước
+  received/invalidate đích revoked/observe đúng điều kiện
+  governing promote chưa effectuated chỉ sau deadline/
+  confirm cleanup pending→confirmed không cổng deadline),
+  cleanup-khi-kết-thúc chung chỉ từ not_required relay đã
+  gửi/lưu, NoChange/exact-retry không ghi; validator
+  deferred hai bảng từng snapshot: ref exact + mục sổ chung
+  tại commit, ref không trước hàng hiện tại, snapshot
+  effectuate đòi hàng hiện tại completed/invalidated chống
+  kẹt token, cấm ép immediate rồi mutate; thứ tự khóa lớp 5
+  pha vault_transfer sau lock/recovery/OTP/closure/email/
+  cloud/vault_backup trước space, hàng (tài khoản, chuyển)
+  tăng + ref sau từng ghi, audit/outbox/directive/
+  notification + sổ sau, sổ cuối, bundle promote registry→
+  effectuate→registry promote→complete→refs→audit/outbox→hai
+  mục sổ; ACL tự mang cuối file: REVOKE PUBLIC hai bảng/ba
+  function, app SELECT/INSERT/UPDATE hàng + SELECT/INSERT
+  refs, worker không gì, không grant option. Không cột
+  khóa/mã ghép cặp/tên tệp/IP/token relay/email/session/
+  payload; grant/khẳng định/hiệu ứng/đóng băng chéo aggregate
+  tầng gọi, relay admission slice 0024, chưa PostgreSQL 17
+  thật, không đóng #17. Thiết kế:
+  `docs/design-notes/postgres-schema-account-vault-transfers.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
   0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng;
-  slice 0020, 0021 và 0022 append-after-grants có inventory/hash/
+  slice 0020, 0021, 0022 và 0023 append-after-grants có inventory/hash/
   marker/fixture riêng cộng hash DO preflight/từng câu
   grant-revoke theo vị trí và ma trận grant/revoke parse exact
   (worker không grant);
@@ -1267,11 +1329,12 @@ là trạng thái lịch sử ở thời điểm viết slice.
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi hai
-migration + hằng assert của runner; tổng 4021 kiểm tra/1831
+Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi ba
+migration + hằng assert của runner; tổng 4234 kiểm tra/1933
 fixture, test runner 65 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
-đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
+đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến,
+slice 0023 có 213 kiểm tra và 102 fixture đột biến
 (marker/fixture semantic từng slot mục đích: `burn_present[i]`
 ghi + xét witness, gán terminal, conflict-before, exact-compare
 bảy trục, hạng sàn generation từng purpose, purpose validator

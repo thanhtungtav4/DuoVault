@@ -63,8 +63,8 @@ is allowed to feed the plan; row count, names and checksums are
 then the plan's check, 0019 re-asserts inventory plus its 19
 rows at its own point, and append-after-grants slices from
 0020 on re-assert the exact applied rows including their own
-(22 rows at 0022) in their own preflight.  A planted state
-table with all 22 rows but an unknown
+(23 rows at 0023) in their own preflight.  A planted state
+table with all 23 rows but an unknown
 owner, or a trigger that plants rows, therefore fails as
 ``inconsistent_state`` before any row is believed, never as a
 skipped chain discovered only at 0019.  It may create the state
@@ -82,7 +82,7 @@ assert failure, may be repaired, backfilled or baselined, and
 state may never live in ``public``/``app`` or be created after
 0019.  The offline JSON contract in this module is deliberately
 not extended with the ``migration``-schema fact; the executor
-passes it to ``plan_migrations`` directly.  Running 0001..0022
+passes it to ``plan_migrations`` directly.  Running 0001..0023
 by hand (for example in psql) is no longer valid: without
 executor-created state, 0019 and every append-after-grants
 slice after it fail their preflights on purpose.  Slice 0019

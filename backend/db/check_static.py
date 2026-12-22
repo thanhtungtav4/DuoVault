@@ -5,8 +5,9 @@ migration), the draft migrations 0001, 0002, 0003,
 0014, 0015, 0016, 0017, 0018, 0019 (grants), 0020
 (account lock, the first append-after-grants slice) and
 0021 (account recovery key attempts, the second
-append-after-grants slice) and 0022 (account OTP defence,
-the third append-after-grants slice).
+append-after-grants slice), 0022 (account OTP defence,
+the third append-after-grants slice) and 0023 (account
+vault transfers, the fourth append-after-grants slice).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -73,7 +74,16 @@ preflight asserting the exact 22 applied rows including
 its own with no pre-existing OTP defence object, and its
 own ACL block checked by parsed grant/revoke matrices
 exact for its two tables and three functions with the
-worker role granted nothing; slice 0019 stays immutable
+worker role granted nothing; slice 0023 (account vault
+transfers) is the fourth append-after-grants slice in the
+same shape: its own inventories, hashes, markers and
+fixtures, its own preflight asserting the exact 23 applied
+rows including its own with no pre-existing vault transfer
+object, and its own ACL block checked by parsed grant/revoke
+matrices exact for its two tables, five indexes and three
+functions with the worker role granted nothing, the opaque
+manifest digest the one allowlisted digest axis; slice 0019
+stays immutable
 and no slice loosens another.
 Bootstrap 0000 (four roles, sole membership, fail-closed drift
 assert outside the future schemas app and migration -- including
@@ -192,6 +202,7 @@ MIGRATION_0018 = MIGRATIONS_DIR / "0018_account_access_tickets.sql"
 MIGRATION_0020 = MIGRATIONS_DIR / "0020_account_lock.sql"
 MIGRATION_0021 = MIGRATIONS_DIR / "0021_account_recovery_key_attempts.sql"
 MIGRATION_0022 = MIGRATIONS_DIR / "0022_account_otp_defence.sql"
+MIGRATION_0023 = MIGRATIONS_DIR / "0023_account_vault_transfers.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -18386,6 +18397,1240 @@ def mutation_fixtures_0022(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Slice 0023 (account vault transfers), the fourth
+# append-after-grants slice: own inventories, hashes, markers
+# and fixtures like slice 0022, plus its preflight DO block and
+# ACL statements hash-frozen by position and its grant/revoke
+# matrices parsed exact. Nothing here loosens any 0001..0022
+# inventory, hash or grant matrix, and no relay admission,
+# endpoint, audit or notification schema is touched. The one
+# allowlisted digest axis is manifest_digest, opaque and
+# app-only; every other secret-bearing fragment stays banned.
+# ---------------------------------------------------------------------
+
+EXPECTED_COLUMNS_0023 = {'account_vault_transfer_operations': [('account_id', 'uuid', True),
+                                       ('operation_id', 'uuid', True),
+                                       ('transfer_id', 'uuid', True),
+                                       ('kind', 'text', True),
+                                       ('resulting_generation',
+                                        'bigint',
+                                        True),
+                                       ('recorded_at',
+                                        'timestamptz',
+                                        True)],
+ 'account_vault_transfers': [('account_id', 'uuid', True),
+                             ('transfer_id', 'uuid', True),
+                             ('source_device_id', 'uuid', True),
+                             ('destination_device_id', 'uuid', True),
+                             ('channel', 'text', True),
+                             ('vault_snapshot_id', 'uuid', True),
+                             ('total_bytes', 'numeric', True),
+                             ('declared_vault_ciphertext_bytes',
+                              'numeric',
+                              True),
+                             ('manifest_digest', 'bytea', True),
+                             ('relay_consent', 'boolean', True),
+                             ('cellular_allowed', 'boolean', True),
+                             ('method', 'text', True),
+                             ('pairing_ttl_secs', 'bigint', True),
+                             ('relay_session_ttl_secs', 'bigint', True),
+                             ('store_forward_retention_secs',
+                              'bigint',
+                              True),
+                             ('received_verified_ttl_secs', 'bigint', True),
+                             ('promote_cancellation_window_secs',
+                              'bigint',
+                              True),
+                             ('phase', 'text', True),
+                             ('relay_cleanup', 'text', True),
+                             ('sent_bytes', 'numeric', True),
+                             ('received_bytes', 'numeric', True),
+                             ('created_at', 'timestamptz', True),
+                             ('pairing_deadline', 'timestamptz', True),
+                             ('relay_deadline', 'timestamptz', False),
+                             ('stored_at', 'timestamptz', False),
+                             ('retention_deadline', 'timestamptz', False),
+                             ('received_verified_at', 'timestamptz', False),
+                             ('received_deadline', 'timestamptz', False),
+                             ('promote_initiated_at', 'timestamptz', False),
+                             ('promote_effective_at', 'timestamptz', False),
+                             ('promote_effectuated_at',
+                              'timestamptz',
+                              False),
+                             ('generation', 'bigint', True),
+                             ('last_event_at', 'timestamptz', True),
+                             ('last_operation_id', 'uuid', True),
+                             ('last_operation_kind', 'text', True),
+                             ('last_operation_actor_device_id',
+                              'uuid',
+                              False),
+                             ('last_operation_method', 'text', False),
+                             ('last_operation_reason', 'text', False),
+                             ('last_operation_cause', 'text', False)]}
+EXPECTED_CONSTRAINTS_0023 = {'account_vault_transfer_operations': ['pk_account_vault_transfer_operations',
+                                       'fk_account_vault_transfer_operations_transfer',
+                                       'ck_account_vault_transfer_operations_ids_not_nil',
+                                       'ck_account_vault_transfer_operations_kind',
+                                       'ck_account_vault_transfer_operations_generation',
+                                       'ck_account_vault_transfer_operations_whole_seconds'],
+ 'account_vault_transfers': ['pk_account_vault_transfers',
+                             'uq_account_vault_transfers_transfer',
+                             'fk_account_vault_transfers_account',
+                             'fk_account_vault_transfers_source_device',
+                             'fk_account_vault_transfers_destination_device',
+                             'fk_account_vault_transfers_actor_device',
+                             'ck_account_vault_transfers_ids_not_nil',
+                             'ck_account_vault_transfers_devices_distinct',
+                             'ck_account_vault_transfers_channel',
+                             'ck_account_vault_transfers_phase',
+                             'ck_account_vault_transfers_cleanup',
+                             'ck_account_vault_transfers_method',
+                             'ck_account_vault_transfers_last_operation_kind',
+                             'ck_account_vault_transfers_reason_cause',
+                             'ck_account_vault_transfers_generation',
+                             'ck_account_vault_transfers_consent',
+                             'ck_account_vault_transfers_bytes',
+                             'ck_account_vault_transfers_manifest_digest',
+                             'ck_account_vault_transfers_ttl',
+                             'ck_account_vault_transfers_whole_seconds',
+                             'ck_account_vault_transfers_deadlines',
+                             'ck_account_vault_transfers_fields',
+                             'ck_account_vault_transfers_progress',
+                             'ck_account_vault_transfers_clock',
+                             'ck_account_vault_transfers_cleanup_matrix',
+                             'ck_account_vault_transfers_last_operation',
+                             'ck_account_vault_transfers_floor']}
+EXPECTED_TABLES_0023 = set(EXPECTED_COLUMNS_0023)
+EXPECTED_INDEXES_0023 = {'ix_account_vault_transfers_pairing_deadline',
+ 'ix_account_vault_transfers_received_deadline',
+ 'ix_account_vault_transfers_relay_deadline',
+ 'ix_account_vault_transfers_retention_deadline',
+ 'uq_account_vault_transfers_one_active'}
+EXPECTED_FUNCTIONS_0023 = ['guard_account_vault_transfers',
+ 'guard_account_vault_transfer_operations',
+ 'validate_account_vault_transfers']
+EXPECTED_TRIGGERS_0023 = {'trg_account_vault_transfer_operations_guard': (False,
+                                                 'BEFORE INSERT OR UPDATE '
+                                                 'OR DELETE',
+                                                 'account_vault_transfer_operations',
+                                                 False,
+                                                 'guard_account_vault_transfer_operations'),
+ 'trg_account_vault_transfer_operations_valid': (True,
+                                                 'AFTER INSERT',
+                                                 'account_vault_transfer_operations',
+                                                 True,
+                                                 'validate_account_vault_transfers'),
+ 'trg_account_vault_transfers_guard': (False,
+                                       'BEFORE INSERT OR UPDATE OR DELETE',
+                                       'account_vault_transfers',
+                                       False,
+                                       'guard_account_vault_transfers'),
+ 'trg_account_vault_transfers_valid': (True,
+                                       'AFTER INSERT OR UPDATE',
+                                       'account_vault_transfers',
+                                       True,
+                                       'validate_account_vault_transfers')}
+EXPECTED_HASHES_0023 = {'constraint:account_vault_transfer_operations.ck_account_vault_transfer_operations_generation': '54d68ba335dc9872',
+ 'constraint:account_vault_transfer_operations.ck_account_vault_transfer_operations_ids_not_nil': 'a396905ec48f3d6f',
+ 'constraint:account_vault_transfer_operations.ck_account_vault_transfer_operations_kind': '5fb6afb92fde6856',
+ 'constraint:account_vault_transfer_operations.ck_account_vault_transfer_operations_whole_seconds': '4436562ced0ed945',
+ 'constraint:account_vault_transfer_operations.fk_account_vault_transfer_operations_transfer': '57b639381a6e1304',
+ 'constraint:account_vault_transfer_operations.pk_account_vault_transfer_operations': 'db281d27b7d9b455',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_bytes': 'b2dc13f882a6991f',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_channel': 'afb03c0bf28b330c',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_cleanup': 'f38d490d4700fec0',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_cleanup_matrix': '6b9cde0562cf0ee6',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_clock': '30907ffa7b40793a',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_consent': '3ce0b5ee635480b5',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_deadlines': '7aa67cd73832661b',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_devices_distinct': '2e762609609bcfbd',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_fields': 'c92575966fc6e96a',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_floor': '3f424c329455c8c1',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_generation': '8789fe8b516c6694',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_ids_not_nil': 'a78b933cb9d94ef1',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_last_operation': 'bc47b515a339f365',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_last_operation_kind': '3ff5a3c9fba6f672',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_manifest_digest': 'f1b47a9c18923cf8',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_method': '0d15faabfca0fc60',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_phase': 'ff03589d569f2872',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_progress': '67429b806acb9830',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_reason_cause': 'ebd04a22289c3b32',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_ttl': '9d4e5c2f8289a004',
+ 'constraint:account_vault_transfers.ck_account_vault_transfers_whole_seconds': '67f9a24622fb24d7',
+ 'constraint:account_vault_transfers.fk_account_vault_transfers_account': '41ef5f2578826e9f',
+ 'constraint:account_vault_transfers.fk_account_vault_transfers_actor_device': 'a151bc52d4a8bab0',
+ 'constraint:account_vault_transfers.fk_account_vault_transfers_destination_device': 'e9a5a47f6c85e431',
+ 'constraint:account_vault_transfers.fk_account_vault_transfers_source_device': 'cc993a6aeeadfdca',
+ 'constraint:account_vault_transfers.pk_account_vault_transfers': '2a9838cd4f0b43c6',
+ 'constraint:account_vault_transfers.uq_account_vault_transfers_transfer': '1ed9fb071a6d6206',
+ 'function-body:guard_account_vault_transfer_operations': '23f32e4ee9bb6f40',
+ 'function-body:guard_account_vault_transfers': '5a696b9556bfea30',
+ 'function-body:validate_account_vault_transfers': '38e3901f38b79f24',
+ 'function:guard_account_vault_transfer_operations': 'db8fc2996bd94b6e',
+ 'function:guard_account_vault_transfers': 'c41bca020289d228',
+ 'function:validate_account_vault_transfers': 'f38ad1497c3a0456',
+ 'index:ix_account_vault_transfers_pairing_deadline': '337ada4cc74b7ae1',
+ 'index:ix_account_vault_transfers_received_deadline': '24ffa841899d6c84',
+ 'index:ix_account_vault_transfers_relay_deadline': '4a467a0012646cc0',
+ 'index:ix_account_vault_transfers_retention_deadline': '001c20ae3d85b8bf',
+ 'index:uq_account_vault_transfers_one_active': 'b171ff7fd95c18e1',
+ 'migration:normalized': '3082105b4f771675',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'statement:do:0': '7eb110b48cddff7f',
+ 'statement:grant:0': '9660dd9fcb1d838c',
+ 'statement:grant:1': '0ae21774779b115c',
+ 'statement:revoke:0': '3c0a9ed7b85d94d6',
+ 'statement:revoke:1': 'a8fa3bb09ce1337d',
+ 'statement:revoke:2': '0fc5d01833d2b79a',
+ 'statement:revoke:3': '15a2774a895ae04f',
+ 'statement:revoke:4': 'cae44792366630cf',
+ 'table:account_vault_transfer_operations': '43042d8f0ab8a62a',
+ 'table:account_vault_transfers': 'c2dc3d48a9a8e73e',
+ 'trigger:trg_account_vault_transfer_operations_guard': '49b2cb0f585fbe65',
+ 'trigger:trg_account_vault_transfer_operations_valid': 'fb4892c517c81af5',
+ 'trigger:trg_account_vault_transfers_guard': '87ee4c9616eb63b9',
+ 'trigger:trg_account_vault_transfers_valid': 'b8c43eda5171f573'}
+EXPECTED_KINDS_0023 = ['begin',
+ 'do',
+ 'table',
+ 'table',
+ 'index',
+ 'index',
+ 'index',
+ 'index',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'trigger',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'grant',
+ 'grant',
+ 'commit']
+
+EXPECTED_RETURN_COUNTS_0023 = {
+    'guard_account_vault_transfers': 1,
+    'guard_account_vault_transfer_operations': 1,
+    'validate_account_vault_transfers': 1,
+}
+
+# Slice 0023 is append-after-grants: grant, revoke and public
+# are its own ACL vocabulary, pinned exact by the parsed
+# matrices in validate_0023 instead of the forbidden list.
+# Every other base word stays forbidden (including "alter":
+# this slice alters nothing, "default": no column default may
+# ever create a transfer row, and "email": no email axis
+# touches this slice), plus the secret, identity and evidence
+# axes the transfer rows must never carry: no key, pairing
+# code, file name, network address, relay token or path,
+# session or payload axis ever touches this slice. The opaque
+# manifest_digest axis is the one allowlisted digest naming
+# family, checked by fragment scan in validate_0023 with that
+# exact identifier stripped.
+FORBIDDEN_WORDS_0023 = [
+    word for word in FORBIDDEN_WORDS
+    if word not in ("grant", "revoke")
+] + [
+    "push", "attestation", "assertion", "pii",
+    "wipe", "evidence", "address", "session", "cookie",
+    "credential", "payload", "content", "signature", "bearer",
+    "jwt", "salt", "nonce", "endpoint", "url", "phone",
+    "location", "private", "label",
+    "hmac", "pepper", "passkey", "ip", "code",
+    "verification",
+]
+MARKERS_0023 = [
+    ('VT-B1 genesis generation 1', 'NEW.generation <> 1', 1),
+    ('VT-B1 genesis paired', "NEW.phase <> 'paired'", 1),
+    ('VT-B1 genesis source is primary',
+     'registry_primary IS DISTINCT FROM NEW.source_device_id',
+     1),
+    ('VT-B1 genesis both devices active',
+     'active_count <> 2', 1),
+    ('VT-B1/B2/B6 operation reference namespace demand',
+     'FROM app.account_vault_transfer_operations '
+     'WHERE account_id = NEW.account_id '
+     'AND operation_id = NEW.last_operation_id', 3),
+    ('VT-B1/B2/B6 shared ledger namespace demand',
+     'FROM app.account_operation_ledger_entries '
+     'WHERE account_id = NEW.account_id '
+     'AND operation_id = NEW.last_operation_id', 3),
+    ('VT-B2 generation step one',
+     'NEW.generation <> OLD.generation + 1', 1),
+    ('VT-B2 event instant monotonic',
+     'NEW.last_event_at < OLD.last_event_at', 1),
+    ('VT-B2 immutable manifest digest',
+     'NEW.manifest_digest <> OLD.manifest_digest', 1),
+    ('VT-B2 create kind never again',
+     "NEW.last_operation_kind = 'create'", 1),
+    ('VT-B2 head delete blocked',
+     "IF TG_OP = 'DELETE' THEN PERFORM app.guard_fail(); "
+     "ELSIF TG_OP = 'INSERT'", 1),
+    ('VT-B2 begin transfer pin',
+     "WHEN 'begin_transfer' THEN OLD.phase = 'paired' "
+     "AND NEW.phase = 'transferring'", 1),
+    ('VT-B2 progress sent strictly increases',
+     'NEW.sent_bytes > OLD.sent_bytes', 1),
+    ('VT-B2 progress received strictly increases',
+     'NEW.received_bytes > OLD.received_bytes', 1),
+    ('VT-B2 mark stored instant exact',
+     'NEW.stored_at = NEW.last_event_at', 1),
+    ('VT-B2 begin receipt resets received',
+     'NEW.received_bytes = 0', 1),
+    ('VT-B2 confirm store and forward branch',
+     "NEW.channel = 'store_and_forward' "
+     "AND OLD.phase = 'receiving'", 1),
+    ('VT-B2 confirm received total exact',
+     'NEW.received_bytes = NEW.total_bytes', 1),
+    ('VT-B2 initiate inside cancellation window',
+     'NEW.promote_effective_at <= OLD.received_deadline', 1),
+    ('VT-B2 effectuate window exact',
+     'OLD.promote_effective_at <= NEW.last_event_at '
+     'AND NEW.last_event_at <= OLD.received_deadline', 1),
+    ('VT-B2 complete registry pointer on destination',
+     'registry_primary IS DISTINCT FROM '
+     'NEW.destination_device_id', 1),
+    ('VT-B2 complete realtime cleanup pending',
+     "NEW.channel = 'realtime_relay' "
+     "AND NEW.relay_cleanup = 'pending'", 1),
+    ('VT-B2 cancel third device only after receipt',
+     'OR OLD.received_verified_at IS NOT NULL) '
+     'AND NEW.relay_cleanup = cleanup_on_end', 1),
+    ('VT-B2 cancel never after effectuation',
+     "OLD.promote_effectuated_at IS NULL "
+     "AND NEW.phase = 'cancelled'", 1),
+    ('VT-B2 fail only pre-received phases',
+     "OLD.phase IN ( 'paired', 'transferring', "
+     "'stored_on_relay', 'receiving') "
+     "AND NEW.phase = 'failed'", 1),
+    ('VT-B2 invalidate destination revoked',
+     "destination_status IS DISTINCT FROM 'revoked'", 1),
+    ('VT-B2 observe promote pending strictly after deadline',
+     'OLD.promote_effectuated_at IS NULL '
+     'AND NEW.last_event_at > OLD.received_deadline', 1),
+    ('VT-B2 observe received at deadline',
+     "OLD.phase = 'received_verified' "
+     'AND NEW.last_event_at >= OLD.received_deadline', 1),
+    ('VT-B2 confirm cleanup pending to confirmed',
+     "OLD.relay_cleanup = 'pending' "
+     "AND NEW.relay_cleanup = 'confirmed'", 1),
+    ('VT-B2 ending cleanup rule relay only',
+     "OLD.relay_cleanup = 'not_required' "
+     "AND OLD.channel IN ( 'realtime_relay', "
+     "'store_and_forward')", 1),
+    ('VT-B3 reference guard exact last operation',
+     'head_row.last_operation_id <> NEW.operation_id', 1),
+    ('VT-B3 references guard append only',
+     "IF TG_OP = 'DELETE' THEN result_row := OLD; "
+     "PERFORM app.guard_fail(); ELSIF TG_OP = 'UPDATE' THEN "
+     'PERFORM app.guard_fail();', 1),
+    ('VT-B3 references primary key composite account operation',
+     'pk_account_vault_transfer_operations PRIMARY KEY '
+     '(account_id, operation_id)', 1),
+    ('VT-B3 reference guard row read share-locked',
+     'WHERE account_id = NEW.account_id '
+     'AND transfer_id = NEW.transfer_id FOR SHARE', 1),
+    ('VT-B3 actor composite foreign key',
+     'fk_account_vault_transfers_actor_device '
+     'FOREIGN KEY (account_id, '
+     'last_operation_actor_device_id) '
+     'REFERENCES app.account_devices (account_id, device_id)',
+     1),
+    ('VT-B4 package cap five percent floored',
+     'floor( declared_vault_ciphertext_bytes * 5 / 100)', 1),
+    ('VT-B4 manifest digest length 32',
+     'octet_length(manifest_digest) = 32', 1),
+    ('VT-B4 generation floor terminal stored term',
+     'WHEN stored_at IS NOT NULL THEN '
+     'CASE WHEN received_bytes > 0 THEN 7 ELSE 5 END', 1),
+    ('VT-B4 generation floor confirmed cleanup term',
+     "CASE WHEN relay_cleanup = 'confirmed' "
+     'THEN 1 ELSE 0 END', 1),
+    ('VT-B6 validator reference generation exact',
+     'resulting_generation = NEW.generation', 1),
+    ('VT-B6 validator effectuate current row ended',
+     "AND phase IN ('completed', 'invalidated')", 1),
+    ('VT-B6 validator queued reference not ahead of row',
+     'NEW.resulting_generation > head_row.generation OR '
+     'NEW.recorded_at > head_row.last_event_at', 1),
+    ('active index cleanup pending holds the slot',
+     "OR relay_cleanup = 'pending'", 1),
+    ('preflight exact 23 applied rows', '<> 23', 1),
+    ('preflight own state row',
+     "'23:0023_account_vault_transfers.sql'", 1),
+    ('preflight migrator session',
+     "session_user <> 'duetvault_migrator'", 1),
+    ('preflight owner role',
+     "current_user <> 'duetvault_owner'", 1),
+    ('preflight four prerequisite tables',
+     'AND relowner = owner_oid) <> 4', 1),
+    ('preflight planted active index named',
+     "'uq_account_vault_transfers_one_active'", 1),
+    ('VT-B4 pairing deadline equation exact',
+     'EXTRACT(EPOCH FROM pairing_deadline) '
+     '- EXTRACT(EPOCH FROM created_at) = pairing_ttl_secs', 1),
+    ('VT-B4 relay consent demanded',
+     "(channel = 'local' OR relay_consent)", 1),
+    ('VT-B4 source distinct from destination',
+     'source_device_id <> destination_device_id', 1),
+    ('VT-B4 whole seconds created',
+     'EXTRACT(EPOCH FROM created_at) '
+     '= FLOOR(EXTRACT(EPOCH FROM created_at))', 1),
+    ('VT-B4 progress paired zero',
+     "WHEN 'paired' THEN sent_bytes = 0 "
+     'AND received_bytes = 0', 1),
+    ('VT-B4 clock paired before pairing deadline',
+     "WHEN 'paired' THEN last_event_at < pairing_deadline", 1),
+    ('VT-B4 cleanup local never',
+     "WHEN 'local' THEN relay_cleanup = 'not_required'", 1),
+    ('VT-B4 method axis only initiate promotion',
+     '(last_operation_method IS NOT NULL) '
+     "= (last_operation_kind = 'initiate_promotion')", 1),
+    ('VT-B4 generation floor receiving term',
+     "WHEN 'receiving' THEN CASE WHEN received_bytes > 0 "
+     'THEN 6 ELSE 5 END', 1),
+    ('VT-B4 generation floor received channel term',
+     "WHEN 'received_verified' THEN "
+     "CASE WHEN channel = 'store_and_forward' "
+     'THEN 7 ELSE 4 END', 1),
+    ('VT-B4 generation floor transferring term',
+     "WHEN 'transferring' THEN CASE WHEN sent_bytes > 0 "
+     'THEN 3 ELSE 2 END', 1),
+    ('VT-B4 cancel window below received ttl',
+     'promote_cancellation_window_secs '
+     '< received_verified_ttl_secs', 1),
+    ('VT-B4 relay ttl at least pairing ttl',
+     'relay_session_ttl_secs >= pairing_ttl_secs', 1),
+    ('VT-B4 package cap exact',
+     'total_bytes <= declared_vault_ciphertext_bytes '
+     '+ floor( declared_vault_ciphertext_bytes * 5 / 100) '
+     '+ 16777216', 1),
+    ('VT-B4 relay declared ceiling exact',
+     'declared_vault_ciphertext_bytes <= 5368709120', 1),
+    ('VT-B2 pairing deadline gate strict',
+     'NEW.last_event_at < NEW.pairing_deadline', 4),
+    ('VT-B2 relay deadline gate strict',
+     'NEW.last_event_at < NEW.relay_deadline', 2),
+    ('VT-B2 retention deadline gate strict',
+     'NEW.last_event_at < OLD.retention_deadline', 3),
+    ('VT-B4 cleanup realtime completed pending or confirmed',
+     "phase = 'completed' AND relay_cleanup <> 'not_required'",
+     1),
+    ('VT-B4 cleanup store and forward received pending or '
+     'confirmed',
+     "phase IN ( 'received_verified', 'promote_pending', "
+     "'completed') AND relay_cleanup <> 'not_required'", 1),
+    ('VT-B2 confirm store and forward cleanup pending at once',
+     "NEW.channel = 'store_and_forward' "
+     "AND OLD.phase = 'receiving' "
+     'AND OLD.received_bytes = OLD.total_bytes '
+     'AND NEW.last_event_at < OLD.retention_deadline '
+     "AND NEW.relay_cleanup = 'pending'", 1),
+    ('VT-B2 fresh operation identifier exact retry no write',
+     'NEW.last_operation_id = OLD.last_operation_id', 1),
+    ('VT-B4 manifest digest nonzero',
+     "manifest_digest <> '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea",
+     1),
+]
+BOUND_MARKERS_0023 = [
+    ('pairing ttl ceiling 900', r'\b900\b', 1),
+    ('relay and cancel window ceilings 86400', r'\b86400\b', 2),
+    ('retention and received ceilings 604800',
+     r'\b604800\b', 2),
+    ('generation ceiling', r'\b1000000000\b', 2),
+    ('relay declared ceiling 5 GiB', r'\b5368709120\b', 1),
+    ('package cap fixed allowance', r'\b16777216\b', 1),
+    ('u64 byte ceiling', r'\b18446744073709551615\b', 2),
+    ('manifest digest 32 bytes', r'\b32\b', 1),
+    ('clock window ahead', "interval '60 seconds'", 2),
+    ('clock window behind', "interval '300 seconds'", 2),
+]
+
+# The exact append-after-grants ACL of slice 0023: PUBLIC
+# revoked on the two tables and three functions, the app role
+# granted exactly the guard-gated privileges, the worker role
+# granted nothing. Parsed with the same matrix parser as
+# bootstrap 0000 and slice 0019.
+EXPECTED_GRANTS_0023 = {
+    ("select", "app.account_vault_transfers", "duetvault_app"),
+    ("insert", "app.account_vault_transfers", "duetvault_app"),
+    ("update", "app.account_vault_transfers", "duetvault_app"),
+    ("select", "app.account_vault_transfer_operations",
+     "duetvault_app"),
+    ("insert", "app.account_vault_transfer_operations",
+     "duetvault_app"),
+}
+EXPECTED_REVOKES_0023 = {
+    ("all", "table app.account_vault_transfers", "public"),
+    ("all", "table app.account_vault_transfer_operations",
+     "public"),
+    ("all", "function app.guard_account_vault_transfers()",
+     "public"),
+    ("all",
+     "function app.guard_account_vault_transfer_operations()",
+     "public"),
+    ("all", "function app.validate_account_vault_transfers()",
+     "public"),
+}
+
+
+def validate_0023(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0023."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0023 no ALTER in slice 0023 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0023 ")
+    check("append-after-grants" in lower
+          and "0019 is immutable" in lower
+          and "23:0023_account_vault_transfers.sql" in lower,
+          "0023 header states the append-after-grants shape")
+    check("unknown, never" in lower
+          and "backfills nothing" in lower,
+          "0023 header states missing row unknown fail-closed, "
+          "no backfill")
+    _check_guard_markers(
+        check, sql, "0023",
+        ("VT-B1", "VT-B2", "VT-B3", "VT-B4", "VT-B5", "VT-B6",
+         "VT-B7"))
+
+    check(kinds == EXPECTED_KINDS_0023,
+          f"0023 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0023, "0023 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0023,
+        EXPECTED_COLUMNS_0023, EXPECTED_CONSTRAINTS_0023,
+        "0023 ",
+        f"0023 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "sequence"):
+        check(absent not in scan,
+              f"0023 has no {absent} column or axis")
+    check(re.search(r"\bfence\b", scan) is None,
+          "0023 has no fence column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0023,
+          "0023 index set exact "
+          f"(found {sorted(indexes)})")
+    for label, pattern in [
+        ("uq_account_vault_transfers_one_active partial "
+         "predicate",
+         r"CREATE UNIQUE INDEX "
+         r"uq_account_vault_transfers_one_active "
+         r"ON app\.account_vault_transfers \(account_id\) "
+         r"WHERE phase IN \( 'paired', 'transferring', "
+         r"'stored_on_relay', 'receiving', "
+         r"'received_verified', 'promote_pending' \) "
+         r"OR relay_cleanup = 'pending';"),
+        ("ix_account_vault_transfers_pairing_deadline partial "
+         "predicate",
+         r"CREATE INDEX "
+         r"ix_account_vault_transfers_pairing_deadline "
+         r"ON app\.account_vault_transfers \( "
+         r"pairing_deadline, account_id, transfer_id\) "
+         r"WHERE phase = 'paired' OR \(phase = 'transferring' "
+         r"AND channel IN \('local', 'store_and_forward'\)\);"),
+        ("ix_account_vault_transfers_relay_deadline partial "
+         "predicate",
+         r"CREATE INDEX "
+         r"ix_account_vault_transfers_relay_deadline "
+         r"ON app\.account_vault_transfers \( "
+         r"relay_deadline, account_id, transfer_id\) "
+         r"WHERE phase = 'transferring' "
+         r"AND channel = 'realtime_relay';"),
+        ("ix_account_vault_transfers_retention_deadline "
+         "partial predicate",
+         r"CREATE INDEX "
+         r"ix_account_vault_transfers_retention_deadline "
+         r"ON app\.account_vault_transfers \( "
+         r"retention_deadline, account_id, transfer_id\) "
+         r"WHERE phase IN \('stored_on_relay', 'receiving'\);"),
+        ("ix_account_vault_transfers_received_deadline partial "
+         "predicate",
+         r"CREATE INDEX "
+         r"ix_account_vault_transfers_received_deadline "
+         r"ON app\.account_vault_transfers \( "
+         r"received_deadline, account_id, transfer_id\) "
+         r"WHERE phase IN \('received_verified', "
+         r"'promote_pending'\) "
+         r"AND promote_effectuated_at IS NULL;"),
+    ]:
+        check(re.search(pattern, flat) is not None,
+              f"0023 {label}")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0023,
+        "0023 ", "0023 no SET other than search_path pins")
+    # Guard rejections reuse the one generic guard_fail; the
+    # only RAISE EXCEPTION statements are the seven preflight
+    # raises with their one generic message.
+    check(flat.count("PERFORM app.guard_fail()") == 11
+          and flat.count("RAISE EXCEPTION") == 7
+          and flat.count(
+              "RAISE EXCEPTION "
+              "'duetvault account vault transfer preflight "
+              "failed'") == 7,
+          "0023 guard errors reuse guard_fail, preflight "
+          "raises are the seven generic ones")
+    check("DETAIL" not in code,
+          "0023 no DETAIL in guard errors")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0023,
+                    "0023 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 2,
+          "0023 deferred: two bundle-validator constraint "
+          "triggers only, no deferred foreign key")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0023,
+        EXPECTED_RETURN_COUNTS_0023, len(EXPECTED_TRIGGERS_0023),
+        "0023 ", "0023 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0023,
+                   BOUND_MARKERS_0023, "0023 ")
+    head_guard_body = strip_sql(function_bodies.get(
+        "guard_account_vault_transfers", ""),
+        strip_strings=False)
+    check(flat.count("FOR SHARE") == 7
+          and flat.count("FROM app.accounts") == 1
+          and flat.count("FROM app.account_device_registries")
+              == 2
+          and flat.count("FROM app.account_devices") == 3
+          and "FROM app.accounts" in head_guard_body
+          and "FROM app.account_locks" not in flat
+          and "FROM app.account_recovery_key_attempts"
+              not in flat
+          and "FROM app.account_otp_defences" not in flat
+          and "FROM app.account_vault_backups" not in flat
+          and "FROM app.spaces" not in flat,
+          "0023 guards read only the accounts presence, the "
+          "registry head and device entries, their own rows "
+          "and the two operation namespaces (lock, recovery, "
+          "OTP, backup, space and assertion material are the "
+          "caller's side)")
+
+    _check_references_and_instants(check, scan, "0023 ",
+                                   expected_references=5)
+
+    # Forbidden words and phrases, with two preflight and
+    # validator exceptions pinned by exact count instead:
+    # quote_ident appears only in the two empty-search_path
+    # pins of the preflight (as in slice 0019, never dynamic
+    # SQL), and IF NOT EXISTS only as its schema-owner assert
+    # and the validator reference demand (never a
+    # create-if-missing). The fragment scan strips the one
+    # allowlisted manifest_digest identifier exact (and the
+    # fixed device, declared-size, relay-session and preflight
+    # session_user naming families) before judging
+    # secret-bearing fragments, so no other digest axis can
+    # hide behind the opaque manifest digest.
+    for word in FORBIDDEN_WORDS_0023:
+        check(re.search(rf"\b{word}\b", scan) is None,
+              f"0023 absent in code: {word!r}")
+    for phrase in FORBIDDEN_PHRASES:
+        if phrase in ("if not exists", "quote_ident"):
+            continue
+        check(phrase not in scan,
+              f"0023 absent in code: {phrase!r}")
+    for pattern, label in FORBIDDEN_PATTERNS:
+        check(re.search(pattern, scan) is None,
+              f"0023 absent in code: {label}")
+    check(scan.count("quote_ident") == 2
+          and scan.count("if not exists") == 2,
+          "0023 quote_ident and IF NOT EXISTS only in the "
+          "preflight pins and the validator demand")
+    check(re.search(r"\bpublic_\w+", scan) is None,
+          "0023 absent in code: 'public_*' identifier")
+    check(re.search(r"\b\w+_token\b", scan) is None,
+          "0023 absent in code: '*_token' identifier")
+    identifiers = re.findall(r"[a-z][a-z0-9_]*", scan)
+    check(all(
+        not any(fragment in identifier.replace(
+                    "manifest_digest", "").replace(
+                    "declared_vault_ciphertext_bytes",
+                    "").replace(
+                    "relay_session_ttl_secs", "").replace(
+                    "session_user", "").replace(
+                    "account_device_registries", "").replace(
+                    "account_devices", "").replace(
+                    "source_device_id", "").replace(
+                    "destination_device_id", "").replace(
+                    "last_operation_actor_device_id",
+                    "").replace(
+                    "device_id", "").replace(
+                    "ck_account_vault_transfers_devices_distinct",
+                    "").replace(
+                    "fk_account_vault_transfers_actor_device",
+                    "").replace(
+                    "fk_account_vault_transfers_destination_device",
+                    "").replace(
+                    "fk_account_vault_transfers_source_device",
+                    "")
+                for fragment in (
+                    "secret", "plaintext", "digest", "password",
+                    "token", "pii", "hmac", "pepper", "passkey",
+                    "session", "payload", "email", "code",
+                    "device", "credential", "address", "phone",
+                    "signature", "bearer", "jwt", "salt",
+                    "nonce", "cookie", "url", "location",
+                    "private", "label", "manifest",
+                    "ciphertext", "assertion", "attestation",
+                    "evidence", "wipe", "push", "content",
+                    "verification"))
+        for identifier in identifiers),
+        "0023 no secret-bearing identifier fragment outside "
+        "the manifest_digest allowlist")
+    # PUBLIC appears only as the revoke target of the five
+    # append-after-grants revokes, and the parsed grant/revoke
+    # matrices are exact: no worker grant, no delete on either
+    # table, no update on the references, no grant option, no
+    # ALL PRIVILEGES, no TRUNCATE, REFERENCES, TRIGGER or
+    # MAINTAIN privilege.
+    check(len(re.findall(r"\bpublic\b", scan)) == 5
+          and scan.count("from public") == 5,
+          "0023 PUBLIC only as the five revoke targets")
+    statements = _grant_statements(sql)
+    grant_matrix, grant_unparsed = _parse_grant_matrix(
+        statements, "grant")
+    revoke_matrix, revoke_unparsed = _parse_grant_matrix(
+        statements, "revoke")
+    check(grant_matrix == EXPECTED_GRANTS_0023
+          and not grant_unparsed,
+          "0023 grant matrix exact, app only "
+          f"(found {sorted(grant_matrix)}, "
+          f"unparsed {grant_unparsed})")
+    check(revoke_matrix == EXPECTED_REVOKES_0023
+          and not revoke_unparsed,
+          "0023 revoke matrix exact, PUBLIC only "
+          f"(found {sorted(revoke_matrix)}, "
+          f"unparsed {revoke_unparsed})")
+    check("duetvault_worker" not in scan
+          and "with grant option" not in scan
+          and "all privileges" not in scan
+          and re.search(r"\btruncate\b|\bmaintain\b",
+                        scan) is None,
+          "0023 no worker grant, grant option, ALL PRIVILEGES "
+          "or TRUNCATE/MAINTAIN privilege")
+    check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
+                                 scan))) == ["duetvault_app"],
+          "0023 only the app role is named in code")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0023, EXPECTED_INDEXES_0023,
+        EXPECTED_TRIGGERS_0023, EXPECTED_TABLES_0023,
+        EXPECTED_FUNCTIONS_0023,
+        "0023 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0023 identifiers fit the 63-byte PostgreSQL limit",
+        "0023 ")
+
+    # Parentheses balance plus dollar-quote pairing: the three
+    # functions and the one preflight DO block.
+    depth, balanced = 0, True
+    for char in bare:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            balanced = False
+            break
+    check(balanced and depth == 0,
+          "0023 parentheses are balanced")
+    check(bare.count("$$") == 2 * (len(EXPECTED_FUNCTIONS_0023)
+                                   + 1),
+          "0023 dollar-quote markers pair with function and "
+          "preflight inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0023(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0023."""
+    once = _fixture_once(sql, "0023 ")
+    nth = _fixture_nth(sql, "0023 ")
+    fixtures = [
+        ("0023 genesis generation 2 allowed rejected",
+         once("NEW.generation <> 1", "NEW.generation <> 2"),
+         True),
+        ("0023 genesis phase transferring allowed rejected",
+         once("NEW.phase <> 'paired'",
+              "NEW.phase <> 'transferring'"), True),
+        ("0023 genesis destination primary allowed rejected",
+         once("registry_primary IS DISTINCT FROM\n"
+              "                NEW.source_device_id",
+              "registry_primary IS DISTINCT FROM\n"
+              "                NEW.destination_device_id"), True),
+        ("0023 genesis one active device allowed rejected",
+         once("active_count <> 2", "active_count <> 1"), True),
+        ("0023 genesis reference replay allowed rejected",
+         nth("AND operation_id = NEW.last_operation_id)",
+             "AND operation_id <> NEW.last_operation_id)", 1),
+         True),
+        ("0023 genesis ledger replay allowed rejected",
+         nth("AND operation_id = NEW.last_operation_id)",
+             "AND operation_id <> NEW.last_operation_id)", 2),
+         True),
+        ("0023 update reference replay allowed rejected",
+         nth("AND operation_id = NEW.last_operation_id)",
+             "AND operation_id <> NEW.last_operation_id)", 3),
+         True),
+        ("0023 update ledger replay allowed rejected",
+         nth("AND operation_id = NEW.last_operation_id)",
+             "AND operation_id <> NEW.last_operation_id)", 4),
+         True),
+        ("0023 generation step zero retry update allowed "
+         "rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 0"), True),
+        ("0023 generation step two allowed rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0023 event instant backwards allowed rejected",
+         once("NEW.last_event_at < OLD.last_event_at",
+              "NEW.last_event_at <= OLD.last_event_at"), True),
+        ("0023 exact retry same operation update allowed "
+         "rejected",
+         once("NEW.last_operation_id = OLD.last_operation_id",
+              "NEW.last_operation_id <> OLD.last_operation_id"),
+         True),
+        ("0023 immutable manifest digest changed rejected",
+         once("NEW.manifest_digest <> OLD.manifest_digest",
+              "NEW.manifest_digest = OLD.manifest_digest"),
+         True),
+        ("0023 create kind again allowed rejected",
+         once("NEW.last_operation_kind = 'create'",
+              "NEW.last_operation_kind = 'begin_transfer'"),
+         True),
+        ("0023 head delete allowed rejected",
+         once("IF TG_OP = 'DELETE' THEN\n"
+              "        PERFORM app.guard_fail();\n"
+              "    ELSIF TG_OP = 'INSERT' THEN",
+              "IF TG_OP = 'DELETE' THEN\n"
+              "        RETURN OLD;\n"
+              "    ELSIF TG_OP = 'INSERT' THEN"), True),
+        ("0023 begin from transferring allowed rejected",
+         once("WHEN 'begin_transfer' THEN\n"
+              "                OLD.phase = 'paired'",
+              "WHEN 'begin_transfer' THEN\n"
+              "                OLD.phase = 'transferring'"), True),
+        ("0023 begin at pairing deadline allowed rejected",
+         nth("AND NEW.last_event_at < NEW.pairing_deadline",
+             "AND NEW.last_event_at <= NEW.pairing_deadline", 1),
+         True),
+        ("0023 progress sent equal no-change update allowed "
+         "rejected",
+         once("NEW.sent_bytes > OLD.sent_bytes",
+              "NEW.sent_bytes >= OLD.sent_bytes"), True),
+        ("0023 progress received equal no-change update "
+         "allowed rejected",
+         once("NEW.received_bytes > OLD.received_bytes",
+              "NEW.received_bytes >= OLD.received_bytes"), True),
+        ("0023 progress at governing deadline allowed rejected",
+         nth("AND NEW.last_event_at\n"
+             "                                    < NEW.relay_deadline)",
+             "AND NEW.last_event_at\n"
+             "                                    <= NEW.relay_deadline)",
+             1), True),
+        ("0023 mark stored instant skewed rejected",
+         once("NEW.stored_at = NEW.last_event_at",
+              "NEW.stored_at < NEW.last_event_at"), True),
+        ("0023 mark stored at pairing deadline allowed "
+         "rejected",
+         nth("AND NEW.last_event_at < NEW.pairing_deadline",
+             "AND NEW.last_event_at <= NEW.pairing_deadline", 2),
+         True),
+        ("0023 begin receipt received kept rejected",
+         once("AND NEW.received_bytes = 0",
+              "AND NEW.received_bytes = 1"), True),
+        ("0023 begin receipt at retention deadline allowed "
+         "rejected",
+         nth("AND NEW.last_event_at < OLD.retention_deadline",
+             "AND NEW.last_event_at <= OLD.retention_deadline",
+             1), True),
+        ("0023 confirm store and forward cleanup kept "
+         "rejected",
+         once("AND NEW.relay_cleanup = 'pending'))",
+              "AND NEW.relay_cleanup = 'not_required'))"), True),
+        ("0023 confirm received below total allowed rejected",
+         once("AND NEW.received_bytes = NEW.total_bytes",
+              "AND NEW.received_bytes < NEW.total_bytes"), True),
+        ("0023 confirm at retention deadline allowed rejected",
+         nth("AND NEW.last_event_at\n"
+             "                            < OLD.retention_deadline",
+             "AND NEW.last_event_at\n"
+             "                            <= OLD.retention_deadline",
+             1), True),
+        ("0023 initiate at latest instant rejected boundary "
+         "rejected",
+         once("NEW.promote_effective_at\n"
+              "                    <= OLD.received_deadline",
+              "NEW.promote_effective_at\n"
+              "                    < OLD.received_deadline"), True),
+        ("0023 effectuate before effective allowed rejected",
+         once("OLD.promote_effective_at <= NEW.last_event_at",
+              "OLD.promote_effective_at < NEW.last_event_at"),
+         True),
+        ("0023 effectuate at received deadline rejected "
+         "boundary rejected",
+         once("AND NEW.last_event_at <= OLD.received_deadline",
+              "AND NEW.last_event_at < OLD.received_deadline"),
+         True),
+        ("0023 complete pointer on source allowed rejected",
+         once("registry_primary IS DISTINCT FROM\n"
+              "                    NEW.destination_device_id",
+              "registry_primary IS DISTINCT FROM\n"
+              "                    NEW.source_device_id"), True),
+        ("0023 complete realtime cleanup confirmed allowed "
+         "rejected",
+         once("((NEW.channel = 'realtime_relay'\n"
+              "                        AND NEW.relay_cleanup "
+              "= 'pending')",
+              "((NEW.channel = 'realtime_relay'\n"
+              "                        AND NEW.relay_cleanup "
+              "= 'confirmed')"), True),
+        ("0023 cancel third device before receipt allowed "
+         "rejected",
+         once("OR OLD.received_verified_at IS NOT NULL)",
+              "OR OLD.received_verified_at IS NULL)"), True),
+        ("0023 cancel after effectuation allowed rejected",
+         once("OLD.promote_effectuated_at IS NULL\n"
+              "                AND NEW.phase = 'cancelled'",
+              "OLD.promote_effectuated_at IS NOT NULL\n"
+              "                AND NEW.phase = 'cancelled'"), True),
+        ("0023 fail after receipt allowed rejected",
+         once("'receiving')\n"
+              "                AND NEW.phase = 'failed'",
+              "'receiving', 'received_verified')\n"
+              "                AND NEW.phase = 'failed'"), True),
+        ("0023 invalidate active destination allowed rejected",
+         once("destination_status IS DISTINCT FROM 'revoked'",
+              "destination_status IS DISTINCT FROM 'active'"),
+         True),
+        ("0023 observe promote pending at deadline allowed "
+         "rejected",
+         once("AND NEW.last_event_at\n"
+              "                            > OLD.received_deadline))",
+              "AND NEW.last_event_at\n"
+              "                            >= OLD.received_deadline))"),
+         True),
+        ("0023 observe received after deadline only rejected",
+         once("AND NEW.last_event_at\n"
+              "                            >= OLD.received_deadline)",
+              "AND NEW.last_event_at\n"
+              "                            > OLD.received_deadline)"),
+         True),
+        ("0023 confirm cleanup from not required allowed "
+         "rejected",
+         once("OLD.relay_cleanup = 'pending'",
+              "OLD.relay_cleanup = 'not_required'"), True),
+        ("0023 confirm cleanup repeated update allowed "
+         "rejected",
+         once("AND NEW.relay_cleanup = 'confirmed'",
+              "AND NEW.relay_cleanup = 'pending'"), True),
+        ("0023 ending cleanup local pending allowed rejected",
+         once("OLD.channel IN (\n"
+              "                    'realtime_relay', "
+              "'store_and_forward')",
+              "OLD.channel IN (\n"
+              "                    'local', 'realtime_relay', "
+              "'store_and_forward')"), True),
+        ("0023 references update allowed rejected",
+         once("ELSIF TG_OP = 'UPDATE' THEN\n"
+              "        PERFORM app.guard_fail();\n"
+              "    ELSE\n"
+              "        -- The caller's bundle",
+              "ELSIF TG_OP = 'UPDATE' THEN\n"
+              "        result_row := NEW;\n"
+              "    ELSE\n"
+              "        -- The caller's bundle"), True),
+        ("0023 references delete allowed rejected",
+         once("IF TG_OP = 'DELETE' THEN\n"
+              "        result_row := OLD;\n"
+              "        PERFORM app.guard_fail();",
+              "IF TG_OP = 'DELETE' THEN\n"
+              "        result_row := OLD;"), True),
+        ("0023 reference guard exact pin dropped rejected",
+         once("head_row.last_operation_id <> NEW.operation_id",
+              "head_row.last_operation_id = NEW.operation_id"),
+         True),
+        ("0023 references primary key account dropped rejected",
+         once("PRIMARY KEY (account_id, operation_id)",
+              "PRIMARY KEY (operation_id)"), True),
+        ("0023 actor foreign key retargeted rejected",
+         once("REFERENCES app.account_devices "
+              "(account_id, device_id)\n"
+              "        ON DELETE RESTRICT ON UPDATE NO ACTION,\n"
+              "    CONSTRAINT ck_account_vault_transfers_ids_not_nil",
+              "REFERENCES app.account_devices "
+              "(account_id, account_id)\n"
+              "        ON DELETE RESTRICT ON UPDATE NO ACTION,\n"
+              "    CONSTRAINT ck_account_vault_transfers_ids_not_nil"),
+         True),
+        ("0023 package cap allowance raised by one rejected",
+         once("+ 16777216))", "+ 16777217))"), True),
+        ("0023 package cap percent raised rejected",
+         once("* 5 / 100)", "* 6 / 100)"), True),
+        ("0023 declared ceiling raised by one rejected",
+         once("<= 5368709120", "<= 5368709121"), True),
+        ("0023 manifest digest length 31 allowed rejected",
+         once("octet_length(manifest_digest) = 32",
+              "octet_length(manifest_digest) = 31"), True),
+        ("0023 manifest digest zero allowed rejected",
+         once("AND manifest_digest\n            <> '\\x0000",
+              "AND manifest_digest\n            = '\\x0000"), True),
+        ("0023 pairing ttl ceiling raised rejected",
+         once("pairing_ttl_secs BETWEEN 1 AND 900",
+              "pairing_ttl_secs BETWEEN 1 AND 901"), True),
+        ("0023 relay ttl ceiling raised rejected",
+         once("relay_session_ttl_secs BETWEEN 1 AND 86400",
+              "relay_session_ttl_secs BETWEEN 1 AND 86401"),
+         True),
+        ("0023 retention ceiling raised rejected",
+         nth("BETWEEN 1 AND 604800", "BETWEEN 1 AND 604801", 1),
+         True),
+        ("0023 received ttl ceiling raised rejected",
+         nth("BETWEEN 1 AND 604800", "BETWEEN 1 AND 604801", 2),
+         True),
+        ("0023 cancel window equal received ttl allowed "
+         "rejected",
+         once("promote_cancellation_window_secs\n"
+              "                < received_verified_ttl_secs",
+              "promote_cancellation_window_secs\n"
+              "                <= received_verified_ttl_secs"),
+         True),
+        ("0023 relay ttl below pairing allowed rejected",
+         once("relay_session_ttl_secs >= pairing_ttl_secs",
+              "relay_session_ttl_secs > pairing_ttl_secs"),
+         True),
+        ("0023 pairing deadline equation skewed rejected",
+         once("= pairing_ttl_secs\n"
+              "            AND ((channel = 'realtime_relay'",
+              "= relay_session_ttl_secs\n"
+              "            AND ((channel = 'realtime_relay'"),
+         True),
+        ("0023 relay consent dropped rejected",
+         once("((channel = 'local' OR relay_consent) IS TRUE)",
+              "((channel <> 'local' OR relay_consent) IS TRUE)"),
+         True),
+        ("0023 source equals destination allowed rejected",
+         once("CHECK (source_device_id <> destination_device_id)",
+              "CHECK (source_device_id = destination_device_id)"),
+         True),
+        ("0023 whole seconds dropped rejected",
+         once("EXTRACT(EPOCH FROM created_at)\n"
+              "            = FLOOR(EXTRACT(EPOCH FROM created_at))",
+              "EXTRACT(EPOCH FROM created_at)\n"
+              "            >= FLOOR(EXTRACT(EPOCH FROM created_at))"),
+         True),
+        ("0023 progress paired nonzero allowed rejected",
+         once("WHEN 'paired' THEN\n"
+              "                sent_bytes = 0 AND received_bytes = 0",
+              "WHEN 'paired' THEN\n"
+              "                sent_bytes >= 0 AND received_bytes = 0"),
+         True),
+        ("0023 clock paired at deadline allowed rejected",
+         once("WHEN 'paired' THEN last_event_at < pairing_deadline",
+              "WHEN 'paired' THEN last_event_at <= pairing_deadline"),
+         True),
+        ("0023 cleanup local pending allowed rejected",
+         once("WHEN 'local' THEN relay_cleanup = 'not_required'",
+              "WHEN 'local' THEN relay_cleanup <> 'not_required'"),
+         True),
+        ("0023 cleanup realtime completed not required allowed "
+         "rejected",
+         nth("AND relay_cleanup <> 'not_required')",
+             "AND relay_cleanup = 'not_required')", 1), True),
+        ("0023 cleanup store and forward received not "
+         "required allowed rejected",
+         nth("AND relay_cleanup <> 'not_required')",
+             "AND relay_cleanup = 'not_required')", 3), True),
+        ("0023 method axis on every kind allowed rejected",
+         once("(last_operation_method IS NOT NULL)\n"
+              "                = (last_operation_kind "
+              "= 'initiate_promotion')",
+              "(last_operation_method IS NOT NULL)\n"
+              "                <> (last_operation_kind "
+              "= 'initiate_promotion')"), True),
+        ("0023 generation floor receiving lowered rejected",
+         once("CASE WHEN received_bytes > 0 THEN 6 ELSE 5 END",
+              "CASE WHEN received_bytes > 0 THEN 5 ELSE 5 END"),
+         True),
+        ("0023 generation floor store and forward received "
+         "lowered rejected",
+         once("WHEN 'received_verified' THEN\n"
+              "                    CASE WHEN channel "
+              "= 'store_and_forward'\n"
+              "                        THEN 7 ELSE 4 END",
+              "WHEN 'received_verified' THEN\n"
+              "                    CASE WHEN channel "
+              "= 'store_and_forward'\n"
+              "                        THEN 6 ELSE 4 END"), True),
+        ("0023 generation floor transferring lowered rejected",
+         once("CASE WHEN sent_bytes > 0 THEN 3 ELSE 2 END",
+              "CASE WHEN sent_bytes > 0 THEN 2 ELSE 2 END"),
+         True),
+        ("0023 generation floor terminal stored lowered "
+         "rejected",
+         once("CASE WHEN received_bytes > 0\n"
+              "                            THEN 7 ELSE 5 END",
+              "CASE WHEN received_bytes > 0\n"
+              "                            THEN 6 ELSE 5 END"),
+         True),
+        ("0023 generation floor confirmed term dropped "
+         "rejected",
+         once("CASE WHEN relay_cleanup = 'confirmed'\n"
+              "                    THEN 1 ELSE 0 END",
+              "CASE WHEN relay_cleanup = 'confirmed'\n"
+              "                    THEN 0 ELSE 0 END"), True),
+        ("0023 active predicate cleanup dropped rejected",
+         once("    OR relay_cleanup = 'pending';", ";"), True),
+        ("0023 pairing deadline index predicate skewed "
+         "rejected",
+         once("    WHERE phase = 'paired'\n",
+              "    WHERE phase = 'transferring'\n"), True),
+        ("0023 received deadline index effectuated included "
+         "rejected",
+         once("        AND promote_effectuated_at IS NULL;",
+              "        AND promote_effectuated_at IS NOT NULL;"),
+         True),
+        ("0023 validator reference generation skewed rejected",
+         once("AND resulting_generation = NEW.generation",
+              "AND resulting_generation <> NEW.generation"),
+         True),
+        ("0023 validator ledger demand dropped rejected",
+         nth("AND operation_id = NEW.last_operation_id)",
+             "AND operation_id <> NEW.last_operation_id)", 5),
+         True),
+        ("0023 validator effectuate invalidated dropped "
+         "rejected",
+         once("AND phase IN ('completed', 'invalidated')))",
+              "AND phase IN ('completed')))"), True),
+        ("0023 validator queued reference ahead allowed "
+         "rejected",
+         once("NEW.resulting_generation > head_row.generation",
+              "NEW.resulting_generation "
+              "> head_row.generation + 1"), True),
+        ("0023 preflight row count lowered to 22 rejected",
+         once("<> 23", "<> 22"), True),
+        ("0023 preflight row count raised to 24 rejected",
+         once("<> 23", "<> 24"), True),
+        ("0023 preflight own state row renamed rejected",
+         once("'23:0023_account_vault_transfers.sql'",
+              "'23:0023_account_vault_transfer.sql'"), True),
+        ("0023 preflight session check dropped rejected",
+         once("session_user <> 'duetvault_migrator'",
+              "session_user = 'duetvault_migrator'"), True),
+        ("0023 preflight prerequisite dropped rejected",
+         once("AND relowner = owner_oid) <> 4",
+              "AND relowner = owner_oid) <> 3"), True),
+        ("0023 preflight planted index unnamed rejected",
+         once("'uq_account_vault_transfers_one_active',",
+              "'uq_account_vault_transfers_active',"), True),
+        ("0023 worker grant added rejected",
+         once("GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_vault_transfers TO duetvault_app;",
+              "GRANT SELECT ON app.account_vault_transfers "
+              "TO duetvault_worker;\n"
+              "GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_vault_transfers TO duetvault_app;"),
+         True),
+        ("0023 transfers delete grant added rejected",
+         once("GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_vault_transfers",
+              "GRANT SELECT, INSERT, UPDATE, DELETE\n"
+              "    ON app.account_vault_transfers"), True),
+        ("0023 references update grant added rejected",
+         once("GRANT SELECT, INSERT\n"
+              "    ON app.account_vault_transfer_operations",
+              "GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_vault_transfer_operations"),
+         True),
+        ("0023 references delete grant added rejected",
+         once("GRANT SELECT, INSERT\n"
+              "    ON app.account_vault_transfer_operations",
+              "GRANT SELECT, INSERT, DELETE\n"
+              "    ON app.account_vault_transfer_operations"),
+         True),
+        ("0023 public revoke dropped rejected",
+         once("REVOKE ALL ON TABLE app.account_vault_transfers",
+              "REVOKE SELECT ON TABLE app.account_vault_transfers"),
+         True),
+        ("0023 grant option added rejected",
+         once("ON app.account_vault_transfer_operations "
+              "TO duetvault_app;",
+              "ON app.account_vault_transfer_operations "
+              "TO duetvault_app WITH GRANT OPTION;"), True),
+        ("0023 secret column added rejected",
+         once("    last_operation_cause text,\n"
+              "    CONSTRAINT pk_account_vault_transfers",
+              "    last_operation_cause text,\n"
+              "    secret_value text,\n"
+              "    CONSTRAINT pk_account_vault_transfers"), True),
+        ("0023 updated_at column added rejected",
+         once("    last_operation_cause text,\n"
+              "    CONSTRAINT pk_account_vault_transfers",
+              "    last_operation_cause text,\n"
+              "    updated_at timestamptz,\n"
+              "    CONSTRAINT pk_account_vault_transfers"), True),
+        ("0023 alter added rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_vault_transfers "
+              "ADD CONSTRAINT ck_extra CHECK (generation > 0);"
+              "\nCOMMIT;"), True),
+        ("0023 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- secret plaintext digest password token "
+              "alter drop grant\nCOMMIT;"), False),
+        ("0023 reformat-only accepted",
+         once("CREATE TABLE app.account_vault_transfers (\n",
+              'create\n    table "app".'
+              '"account_vault_transfers" (\n'), False),
+    ]
+    # The semantic fixture groups of the slice spec (preflight
+    # row count and planted objects, worker and delete grants,
+    # secret axes, ALTER, every kind phase, actor and deadline
+    # boundary, cleanup per channel, the package cap and
+    # declared ceiling exact and plus one, the zero and short
+    # manifest digest, the generation floor per phase and
+    # channel, the active predicate cleanup term, the A-B-A
+    # reference and shared ledger namespaces in the transaction
+    # and across both, the validator reference, ledger and
+    # effectuate demands, and the exact-retry and no-change
+    # update replays) must be rejected on a semantic
+    # marker/check, not only on the frozen hash: assert a
+    # non-hash failure for each listed fixture so a future
+    # marker removal cannot silently demote these groups back
+    # to hash-only cover.
+    semantic_labels = {
+        label for label, _, rejected in fixtures if rejected
+    }
+    by_label = {label: mutated for label, mutated, _ in fixtures}
+    for label in sorted(semantic_labels):
+        assert label in by_label, (
+            f"0023 semantic fixture missing: {label}")
+        _, failures = validate_0023(by_label[label])
+        assert any("frozen object hashes" not in failure
+                   for failure in failures), (
+            f"0023 fixture rejected only by hash: {label} "
+            f"(failures: {failures[:3]})")
+    fixtures += _dollar_quote_comment_fixtures(sql, "0023 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(
+        sql, "0023 ")
+    _assert_fixtures_mutated(sql, fixtures, "0023 ")
+    return fixtures
+
+
 # Single enumeration of the frozen 0001..0018 constraint and
 # trigger inventories, shared by the constraint-index and
 # trigger-binding derivations below and by the definition
@@ -20806,6 +22051,8 @@ def main() -> int:
          validate_0021, mutation_fixtures_0021),
         ("0022_account_otp_defence", MIGRATION_0022,
          validate_0022, mutation_fixtures_0022),
+        ("0023_account_vault_transfers", MIGRATION_0023,
+         validate_0023, mutation_fixtures_0023),
         ("migration_runner STATE_INVENTORY_ASSERT_SQL "
          "(executor contract, not executed)", MIGRATION_RUNNER,
          validate_state_inventory_assert,
