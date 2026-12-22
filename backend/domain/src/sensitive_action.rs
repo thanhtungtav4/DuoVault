@@ -4134,7 +4134,7 @@ mod tests {
     #[test]
     fn security_poc_email_thief_otp_or_passkey_only_stranger_all_variants() {
         // AC-51: kẻ chiếm email trên máy lạ (Untrusted, device_id None,
-        // phiên chỉ-OTP/chỉ-passkey) bị từ chối toàn bộ 29 enum (đổi email hai biến thể), kể cả
+        // phiên chỉ-OTP/chỉ-passkey) bị từ chối toàn bộ 30 enum (đổi email hai biến thể), kể cả
         // khi trình bằng chứng mật khẩu két/sinh trắc học gắn đúng ngữ cảnh
         // máy lạ. Ngoại lệ duy nhất là đổi email mất email cũ bằng khóa
         // khôi phục — đó là chiếm khóa khôi phục, không phải chiếm email.
@@ -4574,7 +4574,7 @@ mod tests {
     #[test]
     fn security_poc_unknown_on_every_axis_fail_closed() {
         // Unknown ở tài khoản/độ tin cậy/phiên/hạn chế/phương thức và tài
-        // khoản không hoạt động đều chặn toàn bộ 29 enum (đổi email hai biến thể).
+        // khoản không hoạt động đều chặn toàn bộ 30 enum (đổi email hai biến thể).
         let f = fixture();
         for action in actions(&f) {
             let base = context(&f, DeviceTrustState::TrustedPrimary);
@@ -5810,7 +5810,7 @@ mod tests {
     /// máy phụ các ca đòi máy chính dừng ở mức tin cậy chứ không
     /// phải hạn chế; hạn chế `Unknown` chặn cả 31 ca.
     #[test]
-    fn qa_sensitive_29_variants_restriction_defensive_exactly_four() {
+    fn qa_sensitive_30_variants_restriction_defensive_exactly_five() {
         let f = fixture();
         let all = actions(&f);
         assert_eq!(all.len(), 31);
@@ -5924,7 +5924,7 @@ mod tests {
     /// AccountRestricted chứ không phải lỗi trust, trừ Cancel qua
     /// hạn chế rồi dừng ở trust).
     #[test]
-    fn email_change_wait_initiator_axis_matrix_29_enums() {
+    fn email_change_wait_initiator_axis_matrix_30_enums() {
         let f = fixture();
         let all = actions(&f);
         assert_eq!(all.len(), 31);
