@@ -111,7 +111,19 @@
 //!   cậy đó; máy chưa tin cậy/lạ fail-closed. Promote chỉ trong 30
 //!   ngày nửa mở từ `restore_completed_at` và mốc đó không trước
 //!   `revoked_at` máy chính cũ, ngoài hạn là
-//!   `BackupRestoreReceiptStale`. Luồng mất máy chính: enroll máy phụ
+//!   `BackupRestoreReceiptStale`. Độ tươi chống rollback kiểm lại
+//!   cùng giao dịch promote: khẳng định + biên nhận cùng mang ba
+//!   trục freshness `latest_complete_sequence`/`writing_present`/
+//!   `newer_complete_all_unusable` mint từ
+//!   [`crate::vault_backup::AccountVaultBackup::restore_promotion_freshness`]
+//!   trên aggregate sao lưu trong cùng giao dịch, không chép từ
+//!   request; promote mới đòi không bản `Writing`,
+//!   `latest >= sequence > 0` và sequence là bản mới nhất hoặc
+//!   fallback qua mọi bản mới hơn đã marker — bản `Writing`
+//!   complete sau complete-restore nhưng trước promote làm trục
+//!   lệch và promote bị `BackupRestoreReceiptStale`, fallback hợp
+//!   lệ vẫn qua. Lệch ba trục giữa khẳng định/biên nhận/fingerprint
+//!   thử lại là mismatch/xung đột như mọi trục chuỗi khác. Luồng mất máy chính: enroll máy phụ
 //!   bằng khóa khôi phục hoặc máy phụ sẵn có → thu hồi máy chính →
 //!   begin/complete khôi phục quarantine ở [`crate::vault_backup`] →
 //!   promote ở đây → chỉ sau promote mới kích hoạt két trên máy đích;
@@ -256,7 +268,8 @@
 //!    thiết bị phê duyệt đang tin cậy, đích thu hồi `Active` và khác
 //!    thiết bị trình, đích chuyển tồn tại `Active` không phải máy
 //!    chính, máy chính cũ đúng trạng thái đường chuyển đòi, rồi hạn
-//!    promote sao lưu D5); riêng đăng ký, sau ứng
+//!    promote sao lưu D5 + độ tươi freshness chống rollback); riêng
+//!    đăng ký, sau ứng
 //!    viên mới + phê duyệt máy chính `Active` là kiểm pending khớp
 //!    exact + còn hạn, rồi trần 10 `Active`, rồi tần suất cửa sổ
 //!    trượt (exact-retry ở bước 7 không bị kiểm lại pending/trần/
@@ -450,7 +463,10 @@
 //!   thật ở server (khẳng định thiết bị phê duyệt, khóa khôi phục,
 //!   khẳng định khóa promote tươi đúng loại đã khôi phục trên máy
 //!   đích tin cậy, biên nhận nhận két quarantine đã kiểm toàn vẹn
-//!   chuỗi D5 — cơ chế G2); `observed_at` là giờ server xác minh;
+//!   chuỗi D5 — cơ chế G2); ba trục freshness promote mint từ
+//!   [`crate::vault_backup::AccountVaultBackup::restore_promotion_freshness`]
+//!   trên aggregate sao lưu **cùng giao dịch promote**, không chép
+//!   từ request/biên nhận cũ; `observed_at` là giờ server xác minh;
 //!   không bí mật nào chạm domain/log. Quan hệ [`VaultSnapshotId`]
 //!   với manifest/phiên bản két chưa chốt (G2): tầng gọi phải gắn
 //!   biên nhận với đúng ảnh chụp/sequence/begin/complete/digest/mốc
@@ -1147,8 +1163,12 @@ impl VerifiedRecoveryKeyEnrollmentAssertion {
 /// Khẳng định khóa tươi cho **promote BackupRestore** đã được server
 /// xác minh trên máy đích tin cậy: gắn exact tài khoản/thao tác
 /// promote/máy đích/ảnh chụp/sequence/loại khóa/thao tác
-/// begin-restore/thao tác complete-restore/digest manifest trong cửa
-/// sổ quan sát ≤300 giây (CTO D5). Loại khóa chỉ mật khẩu két hoặc
+/// begin-restore/thao tác complete-restore/digest manifest và ba
+/// trục freshness chống rollback (sequence `Complete` mới nhất,
+/// còn bản `Writing`, mọi bản `Complete` mới hơn đã marker) trong
+/// cửa sổ quan sát ≤300 giây (CTO D5). Ba trục freshness mint từ
+/// [`crate::vault_backup::AccountVaultBackup::restore_promotion_freshness`]
+/// trong cùng giao dịch promote, không chép từ request. Loại khóa chỉ mật khẩu két hoặc
 /// khóa khôi phục và phải trùng exact loại khóa đã khôi phục; mật
 /// khẩu két chỉ hợp lệ trên máy đích đã tin cậy (máy phụ khi máy
 /// chính cũ `Revoked`), máy chưa tin cậy fail-closed. Kiểu riêng với
@@ -1167,6 +1187,9 @@ pub struct VerifiedBackupRestorePromotionAssertion {
     begin_operation_id: VaultBackupOperationId,
     complete_operation_id: VaultBackupOperationId,
     manifest_digest: [u8; 32],
+    latest_complete_sequence: u64,
+    writing_present: bool,
+    newer_complete_all_unusable: bool,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
 }
@@ -1191,6 +1214,9 @@ impl VerifiedBackupRestorePromotionAssertion {
         begin_operation_id: VaultBackupOperationId,
         complete_operation_id: VaultBackupOperationId,
         manifest_digest: [u8; 32],
+        latest_complete_sequence: u64,
+        writing_present: bool,
+        newer_complete_all_unusable: bool,
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
@@ -1204,6 +1230,9 @@ impl VerifiedBackupRestorePromotionAssertion {
             begin_operation_id,
             complete_operation_id,
             manifest_digest,
+            latest_complete_sequence,
+            writing_present,
+            newer_complete_all_unusable,
             observed_at,
             valid_until,
         }
@@ -1255,6 +1284,21 @@ impl VerifiedBackupRestorePromotionAssertion {
     }
 
     #[must_use]
+    pub const fn latest_complete_sequence(&self) -> u64 {
+        self.latest_complete_sequence
+    }
+
+    #[must_use]
+    pub const fn writing_present(&self) -> bool {
+        self.writing_present
+    }
+
+    #[must_use]
+    pub const fn newer_complete_all_unusable(&self) -> bool {
+        self.newer_complete_all_unusable
+    }
+
+    #[must_use]
     pub const fn observed_at(&self) -> UnixSeconds {
         self.observed_at
     }
@@ -1291,6 +1335,12 @@ pub struct VerifiedVaultReceiptAssertion {
     complete_operation_id: Option<VaultBackupOperationId>,
     manifest_digest: Option<[u8; 32]>,
     restore_completed_at: Option<UnixSeconds>,
+    /// Ba trục freshness chống rollback cùng ngữ nghĩa khẳng định
+    /// promote: đường `BackupRestore` và exact-retry của nó mọi
+    /// trục `Some`; exact-retry chuyển trực tiếp mọi trục `None`.
+    latest_complete_sequence: Option<u64>,
+    writing_present: Option<bool>,
+    newer_complete_all_unusable: Option<bool>,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
 }
@@ -1319,6 +1369,9 @@ impl VerifiedVaultReceiptAssertion {
         complete_operation_id: Option<VaultBackupOperationId>,
         manifest_digest: Option<[u8; 32]>,
         restore_completed_at: Option<UnixSeconds>,
+        latest_complete_sequence: Option<u64>,
+        writing_present: Option<bool>,
+        newer_complete_all_unusable: Option<bool>,
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
@@ -1335,6 +1388,9 @@ impl VerifiedVaultReceiptAssertion {
             complete_operation_id,
             manifest_digest,
             restore_completed_at,
+            latest_complete_sequence,
+            writing_present,
+            newer_complete_all_unusable,
             observed_at,
             valid_until,
         }
@@ -1398,6 +1454,21 @@ impl VerifiedVaultReceiptAssertion {
     #[must_use]
     pub const fn restore_completed_at(&self) -> Option<UnixSeconds> {
         self.restore_completed_at
+    }
+
+    #[must_use]
+    pub const fn latest_complete_sequence(&self) -> Option<u64> {
+        self.latest_complete_sequence
+    }
+
+    #[must_use]
+    pub const fn writing_present(&self) -> Option<bool> {
+        self.writing_present
+    }
+
+    #[must_use]
+    pub const fn newer_complete_all_unusable(&self) -> Option<bool> {
+        self.newer_complete_all_unusable
     }
 
     #[must_use]
@@ -1827,6 +1898,13 @@ pub enum DeviceOperationFingerprint {
         complete_operation_id: Option<VaultBackupOperationId>,
         manifest_digest: Option<[u8; 32]>,
         restore_completed_at: Option<UnixSeconds>,
+        /// Ba trục freshness chống rollback lúc promote: chuyển
+        /// trực tiếp mọi trục `None`, khôi phục sao lưu mọi trục
+        /// `Some` nhất quán (không `Writing`, latest không dưới
+        /// sequence, sequence mới nhất hoặc fallback qua marker).
+        latest_complete_sequence: Option<u64>,
+        writing_present: Option<bool>,
+        newer_complete_all_unusable: Option<bool>,
     },
 }
 
@@ -1954,10 +2032,12 @@ pub enum DeviceRegistryError {
     /// chống hai két song song).
     #[error("device registry not available")]
     PrimaryStillActive,
-    /// Biên nhận khôi phục sao lưu ngoài hạn promote: hoàn tất khôi
-    /// phục trước mốc thu hồi máy chính cũ, ở tương lai so với
-    /// `now`, hoặc đã đủ 30 ngày nửa mở từ mốc hoàn tất (CTO D5);
-    /// thiếu mốc thu hồi cũng fail-closed ở đây.
+    /// Biên nhận khôi phục sao lưu ngoài hạn promote hoặc độ tươi
+    /// chống rollback đã cũ: hoàn tất khôi phục trước mốc thu hồi
+    /// máy chính cũ, ở tương lai so với `now`, đã đủ 30 ngày nửa
+    /// mở từ mốc hoàn tất (CTO D5), còn bản `Writing`, sequence
+    /// vượt bản `Complete` mới nhất, hoặc bản `Complete` mới hơn
+    /// chưa marker; thiếu mốc thu hồi cũng fail-closed ở đây.
     #[error("device registry not available")]
     BackupRestoreReceiptStale,
     /// Chuyển trực tiếp nhưng máy chính hiện tại không còn hoạt động.
@@ -3188,9 +3268,12 @@ impl AccountDeviceRegistry {
     /// `Active` hay `Revoked` đều được: mất máy nguồn sau khi lưu
     /// tạm, AC-35), đích phụ `Active`. Khôi phục sao lưu đòi khẳng
     /// định khóa tươi đúng loại đã khôi phục + biên nhận
-    /// `BackupRestore` gắn exact chuỗi D5, nguồn là máy chính cũ và
+    /// `BackupRestore` gắn exact chuỗi D5 và ba trục freshness mint
+    /// từ aggregate sao lưu cùng giao dịch, nguồn là máy chính cũ và
     /// chỉ khi máy chính cũ đã `Revoked`, trong 30 ngày nửa mở từ
-    /// mốc hoàn tất khôi phục không trước mốc thu hồi; mật khẩu két
+    /// mốc hoàn tất khôi phục không trước mốc thu hồi, không bản
+    /// `Writing` và không bản `Complete` mới hơn chưa marker (trừ
+    /// fallback qua marker); mật khẩu két
     /// chỉ trên máy đích tin cậy này, máy chưa tin cậy fail-closed.
     /// Aggregate không tiêu thụ grant `RestoreBackup`/`PromoteBackup`.
     /// Sau chuyển máy cũ còn `Active` thành phụ + yêu cầu xóa két;
@@ -3234,6 +3317,9 @@ impl AccountDeviceRegistry {
                     complete_operation_id,
                     manifest_digest,
                     restore_completed_at,
+                    latest_complete_sequence,
+                    writing_present,
+                    newer_complete_all_unusable,
                     ..
                 } => {
                     let receipt_axes_match = match evidence.receipt() {
@@ -3248,6 +3334,10 @@ impl AccountDeviceRegistry {
                                 && receipt.complete_operation_id == complete_operation_id
                                 && receipt.manifest_digest == manifest_digest
                                 && receipt.restore_completed_at == restore_completed_at
+                                && receipt.latest_complete_sequence == latest_complete_sequence
+                                && receipt.writing_present == writing_present
+                                && receipt.newer_complete_all_unusable
+                                    == newer_complete_all_unusable
                         }
                         // Token/khẳng định promote trình cho thử lại:
                         // trục nguồn/đích/đường/ảnh chụp dưới đây quyết
@@ -3299,6 +3389,9 @@ impl AccountDeviceRegistry {
             Option<VaultBackupOperationId>,
             Option<[u8; 32]>,
             Option<UnixSeconds>,
+            Option<u64>,
+            Option<bool>,
+            Option<bool>,
         );
         let (path, actor_device_id, method, backup_axes): (
             PrimaryTransferPath,
@@ -3324,7 +3417,7 @@ impl AccountDeviceRegistry {
                     PrimaryTransferPath::DirectTransfer,
                     Some(completion.source_device_id),
                     completion.method,
-                    (None, None, None, None, None),
+                    (None, None, None, None, None, None, None, None),
                 )
             }
             PromotionEvidence::BackupRestore { assertion, receipt } => {
@@ -3356,6 +3449,10 @@ impl AccountDeviceRegistry {
                     || receipt.complete_operation_id != Some(assertion.complete_operation_id)
                     || receipt.manifest_digest != Some(assertion.manifest_digest)
                     || receipt.restore_completed_at.is_none()
+                    || receipt.latest_complete_sequence != Some(assertion.latest_complete_sequence)
+                    || receipt.writing_present != Some(assertion.writing_present)
+                    || receipt.newer_complete_all_unusable
+                        != Some(assertion.newer_complete_all_unusable)
                 {
                     return Err(DeviceRegistryError::ReceiptMismatch);
                 }
@@ -3369,6 +3466,9 @@ impl AccountDeviceRegistry {
                         receipt.complete_operation_id,
                         receipt.manifest_digest,
                         receipt.restore_completed_at,
+                        receipt.latest_complete_sequence,
+                        receipt.writing_present,
+                        receipt.newer_complete_all_unusable,
                     ),
                 )
             }
@@ -3381,6 +3481,9 @@ impl AccountDeviceRegistry {
                             && receipt.complete_operation_id.is_none()
                             && receipt.manifest_digest.is_none()
                             && receipt.restore_completed_at.is_none()
+                            && receipt.latest_complete_sequence.is_none()
+                            && receipt.writing_present.is_none()
+                            && receipt.newer_complete_all_unusable.is_none()
                     }
                     PrimaryTransferPath::BackupRestore => {
                         matches!(
@@ -3401,6 +3504,17 @@ impl AccountDeviceRegistry {
                                 .complete_operation_id
                                 .is_some_and(|id| id.as_uuid() != operation_id.as_uuid())
                             && receipt.restore_completed_at.is_some()
+                            && receipt.writing_present == Some(false)
+                            && matches!(
+                                (
+                                    receipt.snapshot_sequence,
+                                    receipt.latest_complete_sequence,
+                                    receipt.newer_complete_all_unusable,
+                                ),
+                                (Some(sequence), Some(latest), Some(newer_unusable))
+                                    if latest >= sequence
+                                        && (sequence == latest || newer_unusable)
+                            )
                     }
                 };
                 if !axes_valid {
@@ -3410,7 +3524,7 @@ impl AccountDeviceRegistry {
                     receipt.path,
                     None,
                     ReauthenticationMethod::RecoveryKey,
-                    (None, None, None, None, None),
+                    (None, None, None, None, None, None, None, None),
                 )
             }
         };
@@ -3465,7 +3579,12 @@ impl AccountDeviceRegistry {
                 }
                 // Hạn promote D5, sau trạng thái: hoàn tất khôi phục
                 // không trước thu hồi máy chính cũ và promote trong
-                // 30 ngày nửa mở từ mốc hoàn tất.
+                // 30 ngày nửa mở từ mốc hoàn tất. Độ tươi chống
+                // rollback cùng giao dịch: không bản Writing,
+                // latest >= sequence > 0, sequence mới nhất hoặc
+                // fallback qua mọi bản mới hơn đã marker — bản
+                // Writing complete sau complete-restore làm promote
+                // bản cũ stale ở đây.
                 let revoked_at = primary_entry.and_then(|entry| entry.revoked_at);
                 let restore_completed_at = backup_axes.4;
                 let deadline_ok = match (revoked_at, restore_completed_at) {
@@ -3477,7 +3596,15 @@ impl AccountDeviceRegistry {
                     }
                     _ => false,
                 };
-                if !deadline_ok {
+                let freshness_ok = backup_axes.6 == Some(false)
+                    && matches!(
+                        (backup_axes.0, backup_axes.5, backup_axes.7),
+                        (Some(sequence), Some(latest), Some(newer_unusable))
+                            if sequence > 0
+                                && latest >= sequence
+                                && (sequence == latest || newer_unusable)
+                    );
+                if !deadline_ok || !freshness_ok {
                     return Err(DeviceRegistryError::BackupRestoreReceiptStale);
                 }
             }
@@ -3511,6 +3638,9 @@ impl AccountDeviceRegistry {
             complete_operation_id: backup_axes.2,
             manifest_digest: backup_axes.3,
             restore_completed_at: backup_axes.4,
+            latest_complete_sequence: backup_axes.5,
+            writing_present: backup_axes.6,
+            newer_complete_all_unusable: backup_axes.7,
         };
         self.primary_device_id = destination_device_id;
         self.record_operation(
@@ -4733,6 +4863,9 @@ impl AccountDeviceRegistry {
                             complete_operation_id,
                             manifest_digest,
                             restore_completed_at,
+                            latest_complete_sequence,
+                            writing_present,
+                            newer_complete_all_unusable,
                             ..
                         },
                         DeviceRecordedOutcome::Promoted,
@@ -4754,12 +4887,18 @@ impl AccountDeviceRegistry {
                                     && complete_operation_id.is_none()
                                     && manifest_digest.is_none()
                                     && restore_completed_at.is_none()
+                                    && latest_complete_sequence.is_none()
+                                    && writing_present.is_none()
+                                    && newer_complete_all_unusable.is_none()
                             }
                             PrimaryTransferPath::BackupRestore => {
                                 // Chuỗi D5 đầy đủ: actor None, đúng
                                 // loại khóa, nguồn Revoked, mọi trục
-                                // Some hợp lệ và hạn promote tại mốc
-                                // ghi thao tác cuối.
+                                // Some hợp lệ, ba trục freshness nhất
+                                // quán (không Writing, latest không
+                                // dưới sequence, sequence mới nhất
+                                // hoặc fallback qua marker) và hạn
+                                // promote tại mốc ghi thao tác cuối.
                                 let source_entry = lookup(from_device_id);
                                 let deadline_ok = match (
                                     source_entry.and_then(|entry| entry.revoked_at),
@@ -4795,6 +4934,17 @@ impl AccountDeviceRegistry {
                                         .is_some_and(|id| id.as_uuid() != last.id.as_uuid())
                                     && complete_operation_id
                                         .is_some_and(|id| id.as_uuid() != last.id.as_uuid())
+                                    && writing_present == Some(false)
+                                    && matches!(
+                                        (
+                                            snapshot_sequence,
+                                            latest_complete_sequence,
+                                            newer_complete_all_unusable,
+                                        ),
+                                        (Some(sequence), Some(latest), Some(newer_unusable))
+                                            if latest >= sequence
+                                                && (sequence == latest || newer_unusable)
+                                    )
                                     && deadline_ok
                             }
                         };
@@ -5273,6 +5423,9 @@ mod tests {
             backup.then_some(backup_complete_op()),
             backup.then_some([7; 32]),
             backup.then_some(observed),
+            backup.then_some(1),
+            backup.then_some(false),
+            backup.then_some(true),
             observed,
             UnixSeconds::new(observed.get() + 300),
         )
@@ -8430,6 +8583,9 @@ mod tests {
                 backup_begin_op(),
                 backup_complete_op(),
                 [7; 32],
+                1,
+                false,
+                true,
                 now,
                 UnixSeconds::new(now.get() + 300),
             ),
@@ -8801,6 +8957,9 @@ mod tests {
                 complete_operation_id: None,
                 manifest_digest: None,
                 restore_completed_at: None,
+                latest_complete_sequence: None,
+                writing_present: None,
+                newer_complete_all_unusable: None,
             }
         );
         rehydrate_record(&f, aggregate.to_record()).unwrap();
@@ -8838,6 +8997,9 @@ mod tests {
                 backup_begin_op(),
                 backup_complete_op(),
                 [7; 32],
+                1,
+                false,
+                true,
                 at(40),
                 at(340),
             ),
@@ -8851,6 +9013,9 @@ mod tests {
                 backup_begin_op(),
                 backup_complete_op(),
                 [7; 32],
+                1,
+                false,
+                true,
                 at(40),
                 at(340),
             ),
@@ -8864,6 +9029,9 @@ mod tests {
                 backup_begin_op(),
                 backup_complete_op(),
                 [7; 32],
+                1,
+                false,
+                true,
                 at(40),
                 at(340),
             ),
@@ -8896,6 +9064,9 @@ mod tests {
                 backup_begin_op(),
                 backup_complete_op(),
                 [7; 32],
+                1,
+                false,
+                true,
                 at(40),
                 at(340),
             )
@@ -9052,6 +9223,9 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
+            None,
             at(20),
             at(20 + CAP),
         );
@@ -9086,6 +9260,9 @@ mod tests {
             backup_begin_op(),
             backup_complete_op(),
             [7; 32],
+            1,
+            false,
+            true,
             at(30),
             at(30 + CAP),
         );
@@ -9102,6 +9279,9 @@ mod tests {
             Some(backup_complete_op()),
             Some([7; 32]),
             Some(at(30)),
+            Some(1),
+            Some(false),
+            Some(true),
             at(30 + CAP - 300),
             at(30 + CAP),
         );
@@ -9143,6 +9323,9 @@ mod tests {
                 backup_begin_op(),
                 backup_complete_op(),
                 [7; 32],
+                1,
+                false,
+                true,
                 at(40),
                 at(340),
             )
@@ -9162,6 +9345,9 @@ mod tests {
                 Some(backup_complete_op()),
                 Some([7; 32]),
                 Some(at(40)),
+                Some(1),
+                Some(false),
+                Some(true),
                 at(40),
                 at(340),
             ),
@@ -9214,6 +9400,9 @@ mod tests {
             Some(backup_complete_op()),
             Some([7; 32]),
             Some(at(40)),
+            Some(1),
+            Some(false),
+            Some(true),
             at(40),
             at(40 + CAP + 1),
         );
@@ -9244,6 +9433,9 @@ mod tests {
             Some(backup_complete_op()),
             Some([7; 32]),
             Some(at(40)),
+            Some(1),
+            Some(false),
+            Some(true),
             at(25),
             at(325),
         );
@@ -9293,6 +9485,9 @@ mod tests {
                 f.primary,
                 f.secondary,
                 vault_snapshot,
+                None,
+                None,
+                None,
                 None,
                 None,
                 None,
@@ -9582,6 +9777,9 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
+            None,
             at(15),
             at(315),
         );
@@ -9641,6 +9839,9 @@ mod tests {
                         Some(backup_complete_op()),
                         Some([7; 32]),
                         Some(at(30)),
+                        Some(1),
+                        Some(false),
+                        Some(true),
                         at(40),
                         at(340),
                     ),
@@ -11393,6 +11594,11 @@ mod tests {
                         .then_some([7; 32]),
                     restore_completed_at: (path == PrimaryTransferPath::BackupRestore)
                         .then_some(at(20)),
+                    latest_complete_sequence: (path == PrimaryTransferPath::BackupRestore)
+                        .then_some(1),
+                    writing_present: (path == PrimaryTransferPath::BackupRestore).then_some(false),
+                    newer_complete_all_unusable: (path == PrimaryTransferPath::BackupRestore)
+                        .then_some(true),
                 };
             assert_eq!(
                 rehydrate_record(&f, record).err(),
@@ -11530,6 +11736,9 @@ mod tests {
                         complete_operation_id: Some(backup_complete_op()),
                         manifest_digest: Some([7; 32]),
                         restore_completed_at: Some(at(10)),
+                        latest_complete_sequence: Some(1),
+                        writing_present: Some(false),
+                        newer_complete_all_unusable: Some(true),
                     },
                     outcome: DeviceRecordedOutcome::Promoted,
                     recorded_at: at(10),
@@ -11591,6 +11800,9 @@ mod tests {
                     complete_operation_id: None,
                     manifest_digest: None,
                     restore_completed_at: None,
+                    latest_complete_sequence: None,
+                    writing_present: None,
+                    newer_complete_all_unusable: None,
                 },
                 outcome: DeviceRecordedOutcome::Promoted,
                 recorded_at: at(10),
@@ -11948,6 +12160,9 @@ mod tests {
                     complete_operation_id: None,
                     manifest_digest: None,
                     restore_completed_at: None,
+                    latest_complete_sequence: None,
+                    writing_present: None,
+                    newer_complete_all_unusable: None,
                 },
                 outcome: DeviceRecordedOutcome::Promoted,
                 recorded_at: at(10),
@@ -11995,6 +12210,9 @@ mod tests {
                     complete_operation_id: Some(backup_complete_op()),
                     manifest_digest: Some([7; 32]),
                     restore_completed_at: Some(at(10)),
+                    latest_complete_sequence: Some(1),
+                    writing_present: Some(false),
+                    newer_complete_all_unusable: Some(true),
                 },
                 outcome: DeviceRecordedOutcome::Promoted,
                 recorded_at: at(10),
@@ -19561,6 +19779,9 @@ mod tests {
                 begin_operation,
                 complete_operation,
                 manifest_digest,
+                sequence,
+                false,
+                true,
                 observed,
                 UnixSeconds::new(observed.get() + 300),
             ),
@@ -19577,6 +19798,9 @@ mod tests {
                 Some(complete_operation),
                 Some(manifest_digest),
                 Some(restore_completed_at),
+                Some(sequence),
+                Some(false),
+                Some(true),
                 observed,
                 UnixSeconds::new(observed.get() + 300),
             ),
@@ -19605,6 +19829,622 @@ mod tests {
             restore_completed_at,
             observed,
         )
+    }
+
+    /// Bằng chứng promote sao lưu với trục freshness tường minh
+    /// riêng cho khẳng định/biên nhận (cấy ghép từng trục).
+    #[allow(clippy::too_many_arguments)]
+    fn backup_evidence_freshness_axes(
+        f: &Fx,
+        operation: DeviceOperationId,
+        vault_snapshot: VaultSnapshotId,
+        sequence: u64,
+        assertion_freshness: (u64, bool, bool),
+        receipt_freshness: (Option<u64>, Option<bool>, Option<bool>),
+        restore_completed_at: UnixSeconds,
+        observed: UnixSeconds,
+    ) -> PromotionEvidence {
+        PromotionEvidence::BackupRestore {
+            assertion: VerifiedBackupRestorePromotionAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                sequence,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
+                assertion_freshness.0,
+                assertion_freshness.1,
+                assertion_freshness.2,
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+            ),
+            receipt: VerifiedVaultReceiptAssertion::from_server_verification(
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                Some(sequence),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(restore_completed_at),
+                receipt_freshness.0,
+                receipt_freshness.1,
+                receipt_freshness.2,
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+            ),
+        }
+    }
+
+    fn backup_evidence_freshness(
+        f: &Fx,
+        operation: DeviceOperationId,
+        vault_snapshot: VaultSnapshotId,
+        sequence: u64,
+        freshness: (u64, bool, bool),
+        restore_completed_at: UnixSeconds,
+        observed: UnixSeconds,
+    ) -> PromotionEvidence {
+        backup_evidence_freshness_axes(
+            f,
+            operation,
+            vault_snapshot,
+            sequence,
+            freshness,
+            (Some(freshness.0), Some(freshness.1), Some(freshness.2)),
+            restore_completed_at,
+            observed,
+        )
+    }
+
+    /// Freshness promote: còn Writing/bản mới hơn chưa marker/
+    /// latest dưới sequence đều stale; lệch từng trục freshness
+    /// khẳng định–biên nhận là ReceiptMismatch; fallback hợp lệ
+    /// qua, fingerprint ghi ba trục, exact-retry lệch từng trục
+    /// xung đột, rehydrate giả trục freshness bị chối, direct
+    /// trục Some bị chối.
+    #[test]
+    fn promote_backup_freshness_gate_transplant_fallback_and_rehydrate() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        let generation = aggregate.generation();
+        // Stale: bản mới hơn chưa marker, còn Writing, latest
+        // dưới sequence, latest 0.
+        for freshness in [
+            (3, false, false),
+            (2, true, true),
+            (1, false, true),
+            (0, false, true),
+        ] {
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    backup_evidence_freshness(
+                        &f,
+                        operation,
+                        vault_snapshot,
+                        2,
+                        freshness,
+                        at(30),
+                        at(40),
+                    ),
+                    policy(),
+                    at(40),
+                ),
+                Err(DeviceRegistryError::BackupRestoreReceiptStale),
+                "freshness={freshness:?}"
+            );
+            assert_eq!(aggregate.primary_device_id(), f.primary);
+            assert_eq!(aggregate.generation(), generation);
+        }
+        // Cấy ghép từng trục freshness biên nhận so với khẳng định.
+        for receipt_freshness in [
+            (Some(3), Some(false), Some(true)),
+            (Some(2), Some(true), Some(true)),
+            (Some(2), Some(false), Some(false)),
+            (None, Some(false), Some(true)),
+            (Some(2), None, Some(true)),
+            (Some(2), Some(false), None),
+        ] {
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    backup_evidence_freshness_axes(
+                        &f,
+                        operation,
+                        vault_snapshot,
+                        2,
+                        (2, false, true),
+                        receipt_freshness,
+                        at(30),
+                        at(40),
+                    ),
+                    policy(),
+                    at(40),
+                ),
+                Err(DeviceRegistryError::ReceiptMismatch),
+                "receipt_freshness={receipt_freshness:?}"
+            );
+            assert_eq!(aggregate.generation(), generation);
+        }
+        // Fallback hợp lệ: sequence 2, latest 3 đã marker, không
+        // Writing.
+        let outcome = aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_evidence_freshness(
+                    &f,
+                    operation,
+                    vault_snapshot,
+                    2,
+                    (3, false, true),
+                    at(30),
+                    at(40),
+                ),
+                policy(),
+                at(40),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
+        let last = aggregate.last_operation().unwrap();
+        assert!(matches!(
+            last.fingerprint,
+            DeviceOperationFingerprint::Promote {
+                snapshot_sequence: Some(2),
+                latest_complete_sequence: Some(3),
+                writing_present: Some(false),
+                newer_complete_all_unusable: Some(true),
+                ..
+            }
+        ));
+        rehydrate_record(&f, aggregate.to_record()).unwrap();
+        // Exact-retry đúng ba trục AlreadyApplied; lệch từng trục
+        // xung đột.
+        let snap = snapshot(&f, &aggregate);
+        let retry_receipt = |freshness: (Option<u64>, Option<bool>, Option<bool>)| {
+            VerifiedVaultReceiptAssertion::from_server_verification(
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(30)),
+                freshness.0,
+                freshness.1,
+                freshness.2,
+                at(50),
+                at(350),
+            )
+        };
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::ExactRetry {
+                    receipt: retry_receipt((Some(3), Some(false), Some(true))),
+                },
+                policy(),
+                at(50),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        for freshness in [
+            (Some(2), Some(false), Some(true)),
+            (Some(3), Some(true), Some(true)),
+            (Some(3), Some(false), Some(false)),
+            (None, Some(false), Some(true)),
+            (Some(3), None, Some(true)),
+            (Some(3), Some(false), None),
+        ] {
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::ExactRetry {
+                        receipt: retry_receipt(freshness),
+                    },
+                    policy(),
+                    at(50),
+                ),
+                Err(DeviceRegistryError::OperationConflict),
+                "freshness={freshness:?}"
+            );
+        }
+        // Giả fingerprint freshness không nhất quán.
+        for (latest, writing, newer) in [
+            (Some(1), Some(false), Some(true)),
+            (Some(3), Some(true), Some(true)),
+            (Some(3), Some(false), Some(false)),
+            (None, Some(false), Some(true)),
+            (Some(3), None, Some(true)),
+            (Some(3), Some(false), None),
+        ] {
+            let mut record = aggregate.to_record();
+            if let Some(last) = &mut record.last_operation
+                && let DeviceOperationFingerprint::Promote {
+                    latest_complete_sequence,
+                    writing_present,
+                    newer_complete_all_unusable,
+                    ..
+                } = &mut last.fingerprint
+            {
+                *latest_complete_sequence = latest;
+                *writing_present = writing;
+                *newer_complete_all_unusable = newer;
+            }
+            assert_eq!(
+                rehydrate_record(&f, record).err(),
+                Some(DeviceRegistryError::InvalidRecord),
+                "latest={latest:?} writing={writing:?} newer={newer:?}"
+            );
+        }
+        // Direct: fingerprint trục freshness Some là giả; biên
+        // nhận ExactRetry direct mang trục Some xung đột.
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        let snap = snapshot(&f, &aggregate);
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation,
+            PrimaryTransferPath::DirectTransfer,
+            f.primary,
+            f.secondary,
+            vault_snapshot,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(1),
+            Some(false),
+            Some(true),
+            at(30),
+            at(330),
+        );
+        assert_eq!(
+            aggregate.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::ExactRetry { receipt },
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        let mut record = aggregate.to_record();
+        if let Some(last) = &mut record.last_operation
+            && let DeviceOperationFingerprint::Promote {
+                writing_present, ..
+            } = &mut last.fingerprint
+        {
+            *writing_present = Some(false);
+        }
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+    }
+
+    /// Race Writing sau complete-restore: bản Writing bắt đầu
+    /// trước thu hồi, khôi phục bản 2 Verified khi Writing chưa
+    /// complete; promote mint freshness cùng giao dịch bị chặn
+    /// khi Writing còn tồn tại và khi nó complete thành bản 3
+    /// chưa marker; marker bản 3 rồi fallback promote bản 2 qua.
+    #[test]
+    fn promote_blocked_by_writing_completing_after_restore_then_fallback() {
+        let f = fx();
+        let mut registry = with_secondary(&f);
+        let backup_policy = VaultBackupPolicy {
+            max_assertion_window_seconds: 300,
+            min_retained_complete: 2,
+            max_tracked_snapshots: 6,
+            restore_pin_ttl_seconds: crate::cto_policy::BACKUP_PIN_MAX_SECS,
+        };
+        let primary_backup_snapshot = VaultBackupSnapshot::new(
+            f.account,
+            AccountState::Active,
+            Some(f.primary),
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedPrimary,
+            AccountRestriction::None,
+        );
+        let secondary_backup_snapshot = VaultBackupSnapshot::new(
+            f.account,
+            AccountState::Active,
+            Some(f.secondary),
+            DeviceTrustState::TrustedSecondary,
+            DeviceTrustState::Revoked,
+            AccountRestriction::None,
+        );
+        let system_backup_snapshot = VaultBackupSnapshot::new(
+            f.account,
+            AccountState::Active,
+            None,
+            DeviceTrustState::Untrusted,
+            DeviceTrustState::Unknown,
+            AccountRestriction::None,
+        );
+        let mut backup = AccountVaultBackup::create(
+            VaultBackupOperationId::new(),
+            &primary_backup_snapshot,
+            backup_policy,
+            at(0),
+        )
+        .unwrap();
+        backup
+            .configure(
+                VaultBackupOperationId::new(),
+                &primary_backup_snapshot,
+                BackupSettings {
+                    mode: BackupMode::Manual,
+                    network: BackupNetworkPolicy::WifiOnly,
+                    destination: BackupDestinationId::new(),
+                    destination_kind: BackupDestinationKind::GoogleDrive,
+                },
+                backup_policy,
+                at(1),
+            )
+            .unwrap();
+        let snap1 = VaultSnapshotId::new();
+        let snap2 = VaultSnapshotId::new();
+        let snap3 = VaultSnapshotId::new();
+        for (sequence, snapshot_id, start_at) in [(1_u64, snap1, 2_i64), (2, snap2, 4)] {
+            backup
+                .start(
+                    VaultBackupOperationId::new(),
+                    &primary_backup_snapshot,
+                    snapshot_id,
+                    BackupNetworkObservation::Wifi,
+                    backup_policy,
+                    at(start_at),
+                )
+                .unwrap();
+            let complete_operation = VaultBackupOperationId::new();
+            backup
+                .complete(
+                    complete_operation,
+                    &system_backup_snapshot,
+                    VerifiedBackupCompletionAssertion::from_server_verification(
+                        f.account,
+                        f.primary,
+                        snapshot_id,
+                        sequence,
+                        4096,
+                        1,
+                        complete_operation,
+                        backup.generation(),
+                        at(start_at + 1),
+                        at(start_at + 301),
+                    ),
+                    backup_policy,
+                    at(start_at + 1),
+                )
+                .unwrap();
+        }
+        // Bản Writing sequence 3 bắt đầu khi máy chính còn sống.
+        backup
+            .start(
+                VaultBackupOperationId::new(),
+                &primary_backup_snapshot,
+                snap3,
+                BackupNetworkObservation::Wifi,
+                backup_policy,
+                at(6),
+            )
+            .unwrap();
+        revoke_ok(&f, &mut registry, f.secondary, f.primary, at(20));
+        let begin_operation = backup_begin_op();
+        backup
+            .begin_restore(
+                begin_operation,
+                &secondary_backup_snapshot,
+                VerifiedRestoreKeyAssertion::from_server_verification(
+                    f.account,
+                    f.secondary,
+                    snap2,
+                    2,
+                    RestoreKeyKind::RecoveryKey,
+                    begin_operation,
+                    backup.generation(),
+                    at(30),
+                    at(330),
+                ),
+                1,
+                backup_policy,
+                at(30),
+            )
+            .unwrap();
+        let complete_operation = backup_complete_op();
+        backup
+            .complete_restore(
+                complete_operation,
+                &secondary_backup_snapshot,
+                RestoreCompletionAssertion::from_server_verification(
+                    f.account,
+                    f.secondary,
+                    snap2,
+                    2,
+                    RestoreKeyKind::RecoveryKey,
+                    begin_operation,
+                    complete_operation,
+                    backup.generation(),
+                    4096,
+                    1,
+                    [7; 32],
+                    RestoreVerificationConclusion::Verified,
+                    at(40),
+                    at(340),
+                ),
+                backup_policy,
+                at(40),
+            )
+            .unwrap();
+        let promote_operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &registry);
+        let mint_promote = |backup: &AccountVaultBackup, observed: UnixSeconds| {
+            let freshness = backup.restore_promotion_freshness(2);
+            backup_evidence_freshness(
+                &f,
+                promote_operation,
+                snap2,
+                2,
+                (
+                    freshness.latest_complete_sequence(),
+                    freshness.writing_present(),
+                    freshness.newer_complete_all_unusable(),
+                ),
+                at(40),
+                observed,
+            )
+        };
+        // Writing còn tồn tại: freshness writing_present chặn.
+        assert_eq!(
+            registry.promote_primary(
+                promote_operation,
+                f.secondary,
+                &snap,
+                mint_promote(&backup, at(45)),
+                policy(),
+                at(45),
+            ),
+            Err(DeviceRegistryError::BackupRestoreReceiptStale)
+        );
+        // Writing complete thành bản 3 chưa marker: latest chặn.
+        let complete3_operation = VaultBackupOperationId::new();
+        backup
+            .complete(
+                complete3_operation,
+                &system_backup_snapshot,
+                VerifiedBackupCompletionAssertion::from_server_verification(
+                    f.account,
+                    f.primary,
+                    snap3,
+                    3,
+                    4096,
+                    1,
+                    complete3_operation,
+                    backup.generation(),
+                    at(50),
+                    at(350),
+                ),
+                backup_policy,
+                at(50),
+            )
+            .unwrap();
+        assert_eq!(
+            registry.promote_primary(
+                promote_operation,
+                f.secondary,
+                &snap,
+                mint_promote(&backup, at(55)),
+                policy(),
+                at(55),
+            ),
+            Err(DeviceRegistryError::BackupRestoreReceiptStale)
+        );
+        assert_eq!(registry.primary_device_id(), f.primary);
+        // Marker bản 3 qua MissingData: fallback promote bản 2.
+        let begin3_operation = VaultBackupOperationId::new();
+        backup
+            .begin_restore(
+                begin3_operation,
+                &secondary_backup_snapshot,
+                VerifiedRestoreKeyAssertion::from_server_verification(
+                    f.account,
+                    f.secondary,
+                    snap3,
+                    3,
+                    RestoreKeyKind::RecoveryKey,
+                    begin3_operation,
+                    backup.generation(),
+                    at(60),
+                    at(360),
+                ),
+                1,
+                backup_policy,
+                at(60),
+            )
+            .unwrap();
+        let complete3_restore_operation = VaultBackupOperationId::new();
+        backup
+            .complete_restore(
+                complete3_restore_operation,
+                &secondary_backup_snapshot,
+                RestoreCompletionAssertion::from_server_verification(
+                    f.account,
+                    f.secondary,
+                    snap3,
+                    3,
+                    RestoreKeyKind::RecoveryKey,
+                    begin3_operation,
+                    complete3_restore_operation,
+                    backup.generation(),
+                    4096,
+                    1,
+                    [7; 32],
+                    RestoreVerificationConclusion::MissingData,
+                    at(70),
+                    at(370),
+                ),
+                backup_policy,
+                at(70),
+            )
+            .unwrap();
+        assert_eq!(backup.restore_unusable_sequences(), [3]);
+        let outcome = registry
+            .promote_primary(
+                promote_operation,
+                f.secondary,
+                &snap,
+                mint_promote(&backup, at(80)),
+                policy(),
+                at(80),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        assert_eq!(registry.primary_device_id(), f.secondary);
+        rehydrate_record(&f, registry.to_record()).unwrap();
     }
 
     /// CTO D1/D2/D5/D6 E2E fake: máy phụ sẵn có (cả hai loại khóa)
@@ -19936,6 +20776,9 @@ mod tests {
                             Some(backup_complete_op()),
                             Some([7; 32]),
                             Some(at(40)),
+                            Some(2),
+                            Some(false),
+                            Some(true),
                             retry_at,
                             UnixSeconds::new(retry_at.get() + 300),
                         ),
@@ -19965,6 +20808,9 @@ mod tests {
                             Some(backup_complete_op()),
                             Some([7; 32]),
                             Some(at(40)),
+                            Some(3),
+                            Some(false),
+                            Some(true),
                             retry_at,
                             UnixSeconds::new(retry_at.get() + 300),
                         ),
@@ -20234,6 +21080,9 @@ mod tests {
                 Some(backup_complete_op()),
                 Some([7; 32]),
                 Some(at(30)),
+                Some(2),
+                Some(false),
+                Some(true),
                 at(40),
                 at(340),
             )
@@ -20396,6 +21245,9 @@ mod tests {
                 begin,
                 complete,
                 digest,
+                sequence,
+                false,
+                true,
                 at(40),
                 at(340),
             );
@@ -20444,6 +21296,9 @@ mod tests {
                 backup_begin_op(),
                 backup_complete_op(),
                 [7; 32],
+                2,
+                false,
+                true,
                 at(40),
                 at(340),
             )
@@ -20660,6 +21515,9 @@ mod tests {
                 complete,
                 digest,
                 completed_at,
+                sequence,
+                Some(false),
+                Some(true),
                 at(40),
                 at(340),
             );
