@@ -1281,14 +1281,17 @@ impl AccountAccountLock {
         };
         // Trần cửa sổ trượt nửa mở (now - window, now]: mốc đúng
         // biên trái đã ra khỏi cửa sổ, hủy không hoàn hạn mức vì
-        // lịch sử giữ nguyên qua hủy/episode.
-        let window_start = now.get() - ACCOUNT_UNLOCK_INITIATE_WINDOW_SECS;
+        // lịch sử giữ nguyên qua hủy/episode. So qua `i128` để
+        // `now` gần `i64::MIN` không tràn/wrap biên trái (mốc lịch
+        // sử đúng `i64::MIN` vẫn trong cửa sổ khi biên toán học
+        // nằm dưới `i64::MIN`).
+        let window_start = i128::from(now.get()) - i128::from(ACCOUNT_UNLOCK_INITIATE_WINDOW_SECS);
         let mut history: Vec<UnixSeconds> = self
             .state
             .unlock_initiate_history
             .iter()
             .copied()
-            .filter(|at| at.get() > window_start)
+            .filter(|at| i128::from(at.get()) > window_start)
             .collect();
         if history.len() >= ACCOUNT_UNLOCK_INITIATE_MAX_PER_WINDOW as usize {
             return Err(AccountLockError::UnlockInitiateLimitReached);
@@ -1473,7 +1476,11 @@ impl AccountAccountLock {
     /// khởi tạo tối đa 3 sắp xếp không giảm và còn trong cửa sổ
     /// của mốc cuối (mốc cũ hơn đã bị cắt khi khởi tạo kế),
     /// `lock_epoch` lẻ từ 1 khi khóa/chờ và chẵn khi mở (mở với
-    /// epoch từ 2 bắt buộc lịch sử khởi tạo không rỗng), actor
+    /// epoch từ 2 bắt buộc lịch sử khởi tạo không rỗng và mốc sự
+    /// kiện cuối tại/sau deadline chờ của lần khởi tạo cuối; khóa
+    /// với epoch từ 3 — episode từ thứ hai — bắt buộc lịch sử
+    /// không rỗng; hủy mở là thao tác cuối thì mốc sự kiện cuối
+    /// trước deadline chờ của lần khởi tạo cuối), actor
     /// khớp lớp thẩm quyền, thao tác cuối khớp trạng thái, mốc
     /// sự kiện đơn điệu, sàn `generation` khả thi từ số chuyển
     /// trạng thái tối thiểu suy được (khóa + effectuate theo
@@ -1498,7 +1505,9 @@ impl AccountAccountLock {
         }
         // Lịch sử khởi tạo: tối đa trần, sắp xếp, trong đời tài
         // khoản, và mốc đầu còn trong cửa sổ của mốc cuối (khởi
-        // tạo kế đã cắt mốc ngoài cửa sổ nửa mở).
+        // tạo kế đã cắt mốc ngoài cửa sổ nửa mở). Span so qua
+        // `i128`: mốc đầu/cuối ở hai cực `i64` là span vượt cửa
+        // sổ (bản ghi hỏng), không tràn/wrap.
         let history = &record.unlock_initiate_history;
         if history.len() > ACCOUNT_UNLOCK_INITIATE_MAX_PER_WINDOW as usize
             || history
@@ -1506,8 +1515,8 @@ impl AccountAccountLock {
                 .any(|at| *at < record.created_at || *at > record.last_event_at)
             || history.windows(2).any(|pair| pair[0] > pair[1])
             || (history.len() >= 2
-                && history[history.len() - 1].get() - history[0].get()
-                    >= ACCOUNT_UNLOCK_INITIATE_WINDOW_SECS)
+                && i128::from(history[history.len() - 1].get()) - i128::from(history[0].get())
+                    >= i128::from(ACCOUNT_UNLOCK_INITIATE_WINDOW_SECS))
         {
             return Err(invalid);
         }
@@ -1536,6 +1545,22 @@ impl AccountAccountLock {
                 {
                     return Err(invalid);
                 }
+                // Effectuate (thao tác cuối duy nhất khi mở với
+                // epoch >= 2) chỉ tại/sau deadline chờ của lần
+                // khởi tạo cuối — mốc cuối lịch sử là lần khởi
+                // tạo của episode vừa effectuate, vì khởi tạo kế
+                // chỉ xảy ra ở episode khóa sau. Deadline tràn
+                // `i64` nghĩa là lần khởi tạo đó không thể đã
+                // đặt được deadline: bản ghi hỏng.
+                if record.lock_epoch >= 2 {
+                    let deadline = history[history.len() - 1]
+                        .get()
+                        .checked_add(ACCOUNT_UNLOCK_WAIT_SECS)
+                        .map(UnixSeconds::new);
+                    if deadline.is_none_or(|deadline| record.last_event_at < deadline) {
+                        return Err(invalid);
+                    }
+                }
                 if let Some(last) = last
                     && !matches!(
                         last.fingerprint,
@@ -1552,10 +1577,16 @@ impl AccountAccountLock {
                 authority,
                 actor,
             } => {
+                // Epoch >= 3 là episode khóa từ thứ hai: episode
+                // trước đã effectuate nên đã có ít nhất một lần
+                // khởi tạo mở, và lịch sử chỉ bị cắt ở lần khởi
+                // tạo kế (luôn kèm mốc mới) nên không bao giờ
+                // rỗng lại — rỗng là bản ghi hỏng.
                 if record.lock_epoch.is_multiple_of(2)
                     || locked_at < record.created_at
                     || locked_at > record.last_event_at
                     || !authority.actor_consistent(actor)
+                    || (record.lock_epoch >= 3 && history.is_empty())
                 {
                     return Err(invalid);
                 }
@@ -1588,11 +1619,26 @@ impl AccountAccountLock {
                         ..
                     }) => {
                         // Hủy là mutation cuối sau một khởi tạo
-                        // của chính episode này.
+                        // của chính episode này, và chỉ trước
+                        // deadline chờ của lần khởi tạo cuối (tại/
+                        // sau deadline là `UnlockDueObserveFirst`,
+                        // không hủy được): mốc sự kiện cuối —
+                        // chính mốc hủy — phải trước deadline
+                        // checked đó; deadline tràn `i64` nghĩa
+                        // là lần khởi tạo không thể đã đặt được
+                        // deadline, bản ghi hỏng.
+                        let cancel_deadline = history.last().and_then(|initiated_at| {
+                            initiated_at
+                                .get()
+                                .checked_add(ACCOUNT_UNLOCK_WAIT_SECS)
+                                .map(UnixSeconds::new)
+                        });
                         if fp_lock != lock_id
                             || !fp_authority.actor_consistent(fp_actor)
                             || history.is_empty()
                             || history[history.len() - 1] < locked_at
+                            || cancel_deadline
+                                .is_none_or(|deadline| record.last_event_at >= deadline)
                         {
                             return Err(invalid);
                         }
@@ -1664,11 +1710,17 @@ impl AccountAccountLock {
         // thiểu một mutation. Khóa/effectuate suy từ epoch
         // (khóa làm epoch lẻ, effectuate làm epoch chẵn), khởi
         // tạo ít nhất lịch sử còn giữ, hủy ít nhất một khi thao
-        // tác cuối là hủy.
+        // tác cuối là hủy. Cộng checked: epoch gần `u64::MAX`
+        // làm sàn vượt mọi `generation` biểu diễn được — bản ghi
+        // hỏng, không tràn/wrap sàn xuống thấp.
         let locks = record.lock_epoch.div_ceil(2);
         let effectuates = record.lock_epoch / 2;
-        let generation_floor = 1 + locks + effectuates + history.len() as u64 + cancels_min;
-        if record.generation < generation_floor {
+        let generation_floor = 1_u64
+            .checked_add(locks)
+            .and_then(|floor| floor.checked_add(effectuates))
+            .and_then(|floor| floor.checked_add(history.len() as u64))
+            .and_then(|floor| floor.checked_add(cancels_min));
+        if generation_floor.is_none_or(|floor| record.generation < floor) {
             return Err(invalid);
         }
         Ok(Self {
@@ -3223,6 +3275,219 @@ mod tests {
         assert_eq!(
             AccountAccountLock::rehydrate(corrupt, account()).err(),
             Some(AccountLockError::InvalidRecord)
+        );
+    }
+
+    #[test]
+    fn rehydrate_episode_history_deadline_invariants_and_overflow() {
+        let clone_record = |record: &AccountAccountLockRecord| AccountAccountLockRecord {
+            account_id: record.account_id,
+            state: record.state,
+            unlock_initiate_history: record.unlock_initiate_history.clone(),
+            lock_epoch: record.lock_epoch,
+            last_operation: record.last_operation,
+            created_at: record.created_at,
+            last_event_at: record.last_event_at,
+            generation: record.generation,
+        };
+        // Episode thứ hai (epoch 3): lịch sử khởi tạo của episode
+        // trước không bao giờ rỗng lại; rỗng là hỏng.
+        let mut aggregate = fresh(0);
+        lock_now(&mut aggregate, 100, 200, 0);
+        initiate_now(&mut aggregate, 101, 200, 100);
+        aggregate
+            .effectuate_unlock(op(102), lock_id(200), at(100 + 86_400))
+            .unwrap();
+        lock_now(&mut aggregate, 103, 201, 100 + 86_400);
+        assert_eq!(aggregate.lock_epoch(), 3);
+        let episode_two = aggregate.to_record();
+        assert!(AccountAccountLock::rehydrate(clone_record(&episode_two), account()).is_ok());
+        let mut corrupt = clone_record(&episode_two);
+        corrupt.unlock_initiate_history = Vec::new();
+        assert_eq!(
+            AccountAccountLock::rehydrate(corrupt, account()).err(),
+            Some(AccountLockError::InvalidRecord)
+        );
+        // Mở epoch 2: mốc sự kiện cuối (effectuate) tại/sau
+        // deadline chờ của lần khởi tạo cuối; trước deadline một
+        // giây là hỏng, deadline tràn `i64` cũng hỏng.
+        let mut aggregate = fresh(0);
+        lock_now(&mut aggregate, 100, 200, 0);
+        initiate_now(&mut aggregate, 101, 200, 100);
+        aggregate
+            .effectuate_unlock(op(102), lock_id(200), at(100 + 86_400))
+            .unwrap();
+        let unlocked = aggregate.to_record();
+        assert!(AccountAccountLock::rehydrate(clone_record(&unlocked), account()).is_ok());
+        let mut corrupt = clone_record(&unlocked);
+        corrupt.last_event_at = at(100 + 86_400 - 1);
+        assert_eq!(
+            AccountAccountLock::rehydrate(corrupt, account()).err(),
+            Some(AccountLockError::InvalidRecord)
+        );
+        let mut corrupt = clone_record(&unlocked);
+        corrupt.unlock_initiate_history = vec![at(i64::MAX - 100)];
+        corrupt.last_event_at = at(i64::MAX);
+        assert_eq!(
+            AccountAccountLock::rehydrate(corrupt, account()).err(),
+            Some(AccountLockError::InvalidRecord)
+        );
+        // Hủy mở là thao tác cuối: mốc hủy trước deadline chờ của
+        // lần khởi tạo cuối; đúng deadline là hỏng (tại deadline
+        // chỉ effectuate/quan sát, không hủy).
+        let mut aggregate = fresh(0);
+        lock_now(&mut aggregate, 100, 200, 0);
+        initiate_now(&mut aggregate, 101, 200, 100);
+        aggregate
+            .cancel_unlock(
+                op(102),
+                lock_id(200),
+                AccountLockReason::Precautionary,
+                recovery_lock(op(102), RecoveryKeyLockScope::CancelUnlock, 200),
+                &snapshot(
+                    None,
+                    DeviceTrustState::Untrusted,
+                    AccountRestriction::Locked {
+                        pending_email_change_initiator: None,
+                    },
+                ),
+                at(200),
+            )
+            .unwrap();
+        let cancelled = aggregate.to_record();
+        assert!(AccountAccountLock::rehydrate(clone_record(&cancelled), account()).is_ok());
+        let mut boundary = clone_record(&cancelled);
+        boundary.last_event_at = at(100 + 86_400 - 1);
+        assert!(AccountAccountLock::rehydrate(boundary, account()).is_ok());
+        let mut corrupt = clone_record(&cancelled);
+        corrupt.last_event_at = at(100 + 86_400);
+        assert_eq!(
+            AccountAccountLock::rehydrate(corrupt, account()).err(),
+            Some(AccountLockError::InvalidRecord)
+        );
+        // Sàn generation tràn: epoch cực đại (khóa lẻ/mở chẵn)
+        // làm sàn vượt mọi generation — InvalidRecord, không
+        // panic/wrap sàn xuống thấp để bản ghi qua.
+        for (state, epoch, last_operation, last_event_at) in [
+            (
+                AccountLockState::Locked {
+                    lock_id: lock_id(200),
+                    locked_at: at(0),
+                    reason: AccountLockReason::SuspectedCompromise,
+                    authority: AccountLockAuthorityKind::RecoveryKey,
+                    actor: None,
+                },
+                u64::MAX,
+                AccountLockLastOperation {
+                    operation_id: op(100),
+                    fingerprint: AccountLockOperationFingerprint::Locked {
+                        lock_id: lock_id(200),
+                        reason: AccountLockReason::SuspectedCompromise,
+                        authority: AccountLockAuthorityKind::RecoveryKey,
+                        actor: None,
+                    },
+                },
+                at(0),
+            ),
+            (
+                AccountLockState::Unlocked,
+                u64::MAX - 1,
+                AccountLockLastOperation {
+                    operation_id: op(100),
+                    fingerprint: AccountLockOperationFingerprint::UnlockEffectuated {
+                        lock_id: lock_id(200),
+                    },
+                },
+                at(86_400),
+            ),
+        ] {
+            let record = AccountAccountLockRecord {
+                account_id: account(),
+                state,
+                unlock_initiate_history: vec![at(0)],
+                lock_epoch: epoch,
+                last_operation: Some(last_operation),
+                created_at: at(0),
+                last_event_at,
+                generation: u64::MAX,
+            };
+            assert_eq!(
+                AccountAccountLock::rehydrate(record, account()).err(),
+                Some(AccountLockError::InvalidRecord)
+            );
+        }
+        // Span lịch sử hai cực i64: vượt cửa sổ, InvalidRecord
+        // không tràn phép trừ.
+        let mut corrupt = clone_record(&unlocked);
+        corrupt.created_at = at(i64::MIN);
+        corrupt.last_event_at = at(i64::MAX);
+        corrupt.unlock_initiate_history = vec![at(i64::MIN), at(i64::MAX)];
+        assert_eq!(
+            AccountAccountLock::rehydrate(corrupt, account()).err(),
+            Some(AccountLockError::InvalidRecord)
+        );
+        // Biên trái cửa sổ khởi tạo tại i64::MIN: mốc lịch sử
+        // đúng i64::MIN vẫn trong cửa sổ (biên toán học dưới
+        // i64::MIN), trần 3 chặn lần thứ tư; hai mốc cũ thì lần
+        // khởi tạo tại i64::MIN qua và lịch sử giữ cả ba mốc.
+        let locked_at_min = |history: Vec<UnixSeconds>| AccountAccountLockRecord {
+            account_id: account(),
+            state: AccountLockState::Locked {
+                lock_id: lock_id(200),
+                locked_at: at(i64::MIN),
+                reason: AccountLockReason::Precautionary,
+                authority: AccountLockAuthorityKind::RecoveryKey,
+                actor: None,
+            },
+            unlock_initiate_history: history,
+            lock_epoch: 1,
+            last_operation: Some(AccountLockLastOperation {
+                operation_id: op(100),
+                fingerprint: AccountLockOperationFingerprint::UnlockCancelled {
+                    lock_id: lock_id(200),
+                    reason: AccountLockReason::Precautionary,
+                    authority: AccountLockAuthorityKind::RecoveryKey,
+                    actor: None,
+                },
+            }),
+            created_at: at(i64::MIN),
+            last_event_at: at(i64::MIN),
+            generation: 6,
+        };
+        let mut aggregate = AccountAccountLock::rehydrate(
+            locked_at_min(vec![at(i64::MIN), at(i64::MIN), at(i64::MIN)]),
+            account(),
+        )
+        .unwrap();
+        assert_eq!(
+            aggregate
+                .initiate_unlock(
+                    op(101),
+                    lock_id(200),
+                    recovery_unlock(op(101), i64::MIN),
+                    &locked_snapshot(),
+                    at(i64::MIN),
+                )
+                .err(),
+            Some(AccountLockError::UnlockInitiateLimitReached)
+        );
+        let mut aggregate = AccountAccountLock::rehydrate(
+            locked_at_min(vec![at(i64::MIN), at(i64::MIN)]),
+            account(),
+        )
+        .unwrap();
+        aggregate
+            .initiate_unlock(
+                op(101),
+                lock_id(200),
+                recovery_unlock(op(101), i64::MIN),
+                &locked_snapshot(),
+                at(i64::MIN),
+            )
+            .unwrap();
+        assert_eq!(
+            aggregate.to_record().unlock_initiate_history,
+            vec![at(i64::MIN), at(i64::MIN), at(i64::MIN)]
         );
     }
 

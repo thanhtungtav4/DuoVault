@@ -129,6 +129,10 @@
 //!   promote ở đây → chỉ sau promote mới kích hoạt két trên máy đích;
 //!   grant nhạy cảm `RestoreBackup`/`PromoteBackup` mint ở cổng
 //!   §4.4 trên chính máy đích nhưng aggregate không tiêu thụ chúng.
+//!   Promote khôi phục sao lưu qua được khóa tài khoản phòng thủ
+//!   thuần (không trục chờ đổi email) — khôi phục khi khóa là đường
+//!   đóng CTO-AUTH-01; promote chuyển trực tiếp bị khóa chặn, trục
+//!   chờ đổi email chặn cả hai đường, đăng ký vẫn bị khóa chặn.
 //!   Sau chuyển, máy cũ còn `Active` thành phụ và nhận yêu cầu xóa
 //!   két; chuyển máy chính không xoay epoch, không hủy phiên/thuê bao
 //!   của máy cũ.
@@ -227,8 +231,12 @@
 //! chính lệch sổ là `SnapshotMismatch`; tài khoản không hoạt động/
 //! không rõ chặn mọi thao tác; hạn chế `Unknown` chặn mọi thao tác;
 //! hạn chế chờ đổi email mất email cũ chặn đăng ký + chuyển máy
-//! chính (FR-02b) và begin pending nhưng cho thu hồi + hủy pending.
-//! Các cổng này áp cả cho thử lại.
+//! chính mọi đường (FR-02b) và begin pending nhưng cho thu hồi +
+//! hủy pending; khóa phòng thủ không kèm trục chờ đổi email chặn
+//! đăng ký + promote chuyển trực tiếp nhưng cho promote khôi phục
+//! sao lưu qua (khôi phục khi khóa, máy chính cũ đã thu hồi), khóa
+//! kèm trục chờ chặn cả promote khôi phục. Các cổng này áp cả cho
+//! thử lại.
 //!
 //! # Thứ tự kiểm cố định
 //!
@@ -672,7 +680,8 @@ pub struct DeviceEntry {
 /// hàng tài khoản/CSDL trong cùng giao dịch/CAS; không trường nào lấy
 /// từ request hay chép từ bản ghi sổ. Tài khoản/con trỏ máy chính
 /// lệch sổ là `SnapshotMismatch` fail-closed thay vì lấy phía thấp
-/// hơn; hạn chế suy từ aggregate đổi email (FR-02b), không từ sổ này.
+/// hơn; hạn chế suy từ aggregate đổi email (FR-02b) + aggregate
+/// khóa tài khoản (trục kép), không từ sổ này.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DeviceRegistrySnapshot {
     pub account_id: AccountId,
@@ -1950,7 +1959,9 @@ pub enum DeviceRegistryError {
     #[error("device registry not available")]
     RestrictionUnknown,
     /// Hạn chế chờ đổi email mất email cũ chặn đăng ký/chuyển máy
-    /// chính (thu hồi vẫn được).
+    /// chính mọi đường, khóa phòng thủ chặn đăng ký + promote
+    /// chuyển trực tiếp (promote khôi phục sao lưu qua được khóa
+    /// thuần, thu hồi vẫn được).
     #[error("device registry not available")]
     AccountRestricted,
     /// Ứng viên đã từng có trong sổ (kể cả đã thu hồi): định danh
@@ -2136,13 +2147,20 @@ redacted_debug!(
 );
 
 /// Thao tác đang xét, cho cổng hạn chế: chờ đổi email mất email cũ
-/// chặn đăng ký (gồm begin pending) + chuyển máy chính, cho thu
-/// hồi + hủy pending.
+/// chặn đăng ký (gồm begin pending) + chuyển máy chính mọi đường,
+/// cho thu hồi + hủy pending. Khóa phòng thủ không kèm trục chờ
+/// đổi email vẫn cho promote đường khôi phục sao lưu qua (khôi
+/// phục khi khóa là đường phòng thủ/khôi phục đóng CTO-AUTH-01,
+/// khớp `RestoreBackup`/`PromoteBackup` mint được khi khóa ở cổng
+/// §4.4) nhưng chặn đăng ký + promote chuyển trực tiếp; khóa kèm
+/// trục chờ thì promote khôi phục cũng bị chặn toàn tài khoản như
+/// chờ đổi email thuần.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OperationKind {
     Enroll,
     Revoke,
-    Promote,
+    PromoteDirectTransfer,
+    PromoteBackupRestore,
     PendingCancel,
 }
 
@@ -2473,7 +2491,10 @@ impl AccountDeviceRegistry {
     /// Bước ảnh chụp + hạn chế: tài khoản/con trỏ máy chính khớp sổ,
     /// tài khoản `Active` (`Unknown` fail-closed), hạn chế `Unknown`
     /// chặn mọi, chờ đổi email mất email cũ chặn đăng ký/chuyển máy
-    /// chính và cho thu hồi. Áp cả cho thử lại.
+    /// chính mọi đường và cho thu hồi/hủy pending; khóa phòng thủ
+    /// không kèm trục chờ cho thêm promote khôi phục sao lưu qua
+    /// (đăng ký + promote chuyển trực tiếp vẫn chặn), khóa kèm trục
+    /// chờ chặn promote khôi phục như chờ thuần. Áp cả cho thử lại.
     fn check_snapshot(
         &self,
         snapshot: &DeviceRegistrySnapshot,
@@ -2492,14 +2513,36 @@ impl AccountDeviceRegistry {
         match snapshot.restriction {
             AccountRestriction::None => Ok(()),
             AccountRestriction::Unknown => Err(DeviceRegistryError::RestrictionUnknown),
-            // Chờ đổi email và khóa phòng thủ cùng luật ở sổ này:
+            // Khóa phòng thủ thuần (không trục chờ đổi email):
             // thu hồi/hủy pending phòng thủ đi được (trục khởi tạo
-            // chờ xét ở cổng §4.4 khi mint grant), đăng ký/chuyển
-            // máy chính bị chặn.
+            // chờ xét ở cổng §4.4 khi mint grant) và promote khôi
+            // phục sao lưu đi được — khôi phục khi khóa là đường
+            // phòng thủ/khôi phục đóng, máy chính cũ đã thu hồi +
+            // khẳng định khóa tươi/biên nhận vẫn kiểm đầy đủ ở
+            // `promote_primary`; đăng ký máy mới và promote chuyển
+            // trực tiếp vẫn bị chặn khi khóa.
+            AccountRestriction::Locked {
+                pending_email_change_initiator: None,
+            } => match kind {
+                OperationKind::Revoke
+                | OperationKind::PendingCancel
+                | OperationKind::PromoteBackupRestore => Ok(()),
+                OperationKind::Enroll | OperationKind::PromoteDirectTransfer => {
+                    Err(DeviceRegistryError::AccountRestricted)
+                }
+            },
+            // Chờ đổi email mất email cũ, thuần hoặc kèm khóa:
+            // trục chờ chặn đăng ký + chuyển máy chính mọi đường
+            // (gồm promote khôi phục, chặn toàn tài khoản), chỉ
+            // thu hồi/hủy pending phòng thủ đi được.
             AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
-            | AccountRestriction::Locked { .. } => match kind {
+            | AccountRestriction::Locked {
+                pending_email_change_initiator: Some(_),
+            } => match kind {
                 OperationKind::Revoke | OperationKind::PendingCancel => Ok(()),
-                OperationKind::Enroll | OperationKind::Promote => {
+                OperationKind::Enroll
+                | OperationKind::PromoteDirectTransfer
+                | OperationKind::PromoteBackupRestore => {
                     Err(DeviceRegistryError::AccountRestricted)
                 }
             },
@@ -3281,6 +3324,9 @@ impl AccountDeviceRegistry {
     /// fallback qua marker); mật khẩu két
     /// chỉ trên máy đích tin cậy này, máy chưa tin cậy fail-closed.
     /// Aggregate không tiêu thụ grant `RestoreBackup`/`PromoteBackup`.
+    /// Hạn chế khóa phòng thủ thuần cho đường khôi phục qua nhưng
+    /// chặn chuyển trực tiếp; trục chờ đổi email (thuần hoặc kèm
+    /// khóa) chặn cả hai đường.
     /// Sau chuyển máy cũ còn `Active` thành phụ + yêu cầu xóa két;
     /// không xoay epoch/hủy phiên. Thứ tự: đồng hồ → nhận diện thử
     /// lại mọi trục → ảnh chụp/hạn chế → chính sách → gắn kết exact
@@ -3378,7 +3424,19 @@ impl AccountDeviceRegistry {
                 false
             }
         };
-        self.check_snapshot(snapshot, OperationKind::Promote)?;
+        // Cổng hạn chế phân biệt đường chuyển: promote khôi phục
+        // sao lưu qua được khóa phòng thủ thuần, chuyển trực tiếp
+        // thì không (trục chờ đổi email chặn cả hai). Đường suy từ
+        // bằng chứng đã qua nhận diện thử lại ở trên; bằng chứng
+        // khôi phục giả vẫn phải qua gắn kết/cửa sổ/trạng thái đầy
+        // đủ phía dưới mới promote được.
+        self.check_snapshot(
+            snapshot,
+            match evidence_path {
+                PrimaryTransferPath::DirectTransfer => OperationKind::PromoteDirectTransfer,
+                PrimaryTransferPath::BackupRestore => OperationKind::PromoteBackupRestore,
+            },
+        )?;
         policy.validate()?;
         // Gắn kết exact mọi bằng chứng trước mọi cửa sổ. Nguồn kỳ
         // vọng: chuyển mới là con trỏ máy chính hiện tại; thử lại
@@ -10477,6 +10535,136 @@ mod tests {
             aggregate.trust_state(Some(f.secondary)),
             DeviceTrustState::Revoked
         );
+    }
+
+    #[test]
+    fn promote_backup_restore_while_locked_direct_pending_axis_enroll_blocked() {
+        let f = fx();
+        let locked = AccountRestriction::Locked {
+            pending_email_change_initiator: None,
+        };
+        // Khôi phục khi khóa: máy chính cũ đã thu hồi, promote
+        // BackupRestore qua cổng hạn chế khóa thuần và promote
+        // thật (khẳng định/biên nhận/trạng thái vẫn kiểm đầy đủ).
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        let snap = snapshot_with(&f, &aggregate, AccountState::Active, locked);
+        let operation = DeviceOperationId::new();
+        let outcome = aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    VaultSnapshotId::new(),
+                    at(30),
+                ),
+                policy(),
+                at(30),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        assert_eq!(aggregate.active_primary_device_id(), Some(f.secondary));
+        // Promote chuyển trực tiếp khi khóa: chặn, kể cả khi máy
+        // nguồn đã thu hồi (đường chuyển quyết định, không phải
+        // trạng thái máy nguồn); không mutate.
+        for revoke_first in [false, true] {
+            let mut aggregate = with_secondary(&f);
+            if revoke_first {
+                revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+            }
+            let generation = aggregate.generation();
+            let snap = snapshot_with(&f, &aggregate, AccountState::Active, locked);
+            let operation = DeviceOperationId::new();
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(30)),
+                    policy(),
+                    at(30),
+                ),
+                Err(DeviceRegistryError::AccountRestricted)
+            );
+            assert_eq!(aggregate.primary_device_id(), f.primary);
+            assert_eq!(aggregate.generation(), generation);
+        }
+        // Trục chờ đổi email chặn promote khôi phục toàn tài
+        // khoản: chờ thuần và khóa kèm trục chờ đều chặn, dù máy
+        // chính cũ đã thu hồi.
+        for restriction in [
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(f.secondary)),
+            },
+            AccountRestriction::Locked {
+                pending_email_change_initiator: Some(RestrictionInitiator::Known(Some(
+                    f.secondary,
+                ))),
+            },
+            AccountRestriction::Locked {
+                pending_email_change_initiator: Some(RestrictionInitiator::Unknown),
+            },
+        ] {
+            let mut aggregate = with_secondary(&f);
+            revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+            let generation = aggregate.generation();
+            let snap = snapshot_with(&f, &aggregate, AccountState::Active, restriction);
+            let operation = DeviceOperationId::new();
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    backup_promote(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        VaultSnapshotId::new(),
+                        at(30),
+                    ),
+                    policy(),
+                    at(30),
+                ),
+                Err(DeviceRegistryError::AccountRestricted)
+            );
+            assert_eq!(aggregate.primary_device_id(), f.primary);
+            assert_eq!(aggregate.generation(), generation);
+        }
+        // Đăng ký máy mới khi khóa vẫn chặn cả hai đường bằng
+        // chứng (phê duyệt máy chính + khóa khôi phục).
+        let mut aggregate = with_secondary(&f);
+        let snap = snapshot_with(&f, &aggregate, AccountState::Active, locked);
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.primary, f.third, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::AccountRestricted)
+        );
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                recovery_enroll(&f, operation, f.third, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::AccountRestricted)
+        );
+        assert_eq!(aggregate.generation(), 3);
     }
 
     #[test]
