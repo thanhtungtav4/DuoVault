@@ -505,13 +505,18 @@
 //!   lưu không dùng `SensitiveOperationId`;
 //!   từ chối không tiêu hao định danh nhưng bằng chứng cháy. Hiệu
 //!   ứng thông báo mang `device_id`/`candidate_device_id` chủ thể
-//!   sự kiện, không phải người nhận; bảng người nhận ba kind đăng
-//!   ký thiết bị (pending bắt đầu/hủy, đã đăng ký — AC-28) đã đóng
-//!   ở [`device_registry::AccountDeviceRegistry::device_enrollment_notification_recipients`]
-//!   (push mọi `Active` trừ chủ thể + đúng một email hiện tại,
-//!   chốt sau mutation cùng giao dịch, đóng băng tại sự kiện;
-//!   pending hết hạn không thông báo), bảng thu hồi/chuyển máy
-//!   chính còn residual; yêu cầu xóa két là cờ bền vững giao dù
+//!   sự kiện, không phải người nhận; bảng người nhận năm kind
+//!   thiết bị (pending bắt đầu/hủy, đã đăng ký — AC-28 — đã thu
+//!   hồi, đã chuyển máy chính) đã đóng ở
+//!   [`device_registry::AccountDeviceRegistry::device_enrollment_notification_recipients`],
+//!   [`device_registry::AccountDeviceRegistry::device_revoked_notification_recipients`]
+//!   và
+//!   [`device_registry::AccountDeviceRegistry::primary_transferred_notification_recipients`]
+//!   (push mọi `Active` trừ chủ thể — chuyển máy chính trừ cả
+//!   máy cũ lẫn máy mới — + đúng một email hiện tại, chốt sau
+//!   mutation cùng giao dịch, đóng băng tại sự kiện; chủ thể
+//!   không bao giờ nhận push của chính sự kiện đó, pending hết
+//!   hạn không thông báo); yêu cầu xóa két là cờ bền vững giao dù
 //!   phiên đã vô
 //!   hiệu, chỉ xóa sau ack wipe G2; cấp khóa thiết bị cho máy phụ
 //!   không cấp khóa két/VMK. Rủi ro tồn dư Low: hiệu ứng thu hồi
@@ -547,8 +552,8 @@
 //!   bị — security-rules §5.3 đòi, khẳng định phê duyệt không mang
 //!   phương thức, [`sensitive_action`] đã ghi chờ Smith; không máy
 //!   chính hoạt động sau thu hồi máy chính, tự thu hồi, trần thiết
-//!   bị/TTL đăng ký chờ/bảng người nhận thu hồi-chuyển máy chính/
-//!   cấp khóa thất bại/đóng tài khoản, `VaultSnapshotId`/manifest/
+//!   bị/TTL đăng ký chờ/cấp khóa thất bại/đóng tài khoản,
+//!   `VaultSnapshotId`/manifest/
 //!   ack wipe G2,
 //!   hai trần cửa sổ).
 //! - **Tư cách thành viên duy nhất FR-05/FR-06**

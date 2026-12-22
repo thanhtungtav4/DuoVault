@@ -63,7 +63,14 @@
 //!   ký thiết bị (pending bắt đầu, pending bị hủy, đã đăng ký) đã
 //!   đóng ở
 //!   [`AccountDeviceRegistry::device_enrollment_notification_recipients`]
-//!   (AC-28); pending hết hạn không thông báo.
+//!   (AC-28); pending hết hạn không thông báo. Bảng người nhận
+//!   thu hồi/chuyển máy chính cũng đã đóng ở
+//!   [`AccountDeviceRegistry::device_revoked_notification_recipients`]
+//!   và
+//!   [`AccountDeviceRegistry::primary_transferred_notification_recipients`]:
+//!   cùng nguyên tắc nhân chứng — push mọi thiết bị `Active` còn
+//!   lại trừ chủ thể + đúng một email hiện tại, chủ thể không bao
+//!   giờ nhận push của chính sự kiện đó (chi tiết ở mục hiệu ứng).
 //! - **Thu hồi** ([`AccountDeviceRegistry::revoke_device`]): tiêu hao
 //!   grant §4.4 [`SensitiveAction::RevokeDevice`] gắn đúng đích, tài
 //!   khoản khớp, thiết bị trình grant đang tin cậy trong sổ, phương
@@ -343,14 +350,28 @@
 //! mất cờ này, và chưa có ack thì không báo đã xóa. Trong các hiệu
 //! ứng thông báo, `device_id`/`candidate_device_id` (và cặp
 //! `from`/`to` khi chuyển máy chính) là **chủ thể của sự kiện,
-//! không phải người nhận**: bảng người nhận ba kind đăng ký thiết
-//! bị đã đóng ở
-//! [`AccountDeviceRegistry::device_enrollment_notification_recipients`]
-//! (push mọi `Active` trừ chủ thể + đúng một email hiện tại, chốt
-//! sau mutation cùng giao dịch, đóng băng tại sự kiện, không suy
-//! lại lúc gửi, không nhúng danh sách vào hiệu ứng); bảng người
-//! nhận thu hồi/chuyển máy chính vẫn residual và không dùng hàm
-//! đó. Cấp khóa thiết bị khi
+//! không phải người nhận**: bảng người nhận năm kind thiết bị
+//! (pending bắt đầu/hủy, đã đăng ký, đã thu hồi, đã chuyển máy
+//! chính) đã đóng ở
+//! [`AccountDeviceRegistry::device_enrollment_notification_recipients`],
+//! [`AccountDeviceRegistry::device_revoked_notification_recipients`]
+//! và
+//! [`AccountDeviceRegistry::primary_transferred_notification_recipients`]
+//! — push mọi thiết bị `Active` của đúng tài khoản trừ chủ thể
+//! (chuyển máy chính trừ cả máy cũ lẫn máy mới) + đúng một email
+//! hiện tại, chốt sau mutation cùng giao dịch, đóng băng tại sự
+//! kiện, không suy lại lúc gửi, không nhúng danh sách vào hiệu
+//! ứng. Chủ thể không bao giờ nhận push của chính sự kiện đó:
+//! máy bị thu hồi không được báo trước qua kênh push (phiên/token
+//! của nó đang bị vô hiệu; nó biết qua lần kết nối kế tiếp/yêu
+//! cầu xóa két), máy chính cũ còn `Active` thành phụ không được
+//! báo trước việc hạ vai + xóa két đang chờ qua push (chống máy
+//! cũ đã bị chiếm dùng cảnh báo để tẩu tán trước khi xóa), máy
+//! chính mới là phía tham gia chuyển/khôi phục nên push cho nó
+//! không thêm giá trị nhân chứng; nhân chứng độc lập là các máy
+//! `Active` còn lại + email hiện tại. Actor thu hồi không bị
+//! loại; không còn máy `Active` nào ngoài chủ thể thì chỉ email,
+//! không chặn thu hồi/chuyển máy chính. Cấp khóa thiết bị khi
 //! đăng ký ([`DeviceRegistryEffect::ProvisionDeviceKeys`]) chỉ cấp
 //! khóa thiết bị cho máy phụ: **không** cấp khóa két/VMK, máy phụ
 //! không nhận nội dung két.
@@ -437,9 +458,7 @@
 //! tài khoản (FR-02a, hiện chỉ grant thiết bị tin cậy) chưa có
 //! đường; thu hồi
 //! máy chính để tài khoản không máy chính hoạt động (không tự nâng
-//! phụ); tự thu hồi bị chặn; bảng người nhận thu hồi/chuyển máy
-//! chính (ba kind đăng ký thiết bị và cảnh báo tần suất đăng ký
-//! đã đóng bảng riêng), worker giao
+//! phụ); tự thu hồi bị chặn; worker giao
 //! thông báo, xử lý cấp khóa thiết bị
 //! thất bại, đóng tài khoản với sổ thiết bị, quan hệ
 //! `VaultSnapshotId`/manifest (G2), cơ chế ack xóa két (G2) và giá
@@ -729,16 +748,19 @@ pub enum PendingDeviceCanceller {
     Primary,
 }
 
-/// Một người nhận trong bảng người nhận đóng của ba kind thông báo
-/// đăng ký thiết bị (pending bắt đầu, pending bị hủy, đã đăng ký —
-/// AC-28), ảnh chụp tại sự kiện: push tới đúng thiết bị `Active`
-/// này của tài khoản, hoặc đúng một danh tính email **hiện tại**
-/// của tài khoản (tầng gọi phân giải danh tính hiện tại trong cùng
-/// giao dịch sự kiện; domain không giữ địa chỉ/danh tính email).
-/// Ứng viên/chủ thể không bao giờ là người nhận của cả ba kind, kể
-/// cả sau khi đã đăng ký. `Debug` đã che để không lộ định danh.
+/// Một người nhận trong bảng người nhận đóng của năm kind thông
+/// báo thiết bị (pending bắt đầu, pending bị hủy, đã đăng ký —
+/// AC-28 — đã thu hồi, đã chuyển máy chính), ảnh chụp tại sự
+/// kiện: push tới đúng thiết bị `Active` này của tài khoản, hoặc
+/// đúng một danh tính email **hiện tại** của tài khoản (tầng gọi
+/// phân giải danh tính hiện tại trong cùng giao dịch sự kiện;
+/// domain không giữ địa chỉ/danh tính email). Chủ thể của sự
+/// kiện (ứng viên, thiết bị vừa đăng ký/bị thu hồi, cả máy chính
+/// cũ lẫn máy chính mới khi chuyển) không bao giờ là người nhận
+/// push của chính sự kiện đó, kể cả khi chủ thể vẫn/còn `Active`
+/// sau sự kiện. `Debug` đã che để không lộ định danh.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum DeviceEnrollmentNotificationRecipient {
+pub enum DeviceNotificationRecipient {
     PushDevice { device_id: DeviceId },
     CurrentEmailIdentity,
 }
@@ -1490,13 +1512,16 @@ pub enum DeviceRegistryAuditKind {
 /// Enum đóng, không khóa/token/nội dung két. Trong các biến thể
 /// thông báo, `device_id`/`from_device_id`/`to_device_id`/
 /// `candidate_device_id` là chủ thể của sự kiện, **không phải
-/// người nhận**: bảng người nhận của ba kind đăng ký thiết bị
-/// (pending bắt đầu/hủy, đã đăng ký) đã đóng ở
+/// người nhận**: bảng người nhận của năm kind thiết bị (pending
+/// bắt đầu/hủy, đã đăng ký, đã thu hồi, đã chuyển máy chính)
+/// đã đóng ở
 /// [`AccountDeviceRegistry::device_enrollment_notification_recipients`],
+/// [`AccountDeviceRegistry::device_revoked_notification_recipients`]
+/// và
+/// [`AccountDeviceRegistry::primary_transferred_notification_recipients`],
 /// chốt tại thời điểm sự kiện sau mutation cùng giao dịch, không
-/// suy lại lúc gửi và không nhúng danh sách vào hiệu ứng; bảng
-/// người nhận thu hồi/chuyển máy chính vẫn là residual, không
-/// dùng hàm đó cho hai kind này. Đích tiêu thụ
+/// suy lại lúc gửi và không nhúng danh sách vào hiệu ứng; chủ
+/// thể không bao giờ nhận push của chính sự kiện đó. Đích tiêu thụ
 /// giao push/email là sổ
 /// [`crate::notification_delivery::NotificationDelivery`], mỗi
 /// người nhận × kênh một bản ghi giao.
@@ -1592,17 +1617,22 @@ pub enum DeviceRegistryEffect {
         device_id: DeviceId,
     },
     /// Thông báo đã thu hồi thiết bị; `device_id` là thiết bị chủ
-    /// thể bị thu hồi, không phải người nhận. Bảng người nhận
-    /// kind này là residual riêng, không dùng
-    /// [`AccountDeviceRegistry::device_enrollment_notification_recipients`].
+    /// thể bị thu hồi, không bao giờ là người nhận push của chính
+    /// thông báo này. Người nhận chốt tại sự kiện theo
+    /// [`AccountDeviceRegistry::device_revoked_notification_recipients`]
+    /// gọi sau mutation cùng giao dịch: push mọi máy `Active` còn
+    /// lại (gồm actor thu hồi) + đúng một email hiện tại.
     NotifyDeviceRevoked {
         device_id: DeviceId,
     },
     /// Thông báo đã chuyển máy chính; `from_device_id`/
-    /// `to_device_id` là cặp máy chủ thể của sự kiện, không phải
-    /// người nhận. Bảng người nhận kind này là residual riêng,
-    /// không dùng
-    /// [`AccountDeviceRegistry::device_enrollment_notification_recipients`].
+    /// `to_device_id` là cặp máy chủ thể của sự kiện, cả hai đều
+    /// không bao giờ là người nhận push của chính thông báo này
+    /// (máy cũ còn `Active` thành phụ hay đã `Revoked` đều vậy).
+    /// Người nhận chốt tại sự kiện theo
+    /// [`AccountDeviceRegistry::primary_transferred_notification_recipients`]
+    /// gọi sau mutation cùng giao dịch: push mọi máy `Active` còn
+    /// lại ngoài cặp chủ thể + đúng một email hiện tại.
     NotifyPrimaryTransferred {
         from_device_id: DeviceId,
         to_device_id: DeviceId,
@@ -1862,7 +1892,7 @@ redacted_debug!(
     PendingDeviceBinding,
     PendingDeviceEnrollment,
     PendingDeviceOutcome,
-    DeviceEnrollmentNotificationRecipient,
+    DeviceNotificationRecipient,
     VerifiedPendingDeviceRequestAssertion,
     VerifiedPendingDeviceCancellationAssertion,
     VerifiedPrimaryDeviceApprovalAssertion,
@@ -2087,7 +2117,7 @@ impl AccountDeviceRegistry {
     /// chính và mọi máy phụ tin cậy, theo đúng thứ tự lưu trữ đã
     /// sắp xếp theo [`DeviceId`], tối đa
     /// [`crate::cto_policy::MAX_TRUSTED_DEVICES`] thiết bị — rồi
-    /// đúng một [`DeviceEnrollmentNotificationRecipient::CurrentEmailIdentity`]
+    /// đúng một [`DeviceNotificationRecipient::CurrentEmailIdentity`]
     /// ở cuối. Loại tuyệt đối: chủ thể (kể cả sau khi ứng viên đã
     /// đăng ký thành `Active`), thiết bị `Revoked`, máy lạ/phiên
     /// OTP, thành viên/cựu thành viên space, ops và tài khoản
@@ -2102,25 +2132,102 @@ impl AccountDeviceRegistry {
     /// [`crate::notification_delivery`], ức chế lúc claim theo cơ
     /// chế sẵn có của sổ đó), phân giải `CurrentEmailIdentity`
     /// thành danh tính email hiện tại của tài khoản trong chính
-    /// giao dịch đó. Không dùng hàm này cho thông báo thu hồi/
-    /// chuyển máy chính (bảng người nhận hai kind đó là residual
-    /// riêng); cảnh báo tần suất đăng ký giữ nguyên bảng riêng
-    /// email + push máy chính của nó.
+    /// giao dịch đó. Thu hồi/chuyển máy chính dùng hai hàm bảng
+    /// người nhận riêng dưới đây, không dùng hàm này; cảnh báo
+    /// tần suất đăng ký giữ nguyên bảng riêng email + push máy
+    /// chính của nó.
     #[must_use]
     pub fn device_enrollment_notification_recipients(
         &self,
         subject_device_id: DeviceId,
-    ) -> Vec<DeviceEnrollmentNotificationRecipient> {
+    ) -> Vec<DeviceNotificationRecipient> {
+        self.notification_recipients_excluding_subjects(&[subject_device_id])
+    }
+
+    /// Bảng người nhận đóng của thông báo đã thu hồi thiết bị,
+    /// với `revoked_device_id` là thiết bị chủ thể vừa bị thu
+    /// hồi: push tới **mọi** thiết bị `Active` còn lại của đúng
+    /// tài khoản này (máy chính/máy phụ tin cậy, gồm actor thu
+    /// hồi — actor không bị loại), theo đúng thứ tự lưu trữ đã
+    /// sắp xếp theo [`DeviceId`], rồi đúng một
+    /// [`DeviceNotificationRecipient::CurrentEmailIdentity`] ở
+    /// cuối. Thiết bị bị thu hồi không bao giờ nhận push của
+    /// chính thông báo này: sau mutation nó đã `Revoked` nên tự
+    /// bị loại, và chủ thể còn bị loại tường minh để bảng đúng
+    /// cả khi tầng gọi hỏi trước mutation — máy bị thu hồi không
+    /// được báo trước qua push trong lúc phiên/token của nó đang
+    /// bị vô hiệu, nó biết qua lần kết nối kế tiếp/yêu cầu xóa
+    /// két. Thu hồi máy chính thì máy phụ `Active` + email nhận;
+    /// không còn máy `Active` nào thì chỉ email, không chặn thu
+    /// hồi. Loại tuyệt đối thiết bị `Revoked` khác, máy lạ/phiên
+    /// OTP, thành viên/cựu thành viên space, ops, tài khoản
+    /// khác. Tầng gọi gọi hàm này **sau mutation, trong cùng
+    /// giao dịch `Applied`** của lần thu hồi, đóng băng danh
+    /// sách tại sự kiện, phân giải `CurrentEmailIdentity` thành
+    /// danh tính email hiện tại trong chính giao dịch đó; ức chế
+    /// lúc claim theo cơ chế sẵn có của
+    /// [`crate::notification_delivery`].
+    #[must_use]
+    pub fn device_revoked_notification_recipients(
+        &self,
+        revoked_device_id: DeviceId,
+    ) -> Vec<DeviceNotificationRecipient> {
+        self.notification_recipients_excluding_subjects(&[revoked_device_id])
+    }
+
+    /// Bảng người nhận đóng của thông báo đã chuyển máy chính,
+    /// với `from_device_id` là máy chính cũ và `to_device_id` là
+    /// máy chính mới: push tới **mọi** thiết bị `Active` còn lại
+    /// của đúng tài khoản này ngoài cả cặp chủ thể, theo đúng
+    /// thứ tự lưu trữ đã sắp xếp theo [`DeviceId`], rồi đúng một
+    /// [`DeviceNotificationRecipient::CurrentEmailIdentity`] ở
+    /// cuối. Cả hai chủ thể đều không bao giờ nhận push của
+    /// chính thông báo này, bất kể trạng thái sau chuyển: máy cũ
+    /// còn `Active` thành phụ (chuyển trực tiếp) hay đã
+    /// `Revoked` (mất máy nguồn/chuyển từ bản sao lưu) đều bị
+    /// loại — không báo trước qua push việc hạ vai + yêu cầu xóa
+    /// két đang chờ cho máy cũ có thể đã bị chiếm, máy cũ biết
+    /// qua lần kết nối kế tiếp; máy mới là phía tham gia
+    /// chuyển/khôi phục nên push cho nó không thêm giá trị nhân
+    /// chứng. Nhân chứng độc lập là các máy phụ `Active` còn lại
+    /// cộng email hiện tại; tài khoản chỉ có đúng cặp máy chủ thể
+    /// thì chỉ email, không chặn chuyển máy chính. Loại tuyệt
+    /// đối thiết bị `Revoked`, máy lạ/phiên OTP, thành viên/cựu
+    /// thành viên space, ops, tài khoản khác. Tầng gọi gọi hàm
+    /// này **sau mutation, trong cùng giao dịch `Applied`** của
+    /// lần chuyển, đóng băng danh sách tại sự kiện, phân giải
+    /// `CurrentEmailIdentity` thành danh tính email hiện tại
+    /// trong chính giao dịch đó; ức chế lúc claim theo cơ chế
+    /// sẵn có của [`crate::notification_delivery`].
+    #[must_use]
+    pub fn primary_transferred_notification_recipients(
+        &self,
+        from_device_id: DeviceId,
+        to_device_id: DeviceId,
+    ) -> Vec<DeviceNotificationRecipient> {
+        self.notification_recipients_excluding_subjects(&[from_device_id, to_device_id])
+    }
+
+    /// Nhân bảng người nhận năm kind thiết bị: push mọi thiết bị
+    /// `Active` trừ các chủ thể của sự kiện + đúng một email
+    /// hiện tại ở cuối. Chỉ ba hàm bảng đóng trên gọi hàm này với
+    /// đúng tập chủ thể của kind của chúng; không phơi tập chủ
+    /// thể tùy ý ra API.
+    fn notification_recipients_excluding_subjects(
+        &self,
+        subject_device_ids: &[DeviceId],
+    ) -> Vec<DeviceNotificationRecipient> {
         self.devices
             .iter()
             .filter(|entry| {
-                entry.status == DeviceStatus::Active && entry.device_id != subject_device_id
+                entry.status == DeviceStatus::Active
+                    && !subject_device_ids.contains(&entry.device_id)
             })
-            .map(|entry| DeviceEnrollmentNotificationRecipient::PushDevice {
+            .map(|entry| DeviceNotificationRecipient::PushDevice {
                 device_id: entry.device_id,
             })
             .chain(std::iter::once(
-                DeviceEnrollmentNotificationRecipient::CurrentEmailIdentity,
+                DeviceNotificationRecipient::CurrentEmailIdentity,
             ))
             .collect()
     }
@@ -15853,17 +15960,17 @@ mod tests {
     fn push_recipients(
         aggregate: &AccountDeviceRegistry,
         subject: DeviceId,
-    ) -> Vec<DeviceEnrollmentNotificationRecipient> {
+    ) -> Vec<DeviceNotificationRecipient> {
         aggregate.device_enrollment_notification_recipients(subject)
     }
 
-    fn expected_recipients(mut push: Vec<DeviceId>) -> Vec<DeviceEnrollmentNotificationRecipient> {
+    fn expected_recipients(mut push: Vec<DeviceId>) -> Vec<DeviceNotificationRecipient> {
         push.sort();
-        let mut recipients: Vec<DeviceEnrollmentNotificationRecipient> = push
+        let mut recipients: Vec<DeviceNotificationRecipient> = push
             .into_iter()
-            .map(|device_id| DeviceEnrollmentNotificationRecipient::PushDevice { device_id })
+            .map(|device_id| DeviceNotificationRecipient::PushDevice { device_id })
             .collect();
-        recipients.push(DeviceEnrollmentNotificationRecipient::CurrentEmailIdentity);
+        recipients.push(DeviceNotificationRecipient::CurrentEmailIdentity);
         recipients
     }
 
@@ -15899,7 +16006,7 @@ mod tests {
         let only_primary = agg(&f);
         assert_eq!(
             push_recipients(&only_primary, f.primary),
-            vec![DeviceEnrollmentNotificationRecipient::CurrentEmailIdentity]
+            vec![DeviceNotificationRecipient::CurrentEmailIdentity]
         );
         // Không máy Active nào cả: vẫn đúng một email.
         let mut none_active = agg(&f);
@@ -15907,7 +16014,163 @@ mod tests {
         none_active.devices[0].revoked_at = Some(at(10));
         assert_eq!(
             push_recipients(&none_active, f.stranger),
-            vec![DeviceEnrollmentNotificationRecipient::CurrentEmailIdentity]
+            vec![DeviceNotificationRecipient::CurrentEmailIdentity]
+        );
+    }
+
+    #[test]
+    fn revoked_notification_recipients_table() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        enroll_ok(&f, &mut aggregate, f.secondary, at(10));
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        enroll_ok(&f, &mut aggregate, f.fourth, at(30));
+        // Hỏi trước mutation cũng loại chủ thể tường minh: máy sắp
+        // bị thu hồi không nằm trong bảng của chính sự kiện đó.
+        assert_eq!(
+            aggregate.device_revoked_notification_recipients(f.fourth),
+            expected_recipients(vec![f.primary, f.secondary, f.third])
+        );
+        // Thu hồi máy phụ: đúng một hiệu ứng thông báo, bảng sau
+        // mutation push mọi Active còn lại gồm actor máy chính +
+        // đúng một email hiện tại; máy bị thu hồi không nhận.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .revoke_device(
+                operation,
+                f.fourth,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.fourth, at(40)),
+                policy(),
+                at(40),
+            )
+            .unwrap();
+        let DeviceRegistryOutcome::Revoked { effects } = outcome else {
+            panic!("expected Revoked");
+        };
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| matches!(effect, DeviceRegistryEffect::NotifyDeviceRevoked { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            aggregate.device_revoked_notification_recipients(f.fourth),
+            expected_recipients(vec![f.primary, f.secondary, f.third])
+        );
+        // Thu hồi máy chính bởi máy phụ: máy phụ còn lại (gồm
+        // actor) + email; máy chính bị thu hồi và máy phụ đã thu
+        // hồi trước đều không nhận.
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(50));
+        assert_eq!(
+            aggregate.device_revoked_notification_recipients(f.primary),
+            expected_recipients(vec![f.secondary, f.third])
+        );
+        // Thu hồi tiếp tới khi còn một máy Active: chỉ máy đó +
+        // email; hỏi bảng cho chính máy Active cuối thì chỉ
+        // email, không lỗi/không chặn.
+        revoke_ok(&f, &mut aggregate, f.third, f.secondary, at(60));
+        assert_eq!(
+            aggregate.device_revoked_notification_recipients(f.secondary),
+            expected_recipients(vec![f.third])
+        );
+        assert_eq!(
+            aggregate.device_revoked_notification_recipients(f.third),
+            vec![DeviceNotificationRecipient::CurrentEmailIdentity]
+        );
+    }
+
+    #[test]
+    fn primary_transferred_notification_recipients_table() {
+        let f = fx();
+        // Chỉ đúng cặp máy chủ thể: chuyển trực tiếp xong máy cũ
+        // còn Active thành phụ, máy mới là chính — cả hai bị
+        // loại, chỉ email hiện tại, không chặn chuyển.
+        let mut pair = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &pair);
+        pair.promote_primary(
+            operation,
+            f.secondary,
+            &snap,
+            direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+            policy(),
+            at(20),
+        )
+        .unwrap();
+        assert_eq!(
+            pair.trust_state(Some(f.primary)),
+            DeviceTrustState::TrustedSecondary
+        );
+        assert_eq!(
+            pair.primary_transferred_notification_recipients(f.primary, f.secondary),
+            vec![DeviceNotificationRecipient::CurrentEmailIdentity]
+        );
+        // Bốn máy: chuyển trực tiếp, nhân chứng là hai máy phụ
+        // còn lại + email; cả máy cũ Active lẫn máy mới Active
+        // đều không nhận push của chính sự kiện chuyển.
+        let mut aggregate = agg(&f);
+        enroll_ok(&f, &mut aggregate, f.secondary, at(10));
+        enroll_ok(&f, &mut aggregate, f.third, at(20));
+        enroll_ok(&f, &mut aggregate, f.fourth, at(30));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(40)),
+                policy(),
+                at(40),
+            )
+            .unwrap();
+        let DeviceRegistryOutcome::Promoted { effects } = outcome else {
+            panic!("expected Promoted");
+        };
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| matches!(
+                    effect,
+                    DeviceRegistryEffect::NotifyPrimaryTransferred { .. }
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            aggregate.primary_transferred_notification_recipients(f.primary, f.secondary),
+            expected_recipients(vec![f.third, f.fourth])
+        );
+        // Máy chính mới bị thu hồi rồi khôi phục sao lưu chuyển
+        // sang máy phụ khác: máy cũ đã Revoked vẫn bị loại, máy
+        // mới bị loại, nhân chứng là máy chính đầu tiên còn
+        // Active thành phụ + máy phụ còn lại + email.
+        revoke_ok(&f, &mut aggregate, f.third, f.secondary, at(50));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .promote_primary(
+                operation,
+                f.third,
+                &snap,
+                backup_promote(
+                    &f,
+                    operation,
+                    f.secondary,
+                    f.third,
+                    VaultSnapshotId::new(),
+                    at(60),
+                ),
+                policy(),
+                at(60),
+            )
+            .unwrap();
+        assert_eq!(
+            aggregate.primary_transferred_notification_recipients(f.secondary, f.third),
+            expected_recipients(vec![f.primary, f.fourth])
         );
     }
 
@@ -16256,7 +16519,7 @@ mod tests {
             fourth: dev(600),
             stranger: dev(999),
         };
-        let email_only = vec![DeviceEnrollmentNotificationRecipient::CurrentEmailIdentity];
+        let email_only = vec![DeviceNotificationRecipient::CurrentEmailIdentity];
         // 1 Active: chủ thể là chính máy đó thì chỉ email; ứng
         // viên lạ thì máy chính + email.
         let one = agg(&f);
@@ -16300,15 +16563,13 @@ mod tests {
             .into_iter()
             .map(dev)
             .collect();
-        let mut expected: Vec<DeviceEnrollmentNotificationRecipient> = sorted_push
+        let mut expected: Vec<DeviceNotificationRecipient> = sorted_push
             .iter()
-            .map(
-                |device_id| DeviceEnrollmentNotificationRecipient::PushDevice {
-                    device_id: *device_id,
-                },
-            )
+            .map(|device_id| DeviceNotificationRecipient::PushDevice {
+                device_id: *device_id,
+            })
             .collect();
-        expected.push(DeviceEnrollmentNotificationRecipient::CurrentEmailIdentity);
+        expected.push(DeviceNotificationRecipient::CurrentEmailIdentity);
         let recipients = push_recipients(&aggregate, f.stranger);
         assert_eq!(recipients, expected);
         assert_eq!(recipients.len(), 11);
