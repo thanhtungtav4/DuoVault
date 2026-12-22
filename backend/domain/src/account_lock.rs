@@ -26,8 +26,11 @@
 //!   [`VerifiedDefensivePair`] OTP email cũ + passkey tươi
 //!   user-verified goal `LockAccount` exact, danh tính email khớp
 //!   ảnh chụp, passkey còn `Active` theo ảnh chụp tầng gọi kiểm,
-//!   còn tươi tại commit (chỉ aggregate này tiêu thụ cặp, không
-//!   mở mint grant nhạy cảm); hoặc
+//!   còn tươi tại commit và mint không trước sự kiện cuối của
+//!   aggregate (cặp mint trước lần khởi tạo mở không hủy được
+//!   lần chờ đó, như grant/khẳng định khóa khôi phục cũ theo
+//!   trục sự kiện; chỉ aggregate này tiêu thụ cặp, không mở mint
+//!   grant nhạy cảm); hoặc
 //!   [`VerifiedRecoveryKeyLockAssertion`] scope `Lock`/
 //!   `CancelUnlock` exact tài khoản + phiên bản khóa + thao tác,
 //!   cửa sổ tối đa 300 giây, tầng gọi chỉ mint sau admission +
@@ -964,7 +967,11 @@ impl AccountAccountLock {
                 {
                     return Err(AccountLockError::AuthorityMismatch);
                 }
-                if !pair.is_fresh_at(now) {
+                // Cặp mint trước sự kiện cuối (vd trước lần khởi
+                // tạo mở đang chờ hủy) là bằng chứng cũ theo trục
+                // sự kiện, như grant/khẳng định khóa khôi phục:
+                // `AuthorityStale` kể cả còn tươi theo đồng hồ.
+                if pair.verified_at() < self.state.last_event_at || !pair.is_fresh_at(now) {
                     return Err(AccountLockError::AuthorityStale);
                 }
                 Ok((AccountLockAuthorityKind::DefensivePair, None))
@@ -1479,8 +1486,11 @@ impl AccountAccountLock {
     /// epoch từ 2 bắt buộc lịch sử khởi tạo không rỗng và mốc sự
     /// kiện cuối tại/sau deadline chờ của lần khởi tạo cuối; khóa
     /// với epoch từ 3 — episode từ thứ hai — bắt buộc lịch sử
-    /// không rỗng; hủy mở là thao tác cuối thì mốc sự kiện cuối
-    /// trước deadline chờ của lần khởi tạo cuối), actor
+    /// không rỗng và khi khóa là thao tác cuối thì mốc khóa
+    /// tại/sau deadline chờ checked của lần khởi tạo cuối
+    /// (effectuate episode trước không thể sớm hơn); hủy mở là
+    /// thao tác cuối thì mốc sự kiện cuối trước deadline chờ
+    /// của lần khởi tạo cuối), actor
     /// khớp lớp thẩm quyền, thao tác cuối khớp trạng thái, mốc
     /// sự kiện đơn điệu, sàn `generation` khả thi từ số chuyển
     /// trạng thái tối thiểu suy được (khóa + effectuate theo
@@ -1601,6 +1611,24 @@ impl AccountAccountLock {
                         // mốc sự kiện cuối; lịch sử khởi tạo chỉ
                         // của episode trước (không sau mốc khóa
                         // trừ trùng giây effectuate + khóa lại).
+                        // Epoch từ 3 là episode từ thứ hai: episode
+                        // trước chỉ effectuate tại/sau deadline chờ
+                        // của lần khởi tạo cuối và khóa lại không
+                        // trước effectuate, nên mốc khóa tại/sau
+                        // `history.last() + ACCOUNT_UNLOCK_WAIT_SECS`
+                        // checked — deadline tràn `i64` nghĩa là
+                        // lần khởi tạo đó không thể đã effectuate
+                        // được, bản ghi hỏng.
+                        let relock_floor = if record.lock_epoch >= 3 {
+                            history.last().and_then(|initiated_at| {
+                                initiated_at
+                                    .get()
+                                    .checked_add(ACCOUNT_UNLOCK_WAIT_SECS)
+                                    .map(UnixSeconds::new)
+                            })
+                        } else {
+                            None
+                        };
                         if fp_lock != lock_id
                             || fp_reason != reason
                             || fp_authority != authority
@@ -1608,6 +1636,8 @@ impl AccountAccountLock {
                             || locked_at != record.last_event_at
                             || history.iter().any(|at| *at > locked_at)
                             || (record.lock_epoch == 1 && !history.is_empty())
+                            || (record.lock_epoch >= 3
+                                && relock_floor.is_none_or(|floor| locked_at < floor))
                         {
                             return Err(invalid);
                         }
@@ -3139,6 +3169,60 @@ mod tests {
     }
 
     #[test]
+    fn defensive_pair_minted_before_initiate_cannot_cancel_unlock() {
+        // Cặp mint trước lần khởi tạo mở (verified_at 90 < sự
+        // kiện cuối 100) còn tươi theo đồng hồ vẫn bị chặn
+        // AuthorityStale, không mutate; cặp mint sau khởi tạo
+        // hủy được.
+        let mut aggregate = fresh(0);
+        lock_now(&mut aggregate, 100, 200, 0);
+        initiate_now(&mut aggregate, 101, 200, 100);
+        let before = aggregate.to_record();
+        assert_eq!(
+            aggregate
+                .cancel_unlock(
+                    op(102),
+                    lock_id(200),
+                    AccountLockReason::Precautionary,
+                    AccountLockAuthority::DefensivePair(pair(
+                        6_000,
+                        DefensiveGoal::LockAccount,
+                        90,
+                    )),
+                    &snapshot(
+                        None,
+                        DeviceTrustState::Untrusted,
+                        AccountRestriction::Locked {
+                            pending_email_change_initiator: None,
+                        },
+                    ),
+                    at(150),
+                )
+                .err(),
+            Some(AccountLockError::AuthorityStale)
+        );
+        assert_eq!(aggregate.to_record(), before);
+        let outcome = aggregate
+            .cancel_unlock(
+                op(103),
+                lock_id(200),
+                AccountLockReason::Precautionary,
+                AccountLockAuthority::DefensivePair(pair(6_100, DefensiveGoal::LockAccount, 110)),
+                &snapshot(
+                    None,
+                    DeviceTrustState::Untrusted,
+                    AccountRestriction::Locked {
+                        pending_email_change_initiator: None,
+                    },
+                ),
+                at(150),
+            )
+            .unwrap();
+        assert!(matches!(outcome, AccountLockOutcome::Applied { .. }));
+        assert!(aggregate.state().is_locked());
+    }
+
+    #[test]
     fn rehydrate_roundtrip_each_state_and_corrupt_matrix() {
         // Roundtrip genesis/khóa/chờ/mở lại.
         let mut aggregate = fresh(0);
@@ -3304,6 +3388,30 @@ mod tests {
         assert!(AccountAccountLock::rehydrate(clone_record(&episode_two), account()).is_ok());
         let mut corrupt = clone_record(&episode_two);
         corrupt.unlock_initiate_history = Vec::new();
+        assert_eq!(
+            AccountAccountLock::rehydrate(corrupt, account()).err(),
+            Some(AccountLockError::InvalidRecord)
+        );
+        // Khóa lại epoch 3 là thao tác cuối: mốc khóa tại/sau
+        // deadline chờ của lần khởi tạo cuối (100 + 86_400) —
+        // đúng deadline qua (effectuate + khóa lại trùng giây),
+        // sớm một giây hỏng, deadline tràn `i64` hỏng.
+        assert!(AccountAccountLock::rehydrate(clone_record(&episode_two), account()).is_ok());
+        let mut corrupt = clone_record(&episode_two);
+        if let AccountLockState::Locked { locked_at, .. } = &mut corrupt.state {
+            *locked_at = at(100 + 86_400 - 1);
+        }
+        corrupt.last_event_at = at(100 + 86_400 - 1);
+        assert_eq!(
+            AccountAccountLock::rehydrate(corrupt, account()).err(),
+            Some(AccountLockError::InvalidRecord)
+        );
+        let mut corrupt = clone_record(&episode_two);
+        corrupt.unlock_initiate_history = vec![at(i64::MAX - 100)];
+        if let AccountLockState::Locked { locked_at, .. } = &mut corrupt.state {
+            *locked_at = at(i64::MAX);
+        }
+        corrupt.last_event_at = at(i64::MAX);
         assert_eq!(
             AccountAccountLock::rehydrate(corrupt, account()).err(),
             Some(AccountLockError::InvalidRecord)

@@ -642,6 +642,15 @@ impl VerifiedDefensivePair {
         self.goal
     }
 
+    /// Mốc cặp được xác minh (mint). Aggregate đích dùng để từ
+    /// chối bằng chứng mint trước sự kiện cuối của nó
+    /// (`AuthorityStale`), như grant/khẳng định khóa khôi phục;
+    /// trường vẫn đóng, `Debug` vẫn che.
+    #[must_use]
+    pub const fn verified_at(&self) -> UnixSeconds {
+        self.verified_at
+    }
+
     /// Mốc hết tươi của cặp: nhỏ hơn trong hai hạn khẳng định.
     /// Aggregate đích phải kiểm
     /// [`VerifiedDefensivePair::is_fresh_at`] tại commit, không
