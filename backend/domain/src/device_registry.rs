@@ -73,19 +73,19 @@
 //!   giờ nhận push của chính sự kiện đó (chi tiết ở mục hiệu ứng).
 //! - **Thu hồi** ([`AccountDeviceRegistry::revoke_device`]): tiêu hao
 //!   grant §4.4 [`SensitiveAction::RevokeDevice`] gắn đúng đích, tài
-//!   khoản khớp, thiết bị trình grant đang tin cậy trong sổ, phương
-//!   thức mật khẩu két/sinh trắc học, không nghĩa vụ, không cờ thử
-//!   lại đổi email, UUID grant trùng UUID thao tác, trong cửa sổ.
-//!   Đích phải đang `Active`; tự thu hồi chính thiết bị đang trình
-//!   đóng fail-closed chờ Smith. Thu hồi máy chính phát thêm yêu cầu
-//!   xóa két ở lần kết nối kế tiếp; thu hồi không tự nâng máy phụ.
-//!   FR-02a còn cho đánh dấu mất/thu hồi máy chính qua khôi phục tài
-//!   khoản, nhưng đường đó **chưa có biến thể bằng chứng** ở đây:
-//!   hiện chỉ grant từ thiết bị tin cậy đang `Active` khác đích thu
-//!   hồi được, nên không còn thiết bị tin cậy nào thì thu hồi máy
-//!   chính qua khôi phục tài khoản đóng fail-closed chờ Smith bổ
-//!   sung bằng chứng riêng — không dùng lẫn khẳng định khóa khôi
-//!   phục đăng ký/chuyển máy chính cho thu hồi.
+//!   khoản khớp, thiết bị trình grant đang tin cậy trong sổ, không
+//!   nghĩa vụ, không cờ thử lại đổi email, UUID grant trùng UUID thao
+//!   tác, trong cửa sổ. Phương thức mật khẩu két/sinh trắc học cho mọi
+//!   đích; **khóa khôi phục chỉ khi đích đúng con trỏ máy chính hiện
+//!   tại** (CTO D1, máy phụ trình grant thu hồi máy chính mất), không
+//!   thu hồi máy phụ bằng khóa khôi phục, không enroll bằng grant đó.
+//!   Đích phải đang `Active`; tự thu hồi, OTP/passkey và presenter lạ/
+//!   chưa tin cậy/đã thu hồi đều cấm fail-closed. Thu hồi máy chính
+//!   phát thêm yêu cầu xóa két ở lần kết nối kế tiếp, giữ nguyên con
+//!   trỏ vào thiết bị đã thu hồi; thu hồi không tự nâng máy phụ. Không
+//!   còn thiết bị tin cậy nào khác thì không đường thu hồi máy chính
+//!   bằng mật khẩu trên máy lạ: mất máy duy nhất chỉ-có-mật-khẩu
+//!   fail-closed.
 //! - **Chuyển máy chính** ([`AccountDeviceRegistry::promote_primary`]):
 //!   đích là thiết bị phụ `Active` đã nhận két. Hai đường: chuyển
 //!   trực tiếp chỉ bằng token hoàn tất [`VaultTransferCompletion`]
@@ -97,20 +97,29 @@
 //!   grant §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển
 //!   két và grant `PromoteVaultTransfer` lúc khởi tạo promote,
 //!   promote hiệu lực không trình grant; khôi phục từ bản sao lưu
-//!   đòi khẳng định khóa khôi phục kiểu riêng cho chuyển máy chính
-//!   ([`VerifiedRecoveryKeyPromotionAssertion`], không dùng lẫn với
-//!   khẳng định đăng ký) + biên nhận đường `BackupRestore` nguồn là
-//!   con trỏ máy chính, và **chỉ** khi máy chính hiện tại đã
-//!   `Revoked` — khôi phục sao lưu khi máy chính còn hoạt động đóng
-//!   fail-closed chờ Smith (chống hai két song song). FR-02a cho
-//!   khôi phục sao lưu bằng mật khẩu két **hoặc** khóa khôi phục,
-//!   nhưng hiện chỉ có khẳng định khóa khôi phục: chuyển máy chính
-//!   từ bản sao lưu bằng mật khẩu két chưa có biến thể bằng chứng
-//!   nên đóng fail-closed chờ Smith bổ sung (kiểu bằng chứng và
-//!   fingerprint phương thức riêng, không giả danh khóa khôi phục).
-//!   Sau chuyển, máy
-//!   cũ còn `Active` thành phụ và nhận yêu cầu xóa két; chuyển máy
-//!   chính không xoay epoch, không hủy phiên/thuê bao của máy cũ.
+//!   đòi khẳng định khóa tươi kiểu riêng
+//!   ([`VerifiedBackupRestorePromotionAssertion`], không dùng lẫn với
+//!   khẳng định đăng ký/khôi phục) + biên nhận đường `BackupRestore`
+//!   nguồn là máy chính cũ, gắn exact chuỗi CTO D5
+//!   account/source/destination/snapshot/sequence/key-kind/begin-op/
+//!   complete-op/manifest-digest-khác-0/restore-completed-at, và
+//!   **chỉ** khi máy chính cũ đã `Revoked` — promote khi máy chính cũ
+//!   còn hoạt động là `PrimaryStillActive` (chống hai két song song).
+//!   Loại khóa promote trùng exact loại khóa đã khôi phục, trình tươi
+//!   ≤300 giây: mật khẩu két chỉ trên máy đích đã tin cậy (máy phụ khi
+//!   máy chính cũ `Revoked`), khóa khôi phục cũng chỉ máy đích tin
+//!   cậy đó; máy chưa tin cậy/lạ fail-closed. Promote chỉ trong 30
+//!   ngày nửa mở từ `restore_completed_at` và mốc đó không trước
+//!   `revoked_at` máy chính cũ, ngoài hạn là
+//!   `BackupRestoreReceiptStale`. Luồng mất máy chính: enroll máy phụ
+//!   bằng khóa khôi phục hoặc máy phụ sẵn có → thu hồi máy chính →
+//!   begin/complete khôi phục quarantine ở [`crate::vault_backup`] →
+//!   promote ở đây → chỉ sau promote mới kích hoạt két trên máy đích;
+//!   grant nhạy cảm `RestoreBackup`/`PromoteBackup` mint ở cổng
+//!   §4.4 trên chính máy đích nhưng aggregate không tiêu thụ chúng.
+//!   Sau chuyển, máy cũ còn `Active` thành phụ và nhận yêu cầu xóa
+//!   két; chuyển máy chính không xoay epoch, không hủy phiên/thuê bao
+//!   của máy cũ.
 //!
 //! # Pending đăng ký thiết bị (một slot, 15 phút, dùng một lần)
 //!
@@ -218,8 +227,9 @@
 //! 2. Nhận diện thử lại/xung đột từ fingerprint mọi trục của bằng
 //!    chứng trình lại so với thao tác cuối đã ghi: cùng định danh +
 //!    fingerprint exact là thử lại, cùng định danh khác bất kỳ trục
-//!    nào là `OperationConflict`. Chuyển máy chính thử lại chỉ nhận
-//!    bằng chứng `ExactRetry` (token/khóa khôi phục trình cho thử
+//!    nào là `OperationConflict`. Chuyển máy chính nhận diện mọi
+//!    trục gồm trục chuỗi khôi phục của biên nhận; thử lại chỉ nhận
+//!    bằng chứng `ExactRetry` (token/khẳng định promote trình cho thử
 //!    lại là lỗi), và `ExactRetry` trình cho thao tác mới là lỗi.
 //! 3. Ảnh chụp khớp + tài khoản `Active` + hạn chế (trên).
 //! 4. Chính sách hợp lệ (`max_assertion_window_secs` thuộc
@@ -227,20 +237,26 @@
 //! 5. Gắn kết exact mọi bằng chứng (tài khoản, thao tác, ứng viên/
 //!    đích, thiết bị phê duyệt/trình grant, action, UUID, nghĩa vụ,
 //!    cờ thử lại, phương thức, digest pending hợp lệ ở begin/đăng
-//!    ký, tài khoản/nguồn/đích/ảnh chụp của token hoàn tất hoặc
-//!    biên nhận), **trước** cửa sổ: lệch gắn kết báo lỗi gắn kết
+//!    ký, tài khoản/nguồn/đích/ảnh chụp của token hoàn tất, chuỗi
+//!    exact khẳng định khóa tươi = biên nhận promote sao lưu, khóa
+//!    khôi phục thu hồi chỉ đích máy chính), **trước** cửa sổ: lệch
+//!    gắn kết báo lỗi gắn kết
 //!    kể cả khi bằng chứng cũng đã quá hạn.
-//! 6. Cửa sổ bằng chứng có cửa sổ (phê duyệt/khóa khôi phục/biên
-//!    nhận/grant thu hồi; token hoàn tất không cửa sổ vì mint +
+//! 6. Cửa sổ bằng chứng có cửa sổ (phê duyệt/khóa khôi phục/khẳng
+//!    định khóa promote tươi trước, biên nhận sau, grant thu hồi;
+//!    token hoàn tất không cửa sổ vì mint +
 //!    tiêu hao cùng giao dịch): độ dài checked không vượt trần
 //!    chính sách, `observed_at >= last_event_at` và
 //!    `observed_at <= now < valid_until` (không dung sai đồng hồ).
 //! 7. Thử lại exact nhận `AlreadyApplied`: không hiệu ứng, không
-//!    tăng `generation`, chỉ sau ảnh chụp + bằng chứng tươi ở trên.
+//!    tăng `generation`, chỉ sau ảnh chụp/chính sách/gắn kết/cửa sổ
+//!    biên nhận tươi ở trên; không kiểm lại trạng thái đích/máy
+//!    chính hay hạn promote.
 //! 8. Điều kiện trạng thái của thao tác mới (ứng viên chưa từng có,
 //!    thiết bị phê duyệt đang tin cậy, đích thu hồi `Active` và khác
-//!    thiết bị trình, đích chuyển là phụ `Active`, máy chính hiện
-//!    tại đúng trạng thái đường chuyển đòi); riêng đăng ký, sau ứng
+//!    thiết bị trình, đích chuyển tồn tại `Active` không phải máy
+//!    chính, máy chính cũ đúng trạng thái đường chuyển đòi, rồi hạn
+//!    promote sao lưu D5); riêng đăng ký, sau ứng
 //!    viên mới + phê duyệt máy chính `Active` là kiểm pending khớp
 //!    exact + còn hạn, rồi trần 10 `Active`, rồi tần suất cửa sổ
 //!    trượt (exact-retry ở bước 7 không bị kiểm lại pending/trần/
@@ -263,7 +279,8 @@
 //!
 //! Thao tác cuối đã ghi mang fingerprint đóng mọi trục (loại thao
 //! tác, ứng viên/đích, phương thức, thiết bị phê duyệt/trình grant,
-//! máy nguồn/đích, đường chuyển, ảnh chụp két), kết cục, mốc ghi và
+//! máy nguồn/đích, đường chuyển, ảnh chụp két, trục chuỗi khôi phục
+//! sao lưu), kết cục, mốc ghi và
 //! con trỏ máy chính kết quả. Thử lại exact ngay sau thao tác cuối
 //! nhận `AlreadyApplied` như trên; tầng gọi vẫn khử trùng lặp
 //! **vĩnh viễn** theo khóa `(account_id, operation UUID)` (A-B-A:
@@ -431,11 +448,15 @@
 //!   thiết bị có tồn tại/đã thu hồi/là máy chính hay không.
 //! - Chỉ mint khẳng định `from_server_verification` sau xác minh
 //!   thật ở server (khẳng định thiết bị phê duyệt, khóa khôi phục,
-//!   biên nhận nhận két đã kiểm toàn vẹn ảnh chụp — cơ chế G2);
-//!   `observed_at` là giờ server xác minh; không bí mật nào chạm
-//!   domain/log. Quan hệ [`VaultSnapshotId`] với manifest/phiên bản
-//!   két chưa chốt (G2): tầng gọi phải gắn biên nhận với đúng ảnh
-//!   chụp máy đích đã nhận và kiểm toàn vẹn trước khi mint.
+//!   khẳng định khóa promote tươi đúng loại đã khôi phục trên máy
+//!   đích tin cậy, biên nhận nhận két quarantine đã kiểm toàn vẹn
+//!   chuỗi D5 — cơ chế G2); `observed_at` là giờ server xác minh;
+//!   không bí mật nào chạm domain/log. Quan hệ [`VaultSnapshotId`]
+//!   với manifest/phiên bản két chưa chốt (G2): tầng gọi phải gắn
+//!   biên nhận với đúng ảnh chụp/sequence/begin/complete/digest/mốc
+//!   hoàn tất máy đích đã nhận và kiểm toàn vẹn trước khi mint, chỉ
+//!   kích hoạt két sau promote thành công, không promote thì xóa bản
+//!   quarantine.
 //! - Trần cửa sổ khẳng định do tầng cấu hình truyền bị chặn trên
 //!   [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`] 300 giây đã
 //!   chốt CTO (xem [`DeviceRegistryPolicy`]). Grant thu hồi §4.4
@@ -451,18 +472,17 @@
 //!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
-//! Khôi phục sao lưu chuyển máy chính khi máy chính còn hoạt động bị
-//! chặn; chuyển máy chính từ bản sao lưu bằng mật khẩu két (FR-02a
-//! cho mật khẩu két hoặc khóa khôi phục, hiện chỉ có khẳng định
-//! khóa khôi phục) chưa có đường; thu hồi máy chính qua khôi phục
-//! tài khoản (FR-02a, hiện chỉ grant thiết bị tin cậy) chưa có
-//! đường; thu hồi
-//! máy chính để tài khoản không máy chính hoạt động (không tự nâng
-//! phụ); tự thu hồi bị chặn; worker giao
-//! thông báo, xử lý cấp khóa thiết bị
-//! thất bại, đóng tài khoản với sổ thiết bị, quan hệ
-//! `VaultSnapshotId`/manifest (G2), cơ chế ack xóa két (G2) và giá
-//! trị hai trần cửa sổ
+//! Cổng máy phụ/mật khẩu promote/thu hồi khóa khôi phục D1–D7 đã chốt
+//! CTO, không còn chờ Smith: promote sao lưu khi máy chính cũ còn
+//! hoạt động bị chặn, mật khẩu két chỉ restore+promote trên máy phụ
+//! tin cậy khi máy chính cũ `Revoked`, khóa khôi phục chỉ thu hồi
+//! máy chính từ máy tin cậy khác đích, mất máy duy nhất chỉ-có-mật-
+//! khẩu và máy chưa tin cậy fail-closed. Còn đóng fail-closed chờ
+//! chốt khác: thu hồi máy chính để tài khoản không máy chính hoạt
+//! động (không tự nâng phụ), tự thu hồi bị chặn, worker giao thông
+//! báo, xử lý cấp khóa thiết bị thất bại, đóng tài khoản với sổ
+//! thiết bị, quan hệ `VaultSnapshotId`/manifest (G2), cơ chế ack xóa
+//! két (G2); hai trần cửa sổ
 //! ([`DeviceRegistryPolicy`]/[`crate::sensitive_action::SensitiveActionPolicy`])
 //! đã chốt CTO 300 giây, không `Default` — domain không tự nới các
 //! đường đóng trên.
@@ -513,9 +533,14 @@
 //! ```
 //!
 //! ```compile_fail
-//! use duovault_domain::device_registry::VerifiedRecoveryKeyPromotionAssertion;
+//! use duovault_domain::device_registry::VerifiedBackupRestorePromotionAssertion;
 //! fn needs_clone<T: Clone>() {}
-//! needs_clone::<VerifiedRecoveryKeyPromotionAssertion>();
+//! needs_clone::<VerifiedBackupRestorePromotionAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::VerifiedBackupRestorePromotionAssertion;
+//! let _assertion = VerifiedBackupRestorePromotionAssertion::default();
 //! ```
 //!
 //! ```compile_fail
@@ -550,9 +575,9 @@
 //!
 //! ```compile_fail
 //! use duovault_domain::device_registry::{
-//!     VerifiedRecoveryKeyEnrollmentAssertion, VerifiedRecoveryKeyPromotionAssertion,
+//!     VerifiedRecoveryKeyEnrollmentAssertion, VerifiedBackupRestorePromotionAssertion,
 //! };
-//! fn takes_promotion(_assertion: VerifiedRecoveryKeyPromotionAssertion) {}
+//! fn takes_promotion(_assertion: VerifiedBackupRestorePromotionAssertion) {}
 //! fn check(assertion: VerifiedRecoveryKeyEnrollmentAssertion) {
 //!     takes_promotion(assertion);
 //! }
@@ -563,8 +588,8 @@ use std::fmt;
 use thiserror::Error;
 
 use crate::ids::{
-    AccountId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId, VaultSnapshotId,
-    VaultTransferId,
+    AccountId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId, VaultBackupOperationId,
+    VaultSnapshotId, VaultTransferId,
 };
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
@@ -656,8 +681,8 @@ pub enum EnrollmentMethod {
 pub enum PrimaryTransferPath {
     /// Chuyển két trực tiếp từ máy chính đang hoạt động (cục bộ/relay).
     DirectTransfer,
-    /// Khôi phục két từ bản sao lưu; chỉ khi máy chính hiện tại đã
-    /// bị thu hồi (đóng fail-closed chờ Smith khi còn hoạt động).
+    /// Khôi phục két từ bản sao lưu; chỉ khi máy chính cũ đã bị thu
+    /// hồi (CTO D1, còn hoạt động là `PrimaryStillActive`).
     BackupRestore,
 }
 
@@ -1040,7 +1065,7 @@ impl VerifiedPrimaryDeviceApprovalAssertion {
 /// xác minh, gắn chặt tài khoản/thao tác/ứng viên/pending + digest
 /// fingerprint/nền tảng trong cửa sổ quan sát: đường khôi phục cũng
 /// bắt buộc pending khớp exact còn hạn, không bypass. Kiểu riêng với khẳng định khóa khôi phục chuyển máy chính
-/// ([`VerifiedRecoveryKeyPromotionAssertion`]): khẳng định đăng ký
+/// ([`VerifiedBackupRestorePromotionAssertion`]): khẳng định đăng ký
 /// không trình được cho chuyển máy chính và ngược lại. Dùng được kể
 /// cả khi vẫn còn thiết bị tin cậy. Trường riêng tư, không `Clone`,
 /// `Debug` đã che, tiêu hao theo giá trị kể cả khi bị từ chối.
@@ -1119,36 +1144,53 @@ impl VerifiedRecoveryKeyEnrollmentAssertion {
     }
 }
 
-/// Khẳng định khóa khôi phục cho **chuyển máy chính** từ bản sao lưu
-/// đã được server xác minh, gắn chặt tài khoản/thao tác/máy đích
-/// trong cửa sổ quan sát. Kiểu riêng với khẳng định đăng ký
-/// ([`VerifiedRecoveryKeyEnrollmentAssertion`]) để hai đường không
-/// dùng lẫn bằng chứng. Đây là bằng chứng duy nhất hiện có cho
-/// khôi phục sao lưu: FR-02a còn cho mật khẩu két, nhưng đường mật
-/// khẩu két chưa có kiểu bằng chứng nên đóng fail-closed chờ Smith
-/// bổ sung, không giả danh khẳng định này. Trường riêng tư, không
-/// `Clone`, `Debug` đã che, tiêu hao theo giá trị kể cả khi bị từ
-/// chối.
-pub struct VerifiedRecoveryKeyPromotionAssertion {
+/// Khẳng định khóa tươi cho **promote BackupRestore** đã được server
+/// xác minh trên máy đích tin cậy: gắn exact tài khoản/thao tác
+/// promote/máy đích/ảnh chụp/sequence/loại khóa/thao tác
+/// begin-restore/thao tác complete-restore/digest manifest trong cửa
+/// sổ quan sát ≤300 giây (CTO D5). Loại khóa chỉ mật khẩu két hoặc
+/// khóa khôi phục và phải trùng exact loại khóa đã khôi phục; mật
+/// khẩu két chỉ hợp lệ trên máy đích đã tin cậy (máy phụ khi máy
+/// chính cũ `Revoked`), máy chưa tin cậy fail-closed. Kiểu riêng với
+/// khẳng định đăng ký ([`VerifiedRecoveryKeyEnrollmentAssertion`])
+/// và khẳng định khôi phục của [`crate::vault_backup`] để các đường
+/// không dùng lẫn bằng chứng. Trường riêng tư, không
+/// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che, tiêu hao
+/// theo giá trị kể cả khi bị từ chối.
+pub struct VerifiedBackupRestorePromotionAssertion {
     account_id: AccountId,
     operation_id: DeviceOperationId,
     destination_device_id: DeviceId,
+    snapshot_id: VaultSnapshotId,
+    sequence: u64,
+    key_kind: ReauthenticationMethod,
+    begin_operation_id: VaultBackupOperationId,
+    complete_operation_id: VaultBackupOperationId,
+    manifest_digest: [u8; 32],
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
 }
 
-impl VerifiedRecoveryKeyPromotionAssertion {
-    /// Dựng khẳng định từ kết quả **server đã xác minh** khóa khôi
-    /// phục cho đúng máy đích chuyển máy chính (cơ chế G2; bí mật
-    /// không chạm domain/log). Khẳng định của tầng gọi, không phải
-    /// kiểm chứng của domain: cấm dựng từ cờ máy khách/OTP/passkey.
-    /// Rủi ro tồn dư như
+impl VerifiedBackupRestorePromotionAssertion {
+    /// Dựng khẳng định từ kết quả **server đã xác minh tươi** đúng
+    /// loại khóa đã khôi phục trên đúng máy đích, gắn chuỗi khôi
+    /// phục exact (cơ chế G2; bí mật không chạm domain/log). Khẳng
+    /// định của tầng gọi, không phải kiểm chứng của domain: cấm
+    /// dựng từ cờ máy khách/OTP/passkey/sinh trắc, cấm giả danh loại
+    /// khóa còn lại. Rủi ro tồn dư như
     /// [`VerifiedPrimaryDeviceApprovalAssertion::from_server_verification`].
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub const fn from_server_verification(
         account_id: AccountId,
         operation_id: DeviceOperationId,
         destination_device_id: DeviceId,
+        snapshot_id: VaultSnapshotId,
+        sequence: u64,
+        key_kind: ReauthenticationMethod,
+        begin_operation_id: VaultBackupOperationId,
+        complete_operation_id: VaultBackupOperationId,
+        manifest_digest: [u8; 32],
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
@@ -1156,6 +1198,12 @@ impl VerifiedRecoveryKeyPromotionAssertion {
             account_id,
             operation_id,
             destination_device_id,
+            snapshot_id,
+            sequence,
+            key_kind,
+            begin_operation_id,
+            complete_operation_id,
+            manifest_digest,
             observed_at,
             valid_until,
         }
@@ -1174,6 +1222,36 @@ impl VerifiedRecoveryKeyPromotionAssertion {
     #[must_use]
     pub const fn destination_device_id(&self) -> DeviceId {
         self.destination_device_id
+    }
+
+    #[must_use]
+    pub const fn snapshot_id(&self) -> VaultSnapshotId {
+        self.snapshot_id
+    }
+
+    #[must_use]
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    #[must_use]
+    pub const fn key_kind(&self) -> ReauthenticationMethod {
+        self.key_kind
+    }
+
+    #[must_use]
+    pub const fn begin_operation_id(&self) -> VaultBackupOperationId {
+        self.begin_operation_id
+    }
+
+    #[must_use]
+    pub const fn complete_operation_id(&self) -> VaultBackupOperationId {
+        self.complete_operation_id
+    }
+
+    #[must_use]
+    pub const fn manifest_digest(&self) -> [u8; 32] {
+        self.manifest_digest
     }
 
     #[must_use]
@@ -1204,6 +1282,15 @@ pub struct VerifiedVaultReceiptAssertion {
     source_device_id: DeviceId,
     destination_device_id: DeviceId,
     vault_snapshot_id: VaultSnapshotId,
+    /// Trục chuỗi khôi phục sao lưu (CTO D5): đường `BackupRestore`
+    /// và exact-retry của nó mọi trục `Some`; exact-retry chuyển
+    /// trực tiếp mọi trục `None`.
+    snapshot_sequence: Option<u64>,
+    key_kind: Option<ReauthenticationMethod>,
+    begin_operation_id: Option<VaultBackupOperationId>,
+    complete_operation_id: Option<VaultBackupOperationId>,
+    manifest_digest: Option<[u8; 32]>,
+    restore_completed_at: Option<UnixSeconds>,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
 }
@@ -1226,6 +1313,12 @@ impl VerifiedVaultReceiptAssertion {
         source_device_id: DeviceId,
         destination_device_id: DeviceId,
         vault_snapshot_id: VaultSnapshotId,
+        snapshot_sequence: Option<u64>,
+        key_kind: Option<ReauthenticationMethod>,
+        begin_operation_id: Option<VaultBackupOperationId>,
+        complete_operation_id: Option<VaultBackupOperationId>,
+        manifest_digest: Option<[u8; 32]>,
+        restore_completed_at: Option<UnixSeconds>,
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
@@ -1236,6 +1329,12 @@ impl VerifiedVaultReceiptAssertion {
             source_device_id,
             destination_device_id,
             vault_snapshot_id,
+            snapshot_sequence,
+            key_kind,
+            begin_operation_id,
+            complete_operation_id,
+            manifest_digest,
+            restore_completed_at,
             observed_at,
             valid_until,
         }
@@ -1269,6 +1368,36 @@ impl VerifiedVaultReceiptAssertion {
     #[must_use]
     pub const fn vault_snapshot_id(&self) -> VaultSnapshotId {
         self.vault_snapshot_id
+    }
+
+    #[must_use]
+    pub const fn snapshot_sequence(&self) -> Option<u64> {
+        self.snapshot_sequence
+    }
+
+    #[must_use]
+    pub const fn key_kind(&self) -> Option<ReauthenticationMethod> {
+        self.key_kind
+    }
+
+    #[must_use]
+    pub const fn begin_operation_id(&self) -> Option<VaultBackupOperationId> {
+        self.begin_operation_id
+    }
+
+    #[must_use]
+    pub const fn complete_operation_id(&self) -> Option<VaultBackupOperationId> {
+        self.complete_operation_id
+    }
+
+    #[must_use]
+    pub const fn manifest_digest(&self) -> Option<[u8; 32]> {
+        self.manifest_digest
+    }
+
+    #[must_use]
+    pub const fn restore_completed_at(&self) -> Option<UnixSeconds> {
+        self.restore_completed_at
     }
 
     #[must_use]
@@ -1451,11 +1580,12 @@ pub enum PromotionEvidence {
     /// tài khoản/nguồn/đích/ảnh chụp két. Không grant, không tiêu
     /// hao `SensitiveOperationId` ở promote.
     CompletedDirectTransfer { completion: VaultTransferCompletion },
-    /// Khóa khôi phục (kiểu riêng chuyển máy chính) + biên nhận đường
-    /// khôi phục sao lưu nguồn là con trỏ máy chính; chỉ khi máy
-    /// chính hiện tại đã bị thu hồi.
+    /// Khẳng định khóa tươi đúng loại đã khôi phục (kiểu riêng
+    /// promote) + biên nhận đường khôi phục sao lưu nguồn là máy
+    /// chính cũ, gắn exact chuỗi D5; chỉ khi máy chính cũ đã
+    /// `Revoked` và trong hạn promote.
     BackupRestore {
-        recovery: VerifiedRecoveryKeyPromotionAssertion,
+        assertion: VerifiedBackupRestorePromotionAssertion,
         receipt: VerifiedVaultReceiptAssertion,
     },
     /// Thử lại exact lần chuyển cuối: chỉ biên nhận tươi gắn đúng
@@ -1687,8 +1817,16 @@ pub enum DeviceOperationFingerprint {
         /// qua token hoàn tất); `None` ở đường khôi phục sao lưu.
         actor_device_id: Option<DeviceId>,
         /// Mật khẩu két/sinh trắc học ở chuyển trực tiếp (lấy từ
-        /// token hoàn tất), khóa khôi phục ở khôi phục sao lưu.
+        /// token hoàn tất); đúng loại khóa đã khôi phục (mật khẩu
+        /// két/khóa khôi phục) ở khôi phục sao lưu.
         method: ReauthenticationMethod,
+        /// Trục chuỗi khôi phục sao lưu (CTO D5): chuyển trực tiếp
+        /// mọi trục `None`, khôi phục sao lưu mọi trục `Some` hợp lệ.
+        snapshot_sequence: Option<u64>,
+        begin_operation_id: Option<VaultBackupOperationId>,
+        complete_operation_id: Option<VaultBackupOperationId>,
+        manifest_digest: Option<[u8; 32]>,
+        restore_completed_at: Option<UnixSeconds>,
     },
 }
 
@@ -1797,8 +1935,7 @@ pub enum DeviceRegistryError {
     /// sổ (lạ/đã thu hồi/không có thiết bị).
     #[error("device registry not available")]
     ActorNotTrusted,
-    /// Tự thu hồi chính thiết bị đang trình: đóng fail-closed chờ
-    /// Smith.
+    /// Tự thu hồi chính thiết bị đang trình: cấm fail-closed.
     #[error("device registry not available")]
     SelfRevocationNotAllowed,
     #[error("device registry not available")]
@@ -1812,10 +1949,17 @@ pub enum DeviceRegistryError {
     /// Đích chuyển đã là máy chính (không phải thiết bị phụ).
     #[error("device registry not available")]
     DestinationIsPrimary,
-    /// Khôi phục sao lưu khi máy chính hiện tại còn hoạt động: đóng
-    /// fail-closed chờ Smith (chống hai két song song).
+    /// Promote khôi phục sao lưu khi máy chính cũ còn hoạt động
+    /// (hoặc không có mục máy chính): cấm fail-closed (CTO D1,
+    /// chống hai két song song).
     #[error("device registry not available")]
     PrimaryStillActive,
+    /// Biên nhận khôi phục sao lưu ngoài hạn promote: hoàn tất khôi
+    /// phục trước mốc thu hồi máy chính cũ, ở tương lai so với
+    /// `now`, hoặc đã đủ 30 ngày nửa mở từ mốc hoàn tất (CTO D5);
+    /// thiếu mốc thu hồi cũng fail-closed ở đây.
+    #[error("device registry not available")]
+    BackupRestoreReceiptStale,
     /// Chuyển trực tiếp nhưng máy chính hiện tại không còn hoạt động.
     #[error("device registry not available")]
     PrimaryNotActive,
@@ -1897,7 +2041,7 @@ redacted_debug!(
     VerifiedPendingDeviceCancellationAssertion,
     VerifiedPrimaryDeviceApprovalAssertion,
     VerifiedRecoveryKeyEnrollmentAssertion,
-    VerifiedRecoveryKeyPromotionAssertion,
+    VerifiedBackupRestorePromotionAssertion,
     VerifiedVaultReceiptAssertion,
     VaultTransferCompletion,
     EnrollmentEvidence,
@@ -2335,13 +2479,14 @@ impl AccountDeviceRegistry {
         )
     }
 
-    /// Gắn kết grant §4.4 thu hồi: tài khoản, action exact, UUID
-    /// trùng thao tác và cờ thử lại đổi email `false` ngay ở bước
-    /// gắn kết — lệch bất kỳ trục nào là `GrantMismatch` — rồi
-    /// nghĩa vụ rỗng, phương thức mật khẩu két/sinh trắc học.
-    /// Thiết bị trình grant kiểm tại chỗ gọi (đang tin cậy, khác
-    /// đích). Cửa sổ kiểm riêng sau mọi gắn kết. Grant
-    /// `TransferVault` không trình ở sổ này.
+    /// Gắn kết grant §4.4: tài khoản, action exact, UUID trùng thao
+    /// tác và cờ thử lại đổi email `false` ngay ở bước gắn kết —
+    /// lệch bất kỳ trục nào là `GrantMismatch` — rồi nghĩa vụ rỗng
+    /// và phương thức: mật khẩu két/sinh trắc học cho mọi action ở
+    /// đây; khóa khôi phục chỉ cho `RevokeDevice` đích đúng con trỏ
+    /// máy chính hiện tại (CTO D1), không enroll, không thu hồi máy
+    /// phụ. Thiết bị trình grant kiểm tại chỗ gọi (đang tin cậy,
+    /// khác đích). Cửa sổ kiểm riêng sau mọi gắn kết.
     fn check_grant_binding(
         &self,
         grant: &SensitiveActionGrant,
@@ -2361,6 +2506,15 @@ impl AccountDeviceRegistry {
         }
         match grant.method() {
             ReauthenticationMethod::VaultPassword | ReauthenticationMethod::BiometricCurrentSet => {
+                Ok(())
+            }
+            ReauthenticationMethod::RecoveryKey
+                if matches!(
+                    action,
+                    SensitiveAction::RevokeDevice { target_device }
+                        if target_device == self.primary_device_id
+                ) =>
+            {
                 Ok(())
             }
             ReauthenticationMethod::RecoveryKey | ReauthenticationMethod::Unknown => {
@@ -2921,15 +3075,15 @@ impl AccountDeviceRegistry {
 
     /// Thu hồi một thiết bị tin cậy: tiêu hao grant §4.4
     /// `RevokeDevice` gắn đúng đích từ thiết bị đang tin cậy khác
-    /// đích, mật khẩu két/sinh trắc học, không nghĩa vụ, trong cửa
-    /// sổ. Đích phải đang `Active`; thu hồi máy chính giữ con trỏ
-    /// trỏ thiết bị đã thu hồi (không máy chính hoạt động, không tự
-    /// nâng phụ) và phát yêu cầu xóa két. Hạn chế chờ đổi email vẫn
-    /// cho thu hồi. Thu hồi máy chính qua khôi phục tài khoản
-    /// (FR-02a) chưa có biến thể bằng chứng: hiện chỉ grant thiết
-    /// bị tin cậy, đường khôi phục đóng fail-closed chờ Smith. Thử
-    /// lại exact nhận `AlreadyApplied` sau kiểm ảnh chụp + grant
-    /// tươi cùng fingerprint.
+    /// đích, không nghĩa vụ, trong cửa sổ. Mật khẩu két/sinh trắc
+    /// học mọi đích; khóa khôi phục chỉ đích đúng con trỏ máy chính
+    /// hiện tại (CTO D1), đích máy phụ là `GrantMethodNotAllowed` ở
+    /// gắn kết. Đích phải đang `Active`; tự thu hồi/presenter lạ bị
+    /// chặn; thu hồi máy chính giữ con trỏ trỏ thiết bị đã thu hồi
+    /// (không máy chính hoạt động, không tự nâng phụ) và phát yêu
+    /// cầu xóa két. Hạn chế chờ đổi email vẫn cho thu hồi. Thử lại
+    /// exact nhận `AlreadyApplied` sau kiểm ảnh chụp + grant tươi
+    /// cùng fingerprint, không tiêu hao lại grant.
     ///
     /// # Errors
     ///
@@ -3027,22 +3181,26 @@ impl AccountDeviceRegistry {
     /// cùng giao dịch effectuate -> promote -> complete — grant
     /// §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển két và
     /// grant `PromoteVaultTransfer` lúc khởi tạo promote, promote
-    /// hiệu lực không trình grant,
-    /// không tiêu hao `SensitiveOperationId`, fingerprint lấy
-    /// phương thức từ token; token phải khớp tài khoản/nguồn/đích/
-    /// ảnh chụp, con trỏ hiện tại đúng máy nguồn (nguồn `Active`
-    /// hay `Revoked` đều được: mất máy nguồn sau khi lưu tạm,
-    /// AC-35), đích phụ `Active`. Khôi phục sao lưu đòi khóa khôi
-    /// phục kiểu riêng + biên nhận `BackupRestore` nguồn là con
-    /// trỏ máy chính và chỉ khi máy chính hiện tại đã `Revoked`
-    /// (khôi phục sao lưu bằng mật khẩu két theo FR-02a chưa có
-    /// bằng chứng, đóng fail-closed chờ Smith). Sau chuyển máy cũ
-    /// còn `Active` thành phụ + yêu cầu xóa két; không xoay epoch/
-    /// hủy phiên. Thử lại exact lần chuyển cuối chỉ bằng
-    /// `ExactRetry` biên nhận tươi, nhận `AlreadyApplied` sau kiểm
-    /// ảnh chụp + biên nhận tươi; token/khóa khôi phục trình cho
-    /// thử lại, hoặc `ExactRetry` trình cho chuyển mới, đều là
-    /// lỗi.
+    /// hiệu lực không trình grant, không tiêu hao
+    /// `SensitiveOperationId`, fingerprint lấy phương thức từ token
+    /// và mọi trục sao lưu `None`; token phải khớp tài khoản/nguồn/
+    /// đích/ảnh chụp, con trỏ hiện tại đúng máy nguồn (nguồn
+    /// `Active` hay `Revoked` đều được: mất máy nguồn sau khi lưu
+    /// tạm, AC-35), đích phụ `Active`. Khôi phục sao lưu đòi khẳng
+    /// định khóa tươi đúng loại đã khôi phục + biên nhận
+    /// `BackupRestore` gắn exact chuỗi D5, nguồn là máy chính cũ và
+    /// chỉ khi máy chính cũ đã `Revoked`, trong 30 ngày nửa mở từ
+    /// mốc hoàn tất khôi phục không trước mốc thu hồi; mật khẩu két
+    /// chỉ trên máy đích tin cậy này, máy chưa tin cậy fail-closed.
+    /// Aggregate không tiêu thụ grant `RestoreBackup`/`PromoteBackup`.
+    /// Sau chuyển máy cũ còn `Active` thành phụ + yêu cầu xóa két;
+    /// không xoay epoch/hủy phiên. Thứ tự: đồng hồ → nhận diện thử
+    /// lại mọi trục → ảnh chụp/hạn chế → chính sách → gắn kết exact
+    /// → cửa sổ khẳng định rồi biên nhận → thử lại exact → trạng
+    /// thái đích/máy chính cũ → hạn promote → ghi. Thử lại exact lần
+    /// chuyển cuối chỉ bằng `ExactRetry` biên nhận tươi, không kiểm
+    /// lại trạng thái/hạn; token/khẳng định promote trình cho thử
+    /// lại, hoặc `ExactRetry` trình cho chuyển mới, đều là lỗi.
     ///
     /// # Errors
     ///
@@ -3058,8 +3216,9 @@ impl AccountDeviceRegistry {
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
         self.check_clock(now)?;
-        // Nhận diện thử lại/xung đột từ trục bằng chứng trình lại
-        // so với lần chuyển cuối đã ghi, trước mọi kiểm khác.
+        // Nhận diện thử lại/xung đột mọi trục bằng chứng trình lại
+        // so với lần chuyển cuối đã ghi, trước mọi kiểm khác (CTO
+        // D5): gồm trục chuỗi khôi phục của biên nhận.
         let (evidence_source, evidence_destination, evidence_path, evidence_snapshot) =
             evidence.axes();
         let is_retry = match self.last_operation {
@@ -3069,13 +3228,38 @@ impl AccountDeviceRegistry {
                     to_device_id,
                     path,
                     vault_snapshot_id,
+                    method,
+                    snapshot_sequence,
+                    begin_operation_id,
+                    complete_operation_id,
+                    manifest_digest,
+                    restore_completed_at,
                     ..
                 } => {
+                    let receipt_axes_match = match evidence.receipt() {
+                        Some(receipt) => {
+                            let expected_key_kind = match path {
+                                PrimaryTransferPath::DirectTransfer => None,
+                                PrimaryTransferPath::BackupRestore => Some(method),
+                            };
+                            receipt.snapshot_sequence == snapshot_sequence
+                                && receipt.key_kind == expected_key_kind
+                                && receipt.begin_operation_id == begin_operation_id
+                                && receipt.complete_operation_id == complete_operation_id
+                                && receipt.manifest_digest == manifest_digest
+                                && receipt.restore_completed_at == restore_completed_at
+                        }
+                        // Token/khẳng định promote trình cho thử lại:
+                        // trục nguồn/đích/đường/ảnh chụp dưới đây quyết
+                        // định xung đột hay ExactRetryRequired.
+                        None => true,
+                    };
                     if destination_device_id != to_device_id
                         || evidence_source != from_device_id
                         || evidence_destination != to_device_id
                         || evidence_path != path
                         || evidence_snapshot != vault_snapshot_id
+                        || !receipt_axes_match
                     {
                         return Err(DeviceRegistryError::OperationConflict);
                     }
@@ -3109,7 +3293,19 @@ impl AccountDeviceRegistry {
         } else {
             self.primary_device_id
         };
-        let (path, actor_device_id, method) = match &evidence {
+        type BackupAxes = (
+            Option<u64>,
+            Option<VaultBackupOperationId>,
+            Option<VaultBackupOperationId>,
+            Option<[u8; 32]>,
+            Option<UnixSeconds>,
+        );
+        let (path, actor_device_id, method, backup_axes): (
+            PrimaryTransferPath,
+            Option<DeviceId>,
+            ReauthenticationMethod,
+            BackupAxes,
+        ) = match &evidence {
             PromotionEvidence::CompletedDirectTransfer { completion } => {
                 if completion.account_id != self.account_id
                     || completion.source_device_id != self.primary_device_id
@@ -3128,26 +3324,94 @@ impl AccountDeviceRegistry {
                     PrimaryTransferPath::DirectTransfer,
                     Some(completion.source_device_id),
                     completion.method,
+                    (None, None, None, None, None),
                 )
             }
-            PromotionEvidence::BackupRestore { recovery, receipt } => {
-                if recovery.account_id != self.account_id
-                    || recovery.operation_id != operation_id
-                    || recovery.destination_device_id != destination_device_id
+            PromotionEvidence::BackupRestore { assertion, receipt } => {
+                if assertion.account_id != self.account_id
+                    || assertion.operation_id != operation_id
+                    || assertion.destination_device_id != destination_device_id
                 {
                     return Err(DeviceRegistryError::AssertionMismatch);
                 }
-                if receipt.path != PrimaryTransferPath::BackupRestore {
+                if !matches!(
+                    assertion.key_kind,
+                    ReauthenticationMethod::VaultPassword | ReauthenticationMethod::RecoveryKey
+                ) {
+                    return Err(DeviceRegistryError::GrantMethodNotAllowed);
+                }
+                if assertion.sequence == 0
+                    || assertion.manifest_digest == [0; 32]
+                    || assertion.begin_operation_id == assertion.complete_operation_id
+                    || assertion.begin_operation_id.as_uuid() == operation_id.as_uuid()
+                    || assertion.complete_operation_id.as_uuid() == operation_id.as_uuid()
+                {
+                    return Err(DeviceRegistryError::AssertionMismatch);
+                }
+                if receipt.path != PrimaryTransferPath::BackupRestore
+                    || receipt.vault_snapshot_id != assertion.snapshot_id
+                    || receipt.snapshot_sequence != Some(assertion.sequence)
+                    || receipt.key_kind != Some(assertion.key_kind)
+                    || receipt.begin_operation_id != Some(assertion.begin_operation_id)
+                    || receipt.complete_operation_id != Some(assertion.complete_operation_id)
+                    || receipt.manifest_digest != Some(assertion.manifest_digest)
+                    || receipt.restore_completed_at.is_none()
+                {
                     return Err(DeviceRegistryError::ReceiptMismatch);
                 }
                 (
                     PrimaryTransferPath::BackupRestore,
                     None,
-                    ReauthenticationMethod::RecoveryKey,
+                    assertion.key_kind,
+                    (
+                        receipt.snapshot_sequence,
+                        receipt.begin_operation_id,
+                        receipt.complete_operation_id,
+                        receipt.manifest_digest,
+                        receipt.restore_completed_at,
+                    ),
                 )
             }
             PromotionEvidence::ExactRetry { receipt } => {
-                (receipt.path, None, ReauthenticationMethod::RecoveryKey)
+                let axes_valid = match receipt.path {
+                    PrimaryTransferPath::DirectTransfer => {
+                        receipt.snapshot_sequence.is_none()
+                            && receipt.key_kind.is_none()
+                            && receipt.begin_operation_id.is_none()
+                            && receipt.complete_operation_id.is_none()
+                            && receipt.manifest_digest.is_none()
+                            && receipt.restore_completed_at.is_none()
+                    }
+                    PrimaryTransferPath::BackupRestore => {
+                        matches!(
+                            receipt.key_kind,
+                            Some(
+                                ReauthenticationMethod::VaultPassword
+                                    | ReauthenticationMethod::RecoveryKey
+                            )
+                        ) && matches!(receipt.snapshot_sequence, Some(sequence) if sequence > 0)
+                            && matches!(receipt.manifest_digest, Some(digest) if digest != [0; 32])
+                            && receipt.begin_operation_id.is_some()
+                            && receipt.complete_operation_id.is_some()
+                            && receipt.begin_operation_id != receipt.complete_operation_id
+                            && receipt
+                                .begin_operation_id
+                                .is_some_and(|id| id.as_uuid() != operation_id.as_uuid())
+                            && receipt
+                                .complete_operation_id
+                                .is_some_and(|id| id.as_uuid() != operation_id.as_uuid())
+                            && receipt.restore_completed_at.is_some()
+                    }
+                };
+                if !axes_valid {
+                    return Err(DeviceRegistryError::ReceiptMismatch);
+                }
+                (
+                    receipt.path,
+                    None,
+                    ReauthenticationMethod::RecoveryKey,
+                    (None, None, None, None, None),
+                )
             }
         };
         if let Some(receipt) = evidence.receipt()
@@ -3158,20 +3422,11 @@ impl AccountDeviceRegistry {
         {
             return Err(DeviceRegistryError::ReceiptMismatch);
         }
-        // Cửa sổ bằng chứng sau gắn kết: khóa khôi phục trước, biên
-        // nhận sau. Token hoàn tất không cửa sổ: mint và tiêu hao
-        // trong cùng giao dịch effectuate -> promote -> complete.
-        match &evidence {
-            PromotionEvidence::CompletedDirectTransfer { .. } => {}
-            PromotionEvidence::BackupRestore { recovery, .. } => {
-                self.check_assertion_window(
-                    recovery.observed_at,
-                    recovery.valid_until,
-                    policy,
-                    now,
-                )?;
-            }
-            PromotionEvidence::ExactRetry { .. } => {}
+        // Cửa sổ bằng chứng sau gắn kết: khẳng định khóa tươi trước,
+        // biên nhận sau. Token hoàn tất không cửa sổ: mint và tiêu
+        // hao trong cùng giao dịch effectuate -> promote -> complete.
+        if let PromotionEvidence::BackupRestore { assertion, .. } = &evidence {
+            self.check_assertion_window(assertion.observed_at, assertion.valid_until, policy, now)?;
         }
         if let Some(receipt) = evidence.receipt() {
             self.check_assertion_window(receipt.observed_at, receipt.valid_until, policy, now)?;
@@ -3200,11 +3455,30 @@ impl AccountDeviceRegistry {
                 }
             }
             PrimaryTransferPath::BackupRestore => {
-                if matches!(
+                // CTO D1: chỉ promote khi máy chính cũ Revoked;
+                // còn Active hoặc thiếu mục đều fail-closed.
+                if !matches!(
                     primary_entry,
-                    Some(entry) if entry.status == DeviceStatus::Active
+                    Some(entry) if entry.status == DeviceStatus::Revoked
                 ) {
                     return Err(DeviceRegistryError::PrimaryStillActive);
+                }
+                // Hạn promote D5, sau trạng thái: hoàn tất khôi phục
+                // không trước thu hồi máy chính cũ và promote trong
+                // 30 ngày nửa mở từ mốc hoàn tất.
+                let revoked_at = primary_entry.and_then(|entry| entry.revoked_at);
+                let restore_completed_at = backup_axes.4;
+                let deadline_ok = match (revoked_at, restore_completed_at) {
+                    (Some(revoked_at), Some(completed_at)) => {
+                        let elapsed = i128::from(now.get()) - i128::from(completed_at.get());
+                        completed_at >= revoked_at
+                            && elapsed >= 0
+                            && elapsed < i128::from(crate::cto_policy::BACKUP_PIN_MAX_SECS)
+                    }
+                    _ => false,
+                };
+                if !deadline_ok {
+                    return Err(DeviceRegistryError::BackupRestoreReceiptStale);
                 }
             }
         }
@@ -3232,6 +3506,11 @@ impl AccountDeviceRegistry {
             vault_snapshot_id: evidence_snapshot,
             actor_device_id,
             method,
+            snapshot_sequence: backup_axes.0,
+            begin_operation_id: backup_axes.1,
+            complete_operation_id: backup_axes.2,
+            manifest_digest: backup_axes.3,
+            restore_completed_at: backup_axes.4,
         };
         self.primary_device_id = destination_device_id;
         self.record_operation(
@@ -4426,11 +4705,17 @@ impl AccountDeviceRegistry {
                             Some(actor) => actor != target_device_id && is_active(actor),
                             None => false,
                         };
-                        let method_ok = matches!(
-                            method,
+                        // Khóa khôi phục chỉ thu hồi máy chính (CTO
+                        // D1): was_primary đúng và đích đúng con trỏ
+                        // bản ghi; mật khẩu/sinh trắc mọi đích.
+                        let method_ok = match method {
                             ReauthenticationMethod::VaultPassword
-                                | ReauthenticationMethod::BiometricCurrentSet
-                        );
+                            | ReauthenticationMethod::BiometricCurrentSet => true,
+                            ReauthenticationMethod::RecoveryKey => {
+                                was_primary && target_device_id == record.primary_device_id
+                            }
+                            ReauthenticationMethod::Unknown => false,
+                        };
                         target_ok
                             && actor_ok
                             && method_ok
@@ -4443,6 +4728,11 @@ impl AccountDeviceRegistry {
                             path,
                             actor_device_id,
                             method,
+                            snapshot_sequence,
+                            begin_operation_id,
+                            complete_operation_id,
+                            manifest_digest,
+                            restore_completed_at,
                             ..
                         },
                         DeviceRecordedOutcome::Promoted,
@@ -4459,14 +4749,53 @@ impl AccountDeviceRegistry {
                                             | ReauthenticationMethod::BiometricCurrentSet
                                     )
                                     && lookup(from_device_id).is_some()
+                                    && snapshot_sequence.is_none()
+                                    && begin_operation_id.is_none()
+                                    && complete_operation_id.is_none()
+                                    && manifest_digest.is_none()
+                                    && restore_completed_at.is_none()
                             }
                             PrimaryTransferPath::BackupRestore => {
+                                // Chuỗi D5 đầy đủ: actor None, đúng
+                                // loại khóa, nguồn Revoked, mọi trục
+                                // Some hợp lệ và hạn promote tại mốc
+                                // ghi thao tác cuối.
+                                let source_entry = lookup(from_device_id);
+                                let deadline_ok = match (
+                                    source_entry.and_then(|entry| entry.revoked_at),
+                                    restore_completed_at,
+                                ) {
+                                    (Some(revoked_at), Some(completed_at)) => {
+                                        let elapsed = i128::from(last.recorded_at.get())
+                                            - i128::from(completed_at.get());
+                                        revoked_at <= completed_at
+                                            && completed_at <= last.recorded_at
+                                            && elapsed >= 0
+                                            && elapsed
+                                                < i128::from(crate::cto_policy::BACKUP_PIN_MAX_SECS)
+                                    }
+                                    _ => false,
+                                };
                                 actor_device_id.is_none()
-                                    && method == ReauthenticationMethod::RecoveryKey
                                     && matches!(
-                                        lookup(from_device_id),
+                                        method,
+                                        ReauthenticationMethod::VaultPassword
+                                            | ReauthenticationMethod::RecoveryKey
+                                    )
+                                    && matches!(
+                                        source_entry,
                                         Some(entry) if entry.status == DeviceStatus::Revoked
                                     )
+                                    && matches!(snapshot_sequence, Some(sequence) if sequence > 0)
+                                    && matches!(manifest_digest, Some(digest) if digest != [0; 32])
+                                    && begin_operation_id.is_some()
+                                    && complete_operation_id.is_some()
+                                    && begin_operation_id != complete_operation_id
+                                    && begin_operation_id
+                                        .is_some_and(|id| id.as_uuid() != last.id.as_uuid())
+                                    && complete_operation_id
+                                        .is_some_and(|id| id.as_uuid() != last.id.as_uuid())
+                                    && deadline_ok
                             }
                         };
                         destination_ok && source_ok
@@ -4498,10 +4827,19 @@ impl AccountDeviceRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::{SensitiveOperationId, VaultTransferId, VaultTransferOperationId};
+    use crate::ids::{
+        BackupDestinationId, SensitiveOperationId, VaultTransferId, VaultTransferOperationId,
+    };
     use crate::sensitive_action::{
         RestrictionInitiator, SensitiveActionContext, SensitiveActionPolicy, SessionAuthentication,
         VerifiedReauthentication, authorize_sensitive_action,
+    };
+    use crate::vault_backup::{
+        AccountVaultBackup, BackupDestinationKind, BackupMode, BackupNetworkObservation,
+        BackupNetworkPolicy, BackupSettings, RestoreCompletionAssertion, RestoreKeyKind,
+        RestoreVerificationConclusion, VaultBackupAuditKind, VaultBackupEffect, VaultBackupOutcome,
+        VaultBackupPolicy, VaultBackupSnapshot, VerifiedBackupCompletionAssertion,
+        VerifiedRestoreKeyAssertion,
     };
     use crate::vault_transfer::{
         OtherActiveVaultTransfer, VaultTransfer, VaultTransferChannel, VaultTransferOutcome,
@@ -4904,6 +5242,14 @@ mod tests {
         )
     }
 
+    fn backup_begin_op() -> VaultBackupOperationId {
+        VaultBackupOperationId::from_uuid(uuid::Uuid::from_u128(0xB001)).unwrap()
+    }
+
+    fn backup_complete_op() -> VaultBackupOperationId {
+        VaultBackupOperationId::from_uuid(uuid::Uuid::from_u128(0xB002)).unwrap()
+    }
+
     fn receipt(
         f: &Fx,
         operation: DeviceOperationId,
@@ -4913,6 +5259,7 @@ mod tests {
         vault_snapshot: VaultSnapshotId,
         observed: UnixSeconds,
     ) -> VerifiedVaultReceiptAssertion {
+        let backup = path == PrimaryTransferPath::BackupRestore;
         VerifiedVaultReceiptAssertion::from_server_verification(
             f.account,
             operation,
@@ -4920,6 +5267,12 @@ mod tests {
             source,
             destination,
             vault_snapshot,
+            backup.then_some(1),
+            backup.then_some(ReauthenticationMethod::RecoveryKey),
+            backup.then_some(backup_begin_op()),
+            backup.then_some(backup_complete_op()),
+            backup.then_some([7; 32]),
+            backup.then_some(observed),
             observed,
             UnixSeconds::new(observed.get() + 300),
         )
@@ -8067,10 +8420,16 @@ mod tests {
         now: UnixSeconds,
     ) -> PromotionEvidence {
         PromotionEvidence::BackupRestore {
-            recovery: VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+            assertion: VerifiedBackupRestorePromotionAssertion::from_server_verification(
                 f.account,
                 operation,
                 destination,
+                vault_snapshot,
+                1,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
                 now,
                 UnixSeconds::new(now.get() + 300),
             ),
@@ -8437,6 +8796,11 @@ mod tests {
                 vault_snapshot_id: vault_snapshot,
                 actor_device_id: Some(f.primary),
                 method: ReauthenticationMethod::BiometricCurrentSet,
+                snapshot_sequence: None,
+                begin_operation_id: None,
+                complete_operation_id: None,
+                manifest_digest: None,
+                restore_completed_at: None,
             }
         );
         rehydrate_record(&f, aggregate.to_record()).unwrap();
@@ -8464,24 +8828,42 @@ mod tests {
         };
         // Khóa khôi phục tài khoản/thao tác/đích khác.
         for recovery in [
-            VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+            VerifiedBackupRestorePromotionAssertion::from_server_verification(
                 f.other_account,
                 operation,
                 f.secondary,
+                vault_snapshot,
+                1,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
                 at(40),
                 at(340),
             ),
-            VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+            VerifiedBackupRestorePromotionAssertion::from_server_verification(
                 f.account,
                 DeviceOperationId::new(),
                 f.secondary,
+                vault_snapshot,
+                1,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
                 at(40),
                 at(340),
             ),
-            VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+            VerifiedBackupRestorePromotionAssertion::from_server_verification(
                 f.account,
                 operation,
                 f.third,
+                vault_snapshot,
+                1,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
                 at(40),
                 at(340),
             ),
@@ -8492,7 +8874,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     PromotionEvidence::BackupRestore {
-                        recovery,
+                        assertion: recovery,
                         receipt: good_receipt(operation),
                     },
                     policy(),
@@ -8504,10 +8886,16 @@ mod tests {
         // Biên nhận đường trực tiếp trong bằng chứng sao lưu; nguồn
         // không phải con trỏ máy chính.
         let recovery = || {
-            VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+            VerifiedBackupRestorePromotionAssertion::from_server_verification(
                 f.account,
                 operation,
                 f.secondary,
+                vault_snapshot,
+                1,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
                 at(40),
                 at(340),
             )
@@ -8518,7 +8906,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 PromotionEvidence::BackupRestore {
-                    recovery: recovery(),
+                    assertion: recovery(),
                     receipt: receipt(
                         &f,
                         operation,
@@ -8540,7 +8928,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 PromotionEvidence::BackupRestore {
-                    recovery: recovery(),
+                    assertion: recovery(),
                     receipt: receipt(
                         &f,
                         operation,
@@ -8658,6 +9046,12 @@ mod tests {
             f.primary,
             f.secondary,
             vault_snapshot,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
             at(20),
             at(20 + CAP),
         );
@@ -8680,11 +9074,18 @@ mod tests {
         let mut aggregate = with_secondary(&f);
         revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
         let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
-        let recovery = VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+        let recovery = VerifiedBackupRestorePromotionAssertion::from_server_verification(
             f.account,
             operation,
             f.secondary,
+            vault_snapshot,
+            1,
+            ReauthenticationMethod::RecoveryKey,
+            backup_begin_op(),
+            backup_complete_op(),
+            [7; 32],
             at(30),
             at(30 + CAP),
         );
@@ -8694,7 +9095,13 @@ mod tests {
             PrimaryTransferPath::BackupRestore,
             f.primary,
             f.secondary,
-            VaultSnapshotId::new(),
+            vault_snapshot,
+            Some(1),
+            Some(ReauthenticationMethod::RecoveryKey),
+            Some(backup_begin_op()),
+            Some(backup_complete_op()),
+            Some([7; 32]),
+            Some(at(30)),
             at(30 + CAP - 300),
             at(30 + CAP),
         );
@@ -8703,7 +9110,10 @@ mod tests {
                 operation,
                 f.secondary,
                 &snap,
-                PromotionEvidence::BackupRestore { recovery, receipt },
+                PromotionEvidence::BackupRestore {
+                    assertion: recovery,
+                    receipt,
+                },
                 policy(),
                 at(30 + CAP - 1),
             )
@@ -8723,10 +9133,16 @@ mod tests {
         let operation = DeviceOperationId::new();
         let vault_snapshot = VaultSnapshotId::new();
         let recovery = || {
-            VerifiedRecoveryKeyPromotionAssertion::from_server_verification(
+            VerifiedBackupRestorePromotionAssertion::from_server_verification(
                 f.account,
                 operation,
                 f.secondary,
+                vault_snapshot,
+                1,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
                 at(40),
                 at(340),
             )
@@ -8740,6 +9156,12 @@ mod tests {
                 f.primary,
                 f.secondary,
                 vault_snapshot,
+                Some(1),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(40)),
                 at(40),
                 at(340),
             ),
@@ -8768,7 +9190,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     PromotionEvidence::BackupRestore {
-                        recovery: recovery(),
+                        assertion: recovery(),
                         receipt: bad,
                     },
                     policy(),
@@ -8786,6 +9208,12 @@ mod tests {
             f.primary,
             f.secondary,
             vault_snapshot,
+            Some(1),
+            Some(ReauthenticationMethod::RecoveryKey),
+            Some(backup_begin_op()),
+            Some(backup_complete_op()),
+            Some([7; 32]),
+            Some(at(40)),
             at(40),
             at(40 + CAP + 1),
         );
@@ -8795,7 +9223,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 PromotionEvidence::BackupRestore {
-                    recovery: recovery(),
+                    assertion: recovery(),
                     receipt: bad,
                 },
                 policy(),
@@ -8810,6 +9238,12 @@ mod tests {
             f.primary,
             f.secondary,
             vault_snapshot,
+            Some(1),
+            Some(ReauthenticationMethod::RecoveryKey),
+            Some(backup_begin_op()),
+            Some(backup_complete_op()),
+            Some([7; 32]),
+            Some(at(40)),
             at(25),
             at(325),
         );
@@ -8819,7 +9253,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 PromotionEvidence::BackupRestore {
-                    recovery: recovery(),
+                    assertion: recovery(),
                     receipt: bad,
                 },
                 policy(),
@@ -8859,6 +9293,12 @@ mod tests {
                 f.primary,
                 f.secondary,
                 vault_snapshot,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
                 at(30),
                 at(330),
             ),
@@ -9136,6 +9576,12 @@ mod tests {
             f.primary,
             f.secondary,
             vault_snapshot,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
             at(15),
             at(315),
         );
@@ -9182,14 +9628,21 @@ mod tests {
                 f.secondary,
                 &snap,
                 PromotionEvidence::ExactRetry {
-                    receipt: receipt(
-                        &f,
+                    receipt: VerifiedVaultReceiptAssertion::from_server_verification(
+                        f.account,
                         operation,
                         PrimaryTransferPath::BackupRestore,
                         f.primary,
                         f.secondary,
                         vault_snapshot,
+                        Some(1),
+                        Some(ReauthenticationMethod::RecoveryKey),
+                        Some(backup_begin_op()),
+                        Some(backup_complete_op()),
+                        Some([7; 32]),
+                        Some(at(30)),
                         at(40),
+                        at(340),
                     ),
                 },
                 policy(),
@@ -9210,7 +9663,7 @@ mod tests {
                     f.primary,
                     f.secondary,
                     vault_snapshot,
-                    at(40)
+                    at(30)
                 ),
                 policy(),
                 at(40),
@@ -10848,6 +11301,7 @@ mod tests {
                     vault_snapshot_id,
                     actor_device_id,
                     method,
+                    ..
                 } => (
                     from_device_id,
                     to_device_id,
@@ -10930,6 +11384,15 @@ mod tests {
                     vault_snapshot_id: vault_snapshot,
                     actor_device_id: actor,
                     method,
+                    snapshot_sequence: (path == PrimaryTransferPath::BackupRestore).then_some(1),
+                    begin_operation_id: (path == PrimaryTransferPath::BackupRestore)
+                        .then_some(backup_begin_op()),
+                    complete_operation_id: (path == PrimaryTransferPath::BackupRestore)
+                        .then_some(backup_complete_op()),
+                    manifest_digest: (path == PrimaryTransferPath::BackupRestore)
+                        .then_some([7; 32]),
+                    restore_completed_at: (path == PrimaryTransferPath::BackupRestore)
+                        .then_some(at(20)),
                 };
             assert_eq!(
                 rehydrate_record(&f, record).err(),
@@ -11062,6 +11525,11 @@ mod tests {
                         vault_snapshot_id: VaultSnapshotId::new(),
                         actor_device_id: None,
                         method: ReauthenticationMethod::RecoveryKey,
+                        snapshot_sequence: Some(1),
+                        begin_operation_id: Some(backup_begin_op()),
+                        complete_operation_id: Some(backup_complete_op()),
+                        manifest_digest: Some([7; 32]),
+                        restore_completed_at: Some(at(10)),
                     },
                     outcome: DeviceRecordedOutcome::Promoted,
                     recorded_at: at(10),
@@ -11118,6 +11586,11 @@ mod tests {
                     vault_snapshot_id: VaultSnapshotId::new(),
                     actor_device_id: Some(f.primary),
                     method: ReauthenticationMethod::VaultPassword,
+                    snapshot_sequence: None,
+                    begin_operation_id: None,
+                    complete_operation_id: None,
+                    manifest_digest: None,
+                    restore_completed_at: None,
                 },
                 outcome: DeviceRecordedOutcome::Promoted,
                 recorded_at: at(10),
@@ -11470,6 +11943,11 @@ mod tests {
                     vault_snapshot_id: VaultSnapshotId::new(),
                     actor_device_id: Some(f.primary),
                     method: ReauthenticationMethod::VaultPassword,
+                    snapshot_sequence: None,
+                    begin_operation_id: None,
+                    complete_operation_id: None,
+                    manifest_digest: None,
+                    restore_completed_at: None,
                 },
                 outcome: DeviceRecordedOutcome::Promoted,
                 recorded_at: at(10),
@@ -11512,6 +11990,11 @@ mod tests {
                     vault_snapshot_id: VaultSnapshotId::new(),
                     actor_device_id: None,
                     method: ReauthenticationMethod::RecoveryKey,
+                    snapshot_sequence: Some(1),
+                    begin_operation_id: Some(backup_begin_op()),
+                    complete_operation_id: Some(backup_complete_op()),
+                    manifest_digest: Some([7; 32]),
+                    restore_completed_at: Some(at(10)),
                 },
                 outcome: DeviceRecordedOutcome::Promoted,
                 recorded_at: at(10),
@@ -19050,5 +19533,1368 @@ mod tests {
             rehydrate_at(record, at(10_000)).err(),
             Some(DeviceRegistryError::InvalidRecord)
         );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn backup_evidence_axes(
+        account: AccountId,
+        operation: DeviceOperationId,
+        source: DeviceId,
+        destination: DeviceId,
+        vault_snapshot: VaultSnapshotId,
+        sequence: u64,
+        key_kind: ReauthenticationMethod,
+        begin_operation: VaultBackupOperationId,
+        complete_operation: VaultBackupOperationId,
+        manifest_digest: [u8; 32],
+        restore_completed_at: UnixSeconds,
+        observed: UnixSeconds,
+    ) -> PromotionEvidence {
+        PromotionEvidence::BackupRestore {
+            assertion: VerifiedBackupRestorePromotionAssertion::from_server_verification(
+                account,
+                operation,
+                destination,
+                vault_snapshot,
+                sequence,
+                key_kind,
+                begin_operation,
+                complete_operation,
+                manifest_digest,
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+            ),
+            receipt: VerifiedVaultReceiptAssertion::from_server_verification(
+                account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                source,
+                destination,
+                vault_snapshot,
+                Some(sequence),
+                Some(key_kind),
+                Some(begin_operation),
+                Some(complete_operation),
+                Some(manifest_digest),
+                Some(restore_completed_at),
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+            ),
+        }
+    }
+
+    fn backup_evidence_at(
+        f: &Fx,
+        operation: DeviceOperationId,
+        vault_snapshot: VaultSnapshotId,
+        key_kind: ReauthenticationMethod,
+        restore_completed_at: UnixSeconds,
+        observed: UnixSeconds,
+    ) -> PromotionEvidence {
+        backup_evidence_axes(
+            f.account,
+            operation,
+            f.primary,
+            f.secondary,
+            vault_snapshot,
+            2,
+            key_kind,
+            backup_begin_op(),
+            backup_complete_op(),
+            [7; 32],
+            restore_completed_at,
+            observed,
+        )
+    }
+
+    /// CTO D1/D2/D5/D6 E2E fake: máy phụ sẵn có (cả hai loại khóa)
+    /// và enroll máy phụ bằng khóa khôi phục khi máy chính còn hoạt
+    /// động; thu hồi máy chính bằng grant khóa khôi phục từ máy phụ,
+    /// begin/complete khôi phục bản mới nhất vào quarantine, promote
+    /// khẳng định tươi đúng loại khóa + biên nhận exact chuỗi, chỉ
+    /// sau promote máy đích mới thành máy chính. Grant nhạy cảm
+    /// Restore/Promote mint ở cổng nhưng aggregate không tiêu thụ.
+    /// Exact-retry promote sau hạn 30 ngày vẫn AlreadyApplied.
+    #[test]
+    fn cto_d1_d2_e2e_lost_primary_both_key_variants_and_recovery_enroll() {
+        for (restore_key, method, enroll_by_recovery) in [
+            (
+                RestoreKeyKind::VaultPassword,
+                ReauthenticationMethod::VaultPassword,
+                false,
+            ),
+            (
+                RestoreKeyKind::RecoveryKey,
+                ReauthenticationMethod::RecoveryKey,
+                false,
+            ),
+            (
+                RestoreKeyKind::RecoveryKey,
+                ReauthenticationMethod::RecoveryKey,
+                true,
+            ),
+        ] {
+            let f = fx();
+            let mut registry = agg(&f);
+            if !enroll_by_recovery {
+                enroll_ok(&f, &mut registry, f.secondary, at(10));
+            }
+            let backup_policy = VaultBackupPolicy {
+                max_assertion_window_seconds: 300,
+                min_retained_complete: 2,
+                max_tracked_snapshots: 3,
+                restore_pin_ttl_seconds: crate::cto_policy::BACKUP_PIN_MAX_SECS,
+            };
+            let primary_backup_snapshot = VaultBackupSnapshot::new(
+                f.account,
+                AccountState::Active,
+                Some(f.primary),
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedPrimary,
+                AccountRestriction::None,
+            );
+            let system_backup_snapshot = VaultBackupSnapshot::new(
+                f.account,
+                AccountState::Active,
+                None,
+                DeviceTrustState::Untrusted,
+                DeviceTrustState::Unknown,
+                AccountRestriction::None,
+            );
+            let mut backup = AccountVaultBackup::create(
+                VaultBackupOperationId::new(),
+                &primary_backup_snapshot,
+                backup_policy,
+                at(0),
+            )
+            .unwrap();
+            backup
+                .configure(
+                    VaultBackupOperationId::new(),
+                    &primary_backup_snapshot,
+                    BackupSettings {
+                        mode: BackupMode::Manual,
+                        network: BackupNetworkPolicy::WifiOnly,
+                        destination: BackupDestinationId::new(),
+                        destination_kind: BackupDestinationKind::GoogleDrive,
+                    },
+                    backup_policy,
+                    at(1),
+                )
+                .unwrap();
+            let mut vault_snapshot = VaultSnapshotId::new();
+            for (sequence, start_at) in [(1_u64, 2_i64), (2, 4)] {
+                vault_snapshot = VaultSnapshotId::new();
+                backup
+                    .start(
+                        VaultBackupOperationId::new(),
+                        &primary_backup_snapshot,
+                        vault_snapshot,
+                        BackupNetworkObservation::Wifi,
+                        backup_policy,
+                        at(start_at),
+                    )
+                    .unwrap();
+                let complete_operation = VaultBackupOperationId::new();
+                backup
+                    .complete(
+                        complete_operation,
+                        &system_backup_snapshot,
+                        VerifiedBackupCompletionAssertion::from_server_verification(
+                            f.account,
+                            f.primary,
+                            vault_snapshot,
+                            sequence,
+                            4096,
+                            1,
+                            complete_operation,
+                            backup.generation(),
+                            at(start_at + 1),
+                            at(start_at + 301),
+                        ),
+                        backup_policy,
+                        at(start_at + 1),
+                    )
+                    .unwrap();
+            }
+            if enroll_by_recovery {
+                begin_ok(&f, &mut registry, f.secondary, at(10));
+                let operation = DeviceOperationId::new();
+                let snap = snapshot(&f, &registry);
+                registry
+                    .enroll_device(
+                        operation,
+                        f.secondary,
+                        &snap,
+                        recovery_enroll(&f, operation, f.secondary, at(10)),
+                        policy(),
+                        at(10),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    registry.trust_state(Some(f.secondary)),
+                    DeviceTrustState::TrustedSecondary
+                );
+            }
+            // Thu hồi máy chính bằng khóa khôi phục từ máy phụ.
+            let revoke_operation = DeviceOperationId::new();
+            let snap = snapshot(&f, &registry);
+            let outcome = registry
+                .revoke_device(
+                    revoke_operation,
+                    f.primary,
+                    &snap,
+                    mint_grant(
+                        f.account,
+                        AccountRestriction::None,
+                        SensitiveAction::RevokeDevice {
+                            target_device: f.primary,
+                        },
+                        revoke_operation,
+                        ReauthenticationMethod::RecoveryKey,
+                        DeviceTrustState::TrustedSecondary,
+                        Some(f.secondary),
+                        at(20),
+                        at(320),
+                        at(20),
+                    ),
+                    policy(),
+                    at(20),
+                )
+                .unwrap();
+            assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
+            assert_eq!(registry.primary_device_id(), f.primary);
+            assert_eq!(registry.active_primary_device_id(), None);
+            // Grant RestoreBackup ở cổng: đúng máy đích tin cậy + loại
+            // khóa; aggregate khôi phục không tiêu thụ grant này.
+            let restore_grant_operation = DeviceOperationId::new();
+            let restore_grant = mint_grant(
+                f.account,
+                AccountRestriction::None,
+                SensitiveAction::RestoreBackup {
+                    snapshot: vault_snapshot,
+                    destination_device: f.secondary,
+                },
+                restore_grant_operation,
+                method,
+                DeviceTrustState::TrustedSecondary,
+                Some(f.secondary),
+                at(30),
+                at(330),
+                at(30),
+            );
+            assert!(restore_grant.obligations().is_empty());
+            let secondary_backup_snapshot = VaultBackupSnapshot::new(
+                f.account,
+                AccountState::Active,
+                Some(f.secondary),
+                DeviceTrustState::TrustedSecondary,
+                DeviceTrustState::Revoked,
+                AccountRestriction::None,
+            );
+            let begin_operation = backup_begin_op();
+            backup
+                .begin_restore(
+                    begin_operation,
+                    &secondary_backup_snapshot,
+                    VerifiedRestoreKeyAssertion::from_server_verification(
+                        f.account,
+                        f.secondary,
+                        vault_snapshot,
+                        2,
+                        restore_key,
+                        begin_operation,
+                        backup.generation(),
+                        at(30),
+                        at(330),
+                    ),
+                    1,
+                    backup_policy,
+                    at(30),
+                )
+                .unwrap();
+            assert!(backup.restore_pin().is_some());
+            let complete_operation = backup_complete_op();
+            let outcome = backup
+                .complete_restore(
+                    complete_operation,
+                    &secondary_backup_snapshot,
+                    RestoreCompletionAssertion::from_server_verification(
+                        f.account,
+                        f.secondary,
+                        vault_snapshot,
+                        2,
+                        restore_key,
+                        begin_operation,
+                        complete_operation,
+                        backup.generation(),
+                        4096,
+                        1,
+                        [7; 32],
+                        RestoreVerificationConclusion::Verified,
+                        at(40),
+                        at(340),
+                    ),
+                    backup_policy,
+                    at(40),
+                )
+                .unwrap();
+            assert_eq!(
+                outcome,
+                VaultBackupOutcome::Applied {
+                    effects: vec![
+                        VaultBackupEffect::Audit(VaultBackupAuditKind::RestoreCompleted),
+                        VaultBackupEffect::VaultRestoreVerified {
+                            snapshot_id: vault_snapshot,
+                            sequence: 2,
+                            device_id: f.secondary,
+                            key_kind: restore_key,
+                            begin_operation_id: begin_operation,
+                            complete_operation_id: complete_operation,
+                            manifest_digest: [7; 32],
+                        },
+                    ],
+                }
+            );
+            // Quarantine: chưa promote thì máy đích chưa thành chính.
+            assert_eq!(registry.active_primary_device_id(), None);
+            let promote_grant_operation = DeviceOperationId::new();
+            let promote_grant = mint_grant(
+                f.account,
+                AccountRestriction::None,
+                SensitiveAction::PromoteBackup {
+                    snapshot: vault_snapshot,
+                    destination_device: f.secondary,
+                },
+                promote_grant_operation,
+                method,
+                DeviceTrustState::TrustedSecondary,
+                Some(f.secondary),
+                at(50),
+                at(350),
+                at(50),
+            );
+            assert!(promote_grant.obligations().is_empty());
+            let promote_operation = DeviceOperationId::new();
+            let snap = snapshot(&f, &registry);
+            let outcome = registry
+                .promote_primary(
+                    promote_operation,
+                    f.secondary,
+                    &snap,
+                    backup_evidence_at(
+                        &f,
+                        promote_operation,
+                        vault_snapshot,
+                        method,
+                        at(40),
+                        at(50),
+                    ),
+                    policy(),
+                    at(50),
+                )
+                .unwrap();
+            assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+            assert_eq!(registry.primary_device_id(), f.secondary);
+            assert_eq!(registry.active_primary_device_id(), Some(f.secondary));
+            assert_eq!(
+                registry.trust_state(Some(f.primary)),
+                DeviceTrustState::Revoked
+            );
+            let last = registry.last_operation().unwrap();
+            assert!(matches!(
+                last.fingerprint,
+                DeviceOperationFingerprint::Promote {
+                    path: PrimaryTransferPath::BackupRestore,
+                    actor_device_id: None,
+                    method: recorded_method,
+                    snapshot_sequence: Some(2),
+                    restore_completed_at: Some(completed_at),
+                    ..
+                } if recorded_method == method && completed_at == at(40)
+            ));
+            rehydrate_record(&f, registry.to_record()).unwrap();
+            // Exact-retry sau hạn promote: không kiểm lại deadline/state.
+            let retry_at = at(40 + crate::cto_policy::BACKUP_PIN_MAX_SECS + 1000);
+            let snap = snapshot(&f, &registry);
+            assert_eq!(
+                registry.promote_primary(
+                    promote_operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::ExactRetry {
+                        receipt: VerifiedVaultReceiptAssertion::from_server_verification(
+                            f.account,
+                            promote_operation,
+                            PrimaryTransferPath::BackupRestore,
+                            f.primary,
+                            f.secondary,
+                            vault_snapshot,
+                            Some(2),
+                            Some(method),
+                            Some(backup_begin_op()),
+                            Some(backup_complete_op()),
+                            Some([7; 32]),
+                            Some(at(40)),
+                            retry_at,
+                            UnixSeconds::new(retry_at.get() + 300),
+                        ),
+                    },
+                    policy(),
+                    retry_at,
+                ),
+                Ok(DeviceRegistryOutcome::AlreadyApplied)
+            );
+            // Sai một trục biên nhận thử lại là xung đột.
+            assert_eq!(
+                registry.promote_primary(
+                    promote_operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::ExactRetry {
+                        receipt: VerifiedVaultReceiptAssertion::from_server_verification(
+                            f.account,
+                            promote_operation,
+                            PrimaryTransferPath::BackupRestore,
+                            f.primary,
+                            f.secondary,
+                            vault_snapshot,
+                            Some(3),
+                            Some(method),
+                            Some(backup_begin_op()),
+                            Some(backup_complete_op()),
+                            Some([7; 32]),
+                            Some(at(40)),
+                            retry_at,
+                            UnixSeconds::new(retry_at.get() + 300),
+                        ),
+                    },
+                    policy(),
+                    retry_at,
+                ),
+                Err(DeviceRegistryError::OperationConflict)
+            );
+        }
+    }
+
+    /// CTO D1/D2 fail-closed: mật khẩu két trên máy lạ không enroll/
+    /// revoke/restore/promote; máy phụ + máy chính còn hoạt động
+    /// promote bị chặn; khóa khôi phục không thu hồi máy phụ/tự thu
+    /// hồi/máy lạ trình; exact-retry thu hồi khóa khôi phục và xung
+    /// đột khác phương thức.
+    #[test]
+    fn cto_d1_d2_fail_closed_password_stranger_and_recovery_revoke_matrix() {
+        let f = fx();
+        let mut registry = with_secondary(&f);
+        enroll_ok(&f, &mut registry, f.third, at(20));
+        // Mật khẩu trên máy lạ: cổng nhạy cảm không mint grant
+        // Restore/Promote/Revoke cho presenter lạ; enroll không có
+        // bằng chứng mật khẩu máy lạ (phê duyệt máy phụ bị chối).
+        for action in [
+            SensitiveAction::RestoreBackup {
+                snapshot: VaultSnapshotId::new(),
+                destination_device: f.stranger,
+            },
+            SensitiveAction::PromoteBackup {
+                snapshot: VaultSnapshotId::new(),
+                destination_device: f.stranger,
+            },
+            SensitiveAction::RevokeDevice {
+                target_device: f.primary,
+            },
+        ] {
+            let operation = DeviceOperationId::new();
+            assert!(
+                mint_grant_result(
+                    f.account,
+                    AccountRestriction::None,
+                    action,
+                    operation,
+                    ReauthenticationMethod::VaultPassword,
+                    DeviceTrustState::Untrusted,
+                    Some(f.stranger),
+                    at(30),
+                    at(330),
+                    at(30),
+                )
+                .is_err()
+            );
+        }
+        begin_ok(&f, &mut registry, f.fourth, at(30));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &registry);
+        assert_eq!(
+            registry.enroll_device(
+                operation,
+                f.fourth,
+                &snap,
+                approval(&f, operation, f.secondary, f.fourth, at(30)),
+                policy(),
+                at(30),
+            ),
+            Err(DeviceRegistryError::ApproverNotPrimary)
+        );
+        // Promote máy phụ khi máy chính còn hoạt động, cả hai khóa.
+        for method in [
+            ReauthenticationMethod::VaultPassword,
+            ReauthenticationMethod::RecoveryKey,
+        ] {
+            let operation = DeviceOperationId::new();
+            let snap = snapshot(&f, &registry);
+            assert_eq!(
+                registry.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    backup_evidence_at(
+                        &f,
+                        operation,
+                        VaultSnapshotId::new(),
+                        method,
+                        at(30),
+                        at(30),
+                    ),
+                    policy(),
+                    at(30),
+                ),
+                Err(DeviceRegistryError::PrimaryStillActive)
+            );
+        }
+        assert_eq!(registry.primary_device_id(), f.primary);
+        // Khóa khôi phục thu hồi máy phụ: grant mint được ở cổng
+        // (mọi đích) nhưng aggregate chặn ở gắn kết.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &registry);
+        assert_eq!(
+            registry.revoke_device(
+                operation,
+                f.third,
+                &snap,
+                mint_grant(
+                    f.account,
+                    AccountRestriction::None,
+                    SensitiveAction::RevokeDevice {
+                        target_device: f.third,
+                    },
+                    operation,
+                    ReauthenticationMethod::RecoveryKey,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.secondary),
+                    at(40),
+                    at(340),
+                    at(40),
+                ),
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::GrantMethodNotAllowed)
+        );
+        // Tự thu hồi bằng khóa khôi phục: cổng không mint.
+        let operation = DeviceOperationId::new();
+        assert!(
+            mint_grant_result(
+                f.account,
+                AccountRestriction::None,
+                SensitiveAction::RevokeDevice {
+                    target_device: f.secondary,
+                },
+                operation,
+                ReauthenticationMethod::RecoveryKey,
+                DeviceTrustState::TrustedSecondary,
+                Some(f.secondary),
+                at(40),
+                at(340),
+                at(40),
+            )
+            .is_err()
+        );
+        // Máy lạ trình grant khóa khôi phục thu hồi máy chính
+        // (ngữ cảnh cổng khai khống tin cậy): aggregate chặn actor.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &registry);
+        assert_eq!(
+            registry.revoke_device(
+                operation,
+                f.primary,
+                &snap,
+                mint_grant(
+                    f.account,
+                    AccountRestriction::None,
+                    SensitiveAction::RevokeDevice {
+                        target_device: f.primary,
+                    },
+                    operation,
+                    ReauthenticationMethod::RecoveryKey,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.stranger),
+                    at(40),
+                    at(340),
+                    at(40),
+                ),
+                policy(),
+                at(40),
+            ),
+            Err(DeviceRegistryError::ActorNotTrusted)
+        );
+        // Thu hồi máy chính bằng khóa khôi phục từ máy phụ thành
+        // công; exact-retry grant tươi cùng UUID AlreadyApplied;
+        // cùng UUID khác phương thức là xung đột.
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &registry);
+        registry
+            .revoke_device(
+                operation,
+                f.primary,
+                &snap,
+                mint_grant(
+                    f.account,
+                    AccountRestriction::None,
+                    SensitiveAction::RevokeDevice {
+                        target_device: f.primary,
+                    },
+                    operation,
+                    ReauthenticationMethod::RecoveryKey,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.secondary),
+                    at(50),
+                    at(350),
+                    at(50),
+                ),
+                policy(),
+                at(50),
+            )
+            .unwrap();
+        let generation = registry.generation();
+        let snap = snapshot(&f, &registry);
+        assert_eq!(
+            registry.revoke_device(
+                operation,
+                f.primary,
+                &snap,
+                mint_grant(
+                    f.account,
+                    AccountRestriction::None,
+                    SensitiveAction::RevokeDevice {
+                        target_device: f.primary,
+                    },
+                    operation,
+                    ReauthenticationMethod::RecoveryKey,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.secondary),
+                    at(60),
+                    at(360),
+                    at(60),
+                ),
+                policy(),
+                at(60),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(registry.generation(), generation);
+        assert_eq!(
+            registry.revoke_device(
+                operation,
+                f.primary,
+                &snap,
+                revoke_grant(&f, operation, f.secondary, f.primary, at(60)),
+                policy(),
+                at(60),
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        rehydrate_record(&f, registry.to_record()).unwrap();
+    }
+
+    /// CTO D5 cấy ghép từng trục khẳng định/biên nhận promote và
+    /// biên hạn promote: completed trước revoked, đúng revoked,
+    /// now đúng completed, completed+30d-1, completed+30d, completed
+    /// tương lai.
+    #[test]
+    fn cto_d5_promote_transplant_each_axis_and_deadline_boundaries() {
+        let f = fx();
+        let mut registry = with_secondary(&f);
+        enroll_ok(&f, &mut registry, f.third, at(15));
+        revoke_ok(&f, &mut registry, f.secondary, f.primary, at(20));
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &registry);
+        // Cấy ghép khẳng định: tài khoản/thao tác/đích/ảnh chụp/
+        // sequence/loại khóa/begin/complete/digest lệch biên nhận.
+        let operation = DeviceOperationId::new();
+        let good_receipt = |operation| {
+            VerifiedVaultReceiptAssertion::from_server_verification(
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(30)),
+                at(40),
+                at(340),
+            )
+        };
+        let assertion_axes: Vec<(
+            AccountId,
+            DeviceOperationId,
+            DeviceId,
+            VaultSnapshotId,
+            u64,
+            ReauthenticationMethod,
+            VaultBackupOperationId,
+            VaultBackupOperationId,
+            [u8; 32],
+        )> = vec![
+            (
+                f.other_account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                2,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
+            ),
+            (
+                f.account,
+                DeviceOperationId::new(),
+                f.secondary,
+                vault_snapshot,
+                2,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
+            ),
+            (
+                f.account,
+                operation,
+                f.third,
+                vault_snapshot,
+                2,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
+            ),
+            (
+                f.account,
+                operation,
+                f.secondary,
+                VaultSnapshotId::new(),
+                2,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
+            ),
+            (
+                f.account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                3,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
+            ),
+            (
+                f.account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                2,
+                ReauthenticationMethod::VaultPassword,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
+            ),
+            (
+                f.account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                2,
+                ReauthenticationMethod::RecoveryKey,
+                VaultBackupOperationId::new(),
+                backup_complete_op(),
+                [7; 32],
+            ),
+            (
+                f.account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                2,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                VaultBackupOperationId::new(),
+                [7; 32],
+            ),
+            (
+                f.account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                2,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [8; 32],
+            ),
+            (
+                f.account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                0,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
+            ),
+            (
+                f.account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                2,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_begin_op(),
+                [7; 32],
+            ),
+            (
+                f.account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                2,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [0; 32],
+            ),
+        ];
+        for (account, op, destination, snapshot_id, sequence, key, begin, complete, digest) in
+            assertion_axes
+        {
+            let assertion = VerifiedBackupRestorePromotionAssertion::from_server_verification(
+                account,
+                op,
+                destination,
+                snapshot_id,
+                sequence,
+                key,
+                begin,
+                complete,
+                digest,
+                at(40),
+                at(340),
+            );
+            assert!(
+                registry
+                    .promote_primary(
+                        operation,
+                        f.secondary,
+                        &snap,
+                        PromotionEvidence::BackupRestore {
+                            assertion,
+                            receipt: good_receipt(operation),
+                        },
+                        policy(),
+                        at(40),
+                    )
+                    .is_err()
+            );
+        }
+        // Loại khóa sinh trắc/unknown bị chặn phương thức.
+        for key in [
+            ReauthenticationMethod::BiometricCurrentSet,
+            ReauthenticationMethod::Unknown,
+        ] {
+            assert_eq!(
+                registry.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    backup_evidence_at(&f, operation, vault_snapshot, key, at(30), at(40)),
+                    policy(),
+                    at(40),
+                ),
+                Err(DeviceRegistryError::GrantMethodNotAllowed)
+            );
+        }
+        // Cấy ghép biên nhận từng trục so với khẳng định tốt.
+        let good_assertion = || {
+            VerifiedBackupRestorePromotionAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                2,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
+                at(40),
+                at(340),
+            )
+        };
+        let receipt_axes: Vec<(
+            AccountId,
+            DeviceOperationId,
+            PrimaryTransferPath,
+            DeviceId,
+            DeviceId,
+            VaultSnapshotId,
+            Option<u64>,
+            Option<ReauthenticationMethod>,
+            Option<VaultBackupOperationId>,
+            Option<VaultBackupOperationId>,
+            Option<[u8; 32]>,
+            Option<UnixSeconds>,
+        )> = vec![
+            (
+                f.other_account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(30)),
+            ),
+            (
+                f.account,
+                DeviceOperationId::new(),
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(30)),
+            ),
+            (
+                f.account,
+                operation,
+                PrimaryTransferPath::DirectTransfer,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(30)),
+            ),
+            (
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.third,
+                f.secondary,
+                vault_snapshot,
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(30)),
+            ),
+            (
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.third,
+                vault_snapshot,
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(30)),
+            ),
+            (
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                VaultSnapshotId::new(),
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(30)),
+            ),
+            (
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                None,
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(30)),
+            ),
+            (
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                Some(2),
+                None,
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(30)),
+            ),
+            (
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                None,
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                Some(at(30)),
+            ),
+            (
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                None,
+                Some([7; 32]),
+                Some(at(30)),
+            ),
+            (
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                None,
+                Some(at(30)),
+            ),
+            (
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                vault_snapshot,
+                Some(2),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(backup_begin_op()),
+                Some(backup_complete_op()),
+                Some([7; 32]),
+                None,
+            ),
+        ];
+        for (
+            account,
+            op,
+            path,
+            source,
+            destination,
+            snapshot_id,
+            sequence,
+            key,
+            begin,
+            complete,
+            digest,
+            completed_at,
+        ) in receipt_axes
+        {
+            let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+                account,
+                op,
+                path,
+                source,
+                destination,
+                snapshot_id,
+                sequence,
+                key,
+                begin,
+                complete,
+                digest,
+                completed_at,
+                at(40),
+                at(340),
+            );
+            assert_eq!(
+                registry.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::BackupRestore {
+                        assertion: good_assertion(),
+                        receipt,
+                    },
+                    policy(),
+                    at(40),
+                ),
+                Err(DeviceRegistryError::ReceiptMismatch)
+            );
+        }
+        assert_eq!(registry.active_primary_device_id(), None);
+        // Biên hạn: revoked at(20).
+        let max = crate::cto_policy::BACKUP_PIN_MAX_SECS;
+        for (completed_at, now, ok) in [
+            (at(19), at(40), false),
+            (at(20), at(20), true),
+            (at(30), at(30), true),
+            (at(30), at(30 + max - 1), true),
+            (at(30), at(30 + max), false),
+            (at(50), at(40), false),
+        ] {
+            let f = fx();
+            let mut registry = with_secondary(&f);
+            revoke_ok(&f, &mut registry, f.secondary, f.primary, at(20));
+            let operation = DeviceOperationId::new();
+            let snap = snapshot(&f, &registry);
+            let result = registry.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_evidence_at(
+                    &f,
+                    operation,
+                    VaultSnapshotId::new(),
+                    ReauthenticationMethod::VaultPassword,
+                    completed_at,
+                    now,
+                ),
+                policy(),
+                now,
+            );
+            if ok {
+                assert!(matches!(result, Ok(DeviceRegistryOutcome::Promoted { .. })));
+                let record = registry.to_record();
+                let expected = ExpectedDeviceBinding {
+                    account_id: record.account_id,
+                    generation: record.generation,
+                    primary_device_id: record.primary_device_id,
+                };
+                AccountDeviceRegistry::rehydrate(record, &expected, now).unwrap();
+            } else {
+                assert_eq!(result, Err(DeviceRegistryError::BackupRestoreReceiptStale));
+                assert_eq!(registry.active_primary_device_id(), None);
+            }
+        }
+    }
+
+    /// CTO D1/D5 rehydrate giả: thu hồi khóa khôi phục máy phụ/
+    /// was_primary sai; promote sao lưu sai method/actor/nguồn/trục/
+    /// hạn; promote trực tiếp mang trục sao lưu.
+    #[test]
+    fn cto_d1_d5_rehydrate_forged_revoke_and_promote_families() {
+        // Thu hồi khóa khôi phục thật dựng lại được; giả đích phụ
+        // hoặc was_primary sai bị chối.
+        let f = fx();
+        let mut registry = with_secondary(&f);
+        enroll_ok(&f, &mut registry, f.third, at(15));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &registry);
+        registry
+            .revoke_device(
+                operation,
+                f.primary,
+                &snap,
+                mint_grant(
+                    f.account,
+                    AccountRestriction::None,
+                    SensitiveAction::RevokeDevice {
+                        target_device: f.primary,
+                    },
+                    operation,
+                    ReauthenticationMethod::RecoveryKey,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.secondary),
+                    at(20),
+                    at(320),
+                    at(20),
+                ),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        let base = registry.to_record();
+        rehydrate_record(&f, clone_record(&base)).unwrap();
+        for (target, was_primary) in [(f.third, false), (f.primary, false), (f.third, true)] {
+            let mut record = clone_record(&base);
+            if let Some(last) = &mut record.last_operation
+                && let DeviceOperationFingerprint::Revoke {
+                    target_device_id,
+                    was_primary: recorded_was_primary,
+                    ..
+                } = &mut last.fingerprint
+            {
+                *target_device_id = target;
+                *recorded_was_primary = was_primary;
+            }
+            assert_eq!(
+                rehydrate_record(&f, record).err(),
+                Some(DeviceRegistryError::InvalidRecord)
+            );
+        }
+        // Promote sao lưu thật (mật khẩu) dựng lại được; giả từng họ.
+        let f = fx();
+        let mut registry = with_secondary(&f);
+        revoke_ok(&f, &mut registry, f.secondary, f.primary, at(20));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &registry);
+        registry
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_evidence_at(
+                    &f,
+                    operation,
+                    VaultSnapshotId::new(),
+                    ReauthenticationMethod::VaultPassword,
+                    at(30),
+                    at(40),
+                ),
+                policy(),
+                at(40),
+            )
+            .unwrap();
+        let base = registry.to_record();
+        rehydrate_record(&f, clone_record(&base)).unwrap();
+        for corrupt in 0..12 {
+            let mut record = clone_record(&base);
+            if let Some(last) = &mut record.last_operation
+                && let DeviceOperationFingerprint::Promote {
+                    actor_device_id,
+                    method,
+                    snapshot_sequence,
+                    begin_operation_id,
+                    complete_operation_id,
+                    manifest_digest,
+                    restore_completed_at,
+                    ..
+                } = &mut last.fingerprint
+            {
+                match corrupt {
+                    0 => *method = ReauthenticationMethod::BiometricCurrentSet,
+                    1 => *method = ReauthenticationMethod::Unknown,
+                    2 => *actor_device_id = Some(f.primary),
+                    3 => *snapshot_sequence = None,
+                    4 => *snapshot_sequence = Some(0),
+                    5 => *begin_operation_id = None,
+                    6 => *complete_operation_id = *begin_operation_id,
+                    7 => *manifest_digest = Some([0; 32]),
+                    8 => *manifest_digest = None,
+                    9 => *restore_completed_at = Some(at(19)),
+                    10 => {
+                        *restore_completed_at =
+                            Some(at(40 - crate::cto_policy::BACKUP_PIN_MAX_SECS));
+                    }
+                    _ => *restore_completed_at = Some(at(41)),
+                }
+            }
+            assert_eq!(
+                rehydrate_record(&f, record).err(),
+                Some(DeviceRegistryError::InvalidRecord),
+                "corrupt {corrupt}"
+            );
+        }
+        // Nguồn promote sao lưu còn Active trong bản ghi giả.
+        let mut record = clone_record(&base);
+        for entry in &mut record.devices {
+            if entry.device_id == f.primary {
+                entry.status = DeviceStatus::Active;
+                entry.revoked_at = None;
+            }
+        }
+        record.generation -= 1;
+        assert_eq!(
+            rehydrate_record(&f, record).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Promote trực tiếp giả mang trục sao lưu.
+        let f = fx();
+        let mut registry = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &registry);
+        registry
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        let base = registry.to_record();
+        rehydrate_record(&f, clone_record(&base)).unwrap();
+        for corrupt in 0..5 {
+            let mut record = clone_record(&base);
+            if let Some(last) = &mut record.last_operation
+                && let DeviceOperationFingerprint::Promote {
+                    snapshot_sequence,
+                    begin_operation_id,
+                    complete_operation_id,
+                    manifest_digest,
+                    restore_completed_at,
+                    ..
+                } = &mut last.fingerprint
+            {
+                match corrupt {
+                    0 => *snapshot_sequence = Some(2),
+                    1 => *begin_operation_id = Some(backup_begin_op()),
+                    2 => *complete_operation_id = Some(backup_complete_op()),
+                    3 => *manifest_digest = Some([7; 32]),
+                    _ => *restore_completed_at = Some(at(20)),
+                }
+            }
+            assert_eq!(
+                rehydrate_record(&f, record).err(),
+                Some(DeviceRegistryError::InvalidRecord),
+                "direct corrupt {corrupt}"
+            );
+        }
     }
 }
