@@ -290,6 +290,20 @@
 //!   email của tài khoản đó, vì mặc định rỗng sẽ xóa cooldown/trần
 //!   đã tích lũy. Rate-limit endpoint theo IP/session vẫn là tầng
 //!   gọi, không thay cooldown/trần theo tài khoản ở domain.
+//!   `rehydrate` neo độ dài lịch sử vào `generation` (trần mọi tuổi,
+//!   sàn khi tài khoản còn trẻ hơn cửa sổ nên chưa prune được —
+//!   công thức ở doc `rehydrate`) để cắt lịch sử reset trần hay
+//!   phồng lịch sử bị từ chối trong các biên đó. **Residual**: tài
+//!   khoản già hơn cửa sổ (`mốc khởi tạo cuối - created_at >=
+//!   2_592_000`) cắt lịch sử xuống một độ dài vẫn trong trần không
+//!   phân biệt được với prune thật bằng chính bản ghi, và sửa toàn
+//!   bản ghi nhất quán nội bộ (kể cả `created_at`/`generation`/
+//!   `last_cancelled_at`) cũng vậy — `rehydrate` chỉ kiểm nhất quán
+//!   nội bộ + hàng rào kỳ vọng (tài khoản/email/`generation`), **không**
+//!   tuyên bố chống sửa toàn bản ghi. Muốn đóng residual này G1 phải
+//!   neo ngoài bản ghi: đối chiếu audit log/sổ khử trùng lặp thao
+//!   tác, hoặc hash/chuỗi hash của bản ghi đưa vào hàng rào kỳ vọng
+//!   độc lập, trước khi tin cooldown/trần khôi phục.
 //! - Aggregate/bản ghi/khẳng định không `Clone`/cache qua request;
 //!   dựng lại bằng [`AccountEmailChange::rehydrate`] đối chiếu hàng
 //!   rào kỳ vọng độc lập (tài khoản/email hiện tại/`generation` từ
@@ -1059,6 +1073,65 @@ redacted_debug!(
     AccountEmailChangeRecord,
     ExpectedEmailChangeBinding,
 );
+
+/// Neo độ dài `initiation_history` vào `generation` khi dựng lại,
+/// để sửa riêng lịch sử không reset trần 3 lần/30 ngày (cắt lịch
+/// sử) hay phồng lịch sử DoS khóa đường đổi email. Đặt
+/// `T = generation - 1` là tổng số chuyển thành công, `I` là tổng
+/// số khởi tạo thành công (áp dụng + khởi tạo chờ), `N = T - I` là
+/// số hủy/hoàn tất. Mỗi hủy/hoàn tất khớp đúng một khởi tạo chờ
+/// trước đó nên `N <= I`, và lịch sử sau prune không bao giờ dài
+/// hơn `I`:
+///
+/// - **Trần mọi tuổi**: `history_len <= T`, trừ 1 khi thao tác cuối
+///   là hủy/hoàn tất (chuyển cuối đó không phải khởi tạo nên
+///   `N >= 1`), và cũng trừ 1 khi thao tác cuối là áp dụng/khởi
+///   tạo chờ mà `last_cancelled_at` có mặt (đã từng hủy nên vẫn
+///   `N >= 1` dù chuyển cuối là khởi tạo).
+/// - **Sàn khi chưa prune được** (`young`: mốc khởi tạo cuối trừ
+///   `created_at` nhỏ hơn cửa sổ 30 ngày — mọi khởi tạo đều sau
+///   `created_at` nên không mốc nào từng bị prune, kéo theo
+///   `history_len == I`): thao tác cuối áp dụng/khởi tạo chờ thì
+///   `I >= ceil((T + 1) / 2)` (khởi tạo cuối không có hủy/hoàn tất
+///   khớp nó nên `N <= I - 1`), hủy/hoàn tất thì
+///   `I >= ceil(T / 2)` (`N <= I`).
+///
+/// Tài khoản già hơn cửa sổ không có sàn: prune thật có thể đã cắt
+/// lịch sử xuống bất kỳ độ dài nào trong trần, nên cắt lịch sử ở
+/// đó không phân biệt được nếu không neo ngoài bản ghi (residual
+/// G1 ở doc module). `last_is_initiation` là `None` khi chưa thao
+/// tác nào (lịch sử phải rỗng, kiểm riêng ở `rehydrate`).
+fn history_anchored_to_generation(
+    generation: u64,
+    history_len: usize,
+    last_is_initiation: Option<bool>,
+    last_cancelled_present: bool,
+    young: bool,
+) -> bool {
+    let transitions = generation.saturating_sub(1);
+    let history_len = u64::try_from(history_len).unwrap_or(u64::MAX);
+    let ceiling_sub = match last_is_initiation {
+        Some(false) => 1,
+        Some(true) if last_cancelled_present => 1,
+        _ => 0,
+    };
+    if history_len > transitions.saturating_sub(ceiling_sub) {
+        return false;
+    }
+    if young {
+        let floor = match last_is_initiation {
+            // ceil((T + 1) / 2) == T / 2 + 1 với mọi T >= 0.
+            Some(true) => transitions / 2 + 1,
+            // ceil(T / 2).
+            Some(false) => transitions / 2 + transitions % 2,
+            None => 0,
+        };
+        if history_len < floor {
+            return false;
+        }
+    }
+    true
+}
 
 /// Phương thức/thiết bị nhất quán với biến thể đổi email, kiểm lại ở
 /// aggregate kể cả grant đã qua cổng §4.4 (defense-in-depth: cổng thật
@@ -2243,7 +2316,21 @@ impl AccountEmailChange {
     /// khởi tạo nào trong `(last_cancelled_at, last_cancelled_at
     /// + 86_400)` (cooldown), thao tác cuối là hủy thì mốc hủy
     /// đúng `recorded_at`, thao tác cuối khác thì mốc khởi tạo
-    /// cuối sau mốc hủy (tức đã qua cooldown). Bản ghi thiếu hai
+    /// cuối sau mốc hủy (tức đã qua cooldown). Độ dài lịch sử còn
+    /// neo vào `generation` (`T = generation - 1` tổng số chuyển):
+    /// trần mọi tuổi `history.len() <= T`, trừ 1 khi thao tác cuối
+    /// hủy/hoàn tất hoặc khi thao tác cuối áp dụng/khởi tạo chờ mà
+    /// `last_cancelled_at` có mặt; sàn khi chưa prune được (mốc
+    /// khởi tạo cuối trừ `created_at` nhỏ hơn cửa sổ 30 ngày, khi
+    /// đó độ dài lịch sử bằng tổng số khởi tạo) là
+    /// `ceil((T + 1) / 2)` cho áp dụng/khởi tạo chờ và
+    /// `ceil(T / 2)` cho hủy/hoàn tất — cắt lịch sử reset trần hay
+    /// phồng lịch sử ngoài các biên này là `InvalidRecord`. Tài
+    /// khoản già hơn cửa sổ cắt lịch sử trong trần không phân biệt
+    /// được với prune thật nếu không neo ngoài bản ghi
+    /// (audit/sổ thao tác/hash ở hàng rào kỳ vọng, residual G1 ở
+    /// doc module); hàm này không chống sửa toàn bản ghi nhất
+    /// quán nội bộ. Bản ghi thiếu hai
     /// trường này ở tầng lưu trữ không dựng được tại đây: tầng gọi
     /// coi là `InvalidRecord`, cấm mặc định rỗng/`None` (xem
     /// [`AccountEmailChangeRecord::from_storage`]).
@@ -2355,6 +2442,30 @@ impl AccountEmailChange {
             if !anchored {
                 return Err(invalid);
             }
+        }
+        // Neo độ dài lịch sử vào generation (trần mọi tuổi + sàn
+        // khi chưa prune được, xem `history_anchored_to_generation`):
+        // cắt lịch sử reset trần 3 lần/30 ngày hay phồng lịch sử
+        // ngoài biên suy từ tổng số chuyển là bản ghi hỏng/bị sửa.
+        let last_is_initiation = record.last_operation.map(|last| {
+            matches!(
+                last.fingerprint,
+                EmailChangeOperationFingerprint::ApplyWithOldEmailAccess { .. }
+                    | EmailChangeOperationFingerprint::InitiateWithoutOldEmailAccess { .. }
+            )
+        });
+        let young = history.last().is_some_and(|last_entry| {
+            i128::from(last_entry.get()) - i128::from(record.created_at.get())
+                < i128::from(crate::cto_policy::EMAIL_CHANGE_INITIATION_WINDOW_SECS)
+        });
+        if !history_anchored_to_generation(
+            record.generation,
+            history.len(),
+            last_is_initiation,
+            record.last_cancelled_at.is_some(),
+            young,
+        ) {
+            return Err(invalid);
         }
         match (record.state, record.last_operation) {
             (EmailChangeState::PendingSafetyWait(pending), Some(last)) => {
@@ -6754,6 +6865,11 @@ mod tests {
         apply_ok(&f, &mut applied, operation, f.new_email, at(10));
         let mut record = applied.to_record();
         record.generation = u64::MAX;
+        // Tài khoản già hơn cửa sổ khởi tạo: sàn lịch sử theo
+        // generation chỉ áp khi chưa prune được, nên bản ghi
+        // generation cực lớn chỉ dựng lại được ở tuổi này
+        // (residual prune thật ở doc module).
+        record.created_at = at(-WINDOW);
         let expected = ExpectedEmailChangeBinding {
             account_id: f.account,
             current_email: f.new_email,
@@ -6839,6 +6955,7 @@ mod tests {
         let (pending, _op, change) = pending_agg(&f);
         let mut record = pending.to_record();
         record.generation = u64::MAX;
+        record.created_at = at(-WINDOW);
         let expected = ExpectedEmailChangeBinding {
             account_id: f.account,
             current_email: f.current,
@@ -10764,6 +10881,10 @@ mod tests {
             |aggregate: &AccountEmailChange, generation: u64, now: UnixSeconds| {
                 let mut record = aggregate.to_record();
                 record.generation = generation;
+                // Già hơn cửa sổ khởi tạo để sàn lịch sử theo
+                // generation (chỉ khi chưa prune được) không chặn
+                // fixture tràn; xem residual prune ở doc module.
+                record.created_at = at(-WINDOW);
                 let expected = ExpectedEmailChangeBinding {
                     account_id: aggregate.account_id(),
                     current_email: aggregate.current_email_identity(),
@@ -11346,7 +11467,16 @@ mod tests {
         assert_eq!(corrupt(&pending, &|_| {}, at(9)), invalid);
         assert_eq!(corrupt(&pending, &|_| {}, at(10 + WAIT + 500)), Ok(()));
         assert_eq!(
-            corrupt(&pending, &|r| r.generation = u64::MAX, at(100)),
+            corrupt(
+                &pending,
+                &|r| {
+                    r.generation = u64::MAX;
+                    // Già hơn cửa sổ: sàn lịch sử không áp, prune
+                    // thật không phân biệt được (residual doc module).
+                    r.created_at = at(-WINDOW);
+                },
+                at(100),
+            ),
             Ok(())
         );
         assert_eq!(
@@ -11461,7 +11591,16 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            corrupt(&cancelled, &|r| r.generation = u64::MAX, at(20)),
+            corrupt(
+                &cancelled,
+                &|r| {
+                    r.generation = u64::MAX;
+                    // Già hơn cửa sổ: sàn lịch sử không áp, prune
+                    // thật không phân biệt được (residual doc module).
+                    r.created_at = at(-WINDOW);
+                },
+                at(20),
+            ),
             Ok(())
         );
         assert_eq!(corrupt(&cancelled, &|_| {}, at(19)), invalid);
@@ -11519,7 +11658,16 @@ mod tests {
             assert_eq!(corrupt(&completed, mutate, at(20 + WAIT)), invalid);
         }
         assert_eq!(
-            corrupt(&completed, &|r| r.generation = u64::MAX, at(10 + WAIT)),
+            corrupt(
+                &completed,
+                &|r| {
+                    r.generation = u64::MAX;
+                    // Già hơn cửa sổ: sàn lịch sử không áp, prune
+                    // thật không phân biệt được (residual doc module).
+                    r.created_at = at(-WINDOW);
+                },
+                at(10 + WAIT),
+            ),
             Ok(())
         );
         assert_eq!(corrupt(&completed, &|_| {}, at(9 + WAIT)), invalid);
@@ -11617,7 +11765,16 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            corrupt(&applied, &|r| r.generation = u64::MAX, at(10)),
+            corrupt(
+                &applied,
+                &|r| {
+                    r.generation = u64::MAX;
+                    // Già hơn cửa sổ: sàn lịch sử không áp, prune
+                    // thật không phân biệt được (residual doc module).
+                    r.created_at = at(-WINDOW);
+                },
+                at(10),
+            ),
             Ok(())
         );
 
@@ -13462,5 +13619,375 @@ mod tests {
             }),
             invalid
         );
+    }
+
+    /// Hồi quy neo lịch sử vào generation: cắt lịch sử reset trần
+    /// (ca A), phồng lịch sử (ca B/E và biến thể có mốc hủy) bị
+    /// `InvalidRecord`, đối chứng hợp lệ ở đúng biên trần/sàn và
+    /// prune thật tài khoản già vẫn dựng lại được.
+    #[test]
+    fn rehydrate_history_anchored_to_generation_ac47() {
+        let f = fx();
+        let invalid = Err(EmailChangeError::InvalidRecord);
+        let corrupt = |base: &AccountEmailChange,
+                       mutate: &dyn Fn(&mut AccountEmailChangeRecord)| {
+            let mut record = base.to_record();
+            mutate(&mut record);
+            let expected = ExpectedEmailChangeBinding {
+                account_id: record.account_id,
+                current_email: record.current_email,
+                generation: record.generation,
+            };
+            AccountEmailChange::rehydrate(record, &expected, at(10 + WINDOW)).map(|_| ())
+        };
+
+        // Ca A: gen 4 (T = 3) sau 3 lần áp dụng, lịch sử 3 mốc trẻ
+        // hơn cửa sổ nên bằng tổng khởi tạo; cắt còn 1 mốc phá sàn
+        // ceil((3 + 1) / 2) = 2. Đối chứng: nguyên bản và đúng sàn
+        // 2 mốc qua được (biên không siết quá công thức).
+        let mut applied3 = agg(&f);
+        for (to, now) in [
+            (f.new_email, at(10)),
+            (f.current, at(20)),
+            (f.new_email, at(30)),
+        ] {
+            apply_ok(&f, &mut applied3, EmailChangeOperationId::new(), to, now);
+        }
+        assert_eq!(applied3.generation(), 4);
+        assert_eq!(applied3.initiation_history().len(), 3);
+        assert_eq!(corrupt(&applied3, &|_| {}), Ok(()));
+        assert_eq!(
+            corrupt(&applied3, &|r| r.initiation_history = vec![at(30)]),
+            invalid
+        );
+        assert_eq!(
+            corrupt(&applied3, &|r| r.initiation_history = vec![at(20), at(30)]),
+            Ok(())
+        );
+        // Ca A biến thể đang chờ: áp dụng, áp dụng, khởi tạo chờ
+        // gen 4 lịch sử 3 cắt còn 1 cũng phá sàn khởi tạo.
+        let mut pending3 = agg(&f);
+        apply_ok(
+            &f,
+            &mut pending3,
+            EmailChangeOperationId::new(),
+            f.new_email,
+            at(10),
+        );
+        apply_ok(
+            &f,
+            &mut pending3,
+            EmailChangeOperationId::new(),
+            f.current,
+            at(20),
+        );
+        initiate_ok(
+            &f,
+            &mut pending3,
+            EmailChangeOperationId::new(),
+            EmailChangeId::new(),
+            f.new_email,
+            at(30),
+        );
+        assert_eq!(pending3.generation(), 4);
+        assert_eq!(corrupt(&pending3, &|_| {}), Ok(()));
+        assert_eq!(
+            corrupt(&pending3, &|r| r.initiation_history = vec![at(30)]),
+            invalid
+        );
+
+        // Ca B: gen 2 (T = 1) phồng lịch sử 1 -> 3 phá trần mọi
+        // tuổi, cả áp dụng lẫn đang chờ.
+        let mut applied1 = agg(&f);
+        apply_ok(
+            &f,
+            &mut applied1,
+            EmailChangeOperationId::new(),
+            f.new_email,
+            at(10),
+        );
+        assert_eq!(applied1.generation(), 2);
+        assert_eq!(corrupt(&applied1, &|_| {}), Ok(()));
+        assert_eq!(
+            corrupt(&applied1, &|r| {
+                r.initiation_history = vec![at(8), at(9), at(10)]
+            }),
+            invalid
+        );
+        let (pending1, _op, _change) = pending_agg(&f);
+        assert_eq!(pending1.generation(), 2);
+        assert_eq!(
+            corrupt(&pending1, &|r| {
+                r.initiation_history = vec![at(8), at(9), at(10)]
+            }),
+            invalid
+        );
+
+        // Ca E: hủy gen 3 (T = 2, trần trừ 1 còn 1) lịch sử 3 bị
+        // từ chối; hoàn tất gen 3 tương tự. Đối chứng nguyên bản
+        // lịch sử 1 qua được.
+        let (mut cancelled, _op, change) = pending_agg(&f);
+        cancel_ok(&f, &mut cancelled, change, at(20));
+        assert_eq!(cancelled.generation(), 3);
+        assert_eq!(corrupt(&cancelled, &|_| {}), Ok(()));
+        assert_eq!(
+            corrupt(&cancelled, &|r| {
+                r.initiation_history = vec![at(8), at(9), at(10)]
+            }),
+            invalid
+        );
+        let (mut completed, _op, change) = pending_agg(&f);
+        let snap = snapshot(&f, &completed);
+        completed
+            .complete_pending(
+                EmailChangeOperationId::new(),
+                change,
+                &snap,
+                EmailIdentityAvailability::Available,
+                at(10 + WAIT),
+            )
+            .unwrap();
+        assert_eq!(completed.generation(), 3);
+        assert_eq!(corrupt(&completed, &|_| {}), Ok(()));
+        assert_eq!(
+            corrupt(&completed, &|r| {
+                r.initiation_history = vec![at(8), at(9), at(10)]
+            }),
+            invalid
+        );
+
+        // Thao tác cuối khởi tạo nhưng đã từng hủy: trần vẫn trừ 1.
+        // Khởi tạo chờ, hủy, áp dụng sau cooldown gen 4 (T = 3)
+        // lịch sử 2 đúng trần trừ 1 qua được, phồng lên 3 bị từ
+        // chối dù chưa trừ thì trần 3 sẽ cho qua.
+        let (mut applied_after_cancel, _op, change) = pending_agg(&f);
+        cancel_ok(&f, &mut applied_after_cancel, change, at(20));
+        apply_ok(
+            &f,
+            &mut applied_after_cancel,
+            EmailChangeOperationId::new(),
+            f.third_email,
+            at(20 + COOLDOWN),
+        );
+        assert_eq!(applied_after_cancel.generation(), 4);
+        assert_eq!(corrupt(&applied_after_cancel, &|_| {}), Ok(()));
+        assert_eq!(
+            corrupt(&applied_after_cancel, &|r| {
+                r.initiation_history = vec![at(9), at(10), at(20 + COOLDOWN)]
+            }),
+            invalid
+        );
+        // Biến thể đang chờ sau hủy: khởi tạo, hủy, khởi tạo lại.
+        let (mut pending_after_cancel, _op, change) = pending_agg(&f);
+        cancel_ok(&f, &mut pending_after_cancel, change, at(20));
+        initiate_ok(
+            &f,
+            &mut pending_after_cancel,
+            EmailChangeOperationId::new(),
+            EmailChangeId::new(),
+            f.third_email,
+            at(20 + COOLDOWN),
+        );
+        assert_eq!(pending_after_cancel.generation(), 4);
+        assert_eq!(corrupt(&pending_after_cancel, &|_| {}), Ok(()));
+        assert_eq!(
+            corrupt(&pending_after_cancel, &|r| {
+                r.initiation_history = vec![at(9), at(10), at(20 + COOLDOWN)]
+            }),
+            invalid
+        );
+
+        // Sàn hủy/hoàn tất: hai vòng khởi tạo-hủy gen 5 (T = 4)
+        // lịch sử trẻ 2 đúng sàn ceil(4 / 2) qua được, cắt còn 1
+        // bị từ chối. Hoàn tất hai vòng tương tự.
+        let (mut cancelled2, _op, change) = pending_agg(&f);
+        cancel_ok(&f, &mut cancelled2, change, at(20));
+        let change = EmailChangeId::new();
+        initiate_ok(
+            &f,
+            &mut cancelled2,
+            EmailChangeOperationId::new(),
+            change,
+            f.third_email,
+            at(20 + COOLDOWN),
+        );
+        cancel_ok(&f, &mut cancelled2, change, at(30 + COOLDOWN));
+        assert_eq!(cancelled2.generation(), 5);
+        assert_eq!(corrupt(&cancelled2, &|_| {}), Ok(()));
+        assert_eq!(
+            corrupt(&cancelled2, &|r| {
+                r.initiation_history = vec![at(20 + COOLDOWN)]
+            }),
+            invalid
+        );
+        let (mut completed2, _op, change) = pending_agg(&f);
+        let snap = snapshot(&f, &completed2);
+        completed2
+            .complete_pending(
+                EmailChangeOperationId::new(),
+                change,
+                &snap,
+                EmailIdentityAvailability::Available,
+                at(10 + WAIT),
+            )
+            .unwrap();
+        let change = EmailChangeId::new();
+        initiate_ok(
+            &f,
+            &mut completed2,
+            EmailChangeOperationId::new(),
+            change,
+            f.third_email,
+            at(20 + WAIT),
+        );
+        let snap = snapshot(&f, &completed2);
+        completed2
+            .complete_pending(
+                EmailChangeOperationId::new(),
+                change,
+                &snap,
+                EmailIdentityAvailability::Available,
+                at(20 + 2 * WAIT),
+            )
+            .unwrap();
+        assert_eq!(completed2.generation(), 5);
+        assert_eq!(corrupt(&completed2, &|_| {}), Ok(()));
+        assert_eq!(
+            corrupt(&completed2, &|r| {
+                r.initiation_history = vec![at(20 + WAIT)]
+            }),
+            invalid
+        );
+
+        // Biên trẻ/già của sàn: mốc cuối đúng `created_at + WINDOW`
+        // thì prune có thể đã xảy ra nên sàn tắt (cắt còn 1 ở gen 4
+        // qua được — residual tài khoản già), trước đó 1 giây sàn
+        // vẫn bật và cắt bị từ chối.
+        let mut boundary = agg(&f);
+        apply_ok(
+            &f,
+            &mut boundary,
+            EmailChangeOperationId::new(),
+            f.new_email,
+            at(10),
+        );
+        apply_ok(
+            &f,
+            &mut boundary,
+            EmailChangeOperationId::new(),
+            f.current,
+            at(20),
+        );
+        apply_ok(
+            &f,
+            &mut boundary,
+            EmailChangeOperationId::new(),
+            f.new_email,
+            at(WINDOW - 1),
+        );
+        assert_eq!(
+            corrupt(&boundary, &|r| {
+                r.initiation_history = vec![at(WINDOW - 1)]
+            }),
+            invalid
+        );
+        assert_eq!(
+            corrupt(&boundary, &|r| {
+                r.initiation_history = vec![at(WINDOW)];
+                if let Some(last) = &mut r.last_operation {
+                    last.recorded_at = at(WINDOW);
+                }
+                r.last_event_at = at(WINDOW);
+            }),
+            Ok(())
+        );
+        // Prune thật tài khoản già: áp dụng cách nhau đúng cửa sổ
+        // lịch sử còn 1 mốc ở gen 3 vẫn dựng lại được.
+        let mut pruned = agg(&f);
+        apply_ok(
+            &f,
+            &mut pruned,
+            EmailChangeOperationId::new(),
+            f.new_email,
+            at(10),
+        );
+        apply_ok(
+            &f,
+            &mut pruned,
+            EmailChangeOperationId::new(),
+            f.current,
+            at(10 + WINDOW),
+        );
+        assert_eq!(pruned.initiation_history(), [at(10 + WINDOW)].as_slice());
+        assert_eq!(corrupt(&pruned, &|_| {}), Ok(()));
+    }
+
+    /// BFS mọi chuỗi chuyển tới được (áp dụng/khởi tạo chờ từ
+    /// `Idle`, hủy/hoàn tất từ đang chờ) tới độ sâu 16: biên
+    /// trần/sàn không brick state hợp lệ nào — tài khoản trẻ lịch
+    /// sử bằng tổng khởi tạo `I` qua được, tài khoản già mọi độ
+    /// dài prune khả thi `1..=min(3, I)` qua được.
+    #[test]
+    fn history_generation_bounds_hold_for_all_reachable_sequences() {
+        // (đang chờ, thao tác cuối là khởi tạo, đã từng hủy,
+        // generation, tổng khởi tạo)
+        let mut stack = vec![(false, None, false, 1_u64, 0_usize)];
+        let mut visited = 0_usize;
+        while let Some((pending, last_is_initiation, cancelled, generation, initiations)) =
+            stack.pop()
+        {
+            visited += 1;
+            if initiations == 0 {
+                assert!(history_anchored_to_generation(
+                    generation,
+                    0,
+                    last_is_initiation,
+                    cancelled,
+                    true
+                ));
+            } else {
+                assert!(
+                    history_anchored_to_generation(
+                        generation,
+                        initiations,
+                        last_is_initiation,
+                        cancelled,
+                        true
+                    ),
+                    "young gen={generation} I={initiations} last={last_is_initiation:?} cancelled={cancelled}"
+                );
+                for pruned_len in 1..=initiations.min(3) {
+                    assert!(
+                        history_anchored_to_generation(
+                            generation,
+                            pruned_len,
+                            last_is_initiation,
+                            cancelled,
+                            false
+                        ),
+                        "old gen={generation} len={pruned_len} last={last_is_initiation:?} cancelled={cancelled}"
+                    );
+                }
+            }
+            if generation > 16 {
+                continue;
+            }
+            if pending {
+                // Hủy (ghi mốc hủy) và hoàn tất.
+                stack.push((false, Some(false), true, generation + 1, initiations));
+                stack.push((false, Some(false), cancelled, generation + 1, initiations));
+            } else {
+                // Áp dụng ngay và khởi tạo chờ, đều là khởi tạo.
+                stack.push((
+                    false,
+                    Some(true),
+                    cancelled,
+                    generation + 1,
+                    initiations + 1,
+                ));
+                stack.push((true, Some(true), cancelled, generation + 1, initiations + 1));
+            }
+        }
+        assert!(visited > 1_000, "visited={visited}");
     }
 }
