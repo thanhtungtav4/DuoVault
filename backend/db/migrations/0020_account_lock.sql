@@ -82,7 +82,12 @@
 -- at most three rows spanning less than 86400 seconds, so the
 -- fourth initiate inside the half-open 24 hour window cannot
 -- commit and a retained row cannot be pruned early to make
--- room); AL-B4 the append-only operation namespace (primary key
+-- room; and every queued initiate head snapshot demands its
+-- own exact history row at commit, unless a later initiate
+-- operation at least 86400 seconds after it proves the row was
+-- legitimately pruned, so an intermediate initiate whose
+-- history row was omitted behind a cancel cannot refund the
+-- cap); AL-B4 the append-only operation namespace (primary key
 -- account plus operation identifier, so an A-B-A replay of an
 -- older identifier collides forever; an operation row is
 -- insertable only exact against the head last operation
@@ -98,8 +103,11 @@
 -- after that; see design note); AL-B6 the deferred commit
 -- validator on all three tables (the operation row present exact
 -- for every queued head snapshot that carries a last operation,
--- genesis skipped, and the current head judged against the
--- retained history exactly as domain rehydrate: count, span,
+-- genesis skipped, the exact history row present for every
+-- queued initiate snapshot unless a later initiate operation at
+-- least 86400 seconds after it proves a legitimate prune, and
+-- the current head judged against the retained history
+-- exactly as domain rehydrate: count, span,
 -- bounds, the pending, locked and unlocked history rules, the
 -- deadline rules of the last initiate, and the generation floor
 -- including the retained history length; no operation ledger
@@ -1249,9 +1257,27 @@ CREATE TRIGGER trg_account_unlock_initiate_history_guard
 -- kind, fingerprint, occurred instant and resulting state,
 -- epoch and generation, so an intermediate operation dropped
 -- from the namespace cannot commit behind a later one; a
--- genesis snapshot carries no operation and is skipped. It then
--- judges the current head row against the retained history
--- exactly as domain rehydrate, whichever of the three tables
+-- genesis snapshot carries no operation and is skipped. Per
+-- queued head snapshot whose last operation is an initiate, it
+-- likewise re-requires that initiate's exact history row
+-- (account, operation identifier, initiated instant the
+-- snapshot event instant), so repeating initiate and cancel in
+-- one transaction while omitting every intermediate history
+-- row cannot commit behind a final head that is no longer
+-- pending and refund the three-per-24-hour cap: judging only
+-- the current head would demand a history row solely while it
+-- stays pending. The one exception is a legitimate retention
+-- prune inside the same transaction: a later initiate
+-- operation of the account whose occurred instant is at least
+-- 86400 seconds after the snapshot event instant proves the
+-- row had left the half-open window and could be pruned under
+-- the history guard, whose delete branch demands exactly that
+-- distance behind the new pending initiate; that later
+-- initiate snapshot in turn demands its own history row or a
+-- still later prune proof, so the chain always ends in a
+-- retained row. It then judges the current head row
+-- against the retained history exactly as domain
+-- rehydrate, whichever of the three tables
 -- queued it. The subject account is OLD.account_id on a
 -- history DELETE, where NEW is null, and NEW.account_id on
 -- insert or update, and every lookup below uses that one
@@ -1272,7 +1298,8 @@ CREATE TRIGGER trg_account_unlock_initiate_history_guard
 -- for a final cancel. Judging the current head, not each queued
 -- snapshot, against the final history keeps several transitions
 -- in one transaction valid while the per-snapshot operation
--- demand above still pins every intermediate transition. The
+-- and initiate-history demands above still pin every
+-- intermediate transition and its retained instant. The
 -- caller must never force these constraint triggers immediate
 -- (SET CONSTRAINTS) and then mutate the three tables in the
 -- same transaction: the bundle is judged when the trigger runs,
@@ -1322,6 +1349,27 @@ BEGIN
                 AND resulting_state_kind = NEW.state_kind
                 AND resulting_lock_epoch = NEW.lock_epoch
                 AND resulting_generation = NEW.generation
+        ))
+    THEN
+        PERFORM app.guard_fail();
+    END IF;
+    IF TG_TABLE_NAME = 'account_locks'
+        AND NEW.last_operation_kind = 'unlock_initiated'
+        AND (NOT EXISTS (
+            SELECT 1
+            FROM app.account_unlock_initiate_history
+            WHERE account_id = subject_account_id
+                AND operation_id = NEW.last_operation_id
+                AND initiated_at = NEW.last_event_at
+        ))
+        AND (NOT EXISTS (
+            SELECT 1
+            FROM app.account_lock_operations
+            WHERE account_id = subject_account_id
+                AND operation_kind = 'unlock_initiated'
+                AND EXTRACT(EPOCH FROM occurred_at)
+                    - EXTRACT(EPOCH FROM NEW.last_event_at)
+                    >= 86400
         ))
     THEN
         PERFORM app.guard_fail();

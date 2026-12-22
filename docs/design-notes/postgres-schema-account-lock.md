@@ -237,7 +237,20 @@ hoàn hạn mức bằng cách xóa), giữ hàng cũ quá cửa sổ bị
 validator chặn (pending không được còn hàng stale), và
 hàng thứ tư trong cửa sổ làm validator fail tại commit
 (count ≤ 3, span < 86400). Hủy mở không chạm lịch sử —
-không hoàn hạn mức, xuyên episode.
+không hoàn hạn mức, xuyên episode. Phía thứ ba đóng lỗ
+bỏ hàng trung gian: validator đòi hàng lịch sử exact
+(`account_id`, `operation_id`, `initiated_at` = mốc sự
+kiện snapshot) cho **từng** snapshot đầu sổ xếp hàng có
+`last_operation_kind='unlock_initiated'`, không chỉ khi
+đầu hiện tại còn pending — lặp initiate+cancel trong một
+transaction và chỉ giữ hàng lịch sử đầu vì thế fail tại
+commit thay vì lách trần. Ngoại lệ duy nhất là prune hợp
+lệ cùng transaction: có initiate operation sau của tài
+khoản với `occurred_at` cách mốc snapshot ≥ 86400 giây
+(đúng sàn delete của guard lịch sử), chứng minh hàng đã
+ra khỏi cửa sổ; snapshot initiate sau đó lại đòi hàng
+của chính nó hoặc bằng chứng prune xa hơn, chuỗi luôn
+kết thúc ở một hàng còn giữ.
 
 ### AL-B4 — Namespace thao tác append-only
 
@@ -282,8 +295,13 @@ của nó thay vì fail trên chủ thể null. Mỗi snapshot
 đầu sổ xếp hàng có thao tác cuối: đòi hàng operation exact
 (fingerprint/mốc/kết quả) tại commit, genesis bỏ qua —
 thao tác trung gian bị rơi khỏi namespace không commit
-lén sau thao tác sau. Rồi xét **đầu hiện tại** với lịch
-sử còn giữ đúng `rehydrate`: count ≤ 3, span < 86400,
+lén sau thao tác sau. Snapshot initiate xếp hàng còn đòi
+hàng lịch sử exact của chính nó tại commit, trừ ngoại lệ
+prune hợp lệ ở AL-B3 (initiate operation sau cách
+≥ 86400 giây) — đầu cuối không còn pending không còn là
+đường bỏ lịch sử trung gian để hoàn hạn mức trần 3/24h.
+Rồi xét **đầu hiện tại** với lịch sử còn giữ đúng
+`rehydrate`: count ≤ 3, span < 86400,
 trong đời tài khoản; pending giữ hàng khởi tạo của chính
 nó, max = mốc khởi tạo, không hàng stale; unlocked epoch
 ≥ 2 lịch sử không rỗng và mốc sự kiện đạt deadline khởi
@@ -293,8 +311,9 @@ mốc cuối cách `locked_at` ≥ 86400); vừa hủy giữ mốc khởi
 tạo đã hủy trong thời gian chờ của nó; sàn generation
 gồm số lịch sử. Xét đầu hiện tại thay vì từng snapshot
 với lịch sử cuối giữ nhiều chuyển trong một transaction
-hợp lệ, trong khi đòi operation từng snapshot vẫn ghim
-mọi chuyển trung gian. Cấm ép trigger immediate
+hợp lệ, trong khi đòi operation + lịch sử initiate từng
+snapshot vẫn ghim mọi chuyển trung gian và mốc còn giữ
+của nó. Cấm ép trigger immediate
 (`SET CONSTRAINTS`) rồi mutate tiếp trong cùng
 transaction — bundle xét lúc trigger chạy, mutate sau chỉ
 xét lại ở lần ghi kế vào một trong ba bảng. Validator +
@@ -419,9 +438,10 @@ Dot không chồng phần này.
 - `python3 backend/db/check_static.py`: suite 0020
   inventory/hash/marker/ma trận grant + fixture đột biến
   (genesis, bốn chuyển, deadline, trần/sàn lịch sử,
-  operation exact, validator, preflight 20 hàng, ACL
-  worker/delete/update/grant-option, cột secret/
-  `updated_at`, ALTER, comment/reformat chấp nhận,
+  operation exact, validator gồm đòi lịch sử initiate
+  từng snapshot + ngoại lệ prune ≥86400, preflight 20
+  hàng, ACL worker/delete/update/grant-option, cột
+  secret/`updated_at`, ALTER, comment/reformat chấp nhận,
   dollar-quote/apostrophe dùng chung).
 - `python3 -m unittest backend.db.test_migration_runner`:
   discovery thật 0001–0020 liên tục.

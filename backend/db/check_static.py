@@ -15508,14 +15508,14 @@ EXPECTED_HASHES_0020 = {'constraint:account_lock_operations.ck_account_lock_oper
  'function-body:guard_account_lock_operations': '7153bb82e7aadc1b',
  'function-body:guard_account_locks': '516ac524d3bc3fe1',
  'function-body:guard_account_unlock_initiate_history': 'bc353e0b36135ea5',
- 'function-body:validate_account_lock': 'bfbb0dba49f56300',
+ 'function-body:validate_account_lock': '491aa2634f0d9467',
  'function:guard_account_lock_operations': 'c2e91a879d90c98e',
  'function:guard_account_locks': '6d0a21ce89d60937',
  'function:guard_account_unlock_initiate_history': '6df6b93d6a3f0b65',
- 'function:validate_account_lock': '9e5d44d62c9a77be',
+ 'function:validate_account_lock': '5a4fef043d33584a',
  'index:ix_account_locks_unlock_deadline': '862fde30756f867d',
  'index:ix_account_unlock_initiate_history_initiated': '3b6319d2854bf0da',
- 'migration:normalized': '8c24575a28fefc2e',
+ 'migration:normalized': 'c0fd36c0950c3e61',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'statement:do:0': '5c1f89da4b9c9313',
@@ -15619,12 +15619,26 @@ MARKERS_0020 = [
     ("AL-B2 effectuate at or after deadline",
      "NEW.last_event_at >= OLD.unlock_deadline", 1),
     ("AL-B3 history cap three", "history_count > 3", 1),
+    ("AL-B3 validator per-snapshot initiate gate",
+     "TG_TABLE_NAME = 'account_locks' "
+     "AND NEW.last_operation_kind = 'unlock_initiated'", 1),
+    ("AL-B3 validator per-snapshot initiate history exact",
+     "FROM app.account_unlock_initiate_history "
+     "WHERE account_id = subject_account_id "
+     "AND operation_id = NEW.last_operation_id "
+     "AND initiated_at = NEW.last_event_at", 1),
+    ("AL-B3 validator prune exception later initiate",
+     "FROM app.account_lock_operations "
+     "WHERE account_id = subject_account_id "
+     "AND operation_kind = 'unlock_initiated' "
+     "AND EXTRACT(EPOCH FROM occurred_at) "
+     "- EXTRACT(EPOCH FROM NEW.last_event_at) >= 86400", 1),
     ("AL-B6 validator subject OLD on delete NEW otherwise",
      "IF TG_OP = 'DELETE' THEN "
      "subject_account_id := OLD.account_id; ELSE "
      "subject_account_id := NEW.account_id; END IF;", 1),
     ("AL-B6 validator subject used for every lookup",
-     "account_id = subject_account_id", 3),
+     "account_id = subject_account_id", 5),
     ("AL-B6 validator judges current head",
      "WHERE account_id = subject_account_id; SELECT count(*)",
      1),
@@ -15637,7 +15651,7 @@ MARKERS_0020 = [
      "current_user <> 'duetvault_owner'", 1),
 ]
 BOUND_MARKERS_0020 = [
-    ("unlock wait and window 86400", r"\b86400\b", 7),
+    ("unlock wait and window 86400", r"\b86400\b", 8),
     ("generation and epoch ceiling", r"\b1000000000\b", 4),
     ("clock window ahead", r"interval '60 seconds'", 2),
     ("clock window behind", r"interval '300 seconds'", 2),
@@ -15728,7 +15742,7 @@ def validate_0020(sql: str) -> tuple[int, list[str]]:
     # Guard rejections reuse the one generic guard_fail; the
     # only RAISE EXCEPTION statements are the seven preflight
     # raises with their one generic message.
-    check(flat.count("PERFORM app.guard_fail()") == 12
+    check(flat.count("PERFORM app.guard_fail()") == 13
           and flat.count("RAISE EXCEPTION") == 7
           and flat.count(
               "RAISE EXCEPTION "
@@ -15965,6 +15979,53 @@ def mutation_fixtures_0020(sql: str) -> list[tuple[str, str, bool]]:
         ("0020 generation floor history term dropped rejected",
          once("< 1 + head_row.lock_epoch + history_count",
               "< 1 + head_row.lock_epoch"), True),
+        ("0020 validator initiate history gate flipped to "
+         "cancel rejected",
+         once("AND NEW.last_operation_kind = "
+              "'unlock_initiated'",
+              "AND NEW.last_operation_kind = "
+              "'unlock_cancelled'"), True),
+        ("0020 validator initiate history operation unpinned "
+         "rejected",
+         once("AND operation_id = NEW.last_operation_id",
+              "AND operation_id <> NEW.last_operation_id"),
+         True),
+        ("0020 validator initiate history instant widened "
+         "rejected",
+         once("AND initiated_at = NEW.last_event_at",
+              "AND initiated_at <= NEW.last_event_at"), True),
+        ("0020 validator initiate history account unpinned "
+         "rejected",
+         once("FROM app.account_unlock_initiate_history\n"
+              "            WHERE account_id = "
+              "subject_account_id\n"
+              "                AND operation_id = "
+              "NEW.last_operation_id",
+              "FROM app.account_unlock_initiate_history\n"
+              "            WHERE account_id <> "
+              "subject_account_id\n"
+              "                AND operation_id = "
+              "NEW.last_operation_id"), True),
+        ("0020 validator prune exception kind flipped to "
+         "cancel rejected",
+         once("AND operation_kind = 'unlock_initiated'\n"
+              "                AND EXTRACT(EPOCH FROM "
+              "occurred_at)",
+              "AND operation_kind = 'unlock_cancelled'\n"
+              "                AND EXTRACT(EPOCH FROM "
+              "occurred_at)"), True),
+        ("0020 validator prune exception threshold lowered "
+         "rejected",
+         once("- EXTRACT(EPOCH FROM NEW.last_event_at)\n"
+              "                    >= 86400",
+              "- EXTRACT(EPOCH FROM NEW.last_event_at)\n"
+              "                    >= 0"), True),
+        ("0020 validator prune exception boundary raised "
+         "rejected",
+         once("- EXTRACT(EPOCH FROM NEW.last_event_at)\n"
+              "                    >= 86400",
+              "- EXTRACT(EPOCH FROM NEW.last_event_at)\n"
+              "                    > 86400"), True),
         ("0020 validator subject from NEW on delete rejected",
          once("subject_account_id := OLD.account_id;",
               "subject_account_id := NEW.account_id;"), True),

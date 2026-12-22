@@ -783,8 +783,12 @@ là trạng thái lịch sử ở thời điểm viết slice.
   là unknown không suy unlocked, không backfill/default/trigger
   tự tạo; CAS bốn chuyển đóng khóa/khởi tạo/hủy trước
   deadline/effectuate tại-sau deadline, validator deferred ba
-  bảng gương rehydrate gồm sàn generation + lịch sử; ACL tự
-  mang cuối file: REVOKE PUBLIC ba bảng/bốn function, app
+  bảng gương rehydrate gồm sàn generation + lịch sử, đòi hàng
+  lịch sử exact cho từng snapshot initiate xếp hàng (ngoại lệ
+  prune hợp lệ khi có initiate operation sau cách ≥86400 giây)
+  nên bỏ lịch sử initiate trung gian sau cancel không lách
+  trần 3/24h; ACL tự mang cuối file: REVOKE PUBLIC ba
+  bảng/bốn function, app
   SELECT/INSERT/UPDATE đầu + SELECT/INSERT operations +
   SELECT/INSERT/DELETE lịch sử, worker không gì, không grant
   option. Không cột secret/plaintext/token/email/password/
@@ -1145,9 +1149,9 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-migration + hằng assert của runner; tổng 3626 kiểm tra/1635
-fixture, test runner 65 test). Slice 0020 có 159 kiểm tra và
-47 fixture đột biến. Riêng bootstrap 0000 có 67 kiểm
+migration + hằng assert của runner; tổng 3629 kiểm tra/1642
+fixture, test runner 65 test). Slice 0020 có 162 kiểm tra và
+54 fixture đột biến. Riêng bootstrap 0000 có 67 kiểm
 tra và 73 fixture đột biến, slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm
 tra và 17 fixture đột biến,
