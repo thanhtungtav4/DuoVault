@@ -1016,6 +1016,22 @@ fn multi_code_enums_match_exhaustive_expectations() {
 //   không-hằng thật (đã tìm thấy cả phép gán đúng lẫn sai trong
 //   ngân sách, giữ policy `test` dương): hết ngân sách không được
 //   coi như không-hằng rồi đoán gate/quét.
+// - Literal nguyên vẹn dạng mã (`[a-z0-9_]+\.[a-z0-9_]+`, kể cả
+//   raw/byte/C string và dạng escape giải ra đúng dạng đó) nằm
+//   trong bất kỳ attribute nào — outer/inner, `doc`,
+//   `cfg_attr(test, doc = ...)`, `cfg(feature = ...)`,
+//   `deprecated`, `export_name`, `link`, `target_feature`, hay
+//   attribute lạ — đều fail-closed panic bất kể gate/ngữ cảnh
+//   gated/thân macro/file test tách riêng, trừ literal nằm trong
+//   span đã xoá trắng của `#[path = "..."]` và đối số
+//   `include!`/`include_str!`/`include_bytes!` dựng sẵn trong
+//   attribute: attribute không phải nơi phát hành mã, để literal
+//   ở đó được trích như production sẽ che mã mồ côi khi literal
+//   thật bị xoá. Dòng shebang (`#!...` không phải inner
+//   attribute, chỉ ở đầu file sau BOM nếu có) được xoá trắng như
+//   rustc bỏ qua: token/literal/attribute giả trong đó không
+//   đăng ký, không gate và không tính là bằng chứng production,
+//   còn inner attribute thật ngay sau shebang vẫn được xử lý.
 // - File nạp bằng `include!`/`std::include!`/`core::include!` với
 //   đường dẫn string literal tĩnh (tương đối với thư mục chứa file
 //   gọi, như rustc) được đăng ký như cạnh production/gated tùy ngữ
@@ -1163,6 +1179,47 @@ fn skip_ws_comments(bytes: &[u8], mut index: usize) -> usize {
             return index;
         }
     }
+}
+
+/// Xoá trắng BOM đầu file và dòng shebang nếu có, giữ nguyên
+/// newline: rustc bỏ qua cả hai, nên token trong shebang (kiểu
+/// `#!/usr/bin/env x "orphan.code" #[cfg(test)] mod checks;`)
+/// không được đăng ký khai báo, không gate item kế tiếp và không
+/// tính là literal production che mã mồ côi. Shebang chỉ là
+/// `#!` ngay đầu file (sau BOM) mà token không phải khoảng
+/// trắng/comment đầu tiên sau nó không phải `[`: `#! [...]`,
+/// `#!\n[...]` hay `#! /*c*/ [...]` là inner attribute thật,
+/// không xoá. Shebang kết thúc ở `\n` đầu tiên (hoặc hết file);
+/// `#!` ở bất kỳ vị trí nào khác không phải shebang. BOM đứng
+/// một mình trước inner attribute/code cũng bị xoá trắng để vị
+/// trí đầu file/khối không lệch.
+fn whiten_shebang_line(source: &str) -> String {
+    let bom_len = if source.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let rest = &source[bom_len..];
+    let shebang_len = if rest.starts_with("#!") {
+        let after = skip_ws_comments(rest.as_bytes(), 2);
+        if rest.as_bytes().get(after) == Some(&b'[') {
+            0
+        } else {
+            rest.find('\n').unwrap_or(rest.len())
+        }
+    } else {
+        0
+    };
+    let whiten_end = bom_len + shebang_len;
+    if whiten_end == 0 {
+        return source.to_owned();
+    }
+    let mut whitened = String::with_capacity(source.len());
+    for ch in source[..whiten_end].chars() {
+        whitened.push(if ch == '\n' { '\n' } else { ' ' });
+    }
+    whitened.push_str(&source[whiten_end..]);
+    whitened
 }
 
 /// Đọc một định danh tại `index` (kể cả raw identifier `r#name`, trả
@@ -2208,6 +2265,116 @@ fn assert_no_strange_include_invocation_in_attributes(source: &str) {
     }
 }
 
+/// Literal nguyên vẹn dạng mã trong bất kỳ attribute nào là
+/// fail-closed panic bất kể gate/ngữ cảnh gated/thân macro/file
+/// test tách riêng, inner hay outer: `#[doc = "orphan.code"]`,
+/// `#![doc = "orphan.code"]`,
+/// `#[cfg_attr(test, doc = "orphan.code")]`,
+/// `#[cfg(feature = "orphan.code")]`,
+/// `#[deprecated(note = "orphan.code")]`,
+/// `#[export_name = "orphan.code"]`,
+/// `#[link(name = "orphan.code")]`,
+/// `#[target_feature(enable = "orphan.code")]` hay attribute lạ
+/// đều không phải nơi phát hành mã công khai — để literal ở đó
+/// được trích như bằng chứng production sẽ che mã mồ côi khi
+/// literal thật trong code bị xoá/đổi tên. Chỉ hai span đã được
+/// `production_source` xoá trắng là ngoại lệ: giá trị
+/// `#[path = "..."]` và đối số của invocation
+/// `include!`/`include_str!`/`include_bytes!` dựng sẵn trong
+/// attribute (`#[doc = include_str!("...")]`), vì đó là đường
+/// dẫn file. Raw/byte/C string nguyên vẹn dạng mã cũng panic,
+/// string thường chứa escape giải ra đúng dạng mã
+/// (`"orphan\u{2e}code"`) cũng vậy; literal trong
+/// comment/char literal bên trong attribute, doc comment và
+/// dòng shebang không tính.
+fn assert_no_public_code_literal_in_attributes(source: &str) {
+    let whitened = whiten_shebang_line(source);
+    let source = whitened.as_str();
+    let bytes = source.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let skipped = skip_ws_comments(bytes, index);
+        if skipped != index {
+            index = skipped;
+            continue;
+        }
+        if let Some((_, after)) =
+            consume_raw_string(bytes, index).or_else(|| consume_quoted_string(bytes, index))
+        {
+            index = after;
+            continue;
+        }
+        if bytes[index] == b'\''
+            && let Some(after) = consume_char_literal(source, bytes, index)
+        {
+            index = after;
+            continue;
+        }
+        if bytes[index] == b'#'
+            && let Some(attribute) = parse_attribute(source, index)
+        {
+            let mut allowed_spans: Vec<(usize, usize)> =
+                attribute_include_argument_spans(source, index, attribute.end);
+            if let Some(span) = attribute.path_value_span {
+                allowed_spans.push(span);
+            }
+            let mut cursor = index;
+            while cursor < attribute.end {
+                let skipped = skip_ws_comments(bytes, cursor).min(attribute.end);
+                if skipped != cursor {
+                    cursor = skipped;
+                    continue;
+                }
+                let raw = consume_raw_string(bytes, cursor);
+                if let Some((content, after)) = raw.or_else(|| consume_quoted_string(bytes, cursor))
+                {
+                    if let Some((start, end)) = content
+                        && !allowed_spans.iter().any(|(span_start, span_end)| {
+                            *span_start <= cursor && after <= *span_end
+                        })
+                    {
+                        let literal = &source[start..end];
+                        // String thường (không tiền tố byte/C, không
+                        // raw) giải escape trước khi xét dạng mã:
+                        // `"orphan\u{2e}code"` là cùng một giá trị
+                        // với `"orphan.code"`.
+                        let value =
+                            if raw.is_none() && bytes[cursor] == b'"' && literal.contains('\\') {
+                                unescape_string_literal(literal)
+                            } else {
+                                literal.to_owned()
+                            };
+                        assert!(
+                            !is_public_code_literal(&value),
+                            "literal dạng mã {value:?} trong attribute không được parser \
+                             drift hỗ trợ bất kể gate: attribute không phát hành mã công \
+                             khai, để literal ở đó sẽ che mã mồ côi; chỉ span \
+                             #[path = \"...\"] và đối số include!/include_str!/\
+                             include_bytes! dựng sẵn trong attribute mới được xoá trắng"
+                        );
+                    }
+                    cursor = after.min(attribute.end);
+                    continue;
+                }
+                if bytes[cursor] == b'\''
+                    && let Some(after) = consume_char_literal(source, bytes, cursor)
+                {
+                    cursor = after.min(attribute.end);
+                    continue;
+                }
+                cursor += source[cursor..].chars().next().map_or(1, char::len_utf8);
+            }
+            index = attribute.end;
+            continue;
+        }
+        if let Some((_, after_ident)) = parse_ident(source, index) {
+            index = after_ident;
+            continue;
+        }
+        index += source[index..].chars().next().map_or(1, char::len_utf8);
+    }
+}
+
 /// Cây `use` (phần sau token `use`, không gồm `;`) có nhập tên
 /// cuối `std`/`core` từ một đường dẫn khác đường dẫn dựng sẵn
 /// không: `use foo::std;`, `use crate::core;`,
@@ -2416,6 +2583,10 @@ fn assert_use_item_does_not_import_std_or_core_from_other_path(
 /// trường/param tên `include`/`std` và `use` thường (kể cả rename
 /// kiểu `use std::collections::HashMap as Map;`) không panic.
 fn assert_no_include_alias_anywhere(source: &str) {
+    // Dòng shebang bị rustc bỏ qua: token `use`/`include` giả
+    // trong đó không phải alias thật.
+    let whitened = whiten_shebang_line(source);
+    let source = whitened.as_str();
     // Attribute bị `alias_tokens` gộp thành `Other`: quét riêng
     // invocation `include*` bên trong mọi attribute.
     assert_no_strange_include_invocation_in_attributes(source);
@@ -2656,6 +2827,8 @@ fn assert_macro_rules_has_no_mod_or_include(source: &str, open: usize, end: usiz
 /// nữa. Token trong comment/chuỗi/char literal/attribute không
 /// tính.
 fn assert_no_macro_rules_mod_or_include_anywhere(source: &str) {
+    let whitened = whiten_shebang_line(source);
+    let source = whitened.as_str();
     let bytes = source.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
@@ -3224,11 +3397,23 @@ fn enclosing_block_end(source: &str, start: usize, brace_depth: usize) -> usize 
 /// `include_bytes!` phía production (kể cả invocation dựng sẵn
 /// nằm trong attribute kiểu `#[doc = include_str!("...")]`) bị
 /// xoá trắng: đó là đường dẫn file (kiểu `"checks.rs"`), không
-/// phải literal mã công khai.
+/// phải literal mã công khai. Literal dạng mã trong bất kỳ
+/// attribute nào ngoài hai span xoá trắng đó là fail-closed
+/// panic bất kể gate, và dòng shebang đầu file bị xoá trắng như
+/// rustc bỏ qua.
 fn production_source(source: &str) -> String {
+    // BOM/dòng shebang bị rustc bỏ qua: xoá trắng trước mọi vòng
+    // quét để token/literal giả trong đó không gate/đăng ký/che
+    // mã mồ côi, và inner attribute thật ngay sau shebang vẫn ở
+    // vị trí đầu file.
+    let whitened = whiten_shebang_line(source);
+    let source = whitened.as_str();
     // Alias `include*` qua use/re-export/rename/đường dẫn lạ panic
     // bất kể gate, kể cả trong span gated bao quanh.
     assert_no_include_alias_anywhere(source);
+    // Literal dạng mã trong attribute (ngoài span path/include đã
+    // xoá trắng) panic bất kể gate: attribute không phát hành mã.
+    assert_no_public_code_literal_in_attributes(source);
     // `macro_rules!` chứa `mod`/`include*` panic bất kể gate, kể cả
     // trong span gated bao quanh mà vòng quét chính sẽ bỏ qua.
     assert_no_macro_rules_mod_or_include_anywhere(source);
@@ -3628,9 +3813,17 @@ fn macro_body_has_include_path_macro(source: &str, start: usize, end: usize) -> 
 /// cảnh gated (inline module/inner-gate/item bị gate bao quanh)
 /// thì gate của nó thừa và không panic.
 fn file_declarations(source: &str) -> FileDeclarations {
+    // BOM/dòng shebang bị rustc bỏ qua: khai báo giả trong đó
+    // không đăng ký cạnh nạp nào.
+    let whitened = whiten_shebang_line(source);
+    let source = whitened.as_str();
     // Alias `include*` panic bất kể gate/file test: hàm này quét
     // mọi file trong tập quét để phân giải khai báo.
     assert_no_include_alias_anywhere(source);
+    // Literal dạng mã trong attribute panic bất kể gate/file
+    // test: hàm này quét mọi file, kể cả file test tách riêng
+    // mà `production_source` không tới.
+    assert_no_public_code_literal_in_attributes(source);
     let bytes = source.as_bytes();
     let mut declarations = Vec::new();
     let mut includes = Vec::new();
@@ -4545,6 +4738,8 @@ fn consume_char_literal(source: &str, bytes: &[u8], index: usize) -> Option<usiz
 /// literal và lifetime. Literal chứa mã như một phần của chuỗi dài
 /// hơn không bị trích (chỉ nguyên vẹn mới tính).
 fn extract_public_code_literals(source: &str) -> BTreeSet<String> {
+    let whitened = whiten_shebang_line(source);
+    let source = whitened.as_str();
     let bytes = source.as_bytes();
     let mut codes = BTreeSet::new();
     let mut index = 0;
@@ -7652,6 +7847,221 @@ fn inner_cfg_gate_mid_block_is_fail_closed() {
     // trong cùng khối.
     let _ = production_source(
         "mod outer {\n    pub const A: &str = \"prod.code\";\n    #![cfg(test)]\n    pub const B: &str = \"after.code\";\n}\n",
+    );
+}
+
+#[test]
+fn attribute_code_literal_is_fail_closed_and_shebang_line_is_whitened() {
+    // BLOCK registry drift: literal dạng mã trong attribute được
+    // trích như production nên che mã mồ côi khi literal thật bị
+    // xoá. Mọi attribute (outer/inner, doc/cfg_attr/cfg/
+    // deprecated/export_name/link/target_feature/lạ), bất kể
+    // gate/ngữ cảnh/thân macro, đều panic — trừ span path/include
+    // đã xoá trắng. Dòng shebang đầu file bị xoá trắng như rustc.
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    for source in [
+        "#[doc = \"orphan.code\"]\npub struct S;\n",
+        "#![doc = \"orphan.code\"]\npub struct S;\n",
+        "mod inner {\n    #![doc = \"orphan.code\"]\n    pub struct S;\n}\n",
+        "#[cfg_attr(test, doc = \"orphan.code\")]\npub struct S;\n",
+        "#[cfg_attr(not(test), doc = \"orphan.code\")]\npub struct S;\n",
+        "#[cfg(feature = \"orphan.code\")]\npub const A: &str = \"prod.code\";\n",
+        "#[cfg(any(feature = \"orphan.code\", test))]\npub const A: &str = \"prod.code\";\n",
+        "#[deprecated(note = \"orphan.code\")]\npub struct S;\n",
+        "#[deprecated(since = \"1.0\", note = \"use other\")]\npub struct S;\n",
+        "#[export_name = \"orphan.code\"]\npub static S: u8 = 0;\n",
+        "#[link(name = \"orphan.code\")]\nextern \"C\" {}\n",
+        "#[target_feature(enable = \"orphan.code\")]\nunsafe fn f() {}\n",
+        "#[foo::bar(baz = \"orphan.code\")]\npub struct S;\n",
+        "#[foo(\"orphan.code\")]\npub struct S;\n",
+        // `path` lồng trong attribute khác không phải span
+        // `#[path = "..."]` đã xoá trắng.
+        "#[foo(path = \"orphan.code\")]\npub struct S;\n",
+        "#[doc = concat!(\"orphan.code\")]\npub struct S;\n",
+        "#[allow(dead_code)]\n#[doc = \"orphan.code\"]\npub struct S;\n",
+        // Span path/include được xoá trắng không cấp phép cho
+        // attribute khác trong cùng chuỗi.
+        "#[path = \"checks.rs\"]\n#[doc = \"orphan.code\"]\nmod checks;\n",
+        "#[doc = include_str!(\"notes.txt\")]\n#[deprecated(note = \"orphan.code\")]\npub struct S;\n",
+        // Raw/byte/C string và escape giải ra đúng dạng mã.
+        "#[doc = r#\"orphan.code\"#]\npub struct S;\n",
+        "#[doc = b\"orphan.code\"]\npub struct S;\n",
+        "#[doc = c\"orphan.code\"]\npub struct S;\n",
+        "#[doc = \"orphan\\u{2e}code\"]\npub struct S;\n",
+        "#[doc = \"orphan\\x2ecode\"]\npub struct S;\n",
+        "#[doc = \"orphan.\\\n    code\"]\npub struct S;\n",
+        // Bất kể gate/ngữ cảnh gated/thân macro.
+        "#[cfg(test)]\nmod tests {\n    #[doc = \"orphan.code\"]\n    pub struct S;\n}\n",
+        "#[cfg(test)]\n#[doc = \"orphan.code\"]\nfn t() {}\n",
+        "#[cfg(any())]\n#[doc = \"orphan.code\"]\npub struct S;\n",
+        "macro_rules! m { () => { #[doc = \"orphan.code\"] pub struct S; }; }\n",
+        "foo! { #[doc = \"orphan.code\"] }\n",
+        // Attribute thật ngay sau shebang vẫn bị kiểm.
+        "#!/usr/bin/env x\n#![doc = \"orphan.code\"]\npub struct S;\n",
+    ] {
+        let result = std::panic::catch_unwind(|| production_source(source));
+        let payload = result.expect_err("literal dạng mã trong attribute phải panic fail-closed");
+        let message = panic_message(payload);
+        assert!(
+            message.contains("literal dạng mã") && message.contains("trong attribute"),
+            "{source:?}: {message}"
+        );
+    }
+
+    // File test tách riêng cũng panic: `file_declarations` quét
+    // mọi file kể cả file mà `production_source` không tới.
+    let result = std::panic::catch_unwind(|| {
+        production_codes_from_files(&files(&[
+            ("src/lib.rs", "pub mod prod;\n#[cfg(test)]\nmod checks;\n"),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/checks.rs", "#[doc = \"orphan.code\"]\npub struct S;\n"),
+        ]))
+    });
+    let payload = result.expect_err("attribute trong file test tách riêng phải panic");
+    assert!(
+        panic_message(payload).contains("trong attribute"),
+        "entries phải panic vì literal dạng mã trong attribute"
+    );
+
+    // Đối chứng hai chiều: attribute không chứa literal dạng mã
+    // (kể cả span path/include đã xoá trắng) không panic và không
+    // che/thêm mã; literal production thật vẫn bị quét (chiều mã
+    // chưa đăng ký), vắng literal thật thì tập rỗng (chiều mồ côi
+    // bị lộ, không được attribute che).
+    for source in [
+        "#[doc = \"hello world\"]\npub const A: &str = \"prod.code\";\n",
+        "#[cfg(feature = \"serde\")]\npub const A: &str = \"prod.code\";\n",
+        "#[deprecated(note = \"use other thing\")]\npub const A: &str = \"prod.code\";\n",
+        "#[doc = \"prefix orphan.code suffix\"]\npub const A: &str = \"prod.code\";\n",
+        "#[doc = \"orphan.code.extra\"]\npub const A: &str = \"prod.code\";\n",
+        "#[doc = \"Orphan.code\"]\npub const A: &str = \"prod.code\";\n",
+        "#[doc /* \"orphan.code\" */ = \"hello\"]\npub const A: &str = \"prod.code\";\n",
+        "#[foo(c = '\"')]\npub const A: &str = \"prod.code\";\n",
+        "/// \"orphan.code\"\npub const A: &str = \"prod.code\";\n",
+        "#[path = \"orphan.code\"]\nmod checks;\npub const A: &str = \"prod.code\";\n",
+        "#[doc = include_str!(\"orphan.code\")]\npub const A: &str = \"prod.code\";\n",
+        "#[doc = std::include_bytes!(\"orphan.code\")]\npub const A: &str = \"prod.code\";\n",
+        "#[cfg_attr(test, doc = include_str!(\"orphan.code\"))]\npub const A: &str = \"prod.code\";\n",
+    ] {
+        assert_eq!(
+            extract_public_code_literals(&production_source(source)),
+            BTreeSet::from(["prod.code".to_owned()]),
+            "{source:?}"
+        );
+    }
+    assert!(
+        extract_public_code_literals(&production_source(
+            "#[doc = \"hello world\"]\npub struct S;\n"
+        ))
+        .is_empty(),
+        "attribute lành không được tạo bằng chứng production che mã mồ côi"
+    );
+    // `#[path]` trỏ file tên dạng mã: file đó quét như production,
+    // chính giá trị path không tính là mã.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            ("src/lib.rs", "#[path = \"orphan.code\"]\npub mod checks;\n",),
+            ("src/orphan.code", "pub const A: &str = \"prod.code\";\n"),
+        ])),
+        BTreeSet::from(["prod.code".to_owned()])
+    );
+
+    // Shebang: token/literal/attribute giả trong dòng đầu bị xoá
+    // trắng (không đăng ký, không gate, không che mồ côi, không
+    // panic alias), inner attribute thật ngay sau vẫn xử lý, và
+    // `#! [...]`/`#!\n[...]` là inner attribute chứ không phải
+    // shebang.
+    for (source, expected) in [
+        (
+            "#!/usr/bin/env x \"orphan.code\" #[cfg(test)] mod checks; \
+             include!(\"gen.rs\") use std::include;\n\
+             pub const A: &str = \"prod.code\";\n",
+            ["prod.code"].as_slice(),
+        ),
+        (
+            "#!/usr/bin/env x \"orphan.code\npub const A: &str = \"prod.code\";\n",
+            ["prod.code"].as_slice(),
+        ),
+        (
+            "\u{feff}#!/usr/bin/env x\npub const A: &str = \"prod.code\";\n",
+            ["prod.code"].as_slice(),
+        ),
+        (
+            "\u{feff}#![cfg(test)]\npub const A: &str = \"orphan.code\";\n",
+            [].as_slice(),
+        ),
+        (
+            "\u{feff}pub const A: &str = \"prod.code\";\n",
+            ["prod.code"].as_slice(),
+        ),
+        (
+            "#!/usr/bin/env x\n#![cfg(test)]\npub const A: &str = \"orphan.code\";\n",
+            [].as_slice(),
+        ),
+        (
+            "#!/usr/bin/env x\n#![allow(dead_code)]\npub const A: &str = \"prod.code\";\n",
+            ["prod.code"].as_slice(),
+        ),
+        (
+            "#! [allow(dead_code)]\npub const A: &str = \"prod.code\";\n",
+            ["prod.code"].as_slice(),
+        ),
+        (
+            "#!\n[cfg(test)]\npub const A: &str = \"orphan.code\";\n",
+            [].as_slice(),
+        ),
+        (
+            "#! /*c*/ [cfg(test)]\npub const A: &str = \"orphan.code\";\n",
+            [].as_slice(),
+        ),
+        (
+            "#! //c\n[cfg(test)]\npub const A: &str = \"orphan.code\";\n",
+            [].as_slice(),
+        ),
+        (
+            "#! /*c\n*/ [cfg(test)]\npub const A: &str = \"orphan.code\";\n",
+            [].as_slice(),
+        ),
+        (
+            "#!/usr/bin/env x\r\npub const A: &str = \"prod.code\";\n",
+            ["prod.code"].as_slice(),
+        ),
+        ("#!/usr/bin/env x", [].as_slice()),
+        ("#!/usr/bin/env x\n", [].as_slice()),
+    ] {
+        assert_eq!(
+            extract_public_code_literals(&production_source(source)),
+            expected.iter().map(|code| (*code).to_owned()).collect(),
+            "{source:?}"
+        );
+    }
+    // Shebang ở file gốc/file con/file test: khai báo giả trong
+    // shebang không đăng ký cạnh, file production vẫn quét, file
+    // test vẫn loại và attribute giả trong shebang của nó không
+    // panic.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "#!/usr/bin/env x #[cfg(test)] mod checks;\n\
+                 pub mod prod;\n#[cfg(test)]\nmod checks;\n",
+            ),
+            (
+                "src/prod.rs",
+                "#!/usr/bin/env x \"orphan.code\"\npub const A: &str = \"prod.code\";\n",
+            ),
+            (
+                "src/checks.rs",
+                "#!/usr/bin/env x #[doc = \"orphan.code\"]\n\
+                 pub const T: &str = \"orphan.code\";\n",
+            ),
+        ])),
+        BTreeSet::from(["prod.code".to_owned()])
     );
 }
 
