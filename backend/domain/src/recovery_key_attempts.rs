@@ -79,9 +79,24 @@
 //! `RecoveryKeyAttempt`), đích thông báo là sổ
 //! [`crate::notification_delivery::NotificationDelivery`]
 //! (nguồn `RecoveryKeyAttempt`, kind
-//! `RecoveryKeyAttemptLockout`, ưu tiên `Security`); tập người
-//! nhận cụ thể chốt ở tầng gọi lúc sự kiện như các hiệu ứng
-//! thông báo khác, `occurred_at` của audit/thông báo là `now`
+//! `RecoveryKeyAttemptLockout`, ưu tiên `Security`, ngữ cảnh
+//! `Account`, lớp `RecipientStillEligible`); bảng người nhận
+//! khóa tạm đã đóng (cùng bảng nhân chứng đốt OTP của
+//! [`crate::otp_passkey_defence`]): ảnh chụp tại sự kiện
+//! trong cùng giao dịch phát hiệu ứng — push mọi thiết bị
+//! tin cậy `Active` của đúng tài khoản (trần
+//! [`crate::cto_policy::MAX_TRUSTED_DEVICES`] = 10) cộng
+//! đúng một danh tính email hiện tại của tài khoản; không
+//! thiết bị `Active` nào thì chỉ email. Cấm gửi tới email
+//! đích `NewEmailForChange` chưa chứng minh,
+//! `FormerOwnerEmail`, `RetainedClosureContact`, thành
+//! viên/cựu thành viên space, ops và tài khoản khác. Sổ
+//! giao ép phần kiểm được từ bản ghi (dạng người nhận
+//! push/email, cùng tài khoản ngữ cảnh, lớp đủ điều kiện,
+//! ưu tiên) ở enqueue + rehydrate; email là danh tính hiện
+//! tại và tập push đầy đủ mọi máy `Active` là nghĩa vụ tầng
+//! gọi tại ảnh chụp sự kiện (residual). `occurred_at` của
+//! audit/thông báo là `now`
 //! của lần gọi phát hiệu ứng (mốc quan sát với hết TTL, không
 //! phải mốc hết TTL đã qua). Actor audit chốt theo ma trận sổ
 //! nhật ký: lần sai không hết TTL/thành công sau sai là actor

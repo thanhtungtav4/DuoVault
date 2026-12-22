@@ -161,13 +161,29 @@
 //!   downgrade đóng: OTP chỉ đủ mức thấp, passkey không thay
 //!   máy chính cho nhạy cảm/thêm-gỡ passkey, phòng thủ cần OTP
 //!   email cũ + passkey tươi user-verified ≤300 giây (nhánh
-//!   trong `sensitive_action` vẫn đóng tới ma trận G1). Mã
-//!   OTP/thẻ HMAC/WebAuthn thật không chạm domain (pepper/
-//!   entropy/thư viện G1/G2), trần email/thiết bị/IP + audit/
-//!   thông báo kind là residual G1; hợp đồng tầng gọi nguyên
-//!   tử một giao dịch/CAS `generation` kể cả khi lỗi, khử
-//!   trùng lặp challenge/attempt vĩnh viễn ở CSDL, ra ngoài
-//!   chỉ `otp.not_available` generic.
+//!   trong `sensitive_action` vẫn đóng tới ma trận G1).
+//!   Audit/thông báo nhân chứng (CTO-AUTH-01/CTO-NOTIFY-01 bổ
+//!   sung 22/12/2026): đốt challenge ở lần sai thứ 5 tối đa
+//!   một cặp audit + thông báo mỗi tài khoản trong cửa sổ 24
+//!   giờ (trong cửa sổ chỉ đếm nén, payload witness kế tiếp
+//!   báo số nén rồi reset, thành công không reset), mã đúng
+//!   sau ít nhất một lần sai chỉ audit; phát hành/sai
+//!   1–4/hết hạn/thay thế/cooldown/trần/đúng không sai và
+//!   passkey không kind. Người nhận nhân chứng (cùng bảng
+//!   khóa tạm khóa khôi phục): push mọi máy tin cậy `Active`
+//!   đúng tài khoản trần 10 + đúng một email hiện tại, không
+//!   máy `Active` chỉ email, cấm đích email mới chưa chứng
+//!   minh/cựu người nhận/giữ lại đóng tài khoản/space/ops/
+//!   tài khoản khác; email hiện tại + tập push đầy đủ là
+//!   nghĩa vụ tầng gọi residual. Mã OTP/thẻ HMAC/WebAuthn
+//!   thật không chạm domain (pepper/entropy/thư viện G1/G2),
+//!   trần email/thiết bị/IP là residual G1; cả ba đường
+//!   issue/begin/record trả kết cục đóng mang hiệu ứng mọi
+//!   nhánh kể cả từ chối/thử lại exact, hợp đồng tầng gọi
+//!   nguyên tử một giao dịch/CAS `generation` + thực thi
+//!   hiệu ứng kể cả khi lỗi, khử trùng lặp challenge/attempt
+//!   vĩnh viễn ở CSDL, ra ngoài chỉ `otp.not_available`
+//!   generic.
 //! - **Vòng đời space FR-14/FR-15** ([`lifecycle::SpaceLifecycle`]):
 //!   aggregate tự tính trạng thái hiệu lực từ pha + điều kiện nền bị che
 //!   và không nhận trạng thái từ ảnh chụp; cấp quyền nội dung qua

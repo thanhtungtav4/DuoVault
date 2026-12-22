@@ -254,6 +254,17 @@ pub const OTP_ISSUE_WINDOW_SECS: i64 = SECS_PER_HOUR;
 /// (CTO-AUTH-01, CTO bổ sung 22/12/2026). Hết TTL chưa ghi kết
 /// cục tính đúng một lần sai fail-closed.
 pub const OTP_VERIFICATION_ADMISSION_TTL_SECS: i64 = 30;
+/// Cửa sổ nhân chứng đốt challenge OTP: 24 giờ nửa mở kể từ
+/// lần witness trước (CTO-AUTH-01/CTO-NOTIFY-01 bổ sung
+/// 22/12/2026). Trong cửa sổ, challenge bị đốt ở lần sai thứ
+/// 5 chỉ tăng bộ đếm nén của tài khoản, không audit/thông báo
+/// mới: tối đa một cặp audit + thông báo đốt OTP mỗi tài
+/// khoản trong 24 giờ, payload lần witness kế tiếp báo số
+/// lần đốt đã nén từ lần witness trước rồi reset bộ đếm.
+/// Thành công không reset cửa sổ/bộ đếm. Hằng riêng, không
+/// alias [`SECS_PER_DAY`]: trùng số hôm nay nhưng là quyết
+/// định độc lập.
+pub const OTP_BURN_WITNESS_WINDOW_SECS: i64 = 24 * SECS_PER_HOUR;
 /// Cửa sổ khẳng định passkey đã xác minh tối đa: 300 giây
 /// (CTO-AUTH-01, CTO bổ sung 22/12/2026). Hằng riêng, không
 /// alias [`AUTH_ASSERTION_WINDOW_SECS`]/[`REAUTHENTICATION_WINDOW_SECS`]:
@@ -1049,6 +1060,10 @@ mod tests {
         assert_eq!(REAUTHENTICATION_WINDOW_SECS, 300);
         assert_eq!(SENSITIVE_GRANT_WINDOW_SECS, 300);
         assert_eq!(OTP_ASSERTION_WINDOW_SECS, 600);
+        // CTO bổ sung 22/12/2026: cửa sổ nhân chứng đốt OTP
+        // 24 giờ nửa mở, tối đa một cặp audit + thông báo đốt
+        // mỗi tài khoản trong cửa sổ.
+        assert_eq!(OTP_BURN_WITNESS_WINDOW_SECS, 86_400);
         // CTO bổ sung ánh xạ cửa sổ: auth/cấp khóa 300, provider
         // 900, bằng chứng hệ thống/broker/relay/thiết bị 900.
         assert_eq!(AUTH_ASSERTION_WINDOW_SECS, 300);

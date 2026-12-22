@@ -18,7 +18,11 @@
 //! [`crate::vault_transfer`]), chuyển cloud space
 //! (`NotifySpaceMembers` của [`crate::space_cloud_migration`]) và
 //! đóng tài khoản (`SendClosureResultEmail` của
-//! [`crate::account_closure`]). Ngoại lệ duy nhất có chủ đích:
+//! [`crate::account_closure`]), khóa tạm khóa khôi phục
+//! ([`crate::recovery_key_attempts::RecoveryKeyAttemptEffect::NotifyRecoveryKeyAttemptLockout`])
+//! và nhân chứng đốt OTP
+//! ([`crate::otp_passkey_defence::OtpDefenceEffect::NotifyOtpChallengeBurned`],
+//! CTO-AUTH-01/CTO-NOTIFY-01 bổ sung 22/12/2026). Ngoại lệ duy nhất có chủ đích:
 //! `NotifyMemberBeforeNextView` của cấu hình space là thông báo
 //! trong ứng dụng chặn trước lần xem kế tiếp, ngữ nghĩa trình
 //! diện/xác nhận chờ Smith chốt thông báo cấu hình, **không** vào sổ
@@ -117,6 +121,7 @@
 //! | SpaceCloudMigration | `PushDevice`/`EmailIdentity` | `Space` | còn đủ điều kiện |
 //! | ClosureResultEmail | `RetainedClosureContact` đúng `closure_id` | `Account` | cựu người nhận |
 //! | RecoveryKeyAttemptLockout (chỉ sai liên tiếp 5 và 9, nguồn đúng `attempt_id` lần sai gây khóa tạm) | `PushDevice`/`EmailIdentity` của đúng tài khoản ngữ cảnh | `Account` | còn đủ điều kiện |
+//! | OtpChallengeBurned (đốt lần sai thứ 5, witness tối đa 1/24 giờ/tài khoản, nguồn đúng `attempt_id` lần thử gây đốt) | `PushDevice`/`EmailIdentity` của đúng tài khoản ngữ cảnh | `Account` | còn đủ điều kiện |
 //!
 //! Ràng buộc kind con đóng thêm: email cũ nhận cả ba kind thông báo
 //! đổi email, email mới chỉ `PendingChangeCancelled`/
@@ -171,10 +176,34 @@
 //! người nhận former mới, `SendFormerMemberNotice` chưa consumer
 //! giữ nguyên và interim không gửi; ops không nhận thông báo.
 //!
+//! Bảng người nhận nhân chứng đốt OTP (`OtpChallengeBurned`) và
+//! khóa tạm khóa khôi phục (`RecoveryKeyAttemptLockout`) đã đóng
+//! phía aggregate nguồn: ảnh chụp tại sự kiện trong cùng giao
+//! dịch phát hiệu ứng — push mọi thiết bị tin cậy `Active` của
+//! đúng tài khoản (trần
+//! [`crate::cto_policy::MAX_TRUSTED_DEVICES`] = 10) cộng đúng
+//! một danh tính email hiện tại của tài khoản; không thiết bị
+//! `Active` nào thì chỉ email; không chặn sự kiện nguồn khi
+//! thiếu máy `Active`. Cấm tuyệt đối email đích
+//! `NewEmailForChange` chưa chứng minh, `FormerOwnerEmail`,
+//! `RetainedClosureContact`, thành viên/cựu thành viên space,
+//! ops và tài khoản khác; người nhận đóng băng tại sự kiện, ức
+//! chế lúc claim theo cơ chế sẵn có. Ma trận ép phần kiểm được
+//! từ bản ghi giao (nguồn/kind/dạng người nhận push-email/cùng
+//! tài khoản ngữ cảnh/lớp còn đủ điều kiện/ưu tiên `Security`)
+//! ở cả enqueue lẫn rehydrate, không grandfather bản ghi cũ:
+//! ngữ cảnh `Space`, `FormerOwnerEmail`/`RetainedClosureContact`,
+//! người nhận khác tài khoản và nguồn họ khác đều bị từ chối.
+//! Email là danh tính **hiện tại** (không phải đích chưa chứng
+//! minh) và tập push **đầy đủ** mọi máy `Active` là nghĩa vụ
+//! tầng gọi tại ảnh chụp sự kiện (residual: domain không tự
+//! chứng minh được hai trục đó từ bản ghi giao).
+//!
 //! Ưu tiên suy đóng từ kind ([`NotificationPriority`], không bool
 //! tầng gọi trình): sự kiện bảo mật gồm mọi kind thiết bị, đổi
 //! email, chuyển két, đóng tài khoản, khóa tạm đường trình khóa
-//! khôi phục `RecoveryKeyAttemptLockout`, `OwnerSecurityEvent` của
+//! khôi phục `RecoveryKeyAttemptLockout`, nhân chứng đốt OTP
+//! `OtpChallengeBurned`, `OwnerSecurityEvent` của
 //! cloud/sao lưu và vòng đời `SecurityLockSet`/`SecurityLockCleared`/
 //! `AccountClosedDeletingSpace`; còn lại `Standard`. Tầng gọi xếp
 //! hàng ưu tiên `Security` và thao tác tương tác hơn tác vụ nền
@@ -701,12 +730,14 @@ use crate::ids::{
     AccountClosureId, AccountClosureOperationId, AccountId, CloudConnectionOperationId, DeviceId,
     DeviceOperationId, EmailChangeOperationId, EmailIdentityId, ItemOperationId,
     LifecycleOperationId, NotificationClaimId, NotificationDeliveryId, NotificationOperationId,
-    PendingDeviceEnrollmentId, RecoveryKeyAttemptId, SpaceCloudMigrationOperationId, SpaceId,
-    UploadOperationId, VaultBackupOperationId, VaultTransferOperationId,
+    OtpVerificationAttemptId, PendingDeviceEnrollmentId, RecoveryKeyAttemptId,
+    SpaceCloudMigrationOperationId, SpaceId, UploadOperationId, VaultBackupOperationId,
+    VaultTransferOperationId,
 };
 use crate::invite::UnixSeconds;
 use crate::item_deletion::{ItemAuditKind, ItemNotifyTarget};
 use crate::lifecycle::{LifecycleEventKind, NotifyTarget, notify_target_event_allowed};
+use crate::otp_passkey_defence::OtpPurpose;
 use crate::space_cloud_migration::SpaceCloudMigrationNotificationKind;
 use crate::upload::{UploadAuditKind, UploadNotifyTarget};
 use crate::vault_backup::VaultBackupNotificationKind;
@@ -836,6 +867,10 @@ pub enum NotificationSource {
     SpaceCloudMigration(SpaceCloudMigrationOperationId),
     AccountClosure(AccountClosureOperationId),
     RecoveryKeyAttempt(RecoveryKeyAttemptId),
+    /// Đúng lần thử kiểm mã OTP gây đốt challenge nhân chứng;
+    /// chỉ trục nguồn khử trùng lặp, payload kind không mang
+    /// challenge/email/passkey ID.
+    OtpAttempt(OtpVerificationAttemptId),
 }
 
 impl NotificationSource {
@@ -853,6 +888,7 @@ impl NotificationSource {
             Self::SpaceCloudMigration(id) => id.as_uuid(),
             Self::AccountClosure(id) => id.as_uuid(),
             Self::RecoveryKeyAttempt(id) => id.as_uuid(),
+            Self::OtpAttempt(id) => id.as_uuid(),
         }
     }
 }
@@ -996,6 +1032,18 @@ pub enum NotificationKind {
     RecoveryKeyAttemptLockout {
         consecutive_failures: u32,
     },
+    /// Nhân chứng đốt challenge OTP ở lần sai thứ 5
+    /// (CTO-AUTH-01/CTO-NOTIFY-01 bổ sung 22/12/2026): tối đa
+    /// một lần witness mỗi tài khoản trong cửa sổ 24 giờ,
+    /// payload báo số lần đốt đã nén từ lần witness trước;
+    /// người nhận là email/push của đúng tài khoản ngữ cảnh
+    /// theo bảng nhân chứng ở doc module. Không
+    /// challenge/email/passkey ID, mã OTP, thẻ HMAC, địa chỉ
+    /// email, IP hay thiết bị.
+    OtpChallengeBurned {
+        purpose: OtpPurpose,
+        suppressed_burns_since_last_witness: u32,
+    },
 }
 
 impl NotificationKind {
@@ -1014,7 +1062,8 @@ impl NotificationKind {
             | Self::Device(_)
             | Self::VaultTransfer { .. }
             | Self::ClosureResultEmail { .. }
-            | Self::RecoveryKeyAttemptLockout { .. } => NotificationPriority::Security,
+            | Self::RecoveryKeyAttemptLockout { .. }
+            | Self::OtpChallengeBurned { .. } => NotificationPriority::Security,
             Self::CloudConnection(CloudNotificationDeliveryKind::OwnerSecurityEvent(_))
             | Self::VaultBackup(VaultBackupNotificationDeliveryKind::OwnerSecurityEvent(_)) => {
                 NotificationPriority::Security
@@ -1955,6 +2004,19 @@ fn validate_matrix(
                     || *consecutive_failures
                         == crate::cto_policy::RECOVERY_KEY_NOTIFY_SECOND_FAILURES)
             {
+                Ok(RecipientStillEligible)
+            } else {
+                Err(mismatch)
+            }
+        }
+        (NotificationSource::OtpAttempt(_), NotificationKind::OtpChallengeBurned { .. }) => {
+            // Nhân chứng đốt OTP: chỉ push/email của đúng tài
+            // khoản ngữ cảnh, lớp còn đủ điều kiện; dạng cựu
+            // người nhận/giữ lại, ngữ cảnh space và người nhận
+            // khác tài khoản đều lệch (bảng người nhận đầy đủ
+            // ở doc module, phần hiện tại/đầy đủ là nghĩa vụ
+            // tầng gọi).
+            if account_recipient_ok {
                 Ok(RecipientStillEligible)
             } else {
                 Err(mismatch)
@@ -3963,6 +4025,166 @@ mod tests {
             .map(|_| ()),
             Err(NotificationDeliveryError::AssertionMismatch)
         );
+    }
+
+    #[test]
+    fn matrix_otp_burn_and_recovery_lockout_recipients_enqueue_and_rehydrate() {
+        // Nhân chứng đốt OTP + khóa tạm khóa khôi phục: chỉ
+        // push/email của đúng tài khoản ngữ cảnh, ưu tiên
+        // Security, lớp còn đủ điều kiện (bảng người nhận đầy
+        // đủ ở doc module; email hiện tại/tập push đầy đủ là
+        // nghĩa vụ tầng gọi).
+        let otp_source = NotificationSource::OtpAttempt(
+            OtpVerificationAttemptId::from_uuid(Uuid::from_u128(700)).unwrap(),
+        );
+        let otp_kind = NotificationKind::OtpChallengeBurned {
+            purpose: OtpPurpose::SignIn,
+            suppressed_burns_since_last_witness: 3,
+        };
+        let recovery_source = NotificationSource::RecoveryKeyAttempt(
+            RecoveryKeyAttemptId::from_uuid(Uuid::from_u128(701)).unwrap(),
+        );
+        let recovery_kind = NotificationKind::RecoveryKeyAttemptLockout {
+            consecutive_failures: 5,
+        };
+        for (source, kind) in [
+            (otp_source, otp_kind.clone()),
+            (recovery_source, recovery_kind.clone()),
+        ] {
+            for recipient in [push_recipient(), email_recipient()] {
+                let mut delivery = create_ok(
+                    source,
+                    kind.clone(),
+                    recipient,
+                    NotificationContext::Account(account(1)),
+                );
+                assert_eq!(delivery.priority(), NotificationPriority::Security);
+                assert_eq!(
+                    delivery.eligibility_class(),
+                    NotificationEligibilityClass::RecipientStillEligible
+                );
+                // Lớp cựu người nhận không claim được.
+                assert!(
+                    claim_as(
+                        &mut delivery,
+                        710,
+                        711,
+                        NotificationEligibilityClass::FormerRecipientNotice,
+                        OCC,
+                    )
+                    .is_err()
+                );
+                claim_still(&mut delivery, 712, 713, OCC).unwrap();
+            }
+        }
+        // Lệch ma trận enqueue cả hai kind: dạng cựu người
+        // nhận/giữ lại, người nhận khác tài khoản, ngữ cảnh
+        // space/khác tài khoản, nguồn họ khác chéo nhau.
+        let former = NotificationRecipient::FormerOwnerEmail {
+            account_id: account(1),
+        };
+        let retained = NotificationRecipient::RetainedClosureContact {
+            account_id: account(1),
+            closure_id: AccountClosureId::from_uuid(Uuid::from_u128(702)).unwrap(),
+        };
+        let other_push = NotificationRecipient::PushDevice {
+            account_id: account(9),
+            device_id: device(2),
+        };
+        let other_email = NotificationRecipient::EmailIdentity {
+            account_id: account(9),
+            email_identity_id: email_identity(4),
+        };
+        for (source, kind) in [
+            (otp_source, otp_kind.clone()),
+            (recovery_source, recovery_kind.clone()),
+        ] {
+            for (recipient, context) in [
+                (former, NotificationContext::Account(account(1))),
+                (retained, NotificationContext::Account(account(1))),
+                (other_push, NotificationContext::Account(account(1))),
+                (other_email, NotificationContext::Account(account(1))),
+                (push_recipient(), NotificationContext::Space(space(3))),
+                (email_recipient(), NotificationContext::Account(account(9))),
+            ] {
+                assert_eq!(
+                    NotificationDelivery::create(
+                        assertion(source, kind.clone(), recipient, context),
+                        ts(OCC),
+                    )
+                    .map(|_| ()),
+                    Err(NotificationDeliveryError::AssertionMismatch)
+                );
+            }
+        }
+        for (source, kind) in [
+            (recovery_source, otp_kind.clone()),
+            (otp_source, recovery_kind.clone()),
+        ] {
+            assert_eq!(
+                NotificationDelivery::create(
+                    assertion(
+                        source,
+                        kind,
+                        email_recipient(),
+                        NotificationContext::Account(account(1)),
+                    ),
+                    ts(OCC),
+                )
+                .map(|_| ()),
+                Err(NotificationDeliveryError::AssertionMismatch)
+            );
+        }
+        // Rehydrate: bản ghi chế nhất quán binding nhưng lệch
+        // ma trận bị từ chối InvalidRecord; bản hợp lệ qua và
+        // roundtrip giữ nguyên trục.
+        let valid = create_ok(
+            otp_source,
+            otp_kind.clone(),
+            email_recipient(),
+            NotificationContext::Account(account(1)),
+        );
+        let restored = NotificationDelivery::rehydrate(
+            valid.to_record(),
+            ExpectedNotificationDeliveryBinding {
+                delivery_id: valid.delivery_id(),
+                source: otp_source,
+                kind: otp_kind.clone(),
+                recipient: email_recipient(),
+                context: NotificationContext::Account(account(1)),
+                policy: policy(),
+            },
+            ts(OCC),
+        )
+        .unwrap();
+        assert_eq!(restored.kind(), &otp_kind);
+        assert_eq!(restored.priority(), NotificationPriority::Security);
+        for (recipient, context) in [
+            (former, NotificationContext::Account(account(1))),
+            (retained, NotificationContext::Account(account(1))),
+            (other_email, NotificationContext::Account(account(1))),
+            (email_recipient(), NotificationContext::Space(space(3))),
+        ] {
+            let mut record = valid.to_record();
+            record.recipient = recipient;
+            record.context = context;
+            assert_eq!(
+                NotificationDelivery::rehydrate(
+                    record,
+                    ExpectedNotificationDeliveryBinding {
+                        delivery_id: valid.delivery_id(),
+                        source: otp_source,
+                        kind: otp_kind.clone(),
+                        recipient,
+                        context,
+                        policy: policy(),
+                    },
+                    ts(OCC),
+                )
+                .map(|_| ()),
+                Err(NotificationDeliveryError::InvalidRecord)
+            );
+        }
     }
 
     #[test]
