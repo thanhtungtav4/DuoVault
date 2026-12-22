@@ -917,10 +917,16 @@ fn multi_code_enums_match_exhaustive_expectations() {
 // file, parser tay test-only (không thêm dependency) bỏ đúng span
 // của từng item đơn giản bị gate bởi `cfg` chứa token `test` ở vị
 // trí dương (kể cả `any(...)`/`all(...)`/lồng nhau/khoảng trắng tùy
-// ý) hoặc vị từ `cfg` hằng-sai (`cfg(any())`,
-// `cfg(all(any(), test))`, `cfg(not(all()))`, ...: item không bao
-// giờ biên dịch nên literal trong đó không phải bằng chứng
-// production), rồi quét tiếp phần
+// ý) hoặc vị từ `cfg` hằng-sai khi xét mọi phép gán atom (atom là
+// định danh trần như `test`/`unix` và từng cặp `name = "value"` như
+// `feature = "x"`, mỗi atom độc lập): `cfg(any())`,
+// `cfg(all(test, not(test)))`, `cfg(all(feature = "x",
+// not(feature = "x")))` không bao giờ biên dịch nên literal trong
+// đó không phải bằng chứng production. Ngược lại vị từ hằng-đúng
+// kiểu `cfg(any(test, not(test)))` luôn biên dịch ở production nên
+// không gate mà quét. Vị từ không hằng (đúng ở phép gán này, sai ở
+// phép gán khác) giữ policy cũ: chứa `test` dương thì gate, còn
+// lại quét. Rồi quét tiếp phần
 // còn lại: production code nằm sau một item `cfg(test)` vẫn bị quét,
 // không bị giấu bởi điểm cắt. File module con khai báo dưới gate như
 // vậy (file test tách riêng, kể cả module con của nó, khai báo trong
@@ -943,11 +949,15 @@ fn multi_code_enums_match_exhaustive_expectations() {
 //   Literal nằm trong thân `macro_rules!` được tính như production
 //   (macro chỉ expand ở test có thể che mã mồ côi; ngược lại macro
 //   expand ở production với mã chưa đăng ký thì bị bắt). Token
-//   `mod <tên>` trong thân `macro_rules!`/macro invocation phía
-//   production, và trong macro invocation bị gate/nằm trong item
-//   bị gate, thì parser không phân giải được nên fail-closed
-//   panic: khai báo `mod` thường ngoài macro để được quét/loại
-//   đúng, hoặc chuyển macro vào `mod tests`. Khai báo `mod` trong
+//   `mod <tên>` trong thân `macro_rules!` là fail-closed panic bất
+//   kể gate (kể cả `cfg(test)`/hằng-sai, trong `mod tests`/khối
+//   inner-gate/item bị gate, hay trong file test tách riêng): định
+//   nghĩa macro là template parser không phân giải được, không
+//   được giấu khai báo module trong đó. Token `mod <tên>` trong
+//   macro invocation phía production, và trong macro invocation bị
+//   gate/nằm trong item bị gate, cũng fail-closed panic: khai báo
+//   `mod` thường ngoài macro để được quét/loại đúng, hoặc chuyển
+//   macro invocation vào `mod tests`. Khai báo `mod` trong
 //   thân item đơn giản bị gate (`fn`/`impl`/`const` block) và
 //   trong khối/file bị inner-gate thì được ghi là gated, không
 //   đăng ký production.
@@ -965,8 +975,11 @@ fn multi_code_enums_match_exhaustive_expectations() {
 //   thấy; đừng đặt `public_code` dưới gate mơ hồ kiểu đó. Ngược lại
 //   `cfg(not(test))`, `cfg(feature = "test")`, `cfg(testing)` và
 //   mọi vị từ hằng-đúng (`cfg(all())`, `cfg(not(any()))`,
-//   `cfg(any(all(), test))` — giá trị hằng xét trước token `test`
-//   dương) không phải gate nên vẫn quét; mẫu `#[cfg(...test...)]`
+//   `cfg(any(all(), test))`, `cfg(any(test, not(test)))`,
+//   `cfg(any(feature = "x", not(feature = "x")))` — giá trị hằng
+//   xét mọi phép gán atom trước token `test` dương; atom
+//   `feature = "x"` và `feature = "y"` độc lập, không suy loại trừ
+//   lẫn nhau) không phải gate nên vẫn quét; mẫu `#[cfg(...test...)]`
 //   nằm trong comment/chuỗi/char literal cũng không gate. Chỉ item
 //   đơn giản trong whitelist (`mod`/`const`/`static`/`fn`/`impl`/
 //   `struct`/`enum`/`trait`/`type`/`use`/`macro_rules!`/macro
@@ -974,7 +987,11 @@ fn multi_code_enums_match_exhaustive_expectations() {
 //   (match arm/guard, `let`/`for`/statement, field/variant/param,
 //   closure param, pattern/toán tử, turbofish statement,
 //   block/biểu thức) là fail-closed panic yêu cầu chuyển vào
-//   `mod tests`, thay vì parser đoán span. Inner gate
+//   `mod tests`, thay vì parser đoán span. Macro invocation bị gate
+//   mà ngay sau delimiter là continuation `(` (call) hoặc `[`
+//   (index) cũng fail-closed panic như vậy: invocation khi đó là
+//   một phần của biểu thức lớn hơn, span item độc lập không chắc
+//   chắn. Inner gate
 //   `#![cfg(test)]` chỉ được hỗ trợ ở đầu file/khối.
 //   `#[cfg_attr(..., path = "...")]` fail-closed panic (đường dẫn
 //   module phụ thuộc cfg không phân giải tĩnh được); dùng
@@ -1058,11 +1075,13 @@ fn parse_ident(source: &str, index: usize) -> Option<(String, usize)> {
     Some((source[start..cursor].to_owned(), cursor))
 }
 
-/// Token của một vị từ `cfg(...)`: định danh, chuỗi (nội dung không
-/// quan trọng, chỉ để không nhận nhầm `feature = "test"`), dấu câu.
+/// Token của một vị từ `cfg(...)`: định danh, chuỗi kèm giá trị đã
+/// giải escape (để atom `name = "value"` phân biệt theo đúng giá
+/// trị, và không nhận nhầm `feature = "test"` là token `test`), dấu
+/// câu.
 enum CfgToken {
     Ident(String),
-    Str,
+    Str(String),
     Punct(u8),
 }
 
@@ -1075,10 +1094,20 @@ fn cfg_tokens(predicate: &str) -> Vec<CfgToken> {
         if index >= bytes.len() {
             break;
         }
-        if let Some((_, after)) =
-            consume_raw_string(bytes, index).or_else(|| consume_quoted_string(bytes, index))
-        {
-            tokens.push(CfgToken::Str);
+        if let Some((content, after)) = consume_raw_string(bytes, index) {
+            // Raw string giữ nguyên văn giá trị.
+            let value = content
+                .map(|(start, end)| predicate[start..end].to_owned())
+                .unwrap_or_default();
+            tokens.push(CfgToken::Str(value));
+            index = after;
+        } else if let Some((content, after)) = consume_quoted_string(bytes, index) {
+            // String thường giải escape để `feature = "x"` và
+            // `feature = "\x78"` là cùng một atom.
+            let value = content
+                .map(|(start, end)| unescape_string_literal(&predicate[start..end]))
+                .unwrap_or_default();
+            tokens.push(CfgToken::Str(value));
             index = after;
         } else if let Some((ident, after)) = parse_ident(predicate, index) {
             tokens.push(CfgToken::Ident(ident));
@@ -1128,7 +1157,7 @@ fn cfg_predicate_has_positive_test(tokens: &[CfgToken], pos: &mut usize, negated
         }
         Some(CfgToken::Punct(b'=')) => {
             *pos += 1;
-            if matches!(tokens.get(*pos), Some(CfgToken::Str)) {
+            if matches!(tokens.get(*pos), Some(CfgToken::Str(_))) {
                 *pos += 1;
             }
             false
@@ -1143,91 +1172,217 @@ fn cfg_has_positive_test(predicate: &str) -> bool {
     cfg_predicate_has_positive_test(&tokens, &mut pos, false)
 }
 
-/// Giá trị hằng của một vị từ `cfg` nếu suy được bất kể cấu hình:
-/// `any()` hằng-sai, `all()` hằng-đúng, `not` đảo giá trị hằng,
-/// `any`/`all` gấp hằng theo luật ba trị; `test`/`feature = "..."`/
-/// `unix`/định danh khác là ẩn số (`None`) vì phụ thuộc lần biên
-/// dịch. Item dưới vị từ hằng-sai không bao giờ tồn tại, kể cả khi
-/// chạy test, nên literal trong đó không phải bằng chứng production.
-fn cfg_predicate_known_value(tokens: &[CfgToken], pos: &mut usize) -> Option<bool> {
+/// Atom của vị từ `cfg`: định danh trần (`test`, `unix`, ...) hoặc
+/// cặp `name = "value"` (`feature = "x"`, `target_os = "linux"`).
+/// Mỗi atom độc lập khi xét mọi phép gán: `feature = "x"` và
+/// `feature = "y"` là hai atom khác nhau (cả hai có thể cùng đúng),
+/// không suy loại trừ lẫn nhau giữa các giá trị của cùng một tên.
+type CfgAtom = (String, Option<String>);
+
+/// Cây vị từ `cfg` gồm `any`/`all`/`not` và atom; dạng khác
+/// (hàm lạ, `not` không đúng một con, thiếu dấu phẩy, thừa token)
+/// không phân tích được và coi như không suy được giá trị hằng.
+enum CfgExpr {
+    Atom(CfgAtom),
+    Any(Vec<CfgExpr>),
+    All(Vec<CfgExpr>),
+    Not(Box<CfgExpr>),
+}
+
+fn cfg_parse_expr(tokens: &[CfgToken], pos: &mut usize) -> Option<CfgExpr> {
     let Some(CfgToken::Ident(name)) = tokens.get(*pos) else {
-        *pos += 1;
         return None;
     };
     let name = name.clone();
     *pos += 1;
     match tokens.get(*pos) {
         Some(CfgToken::Punct(b'(')) => {
+            if !matches!(name.as_str(), "any" | "all" | "not") {
+                return None;
+            }
             *pos += 1;
             let mut children = Vec::new();
             loop {
                 match tokens.get(*pos) {
-                    None => break,
                     Some(CfgToken::Punct(b')')) => {
                         *pos += 1;
                         break;
                     }
-                    Some(CfgToken::Punct(b',')) => *pos += 1,
-                    _ => children.push(cfg_predicate_known_value(tokens, pos)),
+                    _ => {
+                        children.push(cfg_parse_expr(tokens, pos)?);
+                        match tokens.get(*pos) {
+                            Some(CfgToken::Punct(b',')) => *pos += 1,
+                            Some(CfgToken::Punct(b')')) => {}
+                            _ => return None,
+                        }
+                    }
                 }
             }
             match name.as_str() {
-                "any" => {
-                    if children.contains(&Some(true)) {
-                        Some(true)
-                    } else if children.iter().all(|child| *child == Some(false)) {
-                        Some(false)
-                    } else {
-                        None
-                    }
+                "any" => Some(CfgExpr::Any(children)),
+                "all" => Some(CfgExpr::All(children)),
+                _ => {
+                    let [only] = children.try_into().ok()?;
+                    Some(CfgExpr::Not(Box::new(only)))
                 }
-                "all" => {
-                    if children.contains(&Some(false)) {
-                        Some(false)
-                    } else if children.iter().all(|child| *child == Some(true)) {
-                        Some(true)
-                    } else {
-                        None
-                    }
-                }
-                "not" if children.len() == 1 => children[0].map(|value| !value),
-                _ => None,
             }
         }
         Some(CfgToken::Punct(b'=')) => {
             *pos += 1;
-            if matches!(tokens.get(*pos), Some(CfgToken::Str)) {
-                *pos += 1;
-            }
-            None
+            let Some(CfgToken::Str(value)) = tokens.get(*pos) else {
+                return None;
+            };
+            let value = value.clone();
+            *pos += 1;
+            Some(CfgExpr::Atom((name, Some(value))))
         }
+        _ => Some(CfgExpr::Atom((name, None))),
+    }
+}
+
+fn cfg_collect_atoms(expr: &CfgExpr, atoms: &mut Vec<CfgAtom>) {
+    match expr {
+        CfgExpr::Atom(atom) => {
+            if !atoms.contains(atom) {
+                atoms.push(atom.clone());
+            }
+        }
+        CfgExpr::Any(children) | CfgExpr::All(children) => {
+            for child in children {
+                cfg_collect_atoms(child, atoms);
+            }
+        }
+        CfgExpr::Not(child) => cfg_collect_atoms(child, atoms),
+    }
+}
+
+/// Giá trị ba trị của vị từ dưới một phép gán một phần: `Some` khi
+/// các atom đã gán quyết định kết quả bất kể atom còn lại
+/// (`any` có con đúng, `all` có con sai, `any()` sai, `all()`
+/// đúng), `None` khi còn phụ thuộc atom chưa gán.
+fn cfg_expr_partial_value(expr: &CfgExpr, assignment: &BTreeMap<CfgAtom, bool>) -> Option<bool> {
+    match expr {
+        CfgExpr::Atom(atom) => assignment.get(atom).copied(),
+        CfgExpr::Any(children) => {
+            let mut all_false = true;
+            for child in children {
+                match cfg_expr_partial_value(child, assignment) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => all_false = false,
+                }
+            }
+            all_false.then_some(false)
+        }
+        CfgExpr::All(children) => {
+            let mut all_true = true;
+            for child in children {
+                match cfg_expr_partial_value(child, assignment) {
+                    Some(false) => return Some(false),
+                    Some(true) => {}
+                    None => all_true = false,
+                }
+            }
+            all_true.then_some(true)
+        }
+        CfgExpr::Not(child) => cfg_expr_partial_value(child, assignment).map(|value| !value),
+    }
+}
+
+/// Có phép gán atom nào làm vị từ bằng `target` không, xét mọi
+/// phép gán với cắt tỉa ba trị (nhánh đã quyết định ngược `target`
+/// không cần xét tiếp). `None` khi vượt ngân sách tìm kiếm: coi
+/// như không suy được thay vì đoán.
+fn cfg_expr_can_be(
+    expr: &CfgExpr,
+    target: bool,
+    atoms: &[CfgAtom],
+    assignment: &mut BTreeMap<CfgAtom, bool>,
+    budget: &mut usize,
+) -> Option<bool> {
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    match cfg_expr_partial_value(expr, assignment) {
+        Some(value) => Some(value == target),
+        None => {
+            let atom = atoms
+                .iter()
+                .find(|atom| !assignment.contains_key(*atom))?
+                .clone();
+            for value in [true, false] {
+                assignment.insert(atom.clone(), value);
+                let result = cfg_expr_can_be(expr, target, atoms, assignment, budget);
+                assignment.remove(&atom);
+                match result {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => return None,
+                }
+            }
+            Some(false)
+        }
+    }
+}
+
+/// Giá trị hằng của một vị từ `cfg` khi xét mọi phép gán atom:
+/// `Some(true)` nếu đúng ở mọi phép gán (hằng-đúng kiểu
+/// `any(test, not(test))`, `any(feature = "x",
+/// not(feature = "x"))`, `all()`), `Some(false)` nếu sai ở mọi
+/// phép gán (hằng-sai kiểu `all(test, not(test))`,
+/// `all(unix, not(unix))`, `any()`), `None` nếu đúng ở phép gán
+/// này và sai ở phép gán khác, vị từ không phân tích được, hoặc
+/// vượt ngân sách tìm kiếm. Item dưới vị từ hằng-sai không bao giờ
+/// tồn tại, kể cả khi chạy test, nên literal trong đó không phải
+/// bằng chứng production; item dưới vị từ hằng-đúng luôn tồn tại ở
+/// production nên phải quét.
+fn cfg_predicate_known_value(predicate: &str) -> Option<bool> {
+    let tokens = cfg_tokens(predicate);
+    let mut pos = 0;
+    let expr = cfg_parse_expr(&tokens, &mut pos)?;
+    if pos != tokens.len() {
+        return None;
+    }
+    let mut atoms = Vec::new();
+    cfg_collect_atoms(&expr, &mut atoms);
+    // Vị từ `cfg` thật trong code chỉ vài atom; ngân sách này thừa
+    // cho mọi dạng hằng-đúng/hằng-sai có cấu trúc cắt tỉa được, và
+    // chặn treo test trước vị từ chế tác khổng lồ.
+    let mut budget = 262_144_usize;
+    let mut assignment = BTreeMap::new();
+    let can_be_true = cfg_expr_can_be(&expr, true, &atoms, &mut assignment, &mut budget)?;
+    let can_be_false = cfg_expr_can_be(&expr, false, &atoms, &mut assignment, &mut budget)?;
+    match (can_be_true, can_be_false) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
         _ => None,
     }
 }
 
 /// Item dưới vị từ này có bị loại khỏi quét production không.
-/// Giá trị hằng xét trước token `test` dương: vị từ hằng-đúng kiểu
-/// `cfg(any(all(), test))` luôn biên dịch ở production nên không
-/// gate (dù chứa `test` dương), vị từ hằng-sai kiểu `cfg(any())`
-/// hay `cfg(not(any(all(), test)))` không bao giờ biên dịch nên
-/// gate. Chỉ khi giá trị hằng không suy được mới xét `test` dương
+/// Giá trị hằng xét mọi phép gán atom trước token `test` dương:
+/// vị từ hằng-đúng kiểu `cfg(any(test, not(test)))` luôn biên dịch
+/// ở production nên không gate (dù chứa `test` dương), vị từ
+/// hằng-sai kiểu `cfg(all(test, not(test)))` hay
+/// `cfg(all(unix, not(unix)))` không bao giờ biên dịch nên gate.
+/// Chỉ khi vị từ không hằng mới giữ policy cũ: xét `test` dương
 /// (phía test, hoặc mơ hồ `any(test, feature = "...")`).
 fn cfg_is_gated(predicate: &str) -> bool {
-    let tokens = cfg_tokens(predicate);
-    let mut pos = 0;
-    match cfg_predicate_known_value(&tokens, &mut pos) {
+    match cfg_predicate_known_value(predicate) {
         Some(true) => false,
         Some(false) => true,
         None => cfg_has_positive_test(predicate),
     }
 }
 
-/// Giải escape nội dung string literal thường của `#[path = "..."]`
-/// (`\\`, `\"`, `\xNN`, `\u{...}`, nối dòng `\\<newline>`, ...)
-/// thành đường dẫn thật rustc dùng; escape lạ/không hợp lệ thì
-/// fail-closed panic thay vì phân giải sai file rồi quét nhầm file
-/// test như production. Raw string không qua hàm này.
-fn unescape_path_literal(content: &str) -> String {
+/// Giải escape nội dung string literal thường (`#[path = "..."]`,
+/// giá trị atom `name = "value"` của `cfg`): `\\`, `\"`, `\xNN`,
+/// `\u{...}`, nối dòng `\\<newline>`, ... thành giá trị thật
+/// rustc dùng; escape lạ/không hợp lệ thì fail-closed panic thay vì
+/// phân giải sai file/atom rồi quét nhầm file test như production.
+/// Raw string không qua hàm này.
+fn unescape_string_literal(content: &str) -> String {
     let mut unescaped = String::with_capacity(content.len());
     let mut chars = content.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -1248,14 +1403,16 @@ fn unescape_path_literal(content: &str) -> String {
                 let value = u32::from_str_radix(&hex, 16)
                     .ok()
                     .filter(|value| hex.len() == 2 && *value <= 0x7f)
-                    .unwrap_or_else(|| panic!("#[path] chứa escape \\x không hợp lệ: {content:?}"));
+                    .unwrap_or_else(|| {
+                        panic!("string literal chứa escape \\x không hợp lệ: {content:?}")
+                    });
                 unescaped.push(char::from_u32(value).expect("\\xNN ASCII là char hợp lệ"));
             }
             Some('u') => {
                 assert_eq!(
                     chars.next(),
                     Some('{'),
-                    "#[path] chứa escape \\u không hợp lệ: {content:?}"
+                    "string literal chứa escape \\u không hợp lệ: {content:?}"
                 );
                 let mut hex = String::new();
                 loop {
@@ -1263,17 +1420,19 @@ fn unescape_path_literal(content: &str) -> String {
                         Some('}') => break,
                         Some('_') => {}
                         Some(digit) if digit.is_ascii_hexdigit() => hex.push(digit),
-                        _ => panic!("#[path] chứa escape \\u{{...}} không hợp lệ: {content:?}"),
+                        _ => panic!(
+                            "string literal chứa escape \\u{{...}} không hợp lệ: {content:?}"
+                        ),
                     }
                 }
                 let value = u32::from_str_radix(&hex, 16)
                     .ok()
                     .filter(|_| !hex.is_empty() && hex.len() <= 6)
                     .unwrap_or_else(|| {
-                        panic!("#[path] chứa escape \\u{{...}} không hợp lệ: {content:?}")
+                        panic!("string literal chứa escape \\u{{...}} không hợp lệ: {content:?}")
                     });
                 unescaped.push(char::from_u32(value).unwrap_or_else(|| {
-                    panic!("#[path] chứa escape \\u{{...}} không phải char: {content:?}")
+                    panic!("string literal chứa escape \\u{{...}} không phải char: {content:?}")
                 }));
             }
             // Nối dòng: `\` cuối dòng (kèm khoảng trắng) bỏ qua
@@ -1292,10 +1451,10 @@ fn unescape_path_literal(content: &str) -> String {
                 }
                 assert!(
                     saw_newline,
-                    "#[path] chứa escape khoảng trắng không hợp lệ: {content:?}"
+                    "string literal chứa escape khoảng trắng không hợp lệ: {content:?}"
                 );
             }
-            other => panic!("#[path] chứa escape không hỗ trợ {other:?}: {content:?}"),
+            other => panic!("string literal chứa escape không hỗ trợ {other:?}: {content:?}"),
         }
     }
     unescaped
@@ -1408,7 +1567,7 @@ fn parse_attribute(source: &str, index: usize) -> Option<ParsedAttribute> {
         let path = if raw.is_some() {
             source[start..end].to_owned()
         } else {
-            unescape_path_literal(&source[start..end])
+            unescape_string_literal(&source[start..end])
         };
         return Some(ParsedAttribute {
             end: close + 1,
@@ -1514,6 +1673,88 @@ fn macro_invocation_at(source: &str, index: usize) -> Option<(usize, usize)> {
     Some((open, end))
 }
 
+/// Thân định nghĩa `macro_rules!` tại `index` (chỉ số của token
+/// `macro_rules`): trả `(chỉ số ngoặc mở thân, chỉ số ngay sau
+/// thân)` nếu đúng dạng `macro_rules! <tên> <delimiter cân bằng>`.
+fn macro_rules_body_at(source: &str, index: usize) -> Option<(usize, usize)> {
+    let bytes = source.as_bytes();
+    let (head, after_head) = parse_ident(source, index)?;
+    if head != "macro_rules" {
+        return None;
+    }
+    let bang = skip_ws_comments(bytes, after_head);
+    if bytes.get(bang) != Some(&b'!') {
+        return None;
+    }
+    let (_, after_name) = ident_at(source, bang + 1)?;
+    let open = skip_ws_comments(bytes, after_name);
+    if !matches!(bytes.get(open), Some(b'(' | b'[' | b'{')) {
+        return None;
+    }
+    let end = skip_balanced(source, open)?;
+    Some((open, end))
+}
+
+/// Thân `macro_rules!` chứa token `mod <tên>` là fail-closed panic
+/// bất kể gate: định nghĩa macro là template parser không phân
+/// giải được, kể cả khi định nghĩa nằm dưới `cfg(test)`/hằng-sai,
+/// trong `mod tests`/khối inner-gate/item bị gate, hay trong file
+/// test tách riêng — không được giấu khai báo module trong đó rồi
+/// trông cậy gate để loại file con.
+fn assert_macro_rules_has_no_mod_decl(source: &str, open: usize, end: usize) {
+    assert!(
+        !macro_body_has_mod_decl(source, open, end),
+        "token `mod` trong macro_rules! không được parser drift phân giải bất kể gate: \
+         khai báo mod thường ngoài macro"
+    );
+}
+
+/// Quét toàn file tìm mọi định nghĩa `macro_rules!` chứa token
+/// `mod <tên>` và panic bất kể gate/ngữ cảnh gated bao quanh: span
+/// bị gate bao quanh (`mod tests`, khối inner-gate, item bị gate)
+/// bị bỏ khỏi phần production nên vòng quét chính không tới được
+/// định nghĩa bên trong, nhưng miễn trừ phía test không còn nữa.
+/// Token trong comment/chuỗi/char literal/attribute không tính.
+fn assert_no_macro_rules_mod_decl_anywhere(source: &str) {
+    let bytes = source.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let skipped = skip_ws_comments(bytes, index);
+        if skipped != index {
+            index = skipped;
+            continue;
+        }
+        if let Some((_, after)) =
+            consume_raw_string(bytes, index).or_else(|| consume_quoted_string(bytes, index))
+        {
+            index = after;
+            continue;
+        }
+        if bytes[index] == b'\''
+            && let Some(after) = consume_char_literal(source, bytes, index)
+        {
+            index = after;
+            continue;
+        }
+        if bytes[index] == b'#'
+            && let Some(attribute) = parse_attribute(source, index)
+        {
+            index = attribute.end;
+            continue;
+        }
+        if let Some((ident, after_ident)) = parse_ident(source, index) {
+            if ident == "macro_rules"
+                && let Some((open, end)) = macro_rules_body_at(source, index)
+            {
+                assert_macro_rules_has_no_mod_decl(source, open, end);
+            }
+            index = after_ident;
+            continue;
+        }
+        index += source[index..].chars().next().map_or(1, char::len_utf8);
+    }
+}
+
 /// Chỉ số ngay sau một item bị gate kết thúc bằng khối/macro
 /// delimiter tại `end`: nuốt một `;` ngay sau nếu có (câu rỗng),
 /// nhưng token tiếp nối biểu thức/danh sách (`,`/`.`/`?`/toán tử/
@@ -1540,6 +1781,23 @@ fn after_gated_block_end(source: &str, end: usize, item_start: usize) -> usize {
             end
         }
     }
+}
+
+/// Chỉ số ngay sau một macro invocation bị gate kết thúc tại `end`.
+/// Ngoài các continuation mà [`after_gated_block_end`] đã chặn,
+/// `(` (call kết quả macro) hoặc `[` (index kết quả macro) ngay
+/// sau delimiter cũng là continuation của cùng biểu thức: invocation
+/// không phải item độc lập có span chắc chắn nên fail-closed panic
+/// thay vì bỏ đúng thân macro rồi quét phần continuation như
+/// production độc lập. Chỉ áp cho macro invocation: sau item khối
+/// bị gate (`fn`/`mod`/...), `(`/`[` mở đầu câu biểu thức
+/// production kế tiếp là hợp lệ và vẫn được quét.
+fn after_gated_macro_invocation_end(source: &str, end: usize, item_start: usize) -> usize {
+    let next = skip_ws_comments(source.as_bytes(), end);
+    if matches!(source.as_bytes().get(next), Some(b'(' | b'[')) {
+        gated_construct_panic(source, item_start);
+    }
+    after_gated_block_end(source, end, item_start)
 }
 
 /// Span của item bị gate kết thúc bằng `;` ở độ sâu ngoặc 0
@@ -1722,8 +1980,10 @@ fn gated_block_item_end(source: &str, start: usize, item_start: usize, allow_sem
 /// variant/param, closure param, pattern/toán tử, turbofish
 /// statement, block/biểu thức, `union`/`extern` block, ...) đều
 /// fail-closed panic yêu cầu chuyển vào `mod tests`, thay vì đoán
-/// span. Production nằm sau item đơn giản bị gate vẫn được quét
-/// tiếp vì span kết thúc đúng tại `;`/khối cân bằng của item.
+/// span; macro invocation bị gate có continuation `(`/`[` ngay sau
+/// delimiter cũng panic như vậy. Production nằm sau item đơn giản
+/// bị gate vẫn được quét tiếp vì span kết thúc đúng tại `;`/khối
+/// cân bằng của item.
 fn gated_item_end(source: &str, start: usize) -> usize {
     let bytes = source.as_bytes();
     let item_start = skip_ws_comments(bytes, start);
@@ -1738,7 +1998,7 @@ fn gated_item_end(source: &str, start: usize) -> usize {
         }
         if bytes[index..].starts_with(b"::") {
             return match macro_invocation_at(source, index) {
-                Some((_, end)) => after_gated_block_end(source, end, item_start),
+                Some((_, end)) => after_gated_macro_invocation_end(source, end, item_start),
                 None => gated_construct_panic(source, item_start),
             };
         }
@@ -1928,25 +2188,17 @@ fn gated_item_end(source: &str, start: usize) -> usize {
                 return gated_block_item_end(source, after_head, item_start, false);
             }
             "macro_rules" => {
-                let bang = skip_ws_comments(bytes, after_head);
-                if bytes.get(bang) != Some(&b'!') {
-                    gated_construct_panic(source, item_start);
-                }
-                let Some((_, after_name)) = ident_at(source, bang + 1) else {
+                let Some((open, end)) = macro_rules_body_at(source, index) else {
                     gated_construct_panic(source, item_start);
                 };
-                let open = skip_ws_comments(bytes, after_name);
-                if !matches!(bytes.get(open), Some(b'(' | b'[' | b'{')) {
-                    gated_construct_panic(source, item_start);
-                }
-                let Some(end) = skip_balanced(source, open) else {
-                    gated_construct_panic(source, item_start);
-                };
+                // Chứa `mod` thì panic bất kể gate của chính định
+                // nghĩa này, không bỏ span như item bị gate thường.
+                assert_macro_rules_has_no_mod_decl(source, open, end);
                 return after_gated_block_end(source, end, item_start);
             }
             _ => {
                 return match macro_invocation_at(source, index) {
-                    Some((_, end)) => after_gated_block_end(source, end, item_start),
+                    Some((_, end)) => after_gated_macro_invocation_end(source, end, item_start),
                     None => gated_construct_panic(source, item_start),
                 };
             }
@@ -2001,8 +2253,9 @@ fn enclosing_block_end(source: &str, start: usize, brace_depth: usize) -> usize 
 }
 
 /// Phần production của một file nguồn: toàn bộ file trừ span của
-/// từng item đơn giản bị gate bởi `cfg` chứa `test` dương (khi giá
-/// trị hằng không suy được) hoặc hằng-sai (`cfg(any())`) —
+/// từng item đơn giản bị gate bởi `cfg` chứa `test` dương (khi vị
+/// từ không hằng) hoặc hằng-sai xét mọi phép gán atom
+/// (`cfg(any())`, `cfg(all(test, not(test)))`) —
 /// `#[cfg(test)] mod tests { ... }`,
 /// `#[ cfg ( any ( test , feature = "x" ) ) ] fn helper() { ... }`
 /// đều bị bỏ đúng span của nó, và quét tiếp production code nằm
@@ -2015,10 +2268,16 @@ fn enclosing_block_end(source: &str, start: usize, brace_depth: usize) -> usize 
 /// trước/sau `#[cfg(test)]`, để attribute chờ không rò sang item
 /// production kế tiếp. Inner attribute gate (`#![cfg(test)]`) chỉ
 /// được hỗ trợ ở đầu file/khối và bỏ tới hết khối chứa nó; đặt ở
-/// giữa khối là fail-closed panic. `#[cfg(not(test))]` và
-/// `#[cfg(any(all(), test))]` (hằng-đúng) thì không bỏ; mẫu gate
-/// trong comment/chuỗi/char literal cũng không bỏ.
+/// giữa khối là fail-closed panic. `#[cfg(not(test))]` và vị từ
+/// hằng-đúng (`#[cfg(any(all(), test))]`,
+/// `#[cfg(any(test, not(test)))]`) thì không bỏ; mẫu gate trong
+/// comment/chuỗi/char literal cũng không bỏ. Macro invocation bị
+/// gate có continuation `(`/`[` và `macro_rules!` chứa `mod` bất
+/// kể gate đều fail-closed panic.
 fn production_source(source: &str) -> String {
+    // `macro_rules!` chứa `mod` panic bất kể gate, kể cả trong span
+    // gated bao quanh mà vòng quét chính sẽ bỏ qua.
+    assert_no_macro_rules_mod_decl_anywhere(source);
     let bytes = source.as_bytes();
     let mut production = String::with_capacity(source.len());
     let mut brace_depth = 0_usize;
@@ -2110,7 +2369,17 @@ fn production_source(source: &str) -> String {
             index = cursor;
             continue;
         }
-        if let Some((_, after_ident)) = parse_ident(source, index) {
+        if let Some((ident, after_ident)) = parse_ident(source, index) {
+            // `macro_rules!` chứa `mod` panic bất kể gate; định
+            // nghĩa bị gate đã bị bỏ ở nhánh attribute phía trên
+            // (và cũng panic trong `gated_item_end`), còn định
+            // nghĩa tới được đây là phía production. Thân không
+            // chứa `mod` vẫn quét literal như production như cũ.
+            if ident == "macro_rules"
+                && let Some((open, end)) = macro_rules_body_at(source, index)
+            {
+                assert_macro_rules_has_no_mod_decl(source, open, end);
+            }
             production.push_str(&source[index..after_ident]);
             at_block_start = false;
             index = after_ident;
@@ -2199,13 +2468,15 @@ fn macro_body_has_mod_decl(source: &str, start: usize, end: usize) -> bool {
 /// của inner attribute (`#![cfg(test)]` ở đầu file/khối), và của
 /// item đơn giản bao quanh (`#[cfg(test)] fn`/`impl`/... chứa khai
 /// báo `mod` trong thân) đều lan xuống khai báo bên trong: khai
-/// báo như vậy được ghi là gated, không đăng ký production. Macro
-/// invocation bị gate (hoặc nằm trong item bị gate) mà thân chứa
-/// token `mod <tên>` thì fail-closed panic, vì thân macro là token
-/// tree không phân giải tĩnh được; macro invocation phía
-/// production chứa `mod` cũng panic như cũ. Chỉ macro nằm trong
-/// inline module/inner-gate đã gated mới được quét thân để ghi các
-/// khai báo `mod` trong đó là gated. Construct bị gate ngoài
+/// báo như vậy được ghi là gated, không đăng ký production.
+/// `macro_rules!` chứa token `mod <tên>` là fail-closed panic bất
+/// kể gate/ngữ cảnh gated/file test tách riêng, vì thân định nghĩa
+/// là template không phân giải tĩnh được. Macro invocation bị gate
+/// (hoặc nằm trong item bị gate) mà thân chứa token `mod <tên>` thì
+/// fail-closed panic như vậy; macro invocation phía production
+/// chứa `mod` cũng panic. Chỉ macro invocation nằm trong inline
+/// module/inner-gate đã gated mới được quét thân để ghi các khai
+/// báo `mod` trong đó là gated. Construct bị gate ngoài
 /// whitelist item đơn giản (arm/guard, `let`/`for`/statement,
 /// field/variant/param, closure param, pattern/toán tử, turbofish
 /// statement, block/biểu thức) là fail-closed panic yêu cầu
@@ -2400,25 +2671,14 @@ fn module_declarations(source: &str) -> Vec<ModuleDecl> {
                 "macro_rules" => {
                     // Bỏ qua cả thân định nghĩa (token trong đó là
                     // template, không phải khai báo thật), nhưng
-                    // `mod <tên>` trong thân phía production là
-                    // fail-closed; định nghĩa đã bị gate thì không
-                    // expand ở production nên được bỏ qua.
-                    let bang = skip_ws_comments(bytes, after_ident);
-                    let name_start = skip_ws_comments(bytes, bang + 1);
-                    let body = parse_ident(source, name_start).and_then(|(_, after_name)| {
-                        let open = skip_ws_comments(bytes, after_name);
-                        matches!(bytes.get(open), Some(b'(' | b'[' | b'{'))
-                            .then(|| skip_balanced(source, open).map(|end| (open, end)))
-                            .flatten()
-                    });
-                    match body {
-                        Some((open, end)) if bytes.get(bang) == Some(&b'!') => {
-                            assert!(
-                                pending_gated
-                                    || context_gated
-                                    || !macro_body_has_mod_decl(source, open, end),
-                                "token `mod` trong macro_rules! không được parser drift phân giải: khai báo mod thường ngoài macro"
-                            );
+                    // `mod <tên>` trong thân là fail-closed panic
+                    // bất kể gate: cả khi định nghĩa bị gate, nằm
+                    // trong ngữ cảnh gated, hay trong file test tách
+                    // riêng (hàm này quét mọi file để phân giải khai
+                    // báo), không có miễn trừ phía test.
+                    match macro_rules_body_at(source, index) {
+                        Some((open, end)) => {
+                            assert_macro_rules_has_no_mod_decl(source, open, end);
                             index = if pending_gated && !context_gated {
                                 gated_item_end(source, index)
                             } else {
@@ -3625,14 +3885,14 @@ fn dead_cfg_any_gate_does_not_hide_orphans() {
 
     // Macro không chứa token `mod` thì quét bình thường (literal
     // trong thân `macro_rules!` tính như production, đúng giới hạn
-    // đã ghi); `macro_rules!` đã bị gate chứa `mod` là template
-    // không expand ở production nên được bỏ qua. Macro invocation
-    // bị gate chứa `mod` thì fail-closed panic (test riêng bên
-    // dưới), không đăng ký file con là production.
+    // đã ghi); `macro_rules!` chứa `mod` thì fail-closed panic bất
+    // kể gate (test riêng bên dưới), không còn miễn trừ phía test.
+    // Macro invocation bị gate chứa `mod` cũng fail-closed panic
+    // (test riêng bên dưới), không đăng ký file con là production.
     assert_eq!(
         production_codes_from_files(&files(&[(
             "src/lib.rs",
-            "macro_rules! code {\n    () => { \"macro.code\" };\n}\npub const A: &str = \"prod.code\";\n#[cfg(test)]\nmacro_rules! test_mod {\n    () => { mod helper; };\n}\n",
+            "macro_rules! code {\n    () => { \"macro.code\" };\n}\npub const A: &str = \"prod.code\";\n#[cfg(test)]\nmacro_rules! test_code {\n    () => { \"test.macro\" };\n}\n",
         )])),
         BTreeSet::from(["macro.code".to_owned(), "prod.code".to_owned()])
     );
@@ -3722,6 +3982,279 @@ fn cfg_any_all_test_is_always_production_not_gated() {
             ("src/dead.rs", "pub const T: &str = \"orphan.code\";\n"),
         ])),
         BTreeSet::from(["prod.code".to_owned()])
+    );
+}
+
+/// Thông điệp panic từ `catch_unwind`, để assert fail-closed đúng
+/// lý do chứ không chỉ "có panic".
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
+}
+
+#[test]
+fn cfg_tautology_scans_and_contradiction_gates_over_all_atom_assignments() {
+    // BLOCK vòng 4 (F1): giá trị hằng xét mọi phép gán atom, gồm
+    // atom `name = "value"`. Hằng-đúng luôn biên dịch ở production
+    // nên quét dù chứa `test` dương; hằng-sai không bao giờ biên
+    // dịch nên gate dù không chứa `test`.
+    for gate in [
+        "#[cfg(any(test, not(test)))]",
+        "#[cfg(any(not(test), test))]",
+        "#[cfg(any(unix, not(unix)))]",
+        "#[cfg(not(all(test, not(test))))]",
+        "#[cfg(all(any(test, not(test)), any(unix, not(unix))))]",
+        "#[cfg(any(all(test, unix), not(test), not(unix)))]",
+        "#[cfg(any(feature = \"x\", not(feature = \"x\")))]",
+        "#[cfg(any(feature=\"x\",not( feature = \"x\" )))]",
+        "#[cfg(any(all(feature = \"x\", unix), not(feature = \"x\"), not(unix)))]",
+        "#[cfg(any(feature = \"test\", not(feature = \"test\")))]",
+        r#"#[cfg(any(feature = "x", not(feature = "\x78")))]"#,
+        r##"#[cfg(any(feature = r#"x"#, not(feature = "x")))]"##,
+    ] {
+        let source = format!(
+            "{gate}\npub const A: &str = \"prod.code\";\npub const AFTER: &str = \"after.code\";\n"
+        );
+        assert_eq!(
+            extract_public_code_literals(&production_source(&source)),
+            BTreeSet::from(["after.code".to_owned(), "prod.code".to_owned()]),
+            "gate hằng-đúng {gate:?} phải quét như production"
+        );
+    }
+    // Inner gate hằng-đúng cũng không bỏ file/khối.
+    assert_eq!(
+        extract_public_code_literals(&production_source(
+            "#![cfg(any(test, not(test)))]\npub const A: &str = \"prod.code\";\n"
+        )),
+        BTreeSet::from(["prod.code".to_owned()])
+    );
+
+    for gate in [
+        "#[cfg(all(test, not(test)))]",
+        "#[cfg(all(not(test), test))]",
+        "#[cfg(all(unix, not(unix)))]",
+        "#[cfg(not(any(test, not(test))))]",
+        "#[cfg(all(feature = \"x\", not(feature = \"x\")))]",
+        "#[cfg(all(any(test, unix), not(test), not(unix)))]",
+        "#[cfg(all(feature = \"test\", not(feature = \"test\")))]",
+        "#[cfg(any(all(test, not(test)), all(unix, not(unix))))]",
+    ] {
+        let source = format!(
+            "{gate}\npub const A: &str = \"orphan.code\";\npub const AFTER: &str = \"after.code\";\n"
+        );
+        assert_eq!(
+            extract_public_code_literals(&production_source(&source)),
+            BTreeSet::from(["after.code".to_owned()]),
+            "gate hằng-sai {gate:?} phải loại khỏi quét, production sau đó vẫn quét"
+        );
+    }
+    // Inner gate hằng-sai bỏ cả file dù không chứa `test`.
+    assert!(
+        extract_public_code_literals(&production_source(
+            "#![cfg(all(unix, not(unix)))]\npub const A: &str = \"orphan.code\";\n"
+        ))
+        .is_empty()
+    );
+
+    // Vị từ không hằng giữ policy cũ: chứa `test` dương thì gate,
+    // còn lại quét. Atom `feature = "x"`/`feature = "y"` độc lập
+    // nên các dạng trộn hai giá trị không phải hằng-đúng/hằng-sai.
+    for (gate, scanned) in [
+        ("#[cfg(any(test, unix))]", false),
+        ("#[cfg(all(test, unix))]", false),
+        ("#[cfg(any(test, not(unix)))]", false),
+        (
+            "#[cfg(any(test, feature = \"x\", not(feature = \"y\")))]",
+            false,
+        ),
+        ("#[cfg(any(not(test), unix))]", true),
+        ("#[cfg(all(not(test), unix))]", true),
+        ("#[cfg(any(feature = \"x\", feature = \"y\"))]", true),
+        ("#[cfg(all(feature = \"x\", not(feature = \"y\")))]", true),
+        ("#[cfg(all(unix, not(test)))]", true),
+    ] {
+        let source = format!(
+            "{gate}\npub const A: &str = \"prod.code\";\npub const AFTER: &str = \"after.code\";\n"
+        );
+        let expected = if scanned {
+            BTreeSet::from(["after.code".to_owned(), "prod.code".to_owned()])
+        } else {
+            BTreeSet::from(["after.code".to_owned()])
+        };
+        assert_eq!(
+            extract_public_code_literals(&production_source(&source)),
+            expected,
+            "gate không hằng {gate:?} giữ policy cũ"
+        );
+    }
+
+    // Khai báo `mod` dưới vị từ hằng-đúng là production, dưới vị từ
+    // hằng-sai là file chết bị loại, kể cả atom `name = "value"`.
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "#[cfg(any(test, not(test)))]\npub mod prod;\n#[cfg(any(feature = \"x\", not(feature = \"x\")))]\npub mod feat;\n#[cfg(all(unix, not(unix)))]\nmod dead;\n#[cfg(all(feature = \"x\", not(feature = \"x\")))]\nmod dead_feat;\n#[cfg(all(test, not(test)))]\nmod dead_test;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/feat.rs", "pub const A: &str = \"feat.code\";\n"),
+            ("src/dead.rs", "pub const T: &str = \"orphan.code\";\n"),
+            ("src/dead_feat.rs", "pub const T: &str = \"feat.orphan\";\n"),
+            ("src/dead_test.rs", "pub const T: &str = \"test.orphan\";\n"),
+        ])),
+        BTreeSet::from(["feat.code".to_owned(), "prod.code".to_owned()])
+    );
+}
+
+#[test]
+fn gated_macro_invocation_call_or_index_continuation_is_fail_closed() {
+    // BLOCK vòng 4 (F2): macro invocation bị gate mà ngay sau
+    // delimiter là `(` (call) hoặc `[` (index) là một phần của biểu
+    // thức lớn hơn, span item độc lập không chắc chắn nên
+    // fail-closed panic thay vì bỏ thân macro rồi quét continuation
+    // như production độc lập.
+    for source in [
+        "#[cfg(test)]\nfoo!{}(\"orphan.code\");\n",
+        "#[cfg(test)]\nfoo!{}[\"orphan.code\"];\n",
+        "#[cfg(test)]\nfoo!(\"x\") (\"orphan.code\");\n",
+        "#[cfg(test)]\nfoo![\"x\"] [\"orphan.code\"];\n",
+        "#[cfg(test)]\nfoo::bar!{} /* continuation */ (\"orphan.code\");\n",
+        "#[cfg(test)]\n::foo!{}\n[\"orphan.code\"];\n",
+        "#[cfg(any())]\nfoo!{}(\"orphan.code\");\n",
+        "#[cfg(all(test, not(test)))]\nfoo!{}[0];\n",
+        "fn f() {\n    #[cfg(test)]\n    foo!{}(\"orphan.code\");\n}\n",
+        "fn f() {\n    #[cfg(test)]\n    foo!{}[0];\n}\n",
+    ] {
+        let result = std::panic::catch_unwind(|| production_source(source));
+        let payload = result.expect_err("continuation của gated macro phải panic fail-closed");
+        assert!(
+            panic_message(payload).contains("chuyển vào `mod tests`"),
+            "source {source:?}"
+        );
+    }
+    // Qua đường phân giải khai báo `mod` cũng panic, không chỉ khi
+    // trích phần production của từng file.
+    let result = std::panic::catch_unwind(|| {
+        production_codes_from_files(&[(
+            PathBuf::from("src/lib.rs"),
+            "#[cfg(test)]\nfoo!{}(\"orphan.code\");\n".to_owned(),
+        )])
+    });
+    let payload = result.expect_err("continuation của gated macro phải panic fail-closed");
+    assert!(panic_message(payload).contains("chuyển vào `mod tests`"));
+
+    // Đối chứng: gated macro invocation kết thúc bằng `;` rồi
+    // production sau đó vẫn quét; sau item khối bị gate, `(`/`[`
+    // mở câu biểu thức production kế tiếp vẫn quét; macro
+    // invocation production có continuation vẫn quét bình thường.
+    assert_eq!(
+        extract_public_code_literals(&production_source(
+            "#[cfg(test)]\nfoo!{};\npub const AFTER: &str = \"after.code\";\n"
+        )),
+        BTreeSet::from(["after.code".to_owned()])
+    );
+    assert_eq!(
+        extract_public_code_literals(&production_source(
+            "fn f() {\n    #[cfg(test)]\n    fn helper() {}\n    (\"after.code\");\n    [\"array.code\"];\n}\n"
+        )),
+        BTreeSet::from(["after.code".to_owned(), "array.code".to_owned()])
+    );
+    assert_eq!(
+        extract_public_code_literals(&production_source(
+            "foo!{}(\"prod.code\");\nfoo!{}[\"index.code\"];\n"
+        )),
+        BTreeSet::from(["index.code".to_owned(), "prod.code".to_owned()])
+    );
+}
+
+#[test]
+fn macro_rules_containing_mod_is_fail_closed_regardless_of_gate() {
+    // BLOCK vòng 4 (F3): `macro_rules!` chứa token `mod <tên>` panic
+    // bất kể gate của chính định nghĩa, không còn miễn trừ phía test
+    // như vòng trước.
+    for source in [
+        "#[cfg(test)]\nmacro_rules! m { () => { mod helper; }; }\n",
+        "#[cfg(any())]\nmacro_rules! m { () => { mod helper; }; }\n",
+        "#[cfg(all(unix, not(unix)))]\nmacro_rules! m { () => { mod helper; }; }\n",
+        "#[cfg(any(test, not(test)))]\nmacro_rules! m { () => { mod helper; }; }\n",
+        "macro_rules! m { () => { mod helper {} }; }\n",
+        "#[cfg(test)]\nmacro_rules! m { () => { pub mod helper; }; }\n",
+        // Ngữ cảnh gated bao quanh cũng không miễn trừ, kể cả khi
+        // chỉ trích phần production của file.
+        "#[cfg(test)]\nmod tests {\n    macro_rules! m { () => { mod helper; }; }\n}\n",
+        "mod outer {\n    #![cfg(test)]\n    macro_rules! m { () => { mod helper; }; }\n}\n",
+        "#[cfg(test)]\nfn f() {\n    macro_rules! m { () => { mod helper; }; }\n}\n",
+        "#![cfg(test)]\nmacro_rules! m { () => { mod helper; }; }\n",
+    ] {
+        let result = std::panic::catch_unwind(|| production_source(source));
+        let payload = result.expect_err("macro_rules chứa mod phải panic fail-closed bất kể gate");
+        assert!(
+            panic_message(payload).contains("token `mod` trong macro_rules!"),
+            "source {source:?}"
+        );
+    }
+
+    // Ngữ cảnh gated bao quanh và file test tách riêng cũng không
+    // miễn trừ: đường phân giải khai báo quét mọi file.
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    for entries in [
+        vec![(
+            "src/lib.rs",
+            "#[cfg(test)]\nmod tests {\n    macro_rules! m { () => { mod helper; }; }\n}\n",
+        )],
+        vec![(
+            "src/lib.rs",
+            "mod outer {\n    #![cfg(test)]\n    macro_rules! m { () => { mod helper; }; }\n}\n",
+        )],
+        vec![(
+            "src/lib.rs",
+            "#[cfg(test)]\nfn f() {\n    macro_rules! m { () => { mod helper; }; }\n}\n",
+        )],
+        vec![
+            ("src/lib.rs", "#[cfg(test)]\nmod tests;\n"),
+            (
+                "src/tests.rs",
+                "macro_rules! m { () => { mod helper; }; }\n",
+            ),
+        ],
+        vec![(
+            "src/lib.rs",
+            "#![cfg(test)]\nmacro_rules! m { () => { mod helper; }; }\n",
+        )],
+    ] {
+        let entries = files(&entries);
+        let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+        let payload = result.expect_err("macro_rules chứa mod phải panic fail-closed bất kể gate");
+        assert!(
+            panic_message(payload).contains("token `mod` trong macro_rules!"),
+            "entries phải panic vì macro_rules chứa mod"
+        );
+    }
+
+    // Đối chứng: `macro_rules!` không chứa token `mod <tên>` (kể cả
+    // `mod` trong chuỗi/comment hay định danh chứa `mod`) quét bình
+    // thường, literal production trong thân vẫn tính, thân bị gate
+    // vẫn bị bỏ.
+    assert_eq!(
+        production_codes_from_files(&files(&[(
+            "src/lib.rs",
+            "macro_rules! code { () => { \"macro.code\" }; }\n#[cfg(test)]\nmacro_rules! test_code { () => { \"test.macro\" }; }\nmacro_rules! words { () => { \"mod helper;\" }; }\n// macro_rules! commented { () => { mod helper; }; }\nmacro_rules! idents { () => { mod_helper; module; }; }\npub const A: &str = \"prod.code\";\n",
+        )])),
+        BTreeSet::from(["macro.code".to_owned(), "prod.code".to_owned()])
     );
 }
 
