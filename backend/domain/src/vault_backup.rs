@@ -33,8 +33,8 @@
 //! `configure` chỉ máy chính tin cậy + tài khoản `Active`; cấu hình
 //! giống hệt khi đang `Enabled` là `NoChange` **có ghi bản ghi**,
 //! không hiệu ứng. Chờ đổi email mất email cũ chặn `configure`/`start`/
-//! `begin_restore` fail-closed; tắt theo §4.4 hiện hành vẫn được
-//! trong chờ.
+//! `begin_restore` fail-closed; tắt trong chờ kiểm trục khởi tạo
+//! lúc tiêu thụ grant (phía khởi tạo chặn, thiết bị chính khác qua).
 //!
 //! # Ảnh chụp, sequence, retention/prune
 //!
@@ -469,7 +469,8 @@ use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
     AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionGrant, SensitiveActionPolicy,
+    SensitiveActionDenial, SensitiveActionGrant, SensitiveActionPolicy,
+    check_restriction_at_consume,
 };
 
 const PUBLIC_CODE: &str = "vault.backup_not_available";
@@ -1730,8 +1731,9 @@ enum AuthorityPath {
     /// Máy chính tin cậy + `Active`; chờ đổi email mất email cũ chặn
     /// (cấu hình/bắt đầu).
     PrimaryBlockPending,
-    /// Máy chính tin cậy + `Active`; chờ đổi email không chặn (tắt
-    /// theo §4.4, hủy bản đang ghi).
+    /// Máy chính tin cậy + `Active`; chờ đổi email không chặn thô
+    /// (tắt theo §4.4 kiểm trục khởi tạo lúc tiêu thụ grant, hủy bản
+    /// đang ghi không đổi).
     PrimaryAllowPending,
     /// Hệ thống nội bộ: `Active`|`Inactive`, không xét thiết bị
     /// (hoàn tất/thất bại/dọn dẹp/quan sát).
@@ -2376,7 +2378,11 @@ impl AccountVaultBackup {
 
     /// Tắt sao lưu từ `Enabled` qua grant §4.4 `DisableBackup`
     /// exact (xem doc module; ngoại lệ tiêu hao thứ năm cho thử lại
-    /// exact grant tươi cùng UUID). Bản đang ghi thành `Failed {
+    /// exact grant tươi cùng UUID). Chờ đổi email kiểm lại trục khởi
+    /// tạo lúc tiêu thụ: phía khởi tạo (kể cả initiator `Unknown`)
+    /// bị `AccountRestricted` kể cả grant mint trước hạn chế và thử
+    /// lại exact, thiết bị chính khác tắt được; khóa phòng thủ chặn
+    /// tắt mọi presenter. Bản đang ghi thành `Failed {
     /// CancelledByDisable }` kèm hiệu ứng dọn; bản hoàn tất/cấu
     /// hình/đích/pin không bị đụng. Grant tiêu hao theo giá trị kể
     /// cả khi bị từ chối.
@@ -2400,6 +2406,23 @@ impl AccountVaultBackup {
             .map_err(|_| VaultBackupError::InvalidPolicy)?;
         self.check_clock_and_snapshot(snapshot, now)?;
         Self::check_authority(snapshot, AuthorityPath::PrimaryAllowPending)?;
+        // Kiểm lại trục hạn chế/khởi tạo lúc tiêu thụ (Part A):
+        // grant mint trước khi chờ đổi email xuất hiện không lách
+        // được phía khởi tạo, kể cả thử lại exact; presenter là
+        // thiết bị trình grant. Trước nhận diện thử lại/gắn kết/
+        // cửa sổ và mọi mutate nên từ chối không đổi trạng thái/
+        // generation/mốc sự kiện, không tiêu hao định danh. Cấu
+        // hình/bắt đầu không đổi: chờ vẫn chặn thô ở
+        // `PrimaryBlockPending`, khóa vẫn chặn tắt ở thẩm quyền.
+        check_restriction_at_consume(
+            snapshot.restriction,
+            SensitiveAction::DisableBackup,
+            grant.device_id(),
+        )
+        .map_err(|denial| match denial {
+            SensitiveActionDenial::RestrictionUnknown => VaultBackupError::RestrictionUnknown,
+            _ => VaultBackupError::AccountRestricted,
+        })?;
         let device_id = snapshot.device_id.expect("primary checked");
         let is_retry = self.check_retry(operation_id, |kind| match kind {
             VaultBackupFingerprintKind::Disable {
@@ -10378,15 +10401,16 @@ mod tests {
         assert!(backup.has_writing());
         assert_eq!(backup.complete_count(), 1);
         assert!(backup.restore_pin().is_some());
-        // Chờ đổi email mất email cũ: cấu hình/bắt đầu/khôi phục
-        // chặn fail-closed, tắt §4.4 vẫn qua nhưng không đụng bản
-        // Complete/pin/cấu hình, chỉ hủy bản Writing.
+        // Chờ đổi email mất email cũ do thiết bị khác khởi tạo:
+        // cấu hình/bắt đầu/khôi phục chặn fail-closed, tắt §4.4 từ
+        // thiết bị chính khác phía khởi tạo vẫn qua nhưng không đụng
+        // bản Complete/pin/cấu hình, chỉ hủy bản Writing.
         let pending = snapshot_with(
             AccountState::Active,
             Some(primary()),
             DeviceTrustState::TrustedPrimary,
             AccountRestriction::PendingEmailChangeWithoutOldEmail {
-                initiator: RestrictionInitiator::Unknown,
+                initiator: RestrictionInitiator::Known(Some(secondary())),
             },
         );
         let mut moved = settings();
@@ -12222,12 +12246,14 @@ mod tests {
     }
 
     fn qa_pending_snapshot() -> VaultBackupSnapshot {
+        // Chờ do thiết bị phụ khởi tạo, máy chính presenter là phía
+        // khác: start vẫn chặn thô, disable qua trục khởi tạo.
         snapshot_with(
             AccountState::Active,
             Some(primary()),
             DeviceTrustState::TrustedPrimary,
             AccountRestriction::PendingEmailChangeWithoutOldEmail {
-                initiator: RestrictionInitiator::Unknown,
+                initiator: RestrictionInitiator::Known(Some(secondary())),
             },
         )
     }
@@ -15196,7 +15222,8 @@ mod tests {
             ),
             Err(VaultBackupError::GrantOutsideValidityWindow)
         );
-        // Pending email không chặn disable/abort; Unknown restriction
+        // Pending email do thiết bị khác khởi tạo không chặn
+        // disable/abort; Unknown restriction
         // chặn; grant gắn thiết bị khác thiết bị chính trong snapshot
         // là GrantMismatch kể cả snapshot mang nhãn TrustedPrimary với
         // device_id phụ.
@@ -19574,5 +19601,199 @@ mod tests {
             .unwrap();
         assert!(backup.restore_pin().is_none());
         rehydrate_ok(&backup, policy());
+    }
+    #[test]
+    fn disable_restriction_initiator_axis_enforced_at_consume() {
+        // Part A: grant mint trước hạn chế (restriction None lúc
+        // mint, helper `disable_grant`) trình tiêu thụ khi đang chờ
+        // đổi email/khóa: phía khởi tạo bị chặn kể cả thử lại exact,
+        // thiết bị chính khác qua, khóa chặn mọi presenter, từ chối
+        // không đổi trạng thái/generation/mốc sự kiện và không tiêu
+        // hao định danh; cấu hình/bắt đầu không đổi.
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let locked = |initiator| AccountRestriction::Locked {
+            pending_email_change_initiator: initiator,
+        };
+        let snapshot_of = |restriction| {
+            snapshot_with(
+                AccountState::Active,
+                Some(primary()),
+                DeviceTrustState::TrustedPrimary,
+                restriction,
+            )
+        };
+        let state_of = |backup: &AccountVaultBackup| {
+            (backup.state(), backup.generation(), backup.last_event_at())
+        };
+
+        // Initiator = presenter (máy chính): AccountRestricted,
+        // không mutate; cùng định danh trình lại khi hết hạn chế
+        // thì tắt được (định danh chưa bị tiêu hao).
+        let mut backup = enabled();
+        let before = state_of(&backup);
+        assert_eq!(
+            backup.disable(
+                op(3),
+                &snapshot_of(pending(RestrictionInitiator::Known(Some(primary())))),
+                disable_grant(op(3), 1020),
+                policy(),
+                sensitive_policy(),
+                at(1020),
+            ),
+            Err(VaultBackupError::AccountRestricted)
+        );
+        assert_eq!(state_of(&backup), before);
+        assert!(matches!(
+            backup.disable(
+                op(3),
+                &primary_snapshot(),
+                disable_grant(op(3), 1030),
+                policy(),
+                sensitive_policy(),
+                at(1030),
+            ),
+            Ok(VaultBackupOutcome::Applied { .. })
+        ));
+
+        // Presenter khác phía khởi tạo (initiator thiết bị khác,
+        // hoặc khóa khôi phục máy lạ Known(None)): tắt qua.
+        for initiator in [
+            RestrictionInitiator::Known(Some(secondary())),
+            RestrictionInitiator::Known(None),
+        ] {
+            let mut backup = enabled();
+            assert!(
+                matches!(
+                    backup.disable(
+                        op(3),
+                        &snapshot_of(pending(initiator)),
+                        disable_grant(op(3), 1020),
+                        policy(),
+                        sensitive_policy(),
+                        at(1020),
+                    ),
+                    Ok(VaultBackupOutcome::Applied { .. })
+                ),
+                "{initiator:?}"
+            );
+            assert!(matches!(backup.state(), VaultBackupState::Disabled { .. }));
+        }
+
+        // Initiator Unknown/restriction Unknown fail-closed; khóa
+        // (thuần, kèm trục chờ phía khởi tạo hay thiết bị khác) chặn
+        // tắt mọi presenter. Không mutate.
+        for (restriction, expected) in [
+            (
+                pending(RestrictionInitiator::Unknown),
+                VaultBackupError::AccountRestricted,
+            ),
+            (
+                AccountRestriction::Unknown,
+                VaultBackupError::RestrictionUnknown,
+            ),
+            (
+                locked(Some(RestrictionInitiator::Known(Some(primary())))),
+                VaultBackupError::AccountRestricted,
+            ),
+            (
+                locked(Some(RestrictionInitiator::Known(Some(secondary())))),
+                VaultBackupError::AccountRestricted,
+            ),
+            (locked(None), VaultBackupError::AccountRestricted),
+        ] {
+            let mut backup = enabled();
+            let before = state_of(&backup);
+            assert_eq!(
+                backup.disable(
+                    op(3),
+                    &snapshot_of(restriction),
+                    disable_grant(op(3), 1020),
+                    policy(),
+                    sensitive_policy(),
+                    at(1020),
+                ),
+                Err(expected),
+                "{restriction:?}"
+            );
+            assert_eq!(state_of(&backup), before);
+        }
+
+        // Thử lại exact còn là thao tác cuối: trục khởi tạo áp cả
+        // cho AlreadyApplied.
+        let mut backup = enabled();
+        backup
+            .disable(
+                op(3),
+                &primary_snapshot(),
+                disable_grant(op(3), 1020),
+                policy(),
+                sensitive_policy(),
+                at(1020),
+            )
+            .unwrap();
+        let before = state_of(&backup);
+        for (restriction, expected) in [
+            (
+                pending(RestrictionInitiator::Known(Some(primary()))),
+                Err(VaultBackupError::AccountRestricted),
+            ),
+            (
+                pending(RestrictionInitiator::Unknown),
+                Err(VaultBackupError::AccountRestricted),
+            ),
+            (
+                locked(Some(RestrictionInitiator::Known(Some(primary())))),
+                Err(VaultBackupError::AccountRestricted),
+            ),
+            (
+                pending(RestrictionInitiator::Known(Some(secondary()))),
+                Ok(VaultBackupOutcome::AlreadyApplied),
+            ),
+            (
+                pending(RestrictionInitiator::Known(None)),
+                Ok(VaultBackupOutcome::AlreadyApplied),
+            ),
+            (
+                AccountRestriction::None,
+                Ok(VaultBackupOutcome::AlreadyApplied),
+            ),
+        ] {
+            assert_eq!(
+                backup.disable(
+                    op(3),
+                    &snapshot_of(restriction),
+                    disable_grant(op(3), 1030),
+                    policy(),
+                    sensitive_policy(),
+                    at(1030),
+                ),
+                expected,
+                "{restriction:?}"
+            );
+            assert_eq!(state_of(&backup), before);
+        }
+
+        // Không đổi cấu hình/bắt đầu: chờ do thiết bị khác khởi tạo
+        // vẫn chặn thô cả hai đường.
+        let mut backup = enabled();
+        let before = state_of(&backup);
+        let pending_other = snapshot_of(pending(RestrictionInitiator::Known(Some(secondary()))));
+        assert_eq!(
+            backup.configure(op(4), &pending_other, settings(), policy(), at(1020)),
+            Err(VaultBackupError::AccountRestricted)
+        );
+        assert_eq!(
+            backup.start(
+                op(4),
+                &pending_other,
+                snap(9),
+                BackupNetworkObservation::Wifi,
+                policy(),
+                at(1020),
+            ),
+            Err(VaultBackupError::AccountRestricted)
+        );
+        assert_eq!(state_of(&backup), before);
     }
 }

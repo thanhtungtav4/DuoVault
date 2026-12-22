@@ -242,7 +242,8 @@
 //! hơn/tương đương chờ G1); `Degraded` vẫn phục vụ, ngưỡng/phân loại
 //! suy giảm thuộc broker/S1-S2 — domain không đếm lỗi, không tự khóa
 //! theo thời gian; tạo/kết nối lại chỉ thiết bị chính (thiết bị phụ chờ
-//! Smith); chờ đổi email mất email cũ: ngắt theo §4.4 hiện hành, còn
+//! Smith); chờ đổi email mất email cũ: ngắt kiểm trục khởi tạo lúc
+//! tiêu thụ grant (phía khởi tạo chặn, thiết bị chính khác qua), còn
 //! tạo/kết nối lại chặn fail-closed chờ Smith; tập người nhận/nội dung
 //! thông báo chờ Smith, khôi phục qua sức khỏe không thông báo; đóng
 //! tài khoản không chuyển trạng thái ở aggregate này, token giữ
@@ -421,7 +422,8 @@ use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
     AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionGrant, SensitiveActionPolicy,
+    SensitiveActionDenial, SensitiveActionGrant, SensitiveActionPolicy,
+    check_restriction_at_consume,
 };
 
 const PUBLIC_CODE: &str = "cloud.connection_not_available";
@@ -1638,8 +1640,11 @@ impl AccountCloudConnection {
     /// ảnh chụp/phương thức mật khẩu két hoặc sinh trắc tập hiện
     /// tại/nghĩa vụ rỗng/cờ thử lại đổi email `false`/UUID trùng thao
     /// tác, cửa sổ chứa `now` không vượt trần nhỏ hơn trong hai trần
-    /// chính sách. Chờ đổi email mất email cũ vẫn ngắt được theo §4.4
-    /// hiện hành. Thử lại exact còn là thao tác cuối trình grant tươi
+    /// chính sách. Chờ đổi email mất email cũ kiểm lại trục khởi tạo
+    /// lúc tiêu thụ: phía khởi tạo (kể cả initiator `Unknown`) bị
+    /// `AccountRestricted` kể cả grant mint trước hạn chế và thử lại
+    /// exact, thiết bị chính khác ngắt được; khóa phòng thủ chặn
+    /// ngắt mọi presenter. Thử lại exact còn là thao tác cuối trình grant tươi
     /// cùng UUID nhận `AlreadyApplied` không tiêu hao lại
     /// [`crate::ids::SensitiveOperationId`] (ngoại lệ tiêu hao thứ tư), không hiệu
     /// ứng; khác trục là xung đột. Grant tiêu hao theo giá trị kể cả
@@ -1664,6 +1669,25 @@ impl AccountCloudConnection {
             .map_err(|_| CloudConnectionError::InvalidPolicy)?;
         self.check_clock_and_snapshot(snapshot, now)?;
         Self::check_authority(snapshot, AuthorityPath::Disconnect)?;
+        // Kiểm lại trục hạn chế/khởi tạo lúc tiêu thụ (Part A):
+        // grant mint trước khi chờ đổi email xuất hiện không lách
+        // được phía khởi tạo, kể cả thử lại exact; presenter là
+        // thiết bị trình grant. Trước nhận diện thử lại/gắn kết/
+        // cửa sổ và mọi mutate nên từ chối không đổi trạng thái/
+        // generation/mốc sự kiện, không tiêu hao định danh. Đường
+        // tạo/kết nối lại không nới: chờ vẫn chặn thô ở
+        // `check_authority`, khóa vẫn chặn ngắt ở đó.
+        check_restriction_at_consume(
+            snapshot.restriction,
+            SensitiveAction::DisconnectCloud {
+                connection: self.cloud_connection_id,
+            },
+            grant.device_id(),
+        )
+        .map_err(|denial| match denial {
+            SensitiveActionDenial::RestrictionUnknown => CloudConnectionError::RestrictionUnknown,
+            _ => CloudConnectionError::AccountRestricted,
+        })?;
         let target = match grant.action() {
             SensitiveAction::DisconnectCloud { connection } => Some(connection),
             _ => None,
@@ -3902,7 +3926,9 @@ mod tests {
             ),
             Err(CloudConnectionError::InvalidPhase)
         );
-        // Sinh trắc tập hiện tại cũng ngắt được; chờ đổi email vẫn ngắt.
+        // Sinh trắc tập hiện tại cũng ngắt được; chờ đổi email do
+        // thiết bị khác khởi tạo vẫn ngắt được (phía khởi tạo chặn
+        // ở test trục khởi tạo lúc tiêu thụ).
         let mut agg = created();
         let pending = snapshot_with(
             owner(),
@@ -3910,7 +3936,7 @@ mod tests {
             Some(primary()),
             DeviceTrustState::TrustedPrimary,
             AccountRestriction::PendingEmailChangeWithoutOldEmail {
-                initiator: RestrictionInitiator::Unknown,
+                initiator: RestrictionInitiator::Known(Some(secondary())),
             },
         );
         assert_eq!(
@@ -8997,7 +9023,7 @@ mod tests {
                     Some(primary()),
                     DeviceTrustState::TrustedPrimary,
                     AccountRestriction::PendingEmailChangeWithoutOldEmail {
-                        initiator: RestrictionInitiator::Unknown,
+                        initiator: RestrictionInitiator::Known(Some(secondary())),
                     },
                 ),
                 grant(op(2), 1020),
@@ -9171,7 +9197,8 @@ mod tests {
         // tài khoản -> hạn chế -> thiết bị; sức khỏe là đường hệ
         // thống (Inactive + chờ đổi email được, thiết bị bị bỏ qua,
         // Unknown vẫn fail-closed); tạo/kết nối lại chặn chờ đổi
-        // email, ngắt thì không.
+        // email thô, ngắt kiểm trục khởi tạo lúc tiêu thụ (initiator
+        // Unknown trong ma trận này chặn sau cổng thiết bị chính).
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Path {
             Create,
@@ -9235,9 +9262,28 @@ mod tests {
                                 (DeviceTrustState::TrustedPrimary, Some(device))
                                     if device == primary() =>
                                 {
-                                    Ok(())
+                                    // Ngắt dưới chờ initiator Unknown:
+                                    // trục khởi tạo lúc tiêu thụ chặn.
+                                    if path == Path::Disconnect
+                                        && matches!(
+                                            restriction,
+                                            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
+                                        )
+                                    {
+                                        Err(CloudConnectionError::AccountRestricted)
+                                    } else {
+                                        Ok(())
+                                    }
                                 }
                                 (DeviceTrustState::TrustedPrimary, Some(_)) => Err(match path {
+                                    Path::Disconnect
+                                        if matches!(
+                                            restriction,
+                                            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
+                                        ) =>
+                                    {
+                                        CloudConnectionError::AccountRestricted
+                                    }
                                     Path::Disconnect => CloudConnectionError::GrantMismatch,
                                     _ => CloudConnectionError::AssertionMismatch,
                                 }),
@@ -11698,5 +11744,195 @@ mod tests {
         );
         assert_eq!(evidence.observed_at(), at(1000));
         assert_eq!(evidence.valid_until(), at(1100));
+    }
+    #[test]
+    fn disconnect_restriction_initiator_axis_enforced_at_consume() {
+        // Part A: grant mint trước hạn chế (restriction None lúc
+        // mint, helper `grant`) trình tiêu thụ khi đang chờ đổi
+        // email/khóa: phía khởi tạo bị chặn kể cả thử lại exact,
+        // thiết bị chính khác qua, khóa chặn mọi presenter, từ chối
+        // không đổi trạng thái/generation/mốc sự kiện và không tiêu
+        // hao định danh; tạo/kết nối lại không nới.
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let locked = |initiator| AccountRestriction::Locked {
+            pending_email_change_initiator: initiator,
+        };
+        let snap = |restriction| {
+            snapshot_with(
+                owner(),
+                AccountState::Active,
+                Some(primary()),
+                DeviceTrustState::TrustedPrimary,
+                restriction,
+            )
+        };
+        let state_of =
+            |agg: &AccountCloudConnection| (agg.state(), agg.generation(), agg.last_event_at());
+
+        // Initiator = presenter (máy chính): AccountRestricted,
+        // không mutate; cùng định danh trình lại khi hết hạn chế
+        // thì ngắt được (định danh chưa bị tiêu hao).
+        let mut agg = created();
+        let before = state_of(&agg);
+        assert_eq!(
+            agg.disconnect(
+                op(2),
+                &snap(pending(RestrictionInitiator::Known(Some(primary())))),
+                grant(op(2), 1010),
+                policy(),
+                sensitive_policy(),
+                at(1010),
+            ),
+            Err(CloudConnectionError::AccountRestricted)
+        );
+        assert_eq!(state_of(&agg), before);
+        assert_eq!(
+            agg.disconnect(
+                op(2),
+                &primary_snapshot(),
+                grant(op(2), 1020),
+                policy(),
+                sensitive_policy(),
+                at(1020),
+            ),
+            Ok(CloudConnectionOutcome::Applied {
+                effects: disconnect_effects(),
+            })
+        );
+
+        // Presenter khác phía khởi tạo (initiator thiết bị khác,
+        // hoặc khóa khôi phục máy lạ Known(None)): ngắt qua.
+        for initiator in [
+            RestrictionInitiator::Known(Some(secondary())),
+            RestrictionInitiator::Known(None),
+        ] {
+            let mut agg = created();
+            assert_eq!(
+                agg.disconnect(
+                    op(2),
+                    &snap(pending(initiator)),
+                    grant(op(2), 1010),
+                    policy(),
+                    sensitive_policy(),
+                    at(1010),
+                ),
+                Ok(CloudConnectionOutcome::Applied {
+                    effects: disconnect_effects(),
+                }),
+                "{initiator:?}"
+            );
+        }
+
+        // Initiator Unknown/restriction Unknown fail-closed; khóa
+        // (thuần, kèm trục chờ phía khởi tạo hay thiết bị khác) chặn
+        // ngắt mọi presenter. Không mutate.
+        for (restriction, expected) in [
+            (
+                pending(RestrictionInitiator::Unknown),
+                CloudConnectionError::AccountRestricted,
+            ),
+            (
+                AccountRestriction::Unknown,
+                CloudConnectionError::RestrictionUnknown,
+            ),
+            (
+                locked(Some(RestrictionInitiator::Known(Some(primary())))),
+                CloudConnectionError::AccountRestricted,
+            ),
+            (
+                locked(Some(RestrictionInitiator::Known(Some(secondary())))),
+                CloudConnectionError::AccountRestricted,
+            ),
+            (locked(None), CloudConnectionError::AccountRestricted),
+        ] {
+            let mut agg = created();
+            let before = state_of(&agg);
+            assert_eq!(
+                agg.disconnect(
+                    op(2),
+                    &snap(restriction),
+                    grant(op(2), 1010),
+                    policy(),
+                    sensitive_policy(),
+                    at(1010),
+                ),
+                Err(expected),
+                "{restriction:?}"
+            );
+            assert_eq!(state_of(&agg), before);
+        }
+
+        // Thử lại exact còn là thao tác cuối: trục khởi tạo áp cả
+        // cho AlreadyApplied.
+        let mut agg = disconnected();
+        let before = state_of(&agg);
+        for (restriction, expected) in [
+            (
+                pending(RestrictionInitiator::Known(Some(primary()))),
+                Err(CloudConnectionError::AccountRestricted),
+            ),
+            (
+                pending(RestrictionInitiator::Unknown),
+                Err(CloudConnectionError::AccountRestricted),
+            ),
+            (
+                locked(Some(RestrictionInitiator::Known(Some(primary())))),
+                Err(CloudConnectionError::AccountRestricted),
+            ),
+            (
+                pending(RestrictionInitiator::Known(Some(secondary()))),
+                Ok(CloudConnectionOutcome::AlreadyApplied),
+            ),
+            (
+                pending(RestrictionInitiator::Known(None)),
+                Ok(CloudConnectionOutcome::AlreadyApplied),
+            ),
+            (
+                AccountRestriction::None,
+                Ok(CloudConnectionOutcome::AlreadyApplied),
+            ),
+        ] {
+            assert_eq!(
+                agg.disconnect(
+                    op(2),
+                    &snap(restriction),
+                    grant(op(2), 1020),
+                    policy(),
+                    sensitive_policy(),
+                    at(1020),
+                ),
+                expected,
+                "{restriction:?}"
+            );
+            assert_eq!(state_of(&agg), before);
+        }
+
+        // Không nới tạo/kết nối lại: chờ do thiết bị khác khởi tạo
+        // vẫn chặn thô cả hai đường.
+        assert_eq!(
+            AccountCloudConnection::create(
+                op(1),
+                &snap(pending(RestrictionInitiator::Known(Some(secondary())))),
+                assertion(op(1), 0, 1000),
+                policy(),
+                at(1000),
+            )
+            .err(),
+            Some(CloudConnectionError::AccountRestricted)
+        );
+        let mut agg = disconnected();
+        let generation = agg.generation();
+        assert_eq!(
+            agg.reconnect(
+                op(3),
+                &snap(pending(RestrictionInitiator::Known(Some(secondary())))),
+                assertion(op(3), generation, 1020),
+                policy(),
+                at(1020),
+            ),
+            Err(CloudConnectionError::AccountRestricted)
+        );
+        assert_eq!(state_of(&agg), before);
     }
 }

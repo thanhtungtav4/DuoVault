@@ -441,7 +441,13 @@
 //! ops cho `SendFormerMemberNotice` (không nhánh ops interim);
 //! phòng thủ OTP email cũ + passkey (không nhánh interim); trục
 //! **phiên** khởi tạo của hạn chế chờ đổi email (trục thiết bị đã
-//! thực thi, phiên residual G1); `RestoreBackup`/`PromoteBackup` trên chính máy đích tin cậy
+//! thực thi lúc mint và kiểm lại lúc tiêu thụ ở ba aggregate Part A
+//! — thu hồi thiết bị [`crate::device_registry`], ngắt cloud
+//! [`crate::cloud_connection`], tắt sao lưu
+//! [`crate::vault_backup`] — qua `check_restriction_at_consume`,
+//! kể cả thử lại exact và grant mint trước hạn chế; aggregate tiêu
+//! thụ grant còn lại chưa kiểm lại trục này lúc tiêu thụ là residual,
+//! phiên residual G1); `RestoreBackup`/`PromoteBackup` trên chính máy đích tin cậy
 //! (CTO D1–D7 đã đóng ở cổng này + aggregate; consumer thật G1/G2); chuẩn hóa/
 //! tính digest fingerprint/nền tảng + hiển thị đối chiếu
 //! `AddDevice` (pending 15 phút dùng một lần khớp exact digest đã
@@ -1427,6 +1433,27 @@ fn check_restriction(
     } else {
         Ok(())
     }
+}
+
+/// Kiểm lại trục hạn chế/khởi tạo **lúc tiêu thụ** grant ở aggregate
+/// đích (Part A: thu hồi thiết bị, ngắt cloud, tắt sao lưu): grant
+/// mint trước khi hạn chế xuất hiện (hạn chế `None` lúc mint) không
+/// được lách trục khởi tạo/khóa khi trình tiêu thụ, kể cả thử lại
+/// exact còn là thao tác cuối. Aggregate truyền hạn chế từ ảnh chụp
+/// thẩm quyền hiện tại (suy cùng giao dịch, cấm chép request),
+/// action exact của grant và thiết bị trình grant
+/// (`grant.device_id()`); hàm này chỉ bọc [`check_restriction`] —
+/// cùng bảng phân loại, không nới bất kỳ lớp nào. Aggregate gọi sau
+/// cổng ảnh chụp/thẩm quyền của nó và trước nhận diện/kết cục thử
+/// lại exact, gắn kết và mọi mutate: bị từ chối thì không đổi trạng
+/// thái/`generation`/`last_event_at` và không tiêu hao định danh
+/// thao tác (grant đã trình cháy theo giá trị như mọi từ chối).
+pub(crate) fn check_restriction_at_consume(
+    restriction: AccountRestriction,
+    action: SensitiveAction,
+    presenter_device: Option<DeviceId>,
+) -> Result<(), SensitiveActionDenial> {
+    check_restriction(restriction, action, presenter_device)
 }
 
 /// Bước hạn chế của đường thử lại khởi tạo đang chờ: chỉ đúng hạn chế
@@ -7321,6 +7348,140 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+    #[test]
+    fn check_restriction_at_consume_initiator_axis_part_a_actions() {
+        // Kiểm lại lúc tiêu thụ dùng đúng bảng mint: ba action Part A
+        // (RevokeDevice phòng thủ, DisconnectCloud/DisableBackup
+        // InitiatorBlocked) chặn đúng phía khởi tạo, qua từ thiết bị
+        // khác, initiator Unknown/restriction Unknown fail-closed,
+        // khóa thuần chỉ cho RevokeDevice qua.
+        let f = fixture();
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let locked = |initiator| AccountRestriction::Locked {
+            pending_email_change_initiator: initiator,
+        };
+        let actions = [
+            SensitiveAction::RevokeDevice {
+                target_device: f.third_device,
+            },
+            SensitiveAction::DisconnectCloud {
+                connection: f.connection,
+            },
+            SensitiveAction::DisableBackup,
+        ];
+        for action in actions {
+            let revoke = matches!(action, SensitiveAction::RevokeDevice { .. });
+            // Không hạn chế: qua mọi presenter.
+            assert_eq!(
+                check_restriction_at_consume(AccountRestriction::None, action, Some(f.device)),
+                Ok(())
+            );
+            assert_eq!(
+                check_restriction_at_consume(AccountRestriction::None, action, None),
+                Ok(())
+            );
+            // Initiator là presenter: chặn; presenter khác: qua.
+            assert_eq!(
+                check_restriction_at_consume(
+                    pending(RestrictionInitiator::Known(Some(f.device))),
+                    action,
+                    Some(f.device),
+                ),
+                Err(SensitiveActionDenial::AccountRestricted),
+                "{action:?}"
+            );
+            assert_eq!(
+                check_restriction_at_consume(
+                    pending(RestrictionInitiator::Known(Some(f.other_device))),
+                    action,
+                    Some(f.device),
+                ),
+                Ok(()),
+                "{action:?}"
+            );
+            // Khóa khôi phục máy lạ khởi tạo: presenter None là phía
+            // khởi tạo nên chặn, presenter có thiết bị là phía khác
+            // nên qua; ngược lại initiator có thiết bị thì presenter
+            // None qua trục này (cổng gắn kết/thiết bị sau vẫn xét).
+            assert_eq!(
+                check_restriction_at_consume(
+                    pending(RestrictionInitiator::Known(None)),
+                    action,
+                    None,
+                ),
+                Err(SensitiveActionDenial::AccountRestricted),
+                "{action:?}"
+            );
+            assert_eq!(
+                check_restriction_at_consume(
+                    pending(RestrictionInitiator::Known(None)),
+                    action,
+                    Some(f.device),
+                ),
+                Ok(()),
+                "{action:?}"
+            );
+            assert_eq!(
+                check_restriction_at_consume(
+                    pending(RestrictionInitiator::Known(Some(f.device))),
+                    action,
+                    None,
+                ),
+                Ok(()),
+                "{action:?}"
+            );
+            // Initiator Unknown và restriction Unknown: fail-closed.
+            assert_eq!(
+                check_restriction_at_consume(
+                    pending(RestrictionInitiator::Unknown),
+                    action,
+                    Some(f.device),
+                ),
+                Err(SensitiveActionDenial::AccountRestricted),
+                "{action:?}"
+            );
+            assert_eq!(
+                check_restriction_at_consume(AccountRestriction::Unknown, action, Some(f.device)),
+                Err(SensitiveActionDenial::RestrictionUnknown),
+                "{action:?}"
+            );
+            // Khóa kèm trục chờ: RevokeDevice phòng thủ chặn phía
+            // khởi tạo, qua từ thiết bị khác; Disconnect/Disable bị
+            // trục khóa chặn mọi presenter. Khóa thuần tương tự.
+            assert_eq!(
+                check_restriction_at_consume(
+                    locked(Some(RestrictionInitiator::Known(Some(f.device)))),
+                    action,
+                    Some(f.device),
+                ),
+                Err(SensitiveActionDenial::AccountRestricted),
+                "{action:?}"
+            );
+            assert_eq!(
+                check_restriction_at_consume(
+                    locked(Some(RestrictionInitiator::Known(Some(f.other_device)))),
+                    action,
+                    Some(f.device),
+                ),
+                if revoke {
+                    Ok(())
+                } else {
+                    Err(SensitiveActionDenial::AccountRestricted)
+                },
+                "{action:?}"
+            );
+            assert_eq!(
+                check_restriction_at_consume(locked(None), action, Some(f.device)),
+                if revoke {
+                    Ok(())
+                } else {
+                    Err(SensitiveActionDenial::AccountRestricted)
+                },
+                "{action:?}"
+            );
         }
     }
 }

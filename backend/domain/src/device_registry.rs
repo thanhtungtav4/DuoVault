@@ -231,8 +231,9 @@
 //! chính lệch sổ là `SnapshotMismatch`; tài khoản không hoạt động/
 //! không rõ chặn mọi thao tác; hạn chế `Unknown` chặn mọi thao tác;
 //! hạn chế chờ đổi email mất email cũ chặn đăng ký + chuyển máy
-//! chính mọi đường (FR-02b) và begin pending nhưng cho thu hồi +
-//! hủy pending; khóa phòng thủ không kèm trục chờ đổi email chặn
+//! chính mọi đường (FR-02b) và begin pending nhưng cho thu hồi từ
+//! thiết bị khác phía khởi tạo (kiểm lúc tiêu thụ grant) + hủy
+//! pending; khóa phòng thủ không kèm trục chờ đổi email chặn
 //! đăng ký + promote chuyển trực tiếp nhưng cho promote khôi phục
 //! sao lưu qua (khôi phục khi khóa, máy chính cũ đã thu hồi), khóa
 //! kèm trục chờ chặn cả promote khôi phục. Các cổng này áp cả cho
@@ -619,7 +620,7 @@ use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
     AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionGrant,
+    SensitiveActionDenial, SensitiveActionGrant, check_restriction_at_consume,
 };
 
 const PUBLIC_CODE: &str = "device_registry.not_available";
@@ -2515,7 +2516,8 @@ impl AccountDeviceRegistry {
             AccountRestriction::Unknown => Err(DeviceRegistryError::RestrictionUnknown),
             // Khóa phòng thủ thuần (không trục chờ đổi email):
             // thu hồi/hủy pending phòng thủ đi được (trục khởi tạo
-            // chờ xét ở cổng §4.4 khi mint grant) và promote khôi
+            // chờ của thu hồi kiểm lại lúc tiêu thụ grant ở
+            // `revoke_device`) và promote khôi
             // phục sao lưu đi được — khôi phục khi khóa là đường
             // phòng thủ/khôi phục đóng, máy chính cũ đã thu hồi +
             // khẳng định khóa tươi/biên nhận vẫn kiểm đầy đủ ở
@@ -2534,7 +2536,8 @@ impl AccountDeviceRegistry {
             // Chờ đổi email mất email cũ, thuần hoặc kèm khóa:
             // trục chờ chặn đăng ký + chuyển máy chính mọi đường
             // (gồm promote khôi phục, chặn toàn tài khoản), chỉ
-            // thu hồi/hủy pending phòng thủ đi được.
+            // thu hồi/hủy pending phòng thủ đi tiếp tới kiểm trục
+            // khởi tạo lúc tiêu thụ ở `revoke_device`.
             AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
             | AccountRestriction::Locked {
                 pending_email_change_initiator: Some(_),
@@ -3209,9 +3212,12 @@ impl AccountDeviceRegistry {
     /// gắn kết. Đích phải đang `Active`; tự thu hồi/presenter lạ bị
     /// chặn; thu hồi máy chính giữ con trỏ trỏ thiết bị đã thu hồi
     /// (không máy chính hoạt động, không tự nâng phụ) và phát yêu
-    /// cầu xóa két. Hạn chế chờ đổi email vẫn cho thu hồi. Thử lại
-    /// exact nhận `AlreadyApplied` sau kiểm ảnh chụp + grant tươi
-    /// cùng fingerprint, không tiêu hao lại grant.
+    /// cầu xóa két. Hạn chế chờ đổi email/khóa kiểm lại trục khởi
+    /// tạo lúc tiêu thụ: phía khởi tạo (kể cả initiator `Unknown`)
+    /// bị `AccountRestricted` kể cả grant mint trước hạn chế và thử
+    /// lại exact, thiết bị khác thu hồi phòng thủ được. Thử lại
+    /// exact nhận `AlreadyApplied` sau kiểm ảnh chụp + trục hạn chế
+    /// + grant tươi cùng fingerprint, không tiêu hao lại grant.
     ///
     /// # Errors
     ///
@@ -3236,6 +3242,23 @@ impl AccountDeviceRegistry {
         };
         let is_retry = self.identify_retry(operation_id, fingerprint)?;
         self.check_snapshot(snapshot, OperationKind::Revoke)?;
+        // Kiểm lại trục hạn chế/khởi tạo lúc tiêu thụ (Part A):
+        // grant mint trước khi chờ đổi email/khóa xuất hiện không
+        // lách được phía khởi tạo, kể cả thử lại exact; presenter
+        // là thiết bị trình grant. Trước chính sách/gắn kết/cửa sổ/
+        // kết cục thử lại và mọi mutate nên từ chối không đổi trạng
+        // thái/generation/mốc sự kiện, không tiêu hao định danh.
+        check_restriction_at_consume(
+            snapshot.restriction,
+            SensitiveAction::RevokeDevice {
+                target_device: target_device_id,
+            },
+            grant.device_id(),
+        )
+        .map_err(|denial| match denial {
+            SensitiveActionDenial::RestrictionUnknown => DeviceRegistryError::RestrictionUnknown,
+            _ => DeviceRegistryError::AccountRestricted,
+        })?;
         policy.validate()?;
         self.check_grant_binding(
             &grant,
@@ -22065,6 +22088,220 @@ mod tests {
                 AccountDeviceRegistry::rehydrate(record, &expected, at(20 + max - 2)).err(),
                 Some(DeviceRegistryError::InvalidRecord)
             );
+        }
+    }
+    #[test]
+    fn revoke_restriction_initiator_axis_enforced_at_consume() {
+        // Part A: grant mint trước hạn chế (restriction None lúc
+        // mint, helper `revoke_grant`) trình tiêu thụ khi đang chờ
+        // đổi email/khóa: phía khởi tạo bị chặn kể cả thử lại exact,
+        // thiết bị khác qua, từ chối không đổi trạng thái/generation/
+        // mốc sự kiện/thao tác cuối và không tiêu hao định danh.
+        let f = fx();
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let locked = |initiator| AccountRestriction::Locked {
+            pending_email_change_initiator: initiator,
+        };
+        let state_of = |aggregate: &AccountDeviceRegistry| {
+            (
+                aggregate.generation(),
+                aggregate.last_event_at(),
+                aggregate.last_operation(),
+                aggregate.trust_state(Some(f.secondary)),
+            )
+        };
+
+        // Initiator = presenter (máy chính): AccountRestricted,
+        // không mutate; cùng định danh thao tác trình lại khi hết
+        // hạn chế thì thu hồi được (định danh chưa bị tiêu hao).
+        let mut aggregate = with_secondary(&f);
+        let before = state_of(&aggregate);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot_with(
+            &f,
+            &aggregate,
+            AccountState::Active,
+            pending(RestrictionInitiator::Known(Some(f.primary))),
+        );
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::AccountRestricted)
+        );
+        assert_eq!(state_of(&aggregate), before);
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                policy(),
+                at(30),
+            ),
+            Ok(DeviceRegistryOutcome::Revoked { .. })
+        ));
+
+        // Presenter khác phía khởi tạo (kể cả initiator là chính
+        // đích, và initiator khóa khôi phục máy lạ Known(None) với
+        // presenter có thiết bị): thu hồi phòng thủ qua.
+        for initiator in [
+            RestrictionInitiator::Known(Some(f.secondary)),
+            RestrictionInitiator::Known(None),
+        ] {
+            let mut aggregate = with_secondary(&f);
+            let operation = DeviceOperationId::new();
+            let snap = snapshot_with(&f, &aggregate, AccountState::Active, pending(initiator));
+            assert!(
+                matches!(
+                    aggregate.revoke_device(
+                        operation,
+                        f.secondary,
+                        &snap,
+                        revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                        policy(),
+                        at(20),
+                    ),
+                    Ok(DeviceRegistryOutcome::Revoked { .. })
+                ),
+                "{initiator:?}"
+            );
+        }
+
+        // Initiator Unknown và restriction Unknown: fail-closed,
+        // không mutate.
+        for (restriction, expected) in [
+            (
+                pending(RestrictionInitiator::Unknown),
+                DeviceRegistryError::AccountRestricted,
+            ),
+            (
+                AccountRestriction::Unknown,
+                DeviceRegistryError::RestrictionUnknown,
+            ),
+        ] {
+            let mut aggregate = with_secondary(&f);
+            let before = state_of(&aggregate);
+            let operation = DeviceOperationId::new();
+            let snap = snapshot_with(&f, &aggregate, AccountState::Active, restriction);
+            assert_eq!(
+                aggregate.revoke_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                    policy(),
+                    at(20),
+                ),
+                Err(expected),
+                "{restriction:?}"
+            );
+            assert_eq!(state_of(&aggregate), before);
+        }
+
+        // Khóa kèm trục chờ: initiator = presenter chặn, presenter
+        // khác qua; khóa thuần vẫn thu hồi phòng thủ được.
+        let mut aggregate = with_secondary(&f);
+        let before = state_of(&aggregate);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot_with(
+            &f,
+            &aggregate,
+            AccountState::Active,
+            locked(Some(RestrictionInitiator::Known(Some(f.primary)))),
+        );
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::AccountRestricted)
+        );
+        assert_eq!(state_of(&aggregate), before);
+        for restriction in [
+            locked(Some(RestrictionInitiator::Known(Some(f.secondary)))),
+            locked(None),
+        ] {
+            let mut aggregate = with_secondary(&f);
+            let operation = DeviceOperationId::new();
+            let snap = snapshot_with(&f, &aggregate, AccountState::Active, restriction);
+            assert!(
+                matches!(
+                    aggregate.revoke_device(
+                        operation,
+                        f.secondary,
+                        &snap,
+                        revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                        policy(),
+                        at(20),
+                    ),
+                    Ok(DeviceRegistryOutcome::Revoked { .. })
+                ),
+                "{restriction:?}"
+            );
+        }
+
+        // Thử lại exact còn là thao tác cuối: trục khởi tạo áp cả
+        // cho AlreadyApplied — initiator là AccountRestricted,
+        // presenter khác/None nhận AlreadyApplied, không mutate.
+        let mut aggregate = with_secondary(&f);
+        let operation = revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        let before = state_of(&aggregate);
+        for (restriction, expected) in [
+            (
+                pending(RestrictionInitiator::Known(Some(f.primary))),
+                Err(DeviceRegistryError::AccountRestricted),
+            ),
+            (
+                pending(RestrictionInitiator::Unknown),
+                Err(DeviceRegistryError::AccountRestricted),
+            ),
+            (
+                locked(Some(RestrictionInitiator::Known(Some(f.primary)))),
+                Err(DeviceRegistryError::AccountRestricted),
+            ),
+            (
+                pending(RestrictionInitiator::Known(Some(f.secondary))),
+                Ok(DeviceRegistryOutcome::AlreadyApplied),
+            ),
+            (
+                pending(RestrictionInitiator::Known(None)),
+                Ok(DeviceRegistryOutcome::AlreadyApplied),
+            ),
+            (
+                locked(Some(RestrictionInitiator::Known(Some(f.secondary)))),
+                Ok(DeviceRegistryOutcome::AlreadyApplied),
+            ),
+            (
+                AccountRestriction::None,
+                Ok(DeviceRegistryOutcome::AlreadyApplied),
+            ),
+        ] {
+            let snap = snapshot_with(&f, &aggregate, AccountState::Active, restriction);
+            assert_eq!(
+                aggregate.revoke_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                    policy(),
+                    at(30),
+                ),
+                expected,
+                "{restriction:?}"
+            );
+            assert_eq!(state_of(&aggregate), before);
         }
     }
 }
