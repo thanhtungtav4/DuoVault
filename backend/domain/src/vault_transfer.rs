@@ -5293,11 +5293,37 @@ mod tests {
             restriction: AccountRestriction::None,
             primary_device_id: f.source,
         };
+        let pending_id =
+            crate::ids::PendingDeviceEnrollmentId::from_uuid(f.destination.as_uuid()).unwrap();
+        let pending_binding = crate::device_registry::PendingDeviceBinding {
+            fingerprint_digest: [7; 32],
+            platform_digest: [8; 32],
+            digest_version: 1,
+        };
+        registry
+            .begin_pending_device(
+                &snapshot,
+                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                    f.account,
+                    pending_id,
+                    f.destination,
+                    pending_binding,
+                    at(10),
+                    at(310),
+                ),
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 300,
+                },
+                at(10),
+            )
+            .unwrap();
         let approval = VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
             f.account,
             operation,
             f.source,
             f.destination,
+            pending_id,
+            pending_binding,
             at(10),
             at(310),
         );

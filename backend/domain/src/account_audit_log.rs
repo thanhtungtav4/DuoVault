@@ -3084,6 +3084,30 @@ mod tests {
             restriction: crate::sensitive_action::AccountRestriction::None,
             primary_device_id: device(),
         };
+        let pending_id =
+            crate::ids::PendingDeviceEnrollmentId::from_uuid(other_device().as_uuid()).unwrap();
+        let pending_binding = crate::device_registry::PendingDeviceBinding {
+            fingerprint_digest: [7; 32],
+            platform_digest: [8; 32],
+            digest_version: 1,
+        };
+        registry
+            .begin_pending_device(
+                &snapshot,
+                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                    account(),
+                    pending_id,
+                    other_device(),
+                    pending_binding,
+                    at(10),
+                    at(310),
+                ),
+                DeviceRegistryPolicy {
+                    max_assertion_window_secs: 300,
+                },
+                at(10),
+            )
+            .unwrap();
         registry
             .enroll_device(
                 operation,
@@ -3095,6 +3119,8 @@ mod tests {
                         operation,
                         device(),
                         other_device(),
+                        pending_id,
+                        pending_binding,
                         at(10),
                         at(310),
                     ),
