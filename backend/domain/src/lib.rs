@@ -128,7 +128,15 @@
 //!   ghi `Succeeded` cho đúng lần thử đó trong cùng giao dịch
 //!   với thao tác tiêu thụ, khử trùng lặp `attempt_id` vĩnh
 //!   viễn ở CSDL theo `(account_id, attempt UUID)` chống
-//!   A-B-A, khử trùng lặp định danh xoay tương tự. Audit mọi
+//!   A-B-A, khử trùng lặp định danh xoay tương tự; mỗi
+//!   `attempt_id`/admission gắn đúng một lần kiểm khóa với
+//!   đúng vật liệu trình bày của lần thử đó, ghi outcome ngay
+//!   sau lần kiểm duy nhất trong giao dịch ghi kết cục, begin
+//!   idempotent chỉ retry cùng thao tác trình khóa (cấm kiểm
+//!   lại khóa khác/nhiều ứng viên trước `record_outcome`),
+//!   `attempt_id` server sinh CSPRNG không nhận từ client
+//!   (idempotency-key client nếu có bind đúng một lần trình,
+//!   lần trình khác định danh khác đếm riêng). Audit mọi
 //!   lần sai + thành công sau sai + xoay khóa, mỗi hiệu ứng
 //!   mang định danh của chính sự kiện (lần thử/thao tác xoay,
 //!   không dùng chung UUID hai entry khác kind), thông báo

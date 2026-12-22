@@ -107,11 +107,39 @@
 //!   admission và ghi `record_outcome(Succeeded)` cho đúng lần
 //!   thử đó trong cùng giao dịch với thao tác tiêu thụ khẳng
 //!   định. Admission một mình không chứng minh khóa đúng.
+//! - **Một admission = đúng một lần kiểm khóa:** mỗi
+//!   `attempt_id`/admission gắn bất biến với đúng **một** lần
+//!   kiểm khóa, trên đúng vật liệu trình bày của lần thử đó
+//!   (đúng tài khoản/mục đích/phiên bản khóa của admission).
+//!   Tầng gọi ghi `record_outcome` ngay sau lần kiểm duy nhất
+//!   đó, trong giao dịch ghi kết cục (kèm thao tác tiêu thụ
+//!   khẳng định khi thành công như mục trên), không treo
+//!   admission để kiểm tiếp. `begin_attempt` idempotent trả
+//!   lại admission cũ chỉ là retry của cùng một thao tác trình
+//!   khóa đó: **cấm** dùng admission trả lại (hay admission
+//!   gốc) để kiểm lại một khóa khác, kiểm nhiều ứng viên, hay
+//!   kiểm lại sau khi đã có kết cục của lần kiểm duy nhất
+//!   trước khi `record_outcome` — mỗi vật liệu trình bày khác
+//!   là một lần thử khác, phải có `attempt_id` khác và đếm
+//!   riêng (chỉ bắt đầu được khi lần thử trước đã ghi kết
+//!   cục/hết TTL và qua cooldown nếu có). Không rõ kết cục
+//!   lần kiểm duy nhất thì cũng không kiểm lại dưới cùng
+//!   admission: để lần thử hết TTL tính sai fail-closed.
+//!   Không có đường nào kiểm khóa khôi phục ngoài admission
+//!   còn hạn của đúng lần thử đó.
 //! - **Khử trùng lặp `attempt_id` vĩnh viễn ở CSDL** theo khóa
 //!   `(account_id, attempt UUID)` (A-B-A): domain chỉ giữ lần
 //!   thử đang bay + lần thử cuối đã ghi, định danh cũ hơn phải
-//!   bị sổ tầng gọi chặn trước khi gọi domain. Định danh sinh
-//!   bằng CSPRNG, không tái dùng kể cả sau xoay khóa. Thao tác
+//!   bị sổ tầng gọi chặn trước khi gọi domain. `attempt_id`
+//!   do **server** sinh bằng CSPRNG cho đúng một lần trình
+//!   khóa, **không nhận từ client**/request và không tái dùng
+//!   kể cả sau xoay khóa. Nếu API nhận idempotency-key từ
+//!   client, server phải bind khóa đó với đúng một thao tác
+//!   trình khóa (một `attempt_id` server sinh, một vật liệu
+//!   trình bày): trình lại cùng idempotency-key với vật liệu/
+//!   mục đích khác không được mượn admission cũ để kiểm vật
+//!   liệu mới — lần trình khác phải mang định danh khác và
+//!   đếm riêng như một lần thử mới. Thao tác
 //!   xoay cũng vậy: tầng gọi sinh
 //!   [`crate::ids::RecoveryKeyRotationOperationId`] bằng CSPRNG
 //!   cho đúng một ý định xoay, trình tường minh vào
@@ -122,7 +150,14 @@
 //!   không tiêu hao, trình lại cùng định danh cho cùng ý định
 //!   xoay được), thử lại exact sau `Rotated` do sổ khử trùng
 //!   lặp tầng gọi trả kết cục đã ghi, domain không nhận lại và
-//!   định danh đã tiêu hao không dùng cho lần xoay khác.
+//!   định danh đã tiêu hao không dùng cho lần xoay khác. UUID
+//!   thô không được tái dùng chéo hai không gian lần thử/xoay
+//!   khóa của cùng tài khoản (hai entry audit khác kind không
+//!   chung một UUID): domain tự từ chối `operation_id` trùng
+//!   UUID thô với lần thử đang bay/lần thử cuối còn hiện diện,
+//!   còn định danh cũ hơn domain không giữ (kể cả `attempt_id`
+//!   trùng một `operation_id` xoay đã qua) do sổ khử trùng lặp
+//!   vĩnh viễn tầng gọi chặn trước khi gọi domain.
 //! - `now`, `recovery_key_version` hiện hành và kết cục đúng/
 //!   sai suy từ CSDL/server trong giao dịch, không từ request
 //!   hay đồng hồ máy khách. Aggregate **không** nhận, lưu hay
@@ -310,6 +345,19 @@ pub enum RecoveryKeyAttemptEffect {
 /// [`AccountRecoveryKeyAttempts::record_outcome`] trước
 /// `expires_at`. Admission tự nó không chứng minh khóa đúng
 /// và không cấp quyền gì.
+///
+/// Bất biến một admission = đúng một lần kiểm: admission này
+/// gắn với đúng một lần kiểm khóa trên đúng vật liệu trình
+/// bày của lần thử `attempt_id` (server sinh bằng CSPRNG,
+/// không nhận từ client; idempotency-key client nếu API có
+/// phải được server bind với đúng một thao tác trình khóa
+/// này). Tầng gọi ghi `record_outcome` ngay sau lần kiểm duy
+/// nhất đó trong giao dịch ghi kết cục. Admission trả lại từ
+/// `begin_attempt` idempotent chỉ là retry của cùng thao tác
+/// trình khóa: cấm kiểm lại khóa khác/nhiều ứng viên, hay
+/// kiểm lại sau khi đã có kết cục của lần kiểm duy nhất,
+/// trước `record_outcome` — vật liệu trình bày khác là lần
+/// thử khác với `attempt_id` khác, đếm riêng.
 #[derive(PartialEq, Eq)]
 pub struct RecoveryKeyAttemptAdmission {
     pub attempt_id: RecoveryKeyAttemptId,
@@ -919,7 +967,14 @@ impl AccountRecoveryKeyAttempts {
     /// `AttemptInProgress` (tối đa 120 giây); lần thử đã hết
     /// TTL tính một sai fail-closed trước khi xoay, hiệu ứng
     /// của nó (mang `attempt_id` lần thử đó) phát trước audit
-    /// xoay khóa (mang `operation_id`). Ngoại lệ trần bộ đếm:
+    /// xoay khóa (mang `operation_id`). `operation_id` trùng
+    /// UUID thô với lần thử đang bay/lần thử cuối còn hiện
+    /// diện là `InvalidRotation` không mutate/không hiệu ứng
+    /// (kể cả khi lần thử đang bay đã hết TTL: lần sai
+    /// fail-closed chưa bị tiêu hao, tầng gọi sinh
+    /// `operation_id` mới rồi trình lại) — hai entry audit
+    /// khác kind không bao giờ chung một UUID. Ngoại lệ trần
+    /// bộ đếm:
     /// chuỗi đang ở `u32::MAX` và lần thử hết TTL chưa decay
     /// tại mốc hết TTL thì xoay bỏ qua việc đếm lần sai hết
     /// TTL đó (không audit/thông báo cho nó, lần thử vẫn ghi
@@ -932,6 +987,25 @@ impl AccountRecoveryKeyAttempts {
         now: UnixSeconds,
     ) -> Result<RecoveryKeyRotationOutcome, RecoveryKeyAttemptError> {
         self.check_clock(now)?;
+        // UUID thô của thao tác xoay không được trùng lần thử
+        // đang bay/lần thử cuối còn hiện diện: audit xoay khóa
+        // và audit lần thử đó sẽ chung một UUID cho hai entry
+        // khác kind. Kiểm trước mọi mutation (kể cả quan sát
+        // hết TTL) để từ chối không tiêu hao lần sai
+        // fail-closed; định danh cũ hơn domain không giữ do sổ
+        // khử trùng lặp tầng gọi chặn (doc module).
+        let operation_uuid = operation_id.as_uuid();
+        if self
+            .state
+            .in_flight
+            .is_some_and(|attempt| attempt.attempt_id.as_uuid() == operation_uuid)
+            || self
+                .state
+                .last_attempt
+                .is_some_and(|attempt| attempt.attempt_id.as_uuid() == operation_uuid)
+        {
+            return Err(RecoveryKeyAttemptError::InvalidRotation);
+        }
         let expected = self
             .state
             .recovery_key_version
@@ -1998,6 +2072,84 @@ mod tests {
             }
         }
         assert_eq!(aggregate.consecutive_failures(), 0);
+        assert_eq!(aggregate.recovery_key_version(), 2);
+    }
+
+    #[test]
+    fn rotation_operation_id_reusing_attempt_uuid_rejected_no_mutate() {
+        // operation_id trùng UUID thô lần thử đang bay: từ chối
+        // ngay cả khi chưa hết TTL (không phải AttemptInProgress
+        // chờ trình lại cùng định danh), không mutate.
+        let mut aggregate = fresh(0);
+        let attempt_id = RecoveryKeyAttemptId::new();
+        match aggregate
+            .begin_attempt(
+                attempt_id,
+                RecoveryKeyAttemptPurpose::RotateRecoveryKey,
+                1,
+                at(0),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { .. } => {}
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        let colliding = RecoveryKeyRotationOperationId::from_uuid(attempt_id.as_uuid()).unwrap();
+        let before = aggregate.to_record();
+        assert_eq!(
+            aggregate.record_rotation(colliding, 2, at(60)).unwrap_err(),
+            RecoveryKeyAttemptError::InvalidRotation
+        );
+        assert_eq!(aggregate.to_record(), before);
+        // Đã hết TTL cũng từ chối trước khi đếm lần sai
+        // fail-closed: không mutate, lần sai chưa bị tiêu hao —
+        // operation_id mới trình lại tại cùng mốc xoay được và
+        // đếm hết TTL trước như thường.
+        assert_eq!(
+            aggregate
+                .record_rotation(colliding, 2, at(120))
+                .unwrap_err(),
+            RecoveryKeyAttemptError::InvalidRotation
+        );
+        assert_eq!(aggregate.to_record(), before);
+        match aggregate
+            .record_rotation(RecoveryKeyRotationOperationId::new(), 2, at(120))
+            .unwrap()
+        {
+            RecoveryKeyRotationOutcome::Rotated { effects, .. } => {
+                assert_eq!(effects.len(), 2);
+            }
+            RecoveryKeyRotationOutcome::AttemptInProgress { .. } => {
+                panic!("rotation blocked after TTL")
+            }
+        }
+
+        // operation_id trùng UUID thô lần thử cuối đã ghi:
+        // từ chối không mutate, operation_id mới xoay được.
+        let mut aggregate = fresh(0);
+        let attempt_id = RecoveryKeyAttemptId::new();
+        fail_once_id(
+            &mut aggregate,
+            RecoveryKeyAttemptPurpose::EnrollDevice,
+            0,
+            attempt_id,
+        );
+        let colliding = RecoveryKeyRotationOperationId::from_uuid(attempt_id.as_uuid()).unwrap();
+        let before = aggregate.to_record();
+        assert_eq!(
+            aggregate.record_rotation(colliding, 2, at(0)).unwrap_err(),
+            RecoveryKeyAttemptError::InvalidRotation
+        );
+        assert_eq!(aggregate.to_record(), before);
+        match aggregate
+            .record_rotation(RecoveryKeyRotationOperationId::new(), 2, at(0))
+            .unwrap()
+        {
+            RecoveryKeyRotationOutcome::Rotated { .. } => {}
+            RecoveryKeyRotationOutcome::AttemptInProgress { .. } => {
+                panic!("rotation blocked by last attempt")
+            }
+        }
         assert_eq!(aggregate.recovery_key_version(), 2);
     }
 

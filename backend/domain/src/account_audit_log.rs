@@ -105,7 +105,10 @@
 //! (`AttemptFailed { attempt_expired: true }`) là `System`, còn
 //! xoay khóa (`KeyRotated`, nguồn `RecoveryKeyRotation` tách rời
 //! nguồn lần thử) bắt buộc actor tài khoản mang thiết bị thực hiện
-//! xoay, chủ thể khóa khôi phục luôn `None` — còn lại actor tài
+//! xoay, chủ thể khóa khôi phục luôn `None`; payload khóa khôi
+//! phục dưới sàn khả thi (`AttemptFailed` số sai 0,
+//! `AttemptSucceededAfterFailures` số sai trước 0, `KeyRotated`
+//! phiên bản dưới 2) cũng lệch ma trận — còn lại actor tài
 //! khoản. Actor không mang `AccountId`
 //! riêng: sổ gắn bất biến một tài khoản, actor tài khoản luôn là chủ
 //! sổ. Lệch ma trận là `AssertionMismatch` kể cả khi mốc sự kiện
@@ -1106,6 +1109,9 @@ impl EntryAxes {
     /// tài khoản/hệ thống của kind, `device_id = None` chỉ hủy đổi
     /// email bằng OTP email cũ và trình khóa khôi phục chưa gắn phiên
     /// tin cậy, genesis actor và chủ thể cùng thiết bị đầu tiên.
+    /// Payload khóa khôi phục cũng có sàn khả thi: `AttemptFailed`
+    /// số sai ít nhất 1, `AttemptSucceededAfterFailures` số sai
+    /// trước ít nhất 1, `KeyRotated` phiên bản mới ít nhất 2.
     fn validate(self) -> Result<(), AccountAuditLogError> {
         // Trục actor/chủ thể gộp một chỗ: mỗi họ kind dưới đây chỉ
         // ghép đúng một phía actor với đúng một họ chủ thể.
@@ -1213,16 +1219,29 @@ impl EntryAxes {
             ) => {
                 subject_none
                     && match kind {
+                        // Sàn payload: lần sai đã đếm ít nhất 1,
+                        // thành công sau sai có ít nhất 1 sai
+                        // trước đó — 0 là entry không thể sinh từ
+                        // aggregate lần thử.
                         RecoveryKeyAttemptAuditKind::AttemptFailed {
+                            consecutive_failures,
                             attempt_expired: true,
                             ..
-                        } => system,
+                        } => consecutive_failures >= 1 && system,
                         RecoveryKeyAttemptAuditKind::AttemptFailed {
+                            consecutive_failures,
                             attempt_expired: false,
                             ..
+                        } => {
+                            consecutive_failures >= 1
+                                && (account_with_device || account_without_device)
                         }
-                        | RecoveryKeyAttemptAuditKind::AttemptSucceededAfterFailures { .. } => {
-                            account_with_device || account_without_device
+                        RecoveryKeyAttemptAuditKind::AttemptSucceededAfterFailures {
+                            previous_consecutive_failures,
+                            ..
+                        } => {
+                            previous_consecutive_failures >= 1
+                                && (account_with_device || account_without_device)
                         }
                         RecoveryKeyAttemptAuditKind::KeyRotated { .. } => false,
                     }
@@ -1232,7 +1251,14 @@ impl EntryAxes {
                 AccountAuditKind::RecoveryKeyAttempt(kind),
             ) => {
                 subject_none
-                    && matches!(kind, RecoveryKeyAttemptAuditKind::KeyRotated { .. })
+                    // Xoay khóa luôn sang `version + 1` từ phiên
+                    // bản ít nhất 1 nên phiên bản mới ít nhất 2.
+                    && matches!(
+                        kind,
+                        RecoveryKeyAttemptAuditKind::KeyRotated {
+                            recovery_key_version
+                        } if recovery_key_version >= 2
+                    )
                     && account_with_device
             }
             _ => false,
@@ -2769,6 +2795,67 @@ mod tests {
                 Some(AccountAuditLogError::AssertionMismatch)
             );
             assert_eq!(log.generation(), generation);
+        }
+        // Sàn payload: số sai/số sai trước 0 và phiên bản xoay
+        // dưới 2 không thể sinh từ aggregate lần thử, lệch ma
+        // trận kể cả khi nguồn/actor/chủ thể đúng; biên 1/1/2
+        // hợp lệ.
+        let failed_with = |consecutive_failures, attempt_expired| {
+            AccountAuditKind::RecoveryKeyAttempt(RecoveryKeyAttemptAuditKind::AttemptFailed {
+                purpose: RecoveryKeyAttemptPurpose::EnrollDevice,
+                consecutive_failures,
+                attempt_expired,
+            })
+        };
+        let succeeded_with = |previous_consecutive_failures| {
+            AccountAuditKind::RecoveryKeyAttempt(
+                RecoveryKeyAttemptAuditKind::AttemptSucceededAfterFailures {
+                    purpose: RecoveryKeyAttemptPurpose::VerifyCheck,
+                    previous_consecutive_failures,
+                },
+            )
+        };
+        let rotated_with = |recovery_key_version| {
+            AccountAuditKind::RecoveryKeyAttempt(RecoveryKeyAttemptAuditKind::KeyRotated {
+                recovery_key_version,
+            })
+        };
+        for axes in [
+            (attempt(2301), failed_with(0, false), actor_account(), none),
+            (
+                attempt(2302),
+                failed_with(0, true),
+                AccountAuditActor::System,
+                none,
+            ),
+            (attempt(2303), succeeded_with(0), actor_account(), none),
+            (rotation(2304), rotated_with(0), actor_account(), none),
+            (rotation(2305), rotated_with(1), actor_account(), none),
+        ] {
+            let mut log = genesis_log();
+            let generation = log.generation();
+            assert_eq!(
+                append(&mut log, axes, 100).err(),
+                Some(AccountAuditLogError::AssertionMismatch)
+            );
+            assert_eq!(log.generation(), generation);
+        }
+        for (index, axes) in [
+            (attempt(2401), failed_with(1, false), actor_account(), none),
+            (
+                attempt(2402),
+                failed_with(1, true),
+                AccountAuditActor::System,
+                none,
+            ),
+            (attempt(2403), succeeded_with(1), actor_none(), none),
+            (rotation(2404), rotated_with(2), actor_account(), none),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut log = genesis_log();
+            append_ok(&mut log, axes, 100 + i64::try_from(index).unwrap());
         }
     }
 
