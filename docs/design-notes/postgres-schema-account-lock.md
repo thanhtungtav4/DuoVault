@@ -273,7 +273,12 @@ khoản/bằng chứng thẩm quyền.
 
 ### AL-B6 — Validator deferred tại commit
 
-Constraint trigger deferred trên cả ba bảng. Mỗi snapshot
+Constraint trigger deferred trên cả ba bảng. Tài khoản chủ
+thể suy theo `TG_OP`: `OLD.account_id` khi DELETE lịch sử
+(`NEW` null ở nhánh này) và `NEW.account_id` khi insert/
+update, dùng nhất quán cho mọi tra cứu operation/đầu/lịch
+sử — prune retention vì thế được xét trên đúng tài khoản
+của nó thay vì fail trên chủ thể null. Mỗi snapshot
 đầu sổ xếp hàng có thao tác cuối: đòi hàng operation exact
 (fingerprint/mốc/kết quả) tại commit, genesis bỏ qua —
 thao tác trung gian bị rơi khỏi namespace không commit

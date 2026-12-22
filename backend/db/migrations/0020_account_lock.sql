@@ -1252,7 +1252,12 @@ CREATE TRIGGER trg_account_unlock_initiate_history_guard
 -- genesis snapshot carries no operation and is skipped. It then
 -- judges the current head row against the retained history
 -- exactly as domain rehydrate, whichever of the three tables
--- queued it: at most three retained instants spanning less
+-- queued it. The subject account is OLD.account_id on a
+-- history DELETE, where NEW is null, and NEW.account_id on
+-- insert or update, and every lookup below uses that one
+-- subject, so a retention prune is judged against its own
+-- account instead of failing on a null subject: at most
+-- three retained instants spanning less
 -- than 86400 seconds inside the account lifetime, the pending
 -- head retaining its own initiate row with no stale row beside
 -- it, an unlocked head of epoch at least two retaining a
@@ -1287,17 +1292,23 @@ CREATE FUNCTION app.validate_account_lock()
     SET search_path = ''
 AS $$
 DECLARE
+    subject_account_id uuid;
     head_row app.account_locks%ROWTYPE;
     history_count bigint;
     history_min timestamptz;
     history_max timestamptz;
 BEGIN
+    IF TG_OP = 'DELETE' THEN
+        subject_account_id := OLD.account_id;
+    ELSE
+        subject_account_id := NEW.account_id;
+    END IF;
     IF TG_TABLE_NAME = 'account_locks'
         AND NEW.last_operation_id IS NOT NULL
         AND (NOT EXISTS (
             SELECT 1
             FROM app.account_lock_operations
-            WHERE account_id = NEW.account_id
+            WHERE account_id = subject_account_id
                 AND operation_id = NEW.last_operation_id
                 AND operation_kind = NEW.last_operation_kind
                 AND lock_id = NEW.last_operation_lock_id
@@ -1317,11 +1328,11 @@ BEGIN
     END IF;
     SELECT * INTO head_row
     FROM app.account_locks
-    WHERE account_id = NEW.account_id;
+    WHERE account_id = subject_account_id;
     SELECT count(*), min(initiated_at), max(initiated_at)
         INTO history_count, history_min, history_max
     FROM app.account_unlock_initiate_history
-    WHERE account_id = NEW.account_id;
+    WHERE account_id = subject_account_id;
     IF head_row.account_id IS NULL
         OR history_count > 3
         OR (history_count >= 1

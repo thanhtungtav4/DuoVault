@@ -15508,14 +15508,14 @@ EXPECTED_HASHES_0020 = {'constraint:account_lock_operations.ck_account_lock_oper
  'function-body:guard_account_lock_operations': '7153bb82e7aadc1b',
  'function-body:guard_account_locks': '516ac524d3bc3fe1',
  'function-body:guard_account_unlock_initiate_history': 'bc353e0b36135ea5',
- 'function-body:validate_account_lock': 'f5c3d639f9a38de7',
+ 'function-body:validate_account_lock': 'bfbb0dba49f56300',
  'function:guard_account_lock_operations': 'c2e91a879d90c98e',
  'function:guard_account_locks': '6d0a21ce89d60937',
  'function:guard_account_unlock_initiate_history': '6df6b93d6a3f0b65',
- 'function:validate_account_lock': '236a1ee1645333d2',
+ 'function:validate_account_lock': '9e5d44d62c9a77be',
  'index:ix_account_locks_unlock_deadline': '862fde30756f867d',
  'index:ix_account_unlock_initiate_history_initiated': '3b6319d2854bf0da',
- 'migration:normalized': '83ec4e89f81d0ff7',
+ 'migration:normalized': '8c24575a28fefc2e',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'statement:do:0': '5c1f89da4b9c9313',
@@ -15619,8 +15619,14 @@ MARKERS_0020 = [
     ("AL-B2 effectuate at or after deadline",
      "NEW.last_event_at >= OLD.unlock_deadline", 1),
     ("AL-B3 history cap three", "history_count > 3", 1),
+    ("AL-B6 validator subject OLD on delete NEW otherwise",
+     "IF TG_OP = 'DELETE' THEN "
+     "subject_account_id := OLD.account_id; ELSE "
+     "subject_account_id := NEW.account_id; END IF;", 1),
+    ("AL-B6 validator subject used for every lookup",
+     "account_id = subject_account_id", 3),
     ("AL-B6 validator judges current head",
-     "WHERE account_id = NEW.account_id; SELECT count(*)",
+     "WHERE account_id = subject_account_id; SELECT count(*)",
      1),
     ("preflight exact 20 applied rows", "<> 20", 1),
     ("preflight own state row",
@@ -15959,6 +15965,23 @@ def mutation_fixtures_0020(sql: str) -> list[tuple[str, str, bool]]:
         ("0020 generation floor history term dropped rejected",
          once("< 1 + head_row.lock_epoch + history_count",
               "< 1 + head_row.lock_epoch"), True),
+        ("0020 validator subject from NEW on delete rejected",
+         once("subject_account_id := OLD.account_id;",
+              "subject_account_id := NEW.account_id;"), True),
+        ("0020 validator delete branch flipped to insert "
+         "rejected",
+         once("IF TG_OP = 'DELETE' THEN\n"
+              "        subject_account_id := OLD.account_id;",
+              "IF TG_OP = 'INSERT' THEN\n"
+              "        subject_account_id := OLD.account_id;"),
+         True),
+        ("0020 validator head lookup back to NEW rejected",
+         once("    SELECT * INTO head_row\n"
+              "    FROM app.account_locks\n"
+              "    WHERE account_id = subject_account_id;",
+              "    SELECT * INTO head_row\n"
+              "    FROM app.account_locks\n"
+              "    WHERE account_id = NEW.account_id;"), True),
         ("0020 preflight row count lowered to 19 rejected",
          once("FROM migration.applied_migrations) <> 20",
               "FROM migration.applied_migrations) <> 19"), True),
