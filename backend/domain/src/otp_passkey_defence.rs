@@ -189,7 +189,8 @@
 //!   challenge UUID)` và `(account_id, attempt UUID)` (A-B-A);
 //!   domain chỉ giữ challenge đang hoạt động + challenge
 //!   terminal cuối. Cả ba đường nhận diện slot định danh
-//!   (terminal, attempt **và challenge** của lần thử cuối,
+//!   (challenge đang hoạt động mọi mục đích, terminal,
+//!   attempt **và challenge** của lần thử cuối, attempt
 //!   đang bay) **trước** quan sát thời gian như nhau, và
 //!   kiểm đối xứng lại sau quan sát: quan sát trong cùng lần
 //!   gọi ghi đè slot không mở đường tái dùng
@@ -197,10 +198,11 @@
 //!   trong quan sát cũng không tái dùng được ngay, hiệu ứng
 //!   quan sát vẫn phát đúng một lần và `generation` tăng
 //!   đúng một khi mutate. Riêng thử lại exact challenge
-//!   đang hoạt động cùng mục đích/danh tính (kể cả đã sai,
-//!   tức chính challenge của lần thử cuối) vẫn trả
-//!   `AlreadyIssued` trước xét slot. ID do server sinh bằng
-//!   CSPRNG, không nhận từ client.
+//!   đang hoạt động cùng mục đích/danh tính (chưa thử hay
+//!   đã sai, dù lần thử cuối thuộc challenge khác) vẫn trả
+//!   `AlreadyIssued` trước xét slot; khác mục đích/danh
+//!   tính vẫn xung đột. ID do server sinh bằng CSPRNG,
+//!   không nhận từ client.
 //! - **Generic hóa lỗi ra ngoài:** chỉ trả
 //!   [`OtpDefenceError::public_code`]; không lộ challenge tồn
 //!   tại/hết hạn/đã đốt/sai mục đích qua mã lỗi, nội dung hay
@@ -1632,16 +1634,19 @@ impl AccountOtpDefence {
     /// Phát hành challenge mới: hủy challenge cũ cùng mục
     /// đích, xét cooldown 60 giây cùng mục đích và trần 5
     /// challenge/giờ/tài khoản; `challenge_id` trùng slot
-    /// terminal, attempt hoặc challenge của lần thử cuối,
-    /// hay attempt đang bay, nhận diện trước quan sát đều
-    /// xung đột và kiểm đối xứng sau quan sát, nên quan sát
-    /// ghi đè/sinh slot trong cùng lần gọi không mở đường
-    /// phát hành lại A-B-A. Thử lại exact cùng định
-    /// danh/mục đích/danh tính khi còn hoạt động (kể cả đã
-    /// sai) trả `AlreadyIssued` trước xét slot, không mutate
-    /// của chính nó. Phát hành
-    /// tự thân không audit/thông báo; hiệu ứng trong kết cục
-    /// chỉ từ quan sát đốt challenge khác. Kể cả khi
+    /// challenge đang hoạt động (mọi mục đích), terminal,
+    /// attempt hoặc challenge của lần thử cuối, hay attempt
+    /// đang bay, nhận diện trước quan sát đều xung đột và
+    /// kiểm đối xứng sau quan sát, nên quan sát ghi đè/sinh
+    /// slot trong cùng lần gọi không mở đường phát hành lại
+    /// A-B-A (kể cả challenge đang hoạt động hết hạn trong
+    /// quan sát rồi terminal bị challenge khác ghi đè).
+    /// Thử lại exact cùng định danh/mục đích/danh tính khi
+    /// còn hoạt động (chưa thử hay đã sai) trả
+    /// `AlreadyIssued` trước xét slot, không mutate của
+    /// chính nó; khác mục đích/danh tính vẫn xung đột. Phát
+    /// hành tự thân không audit/thông báo; hiệu ứng trong
+    /// kết cục chỉ từ quan sát đốt challenge khác. Kể cả khi
     /// `Rejected`, bản ghi có thể đã mutate fail-closed
     /// (admission/challenge hết hạn) và tầng gọi vẫn phải ghi
     /// CAS + thực thi hiệu ứng; `generation` tăng đúng một
@@ -1672,13 +1677,21 @@ impl AccountOtpDefence {
         // đã sai rồi bị thay thế/hết hạn (terminal đã là
         // challenge khác) phát hành lại sẽ thành challenge
         // sai 0 trùng challenge lần thử cuối, bản ghi tự sinh
-        // bị rehydrate từ chối. Thử lại exact challenge đang
-        // hoạt động vẫn qua ở `issue_inner` trước xét slot.
+        // bị rehydrate từ chối. Trục challenge đang hoạt
+        // động (mọi mục đích) cũng bắt buộc: challenge chưa
+        // thử, hoặc đã sai nhưng lần thử cuối thuộc challenge
+        // khác, hết hạn trong quan sát rồi terminal bị
+        // challenge khác ghi đè thì sau quan sát không trục
+        // nào còn giữ ID, phát hành lại sẽ reset số lần sai.
+        // Thử lại exact challenge đang hoạt động vẫn qua ở
+        // `issue_inner` trước xét slot, khác gắn kết vẫn
+        // xung đột ở đó.
         let slot_conflict = self.state.last_terminal_challenge_id == Some(challenge_id)
             || self.state.challenges.iter().any(|challenge| {
-                challenge
-                    .in_flight
-                    .is_some_and(|(attempt_id, _)| attempt_id.as_uuid() == challenge_id.as_uuid())
+                challenge.challenge_id == challenge_id
+                    || challenge.in_flight.is_some_and(|(attempt_id, _)| {
+                        attempt_id.as_uuid() == challenge_id.as_uuid()
+                    })
             })
             || self
                 .state
@@ -1746,11 +1759,14 @@ impl AccountOtpDefence {
             return Err(OtpDefenceError::Conflict);
         }
         // Slot nhận diện cả trước quan sát (ảnh chụp của
-        // caller) lẫn sau quan sát (slot vừa sinh trong lần
-        // gọi này, vd challenge cùng ID vừa hết hạn/đốt đặt
-        // challenge lần thử cuối rồi terminal bị challenge
-        // khác ghi đè). Thử lại exact ở trên chạy trước xét
-        // slot nên challenge đang hoạt động đã sai vẫn qua.
+        // caller, gồm challenge đang hoạt động mọi mục đích)
+        // lẫn sau quan sát (slot vừa sinh trong lần gọi này,
+        // vd challenge cùng ID vừa hết hạn/đốt đặt challenge
+        // lần thử cuối rồi terminal bị challenge khác ghi
+        // đè). Nhánh challenge đang hoạt động ở trên chạy
+        // trước xét slot nên thử lại exact vẫn
+        // `AlreadyIssued` và khác gắn kết vẫn xung đột, kể cả
+        // khi ảnh chụp trước quan sát đã ghi nhận ID.
         if slot_conflict_before_observe
             || self.state.last_terminal_challenge_id == Some(challenge_id)
             || self.state.challenges.iter().any(|challenge| {
@@ -1828,10 +1844,12 @@ impl AccountOtpDefence {
 
     /// Bắt đầu đúng một lần kiểm mã trên challenge: gắn exact
     /// mục đích/danh tính, một admission đang bay/challenge,
-    /// `attempt_id` không tái dùng (đang bay ở challenge khác
-    /// hoặc là lần kiểm cuối đã ghi đều xung đột; slot nhận
-    /// diện trước quan sát nên quan sát ghi đè slot trong
-    /// cùng lần gọi không mở đường tái dùng A-B-A). Thử lại
+    /// `attempt_id` không tái dùng (trùng challenge đang
+    /// hoạt động mọi mục đích, terminal, attempt/challenge
+    /// của lần thử cuối, hay attempt đang bay đều xung đột;
+    /// slot nhận diện trước quan sát và kiểm đối xứng sau
+    /// quan sát nên quan sát ghi đè/sinh slot trong cùng lần
+    /// gọi không mở đường tái dùng A-B-A). Thử lại
     /// exact cùng `attempt_id` khi admission còn hạn trả lại
     /// admission cũ, không gia hạn và **không** được dùng để
     /// kiểm mã khác. Bắt đầu kiểm tự thân không
@@ -1996,12 +2014,17 @@ impl AccountOtpDefence {
     /// nhất một lần sai kèm audit, không thông báo); mã sai
     /// đếm một lần sai, sai 1–4 không audit/thông báo, đốt
     /// challenge ở lần sai thứ 5 xét cửa sổ witness. Thử lại
-    /// exact lần ghi cuối nhận `AlreadyRecorded` không phát
-    /// lại hiệu ứng của chính nó, khác kết cục là xung đột.
+    /// exact lần ghi cuối (cặp attempt/challenge nhận diện
+    /// trước quan sát) nhận `AlreadyRecorded` không phát
+    /// lại hiệu ứng của chính nó, khác kết cục là xung đột;
+    /// admission của chính lần gọi đã hết TTL tại `now`
+    /// (cặp đang bay cũng nhận diện trước quan sát) đã tính
+    /// sai fail-closed nên khai sai nhận `AlreadyRecorded`,
+    /// khai đúng xung đột, kể cả khi quan sát đốt challenge
+    /// khác ghi đè slot lần thử cuối trong cùng lần gọi.
     /// `Rejected` generic `NotAvailable` cho
-    /// admission/challenge không khớp, admission hết TTL (đã
-    /// tính sai fail-closed, đốt + nhân chứng khi là lần sai
-    /// thứ 5) hay challenge hết hạn; kể cả khi `Rejected`,
+    /// admission/challenge không khớp hay challenge hết hạn
+    /// mà admission chưa hết TTL; kể cả khi `Rejected`,
     /// bản ghi có thể đã mutate và tầng gọi vẫn phải ghi CAS
     /// và thực thi hiệu ứng; `generation` tăng đúng một khi
     /// có mutate. Mã đúng mà hạn khẳng định tràn/đồng hồ lùi
@@ -2054,9 +2077,36 @@ impl AccountOtpDefence {
             }
             _ => None,
         };
+        // Nhận diện cặp đang bay của chính lần gọi trước
+        // quan sát: admission đã hết TTL tại `now` sẽ bị
+        // quan sát tính sai fail-closed, nhưng quan sát đốt
+        // challenge khác theo thứ tự mục đích sau đó có thể
+        // ghi đè slot lần thử cuối; kết cục đã ghi/xung đột
+        // không được lệ thuộc thứ tự đó. Điều kiện hết TTL
+        // khớp `observe_time`.
+        let stale_in_flight = retry.is_none()
+            && self.state.challenges.iter().any(|challenge| {
+                challenge.challenge_id == challenge_id
+                    && challenge.in_flight.is_some_and(|(in_flight, begun_at)| {
+                        in_flight == attempt_id
+                            && now >= begun_at
+                            && now
+                                .get()
+                                .checked_sub(begun_at.get())
+                                .is_none_or(|gap| gap >= OTP_VERIFICATION_ADMISSION_TTL_SECS)
+                    })
+            });
         let (mut mutated, mut burns) = self.observe_time(now);
         let inner = match retry {
             Some(inner) => inner,
+            None if stale_in_flight => match outcome {
+                OtpVerificationOutcome::CodeMatched => {
+                    RecordInner::Rejected(OtpDefenceError::Conflict)
+                }
+                OtpVerificationOutcome::CodeRejected => {
+                    RecordInner::AlreadyRecorded(OtpRecordedOutcome::Failed)
+                }
+            },
             None => self.record_inner(
                 challenge_id,
                 attempt_id,
@@ -4524,6 +4574,277 @@ mod tests {
         assert_eq!(record.challenges[0].challenge_id, challenge_id(100));
         assert_eq!(record.challenges[0].failed_attempts, 1);
         assert_own_record_roundtrip(&defence);
+    }
+
+    #[test]
+    fn issue_active_challenge_axis_snapshot_expiry_terminal_overwritten() {
+        // Trục challenge đang hoạt động trong ảnh chụp issue:
+        // challenge 100 (SignIn) hết hạn trong quan sát tại
+        // 600, rồi challenge 101 (AccountCreation, sai 4 +
+        // admission 214 hết TTL) đốt và ghi đè cả terminal
+        // lẫn lần thử cuối thành 101. Thiếu trục này, phát
+        // hành lại 100 sẽ `Issued` sai 0 (reset lần sai).
+        // Biến thể chưa thử: 100 sai 0, lần thử cuối thuộc
+        // 101. Thử lại exact khi 100 còn hoạt động vẫn
+        // `AlreadyIssued` trước xét slot (ảnh chụp đã ghi
+        // nhận ID), khác danh tính/mục đích vẫn xung đột,
+        // cả hai không mutate/hiệu ứng.
+        let mut defence = AccountOtpDefence::genesis(account(), at(0));
+        issued(&mut defence, 100, OtpPurpose::SignIn, 0);
+        issued(&mut defence, 101, OtpPurpose::AccountCreation, 0);
+        for offset in 0..4_u128 {
+            assert!(
+                fail_once(
+                    &mut defence,
+                    101,
+                    210 + offset,
+                    OtpPurpose::AccountCreation,
+                    1,
+                )
+                .effects()
+                .is_empty()
+            );
+        }
+        assert_eq!(defence.generation(), 11);
+        let record = defence.to_record();
+        assert_eq!(record.challenges.len(), 2);
+        assert_eq!(record.challenges[0].challenge_id, challenge_id(100));
+        assert_eq!(record.challenges[0].failed_attempts, 0);
+        assert_eq!(record.last_attempt_challenge_id, Some(challenge_id(101)));
+        assert_own_record_roundtrip(&defence);
+        let outcome = defence.issue(challenge_id(100), OtpPurpose::SignIn, identity(10), at(20));
+        let OtpIssueOutcome::AlreadyIssued {
+            expires_at,
+            effects,
+            ..
+        } = outcome
+        else {
+            panic!("expected exact-retry AlreadyIssued for untried active challenge");
+        };
+        assert_eq!(expires_at, at(600));
+        assert!(effects.is_empty());
+        assert_eq!(defence.generation(), 11);
+        for (purpose, raw_identity) in [
+            (OtpPurpose::SignIn, 11_u128),
+            (OtpPurpose::AccountCreation, 10_u128),
+        ] {
+            let outcome = defence.issue(challenge_id(100), purpose, identity(raw_identity), at(20));
+            assert!(matches!(
+                outcome,
+                OtpIssueOutcome::Rejected {
+                    error: OtpDefenceError::Conflict,
+                    ..
+                }
+            ));
+            assert!(outcome.effects().is_empty());
+            assert_eq!(defence.generation(), 11);
+            assert_own_record_roundtrip(&defence);
+        }
+        defence
+            .begin_verification(
+                challenge_id(101),
+                attempt_id(214),
+                OtpPurpose::AccountCreation,
+                identity(10),
+                at(570),
+            )
+            .unwrap();
+        assert_eq!(defence.generation(), 12);
+        assert_own_record_roundtrip(&defence);
+        let outcome = defence.issue(
+            challenge_id(100),
+            OtpPurpose::NewEmailForChange,
+            identity(10),
+            at(600),
+        );
+        assert!(matches!(
+            outcome,
+            OtpIssueOutcome::Rejected {
+                error: OtpDefenceError::Conflict,
+                ..
+            }
+        ));
+        assert_eq!(
+            outcome.effects(),
+            burn_pair(214, OtpPurpose::AccountCreation, 0, true).as_slice()
+        );
+        assert_eq!(defence.generation(), 13);
+        let record = defence.to_record();
+        assert!(record.challenges.is_empty());
+        assert_eq!(record.last_terminal_challenge_id, Some(challenge_id(101)));
+        assert_eq!(record.last_attempt_id, Some(attempt_id(214)));
+        assert_eq!(record.last_attempt_challenge_id, Some(challenge_id(101)));
+        assert_own_record_roundtrip(&defence);
+
+        // Biến thể đã sai nhưng lần thử cuối khác: 100 sai 1
+        // lần (attempt 200), sau đó 101 sai 4 lần nên lần
+        // thử cuối thuộc 101. Thử lại exact 100 còn hoạt
+        // động vẫn `AlreadyIssued`; tại 600 quan sát hết hạn
+        // 100 rồi đốt 101 ghi đè terminal/lần thử cuối, phát
+        // hành lại 100 vẫn xung đột kèm cặp witness đúng một
+        // lần, generation +1, không reset sai 1 thành sai 0.
+        let mut defence = AccountOtpDefence::genesis(account(), at(0));
+        issued(&mut defence, 100, OtpPurpose::SignIn, 0);
+        issued(&mut defence, 101, OtpPurpose::AccountCreation, 0);
+        assert!(
+            fail_once(&mut defence, 100, 200, OtpPurpose::SignIn, 1)
+                .effects()
+                .is_empty()
+        );
+        for offset in 0..4_u128 {
+            assert!(
+                fail_once(
+                    &mut defence,
+                    101,
+                    210 + offset,
+                    OtpPurpose::AccountCreation,
+                    2,
+                )
+                .effects()
+                .is_empty()
+            );
+        }
+        assert_eq!(defence.generation(), 13);
+        let record = defence.to_record();
+        assert_eq!(record.challenges[0].challenge_id, challenge_id(100));
+        assert_eq!(record.challenges[0].failed_attempts, 1);
+        assert_eq!(record.last_attempt_id, Some(attempt_id(213)));
+        assert_eq!(record.last_attempt_challenge_id, Some(challenge_id(101)));
+        assert_own_record_roundtrip(&defence);
+        let outcome = defence.issue(challenge_id(100), OtpPurpose::SignIn, identity(10), at(20));
+        let OtpIssueOutcome::AlreadyIssued {
+            expires_at,
+            effects,
+            ..
+        } = outcome
+        else {
+            panic!("expected exact-retry AlreadyIssued for failed active challenge");
+        };
+        assert_eq!(expires_at, at(600));
+        assert!(effects.is_empty());
+        assert_eq!(defence.generation(), 13);
+        assert_own_record_roundtrip(&defence);
+        defence
+            .begin_verification(
+                challenge_id(101),
+                attempt_id(214),
+                OtpPurpose::AccountCreation,
+                identity(10),
+                at(570),
+            )
+            .unwrap();
+        assert_eq!(defence.generation(), 14);
+        assert_own_record_roundtrip(&defence);
+        let outcome = defence.issue(
+            challenge_id(100),
+            OtpPurpose::NewEmailForChange,
+            identity(10),
+            at(600),
+        );
+        assert!(matches!(
+            outcome,
+            OtpIssueOutcome::Rejected {
+                error: OtpDefenceError::Conflict,
+                ..
+            }
+        ));
+        assert_eq!(
+            outcome.effects(),
+            burn_pair(214, OtpPurpose::AccountCreation, 0, true).as_slice()
+        );
+        assert_eq!(defence.generation(), 15);
+        let record = defence.to_record();
+        assert!(record.challenges.is_empty());
+        assert_eq!(record.last_terminal_challenge_id, Some(challenge_id(101)));
+        assert_eq!(record.last_attempt_id, Some(attempt_id(214)));
+        assert_eq!(record.last_attempt_challenge_id, Some(challenge_id(101)));
+        assert_own_record_roundtrip(&defence);
+    }
+
+    #[test]
+    fn record_stale_in_flight_snapshot_not_overwritten_by_later_burn() {
+        // Đối xứng snapshot record: admission 200 trên 100
+        // (SignIn) hết TTL tại 40 bị quan sát tính sai, rồi
+        // 101 (AccountCreation, sai 4 + admission 214 hết
+        // TTL) đốt ghi đè lần thử cuối/terminal. Khai sai
+        // vẫn `AlreadyRecorded`, khai đúng vẫn xung đột, cặp
+        // witness đúng một lần, generation +1, sai của 100
+        // đếm đúng một lần; thiếu ảnh chụp cặp đang bay cả
+        // hai đều thành `NotAvailable` theo thứ tự mục đích.
+        for (outcome_kind, expect_conflict) in [
+            (OtpVerificationOutcome::CodeRejected, false),
+            (OtpVerificationOutcome::CodeMatched, true),
+        ] {
+            let mut defence = AccountOtpDefence::genesis(account(), at(0));
+            issued(&mut defence, 100, OtpPurpose::SignIn, 0);
+            issued(&mut defence, 101, OtpPurpose::AccountCreation, 0);
+            for offset in 0..4_u128 {
+                assert!(
+                    fail_once(
+                        &mut defence,
+                        101,
+                        210 + offset,
+                        OtpPurpose::AccountCreation,
+                        1,
+                    )
+                    .effects()
+                    .is_empty()
+                );
+            }
+            defence
+                .begin_verification(
+                    challenge_id(100),
+                    attempt_id(200),
+                    OtpPurpose::SignIn,
+                    identity(10),
+                    at(10),
+                )
+                .unwrap();
+            defence
+                .begin_verification(
+                    challenge_id(101),
+                    attempt_id(214),
+                    OtpPurpose::AccountCreation,
+                    identity(10),
+                    at(10),
+                )
+                .unwrap();
+            assert_eq!(defence.generation(), 13);
+            assert_own_record_roundtrip(&defence);
+            let outcome =
+                defence.record_outcome(challenge_id(100), attempt_id(200), outcome_kind, at(40));
+            if expect_conflict {
+                assert!(matches!(
+                    outcome,
+                    OtpRecordOutcome::Rejected {
+                        error: OtpDefenceError::Conflict,
+                        ..
+                    }
+                ));
+            } else {
+                assert!(matches!(
+                    outcome,
+                    OtpRecordOutcome::AlreadyRecorded {
+                        outcome: OtpRecordedOutcome::Failed,
+                        ..
+                    }
+                ));
+            }
+            assert_eq!(
+                outcome.effects(),
+                burn_pair(214, OtpPurpose::AccountCreation, 0, true).as_slice()
+            );
+            assert_eq!(defence.generation(), 14);
+            let record = defence.to_record();
+            assert_eq!(record.challenges.len(), 1);
+            assert_eq!(record.challenges[0].challenge_id, challenge_id(100));
+            assert_eq!(record.challenges[0].failed_attempts, 1);
+            assert!(record.challenges[0].in_flight_attempt_id.is_none());
+            assert_eq!(record.last_terminal_challenge_id, Some(challenge_id(101)));
+            assert_eq!(record.last_attempt_id, Some(attempt_id(214)));
+            assert_eq!(record.last_attempt_challenge_id, Some(challenge_id(101)));
+            assert_own_record_roundtrip(&defence);
+        }
     }
 
     #[test]
