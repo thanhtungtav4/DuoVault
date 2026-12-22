@@ -3226,9 +3226,7 @@ impl SpaceCloudStorage {
         if is_retry {
             return self.retry_outcome();
         }
-        let deadline = i128::from(assertion.held_at.get())
-            + i128::from(crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS);
-        if i128::from(now.get()) < deadline {
+        if !crate::quota_ledger::migration_exemption_expired(assertion.held_at, now) {
             return Err(SpaceCloudMigrationError::ObservationMismatch);
         }
         match self.phase() {
@@ -4216,19 +4214,18 @@ fn recorded_floor(
         } => {
             let a = active_matches(*migration_id, *kind_owner, *from, *to)?;
             // Fingerprint hết TTL chỉ hợp lệ ở FailedCleanupPending
-            // khớp lần chuyển đang chạy, ghi tại/sau deadline trên
-            // i128; generation kết quả khớp exact đã kiểm ở caller,
-            // sàn ở đây là số ghi tối thiểu tới thao tác này. Bản ghi
-            // cũ không mang fingerprint này đi các nhánh trên như cũ.
-            let deadline = i128::from(held_at.get())
-                + i128::from(crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS);
+            // khớp lần chuyển đang chạy, ghi tại/sau deadline
+            // `held_at + TTL` (định nghĩa chung ở sổ quota);
+            // generation kết quả khớp exact đã kiểm ở caller, sàn ở
+            // đây là số ghi tối thiểu tới thao tác này. Bản ghi cũ
+            // không mang fingerprint này đi các nhánh trên như cũ.
             (phase == Phase::FailedCleanupPending
                 && *kind_space_id == space_id
                 && fence_matches(&a, epoch, policy_version)
                 && a.total_bytes == *total_bytes
                 && *held_at >= created_at
-                && i128::from(recorded_at.get()) >= deadline)
-                .then_some(floor_with_progress(3, &a))
+                && crate::quota_ledger::migration_exemption_expired(*held_at, recorded_at))
+            .then_some(floor_with_progress(3, &a))
         }
         Kind::ObserveOwnershipTransfer {
             old_owner,

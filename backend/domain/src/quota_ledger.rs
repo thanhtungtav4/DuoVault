@@ -2217,21 +2217,27 @@ fn retention_expired(released_at: UnixSeconds, retention_seconds: i64, now: Unix
 
 /// Mốc `held_at + after_secs` đã tới tại `now` chưa, tính trên
 /// `i128` để mốc cực trị không tràn (tới tại đúng mốc; trước đó
-/// chưa). Một định nghĩa duy nhất cho TTL miễn tính trùng và sàn
-/// purge lịch sử tần suất của bản sao di chuyển — hai hằng CTO khác
-/// nhau, cùng một phép so mốc.
+/// chưa). Dùng cho sàn purge lịch sử tần suất của bản sao di
+/// chuyển; deadline TTL miễn tính trùng có định nghĩa riêng ở
+/// [`migration_exemption_deadline`] để dùng chung với aggregate
+/// chuyển cloud.
 fn migration_deadline_reached(held_at: UnixSeconds, after_secs: i64, now: UnixSeconds) -> bool {
     i128::from(now.get()) >= i128::from(held_at.get()) + i128::from(after_secs)
 }
 
+/// Deadline hết TTL miễn tính trùng của bản sao di chuyển:
+/// `held_at + TTL` trên `i128` để mốc cực trị không tràn miền
+/// `UnixSeconds`. Định nghĩa duy nhất cho sổ quota (chiếu mục tới
+/// hạn) và aggregate chuyển cloud (quan sát hết hạn/kiểm khả thi
+/// khi dựng lại) — semantics `held_at` không đổi.
+pub(crate) fn migration_exemption_deadline(held_at: UnixSeconds) -> i128 {
+    i128::from(held_at.get()) + i128::from(crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS)
+}
+
 /// TTL miễn tính trùng bản sao di chuyển đã hết tại `now` chưa
 /// (hết hạn tại đúng `held_at + TTL`; trước đó còn miễn).
-fn migration_exemption_expired(held_at: UnixSeconds, now: UnixSeconds) -> bool {
-    migration_deadline_reached(
-        held_at,
-        crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS,
-        now,
-    )
+pub(crate) fn migration_exemption_expired(held_at: UnixSeconds, now: UnixSeconds) -> bool {
+    i128::from(now.get()) >= migration_exemption_deadline(held_at)
 }
 
 /// Trần số lần bắt đầu di chuyển trong một cửa sổ tần suất, miền
@@ -2480,23 +2486,46 @@ impl AccountQuotaLedger {
     pub fn totals_at(&self, now: UnixSeconds) -> QuotaLedgerTotals {
         let mut totals = self.totals();
         totals.migration_held_bytes = self
-            .entries
-            .iter()
-            .filter_map(|entry| match *entry {
-                QuotaLedgerEntry::MigrationCopy {
-                    bytes,
-                    held_at,
-                    state,
-                    ..
-                } if matches!(state, QuotaMigrationEntryState::Held)
-                    && migration_exemption_expired(held_at, now) =>
-                {
-                    Some(u128::from(bytes.get()))
-                }
-                _ => None,
-            })
+            .expired_held_migration_copies(now)
+            .map(|copy| u128::from(copy.bytes.get()))
             .sum();
         totals
+    }
+
+    /// Mục bản sao di chuyển còn `Held` đã hết TTL miễn trừ tại
+    /// `now`, theo thứ tự sổ: định nghĩa lọc duy nhất cho
+    /// [`AccountQuotaLedger::totals_at`] và
+    /// [`AccountQuotaLedger::expired_migration_copies_at`].
+    fn expired_held_migration_copies(
+        &self,
+        now: UnixSeconds,
+    ) -> impl Iterator<Item = ExpiredMigrationCopy> + '_ {
+        let owner = self.account_id;
+        self.entries.iter().filter_map(move |entry| match *entry {
+            QuotaLedgerEntry::MigrationCopy {
+                migration_id,
+                space_id,
+                from,
+                to,
+                bytes,
+                held_at,
+                state,
+            } if matches!(state, QuotaMigrationEntryState::Held)
+                && migration_exemption_expired(held_at, now) =>
+            {
+                Some(ExpiredMigrationCopy {
+                    owner,
+                    migration_id,
+                    space_id,
+                    from,
+                    to,
+                    bytes,
+                    held_at,
+                    deadline: migration_exemption_deadline(held_at),
+                })
+            }
+            _ => None,
+        })
     }
 
     /// Chiếu các mục bản sao di chuyển còn `Held` đã hết TTL miễn
@@ -2513,41 +2542,8 @@ impl AccountQuotaLedger {
     /// không xuất hiện.
     #[must_use]
     pub fn expired_migration_copies_at(&self, now: UnixSeconds) -> Vec<ExpiredMigrationCopy> {
-        let mut due: Vec<ExpiredMigrationCopy> = self
-            .entries
-            .iter()
-            .filter_map(|entry| match *entry {
-                QuotaLedgerEntry::MigrationCopy {
-                    migration_id,
-                    space_id,
-                    from,
-                    to,
-                    bytes,
-                    held_at,
-                    state,
-                } if matches!(state, QuotaMigrationEntryState::Held)
-                    && migration_exemption_expired(held_at, now) =>
-                {
-                    Some(ExpiredMigrationCopy {
-                        owner: self.account_id,
-                        migration_id,
-                        space_id,
-                        from,
-                        to,
-                        bytes,
-                        held_at,
-                        deadline: i128::from(held_at.get())
-                            + i128::from(crate::cto_policy::MIGRATION_COPY_EXEMPTION_TTL_SECS),
-                    })
-                }
-                _ => None,
-            })
-            .collect();
-        due.sort_by(|a, b| {
-            a.deadline
-                .cmp(&b.deadline)
-                .then_with(|| a.migration_id.cmp(&b.migration_id))
-        });
+        let mut due: Vec<ExpiredMigrationCopy> = self.expired_held_migration_copies(now).collect();
+        due.sort_by_key(|copy| (copy.deadline, copy.migration_id));
         due
     }
 
