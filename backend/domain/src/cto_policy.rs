@@ -140,7 +140,12 @@
 //!   nửa mở `(now - window, now]` giờ server, đếm mọi ứng viên/
 //!   pending/digest của tài khoản, chỉ `PendingCreated` tính, hủy
 //!   không hạn mức/cooldown và đăng ký/thu hồi/chuyển máy chính
-//!   không bị chặn bởi trần này. Rate-limit endpoint theo IP/
+//!   không bị chặn bởi trần này. Trần này không hứa 10/20 sự kiện
+//!   thông báo: một slot mang qua biên cửa sổ có thể hủy/đăng ký
+//!   trong cửa sổ nên sự kiện thông báo ba kind tối đa 11/giờ +
+//!   21/ngày, lượt gửi tới người nhận (tối đa 11 người nhận/sự
+//!   kiện) tối đa 121/giờ + 231/ngày, chưa tính retry giao thông
+//!   báo của tầng gọi. Rate-limit endpoint theo IP/
 //!   session và mint khẳng định yêu cầu pending là residual tầng
 //!   gọi (G1/G4), không phải hành vi domain đang chạy.
 use crate::access_ticket::AccessTicketPolicy;
@@ -338,7 +343,10 @@ pub const PENDING_DEVICE_TTL_SECS: i64 = 15 * 60;
 /// từ chối và thử lại exact không tính. Không phải trường policy:
 /// hằng đóng thực thi ở `begin_pending_device` + rehydrate của sổ
 /// thiết bị. Hủy pending không hạn mức/cooldown; đăng ký/thu hồi/
-/// chuyển máy chính không bị trần này chặn.
+/// chuyển máy chính không bị trần này chặn. Hệ quả thông báo thật
+/// (slot mang qua biên cửa sổ hủy/đăng ký trong cửa sổ): sự kiện
+/// thông báo ba kind tối đa 11/giờ + 21/ngày, không phải 10/20;
+/// lượt gửi tới người nhận tối đa 121/giờ + 231/ngày.
 pub const PENDING_DEVICE_BEGIN_MAX_PER_HOUR: u32 = 5;
 /// Độ dài cửa sổ trượt giờ của trần bắt đầu pending: 3.600 giây
 /// (CTO-DEVICE-01, CTO bổ sung 22/12/2026), nửa mở

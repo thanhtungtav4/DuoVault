@@ -524,7 +524,10 @@
 //!   theo tài khoản 5/giờ + 10/ngày cửa sổ trượt nửa mở đã đóng ở
 //!   domain (chỉ `PendingCreated` tính, xoay ứng viên/pending/
 //!   digest vẫn tính chung, thử lại exact/từ chối không tính, hủy
-//!   không hạn mức/cooldown, đăng ký/thu hồi/chuyển máy chính
+//!   không hạn mức/cooldown (sự kiện thông báo ba kind thật tối đa
+//!   11/giờ + 21/ngày do một slot mang qua biên cửa sổ hủy/đăng ký
+//!   trong cửa sổ, không phải 10/20; lượt gửi tới người nhận tối đa
+//!   121/giờ + 231/ngày), đăng ký/thu hồi/chuyển máy chính
 //!   không bị chặn, lịch sử tối đa 10 mốc gần nhất prune khi begin
 //!   thành công và rehydrate fail-closed), còn rate-limit endpoint
 //!   theo IP/session + mint khẳng định yêu cầu pending là residual

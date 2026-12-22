@@ -175,6 +175,16 @@
 //! máy phụ + email, không máy `Active` nào thì chỉ email và
 //! không chặn begin/đăng ký; người nhận đóng băng tại sự kiện,
 //! ức chế lúc claim theo cơ chế sẵn có của sổ giao thông báo.
+//! Trần begin + hủy không hạn mức **không** hứa tối đa 10 sự kiện
+//! thông báo/giờ hay 20/ngày: một slot duy nhất bắt đầu trước biên
+//! cửa sổ có thể mang qua biên rồi hủy/đăng ký trong cửa sổ, nên
+//! sự kiện terminal (hủy hoặc đã đăng ký) trong cửa sổ tối đa bằng
+//! số begin trong cửa sổ cộng một slot mang qua biên đó; tổng sự
+//! kiện thông báo ba kind thật tối đa **11/giờ và 21/ngày**. Mỗi
+//! sự kiện tối đa 11 người nhận (10 push + 1 email) nên lượt gửi
+//! tới người nhận tối đa **121/giờ và 231/ngày** (chưa tính retry
+//! giao thông báo của tầng gọi). Thiết kế giữ nguyên: chỉ trần
+//! begin thành công, hủy không hạn mức/cooldown riêng.
 //! Residual: chuẩn hóa/tính digest, cấp khóa, hiển thị đối chiếu
 //! trên hai máy (TB/UI) thuộc G2/TB; persistence/outbox/API/CAS,
 //! khử trùng lặp [`PendingDeviceEnrollmentId`] vĩnh viễn, push
@@ -388,7 +398,10 @@
 //!   thành công theo tài khoản (5/giờ, 10/ngày) domain tự chặn;
 //!   rate-limit endpoint theo IP/session + mint khẳng định yêu
 //!   cầu pending bắt buộc trước G4 (G1/G4; mỗi vòng hủy→begin
-//!   thành công phát thông báo tới mọi máy `Active` + email),
+//!   thành công phát thông báo tới mọi máy `Active` + email, tổng
+//!   sự kiện thông báo ba kind tối đa 11/giờ + 21/ngày và lượt gửi
+//!   tới người nhận tối đa 121/giờ + 231/ngày như đoạn pending
+//!   trên, không phải 10/20 sự kiện),
 //!   đăng ký/thu hồi/chuyển máy chính
 //!   và nộp bằng chứng; cảnh báo chủ tài khoản khi bị từ chối trên máy lạ
 //!   thuộc tầng gọi. Cấm đưa `Display`/`Debug` của lỗi/bằng chứng/
@@ -3245,9 +3258,15 @@ impl AccountDeviceRegistry {
     /// là sàn begin theo slot cộng surplus, sàn là số begin
     /// trong cửa sổ ngày bị buộc bởi các lần đăng ký gần đây cộng
     /// slot hiện tại và — khi chuyển máy chính không thể hấp thụ
-    /// surplus (sổ một thiết bị hoặc chưa thao tác đóng nào) —
-    /// tổng số begin tối thiểu trừ trần số begin cũ ngoài cửa sổ
-    /// theo chính trần giờ/ngày);
+    /// surplus (sổ một thiết bị, chưa thao tác đóng nào, hoặc sổ
+    /// đúng hai thiết bị mà thao tác cuối là đăng ký: ứng viên
+    /// khác máy chính và không phải genesis nên máy chính là
+    /// genesis, trước đăng ký cuối chỉ có genesis và chuyển máy
+    /// chính sau đó sẽ ghi đè thao tác cuối, tức chưa từng chuyển
+    /// máy chính) — tổng số begin tối thiểu trừ trần số begin cũ
+    /// ngoài cửa sổ theo chính trần giờ/ngày; sổ hơn hai thiết bị
+    /// thao tác cuối đăng ký vẫn có thể đã chuyển máy chính trước
+    /// đăng ký cuối nên không áp sàn surplus này);
     /// `generation >= 1`; sổ không rỗng,
     /// sắp xếp tăng dần duy nhất, số mục không vượt `generation`;
     /// ít nhất một mục có `enrolled_at == created_at` (thiết bị
@@ -3839,9 +3858,30 @@ impl AccountDeviceRegistry {
         // ký), còn slot `Consumed` đã được đếm qua chính lần
         // đăng ký ứng viên của nó.
         // Sàn surplus khi chuyển máy chính không hấp thụ được
-        // surplus: sổ một thiết bị không có đích chuyển khác
-        // nguồn, và chưa thao tác cuối thì chưa lần chuyển nào
-        // xảy ra (chuyển ghi thao tác cuối), nên `P = 0`. Khi đó
+        // surplus, tức chứng minh được `P = 0`:
+        // - sổ một thiết bị không có đích chuyển khác nguồn;
+        // - chưa thao tác cuối thì chưa lần chuyển nào xảy ra
+        //   (chuyển ghi thao tác cuối);
+        // - sổ đúng hai thiết bị và thao tác cuối là đăng ký:
+        //   ở bản ghi hợp lệ ứng viên đăng ký cuối khác máy chính
+        //   (kiểm fingerprint ở dưới) và không phải genesis
+        //   (begin đòi ứng viên chưa từng có trong sổ, genesis đã
+        //   có từ đầu và mục không bao giờ bị xóa), nên thiết bị
+        //   còn lại — máy chính — là genesis và ứng viên là thiết
+        //   bị thứ hai được thêm đúng ở thao tác cuối. Trước thao
+        //   tác đó sổ chỉ có genesis nên không đích chuyển nào;
+        //   sau đó begin/hủy không chuyển máy chính, còn một lần
+        //   chuyển thật sẽ ghi đè thao tác cuối thành `Promote`.
+        //   Vậy `P = 0` bất kể phương thức đăng ký (phê duyệt hay
+        //   khóa khôi phục) và slot hiện tại.
+        // Không mở rộng thêm: sổ hơn hai thiết bị thao tác cuối
+        // đăng ký vẫn có thể đã chuyển máy chính qua lại giữa các
+        // thiết bị có trước đăng ký cuối (vd genesis → phụ →
+        // genesis rồi mới đăng ký thiết bị thứ ba), và sổ hai
+        // thiết bị thao tác cuối thu hồi/chuyển cũng có thể đã
+        // chuyển trước đó, nên các ca đó surplus có thể do
+        // chuyển máy chính hấp thụ và áp sàn này sẽ khóa oan.
+        // Khi `P = 0`,
         // `C = B - E - current_pending - X <= B - E -
         // current_pending` cho
         // `non_enroll_operations <= 2B - E - current_pending +
@@ -3856,10 +3896,10 @@ impl AccountDeviceRegistry {
         // slot.created_at - 86_400` thì không begin cũ nào).
         // Begin trong cửa sổ = `B` trừ begin cũ nên ít nhất sàn
         // tổng trừ trần cũ: cắt lịch sử dưới sàn này là bất khả
-        // thi. Ngoài hai trường hợp `P = 0` đó, chuyển qua lại
-        // giữa hai thiết bị có thể hấp thụ surplus và surplus sổ
-        // già có thể là vòng begin/hủy cũ, nên chỉ áp sàn enroll
-        // gần để không khóa oan bản ghi hợp lệ đó.
+        // thi. Ngoài các trường hợp `P = 0` chứng minh được đó,
+        // chuyển qua lại giữa hai thiết bị có thể hấp thụ surplus
+        // và surplus sổ già có thể là vòng begin/hủy cũ, nên chỉ
+        // áp sàn enroll gần để không khóa oan bản ghi hợp lệ đó.
         {
             let history_len = u64::try_from(record.pending_begin_history.len()).unwrap_or(u64::MAX);
             let enroll_count = device_count - 1;
@@ -3891,7 +3931,18 @@ impl AccountDeviceRegistry {
                 .unwrap_or(u64::MAX);
                 let mut recent_begin_floor =
                     recent_enroll_begins.saturating_add(current_pending + current_cancelled);
-                if device_count <= 1 || record.last_operation.is_none() {
+                let promotes_impossible = device_count <= 1
+                    || match record.last_operation {
+                        None => true,
+                        Some(last) => {
+                            device_count == 2
+                                && matches!(
+                                    last.fingerprint,
+                                    DeviceOperationFingerprint::Enroll { .. }
+                                )
+                        }
+                    };
+                if promotes_impossible {
                     let twice_begin_floor = non_enroll_operations
                         .saturating_add(enroll_count)
                         .saturating_add(current_pending);
@@ -10013,25 +10064,29 @@ mod tests {
             AccountDeviceRegistry::rehydrate(record, &expected, at(100)).unwrap()
         }
 
-        // Thử lại đăng ký.
+        // Thử lại đăng ký. Máy thứ ba giữ surplus ở `u64::MAX`
+        // tới được qua chuyển máy chính trước đăng ký cuối; sổ
+        // hai thiết bị thao tác cuối đăng ký ở generation này bất
+        // khả thi qua rehydrate vì chưa từng chuyển máy chính nên
+        // surplus chỉ là vòng begin/hủy bị trần begin chặn.
         let f = fx();
-        let mut aggregate = agg(&f);
-        let operation = enroll_ok(&f, &mut aggregate, f.secondary, at(10));
+        let mut aggregate = with_secondary(&f);
+        let operation = enroll_ok(&f, &mut aggregate, f.third, at(15));
         let mut aggregate = at_generation_max(&f, &aggregate);
         let snap = snapshot(&f, &aggregate);
         assert_eq!(
             aggregate.enroll_device(
                 operation,
-                f.secondary,
+                f.third,
                 &snap,
-                approval(&f, operation, f.primary, f.secondary, at(20)),
+                approval(&f, operation, f.primary, f.third, at(20)),
                 policy(),
                 at(20),
             ),
             Ok(DeviceRegistryOutcome::AlreadyApplied)
         );
         assert_eq!(aggregate.generation(), u64::MAX);
-        assert_eq!(aggregate.last_event_at(), at(10));
+        assert_eq!(aggregate.last_event_at(), at(15));
 
         // Thử lại thu hồi. Máy thứ ba + slot pending máy thứ tư
         // giữ sàn parity chẵn để `u64::MAX` tới được.
@@ -14212,12 +14267,21 @@ mod tests {
         // (vòng begin/hủy) hợp lệ ở 4/6, surplus lẻ ở 5/7 bất
         // khả thi — không khoảng slot rảnh nào dài TTL (0->10,
         // 10->10) và hai thiết bị chuyển qua lại giữ parity.
+        // Sổ hai thiết bị thao tác cuối đăng ký chưa từng chuyển
+        // máy chính nên vòng surplus ở generation 6 phải để lại
+        // mốc begin của nó trong lịch sử cửa sổ ngày: [0, 10, 10]
+        // mới khả thi, lịch sử thật [10, 10] ở generation 6 là
+        // cắt lịch sử và bị chối.
         let mut aggregate = with_secondary(&f);
         begin_ok(&f, &mut aggregate, f.fourth, at(10));
         assert_eq!(aggregate.generation(), 4);
         rehydrate(aggregate.to_record()).unwrap();
         let mut record = aggregate.to_record();
         record.generation = 6;
+        reject(record);
+        let mut record = aggregate.to_record();
+        record.generation = 6;
+        record.pending_begin_history = vec![at(0), at(10), at(10)];
         rehydrate(record).unwrap();
         let mut record = aggregate.to_record();
         record.generation = 5;
@@ -14228,7 +14292,8 @@ mod tests {
 
         // Cùng cấu hình nhưng slot Pending X at(910) thay slot
         // hết hạn begin at(10): surplus lẻ khả thi ở generation
-        // 5 (lịch sử thật) và 7 (thêm một vòng begin/hủy).
+        // 5 (lịch sử thật) và 7 (thêm một vòng begin/hủy, mốc
+        // begin của vòng đó nằm trong lịch sử cửa sổ ngày).
         let mut aggregate = with_secondary(&f);
         begin_ok(&f, &mut aggregate, f.third, at(10));
         begin_ok(&f, &mut aggregate, f.fourth, at(910));
@@ -14236,6 +14301,7 @@ mod tests {
         rehydrate(aggregate.to_record()).unwrap();
         let mut record = aggregate.to_record();
         record.generation = 7;
+        record.pending_begin_history = vec![at(0), at(10), at(10), at(910)];
         rehydrate(record).unwrap();
 
         // Khoảng rảnh bị đăng ký cắt ngắn không đủ TTL: S đăng
@@ -14243,7 +14309,8 @@ mod tests {
         // surplus lẻ bất khả thi dù slot tạo cách mốc tạo sổ
         // hơn TTL (khoảng 0->800 và 800->950 đều ngắn hơn TTL,
         // slot thừa chiếm chỗ sẽ chặn đăng ký S hoặc chưa hết
-        // hạn khi X begin). Generation 4/6 hợp lệ.
+        // hạn khi X begin). Generation 4/6 hợp lệ, vòng surplus
+        // ở generation 6 để lại mốc begin trong lịch sử.
         let mut aggregate = agg(&f);
         enroll_by(&mut aggregate, f.primary, f.secondary, at(800));
         begin_ok(&f, &mut aggregate, f.fourth, at(950));
@@ -14254,6 +14321,7 @@ mod tests {
         reject(record);
         let mut record = aggregate.to_record();
         record.generation = 6;
+        record.pending_begin_history = vec![at(0), at(800), at(950)];
         rehydrate(record).unwrap();
 
         // Chưa thao tác cuối, sổ genesis-only: slot Pending
@@ -14845,9 +14913,14 @@ mod tests {
         assert_eq!(aggregate.last_event_at(), at(20));
 
         // Slot Consumed tại u64::MAX: begin ứng viên mới tràn,
-        // slot đã tiêu hao giữ nguyên.
+        // slot đã tiêu hao giữ nguyên. Máy thứ ba giữ surplus ở
+        // generation này tới được qua chuyển máy chính trước
+        // đăng ký cuối (sổ hai thiết bị thao tác cuối đăng ký ở
+        // `u64::MAX` bất khả thi qua rehydrate, surplus chỉ là
+        // vòng begin/hủy bị trần begin chặn).
         let f = fx();
-        let aggregate = with_secondary(&f);
+        let mut aggregate = with_secondary(&f);
+        enroll_ok(&f, &mut aggregate, f.third, at(15));
         let mut record = aggregate.to_record();
         record.generation = u64::MAX;
         let expected = ExpectedDeviceBinding {
@@ -14855,7 +14928,7 @@ mod tests {
             generation: u64::MAX,
             primary_device_id: f.primary,
         };
-        let mut aggregate = AccountDeviceRegistry::rehydrate(record, &expected, at(10)).unwrap();
+        let mut aggregate = AccountDeviceRegistry::rehydrate(record, &expected, at(15)).unwrap();
         let snap = snapshot(&f, &aggregate);
         assert_eq!(
             aggregate.begin_pending_device(
@@ -14863,7 +14936,7 @@ mod tests {
                 begin_assertion(
                     f.account,
                     PendingDeviceEnrollmentId::new(),
-                    f.third,
+                    f.fourth,
                     pending_binding(),
                     at(20),
                 ),
@@ -17960,5 +18033,180 @@ mod tests {
             rehydrate_at(record, at(100_002)).err(),
             Some(DeviceRegistryError::InvalidRecord)
         );
+    }
+
+    /// Regression Security BLOCK rehydrate lịch sử begin: sổ hai
+    /// thiết bị thao tác cuối đăng ký thì chưa từng chuyển máy
+    /// chính (`P = 0`: ứng viên khác máy chính và không phải
+    /// genesis nên máy chính là genesis, trước đăng ký cuối chỉ
+    /// có genesis, chuyển sau đó sẽ ghi đè thao tác cuối), nên
+    /// sàn surplus áp như sổ một thiết bị. PoC: bốn vòng begin/hủy
+    /// tại 10..=13 rồi begin + đăng ký máy phụ tại 14, lịch sử
+    /// thật [10, 11, 12, 13, 14]; cắt còn [10, 14] trước đây qua
+    /// rehydrate và mở bypass trần giờ, nay bị chối, trong khi
+    /// lịch sử đầy đủ qua và begin thứ sáu trong giờ vẫn bị trần
+    /// chặn. Đối chứng không khóa oan: sổ hai thiết bị thao tác
+    /// cuối chuyển/thu hồi và sổ ba thiết bị thao tác cuối đăng
+    /// ký đều có thể đã chuyển máy chính hấp thụ surplus, lịch
+    /// sử thật ngắn hơn sàn `P = 0` vẫn dựng lại được.
+    #[test]
+    fn pending_begin_history_rehydrate_two_device_last_enroll_truncation_ac28() {
+        let f = fx();
+        let rehydrate_at = |record: AccountDeviceRegistryRecord, now: UnixSeconds| {
+            let expected = ExpectedDeviceBinding {
+                account_id: record.account_id,
+                generation: record.generation,
+                primary_device_id: record.primary_device_id,
+            };
+            AccountDeviceRegistry::rehydrate(record, &expected, now)
+        };
+        let clone_record = |base: &AccountDeviceRegistryRecord| AccountDeviceRegistryRecord {
+            account_id: base.account_id,
+            primary_device_id: base.primary_device_id,
+            devices: base.devices.clone(),
+            pending_device: base.pending_device,
+            pending_begin_history: base.pending_begin_history.clone(),
+            generation: base.generation,
+            created_at: base.created_at,
+            last_event_at: base.last_event_at,
+            last_operation: base.last_operation,
+        };
+        let cycle = |aggregate: &mut AccountDeviceRegistry, now: i64| {
+            let candidate = DeviceId::new();
+            let pending_id = PendingDeviceEnrollmentId::new();
+            begin_result(
+                &f,
+                aggregate,
+                pending_id,
+                candidate,
+                pending_binding(),
+                at(now),
+            )
+            .unwrap();
+            cancel_result(&f, aggregate, pending_id, f.primary, at(now)).unwrap();
+        };
+        let promote = |aggregate: &mut AccountDeviceRegistry,
+                       source: DeviceId,
+                       destination: DeviceId,
+                       now: i64| {
+            let operation = DeviceOperationId::new();
+            let snap = snapshot(&f, aggregate);
+            aggregate
+                .promote_primary(
+                    operation,
+                    destination,
+                    &snap,
+                    completion_evidence(
+                        f.account,
+                        source,
+                        destination,
+                        VaultSnapshotId::new(),
+                        at(now),
+                    ),
+                    policy(),
+                    at(now),
+                )
+                .unwrap();
+        };
+
+        // PoC cắt lịch sử sổ hai thiết bị, thao tác cuối đăng ký.
+        let mut aggregate = agg(&f);
+        for now in 10..=13 {
+            cycle(&mut aggregate, now);
+        }
+        enroll_ok(&f, &mut aggregate, f.secondary, at(14));
+        assert_eq!(aggregate.devices().len(), 2);
+        assert!(matches!(
+            aggregate.last_operation().unwrap().fingerprint,
+            DeviceOperationFingerprint::Enroll { .. }
+        ));
+        assert_eq!(
+            aggregate.pending_begin_history(),
+            [at(10), at(11), at(12), at(13), at(14)].as_slice()
+        );
+        let base = aggregate.to_record();
+        // Lịch sử đầy đủ qua và trần giờ vẫn chặn begin thứ sáu.
+        let mut restored = rehydrate_at(clone_record(&base), at(14)).unwrap();
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut restored,
+                PendingDeviceEnrollmentId::new(),
+                DeviceId::new(),
+                pending_binding(),
+                at(15)
+            ),
+            Err(DeviceRegistryError::PendingBeginRateLimitReached)
+        );
+        // Cắt còn [10, 14] (và mọi cắt dưới sàn 5 begin bị buộc)
+        // bị chối fail-closed, không bypass trần qua rehydrate.
+        for truncated in [
+            vec![at(10), at(14)],
+            vec![at(14)],
+            vec![at(11), at(12), at(13), at(14)],
+        ] {
+            let mut record = clone_record(&base);
+            record.pending_begin_history = truncated;
+            assert_eq!(
+                rehydrate_at(record, at(14)).err(),
+                Some(DeviceRegistryError::InvalidRecord)
+            );
+        }
+
+        // Đối chứng sổ hai thiết bị thao tác cuối chuyển máy
+        // chính: đăng ký phụ tại 10, chuyển qua lại hai lần, vòng
+        // begin/hủy tại 22; lịch sử thật [10, 22] ngắn hơn sàn
+        // `P = 0` (3) vì surplus do chuyển máy chính hấp thụ.
+        let mut aggregate = with_secondary(&f);
+        promote(&mut aggregate, f.primary, f.secondary, 20);
+        promote(&mut aggregate, f.secondary, f.primary, 21);
+        cycle(&mut aggregate, 22);
+        assert_eq!(aggregate.devices().len(), 2);
+        assert!(matches!(
+            aggregate.last_operation().unwrap().fingerprint,
+            DeviceOperationFingerprint::Promote { .. }
+        ));
+        assert_eq!(
+            aggregate.pending_begin_history(),
+            [at(10), at(22)].as_slice()
+        );
+        rehydrate_at(aggregate.to_record(), at(22)).unwrap();
+
+        // Đối chứng sổ hai thiết bị thao tác cuối thu hồi: cùng
+        // hai lần chuyển, thu hồi máy phụ tại 22, vòng begin/hủy
+        // tại 23; lịch sử thật [10, 23] vẫn qua.
+        let mut aggregate = with_secondary(&f);
+        promote(&mut aggregate, f.primary, f.secondary, 20);
+        promote(&mut aggregate, f.secondary, f.primary, 21);
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(22));
+        cycle(&mut aggregate, 23);
+        assert_eq!(aggregate.devices().len(), 2);
+        assert!(matches!(
+            aggregate.last_operation().unwrap().fingerprint,
+            DeviceOperationFingerprint::Revoke { .. }
+        ));
+        assert_eq!(
+            aggregate.pending_begin_history(),
+            [at(10), at(23)].as_slice()
+        );
+        rehydrate_at(aggregate.to_record(), at(23)).unwrap();
+
+        // Đối chứng sổ ba thiết bị thao tác cuối đăng ký: hai lần
+        // chuyển xảy ra trước đăng ký cuối nên `P > 0` khả thi,
+        // không áp sàn `P = 0`; lịch sử thật [10, 22] qua.
+        let mut aggregate = with_secondary(&f);
+        promote(&mut aggregate, f.primary, f.secondary, 20);
+        promote(&mut aggregate, f.secondary, f.primary, 21);
+        enroll_ok(&f, &mut aggregate, f.third, at(22));
+        assert_eq!(aggregate.devices().len(), 3);
+        assert!(matches!(
+            aggregate.last_operation().unwrap().fingerprint,
+            DeviceOperationFingerprint::Enroll { .. }
+        ));
+        assert_eq!(
+            aggregate.pending_begin_history(),
+            [at(10), at(22)].as_slice()
+        );
+        rehydrate_at(aggregate.to_record(), at(22)).unwrap();
     }
 }
