@@ -2444,8 +2444,15 @@ impl SpaceCloudStorage {
             {
                 Err(SpaceCloudMigrationError::AccountRestricted)
             }
+            // Đang khóa phòng thủ: bắt đầu/commit/quan sát chuyển
+            // chủ chặn như chờ đổi email; đường tiếp tục/hủy/dọn
+            // phía hệ thống đi tiếp.
+            AccountRestriction::Locked { .. } if path != AuthorityPath::Continue => {
+                Err(SpaceCloudMigrationError::AccountRestricted)
+            }
             AccountRestriction::None
-            | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => Ok(()),
+            | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
+            | AccountRestriction::Locked { .. } => Ok(()),
         }
     }
 

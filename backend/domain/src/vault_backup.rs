@@ -2143,6 +2143,25 @@ impl AccountVaultBackup {
             AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } if block_pending => {
                 return Err(VaultBackupError::AccountRestricted);
             }
+            // Đang khóa phòng thủ: khôi phục/promote trên máy đích
+            // đi được khi không đồng thời chờ đổi email (đích vẫn
+            // bị chặn khi máy chính cũ còn Active ở bước sau);
+            // đồng thời chờ thì bắt đầu khôi phục bị chặn toàn
+            // tài khoản, kết thúc lần khôi phục đang ghim đi tiếp
+            // như luật chờ hiện có. Đường máy chính (cấu hình/
+            // bắt đầu/tắt/hủy bản đang ghi) bị chặn; hệ thống
+            // hoàn tất/dọn đi tiếp.
+            AccountRestriction::Locked {
+                pending_email_change_initiator,
+            } => {
+                let restore_path = matches!(path, AuthorityPath::RestoreDevice { .. });
+                if !restore_path && !matches!(path, AuthorityPath::System) {
+                    return Err(VaultBackupError::AccountRestricted);
+                }
+                if pending_email_change_initiator.is_some() && block_pending {
+                    return Err(VaultBackupError::AccountRestricted);
+                }
+            }
             AccountRestriction::None
             | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => {}
         }
@@ -12267,7 +12286,8 @@ mod tests {
                             AccountRestriction::Unknown => {
                                 Err(VaultBackupError::RestrictionUnknown)
                             }
-                            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => {
+                            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
+                            | AccountRestriction::Locked { .. } => {
                                 Err(VaultBackupError::AccountRestricted)
                             }
                             AccountRestriction::None => match trust {

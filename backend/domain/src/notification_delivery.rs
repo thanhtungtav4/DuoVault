@@ -122,6 +122,7 @@
 //! | ClosureResultEmail | `RetainedClosureContact` đúng `closure_id` | `Account` | cựu người nhận |
 //! | RecoveryKeyAttemptLockout (chỉ sai liên tiếp 5 và 9, nguồn đúng `attempt_id` lần sai gây khóa tạm) | `PushDevice`/`EmailIdentity` của đúng tài khoản ngữ cảnh | `Account` | còn đủ điều kiện |
 //! | OtpChallengeBurned (đốt lần sai thứ 5, witness tối đa 1/24 giờ/tài khoản, nguồn đúng `attempt_id` lần thử gây đốt) | `PushDevice`/`EmailIdentity` của đúng tài khoản ngữ cảnh | `Account` | còn đủ điều kiện |
+//! | AccountLock (pha khóa/khởi tạo mở/hủy mở/effectuate, payload chỉ pha, nguồn đúng thao tác khóa/mở) | `PushDevice`/`EmailIdentity` của đúng tài khoản ngữ cảnh | `Account` | còn đủ điều kiện |
 //!
 //! Ràng buộc kind con đóng thêm: email cũ nhận cả ba kind thông báo
 //! đổi email, email mới chỉ `PendingChangeCancelled`/
@@ -723,16 +724,17 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::account_closure::{DeletionTaskOutcome, ObligationRef};
+use crate::account_lock::AccountLockNotificationPhase;
 use crate::cloud_connection::CloudConnectionNotificationKind;
 use crate::device_registry::PendingDeviceCanceller;
 use crate::email_change::EmailChangeNotificationKind;
 use crate::ids::{
-    AccountClosureId, AccountClosureOperationId, AccountId, CloudConnectionOperationId, DeviceId,
-    DeviceOperationId, EmailChangeOperationId, EmailIdentityId, ItemOperationId,
-    LifecycleOperationId, NotificationClaimId, NotificationDeliveryId, NotificationOperationId,
-    OtpVerificationAttemptId, PendingDeviceEnrollmentId, RecoveryKeyAttemptId,
-    SpaceCloudMigrationOperationId, SpaceId, UploadOperationId, VaultBackupOperationId,
-    VaultTransferOperationId,
+    AccountClosureId, AccountClosureOperationId, AccountId, AccountLockOperationId,
+    CloudConnectionOperationId, DeviceId, DeviceOperationId, EmailChangeOperationId,
+    EmailIdentityId, ItemOperationId, LifecycleOperationId, NotificationClaimId,
+    NotificationDeliveryId, NotificationOperationId, OtpVerificationAttemptId,
+    PendingDeviceEnrollmentId, RecoveryKeyAttemptId, SpaceCloudMigrationOperationId, SpaceId,
+    UploadOperationId, VaultBackupOperationId, VaultTransferOperationId,
 };
 use crate::invite::UnixSeconds;
 use crate::item_deletion::{ItemAuditKind, ItemNotifyTarget};
@@ -871,6 +873,9 @@ pub enum NotificationSource {
     /// chỉ trục nguồn khử trùng lặp, payload kind không mang
     /// challenge/email/passkey ID.
     OtpAttempt(OtpVerificationAttemptId),
+    /// Đúng thao tác khóa/mở tài khoản gây sự kiện; payload kind
+    /// chỉ pha, không lý do/actor/đích.
+    AccountLock(AccountLockOperationId),
 }
 
 impl NotificationSource {
@@ -889,6 +894,7 @@ impl NotificationSource {
             Self::AccountClosure(id) => id.as_uuid(),
             Self::RecoveryKeyAttempt(id) => id.as_uuid(),
             Self::OtpAttempt(id) => id.as_uuid(),
+            Self::AccountLock(id) => id.as_uuid(),
         }
     }
 }
@@ -1044,6 +1050,15 @@ pub enum NotificationKind {
         purpose: OtpPurpose,
         suppressed_burns_since_last_witness: u32,
     },
+    /// Khóa/mở tài khoản phòng thủ (CTO-AUTH-01/CTO-NOTIFY-01
+    /// bổ sung 22/12/2026): payload chỉ pha, người nhận push/
+    /// email của đúng tài khoản ngữ cảnh theo bảng ảnh chụp tại
+    /// sự kiện (mọi máy tin cậy `Active` gồm actor + đúng một
+    /// email hiện tại; không máy `Active` chỉ email). Không lý
+    /// do khóa, actor, email/IP/passkey trong payload.
+    AccountLock {
+        phase: AccountLockNotificationPhase,
+    },
 }
 
 impl NotificationKind {
@@ -1063,7 +1078,8 @@ impl NotificationKind {
             | Self::VaultTransfer { .. }
             | Self::ClosureResultEmail { .. }
             | Self::RecoveryKeyAttemptLockout { .. }
-            | Self::OtpChallengeBurned { .. } => NotificationPriority::Security,
+            | Self::OtpChallengeBurned { .. }
+            | Self::AccountLock { .. } => NotificationPriority::Security,
             Self::CloudConnection(CloudNotificationDeliveryKind::OwnerSecurityEvent(_))
             | Self::VaultBackup(VaultBackupNotificationDeliveryKind::OwnerSecurityEvent(_)) => {
                 NotificationPriority::Security
@@ -2016,6 +2032,18 @@ fn validate_matrix(
             // khác tài khoản đều lệch (bảng người nhận đầy đủ
             // ở doc module, phần hiện tại/đầy đủ là nghĩa vụ
             // tầng gọi).
+            if account_recipient_ok {
+                Ok(RecipientStillEligible)
+            } else {
+                Err(mismatch)
+            }
+        }
+        (NotificationSource::AccountLock(_), NotificationKind::AccountLock { .. }) => {
+            // Khóa/mở tài khoản: chỉ push/email của đúng tài khoản
+            // ngữ cảnh, lớp còn đủ điều kiện; dạng cựu người
+            // nhận/giữ lại, ngữ cảnh space và người nhận khác tài
+            // khoản đều lệch (bảng người nhận đầy đủ là nghĩa vụ
+            // tầng gọi tại ảnh chụp sự kiện).
             if account_recipient_ok {
                 Ok(RecipientStillEligible)
             } else {
@@ -4183,6 +4211,78 @@ mod tests {
                 )
                 .map(|_| ()),
                 Err(NotificationDeliveryError::InvalidRecord)
+            );
+        }
+    }
+
+    #[test]
+    fn matrix_account_lock_phases_recipients_priority_and_rejections() {
+        // Khóa/mở tài khoản: mọi pha payload chỉ pha, push/email
+        // đúng tài khoản ngữ cảnh, Security, còn đủ điều kiện;
+        // cựu người nhận/ngữ cảnh space/tài khoản khác/nguồn lệch
+        // bị từ chối.
+        let source = NotificationSource::AccountLock(
+            AccountLockOperationId::from_uuid(Uuid::from_u128(900)).unwrap(),
+        );
+        for phase in [
+            AccountLockNotificationPhase::Locked,
+            AccountLockNotificationPhase::UnlockInitiated,
+            AccountLockNotificationPhase::UnlockCancelled,
+            AccountLockNotificationPhase::UnlockEffectuated,
+        ] {
+            let kind = NotificationKind::AccountLock { phase };
+            for recipient in [push_recipient(), email_recipient()] {
+                let delivery = create_ok(
+                    source,
+                    kind.clone(),
+                    recipient,
+                    NotificationContext::Account(account(1)),
+                );
+                assert_eq!(delivery.kind(), &kind);
+                assert_eq!(delivery.priority(), NotificationPriority::Security);
+                assert_eq!(
+                    delivery.eligibility_class(),
+                    NotificationEligibilityClass::RecipientStillEligible
+                );
+            }
+            for (recipient, context) in [
+                (
+                    NotificationRecipient::FormerOwnerEmail {
+                        account_id: account(1),
+                    },
+                    NotificationContext::Account(account(1)),
+                ),
+                (email_recipient(), NotificationContext::Space(space(3))),
+                (
+                    NotificationRecipient::EmailIdentity {
+                        account_id: account(9),
+                        email_identity_id: email_identity(4),
+                    },
+                    NotificationContext::Account(account(1)),
+                ),
+            ] {
+                assert_eq!(
+                    NotificationDelivery::create(
+                        assertion(source, kind.clone(), recipient, context),
+                        ts(OCC),
+                    )
+                    .map(|_| ()),
+                    Err(NotificationDeliveryError::AssertionMismatch)
+                );
+            }
+            // Nguồn khác họ không mang kind khóa tài khoản.
+            assert_eq!(
+                NotificationDelivery::create(
+                    assertion(
+                        lifecycle_source(),
+                        kind,
+                        email_recipient(),
+                        NotificationContext::Account(account(1)),
+                    ),
+                    ts(OCC),
+                )
+                .map(|_| ()),
+                Err(NotificationDeliveryError::AssertionMismatch)
             );
         }
     }

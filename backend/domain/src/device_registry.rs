@@ -2492,7 +2492,12 @@ impl AccountDeviceRegistry {
         match snapshot.restriction {
             AccountRestriction::None => Ok(()),
             AccountRestriction::Unknown => Err(DeviceRegistryError::RestrictionUnknown),
-            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => match kind {
+            // Chờ đổi email và khóa phòng thủ cùng luật ở sổ này:
+            // thu hồi/hủy pending phòng thủ đi được (trục khởi tạo
+            // chờ xét ở cổng §4.4 khi mint grant), đăng ký/chuyển
+            // máy chính bị chặn.
+            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
+            | AccountRestriction::Locked { .. } => match kind {
                 OperationKind::Revoke | OperationKind::PendingCancel => Ok(()),
                 OperationKind::Enroll | OperationKind::Promote => {
                     Err(DeviceRegistryError::AccountRestricted)

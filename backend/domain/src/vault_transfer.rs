@@ -2002,8 +2002,15 @@ impl VaultTransfer {
             {
                 Err(VaultTransferError::AccountRestricted)
             }
+            // Đang khóa phòng thủ đóng băng chuyển két: mọi đường
+            // chủ động (kể cả tiếp tục/complete lần chuyển đang
+            // dở) bị chặn, chỉ hủy/hết hạn/dọn phía hệ thống đi.
+            AccountRestriction::Locked { .. } if path != AuthorityPath::Cleanup => {
+                Err(VaultTransferError::AccountRestricted)
+            }
             AccountRestriction::None
-            | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => Ok(()),
+            | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
+            | AccountRestriction::Locked { .. } => Ok(()),
         }
     }
 

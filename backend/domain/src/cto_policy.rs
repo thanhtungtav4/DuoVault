@@ -357,6 +357,27 @@ pub(crate) fn evidence_window_too_long(
     }
 }
 
+// --- CTO-AUTH-01 bổ sung: khóa tài khoản phòng thủ ---
+
+/// Thời gian chờ hủy trước khi mở khóa tài khoản có hiệu lực:
+/// 24 giờ (CTO-AUTH-01 bổ sung 22/12/2026). Khởi tạo mở chỉ đặt
+/// deadline `initiated_at + ACCOUNT_UNLOCK_WAIT_SECS`; tài khoản
+/// vẫn khóa trong suốt thời gian chờ và chỉ mở khi một mutation
+/// effectuate/quan sát tại hoặc sau deadline, không tự mở theo
+/// đồng hồ. Không phải trường policy: hằng đóng thực thi ở
+/// [`crate::account_lock`] + rehydrate.
+pub const ACCOUNT_UNLOCK_WAIT_SECS: i64 = 24 * SECS_PER_HOUR;
+/// Trần khởi tạo mở khóa tối đa mỗi tài khoản trong một cửa sổ
+/// trượt (CTO-AUTH-01 bổ sung 22/12/2026): 3 lần, đếm xuyên
+/// episode khóa, hủy mở không hoàn hạn mức. Không phải trường
+/// policy: hằng đóng thực thi ở [`crate::account_lock`] +
+/// rehydrate.
+pub const ACCOUNT_UNLOCK_INITIATE_MAX_PER_WINDOW: u32 = 3;
+/// Độ dài cửa sổ trượt trần khởi tạo mở khóa: 24 giờ
+/// (CTO-AUTH-01 bổ sung 22/12/2026), nửa mở
+/// `(now - 86_400, now]` theo giờ server, không theo ngày lịch.
+pub const ACCOUNT_UNLOCK_INITIATE_WINDOW_SECS: i64 = 24 * SECS_PER_HOUR;
+
 // --- CTO-EMAIL-01: đổi email ---
 
 /// Thời gian chờ an toàn khi đổi email mất email cũ: 72 giờ
