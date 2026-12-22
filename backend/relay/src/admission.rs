@@ -274,7 +274,16 @@ pub fn session_byte_budget(
     channel: VaultTransferChannel,
     declared_vault_ciphertext_bytes: u64,
 ) -> Option<u64> {
-    let cap = relay_package_cap_bytes(declared_vault_ciphertext_bytes)?;
+    session_budget_from_cap(
+        channel,
+        relay_package_cap_bytes(declared_vault_ciphertext_bytes)?,
+    )
+}
+
+/// Ngân sách từ trần gói đã tính: trục duy nhất áp +10% retry
+/// realtime, để nơi đã có trần gói (giấy nhận admission) không
+/// tính lại trần từ khai báo lần nữa.
+fn session_budget_from_cap(channel: VaultTransferChannel, cap: u64) -> Option<u64> {
     match channel {
         VaultTransferChannel::Local => None,
         VaultTransferChannel::StoreAndForward => Some(cap),
@@ -363,6 +372,17 @@ impl ExpectedRelaySessionBinding {
             && self.channel == channel
             && self.declared_vault_ciphertext_bytes == declared_vault_ciphertext_bytes
             && self.manifest_digest == manifest_digest
+    }
+
+    /// Đối chiếu một dòng bản ghi sổ với hàng rào, qua đúng
+    /// trục [`Self::matches`] ở trên.
+    fn matches_record(&self, entry: &RelayAdmissionRecord) -> bool {
+        self.matches(
+            entry.transfer_id,
+            entry.channel,
+            entry.declared_vault_ciphertext_bytes,
+            entry.manifest_digest,
+        )
     }
 }
 
@@ -568,24 +588,16 @@ impl RelayAdmissionLedger {
         // bản ghi khớp, cùng số lượng — thiếu/thừa/trùng/lệch
         // trục đều fail-closed trước mọi kiểm khả thi.
         let record_matches_expected = |entry: &RelayAdmissionRecord| {
-            expected.sessions.iter().any(|session| {
-                session.matches(
-                    entry.transfer_id,
-                    entry.channel,
-                    entry.declared_vault_ciphertext_bytes,
-                    entry.manifest_digest,
-                )
-            })
+            expected
+                .sessions
+                .iter()
+                .any(|session| session.matches_record(entry))
         };
         let expected_matches_record = |session: &ExpectedRelaySessionBinding| {
-            record.records.iter().any(|entry| {
-                session.matches(
-                    entry.transfer_id,
-                    entry.channel,
-                    entry.declared_vault_ciphertext_bytes,
-                    entry.manifest_digest,
-                )
-            })
+            record
+                .records
+                .iter()
+                .any(|entry| session.matches_record(entry))
         };
         if record.account_id != expected.account_id
             || record.records.len() != expected.sessions.len()
@@ -698,7 +710,7 @@ impl RelayAdmissionLedger {
         }
         let package_cap_bytes = relay_package_cap_bytes(declared_bytes)
             .ok_or(RelayAdmissionError::InvalidDeclaredBytes)?;
-        let session_byte_budget = session_byte_budget(channel, declared_bytes)
+        let session_byte_budget = session_budget_from_cap(channel, package_cap_bytes)
             .ok_or(RelayAdmissionError::InvalidDeclaredBytes)?;
         Ok(Admission {
             transfer_id,

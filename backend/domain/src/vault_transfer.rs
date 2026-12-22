@@ -4735,6 +4735,7 @@ mod tests {
     const RECEIVED_TTL: i64 = 3_600;
     const PROMOTE_WINDOW: i64 = 5;
     const TOTAL: u64 = 100;
+    const MIB: u64 = 1024 * 1024;
     const MANIFEST_DIGEST: [u8; 32] = [9; 32];
 
     fn at(secs: i64) -> UnixSeconds {
@@ -20380,38 +20381,17 @@ mod tests {
         total_bytes: u64,
         declared_vault_ciphertext_bytes: u64,
     ) -> Result<VaultTransferCreateOutcome, VaultTransferError> {
-        let operation = VaultTransferOperationId::new();
-        let snapshot = snap_custom(
+        create_custom_digest(
             f,
-            AccountState::Active,
-            AccountRestriction::None,
-            f.source,
-            DeviceTrustState::TrustedPrimary,
-            DeviceTrustState::TrustedSecondary,
-            Some(f.source),
-            OtherActiveVaultTransfer::None,
-        );
-        VaultTransfer::create(
-            f.transfer,
-            operation,
-            transfer_grant(f, operation, f.destination, at(100)),
-            pairing_custom(
-                f,
-                operation,
-                channel,
-                total_bytes,
-                declared_vault_ciphertext_bytes,
-                100,
-            ),
-            &snapshot,
-            policy(),
-            at(100),
+            channel,
+            total_bytes,
+            declared_vault_ciphertext_bytes,
+            MANIFEST_DIGEST,
         )
     }
 
     #[test]
     fn relay_package_cap_formula_and_create_boundaries() {
-        const MIB: u64 = 1024 * 1024;
         // Công thức một nguồn: declared + floor(5%) + 16 MiB,
         // checked; 0/tràn là None.
         assert_eq!(relay_package_cap_bytes(0), None);
@@ -20474,7 +20454,6 @@ mod tests {
         // Relay đúng trần khai báo 5 GiB + đúng trần gói tối đa
         // được nhận; khai báo trần + 1 bị chặn cả hai kênh relay
         // dù tổng nhỏ. Digest manifest vào aggregate.
-        let max = crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
         for channel in [
             VaultTransferChannel::RealtimeRelay,
             VaultTransferChannel::StoreAndForward,
@@ -20525,7 +20504,6 @@ mod tests {
 
     #[test]
     fn qa_declared_cap_floor_steps_max_minus_one_and_single_byte_digest() {
-        const MIB: u64 = 1024 * 1024;
         // Bậc floor(5%) hardcode, không suy lại từ công thức:
         // 19 -> +0, 20..=39 -> +1, 40 -> +2 (làm tròn lên sẽ
         // cho 19 -> +1 và 39 -> +2).
