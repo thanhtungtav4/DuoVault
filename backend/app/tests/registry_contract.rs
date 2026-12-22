@@ -3,15 +3,25 @@
 //! app (lớp sẽ ánh xạ lỗi ra API trong tương lai).
 //!
 //! Bảng dưới đây tường minh từng kiểu lỗi có `public_code`
-//! (33 kiểu thuộc 27 module; riêng `lease` có 6 kiểu) kèm mã kỳ vọng
+//! (35 kiểu thuộc 29 module; riêng `lease` có 6 kiểu) kèm mã kỳ vọng
 //! viết tay, không suy từ registry: đổi mã, contracts thiếu mã, hay
 //! registry thừa mã đều làm test đỏ. Tập mã của bảng phải bằng đúng
-//! registry trừ 4 mã transport (30 mã phân biệt).
+//! registry trừ 4 mã transport (32 mã phân biệt). Ngoài bảng viết
+//! tay, test drift tự động quét literal mã trong code production của
+//! `domain`/`app`/`proxy`/`relay`/`token-broker` và assert hai
+//! chiều tập quét bằng registry trừ 4 mã transport, để kiểu lỗi
+//! mới quên thêm vào bảng/registry cũng làm test đỏ (giới hạn của
+//! parser quét ghi ở mục drift bên dưới).
 //!
 //! Checklist kiểu `public_code` mới nhất:
+//! - `account_lock::AccountLockError` →
+//!   `account_lock.not_available` và
+//!   `otp_passkey_defence::OtpDefenceError` → `otp.not_available`
+//!   (hai mã registry mới, đều 404, không retryable, không
+//!   `Retry-After`): không phân biệt trạng thái khóa/challenge,
+//!   thẩm quyền hay lý do nội bộ ra ngoài.
 //! - `recovery_key_attempts::RecoveryKeyAttemptError` →
-//!   `recovery_key.not_available` (mã registry mới duy nhất, 404,
-//!   không retryable).
+//!   `recovery_key.not_available` (404, không retryable).
 //! - `caller_guard::CallerGuardError` và
 //!   `caller_guard::CoOnlineExitApplyError` → dùng chung
 //!   `access_ticket.not_available`: không có mã riêng cho tầng
@@ -24,8 +34,9 @@
 //!   membership): test không chứng minh từng biến thể còn lại, chỉ
 //!   khóa mã của kiểu.
 //! - Ba enum đa mã (`InviteError` 21 biến thể, `QuotaLedgerError`
-//!   15, `SpaceCreationError` 19) cùng ba kiểu một mã ở checklist
-//!   trên (`CallerGuardError` 21 biến thể, `CoOnlineExitApplyError`
+//!   15, `SpaceCreationError` 19) cùng các kiểu một mã ở checklist
+//!   trên (`AccountLockError` 21 biến thể, `OtpDefenceError` 9,
+//!   `CallerGuardError` 21 biến thể, `CoOnlineExitApplyError`
 //!   2 nhánh, `RecoveryKeyAttemptError` 9 biến thể) được liệt kê
 //!   **mọi biến thể/nhánh** và assert `public_code` của từng biến
 //!   thể bằng mã kỳ vọng, kèm `match` exhaustive không wildcard:
@@ -35,9 +46,16 @@
 //!   bảng; nếu domain cấp mã cho nó, phải thêm dòng vào bảng cùng
 //!   lúc với registry, nếu không tập mã sẽ lệch và test đỏ.
 //! - Test chỉ khóa bề mặt `public_code`/registry/health, không
-//!   chứng minh endpoint, xác thực hay AC nào.
+//!   chứng minh endpoint, xác thực hay AC nào. Riêng giới hạn
+//!   oracle ở endpoint (G1): registry/transport thuần không chứng
+//!   minh endpoint thật trả đồng nhất 404/thân lỗi/header (kể cả
+//!   vắng `Retry-After`), thứ tự xác thực hay thời gian phản hồi
+//!   cho các trạng thái nội bộ khác nhau; wiring endpoint ở G1
+//!   phải tự kiểm oracle đó, không suy từ test này.
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use duovault_app::caller_guard::{CallerGuardError, CoOnlineExitApplyError};
 use duovault_contracts::{
@@ -48,6 +66,7 @@ use duovault_domain::access_ticket::AccessTicketError;
 use duovault_domain::account_audit_log::AccountAuditLogError;
 use duovault_domain::account_closure::AccountClosureError;
 use duovault_domain::account_creation::AccountCreationError;
+use duovault_domain::account_lock::AccountLockError;
 use duovault_domain::cloud_connection::CloudConnectionError;
 use duovault_domain::device_directive::DeviceDirectiveLedgerError;
 use duovault_domain::device_registry::DeviceRegistryError;
@@ -62,6 +81,7 @@ use duovault_domain::lifecycle::LifecycleError;
 use duovault_domain::membership::MembershipError;
 use duovault_domain::notification_delivery::NotificationDeliveryError;
 use duovault_domain::operation_ledger::AccountOperationLedgerError;
+use duovault_domain::otp_passkey_defence::OtpDefenceError;
 use duovault_domain::quota::ByteCount;
 use duovault_domain::quota_ledger::QuotaLedgerError;
 use duovault_domain::recovery_key_attempts::RecoveryKeyAttemptError;
@@ -99,6 +119,11 @@ fn public_code_table() -> Vec<(&'static str, &'static str, &'static str)> {
             "account_creation::AccountCreationError",
             AccountCreationError::InvalidPolicy.public_code(),
             "account.creation_not_available",
+        ),
+        (
+            "account_lock::AccountLockError",
+            AccountLockError::ClockRollback.public_code(),
+            "account_lock.not_available",
         ),
         (
             "caller_guard::CallerGuardError",
@@ -203,6 +228,11 @@ fn public_code_table() -> Vec<(&'static str, &'static str, &'static str)> {
             "operation.ledger_not_available",
         ),
         (
+            "otp_passkey_defence::OtpDefenceError",
+            OtpDefenceError::NotAvailable.public_code(),
+            "otp.not_available",
+        ),
+        (
             "quota_ledger::QuotaLedgerError::InvalidPolicy",
             QuotaLedgerError::InvalidPolicy.public_code(),
             "quota.ledger_not_available",
@@ -304,8 +334,8 @@ fn public_code_table() -> Vec<(&'static str, &'static str, &'static str)> {
 #[test]
 fn public_codes_match_registry_minus_transport() {
     let table = public_code_table();
-    // 33 kiểu lỗi + dòng phụ cho biến thể đa mã/dễ rò mã.
-    assert_eq!(table.len(), 41);
+    // 35 kiểu lỗi + dòng phụ cho biến thể đa mã/dễ rò mã.
+    assert_eq!(table.len(), 43);
     for (label, actual, expected) in &table {
         assert_eq!(actual, expected, "{label}");
     }
@@ -313,8 +343,8 @@ fn public_codes_match_registry_minus_transport() {
     let table_codes: BTreeSet<&str> = table.iter().map(|(_, _, expected)| *expected).collect();
     assert_eq!(
         table_codes.len(),
-        30,
-        "đúng 30 mã phân biệt ngoài transport"
+        32,
+        "đúng 32 mã phân biệt ngoài transport"
     );
 
     let transport_codes: BTreeSet<&str> = [
@@ -332,8 +362,8 @@ fn public_codes_match_registry_minus_transport() {
         .iter()
         .map(|spec| spec.code())
         .collect();
-    assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 34);
-    assert_eq!(registry_codes.len(), 34, "registry không trùng mã");
+    assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 36);
+    assert_eq!(registry_codes.len(), 36, "registry không trùng mã");
     let registry_non_transport_codes: BTreeSet<&str> = registry_codes
         .difference(&transport_codes)
         .copied()
@@ -502,6 +532,53 @@ fn recovery_key_attempt_expected_code(error: RecoveryKeyAttemptError) -> &'stati
     }
 }
 
+/// Mã kỳ vọng theo từng biến thể `AccountLockError`: `match`
+/// exhaustive không wildcard, mọi biến thể cùng một mã generic —
+/// không oracle phân biệt trạng thái khóa/thẩm quyền/lý do nội bộ.
+fn account_lock_expected_code(error: AccountLockError) -> &'static str {
+    match error {
+        AccountLockError::ClockRollback
+        | AccountLockError::OperationConflict
+        | AccountLockError::SnapshotMismatch
+        | AccountLockError::AccountNotActive
+        | AccountLockError::AccountStateUnknown
+        | AccountLockError::RestrictionUnknown
+        | AccountLockError::AccountRestricted
+        | AccountLockError::AuthorityMismatch
+        | AccountLockError::AuthorityStale
+        | AccountLockError::AlreadyLocked
+        | AccountLockError::NotLocked
+        | AccountLockError::UnlockAlreadyPending
+        | AccountLockError::UnlockNotPending
+        | AccountLockError::UnlockNotDue
+        | AccountLockError::UnlockDueObserveFirst
+        | AccountLockError::UnlockInitiateLimitReached
+        | AccountLockError::InvalidTarget
+        | AccountLockError::InvalidRecipients
+        | AccountLockError::GenerationExhausted
+        | AccountLockError::InvalidRecord
+        | AccountLockError::Overflow => "account_lock.not_available",
+    }
+}
+
+/// Mã kỳ vọng theo từng biến thể `OtpDefenceError`: `match`
+/// exhaustive không wildcard, mọi biến thể cùng một mã generic —
+/// không oracle phân biệt tồn tại/trạng thái challenge, cooldown,
+/// trần phát hành hay lý do nội bộ.
+fn otp_defence_expected_code(error: OtpDefenceError) -> &'static str {
+    match error {
+        OtpDefenceError::NotAvailable
+        | OtpDefenceError::ResendCooldown
+        | OtpDefenceError::IssueLimitReached
+        | OtpDefenceError::VerificationInFlight
+        | OtpDefenceError::Conflict
+        | OtpDefenceError::ClockRollback
+        | OtpDefenceError::InvalidRecord
+        | OtpDefenceError::SnapshotMismatch
+        | OtpDefenceError::Overflow => "otp.not_available",
+    }
+}
+
 /// Mọi biến thể `CallerGuardError`, dùng chung cho hai test
 /// exhaustive bên dưới: một nguồn duy nhất, tránh hai danh sách
 /// lệch nhau khi thêm biến thể (việc thêm biến thể vẫn bị `match`
@@ -545,9 +622,50 @@ const RECOVERY_KEY_ATTEMPT_ERRORS: [RecoveryKeyAttemptError; 9] = [
     RecoveryKeyAttemptError::InvalidRecord,
 ];
 
+/// Mọi biến thể `AccountLockError` (cùng lý do như
+/// [`CALLER_GUARD_ERRORS`]: một nguồn duy nhất, `match` exhaustive ở
+/// [`account_lock_expected_code`] chặn thêm biến thể chưa chốt mã).
+const ACCOUNT_LOCK_ERRORS: [AccountLockError; 21] = [
+    AccountLockError::ClockRollback,
+    AccountLockError::OperationConflict,
+    AccountLockError::SnapshotMismatch,
+    AccountLockError::AccountNotActive,
+    AccountLockError::AccountStateUnknown,
+    AccountLockError::RestrictionUnknown,
+    AccountLockError::AccountRestricted,
+    AccountLockError::AuthorityMismatch,
+    AccountLockError::AuthorityStale,
+    AccountLockError::AlreadyLocked,
+    AccountLockError::NotLocked,
+    AccountLockError::UnlockAlreadyPending,
+    AccountLockError::UnlockNotPending,
+    AccountLockError::UnlockNotDue,
+    AccountLockError::UnlockDueObserveFirst,
+    AccountLockError::UnlockInitiateLimitReached,
+    AccountLockError::InvalidTarget,
+    AccountLockError::InvalidRecipients,
+    AccountLockError::GenerationExhausted,
+    AccountLockError::InvalidRecord,
+    AccountLockError::Overflow,
+];
+
+/// Mọi biến thể `OtpDefenceError` (cùng lý do như
+/// [`ACCOUNT_LOCK_ERRORS`]).
+const OTP_DEFENCE_ERRORS: [OtpDefenceError; 9] = [
+    OtpDefenceError::NotAvailable,
+    OtpDefenceError::ResendCooldown,
+    OtpDefenceError::IssueLimitReached,
+    OtpDefenceError::VerificationInFlight,
+    OtpDefenceError::Conflict,
+    OtpDefenceError::ClockRollback,
+    OtpDefenceError::InvalidRecord,
+    OtpDefenceError::SnapshotMismatch,
+    OtpDefenceError::Overflow,
+];
+
 #[test]
 fn single_code_checklist_enums_match_exhaustive_expectations() {
-    // Mọi biến thể/nhánh của ba kiểu ở checklist header, đếm tường
+    // Mọi biến thể/nhánh của ba kiểu checklist trước, đếm tường
     // minh để rút bớt một dòng cũng làm test đỏ.
     assert_eq!(CALLER_GUARD_ERRORS.len(), 21);
     for error in CALLER_GUARD_ERRORS {
@@ -579,6 +697,110 @@ fn single_code_checklist_enums_match_exhaustive_expectations() {
             error.public_code(),
             recovery_key_attempt_expected_code(error),
             "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn account_lock_and_otp_enums_match_exhaustive_expectations() {
+    // Đủ 21 + 9 biến thể, đếm tường minh để rút bớt một dòng khỏi
+    // danh sách cũng làm test đỏ; thêm biến thể mới bị `match`
+    // exhaustive không wildcard ở hàm kỳ vọng chặn biên dịch.
+    assert_eq!(ACCOUNT_LOCK_ERRORS.len(), 21);
+    for error in ACCOUNT_LOCK_ERRORS {
+        assert_eq!(
+            error.public_code(),
+            account_lock_expected_code(error),
+            "{error:?}"
+        );
+        // Display/Debug cũng generic/che: không lộ biến thể nội bộ.
+        assert_eq!(format!("{error}"), "account lock not available");
+        assert_eq!(format!("{error:?}"), "AccountLockError { .. }");
+    }
+
+    assert_eq!(OTP_DEFENCE_ERRORS.len(), 9);
+    for error in OTP_DEFENCE_ERRORS {
+        assert_eq!(
+            error.public_code(),
+            otp_defence_expected_code(error),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn account_lock_and_otp_codes_are_404_generic_without_retry_after() {
+    // Golden wire viết tay (không suy từ registry) cho hai mã mới:
+    // đúng ba trường, message chốt cứng, 404, không retryable,
+    // không `Retry-After` mặc định và không gắn được ở cả hai biên.
+    for (code, message, golden) in [
+        (
+            "account_lock.not_available",
+            "The account lock is not available.",
+            r#"{"error":{"code":"account_lock.not_available","message":"The account lock is not available.","retryable":false}}"#,
+        ),
+        (
+            "otp.not_available",
+            "The one-time code is not available.",
+            r#"{"error":{"code":"otp.not_available","message":"The one-time code is not available.","retryable":false}}"#,
+        ),
+    ] {
+        let error = ApiError::from_public_code(code).unwrap();
+        assert_eq!(error.code(), code);
+        assert_eq!(error.message(), message, "{code}");
+        assert!(!error.retryable(), "{code}");
+        assert_eq!(serde_json::to_string(&error.into_body()).unwrap(), golden);
+
+        let transport = ErrorTransport::for_code(code).unwrap();
+        assert_eq!(transport.http_status(), 404, "{code}");
+        assert!(!transport.retryable(), "{code}");
+        assert_eq!(transport.retry_after(), None, "{code}");
+        for seconds in [1, 3600] {
+            assert_eq!(
+                transport.with_retry_after(RetryAfterSeconds::new(seconds).unwrap()),
+                None,
+                "{code} with {seconds}s"
+            );
+        }
+    }
+
+    // Gần đúng của hai mã mới (hoa/thường, khoảng trắng, dấu nối,
+    // thiếu gạch dưới, mã thay thế, thừa hậu tố) đều `None` ở cả
+    // dựng lỗi lẫn transport: registry đóng, không khớp mờ.
+    for near_miss in [
+        "account_lock.not_available ",
+        " account_lock.not_available",
+        "account_lock.not_available\n",
+        "account_lock.not_available\u{0}",
+        "ACCOUNT_LOCK.NOT_AVAILABLE",
+        "Account_Lock.not_available",
+        "account-lock.not_available",
+        "accountlock.not_available",
+        "account.lock_not_available",
+        "account_lock.invalid",
+        "account_lock.not_available2",
+        "account_lock..not_available",
+        "otp.not_available ",
+        " otp.not_available",
+        "otp.not_available\n",
+        "otp.not_available\u{0}",
+        "OTP.NOT_AVAILABLE",
+        "Otp.not_available",
+        "otp.not-available",
+        "otp.invalid",
+        "otp.not_available2",
+        "otp..not_available",
+        "one_time_code.not_available",
+        "passkey.not_available",
+    ] {
+        assert!(
+            ApiError::from_public_code(near_miss).is_none(),
+            "mã gần đúng {near_miss:?} không được nhận"
+        );
+        assert_eq!(
+            ErrorTransport::for_code(near_miss),
+            None,
+            "mã gần đúng {near_miss:?} không có transport"
         );
     }
 }
@@ -683,6 +905,376 @@ fn multi_code_enums_match_exhaustive_expectations() {
             "{error:?}"
         );
     }
+}
+
+// --- Drift tự động: literal mã production ↔ registry ---
+//
+// Quét đệ quy mọi `*.rs` trong `src` của `domain`, `app`, `proxy`,
+// `relay`, `token-broker` (gốc suy từ `CARGO_MANIFEST_DIR` của crate
+// `app`, không phụ thuộc thư mục làm việc), cắt bỏ từ `#[cfg(test)]`
+// đầu tiên của mỗi file, trích mọi string literal nguyên vẹn đúng
+// dạng `[a-z0-9_]+\.[a-z0-9_]+` bằng parser tay test-only (không
+// thêm dependency), rồi assert hai chiều: tập quét được bằng đúng
+// registry trừ 4 mã transport. Literal production ngoài registry
+// (quên đăng ký mã mới) và mã registry không còn literal production
+// nào (mã mồ côi/đổi tên một phía) đều làm test đỏ, kể cả khi bảng
+// viết tay phía trên chưa được cập nhật.
+//
+// Giới hạn của parser/quét này (không chứng minh hơn thế):
+// - Chỉ thấy string literal nguyên vẹn trong 5 gốc `src` trên. Mã
+//   dựng động (`format!`/`concat!` ghép mảnh, nối chuỗi, giải mã
+//   byte/escape, hằng số lấy từ crate khác) không bị quét thấy:
+//   thêm mã kiểu đó vẫn phải thêm vào bảng + registry bằng tay.
+// - Crate/`src` root mới ngoài danh sách 5 gốc không được quét cho
+//   tới khi thêm gốc vào đây; mã phát hành từ crate mới có thể
+//   drift mà test này không thấy.
+// - Dùng lại sai một mã cũ đã có trong registry (kiểu lỗi mới trả
+//   nhầm mã của kiểu khác) không đổi tập quét nên test này không
+//   bắt được; bảng tường minh + `match` exhaustive phía trên mới
+//   khóa ngữ nghĩa từng kiểu đã liệt kê.
+// - Cắt tại `#[cfg(test)]` đầu tiên là quy ước đơn giản: production
+//   code nằm sau một `#[cfg(test)]` (hoặc chuỗi/comment chứa đúng
+//   mẫu đó sớm hơn) sẽ bị cắt khỏi phạm vi quét.
+// - Như ghi ở đầu file: test này không chứng minh oracle ở
+//   endpoint thật (G1) — status/thân/header/thứ tự xác thực/thời
+//   gian phản hồi đồng nhất hay không vẫn là việc của wiring G1.
+
+/// Phần production của một file nguồn: mọi thứ trước `#[cfg(test)]`
+/// đầu tiên (test module thường nằm cuối file).
+fn production_source(source: &str) -> &str {
+    match source.find("#[cfg(test)]") {
+        Some(index) => &source[..index],
+        None => source,
+    }
+}
+
+/// Literal có đúng dạng mã công khai `[a-z0-9_]+\.[a-z0-9_]+` không:
+/// đúng một dấu chấm, hai đoạn đều không rỗng và chỉ gồm
+/// `[a-z0-9_]`.
+fn is_public_code_literal(literal: &str) -> bool {
+    let Some((head, tail)) = literal.split_once('.') else {
+        return false;
+    };
+    let segment_ok = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    };
+    segment_ok(head) && segment_ok(tail)
+}
+
+/// Byte ngay trước `index` có phải ký tự định danh không (để không
+/// nhận tiền tố `r`/`b`/`c` nằm giữa một định danh dài hơn).
+fn preceded_by_ident(bytes: &[u8], index: usize) -> bool {
+    index > 0 && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_')
+}
+
+/// Nếu tại `index` bắt đầu một raw string (`r"..."`, `r#"..."#`,
+/// `br#"..."#`, `cr#"..."#`), trả `(khoảng nội dung nếu đóng được,
+/// chỉ số ngay sau literal)`. Raw identifier (`r#type`) không phải
+/// raw string nên trả `None`.
+fn consume_raw_string(bytes: &[u8], index: usize) -> Option<(Option<(usize, usize)>, usize)> {
+    if preceded_by_ident(bytes, index) {
+        return None;
+    }
+    let prefix_len = if bytes[index] == b'r' {
+        1
+    } else if matches!(bytes[index], b'b' | b'c') && bytes.get(index + 1) == Some(&b'r') {
+        2
+    } else {
+        return None;
+    };
+    let mut cursor = index + prefix_len;
+    let mut hashes = 0;
+    while bytes.get(cursor) == Some(&b'#') {
+        hashes += 1;
+        cursor += 1;
+    }
+    if bytes.get(cursor) != Some(&b'"') {
+        return None;
+    }
+    let content_start = cursor + 1;
+    let mut scan = content_start;
+    while scan < bytes.len() {
+        if bytes[scan] == b'"'
+            && (0..hashes).all(|offset| bytes.get(scan + 1 + offset) == Some(&b'#'))
+        {
+            return Some((Some((content_start, scan)), scan + 1 + hashes));
+        }
+        scan += 1;
+    }
+    // Không đóng được: tiêu thụ tới hết file, không trích nội dung.
+    Some((None, bytes.len()))
+}
+
+/// Nếu tại `index` bắt đầu một string thường/byte/C (`"..."`,
+/// `b"..."`, `c"..."`), trả `(khoảng nội dung nếu đóng được, chỉ số
+/// ngay sau literal)`. Escape (`\"`, `\\`, ...) không kết thúc chuỗi;
+/// nội dung chứa escape không khớp dạng mã nên không bị trích.
+fn consume_quoted_string(bytes: &[u8], index: usize) -> Option<(Option<(usize, usize)>, usize)> {
+    if preceded_by_ident(bytes, index) {
+        return None;
+    }
+    let quote = if bytes[index] == b'"' {
+        index
+    } else if matches!(bytes[index], b'b' | b'c') && bytes.get(index + 1) == Some(&b'"') {
+        index + 1
+    } else {
+        return None;
+    };
+    let content_start = quote + 1;
+    let mut scan = content_start;
+    while scan < bytes.len() {
+        match bytes[scan] {
+            b'\\' => scan += 2,
+            b'"' => return Some((Some((content_start, scan)), scan + 1)),
+            _ => scan += 1,
+        }
+    }
+    Some((None, bytes.len()))
+}
+
+/// Nếu tại `index` là một char literal (`'x'`, `'"'`, `'\''`,
+/// `'\n'`, `'\u{27}'`), trả chỉ số ngay sau nó. Lifetime/label
+/// (`'a`, `'static`, `'outer:`) không phải char literal: trả `None`
+/// để parser đi tiếp từng byte.
+fn consume_char_literal(source: &str, bytes: &[u8], index: usize) -> Option<usize> {
+    debug_assert_eq!(bytes[index], b'\'');
+    let mut cursor = index + 1;
+    if bytes.get(cursor) == Some(&b'\\') {
+        // Escape: `\xNN`, `\u{...}` hoặc một ký tự đơn.
+        cursor += 1;
+        match bytes.get(cursor) {
+            Some(b'x') => cursor += 3,
+            Some(b'u') if bytes.get(cursor + 1) == Some(&b'{') => {
+                cursor += 2;
+                while bytes.get(cursor).is_some_and(|byte| *byte != b'}') {
+                    cursor += 1;
+                }
+                cursor += 1;
+            }
+            Some(_) => cursor += 1,
+            None => return None,
+        }
+    } else {
+        // Một ký tự Unicode duy nhất rồi dấu nháy đóng.
+        let ch = source[cursor..].chars().next()?;
+        if ch == '\'' || ch == '\n' {
+            return None;
+        }
+        cursor += ch.len_utf8();
+    }
+    (bytes.get(cursor) == Some(&b'\'')).then_some(cursor + 1)
+}
+
+/// Trích mọi string literal nguyên vẹn đúng dạng mã công khai trong
+/// `source`, bỏ qua comment dòng/block (kể cả lồng nhau), char
+/// literal và lifetime. Literal chứa mã như một phần của chuỗi dài
+/// hơn không bị trích (chỉ nguyên vẹn mới tính).
+fn extract_public_code_literals(source: &str) -> BTreeSet<String> {
+    let bytes = source.as_bytes();
+    let mut codes = BTreeSet::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index..].starts_with(b"//") {
+            // Comment dòng (gồm doc comment): bỏ tới hết dòng.
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+        } else if bytes[index..].starts_with(b"/*") {
+            // Comment block, có lồng nhau như Rust.
+            let mut depth = 0_usize;
+            while index < bytes.len() {
+                if bytes[index..].starts_with(b"/*") {
+                    depth += 1;
+                    index += 2;
+                } else if bytes[index..].starts_with(b"*/") {
+                    depth -= 1;
+                    index += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    index += 1;
+                }
+            }
+        } else if let Some((content, after)) =
+            consume_raw_string(bytes, index).or_else(|| consume_quoted_string(bytes, index))
+        {
+            if let Some((start, end)) = content {
+                let literal = &source[start..end];
+                if is_public_code_literal(literal) {
+                    codes.insert(literal.to_owned());
+                }
+            }
+            index = after;
+        } else if bytes[index] == b'\''
+            && let Some(after) = consume_char_literal(source, bytes, index)
+        {
+            index = after;
+        } else {
+            index += 1;
+        }
+    }
+    codes
+}
+
+/// Thu đệ quy mọi file `*.rs` dưới `dir`, thứ tự xác định (sắp xếp
+/// theo tên) để thông báo lỗi ổn định giữa các lần chạy.
+fn collect_rs_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("không đọc được gốc quét {}: {error}", dir.display()))
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|error| {
+                    panic!("không đọc được mục trong {}: {error}", dir.display())
+                })
+                .path()
+        })
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_rs_files(&path, files);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
+}
+
+#[test]
+fn production_public_code_literals_match_registry_minus_transport() {
+    // `CARGO_MANIFEST_DIR` là `backend/app`; các crate anh em nằm
+    // cùng thư mục `backend`.
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let backend_dir = manifest_dir
+        .parent()
+        .expect("CARGO_MANIFEST_DIR của app phải có thư mục cha backend");
+
+    let mut scanned: BTreeSet<String> = BTreeSet::new();
+    let mut total_files = 0_usize;
+    for crate_name in ["domain", "app", "proxy", "relay", "token-broker"] {
+        let root = backend_dir.join(crate_name).join("src");
+        assert!(
+            root.is_dir(),
+            "gốc quét production phải tồn tại: {}",
+            root.display()
+        );
+        let mut files = Vec::new();
+        collect_rs_files(&root, &mut files);
+        assert!(
+            !files.is_empty(),
+            "gốc quét production phải có ít nhất một file .rs: {}",
+            root.display()
+        );
+        total_files += files.len();
+        for file in &files {
+            let source = fs::read_to_string(file)
+                .unwrap_or_else(|error| panic!("không đọc được {}: {error}", file.display()));
+            scanned.extend(extract_public_code_literals(production_source(&source)));
+        }
+    }
+    assert!(total_files > 0, "phải quét ít nhất một file production");
+
+    let transport_codes: BTreeSet<&str> = [
+        REQUEST_INVALID,
+        REQUEST_TOO_LARGE,
+        REQUEST_UNSUPPORTED_VERSION,
+        SERVICE_UNAVAILABLE,
+    ]
+    .into_iter()
+    .collect();
+    let registry_non_transport: BTreeSet<String> = PUBLIC_ERROR_REGISTRY
+        .iter()
+        .map(|spec| spec.code())
+        .filter(|code| !transport_codes.contains(code))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(registry_non_transport.len(), 32);
+
+    // Assert hai chiều tường minh để lỗi chỉ đúng phía drift.
+    let unregistered: Vec<&String> = scanned.difference(&registry_non_transport).collect();
+    assert!(
+        unregistered.is_empty(),
+        "literal mã production ngoài registry (quên đăng ký?): {unregistered:?}"
+    );
+    let orphaned: Vec<&String> = registry_non_transport.difference(&scanned).collect();
+    assert!(
+        orphaned.is_empty(),
+        "mã registry không còn literal production nào (mã mồ côi/đổi tên một phía?): {orphaned:?}"
+    );
+    assert_eq!(scanned, registry_non_transport);
+    assert_eq!(scanned.len(), 32);
+}
+
+#[test]
+fn public_code_literal_parser_synthetic_cases() {
+    // Nguồn tổng hợp: chỉ các literal nguyên vẹn ngoài comment,
+    // trước `#[cfg(test)]`, mới được trích.
+    let source = r###"
+        const A: &str = "alpha.one";
+        // "commented.out"
+        /// Doc comment nhắc "doc.comment" cũng không tính.
+        /* "block.comment" /* lồng "nested.block" */ vẫn comment "still.comment" */
+        const B: &str = "beta.two"; // đuôi dòng "trailing.comment"
+        const EMBEDDED: &str = "prefix gamma.three suffix";
+        const NEAR_CASE: &str = "delta.Four";
+        const NEAR_SPACE: &str = "epsilon.five ";
+        const MULTI_DOT: &str = "zeta.six.seven";
+        const EMPTY_SEGMENT: &str = ".eta";
+        const RAW: &str = r#"eta.eight"#;
+        const RAW_HASHES: &str = r##"theta.nine"##;
+        const BYTE_RAW: &[u8] = br#"iota.ten"#;
+        const BYTE: &[u8] = b"kappa.eleven";
+        const C_STRING: &str = c"lambda.twelve";
+        const ESCAPED_QUOTE: &str = "quote \" mu.thirteen";
+        const COMMENT_IN_STRING: &str = "// nu.fourteen";
+        const CHAR_QUOTE: char = '"';
+        const CHAR_ESCAPED: char = '\'';
+        const CHAR_UNICODE_ESCAPE: char = '\u{27}';
+        fn lifetime<'a>(value: &'a str) -> &'a str { value }
+        const AFTER_CHAR_AND_LIFETIME: &str = "xi.fifteen";
+        const DUPLICATE: &str = "alpha.one";
+        #[cfg(test)]
+        mod tests {
+            const TEST_ONLY: &str = "test.only";
+        }
+    "###;
+    let expected: BTreeSet<String> = [
+        "alpha.one",
+        "beta.two",
+        "eta.eight",
+        "theta.nine",
+        "iota.ten",
+        "kappa.eleven",
+        "lambda.twelve",
+        "xi.fifteen",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(
+        extract_public_code_literals(production_source(source)),
+        expected
+    );
+    // Không cắt `#[cfg(test)]` thì mã trong test module bị thấy:
+    // việc cắt là bước riêng, parser tự nó không biết cfg.
+    assert!(extract_public_code_literals(source).contains("test.only"));
+
+    // Raw identifier không phải raw string; mã sau nó vẫn được trích.
+    assert_eq!(
+        extract_public_code_literals(r#"let r#type = "omicron.sixteen";"#),
+        BTreeSet::from(["omicron.sixteen".to_owned()])
+    );
+    // Rỗng / không literal / chỉ comment: tập rỗng, không panic.
+    assert!(extract_public_code_literals("").is_empty());
+    assert!(extract_public_code_literals("let value = 1;").is_empty());
+    assert!(extract_public_code_literals("// \"pi.seventeen\"").is_empty());
+    // Comment/string không đóng: không trích, không treo, không panic.
+    assert!(extract_public_code_literals("/* \"rho.eighteen\"").is_empty());
+    assert!(extract_public_code_literals("\"sigma.nineteen").is_empty());
+    assert!(extract_public_code_literals("r#\"tau.twenty").is_empty());
 }
 
 #[tokio::test]

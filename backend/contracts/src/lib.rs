@@ -50,6 +50,7 @@ pub const ACCESS_TICKET_NOT_AVAILABLE: &str = "access_ticket.not_available";
 pub const ACCOUNT_AUDIT_LOG_NOT_AVAILABLE: &str = "account.audit_log_not_available";
 pub const ACCOUNT_CLOSURE_NOT_AVAILABLE: &str = "account.closure_not_available";
 pub const ACCOUNT_CREATION_NOT_AVAILABLE: &str = "account.creation_not_available";
+pub const ACCOUNT_LOCK_NOT_AVAILABLE: &str = "account_lock.not_available";
 pub const CLOUD_CONNECTION_NOT_AVAILABLE: &str = "cloud.connection_not_available";
 pub const DEVICE_DIRECTIVE_NOT_AVAILABLE: &str = "device.directive_not_available";
 pub const DEVICE_REGISTRY_NOT_AVAILABLE: &str = "device_registry.not_available";
@@ -59,6 +60,7 @@ pub const INVITE_JOIN_LIMIT_REACHED: &str = "invite.join_limit_reached";
 pub const LEASE_NOT_AVAILABLE: &str = "lease.not_available";
 pub const NOTIFICATION_DELIVERY_NOT_AVAILABLE: &str = "notification.delivery_not_available";
 pub const OPERATION_LEDGER_NOT_AVAILABLE: &str = "operation.ledger_not_available";
+pub const OTP_NOT_AVAILABLE: &str = "otp.not_available";
 pub const QUOTA_APP_QUOTA_EXCEEDED: &str = "quota.app_quota_exceeded";
 pub const QUOTA_LEDGER_NOT_AVAILABLE: &str = "quota.ledger_not_available";
 pub const QUOTA_PROVIDER_CAPACITY_EXCEEDED: &str = "quota.provider_capacity_exceeded";
@@ -144,9 +146,9 @@ const fn spec(code: &'static str, message: &'static str, http_status: u16) -> Pu
 }
 
 /// Registry đóng mọi mã lỗi công khai server được phép phát hành:
-/// 30 mã domain hiện có + 4 mã transport. Mã ngoài bảng này không dựng được
+/// 32 mã domain hiện có + 4 mã transport. Mã ngoài bảng này không dựng được
 /// [`ApiError`] phía server.
-pub const PUBLIC_ERROR_REGISTRY: [PublicErrorSpec; 34] = [
+pub const PUBLIC_ERROR_REGISTRY: [PublicErrorSpec; 36] = [
     spec(
         ACCESS_TICKET_NOT_AVAILABLE,
         "The access ticket is not available.",
@@ -165,6 +167,11 @@ pub const PUBLIC_ERROR_REGISTRY: [PublicErrorSpec; 34] = [
     spec(
         ACCOUNT_CREATION_NOT_AVAILABLE,
         "Account creation is not available.",
+        404,
+    ),
+    spec(
+        ACCOUNT_LOCK_NOT_AVAILABLE,
+        "The account lock is not available.",
         404,
     ),
     spec(
@@ -202,6 +209,11 @@ pub const PUBLIC_ERROR_REGISTRY: [PublicErrorSpec; 34] = [
     spec(
         OPERATION_LEDGER_NOT_AVAILABLE,
         "The operation ledger is not available.",
+        404,
+    ),
+    spec(
+        OTP_NOT_AVAILABLE,
+        "The one-time code is not available.",
         404,
     ),
     spec(QUOTA_APP_QUOTA_EXCEEDED, "The app quota was exceeded.", 409),
@@ -965,13 +977,14 @@ mod tests {
     }
 
     #[test]
-    fn registry_is_exactly_30_domain_plus_4_transport_codes() {
+    fn registry_is_exactly_32_domain_plus_4_transport_codes() {
         let expected: BTreeSet<&str> = [
-            // 30 mã domain hiện có (grep public_code backend/domain/src).
+            // 32 mã domain hiện có (grep public_code backend/domain/src).
             "access_ticket.not_available",
             "account.audit_log_not_available",
             "account.closure_not_available",
             "account.creation_not_available",
+            "account_lock.not_available",
             "cloud.connection_not_available",
             "device.directive_not_available",
             "device_registry.not_available",
@@ -981,6 +994,7 @@ mod tests {
             "lease.not_available",
             "notification.delivery_not_available",
             "operation.ledger_not_available",
+            "otp.not_available",
             "quota.app_quota_exceeded",
             "quota.ledger_not_available",
             "quota.provider_capacity_exceeded",
@@ -1006,11 +1020,11 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        assert_eq!(expected.len(), 34);
-        assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 34);
+        assert_eq!(expected.len(), 36);
+        assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 36);
 
         let actual: BTreeSet<&str> = PUBLIC_ERROR_REGISTRY.iter().map(|e| e.code()).collect();
-        // BTreeSet khử trùng: bằng nhau + đủ 34 phần tử nghĩa là không trùng.
+        // BTreeSet khử trùng: bằng nhau + đủ 36 phần tử nghĩa là không trùng.
         assert_eq!(actual, expected);
 
         for entry in PUBLIC_ERROR_REGISTRY {
@@ -1042,6 +1056,17 @@ mod tests {
             "",
             "nodot",
             "LEASE.NOT_AVAILABLE",
+            // Gần đúng của hai mã mới: không khớp mờ, không mã thay thế.
+            "account_lock.not_available2",
+            "account-lock.not_available",
+            "account.lock_not_available",
+            "account_lock.invalid",
+            "ACCOUNT_LOCK.NOT_AVAILABLE",
+            "otp.not_available2",
+            "otp.not-available",
+            "otp.invalid",
+            "one_time_code.not_available",
+            "OTP.NOT_AVAILABLE",
         ] {
             assert!(ApiError::from_public_code(code).is_none(), "{code}");
         }
@@ -1449,11 +1474,12 @@ mod tests {
     fn qa_registry_constants_registered_and_all_wire_golden_roundtrip() {
         // Mọi hằng số công khai phải là mã trong registry (không hằng số mồ côi,
         // không mục registry thiếu hằng số) và serialize đúng wire golden.
-        let constants: [&str; 34] = [
+        let constants: [&str; 36] = [
             ACCESS_TICKET_NOT_AVAILABLE,
             ACCOUNT_AUDIT_LOG_NOT_AVAILABLE,
             ACCOUNT_CLOSURE_NOT_AVAILABLE,
             ACCOUNT_CREATION_NOT_AVAILABLE,
+            ACCOUNT_LOCK_NOT_AVAILABLE,
             CLOUD_CONNECTION_NOT_AVAILABLE,
             DEVICE_DIRECTIVE_NOT_AVAILABLE,
             DEVICE_REGISTRY_NOT_AVAILABLE,
@@ -1463,6 +1489,7 @@ mod tests {
             LEASE_NOT_AVAILABLE,
             NOTIFICATION_DELIVERY_NOT_AVAILABLE,
             OPERATION_LEDGER_NOT_AVAILABLE,
+            OTP_NOT_AVAILABLE,
             QUOTA_APP_QUOTA_EXCEEDED,
             QUOTA_LEDGER_NOT_AVAILABLE,
             QUOTA_PROVIDER_CAPACITY_EXCEEDED,
@@ -1487,11 +1514,11 @@ mod tests {
         ];
         let constant_set: BTreeSet<&str> = constants.into_iter().collect();
         let registry_set: BTreeSet<&str> = PUBLIC_ERROR_REGISTRY.iter().map(|e| e.code()).collect();
-        assert_eq!(constant_set.len(), 34);
+        assert_eq!(constant_set.len(), 36);
         assert_eq!(constant_set, registry_set);
         // Message registry phân biệt từng mã, ASCII in được, kết thúc bằng dấu chấm.
         let messages: BTreeSet<&str> = PUBLIC_ERROR_REGISTRY.iter().map(|e| e.message()).collect();
-        assert_eq!(messages.len(), 34);
+        assert_eq!(messages.len(), 36);
 
         for entry in PUBLIC_ERROR_REGISTRY {
             assert!(entry.message().is_ascii() && entry.message().ends_with('.'));
