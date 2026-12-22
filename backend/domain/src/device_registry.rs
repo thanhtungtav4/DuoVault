@@ -15798,4 +15798,786 @@ mod tests {
             Ok(DeviceRegistryOutcome::AlreadyApplied)
         );
     }
+
+    #[test]
+    fn qa_recipients_zero_one_ten_active_subject_and_order_ac28() {
+        // QA độc lập AC-28: biên 0/1/10 Active, chủ thể là máy
+        // chính/phụ/ứng viên lạ/đã thu hồi, thứ tự người nhận là
+        // thứ tự DeviceId tăng dần (không theo vai, không theo thứ
+        // tự đăng ký), email đúng một ở cuối, không trùng push.
+        let dev = |n: u128| DeviceId::from_uuid(uuid::Uuid::from_u128(n)).unwrap();
+        let f = Fx {
+            account: AccountId::new(),
+            other_account: AccountId::new(),
+            primary: dev(900),
+            secondary: dev(800),
+            third: dev(700),
+            fourth: dev(600),
+            stranger: dev(999),
+        };
+        let email_only = vec![DeviceEnrollmentNotificationRecipient::CurrentEmailIdentity];
+        // 1 Active: chủ thể là chính máy đó thì chỉ email; ứng
+        // viên lạ thì máy chính + email.
+        let one = agg(&f);
+        assert_eq!(push_recipients(&one, f.primary), email_only);
+        assert_eq!(
+            push_recipients(&one, f.stranger),
+            expected_recipients(vec![f.primary])
+        );
+        // 0 Active (trạng thái dựng trực tiếp: thu hồi không tới
+        // được vì tự thu hồi bị cấm và máy Active cuối không có
+        // actor khác): begin + đăng ký khóa khôi phục không bị
+        // chặn, người nhận chỉ email cả trước lẫn sau đăng ký.
+        let mut zero = agg(&f);
+        zero.devices[0].status = DeviceStatus::Revoked;
+        zero.devices[0].revoked_at = Some(at(10));
+        assert_eq!(push_recipients(&zero, f.secondary), email_only);
+        begin_ok(&f, &mut zero, f.secondary, at(20));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &zero);
+        let outcome = zero
+            .enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                recovery_enroll(&f, operation, f.secondary, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+        assert_eq!(push_recipients(&zero, f.secondary), email_only);
+        // 10 Active: máy chính mang DeviceId lớn nhất, chín máy
+        // phụ đăng ký theo thứ tự DeviceId giảm dần, giãn một cửa
+        // sổ tần suất mỗi lần để trần Active là trục duy nhất.
+        let mut aggregate = agg(&f);
+        let secondaries = [800_u128, 700, 600, 500, 400, 300, 200, 100, 50];
+        for (index, n) in secondaries.into_iter().enumerate() {
+            enroll_ok(&f, &mut aggregate, dev(n), at(10 + index as i64 * 86_400));
+        }
+        let sorted_push: Vec<DeviceId> = [50_u128, 100, 200, 300, 400, 500, 600, 700, 800, 900]
+            .into_iter()
+            .map(dev)
+            .collect();
+        let mut expected: Vec<DeviceEnrollmentNotificationRecipient> = sorted_push
+            .iter()
+            .map(
+                |device_id| DeviceEnrollmentNotificationRecipient::PushDevice {
+                    device_id: *device_id,
+                },
+            )
+            .collect();
+        expected.push(DeviceEnrollmentNotificationRecipient::CurrentEmailIdentity);
+        let recipients = push_recipients(&aggregate, f.stranger);
+        assert_eq!(recipients, expected);
+        assert_eq!(recipients.len(), 11);
+        // Chủ thể là máy chính: chín máy phụ + email. Chủ thể là
+        // máy phụ: máy chính vẫn nhận, đúng máy phụ đó bị loại.
+        assert_eq!(
+            push_recipients(&aggregate, f.primary),
+            expected_recipients(sorted_push[..9].to_vec())
+        );
+        assert_eq!(
+            push_recipients(&aggregate, f.secondary),
+            expected_recipients(
+                sorted_push
+                    .iter()
+                    .copied()
+                    .filter(|device_id| *device_id != f.secondary)
+                    .collect()
+            )
+        );
+        // Đủ trần 10: begin ứng viên thứ mười một vẫn qua và bảng
+        // đủ mười push + email; đăng ký bị trần chặn không tiêu
+        // hao pending; hủy bởi máy chính xong bảng không đổi.
+        let cap_at = 10 + 8 * 86_400 + 10;
+        begin_ok(&f, &mut aggregate, f.stranger, at(cap_at));
+        assert_eq!(push_recipients(&aggregate, f.stranger), expected);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.stranger,
+                &snap,
+                approval(&f, operation, f.primary, f.stranger, at(cap_at)),
+                policy(),
+                at(cap_at),
+            ),
+            Err(DeviceRegistryError::TrustedDeviceLimitReached)
+        );
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Pending
+        );
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .cancel_pending_device(
+                    &snap,
+                    cancel_assertion(
+                        f.account,
+                        pending_id_for(f.stranger),
+                        f.primary,
+                        at(cap_at + 10)
+                    ),
+                    policy(),
+                    at(cap_at + 10),
+                )
+                .unwrap(),
+            PendingDeviceOutcome::PendingCancelled { .. }
+        ));
+        assert_eq!(push_recipients(&aggregate, f.stranger), expected);
+        // Máy đã thu hồi không bao giờ nhận, kể cả khi nó là chủ
+        // thể được hỏi.
+        revoke_ok(&f, &mut aggregate, f.primary, dev(50), at(cap_at + 20));
+        let without_revoked = expected_recipients(sorted_push[1..].to_vec());
+        assert_eq!(push_recipients(&aggregate, f.stranger), without_revoked);
+        assert_eq!(push_recipients(&aggregate, dev(50)), without_revoked);
+    }
+
+    #[test]
+    fn qa_begin_cancel_enroll_interleaving_effects_once_ac28() {
+        // QA độc lập AC-28: xen kẽ begin/hủy/begin lại cùng ứng
+        // viên (định danh pending mới)/đăng ký/hủy sau tiêu hao/
+        // begin ứng viên đã đăng ký/lệch digest/hủy/đăng ký sau
+        // hủy/begin lại/khóa khôi phục — mỗi bước Applied đúng một
+        // hiệu ứng thông báo, bước bị từ chối không hiệu ứng và
+        // không đổi generation/slot.
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        begin_ok(&f, &mut aggregate, f.third, at(20));
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .cancel_pending_device(
+                    &snap,
+                    cancel_assertion(f.account, pending_id_for(f.third), f.third, at(30)),
+                    policy(),
+                    at(30),
+                )
+                .unwrap(),
+            PendingDeviceOutcome::PendingCancelled { .. }
+        ));
+        // Cùng ứng viên begin lại bằng định danh pending mới qua;
+        // đăng ký khớp định danh mới thành công, đúng một
+        // NotifyDeviceEnrolled, chủ thể bị loại khỏi bảng.
+        let second_pending = PendingDeviceEnrollmentId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .begin_pending_device(
+                    &snap,
+                    begin_assertion(
+                        f.account,
+                        second_pending,
+                        f.third,
+                        pending_binding(),
+                        at(40)
+                    ),
+                    policy(),
+                    at(40),
+                )
+                .unwrap(),
+            PendingDeviceOutcome::PendingCreated { .. }
+        ));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval_axes_pending(
+                    &f,
+                    f.account,
+                    operation,
+                    f.primary,
+                    f.third,
+                    second_pending,
+                    pending_binding(),
+                    at(40),
+                    at(340),
+                    ReauthenticationMethod::VaultPassword,
+                ),
+                policy(),
+                at(40),
+            )
+            .unwrap();
+        let DeviceRegistryOutcome::Enrolled { effects } = outcome else {
+            panic!("expected Enrolled");
+        };
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| matches!(
+                    effect,
+                    DeviceRegistryEffect::NotifyDeviceEnrolled { .. }
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            push_recipients(&aggregate, f.third),
+            expected_recipients(vec![f.primary, f.secondary])
+        );
+        // Hủy slot đã tiêu hao và begin lại ứng viên đã đăng ký
+        // đều bị từ chối nguyên trạng.
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.cancel_pending_device(
+                &snap,
+                cancel_assertion(f.account, second_pending, f.primary, at(50)),
+                policy(),
+                at(50),
+            ),
+            Err(DeviceRegistryError::PendingAlreadyConsumed)
+        );
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.begin_pending_device(
+                &snap,
+                begin_assertion(
+                    f.account,
+                    PendingDeviceEnrollmentId::new(),
+                    f.third,
+                    pending_binding(),
+                    at(60),
+                ),
+                policy(),
+                at(60),
+            ),
+            Err(DeviceRegistryError::CandidateAlreadyRegistered)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        // Lệch digest lúc đăng ký không tiêu hao pending; hủy
+        // xong đăng ký bị từ chối; begin lại định danh mới rồi
+        // khóa khôi phục đăng ký được.
+        let fourth_pending = PendingDeviceEnrollmentId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .begin_pending_device(
+                &snap,
+                begin_assertion(
+                    f.account,
+                    fourth_pending,
+                    f.fourth,
+                    pending_binding(),
+                    at(70),
+                ),
+                policy(),
+                at(70),
+            )
+            .unwrap();
+        let wrong_binding = PendingDeviceBinding {
+            fingerprint_digest: [9; 32],
+            platform_digest: [8; 32],
+            digest_version: PendingDeviceBinding::SUPPORTED_DIGEST_VERSION,
+        };
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.fourth,
+                &snap,
+                approval_axes_pending(
+                    &f,
+                    f.account,
+                    operation,
+                    f.primary,
+                    f.fourth,
+                    fourth_pending,
+                    wrong_binding,
+                    at(70),
+                    at(370),
+                    ReauthenticationMethod::VaultPassword,
+                ),
+                policy(),
+                at(70),
+            ),
+            Err(DeviceRegistryError::PendingBindingMismatch)
+        );
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Pending
+        );
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .cancel_pending_device(
+                &snap,
+                cancel_assertion(f.account, fourth_pending, f.primary, at(80)),
+                policy(),
+                at(80),
+            )
+            .unwrap();
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.fourth,
+                &snap,
+                approval_axes_pending(
+                    &f,
+                    f.account,
+                    operation,
+                    f.primary,
+                    f.fourth,
+                    fourth_pending,
+                    pending_binding(),
+                    at(90),
+                    at(390),
+                    ReauthenticationMethod::VaultPassword,
+                ),
+                policy(),
+                at(90),
+            ),
+            Err(DeviceRegistryError::PendingAlreadyCancelled)
+        );
+        assert_eq!(aggregate.device(f.fourth), None);
+        let retry_pending = PendingDeviceEnrollmentId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .begin_pending_device(
+                &snap,
+                begin_assertion(
+                    f.account,
+                    retry_pending,
+                    f.fourth,
+                    pending_binding(),
+                    at(100),
+                ),
+                policy(),
+                at(100),
+            )
+            .unwrap();
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .enroll_device(
+                    operation,
+                    f.fourth,
+                    &snap,
+                    recovery_enroll_axes(
+                        &f,
+                        operation,
+                        f.fourth,
+                        retry_pending,
+                        pending_binding(),
+                        at(100),
+                    ),
+                    policy(),
+                    at(100),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::Enrolled { .. }
+        ));
+        assert_eq!(
+            push_recipients(&aggregate, f.fourth),
+            expected_recipients(vec![f.primary, f.secondary, f.third])
+        );
+    }
+
+    #[test]
+    fn qa_pending_time_boundaries_and_retry_after_expiry_ac28() {
+        // QA độc lập AC-28: biên TTL nửa mở 900 giây ở cả ba
+        // đường begin/hủy/đăng ký (giây cuối qua, đúng mốc hết
+        // hạn bị từ chối không tiêu hao), và thử lại hủy exact
+        // sau mốc hết hạn vẫn AlreadyApplied còn actor khác thì
+        // PendingAlreadyCancelled.
+        let f = fx();
+        // Giây cuối còn hạn: begin exact-retry AlreadyPending
+        // không gia hạn, hủy ứng viên qua.
+        let mut aggregate = agg(&f);
+        begin_ok(&f, &mut aggregate, f.secondary, at(10));
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.begin_pending_device(
+                &snap,
+                begin_assertion(
+                    f.account,
+                    pending_id_for(f.secondary),
+                    f.secondary,
+                    pending_binding(),
+                    at(909),
+                ),
+                policy(),
+                at(909),
+            ),
+            Ok(PendingDeviceOutcome::AlreadyPending)
+        );
+        assert_eq!(aggregate.pending_device().unwrap().expires_at, at(910));
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .cancel_pending_device(
+                    &snap,
+                    cancel_assertion(f.account, pending_id_for(f.secondary), f.secondary, at(909)),
+                    policy(),
+                    at(909),
+                )
+                .unwrap(),
+            PendingDeviceOutcome::PendingCancelled { .. }
+        ));
+        // Đúng mốc hết hạn: hủy và begin exact cùng định danh bị
+        // PendingExpired nguyên trạng; định danh mới thay slot và
+        // đăng ký ở giây cuối của slot mới qua.
+        let mut aggregate = agg(&f);
+        begin_ok(&f, &mut aggregate, f.secondary, at(10));
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.cancel_pending_device(
+                &snap,
+                cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(910)),
+                policy(),
+                at(910),
+            ),
+            Err(DeviceRegistryError::PendingExpired)
+        );
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.begin_pending_device(
+                &snap,
+                begin_assertion(
+                    f.account,
+                    pending_id_for(f.secondary),
+                    f.secondary,
+                    pending_binding(),
+                    at(910),
+                ),
+                policy(),
+                at(910),
+            ),
+            Err(DeviceRegistryError::PendingExpired)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Pending
+        );
+        begin_ok(&f, &mut aggregate, f.third, at(910));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .enroll_device(
+                    operation,
+                    f.third,
+                    &snap,
+                    approval(&f, operation, f.primary, f.third, at(1809)),
+                    policy(),
+                    at(1809),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::Enrolled { .. }
+        ));
+        // Đăng ký đúng mốc hết hạn bị từ chối không tiêu hao; cùng
+        // ứng viên begin định danh mới ngay mốc đó rồi đăng ký qua.
+        let mut aggregate = agg(&f);
+        begin_ok(&f, &mut aggregate, f.secondary, at(10));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                approval(&f, operation, f.primary, f.secondary, at(910)),
+                policy(),
+                at(910),
+            ),
+            Err(DeviceRegistryError::PendingExpired)
+        );
+        assert_eq!(aggregate.device(f.secondary), None);
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Pending
+        );
+        let replacement = PendingDeviceEnrollmentId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .begin_pending_device(
+                &snap,
+                begin_assertion(
+                    f.account,
+                    replacement,
+                    f.secondary,
+                    pending_binding(),
+                    at(910),
+                ),
+                policy(),
+                at(910),
+            )
+            .unwrap();
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    approval_axes_pending(
+                        &f,
+                        f.account,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        replacement,
+                        pending_binding(),
+                        at(910),
+                        at(1210),
+                        ReauthenticationMethod::VaultPassword,
+                    ),
+                    policy(),
+                    at(910),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::Enrolled { .. }
+        ));
+        // Thử lại hủy exact rất lâu sau mốc hết hạn: cùng actor
+        // AlreadyApplied không hiệu ứng; actor khác và begin lại
+        // cùng định danh bị PendingAlreadyCancelled.
+        let mut aggregate = agg(&f);
+        begin_ok(&f, &mut aggregate, f.secondary, at(10));
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .cancel_pending_device(
+                &snap,
+                cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.cancel_pending_device(
+                &snap,
+                cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(5000)),
+                policy(),
+                at(5000),
+            ),
+            Ok(PendingDeviceOutcome::AlreadyApplied)
+        );
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.cancel_pending_device(
+                &snap,
+                cancel_assertion(
+                    f.account,
+                    pending_id_for(f.secondary),
+                    f.secondary,
+                    at(5000)
+                ),
+                policy(),
+                at(5000),
+            ),
+            Err(DeviceRegistryError::PendingAlreadyCancelled)
+        );
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.begin_pending_device(
+                &snap,
+                begin_assertion(
+                    f.account,
+                    pending_id_for(f.secondary),
+                    f.secondary,
+                    pending_binding(),
+                    at(5000),
+                ),
+                policy(),
+                at(5000),
+            ),
+            Err(DeviceRegistryError::PendingAlreadyCancelled)
+        );
+        assert_eq!(aggregate.generation(), generation);
+    }
+
+    #[test]
+    fn qa_enroll_retry_interleaved_with_next_pending_ac28() {
+        // QA độc lập AC-28: exact-retry đăng ký xen giữa begin
+        // pending kế tiếp vẫn AlreadyApplied và không đụng slot
+        // mới; sau khi thao tác cuối đã đổi, trình lại đăng ký cũ
+        // bị từ chối nguyên trạng; thử lại hủy sau khi slot đã bị
+        // thay là PendingNotFound và slot mới nguyên.
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let first_operation = enroll_ok(&f, &mut aggregate, f.secondary, at(10));
+        begin_ok(&f, &mut aggregate, f.third, at(20));
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                first_operation,
+                f.secondary,
+                &snap,
+                approval(&f, first_operation, f.primary, f.secondary, at(30)),
+                policy(),
+                at(30),
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(
+            aggregate.pending_device().unwrap().candidate_device_id,
+            f.third
+        );
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Pending
+        );
+        enroll_ok(&f, &mut aggregate, f.third, at(40));
+        assert_eq!(
+            push_recipients(&aggregate, f.third),
+            expected_recipients(vec![f.primary, f.secondary])
+        );
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                first_operation,
+                f.secondary,
+                &snap,
+                approval(&f, first_operation, f.primary, f.secondary, at(50)),
+                policy(),
+                at(50),
+            ),
+            Err(DeviceRegistryError::CandidateAlreadyRegistered)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.devices().len(), 3);
+        // Hủy rồi begin slot mới: thử lại hủy định danh cũ không
+        // còn nhận diện được (slot duy nhất đã thay), slot mới
+        // nguyên trạng và bảng người nhận của nó đúng.
+        begin_ok(&f, &mut aggregate, f.fourth, at(60));
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .cancel_pending_device(
+                &snap,
+                cancel_assertion(f.account, pending_id_for(f.fourth), f.primary, at(70)),
+                policy(),
+                at(70),
+            )
+            .unwrap();
+        begin_ok(&f, &mut aggregate, f.stranger, at(80));
+        let generation = aggregate.generation();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.cancel_pending_device(
+                &snap,
+                cancel_assertion(f.account, pending_id_for(f.fourth), f.primary, at(90)),
+                policy(),
+                at(90),
+            ),
+            Err(DeviceRegistryError::PendingNotFound)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(
+            aggregate.pending_device().unwrap().candidate_device_id,
+            f.stranger
+        );
+        assert_eq!(
+            push_recipients(&aggregate, f.stranger),
+            expected_recipients(vec![f.primary, f.secondary, f.third])
+        );
+    }
+
+    #[test]
+    fn qa_cancel_actor_primary_revoked_and_recipients_ac28() {
+        // QA độc lập AC-28: máy chính đã thu hồi không hủy được
+        // pending, máy phụ cũng không, chỉ ứng viên tự hủy; sau
+        // đó begin/khóa khôi phục vẫn qua với bảng máy phụ +
+        // email, còn phê duyệt của máy chính đã thu hồi bị từ
+        // chối không tiêu hao pending.
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        begin_ok(&f, &mut aggregate, f.third, at(20));
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(30));
+        let generation = aggregate.generation();
+        for actor in [f.primary, f.secondary] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.cancel_pending_device(
+                    &snap,
+                    cancel_assertion(f.account, pending_id_for(f.third), actor, at(40)),
+                    policy(),
+                    at(40),
+                ),
+                Err(DeviceRegistryError::PendingCancelNotAllowed)
+            );
+        }
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Pending
+        );
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.cancel_pending_device(
+                &snap,
+                cancel_assertion(f.account, pending_id_for(f.third), f.third, at(40)),
+                policy(),
+                at(40),
+            ),
+            Ok(PendingDeviceOutcome::PendingCancelled {
+                effects: vec![DeviceRegistryEffect::NotifyPendingDeviceCancelled {
+                    pending_id: pending_id_for(f.third),
+                    candidate_device_id: f.third,
+                    cancelled_by: PendingDeviceCanceller::Candidate,
+                }],
+            })
+        );
+        assert_eq!(
+            push_recipients(&aggregate, f.third),
+            expected_recipients(vec![f.secondary])
+        );
+        begin_ok(&f, &mut aggregate, f.fourth, at(50));
+        assert_eq!(
+            push_recipients(&aggregate, f.fourth),
+            expected_recipients(vec![f.secondary])
+        );
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .enroll_device(
+                    operation,
+                    f.fourth,
+                    &snap,
+                    recovery_enroll(&f, operation, f.fourth, at(50)),
+                    policy(),
+                    at(50),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::Enrolled { .. }
+        ));
+        assert_eq!(
+            push_recipients(&aggregate, f.fourth),
+            expected_recipients(vec![f.secondary])
+        );
+        begin_ok(&f, &mut aggregate, f.stranger, at(60));
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                operation,
+                f.stranger,
+                &snap,
+                approval(&f, operation, f.primary, f.stranger, at(60)),
+                policy(),
+                at(60),
+            ),
+            Err(DeviceRegistryError::ApproverNotTrusted)
+        );
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Pending
+        );
+        assert_eq!(aggregate.device(f.stranger), None);
+    }
 }

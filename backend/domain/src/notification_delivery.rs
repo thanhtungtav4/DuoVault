@@ -10556,4 +10556,612 @@ mod tests {
             }]
         ));
     }
+
+    #[test]
+    fn qa_pending_kinds_negative_matrix_completion_ac28() {
+        // QA độc lập AC-28: bổ sung ma trận âm còn thiếu — cả bốn
+        // biến thể kind đăng ký thiết bị (begun, cancelled hai lớp
+        // actor, enrolled) × người nhận cựu/đóng tài khoản, ngữ
+        // cảnh Space, người nhận/ngữ cảnh khác tài khoản, push
+        // chủ thể; lệch nguồn từng kind và nguồn chéo họ; delivery
+        // trùng UUID nguồn. Mọi ca bị từ chối ở cả enqueue lẫn
+        // rehydrate, không grandfather.
+        let account_context = NotificationContext::Account(account(1));
+        let kinds: Vec<(NotificationSource, NotificationKind)> = vec![
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_cancelled_kind(PendingDeviceCanceller::Primary),
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_cancelled_kind(PendingDeviceCanceller::Candidate),
+            ),
+            (
+                device_registry_source(),
+                NotificationKind::Device(DeviceNotificationKind::Enrolled {
+                    device_id: device(9),
+                }),
+            ),
+        ];
+        let invalid_recipients: Vec<(NotificationRecipient, NotificationContext)> = vec![
+            (
+                NotificationRecipient::FormerOwnerEmail {
+                    account_id: account(1),
+                },
+                account_context,
+            ),
+            (
+                NotificationRecipient::RetainedClosureContact {
+                    account_id: account(1),
+                    closure_id: AccountClosureId::from_uuid(Uuid::from_u128(70)).unwrap(),
+                },
+                account_context,
+            ),
+            (push_recipient(), NotificationContext::Space(space(3))),
+            (email_recipient(), NotificationContext::Space(space(3))),
+            (
+                NotificationRecipient::PushDevice {
+                    account_id: account(11),
+                    device_id: device(2),
+                },
+                account_context,
+            ),
+            (
+                NotificationRecipient::EmailIdentity {
+                    account_id: account(11),
+                    email_identity_id: email_identity(4),
+                },
+                account_context,
+            ),
+            (push_recipient(), NotificationContext::Account(account(11))),
+            (
+                NotificationRecipient::PushDevice {
+                    account_id: account(1),
+                    device_id: device(9),
+                },
+                account_context,
+            ),
+        ];
+        let mut invalid: Vec<(
+            NotificationSource,
+            NotificationKind,
+            NotificationRecipient,
+            NotificationContext,
+        )> = Vec::new();
+        for (source, kind) in &kinds {
+            for (recipient, context) in &invalid_recipients {
+                invalid.push((*source, kind.clone(), *recipient, *context));
+            }
+        }
+        invalid.extend([
+            // Nguồn pending lệch định danh trong kind, cả begun
+            // lẫn cancelled.
+            (
+                NotificationSource::PendingDevice(pending_id(51)),
+                pending_begun_kind(),
+                push_recipient(),
+                account_context,
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(51)),
+                pending_cancelled_kind(PendingDeviceCanceller::Candidate),
+                email_recipient(),
+                account_context,
+            ),
+            // Nguồn pending + enrolled, nguồn sổ thiết bị + kind
+            // pending, nguồn chéo họ với kind đăng ký thiết bị và
+            // kind vòng đời.
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                NotificationKind::Device(DeviceNotificationKind::Enrolled {
+                    device_id: device(9),
+                }),
+                push_recipient(),
+                account_context,
+            ),
+            (
+                device_registry_source(),
+                pending_begun_kind(),
+                email_recipient(),
+                account_context,
+            ),
+            (
+                device_registry_source(),
+                pending_cancelled_kind(PendingDeviceCanceller::Primary),
+                push_recipient(),
+                account_context,
+            ),
+            (
+                lifecycle_source(),
+                pending_begun_kind(),
+                push_recipient(),
+                account_context,
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                lifecycle_kind(),
+                push_recipient(),
+                NotificationContext::Space(space(3)),
+            ),
+            (
+                device_registry_source(),
+                lifecycle_kind(),
+                push_recipient(),
+                NotificationContext::Space(space(3)),
+            ),
+        ]);
+        assert!(invalid.len() >= 40, "{}", invalid.len());
+        for (source, kind, recipient, context) in invalid {
+            assert_eq!(
+                NotificationDelivery::create(
+                    assertion(source, kind.clone(), recipient, context),
+                    ts(OCC),
+                )
+                .map(|_| ()),
+                Err(NotificationDeliveryError::AssertionMismatch),
+                "enqueue {kind:?}"
+            );
+            let delivery = create_ok(
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+                push_recipient(),
+                account_context,
+            );
+            let mut record = delivery.to_record();
+            record.source = source;
+            record.kind = kind;
+            record.recipient = recipient;
+            record.context = context;
+            let mut binding = binding_of(&delivery);
+            binding.source = source;
+            binding.kind = record.kind.clone();
+            binding.recipient = recipient;
+            binding.context = context;
+            assert_eq!(
+                NotificationDelivery::rehydrate(record, binding, ts(OCC)).map(|_| ()),
+                Err(NotificationDeliveryError::InvalidRecord)
+            );
+        }
+        // Delivery trùng UUID nguồn pending/sổ thiết bị bị từ
+        // chối ngay enqueue dù ma trận còn lại hợp lệ.
+        for (delivery, source, kind) in [
+            (
+                delivery_id(50),
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+            ),
+            (
+                delivery_id(60),
+                device_registry_source(),
+                NotificationKind::Device(DeviceNotificationKind::Enrolled {
+                    device_id: device(9),
+                }),
+            ),
+        ] {
+            let assertion = VerifiedNotificationEnqueueAssertion::from_server_verification(
+                delivery,
+                source,
+                kind,
+                push_recipient(),
+                account_context,
+                ts(OCC),
+                policy(),
+            );
+            assert_eq!(
+                NotificationDelivery::create(assertion, ts(OCC)).map(|_| ()),
+                Err(NotificationDeliveryError::AssertionMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn qa_pending_kinds_suppression_reason_matrix_ac28() {
+        // QA độc lập AC-28: ma trận ức chế đầy đủ bốn biến thể
+        // kind × push/email × sáu lý do. Push chỉ nhận đóng tài
+        // khoản/thu hồi thiết bị/mất push token; email chỉ nhận
+        // đóng tài khoản/email đã thay; lý do không gian và
+        // không tới được trình trực tiếp luôn bị từ chối. Lý do
+        // sai không mutate: claim sau đó vẫn qua.
+        let kinds: Vec<(NotificationSource, NotificationKind)> = vec![
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_cancelled_kind(PendingDeviceCanceller::Primary),
+            ),
+            (
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_cancelled_kind(PendingDeviceCanceller::Candidate),
+            ),
+            (
+                device_registry_source(),
+                NotificationKind::Device(DeviceNotificationKind::Enrolled {
+                    device_id: device(9),
+                }),
+            ),
+        ];
+        let reasons = [
+            (NotificationSuppressionReason::AccountClosed, true, true),
+            (
+                NotificationSuppressionReason::DeviceRevokedOrLoggedOut,
+                true,
+                false,
+            ),
+            (NotificationSuppressionReason::PushTokenMissing, true, false),
+            (
+                NotificationSuppressionReason::EmailIdentitySuperseded,
+                false,
+                true,
+            ),
+            (
+                NotificationSuppressionReason::NoLongerSpaceMember,
+                false,
+                false,
+            ),
+            (
+                NotificationSuppressionReason::RecipientUnreachable,
+                false,
+                false,
+            ),
+        ];
+        for (source, kind) in kinds {
+            for (recipient, is_push) in [(push_recipient(), true), (email_recipient(), false)] {
+                for (reason, push_ok, email_ok) in reasons {
+                    let mut delivery = create_ok(
+                        source,
+                        kind.clone(),
+                        recipient,
+                        NotificationContext::Account(account(1)),
+                    );
+                    let result = delivery.suppress(operation_id(200), reason, ts(OCC));
+                    if if is_push { push_ok } else { email_ok } {
+                        assert_eq!(
+                            applied_effects(result.unwrap()),
+                            vec![NotificationDeliveryEffect::NotificationSuppressed { reason }]
+                        );
+                        assert_eq!(delivery.generation(), 2);
+                        assert!(matches!(
+                            delivery.state,
+                            NotificationDeliveryState::Suppressed {
+                                attempts_done: 0,
+                                ..
+                            }
+                        ));
+                    } else {
+                        assert_eq!(
+                            result.map(|_| ()),
+                            Err(NotificationDeliveryError::AssertionMismatch)
+                        );
+                        assert_eq!(delivery.generation(), 1);
+                        assert!(matches!(
+                            applied_effects(claim_still(&mut delivery, 201, 300, OCC).unwrap())
+                                .as_slice(),
+                            [NotificationDeliveryEffect::Dispatch { attempt: 1, .. }]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn qa_pending_delivery_claim_retry_suppress_time_boundaries_ac28() {
+        // QA độc lập AC-28: biên thời gian enqueue/claim/ức chế/
+        // thử lại của kind pending — tuổi giao đúng mốc qua, quá
+        // một giây bị chặn; claim hết hạn đúng mốc chưa thu hồi
+        // được, quá một giây thu hồi thành lần thử hai; ức chế
+        // claim đang bay tính lần thử đã tiêu hao; thử lại đúng
+        // mốc hẹn qua và NoChange không tiêu hao định danh; kết
+        // cục ghi muộn sau hết hạn claim chưa thu hồi vẫn nhận.
+        let account_context = NotificationContext::Account(account(1));
+        let begun = || {
+            create_ok(
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+                push_recipient(),
+                account_context,
+            )
+        };
+        // Enqueue đúng mốc tuổi giao (OCC + 1000) qua, quá một
+        // giây và sự kiện ở tương lai bị từ chối.
+        let at_deadline = NotificationDelivery::create(
+            assertion(
+                NotificationSource::PendingDevice(pending_id(50)),
+                pending_begun_kind(),
+                push_recipient(),
+                account_context,
+            ),
+            ts(OCC + 1000),
+        )
+        .unwrap();
+        assert_eq!(at_deadline.generation(), 1);
+        assert_eq!(
+            NotificationDelivery::create(
+                assertion(
+                    NotificationSource::PendingDevice(pending_id(50)),
+                    pending_begun_kind(),
+                    push_recipient(),
+                    account_context,
+                ),
+                ts(OCC + 1001),
+            )
+            .map(|_| ()),
+            Err(NotificationDeliveryError::AssertionMismatch)
+        );
+        let future = VerifiedNotificationEnqueueAssertion::from_server_verification(
+            delivery_id(101),
+            NotificationSource::PendingDevice(pending_id(50)),
+            pending_begun_kind(),
+            push_recipient(),
+            account_context,
+            ts(OCC + 1),
+            policy(),
+        );
+        assert_eq!(
+            NotificationDelivery::create(future, ts(OCC)).map(|_| ()),
+            Err(NotificationDeliveryError::AssertionMismatch)
+        );
+        // Claim đúng mốc tuổi giao qua; quá mốc bị InvalidState,
+        // observe đúng mốc NoChange không tiêu hao định danh, quá
+        // mốc hết hạn và thử lại exact AlreadyApplied.
+        let mut delivery = begun();
+        assert!(matches!(
+            applied_effects(claim_still(&mut delivery, 200, 300, OCC + 1000).unwrap()).as_slice(),
+            [NotificationDeliveryEffect::Dispatch {
+                attempt: 1,
+                claim_expires_at,
+                ..
+            }] if *claim_expires_at == ts(OCC + 1060)
+        ));
+        let mut delivery = begun();
+        assert_eq!(
+            claim_still(&mut delivery, 200, 300, OCC + 1001).map(|_| ()),
+            Err(NotificationDeliveryError::InvalidState)
+        );
+        assert_eq!(delivery.generation(), 1);
+        assert_eq!(
+            delivery.observe_time(operation_id(201), ts(OCC + 1000)),
+            Ok(NotificationDeliveryOutcome::NoChange)
+        );
+        assert_eq!(
+            applied_effects(
+                delivery
+                    .observe_time(operation_id(201), ts(OCC + 1001))
+                    .unwrap()
+            ),
+            vec![NotificationDeliveryEffect::NotificationExpired { attempts_done: 0 }]
+        );
+        assert_eq!(
+            delivery.observe_time(operation_id(201), ts(OCC + 1001)),
+            Ok(NotificationDeliveryOutcome::AlreadyApplied)
+        );
+        assert_eq!(
+            claim_still(&mut delivery, 202, 301, OCC + 1001).map(|_| ()),
+            Err(NotificationDeliveryError::InvalidState)
+        );
+        // Ức chế sau mốc tuổi giao vẫn terminal hóa bản ghi chưa
+        // terminal theo lý do hợp lệ (không có trần tuổi cho
+        // suppress trong doc module).
+        let mut delivery = create_ok(
+            NotificationSource::PendingDevice(pending_id(50)),
+            pending_cancelled_kind(PendingDeviceCanceller::Primary),
+            email_recipient(),
+            account_context,
+        );
+        assert_eq!(
+            applied_effects(
+                delivery
+                    .suppress(
+                        operation_id(200),
+                        NotificationSuppressionReason::EmailIdentitySuperseded,
+                        ts(OCC + 1001),
+                    )
+                    .unwrap()
+            ),
+            vec![NotificationDeliveryEffect::NotificationSuppressed {
+                reason: NotificationSuppressionReason::EmailIdentitySuperseded,
+            }]
+        );
+        // Claim hết hạn: đúng mốc hết hạn chưa thu hồi được, quá
+        // một giây thu hồi thành lần thử hai; kết cục của claim cũ
+        // bị từ chối; ức chế claim đang bay tính hai lần thử và
+        // khóa mọi đường sau đó trừ thử lại exact.
+        let mut delivery = begun();
+        applied_effects(claim_still(&mut delivery, 200, 300, OCC).unwrap());
+        assert_eq!(
+            claim_still(&mut delivery, 201, 301, OCC + 60).map(|_| ()),
+            Err(NotificationDeliveryError::InvalidState)
+        );
+        assert!(matches!(
+            applied_effects(claim_still(&mut delivery, 201, 301, OCC + 61).unwrap()).as_slice(),
+            [NotificationDeliveryEffect::Dispatch { attempt: 2, .. }]
+        ));
+        assert_eq!(
+            delivery
+                .record_outcome(
+                    operation_id(202),
+                    claim_id(300),
+                    NotificationAttemptOutcome::Delivered,
+                    0,
+                    ts(OCC + 61),
+                )
+                .map(|_| ()),
+            Err(NotificationDeliveryError::AssertionMismatch)
+        );
+        assert_eq!(
+            applied_effects(
+                delivery
+                    .suppress(
+                        operation_id(203),
+                        NotificationSuppressionReason::DeviceRevokedOrLoggedOut,
+                        ts(OCC + 62),
+                    )
+                    .unwrap()
+            ),
+            vec![NotificationDeliveryEffect::NotificationSuppressed {
+                reason: NotificationSuppressionReason::DeviceRevokedOrLoggedOut,
+            }]
+        );
+        assert!(matches!(
+            delivery.state,
+            NotificationDeliveryState::Suppressed {
+                attempts_done: 2,
+                ..
+            }
+        ));
+        assert_eq!(
+            delivery
+                .record_outcome(
+                    operation_id(204),
+                    claim_id(301),
+                    NotificationAttemptOutcome::Delivered,
+                    0,
+                    ts(OCC + 62),
+                )
+                .map(|_| ()),
+            Err(NotificationDeliveryError::InvalidState)
+        );
+        assert_eq!(
+            delivery.suppress(
+                operation_id(203),
+                NotificationSuppressionReason::DeviceRevokedOrLoggedOut,
+                ts(OCC + 62),
+            ),
+            Ok(NotificationDeliveryOutcome::AlreadyApplied)
+        );
+        assert_eq!(
+            delivery
+                .suppress(
+                    operation_id(203),
+                    NotificationSuppressionReason::AccountClosed,
+                    ts(OCC + 62),
+                )
+                .map(|_| ()),
+            Err(NotificationDeliveryError::OperationConflict)
+        );
+        assert_eq!(
+            delivery
+                .suppress(
+                    operation_id(205),
+                    NotificationSuppressionReason::DeviceRevokedOrLoggedOut,
+                    ts(OCC + 63),
+                )
+                .map(|_| ()),
+            Err(NotificationDeliveryError::InvalidState)
+        );
+        // Thử lại: backoff lần một 10 giây jitter tối đa +2 hẹn
+        // OCC+12; claim sớm một giây NoChange không tiêu hao định
+        // danh thao tác/claim, đúng mốc qua lần thử hai; ức chế
+        // trong lúc chờ thử lại tính số lần đã thử.
+        let mut delivery = begun();
+        applied_effects(claim_still(&mut delivery, 200, 300, OCC).unwrap());
+        assert_eq!(
+            applied_effects(
+                fail(
+                    &mut delivery,
+                    201,
+                    300,
+                    NotificationFailureClass::TransientProvider,
+                    2,
+                    OCC,
+                )
+                .unwrap()
+            ),
+            vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                attempt: 1,
+                next_attempt_at: ts(OCC + 12),
+            }]
+        );
+        let generation = delivery.generation();
+        assert_eq!(
+            claim_still(&mut delivery, 202, 301, OCC + 11),
+            Ok(NotificationDeliveryOutcome::NoChange)
+        );
+        assert_eq!(delivery.generation(), generation);
+        assert!(matches!(
+            applied_effects(claim_still(&mut delivery, 202, 301, OCC + 12).unwrap()).as_slice(),
+            [NotificationDeliveryEffect::Dispatch { attempt: 2, .. }]
+        ));
+        assert_eq!(
+            applied_effects(
+                fail(
+                    &mut delivery,
+                    203,
+                    301,
+                    NotificationFailureClass::TransientProvider,
+                    -4,
+                    OCC + 12,
+                )
+                .unwrap()
+            ),
+            vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                attempt: 2,
+                next_attempt_at: ts(OCC + 28),
+            }]
+        );
+        applied_effects(
+            delivery
+                .suppress(
+                    operation_id(204),
+                    NotificationSuppressionReason::DeviceRevokedOrLoggedOut,
+                    ts(OCC + 13),
+                )
+                .unwrap(),
+        );
+        assert!(matches!(
+            delivery.state,
+            NotificationDeliveryState::Suppressed {
+                attempts_done: 2,
+                ..
+            }
+        ));
+        // Kết cục ghi đúng mốc hết hạn claim và ghi muộn sau hết
+        // hạn claim chưa bị thu hồi đều được nhận.
+        for recorded_at in [OCC + 60, OCC + 500] {
+            let mut delivery = begun();
+            applied_effects(claim_still(&mut delivery, 200, 300, OCC).unwrap());
+            assert_eq!(
+                applied_effects(
+                    delivery
+                        .record_outcome(
+                            operation_id(201),
+                            claim_id(300),
+                            NotificationAttemptOutcome::Delivered,
+                            0,
+                            ts(recorded_at),
+                        )
+                        .unwrap()
+                ),
+                vec![NotificationDeliveryEffect::NotificationDelivered { attempt: 1 }]
+            );
+        }
+        // Khẳng định đủ điều kiện quan sát trước mốc sự kiện cuối
+        // hoặc sau now bị từ chối không mutate, claim hợp lệ sau
+        // đó vẫn qua.
+        let mut delivery = begun();
+        for observed_at in [OCC - 1, OCC + 1] {
+            let assertion = eligibility(
+                &delivery,
+                NotificationEligibilityClass::RecipientStillEligible,
+                observed_at,
+            );
+            assert_eq!(
+                delivery
+                    .claim(operation_id(200), claim_id(300), assertion, ts(OCC))
+                    .map(|_| ()),
+                Err(NotificationDeliveryError::AssertionMismatch)
+            );
+            assert_eq!(delivery.generation(), 1);
+        }
+        assert!(matches!(
+            applied_effects(claim_still(&mut delivery, 200, 300, OCC).unwrap()).as_slice(),
+            [NotificationDeliveryEffect::Dispatch { attempt: 1, .. }]
+        ));
+    }
 }
