@@ -11040,6 +11040,7 @@ mod tests {
                 expected_member,
                 epoch,
                 policy_version,
+                restriction: AccountRestriction::None,
             };
 
         // Kết nối cloud thật conn(1)/conn(2) qua khẳng định broker.

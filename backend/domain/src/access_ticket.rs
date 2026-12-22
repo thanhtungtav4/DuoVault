@@ -3118,6 +3118,7 @@ mod tests {
     use super::*;
     use crate::lifecycle::DeleteMode;
     use crate::permission::{DeviceContext, MemberPermissions};
+    use crate::sensitive_action::AccountRestriction;
     use crate::space::Role;
 
     fn at(secs: i64) -> UnixSeconds {
@@ -3234,6 +3235,7 @@ mod tests {
                     expected_member: Some(self.account),
                     epoch: binding.fence.epoch,
                     policy_version: binding.fence.policy_version,
+                    restriction: AccountRestriction::None,
                 },
                 added_by_actor: true,
             }
@@ -5939,6 +5941,7 @@ mod tests {
                 expected_member: Some(fx.owner),
                 epoch: owner_lifecycle.epoch(),
                 policy_version: owner_lifecycle.policy_version(),
+                restriction: AccountRestriction::None,
             },
             added_by_actor: true,
         };

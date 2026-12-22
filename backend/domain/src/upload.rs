@@ -2000,6 +2000,7 @@ mod tests {
         RecipientOwnershipEvidence, SensitiveOperationEvidence, SensitiveOperationKind,
     };
     use crate::permission::{DeviceContext, MemberPermissions};
+    use crate::sensitive_action::AccountRestriction;
     use crate::space::Role;
     use uuid::Uuid;
 
@@ -2100,6 +2101,7 @@ mod tests {
             expected_member: space.member(),
             epoch: space.epoch(),
             policy_version: space.policy_version(),
+            restriction: AccountRestriction::None,
         }
     }
 

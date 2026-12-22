@@ -11201,6 +11201,7 @@ mod tests {
             expected_member: lifecycle.member(),
             epoch: lifecycle.epoch(),
             policy_version: lifecycle.policy_version(),
+            restriction: AccountRestriction::None,
         };
         let reserve = |lifecycle: &SpaceLifecycle,
                        raw: u128,

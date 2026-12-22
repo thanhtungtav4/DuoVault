@@ -378,7 +378,10 @@ use crate::lifecycle::{
     DeleteRequester, LifecyclePhase, LifecycleSnapshot, SpaceLifecycle, TransferOrigin,
 };
 use crate::permission::{Action, DeviceContext};
-use crate::sensitive_action::{ReauthenticationMethod, SensitiveAction, SensitiveActionGrant};
+use crate::sensitive_action::{
+    ReauthenticationMethod, SensitiveAction, SensitiveActionDenial, SensitiveActionGrant,
+    check_restriction_at_consume,
+};
 use crate::space::{Epoch, Role};
 
 const PUBLIC_CODE: &str = "space.membership_not_available";
@@ -914,6 +917,16 @@ pub enum MembershipError {
     Overflow,
     #[error("space membership not available")]
     InvalidRecord,
+    /// Hạn chế tài khoản của chủ chặn thu hồi lúc tiêu thụ grant
+    /// (Part B): phía khởi tạo chờ đổi email mất email cũ (lớp phòng
+    /// thủ chống phá hoại). Khóa thuần vẫn thu hồi được. Không
+    /// mutate, không tiêu hao định danh.
+    #[error("space membership not available")]
+    AccountRestricted,
+    /// Không suy được hạn chế tài khoản của chủ: fail-closed tại
+    /// điểm tiêu thụ, không mutate, không tiêu hao định danh.
+    #[error("space membership not available")]
+    RestrictionUnknown,
 }
 
 impl MembershipError {
@@ -1607,6 +1620,29 @@ impl SpaceMembership {
         else {
             return Err(MembershipError::GrantMismatch);
         };
+        // Kiểm lại trục hạn chế/khởi tạo lúc tiêu thụ (Part B),
+        // presenter là thiết bị trình grant: `RevokeMember` thuộc lớp
+        // phòng thủ — phía khởi tạo chờ đổi email mất email cũ (kể cả
+        // initiator `Unknown`, grant mint trước hạn chế) bị chặn kể
+        // cả thử lại exact, thiết bị chính khác qua, khóa thuần
+        // `Locked(None)` vẫn thu hồi được, hạn chế `Unknown`
+        // fail-closed. Sau preamble/chủ-máy-chính/trích biến thể,
+        // trước `last_matching`/gắn kết/cửa sổ/mọi mutate: bị từ chối
+        // thì không đổi trạng thái/`generation`/`last_event_at`/
+        // `last_operation`, không tiêu hao định danh thao tác.
+        // Hoàn tất tham gia/tự rời/rời hệ thống không xét trục này.
+        check_restriction_at_consume(
+            snapshot.restriction,
+            SensitiveAction::RevokeMember {
+                space,
+                member: target,
+            },
+            grant.device_id(),
+        )
+        .map_err(|denial| match denial {
+            SensitiveActionDenial::RestrictionUnknown => MembershipError::RestrictionUnknown,
+            _ => MembershipError::AccountRestricted,
+        })?;
 
         if let Some(last) = self.last_matching(operation_id) {
             let MembershipOperationFingerprint::Revoke {
@@ -2676,9 +2712,9 @@ mod tests {
     use crate::permission::MemberPermissions;
     use crate::quota::ByteCount;
     use crate::sensitive_action::{
-        AccountRestriction, DeviceTrustState, EmailChangeVariant, SensitiveActionContext,
-        SensitiveActionPolicy, SessionAuthentication, VerifiedReauthentication,
-        authorize_sensitive_action,
+        AccountRestriction, DeviceTrustState, EmailChangeVariant, RestrictionInitiator,
+        SensitiveActionContext, SensitiveActionPolicy, SessionAuthentication,
+        VerifiedReauthentication, authorize_sensitive_action,
     };
     use crate::space_config::{
         ConfigurationReauthenticationEvidence, ConfigureAuthorizationEvidence, SpaceConfig,
@@ -2773,6 +2809,7 @@ mod tests {
             expected_member,
             epoch: epoch_value,
             policy_version,
+            restriction: AccountRestriction::None,
         }
     }
 
@@ -6334,6 +6371,8 @@ mod tests {
             MembershipError::GrantOutsideValidityWindow,
             MembershipError::Overflow,
             MembershipError::InvalidRecord,
+            MembershipError::AccountRestricted,
+            MembershipError::RestrictionUnknown,
         ] {
             assert_eq!(error.public_code(), "space.membership_not_available");
             assert_eq!(error.to_string(), "space membership not available");
@@ -12241,5 +12280,194 @@ mod tests {
         assert_eq!(record.generation(), 3);
         assert_eq!(record.last_event_at(), at(1000));
         assert_eq!(record.last_operation(), membership.last_operation());
+    }
+
+    #[test]
+    fn revoke_member_restriction_matrix_first_apply_and_exact_retry() {
+        // Part B: RevokeMember lớp phòng thủ kiểm lúc tiêu thụ grant
+        // (presenter grant.device_id()) — phía khởi tạo chờ đổi email
+        // chặn kể cả thử lại exact, thiết bị khác/Known(None) qua,
+        // khóa thuần Locked(None) vẫn thu hồi được (khác lifecycle/
+        // item), Locked kèm chờ chỉ chặn phía khởi tạo, Unknown
+        // fail-closed. Từ chối không đổi trạng thái và không tiêu
+        // hao định danh.
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let locked = |initiator| AccountRestriction::Locked {
+            pending_email_change_initiator: initiator,
+        };
+        let presenter = RestrictionInitiator::Known(Some(device(OWNER_DEVICE)));
+        let other = RestrictionInitiator::Known(Some(device(OTHER_DEVICE)));
+        let cases: Vec<(AccountRestriction, Option<MembershipError>)> = vec![
+            (AccountRestriction::None, None),
+            (pending(presenter), Some(MembershipError::AccountRestricted)),
+            (pending(other), None),
+            (pending(RestrictionInitiator::Known(None)), None),
+            (
+                pending(RestrictionInitiator::Unknown),
+                Some(MembershipError::AccountRestricted),
+            ),
+            (locked(None), None),
+            (
+                locked(Some(presenter)),
+                Some(MembershipError::AccountRestricted),
+            ),
+            (locked(Some(other)), None),
+            (
+                AccountRestriction::Unknown,
+                Some(MembershipError::RestrictionUnknown),
+            ),
+        ];
+        let owner_r = |restriction, expected_member| {
+            let mut snapshot = owner_snapshot(expected_member);
+            snapshot.restriction = restriction;
+            snapshot
+        };
+
+        for (restriction, expected) in &cases {
+            // Lần áp dụng đầu, grant mint không hạn chế.
+            let mut membership = membership_joined();
+            let lifecycle = lifecycle_open(Some(member()));
+            let before = membership_state(&membership);
+            let result = membership.revoke_member(
+                op(60),
+                &lifecycle,
+                &owner_r(*restriction, Some(member())),
+                grant(op(60)),
+                policy(),
+                at(1000),
+            );
+            match expected {
+                None => assert!(
+                    matches!(result, Ok(MembershipOutcome::Revoked { .. })),
+                    "{restriction:?} {result:?}"
+                ),
+                Some(error) => {
+                    assert_eq!(result.err(), Some(*error), "{restriction:?}");
+                    assert_eq!(membership_state(&membership), before, "{restriction:?}");
+                    // Cùng định danh qua khi hết hạn chế.
+                    let retry = membership.revoke_member(
+                        op(60),
+                        &lifecycle,
+                        &owner_snapshot(Some(member())),
+                        grant(op(60)),
+                        policy(),
+                        at(1000),
+                    );
+                    assert!(
+                        matches!(retry, Ok(MembershipOutcome::Revoked { .. })),
+                        "{restriction:?} {retry:?}"
+                    );
+                }
+            }
+
+            // Thử lại exact: đã thu hồi không hạn chế, hàng rào sau
+            // thu hồi epoch 6/policy 8, thành viên trống.
+            let mut membership = membership_joined();
+            let lifecycle = lifecycle_open(Some(member()));
+            membership
+                .revoke_member(
+                    op(61),
+                    &lifecycle,
+                    &owner_snapshot(Some(member())),
+                    grant(op(61)),
+                    policy(),
+                    at(1000),
+                )
+                .unwrap();
+            let applied = membership_state(&membership);
+            let lifecycle_after = lifecycle_custom(
+                LifecyclePhase::Open,
+                None,
+                false,
+                false,
+                false,
+                false,
+                false,
+                epoch(6),
+                PolicyVersion::new(8),
+                Vec::new(),
+            );
+            let mut retry_snapshot = snapshot(
+                owner(),
+                device(OWNER_DEVICE),
+                AccountState::Active,
+                MembershipState::Active(Role::Owner),
+                DeviceState::Active(DeviceContext::Primary),
+                owner(),
+                None,
+                epoch(6),
+                PolicyVersion::new(8),
+            );
+            retry_snapshot.restriction = *restriction;
+            let result = membership.revoke_member(
+                op(61),
+                &lifecycle_after,
+                &retry_snapshot,
+                grant(op(61)),
+                policy(),
+                at(1000),
+            );
+            match expected {
+                None => assert_eq!(
+                    result.unwrap(),
+                    MembershipOutcome::AlreadyApplied,
+                    "{restriction:?}"
+                ),
+                Some(error) => {
+                    assert_eq!(result.err(), Some(*error), "{restriction:?}");
+                    assert_eq!(membership_state(&membership), applied, "{restriction:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn restriction_inert_for_join_leave_and_system_departure_with_unknown() {
+        // Chống blanket: hoàn tất tham gia/tự rời/rời hệ thống không
+        // xét restriction, kể cả Unknown.
+        let mut membership = membership_empty();
+        let lifecycle = lifecycle_open(None);
+        let mut join_snapshot = owner_snapshot(None);
+        join_snapshot.restriction = AccountRestriction::Unknown;
+        let outcome = try_join(&mut membership, &lifecycle, &join_snapshot, op(62)).unwrap();
+        assert!(matches!(outcome, MembershipOutcome::Joined { .. }));
+
+        let mut membership = membership_joined();
+        let lifecycle = lifecycle_open(Some(member()));
+        let mut leave_snapshot = member_snapshot(DeviceContext::Primary);
+        leave_snapshot.restriction = AccountRestriction::Unknown;
+        let outcome = membership
+            .leave(
+                op(63),
+                &lifecycle,
+                &leave_snapshot,
+                LeaveChoice::KeepItems,
+                policy(),
+                at(1000),
+            )
+            .unwrap();
+        assert!(matches!(outcome, MembershipOutcome::Left { .. }));
+
+        let cause = SystemDepartureCause::SpaceRecoveredAfterDeletion;
+        let mut membership = membership_joined();
+        let lifecycle = system_lifecycle(cause);
+        let mut system_snapshot = system_snapshot(cause);
+        system_snapshot.restriction = AccountRestriction::Unknown;
+        let outcome = membership
+            .observe_system_departure(
+                op(64),
+                &lifecycle,
+                &system_snapshot,
+                cause,
+                LeaveChoice::KeepItems,
+                policy(),
+                at(1000),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            MembershipOutcome::SystemDepartureRecorded { .. }
+        ));
     }
 }

@@ -3110,6 +3110,7 @@ mod tests {
             expected_member: None,
             epoch: Epoch::INITIAL,
             policy_version: PolicyVersion::new(1),
+            restriction: AccountRestriction::None,
         };
         let assertion = VerifiedMemberKeyProvisionAssertion::from_server_verification(
             space(),

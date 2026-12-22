@@ -444,10 +444,16 @@
 //! thực thi lúc mint và kiểm lại lúc tiêu thụ ở ba aggregate Part A
 //! — thu hồi thiết bị [`crate::device_registry`], ngắt cloud
 //! [`crate::cloud_connection`], tắt sao lưu
-//! [`crate::vault_backup`] — qua `check_restriction_at_consume`,
-//! kể cả thử lại exact và grant mint trước hạn chế; aggregate tiêu
-//! thụ grant còn lại chưa kiểm lại trục này lúc tiêu thụ là residual,
-//! phiên residual G1); `RestoreBackup`/`PromoteBackup` trên chính máy đích tin cậy
+//! [`crate::vault_backup`] — và Part B — thu hồi thành viên
+//! [`crate::membership`], vòng đời space [`crate::lifecycle`] cho
+//! xóa/đóng tài khoản/chuyển chủ/đổi chế độ xóa, xóa tệp thường
+//! [`crate::item_deletion`] — qua `check_restriction_at_consume`,
+//! kể cả thử lại exact và grant/bằng chứng mint trước hạn chế; hoàn
+//! tất tham gia/rời/rút tệp khi rời/khôi phục và các kind
+//! Recover/ExtendSpace/ClearSecurityLock/ClearCloudLock/
+//! ResolveOverLimit cố ý không xét trục này lúc tiêu thụ; aggregate
+//! tiêu thụ grant còn lại chưa kiểm lại trục này lúc tiêu thụ là
+//! residual, phiên residual G1); `RestoreBackup`/`PromoteBackup` trên chính máy đích tin cậy
 //! (CTO D1–D7 đã đóng ở cổng này + aggregate; consumer thật G1/G2); chuẩn hóa/
 //! tính digest fingerprint/nền tảng + hiển thị đối chiếu
 //! `AddDevice` (pending 15 phút dùng một lần khớp exact digest đã
@@ -1435,28 +1441,93 @@ fn check_restriction(
     }
 }
 
-/// Kiểm lại trục hạn chế/khởi tạo **lúc tiêu thụ** grant ở aggregate
-/// đích (Part A: thu hồi thiết bị, ngắt cloud, tắt sao lưu): grant
-/// mint trước khi hạn chế xuất hiện (hạn chế `None` lúc mint) không
-/// được lách trục khởi tạo/khóa khi trình tiêu thụ, kể cả thử lại
-/// exact còn là thao tác cuối. Aggregate truyền hạn chế từ ảnh chụp
-/// thẩm quyền hiện tại (suy cùng giao dịch, cấm chép request),
-/// action do chính caller dựng cho thao tác đang tiêu thụ từ
-/// aggregate/đích của nó (thu hồi: đích truyền vào; ngắt cloud:
-/// kết nối của chính aggregate; tắt sao lưu: hằng `DisableBackup`)
-/// — không lấy action exact từ grant, gắn kết grant với action đó
-/// kiểm riêng ở bước gắn kết của aggregate — và thiết bị
-/// trình grant (`grant.device_id()`); hàm này chỉ bọc
-/// [`check_restriction`] — cùng bảng phân loại, không nới bất kỳ
-/// lớp nào. Aggregate gọi sau cổng ảnh chụp/thẩm quyền của nó;
-/// riêng thu hồi thiết bị nhận diện thử lại exact
-/// (`identify_retry`, chỉ đọc) chạy trước bước này, còn ngắt
-/// cloud/tắt sao lưu gọi trước nhận diện thử lại — điểm chung là
-/// luôn chặn trước kết cục `AlreadyApplied` của thử lại exact,
-/// trước gắn kết/cửa sổ và mọi mutate: bị từ chối thì không đổi
-/// trạng thái/`generation`/`last_event_at` và không tiêu hao định
-/// danh thao tác (grant đã trình cháy theo giá trị như mọi từ
-/// chối).
+/// Ánh xạ loại thao tác nhạy cảm vòng đời sang action §4.4 để kiểm
+/// lại hạn chế lúc tiêu thụ (Part B), exhaustive không wildcard:
+/// thêm biến thể [`SensitiveOperationKind`] mới buộc quyết định
+/// tường minh tại đây. `Some` chỉ cho các thao tác phá hoại/cấu hình
+/// thuộc lớp `InitiatorBlocked` (xóa space, đóng tài khoản xóa/chuyển
+/// space, chuyển chủ cả ba chặng, đổi chế độ xóa); `None` cho
+/// khôi phục/gia hạn/gỡ khóa bảo mật/gỡ khóa cloud/gỡ vượt hạn mức —
+/// các đường phòng thủ/khôi phục đó **không** xét hạn chế lúc tiêu
+/// thụ, kể cả hạn chế `Unknown` (chống blanket). `recipient_placeholder`
+/// chỉ là chỗ giữ để dựng biến thể `TransferOwnership`: verdict của
+/// [`check_restriction`] chỉ phụ thuộc **biến thể** action (bảng phân
+/// loại + danh sách khóa), không bao giờ so sánh người nhận/space
+/// trong action, nên placeholder không phải khẳng định người nhận
+/// thật và không được dùng cho bất kỳ quyết định nào khác.
+pub(crate) fn lifecycle_restriction_action(
+    kind: SensitiveOperationKind,
+    space: SpaceId,
+    recipient_placeholder: AccountId,
+) -> Option<SensitiveAction> {
+    match kind {
+        SensitiveOperationKind::DeleteSpace => Some(SensitiveAction::DeleteSpace { space }),
+        SensitiveOperationKind::CloseAccountDeleteSpace
+        | SensitiveOperationKind::AccountClosureTransfer => Some(SensitiveAction::DeleteAccount),
+        SensitiveOperationKind::TransferOwnership
+        | SensitiveOperationKind::BeginTransferCopy
+        | SensitiveOperationKind::CommitTransfer => Some(SensitiveAction::TransferOwnership {
+            space,
+            recipient: recipient_placeholder,
+        }),
+        SensitiveOperationKind::ChangeDeleteMode => {
+            Some(SensitiveAction::ChangeSpaceConfiguration { space })
+        }
+        SensitiveOperationKind::Recover
+        | SensitiveOperationKind::ExtendSpace
+        | SensitiveOperationKind::ClearSecurityLock
+        | SensitiveOperationKind::ClearCloudLock
+        | SensitiveOperationKind::ResolveOverLimit => None,
+    }
+}
+
+/// Ánh xạ loại thao tác nhạy cảm trên tệp sang action §4.4 để kiểm
+/// lại hạn chế lúc tiêu thụ (Part B), exhaustive không wildcard: chỉ
+/// xóa thường `DeleteItem` (`InitiatorBlocked`) là `Some`; rút tệp
+/// khi rời và khôi phục tệp là `None` — không xét hạn chế lúc tiêu
+/// thụ, kể cả hạn chế `Unknown` (chống blanket chặn đường rời/khôi
+/// phục). Verdict chỉ phụ thuộc biến thể action như
+/// [`lifecycle_restriction_action`].
+pub(crate) fn item_restriction_action(
+    kind: ItemSensitiveKind,
+    space: SpaceId,
+    item: ItemId,
+) -> Option<SensitiveAction> {
+    match kind {
+        ItemSensitiveKind::DeleteItem => Some(SensitiveAction::DeleteItem { space, item }),
+        ItemSensitiveKind::WithdrawOwnItemsOnLeave | ItemSensitiveKind::RestoreItem => None,
+    }
+}
+
+/// Kiểm lại trục hạn chế/khởi tạo **lúc tiêu thụ** ở aggregate đích
+/// (Part A: thu hồi thiết bị, ngắt cloud, tắt sao lưu; Part B: thu
+/// hồi thành viên [`crate::membership`], vòng đời space
+/// [`crate::lifecycle`] qua `check_sensitive` với ánh xạ
+/// [`lifecycle_restriction_action`], xóa tệp thường
+/// [`crate::item_deletion`] qua [`item_restriction_action`]): grant/
+/// bằng chứng mint trước khi hạn chế xuất hiện (hạn chế `None` lúc
+/// mint) không được lách trục khởi tạo/khóa khi trình tiêu thụ, kể
+/// cả thử lại exact còn là thao tác cuối. Aggregate truyền hạn chế
+/// từ ảnh chụp thẩm quyền hiện tại (suy cùng giao dịch, cấm chép
+/// request), action do chính caller dựng cho thao tác đang tiêu thụ
+/// từ aggregate/đích của nó (thu hồi thiết bị: đích truyền vào; ngắt
+/// cloud: kết nối của chính aggregate; tắt sao lưu: hằng
+/// `DisableBackup`; thu hồi thành viên: đích trích từ biến thể grant;
+/// vòng đời/tệp: ánh xạ kind ở trên) — không lấy action exact từ
+/// grant, gắn kết grant/bằng chứng với action đó kiểm riêng ở bước
+/// gắn kết của aggregate — và thiết bị trình: `grant.device_id()`
+/// cho aggregate tiêu thụ grant, `Some(snapshot.device_id)` cho
+/// vòng đời/tệp (biên nhận bằng chứng gắn đúng thiết bị ảnh chụp).
+/// Hàm này chỉ bọc [`check_restriction`] — cùng bảng phân loại,
+/// không nới bất kỳ lớp nào: `RevokeMember` giữ lớp phòng thủ (qua
+/// khi khóa thuần `Locked(None)`, chặn từ phía khởi tạo chờ đổi
+/// email), các action Part B còn lại thuộc `InitiatorBlocked` (khóa
+/// chặn mọi presenter). Aggregate gọi sau cổng ảnh chụp/thẩm quyền
+/// của nó theo thứ tự đã chốt từng aggregate; điểm chung là luôn
+/// chặn trước kết cục `AlreadyApplied` của thử lại exact và mọi
+/// mutate: bị từ chối thì không đổi trạng thái/`generation`/
+/// `last_event_at`/`last_operation` và không tiêu hao định danh
+/// thao tác (grant đã trình cháy theo giá trị như mọi từ chối).
 pub(crate) fn check_restriction_at_consume(
     restriction: AccountRestriction,
     action: SensitiveAction,
@@ -7575,6 +7646,118 @@ mod tests {
                 check_restriction_at_consume(AccountRestriction::Unknown, action, None),
                 Err(SensitiveActionDenial::RestrictionUnknown),
                 "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn restriction_action_mapping_exhaustive_part_b() {
+        // Ánh xạ kind -> action Part B exhaustive: đúng các kind phá
+        // hoại/cấu hình là Some (InitiatorBlocked), kind phòng
+        // thủ/khôi phục là None (không xét hạn chế lúc tiêu thụ).
+        let f = fixture();
+        let lifecycle_cases = [
+            (
+                SensitiveOperationKind::DeleteSpace,
+                Some(SensitiveAction::DeleteSpace { space: f.space }),
+            ),
+            (SensitiveOperationKind::Recover, None),
+            (
+                SensitiveOperationKind::TransferOwnership,
+                Some(SensitiveAction::TransferOwnership {
+                    space: f.space,
+                    recipient: f.other_account,
+                }),
+            ),
+            (
+                SensitiveOperationKind::BeginTransferCopy,
+                Some(SensitiveAction::TransferOwnership {
+                    space: f.space,
+                    recipient: f.other_account,
+                }),
+            ),
+            (
+                SensitiveOperationKind::CommitTransfer,
+                Some(SensitiveAction::TransferOwnership {
+                    space: f.space,
+                    recipient: f.other_account,
+                }),
+            ),
+            (
+                SensitiveOperationKind::AccountClosureTransfer,
+                Some(SensitiveAction::DeleteAccount),
+            ),
+            (
+                SensitiveOperationKind::CloseAccountDeleteSpace,
+                Some(SensitiveAction::DeleteAccount),
+            ),
+            (
+                SensitiveOperationKind::ChangeDeleteMode,
+                Some(SensitiveAction::ChangeSpaceConfiguration { space: f.space }),
+            ),
+            (SensitiveOperationKind::ExtendSpace, None),
+            (SensitiveOperationKind::ClearSecurityLock, None),
+            (SensitiveOperationKind::ClearCloudLock, None),
+            (SensitiveOperationKind::ResolveOverLimit, None),
+        ];
+        for (kind, expected) in lifecycle_cases {
+            assert_eq!(
+                lifecycle_restriction_action(kind, f.space, f.other_account),
+                expected,
+                "{kind:?}"
+            );
+        }
+        let item_cases = [
+            (
+                ItemSensitiveKind::DeleteItem,
+                Some(SensitiveAction::DeleteItem {
+                    space: f.space,
+                    item: f.item,
+                }),
+            ),
+            (ItemSensitiveKind::WithdrawOwnItemsOnLeave, None),
+            (ItemSensitiveKind::RestoreItem, None),
+        ];
+        for (kind, expected) in item_cases {
+            assert_eq!(
+                item_restriction_action(kind, f.space, f.item),
+                expected,
+                "{kind:?}"
+            );
+        }
+        // Placeholder người nhận không đổi verdict: chỉ biến thể
+        // action quyết định, mọi trục hạn chế cho cùng kết quả với
+        // placeholder khác nhau.
+        let restrictions = [
+            AccountRestriction::None,
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(f.device)),
+            },
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(f.other_device)),
+            },
+            AccountRestriction::Locked {
+                pending_email_change_initiator: None,
+            },
+            AccountRestriction::Unknown,
+        ];
+        for restriction in restrictions {
+            let with_placeholder = lifecycle_restriction_action(
+                SensitiveOperationKind::TransferOwnership,
+                f.space,
+                f.account,
+            )
+            .unwrap();
+            let with_other = lifecycle_restriction_action(
+                SensitiveOperationKind::TransferOwnership,
+                f.other_space,
+                f.other_account,
+            )
+            .unwrap();
+            assert_eq!(
+                check_restriction_at_consume(restriction, with_placeholder, Some(f.device)),
+                check_restriction_at_consume(restriction, with_other, Some(f.device)),
+                "{restriction:?}"
             );
         }
     }

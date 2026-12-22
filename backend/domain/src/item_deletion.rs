@@ -228,6 +228,9 @@ use crate::lifecycle::{
 };
 use crate::permission::Action;
 use crate::quota::ByteCount;
+use crate::sensitive_action::{
+    SensitiveActionDenial, check_restriction_at_consume, item_restriction_action,
+};
 
 const PUBLIC_CODE: &str = "space.item_not_available";
 
@@ -490,6 +493,17 @@ pub enum ItemDeletionError {
     InvalidRecord,
     #[error("provider progress regression")]
     ProviderProgressRegression,
+    /// Hạn chế tài khoản của actor chặn xóa tệp thường lúc tiêu thụ
+    /// (Part B): phía khởi tạo chờ đổi email mất email cũ, hoặc tài
+    /// khoản đang khóa phòng thủ. Không mutate, không tiêu hao định
+    /// danh.
+    #[error("account restricted")]
+    AccountRestricted,
+    /// Không suy được hạn chế tài khoản của actor: fail-closed tại
+    /// điểm tiêu thụ xóa thường, không mutate, không tiêu hao định
+    /// danh.
+    #[error("restriction unknown")]
+    RestrictionUnknown,
 }
 
 impl ItemDeletionError {
@@ -724,6 +738,17 @@ impl ItemDeletion {
     /// Bằng chứng phải gắn đúng đối tượng của nó trước khi xét cửa sổ
     /// hiệu lực: tráo đối tượng là `EvidenceMismatch` kể cả khi cũng
     /// quá cửa sổ; đúng đối tượng ngoài cửa sổ là `EvidenceExpired`.
+    /// Sau gắn kết + cửa sổ, kiểm lại trục hạn chế/khởi tạo của actor
+    /// lúc tiêu thụ (Part B) chỉ cho xóa thường `DeleteItem`
+    /// (`InitiatorBlocked`, presenter là thiết bị ảnh chụp bằng
+    /// chứng đã gắn exact; ánh xạ [`item_restriction_action`]): phía
+    /// khởi tạo chờ đổi email/khóa phòng thủ bị chặn kể cả thử lại
+    /// exact, hạn chế `Unknown` fail-closed. Rút tệp khi rời và khôi
+    /// phục ánh xạ `None` — không xét hạn chế. Nơi gọi đã qua
+    /// `check_binding` + ủy quyền vòng đời trước bước này, và kết cục
+    /// `AlreadyApplied` của thử lại chỉ trả sau nó: bị từ chối thì
+    /// không đổi trạng thái/`generation`/`last_event_at`/
+    /// `last_operation`, không tiêu hao định danh thao tác.
     fn check_sensitive(
         &self,
         evidence: &ItemSensitiveEvidence,
@@ -746,7 +771,17 @@ impl ItemDeletion {
             evidence.valid_until,
             crate::cto_policy::SENSITIVE_GRANT_WINDOW_SECS,
             now,
-        )
+        )?;
+        if let Some(action) = item_restriction_action(kind, self.space_id, self.item_id) {
+            check_restriction_at_consume(snapshot.restriction, action, Some(snapshot.device_id))
+                .map_err(|denial| match denial {
+                    SensitiveActionDenial::RestrictionUnknown => {
+                        ItemDeletionError::RestrictionUnknown
+                    }
+                    _ => ItemDeletionError::AccountRestricted,
+                })?;
+        }
+        Ok(())
     }
 
     /// Bằng chứng provider: gắn đúng space + tệp trước, rồi cửa sổ
@@ -1523,6 +1558,7 @@ mod tests {
         RecipientCloudReadinessEvidence, SensitiveOperationEvidence, SensitiveOperationKind,
     };
     use crate::permission::{DeviceContext, MemberPermissions};
+    use crate::sensitive_action::{AccountRestriction, RestrictionInitiator};
     use crate::space::{Epoch, Role};
     use uuid::Uuid;
 
@@ -1610,6 +1646,7 @@ mod tests {
             expected_member: space.member(),
             epoch: space.epoch(),
             policy_version: space.policy_version(),
+            restriction: AccountRestriction::None,
         }
     }
 
@@ -3936,6 +3973,8 @@ mod tests {
             ItemDeletionError::Overflow,
             ItemDeletionError::InvalidRecord,
             ItemDeletionError::ProviderProgressRegression,
+            ItemDeletionError::AccountRestricted,
+            ItemDeletionError::RestrictionUnknown,
         ] {
             assert_eq!(error.public_code(), "space.item_not_available");
             assert_eq!(format!("{error:?}"), "ItemDeletionError(..)");
@@ -7053,6 +7092,8 @@ mod tests {
             ItemDeletionError::Overflow,
             ItemDeletionError::InvalidRecord,
             ItemDeletionError::ProviderProgressRegression,
+            ItemDeletionError::AccountRestricted,
+            ItemDeletionError::RestrictionUnknown,
         ];
         for error in errors {
             assert_eq!(error.public_code(), "space.item_not_available");
@@ -7747,5 +7788,181 @@ mod tests {
             agg_item.state(),
             ItemDeletionState::RecoveryHold { deadline, .. } if deadline == at(1000 + HOLD)
         ));
+    }
+
+    #[test]
+    fn ordinary_delete_restriction_matrix_first_apply_and_exact_retry() {
+        // Part B: xóa thường DeleteItem InitiatorBlocked kiểm lúc
+        // tiêu thụ trong check_sensitive (sau binding + ủy quyền,
+        // trước AlreadyApplied) — ma trận đầy đủ ở lần áp dụng đầu
+        // và thử lại exact; khóa thuần chặn (khác revoke thành
+        // viên), Unknown fail-closed, từ chối không đổi trạng thái/
+        // generation/mốc sự kiện/thao tác cuối và không tiêu hao
+        // định danh.
+        let f = fx();
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let locked = |initiator| AccountRestriction::Locked {
+            pending_email_change_initiator: initiator,
+        };
+        let presenter = RestrictionInitiator::Known(Some(f.owner_device));
+        let other = RestrictionInitiator::Known(Some(f.member_device));
+        let cases: Vec<(AccountRestriction, Option<ItemDeletionError>)> = vec![
+            (AccountRestriction::None, None),
+            (
+                pending(presenter),
+                Some(ItemDeletionError::AccountRestricted),
+            ),
+            (pending(other), None),
+            (pending(RestrictionInitiator::Known(None)), None),
+            (
+                pending(RestrictionInitiator::Unknown),
+                Some(ItemDeletionError::AccountRestricted),
+            ),
+            (locked(None), Some(ItemDeletionError::AccountRestricted)),
+            (
+                locked(Some(presenter)),
+                Some(ItemDeletionError::AccountRestricted),
+            ),
+            (
+                locked(Some(other)),
+                Some(ItemDeletionError::AccountRestricted),
+            ),
+            (
+                AccountRestriction::Unknown,
+                Some(ItemDeletionError::RestrictionUnknown),
+            ),
+        ];
+        let snap_r = |space: &SpaceLifecycle, restriction| {
+            let mut snapshot = snap(&f, space, f.owner);
+            snapshot.restriction = restriction;
+            snapshot
+        };
+        let state_of = |agg: &ItemDeletion| {
+            (
+                agg.state(),
+                agg.generation(),
+                agg.last_event_at(),
+                agg.last_operation(),
+            )
+        };
+
+        for (restriction, expected) in &cases {
+            // Lần áp dụng đầu.
+            let space = lc_active(&f, DeleteMode::Recovery24h);
+            let mut agg = item(&f, f.member, 100);
+            let op = ItemOperationId::new();
+            let before = state_of(&agg);
+            let result = agg.request_deletion(
+                &space,
+                &snap_r(&space, *restriction),
+                op,
+                &ev(&f, f.owner, op, ItemSensitiveKind::DeleteItem, at(100)),
+                ItemDeletionCause::Ordinary,
+                at(100),
+            );
+            match expected {
+                None => assert!(
+                    matches!(result, Ok(ItemDeletionOutcome::Applied { .. })),
+                    "{restriction:?} {result:?}"
+                ),
+                Some(error) => {
+                    assert_eq!(result.err(), Some(*error), "{restriction:?}");
+                    assert_eq!(state_of(&agg), before, "{restriction:?}");
+                    // Cùng định danh qua khi hết hạn chế.
+                    let retry = agg.request_deletion(
+                        &space,
+                        &snap(&f, &space, f.owner),
+                        op,
+                        &ev(&f, f.owner, op, ItemSensitiveKind::DeleteItem, at(110)),
+                        ItemDeletionCause::Ordinary,
+                        at(110),
+                    );
+                    assert!(
+                        matches!(retry, Ok(ItemDeletionOutcome::Applied { .. })),
+                        "{restriction:?} {retry:?}"
+                    );
+                }
+            }
+
+            // Thử lại exact sau khi đã áp dụng không hạn chế.
+            let space = lc_active(&f, DeleteMode::Recovery24h);
+            let mut agg = item(&f, f.member, 100);
+            let op = ItemOperationId::new();
+            agg.request_deletion(
+                &space,
+                &snap(&f, &space, f.owner),
+                op,
+                &ev(&f, f.owner, op, ItemSensitiveKind::DeleteItem, at(100)),
+                ItemDeletionCause::Ordinary,
+                at(100),
+            )
+            .unwrap();
+            let applied = state_of(&agg);
+            let result = agg.request_deletion(
+                &space,
+                &snap_r(&space, *restriction),
+                op,
+                &ev(&f, f.owner, op, ItemSensitiveKind::DeleteItem, at(110)),
+                ItemDeletionCause::Ordinary,
+                at(110),
+            );
+            match expected {
+                None => assert_eq!(
+                    result.unwrap(),
+                    ItemDeletionOutcome::AlreadyApplied,
+                    "{restriction:?}"
+                ),
+                Some(error) => {
+                    assert_eq!(result.err(), Some(*error), "{restriction:?}");
+                    assert_eq!(state_of(&agg), applied, "{restriction:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn restriction_inert_for_withdraw_on_leave_and_restore_with_unknown() {
+        // Chống blanket: rút tệp khi rời và khôi phục tệp không xét
+        // restriction, kể cả Unknown.
+        let f = fx();
+        let space = lc_active(&f, DeleteMode::Recovery24h);
+        let mut agg = item(&f, f.member, 100);
+        let op = ItemOperationId::new();
+        let mut member_snapshot = snap(&f, &space, f.member);
+        member_snapshot.restriction = AccountRestriction::Unknown;
+        let outcome = agg
+            .request_deletion(
+                &space,
+                &member_snapshot,
+                op,
+                &ev(
+                    &f,
+                    f.member,
+                    op,
+                    ItemSensitiveKind::WithdrawOwnItemsOnLeave,
+                    at(100),
+                ),
+                ItemDeletionCause::WithdrawOnLeave,
+                at(100),
+            )
+            .unwrap();
+        assert!(matches!(outcome, ItemDeletionOutcome::Applied { .. }));
+
+        let (space, mut agg, _op) = requested_item(&f, DeleteMode::Recovery24h);
+        let op = ItemOperationId::new();
+        let mut owner_snapshot = snap(&f, &space, f.owner);
+        owner_snapshot.restriction = AccountRestriction::Unknown;
+        let outcome = agg
+            .restore(
+                &space,
+                &owner_snapshot,
+                op,
+                &ev(&f, f.owner, op, ItemSensitiveKind::RestoreItem, at(200)),
+                at(200),
+            )
+            .unwrap();
+        assert!(matches!(outcome, ItemDeletionOutcome::Applied { .. }));
+        assert_eq!(agg.state(), ItemDeletionState::Present);
     }
 }

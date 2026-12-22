@@ -2029,6 +2029,7 @@ mod tests {
     };
     use crate::permission::{DeviceContext, MemberPermissions};
     use crate::quota::ByteCount;
+    use crate::sensitive_action::AccountRestriction;
     use crate::space::{Epoch, Role};
     use crate::space_cloud_migration::SpaceCloudMigrationMode;
     use crate::space_config::ChangedFields;
@@ -2228,6 +2229,7 @@ mod tests {
             expected_member: lc.member(),
             epoch: lc.epoch(),
             policy_version: lc.policy_version(),
+            restriction: AccountRestriction::None,
         }
     }
 

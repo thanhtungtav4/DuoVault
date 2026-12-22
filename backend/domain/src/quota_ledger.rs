@@ -5062,6 +5062,7 @@ mod tests {
     use crate::ids::{DeviceId, UploadId, UploadOperationId};
     use crate::lease::PolicyVersion;
     use crate::quota::upload_admission;
+    use crate::sensitive_action::AccountRestriction;
     use crate::space::Epoch;
     use crate::upload::UploadBundle;
 
@@ -13412,6 +13413,7 @@ mod tests {
             expected_member: member,
             epoch: Epoch::INITIAL,
             policy_version: PolicyVersion::new(1),
+            restriction: AccountRestriction::None,
         };
 
         // --- Space: hold -> chờ provider -> Deleted sau Complete.
@@ -13903,6 +13905,7 @@ mod tests {
             expected_member: member,
             epoch: Epoch::INITIAL,
             policy_version: PolicyVersion::new(1),
+            restriction: AccountRestriction::None,
         };
 
         // --- Space: quan sát muộn deadline + 1.
