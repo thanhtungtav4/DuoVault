@@ -131,6 +131,18 @@
 //!   nối endpoint/DB, mint khẳng định đã xác minh khóa và hiển
 //!   thị `retry_after` cho phiên đã xác thực là residual tầng
 //!   gọi (G1/G2), không chọn crypto/KDF/entropy ở đây.
+//! - **Đã thực thi — trần bắt đầu pending thiết bị theo tài khoản
+//!   domain** (CTO-DEVICE-01 bổ sung 22/12/2026): begin thành công
+//!   tối đa [`PENDING_DEVICE_BEGIN_MAX_PER_HOUR`] lần/
+//!   [`PENDING_DEVICE_BEGIN_HOUR_WINDOW_SECS`] giây và
+//!   [`PENDING_DEVICE_BEGIN_MAX_PER_DAY`] lần/
+//!   [`PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS`] giây, cửa sổ trượt
+//!   nửa mở `(now - window, now]` giờ server, đếm mọi ứng viên/
+//!   pending/digest của tài khoản, chỉ `PendingCreated` tính, hủy
+//!   không hạn mức/cooldown và đăng ký/thu hồi/chuyển máy chính
+//!   không bị chặn bởi trần này. Rate-limit endpoint theo IP/
+//!   session và mint khẳng định yêu cầu pending là residual tầng
+//!   gọi (G1/G4), không phải hành vi domain đang chạy.
 use crate::access_ticket::AccessTicketPolicy;
 use crate::account_audit_log::AccountAuditLogPolicy;
 use crate::account_closure::AccountClosurePolicy;
@@ -320,6 +332,30 @@ pub const DEVICE_ENROLLMENT_WARN_AT: u32 = 2;
 /// [`VAULT_TRANSFER_PAIRING_TTL_SECS`]: trùng số hôm nay nhưng là
 /// hai quyết định độc lập.
 pub const PENDING_DEVICE_TTL_SECS: i64 = 15 * 60;
+/// Trần bắt đầu pending thiết bị thành công mỗi tài khoản trong
+/// cửa sổ giờ trượt (CTO-DEVICE-01, CTO bổ sung 22/12/2026): 5
+/// lần `PendingCreated`, đếm chung mọi ứng viên/pending/digest,
+/// từ chối và thử lại exact không tính. Không phải trường policy:
+/// hằng đóng thực thi ở `begin_pending_device` + rehydrate của sổ
+/// thiết bị. Hủy pending không hạn mức/cooldown; đăng ký/thu hồi/
+/// chuyển máy chính không bị trần này chặn.
+pub const PENDING_DEVICE_BEGIN_MAX_PER_HOUR: u32 = 5;
+/// Độ dài cửa sổ trượt giờ của trần bắt đầu pending: 3.600 giây
+/// (CTO-DEVICE-01, CTO bổ sung 22/12/2026), nửa mở
+/// `(now - 3_600, now]` theo giờ server.
+pub const PENDING_DEVICE_BEGIN_HOUR_WINDOW_SECS: i64 = SECS_PER_HOUR;
+/// Trần bắt đầu pending thiết bị thành công mỗi tài khoản trong
+/// cửa sổ ngày trượt (CTO-DEVICE-01, CTO bổ sung 22/12/2026): 10
+/// lần `PendingCreated`, cùng ngữ nghĩa đếm với trần giờ; lịch sử
+/// mốc begin giữ tối đa đúng số mốc này gần nhất.
+pub const PENDING_DEVICE_BEGIN_MAX_PER_DAY: u32 = 10;
+/// Độ dài cửa sổ trượt ngày của trần bắt đầu pending: 86.400 giây
+/// (CTO-DEVICE-01, CTO bổ sung 22/12/2026), nửa mở
+/// `(now - 86_400, now]` theo giờ server. Hằng riêng, không alias
+/// [`DEVICE_ENROLLMENT_WINDOW_SECS`]: trùng số hôm nay nhưng là
+/// hai quyết định độc lập (begin pending so với đăng ký thành
+/// công).
+pub const PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS: i64 = 24 * SECS_PER_HOUR;
 /// Sàn bản sao lưu két hoàn chỉnh giữ lại: 2 (CTO-BACKUP-01; khớp
 /// `VaultBackupPolicy::min_retained_complete: u32`).
 pub const BACKUP_MIN_COMPLETE_COPIES: u32 = 2;
@@ -981,6 +1017,12 @@ mod tests {
         assert_eq!(DEVICE_ENROLLMENT_WINDOW_SECS, 86_400);
         assert_eq!(DEVICE_ENROLLMENT_WARN_AT, 2);
         assert_eq!(PENDING_DEVICE_TTL_SECS, 900);
+        // CTO bổ sung 22/12/2026: begin pending thành công tối đa
+        // 5/giờ và 10/ngày mỗi tài khoản, cửa sổ trượt nửa mở.
+        assert_eq!(PENDING_DEVICE_BEGIN_MAX_PER_HOUR, 5);
+        assert_eq!(PENDING_DEVICE_BEGIN_HOUR_WINDOW_SECS, 3_600);
+        assert_eq!(PENDING_DEVICE_BEGIN_MAX_PER_DAY, 10);
+        assert_eq!(PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS, 86_400);
         assert_eq!(BACKUP_MIN_COMPLETE_COPIES, 2);
         assert_eq!(BACKUP_MAX_CONFIGURED_COPIES, 5);
         assert_eq!(BACKUP_PIN_MAX_SECS, 2_592_000);

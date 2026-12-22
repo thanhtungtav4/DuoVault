@@ -121,7 +121,27 @@
 //! lại exact cùng định danh nhận `AlreadyPending` không gia hạn,
 //! cùng định danh khác trục là `OperationConflict`). Begin không
 //! kiểm trần 10/tần suất 3, không giữ chỗ, không đòi máy chính
-//! `Active`, nhưng hạn chế chờ đổi email chặn như đăng ký. Hủy
+//! `Active`, nhưng hạn chế chờ đổi email chặn như đăng ký và
+//! begin **thành công** bị trần theo tài khoản CTO-DEVICE-01 bổ
+//! sung: tối đa
+//! [`crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_HOUR`] lần/
+//! [`crate::cto_policy::PENDING_DEVICE_BEGIN_HOUR_WINDOW_SECS`]
+//! giây và [`crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY`]
+//! lần/[`crate::cto_policy::PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS`]
+//! giây, cửa sổ trượt nửa mở `(now - window, now]` giờ server,
+//! đếm chung mọi ứng viên/pending/digest (xoay trục không thoát
+//! trần), chỉ `PendingCreated` tính — từ chối mọi loại và thử lại
+//! exact không tính, không bị trần chặn, không cooldown tối thiểu
+//! giữa hai begin. Trần xét sau kiểm slot + ứng viên chưa đăng
+//! ký, trước tràn `generation`/hạn; chạm trần là
+//! [`DeviceRegistryError::PendingBeginRateLimitReached`] không
+//! mutate/không hiệu ứng/không tăng `generation`, giữ nguyên
+//! slot terminal/hết hạn hiện tại, ra ngoài chỉ `public_code`
+//! generic không `retry-after`/số đếm. Lịch sử mốc begin thành
+//! công giữ tối đa 10 mốc gần nhất trong aggregate/bản ghi, chỉ
+//! prune mốc `<= now - 86_400` khi một begin thành công; hủy
+//! không hạn mức/cooldown, đăng ký/thu hồi/chuyển máy chính
+//! không bị trần begin chặn, begin lúc đã đủ 10 máy vẫn tính. Hủy
 //! ([`AccountDeviceRegistry::cancel_pending_device`]) chỉ máy
 //! chính `Active` hiện tại hoặc chính ứng viên, hạn chế chờ đổi
 //! email vẫn cho hủy (phòng thủ như thu hồi); lệch fingerprint/
@@ -154,8 +174,10 @@
 //! trên hai máy (TB/UI) thuộc G2/TB; persistence/outbox/API/CAS,
 //! khử trùng lặp [`PendingDeviceEnrollmentId`] vĩnh viễn, push
 //! token/provider/deep-link/claim, `AlertOperations`, audit
-//! begin/hủy pending thuộc G1; rate-limit endpoint begin/hủy
-//! chống spam vòng hủy→begin lại **bắt buộc trước G4**.
+//! begin/hủy pending thuộc G1; trần begin theo tài khoản đã đóng
+//! ở domain (trên), còn rate-limit endpoint theo IP/session và
+//! mint khẳng định yêu cầu pending chống spam vòng hủy→begin lại
+//! ở tầng gọi **bắt buộc trước G4** (G1/G4).
 //!
 //! Ảnh chụp thẩm quyền ([`DeviceRegistrySnapshot`]) suy độc lập từ
 //! hàng tài khoản/CSDL trong cùng giao dịch: tài khoản và con trỏ máy
@@ -204,9 +226,13 @@
 //!    (tràn là `Overflow`, không đổi trạng thái). Begin/hủy pending
 //!    theo cùng khung 1/3/4/5/6 (đồng hồ, ảnh chụp + hạn chế,
 //!    chính sách, gắn kết khẳng định, cửa sổ) rồi kiểm slot/ứng
-//!    viên/actor như đoạn pending; thử lại exact begin/hủy nhận
-//!    `AlreadyPending`/`AlreadyApplied` sau bằng chứng tươi, không
-//!    tăng `generation`.
+//!    viên/actor như đoạn pending; riêng begin, sau slot (thử lại
+//!    exact/xung đột/hết hạn/tiêu hao/hủy/`PendingAlreadyExists`)
+//!    và ứng viên chưa đăng ký là trần begin 5/giờ + 10/ngày, rồi
+//!    mới tràn `generation`/hạn và mutate kèm ghi mốc begin; thử
+//!    lại exact begin/hủy nhận `AlreadyPending`/`AlreadyApplied`
+//!    sau bằng chứng tươi, không tăng `generation`, không tính
+//!    vào trần begin.
 //!
 //! Bằng chứng tiêu hao theo giá trị kể cả khi bị từ chối: không trình
 //! lại cho đích/thao tác khác; thử lại phải xác minh tươi.
@@ -353,10 +379,12 @@
 //!   vĩnh viễn theo tài khoản ở tầng gọi (G1): định danh đã tiêu
 //!   hao/hủy/hết hạn không tái dùng cho pending khác; digest
 //!   fingerprint/nền tảng do server tính từ khóa công khai/nền tảng
-//!   đã chuẩn hóa (G2), domain chỉ đối chiếu exact. Rate-limit
-//!   endpoint begin/hủy pending chống spam vòng hủy→begin lại bắt
-//!   buộc trước G4 (mỗi vòng phát thông báo tới mọi máy `Active` +
-//!   email), đăng ký/thu hồi/chuyển máy chính
+//!   đã chuẩn hóa (G2), domain chỉ đối chiếu exact. Trần begin
+//!   thành công theo tài khoản (5/giờ, 10/ngày) domain tự chặn;
+//!   rate-limit endpoint theo IP/session + mint khẳng định yêu
+//!   cầu pending bắt buộc trước G4 (G1/G4; mỗi vòng hủy→begin
+//!   thành công phát thông báo tới mọi máy `Active` + email),
+//!   đăng ký/thu hồi/chuyển máy chính
 //!   và nộp bằng chứng; cảnh báo chủ tài khoản khi bị từ chối trên máy lạ
 //!   thuộc tầng gọi. Cấm đưa `Display`/`Debug` của lỗi/bằng chứng/
 //!   aggregate/bản ghi ra API hay log (đã che); ra ngoài chỉ
@@ -711,7 +739,9 @@ pub enum PendingDeviceOutcome {
 /// fingerprint/nền tảng từ khóa công khai/nền tảng thiết bị mới đã
 /// xác minh (G2/G1); domain kiểm gắn kết, digest hợp lệ, cửa sổ,
 /// slot và ứng viên chưa từng có trong sổ — begin không đòi máy
-/// chính `Active`, không kiểm trần 10/tần suất 3, không giữ chỗ.
+/// chính `Active`, không kiểm trần 10/tần suất 3, không giữ chỗ;
+/// begin thành công vẫn bị trần begin theo tài khoản 5/giờ +
+/// 10/ngày (hằng đóng CTO-DEVICE-01).
 /// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã
 /// che, đường dựng duy nhất
 /// [`VerifiedPendingDeviceRequestAssertion::from_server_verification`].
@@ -1760,6 +1790,21 @@ pub enum DeviceRegistryError {
     /// cũng không phải chính ứng viên.
     #[error("device registry not available")]
     PendingCancelNotAllowed,
+    /// Begin pending thành công trong cửa sổ trượt nửa mở giờ/
+    /// ngày đã đạt trần CTO theo tài khoản
+    /// ([`crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_HOUR`]/
+    /// [`crate::cto_policy::PENDING_DEVICE_BEGIN_HOUR_WINDOW_SECS`]
+    /// giây và
+    /// [`crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY`]/
+    /// [`crate::cto_policy::PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS`]
+    /// giây, đếm chung mọi ứng viên/pending/digest): begin mới bị
+    /// từ chối không mutate, không hiệu ứng, không tăng
+    /// `generation`, giữ nguyên slot hiện tại; thử lại exact còn
+    /// hạn vẫn `AlreadyPending`, hủy/đăng ký/thu hồi/chuyển máy
+    /// chính không bị lỗi này chặn. Ra ngoài chỉ `public_code`
+    /// generic, không `retry-after`/số đếm.
+    #[error("device registry not available")]
+    PendingBeginRateLimitReached,
     #[error("device registry not available")]
     Overflow,
     #[error("device registry not available")]
@@ -1835,6 +1880,11 @@ pub struct AccountDeviceRegistry {
     /// Slot pending đăng ký thiết bị duy nhất; terminal giữ tới
     /// begin định danh mới thay thế, hết hạn suy theo đồng hồ.
     pending_device: Option<PendingDeviceEnrollment>,
+    /// Mốc begin pending thành công gần nhất, không giảm, tối đa
+    /// [`crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY`]
+    /// mốc; chỉ prune khi begin thành công. Rỗng đúng khi chưa
+    /// từng có slot pending.
+    pending_begin_history: Vec<UnixSeconds>,
     generation: u64,
     created_at: UnixSeconds,
     last_event_at: UnixSeconds,
@@ -1877,6 +1927,7 @@ impl AccountDeviceRegistry {
                 revoked_at: None,
             }],
             pending_device: None,
+            pending_begin_history: Vec::new(),
             generation: 1,
             created_at: now,
             last_event_at: now,
@@ -1949,6 +2000,15 @@ impl AccountDeviceRegistry {
     #[must_use]
     pub const fn pending_device(&self) -> Option<PendingDeviceEnrollment> {
         self.pending_device
+    }
+
+    /// Mốc begin pending thành công gần nhất (không giảm, tối đa
+    /// 10 mốc) làm căn cứ trần begin 5/giờ + 10/ngày theo tài
+    /// khoản; mốc cuối bằng `created_at` của slot hiện tại khi có
+    /// slot, rỗng khi chưa từng begin.
+    #[must_use]
+    pub fn pending_begin_history(&self) -> &[UnixSeconds] {
+        &self.pending_begin_history
     }
 
     /// Pending đang chờ còn hạn tại `now`: slot `Pending` với
@@ -2275,6 +2335,51 @@ impl AccountDeviceRegistry {
         times.sort_unstable();
         times
     }
+
+    /// Trần begin pending thành công theo tài khoản đã chạm tại
+    /// `now` chưa: đếm mốc lịch sử trong cửa sổ trượt nửa mở
+    /// `(now - window, now]` (tính `i128`, không tràn ở cực trị)
+    /// cho cả cửa sổ giờ lẫn ngày; đạt trần một trong hai là
+    /// chặn. Chỉ đọc, không prune ở đây — prune chỉ khi begin
+    /// thành công.
+    fn pending_begin_rate_limited(&self, now: UnixSeconds) -> bool {
+        let now = i128::from(now.get());
+        let count_in = |window_secs: i64| {
+            self.pending_begin_history
+                .iter()
+                .filter(|at| {
+                    let at = i128::from(at.get());
+                    at > now - i128::from(window_secs) && at <= now
+                })
+                .count()
+        };
+        count_in(crate::cto_policy::PENDING_DEVICE_BEGIN_HOUR_WINDOW_SECS)
+            >= usize::try_from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_HOUR)
+                .unwrap_or(usize::MAX)
+            || count_in(crate::cto_policy::PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS)
+                >= usize::try_from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY)
+                    .unwrap_or(usize::MAX)
+    }
+
+    /// Ghi mốc một begin vừa thành công: prune mốc
+    /// `<= now - PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS`, thêm
+    /// `now`, giữ tối đa
+    /// [`crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY`]
+    /// mốc gần nhất. Chỉ gọi trên đường `PendingCreated` sau khi
+    /// mọi cổng (gồm trần begin và tràn) đã qua.
+    fn record_pending_begin(&mut self, now: UnixSeconds) {
+        let floor = i128::from(now.get())
+            - i128::from(crate::cto_policy::PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS);
+        self.pending_begin_history
+            .retain(|at| i128::from(at.get()) > floor);
+        self.pending_begin_history.push(now);
+        let max_history = usize::try_from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY)
+            .unwrap_or(usize::MAX);
+        if self.pending_begin_history.len() > max_history {
+            let excess = self.pending_begin_history.len() - max_history;
+            self.pending_begin_history.drain(..excess);
+        }
+    }
 }
 
 impl AccountDeviceRegistry {
@@ -2293,8 +2398,15 @@ impl AccountDeviceRegistry {
     /// danh là `PendingAlreadyExists`; slot terminal/hết hạn chỉ bị
     /// thay bởi định danh mới (cùng định danh exact đã tiêu hao/hủy
     /// là `PendingAlreadyConsumed`/`PendingAlreadyCancelled`, định
-    /// danh không tái dùng). Begin không kiểm trần 10 `Active`/
-    /// tần suất 3, không giữ chỗ và không đòi máy chính `Active`.
+    /// danh không tái dùng). Sau slot + ứng viên chưa đăng ký là
+    /// trần begin thành công theo tài khoản 5/giờ + 10/ngày cửa sổ
+    /// trượt nửa mở (chỉ `PendingCreated` tính, xoay ứng viên/
+    /// pending/digest vẫn tính chung, chạm trần là
+    /// `PendingBeginRateLimitReached` không mutate/giữ nguyên
+    /// slot), rồi mới tràn `generation`/hạn. Begin không kiểm
+    /// trần 10 `Active`/tần suất đăng ký 3, không giữ chỗ và
+    /// không đòi máy chính `Active`; begin lúc đã đủ 10 máy vẫn
+    /// thành công và vẫn tính vào trần begin.
     /// Thành công tăng `generation` checked, `last_event_at = now`,
     /// không ghi thao tác cuối, phát đúng một hiệu ứng
     /// `NotifyPendingDeviceBegun` (kể cả khi thay slot terminal/
@@ -2350,6 +2462,9 @@ impl AccountDeviceRegistry {
         if self.device(assertion.candidate_device_id).is_some() {
             return Err(DeviceRegistryError::CandidateAlreadyRegistered);
         }
+        if self.pending_begin_rate_limited(now) {
+            return Err(DeviceRegistryError::PendingBeginRateLimitReached);
+        }
         let generation = self.next_generation()?;
         let expires_at = now
             .get()
@@ -2366,6 +2481,7 @@ impl AccountDeviceRegistry {
             terminal_at: None,
             cancelled_by_device_id: None,
         });
+        self.record_pending_begin(now);
         self.record_pending_mutation(generation, now);
         Ok(PendingDeviceOutcome::PendingCreated {
             effects: vec![DeviceRegistryEffect::NotifyPendingDeviceBegun {
@@ -2377,7 +2493,9 @@ impl AccountDeviceRegistry {
 
     /// Hủy pending đăng ký thiết bị đang chờ: chỉ máy chính
     /// `Active` hiện tại hoặc chính ứng viên hủy được, hạn chế chờ
-    /// đổi email vẫn cho hủy (phòng thủ như thu hồi). Thứ tự kiểm:
+    /// đổi email vẫn cho hủy (phòng thủ như thu hồi). Hủy không
+    /// hạn mức/cooldown và không bị trần begin chặn, kể cả khi
+    /// tài khoản đang chạm trần begin. Thứ tự kiểm:
     /// đồng hồ, ảnh chụp (loại hủy pending), chính sách, gắn kết
     /// khẳng định (tài khoản), cửa sổ, slot khớp định danh
     /// (`PendingNotFound` nếu trống/khác định danh), trạng thái
@@ -3005,6 +3123,7 @@ pub struct AccountDeviceRegistryRecord {
     primary_device_id: DeviceId,
     devices: Vec<DeviceEntry>,
     pending_device: Option<PendingDeviceEnrollment>,
+    pending_begin_history: Vec<UnixSeconds>,
     generation: u64,
     created_at: UnixSeconds,
     last_event_at: UnixSeconds,
@@ -3025,12 +3144,14 @@ impl AccountDeviceRegistryRecord {
         last_event_at: UnixSeconds,
         last_operation: Option<DeviceLastOperation>,
         pending_device: Option<PendingDeviceEnrollment>,
+        pending_begin_history: Vec<UnixSeconds>,
     ) -> Self {
         Self {
             account_id,
             primary_device_id,
             devices,
             pending_device,
+            pending_begin_history,
             generation,
             created_at,
             last_event_at,
@@ -3056,6 +3177,14 @@ impl AccountDeviceRegistryRecord {
     #[must_use]
     pub const fn pending_device(&self) -> Option<PendingDeviceEnrollment> {
         self.pending_device
+    }
+
+    /// Mốc begin pending thành công gần nhất đã lưu (tối đa 10);
+    /// tính nhất quán kiểm ở
+    /// [`AccountDeviceRegistry::rehydrate`].
+    #[must_use]
+    pub fn pending_begin_history(&self) -> &[UnixSeconds] {
+        &self.pending_begin_history
     }
 
     #[must_use]
@@ -3089,6 +3218,7 @@ impl AccountDeviceRegistry {
             primary_device_id: self.primary_device_id,
             devices: self.devices.clone(),
             pending_device: self.pending_device,
+            pending_begin_history: self.pending_begin_history.clone(),
             generation: self.generation,
             created_at: self.created_at,
             last_event_at: self.last_event_at,
@@ -3098,7 +3228,13 @@ impl AccountDeviceRegistry {
 
     /// Dựng lại aggregate từ bản ghi CSDL, đối chiếu hàng rào kỳ vọng
     /// độc lập (tài khoản/`generation`/con trỏ máy chính phải bằng)
-    /// và kiểm toàn bộ bất biến: `generation >= 1`; sổ không rỗng,
+    /// và kiểm toàn bộ bất biến: lịch sử mốc begin pending thành
+    /// công fail-closed (tối đa 10 mốc không giảm, mọi mốc trong
+    /// `[created_at, last_event_at]`, mọi bộ 6 mốc liên tiếp cách
+    /// nhau ít nhất một cửa sổ giờ `t[i + 5] - t[i] >= 3_600`, có
+    /// slot thì lịch sử không rỗng và mốc cuối bằng
+    /// `slot.created_at`, không slot thì lịch sử rỗng);
+    /// `generation >= 1`; sổ không rỗng,
     /// sắp xếp tăng dần duy nhất, số mục không vượt `generation`;
     /// ít nhất một mục có `enrolled_at == created_at` (thiết bị
     /// genesis sinh cùng tài khoản/két); tần suất đăng ký khả thi
@@ -3343,6 +3479,38 @@ impl AccountDeviceRegistry {
             if record.devices.iter().any(|entry| {
                 entry.enrolled_at > pending.created_at && !is_consumed_candidate(entry.device_id)
             }) {
+                return Err(invalid);
+            }
+        }
+        // Lịch sử mốc begin pending thành công fail-closed: tối
+        // đa trần ngày mốc, không giảm, mọi mốc trong
+        // `[created_at, last_event_at]`, mọi bộ
+        // `MAX_PER_HOUR + 1` mốc liên tiếp cách nhau ít nhất một
+        // cửa sổ giờ (đúng bằng cửa sổ là khả thi vì nửa mở), có
+        // slot thì lịch sử không rỗng và mốc cuối đúng mốc tạo
+        // slot hiện tại (slot chỉ sinh bởi begin thành công ghi
+        // mốc đó), không slot thì chưa từng begin nên lịch sử
+        // rỗng. Không nới bất biến cũ nào dưới đây.
+        {
+            let history = &record.pending_begin_history;
+            let max_history = usize::try_from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_DAY)
+                .unwrap_or(usize::MAX);
+            let hour_span = usize::try_from(crate::cto_policy::PENDING_DEVICE_BEGIN_MAX_PER_HOUR)
+                .unwrap_or(usize::MAX);
+            let history_ok = history.len() <= max_history
+                && history.windows(2).all(|pair| pair[0] <= pair[1])
+                && history
+                    .iter()
+                    .all(|at| *at >= record.created_at && *at <= record.last_event_at)
+                && history.windows(hour_span + 1).all(|span| {
+                    i128::from(span[hour_span].get()) - i128::from(span[0].get())
+                        >= i128::from(crate::cto_policy::PENDING_DEVICE_BEGIN_HOUR_WINDOW_SECS)
+                })
+                && match record.pending_device {
+                    Some(slot) => history.last() == Some(&slot.created_at),
+                    None => history.is_empty(),
+                };
+            if !history_ok {
                 return Err(invalid);
             }
         }
@@ -4012,6 +4180,7 @@ impl AccountDeviceRegistry {
             primary_device_id: record.primary_device_id,
             devices: record.devices,
             pending_device: record.pending_device,
+            pending_begin_history: record.pending_begin_history,
             generation: record.generation,
             created_at: record.created_at,
             last_event_at: record.last_event_at,
@@ -4192,6 +4361,42 @@ mod tests {
                 now,
             )
             .unwrap()
+    }
+
+    /// Begin pending trục tường minh tại `now`, trả nguyên kết quả
+    /// để test trần begin khẳng định lỗi/không mutate.
+    fn begin_result(
+        f: &Fx,
+        aggregate: &mut AccountDeviceRegistry,
+        pending_id: PendingDeviceEnrollmentId,
+        candidate: DeviceId,
+        binding: PendingDeviceBinding,
+        now: UnixSeconds,
+    ) -> Result<PendingDeviceOutcome, DeviceRegistryError> {
+        let snap = snapshot(f, aggregate);
+        aggregate.begin_pending_device(
+            &snap,
+            begin_assertion(f.account, pending_id, candidate, binding, now),
+            policy(),
+            now,
+        )
+    }
+
+    /// Hủy pending tại `now` bởi `actor`, trả nguyên kết quả.
+    fn cancel_result(
+        f: &Fx,
+        aggregate: &mut AccountDeviceRegistry,
+        pending_id: PendingDeviceEnrollmentId,
+        actor: DeviceId,
+        now: UnixSeconds,
+    ) -> Result<PendingDeviceOutcome, DeviceRegistryError> {
+        let snap = snapshot(f, aggregate);
+        aggregate.cancel_pending_device(
+            &snap,
+            cancel_assertion(f.account, pending_id, actor, now),
+            policy(),
+            now,
+        )
     }
 
     /// Trục pending cho một lần đăng ký tại `now`: slot đang chờ
@@ -5304,6 +5509,10 @@ mod tests {
                 },
             );
             record.generation += 2;
+            record
+                .pending_begin_history
+                .retain(|begun_at| *begun_at > at(extra_at - 86_400));
+            record.pending_begin_history.push(at(extra_at));
             record.pending_device = Some(consumed_slot(extra, at(extra_at)));
             record.last_event_at = at(extra_at);
             record.last_operation = Some(DeviceLastOperation {
@@ -5533,6 +5742,11 @@ mod tests {
             // exact của lần đăng ký cuối, để span là trục quyết
             // định duy nhất.
             record.generation = 1 + 2 * u64::try_from(times.len()).unwrap();
+            record.pending_begin_history = times
+                .iter()
+                .map(|enrolled_at| at(*enrolled_at))
+                .filter(|begun_at| *begun_at > at(last_at - 86_400))
+                .collect();
             record.pending_device = Some(consumed_slot(last_candidate, at(last_at)));
             record.last_event_at = at(last_at);
             record.last_operation = Some(DeviceLastOperation {
@@ -10250,6 +10464,7 @@ mod tests {
                 primary_device_id: base.primary_device_id,
                 devices: base.devices.clone(),
                 pending_device: base.pending_device,
+                pending_begin_history: base.pending_begin_history.clone(),
                 generation: base.generation,
                 created_at: base.created_at,
                 last_event_at: base.last_event_at,
@@ -10292,6 +10507,7 @@ mod tests {
             primary_device_id: base.primary_device_id,
             devices: base.devices.clone(),
             pending_device: base.pending_device,
+            pending_begin_history: base.pending_begin_history.clone(),
             generation: base.generation,
             created_at: base.created_at,
             last_event_at: base.last_event_at,
@@ -10450,6 +10666,7 @@ mod tests {
                     terminal_at: None,
                     cancelled_by_device_id: None,
                 }),
+                pending_begin_history: vec![at(10)],
                 generation: generation + device_count,
                 created_at: T0,
                 last_event_at: at(10),
@@ -10691,6 +10908,7 @@ mod tests {
                     terminal_at: None,
                     cancelled_by_device_id: None,
                 }),
+                pending_begin_history: vec![at(10)],
                 generation: generation + device_count,
                 created_at: T0,
                 last_event_at: at(10),
@@ -13663,6 +13881,7 @@ mod tests {
         pending.expires_at = at(925);
         pending.terminal_at = Some(at(30));
         pending.cancelled_by_device_id = Some(f.fourth);
+        *record.pending_begin_history.last_mut().unwrap() = at(25);
         // Đối chứng ứng viên tự hủy cùng cấu hình hợp lệ.
         rehydrate(record).unwrap();
         let mut record = aggregate.to_record();
@@ -13673,6 +13892,7 @@ mod tests {
         pending.expires_at = at(925);
         pending.terminal_at = Some(at(30));
         pending.cancelled_by_device_id = Some(f.primary);
+        *record.pending_begin_history.last_mut().unwrap() = at(25);
         reject(record);
 
         // B2: con trỏ hiện tại = con trỏ trước thao tác cuối
@@ -13694,6 +13914,7 @@ mod tests {
         pending.expires_at = at(925);
         pending.terminal_at = Some(at(30));
         pending.cancelled_by_device_id = Some(f.primary);
+        *record.pending_begin_history.last_mut().unwrap() = at(25);
         reject(record);
 
         // B3: hủy bởi G đúng giây chuyển cuối T -> S at(40),
@@ -13711,6 +13932,7 @@ mod tests {
         pending.expires_at = at(935);
         pending.terminal_at = Some(at(40));
         pending.cancelled_by_device_id = Some(f.primary);
+        *record.pending_begin_history.last_mut().unwrap() = at(35);
         reject(record);
 
         // Đối chứng B không over-reject: T thu hồi đúng mốc
@@ -16579,5 +16801,776 @@ mod tests {
             PendingDeviceStatus::Pending
         );
         assert_eq!(aggregate.device(f.stranger), None);
+    }
+    /// PoC AC-28: vòng hủy→begin lại xoay ứng viên/pending/digest
+    /// mỗi vòng trong một giờ chỉ 5 begin qua; từ vòng 6 mọi begin
+    /// bị trần giờ chặn, không hiệu ứng/`generation`/slot/lịch sử
+    /// đổi, slot hủy của vòng 5 giữ nguyên. Hủy tại trần (máy
+    /// chính lẫn ứng viên) và thử lại exact tại trần vẫn qua.
+    #[test]
+    fn pending_begin_rate_limit_poc_21_cancel_begin_cycles_hour_cap_ac28() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let mut created = 0;
+        let mut fifth_slot = None;
+        for attempt in 0..21_i64 {
+            let candidate = DeviceId::new();
+            let pending_id = PendingDeviceEnrollmentId::new();
+            let binding = PendingDeviceBinding {
+                fingerprint_digest: [u8::try_from(attempt + 1).unwrap(); 32],
+                platform_digest: [u8::try_from(attempt + 41).unwrap(); 32],
+                digest_version: PendingDeviceBinding::SUPPORTED_DIGEST_VERSION,
+            };
+            let generation_before = aggregate.generation();
+            let slot_before = aggregate.pending_device();
+            let history_before = aggregate.pending_begin_history().to_vec();
+            let result = begin_result(
+                &f,
+                &mut aggregate,
+                pending_id,
+                candidate,
+                binding,
+                at(attempt),
+            );
+            if attempt < 5 {
+                let outcome = result.unwrap();
+                created += 1;
+                assert!(
+                    matches!(
+                        outcome,
+                        PendingDeviceOutcome::PendingCreated { ref effects }
+                            if effects.len() == 1
+                    ),
+                    "attempt {attempt}"
+                );
+                if attempt == 4 {
+                    fifth_slot = aggregate.pending_device();
+                    // Thử lại exact tại trần giờ: AlreadyPending,
+                    // không gia hạn/không tính thêm.
+                    assert_eq!(
+                        begin_result(
+                            &f,
+                            &mut aggregate,
+                            pending_id,
+                            candidate,
+                            binding,
+                            at(attempt)
+                        ),
+                        Ok(PendingDeviceOutcome::AlreadyPending)
+                    );
+                    assert_eq!(aggregate.pending_begin_history().len(), 5);
+                }
+                // Hủy tại mọi mức đếm, luân phiên ứng viên/máy
+                // chính; lần hủy thứ 5 là hủy khi đã chạm trần.
+                let actor = if attempt % 2 == 0 {
+                    candidate
+                } else {
+                    f.primary
+                };
+                assert!(matches!(
+                    cancel_result(&f, &mut aggregate, pending_id, actor, at(attempt)).unwrap(),
+                    PendingDeviceOutcome::PendingCancelled { .. }
+                ));
+            } else {
+                assert_eq!(
+                    result,
+                    Err(DeviceRegistryError::PendingBeginRateLimitReached),
+                    "attempt {attempt}"
+                );
+                assert_eq!(aggregate.generation(), generation_before);
+                assert_eq!(aggregate.pending_device(), slot_before);
+                assert_eq!(aggregate.pending_begin_history(), history_before.as_slice());
+                assert_eq!(aggregate.last_event_at(), at(4));
+            }
+        }
+        assert_eq!(created, 5);
+        assert_eq!(aggregate.generation(), 11);
+        assert_eq!(
+            aggregate.pending_begin_history(),
+            [at(0), at(1), at(2), at(3), at(4)].as_slice()
+        );
+        let slot = aggregate.pending_device().unwrap();
+        assert_eq!(slot.pending_id, fifth_slot.unwrap().pending_id);
+        assert_eq!(slot.status, PendingDeviceStatus::Cancelled);
+        // Slot hết hạn tại trần cũng giữ nguyên khi begin bị chặn:
+        // 5 begin, slot thứ 5 sống rồi hết TTL tại +904, begin mới
+        // vẫn trong cửa sổ giờ nên bị trần chặn, không thay slot.
+        let mut aggregate = agg(&f);
+        for now in 0..5 {
+            let candidate = DeviceId::new();
+            let pending_id = PendingDeviceEnrollmentId::new();
+            begin_result(
+                &f,
+                &mut aggregate,
+                pending_id,
+                candidate,
+                pending_binding(),
+                at(now),
+            )
+            .unwrap();
+            if now < 4 {
+                cancel_result(&f, &mut aggregate, pending_id, f.primary, at(now)).unwrap();
+            }
+        }
+        let expired_slot = aggregate.pending_device();
+        let generation = aggregate.generation();
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                PendingDeviceEnrollmentId::new(),
+                DeviceId::new(),
+                pending_binding(),
+                at(904)
+            ),
+            Err(DeviceRegistryError::PendingBeginRateLimitReached)
+        );
+        assert_eq!(aggregate.pending_device(), expired_slot);
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.pending_begin_history().len(), 5);
+
+        // Lỗi nội bộ phân biệt được, ra ngoài chỉ mã generic, Debug
+        // và Display đã che, không retry-after/số đếm.
+        let error = DeviceRegistryError::PendingBeginRateLimitReached;
+        assert_eq!(error.public_code(), "device_registry.not_available");
+        assert_eq!(format!("{error:?}"), "DeviceRegistryError(..)");
+        assert_eq!(error.to_string(), "device registry not available");
+    }
+
+    /// Biên cửa sổ trượt nửa mở giờ/ngày: mốc đầu ra khỏi cửa sổ
+    /// đúng tại +3_600/+86_400, còn tính tại +3_599/+86_399; từ
+    /// chối không prune, begin thành công prune mốc
+    /// `<= now - 86_400` và giữ tối đa 10 mốc gần nhất.
+    #[test]
+    fn pending_begin_rate_limit_hour_day_boundaries_and_prune_ac28() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let cycle = |aggregate: &mut AccountDeviceRegistry, now: i64| {
+            let candidate = DeviceId::new();
+            let pending_id = PendingDeviceEnrollmentId::new();
+            assert!(matches!(
+                begin_result(
+                    &f,
+                    aggregate,
+                    pending_id,
+                    candidate,
+                    pending_binding(),
+                    at(now)
+                )
+                .unwrap(),
+                PendingDeviceOutcome::PendingCreated { .. }
+            ));
+            assert!(matches!(
+                cancel_result(&f, aggregate, pending_id, f.primary, at(now)).unwrap(),
+                PendingDeviceOutcome::PendingCancelled { .. }
+            ));
+        };
+        for now in 0..5 {
+            cycle(&mut aggregate, now);
+        }
+        // +3_599: cả 5 mốc trong (now - 3_600, now] nên chặn;
+        // slot/generation/lịch sử nguyên trạng.
+        let generation = aggregate.generation();
+        let slot = aggregate.pending_device();
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                PendingDeviceEnrollmentId::new(),
+                DeviceId::new(),
+                pending_binding(),
+                at(3_599)
+            ),
+            Err(DeviceRegistryError::PendingBeginRateLimitReached)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.pending_device(), slot);
+        assert_eq!(aggregate.pending_begin_history().len(), 5);
+        // +3_600: mốc 0 ra khỏi cửa sổ giờ, begin thứ 6 qua; rồi
+        // thêm 4 vòng để chạm trần ngày 10 mốc.
+        for now in [3_600, 3_601, 3_602, 3_603, 3_604] {
+            cycle(&mut aggregate, now);
+        }
+        assert_eq!(
+            aggregate.pending_begin_history(),
+            [
+                at(0),
+                at(1),
+                at(2),
+                at(3),
+                at(4),
+                at(3_600),
+                at(3_601),
+                at(3_602),
+                at(3_603),
+                at(3_604)
+            ]
+            .as_slice()
+        );
+        // +86_399: trần ngày chặn dù cửa sổ giờ đã trống; từ chối
+        // không prune lịch sử.
+        let generation = aggregate.generation();
+        let slot = aggregate.pending_device();
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                PendingDeviceEnrollmentId::new(),
+                DeviceId::new(),
+                pending_binding(),
+                at(86_399)
+            ),
+            Err(DeviceRegistryError::PendingBeginRateLimitReached)
+        );
+        assert_eq!(aggregate.generation(), generation);
+        assert_eq!(aggregate.pending_device(), slot);
+        assert_eq!(aggregate.pending_begin_history().len(), 10);
+        assert_eq!(aggregate.pending_begin_history()[0], at(0));
+        // +86_400: mốc 0 ra khỏi cửa sổ ngày, begin qua và prune
+        // đúng mốc 0, giữ 10 mốc gần nhất.
+        cycle(&mut aggregate, 86_400);
+        assert_eq!(
+            aggregate.pending_begin_history(),
+            [
+                at(1),
+                at(2),
+                at(3),
+                at(4),
+                at(3_600),
+                at(3_601),
+                at(3_602),
+                at(3_603),
+                at(3_604),
+                at(86_400)
+            ]
+            .as_slice()
+        );
+    }
+
+    /// Begin bị từ chối mọi họ và thử lại exact không đốt quota:
+    /// sau một loạt từ chối vẫn đủ 5 begin thành công trong giờ.
+    /// Tại trần, thứ tự khóa: slot exact/hủy/tiêu hao và ứng viên
+    /// đã đăng ký báo lỗi của chúng trước trần; trần báo trước
+    /// tràn `generation`.
+    #[test]
+    fn pending_begin_rejected_and_exact_retry_do_not_burn_quota_ac28() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        // Từ chối trước mọi begin thành công: sai tài khoản, digest
+        // không hợp lệ, cửa sổ khẳng định đã qua.
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.begin_pending_device(
+                &snap,
+                begin_assertion(
+                    f.other_account,
+                    PendingDeviceEnrollmentId::new(),
+                    f.secondary,
+                    pending_binding(),
+                    at(0)
+                ),
+                policy(),
+                at(0)
+            ),
+            Err(DeviceRegistryError::AssertionMismatch)
+        );
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                PendingDeviceEnrollmentId::new(),
+                f.secondary,
+                PendingDeviceBinding {
+                    fingerprint_digest: [0; 32],
+                    platform_digest: [8; 32],
+                    digest_version: PendingDeviceBinding::SUPPORTED_DIGEST_VERSION,
+                },
+                at(0)
+            ),
+            Err(DeviceRegistryError::AssertionMismatch)
+        );
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.begin_pending_device(
+                &snap,
+                VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                    f.account,
+                    PendingDeviceEnrollmentId::new(),
+                    f.secondary,
+                    pending_binding(),
+                    at(0),
+                    at(1),
+                ),
+                policy(),
+                at(1)
+            ),
+            Err(DeviceRegistryError::AssertionOutsideValidityWindow)
+        );
+        assert!(aggregate.pending_begin_history().is_empty());
+
+        // Begin 1, rồi từ chối AlreadyExists/xung đột/thử lại exact
+        // trong lúc slot còn hạn; hủy; ứng viên đã đăng ký bị chối.
+        let first_candidate = DeviceId::new();
+        let first_pending = PendingDeviceEnrollmentId::new();
+        begin_result(
+            &f,
+            &mut aggregate,
+            first_pending,
+            first_candidate,
+            pending_binding(),
+            at(1),
+        )
+        .unwrap();
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                PendingDeviceEnrollmentId::new(),
+                DeviceId::new(),
+                pending_binding(),
+                at(2)
+            ),
+            Err(DeviceRegistryError::PendingAlreadyExists)
+        );
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                first_pending,
+                DeviceId::new(),
+                pending_binding(),
+                at(2)
+            ),
+            Err(DeviceRegistryError::OperationConflict)
+        );
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                first_pending,
+                first_candidate,
+                pending_binding(),
+                at(2)
+            ),
+            Ok(PendingDeviceOutcome::AlreadyPending)
+        );
+        cancel_result(&f, &mut aggregate, first_pending, f.primary, at(2)).unwrap();
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                PendingDeviceEnrollmentId::new(),
+                f.primary,
+                pending_binding(),
+                at(3)
+            ),
+            Err(DeviceRegistryError::CandidateAlreadyRegistered)
+        );
+        // Cùng định danh exact đã hủy: lỗi slot, không phải begin mới.
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                first_pending,
+                first_candidate,
+                pending_binding(),
+                at(3)
+            ),
+            Err(DeviceRegistryError::PendingAlreadyCancelled)
+        );
+        assert_eq!(aggregate.pending_begin_history(), [at(1)].as_slice());
+
+        // Bốn begin thành công nữa trong cùng giờ vẫn qua: tổng 5,
+        // loạt từ chối trên không đốt quota nào.
+        let mut fifth = (PendingDeviceEnrollmentId::new(), DeviceId::new());
+        for now in 3..7 {
+            let candidate = DeviceId::new();
+            let pending_id = PendingDeviceEnrollmentId::new();
+            begin_result(
+                &f,
+                &mut aggregate,
+                pending_id,
+                candidate,
+                pending_binding(),
+                at(now),
+            )
+            .unwrap();
+            if now < 6 {
+                cancel_result(&f, &mut aggregate, pending_id, candidate, at(now)).unwrap();
+            } else {
+                fifth = (pending_id, candidate);
+            }
+        }
+        assert_eq!(aggregate.pending_begin_history().len(), 5);
+        // Tại trần: thử lại exact qua, ứng viên đã đăng ký và slot
+        // đang chờ báo lỗi trước trần, begin mới thật bị trần chặn.
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                fifth.0,
+                fifth.1,
+                pending_binding(),
+                at(7)
+            ),
+            Ok(PendingDeviceOutcome::AlreadyPending)
+        );
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                PendingDeviceEnrollmentId::new(),
+                DeviceId::new(),
+                pending_binding(),
+                at(7)
+            ),
+            Err(DeviceRegistryError::PendingAlreadyExists)
+        );
+        cancel_result(&f, &mut aggregate, fifth.0, fifth.1, at(7)).unwrap();
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                PendingDeviceEnrollmentId::new(),
+                f.primary,
+                pending_binding(),
+                at(8)
+            ),
+            Err(DeviceRegistryError::CandidateAlreadyRegistered)
+        );
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                fifth.0,
+                fifth.1,
+                pending_binding(),
+                at(8)
+            ),
+            Err(DeviceRegistryError::PendingAlreadyCancelled)
+        );
+        // Trần xét trước tràn generation: generation cực đại tại
+        // trần vẫn báo trần, không mutate.
+        aggregate.generation = u64::MAX;
+        let slot = aggregate.pending_device();
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                PendingDeviceEnrollmentId::new(),
+                DeviceId::new(),
+                pending_binding(),
+                at(8)
+            ),
+            Err(DeviceRegistryError::PendingBeginRateLimitReached)
+        );
+        assert_eq!(aggregate.generation(), u64::MAX);
+        assert_eq!(aggregate.pending_device(), slot);
+        assert_eq!(aggregate.pending_begin_history().len(), 5);
+    }
+
+    /// Tại trần begin: hủy bởi ứng viên và máy chính qua, đăng ký
+    /// pending đang sống qua, chuyển máy chính và thu hồi qua;
+    /// begin lúc đủ 10 máy `Active` vẫn qua và vẫn tính vào trần.
+    #[test]
+    fn pending_begin_cap_cancel_enroll_promote_revoke_and_full_registry_ac28() {
+        let f = fx();
+        // Hủy bởi ứng viên tại trần.
+        let mut aggregate = agg(&f);
+        let mut live = (PendingDeviceEnrollmentId::new(), DeviceId::new());
+        for now in 0..5 {
+            let candidate = DeviceId::new();
+            let pending_id = PendingDeviceEnrollmentId::new();
+            begin_result(
+                &f,
+                &mut aggregate,
+                pending_id,
+                candidate,
+                pending_binding(),
+                at(now),
+            )
+            .unwrap();
+            if now < 4 {
+                cancel_result(&f, &mut aggregate, pending_id, f.primary, at(now)).unwrap();
+            } else {
+                live = (pending_id, candidate);
+            }
+        }
+        assert!(matches!(
+            cancel_result(&f, &mut aggregate, live.0, live.1, at(5)).unwrap(),
+            PendingDeviceOutcome::PendingCancelled { .. }
+        ));
+
+        // Đăng ký pending đang sống tại trần, rồi chuyển máy chính
+        // và thu hồi cũng không bị trần begin chặn.
+        let mut aggregate = with_secondary(&f);
+        let mut candidate = DeviceId::new();
+        let mut pending_id = PendingDeviceEnrollmentId::new();
+        for now in 11..15 {
+            candidate = DeviceId::new();
+            pending_id = PendingDeviceEnrollmentId::new();
+            begin_result(
+                &f,
+                &mut aggregate,
+                pending_id,
+                candidate,
+                pending_binding(),
+                at(now),
+            )
+            .unwrap();
+            if now < 14 {
+                cancel_result(&f, &mut aggregate, pending_id, f.primary, at(now)).unwrap();
+            }
+        }
+        assert_eq!(aggregate.pending_begin_history().len(), 5);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .enroll_device(
+                    operation,
+                    candidate,
+                    &snap,
+                    approval_axes_pending(
+                        &f,
+                        f.account,
+                        operation,
+                        f.primary,
+                        candidate,
+                        pending_id,
+                        pending_binding(),
+                        at(15),
+                        at(315),
+                        ReauthenticationMethod::VaultPassword,
+                    ),
+                    policy(),
+                    at(15),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::Enrolled { .. }
+        ));
+        assert_eq!(aggregate.pending_begin_history().len(), 5);
+        // Slot đã tiêu hao giữ nguyên khi begin mới bị trần chặn.
+        let consumed = aggregate.pending_device();
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                PendingDeviceEnrollmentId::new(),
+                DeviceId::new(),
+                pending_binding(),
+                at(16)
+            ),
+            Err(DeviceRegistryError::PendingBeginRateLimitReached)
+        );
+        assert_eq!(aggregate.pending_device(), consumed);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .promote_primary(
+                    operation,
+                    candidate,
+                    &snap,
+                    direct_promote(&f, operation, candidate, VaultSnapshotId::new(), at(17)),
+                    policy(),
+                    at(17),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::Promoted { .. }
+        ));
+        revoke_ok(&f, &mut aggregate, candidate, f.secondary, at(18));
+
+        // Đủ 10 máy Active: begin vẫn qua (không kiểm trần 10) và
+        // vẫn tính; begin của lần đăng ký thứ 9 tại `base` đã là
+        // mốc 1 nên 4 vòng nữa chạm trần giờ, vòng kế bị chặn.
+        let mut aggregate = agg(&f);
+        for index in 0..9_i64 {
+            enroll_ok(&f, &mut aggregate, DeviceId::new(), at(10 + index * 86_400));
+        }
+        assert_eq!(
+            aggregate
+                .devices()
+                .iter()
+                .filter(|entry| entry.status == DeviceStatus::Active)
+                .count(),
+            10
+        );
+        let base = 10 + 8 * 86_400;
+        for offset in 1..5 {
+            let candidate = DeviceId::new();
+            let pending_id = PendingDeviceEnrollmentId::new();
+            assert!(matches!(
+                begin_result(
+                    &f,
+                    &mut aggregate,
+                    pending_id,
+                    candidate,
+                    pending_binding(),
+                    at(base + offset)
+                )
+                .unwrap(),
+                PendingDeviceOutcome::PendingCreated { .. }
+            ));
+            cancel_result(&f, &mut aggregate, pending_id, candidate, at(base + offset)).unwrap();
+        }
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut aggregate,
+                PendingDeviceEnrollmentId::new(),
+                DeviceId::new(),
+                pending_binding(),
+                at(base + 5)
+            ),
+            Err(DeviceRegistryError::PendingBeginRateLimitReached)
+        );
+    }
+
+    /// Rehydrate lịch sử begin: roundtrip genesis/lịch sử đầy 10
+    /// mốc/bản ghi `from_storage` giữ nguyên lịch sử và trần vẫn
+    /// áp sau dựng lại; mọi họ bản ghi lịch sử hỏng bị chối
+    /// fail-closed, span giờ đúng 3_600 là hợp lệ.
+    #[test]
+    fn pending_begin_history_rehydrate_roundtrip_and_invalid_records_ac28() {
+        let f = fx();
+        let rehydrate_at = |record: AccountDeviceRegistryRecord, now: UnixSeconds| {
+            let expected = ExpectedDeviceBinding {
+                account_id: record.account_id,
+                generation: record.generation,
+                primary_device_id: record.primary_device_id,
+            };
+            AccountDeviceRegistry::rehydrate(record, &expected, now)
+        };
+        // Genesis: không slot, lịch sử rỗng.
+        let genesis = agg(&f);
+        assert!(genesis.pending_begin_history().is_empty());
+        let restored = rehydrate_at(genesis.to_record(), T0).unwrap();
+        assert!(restored.pending_begin_history().is_empty());
+        assert_eq!(restored.pending_device(), None);
+
+        // 11 vòng cách nhau 8_640 giây: lịch sử giữ 10 mốc gần
+        // nhất sau prune, slot sống là vòng cuối.
+        let mut aggregate = agg(&f);
+        for index in 0..11_i64 {
+            let candidate = DeviceId::new();
+            let pending_id = PendingDeviceEnrollmentId::new();
+            begin_result(
+                &f,
+                &mut aggregate,
+                pending_id,
+                candidate,
+                pending_binding(),
+                at(index * 8_640),
+            )
+            .unwrap();
+            if index < 10 {
+                cancel_result(&f, &mut aggregate, pending_id, f.primary, at(index * 8_640))
+                    .unwrap();
+            }
+        }
+        assert_eq!(aggregate.pending_begin_history().len(), 10);
+        assert_eq!(aggregate.pending_begin_history()[0], at(8_640));
+        let record = aggregate.to_record();
+        assert_eq!(
+            record.pending_begin_history(),
+            aggregate.pending_begin_history()
+        );
+        // Dựng lại qua from_storage với đúng các trường đã lưu.
+        let stored = AccountDeviceRegistryRecord::from_storage(
+            record.account_id,
+            record.primary_device_id,
+            record.devices.clone(),
+            record.generation,
+            record.created_at,
+            record.last_event_at,
+            record.last_operation,
+            record.pending_device,
+            record.pending_begin_history.clone(),
+        );
+        let mut restored = rehydrate_at(stored, at(86_400)).unwrap();
+        assert_eq!(
+            restored.pending_begin_history(),
+            aggregate.pending_begin_history()
+        );
+        assert_eq!(restored.pending_device(), aggregate.pending_device());
+        assert_eq!(restored.generation(), aggregate.generation());
+        // Trần ngày vẫn áp sau rehydrate: hủy slot sống rồi begin
+        // mới tại cùng mốc bị chặn (10 mốc trong cửa sổ ngày).
+        let slot = restored.pending_device().unwrap();
+        cancel_result(&f, &mut restored, slot.pending_id, f.primary, at(86_400)).unwrap();
+        assert_eq!(
+            begin_result(
+                &f,
+                &mut restored,
+                PendingDeviceEnrollmentId::new(),
+                DeviceId::new(),
+                pending_binding(),
+                at(86_400)
+            ),
+            Err(DeviceRegistryError::PendingBeginRateLimitReached)
+        );
+
+        let base = aggregate.to_record();
+        let clone_base = |base: &AccountDeviceRegistryRecord| AccountDeviceRegistryRecord {
+            account_id: base.account_id,
+            primary_device_id: base.primary_device_id,
+            devices: base.devices.clone(),
+            pending_device: base.pending_device,
+            pending_begin_history: base.pending_begin_history.clone(),
+            generation: base.generation,
+            created_at: base.created_at,
+            last_event_at: base.last_event_at,
+            last_operation: base.last_operation,
+        };
+        let reject = |record: AccountDeviceRegistryRecord| {
+            assert_eq!(
+                rehydrate_at(record, at(86_400)).err(),
+                Some(DeviceRegistryError::InvalidRecord)
+            );
+        };
+        // Hơn 10 mốc: thêm mốc 0 đã bị prune trở lại, mọi trục
+        // khác vẫn hợp lệ nên độ dài là trục quyết định.
+        let mut record = clone_base(&base);
+        record.pending_begin_history.insert(0, at(0));
+        reject(record);
+        // Giảm dần.
+        let mut record = clone_base(&base);
+        record.pending_begin_history.swap(0, 1);
+        reject(record);
+        // Mốc trước created_at của sổ.
+        let mut record = clone_base(&base);
+        record.pending_begin_history[0] = at(-1);
+        reject(record);
+        // Mốc sau last_event_at (đồng thời lệch mốc cuối slot).
+        let mut record = clone_base(&base);
+        *record.pending_begin_history.last_mut().unwrap() = at(86_401);
+        reject(record);
+        // Sáu mốc trong một giờ: t[5] - t[0] = 5 < 3_600.
+        let mut record = clone_base(&base);
+        record.pending_begin_history = (86_395..=86_400).map(at).collect();
+        reject(record);
+        // Có slot nhưng lịch sử rỗng.
+        let mut record = clone_base(&base);
+        record.pending_begin_history.clear();
+        reject(record);
+        // Có slot nhưng mốc cuối khác slot.created_at.
+        let mut record = clone_base(&base);
+        *record.pending_begin_history.last_mut().unwrap() = at(86_399);
+        reject(record);
+        // Không slot nhưng lịch sử không rỗng.
+        let mut record = agg(&f).to_record();
+        record.pending_begin_history = vec![T0];
+        assert_eq!(
+            rehydrate_at(record, T0).err(),
+            Some(DeviceRegistryError::InvalidRecord)
+        );
+        // Đối chứng biên: sáu mốc span giờ đúng 3_600 hợp lệ.
+        let mut record = clone_base(&base);
+        record.pending_begin_history = [82_800, 82_801, 82_802, 82_803, 82_804, 86_400]
+            .into_iter()
+            .map(at)
+            .collect();
+        rehydrate_at(record, at(86_400)).unwrap();
     }
 }

@@ -520,8 +520,16 @@
 //!   dịch với thao tác nó cấp quyền, không mint trước/giữ qua giao
 //!   dịch khác (chi tiết ở doc [`device_registry`]). `DeviceId` CSPRNG duy
 //!   nhất toàn cục gắn danh tính khóa thiết bị trong CSDL, không nhận
-//!   định danh/khóa từ request; rate-limit endpoint đăng ký/thu hồi/
-//!   chuyển/nộp bằng chứng; cấm `Debug`/`Display` lỗi/bằng chứng ra
+//!   định danh/khóa từ request; trần begin pending thành công
+//!   theo tài khoản 5/giờ + 10/ngày cửa sổ trượt nửa mở đã đóng ở
+//!   domain (chỉ `PendingCreated` tính, xoay ứng viên/pending/
+//!   digest vẫn tính chung, thử lại exact/từ chối không tính, hủy
+//!   không hạn mức/cooldown, đăng ký/thu hồi/chuyển máy chính
+//!   không bị chặn, lịch sử tối đa 10 mốc gần nhất prune khi begin
+//!   thành công và rehydrate fail-closed), còn rate-limit endpoint
+//!   theo IP/session + mint khẳng định yêu cầu pending là residual
+//!   G1/G4 cùng rate-limit endpoint đăng ký/thu hồi/chuyển/nộp
+//!   bằng chứng; cấm `Debug`/`Display` lỗi/bằng chứng ra
 //!   API/log, chỉ `public_code` generic;
 //!   [`device_registry::AccountDeviceRegistry::trust_state`] là
 //!   đường duy nhất lấy độ tin cậy thiết bị cho cổng §4.4/cổng khác,
