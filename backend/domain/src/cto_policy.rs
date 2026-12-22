@@ -230,6 +230,36 @@ pub const REAUTHENTICATION_WINDOW_SECS: i64 = 300;
 pub const SENSITIVE_GRANT_WINDOW_SECS: i64 = 300;
 /// Cửa sổ khẳng định OTP tối đa: 600 giây (CTO-AUTH-01).
 pub const OTP_ASSERTION_WINDOW_SECS: i64 = 600;
+/// Tuổi thọ mã/challenge OTP: 600 giây nửa mở
+/// `[issued_at, issued_at + 600)` (CTO-AUTH-01). Hằng riêng,
+/// không alias [`OTP_ASSERTION_WINDOW_SECS`]: trùng số hôm nay
+/// nhưng là hai quyết định độc lập.
+pub const OTP_CHALLENGE_TTL_SECS: i64 = 600;
+/// Số lần thử sai tối đa trên một challenge OTP; lần sai thứ 5
+/// đốt challenge (CTO-AUTH-01).
+pub const OTP_MAX_FAILED_ATTEMPTS_PER_CHALLENGE: u32 = 5;
+/// Cooldown gửi lại OTP cùng mục đích: 60 giây kể từ lần phát
+/// hành trước của mục đích đó, bất kể danh tính email đích
+/// (CTO-AUTH-01).
+pub const OTP_RESEND_COOLDOWN_SECS: i64 = 60;
+/// Trần challenge OTP phát hành cho một tài khoản trong cửa sổ
+/// trượt một giờ, dùng chung mọi mục đích/danh tính
+/// (CTO-AUTH-01, trần toàn cục theo tài khoản). Trần theo email
+/// đích/thiết bị/IP là chiều độc lập ở tầng gọi (residual G1).
+pub const OTP_MAX_CHALLENGES_PER_ACCOUNT_PER_HOUR: u32 = 5;
+/// Độ dài cửa sổ trượt trần phát hành OTP: 3.600 giây nửa mở
+/// `(now - 3_600, now]` (CTO-AUTH-01).
+pub const OTP_ISSUE_WINDOW_SECS: i64 = SECS_PER_HOUR;
+/// TTL admission một lần kiểm mã OTP đang bay: 30 giây nửa mở
+/// (CTO-AUTH-01, CTO bổ sung 22/12/2026). Hết TTL chưa ghi kết
+/// cục tính đúng một lần sai fail-closed.
+pub const OTP_VERIFICATION_ADMISSION_TTL_SECS: i64 = 30;
+/// Cửa sổ khẳng định passkey đã xác minh tối đa: 300 giây
+/// (CTO-AUTH-01, CTO bổ sung 22/12/2026). Hằng riêng, không
+/// alias [`AUTH_ASSERTION_WINDOW_SECS`]/[`REAUTHENTICATION_WINDOW_SECS`]:
+/// trùng số hôm nay nhưng là quyết định độc lập. Passkey tươi
+/// cho phòng thủ còn bắt buộc user-verified.
+pub const PASSKEY_ASSERTION_WINDOW_SECS: i64 = 300;
 /// Cửa sổ khẳng định xác thực/cấp khóa tối đa: 300 giây
 /// (CTO-AUTH-01, CTO bổ sung 20/12/2026 khi ánh xạ trần cửa sổ
 /// từng aggregate). Hằng riêng, không alias

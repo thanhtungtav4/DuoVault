@@ -147,6 +147,27 @@
 //!   `retry_after` chỉ hiển thị cho phiên đã xác thực của
 //!   chính tài khoản (residual tầng gọi G1/G2, chưa nối
 //!   endpoint/DB, không chọn crypto/KDF/entropy).
+//! - **Phòng thủ OTP + passkey**
+//!   ([`otp_passkey_defence::AccountOtpDefence`], CTO-AUTH-01
+//!   bổ sung 22/12/2026): aggregate cấp tài khoản genesis lười,
+//!   challenge gắn bất biến mục đích đóng + danh tính email,
+//!   TTL 600 giây, tối đa 5 lần sai/challenge, cooldown gửi
+//!   lại 60 giây cùng mục đích, trần 5 challenge/giờ/tài khoản
+//!   dùng chung mọi mục đích/danh tính (xin mã mới không reset
+//!   ngân sách đoán), challenge mới hủy cũ cùng mục đích, một
+//!   admission kiểm mã đang bay/challenge TTL 30 giây hết hạn
+//!   tính một sai fail-closed, mã đúng tiêu thụ một lần sinh
+//!   khẳng định gắn mục đích/danh tính; ma trận chống
+//!   downgrade đóng: OTP chỉ đủ mức thấp, passkey không thay
+//!   máy chính cho nhạy cảm/thêm-gỡ passkey, phòng thủ cần OTP
+//!   email cũ + passkey tươi user-verified ≤300 giây (nhánh
+//!   trong `sensitive_action` vẫn đóng tới ma trận G1). Mã
+//!   OTP/thẻ HMAC/WebAuthn thật không chạm domain (pepper/
+//!   entropy/thư viện G1/G2), trần email/thiết bị/IP + audit/
+//!   thông báo kind là residual G1; hợp đồng tầng gọi nguyên
+//!   tử một giao dịch/CAS `generation` kể cả khi lỗi, khử
+//!   trùng lặp challenge/attempt vĩnh viễn ở CSDL, ra ngoài
+//!   chỉ `otp.not_available` generic.
 //! - **Vòng đời space FR-14/FR-15** ([`lifecycle::SpaceLifecycle`]):
 //!   aggregate tự tính trạng thái hiệu lực từ pha + điều kiện nền bị che
 //!   và không nhận trạng thái từ ảnh chụp; cấp quyền nội dung qua
@@ -1375,6 +1396,7 @@ pub mod lifecycle;
 pub mod membership;
 pub mod notification_delivery;
 pub mod operation_ledger;
+pub mod otp_passkey_defence;
 pub mod permission;
 pub mod quota;
 pub mod quota_ledger;

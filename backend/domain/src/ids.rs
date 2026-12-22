@@ -885,6 +885,21 @@ id_types!(
     /// ghi phía server, **không** phải khóa khôi phục, digest của
     /// khóa hay bí mật nào và tự nó không cấp quyền gì.
     RecoveryKeyRotationOperationId,
+    /// Một challenge OTP email của một tài khoản (xem
+    /// [`crate::otp_passkey_defence`]): định danh bản ghi phía
+    /// server do tầng gọi sinh bằng CSPRNG, khử trùng lặp vĩnh
+    /// viễn theo `(account_id, challenge UUID)` ở CSDL (A-B-A).
+    /// Đây **không** phải mã OTP, thẻ HMAC của mã hay bí mật nào;
+    /// biết định danh này không cấp quyền gì, tiêu thụ challenge
+    /// còn đòi mã đúng kiểm ở tầng gọi dưới admission một lần.
+    OtpChallengeId,
+    /// Một lần thử xác minh mã OTP dưới admission của đúng một
+    /// challenge (xem [`crate::otp_passkey_defence`]): khóa
+    /// idempotency của đúng một lần kiểm mã, tầng gọi sinh bằng
+    /// CSPRNG và khử trùng lặp vĩnh viễn theo
+    /// `(account_id, attempt UUID)` ở CSDL (A-B-A). Không phải
+    /// mã OTP hay bí mật nào và tự nó không cấp quyền gì.
+    OtpVerificationAttemptId,
 );
 
 #[cfg(test)]
@@ -966,7 +981,9 @@ mod tests {
             TicketId,
             TicketOperationId,
             RecoveryKeyAttemptId,
-            RecoveryKeyRotationOperationId
+            RecoveryKeyRotationOperationId,
+            OtpChallengeId,
+            OtpVerificationAttemptId
         );
     }
 
