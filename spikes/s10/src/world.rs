@@ -36,6 +36,7 @@ use duovault_domain::lease::{
 use duovault_domain::lifecycle::{DeleteMode, LifecycleSnapshot, SpaceLifecycle};
 use duovault_domain::permission::{DeviceContext, MemberPermissions};
 use duovault_domain::quota::ByteCount;
+use duovault_domain::sensitive_action::AccountRestriction;
 use duovault_domain::space::{Epoch, Role};
 use duovault_domain::status::SpaceStatus;
 use duovault_proxy::transfer_guard::{TransferSession, VerifiedTransferAuthorization};
@@ -564,6 +565,7 @@ impl World {
                 expected_member: Some(self.viewer),
                 epoch: binding.fence.epoch,
                 policy_version: binding.fence.policy_version,
+                restriction: AccountRestriction::None,
             },
             added_by_actor: true,
         }

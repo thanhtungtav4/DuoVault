@@ -1405,6 +1405,7 @@ mod tests {
     };
     use duovault_domain::lifecycle::{DeleteMode, LifecycleSnapshot, SpaceLifecycle};
     use duovault_domain::permission::{DeviceContext, MemberPermissions};
+    use duovault_domain::sensitive_action::AccountRestriction;
     use duovault_domain::space::{Epoch, Role};
     use duovault_domain::status::SpaceStatus;
     use uuid::Uuid;
@@ -1620,6 +1621,7 @@ mod tests {
                 expected_member: Some(viewer()),
                 epoch: Epoch::INITIAL,
                 policy_version: PolicyVersion::new(1),
+                restriction: AccountRestriction::None,
             },
             added_by_actor: true,
         };
