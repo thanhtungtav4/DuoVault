@@ -200,9 +200,9 @@ lỗi PostgreSQL phân biệt tầng gọi map generic + redact.
 ### AL-B1 — Genesis fail-closed
 
 Chỉ INSERT đúng hình genesis trong bundle tạo tài khoản
-(mô tả ở Phạm vi). Cửa sổ đồng hồ DB: mốc sự kiện không
-quá 60 giây trước, không quá 300 giây sau đồng hồ DB —
-hai điểm duy nhất của slice (genesis + update đầu sổ).
+(mô tả ở Phạm vi). Cửa sổ đồng hồ DB: mốc sự kiện trong
+[đồng hồ DB − 300 giây, đồng hồ DB + 60 giây] — hai điểm
+duy nhất của slice (genesis + update đầu sổ).
 Genesis không đòi hàng operation. Vắng hàng là unknown,
 không suy unlocked ở bất kỳ đâu trong slice.
 

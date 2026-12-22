@@ -15963,11 +15963,11 @@ def mutation_fixtures_0020(sql: str) -> list[tuple[str, str, bool]]:
               "- EXTRACT(EPOCH FROM OLD.initiated_at)\n"
               "                < 0"), True),
         ("0020 history insert unpinned from head rejected",
-         once("OR head_row.last_operation_id\n"
-              "                IS DISTINCT FROM NEW.operation_id",
-              "OR head_row.last_operation_id\n"
-              "                IS NOT DISTINCT FROM "
-              "NEW.operation_id"), True),
+         nth("OR head_row.last_operation_id\n"
+             "                IS DISTINCT FROM NEW.operation_id",
+             "OR head_row.last_operation_id\n"
+             "                IS NOT DISTINCT FROM "
+             "NEW.operation_id", 2), True),
         ("0020 operation insert unpinned from head rejected",
          once("OR head_row.generation <> NEW.resulting_generation",
               "OR head_row.generation < NEW.resulting_generation"),
@@ -15987,8 +15987,8 @@ def mutation_fixtures_0020(sql: str) -> list[tuple[str, str, bool]]:
               "'unlock_cancelled'"), True),
         ("0020 validator initiate history operation unpinned "
          "rejected",
-         once("AND operation_id = NEW.last_operation_id",
-              "AND operation_id <> NEW.last_operation_id"),
+         nth("AND operation_id = NEW.last_operation_id",
+             "AND operation_id <> NEW.last_operation_id", 2),
          True),
         ("0020 validator initiate history instant widened "
          "rejected",
