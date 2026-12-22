@@ -6295,4 +6295,346 @@ mod tests {
             );
         }
     }
+
+    /// QA độc lập trục khởi tạo: presenter máy phụ là/không là phía
+    /// khởi tạo, máy lạ `Some` khi `Known(None)`, máy lạ `None` khi
+    /// `Known(Some)`, giả mạo bỏ `device_id` mà giữ tin cậy, và phía
+    /// khởi tạo bị thu hồi/không rõ tin cậy sau khi khởi tạo. Hạn chế
+    /// xét trước trust nên phía khởi tạo luôn `AccountRestricted`
+    /// (trừ Cancel rơi xuống lỗi trust), thiết bị khác rơi đúng lỗi
+    /// trust/đích của nó, không mint lén qua khe presenter.
+    #[test]
+    fn qa_email_change_wait_presenter_corners_secondary_stranger_forged_none() {
+        let f = fixture();
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let run = |ctx: SensitiveActionContext, action: SensitiveAction| {
+            authorize(
+                ctx,
+                action,
+                Some(evidence(
+                    &f,
+                    ctx,
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+        };
+        let revoke_member = SensitiveAction::RevokeMember {
+            space: f.space,
+            member: f.other_account,
+        };
+
+        // Máy phụ chính là phía khởi tạo: hạn chế chặn trước mức tin
+        // cậy (không phải DeviceTrustInsufficient), Cancel qua.
+        let mut sec_initiator = context(&f, DeviceTrustState::TrustedSecondary);
+        sec_initiator.restriction = pending(RestrictionInitiator::Known(Some(f.device)));
+        for action in [
+            SensitiveAction::DeleteAccount,
+            SensitiveAction::LockAccount,
+            revoke_member,
+        ] {
+            assert_eq!(
+                run(sec_initiator, action).err(),
+                Some(SensitiveActionDenial::AccountRestricted),
+                "{action:?}"
+            );
+        }
+        assert!(run(sec_initiator, SensitiveAction::CancelEmailChange).is_ok());
+
+        // Máy phụ khác phía khởi tạo: InitiatorBlocked đòi máy chính
+        // dừng ở mức tin cậy, phòng thủ qua, RevokeDevice nhắm chính
+        // máy khởi tạo qua, Promote chỉ đúng máy đích của presenter.
+        let mut sec_other = sec_initiator;
+        sec_other.device_id = Some(f.other_device);
+        assert_eq!(
+            run(sec_other, SensitiveAction::DeleteAccount).err(),
+            Some(SensitiveActionDenial::DeviceTrustInsufficient)
+        );
+        assert_eq!(
+            run(sec_other, revoke_member).err(),
+            Some(SensitiveActionDenial::DeviceTrustInsufficient)
+        );
+        for action in [
+            SensitiveAction::LockAccount,
+            SensitiveAction::CancelEmailChange,
+            SensitiveAction::RevokeDevice {
+                target_device: f.device,
+            },
+            SensitiveAction::PromoteVaultTransfer {
+                destination_device: f.other_device,
+            },
+        ] {
+            assert!(run(sec_other, action).is_ok(), "{action:?}");
+        }
+        assert_eq!(
+            run(
+                sec_other,
+                SensitiveAction::PromoteVaultTransfer {
+                    destination_device: f.device,
+                },
+            )
+            .err(),
+            Some(SensitiveActionDenial::InvalidActionTarget)
+        );
+
+        // Known(None) (khóa khôi phục máy lạ khởi tạo) + presenter máy
+        // lạ Some khác: không phải phía khởi tạo nên qua hạn chế rồi
+        // dừng ở trust; ChangeEmail mất cũ + khóa khôi phục mint
+        // được ở cổng (aggregate đang chờ chặn lần hai), còn biến
+        // thể còn email cũ dừng ở trust.
+        let mut stranger_some = context(&f, DeviceTrustState::Untrusted);
+        stranger_some.device_id = Some(f.third_device);
+        stranger_some.restriction = pending(RestrictionInitiator::Known(None));
+        for action in [
+            SensitiveAction::DeleteAccount,
+            SensitiveAction::LockAccount,
+            SensitiveAction::CancelEmailChange,
+            SensitiveAction::ChangeEmail {
+                variant: EmailChangeVariant::WithOldEmailAccess,
+                current_email: f.current_email,
+                new_email: f.new_email,
+            },
+        ] {
+            assert_eq!(
+                run(stranger_some, action).err(),
+                Some(SensitiveActionDenial::DeviceNotTrusted),
+                "{action:?}"
+            );
+        }
+        let without_old = SensitiveAction::ChangeEmail {
+            variant: EmailChangeVariant::WithoutOldEmailAccess,
+            current_email: f.current_email,
+            new_email: f.new_email,
+        };
+        let grant = authorize(
+            stranger_some,
+            without_old,
+            Some(evidence(
+                &f,
+                stranger_some,
+                without_old,
+                ReauthenticationMethod::RecoveryKey,
+            )),
+        )
+        .unwrap();
+        assert_eq!(grant.device_id(), Some(f.third_device));
+
+        // Known(Some) + presenter None máy lạ: None không phải phía
+        // khởi tạo; khóa khôi phục mint ChangeEmail mất cũ ở cổng,
+        // enum khác dừng ở trust chứ không AccountRestricted.
+        let mut stranger_none = stranger_some;
+        stranger_none.device_id = None;
+        stranger_none.restriction = pending(RestrictionInitiator::Known(Some(f.device)));
+        for action in [SensitiveAction::DeleteAccount, SensitiveAction::LockAccount] {
+            assert_eq!(
+                run(stranger_none, action).err(),
+                Some(SensitiveActionDenial::DeviceNotTrusted),
+                "{action:?}"
+            );
+        }
+        let grant = authorize(
+            stranger_none,
+            without_old,
+            Some(evidence(
+                &f,
+                stranger_none,
+                without_old,
+                ReauthenticationMethod::RecoveryKey,
+            )),
+        )
+        .unwrap();
+        assert_eq!(grant.device_id(), None);
+
+        // Giả mạo bỏ device_id mà giữ TrustedPrimary: không thoát
+        // trục khởi tạo — Known(Some) rơi ContextInconsistent kể cả
+        // Cancel; Known(None) thì None là phía khởi tạo nên hạn chế
+        // chặn trước, Cancel mới rơi ContextInconsistent.
+        let mut forged_none = context(&f, DeviceTrustState::TrustedPrimary);
+        forged_none.device_id = None;
+        forged_none.restriction = pending(RestrictionInitiator::Known(Some(f.device)));
+        for action in [
+            SensitiveAction::DeleteAccount,
+            SensitiveAction::LockAccount,
+            SensitiveAction::CancelEmailChange,
+        ] {
+            assert_eq!(
+                run(forged_none, action).err(),
+                Some(SensitiveActionDenial::ContextInconsistent),
+                "{action:?}"
+            );
+        }
+        forged_none.restriction = pending(RestrictionInitiator::Known(None));
+        for action in [SensitiveAction::DeleteAccount, SensitiveAction::LockAccount] {
+            assert_eq!(
+                run(forged_none, action).err(),
+                Some(SensitiveActionDenial::AccountRestricted),
+                "{action:?}"
+            );
+        }
+        assert_eq!(
+            run(forged_none, SensitiveAction::CancelEmailChange).err(),
+            Some(SensitiveActionDenial::ContextInconsistent)
+        );
+
+        // Phía khởi tạo bị thu hồi/không rõ tin cậy sau khởi tạo: hạn
+        // chế vẫn chặn trước lỗi trust, Cancel qua hạn chế rồi dừng
+        // đúng lỗi trust của presenter.
+        for (trust, cancel_denial) in [
+            (
+                DeviceTrustState::Revoked,
+                SensitiveActionDenial::DeviceRevoked,
+            ),
+            (
+                DeviceTrustState::Unknown,
+                SensitiveActionDenial::DeviceTrustUnknown,
+            ),
+        ] {
+            let mut ctx = context(&f, trust);
+            ctx.restriction = pending(RestrictionInitiator::Known(Some(f.device)));
+            for action in [SensitiveAction::DeleteAccount, SensitiveAction::LockAccount] {
+                assert_eq!(
+                    run(ctx, action).err(),
+                    Some(SensitiveActionDenial::AccountRestricted),
+                    "{trust:?} {action:?}"
+                );
+            }
+            assert_eq!(
+                run(ctx, SensitiveAction::CancelEmailChange).err(),
+                Some(cancel_denial),
+                "{trust:?}"
+            );
+        }
+    }
+
+    /// QA độc lập thứ tự denial của trục khởi tạo: hạn chế xét trước
+    /// thiếu/hết hạn bằng chứng và trước đích tự trùng; phía không bị
+    /// hạn chế rơi đúng lỗi bằng chứng/đích; AddDevice nhắm chính
+    /// thiết bị khởi tạo từ thiết bị khác mint ở cổng (aggregate sổ
+    /// thiết bị chặn đăng ký lúc chờ, residual trục aggregate).
+    #[test]
+    fn qa_email_change_wait_denial_order_evidence_and_self_target() {
+        let f = fixture();
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let mut initiator = context(&f, DeviceTrustState::TrustedPrimary);
+        initiator.restriction = pending(RestrictionInitiator::Known(Some(f.device)));
+        let mut other = initiator;
+        other.device_id = Some(f.other_device);
+
+        // Thiếu bằng chứng: bị hạn chế là AccountRestricted, qua hạn
+        // chế mới ReauthenticationRequired.
+        for (ctx, action, denial) in [
+            (
+                initiator,
+                SensitiveAction::DeleteAccount,
+                SensitiveActionDenial::AccountRestricted,
+            ),
+            (
+                other,
+                SensitiveAction::AddPasskey,
+                SensitiveActionDenial::AccountRestricted,
+            ),
+            (
+                other,
+                SensitiveAction::DeleteAccount,
+                SensitiveActionDenial::ReauthenticationRequired,
+            ),
+            (
+                initiator,
+                SensitiveAction::CancelEmailChange,
+                SensitiveActionDenial::ReauthenticationRequired,
+            ),
+        ] {
+            assert_eq!(
+                authorize(ctx, action, None).err(),
+                Some(denial),
+                "{action:?}"
+            );
+        }
+        let mut unknown = initiator;
+        unknown.restriction = pending(RestrictionInitiator::Unknown);
+        assert_eq!(
+            authorize(unknown, SensitiveAction::LockAccount, None).err(),
+            Some(SensitiveActionDenial::AccountRestricted)
+        );
+        assert_eq!(
+            authorize(unknown, SensitiveAction::CancelEmailChange, None).err(),
+            Some(SensitiveActionDenial::ReauthenticationRequired)
+        );
+
+        // Bằng chứng hết hạn: phía khởi tạo vẫn AccountRestricted,
+        // thiết bị khác mới EvidenceOutsideValidityWindow.
+        let expired = |ctx: SensitiveActionContext| {
+            VerifiedReauthentication::from_server_verification_with_binding(
+                f.account,
+                ctx.device_id,
+                f.operation,
+                SensitiveAction::DeleteAccount,
+                ReauthenticationMethod::VaultPassword,
+                UnixSeconds::new(NOW - 50),
+                UnixSeconds::new(NOW - 10),
+                SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
+            )
+        };
+        assert_eq!(
+            authorize(
+                initiator,
+                SensitiveAction::DeleteAccount,
+                Some(expired(initiator)),
+            )
+            .err(),
+            Some(SensitiveActionDenial::AccountRestricted)
+        );
+        assert_eq!(
+            authorize(other, SensitiveAction::DeleteAccount, Some(expired(other))).err(),
+            Some(SensitiveActionDenial::EvidenceOutsideValidityWindow)
+        );
+
+        // Đích tự trùng: phía khởi tạo bị hạn chế trước
+        // InvalidActionTarget; thiết bị khác tự nhắm mới lỗi đích,
+        // nhắm thiết bị khởi tạo (Revoke/Add) mint ở cổng.
+        let run = |ctx: SensitiveActionContext, action: SensitiveAction| {
+            authorize(
+                ctx,
+                action,
+                Some(evidence(
+                    &f,
+                    ctx,
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                )),
+            )
+        };
+        for action in [
+            SensitiveAction::RevokeDevice {
+                target_device: f.device,
+            },
+            SensitiveAction::AddDevice {
+                new_device: f.device,
+            },
+        ] {
+            assert_eq!(
+                run(initiator, action).err(),
+                Some(SensitiveActionDenial::AccountRestricted),
+                "{action:?}"
+            );
+            assert!(run(other, action).is_ok(), "{action:?}");
+        }
+        assert_eq!(
+            run(
+                other,
+                SensitiveAction::RevokeDevice {
+                    target_device: f.other_device,
+                },
+            )
+            .err(),
+            Some(SensitiveActionDenial::InvalidActionTarget)
+        );
+    }
 }

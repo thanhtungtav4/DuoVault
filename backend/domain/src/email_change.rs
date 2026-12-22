@@ -12030,4 +12030,193 @@ mod tests {
         );
         assert_eq!(state(&aggregate), before);
     }
+
+    /// QA độc lập mint→tiêu thụ theo trục khởi tạo: thiết bị tin cậy
+    /// khác mint được ChangeEmail cả hai biến thể ở cổng thường lúc
+    /// đang chờ (InitiatorBlocked chỉ chặn phía khởi tạo) nhưng
+    /// aggregate đang chờ chặn khởi tạo/áp dụng lần hai
+    /// `PendingChangeAlreadyExists` không đổi state; thử lại exact
+    /// với ảnh chụp lệch trục là `SnapshotMismatch` (không phải
+    /// AlreadyPending), và grant thử lại mint dưới hạn chế lệch trục
+    /// (cổng thử lại không xét trục) trình kèm ảnh chụp lệch trục
+    /// vẫn bị aggregate chặn — trục chỉ neo ở ảnh chụp aggregate.
+    #[test]
+    fn qa_email_change_wait_other_device_mint_aggregate_blocks_retry_axis() {
+        let f = fx();
+        let (mut aggregate, operation, change) = pending_agg(&f);
+        let before = state(&aggregate);
+        let base = snapshot(&f, &aggregate);
+        let restriction = aggregate.restriction();
+
+        // Thiết bị khác mint ở cổng thường với hạn chế chờ thật.
+        let new_op = EmailChangeOperationId::new();
+        let other_grant = mint(
+            &f,
+            f.account,
+            restriction,
+            EmailChangeVariant::WithoutOldEmailAccess,
+            f.current,
+            f.third_email,
+            new_op,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.other_device),
+            SessionAuthentication::TrustedDevice,
+            at(20),
+            at(320),
+            at(20),
+        )
+        .unwrap();
+        assert_eq!(
+            initiate_with(
+                &mut aggregate,
+                new_op,
+                EmailChangeId::new(),
+                f.third_email,
+                &base,
+                EmailIdentityAvailability::Available,
+                other_grant,
+                otp_fresh(
+                    &f,
+                    new_op,
+                    EmailOtpPurpose::NewEmailForChange,
+                    f.third_email,
+                    at(20)
+                ),
+                policy(),
+                at(20),
+            ),
+            Err(EmailChangeError::PendingChangeAlreadyExists)
+        );
+        assert_eq!(state(&aggregate), before);
+
+        // Áp dụng còn email cũ từ thiết bị khác: mint qua cổng,
+        // aggregate chặn như trên.
+        let apply_op = EmailChangeOperationId::new();
+        let apply_grant = mint(
+            &f,
+            f.account,
+            restriction,
+            EmailChangeVariant::WithOldEmailAccess,
+            f.current,
+            f.third_email,
+            apply_op,
+            ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.other_device),
+            SessionAuthentication::TrustedDevice,
+            at(20),
+            at(320),
+            at(20),
+        )
+        .unwrap();
+        assert_eq!(
+            apply_with(
+                &f,
+                &mut aggregate,
+                apply_op,
+                f.third_email,
+                &base,
+                EmailIdentityAvailability::Available,
+                apply_grant,
+                otp_fresh(
+                    &f,
+                    apply_op,
+                    EmailOtpPurpose::OldEmailForChange,
+                    f.current,
+                    at(20)
+                ),
+                otp_fresh(
+                    &f,
+                    apply_op,
+                    EmailOtpPurpose::NewEmailForChange,
+                    f.third_email,
+                    at(20)
+                ),
+                policy(),
+                at(20),
+            ),
+            Err(EmailChangeError::PendingChangeAlreadyExists)
+        );
+        assert_eq!(state(&aggregate), before);
+
+        // Thử lại exact nhưng ảnh chụp lệch trục: SnapshotMismatch,
+        // không AlreadyPending, không đổi state.
+        let binding = retry_binding(&aggregate);
+        for initiator in [
+            RestrictionInitiator::Known(Some(f.other_device)),
+            RestrictionInitiator::Known(None),
+            RestrictionInitiator::Unknown,
+        ] {
+            let snap = EmailChangeSnapshot {
+                restriction: AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator },
+                ..base
+            };
+            let retry_grant = mint_pending_retry(&aggregate, binding, at(20));
+            assert_eq!(
+                initiate_with(
+                    &mut aggregate,
+                    operation,
+                    change,
+                    f.new_email,
+                    &snap,
+                    EmailIdentityAvailability::Available,
+                    retry_grant,
+                    otp_fresh(
+                        &f,
+                        operation,
+                        EmailOtpPurpose::NewEmailForChange,
+                        f.new_email,
+                        at(20)
+                    ),
+                    policy(),
+                    at(20),
+                ),
+                Err(EmailChangeError::SnapshotMismatch),
+                "{initiator:?}"
+            );
+            assert_eq!(state(&aggregate), before);
+        }
+
+        // Grant thử lại mint dưới hạn chế lệch trục vẫn mint (đường
+        // thử lại chỉ đòi đúng loại hạn chế chờ); trình kèm ảnh chụp
+        // lệch trục tương ứng vẫn bị aggregate chặn SnapshotMismatch.
+        let mut wrong_ctx = retry_context(&aggregate, binding);
+        wrong_ctx.restriction = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Unknown,
+        };
+        let wrong_grant = mint_pending_retry_with(
+            wrong_ctx,
+            binding,
+            retry_evidence(binding, at(20), at(320)),
+            at(20),
+        )
+        .unwrap();
+        let wrong_snap = EmailChangeSnapshot {
+            restriction: wrong_ctx.restriction,
+            ..base
+        };
+        assert_eq!(
+            initiate_with(
+                &mut aggregate,
+                operation,
+                change,
+                f.new_email,
+                &wrong_snap,
+                EmailIdentityAvailability::Available,
+                wrong_grant,
+                otp_fresh(
+                    &f,
+                    operation,
+                    EmailOtpPurpose::NewEmailForChange,
+                    f.new_email,
+                    at(20)
+                ),
+                policy(),
+                at(20),
+            ),
+            Err(EmailChangeError::SnapshotMismatch)
+        );
+        assert_eq!(state(&aggregate), before);
+    }
 }
