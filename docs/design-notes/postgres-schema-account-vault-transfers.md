@@ -118,12 +118,13 @@ file fail preflight có chủ đích.
 được theo `MATCH SIMPLE`, actor khác tài khoản không qua),
 nil UUID chặn mọi trục định danh, nguồn khác đích. Cột theo
 thứ tự record: tài khoản/chuyển/nguồn/đích/kênh/ảnh chụp,
-`total_bytes` + `declared_vault_ciphertext_bytes` +
-`sent_bytes`/`received_bytes` là `numeric` nguyên exact phủ
-toàn dải u64 (không `bigint` tràn ở 2^63, không float),
-`manifest_digest bytea`, consent di động/relay, phương thức
-khởi tạo đóng hai (`vault_password`/`biometric_current_set`),
-năm TTL đã áp, pha/cleanup đóng, các mốc
+`total_bytes` + `declared_vault_ciphertext_bytes` là
+`numeric` nguyên exact phủ toàn dải u64 (không `bigint`
+tràn ở 2^63, không float), `manifest_digest bytea`, consent
+relay/di động, phương thức khởi tạo đóng hai
+(`vault_password`/`biometric_current_set`), năm TTL đã áp,
+pha/cleanup đóng, `sent_bytes`/`received_bytes` `numeric`
+nguyên exact phủ toàn dải u64 như trên, các mốc
 created/pairing/relay/stored/retention/received/
 received-deadline/promote-initiated/effective/effectuated,
 `generation`, `last_event_at`, rồi trục thao tác cuối đã khử
@@ -355,9 +356,13 @@ ref của nó, các pha không xen kẽ theo tài khoản; audit/
 outbox/directive/notification + mục sổ thao tác ghi sau lớp
 5, mục sổ cuối cùng, không khóa đầu sổ lần đầu ở bước đó.
 Bundle promote thứ tự exact: khóa đầu sổ thiết bị →
-effectuate → promote con trỏ sổ thiết bị → complete → hai
-ref → audit/outbox → hai mục sổ chung. Guard đọc `FOR
-SHARE` các hàng bundle đã khóa/ghi trước (genesis: accounts
+effectuate → ref effectuate ngay sau → promote con trỏ sổ
+thiết bị → complete → ref complete ngay sau → audit/outbox
+→ hai mục sổ chung (ref effectuate không chờ sau complete:
+guard refs đòi exact hàng chuyển hiện tại, lúc đó hàng đã
+là thao tác complete nên ref effectuate không còn khớp).
+Guard đọc `FOR SHARE` các hàng bundle đã khóa/ghi trước
+(genesis: accounts
 → đầu sổ thiết bị → mục thiết bị; complete: đầu sổ + mục
 đích sau promote; invalidate: mục đích sau thu hồi; refs:
 hàng chuyển vừa ghi) nên không đảo thứ tự với bundle khóa
@@ -377,15 +382,19 @@ object + toàn file + DO preflight/từng câu grant-revoke theo
 vị trí, ma trận grant/revoke parse exact (worker không
 grant), marker semantic từng kind/pha/kênh/biên deadline,
 bound marker trần TTL/gói/khai báo/u64/digest/cửa sổ đồng
-hồ, từ cấm + quét mảnh identifier với allowlist
-`manifest_digest` duy nhất cho trục digest, và fixture đột
-biến semantic: preflight 23 hàng/object trồng, grant
+hồ, pin text thứ tự bundle promote (cả hai chỗ nêu trong
+migration: ref effectuate/complete ngay sau từng ghi, không
+dồn hai ref sau complete), từ cấm + quét mảnh identifier
+với allowlist `manifest_digest` duy nhất cho trục digest,
+và fixture đột biến semantic: preflight 23 hàng/object
+trồng, grant
 worker/`DELETE` hàng/`UPDATE` refs, cột secret/`updated_at`,
 `ALTER`, mười ba kind đột biến pha/actor/biên deadline ±1,
 cleanup từng kênh, trần gói exact/+1, khai báo vượt 5 GiB,
 digest 0/31 byte, sàn generation pha/kênh, active predicate
 bỏ cleanup, A-B-A trong transaction + chéo sổ chung,
 validator bỏ ref/sổ snapshot trung gian và effectuate trần,
+đảo hai ref bundle promote về sau complete,
 exact-retry/`NoChange` ghi `UPDATE`, comment/reformat và
 dollar-quote chung. Fixture semantic phải đỏ ở marker/check
 nghĩa, không chỉ hash.

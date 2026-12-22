@@ -18908,6 +18908,30 @@ def validate_0023(sql: str) -> tuple[int, list[str]]:
         check, sql, "0023",
         ("VT-B1", "VT-B2", "VT-B3", "VT-B4", "VT-B5", "VT-B6",
          "VT-B7"))
+    # VT-B5 promote bundle order, pinned as prose because the
+    # protocol lives in the header and guard comments (the
+    # semantic texts strip comments, so no marker or hash sees
+    # it): each operation reference is written immediately
+    # after its transfer write, since the reference guard
+    # demands the current row exact -- an effectuate reference
+    # deferred until after complete could never match the
+    # completed row, so writing both references after complete
+    # is an unexecutable bundle. Both statements of the order
+    # must carry the exact sequence.
+    prose = re.sub(r"\s+", " ", lower.replace("--", " "))
+    check(prose.count(
+              "lock the registry head, effectuate the transfer, "
+              "write the effectuate operation reference "
+              "immediately after it, promote the registry "
+              "pointer to the destination, complete the "
+              "transfer, write the complete operation reference "
+              "immediately after it, then audit and outbox, "
+              "then the two operation-ledger entries") == 2
+          and "write both operation references" not in prose
+          and "writes both references" not in prose,
+          "0023 VT-B5 promote bundle order exact in header and "
+          "guard comments (each reference immediately after "
+          "its write, never both after complete)")
 
     check(kinds == EXPECTED_KINDS_0023,
           f"0023 statement-kind sequence exact ({kinds})")
@@ -19521,6 +19545,29 @@ def mutation_fixtures_0023(sql: str) -> list[tuple[str, str, bool]]:
          once("NEW.resulting_generation > head_row.generation",
               "NEW.resulting_generation "
               "> head_row.generation + 1"), True),
+        ("0023 promote bundle both references after complete "
+         "rejected",
+         once("-- exact: lock the registry head, effectuate "
+              "the transfer,\n"
+              "-- write the effectuate operation reference "
+              "immediately after\n"
+              "-- it, promote the registry pointer to the "
+              "destination,\n"
+              "-- complete the transfer, write the complete "
+              "operation\n"
+              "-- reference immediately after it, then audit "
+              "and outbox, then\n"
+              "-- the two operation-ledger entries; see design "
+              "note); VT-B6 the",
+              "-- exact: lock the registry head, effectuate "
+              "the transfer,\n"
+              "-- promote the registry pointer to the "
+              "destination,\n"
+              "-- complete the transfer, write both operation "
+              "references,\n"
+              "-- then audit and outbox, then the two "
+              "operation-ledger\n"
+              "-- entries; see design note); VT-B6 the"), True),
         ("0023 preflight row count lowered to 22 rejected",
          once("<> 23", "<> 22"), True),
         ("0023 preflight row count raised to 24 rejected",
@@ -19606,7 +19653,8 @@ def mutation_fixtures_0023(sql: str) -> list[tuple[str, str, bool]]:
     # channel, the active predicate cleanup term, the A-B-A
     # reference and shared ledger namespaces in the transaction
     # and across both, the validator reference, ledger and
-    # effectuate demands, and the exact-retry and no-change
+    # effectuate demands, the promote bundle reference order,
+    # and the exact-retry and no-change
     # update replays) must be rejected on a semantic
     # marker/check, not only on the frozen hash: assert a
     # non-hash failure for each listed fixture so a future

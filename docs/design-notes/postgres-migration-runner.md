@@ -642,5 +642,5 @@ từng assert state/ACL database (kể cả grantee lạ
 CONNECT/CREATE/TEMP trên DB và USAGE/CREATE trên `public` bị thu
 hẹp assert)/default-privileges `migration` và
 `INSERT INTO migration` bị reject ở cả hai file; comment/reformat
-thuần vẫn được chấp nhận. Tổng checker: 4234 kiểm tra/1933
+thuần vẫn được chấp nhận. Tổng checker: 4235 kiểm tra/1934
 fixture; test runner: 65 test.

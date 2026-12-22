@@ -964,9 +964,10 @@ là trạng thái lịch sử ở thời điểm viết slice.
   pha vault_transfer sau lock/recovery/OTP/closure/email/
   cloud/vault_backup trước space, hàng (tài khoản, chuyển)
   tăng + ref sau từng ghi, audit/outbox/directive/
-  notification + sổ sau, sổ cuối, bundle promote registry→
-  effectuate→registry promote→complete→refs→audit/outbox→hai
-  mục sổ; ACL tự mang cuối file: REVOKE PUBLIC hai bảng/ba
+  notification + sổ sau, sổ cuối, bundle promote khóa đầu sổ
+  thiết bị→effectuate→ref effectuate ngay sau→promote con
+  trỏ→complete→ref complete ngay sau→audit/outbox→hai mục
+  sổ; ACL tự mang cuối file: REVOKE PUBLIC hai bảng/ba
   function, app SELECT/INSERT/UPDATE hàng + SELECT/INSERT
   refs, worker không gì, không grant option. Không cột
   khóa/mã ghép cặp/tên tệp/IP/token relay/email/session/
@@ -1330,11 +1331,11 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi ba
-migration + hằng assert của runner; tổng 4234 kiểm tra/1933
+migration + hằng assert của runner; tổng 4235 kiểm tra/1934
 fixture, test runner 65 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến,
-slice 0023 có 213 kiểm tra và 102 fixture đột biến
+slice 0023 có 214 kiểm tra và 103 fixture đột biến
 (marker/fixture semantic từng slot mục đích: `burn_present[i]`
 ghi + xét witness, gán terminal, conflict-before, exact-compare
 bảy trục, hạng sàn generation từng purpose, purpose validator

@@ -151,10 +151,13 @@
 -- operation reference row, then the space rows and the
 -- remaining layer 5 aggregates, and audit, outbox, directive,
 -- notification and operation-ledger entries only after that
--- with the ledger entries last; the promote bundle locks the
--- registry, effectuates, promotes the registry pointer,
--- completes, writes both references, then audit and outbox,
--- then its two ledger entries; see design note); VT-B6 the
+-- with the ledger entries last; the promote bundle order is
+-- exact: lock the registry head, effectuate the transfer,
+-- write the effectuate operation reference immediately after
+-- it, promote the registry pointer to the destination,
+-- complete the transfer, write the complete operation
+-- reference immediately after it, then audit and outbox, then
+-- the two operation-ledger entries; see design note); VT-B6 the
 -- deferred commit validator on both tables (the exact
 -- operation reference and the shared operation ledger entry
 -- present at commit for every queued transfer snapshot, the
@@ -1209,10 +1212,12 @@ CREATE INDEX ix_account_vault_transfers_received_deadline
 -- bundle has just written; no guard reads account state,
 -- restriction, trust, grant or assertion material, which stays
 -- the caller's side. The promote bundle order is exact: lock
--- the registry head, effectuate the transfer, promote the
--- registry pointer to the destination, complete the transfer,
--- write both operation references, then audit and outbox, then
--- the two operation-ledger entries, so the completion token
+-- the registry head, effectuate the transfer, write the
+-- effectuate operation reference immediately after it,
+-- promote the registry pointer to the destination, complete
+-- the transfer, write the complete operation reference
+-- immediately after it, then audit and outbox, then the two
+-- operation-ledger entries, so the completion token
 -- minted at effectuation is consumed inside the one bundle the
 -- validator judges. Several transitions in one transaction
 -- repeat the CAS step in effect order, each with its reference
@@ -1731,8 +1736,10 @@ CREATE TRIGGER trg_account_vault_transfer_operations_guard
     EXECUTE FUNCTION app.guard_account_vault_transfer_operations();
 
 -- The deferred commit validator runs at commit, after the
--- whole bundle, so the reference row and the shared ledger
--- entry may be written in bundle order after the transfer row.
+-- whole bundle, so the shared ledger entry may be written in
+-- bundle order after the transfer row; the reference row may
+-- not wait: its guard demands the current transfer row exact,
+-- so each reference is written immediately after its write.
 -- Per queued transfer snapshot it demands the exact operation
 -- reference of that snapshot and the shared operation ledger
 -- entry of its last operation, so an intermediate transition
