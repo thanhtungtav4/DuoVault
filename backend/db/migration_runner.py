@@ -1915,7 +1915,7 @@ def _reject_duplicate_keys(pairs):
 def _reject_surrogates(document) -> None:
     """Reject lone surrogates anywhere in the parsed JSON.
 
-    ``json.loads`` happily produces them from ``\ud800`` escapes;
+    ``json.loads`` happily produces them from ``\\ud800`` escapes;
     they are not valid text, would crash UTF-8 encoding of any
     output, and must surface as InvalidAppliedStateError, not as a
     stray UnicodeEncodeError.
