@@ -175,8 +175,20 @@ phải đúng, không chỉ "không sai" — gương `rehydrate`:
   không-genesis `generation > 1` — `generation = 1` khi và
   chỉ khi genesis.
 - Sàn generation `rehydrate`: chuỗi dương n đòi
-  `generation ≥ n + 2`; chuỗi 0 có cả lần đang bay + lần
-  cuối ≥ 4; chỉ lần đang bay ≥ 2; chỉ lần cuối ≥ 3.
+  `generation ≥ n + 2`; chuỗi 0 đang bay + lần cuối
+  `failed` ≥ 3 — sàn dưới vì một mutation từ genesis chỉ
+  tạo lần đang bay hoặc xoay, và 3 đạt được bằng đường gộp
+  begin-after-expire decay muộn lần đầu (`create`
+  generation 1 → `begin_attempt(F)` tại `t0` generation 2
+  → `begin_attempt(A)` tại `t0 + 120 + 2592000` đếm lần
+  sai hết TTL của `F` tại `t0 + 120`, decay ngay chuỗi vừa
+  đếm về 0 rồi admission `A` trong cùng mutation
+  generation 3, lần cuối `(F, failed)`); chuỗi 0 đang bay
+  + lần cuối `succeeded` ≥ 4 vì lần cuối thành công cần
+  admission của chính nó + mutation ghi kết cục riêng
+  (đường đó xóa lần đang bay) rồi admission hiện tại mới
+  (1 + 3 mutation), không đường gộp nào tạo cả hai trong
+  một mutation; chỉ lần đang bay ≥ 2; chỉ lần cuối ≥ 3.
 - Trần: version/generation 1..1000000000, failures
   0..4294967295 (trần `u32` domain), ref
   `resulting_generation` 2..1000000000.
@@ -295,14 +307,20 @@ commit; lịch sử chuyển không quét lại ở validator.
 ### RK-B5 — Giao thức ghi và thứ tự khóa
 
 Đầu sổ ledger các lớp trước khóa+ghi theo thứ tự lớp trước
-aggregate nguồn lớp 5. Trong lớp 5: đầu khóa tài khoản đầu
-tiên (kèm operation/history của nó), rồi đầu recovery này
-(nhiều tài khoản `account_id` tăng dần), mỗi đầu kèm ngay
-hàng ref của nó, rồi hàng đổi email, cloud, space và phần
-còn lại lớp 5 theo thứ tự đã lập; audit/outbox/mục sổ thao
-tác chỉ sau lớp 5. Đầu recovery đứng ngay sau đầu khóa vì
-khóa tài khoản quyết hạn chế phần còn lại của bundle đọc và
-lần trình khóa được xét theo hạn chế đó, trong khi chuyển
+aggregate nguồn lớp 5. Trong lớp 5, thứ tự là theo pha,
+không xen kẽ theo tài khoản: trước hết mọi đầu khóa tài
+khoản theo `account_id` tăng dần, mỗi đầu kèm ngay
+operation/history của nó; chỉ khi pha đầu khóa xong mới
+tới mọi đầu recovery theo `account_id` tăng dần, mỗi đầu
+kèm ngay hàng ref của nó; rồi hàng đổi email, cloud, space
+và phần còn lại lớp 5 theo thứ tự đã lập; audit/outbox/mục
+sổ thao tác chỉ sau lớp 5. Bundle nhiều tài khoản không
+khóa theo cặp (khóa + recovery) của từng tài khoản rồi mới
+sang tài khoản kế — hai pha đầu sổ tách hẳn để mọi bundle
+cùng một thứ tự toàn cục. Pha đầu recovery đứng ngay sau pha
+đầu khóa vì khóa tài khoản quyết hạn chế phần còn lại của
+bundle đọc và lần trình khóa được xét theo hạn chế đó,
+trong khi chuyển
 đổi email/cloud/space phía sau có thể tiêu thụ khẳng định
 đã xác minh khóa cùng bundle ghi — khóa email/space trước
 rồi đầu recovery sau sẽ đảo với bundle trình khóa khóa đầu
@@ -359,7 +377,17 @@ cột/constraint/function/trigger exact (không index),
 hash đóng băng mọi object gồm DO preflight và từng câu
 grant/revoke theo vị trí, marker RK-B1..B7 + bound
 120/2592000/900/3600/14400/43200/86400/1000000000/
-4294967295/cửa sổ đồng hồ đếm exact, ma trận grant/revoke
+4294967295/cửa sổ đồng hồ đếm exact, marker ngữ nghĩa đếm
+exact cho các nhóm validator đòi ref từng snapshot (cổng
+đòi + predicate exact lần đang bay/rotation/lần cuối +
+ref xếp hàng không đi trước đầu), guard ref pin exact
+attempt/rotation, PK refs composite (`account_id`,
+`identifier`), distinctness (CHECK lần đang bay/lần cuối/
+mutation + từng nhánh guard) và sàn generation exact
+(chuỗi dương n + 2, đang bay + lần cuối `failed` sàn 3,
+`succeeded` sàn 4) để fixture các nhóm đó đỏ vì marker
+ngữ nghĩa chứ không chỉ vì hash — checker tự khẳng định
+điều đó cho các fixture được liệt kê — ma trận grant/revoke
 parse exact, từ cấm + mảnh identifier allowlist
 `recovery_key_*`, fixture đột biến từng nhánh/guard/
 validator/preflight/ACL.

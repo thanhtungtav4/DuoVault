@@ -16333,7 +16333,7 @@ EXPECTED_HASHES_0021 = {'constraint:account_recovery_key_attempt_refs.ck_account
  'constraint:account_recovery_key_attempt_refs.pk_account_recovery_key_attempt_refs': '3b10d77261a230d2',
  'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_chain': '0adc7af0abdefaa8',
  'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_failures': '3046f55d8ea2bec5',
- 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_floor': '526df9c4fea34201',
+ 'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_floor': '430df7e9989f96fa',
  'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_generation': '89ff77b84cf19abf',
  'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_ids_not_nil': '6d658e7adcfc17d6',
  'constraint:account_recovery_key_attempts.ck_account_recovery_key_attempts_in_flight': '6b8c43f98a31782b',
@@ -16352,7 +16352,7 @@ EXPECTED_HASHES_0021 = {'constraint:account_recovery_key_attempt_refs.ck_account
  'function:guard_account_recovery_key_attempt_refs': '0d38a14a46a677bb',
  'function:guard_account_recovery_key_attempts': '773aea9b4353bbf2',
  'function:validate_account_recovery_key_attempts': 'fae6dcec4177b27d',
- 'migration:normalized': 'd13a806b04e7a3b2',
+ 'migration:normalized': 'dfa5c5489291966b',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'statement:do:0': '1bbabebcf3558825',
@@ -16364,7 +16364,7 @@ EXPECTED_HASHES_0021 = {'constraint:account_recovery_key_attempt_refs.ck_account
  'statement:revoke:3': '94b80d5911b8ec29',
  'statement:revoke:4': 'bcf941c8ff7d7a81',
  'table:account_recovery_key_attempt_refs': '56c16d15faa6d4e1',
- 'table:account_recovery_key_attempts': 'a3582c9a03aa5335',
+ 'table:account_recovery_key_attempts': '228c5a69d173909f',
  'trigger:trg_account_recovery_key_attempt_refs_guard': '2dac00ee23e5af78',
  'trigger:trg_account_recovery_key_attempt_refs_valid': '9a9275f751883088',
  'trigger:trg_account_recovery_key_attempts_guard': '73ca6aebd74267b7',
@@ -16458,6 +16458,96 @@ MARKERS_0021 = [('RK-B1 genesis generation 1', 'NEW.generation <> 1', 1),
  ('RK-B6 validator last attempt reference',
   "identifier = NEW.last_attempt_id AND identifier_kind = 'attempt' )",
   1),
+ # Semantic markers for the groups whose fixtures must fail
+ # on meaning, not only on the frozen hash: validator
+ # reference demands, reference-guard pins, the composite
+ # refs primary key, identifier distinctness and the
+ # generation floor. mutation_fixtures_0021 asserts a
+ # non-hash failure for the listed fixtures of these groups.
+ ('RK-B6 validator in-flight demand gate',
+  'NEW.in_flight_attempt_id IS NOT NULL AND NOT EXISTS', 1),
+ ('RK-B6 validator rotation demand gate',
+  "NEW.last_mutation_kind = 'key_rotated' AND NOT EXISTS", 1),
+ ('RK-B6 validator expire/outcome demand gate',
+  "NEW.last_mutation_kind IN ( 'attempt_expired', "
+  "'outcome_succeeded', 'outcome_failed' ) AND NOT EXISTS", 1),
+ ('RK-B6 validator last attempt demand gate',
+  'NEW.last_attempt_id IS NOT NULL AND NOT EXISTS', 1),
+ ('RK-B6 validator in-flight reference pin exact',
+  'account_id = NEW.account_id AND identifier = '
+  'NEW.in_flight_attempt_id AND identifier_kind = '
+  "'attempt' AND purpose = NEW.in_flight_purpose AND "
+  'recovery_key_version = NEW.recovery_key_version AND '
+  'resulting_generation = NEW.generation AND recorded_at = '
+  'NEW.in_flight_begun_at', 1),
+ ('RK-B6 validator rotation reference pin exact',
+  'account_id = NEW.account_id AND identifier = '
+  'NEW.last_mutation_id AND identifier_kind = '
+  "'rotation' AND purpose IS NULL AND "
+  'recovery_key_version = NEW.recovery_key_version AND '
+  'resulting_generation = NEW.generation AND recorded_at = '
+  'NEW.last_event_at', 1),
+ ('RK-B6 validator expire/outcome reference pin exact',
+  'account_id = NEW.account_id AND identifier = '
+  'NEW.last_attempt_id AND identifier_kind = '
+  "'attempt' AND recovery_key_version = "
+  'NEW.recovery_key_version AND resulting_generation = '
+  'NEW.generation - 1', 1),
+ ('RK-B6 validator queued reference not ahead of head',
+  'NEW.resulting_generation > head_row.generation OR '
+  'NEW.recovery_key_version > head_row.recovery_key_version '
+  'OR NEW.recorded_at > head_row.last_event_at', 1),
+ ('RK-B3 reference guard head read share-locked by account',
+  'WHERE account_id = NEW.account_id FOR SHARE', 2),
+ ('RK-B3 reference guard attempt pin exact',
+  "head_row.last_mutation_kind = 'attempt_begun' AND "
+  'head_row.last_mutation_id = NEW.identifier AND '
+  'head_row.in_flight_attempt_id = NEW.identifier AND '
+  'head_row.in_flight_purpose = NEW.purpose AND '
+  'head_row.recovery_key_version = NEW.recovery_key_version '
+  'AND head_row.generation = NEW.resulting_generation AND '
+  'head_row.in_flight_begun_at = NEW.recorded_at', 1),
+ ('RK-B3 reference guard rotation pin exact',
+  "head_row.last_mutation_kind = 'key_rotated' AND "
+  'head_row.last_mutation_id = NEW.identifier AND '
+  'NEW.purpose IS NULL AND head_row.recovery_key_version = '
+  'NEW.recovery_key_version AND head_row.generation = '
+  'NEW.resulting_generation AND head_row.last_event_at = '
+  'NEW.recorded_at AND head_row.consecutive_failures = 0 AND '
+  'head_row.in_flight_attempt_id IS NULL', 1),
+ ('RK-B3 refs primary key composite account identifier',
+  'pk_account_recovery_key_attempt_refs PRIMARY KEY '
+  '(account_id, identifier)', 1),
+ ('RK-B4 check in-flight distinct from last attempt',
+  'in_flight_attempt_id <> last_attempt_id', 1),
+ ('RK-B4 check mutation distinct from last attempt',
+  'last_mutation_id <> last_attempt_id', 2),
+ ('RK-B2 branch new attempt distinct from last attempt',
+  'NEW.in_flight_attempt_id IS DISTINCT FROM '
+  'OLD.last_attempt_id', 2),
+ ('RK-B2 branch fresh begin distinct from recorded mutation',
+  'NEW.in_flight_attempt_id IS DISTINCT FROM '
+  'OLD.last_mutation_id', 1),
+ ('RK-B2 branch begin-after-expire distinct from expired',
+  'NEW.in_flight_attempt_id IS DISTINCT FROM '
+  'OLD.in_flight_attempt_id', 1),
+ ('RK-B2 branch rotation distinct from expired attempt',
+  'NEW.last_mutation_id IS DISTINCT FROM '
+  'OLD.in_flight_attempt_id', 1),
+ ('RK-B2 branch rotation distinct from last attempt',
+  'NEW.last_mutation_id IS DISTINCT FROM OLD.last_attempt_id',
+  2),
+ ('RK-B2 branch rotation distinct from recorded mutation',
+  'NEW.last_mutation_id IS DISTINCT FROM OLD.last_mutation_id',
+  1),
+ ('RK-B4 generation floor exact failed three succeeded four',
+  'generation >= CASE WHEN consecutive_failures > 0 THEN '
+  'consecutive_failures + 2 WHEN in_flight_attempt_id IS NOT '
+  "NULL AND last_attempt_outcome = 'failed' THEN 3 WHEN "
+  'in_flight_attempt_id IS NOT NULL AND last_attempt_id IS '
+  'NOT NULL THEN 4 WHEN in_flight_attempt_id IS NOT NULL '
+  'THEN 2 WHEN last_attempt_id IS NOT NULL THEN 3 ELSE 1 '
+  'END', 1),
  ('preflight exact 21 applied rows', '<> 21', 1),
  ('preflight own state row',
   "'21:0021_account_recovery_key_attempts.sql'",
@@ -16795,6 +16885,24 @@ def mutation_fixtures_0021(sql: str) -> list[tuple[str, str, bool]]:
         ("0021 check generation floor lowered rejected",
          once("THEN consecutive_failures + 2",
               "THEN consecutive_failures + 1"), True),
+        ("0021 check generation floor failed last lowered "
+         "rejected",
+         once("AND last_attempt_outcome = 'failed' THEN 3",
+              "AND last_attempt_outcome = 'failed' THEN 2"),
+         True),
+        ("0021 check generation floor failed last raised "
+         "rejected",
+         once("AND last_attempt_outcome = 'failed' THEN 3",
+              "AND last_attempt_outcome = 'failed' THEN 4"),
+         True),
+        ("0021 check generation floor succeeded last lowered "
+         "rejected",
+         once("AND last_attempt_id IS NOT NULL THEN 4",
+              "AND last_attempt_id IS NOT NULL THEN 3"), True),
+        ("0021 check generation floor outcome flipped rejected",
+         once("AND last_attempt_outcome = 'failed' THEN 3",
+              "AND last_attempt_outcome = 'succeeded' THEN 3"),
+         True),
         ("0021 check genesis shape widened rejected",
          once("AND generation = 1\n"
               "                AND consecutive_failures = 0",
@@ -16843,10 +16951,172 @@ def mutation_fixtures_0021(sql: str) -> list[tuple[str, str, bool]]:
          once("head_row.last_event_at = NEW.recorded_at",
               "head_row.last_event_at <> NEW.recorded_at"),
          True),
+        ("0021 validator expire/outcome reference demand "
+         "dropped rejected",
+         once("NEW.last_mutation_kind IN (\n"
+              "                        'attempt_expired', "
+              "'outcome_succeeded',\n"
+              "                        'outcome_failed'\n"
+              "                    )",
+              "NEW.last_mutation_kind NOT IN (\n"
+              "                        'attempt_expired', "
+              "'outcome_succeeded',\n"
+              "                        'outcome_failed'\n"
+              "                    )"), True),
+        ("0021 validator in-flight reference version unpinned "
+         "rejected",
+         nth("= NEW.recovery_key_version",
+             "<> NEW.recovery_key_version", 3), True),
+        ("0021 validator in-flight reference generation "
+         "unpinned rejected",
+         nth("= NEW.generation\n"
+             "                            AND recorded_at\n"
+             "                                = "
+             "NEW.in_flight_begun_at",
+             "<> NEW.generation\n"
+             "                            AND recorded_at\n"
+             "                                = "
+             "NEW.in_flight_begun_at", 1), True),
+        ("0021 validator in-flight reference recorded instant "
+         "unpinned rejected",
+         once("= NEW.in_flight_begun_at",
+              "<> NEW.in_flight_begun_at"), True),
+        ("0021 validator rotation reference purpose unpinned "
+         "rejected",
+         once("AND purpose IS NULL\n"
+              "                            AND "
+              "recovery_key_version",
+              "AND purpose IS NOT NULL\n"
+              "                            AND "
+              "recovery_key_version"), True),
+        ("0021 validator rotation reference version unpinned "
+         "rejected",
+         nth("= NEW.recovery_key_version",
+             "<> NEW.recovery_key_version", 4), True),
+        ("0021 validator rotation reference generation "
+         "unpinned rejected",
+         once("= NEW.generation\n"
+              "                            AND recorded_at = "
+              "NEW.last_event_at",
+              "<> NEW.generation\n"
+              "                            AND recorded_at = "
+              "NEW.last_event_at"), True),
+        ("0021 validator rotation reference recorded instant "
+         "unpinned rejected",
+         once("AND recorded_at = NEW.last_event_at",
+              "AND recorded_at <> NEW.last_event_at"), True),
+        ("0021 validator last attempt reference kind flipped "
+         "rejected",
+         once("AND identifier = NEW.last_attempt_id\n"
+              "                            AND identifier_kind "
+              "= 'attempt'\n"
+              "                    )",
+              "AND identifier = NEW.last_attempt_id\n"
+              "                            AND identifier_kind "
+              "= 'rotation'\n"
+              "                    )"), True),
+        ("0021 validator queued reference generation ahead "
+         "allowed rejected",
+         once("NEW.resulting_generation > head_row.generation",
+              "NEW.resulting_generation < head_row.generation"),
+         True),
+        ("0021 validator queued reference version ahead "
+         "allowed rejected",
+         once("OR NEW.recovery_key_version\n"
+              "                > head_row.recovery_key_version",
+              "OR NEW.recovery_key_version\n"
+              "                < head_row.recovery_key_version"),
+         True),
+        ("0021 validator queued reference recorded instant "
+         "ahead allowed rejected",
+         once("NEW.recorded_at > head_row.last_event_at",
+              "NEW.recorded_at < head_row.last_event_at"),
+         True),
+        ("0021 reference guard attempt generation unpinned "
+         "rejected",
+         nth("head_row.generation\n"
+             "                        = NEW.resulting_generation",
+             "head_row.generation\n"
+             "                        <> NEW.resulting_generation",
+             1), True),
+        ("0021 reference guard attempt identifier unpinned "
+         "rejected",
+         once("head_row.in_flight_attempt_id\n"
+              "                        = NEW.identifier",
+              "head_row.in_flight_attempt_id\n"
+              "                        <> NEW.identifier"), True),
+        ("0021 reference guard attempt mutation unpinned "
+         "rejected",
+         nth("head_row.last_mutation_id = NEW.identifier",
+             "head_row.last_mutation_id <> NEW.identifier", 1),
+         True),
+        ("0021 reference guard rotation generation unpinned "
+         "rejected",
+         nth("head_row.generation\n"
+             "                        = NEW.resulting_generation",
+             "head_row.generation\n"
+             "                        <> NEW.resulting_generation",
+             2), True),
+        ("0021 reference guard rotation mutation unpinned "
+         "rejected",
+         nth("head_row.last_mutation_id = NEW.identifier",
+             "head_row.last_mutation_id <> NEW.identifier", 2),
+         True),
+        ("0021 reference guard rotation purpose unpinned "
+         "rejected",
+         once("AND NEW.purpose IS NULL",
+              "AND NEW.purpose IS NOT NULL"), True),
+        ("0021 reference guard rotation version unpinned "
+         "rejected",
+         nth("head_row.recovery_key_version\n"
+             "                        = NEW.recovery_key_version",
+             "head_row.recovery_key_version\n"
+             "                        <> NEW.recovery_key_version",
+             2), True),
+        ("0021 reference guard rotation chain unpinned "
+         "rejected",
+         once("head_row.consecutive_failures = 0",
+              "head_row.consecutive_failures >= 0"), True),
+        ("0021 reference guard rotation in-flight unpinned "
+         "rejected",
+         once("head_row.in_flight_attempt_id IS NULL",
+              "head_row.in_flight_attempt_id IS NOT NULL"),
+         True),
+        ("0021 check in-flight distinctness dropped rejected",
+         once("in_flight_attempt_id <> last_attempt_id",
+              "in_flight_attempt_id = last_attempt_id"), True),
+        ("0021 check begun mutation distinctness dropped "
+         "rejected",
+         nth("last_mutation_id <> last_attempt_id",
+             "last_mutation_id = last_attempt_id", 1), True),
+        ("0021 check rotation mutation distinctness dropped "
+         "rejected",
+         nth("last_mutation_id <> last_attempt_id",
+             "last_mutation_id = last_attempt_id", 2), True),
+        ("0021 branch 1 new attempt reusing last rejected",
+         nth("IS DISTINCT FROM OLD.last_attempt_id",
+             "IS DISTINCT FROM OLD.account_id", 1), True),
+        ("0021 branch 2 new attempt reusing last rejected",
+         nth("IS DISTINCT FROM OLD.last_attempt_id",
+             "IS DISTINCT FROM OLD.account_id", 2), True),
+        ("0021 branch 1 new attempt reusing recorded mutation "
+         "rejected",
+         nth("IS DISTINCT FROM OLD.last_mutation_id",
+             "IS DISTINCT FROM OLD.account_id", 1), True),
+        ("0021 branch 6 rotation reusing recorded mutation "
+         "rejected",
+         nth("IS DISTINCT FROM OLD.last_mutation_id",
+             "IS DISTINCT FROM OLD.account_id", 2), True),
         ("0021 cross-kind identifier reuse allowed rejected",
          once("PRIMARY KEY (account_id, identifier)",
               "PRIMARY KEY (account_id, identifier, "
               "identifier_kind)"), True),
+        ("0021 refs primary key account dropped rejected",
+         once("PRIMARY KEY (account_id, identifier)",
+              "PRIMARY KEY (identifier)"), True),
+        ("0021 refs primary key identifier dropped rejected",
+         once("PRIMARY KEY (account_id, identifier)",
+              "PRIMARY KEY (account_id)"), True),
         ("0021 reference update allowed rejected",
          once("ELSIF TG_OP = 'UPDATE' THEN\n"
               "        PERFORM app.guard_fail();\n"
@@ -16926,6 +17196,104 @@ def mutation_fixtures_0021(sql: str) -> list[tuple[str, str, bool]]:
               'create\n    table "app".'
               '"account_recovery_key_attempts" (\n'), False),
     ]
+    # The validator-demand, reference-guard-pin, composite
+    # refs-PK, distinctness and generation-floor fixtures
+    # must be rejected on a semantic marker/check, not only
+    # on the frozen hash: assert a non-hash failure for each
+    # listed fixture so a future marker removal cannot
+    # silently demote these groups back to hash-only cover.
+    semantic_labels = {
+        "0021 check generation floor lowered rejected",
+        "0021 check generation floor failed last lowered "
+        "rejected",
+        "0021 check generation floor failed last raised "
+        "rejected",
+        "0021 check generation floor succeeded last lowered "
+        "rejected",
+        "0021 check generation floor outcome flipped rejected",
+        "0021 validator in-flight reference demand dropped "
+        "rejected",
+        "0021 validator rotation reference demand dropped "
+        "rejected",
+        "0021 validator last attempt reference dropped rejected",
+        "0021 validator expire/outcome reference demand "
+        "dropped rejected",
+        "0021 validator outcome reference generation skewed "
+        "rejected",
+        "0021 validator in-flight reference version unpinned "
+        "rejected",
+        "0021 validator in-flight reference generation "
+        "unpinned rejected",
+        "0021 validator in-flight reference recorded instant "
+        "unpinned rejected",
+        "0021 validator rotation reference purpose unpinned "
+        "rejected",
+        "0021 validator rotation reference version unpinned "
+        "rejected",
+        "0021 validator rotation reference generation "
+        "unpinned rejected",
+        "0021 validator rotation reference recorded instant "
+        "unpinned rejected",
+        "0021 validator last attempt reference kind flipped "
+        "rejected",
+        "0021 validator queued reference generation ahead "
+        "allowed rejected",
+        "0021 validator queued reference version ahead "
+        "allowed rejected",
+        "0021 validator queued reference recorded instant "
+        "ahead allowed rejected",
+        "0021 reference guard purpose unpinned rejected",
+        "0021 reference guard version unpinned rejected",
+        "0021 reference guard recorded instant unpinned "
+        "rejected",
+        "0021 rotation reference recorded instant unpinned "
+        "rejected",
+        "0021 reference guard attempt generation unpinned "
+        "rejected",
+        "0021 reference guard attempt identifier unpinned "
+        "rejected",
+        "0021 reference guard attempt mutation unpinned "
+        "rejected",
+        "0021 reference guard rotation generation unpinned "
+        "rejected",
+        "0021 reference guard rotation mutation unpinned "
+        "rejected",
+        "0021 reference guard rotation purpose unpinned "
+        "rejected",
+        "0021 reference guard rotation version unpinned "
+        "rejected",
+        "0021 reference guard rotation chain unpinned "
+        "rejected",
+        "0021 reference guard rotation in-flight unpinned "
+        "rejected",
+        "0021 check in-flight distinctness dropped rejected",
+        "0021 check begun mutation distinctness dropped "
+        "rejected",
+        "0021 check rotation mutation distinctness dropped "
+        "rejected",
+        "0021 branch 1 new attempt reusing last rejected",
+        "0021 branch 2 new attempt reusing last rejected",
+        "0021 branch 1 new attempt reusing recorded mutation "
+        "rejected",
+        "0021 branch 6 rotation reusing recorded mutation "
+        "rejected",
+        "0021 branch 2 new attempt reusing expired rejected",
+        "0021 branch 6 rotation reusing last attempt rejected",
+        "0021 branch 7 rotation reusing expired rejected",
+        "0021 branch 7 rotation reusing last attempt rejected",
+        "0021 cross-kind identifier reuse allowed rejected",
+        "0021 refs primary key account dropped rejected",
+        "0021 refs primary key identifier dropped rejected",
+    }
+    by_label = {label: mutated for label, mutated, _ in fixtures}
+    for label in sorted(semantic_labels):
+        assert label in by_label, (
+            f"0021 semantic fixture missing: {label}")
+        _, failures = validate_0021(by_label[label])
+        assert any("frozen object hashes" not in failure
+                   for failure in failures), (
+            f"0021 fixture rejected only by hash: {label} "
+            f"(failures: {failures[:3]})")
     fixtures += _dollar_quote_comment_fixtures(sql, "0021 ")
     fixtures += _apostrophe_comment_case_flip_fixtures(
         sql, "0021 ")

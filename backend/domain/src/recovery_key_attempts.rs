@@ -1124,10 +1124,31 @@ impl AccountRecoveryKeyAttempts {
     /// lần sai trong chuỗi hiện tại cần một admission riêng và
     /// lần sai cuối cần một mutation quan sát riêng (quan sát
     /// hết TTL có thể trùng admission kế tiếp) nên bộ đếm dương
-    /// đòi `generation >= consecutive_failures + 2`; bộ đếm 0
-    /// đang bay kèm lần cuối đã ghi đòi ít nhất 4, chỉ lần cuối
-    /// đã ghi đòi ít nhất 3, chỉ đang bay đòi ít nhất 2. Tràn
-    /// số học khi kiểm cũng là từ chối.
+    /// đòi `generation >= consecutive_failures + 2`. Bộ đếm 0
+    /// đang bay kèm lần cuối `Failed` đòi ít nhất 3, không
+    /// phải 4: một mutation duy nhất từ genesis chỉ tạo được
+    /// lần đang bay hoặc xoay, không tạo cả hai trục, nên sàn
+    /// dưới là 3; và 3 đạt được bằng đường gộp
+    /// begin-after-expire decay muộn lần đầu — `create`
+    /// (generation 1) → `begin_attempt(F)` tại `t0`
+    /// (generation 2) → `begin_attempt(A)` tại
+    /// `t0 + 120 + 2592000` tính lần sai hết TTL của `F` tại
+    /// `t0 + 120`, decay ngay chuỗi vừa đếm về 0 vì mốc quan
+    /// sát đúng 30 ngày sau mốc hết TTL, rồi admission `A`
+    /// trong cùng mutation (generation 3, bộ đếm 0, đang bay
+    /// `A`, lần cuối `(F, Failed)`). Bộ đếm 0 đang bay kèm
+    /// lần cuối `Succeeded` đòi ít nhất 4: lần cuối thành
+    /// công chỉ sinh từ `record_outcome(Succeeded)`, đường đó
+    /// cần admission của chính lần thử đó rồi một mutation
+    /// ghi kết cục riêng và xóa lần đang bay, nên lần đang
+    /// bay hiện tại cần thêm một admission nữa sau đó
+    /// (genesis 1 + admission + ghi kết cục + admission =
+    /// 4); không đường gộp nào tạo lần cuối `Succeeded` kèm
+    /// lần đang bay trong một mutation (begin-after-expire
+    /// tạo lần cuối `Failed`, xoay giữ nguyên lần cuối và
+    /// không để lần đang bay). Chỉ lần cuối đã ghi đòi ít
+    /// nhất 3, chỉ đang bay đòi ít nhất 2. Tràn số học khi
+    /// kiểm cũng là từ chối.
     pub fn rehydrate(
         record: AccountRecoveryKeyAttemptsRecord,
         expected_account_id: AccountId,
@@ -1220,12 +1241,20 @@ impl AccountRecoveryKeyAttempts {
         }
         // Sàn generation khả thi (chứng minh ở doc hàm): chuỗi
         // sai dương cần mỗi lần sai một admission + một mutation
-        // quan sát lần sai cuối; đang bay kèm lần cuối đã ghi
-        // cần admission/kết cục/admission; chỉ lần cuối đã ghi
-        // cần admission + kết cục. Phiên bản khóa không cho sàn
-        // vì genesis lười bắt đầu ở phiên bản hiện hành bất kỳ.
+        // quan sát lần sai cuối; đang bay kèm lần cuối `Failed`
+        // ở bộ đếm 0 đạt sàn 3 bằng begin-after-expire decay
+        // muộn gộp quan sát hết TTL + admission vào một
+        // mutation, còn lần cuối `Succeeded` cần
+        // admission/kết cục/admission nên sàn 4; chỉ lần cuối
+        // đã ghi cần admission + kết cục. Phiên bản khóa không
+        // cho sàn vì genesis lười bắt đầu ở phiên bản hiện
+        // hành bất kỳ.
         let generation_floor = if record.consecutive_failures > 0 {
             u64::from(record.consecutive_failures) + 2
+        } else if in_flight.is_some()
+            && last_attempt.is_some_and(|last| last.outcome == RecoveryKeyAttemptOutcome::Failed)
+        {
+            3
         } else if in_flight.is_some() && last_attempt.is_some() {
             4
         } else if in_flight.is_some() {
@@ -2870,8 +2899,10 @@ mod tests {
                 RecoveryKeyAttemptError::InvalidRecord
             );
         }
-        // Sàn generation: chỉ lần cuối đã ghi cần 3, đang bay
-        // kèm lần cuối cần 4.
+        // Sàn generation: chỉ lần cuối đã ghi cần 3; đang bay
+        // kèm lần cuối `Failed` ở bộ đếm 0 cần 3 (đường gộp
+        // begin-after-expire decay muộn, xem regression dưới),
+        // kèm lần cuối `Succeeded` cần 4.
         let mut aggregate = fresh(0);
         fail_once(&mut aggregate, RecoveryKeyAttemptPurpose::EnrollDevice, 0);
         let mut record = aggregate.to_record();
@@ -2880,15 +2911,102 @@ mod tests {
             AccountRecoveryKeyAttempts::rehydrate(record, account()).unwrap_err(),
             RecoveryKeyAttemptError::InvalidRecord
         );
-        let mut record = valid_record();
-        record.consecutive_failures = 0;
-        record.last_failure_at = None;
-        record.cooldown_until = None;
-        record.generation = 3;
+        let chain_zero_record = |outcome: RecoveryKeyAttemptOutcome, generation: u64| {
+            let mut record = valid_record();
+            record.consecutive_failures = 0;
+            record.last_failure_at = None;
+            record.cooldown_until = None;
+            record.last_attempt_outcome = Some(outcome);
+            record.generation = generation;
+            record
+        };
         assert_eq!(
-            AccountRecoveryKeyAttempts::rehydrate(record, account()).unwrap_err(),
+            AccountRecoveryKeyAttempts::rehydrate(
+                chain_zero_record(RecoveryKeyAttemptOutcome::Failed, 2),
+                account(),
+            )
+            .unwrap_err(),
             RecoveryKeyAttemptError::InvalidRecord
         );
+        assert!(
+            AccountRecoveryKeyAttempts::rehydrate(
+                chain_zero_record(RecoveryKeyAttemptOutcome::Failed, 3),
+                account(),
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            AccountRecoveryKeyAttempts::rehydrate(
+                chain_zero_record(RecoveryKeyAttemptOutcome::Succeeded, 3),
+                account(),
+            )
+            .unwrap_err(),
+            RecoveryKeyAttemptError::InvalidRecord
+        );
+        assert!(
+            AccountRecoveryKeyAttempts::rehydrate(
+                chain_zero_record(RecoveryKeyAttemptOutcome::Succeeded, 4),
+                account(),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn begin_after_expire_late_decay_first_time_generation_three_rehydrates() {
+        // Regression sàn generation: begin-after-expire decay
+        // muộn lần đầu gộp quan sát hết TTL của F + decay về 0
+        // + admission A vào một mutation, nên trạng thái hợp
+        // lệ ở generation 3 (bộ đếm 0, đang bay A, lần cuối
+        // `(F, Failed)`) phải dựng lại được, không bị sàn 4
+        // loại oan.
+        let mut aggregate = fresh(0);
+        let expired_id = RecoveryKeyAttemptId::new();
+        match aggregate
+            .begin_attempt(expired_id, RecoveryKeyAttemptPurpose::VerifyCheck, 1, at(0))
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { .. } => {}
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin F rejected"),
+        }
+        assert_eq!(aggregate.generation(), 2);
+        let admitted_id = RecoveryKeyAttemptId::new();
+        match aggregate
+            .begin_attempt(
+                admitted_id,
+                RecoveryKeyAttemptPurpose::EnrollDevice,
+                1,
+                at(120 + 2_592_000),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { admission, effects } => {
+                assert_eq!(admission.attempt_id, admitted_id);
+                assert_eq!(
+                    effects,
+                    vec![RecoveryKeyAttemptEffect::RecordAudit {
+                        source: RecoveryKeyAuditSource::Attempt(expired_id),
+                        kind: RecoveryKeyAttemptAuditKind::AttemptFailed {
+                            purpose: RecoveryKeyAttemptPurpose::VerifyCheck,
+                            consecutive_failures: 1,
+                            attempt_expired: true,
+                        },
+                    }]
+                );
+            }
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin A rejected"),
+        }
+        assert_eq!(aggregate.generation(), 3);
+        assert_eq!(aggregate.consecutive_failures(), 0);
+        let record = aggregate.to_record();
+        assert_eq!(record.in_flight_attempt_id, Some(admitted_id));
+        assert_eq!(record.last_attempt_id, Some(expired_id));
+        assert_eq!(
+            record.last_attempt_outcome,
+            Some(RecoveryKeyAttemptOutcome::Failed)
+        );
+        let rebuilt = AccountRecoveryKeyAttempts::rehydrate(record, account()).unwrap();
+        assert_eq!(rebuilt.to_record(), aggregate.to_record());
     }
 
     #[test]
@@ -3859,9 +3977,14 @@ mod tests {
             }
         }
 
-        // Sàn generation chuỗi 0 exact từng tổ hợp trục.
-        let chain_zero =
-            |in_flight: bool, last: bool, generation: u64| AccountRecoveryKeyAttemptsRecord {
+        // Sàn generation chuỗi 0 exact từng tổ hợp trục: đang
+        // bay kèm lần cuối `Failed` sàn 3 (begin-after-expire
+        // decay muộn gộp một mutation), kèm `Succeeded` sàn 4.
+        let chain_zero = |in_flight: bool,
+                          last: Option<RecoveryKeyAttemptOutcome>,
+                          generation: u64|
+         -> AccountRecoveryKeyAttemptsRecord {
+            AccountRecoveryKeyAttemptsRecord {
                 account_id: account(),
                 recovery_key_version: 1,
                 consecutive_failures: 0,
@@ -3870,19 +3993,26 @@ mod tests {
                 in_flight_attempt_id: in_flight.then(RecoveryKeyAttemptId::new),
                 in_flight_purpose: in_flight.then_some(RecoveryKeyAttemptPurpose::VerifyCheck),
                 in_flight_begun_at: in_flight.then_some(at(10)),
-                last_attempt_id: last.then(RecoveryKeyAttemptId::new),
-                last_attempt_outcome: last.then_some(RecoveryKeyAttemptOutcome::Succeeded),
+                last_attempt_id: last.map(|_| RecoveryKeyAttemptId::new()),
+                last_attempt_outcome: last,
                 last_event_at: at(10),
                 generation,
-            };
-        for (in_flight, last, floor) in [(true, false, 2_u64), (false, true, 3), (true, true, 4)] {
+            }
+        };
+        for (in_flight, last, floor) in [
+            (true, None, 2_u64),
+            (false, Some(RecoveryKeyAttemptOutcome::Failed), 3),
+            (false, Some(RecoveryKeyAttemptOutcome::Succeeded), 3),
+            (true, Some(RecoveryKeyAttemptOutcome::Failed), 3),
+            (true, Some(RecoveryKeyAttemptOutcome::Succeeded), 4),
+        ] {
             assert!(
                 AccountRecoveryKeyAttempts::rehydrate(
                     chain_zero(in_flight, last, floor),
                     account(),
                 )
                 .is_ok(),
-                "in_flight {in_flight} last {last} at floor {floor}"
+                "in_flight {in_flight} last {last:?} at floor {floor}"
             );
             assert_eq!(
                 AccountRecoveryKeyAttempts::rehydrate(
@@ -3891,7 +4021,7 @@ mod tests {
                 )
                 .unwrap_err(),
                 RecoveryKeyAttemptError::InvalidRecord,
-                "in_flight {in_flight} last {last} below floor {floor}"
+                "in_flight {in_flight} last {last:?} below floor {floor}"
             );
         }
 

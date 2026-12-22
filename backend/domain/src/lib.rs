@@ -151,7 +151,10 @@
 //!   hai trục record + trục mutation DB-only, namespace ref
 //!   một không gian UUID thô attempt/xoay chống A-B-A chéo,
 //!   guard bảy chuyển gộp decay/expire/cooldown/xoay exact,
-//!   validator deferred đòi ref từng snapshot; chưa áp
+//!   sàn generation gương rehydrate (chuỗi 0 đang bay + lần
+//!   cuối `Failed` sàn 3 do begin-after-expire decay muộn
+//!   gộp một mutation, + `Succeeded` sàn 4), validator
+//!   deferred đòi ref từng snapshot; chưa áp
 //!   PostgreSQL thật) — residual tầng gọi G1/G2: chưa nối
 //!   endpoint/CAS thật, không chọn crypto/KDF/entropy.
 //! - **Phòng thủ OTP + passkey**

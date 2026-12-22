@@ -806,7 +806,10 @@ là trạng thái lịch sử ở thời điểm viết slice.
   trải phẳng mười hai trục record + hai trục `last_mutation_*`
   DB-only kind đóng 5, chuỗi sai/cooldown lịch exact
   0/900/3600/14400/43200/86400, lần đang bay/lần cuối
-  all-or-none, sàn generation rehydrate, trần version/generation
+  all-or-none, sàn generation rehydrate (chuỗi dương n + 2;
+  chuỗi 0 đang bay + lần cuối `failed` sàn 3 do
+  begin-after-expire decay muộn gộp một mutation, +
+  `succeeded` sàn 4), trần version/generation
   1000000000 + failures 4294967295, không `created_at`/
   `updated_at`) và `account_recovery_key_attempt_refs`
   (append-only PK tài khoản+identifier một namespace UUID thô
@@ -820,11 +823,24 @@ là trạng thái lịch sử ở thời điểm viết slice.
   tại mốc hết TTL rồi tại mốc quan sát, admission sau cooldown
   hoặc expire-only)/thành công/thất bại decay trước đếm/
   expire-only/xoay qua cooldown/xoay sau expire, tràn trần
-  chuỗi chỉ rotation qua được, validator deferred hai bảng đòi
-  ref exact từng snapshot (lần đang bay/lần cuối/rotation),
-  genesis bỏ qua; thứ tự khóa lớp 5 sau đầu khóa tài khoản,
-  trước đổi email/cloud/space, nhiều tài khoản tăng dần, đầu
-  trước ref sau, audit/outbox sau; ACL tự mang cuối file:
+  chuỗi chỉ rotation qua được; validator deferred hai bảng,
+  xét từng snapshot đầu sổ xếp hàng có mutation (genesis bỏ
+  qua): snapshot mang lần đang bay đòi ref attempt exact
+  định danh/mục đích/version/`resulting_generation` =
+  generation snapshot/mốc begun, snapshot `key_rotated`
+  đòi ref rotation exact định danh/version mới/
+  `resulting_generation` = generation snapshot/mốc sự kiện,
+  snapshot expire/outcome đòi ref attempt của lần cuối
+  exact version + `resulting_generation` = generation
+  snapshot − 1, và mọi snapshot có lần cuối đòi ref attempt
+  của lần cuối đó tồn tại; hàng ref xếp hàng không được đi
+  trước đầu hiện tại về `resulting_generation`/version/
+  `recorded_at`; thứ tự khóa lớp 5 theo pha không xen kẽ
+  theo tài khoản: mọi đầu khóa tài khoản `account_id` tăng
+  dần (mỗi đầu kèm operation/history) xong mới mọi đầu
+  recovery `account_id` tăng dần (mỗi đầu kèm ngay ref),
+  trước đổi email/cloud/space, audit/outbox sau; ACL tự
+  mang cuối file:
   REVOKE PUBLIC hai bảng/ba function, app SELECT/INSERT/UPDATE
   đầu + SELECT/INSERT refs, worker không gì, không grant
   option. Không cột secret/plaintext/digest/password/token/PII.
@@ -1186,9 +1202,9 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi mốt
-migration + hằng assert của runner; tổng 3786 kiểm tra/1702
+migration + hằng assert của runner; tổng 3807 kiểm tra/1736
 fixture, test runner 65 test). Slice 0020 có 162 kiểm tra và
-54 fixture đột biến, slice 0021 có 157 kiểm tra và 60 fixture
+54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến. Riêng bootstrap 0000 có 67 kiểm
 tra và 73 fixture đột biến, slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm

@@ -105,10 +105,14 @@
 -- version, generation and failure ceilings); RK-B5 the write
 -- protocol and lock order the guards rely on (ledger heads of
 -- the prior layers locked before the layer 5 source
--- aggregates, within layer 5 the account lock head first, then
--- this head immediately followed by its reference row, several
--- accounts in ascending account identifier order, then the
--- email change, cloud connection and space rows and the
+-- aggregates; within layer 5, first every account lock head
+-- in ascending account identifier order, each immediately
+-- followed by its operation and history rows, and only then
+-- every recovery key attempts head in ascending account
+-- identifier order, each immediately followed by its
+-- reference row -- the two head phases are never interleaved
+-- per account -- then the email change, cloud connection and
+-- space rows and the
 -- remaining layer 5 aggregates in their established order, and
 -- audit, outbox and operation-ledger entries only after that;
 -- see design note); RK-B6 the deferred commit validator on
@@ -370,10 +374,18 @@ $$;
 -- in flight. Every non-genesis shape sits above generation 1.
 -- The generation floor mirrors domain rehydrate: a positive
 -- chain of n failures needs generation at least n plus two, a
--- zero chain with both attempt axes at least four, only an
--- in-flight attempt at least two, only a last attempt at
--- least three. All matrix checks are null-safe: the whole
--- disjunction must be true, never merely not false.
+-- zero chain with an in-flight attempt and a last failed
+-- attempt at least three (the merged begin-after-expire late
+-- decay observation counts the expired failure, decays the
+-- chain back to zero and admits the new attempt in one
+-- mutation, so generation three is reachable and must not be
+-- rejected), a zero chain with an in-flight attempt and a
+-- last succeeded attempt at least four (that last success
+-- needed its own admission and outcome mutations before the
+-- current admission), only an in-flight attempt at least two,
+-- only a last attempt at least three. All matrix checks are
+-- null-safe: the whole disjunction must be true, never merely
+-- not false.
 -- ---------------------------------------------------------------------
 CREATE TABLE app.account_recovery_key_attempts (
     account_id uuid NOT NULL,
@@ -590,12 +602,17 @@ CREATE TABLE app.account_recovery_key_attempts (
             )
         ) IS TRUE)
     ),
-    -- The generation floor of domain rehydrate.
+    -- The generation floor of domain rehydrate: a zero chain
+    -- with an in-flight attempt and a last failed attempt
+    -- floors at three (merged begin-after-expire late decay),
+    -- with a last succeeded attempt at four.
     CONSTRAINT ck_account_recovery_key_attempts_floor CHECK (
         ((
             generation >= CASE
                 WHEN consecutive_failures > 0
                     THEN consecutive_failures + 2
+                WHEN in_flight_attempt_id IS NOT NULL
+                    AND last_attempt_outcome = 'failed' THEN 3
                 WHEN in_flight_attempt_id IS NOT NULL
                     AND last_attempt_id IS NOT NULL THEN 4
                 WHEN in_flight_attempt_id IS NOT NULL THEN 2
@@ -706,10 +723,14 @@ CREATE TABLE app.account_recovery_key_attempt_refs (
 -- and entries are distinct steps. The heads of the prior
 -- layers that the bundle touches are locked and written in
 -- layer order before the layer 5 source aggregates; within
--- layer 5 the account lock heads come first, then the
--- recovery key attempts heads (several accounts in ascending
--- account_id order), each head immediately followed by its
--- reference row, then the email change rows, the cloud
+-- layer 5 every account lock head comes first (several
+-- accounts in ascending account_id order, each head
+-- immediately followed by its operation and history rows),
+-- and only then every recovery key attempts head (several
+-- accounts in ascending account_id order), each head
+-- immediately followed by its reference row -- the lock-head
+-- phase and the recovery-head phase are never interleaved
+-- per account -- then the email change rows, the cloud
 -- connection rows in ascending identifier order, the space
 -- row and the remaining layer 5 aggregates in their
 -- established order; audit entries, outbox entries and
