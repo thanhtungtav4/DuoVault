@@ -913,26 +913,38 @@ fn multi_code_enums_match_exhaustive_expectations() {
 // `relay`, `token-broker`, `runtime` (gốc suy từ `CARGO_MANIFEST_DIR`
 // của crate `app`, không phụ thuộc thư mục làm việc; `runtime` hiện
 // không có literal mã nào nhưng vẫn nằm trong gốc quét để mã phát
-// hành từ đó trong tương lai không drift ngoài tầm kiểm), cắt bỏ từ
-// attribute `cfg` đầu tiên có token `test` ở vị trí dương (kể cả
-// `any(...)`/`all(...)`/lồng nhau/khoảng trắng tùy ý, xem
-// `production_source`), loại file module con được khai báo sau
-// attribute như vậy (file test tách riêng, kể cả module con của nó),
-// trích mọi string literal nguyên vẹn đúng dạng
-// `[a-z0-9_]+\.[a-z0-9_]+` bằng parser tay test-only (không thêm
-// dependency), rồi assert hai chiều: tập quét được bằng đúng
-// registry trừ 4 mã transport. Literal production ngoài registry
-// (quên đăng ký mã mới) và mã registry không còn literal production
-// nào (mã mồ côi/đổi tên một phía) đều làm test đỏ, kể cả khi bảng
-// viết tay phía trên chưa được cập nhật. Literal chỉ nằm trong test
-// (inline hay file tách riêng) không tính là bằng chứng production
-// nên không che được mã mồ côi.
+// hành từ đó trong tương lai không drift ngoài tầm kiểm). Trong mỗi
+// file, parser tay test-only (không thêm dependency) bỏ đúng span
+// của từng item bị gate bởi `cfg` chứa token `test` ở vị trí dương
+// (kể cả `any(...)`/`all(...)`/lồng nhau/khoảng trắng tùy ý) hoặc
+// vị từ `cfg` hằng-sai (`cfg(any())`, `cfg(all(any(), test))`,
+// `cfg(not(all()))`, ...: item không bao giờ biên dịch nên literal
+// trong đó không phải bằng chứng production), rồi quét tiếp phần
+// còn lại: production code nằm sau một item `cfg(test)` vẫn bị quét,
+// không bị giấu bởi điểm cắt. File module con khai báo dưới gate như
+// vậy (file test tách riêng, kể cả module con của nó, khai báo trong
+// inline module có/không `#[path]`, `#[path]` chứa escape) cũng bị
+// loại, trừ khi file đó cũng được khai báo ở production (dùng chung
+// thì vẫn quét). Sau đó trích mọi string literal nguyên vẹn đúng
+// dạng `[a-z0-9_]+\.[a-z0-9_]+` và assert hai chiều: tập quét được
+// bằng đúng registry trừ 4 mã transport. Literal production ngoài
+// registry (quên đăng ký mã mới) và mã registry không còn literal
+// production nào (mã mồ côi/đổi tên một phía) đều làm test đỏ, kể cả
+// khi bảng viết tay phía trên chưa được cập nhật. Literal chỉ nằm
+// trong test/dead-gate (inline hay file tách riêng) không tính là
+// bằng chứng production nên không che được mã mồ côi.
 //
 // Giới hạn của parser/quét này (không chứng minh hơn thế):
 // - Chỉ thấy string literal nguyên vẹn trong 6 gốc `src` trên. Mã
 //   dựng động (`format!`/`concat!` ghép mảnh, nối chuỗi, giải mã
 //   byte/escape, hằng số lấy từ crate khác) không bị quét thấy:
 //   thêm mã kiểu đó vẫn phải thêm vào bảng + registry bằng tay.
+//   Literal nằm trong thân `macro_rules!` được tính như production
+//   (macro chỉ expand ở test có thể che mã mồ côi; ngược lại macro
+//   expand ở production với mã chưa đăng ký thì bị bắt). Token
+//   `mod <tên>` trong thân `macro_rules!`/macro invocation phía
+//   production thì parser không phân giải được nên fail-closed
+//   panic: khai báo `mod` thường ngoài macro để được quét/loại đúng.
 // - Crate/`src` root mới ngoài danh sách 6 gốc không được quét cho
 //   tới khi thêm gốc vào đây; mã phát hành từ crate mới có thể
 //   drift mà test này không thấy.
@@ -940,23 +952,26 @@ fn multi_code_enums_match_exhaustive_expectations() {
 //   nhầm mã của kiểu khác) không đổi tập quét nên test này không
 //   bắt được; bảng tường minh + `match` exhaustive phía trên mới
 //   khóa ngữ nghĩa từng kiểu đã liệt kê.
-// - Cắt tại attribute `cfg` chứa `test` dương đầu tiên là quy ước
-//   đơn giản, cố ý bảo thủ: production code nằm sau một attribute
-//   như vậy (kể cả `cfg(any(test, feature = "..."))` mà feature có
-//   thể bật ở production, hay khai báo `mod` production sau điểm
-//   cắt) bị loại khỏi phạm vi quét và có thể làm test đỏ oan kiểu
-//   mã mồ côi — đỏ oan còn hơn để literal test che mã mồ côi.
-//   Ngược lại `cfg(not(test))`, `cfg(feature = "test")` hay
-//   `cfg(testing)` không phải test-gate nên không cắt; mẫu
-//   `#[cfg(...test...)]` nằm trong comment/chuỗi/char literal cũng
-//   không cắt. File được khai báo cả ở production lẫn sau
-//   `cfg(test)` (dùng chung) vẫn được quét như production.
-// - Khai báo `mod` sinh bởi macro, file nạp bằng `include!`, hay
-//   `#[path]`/`mod` viết qua macro không được parser thấy: file
-//   test tách riêng khai báo kiểu đó có thể vẫn bị quét như
-//   production. Khai báo `mod` thường (kèm `#[path = "..."]`,
-//   `name.rs`/`name/mod.rs`, module con của file test) thì được
-//   phân giải và loại.
+// - `cfg(any(test, feature = "..."))` mơ hồ tĩnh (feature có thể bật
+//   ở production): item vẫn bị bỏ như phía test, cố ý bảo thủ phía
+//   mã mồ côi (đỏ oan) — nhưng mã chưa đăng ký chỉ nằm trong item
+//   như vậy và feature thật sự bật ở production sẽ không bị quét
+//   thấy; đừng đặt `public_code` dưới gate mơ hồ kiểu đó. Ngược lại
+//   `cfg(not(test))`, `cfg(feature = "test")`, `cfg(testing)`,
+//   `cfg(all())`, `cfg(not(any()))` không phải gate nên vẫn quét;
+//   mẫu `#[cfg(...test...)]` nằm trong comment/chuỗi/char literal
+//   cũng không gate. Span item bị gate được suy bằng parser tay
+//   (item `;`, item khối `{...}`, field/variant/param/arm kết thúc
+//   bằng `,`): `cfg` đặt ở vị trí biểu thức kỳ lạ ngoài các dạng đó
+//   có thể bỏ thừa/thiếu span, khi đó test đỏ oan hoặc phải viết
+//   lại dạng thường. `#[cfg_attr(..., path = "...")]` fail-closed
+//   panic (đường dẫn module phụ thuộc cfg không phân giải tĩnh
+//   được); dùng `#[path]` thường.
+// - File nạp bằng `include!` không được parser thấy là module con:
+//   file như vậy vẫn bị quét đệ quy như production nếu nằm trong
+//   gốc quét. Khai báo `mod` thường (kèm `#[path = "..."]` kể cả
+//   escape, `#[path]` trên inline module, `name.rs`/`name/mod.rs`,
+//   module con của file test) thì được phân giải và loại đúng.
 // - Như ghi ở đầu file: test này không chứng minh oracle ở
 //   endpoint thật (G1) — status/thân/header/thứ tự xác thực/thời
 //   gian phản hồi đồng nhất hay không vẫn là việc của wiring G1.
@@ -1116,12 +1131,168 @@ fn cfg_has_positive_test(predicate: &str) -> bool {
     cfg_predicate_has_positive_test(&tokens, &mut pos, false)
 }
 
+/// Giá trị hằng của một vị từ `cfg` nếu suy được bất kể cấu hình:
+/// `any()` hằng-sai, `all()` hằng-đúng, `not` đảo giá trị hằng,
+/// `any`/`all` gấp hằng theo luật ba trị; `test`/`feature = "..."`/
+/// `unix`/định danh khác là ẩn số (`None`) vì phụ thuộc lần biên
+/// dịch. Item dưới vị từ hằng-sai không bao giờ tồn tại, kể cả khi
+/// chạy test, nên literal trong đó không phải bằng chứng production.
+fn cfg_predicate_known_value(tokens: &[CfgToken], pos: &mut usize) -> Option<bool> {
+    let Some(CfgToken::Ident(name)) = tokens.get(*pos) else {
+        *pos += 1;
+        return None;
+    };
+    let name = name.clone();
+    *pos += 1;
+    match tokens.get(*pos) {
+        Some(CfgToken::Punct(b'(')) => {
+            *pos += 1;
+            let mut children = Vec::new();
+            loop {
+                match tokens.get(*pos) {
+                    None => break,
+                    Some(CfgToken::Punct(b')')) => {
+                        *pos += 1;
+                        break;
+                    }
+                    Some(CfgToken::Punct(b',')) => *pos += 1,
+                    _ => children.push(cfg_predicate_known_value(tokens, pos)),
+                }
+            }
+            match name.as_str() {
+                "any" => {
+                    if children.contains(&Some(true)) {
+                        Some(true)
+                    } else if children.iter().all(|child| *child == Some(false)) {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                }
+                "all" => {
+                    if children.contains(&Some(false)) {
+                        Some(false)
+                    } else if children.iter().all(|child| *child == Some(true)) {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                }
+                "not" if children.len() == 1 => children[0].map(|value| !value),
+                _ => None,
+            }
+        }
+        Some(CfgToken::Punct(b'=')) => {
+            *pos += 1;
+            if matches!(tokens.get(*pos), Some(CfgToken::Str)) {
+                *pos += 1;
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Item dưới vị từ này có bị loại khỏi quét production không: chứa
+/// `test` ở vị trí dương (phía test, hoặc mơ hồ `any(test, ...)`)
+/// hay vị từ hằng-sai kiểu `cfg(any())` (dead-gate, không bao giờ
+/// biên dịch).
+fn cfg_is_gated(predicate: &str) -> bool {
+    if cfg_has_positive_test(predicate) {
+        return true;
+    }
+    let tokens = cfg_tokens(predicate);
+    let mut pos = 0;
+    cfg_predicate_known_value(&tokens, &mut pos) == Some(false)
+}
+
+/// Giải escape nội dung string literal thường của `#[path = "..."]`
+/// (`\\`, `\"`, `\xNN`, `\u{...}`, nối dòng `\\<newline>`, ...)
+/// thành đường dẫn thật rustc dùng; escape lạ/không hợp lệ thì
+/// fail-closed panic thay vì phân giải sai file rồi quét nhầm file
+/// test như production. Raw string không qua hàm này.
+fn unescape_path_literal(content: &str) -> String {
+    let mut unescaped = String::with_capacity(content.len());
+    let mut chars = content.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            unescaped.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('\\') => unescaped.push('\\'),
+            Some('"') => unescaped.push('"'),
+            Some('\'') => unescaped.push('\''),
+            Some('n') => unescaped.push('\n'),
+            Some('r') => unescaped.push('\r'),
+            Some('t') => unescaped.push('\t'),
+            Some('0') => unescaped.push('\0'),
+            Some('x') => {
+                let hex: String = chars.by_ref().take(2).collect();
+                let value = u32::from_str_radix(&hex, 16)
+                    .ok()
+                    .filter(|value| hex.len() == 2 && *value <= 0x7f)
+                    .unwrap_or_else(|| panic!("#[path] chứa escape \\x không hợp lệ: {content:?}"));
+                unescaped.push(char::from_u32(value).expect("\\xNN ASCII là char hợp lệ"));
+            }
+            Some('u') => {
+                assert_eq!(
+                    chars.next(),
+                    Some('{'),
+                    "#[path] chứa escape \\u không hợp lệ: {content:?}"
+                );
+                let mut hex = String::new();
+                loop {
+                    match chars.next() {
+                        Some('}') => break,
+                        Some('_') => {}
+                        Some(digit) if digit.is_ascii_hexdigit() => hex.push(digit),
+                        _ => panic!("#[path] chứa escape \\u{{...}} không hợp lệ: {content:?}"),
+                    }
+                }
+                let value = u32::from_str_radix(&hex, 16)
+                    .ok()
+                    .filter(|_| !hex.is_empty() && hex.len() <= 6)
+                    .unwrap_or_else(|| {
+                        panic!("#[path] chứa escape \\u{{...}} không hợp lệ: {content:?}")
+                    });
+                unescaped.push(char::from_u32(value).unwrap_or_else(|| {
+                    panic!("#[path] chứa escape \\u{{...}} không phải char: {content:?}")
+                }));
+            }
+            // Nối dòng: `\` cuối dòng (kèm khoảng trắng) bỏ qua
+            // newline và khoảng trắng đầu dòng tiếp theo.
+            Some(ch) if ch == '\n' || ch == ' ' || ch == '\t' || ch == '\r' => {
+                let mut saw_newline = ch == '\n';
+                while let Some(&next) = chars.peek() {
+                    if next == '\n' {
+                        saw_newline = true;
+                        chars.next();
+                    } else if next.is_whitespace() {
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                assert!(
+                    saw_newline,
+                    "#[path] chứa escape khoảng trắng không hợp lệ: {content:?}"
+                );
+            }
+            other => panic!("#[path] chứa escape không hỗ trợ {other:?}: {content:?}"),
+        }
+    }
+    unescaped
+}
+
 /// Một attribute `#[...]`/`#![...]` đã phân tích: chỉ số ngay sau
-/// `]`, có phải `cfg` chứa `test` dương không, và giá trị
-/// `#[path = "..."]` nếu có.
+/// `]`, có phải `cfg` gate khỏi production không (`test` dương hoặc
+/// hằng-sai kiểu `cfg(any())`), là inner attribute (`#![...]`) hay
+/// không, và giá trị `#[path = "..."]` đã giải escape nếu có.
 struct ParsedAttribute {
     end: usize,
-    test_gated: bool,
+    gated: bool,
+    inner: bool,
     path: Option<String>,
 }
 
@@ -1169,7 +1340,8 @@ fn parse_attribute(source: &str, index: usize) -> Option<ParsedAttribute> {
     let bytes = source.as_bytes();
     debug_assert_eq!(bytes[index], b'#');
     let mut cursor = skip_ws_comments(bytes, index + 1);
-    if bytes.get(cursor) == Some(&b'!') {
+    let inner = bytes.get(cursor) == Some(&b'!');
+    if inner {
         cursor = skip_ws_comments(bytes, cursor + 1);
     }
     if bytes.get(cursor) != Some(&b'[') {
@@ -1188,53 +1360,224 @@ fn parse_attribute(source: &str, index: usize) -> Option<ParsedAttribute> {
     if single_segment && head == "cfg" && bytes.get(cursor) == Some(&b'(') {
         let after_paren = skip_balanced(source, cursor)?;
         let predicate = &source[cursor + 1..after_paren - 1];
-        let test_gated = cfg_has_positive_test(predicate);
+        let gated = cfg_is_gated(predicate);
         let close = skip_ws_comments(bytes, after_paren);
         if bytes.get(close) != Some(&b']') {
             return None;
         }
         return Some(ParsedAttribute {
             end: close + 1,
-            test_gated,
+            gated,
+            inner,
             path: None,
         });
     }
     if single_segment && head == "path" && bytes.get(cursor) == Some(&b'=') {
         let value_start = skip_ws_comments(bytes, cursor + 1);
-        let (content, after_value) = consume_raw_string(bytes, value_start)
-            .or_else(|| consume_quoted_string(bytes, value_start))?;
+        // `#[path]` chỉ nhận string literal thường/raw: byte/C
+        // string là lỗi biên dịch ở rustc, fail-closed thay vì đoán.
+        assert!(
+            !matches!(bytes.get(value_start), Some(b'b' | b'c')),
+            "#[path] phải là string literal thường hoặc raw, không phải byte/C string"
+        );
+        let raw = consume_raw_string(bytes, value_start);
+        let (content, after_value) = raw.or_else(|| consume_quoted_string(bytes, value_start))?;
         let (start, end) = content?;
         let close = skip_ws_comments(bytes, after_value);
         if bytes.get(close) != Some(&b']') {
             return None;
         }
+        // Raw string giữ nguyên văn; string thường phải giải escape
+        // (`\u{63}`, `\\`, `\x63`, nối dòng) mới khớp file thật.
+        let path = if raw.is_some() {
+            source[start..end].to_owned()
+        } else {
+            unescape_path_literal(&source[start..end])
+        };
         return Some(ParsedAttribute {
             end: close + 1,
-            test_gated: false,
-            path: Some(source[start..end].to_owned()),
+            gated: false,
+            inner,
+            path: Some(path),
         });
+    }
+    if single_segment && head == "cfg_attr" && bytes.get(cursor) == Some(&b'(') {
+        // Đường dẫn module phụ thuộc cfg không phân giải tĩnh được:
+        // fail-closed thay vì quét nhầm file test như production.
+        let after_paren = skip_balanced(source, cursor)?;
+        let tokens = cfg_tokens(&source[cursor + 1..after_paren - 1]);
+        let has_path_attr = tokens.windows(2).any(|pair| {
+            matches!(&pair[0], CfgToken::Ident(name) if name == "path")
+                && matches!(pair[1], CfgToken::Punct(b'='))
+        });
+        assert!(
+            !has_path_attr,
+            "#[cfg_attr(..., path = \"...\")] không được parser drift hỗ trợ: dùng #[path] thường"
+        );
     }
     // Attribute khác (`allow`, `derive`, `cfg_attr`, ...): bỏ qua cả
     // cặp ngoặc vuông, không coi là test-gate — `cfg_attr(test, ...)`
     // chỉ gắn thêm attribute khi test, item vẫn là production.
     Some(ParsedAttribute {
         end: skip_balanced(source, bracket)?,
-        test_gated: false,
+        gated: false,
+        inner,
         path: None,
     })
 }
 
-/// Chỉ số của attribute `cfg` đầu tiên chứa token `test` ở vị trí
-/// dương, bỏ qua comment/chuỗi/char literal (mẫu nằm trong đó không
-/// cắt). `None` nếu file không có test-gate nào.
-fn first_test_cfg_index(source: &str) -> Option<usize> {
+/// Chỉ số ngay sau span của item bắt đầu tại `start` (sau chuỗi
+/// attribute gate): item kết thúc bằng `;` ở độ sâu ngoặc 0, bằng
+/// khối `{...}` cân bằng (kèm `;`/`,` ngay sau nếu có), hoặc bằng
+/// `,` ở độ sâu 0 với field/variant/param/match-arm. Ngoặc đóng
+/// không khớp (của khối bao quanh) kết thúc item ngay trước nó.
+/// Sau một ngoặc đóng về độ sâu 0, token tiếp nối biểu thức/item
+/// (`.`/`?`/toán tử/`{` thân hàm/`else`/`as`/`where`/...) thì item
+/// chưa hết: `const X = if c { .. } else { .. };` và
+/// `fn f() where .. { .. }` không bị cắt giữa chừng để literal phía
+/// test rò ra quét production.
+fn gated_item_end(source: &str, start: usize) -> usize {
     let bytes = source.as_bytes();
-    let mut index = 0;
+    let mut index = skip_ws_comments(bytes, start);
+    // Item thật (mod/fn/struct/type/use/const/... kể cả qua
+    // pub/async/unsafe/const-fn) không kết thúc bằng dấu phẩy:
+    // phẩy ở độ sâu 0 trong generics của nó không cắt item.
+    let no_comma_end = parse_ident(source, index).is_some_and(|(head, _)| {
+        matches!(
+            head.as_str(),
+            "mod"
+                | "fn"
+                | "struct"
+                | "enum"
+                | "union"
+                | "trait"
+                | "impl"
+                | "type"
+                | "const"
+                | "static"
+                | "use"
+                | "extern"
+                | "macro_rules"
+                | "pub"
+                | "async"
+                | "unsafe"
+                | "default"
+                | "final"
+                | "gen"
+                | "let"
+        )
+    });
+    let mut depth = 0_usize;
+    let mut seen_token = false;
     while index < bytes.len() {
         let skipped = skip_ws_comments(bytes, index);
         if skipped != index {
             index = skipped;
-        } else if let Some((_, after)) =
+            continue;
+        }
+        if let Some((_, after)) =
+            consume_raw_string(bytes, index).or_else(|| consume_quoted_string(bytes, index))
+        {
+            seen_token = true;
+            index = after;
+            continue;
+        }
+        if bytes[index] == b'\''
+            && let Some(after) = consume_char_literal(source, bytes, index)
+        {
+            seen_token = true;
+            index = after;
+            continue;
+        }
+        if bytes[index] == b'#' {
+            // Attribute của item con (field/variant trong khối) nằm
+            // ở độ sâu > 0; attribute ở độ sâu 0 sau khi item đã bắt
+            // đầu thuộc về item kế tiếp, không nuốt theo.
+            if depth == 0 && seen_token {
+                return index;
+            }
+            match parse_attribute(source, index) {
+                Some(attribute) => {
+                    index = attribute.end;
+                    continue;
+                }
+                None => {
+                    seen_token = true;
+                    index += 1;
+                    continue;
+                }
+            }
+        }
+        if let Some((_, after_ident)) = parse_ident(source, index) {
+            seen_token = true;
+            index = after_ident;
+            continue;
+        }
+        match bytes[index] {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                seen_token = true;
+                index += 1;
+            }
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    return index;
+                }
+                depth -= 1;
+                seen_token = true;
+                index += 1;
+                if depth == 0 {
+                    let next = skip_ws_comments(bytes, index);
+                    match bytes.get(next) {
+                        Some(b';') => return next + 1,
+                        Some(b',') if !no_comma_end => return next + 1,
+                        Some(b',') => index = next + 1,
+                        Some(
+                            b'.' | b'?' | b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'<' | b'>'
+                            | b'&' | b'|' | b'^' | b'[' | b'(' | b'{',
+                        ) => index = next,
+                        _ => {
+                            let continues = parse_ident(source, next).is_some_and(|(word, _)| {
+                                matches!(word.as_str(), "else" | "as" | "where")
+                            });
+                            if continues {
+                                index = next;
+                            } else {
+                                return index;
+                            }
+                        }
+                    }
+                }
+            }
+            b';' if depth == 0 => return index + 1,
+            b',' if depth == 0 && !no_comma_end => return index + 1,
+            _ => {
+                seen_token = true;
+                index += source[index..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    }
+    index
+}
+
+/// Chỉ số của ngoặc `}` đóng khối bao quanh tại độ sâu
+/// `brace_depth` (giữ lại ngoặc đó), hoặc hết file nếu ở cấp file:
+/// span bị inner attribute gate (`#![cfg(test)]` trong inline
+/// module/file test tách riêng) kéo dài tới hết khối chứa nó.
+fn enclosing_block_end(source: &str, start: usize, brace_depth: usize) -> usize {
+    if brace_depth == 0 {
+        return source.len();
+    }
+    let bytes = source.as_bytes();
+    let mut depth = brace_depth;
+    let mut index = start;
+    while index < bytes.len() {
+        let skipped = skip_ws_comments(bytes, index);
+        if skipped != index {
+            index = skipped;
+            continue;
+        }
+        if let Some((_, after)) =
             consume_raw_string(bytes, index).or_else(|| consume_quoted_string(bytes, index))
         {
             index = after;
@@ -1242,54 +1585,202 @@ fn first_test_cfg_index(source: &str) -> Option<usize> {
             && let Some(after) = consume_char_literal(source, bytes, index)
         {
             index = after;
-        } else if bytes[index] == b'#' {
-            match parse_attribute(source, index) {
-                Some(attribute) if attribute.test_gated => return Some(index),
-                Some(attribute) => index = attribute.end,
-                None => index += 1,
-            }
+        } else if bytes[index] == b'#'
+            && let Some(attribute) = parse_attribute(source, index)
+        {
+            index = attribute.end;
         } else {
+            match bytes[index] {
+                b'{' => depth += 1,
+                b'}' => {
+                    if depth == brace_depth {
+                        return index;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
             index += 1;
         }
     }
-    None
+    index
 }
 
-/// Phần production của một file nguồn: mọi thứ trước attribute
-/// `cfg` đầu tiên chứa token `test` ở vị trí dương — `#[cfg(test)]`,
-/// `#[ cfg ( any ( test , feature = "x" ) ) ]`,
-/// `#[cfg(all(unix, test))]`, `#![cfg(test)]` ở đầu file test tách
-/// riêng đều cắt; `#[cfg(not(test))]` thì không.
-fn production_source(source: &str) -> &str {
-    match first_test_cfg_index(source) {
-        Some(index) => &source[..index],
-        None => source,
+/// Phần production của một file nguồn: toàn bộ file trừ span của
+/// từng item bị gate bởi `cfg` chứa `test` dương hoặc hằng-sai
+/// (`cfg(any())`) — `#[cfg(test)] mod tests { ... }`,
+/// `#[ cfg ( any ( test , feature = "x" ) ) ] fn helper() { ... }`,
+/// field/variant/statement bị gate đều bị bỏ đúng span của nó, và
+/// quét tiếp production code nằm sau item đó (không cắt file tại
+/// gate đầu tiên). Chuỗi attribute liên tiếp chứa gate bị bỏ cùng
+/// item, kể cả `#[path]` đứng trước/sau `#[cfg(test)]`, để attribute
+/// chờ không rò sang item production kế tiếp. Inner attribute gate
+/// (`#![cfg(test)]`) bỏ tới hết khối chứa nó. `#[cfg(not(test))]`
+/// thì không bỏ; mẫu gate trong comment/chuỗi/char literal cũng
+/// không bỏ.
+fn production_source(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut production = String::with_capacity(source.len());
+    let mut brace_depth = 0_usize;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index..].starts_with(b"//") || bytes[index..].starts_with(b"/*") {
+            let after = skip_ws_comments(bytes, index);
+            production.push_str(&source[index..after]);
+            index = after;
+            continue;
+        }
+        if let Some((_, after)) =
+            consume_raw_string(bytes, index).or_else(|| consume_quoted_string(bytes, index))
+        {
+            production.push_str(&source[index..after]);
+            index = after;
+            continue;
+        }
+        if bytes[index] == b'\''
+            && let Some(after) = consume_char_literal(source, bytes, index)
+        {
+            production.push_str(&source[index..after]);
+            index = after;
+            continue;
+        }
+        if bytes[index] == b'#' {
+            // Chuỗi attribute liên tiếp (qua khoảng trắng/comment):
+            // gate ở bất kỳ attribute nào trong chuỗi cũng gate item
+            // ngay sau chuỗi.
+            let mut cursor = index;
+            let mut gated = false;
+            let mut inner_gated = false;
+            let mut valid = true;
+            loop {
+                match parse_attribute(source, cursor) {
+                    Some(attribute) => {
+                        gated |= attribute.gated && !attribute.inner;
+                        inner_gated |= attribute.gated && attribute.inner;
+                        cursor = attribute.end;
+                        let next = skip_ws_comments(bytes, cursor);
+                        if bytes.get(next) == Some(&b'#') && parse_attribute(source, next).is_some()
+                        {
+                            cursor = next;
+                        } else {
+                            break;
+                        }
+                    }
+                    None => {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            if !valid {
+                production.push('#');
+                index += 1;
+                continue;
+            }
+            if inner_gated {
+                index = enclosing_block_end(source, cursor, brace_depth);
+                production.push(' ');
+                continue;
+            }
+            if gated {
+                index = gated_item_end(source, cursor);
+                production.push(' ');
+                continue;
+            }
+            production.push_str(&source[index..cursor]);
+            index = cursor;
+            continue;
+        }
+        if let Some((_, after_ident)) = parse_ident(source, index) {
+            production.push_str(&source[index..after_ident]);
+            index = after_ident;
+            continue;
+        }
+        match bytes[index] {
+            b'{' => brace_depth += 1,
+            b'}' => brace_depth = brace_depth.saturating_sub(1),
+            _ => {}
+        }
+        let ch_len = source[index..].chars().next().map_or(1, char::len_utf8);
+        production.push_str(&source[index..index + ch_len]);
+        index += ch_len;
     }
+    production
 }
 
-/// Một khai báo `mod name;` (file con) kèm attribute đi trước và
-/// đường module inline bao quanh nó (nếu khai báo nằm trong
-/// `mod outer { ... }`).
+/// Một đoạn thư mục của inline module bao quanh khai báo: tên module
+/// thường, hoặc giá trị `#[path = "..."]` trên chính inline module
+/// đó (segment đường dẫn thay tên module khi phân giải file con).
+struct InlineSegment {
+    segment: PathBuf,
+    from_path: bool,
+}
+
+/// Một khai báo `mod name;` (file con) kèm attribute đi trước, gate
+/// hiệu lực (attribute của chính nó hoặc inline module bao quanh),
+/// và đường module inline bao quanh nó.
 struct ModuleDecl {
     name: String,
     path_attr: Option<String>,
-    test_gated: bool,
-    position: usize,
-    inline_path: Vec<String>,
+    gated: bool,
+    inline_path: Vec<InlineSegment>,
+}
+
+/// Thân macro (định nghĩa `macro_rules!` hoặc macro invocation) có
+/// chứa token `mod <tên>` không: khai báo module sinh bởi macro
+/// parser không phân giải được.
+fn macro_body_has_mod_decl(source: &str, start: usize, end: usize) -> bool {
+    let bytes = source.as_bytes();
+    let mut index = start;
+    while index < end {
+        let skipped = skip_ws_comments(bytes, index).min(end);
+        if skipped != index {
+            index = skipped;
+            continue;
+        }
+        if let Some((_, after)) =
+            consume_raw_string(bytes, index).or_else(|| consume_quoted_string(bytes, index))
+        {
+            index = after.min(end);
+            continue;
+        }
+        if bytes[index] == b'\''
+            && let Some(after) = consume_char_literal(source, bytes, index)
+        {
+            index = after.min(end);
+            continue;
+        }
+        if let Some((ident, after_ident)) = parse_ident(source, index) {
+            if ident == "mod" {
+                let next = skip_ws_comments(bytes, after_ident);
+                if next < end && parse_ident(source, next).is_some() {
+                    return true;
+                }
+            }
+            index = after_ident;
+            continue;
+        }
+        index += 1;
+    }
+    false
 }
 
 /// Mọi khai báo `mod name;` trong file, theo thứ tự xuất hiện.
 /// Attribute chờ (`cfg`/`path`) chỉ áp cho khai báo ngay sau nó
 /// (qua `pub`/`pub(...)` và các attribute khác); token khác làm
-/// mất hiệu lực attribute chờ.
+/// mất hiệu lực attribute chờ. Gate của inline module bao quanh
+/// lan xuống mọi khai báo bên trong nó. Token `mod <tên>` trong
+/// thân macro phía production là fail-closed panic (parser không
+/// phân giải được module sinh bởi macro; khai báo `mod` thường
+/// ngoài macro), trừ khi chính macro đó đã bị gate.
 fn module_declarations(source: &str) -> Vec<ModuleDecl> {
     let bytes = source.as_bytes();
     let mut declarations = Vec::new();
-    let mut pending_test_gated = false;
+    let mut pending_gated = false;
     let mut pending_path: Option<String> = None;
     let mut brace_depth = 0_usize;
-    // (tên module inline, độ sâu ngoặc của thân module)
-    let mut inline_stack: Vec<(String, usize)> = Vec::new();
+    // (segment thư mục, độ sâu ngoặc của thân module, gate tích lũy)
+    let mut inline_stack: Vec<(InlineSegment, usize, bool)> = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
         let skipped = skip_ws_comments(bytes, index);
@@ -1300,7 +1791,7 @@ fn module_declarations(source: &str) -> Vec<ModuleDecl> {
         if let Some((_, after)) =
             consume_raw_string(bytes, index).or_else(|| consume_quoted_string(bytes, index))
         {
-            pending_test_gated = false;
+            pending_gated = false;
             pending_path = None;
             index = after;
             continue;
@@ -1308,7 +1799,7 @@ fn module_declarations(source: &str) -> Vec<ModuleDecl> {
         if bytes[index] == b'\''
             && let Some(after) = consume_char_literal(source, bytes, index)
         {
-            pending_test_gated = false;
+            pending_gated = false;
             pending_path = None;
             index = after;
             continue;
@@ -1316,14 +1807,14 @@ fn module_declarations(source: &str) -> Vec<ModuleDecl> {
         if bytes[index] == b'#' {
             match parse_attribute(source, index) {
                 Some(attribute) => {
-                    pending_test_gated |= attribute.test_gated;
+                    pending_gated |= attribute.gated && !attribute.inner;
                     if attribute.path.is_some() {
                         pending_path = attribute.path;
                     }
                     index = attribute.end;
                 }
                 None => {
-                    pending_test_gated = false;
+                    pending_gated = false;
                     pending_path = None;
                     index += 1;
                 }
@@ -1331,6 +1822,7 @@ fn module_declarations(source: &str) -> Vec<ModuleDecl> {
             continue;
         }
         if let Some((ident, after_ident)) = parse_ident(source, index) {
+            let enclosing_gated = inline_stack.last().is_some_and(|(_, _, gated)| *gated);
             match ident.as_str() {
                 // `pub`/`pub(crate)`/`pub(in ...)` đứng giữa
                 // attribute và `mod`: giữ attribute chờ.
@@ -1351,18 +1843,37 @@ fn module_declarations(source: &str) -> Vec<ModuleDecl> {
                                 Some(b';') => declarations.push(ModuleDecl {
                                     name,
                                     path_attr: pending_path.take(),
-                                    test_gated: pending_test_gated,
-                                    position: index,
+                                    gated: pending_gated || enclosing_gated,
                                     inline_path: inline_stack
                                         .iter()
-                                        .map(|(outer, _)| outer.clone())
+                                        .map(|(segment, _, _)| InlineSegment {
+                                            segment: segment.segment.clone(),
+                                            from_path: segment.from_path,
+                                        })
                                         .collect(),
                                 }),
                                 Some(b'{') => {
                                     brace_depth += 1;
-                                    inline_stack.push((name, brace_depth));
+                                    // `#[path]` trên inline module thay
+                                    // segment tên bằng segment đường
+                                    // dẫn khi phân giải file con.
+                                    let segment = match pending_path.take() {
+                                        Some(path) => InlineSegment {
+                                            segment: PathBuf::from(path),
+                                            from_path: true,
+                                        },
+                                        None => InlineSegment {
+                                            segment: PathBuf::from(name),
+                                            from_path: false,
+                                        },
+                                    };
+                                    inline_stack.push((
+                                        segment,
+                                        brace_depth,
+                                        pending_gated || enclosing_gated,
+                                    ));
                                     index = next + 1;
-                                    pending_test_gated = false;
+                                    pending_gated = false;
                                     pending_path = None;
                                     continue;
                                 }
@@ -1372,11 +1883,55 @@ fn module_declarations(source: &str) -> Vec<ModuleDecl> {
                         }
                         None => index = after_ident,
                     }
-                    pending_test_gated = false;
+                    pending_gated = false;
+                    pending_path = None;
+                }
+                "macro_rules" => {
+                    // Bỏ qua cả thân định nghĩa (token trong đó
+                    // không phải khai báo thật), nhưng `mod <tên>`
+                    // trong thân phía production là fail-closed.
+                    let bang = skip_ws_comments(bytes, after_ident);
+                    let name_start = skip_ws_comments(bytes, bang + 1);
+                    let body = parse_ident(source, name_start).and_then(|(_, after_name)| {
+                        let open = skip_ws_comments(bytes, after_name);
+                        matches!(bytes.get(open), Some(b'(' | b'[' | b'{'))
+                            .then(|| skip_balanced(source, open).map(|end| (open, end)))
+                            .flatten()
+                    });
+                    match body {
+                        Some((open, end)) if bytes.get(bang) == Some(&b'!') => {
+                            assert!(
+                                pending_gated
+                                    || enclosing_gated
+                                    || !macro_body_has_mod_decl(source, open, end),
+                                "token `mod` trong macro_rules! không được parser drift phân giải: khai báo mod thường ngoài macro"
+                            );
+                            index = end;
+                        }
+                        _ => index = after_ident,
+                    }
+                    pending_gated = false;
                     pending_path = None;
                 }
                 _ => {
-                    pending_test_gated = false;
+                    // Macro invocation `name!{...}`/`name!(...)`/
+                    // `name![...]`: token `mod <tên>` trong thân
+                    // phía production là fail-closed như trên.
+                    let bang = skip_ws_comments(bytes, after_ident);
+                    if bytes.get(bang) == Some(&b'!') {
+                        let open = skip_ws_comments(bytes, bang + 1);
+                        if matches!(bytes.get(open), Some(b'(' | b'[' | b'{'))
+                            && let Some(end) = skip_balanced(source, open)
+                        {
+                            assert!(
+                                pending_gated
+                                    || enclosing_gated
+                                    || !macro_body_has_mod_decl(source, open, end),
+                                "token `mod` trong macro invocation không được parser drift phân giải: khai báo mod thường ngoài macro"
+                            );
+                        }
+                    }
+                    pending_gated = false;
                     pending_path = None;
                     index = after_ident;
                 }
@@ -1389,14 +1944,14 @@ fn module_declarations(source: &str) -> Vec<ModuleDecl> {
                 brace_depth = brace_depth.saturating_sub(1);
                 while inline_stack
                     .last()
-                    .is_some_and(|(_, depth)| *depth > brace_depth)
+                    .is_some_and(|(_, depth, _)| *depth > brace_depth)
                 {
                     inline_stack.pop();
                 }
             }
             _ => {}
         }
-        pending_test_gated = false;
+        pending_gated = false;
         pending_path = None;
         index += 1;
     }
@@ -1425,9 +1980,12 @@ fn normalize_path(path: &Path) -> PathBuf {
 /// module của Rust: `name.rs`/`name/mod.rs` dưới thư mục module của
 /// file khai báo (file `foo.rs` → `foo/`, `lib.rs`/`main.rs`/
 /// `mod.rs` → thư mục chứa nó, cộng đường module inline);
-/// `#[path = "..."]` thì đúng một file, tương đối với thư mục chứa
-/// file khai báo cộng đường module inline (và tên file khai báo khi
-/// có module inline, đúng luật `#[path]` của rustc).
+/// `#[path = "..."]` thì đúng một file, tương đối với thư mục module
+/// bao quanh (thư mục chứa file khai báo khi không có inline module).
+/// Segment inline từ `#[path]` trên inline module thay segment tên,
+/// và ở cấp inline đầu tiên trong file `foo.rs` thì không cộng stem
+/// `foo` (rustc phân giải `#[path]` cấp đầu tương đối với thư mục
+/// chứa file, còn segment tên cấp đầu thì dưới `foo/`).
 fn module_child_candidates(parent: &Path, decl: &ModuleDecl) -> Vec<PathBuf> {
     let parent_dir = parent.parent().unwrap_or_else(|| Path::new(""));
     let stem = parent
@@ -1435,23 +1993,31 @@ fn module_child_candidates(parent: &Path, decl: &ModuleDecl) -> Vec<PathBuf> {
         .and_then(|stem| stem.to_str())
         .unwrap_or("");
     let stem_is_dir = !matches!(stem, "lib" | "main" | "mod" | "");
+    // Thư mục của inline module trong cùng bao quanh khai báo.
+    let enclosing_dir = if decl.inline_path.is_empty() {
+        None
+    } else {
+        let mut dir = parent_dir.to_path_buf();
+        for (level, segment) in decl.inline_path.iter().enumerate() {
+            if level == 0 && stem_is_dir && !segment.from_path {
+                dir.push(stem);
+            }
+            dir.push(&segment.segment);
+        }
+        Some(dir)
+    };
     if let Some(path_attr) = &decl.path_attr {
-        let mut base = parent_dir.to_path_buf();
-        if stem_is_dir && !decl.inline_path.is_empty() {
-            base.push(stem);
-        }
-        for outer in &decl.inline_path {
-            base.push(outer);
-        }
+        let base = enclosing_dir.unwrap_or_else(|| parent_dir.to_path_buf());
         return vec![normalize_path(&base.join(path_attr))];
     }
-    let mut module_dir = parent_dir.to_path_buf();
-    if stem_is_dir {
-        module_dir.push(stem);
-    }
-    for outer in &decl.inline_path {
-        module_dir.push(outer);
-    }
+    let mut module_dir = enclosing_dir.unwrap_or_else(|| {
+        let mut dir = parent_dir.to_path_buf();
+        if stem_is_dir {
+            dir.push(stem);
+        }
+        dir
+    });
+    module_dir = normalize_path(&module_dir);
     vec![
         normalize_path(&module_dir.join(format!("{}.rs", decl.name))),
         normalize_path(&module_dir.join(&decl.name).join("mod.rs")),
@@ -1474,32 +2040,28 @@ fn is_crate_root(path: &Path) -> bool {
 }
 
 /// Tập literal mã production quét được từ một tập file `(đường dẫn,
-/// nội dung)`: loại file module con được khai báo sau `cfg` chứa
-/// `test` dương (file test tách riêng) cùng module con của chúng,
-/// trừ khi file đó cũng được khai báo ở production (dùng chung thì
-/// vẫn quét). Khai báo nằm sau điểm cắt `cfg(test)` đầu tiên của
-/// file khai báo cũng tính là phía test, nhất quán với
-/// `production_source`. File còn lại chỉ quét phần production.
+/// nội dung)`: loại file module con được khai báo dưới gate
+/// `cfg(test)`/hằng-sai (file test tách riêng) cùng module con của
+/// chúng, trừ khi file đó cũng được khai báo ở production (dùng
+/// chung thì vẫn quét). Khai báo production nằm sau một item
+/// `cfg(test)` trong cùng file vẫn là production. File còn lại chỉ
+/// quét phần production (`production_source`).
 fn production_codes_from_files(files: &[(PathBuf, String)]) -> BTreeSet<String> {
     let sources: BTreeMap<PathBuf, &str> = files
         .iter()
         .map(|(path, source)| (normalize_path(path), source.as_str()))
         .collect();
-    // Khai báo đã phân giải: (file khai báo, vị trí, test-gate, file con)
-    let mut resolved: Vec<(PathBuf, usize, bool, PathBuf)> = Vec::new();
+    // Khai báo đã phân giải: (file khai báo, bị gate, file con)
+    let mut resolved: Vec<(PathBuf, bool, PathBuf)> = Vec::new();
     for (parent, source) in &sources {
         for decl in module_declarations(source) {
             for child in module_child_candidates(parent, &decl) {
                 if sources.contains_key(&child) {
-                    resolved.push((parent.clone(), decl.position, decl.test_gated, child));
+                    resolved.push((parent.clone(), decl.gated, child));
                 }
             }
         }
     }
-    let cut_index: BTreeMap<PathBuf, Option<usize>> = sources
-        .iter()
-        .map(|(path, source)| (path.clone(), first_test_cfg_index(source)))
-        .collect();
     let roots: BTreeSet<PathBuf> = sources
         .keys()
         .filter(|path| is_crate_root(path))
@@ -1513,9 +2075,8 @@ fn production_codes_from_files(files: &[(PathBuf, String)]) -> BTreeSet<String> 
     loop {
         let mut production_declared: BTreeSet<PathBuf> = roots.clone();
         let mut test_declared: BTreeSet<PathBuf> = BTreeSet::new();
-        for (parent, position, test_gated, child) in &resolved {
-            let after_cut = cut_index[parent].is_some_and(|cut| *position >= cut);
-            if *test_gated || after_cut || test_only.contains(parent) {
+        for (parent, gated, child) in &resolved {
+            if *gated || test_only.contains(parent) {
                 test_declared.insert(child.clone());
             } else {
                 production_declared.insert(child.clone());
@@ -1534,7 +2095,7 @@ fn production_codes_from_files(files: &[(PathBuf, String)]) -> BTreeSet<String> 
     let mut codes = BTreeSet::new();
     for (path, source) in &sources {
         if !test_only.contains(path) {
-            codes.extend(extract_public_code_literals(production_source(source)));
+            codes.extend(extract_public_code_literals(&production_source(source)));
         }
     }
     codes
@@ -1775,8 +2336,9 @@ fn production_public_code_literals_match_registry_minus_transport() {
         !all_files.is_empty(),
         "phải quét ít nhất một file production"
     );
-    // Loại file test tách riêng (khai báo sau `cfg` chứa `test`
-    // dương) rồi mới trích literal phần production của file còn lại.
+    // Loại file test tách riêng (khai báo dưới gate `cfg(test)`/
+    // hằng-sai) rồi mới trích literal phần production của file còn
+    // lại, gồm cả production nằm sau item `cfg(test)`.
     let scanned = production_codes_from_files(&all_files);
 
     let transport_codes: BTreeSet<&str> = [
@@ -1812,8 +2374,8 @@ fn production_public_code_literals_match_registry_minus_transport() {
 
 #[test]
 fn public_code_literal_parser_synthetic_cases() {
-    // Nguồn tổng hợp: chỉ các literal nguyên vẹn ngoài comment,
-    // trước `#[cfg(test)]`, mới được trích.
+    // Nguồn tổng hợp: chỉ các literal nguyên vẹn ngoài comment và
+    // ngoài item `#[cfg(test)]` mới được trích.
     let source = r###"
         const A: &str = "alpha.one";
         // "commented.out"
@@ -1857,11 +2419,11 @@ fn public_code_literal_parser_synthetic_cases() {
     .map(str::to_owned)
     .collect();
     assert_eq!(
-        extract_public_code_literals(production_source(source)),
+        extract_public_code_literals(&production_source(source)),
         expected
     );
-    // Không cắt `#[cfg(test)]` thì mã trong test module bị thấy:
-    // việc cắt là bước riêng, parser tự nó không biết cfg.
+    // Không bỏ span `#[cfg(test)]` thì mã trong test module bị
+    // thấy: việc bỏ là bước riêng, parser tự nó không biết cfg.
     assert!(extract_public_code_literals(source).contains("test.only"));
 
     // Raw identifier không phải raw string; mã sau nó vẫn được trích.
@@ -1902,23 +2464,23 @@ fn cfg_test_variants_and_separate_test_files_do_not_hide_orphans() {
             "const PROD: &str = \"prod.code\";\n{gate}\nmod tests {{\n    const T: &str = \"orphan.code\";\n}}\n"
         );
         assert_eq!(
-            extract_public_code_literals(production_source(&source)),
+            extract_public_code_literals(&production_source(&source)),
             BTreeSet::from(["prod.code".to_owned()]),
-            "gate {gate:?} phải cắt literal phía test"
+            "gate {gate:?} phải bỏ literal phía test"
         );
-        // Không cắt thì literal phía test bị thấy: việc cắt là bước
+        // Không bỏ span thì literal phía test bị thấy: việc bỏ là bước
         // riêng, parser literal tự nó không biết cfg.
         assert!(extract_public_code_literals(&source).contains("orphan.code"));
     }
-    // Inner attribute ở đầu file test tách riêng: cắt từ đầu file.
+    // Inner attribute ở đầu file test tách riêng: bỏ cả file.
     assert!(
-        extract_public_code_literals(production_source(
+        extract_public_code_literals(&production_source(
             "#![cfg(any(test, feature = \"x\"))]\nconst T: &str = \"orphan.code\";\n"
         ))
         .is_empty()
     );
 
-    // Không phải test-gate thì không cắt: `not(test)` là production,
+    // Không phải test-gate thì không bỏ: `not(test)` là production,
     // `feature = "test"`/`testing`/`cfg_attr(test, ...)` không gate
     // item khỏi production, mẫu trong comment/chuỗi cũng không cắt.
     for source in [
@@ -1931,9 +2493,9 @@ fn cfg_test_variants_and_separate_test_files_do_not_hide_orphans() {
         "const S: &str = \"#[cfg(test)]\";\nconst A: &str = \"prod.code\";\n",
     ] {
         assert_eq!(
-            extract_public_code_literals(production_source(source)),
+            extract_public_code_literals(&production_source(source)),
             BTreeSet::from(["prod.code".to_owned()]),
-            "nguồn {source:?} không được cắt"
+            "nguồn {source:?} không được bỏ"
         );
     }
 
@@ -2045,6 +2607,444 @@ fn cfg_test_variants_and_separate_test_files_do_not_hide_orphans() {
         ])),
         BTreeSet::from(["prod.code".to_owned()])
     );
+}
+
+#[test]
+fn production_after_cfg_test_items_is_still_scanned() {
+    // BLOCK vòng 2: bỏ đúng span từng item `cfg(test)` rồi quét
+    // tiếp — production nằm sau item test (literal chưa đăng ký,
+    // khai báo `mod` production) không bị giấu bởi điểm cắt, và
+    // literal phía test trong mọi dạng item không rò ra.
+    let source = r#"
+        pub const BEFORE: &str = "before.code";
+        #[cfg(test)]
+        mod tests {
+            const T: &str = "orphan.code";
+        }
+        pub const AFTER_MOD: &str = "after.mod";
+        #[cfg(test)]
+        fn helper() -> &'static str { "fn.orphan" }
+        #[cfg(test)]
+        const CONDITIONAL: &str = if true { "if.orphan" } else { "else.orphan" };
+        pub const AFTER_CONST: &str = "after.const";
+        #[cfg(test)]
+        use std::collections::HashMap;
+        #[cfg(test)]
+        type Alias = std::collections::HashMap<String, String>;
+        pub const AFTER_TYPE: &str = "after.type";
+        #[cfg(test)]
+        fn generic<T, U>(value: T) -> &'static str
+        where
+            T: Clone,
+        {
+            let _ = value;
+            "generic.orphan"
+        }
+        pub const AFTER_GENERIC: &str = "after.generic";
+        enum Choice {
+            #[cfg(test)]
+            TestVariant,
+            #[cfg(test)]
+            TestTuple(u8),
+            #[cfg(test)]
+            TestStruct { value: u8 },
+            Prod,
+        }
+        struct Thing;
+        impl Thing {
+            #[cfg(test)]
+            fn test_method() -> &'static str { "impl.orphan" }
+            fn prod_method() -> &'static str { "prod.impl" }
+        }
+        #[cfg(test)]
+        use std::collections::{HashMap, HashSet};
+        #[cfg(test)]
+        extern "C" {
+            fn foreign();
+        }
+        #[cfg(test)]
+        static TABLE: &[&str] = &["static.orphan"];
+        struct Record {
+            #[cfg(test)]
+            test_field: u8,
+            prod_field: u8,
+        }
+        fn with_param(#[cfg(test)] test_param: u8, prod_param: u8) -> &'static str {
+            #[cfg(test)]
+            let test_value = "stmt.orphan";
+            let _ = prod_param;
+            "prod.fn"
+        }
+        fn with_arm(value: u8) -> &'static str {
+            match value {
+                #[cfg(test)]
+                0 => "arm.orphan",
+                #[cfg(test)]
+                1 => { "block.arm.orphan" }
+                _ => "prod.arm",
+            }
+        }
+        #[cfg(test)]
+        some_macro! { "macro.orphan" }
+        mod outer {
+            #![cfg(test)]
+            pub const INNER: &str = "inner.orphan";
+        }
+        pub const FINAL: &str = "final.code";
+    "#;
+    assert_eq!(
+        extract_public_code_literals(&production_source(source)),
+        [
+            "before.code",
+            "after.mod",
+            "after.const",
+            "after.type",
+            "after.generic",
+            "prod.fn",
+            "prod.arm",
+            "prod.impl",
+            "final.code",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<String>>()
+    );
+
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    // Khai báo `mod` production sau item `cfg(test)` vẫn là
+    // production (kể cả file dùng chung khai báo lại ở production
+    // sau khai báo phía test), file test và module con của file
+    // production khai báo dưới `cfg(test)` vẫn bị loại.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "#[cfg(test)]\nmod tests;\npub mod after;\n#[cfg(test)]\n#[path = \"shared.rs\"]\nmod shared_test;\npub mod shared;\n",
+            ),
+            ("src/tests.rs", "pub const T: &str = \"orphan.code\";\n"),
+            (
+                "src/after.rs",
+                "pub const A: &str = \"after.code\";\n#[cfg(test)]\nmod checks;\n",
+            ),
+            (
+                "src/after/checks.rs",
+                "pub const T: &str = \"checks.orphan\";\n"
+            ),
+            ("src/shared.rs", "pub const S: &str = \"shared.code\";\n"),
+        ])),
+        BTreeSet::from(["after.code".to_owned(), "shared.code".to_owned()])
+    );
+    // `#[path]` đứng trước `#[cfg(test)]`: cả chuỗi attribute bị bỏ
+    // cùng item, `#[path]` không rò sang khai báo production kế tiếp
+    // (rò thì file test thành production-declared và bị quét).
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "#[path = \"spec/checks.rs\"]\n#[cfg(test)]\nmod checks;\npub mod prod;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n"
+            ),
+        ])),
+        BTreeSet::from(["prod.code".to_owned()])
+    );
+}
+
+#[test]
+fn path_on_inline_module_and_escaped_path_resolve_test_files() {
+    // BLOCK vòng 2: segment thư mục của inline module lấy từ
+    // `#[path]` trên chính inline module đó (không phải tên module,
+    // không cộng stem file ở cấp đầu), và giá trị `#[path]` chứa
+    // escape được giải thành đường dẫn thật trước khi phân giải.
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    for entries in [
+        // `#[path]` trên inline module ở gốc crate.
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[path = \"spec\"]\nmod outer {\n    #[cfg(test)]\n    mod checks;\n}\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        // `#[path]` trên inline module cấp đầu trong `foo.rs`:
+        // tương đối với `src/`, không cộng stem `foo`.
+        vec![
+            ("src/lib.rs", "pub mod foo;\n"),
+            (
+                "src/foo.rs",
+                "pub const A: &str = \"prod.code\";\n#[path = \"spec\"]\nmod outer {\n    #[cfg(test)]\n    mod checks;\n}\n",
+            ),
+            (
+                "src/spec/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        // Inline module thường trong `foo.rs`: segment tên dưới stem.
+        vec![
+            ("src/lib.rs", "pub mod foo;\n"),
+            (
+                "src/foo.rs",
+                "pub const A: &str = \"prod.code\";\nmod inner {\n    #[cfg(test)]\n    mod checks;\n}\n",
+            ),
+            (
+                "src/foo/inner/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        // Inline thường lồng trong inline `#[path]`, và ngược lại.
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[path = \"spec\"]\nmod outer {\n    mod mid {\n        #[cfg(test)]\n        mod checks;\n    }\n}\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec/mid/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\nmod outer {\n    #[path = \"deep\"]\n    mod inner {\n        #[cfg(test)]\n        mod checks;\n    }\n}\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/outer/deep/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        // Chính inline module `#[path]` bị gate: gate lan xuống
+        // khai báo file con bên trong nó.
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\n#[path = \"spec\"]\nmod tests {\n    mod helper;\n}\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec/helper.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        // `#[path]` trên khai báo lá trong inline `#[path]`:
+        // tương đối với thư mục của inline module bao quanh.
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[path = \"spec\"]\nmod outer {\n    #[cfg(test)]\n    #[path = \"deep.rs\"]\n    mod checks;\n}\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/spec/deep.rs", "pub const T: &str = \"orphan.code\";\n"),
+        ],
+        // Escape trong `#[path]`: `\u{...}`, `\xNN`, `\\`, `\"`,
+        // nối dòng, raw string, và escape trên inline module.
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\n#[path = \"spec/\\u{63}hecks.rs\"]\nmod checks;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\n#[path = \"spec/\\x63hecks.rs\"]\nmod checks;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\n#[path = \"spec\\\\checks.rs\"]\nmod checks;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec\\checks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\n#[path = \"spec/che\\\"cks.rs\"]\nmod checks;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec/che\"cks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\n#[path = \"spec/\\\n    checks.rs\"]\nmod checks;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\n#[path = r#\"spec/checks.rs\"#]\nmod checks;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+        vec![
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[path = \"sp\\u{65}c\"]\nmod outer {\n    #[cfg(test)]\n    mod checks;\n}\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ],
+    ] {
+        assert_eq!(
+            production_codes_from_files(&files(&entries)),
+            BTreeSet::from(["prod.code".to_owned()]),
+            "entries {entries:?}"
+        );
+    }
+}
+
+#[test]
+fn dead_cfg_any_gate_does_not_hide_orphans() {
+    // Residual vòng 2: vị từ `cfg` hằng-sai (`cfg(any())` và dạng
+    // gấp hằng của nó) gate item khỏi mọi lần biên dịch, nên literal
+    // trong đó/file khai báo dưới đó không che mã mồ côi; vị từ
+    // hằng-đúng thì vẫn là production.
+    let source = r#"
+        #[cfg(any())]
+        const DEAD: &str = "dead.code";
+        #[cfg(all(any(), test))]
+        fn dead_fn() -> &'static str { "dead.fn" }
+        #[cfg(not(all()))]
+        mod dead_mod {
+            pub const T: &str = "dead.mod";
+        }
+        #[cfg(any(any(), any()))]
+        const DEAD_AGAIN: &str = "dead.again";
+        #[cfg(all())]
+        pub const ALIVE: &str = "alive.code";
+        #[cfg(not(any()))]
+        pub const ALIVE_AGAIN: &str = "alive.again";
+        pub const AFTER: &str = "after.code";
+    "#;
+    assert_eq!(
+        extract_public_code_literals(&production_source(source)),
+        ["alive.code", "alive.again", "after.code"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<String>>()
+    );
+
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "#[cfg(any())]\nmod dead;\n#[cfg(any())]\n#[path = \"spec\"]\nmod dead_outer {\n    mod helper;\n}\n#[cfg(all())]\npub mod alive;\npub mod prod;\n",
+            ),
+            ("src/dead.rs", "pub const T: &str = \"orphan.code\";\n"),
+            (
+                "src/spec/helper.rs",
+                "pub const T: &str = \"helper.orphan\";\n"
+            ),
+            ("src/alive.rs", "pub const A: &str = \"alive.code\";\n"),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+        ])),
+        BTreeSet::from(["alive.code".to_owned(), "prod.code".to_owned()])
+    );
+
+    // Macro không chứa token `mod` thì quét bình thường (literal
+    // trong thân `macro_rules!` tính như production, đúng giới hạn
+    // đã ghi); macro đã bị gate chứa `mod` cũng không panic.
+    assert_eq!(
+        production_codes_from_files(&files(&[(
+            "src/lib.rs",
+            "macro_rules! code {\n    () => { \"macro.code\" };\n}\npub const A: &str = \"prod.code\";\n#[cfg(test)]\nmacro_rules! test_mod {\n    () => { mod helper; };\n}\n#[cfg(test)]\nsome_macro! { mod helper; }\n",
+        )])),
+        BTreeSet::from(["macro.code".to_owned(), "prod.code".to_owned()])
+    );
+}
+
+#[test]
+#[should_panic(expected = "escape không hỗ trợ")]
+fn invalid_escape_in_path_is_fail_closed() {
+    let _ = production_codes_from_files(&[(
+        PathBuf::from("src/lib.rs"),
+        "#[cfg(test)]\n#[path = \"spec\\qchecks.rs\"]\nmod checks;\n".to_owned(),
+    )]);
+}
+
+#[test]
+#[should_panic(expected = "token `mod` trong macro_rules!")]
+fn mod_token_in_macro_rules_is_fail_closed() {
+    // Residual vòng 2: khai báo module sinh bởi macro không phân
+    // giải tĩnh được nên fail-closed thay vì quét nhầm file test
+    // như production (che mã mồ côi).
+    let _ = production_codes_from_files(&[(
+        PathBuf::from("src/lib.rs"),
+        "macro_rules! make {\n    () => { mod helper; };\n}\n".to_owned(),
+    )]);
+}
+
+#[test]
+#[should_panic(expected = "token `mod` trong macro invocation")]
+fn mod_token_in_macro_invocation_is_fail_closed() {
+    let _ = production_codes_from_files(&[(
+        PathBuf::from("src/lib.rs"),
+        "some_macro! {\n    mod helper;\n}\n".to_owned(),
+    )]);
+}
+
+#[test]
+#[should_panic(expected = "cfg_attr")]
+fn cfg_attr_path_is_fail_closed() {
+    let _ = production_codes_from_files(&[(
+        PathBuf::from("src/lib.rs"),
+        "#[cfg_attr(test, path = \"spec/checks.rs\")]\nmod checks;\n".to_owned(),
+    )]);
 }
 
 #[tokio::test]
