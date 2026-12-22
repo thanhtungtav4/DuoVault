@@ -131,6 +131,15 @@ snapshot hàng con (chỉ xét lại tập đã commit). Đây là biến
 hệ thống của trigger, không phải cột/tên người dùng; checker
 cho phép đúng token đó.
 
+### Bổ sung draft D3/D4/D7 (chưa SQL)
+
+Chưa sửa SQL/checker slice 0016 trong đợt domain này; khi nối persistence phải bổ sung draft fields sau và cập nhật guard/validator tương ứng:
+
+- Marker chống rollback `restore_unusable_sequences`: hàng con `(account_id, sequence)` duy nhất, sắp xếp tăng khi dựng record, sequence khác 0 và chỉ trỏ snapshot `Complete` đang theo dõi; genesis rỗng, `confirm_cleanup` xóa marker của sequence đã dọn, backup mới complete xóa mọi marker trong cùng mutation.
+- Fingerprint `complete_restore` thêm `last_operation_restore_conclusion` đóng `verified`/`missing_data`/`integrity_mismatch`; `key_unavailable`/`unknown` không ghi fingerprint. Kết luận thiếu dữ liệu/lệch toàn vẹn ghi cùng giao dịch: gỡ pin, thêm marker, audit `RestoreFailed`, không phát `VaultRestoreVerified`.
+- Hiệu ứng `VaultRestoreVerified`/outbox mang exact `snapshot_id`, `sequence`, `destination_device_id`, `key_kind`, `begin_operation_id`, `complete_operation_id`, `manifest_digest` 32 byte khác 0 và mốc hoàn tất để promote đối chiếu; pin là pin một lần thử TTL tối đa 30 ngày, không retention pin.
+- `primary_trust` là trục ảnh chụp thẩm quyền suy trong cùng giao dịch từ sổ thiết bị, không lưu cột nhân đôi ở bảng sao lưu.
+
 ### Dựng lại trục domain từ cột
 
 Mọi trục của `AccountVaultBackupRecord` và fingerprint thao

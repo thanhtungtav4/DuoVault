@@ -493,18 +493,23 @@
 //!   không biến thể OTP/passkey và không bootstrap sổ rỗng bằng OTP;
 //!   sổ chỉ sinh nguyên tử cùng tài khoản + két FR-01. Thu hồi tiêu
 //!   hao grant §4.4 `RevokeDevice` (thiết bị trình đang tin cậy khác
-//!   đích, mật khẩu két/sinh trắc, không nghĩa vụ/cờ thử lại, UUID
-//!   trùng thao tác); chuyển máy chính đích phụ `Active` đã nhận két
+//!   đích, mật khẩu két/sinh trắc mọi đích hoặc khóa khôi phục chỉ
+//!   đích máy chính, không nghĩa vụ/cờ thử lại, UUID trùng thao tác,
+//!   tự thu hồi/OTP/passkey/lạ cấm); chuyển máy chính đích phụ
+//!   `Active` đã nhận két
 //!   — trực tiếp chỉ bằng token hoàn tất
 //!   [`device_registry::VaultTransferCompletion`] mint tại
 //!   `effectuate_promotion` của [`vault_transfer`] gắn tài khoản/nguồn/
 //!   đích/ảnh chụp két, con trỏ đúng máy nguồn `Active`/`Revoked`
 //!   đều được, không grant ở promote (grant `TransferVault` tiêu
 //!   thụ lúc khởi tạo chuyển két, fingerprint lấy phương thức từ
-//!   token); khôi phục sao lưu khóa khôi phục kiểu riêng + biên
-//!   nhận chỉ khi
-//!   máy chính hiện tại đã thu hồi (còn hoạt động đóng fail-closed),
-//!   thử lại exact chỉ biên nhận `ExactRetry` tươi. Ảnh chụp suy độc
+//!   token, trục sao lưu `None`); khôi phục sao lưu khẳng định khóa
+//!   tươi đúng loại đã khôi phục + biên nhận exact chuỗi D5 chỉ khi
+//!   máy chính cũ đã thu hồi (còn hoạt động `PrimaryStillActive`),
+//!   mật khẩu két chỉ máy đích tin cậy, hạn promote 30 ngày nửa mở
+//!   từ hoàn tất khôi phục không trước thu hồi, thử lại exact chỉ
+//!   biên nhận `ExactRetry` tươi mọi trục và không kiểm lại
+//!   trạng thái/hạn. Ảnh chụp suy độc
 //!   lập lệch là `SnapshotMismatch`; tài khoản không hoạt động/không
 //!   rõ và hạn chế `Unknown` chặn mọi thao tác, chờ đổi email mất
 //!   email cũ chặn đăng ký + chuyển máy chính, cho thu hồi. Bằng
@@ -573,19 +578,15 @@
 //!   đường duy nhất lấy độ tin cậy thiết bị cho cổng §4.4/cổng khác,
 //!   phiên chỉ-OTP không bao giờ thành thiết bị tin cậy/máy chính.
 //!   Aggregate/bản ghi không `Clone`/cache, dựng lại đối chiếu hàng
-//!   rào kỳ vọng độc lập. Điểm chờ Smith đóng fail-closed trong doc
-//!   [`device_registry`] (khôi phục sao lưu khi máy chính còn hoạt
-//!   động; khôi phục sao lưu bằng mật khẩu két — FR-02a cho mật
-//!   khẩu két hoặc khóa khôi phục, hiện chỉ khẳng định khóa khôi
-//!   phục; thu hồi máy chính qua khôi phục tài khoản — hiện chỉ
-//!   grant thiết bị tin cậy; chênh lệch xác thực lại khi thêm thiết
-//!   bị — security-rules §5.3 đòi, khẳng định phê duyệt không mang
-//!   phương thức, [`sensitive_action`] đã ghi chờ Smith; không máy
-//!   chính hoạt động sau thu hồi máy chính, tự thu hồi, trần thiết
-//!   bị/TTL đăng ký chờ/cấp khóa thất bại/đóng tài khoản,
-//!   `VaultSnapshotId`/manifest/
-//!   ack wipe G2,
-//!   hai trần cửa sổ).
+//!   rào kỳ vọng độc lập (fingerprint thu hồi khóa khôi phục chỉ máy
+//!   chính, promote sao lưu mọi trục/hạn, trực tiếp mọi trục `None`).
+//!   Cổng D1–D7 đã chốt CTO không còn chờ Smith; điểm đóng fail-closed
+//!   còn lại trong doc [`device_registry`] (chênh lệch xác thực lại
+//!   khi thêm thiết bị — security-rules §5.3 đòi, khẳng định phê
+//!   duyệt không mang phương thức, [`sensitive_action`] đã ghi chờ
+//!   Smith; không máy chính hoạt động sau thu hồi máy chính, tự thu
+//!   hồi, trần thiết bị/TTL đăng ký chờ/cấp khóa thất bại/đóng tài
+//!   khoản, `VaultSnapshotId`/manifest/ack wipe G2, hai trần cửa sổ).
 //! - **Tư cách thành viên duy nhất FR-05/FR-06**
 //!   ([`membership::SpaceMembership`]): genesis rỗng nguyên tử cùng
 //!   space/vòng đời/ô lời mời/cấu hình; aggregate không lưu chủ/pha/
@@ -808,21 +809,28 @@
 //!   sàn/trần là chính sách hiện hành cho thao tác mới — đổi chính
 //!   sách server (§14.2) không hồi tố phán lịch sử, retention lịch
 //!   sử suy từ bằng chứng (đã prune thì `Complete` chưa đánh dấu
-//!   `>= 2`, bản hoàn tất mới nhất không `PrunePending`). Khôi
-//!   phục chỉ bản `Complete` qua khẳng định khóa loại đóng mật
-//!   khẩu két/khóa khôi phục gắn exact
-//!   tài khoản/thiết bị đích tin cậy/ảnh chụp/thao tác, format không
-//!   vượt trần ứng dụng, một pin TTL chính sách gỡ qua `observe_time`
-//!   hết hạn (quan sát không hết hạn `NoChange` không ghi, không đổi
-//!   `generation`/mốc sự kiện cuối/thao tác cuối, không phá khẳng
-//!   định đang bay/thử lại `disable`), không đòi `Enabled`; hoàn
-//!   tất phát `VaultRestoreVerified` — không phải bằng chứng chuyển
-//!   máy chính FR-02a, không dời con trỏ/thu hồi máy cũ/cấp khóa
-//!   két: thiết bị phụ dự định thành máy chính phải promote riêng
-//!   qua [`device_registry`] chỉ khi máy chính đã `Revoked` + khẳng
-//!   định khóa khôi phục riêng (mật khẩu két chưa đường), không
-//!   promote thì tầng gọi xóa bản khôi phục thử trên thiết bị phụ/
-//!   chống hai két.
+//!   `>= 2`, bản hoàn tất mới nhất không `PrunePending`). Khôi phục
+//!   chỉ bản `Complete` mới nhất hoặc fallback qua marker không dùng
+//!   được của mọi bản cao hơn (chống rollback D4; marker chỉ từ
+//!   complete `MissingData`/`IntegrityMismatch` đã ghi audit
+//!   `RestoreFailed`, backup mới complete đóng fallback), qua khẳng
+//!   định khóa loại đóng mật khẩu két/khóa khôi phục gắn exact tài
+//!   khoản/thiết bị đích tin cậy/ảnh chụp/sequence/thao tác, format
+//!   không vượt trần ứng dụng, pin một lần thử TTL ≤30 ngày không
+//!   retention pin gỡ qua `observe_time` hết hạn (quan sát không hết
+//!   hạn `NoChange` không ghi), không đòi `Enabled`; đích máy chính
+//!   hoặc máy phụ khi máy chính cũ `Revoked` theo `primary_trust`
+//!   nhất quán, máy phụ + máy chính cũ còn hoạt động chối không pin
+//!   và complete kiểm lại, abort không bị cổng, exact-retry không bị
+//!   cổng chặn ngược. Tầng gọi không cấp ciphertext trước pin
+//!   `Applied`; complete `Verified` phát `VaultRestoreVerified` mang
+//!   chuỗi exact snapshot/sequence/đích/loại khóa/begin/complete/
+//!   digest — không phải bằng chứng chuyển máy chính FR-02a, bản
+//!   khôi phục ở quarantine, chỉ kích hoạt sau promote riêng qua
+//!   [`device_registry`] khi máy chính cũ `Revoked` + khẳng định tươi
+//!   đúng loại khóa + biên nhận exact trong hạn, không promote thì
+//!   xóa bản quarantine/thử chống hai két; mật khẩu máy chưa tin cậy
+//!   và mất máy duy nhất chỉ-có-mật-khẩu fail-closed.
 //!   Mọi giá trị thẩm quyền từ CSDL/server cùng giao dịch, không từ
 //!   request/đồng hồ khách; CAS `generation` + audit + outbox hiệu
 //!   ứng đóng thứ tự cố định đúng một lần (audit đầu; tắt:
@@ -859,12 +867,10 @@
 //!   đã xác nhận, không đụng kết nối cloud/lời mời/thiết bị/passkey/
 //!   gói; format/manifest/mật mã/scheduler/provider thật ngoài phạm
 //!   vi, không mật mã sản phẩm trước G2, không tuyên bố AC đạt. Điểm
-//!   chờ Smith đóng fail-closed trong doc của [`vault_backup`] (giá
-//!   trị chính sách + chặn trên trần, khoảng tự động, thiết bị phụ
-//!   khôi phục/hoàn tất khôi phục và quan hệ chuyển máy chính FR-02a
-//!   gồm khôi phục thử khi máy chính còn hoạt động/promote bằng mật
-//!   khẩu két, chờ đổi email, người nhận thông báo, iCloud
-//!   chỉ-thiết-bị/disposition tương ứng, format/manifest/mật mã G2).
+//!   chờ Smith đóng fail-closed còn lại trong doc của
+//!   [`vault_backup`] (khoảng tự động, người nhận thông báo, iCloud
+//!   chỉ-thiết-bị/disposition tương ứng, format/manifest/mật mã G2);
+//!   cổng máy phụ/mật khẩu promote/rollback D1–D7 đã chốt CTO.
 //! - **Chuyển két trực tiếp FR-02a**
 //!   ([`vault_transfer::VaultTransfer`], AC-29/31-35 chính, AC-51
 //!   biên không tuyên bố đạt): một két một máy chính, kênh bất biến

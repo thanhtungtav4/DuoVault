@@ -119,6 +119,14 @@ lệch nhau. `vault_snapshot_id` chưa có FK vì chưa có bảng ảnh
 chụp két trong các slice đã duyệt; nó chỉ bị CHECK khác nil
 uuid, tính tồn tại thuộc slice backup/transfer sau.
 
+### Bổ sung draft D1/D2/D5 (chưa SQL)
+
+Chưa sửa SQL/checker slice 0002 trong đợt domain này; khi nối persistence phải bổ sung draft fields sau và cập nhật ma trận nullability/guard/validator tương ứng:
+
+- Fingerprint promote thêm `last_operation_snapshot_sequence`, `last_operation_begin_operation_id`, `last_operation_complete_operation_id`, `last_operation_manifest_digest` (32 byte khác 0), `last_operation_restore_completed_at`. Direct transfer mọi trục này null; backup restore mọi trục non-null, sequence dương, begin khác complete và cả hai khác operation promote, actor null, reauth là `vault_password` hoặc `recovery_key` đúng loại khóa khôi phục.
+- Promote backup chỉ khi nguồn là máy chính cũ đã `revoked`, `revoked_at <= restore_completed_at <= recorded_at` và `recorded_at - restore_completed_at < 2592000` giây; exact-retry dùng fingerprint đã ghi, không kiểm lại hạn/trạng thái.
+- Revoke reauth thêm `recovery_key` chỉ khi `was_primary` đúng và đích bằng con trỏ máy chính của bản ghi; khóa khôi phục không thu hồi máy phụ. Khẳng định/biên nhận promote là bằng chứng tươi không lưu, chỉ fingerprint exact ở trên được lưu.
+
 ### Vòng tròn đầu sổ ↔ mục và con trỏ máy chính
 
 Mục thuộc đầu sổ (`account_devices.account_id` FK tới đầu sổ)

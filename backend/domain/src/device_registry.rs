@@ -20238,7 +20238,7 @@ mod tests {
                 at(340),
             )
         };
-        let assertion_axes: Vec<(
+        type AssertionAxes = (
             AccountId,
             DeviceOperationId,
             DeviceId,
@@ -20248,7 +20248,8 @@ mod tests {
             VaultBackupOperationId,
             VaultBackupOperationId,
             [u8; 32],
-        )> = vec![
+        );
+        let assertion_axes: Vec<AssertionAxes> = vec![
             (
                 f.other_account,
                 operation,
@@ -20447,7 +20448,7 @@ mod tests {
                 at(340),
             )
         };
-        let receipt_axes: Vec<(
+        type ReceiptAxes = (
             AccountId,
             DeviceOperationId,
             PrimaryTransferPath,
@@ -20460,7 +20461,8 @@ mod tests {
             Option<VaultBackupOperationId>,
             Option<[u8; 32]>,
             Option<UnixSeconds>,
-        )> = vec![
+        );
+        let receipt_axes: Vec<ReceiptAxes> = vec![
             (
                 f.other_account,
                 operation,
