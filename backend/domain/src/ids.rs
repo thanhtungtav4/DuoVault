@@ -900,6 +900,26 @@ id_types!(
     /// `(account_id, attempt UUID)` ở CSDL (A-B-A). Không phải
     /// mã OTP hay bí mật nào và tự nó không cấp quyền gì.
     OtpVerificationAttemptId,
+    /// Một episode khóa tài khoản phòng thủ (xem
+    /// `account_lock`): định danh bản ghi phía server do
+    /// tầng gọi sinh bằng CSPRNG cho đúng một lần khóa, không tái
+    /// dùng cho episode khác. Grant `UnlockAccount` gắn exact
+    /// định danh này nên grant của episode cũ không mở được
+    /// episode mới. Không phải bí mật và tự nó không cấp quyền gì.
+    AccountLockId,
+    /// Khóa idempotency của một thao tác khóa/mở tài khoản (xem
+    /// `account_lock`): một không gian định danh duy nhất
+    /// cho khóa, khởi tạo mở, hủy mở và effectuate mở của cùng một
+    /// tài khoản; tầng gọi sinh bằng CSPRNG, khử trùng lặp vĩnh
+    /// viễn theo `(account_id, operation UUID)` ở CSDL (A-B-A),
+    /// không tái dùng chéo không gian định danh thao tác khác của
+    /// cùng tài khoản. Đường grant §4.4 (`LockAccount`/
+    /// `UnlockAccount`) UUID của nó trùng UUID
+    /// [`SensitiveOperationId`] trên grant của cùng thao tác (một
+    /// thao tác, một mục sổ phía tầng gọi). UUID của nó là nguồn
+    /// entry audit/thông báo khóa tài khoản. Không phải bí mật và
+    /// tự nó không cấp quyền gì.
+    AccountLockOperationId,
 );
 
 #[cfg(test)]
@@ -983,7 +1003,9 @@ mod tests {
             RecoveryKeyAttemptId,
             RecoveryKeyRotationOperationId,
             OtpChallengeId,
-            OtpVerificationAttemptId
+            OtpVerificationAttemptId,
+            AccountLockId,
+            AccountLockOperationId
         );
     }
 

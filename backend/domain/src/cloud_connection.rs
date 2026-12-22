@@ -1458,8 +1458,14 @@ impl AccountCloudConnection {
             {
                 return Err(CloudConnectionError::AccountRestricted);
             }
+            // Đang khóa phòng thủ: tạo/kết nối lại/ngắt cloud đều
+            // chặn; chỉ sức khỏe broker phía hệ thống đi tiếp.
+            AccountRestriction::Locked { .. } if path != AuthorityPath::BrokerHealth => {
+                return Err(CloudConnectionError::AccountRestricted);
+            }
             AccountRestriction::None
-            | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => {}
+            | AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
+            | AccountRestriction::Locked { .. } => {}
         }
         if path == AuthorityPath::BrokerHealth {
             return Ok(());

@@ -1237,7 +1237,10 @@ impl AccountClosure {
         }
         match snapshot.restriction {
             AccountRestriction::None => {}
-            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. } => {
+            // Đang khóa phòng thủ cũng chặn đóng/xóa tài khoản:
+            // chỉ danh sách phòng thủ của cổng §4.4 đi được.
+            AccountRestriction::PendingEmailChangeWithoutOldEmail { .. }
+            | AccountRestriction::Locked { .. } => {
                 return Err(AccountClosureError::AccountRestricted);
             }
             AccountRestriction::Unknown => {

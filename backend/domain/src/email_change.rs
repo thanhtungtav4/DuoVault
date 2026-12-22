@@ -932,6 +932,10 @@ pub enum EmailChangeError {
     AccountNotActive,
     #[error("email change not available")]
     AccountStateUnknown,
+    /// Tài khoản đang khóa phòng thủ: áp dụng/khởi tạo/hoàn tất
+    /// đổi email bị đóng băng, chỉ hủy lần chờ đi được.
+    #[error("email change not available")]
+    AccountRestricted,
     #[error("email change not available")]
     PendingChangeAlreadyExists,
     #[error("email change not available")]
@@ -1244,9 +1248,32 @@ impl AccountEmailChange {
     /// fail-closed), email hiện tại khớp aggregate, hạn chế khớp hạn
     /// chế suy từ trạng thái.
     fn check_snapshot(&self, snapshot: &EmailChangeSnapshot) -> Result<(), EmailChangeError> {
+        // Trục kép khóa phòng thủ: `Locked { pending: Some(i) }`
+        // tương đương trục chờ `Pending { i }` của aggregate này,
+        // `Locked { pending: None }` tương đương `None`; lệch
+        // trục chờ vẫn là ảnh chụp hỏng. Trục khóa xét riêng ở
+        // từng đường (hủy đi được, còn lại đóng băng).
+        let restriction_matches = match (snapshot.restriction, self.restriction()) {
+            (presented, own) if presented == own => true,
+            (
+                AccountRestriction::Locked {
+                    pending_email_change_initiator: Some(initiator),
+                },
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: own_initiator,
+                },
+            ) => initiator == own_initiator,
+            (
+                AccountRestriction::Locked {
+                    pending_email_change_initiator: None,
+                },
+                AccountRestriction::None,
+            ) => true,
+            _ => false,
+        };
         if snapshot.account_id != self.account_id
             || snapshot.current_email != self.current_email
-            || snapshot.restriction != self.restriction()
+            || !restriction_matches
         {
             return Err(EmailChangeError::SnapshotMismatch);
         }
@@ -1255,6 +1282,16 @@ impl AccountEmailChange {
             AccountState::Inactive => Err(EmailChangeError::AccountNotActive),
             AccountState::Unknown => Err(EmailChangeError::AccountStateUnknown),
         }
+    }
+
+    /// Đóng băng khi khóa phòng thủ: đường không phải hủy lần chờ
+    /// (áp dụng/khởi tạo/hoàn tất) bị chặn khi ảnh chụp mang trục
+    /// khóa; thử lại exact thao tác cuối không gọi hàm này.
+    fn check_not_locked(snapshot: &EmailChangeSnapshot) -> Result<(), EmailChangeError> {
+        if matches!(snapshot.restriction, AccountRestriction::Locked { .. }) {
+            return Err(EmailChangeError::AccountRestricted);
+        }
+        Ok(())
     }
 
     fn check_availability(availability: EmailIdentityAvailability) -> Result<(), EmailChangeError> {
@@ -1443,6 +1480,9 @@ impl AccountEmailChange {
             _ => None,
         };
         self.check_snapshot(snapshot)?;
+        if retry_from.is_none() {
+            Self::check_not_locked(snapshot)?;
+        }
         match (retry_from, self.state) {
             (Some(_), EmailChangeState::Idle) | (None, EmailChangeState::Idle) => {}
             (Some(_), EmailChangeState::PendingSafetyWait(_)) => {
@@ -1577,6 +1617,9 @@ impl AccountEmailChange {
             _ => false,
         };
         self.check_snapshot(snapshot)?;
+        if !is_retry {
+            Self::check_not_locked(snapshot)?;
+        }
         match (is_retry, self.state) {
             (
                 true,
@@ -1697,6 +1740,9 @@ impl AccountEmailChange {
             _ => false,
         };
         self.check_snapshot(snapshot)?;
+        if !is_retry {
+            Self::check_not_locked(snapshot)?;
+        }
         let pending = match (is_retry, self.state) {
             (true, EmailChangeState::Idle) => None,
             (true, EmailChangeState::PendingSafetyWait(_)) => {
