@@ -3060,6 +3060,59 @@ mod tests {
     }
 
     #[test]
+    fn qa_matrix_otp_all_purposes_and_verified_counts_append() {
+        // QA độc lập: mọi mục đích OTP đóng đều vào ma trận;
+        // đúng sau sai đủ 1..=4, đốt trực tiếp/hết TTL đúng
+        // actor duy nhất theo cờ hết TTL.
+        let mut raw = 2_800_u128;
+        for purpose in OtpPurpose::ALL {
+            for previous_failed_attempts in 1..=4_u32 {
+                raw += 1;
+                let mut log = genesis_log();
+                append_ok(
+                    &mut log,
+                    (
+                        AccountAuditSource::OtpAttempt(id(
+                            raw,
+                            OtpVerificationAttemptId::from_uuid,
+                        )),
+                        AccountAuditKind::Otp(OtpAuditKind::VerifiedAfterFailures {
+                            purpose,
+                            previous_failed_attempts,
+                        }),
+                        actor_none(),
+                        AccountAuditSubject::None,
+                    ),
+                    100,
+                );
+            }
+            for (attempt_expired, actor) in
+                [(false, actor_none()), (true, AccountAuditActor::System)]
+            {
+                raw += 1;
+                let mut log = genesis_log();
+                append_ok(
+                    &mut log,
+                    (
+                        AccountAuditSource::OtpAttempt(id(
+                            raw,
+                            OtpVerificationAttemptId::from_uuid,
+                        )),
+                        AccountAuditKind::Otp(OtpAuditKind::ChallengeBurned {
+                            purpose,
+                            suppressed_burns_since_last_witness: u32::MAX,
+                            attempt_expired,
+                        }),
+                        actor,
+                        AccountAuditSubject::None,
+                    ),
+                    100,
+                );
+            }
+        }
+    }
+
+    #[test]
     fn order_clock_wins_binding_and_binding_wins_retry() {
         let mut log = genesis_log();
         // Đồng hồ rollback thắng gắn kết tài khoản sai.

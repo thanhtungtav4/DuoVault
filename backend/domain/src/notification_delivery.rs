@@ -4188,6 +4188,40 @@ mod tests {
     }
 
     #[test]
+    fn qa_matrix_otp_burn_all_purposes_suppressed_bounds_recipients() {
+        // QA độc lập: mọi mục đích OTP đóng + số nén biên
+        // 0/MAX đều enqueue được cho push lẫn email đúng tài
+        // khoản, ưu tiên Security, lớp còn đủ điều kiện.
+        let mut raw = 800_u128;
+        for purpose in OtpPurpose::ALL {
+            for suppressed_burns_since_last_witness in [0, u32::MAX] {
+                for recipient in [push_recipient(), email_recipient()] {
+                    raw += 1;
+                    let source = NotificationSource::OtpAttempt(
+                        OtpVerificationAttemptId::from_uuid(Uuid::from_u128(raw)).unwrap(),
+                    );
+                    let kind = NotificationKind::OtpChallengeBurned {
+                        purpose,
+                        suppressed_burns_since_last_witness,
+                    };
+                    let delivery = create_ok(
+                        source,
+                        kind.clone(),
+                        recipient,
+                        NotificationContext::Account(account(1)),
+                    );
+                    assert_eq!(delivery.kind(), &kind);
+                    assert_eq!(delivery.priority(), NotificationPriority::Security);
+                    assert_eq!(
+                        delivery.eligibility_class(),
+                        NotificationEligibilityClass::RecipientStillEligible
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn qa_former_member_space_recovered_email_enqueue_and_rehydrate_rejected_h4() {
         // QA độc lập AC-61: cặp (FormerMember, SpaceRecovered) bị
         // từ chối ở enqueue cả push lẫn email, và ở rehydrate bản
