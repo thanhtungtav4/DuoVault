@@ -433,25 +433,8 @@ pub fn authentication_decision(
     match (goal, presented) {
         (_, Unknown) => Denied,
         (LowAssuranceSignIn, OtpOnly) => Allowed,
-        (LowAssuranceSignIn, PasskeyOnly) => {
-            if account_has_active_passkey {
-                Allowed
-            } else {
-                Denied
-            }
-        }
-        (LowAssuranceSignIn, OtpAndFreshPasskey) => {
-            if account_has_active_passkey {
-                Allowed
-            } else {
-                Denied
-            }
-        }
-        (
-            LowAssuranceSignIn,
-            TrustedSecondaryDeviceReauth | PrimaryDeviceReauth | PrimaryDeviceVaultPassword,
-        ) => Allowed,
-        (DefensiveCancelOrLock, OtpAndFreshPasskey) => {
+        (LowAssuranceSignIn, PasskeyOnly | OtpAndFreshPasskey)
+        | (DefensiveCancelOrLock, OtpAndFreshPasskey) => {
             if account_has_active_passkey {
                 Allowed
             } else {
@@ -459,7 +442,7 @@ pub fn authentication_decision(
             }
         }
         (
-            DefensiveCancelOrLock,
+            LowAssuranceSignIn | DefensiveCancelOrLock,
             TrustedSecondaryDeviceReauth | PrimaryDeviceReauth | PrimaryDeviceVaultPassword,
         ) => Allowed,
         (DefensiveCancelOrLock, OtpOnly | PasskeyOnly) => Denied,
@@ -468,10 +451,10 @@ pub fn authentication_decision(
         }
         (EnrollPasskey | RemovePasskey, _) => Denied,
         (SensitiveAction, OtpOnly | PasskeyOnly | OtpAndFreshPasskey) => Denied,
-        (SensitiveAction, TrustedSecondaryDeviceReauth) => DeferToSensitiveMatrix,
-        (SensitiveAction, PrimaryDeviceReauth | PrimaryDeviceVaultPassword) => {
-            DeferToSensitiveMatrix
-        }
+        (
+            SensitiveAction,
+            TrustedSecondaryDeviceReauth | PrimaryDeviceReauth | PrimaryDeviceVaultPassword,
+        ) => DeferToSensitiveMatrix,
         (ReplacePrimaryDevice, PrimaryDeviceReauth | PrimaryDeviceVaultPassword) => Allowed,
         (ReplacePrimaryDevice, _) => Denied,
     }
@@ -1519,6 +1502,63 @@ impl AccountOtpDefence {
         None
     }
 
+    /// Trục slot giữ `challenge_id` ngoài chính challenge
+    /// đang hoạt động: terminal, attempt đang bay (chéo
+    /// namespace), attempt/challenge của lần thử cuối. Một
+    /// định nghĩa cho cả ảnh chụp trước quan sát của `issue`
+    /// lẫn kiểm đối xứng sau quan sát ở `issue_inner` (nơi
+    /// challenge đang hoạt động đã xét riêng: thử lại exact
+    /// qua, khác gắn kết xung đột), nên hai phía không lệch
+    /// trục.
+    fn challenge_id_axis_conflict(&self, challenge_id: OtpChallengeId) -> bool {
+        self.state.last_terminal_challenge_id == Some(challenge_id)
+            || self.state.challenges.iter().any(|challenge| {
+                challenge
+                    .in_flight
+                    .is_some_and(|(attempt_id, _)| attempt_id.as_uuid() == challenge_id.as_uuid())
+            })
+            || self
+                .state
+                .last_attempt
+                .is_some_and(|(attempt_id, _, _)| attempt_id.as_uuid() == challenge_id.as_uuid())
+            || self
+                .state
+                .last_attempt
+                .is_some_and(|(_, last_challenge, _)| last_challenge == challenge_id)
+    }
+
+    /// Trục slot giữ `attempt_id`: challenge đang hoạt động
+    /// (chéo namespace), attempt/challenge của lần thử cuối,
+    /// terminal (chéo namespace), attempt đang bay. Một định
+    /// nghĩa cho cả ảnh chụp trước quan sát của
+    /// `begin_verification` lẫn kiểm đối xứng sau quan sát ở
+    /// `begin_inner`, nên hai phía không lệch trục.
+    fn attempt_id_axis_conflict(&self, attempt_id: OtpVerificationAttemptId) -> bool {
+        self.state
+            .challenges
+            .iter()
+            .any(|challenge| challenge.challenge_id.as_uuid() == attempt_id.as_uuid())
+            || self
+                .state
+                .last_attempt
+                .is_some_and(|(last, _, _)| last == attempt_id)
+            || self
+                .state
+                .last_terminal_challenge_id
+                .is_some_and(|terminal| terminal.as_uuid() == attempt_id.as_uuid())
+            || self
+                .state
+                .last_attempt
+                .is_some_and(|(_, last_challenge, _)| {
+                    last_challenge.as_uuid() == attempt_id.as_uuid()
+                })
+            || self.state.challenges.iter().any(|challenge| {
+                challenge
+                    .in_flight
+                    .is_some_and(|(in_flight, _)| in_flight == attempt_id)
+            })
+    }
+
     /// Quan sát thời gian tại `now`: admission hết TTL tính
     /// đúng một sai fail-closed (đốt challenge khi chạm trần),
     /// challenge hết hạn bị gỡ. Xét theo thứ tự
@@ -1538,22 +1578,9 @@ impl AccountOtpDefence {
             else {
                 continue;
             };
-            // Hết TTL chỉ khi `now` không trước mốc bắt đầu và
-            // khoảng cách đạt TTL hoặc chạm hạn challenge (hạn
-            // admission bị cap tại hạn challenge nên admission
-            // bắt đầu sát hạn challenge hết hạn cùng challenge,
-            // không để challenge hết hạn im lặng né lần sai/
-            // đốt); khoảng cách tràn `i64` (mốc bắt đầu cực âm,
-            // `now` cực dương) là hết hạn thật, còn `now` trước
-            // mốc bắt đầu không bao giờ tính sai.
             let stale_attempt = match self.state.challenges[index].in_flight {
                 Some((attempt_id, begun_at))
-                    if now >= begun_at
-                        && (now >= self.state.challenges[index].expires_at
-                            || now
-                                .get()
-                                .checked_sub(begun_at.get())
-                                .is_none_or(|gap| gap >= OTP_VERIFICATION_ADMISSION_TTL_SECS)) =>
+                    if admission_stale(now, begun_at, self.state.challenges[index].expires_at) =>
                 {
                     Some(attempt_id)
                 }
@@ -1699,21 +1726,12 @@ impl AccountOtpDefence {
         // Thử lại exact challenge đang hoạt động vẫn qua ở
         // `issue_inner` trước xét slot, khác gắn kết vẫn
         // xung đột ở đó.
-        let slot_conflict = self.state.last_terminal_challenge_id == Some(challenge_id)
-            || self.state.challenges.iter().any(|challenge| {
-                challenge.challenge_id == challenge_id
-                    || challenge.in_flight.is_some_and(|(attempt_id, _)| {
-                        attempt_id.as_uuid() == challenge_id.as_uuid()
-                    })
-            })
-            || self
-                .state
-                .last_attempt
-                .is_some_and(|(attempt_id, _, _)| attempt_id.as_uuid() == challenge_id.as_uuid())
-            || self
-                .state
-                .last_attempt
-                .is_some_and(|(_, last_challenge, _)| last_challenge == challenge_id);
+        let slot_conflict = self
+            .state
+            .challenges
+            .iter()
+            .any(|challenge| challenge.challenge_id == challenge_id)
+            || self.challenge_id_axis_conflict(challenge_id);
         let (mut mutated, burns) = self.observe_time(now);
         let mut effects = Vec::new();
         self.register_burns(burns, now, &mut effects);
@@ -1780,22 +1798,7 @@ impl AccountOtpDefence {
         // trước xét slot nên thử lại exact vẫn
         // `AlreadyIssued` và khác gắn kết vẫn xung đột, kể cả
         // khi ảnh chụp trước quan sát đã ghi nhận ID.
-        if slot_conflict_before_observe
-            || self.state.last_terminal_challenge_id == Some(challenge_id)
-            || self.state.challenges.iter().any(|challenge| {
-                challenge
-                    .in_flight
-                    .is_some_and(|(attempt_id, _)| attempt_id.as_uuid() == challenge_id.as_uuid())
-            })
-            || self
-                .state
-                .last_attempt
-                .is_some_and(|(attempt_id, _, _)| attempt_id.as_uuid() == challenge_id.as_uuid())
-            || self
-                .state
-                .last_attempt
-                .is_some_and(|(_, last_challenge, _)| last_challenge == challenge_id)
-        {
+        if slot_conflict_before_observe || self.challenge_id_axis_conflict(challenge_id) {
             return Err(OtpDefenceError::Conflict);
         }
         // Cooldown cùng mục đích bất kể danh tính đích.
@@ -1895,30 +1898,7 @@ impl AccountOtpDefence {
         // một lần. Thứ tự ưu tiên lỗi giữ nguyên ở
         // `begin_inner` (thử lại exact admission còn hạn vẫn
         // trả admission cũ trước xét xung đột slot).
-        let slot_conflict = self
-            .state
-            .challenges
-            .iter()
-            .any(|challenge| challenge.challenge_id.as_uuid() == attempt_id.as_uuid())
-            || self
-                .state
-                .last_attempt
-                .is_some_and(|(last, _, _)| last == attempt_id)
-            || self
-                .state
-                .last_terminal_challenge_id
-                .is_some_and(|terminal| terminal.as_uuid() == attempt_id.as_uuid())
-            || self
-                .state
-                .last_attempt
-                .is_some_and(|(_, last_challenge, _)| {
-                    last_challenge.as_uuid() == attempt_id.as_uuid()
-                })
-            || self.state.challenges.iter().any(|challenge| {
-                challenge
-                    .in_flight
-                    .is_some_and(|(in_flight, _)| in_flight == attempt_id)
-            });
+        let slot_conflict = self.attempt_id_axis_conflict(attempt_id);
         let (mut mutated, burns) = self.observe_time(now);
         let mut effects = Vec::new();
         self.register_burns(burns, now, &mut effects);
@@ -1980,32 +1960,7 @@ impl AccountOtpDefence {
         // Slot nhận diện cả trước quan sát (ảnh chụp của
         // caller) lẫn sau quan sát (slot vừa sinh trong lần
         // gọi này, vd admission cùng attempt vừa hết TTL).
-        if slot_conflict_before_observe
-            || self
-                .state
-                .challenges
-                .iter()
-                .any(|other| other.challenge_id.as_uuid() == attempt_id.as_uuid())
-            || self
-                .state
-                .last_attempt
-                .is_some_and(|(last, _, _)| last == attempt_id)
-            || self
-                .state
-                .last_terminal_challenge_id
-                .is_some_and(|terminal| terminal.as_uuid() == attempt_id.as_uuid())
-            || self
-                .state
-                .last_attempt
-                .is_some_and(|(_, last_challenge, _)| {
-                    last_challenge.as_uuid() == attempt_id.as_uuid()
-                })
-            || self.state.challenges.iter().any(|other| {
-                other
-                    .in_flight
-                    .is_some_and(|(in_flight, _)| in_flight == attempt_id)
-            })
-        {
+        if slot_conflict_before_observe || self.attempt_id_axis_conflict(attempt_id) {
             return (Err(OtpDefenceError::Conflict), false);
         }
         let expires_at = challenge.expires_at;
@@ -2096,18 +2051,13 @@ impl AccountOtpDefence {
         // challenge khác theo thứ tự mục đích sau đó có thể
         // ghi đè slot lần thử cuối; kết cục đã ghi/xung đột
         // không được lệ thuộc thứ tự đó. Điều kiện hết TTL
-        // khớp `observe_time`.
+        // dùng chung `admission_stale` với `observe_time`.
         let stale_in_flight = retry.is_none()
             && self.state.challenges.iter().any(|challenge| {
                 challenge.challenge_id == challenge_id
                     && challenge.in_flight.is_some_and(|(in_flight, begun_at)| {
                         in_flight == attempt_id
-                            && now >= begun_at
-                            && (now >= challenge.expires_at
-                                || now
-                                    .get()
-                                    .checked_sub(begun_at.get())
-                                    .is_none_or(|gap| gap >= OTP_VERIFICATION_ADMISSION_TTL_SECS))
+                            && admission_stale(now, begun_at, challenge.expires_at)
                     })
             });
         let (mut mutated, mut burns) = self.observe_time(now);
@@ -2273,6 +2223,29 @@ impl AccountOtpDefence {
             }
         }
     }
+}
+
+/// Admission bắt đầu `begun_at` đã hết TTL tại `now` chưa:
+/// chỉ khi `now` không trước mốc bắt đầu và khoảng cách đạt
+/// TTL hoặc chạm hạn challenge (hạn admission bị cap tại hạn
+/// challenge nên admission bắt đầu sát hạn challenge hết hạn
+/// cùng challenge, không để challenge hết hạn im lặng né lần
+/// sai/đốt); khoảng cách tràn `i64` (mốc bắt đầu cực âm,
+/// `now` cực dương) là hết hạn thật, còn `now` trước mốc bắt
+/// đầu không bao giờ tính sai. Một định nghĩa cho cả quan
+/// sát fail-closed lẫn nhận diện cặp đang bay trước quan sát
+/// ở `record_outcome`, nên hai phía không lệch điều kiện.
+fn admission_stale(
+    now: UnixSeconds,
+    begun_at: UnixSeconds,
+    challenge_expires_at: UnixSeconds,
+) -> bool {
+    now >= begun_at
+        && (now >= challenge_expires_at
+            || now
+                .get()
+                .checked_sub(begun_at.get())
+                .is_none_or(|gap| gap >= OTP_VERIFICATION_ADMISSION_TTL_SECS))
 }
 
 /// Hạn admission: `begun_at + 30` nhưng không vượt hạn
