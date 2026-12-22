@@ -314,6 +314,7 @@
 //! [`VaultTransfer::to_record`]/[`VaultTransfer::rehydrate`] đối
 //! chiếu hàng rào kỳ vọng độc lập [`ExpectedVaultTransferBinding`]
 //! (tài khoản, chuyển, `generation`, cặp máy, kênh,
+//! `total_bytes`, khai báo dung lượng két ciphertext,
 //! `manifest_digest`, hai deadline
 //! ghép cặp/relay đã áp, deadline retention hiện tại,
 //! `received_deadline` và `promote_effective_at`) suy từ
@@ -1601,15 +1602,18 @@ impl fmt::Debug for VaultTransfer {
 /// Hàng rào kỳ vọng độc lập khi dựng lại từ bản ghi, suy từ hàng
 /// chuyển trong CSDL (không chép từ bản ghi hay request): tài
 /// khoản, lần chuyển, `generation`, cặp máy nguồn/đích hiện tại,
-/// kênh bất biến, hai deadline ghép cặp/relay đã áp lúc khởi tạo
-/// và deadline retention lưu tạm hiện tại của hàng (`None` khi
-/// chưa lưu). Kênh + digest manifest + deadline nằm trong hàng
-/// rào để bản ghi bị
-/// sửa kênh `Local`/`StoreAndForward` thành `RealtimeRelay` (kèm
-/// consent/deadline/TTL sửa nhất quán) hoặc kéo dài
-/// `relay_deadline`/`retention_deadline` nhất quán TTL không tự
-/// hưởng hạn dài hơn: lệch bất kỳ trục nào là `SnapshotMismatch`
-/// trước mọi kiểm khả thi.
+/// kênh bất biến, `total_bytes`, khai báo dung lượng két
+/// ciphertext, digest manifest, hai deadline ghép cặp/relay đã
+/// áp lúc khởi tạo và deadline retention lưu tạm hiện tại của
+/// hàng (`None` khi chưa lưu). Kênh + tổng + khai báo + digest
+/// manifest + deadline nằm trong hàng rào để bản ghi bị sửa kênh
+/// `Local`/`StoreAndForward` thành `RealtimeRelay` (kèm
+/// consent/deadline/TTL sửa nhất quán), kéo dài
+/// `relay_deadline`/`retention_deadline` nhất quán TTL, hoặc
+/// nâng khai báo/tổng nhất quán cả fingerprint Create (ví dụ
+/// khai báo 100 thành trần relay 5 GiB để hưởng trần gói tối đa)
+/// không tự hưởng hạn/ngân sách dài hơn: lệch bất kỳ trục nào là
+/// `SnapshotMismatch` trước mọi kiểm khả thi.
 #[derive(PartialEq, Eq)]
 pub struct ExpectedVaultTransferBinding {
     pub account_id: AccountId,
@@ -1618,6 +1622,17 @@ pub struct ExpectedVaultTransferBinding {
     pub source_device_id: DeviceId,
     pub destination_device_id: DeviceId,
     pub channel: VaultTransferChannel,
+    /// `total_bytes` hiện tại của hàng, suy độc lập từ CSDL
+    /// (không chép từ bản ghi/request): bản ghi sửa tổng nhất
+    /// quán fingerprint Create vẫn lệch hàng rào là
+    /// `SnapshotMismatch`.
+    pub total_bytes: u64,
+    /// Khai báo dung lượng két ciphertext hiện tại của hàng,
+    /// suy độc lập từ CSDL (không chép từ bản ghi/request):
+    /// bản ghi nâng khai báo nhất quán fingerprint Create vẫn
+    /// lệch hàng rào là `SnapshotMismatch`, không hưởng trần
+    /// gói của khai báo đã sửa.
+    pub declared_vault_ciphertext_bytes: u64,
     /// Digest manifest hiện tại của hàng, suy độc lập từ CSDL
     /// (không chép từ bản ghi/request): bản ghi sửa digest
     /// nhất quán vẫn lệch hàng rào là `SnapshotMismatch`.
@@ -4044,6 +4059,8 @@ impl VaultTransfer {
             || record.source_device_id != expected.source_device_id
             || record.destination_device_id != expected.destination_device_id
             || record.channel != expected.channel
+            || record.total_bytes != expected.total_bytes
+            || record.declared_vault_ciphertext_bytes != expected.declared_vault_ciphertext_bytes
             || record.manifest_digest != expected.manifest_digest
             || record.pairing_deadline != expected.pairing_deadline
             || record.relay_deadline != expected.relay_deadline
@@ -5578,6 +5595,8 @@ mod tests {
             source_device_id: record.source_device_id,
             destination_device_id: record.destination_device_id,
             channel: record.channel,
+            total_bytes: record.total_bytes,
+            declared_vault_ciphertext_bytes: record.declared_vault_ciphertext_bytes,
             manifest_digest: record.manifest_digest,
             pairing_deadline: record.pairing_deadline,
             relay_deadline: record.relay_deadline,
@@ -11266,6 +11285,18 @@ mod tests {
             },
             ExpectedVaultTransferBinding {
                 channel: VaultTransferChannel::RealtimeRelay,
+                ..binding_of(&base)
+            },
+            ExpectedVaultTransferBinding {
+                total_bytes: base.total_bytes + 1,
+                ..binding_of(&base)
+            },
+            ExpectedVaultTransferBinding {
+                declared_vault_ciphertext_bytes: base.declared_vault_ciphertext_bytes + 1,
+                ..binding_of(&base)
+            },
+            ExpectedVaultTransferBinding {
+                manifest_digest: [8; 32],
                 ..binding_of(&base)
             },
             ExpectedVaultTransferBinding {
@@ -20691,6 +20722,74 @@ mod tests {
         let restored = rehydrate_record(t.to_record(), 200).unwrap();
         assert_eq!(restored.declared_vault_ciphertext_bytes(), max + 1);
         assert_eq!(restored.manifest_digest(), MANIFEST_DIGEST);
+    }
+
+    #[test]
+    fn security_poc_rehydrate_declared_total_consistent_edit_rejected_by_expected_binding() {
+        // PoC: aggregate relay thật khai báo = tổng = 100. Sửa
+        // bản ghi + fingerprint Create nhất quán (khai báo
+        // 100 -> trần relay 5 GiB, tổng -> trần gói tương ứng)
+        // vẫn tự nhất quán trong module, nhưng lệch hàng rào kỳ
+        // vọng suy từ hàng gốc trước sửa nên `SnapshotMismatch`:
+        // không hưởng trần gói/ngân sách của khai báo đã sửa.
+        let max = crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
+        for channel in [
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferChannel::StoreAndForward,
+        ] {
+            let f = fx();
+            let transfer = create_custom(&f, channel, TOTAL, TOTAL).unwrap().transfer;
+            let base = transfer.to_record();
+            let expected = binding_of(&base);
+            // Bản ghi gốc dựng lại được, tổng/khai báo giữ nguyên.
+            let restored =
+                VaultTransfer::rehydrate(clone_record(&base), &expected, policy(), at(200))
+                    .unwrap();
+            assert_eq!(restored.total_bytes(), TOTAL);
+            assert_eq!(restored.declared_vault_ciphertext_bytes(), TOTAL);
+            // (a) Chỉ khai báo 100 -> 5 GiB, fingerprint sửa theo.
+            // (b) Chỉ tổng 100 -> trần gói của khai báo 100 (tự khả
+            // thi), fingerprint sửa theo.
+            // (c) Cả hai: khai báo 5 GiB + tổng đúng trần gói tối
+            // đa 5_653_921_792, fingerprint sửa theo.
+            for (total, declared) in [
+                (TOTAL, max),
+                (relay_package_cap_bytes(TOTAL).unwrap(), TOTAL),
+                (5_653_921_792, max),
+            ] {
+                let mut record = clone_record(&base);
+                record.total_bytes = total;
+                record.declared_vault_ciphertext_bytes = declared;
+                if let VaultTransferFingerprintKind::Create {
+                    total_bytes,
+                    declared_vault_ciphertext_bytes,
+                    ..
+                } = &mut record.last_operation.as_mut().unwrap().fingerprint.kind
+                {
+                    *total_bytes = total;
+                    *declared_vault_ciphertext_bytes = declared;
+                } else {
+                    panic!("expected Create fingerprint");
+                }
+                assert_eq!(
+                    VaultTransfer::rehydrate(record, &expected, policy(), at(200)).err(),
+                    Some(VaultTransferError::SnapshotMismatch),
+                    "{channel:?} total={total} declared={declared}"
+                );
+            }
+            // Biên hợp lệ không bị hàng rào chặn ngược: khai báo
+            // đúng trần 5 GiB + tổng đúng trần gói tối đa dựng lại
+            // được khi hàng rào khớp hàng thật.
+            let f = fx();
+            let transfer = create_custom(&f, channel, 5_653_921_792, max)
+                .unwrap()
+                .transfer;
+            let record = transfer.to_record();
+            let expected = binding_of(&record);
+            let restored = VaultTransfer::rehydrate(record, &expected, policy(), at(200)).unwrap();
+            assert_eq!(restored.total_bytes(), 5_653_921_792);
+            assert_eq!(restored.declared_vault_ciphertext_bytes(), max);
+        }
     }
 
     #[test]

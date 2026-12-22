@@ -48,6 +48,24 @@
 //!   rollback). Thử lại exact gồm digest nhận diện trước mọi
 //!   kiểm trần/slot nên không bị trần mới chặn ngược và không
 //!   hiệu ứng; cùng id khác digest là xung đột.
+//! - Hàng rào kỳ vọng độc lập [`ExpectedRelaySessionBinding`]
+//!   (`transfer_id`/kênh/khai báo/`manifest_digest`) suy từ
+//!   aggregate/hàng chuyển thẩm quyền cùng giao dịch, không
+//!   chép từ request hay bản ghi đang xét: admission đối chiếu
+//!   thông số trình bày với hàng rào **trước** nhận diện thử
+//!   lại exact/đếm phiên/slot/ghi sổ (lệch là `TransferConflict`
+//!   có sẵn — tráo kênh lưu tạm thành realtime kèm khai báo tối
+//!   đa không lách được slot/ngân sách, thông số đã sửa không
+//!   thành thử lại exact giả); meter dựng lại đối chiếu bản ghi
+//!   với hàng rào của đúng phiên (lệch `InvalidRecord`); sổ
+//!   dựng lại đối chiếu [`ExpectedRelayAdmissionLedgerBinding`]
+//!   (tài khoản + tập phiên kỳ vọng đúng tập còn giữ chưa purge,
+//!   suy từ hàng chuyển thẩm quyền của mọi phiên đã nhận chưa
+//!   purge) — thiếu/thừa/trùng/lệch bất kỳ trục nào là
+//!   `InvalidRecord`, nên sửa khai báo/digest nhất quán trong
+//!   bản ghi sổ không tự dựng lại được để giả thử lại exact.
+//!   Mọi lệch ra ngoài cùng `public_code` generic, không biến
+//!   thể lỗi mới.
 //! - [`Admission`] chỉ phát đúng một lần ở lần nhận đầu
 //!   ([`AdmissionOutcome::Admitted`]) và tiêu hao khi dựng
 //!   [`SessionByteMeter`]. Thử lại exact trả
@@ -59,11 +77,13 @@
 //!   truyền lại phải dùng `transfer_id` mới và tính trần
 //!   (fail-closed). Khôi phục meter đã bền hóa khi
 //!   reconnect/restart đi qua [`SessionByteMeter::rehydrate`]
-//!   từ [`SessionByteMeterRecord`]: giữ nguyên `used`, ngân
+//!   từ [`SessionByteMeterRecord`] đối chiếu hàng rào kỳ vọng
+//!   của phiên: giữ nguyên `used`, ngân
 //!   sách tính lại từ kênh + khai báo, không mint lại
 //!   `Admission`. Sổ bền hóa qua
 //!   [`RelayAdmissionLedger::to_record`]/[`RelayAdmissionLedger::rehydrate`]
-//!   (bản ghi, slot holder, `last_observed`); bản ghi bất khả
+//!   (bản ghi, slot holder, `last_observed`, đối chiếu tập kỳ
+//!   vọng); bản ghi bất khả
 //!   thi fail-closed `InvalidRecord`.
 //! - Đồng hồ là `now` giờ server tầng gọi truyền; rollback bị
 //!   từ chối fail-closed.
@@ -114,6 +134,18 @@
 //! use duovault_relay::admission::RelayAdmissionLedger;
 //! fn assert_serialize<T: serde::Serialize>() {}
 //! assert_serialize::<RelayAdmissionLedger>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_relay::admission::ExpectedRelaySessionBinding;
+//! fn assert_clone<T: Clone>() {}
+//! assert_clone::<ExpectedRelaySessionBinding>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_relay::admission::ExpectedRelayAdmissionLedgerBinding;
+//! fn assert_clone<T: Clone>() {}
+//! assert_clone::<ExpectedRelayAdmissionLedgerBinding>();
 //! ```
 
 use std::fmt;
@@ -172,7 +204,11 @@ pub enum RelayAdmissionError {
     SessionLimitReached,
     /// Slot lưu tạm active đang bị phiên khác giữ.
     StoreForwardSlotOccupied,
-    /// Cùng `transfer_id` đã nhận với thông số khác.
+    /// Cùng `transfer_id` đã nhận với thông số khác, hoặc thông
+    /// số trình bày lệch hàng rào kỳ vọng suy từ aggregate
+    /// (transfer/kênh/khai báo/digest) — kiểm trước thử lại
+    /// exact/đếm phiên/slot, không cấp ngân sách/slot theo
+    /// thông số đã tráo.
     TransferConflict,
     /// Giải phóng slot lưu tạm không phải của phiên đang giữ
     /// (sai id hoặc đã giải phóng); không giải phóng hộ.
@@ -183,7 +219,10 @@ pub enum RelayAdmissionError {
     /// bị từ chối, trạng thái không đổi.
     ByteBudgetExceeded,
     /// Bản ghi dựng lại bất khả thi (sổ admission hoặc meter):
-    /// kênh cục bộ, khai báo 0/vượt trần 5 GiB/tràn trần, digest
+    /// lệch hàng rào kỳ vọng độc lập (meter: transfer/kênh/
+    /// khai báo/digest; sổ: tài khoản/tập phiên kỳ vọng
+    /// thiếu-thừa-trùng-lệch), kênh cục bộ, khai báo 0/vượt
+    /// trần 5 GiB/tràn trần, digest
     /// manifest 0, mốc không đơn điệu/
     /// sau `now`, cửa sổ vượt trần phiên, slot lưu tạm không
     /// khớp bản ghi, hoặc `used` vượt ngân sách tính lại.
@@ -287,6 +326,63 @@ pub enum AdmissionOutcome {
 }
 
 redacted_debug!(AdmissionOutcome);
+
+/// Hàng rào kỳ vọng độc lập của một phiên relay, suy từ
+/// aggregate/hàng chuyển thẩm quyền cùng giao dịch (không chép
+/// từ request hay bản ghi đang xét): `transfer_id`, kênh bất
+/// biến, khai báo dung lượng két ciphertext và `manifest_digest`
+/// của đúng lần chuyển. Admission đối chiếu thông số trình bày
+/// với hàng rào này trước thử lại exact/đếm phiên/slot; meter
+/// dựng lại đối chiếu bản ghi với hàng rào này. Lệch bất kỳ
+/// trục nào bị từ chối bằng lỗi generic có sẵn
+/// (`TransferConflict` ở admission, `InvalidRecord` ở dựng
+/// lại), không biến thể lỗi mới. Không `Clone`/`Serialize`,
+/// `Debug` che toàn bộ giá trị/định danh.
+#[derive(PartialEq, Eq)]
+pub struct ExpectedRelaySessionBinding {
+    pub transfer_id: VaultTransferId,
+    pub channel: VaultTransferChannel,
+    pub declared_vault_ciphertext_bytes: u64,
+    pub manifest_digest: [u8; 32],
+}
+
+redacted_debug!(ExpectedRelaySessionBinding);
+
+impl ExpectedRelaySessionBinding {
+    /// Trục duy nhất đối chiếu một bộ thông số trình bày/bản ghi
+    /// với hàng rào: đủ bốn trục exact, không trục nào suy từ
+    /// chính bộ thông số đang xét.
+    fn matches(
+        &self,
+        transfer_id: VaultTransferId,
+        channel: VaultTransferChannel,
+        declared_vault_ciphertext_bytes: u64,
+        manifest_digest: [u8; 32],
+    ) -> bool {
+        self.transfer_id == transfer_id
+            && self.channel == channel
+            && self.declared_vault_ciphertext_bytes == declared_vault_ciphertext_bytes
+            && self.manifest_digest == manifest_digest
+    }
+}
+
+/// Hàng rào kỳ vọng độc lập khi dựng lại sổ admission một tài
+/// khoản: tài khoản + tập phiên kỳ vọng **đúng tập còn giữ chưa
+/// purge**, mỗi phiên một [`ExpectedRelaySessionBinding`] suy từ
+/// hàng chuyển thẩm quyền của mọi phiên đã nhận chưa purge cùng
+/// giao dịch (không chép từ bản ghi sổ/request; phiên đã purge
+/// không nằm trong tập). Thiếu/thừa/trùng phiên hoặc lệch
+/// transfer/kênh/khai báo/digest bất kỳ phiên nào là
+/// `InvalidRecord` fail-closed: sửa khai báo/digest nhất quán
+/// trong bản ghi sổ không tự dựng lại được. Không
+/// `Clone`/`Serialize`, `Debug` che.
+#[derive(PartialEq, Eq)]
+pub struct ExpectedRelayAdmissionLedgerBinding {
+    pub account_id: AccountId,
+    pub sessions: Vec<ExpectedRelaySessionBinding>,
+}
+
+redacted_debug!(ExpectedRelayAdmissionLedgerBinding);
 
 /// Một dòng bản ghi admission đã bền hóa: phiên đã nhận
 /// `(transfer_id, channel, declared, manifest_digest,
@@ -436,8 +532,14 @@ impl RelayAdmissionLedger {
         }
     }
 
-    /// Dựng lại sổ từ bản ghi CSDL tại `now` (giờ server),
-    /// kiểm bản ghi bất khả thi fail-closed
+    /// Dựng lại sổ từ bản ghi CSDL tại `now` (giờ server), đối
+    /// chiếu hàng rào kỳ vọng độc lập `expected` (tài khoản +
+    /// tập phiên đúng tập còn giữ chưa purge, suy từ hàng
+    /// chuyển thẩm quyền — không chép từ bản ghi sổ): thiếu/
+    /// thừa/trùng phiên hoặc lệch transfer/kênh/khai báo/
+    /// digest bất kỳ phiên nào là `InvalidRecord`, nên sửa khai
+    /// báo/digest nhất quán trong bản ghi không dựng lại được
+    /// để giả thử lại exact. Kiểm bản ghi bất khả thi fail-closed
     /// [`RelayAdmissionError::InvalidRecord`]: kênh cục bộ,
     /// khai báo 0/vượt trần 5 GiB hoặc trần gói/ngân sách tràn,
     /// digest manifest 0, `admitted_at`
@@ -457,9 +559,41 @@ impl RelayAdmissionLedger {
     /// ghi vỡ; ra ngoài chỉ `public_code` generic.
     pub fn rehydrate(
         record: RelayAdmissionLedgerRecord,
+        expected: &ExpectedRelayAdmissionLedgerBinding,
         now: UnixSeconds,
     ) -> Result<Self, RelayAdmissionError> {
         let invalid = RelayAdmissionError::InvalidRecord;
+        // Hàng rào tập kỳ vọng exact hai chiều: mọi bản ghi phải
+        // khớp một phiên kỳ vọng và mọi phiên kỳ vọng phải có
+        // bản ghi khớp, cùng số lượng — thiếu/thừa/trùng/lệch
+        // trục đều fail-closed trước mọi kiểm khả thi.
+        let record_matches_expected = |entry: &RelayAdmissionRecord| {
+            expected.sessions.iter().any(|session| {
+                session.matches(
+                    entry.transfer_id,
+                    entry.channel,
+                    entry.declared_vault_ciphertext_bytes,
+                    entry.manifest_digest,
+                )
+            })
+        };
+        let expected_matches_record = |session: &ExpectedRelaySessionBinding| {
+            record.records.iter().any(|entry| {
+                session.matches(
+                    entry.transfer_id,
+                    entry.channel,
+                    entry.declared_vault_ciphertext_bytes,
+                    entry.manifest_digest,
+                )
+            })
+        };
+        if record.account_id != expected.account_id
+            || record.records.len() != expected.sessions.len()
+            || !record.records.iter().all(record_matches_expected)
+            || !expected.sessions.iter().all(expected_matches_record)
+        {
+            return Err(invalid);
+        }
         if record.last_observed.is_some_and(|last| last > now) {
             return Err(invalid);
         }
@@ -576,7 +710,15 @@ impl RelayAdmissionLedger {
         })
     }
 
-    /// Xin nhận một phiên relay tại `now` (giờ server).
+    /// Xin nhận một phiên relay tại `now` (giờ server), đối
+    /// chiếu thông số trình bày với hàng rào kỳ vọng độc lập
+    /// `expected` suy từ aggregate/hàng chuyển thẩm quyền cùng
+    /// giao dịch (không chép từ request): lệch transfer/kênh/
+    /// khai báo/digest là `TransferConflict` trước nhận diện
+    /// thử lại exact/đếm phiên/slot/ghi sổ — tráo kênh lưu tạm
+    /// thành realtime kèm khai báo tối đa không lách slot/ngân
+    /// sách, thông số đã sửa không thành thử lại exact giả
+    /// (mốc đồng hồ vẫn ghi nhận như mọi lần xin bị từ chối).
     ///
     /// Cửa sổ trượt nửa mở `(now - window, now]`: bản ghi tại
     /// đúng `now - window` không tính, tại `now` tính. Hai
@@ -601,6 +743,7 @@ impl RelayAdmissionLedger {
     ///
     /// [`RelayAdmissionError`] theo lý do nội bộ; ra ngoài chỉ
     /// `public_code` generic.
+    #[allow(clippy::too_many_arguments)]
     pub fn admit(
         &mut self,
         now: UnixSeconds,
@@ -608,8 +751,21 @@ impl RelayAdmissionLedger {
         channel: VaultTransferChannel,
         declared_vault_ciphertext_bytes: u64,
         manifest_digest: [u8; 32],
+        expected: &ExpectedRelaySessionBinding,
     ) -> Result<AdmissionOutcome, RelayAdmissionError> {
         self.observe_clock(now)?;
+        // Hàng rào kỳ vọng trước mọi nhận diện/đếm: thông số
+        // trình bày phải exact aggregate thẩm quyền, nếu không
+        // từ chối generic có sẵn, không đếm phiên/không chiếm
+        // slot/không ghi sổ/không thử lại exact giả.
+        if !expected.matches(
+            transfer_id,
+            channel,
+            declared_vault_ciphertext_bytes,
+            manifest_digest,
+        ) {
+            return Err(RelayAdmissionError::TransferConflict);
+        }
         // Nhận diện thử lại/xung đột (gồm digest) trước mọi
         // kiểm trần khai báo/digest/phiên/slot: exact không
         // hiệu ứng và không bị trần mới chặn ngược, khác digest
@@ -765,7 +921,12 @@ impl SessionByteMeter {
     }
 
     /// Khôi phục meter từ bản ghi CSDL sau reconnect/restart,
-    /// **giữ nguyên `used_bytes`** và không mint [`Admission`]
+    /// đối chiếu hàng rào kỳ vọng độc lập `expected` của đúng
+    /// phiên suy từ aggregate/hàng chuyển thẩm quyền (không
+    /// chép từ bản ghi meter): lệch transfer/kênh/khai báo/
+    /// digest là `InvalidRecord`, nên sửa khai báo/digest trong
+    /// bản ghi meter không cấp ngân sách của khai báo đã sửa.
+    /// **Giữ nguyên `used_bytes`** và không mint [`Admission`]
     /// mới (mint lại là reset ngân sách). Ngân sách tính lại
     /// từ kênh + khai báo qua [`session_byte_budget`]; bản ghi
     /// bất khả thi fail-closed
@@ -777,7 +938,18 @@ impl SessionByteMeter {
     ///
     /// [`RelayAdmissionError::InvalidRecord`] khi bất biến bản
     /// ghi vỡ; ra ngoài chỉ `public_code` generic.
-    pub fn rehydrate(record: SessionByteMeterRecord) -> Result<Self, RelayAdmissionError> {
+    pub fn rehydrate(
+        record: SessionByteMeterRecord,
+        expected: &ExpectedRelaySessionBinding,
+    ) -> Result<Self, RelayAdmissionError> {
+        if !expected.matches(
+            record.transfer_id,
+            record.channel,
+            record.declared_vault_ciphertext_bytes,
+            record.manifest_digest,
+        ) {
+            return Err(RelayAdmissionError::InvalidRecord);
+        }
         if record.manifest_digest == [0; 32] {
             return Err(RelayAdmissionError::InvalidRecord);
         }
@@ -833,6 +1005,90 @@ mod tests {
         RelayAdmissionLedger::new(AccountId::new())
     }
 
+    /// Hàng rào kỳ vọng của một phiên như tầng gọi hợp lệ suy
+    /// từ aggregate thẩm quyền (test dựng trực tiếp từ giá trị
+    /// thẩm quyền của fixture).
+    fn expected_binding(
+        transfer_id: VaultTransferId,
+        channel: VaultTransferChannel,
+        declared: u64,
+        manifest_digest: [u8; 32],
+    ) -> ExpectedRelaySessionBinding {
+        ExpectedRelaySessionBinding {
+            transfer_id,
+            channel,
+            declared_vault_ciphertext_bytes: declared,
+            manifest_digest,
+        }
+    }
+
+    /// Admission hợp lệ phía test biên cũ: thông số trình bày
+    /// trùng hàng rào kỳ vọng. PoC lệch hàng rào gọi
+    /// `RelayAdmissionLedger::admit` trực tiếp với thông số đã
+    /// tráo, không qua helper này.
+    #[allow(clippy::too_many_arguments)]
+    fn admit_matching_expected(
+        ledger: &mut RelayAdmissionLedger,
+        now: UnixSeconds,
+        transfer_id: VaultTransferId,
+        channel: VaultTransferChannel,
+        declared: u64,
+        manifest_digest: [u8; 32],
+    ) -> Result<AdmissionOutcome, RelayAdmissionError> {
+        let expected = expected_binding(transfer_id, channel, declared, manifest_digest);
+        ledger.admit(
+            now,
+            transfer_id,
+            channel,
+            declared,
+            manifest_digest,
+            &expected,
+        )
+    }
+
+    /// Dựng lại sổ phía test biên cũ: tập kỳ vọng lấy từ chính
+    /// fixture bản ghi để cô lập kiểm khả thi còn lại. PoC sửa
+    /// bản ghi dựng tập kỳ vọng từ giá trị thẩm quyền trước sửa
+    /// và gọi `RelayAdmissionLedger::rehydrate` trực tiếp —
+    /// tầng gọi thật không bao giờ chép hàng rào từ bản ghi
+    /// đang xét.
+    fn rehydrate_ledger_matching(
+        record: RelayAdmissionLedgerRecord,
+        now: UnixSeconds,
+    ) -> Result<RelayAdmissionLedger, RelayAdmissionError> {
+        let expected = ExpectedRelayAdmissionLedgerBinding {
+            account_id: record.account_id,
+            sessions: record
+                .records
+                .iter()
+                .map(|entry| {
+                    expected_binding(
+                        entry.transfer_id,
+                        entry.channel,
+                        entry.declared_vault_ciphertext_bytes,
+                        entry.manifest_digest,
+                    )
+                })
+                .collect(),
+        };
+        RelayAdmissionLedger::rehydrate(record, &expected, now)
+    }
+
+    /// Dựng lại meter phía test biên cũ, cùng lý do cô lập như
+    /// [`rehydrate_ledger_matching`]; PoC sửa bản ghi gọi
+    /// `SessionByteMeter::rehydrate` trực tiếp với hàng rào gốc.
+    fn rehydrate_meter_matching(
+        record: SessionByteMeterRecord,
+    ) -> Result<SessionByteMeter, RelayAdmissionError> {
+        let expected = expected_binding(
+            record.transfer_id,
+            record.channel,
+            record.declared_vault_ciphertext_bytes,
+            record.manifest_digest,
+        );
+        SessionByteMeter::rehydrate(record, &expected)
+    }
+
     fn admit_ok(
         ledger: &mut RelayAdmissionLedger,
         now: i64,
@@ -840,7 +1096,8 @@ mod tests {
         declared: u64,
     ) -> VaultTransferId {
         let transfer_id = VaultTransferId::new();
-        match ledger.admit(
+        match admit_matching_expected(
+            ledger,
             UnixSeconds::new(now),
             transfer_id,
             channel,
@@ -925,15 +1182,15 @@ mod tests {
             );
         }
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(1),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    declared,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(1),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                declared,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
         // Admission bị từ chối không tính: tại đúng biên
@@ -960,15 +1217,15 @@ mod tests {
             declared,
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(RELAY_REALTIME_WINDOW_SECS),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    declared,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(RELAY_REALTIME_WINDOW_SECS),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                declared,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
     }
@@ -1009,15 +1266,15 @@ mod tests {
             ledger.release_store_forward(id).expect("release held slot");
         }
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(2),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::StoreAndForward,
-                    declared,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(2),
+                VaultTransferId::new(),
+                VaultTransferChannel::StoreAndForward,
+                declared,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
         // Biên 30 ngày nửa mở: tại đúng t=30d, bản ghi t=0 ra
@@ -1036,7 +1293,8 @@ mod tests {
         let mut ledger = ledger();
         let transfer_id = VaultTransferId::new();
         let declared = 2 * MIB;
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(10),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -1059,7 +1317,8 @@ mod tests {
         // Thử lại exact: AlreadyAdmitted, không đếm lại — hai
         // phiên mới nữa vẫn nhận được (tổng 3), phiên thứ tư
         // mới bị chặn.
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(11),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -1082,40 +1341,40 @@ mod tests {
             declared,
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(14),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    declared,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(14),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                declared,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
         // Cùng id khác khai báo hoặc khác kênh là xung đột.
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(15),
-                    transfer_id,
-                    VaultTransferChannel::RealtimeRelay,
-                    declared + 1,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(15),
+                transfer_id,
+                VaultTransferChannel::RealtimeRelay,
+                declared + 1,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::TransferConflict)
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(16),
-                    transfer_id,
-                    VaultTransferChannel::StoreAndForward,
-                    declared,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(16),
+                transfer_id,
+                VaultTransferChannel::StoreAndForward,
+                declared,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::TransferConflict)
         );
     }
@@ -1125,7 +1384,8 @@ mod tests {
         let mut ledger = ledger();
         let declared = MIB;
         let transfer_id = VaultTransferId::new();
-        let admission = match ledger.admit(
+        let admission = match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(0),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -1142,7 +1402,8 @@ mod tests {
         // payload, meter đầu tiên giữ nguyên used/ngân sách —
         // không có giấy nhận mới để dựng meter reset ngân sách.
         for now in 1..=3 {
-            match ledger.admit(
+            match admit_matching_expected(
+                &mut ledger,
                 UnixSeconds::new(now),
                 transfer_id,
                 VaultTransferChannel::RealtimeRelay,
@@ -1170,15 +1431,15 @@ mod tests {
             declared,
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(6),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    declared,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(6),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                declared,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
         assert_eq!(meter.used_bytes(), 1_000);
@@ -1197,7 +1458,8 @@ mod tests {
             VaultTransferChannel::StoreAndForward,
             declared,
         );
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(1),
             first,
             VaultTransferChannel::StoreAndForward,
@@ -1208,15 +1470,15 @@ mod tests {
             _ => panic!("expected AlreadyAdmitted while holding slot"),
         }
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(2),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::StoreAndForward,
-                    declared,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(2),
+                VaultTransferId::new(),
+                VaultTransferChannel::StoreAndForward,
+                declared,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
         );
         ledger.release_store_forward(first).expect("release A");
@@ -1229,7 +1491,8 @@ mod tests {
             VaultTransferChannel::StoreAndForward,
             declared,
         );
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(4),
             first,
             VaultTransferChannel::StoreAndForward,
@@ -1258,15 +1521,15 @@ mod tests {
         );
         // Slot active thứ hai bị chặn dù trần cửa sổ chưa chạm.
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(1),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::StoreAndForward,
-                    declared,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(1),
+                VaultTransferId::new(),
+                VaultTransferChannel::StoreAndForward,
+                declared,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
         );
         // Giải phóng sai id không giải phóng hộ.
@@ -1293,39 +1556,39 @@ mod tests {
     fn local_channel_zero_declared_and_clock_rollback_rejected() {
         let mut ledger = ledger();
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(10),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::Local,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(10),
+                VaultTransferId::new(),
+                VaultTransferChannel::Local,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::UnsupportedChannel)
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(10),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    0,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(10),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                0,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::InvalidDeclaredBytes)
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(9),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(9),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::ClockRollback)
         );
         assert_eq!(
@@ -1350,7 +1613,8 @@ mod tests {
         ledger
             .observe_time(UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS - 1))
             .expect("observe");
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS - 1),
             stored,
             VaultTransferChannel::StoreAndForward,
@@ -1366,15 +1630,15 @@ mod tests {
             .observe_time(UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS + 10))
             .expect("observe past boundary");
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS + 10),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::StoreAndForward,
-                    declared,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS + 10),
+                VaultTransferId::new(),
+                VaultTransferChannel::StoreAndForward,
+                declared,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
         );
         ledger
@@ -1385,7 +1649,8 @@ mod tests {
         ledger
             .observe_time(UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS + 11))
             .expect("observe after release");
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS + 11),
             stored,
             VaultTransferChannel::StoreAndForward,
@@ -1402,7 +1667,8 @@ mod tests {
         let mut ledger = ledger();
         let declared = MIB;
         let transfer_id = VaultTransferId::new();
-        let admission = match ledger.admit(
+        let admission = match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(0),
             transfer_id,
             VaultTransferChannel::StoreAndForward,
@@ -1441,7 +1707,8 @@ mod tests {
     fn debug_redacted_and_public_code_generic() {
         let mut ledger = ledger();
         let transfer_id = VaultTransferId::new();
-        let admission = match ledger.admit(
+        let admission = match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(0),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -1576,22 +1843,23 @@ mod tests {
             (3, VaultTransferChannel::StoreAndForward, MIB, [0; 32]),
         ] {
             assert_eq!(
-                ledger
-                    .admit(
-                        UnixSeconds::new(now),
-                        VaultTransferId::new(),
-                        channel,
-                        declared,
-                        digest
-                    )
-                    .map(|_| ()),
+                admit_matching_expected(
+                    &mut ledger,
+                    UnixSeconds::new(now),
+                    VaultTransferId::new(),
+                    channel,
+                    declared,
+                    digest
+                )
+                .map(|_| ()),
                 Err(RelayAdmissionError::InvalidDeclaredBytes),
                 "{channel:?} declared={declared}"
             );
         }
         // Đúng trần khai báo nhận được, trần gói tối đa exact;
         // slot lưu tạm còn trống sau các lần từ chối.
-        let admission = match ledger.admit(
+        let admission = match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(4),
             VaultTransferId::new(),
             VaultTransferChannel::StoreAndForward,
@@ -1627,7 +1895,8 @@ mod tests {
         let max = duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
         let mut ledger = ledger();
         let transfer_id = VaultTransferId::new();
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(0),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -1645,7 +1914,8 @@ mod tests {
         admit_ok(&mut ledger, 1, VaultTransferChannel::RealtimeRelay, MIB);
         admit_ok(&mut ledger, 2, VaultTransferChannel::RealtimeRelay, MIB);
         assert!(matches!(
-            ledger.admit(
+            admit_matching_expected(
+                &mut ledger,
                 UnixSeconds::new(3),
                 transfer_id,
                 VaultTransferChannel::RealtimeRelay,
@@ -1658,24 +1928,25 @@ mod tests {
         // khi trần phiên đã đầy.
         for digest in [[8; 32], [0; 32]] {
             assert_eq!(
-                ledger
-                    .admit(
-                        UnixSeconds::new(4),
-                        transfer_id,
-                        VaultTransferChannel::RealtimeRelay,
-                        max,
-                        digest,
-                    )
-                    .map(|_| ()),
+                admit_matching_expected(
+                    &mut ledger,
+                    UnixSeconds::new(4),
+                    transfer_id,
+                    VaultTransferChannel::RealtimeRelay,
+                    max,
+                    digest,
+                )
+                .map(|_| ()),
                 Err(RelayAdmissionError::TransferConflict)
             );
         }
         // Sổ bền hóa mang digest; dựng lại giữ exact-retry.
         let record = ledger.to_record();
         assert_eq!(record.records[0].manifest_digest, MANIFEST_DIGEST);
-        let mut restored = RelayAdmissionLedger::rehydrate(record, UnixSeconds::new(5)).unwrap();
+        let mut restored = rehydrate_ledger_matching(record, UnixSeconds::new(5)).unwrap();
         assert!(matches!(
-            restored.admit(
+            admit_matching_expected(
+                &mut restored,
                 UnixSeconds::new(5),
                 transfer_id,
                 VaultTransferChannel::RealtimeRelay,
@@ -1694,7 +1965,7 @@ mod tests {
         );
         entry.manifest_digest = [0; 32];
         assert_eq!(
-            RelayAdmissionLedger::rehydrate(
+            rehydrate_ledger_matching(
                 ledger_record(vec![entry], None, Some(0)),
                 UnixSeconds::new(0),
             )
@@ -1702,7 +1973,7 @@ mod tests {
             Err(RelayAdmissionError::InvalidRecord)
         );
         assert_eq!(
-            RelayAdmissionLedger::rehydrate(
+            rehydrate_ledger_matching(
                 ledger_record(
                     vec![admission_entry(
                         VaultTransferId::new(),
@@ -1720,7 +1991,7 @@ mod tests {
         );
         for (declared, digest) in [(MIB, [0; 32]), (max + 1, MANIFEST_DIGEST)] {
             assert_eq!(
-                SessionByteMeter::rehydrate(SessionByteMeterRecord {
+                rehydrate_meter_matching(SessionByteMeterRecord {
                     transfer_id: VaultTransferId::new(),
                     channel: VaultTransferChannel::RealtimeRelay,
                     declared_vault_ciphertext_bytes: declared,
@@ -1732,7 +2003,7 @@ mod tests {
             );
         }
         // Meter đúng trần khai báo dựng lại được, digest giữ.
-        let meter = SessionByteMeter::rehydrate(SessionByteMeterRecord {
+        let meter = rehydrate_meter_matching(SessionByteMeterRecord {
             transfer_id: VaultTransferId::new(),
             channel: VaultTransferChannel::StoreAndForward,
             declared_vault_ciphertext_bytes: max,
@@ -1746,6 +2017,380 @@ mod tests {
     }
 
     #[test]
+    fn security_poc_admit_swapped_vs_expected_rejected_before_slot_count_and_retry() {
+        // PoC: aggregate thẩm quyền là lưu tạm, khai báo 100.
+        // Trình bày tráo kênh/khai báo/digest/transfer cùng
+        // `transfer_id` (kể cả realtime + khai báo tối đa 5 GiB
+        // để lách slot lưu tạm và hưởng ngân sách tối đa) đều
+        // lệch hàng rào kỳ vọng nên `TransferConflict` trước
+        // đếm phiên/slot/ghi sổ/thử lại exact.
+        let max = duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
+        let stored = VaultTransferChannel::StoreAndForward;
+        let realtime = VaultTransferChannel::RealtimeRelay;
+        let mut ledger = ledger();
+        let transfer_id = VaultTransferId::new();
+        let expected = expected_binding(transfer_id, stored, 100, MANIFEST_DIGEST);
+        assert_eq!(
+            format!("{expected:?}"),
+            "ExpectedRelaySessionBinding { .. }"
+        );
+        assert!(!format!("{expected:?}").contains(&transfer_id.to_string()));
+        for (now, presented_id, channel, declared, digest) in [
+            (0, transfer_id, realtime, max, MANIFEST_DIGEST),
+            (1, transfer_id, stored, max, MANIFEST_DIGEST),
+            (2, transfer_id, stored, 100, [8; 32]),
+            (3, transfer_id, realtime, 100, MANIFEST_DIGEST),
+            (4, VaultTransferId::new(), stored, 100, MANIFEST_DIGEST),
+        ] {
+            assert_eq!(
+                ledger
+                    .admit(
+                        UnixSeconds::new(now),
+                        presented_id,
+                        channel,
+                        declared,
+                        digest,
+                        &expected,
+                    )
+                    .map(|_| ()),
+                Err(RelayAdmissionError::TransferConflict),
+                "{channel:?} declared={declared}"
+            );
+        }
+        // Lần trình bày khớp hàng rào mới được nhận, đúng trần
+        // gói/ngân sách của khai báo 100 và chiếm slot lưu tạm.
+        let admission = match ledger.admit(
+            UnixSeconds::new(5),
+            transfer_id,
+            stored,
+            100,
+            MANIFEST_DIGEST,
+            &expected,
+        ) {
+            Ok(AdmissionOutcome::Admitted(admission)) => admission,
+            _ => panic!("expected admission matching expected binding"),
+        };
+        assert_eq!(
+            admission.package_cap_bytes(),
+            relay_package_cap_bytes(100).expect("cap")
+        );
+        assert_eq!(
+            admission.session_byte_budget(),
+            relay_package_cap_bytes(100).expect("cap")
+        );
+        assert_eq!(
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(6),
+                VaultTransferId::new(),
+                stored,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
+            Err(RelayAdmissionError::StoreForwardSlotOccupied)
+        );
+        // Thử lại exact khớp hàng rào không hiệu ứng; thử lại
+        // theo thông số đã tráo không thành AlreadyAdmitted.
+        assert!(matches!(
+            ledger.admit(
+                UnixSeconds::new(7),
+                transfer_id,
+                stored,
+                100,
+                MANIFEST_DIGEST,
+                &expected,
+            ),
+            Ok(AdmissionOutcome::AlreadyAdmitted)
+        ));
+        assert_eq!(
+            ledger
+                .admit(
+                    UnixSeconds::new(8),
+                    transfer_id,
+                    realtime,
+                    max,
+                    MANIFEST_DIGEST,
+                    &expected,
+                )
+                .map(|_| ()),
+            Err(RelayAdmissionError::TransferConflict)
+        );
+        // Các lần tráo bị từ chối không đếm trần kênh nào: lưu
+        // tạm nhận thêm đúng 2 phiên nữa mới chạm trần 3/30d,
+        // realtime nhận đủ 3 phiên mới chạm trần 3/24h.
+        ledger.release_store_forward(transfer_id).unwrap();
+        for now in [9, 11] {
+            let id = admit_ok(&mut ledger, now, stored, MIB);
+            ledger.release_store_forward(id).unwrap();
+        }
+        assert_eq!(
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(13),
+                VaultTransferId::new(),
+                stored,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
+            Err(RelayAdmissionError::SessionLimitReached)
+        );
+        for now in 14..17 {
+            admit_ok(&mut ledger, now, realtime, MIB);
+        }
+        assert_eq!(
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(17),
+                VaultTransferId::new(),
+                realtime,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
+            Err(RelayAdmissionError::SessionLimitReached)
+        );
+    }
+
+    #[test]
+    fn security_poc_meter_rehydrate_swapped_vs_expected_rejected() {
+        // PoC: meter thật lưu tạm khai báo 100 đã cạn ngân sách.
+        // Sửa bản ghi meter thành khai báo tối đa/digest khác/
+        // kênh realtime (tự khả thi, `used` dưới ngân sách mới)
+        // vẫn lệch hàng rào kỳ vọng của phiên nên
+        // `InvalidRecord`, không cấp ngân sách đã sửa.
+        let max = duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
+        let stored = VaultTransferChannel::StoreAndForward;
+        let realtime = VaultTransferChannel::RealtimeRelay;
+        let mut ledger = ledger();
+        let transfer_id = VaultTransferId::new();
+        let expected = expected_binding(transfer_id, stored, 100, MANIFEST_DIGEST);
+        let admission = match ledger.admit(
+            UnixSeconds::new(0),
+            transfer_id,
+            stored,
+            100,
+            MANIFEST_DIGEST,
+            &expected,
+        ) {
+            Ok(AdmissionOutcome::Admitted(admission)) => admission,
+            _ => panic!("expected admission"),
+        };
+        let budget = admission.session_byte_budget();
+        let mut meter = SessionByteMeter::new(admission);
+        meter.account(budget).unwrap();
+        let base = meter.to_record();
+        let record_with = |id, channel, declared, digest| SessionByteMeterRecord {
+            transfer_id: id,
+            channel,
+            declared_vault_ciphertext_bytes: declared,
+            manifest_digest: digest,
+            used_bytes: base.used_bytes,
+        };
+        for (id, channel, declared, digest) in [
+            (transfer_id, stored, max, MANIFEST_DIGEST),
+            (transfer_id, stored, 100, [8; 32]),
+            (transfer_id, stored, max, [8; 32]),
+            (transfer_id, realtime, 100, MANIFEST_DIGEST),
+            (VaultTransferId::new(), stored, 100, MANIFEST_DIGEST),
+        ] {
+            assert_eq!(
+                SessionByteMeter::rehydrate(record_with(id, channel, declared, digest), &expected,)
+                    .map(|_| ()),
+                Err(RelayAdmissionError::InvalidRecord),
+                "{channel:?} declared={declared}"
+            );
+        }
+        // Bản ghi gốc + hàng rào khớp dựng lại được, giữ `used`
+        // đã cạn và ngân sách khai báo 100.
+        let mut restored = SessionByteMeter::rehydrate(
+            record_with(transfer_id, stored, 100, MANIFEST_DIGEST),
+            &expected,
+        )
+        .unwrap();
+        assert_eq!(restored.used_bytes(), budget);
+        assert_eq!(restored.budget_bytes(), budget);
+        assert_eq!(
+            restored.account(1),
+            Err(RelayAdmissionError::ByteBudgetExceeded)
+        );
+        // Biên hợp lệ: khai báo đúng trần 5 GiB dựng lại được
+        // khi hàng rào khớp hàng thật.
+        let expected_max = expected_binding(transfer_id, stored, max, MANIFEST_DIGEST);
+        let restored_max = SessionByteMeter::rehydrate(
+            SessionByteMeterRecord {
+                transfer_id,
+                channel: stored,
+                declared_vault_ciphertext_bytes: max,
+                manifest_digest: MANIFEST_DIGEST,
+                used_bytes: 5_653_921_792,
+            },
+            &expected_max,
+        )
+        .unwrap();
+        assert_eq!(restored_max.budget_bytes(), 5_653_921_792);
+    }
+
+    #[test]
+    fn security_poc_ledger_rehydrate_consistent_edit_rejected_no_fake_exact_retry() {
+        // PoC: sổ thật có phiên lưu tạm khai báo 100 + phiên
+        // realtime. Sửa khai báo/digest nhất quán trong bản ghi
+        // sổ (hoặc kênh/tài khoản/tập phiên) lệch tập kỳ vọng
+        // suy từ hàng thẩm quyền nên `InvalidRecord`; thông số
+        // đã sửa cũng không giả được thử lại exact trên sổ gốc.
+        let max = duovault_domain::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
+        let stored = VaultTransferChannel::StoreAndForward;
+        let realtime = VaultTransferChannel::RealtimeRelay;
+        let account = AccountId::new();
+        let mut ledger = RelayAdmissionLedger::new(account);
+        let stored_id = VaultTransferId::new();
+        let realtime_id = VaultTransferId::new();
+        let expected_stored = expected_binding(stored_id, stored, 100, MANIFEST_DIGEST);
+        let expected_realtime = expected_binding(realtime_id, realtime, MIB, MANIFEST_DIGEST);
+        assert!(matches!(
+            ledger.admit(
+                UnixSeconds::new(0),
+                stored_id,
+                stored,
+                100,
+                MANIFEST_DIGEST,
+                &expected_stored,
+            ),
+            Ok(AdmissionOutcome::Admitted(_))
+        ));
+        assert!(matches!(
+            ledger.admit(
+                UnixSeconds::new(1),
+                realtime_id,
+                realtime,
+                MIB,
+                MANIFEST_DIGEST,
+                &expected_realtime,
+            ),
+            Ok(AdmissionOutcome::Admitted(_))
+        ));
+        let expected_ledger = ExpectedRelayAdmissionLedgerBinding {
+            account_id: account,
+            sessions: vec![
+                expected_binding(stored_id, stored, 100, MANIFEST_DIGEST),
+                expected_binding(realtime_id, realtime, MIB, MANIFEST_DIGEST),
+            ],
+        };
+        assert_eq!(
+            format!("{expected_ledger:?}"),
+            "ExpectedRelayAdmissionLedgerBinding { .. }"
+        );
+        // Sổ gốc + tập kỳ vọng khớp dựng lại được, thử lại exact
+        // hợp lệ giữ nguyên, thông số đã sửa bị xung đột.
+        let mut restored = RelayAdmissionLedger::rehydrate(
+            ledger.to_record(),
+            &expected_ledger,
+            UnixSeconds::new(2),
+        )
+        .unwrap();
+        assert!(matches!(
+            restored.admit(
+                UnixSeconds::new(2),
+                stored_id,
+                stored,
+                100,
+                MANIFEST_DIGEST,
+                &expected_stored,
+            ),
+            Ok(AdmissionOutcome::AlreadyAdmitted)
+        ));
+        assert_eq!(
+            restored
+                .admit(
+                    UnixSeconds::new(3),
+                    stored_id,
+                    stored,
+                    max,
+                    [8; 32],
+                    &expected_stored,
+                )
+                .map(|_| ()),
+            Err(RelayAdmissionError::TransferConflict)
+        );
+        // Sửa bản ghi nhất quán từng trục/cả hai trục đều lệch
+        // tập kỳ vọng gốc.
+        for tamper in 0..5 {
+            let mut record = ledger.to_record();
+            match tamper {
+                0 => {
+                    record.records[0].declared_vault_ciphertext_bytes = max;
+                    record.records[0].manifest_digest = [8; 32];
+                }
+                1 => record.records[0].declared_vault_ciphertext_bytes = max,
+                2 => record.records[0].manifest_digest = [8; 32],
+                3 => record.records[0].channel = realtime,
+                _ => record.account_id = AccountId::new(),
+            }
+            assert_eq!(
+                RelayAdmissionLedger::rehydrate(record, &expected_ledger, UnixSeconds::new(2),)
+                    .map(|_| ()),
+                Err(RelayAdmissionError::InvalidRecord),
+                "tamper={tamper}"
+            );
+        }
+        // Tập kỳ vọng thiếu/thừa/trùng phiên đều fail-closed dù
+        // bản ghi sổ nguyên vẹn.
+        for sessions in [
+            vec![expected_binding(stored_id, stored, 100, MANIFEST_DIGEST)],
+            vec![
+                expected_binding(stored_id, stored, 100, MANIFEST_DIGEST),
+                expected_binding(realtime_id, realtime, MIB, MANIFEST_DIGEST),
+                expected_binding(VaultTransferId::new(), realtime, MIB, MANIFEST_DIGEST),
+            ],
+            vec![
+                expected_binding(stored_id, stored, 100, MANIFEST_DIGEST),
+                expected_binding(stored_id, stored, 100, MANIFEST_DIGEST),
+            ],
+        ] {
+            let expected = ExpectedRelayAdmissionLedgerBinding {
+                account_id: account,
+                sessions,
+            };
+            assert_eq!(
+                RelayAdmissionLedger::rehydrate(
+                    ledger.to_record(),
+                    &expected,
+                    UnixSeconds::new(2),
+                )
+                .map(|_| ()),
+                Err(RelayAdmissionError::InvalidRecord)
+            );
+        }
+        // Trên sổ gốc, thông số đã sửa không thành thử lại exact
+        // giả; thử lại exact hợp lệ vẫn không hiệu ứng.
+        assert_eq!(
+            ledger
+                .admit(
+                    UnixSeconds::new(4),
+                    stored_id,
+                    stored,
+                    max,
+                    [8; 32],
+                    &expected_stored,
+                )
+                .map(|_| ()),
+            Err(RelayAdmissionError::TransferConflict)
+        );
+        assert!(matches!(
+            ledger.admit(
+                UnixSeconds::new(5),
+                stored_id,
+                stored,
+                100,
+                MANIFEST_DIGEST,
+                &expected_stored,
+            ),
+            Ok(AdmissionOutcome::AlreadyAdmitted)
+        ));
+    }
+
+    #[test]
     fn security_poc_exact_retry_after_window_expiry_still_no_remint_until_purge() {
         // Cửa sổ 24h đã trống không có nghĩa mint lại giấy
         // nhận: bản ghi còn trong sổ (tới purge 30 ngày) thì
@@ -1754,7 +2399,8 @@ mod tests {
         // mới nhưng tính trần cửa sổ như mọi phiên.
         let mut ledger = ledger();
         let transfer_id = VaultTransferId::new();
-        let admission = match ledger.admit(
+        let admission = match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(0),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -1767,7 +2413,8 @@ mod tests {
         let budget = admission.session_byte_budget();
         let mut meter = SessionByteMeter::new(admission);
         meter.account(budget).expect("exhaust budget");
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(RELAY_REALTIME_WINDOW_SECS + 1),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -1785,7 +2432,8 @@ mod tests {
         ledger
             .observe_time(UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS))
             .expect("purge at 30-day boundary");
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -1808,15 +2456,15 @@ mod tests {
             MIB,
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
     }
@@ -1831,51 +2479,51 @@ mod tests {
         let holder = admit_ok(&mut ledger, 10, VaultTransferChannel::StoreAndForward, MIB);
         let rejected = VaultTransferId::new();
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(11),
-                    rejected,
-                    VaultTransferChannel::StoreAndForward,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(11),
+                rejected,
+                VaultTransferChannel::StoreAndForward,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(12),
-                    holder,
-                    VaultTransferChannel::StoreAndForward,
-                    MIB + 1,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(12),
+                holder,
+                VaultTransferChannel::StoreAndForward,
+                MIB + 1,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::TransferConflict)
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(13),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    0,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(13),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                0,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::InvalidDeclaredBytes)
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(14),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::Local,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(14),
+                VaultTransferId::new(),
+                VaultTransferChannel::Local,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::UnsupportedChannel)
         );
         ledger
@@ -1883,7 +2531,8 @@ mod tests {
             .expect("release holder");
         // Id từng bị từ chối vì slot nhận được như phiên mới
         // (không phải AlreadyAdmitted/xung đột).
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(15),
             rejected,
             VaultTransferChannel::StoreAndForward,
@@ -1901,36 +2550,37 @@ mod tests {
         // Đúng 3 phiên đã nhận tính trần; các lần từ chối
         // phía trên không tính thêm.
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(17),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::StoreAndForward,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(17),
+                VaultTransferId::new(),
+                VaultTransferChannel::StoreAndForward,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
         // Mốc của lần từ chối t=17 đã ghi nhận: lùi đồng hồ bị
         // chặn và observe rollback không phá sổ.
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(16),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(16),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::ClockRollback)
         );
         assert_eq!(
             ledger.observe_time(UnixSeconds::new(16)),
             Err(RelayAdmissionError::ClockRollback)
         );
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(17),
             holder,
             VaultTransferChannel::StoreAndForward,
@@ -1945,7 +2595,8 @@ mod tests {
     #[test]
     fn security_poc_meter_overflow_and_exceed_attempts_do_not_poison_or_refund() {
         let mut ledger = ledger();
-        let admission = match ledger.admit(
+        let admission = match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(0),
             VaultTransferId::new(),
             VaultTransferChannel::RealtimeRelay,
@@ -1988,7 +2639,8 @@ mod tests {
         // không xóa gì, trần vẫn chặn phiên thứ tư.
         let mut ledger = ledger();
         let first = VaultTransferId::new();
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(i64::MIN),
             first,
             VaultTransferChannel::RealtimeRelay,
@@ -2011,21 +2663,22 @@ mod tests {
             MIB,
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(i64::MIN),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(i64::MIN),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
         ledger
             .observe_time(UnixSeconds::new(i64::MIN))
             .expect("observe MIN");
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(i64::MIN),
             first,
             VaultTransferChannel::RealtimeRelay,
@@ -2044,15 +2697,15 @@ mod tests {
             MIB,
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(i64::MAX - 1),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(i64::MAX - 1),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::ClockRollback)
         );
     }
@@ -2064,24 +2717,24 @@ mod tests {
         // phân biệt lý do qua log.
         let mut ledger = ledger();
         let transfer_id = VaultTransferId::new();
-        let admitted = ledger
-            .admit(
-                UnixSeconds::new(0),
-                transfer_id,
-                VaultTransferChannel::RealtimeRelay,
-                MIB,
-                MANIFEST_DIGEST,
-            )
-            .expect("admission");
-        let already = ledger
-            .admit(
-                UnixSeconds::new(1),
-                transfer_id,
-                VaultTransferChannel::RealtimeRelay,
-                MIB,
-                MANIFEST_DIGEST,
-            )
-            .expect("exact retry");
+        let admitted = admit_matching_expected(
+            &mut ledger,
+            UnixSeconds::new(0),
+            transfer_id,
+            VaultTransferChannel::RealtimeRelay,
+            MIB,
+            MANIFEST_DIGEST,
+        )
+        .expect("admission");
+        let already = admit_matching_expected(
+            &mut ledger,
+            UnixSeconds::new(1),
+            transfer_id,
+            VaultTransferChannel::RealtimeRelay,
+            MIB,
+            MANIFEST_DIGEST,
+        )
+        .expect("exact retry");
         assert_eq!(format!("{admitted:?}"), "AdmissionOutcome { .. }");
         assert_eq!(format!("{already:?}"), format!("{admitted:?}"));
         assert!(!format!("{admitted:?}").contains(&transfer_id.to_string()));
@@ -2125,15 +2778,15 @@ mod tests {
             MIB,
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(86_399),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(86_399),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
         // Tại 86_400 bản ghi t=0 rời cửa sổ nửa mở: nhận thêm
@@ -2145,15 +2798,15 @@ mod tests {
             MIB,
         );
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(86_400),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(86_400),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
         // Cửa sổ trượt thật, không phải bucket cố định: tại
@@ -2185,15 +2838,15 @@ mod tests {
             ledger.release_store_forward(id).expect("release holder");
         }
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(20 * day),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::StoreAndForward,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(20 * day),
+                VaultTransferId::new(),
+                VaultTransferChannel::StoreAndForward,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
         // Đúng biên 30 ngày: bản ghi t=0 rời cửa sổ, nhận thêm
@@ -2206,15 +2859,15 @@ mod tests {
         );
         ledger.release_store_forward(id).expect("release holder");
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(30 * day),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::StoreAndForward,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(30 * day),
+                VaultTransferId::new(),
+                VaultTransferChannel::StoreAndForward,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
     }
@@ -2223,7 +2876,8 @@ mod tests {
     fn qa_exact_retry_with_rollback_rejected_without_poisoning_ledger() {
         let mut ledger = ledger();
         let transfer_id = VaultTransferId::new();
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(100),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -2236,18 +2890,19 @@ mod tests {
         // Thử lại exact với đồng hồ lùi: rollback thắng cả
         // đường AlreadyAdmitted, và không đầu độc sổ.
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(99),
-                    transfer_id,
-                    VaultTransferChannel::RealtimeRelay,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(99),
+                transfer_id,
+                VaultTransferChannel::RealtimeRelay,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::ClockRollback)
         );
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(100),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -2263,7 +2918,8 @@ mod tests {
     fn qa_purge_one_second_before_boundary_keeps_record() {
         let mut ledger = ledger();
         let transfer_id = VaultTransferId::new();
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(0),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -2279,7 +2935,8 @@ mod tests {
         ledger
             .observe_time(UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS - 1))
             .expect("observe before purge boundary");
-        match ledger.admit(
+        match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS - 1),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -2290,15 +2947,15 @@ mod tests {
             _ => panic!("expected record kept before purge boundary"),
         }
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS - 1),
-                    transfer_id,
-                    VaultTransferChannel::RealtimeRelay,
-                    MIB + 1,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(RELAY_STORE_FORWARD_WINDOW_SECS - 1),
+                transfer_id,
+                VaultTransferChannel::RealtimeRelay,
+                MIB + 1,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::TransferConflict)
         );
     }
@@ -2316,19 +2973,20 @@ mod tests {
             admit_ok(&mut ledger_a, 0, VaultTransferChannel::RealtimeRelay, MIB);
         }
         assert_eq!(
-            ledger_a
-                .admit(
-                    UnixSeconds::new(0),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger_a,
+                UnixSeconds::new(0),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::SessionLimitReached)
         );
         let transfer_id = VaultTransferId::new();
-        let admission = match ledger_b.admit(
+        let admission = match admit_matching_expected(
+            &mut ledger_b,
             UnixSeconds::new(0),
             transfer_id,
             VaultTransferChannel::RealtimeRelay,
@@ -2386,11 +3044,12 @@ mod tests {
         assert_eq!(record.active_store_forward, Some(stored));
         assert_eq!(record.last_observed, Some(UnixSeconds::new(120)));
 
-        let mut restored = RelayAdmissionLedger::rehydrate(record, UnixSeconds::new(130)).unwrap();
+        let mut restored = rehydrate_ledger_matching(record, UnixSeconds::new(130)).unwrap();
         // Thử lại exact sau dựng lại: AlreadyAdmitted, không
         // mint Admission/meter mới, không đếm lại.
         assert!(matches!(
-            restored.admit(
+            admit_matching_expected(
+                &mut restored,
                 UnixSeconds::new(130),
                 realtime,
                 VaultTransferChannel::RealtimeRelay,
@@ -2401,28 +3060,28 @@ mod tests {
         ));
         // Slot lưu tạm còn bị giữ sau dựng lại.
         assert_eq!(
-            restored
-                .admit(
-                    UnixSeconds::new(131),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::StoreAndForward,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut restored,
+                UnixSeconds::new(131),
+                VaultTransferId::new(),
+                VaultTransferChannel::StoreAndForward,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
         );
         // Đồng hồ không lùi dưới last_observed đã khôi phục.
         assert_eq!(
-            restored
-                .admit(
-                    UnixSeconds::new(119),
-                    VaultTransferId::new(),
-                    VaultTransferChannel::RealtimeRelay,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut restored,
+                UnixSeconds::new(119),
+                VaultTransferId::new(),
+                VaultTransferChannel::RealtimeRelay,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::ClockRollback)
         );
         // Giải phóng đúng holder rồi nhận phiên lưu tạm mới.
@@ -2437,13 +3096,13 @@ mod tests {
         // Sổ rỗng và holder lưu tạm cũ ngoài cửa sổ (purge giữ
         // holder) đều dựng lại được.
         assert!(
-            RelayAdmissionLedger::rehydrate(ledger_record(vec![], None, None), UnixSeconds::new(0))
+            rehydrate_ledger_matching(ledger_record(vec![], None, None), UnixSeconds::new(0))
                 .is_ok()
         );
         let holder = VaultTransferId::new();
         let old = RELAY_STORE_FORWARD_WINDOW_SECS + 100;
         assert!(
-            RelayAdmissionLedger::rehydrate(
+            rehydrate_ledger_matching(
                 ledger_record(
                     vec![admission_entry(
                         holder,
@@ -2477,7 +3136,7 @@ mod tests {
             )])
             .collect();
         assert!(
-            RelayAdmissionLedger::rehydrate(
+            rehydrate_ledger_matching(
                 ledger_record(records, None, Some(RELAY_REALTIME_WINDOW_SECS)),
                 UnixSeconds::new(RELAY_REALTIME_WINDOW_SECS),
             )
@@ -2603,7 +3262,7 @@ mod tests {
         ];
         for (label, record, now) in cases {
             assert_eq!(
-                RelayAdmissionLedger::rehydrate(record, UnixSeconds::new(now)).map(|_| ()),
+                rehydrate_ledger_matching(record, UnixSeconds::new(now)).map(|_| ()),
                 Err(RelayAdmissionError::InvalidRecord),
                 "{label}"
             );
@@ -2618,7 +3277,8 @@ mod tests {
     fn meter_rehydrate_keeps_used_and_recomputes_budget() {
         let mut ledger = ledger();
         let transfer_id = VaultTransferId::new();
-        let admission = match ledger.admit(
+        let admission = match admit_matching_expected(
+            &mut ledger,
             UnixSeconds::new(0),
             transfer_id,
             VaultTransferChannel::StoreAndForward,
@@ -2638,7 +3298,7 @@ mod tests {
 
         // Khôi phục giữ used, ngân sách tính lại đúng trần gói
         // lưu tạm; hạch toán tiếp tới đúng ngân sách rồi chặn.
-        let mut restored = SessionByteMeter::rehydrate(record).unwrap();
+        let mut restored = rehydrate_meter_matching(record).unwrap();
         assert_eq!(restored.used_bytes(), 1_000);
         assert_eq!(restored.budget_bytes(), budget);
         assert_eq!(restored.declared_vault_ciphertext_bytes(), MIB);
@@ -2656,7 +3316,7 @@ mod tests {
             VaultTransferChannel::StoreAndForward,
         ] {
             let budget = session_byte_budget(channel, MIB).unwrap();
-            let restored = SessionByteMeter::rehydrate(SessionByteMeterRecord {
+            let restored = rehydrate_meter_matching(SessionByteMeterRecord {
                 transfer_id: VaultTransferId::new(),
                 channel,
                 declared_vault_ciphertext_bytes: MIB,
@@ -2714,7 +3374,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                SessionByteMeter::rehydrate(record).map(|_| ()),
+                rehydrate_meter_matching(record).map(|_| ()),
                 Err(RelayAdmissionError::InvalidRecord),
                 "{label}"
             );
@@ -2750,7 +3410,7 @@ mod tests {
                 window - 1,
             ));
             assert_eq!(
-                RelayAdmissionLedger::rehydrate(
+                rehydrate_ledger_matching(
                     ledger_record(records, None, Some(window - 1)),
                     UnixSeconds::new(window - 1),
                 )
@@ -2769,7 +3429,7 @@ mod tests {
                 window,
             ));
             assert!(
-                RelayAdmissionLedger::rehydrate(
+                rehydrate_ledger_matching(
                     ledger_record(records, None, Some(window)),
                     UnixSeconds::new(window),
                 )
@@ -2785,7 +3445,7 @@ mod tests {
         // vẫn hợp lệ.
         let holder = VaultTransferId::new();
         assert_eq!(
-            RelayAdmissionLedger::rehydrate(
+            rehydrate_ledger_matching(
                 ledger_record(
                     vec![
                         admission_entry(holder, VaultTransferChannel::StoreAndForward, MIB, 0,),
@@ -2805,7 +3465,7 @@ mod tests {
             Err(RelayAdmissionError::InvalidRecord)
         );
         assert!(
-            RelayAdmissionLedger::rehydrate(
+            rehydrate_ledger_matching(
                 ledger_record(
                     vec![
                         admission_entry(holder, VaultTransferChannel::StoreAndForward, MIB, 0,),
@@ -2834,36 +3494,64 @@ mod tests {
         let first = admit_ok(&mut ledger, 0, stored, MIB);
         ledger.release_store_forward(first).unwrap();
         assert!(matches!(
-            ledger.admit(UnixSeconds::new(1), first, stored, MIB, MANIFEST_DIGEST),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(1),
+                first,
+                stored,
+                MIB,
+                MANIFEST_DIGEST
+            ),
             Ok(AdmissionOutcome::AlreadyAdmitted)
         ));
         let second = admit_ok(&mut ledger, 1, stored, MIB);
         assert!(matches!(
-            ledger.admit(UnixSeconds::new(2), first, stored, MIB, MANIFEST_DIGEST),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(2),
+                first,
+                stored,
+                MIB,
+                MANIFEST_DIGEST
+            ),
             Ok(AdmissionOutcome::AlreadyAdmitted)
         ));
         assert_eq!(
-            ledger
-                .admit(
-                    UnixSeconds::new(2),
-                    VaultTransferId::new(),
-                    stored,
-                    MIB,
-                    MANIFEST_DIGEST,
-                )
-                .map(|_| ()),
+            admit_matching_expected(
+                &mut ledger,
+                UnixSeconds::new(2),
+                VaultTransferId::new(),
+                stored,
+                MIB,
+                MANIFEST_DIGEST,
+            )
+            .map(|_| ()),
             Err(RelayAdmissionError::StoreForwardSlotOccupied)
         );
         let mut restored =
-            RelayAdmissionLedger::rehydrate(ledger.to_record(), UnixSeconds::new(2)).unwrap();
+            rehydrate_ledger_matching(ledger.to_record(), UnixSeconds::new(2)).unwrap();
         restored.release_store_forward(second).unwrap();
         assert!(matches!(
-            restored.admit(UnixSeconds::new(3), second, stored, MIB, MANIFEST_DIGEST),
+            admit_matching_expected(
+                &mut restored,
+                UnixSeconds::new(3),
+                second,
+                stored,
+                MIB,
+                MANIFEST_DIGEST
+            ),
             Ok(AdmissionOutcome::AlreadyAdmitted)
         ));
         let third = admit_ok(&mut restored, 3, stored, MIB);
         assert!(matches!(
-            restored.admit(UnixSeconds::new(4), first, stored, MIB, MANIFEST_DIGEST),
+            admit_matching_expected(
+                &mut restored,
+                UnixSeconds::new(4),
+                first,
+                stored,
+                MIB,
+                MANIFEST_DIGEST
+            ),
             Ok(AdmissionOutcome::AlreadyAdmitted)
         ));
         assert_eq!(
@@ -2880,7 +3568,7 @@ mod tests {
             VaultTransferChannel::StoreAndForward,
         ] {
             let budget = session_byte_budget(channel, MIB).unwrap();
-            let mut meter = SessionByteMeter::rehydrate(SessionByteMeterRecord {
+            let mut meter = rehydrate_meter_matching(SessionByteMeterRecord {
                 transfer_id: VaultTransferId::new(),
                 channel,
                 declared_vault_ciphertext_bytes: MIB,
