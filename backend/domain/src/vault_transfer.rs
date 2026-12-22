@@ -20524,6 +20524,98 @@ mod tests {
     }
 
     #[test]
+    fn qa_declared_cap_floor_steps_max_minus_one_and_single_byte_digest() {
+        const MIB: u64 = 1024 * 1024;
+        // Bậc floor(5%) hardcode, không suy lại từ công thức:
+        // 19 -> +0, 20..=39 -> +1, 40 -> +2 (làm tròn lên sẽ
+        // cho 19 -> +1 và 39 -> +2).
+        assert_eq!(relay_package_cap_bytes(19), Some(19 + 16 * MIB));
+        assert_eq!(relay_package_cap_bytes(20), Some(20 + 1 + 16 * MIB));
+        assert_eq!(relay_package_cap_bytes(39), Some(39 + 1 + 16 * MIB));
+        assert_eq!(relay_package_cap_bytes(40), Some(40 + 2 + 16 * MIB));
+        // Biên 5 GiB hardcode: cap(max - 1) = 5_653_921_790
+        // (floor uplift 268_435_455; làm tròn lên sẽ là ...791),
+        // cap(max) = 5_653_921_792, chênh đúng 2.
+        let max = crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES;
+        assert_eq!(relay_package_cap_bytes(max - 1), Some(5_653_921_790));
+        assert_eq!(relay_package_cap_bytes(max), Some(5_653_921_792));
+        // Create relay tại khai báo max - 1: tổng đúng cap được
+        // nhận, cap + 1 bị chặn, cả hai kênh relay.
+        for channel in [
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferChannel::StoreAndForward,
+        ] {
+            let f = fx();
+            let outcome = create_custom(&f, channel, 5_653_921_790, max - 1).unwrap();
+            assert_eq!(outcome.transfer.total_bytes(), 5_653_921_790);
+            assert_eq!(outcome.transfer.declared_vault_ciphertext_bytes(), max - 1);
+            let f = fx();
+            assert_eq!(
+                create_custom(&f, channel, 5_653_921_791, max - 1).err(),
+                Some(VaultTransferError::PackageCapExceeded),
+                "{channel:?} cap(max-1)+1"
+            );
+        }
+        // Digest đúng một byte khác 0 (byte đầu hoặc byte cuối)
+        // là digest hợp lệ ở mọi kênh, khác hẳn digest 0 bị
+        // chặn: aggregate/record/rehydrate giữ nguyên vị trí
+        // byte; `Local` kèm khai báo max + 1 vẫn không trần.
+        let mut first_byte = [0; 32];
+        first_byte[0] = 1;
+        let mut last_byte = [0; 32];
+        last_byte[31] = 1;
+        for digest in [first_byte, last_byte] {
+            for channel in [
+                VaultTransferChannel::Local,
+                VaultTransferChannel::RealtimeRelay,
+                VaultTransferChannel::StoreAndForward,
+            ] {
+                let declared = if channel == VaultTransferChannel::Local {
+                    max + 1
+                } else {
+                    TOTAL
+                };
+                let f = fx();
+                let outcome = create_custom_digest(&f, channel, TOTAL, declared, digest).unwrap();
+                assert_eq!(outcome.transfer.manifest_digest(), digest);
+                let restored = rehydrate_record(outcome.transfer.to_record(), 200).unwrap();
+                assert_eq!(restored.manifest_digest(), digest);
+                assert_eq!(restored.declared_vault_ciphertext_bytes(), declared);
+            }
+        }
+        // Sửa record + fingerprint Create nhất quán từ digest
+        // byte đầu sang byte cuối vẫn lệch hàng rào kỳ vọng của
+        // hàng gốc: hàng rào phân biệt vị trí byte, không chỉ
+        // "khác 0".
+        let f = fx();
+        let transfer = create_custom_digest(
+            &f,
+            VaultTransferChannel::StoreAndForward,
+            TOTAL,
+            TOTAL,
+            first_byte,
+        )
+        .unwrap()
+        .transfer;
+        let base = transfer.to_record();
+        let expected = binding_of(&base);
+        let mut record = clone_record(&base);
+        record.manifest_digest = last_byte;
+        if let VaultTransferFingerprintKind::Create {
+            manifest_digest, ..
+        } = &mut record.last_operation.as_mut().unwrap().fingerprint.kind
+        {
+            *manifest_digest = last_byte;
+        } else {
+            panic!("expected Create fingerprint");
+        }
+        assert_eq!(
+            VaultTransfer::rehydrate(record, &expected, policy(), at(200)).err(),
+            Some(VaultTransferError::SnapshotMismatch)
+        );
+    }
+
+    #[test]
     fn declared_bytes_fingerprint_retry_and_rehydrate() {
         // Fingerprint Create mang khai báo: thử lại khởi tạo
         // khác khai báo là xung đột, exact là AlreadyApplied.
