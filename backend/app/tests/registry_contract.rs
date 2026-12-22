@@ -1036,8 +1036,14 @@ fn multi_code_enums_match_exhaustive_expectations() {
 //   identifier, `pub use std::include;` rồi `crate::include!`,
 //   rename crate `use std as foo;`/`extern crate std as foo;`,
 //   rename thành `std`/`core` kiểu `use foo as std;`/
-//   `extern crate foo as core;` che đường dẫn dựng sẵn, glob
-//   `pub use std::*;`) và mọi invocation đường dẫn lạ kết thúc
+//   `extern crate foo as core;`, nhập tên cuối `std`/`core` từ
+//   đường dẫn khác kiểu `use foo::std;`/`use crate::core;`/
+//   grouped `use foo::{std};` (nhưng `use std;`/`use core;`/
+//   `use ::std;`/`use {std, core};`/`use std::{self};` là hợp lệ),
+//   khai báo `mod std`/`mod core` che đường dẫn dựng sẵn, định
+//   nghĩa `macro_rules! include`/`include_str`/`include_bytes`
+//   che macro dựng sẵn cùng tên, glob `pub use std::*;`) và mọi
+//   invocation đường dẫn lạ kết thúc
 //   bằng `include`/`include_str`/`include_bytes`
 //   (`foo::include!`, `self::include!`, `a::std::include!`), kể
 //   cả invocation nằm trong attribute kiểu
@@ -1974,18 +1980,19 @@ fn is_builtin_path_macro_invocation(source: &str, index: usize) -> bool {
 }
 
 /// Token thô cho quét alias `include` toàn file: định danh (raw
-/// identifier đã bỏ `r#`), `::`, `!`, `;`, ngoặc nhọn, `*`, và mọi
-/// token khác gộp thành `Other` (chuỗi/char/attribute cũng là
-/// `Other` để cắt đường dẫn; invocation `include*` bên trong
-/// attribute được [`attribute_include_argument_spans`] quét riêng
-/// vì đối số của nó vẫn là literal trong nguồn). Comment/khoảng
-/// trắng bị bỏ.
+/// identifier đã bỏ `r#`), `::`, `!`, `;`, dấu phẩy (tách mục cây
+/// `use` grouped), ngoặc nhọn, `*`, và mọi token khác gộp thành
+/// `Other` (chuỗi/char/attribute cũng là `Other` để cắt đường dẫn;
+/// invocation `include*` bên trong attribute được
+/// [`attribute_include_argument_spans`] quét riêng vì đối số của
+/// nó vẫn là literal trong nguồn). Comment/khoảng trắng bị bỏ.
 #[derive(Clone, PartialEq, Eq)]
 enum AliasToken {
     Ident(String),
     ColonColon,
     Bang,
     Semi,
+    Comma,
     OpenBrace,
     CloseBrace,
     Star,
@@ -2040,6 +2047,7 @@ fn alias_tokens(source: &str) -> Vec<AliasToken> {
         tokens.push(match bytes[index] {
             b'!' => AliasToken::Bang,
             b';' => AliasToken::Semi,
+            b',' => AliasToken::Comma,
             b'{' => AliasToken::OpenBrace,
             b'}' => AliasToken::CloseBrace,
             b'*' => AliasToken::Star,
@@ -2200,6 +2208,165 @@ fn assert_no_strange_include_invocation_in_attributes(source: &str) {
     }
 }
 
+/// Cây `use` (phần sau token `use`, không gồm `;`) có nhập tên
+/// cuối `std`/`core` từ một đường dẫn khác đường dẫn dựng sẵn
+/// không: `use foo::std;`, `use crate::core;`,
+/// `use foo::{std, bar};`, `use foo::bar::{core};`,
+/// `use foo::std::{self};`, `use self::{std};` đều gắn tên
+/// `std`/`core` trong phạm vi hiện tại vào module lạ, nên
+/// `std::include!`/`core::include_str!` sau đó không còn là
+/// macro dựng sẵn mà parser vẫn đăng ký/xoá trắng như dựng sẵn.
+/// Ngược lại `use std;`, `use core;`, `use ::std;`,
+/// `use {std, core};`, `use std::{self};`,
+/// `use core::{self, fmt};` nhập đúng crate dựng sẵn nên hợp lệ,
+/// và nhập tên cuối khác (`use foo::std::collections;`) không
+/// gắn tên `std`/`core` nên cũng không panic ở đây (rename thành
+/// `std`/`core`, rename/glob chính đoạn `std`/`core` kiểu
+/// `use foo::std as bar;`/`use foo::std::*;` đã bị vòng quét
+/// phẳng trong [`assert_no_include_alias_anywhere`] chặn).
+/// Attribute trên mục grouped (`use foo::{#[cfg(test)] std};`)
+/// là token `Other` đứng đầu mục và bị bỏ qua khi phân giải.
+/// Glob (`use foo::*;`) không gắn tên tĩnh nào nên không xét ở
+/// đây, như glob module con đã được chấp nhận từ trước.
+fn assert_use_tree_does_not_import_std_or_core_from_other_path(
+    tree: &[AliasToken],
+    prefix: &[String],
+) {
+    // Tách các mục ở dấu phẩy cấp ngoài cùng của cây/mục grouped.
+    let mut start = 0_usize;
+    let mut depth = 0_usize;
+    for end in 0..=tree.len() {
+        if end == tree.len() || (depth == 0 && tree[end] == AliasToken::Comma) {
+            assert_use_item_does_not_import_std_or_core_from_other_path(&tree[start..end], prefix);
+            start = end + 1;
+            continue;
+        }
+        match tree[end] {
+            AliasToken::OpenBrace => depth += 1,
+            AliasToken::CloseBrace => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+}
+
+/// Một mục của cây `use` (đường dẫn trần, `path as alias`,
+/// `path::{...}`, `path::*`, kèm attribute đứng đầu nếu có) với
+/// tiền tố đường dẫn của mục grouped bao quanh: panic nếu mục
+/// gắn tên `std`/`core` vào đường dẫn không phải đúng
+/// `std`/`core` dựng sẵn. Xem
+/// [`assert_use_tree_does_not_import_std_or_core_from_other_path`].
+fn assert_use_item_does_not_import_std_or_core_from_other_path(
+    item: &[AliasToken],
+    prefix: &[String],
+) {
+    // Attribute trên mục grouped là một token `Other` duy nhất.
+    let mut pos = 0_usize;
+    while item.get(pos) == Some(&AliasToken::Other) {
+        pos += 1;
+    }
+    if pos >= item.len() {
+        return;
+    }
+    // Mục grouped trần `{std, core}` (cấp gốc của `use {std};`).
+    if item[pos] == AliasToken::OpenBrace {
+        let inner_end = item
+            .iter()
+            .rposition(|token| *token == AliasToken::CloseBrace)
+            .unwrap_or(item.len());
+        if inner_end > pos {
+            assert_use_tree_does_not_import_std_or_core_from_other_path(
+                &item[pos + 1..inner_end],
+                prefix,
+            );
+        }
+        return;
+    }
+    // Tiền tố `::` tuyệt đối: đường dẫn tính từ gốc crate, không
+    // cộng tiền tố grouped bao quanh.
+    let absolute = item.get(pos) == Some(&AliasToken::ColonColon);
+    if absolute {
+        pos += 1;
+        if item.get(pos) == Some(&AliasToken::OpenBrace) {
+            let inner_end = item
+                .iter()
+                .rposition(|token| *token == AliasToken::CloseBrace)
+                .unwrap_or(item.len());
+            if inner_end > pos {
+                assert_use_tree_does_not_import_std_or_core_from_other_path(
+                    &item[pos + 1..inner_end],
+                    &[],
+                );
+            }
+            return;
+        }
+    }
+    let mut segments: Vec<String> = Vec::new();
+    loop {
+        let Some(AliasToken::Ident(segment)) = item.get(pos) else {
+            return;
+        };
+        segments.push(segment.clone());
+        pos += 1;
+        if item.get(pos) != Some(&AliasToken::ColonColon) {
+            break;
+        }
+        match item.get(pos + 1) {
+            Some(AliasToken::OpenBrace) => {
+                // `path::{...}`: tiền tố của các mục con là toàn
+                // bộ đường dẫn tới đây.
+                let mut group_prefix: Vec<String> = if absolute {
+                    Vec::new()
+                } else {
+                    prefix.to_vec()
+                };
+                group_prefix.extend(segments);
+                let inner_end = item
+                    .iter()
+                    .rposition(|token| *token == AliasToken::CloseBrace)
+                    .unwrap_or(item.len());
+                if inner_end > pos + 1 {
+                    assert_use_tree_does_not_import_std_or_core_from_other_path(
+                        &item[pos + 2..inner_end],
+                        &group_prefix,
+                    );
+                }
+                return;
+            }
+            // Glob không gắn tên tĩnh `std`/`core`.
+            Some(AliasToken::Star) => return,
+            // `pos` đang ở `::`, đoạn kế tiếp ngay sau nó.
+            Some(AliasToken::Ident(_)) => pos += 1,
+            _ => return,
+        }
+    }
+    // `path as alias`: tên gắn là alias, không phải tên cuối của
+    // đường dẫn; alias `std`/`core` đã panic ở vòng quét phẳng.
+    if matches!(item.get(pos), Some(AliasToken::Ident(word)) if word == "as") {
+        return;
+    }
+    let mut full_path: Vec<String> = if absolute {
+        Vec::new()
+    } else {
+        prefix.to_vec()
+    };
+    full_path.extend(segments);
+    // `...::{self}`/`path::self` gắn tên của chính đường dẫn cha.
+    if full_path.last().map(String::as_str) == Some("self") {
+        full_path.pop();
+    }
+    let Some(binding) = full_path.last() else {
+        return;
+    };
+    assert!(
+        !matches!(binding.as_str(), "std" | "core") || full_path.len() == 1,
+        "alias include qua use nhập tên cuối `{binding}` từ đường dẫn khác `{}` không được \
+         parser drift phân giải bất kể gate: không che đường dẫn dựng sẵn \
+         std::include!/core::include! (tương tự include_str!/include_bytes!); \
+         chỉ `use std;`/`use core;` nhập đúng crate dựng sẵn mới hợp lệ",
+        full_path.join("::")
+    );
+}
+
 /// Alias `include`/`include_str`/`include_bytes` qua
 /// `use`/re-export/rename là fail-closed panic bất kể gate, ngữ
 /// cảnh gated, thân macro hay file test tách riêng: parser chỉ
@@ -2223,6 +2390,22 @@ fn assert_no_strange_include_invocation_in_attributes(source: &str) {
 ///   `extern crate foo as std;`) che chính đường dẫn dựng sẵn:
 ///   `std::include_str!("prod.code")` khi đó không còn là macro
 ///   dựng sẵn mà parser vẫn xoá trắng/đăng ký như dựng sẵn;
+/// - nhập tên cuối `std`/`core` từ đường dẫn khác không cần
+///   rename (`use foo::std;`, `use crate::core;`,
+///   `use self::{std};`, grouped/nested `use foo::{bar::core};`,
+///   `use foo::std::{self};`) cũng che đường dẫn dựng sẵn như
+///   trên; chỉ `use std;`/`use core;` (kể cả `use ::std;`,
+///   `use {std, core};`, `use std::{self};`) nhập đúng crate
+///   dựng sẵn mới hợp lệ;
+/// - khai báo `mod std`/`mod core` (inline hay file con, mọi
+///   visibility/raw identifier) che đường dẫn dựng sẵn trong
+///   phạm vi module đó;
+/// - định nghĩa `macro_rules! include`/`include_str`/
+///   `include_bytes` (kể cả raw identifier, `#[macro_export]`,
+///   lồng trong thân macro/macro invocation) che macro dựng sẵn
+///   cùng tên: lời gọi `include!("gen.rs")` sau đó không còn nạp
+///   file mà parser vẫn đăng ký, `include_str!("prod.code")`
+///   không còn là đường dẫn mà parser vẫn xoá trắng;
 /// - invocation đường dẫn lạ kết thúc bằng
 ///   `include`/`include_str`/`include_bytes` (`crate::include!`,
 ///   `self::include!`, `super::include!`, `foo::include!`,
@@ -2283,6 +2466,41 @@ fn assert_no_include_alias_anywhere(source: &str) {
                  drift phân giải bất kể gate: gọi trực tiếp std::include!/core::include!",
                 ident_at_token(index + 2).unwrap_or(""),
                 ident_at_token(index + 4).unwrap_or("")
+            );
+        }
+        // Định nghĩa `macro_rules! include`/`include_str`/
+        // `include_bytes` che macro dựng sẵn cùng tên bất kể
+        // gate/ngữ cảnh/thân macro bao quanh: quét token toàn
+        // file nên định nghĩa bị gate, trong `mod tests`, trong
+        // thân `macro_rules!` khác hay macro invocation đều bị
+        // bắt; mẫu trong comment/chuỗi/char/attribute không tính
+        // vì `alias_tokens` đã gộp/bỏ chúng.
+        if name == "macro_rules"
+            && tokens.get(index + 1) == Some(&AliasToken::Bang)
+            && matches!(
+                ident_at_token(index + 2),
+                Some("include" | "include_str" | "include_bytes")
+            )
+        {
+            panic!(
+                "alias include qua định nghĩa macro_rules! tên `{}` không được parser drift \
+                 phân giải bất kể gate: không che macro dựng sẵn \
+                 include!/include_str!/include_bytes!",
+                ident_at_token(index + 2).unwrap_or("")
+            );
+        }
+        // Khai báo `mod std`/`mod core` che đường dẫn dựng sẵn
+        // bất kể gate/ngữ cảnh: token `mod` kèm ngay tên
+        // `std`/`core` (raw identifier đã bỏ `r#`); dạng đường
+        // dẫn `::mod::std` không khớp vì giữa `mod` và `std` là
+        // `::`, trường/pattern `r#mod: std` cũng không khớp vì
+        // giữa hai tên là dấu hai chấm đơn.
+        if name == "mod" && matches!(ident_at_token(index + 1), Some("std" | "core")) {
+            panic!(
+                "alias include qua khai báo `mod {}` không được parser drift phân giải bất kể \
+                 gate: không che đường dẫn dựng sẵn std::include!/core::include! \
+                 (tương tự include_str!/include_bytes!)",
+                ident_at_token(index + 1).unwrap_or("")
             );
         }
         // Cây `use ...;` (không phải đoạn đường dẫn `foo::use`).
@@ -2347,6 +2565,10 @@ fn assert_no_include_alias_anywhere(source: &str) {
                 );
             }
         }
+        // Nhập tên cuối `std`/`core` từ đường dẫn khác (không
+        // rename) cũng che đường dẫn dựng sẵn; `use std;`/
+        // `use core;` nhập đúng crate dựng sẵn thì hợp lệ.
+        assert_use_tree_does_not_import_std_or_core_from_other_path(tree, &[]);
     }
 }
 
@@ -6528,6 +6750,202 @@ fn rename_to_std_core_attribute_include_and_macro_rules_include_str_are_fail_clo
         BTreeSet::from([
             "macro.code".to_owned(),
             "near.code".to_owned(),
+            "prod.code".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn macro_rules_include_definition_and_std_core_shadowing_are_fail_closed() {
+    // BLOCK vòng 9: (A) định nghĩa `macro_rules!` tên
+    // `include`/`include_str`/`include_bytes` che macro dựng sẵn
+    // cùng tên, (B) `use` nhập tên cuối `std`/`core` từ đường
+    // dẫn khác và khai báo `mod std`/`mod core` che đường dẫn
+    // dựng sẵn `std::include!`/`core::include_str!`. Cả hai đều
+    // fail-closed panic bất kể gate/ngữ cảnh/file test/thân
+    // macro; `use std;` nhập đúng crate dựng sẵn vẫn hợp lệ.
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+
+    // Lỗ A: định nghĩa macro_rules tên include* mọi delimiter,
+    // raw identifier, comment/khoảng trắng Pattern_White_Space,
+    // macro_export, gate, ngữ cảnh gated, lồng trong thân
+    // macro_rules/macro invocation.
+    for source in [
+        "macro_rules! include { () => {} }\ninclude!(\"gen.rs\");\n",
+        "macro_rules! include_str { () => { \"orphan.code\" } }\npub const S: &str = include_str!(\"prod.code\");\n",
+        "macro_rules! include_bytes { () => { b\"x\" } }\n",
+        "macro_rules! include ( () => {} );\n",
+        "macro_rules! include_str [ () => { \"orphan.code\" } ];\n",
+        "macro_rules /* tên */ ! /* tên */ r#include { () => {} }\n",
+        "macro_rules!\u{b}r#include_str\u{85}{ () => { \"orphan.code\" } }\n",
+        "#[macro_export]\nmacro_rules! include { () => {} }\n",
+        "#[cfg(test)]\nmacro_rules! include { () => {} }\n",
+        "#[cfg(any())]\nmacro_rules! include_str { () => { \"orphan.code\" } }\n",
+        "#[cfg(all(unix, not(unix)))]\nmacro_rules! include_bytes { () => { b\"x\" } }\n",
+        "#[cfg(any(test, not(test)))]\nmacro_rules! include { () => {} }\n",
+        "#[cfg(test)]\nmod tests {\n    macro_rules! include_str { () => { \"orphan.code\" } }\n}\n",
+        "mod outer {\n    #![cfg(test)]\n    macro_rules! include { () => {} }\n}\n",
+        "#[cfg(test)]\nfn f() {\n    macro_rules! include_bytes { () => { b\"x\" } }\n}\n",
+        "#![cfg(test)]\nmacro_rules! include { () => {} }\n",
+        "macro_rules! m { () => { macro_rules! include_str { () => { \"orphan.code\" } } }; }\n",
+        "some_macro! { macro_rules! include_bytes { () => { b\"x\" } } }\n",
+    ] {
+        let result = std::panic::catch_unwind(|| production_source(source));
+        let payload = result.expect_err("định nghĩa macro_rules! include* phải panic");
+        assert!(
+            panic_message(payload).contains("alias include qua định nghĩa macro_rules! tên"),
+            "source {source:?} phải panic vì định nghĩa macro_rules! include*"
+        );
+    }
+    // Định nghĩa macro_rules! include trong file test tách riêng
+    // cũng panic (quét mọi file).
+    let entries = files(&[
+        ("src/lib.rs", "pub mod prod;\n#[cfg(test)]\nmod tests;\n"),
+        ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+        (
+            "src/tests.rs",
+            "macro_rules! include { () => {} }\ninclude!(\"checks.rs\");\n",
+        ),
+        ("src/checks.rs", "pub const T: &str = \"orphan.code\";\n"),
+    ]);
+    let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+    let payload = result.expect_err("macro_rules! include trong file test phải panic");
+    assert!(panic_message(payload).contains("alias include qua định nghĩa macro_rules! tên"));
+
+    // Lỗ B1: use nhập tên cuối std/core từ đường dẫn khác, mọi
+    // dạng grouped/nested/self/attribute trên mục grouped/raw/
+    // gate/thân macro; không cần rename.
+    for lib in [
+        "use foo::std;\nstd::include_str!(\"prod.code\");\n",
+        "pub use foo::core;\ncore::include!(\"gen.rs\");\n",
+        "use crate::std;\n",
+        "use self::core;\n",
+        "mod inner {\n    use super::std;\n}\n",
+        "use ::foo::core;\n",
+        "use foo::{std};\n",
+        "use foo::{bar, core};\n",
+        "use foo::{bar::std};\n",
+        "use foo::{bar::{core}};\n",
+        "use {foo::std, bar::core};\n",
+        "use foo::std::{self};\n",
+        "use foo::{core::{self}};\n",
+        "use self::{std};\n",
+        "use crate::{core};\n",
+        "use foo::{#[cfg(test)] std};\n",
+        "use r#foo::r#std;\n",
+        "#[cfg(test)]\nuse foo::std;\n",
+        "#[cfg(any())]\nuse foo::core;\n",
+        "#[cfg(test)]\nmod tests {\n    use foo::std;\n}\n",
+        "fn f() {\n    use foo::core;\n}\n",
+        "macro_rules! m {\n    () => {\n        use foo::std;\n    };\n}\n",
+        "macro_rules! m { () => { use foo::core } }\n",
+        "some_macro! {\n    use foo::std;\n}\n",
+    ] {
+        let entries = files(&[("src/lib.rs", lib)]);
+        let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+        let payload = match result {
+            Ok(codes) => {
+                panic!("use nhập tên cuối std/core phải panic: lib {lib:?} codes {codes:?}")
+            }
+            Err(payload) => payload,
+        };
+        assert!(
+            panic_message(payload).contains("alias include qua use nhập tên cuối"),
+            "lib {lib:?} phải panic vì use nhập tên cuối std/core từ đường dẫn khác"
+        );
+    }
+
+    // Lỗ B2: khai báo mod std/core, inline/file con, mọi
+    // visibility/raw identifier/path attribute, gate, ngữ cảnh
+    // gated, thân macro.
+    for lib in [
+        "mod std {}\nstd::include_str!(\"prod.code\");\n",
+        "mod core;\n",
+        "pub mod std;\n",
+        "pub(crate) mod core {}\n",
+        "pub(in crate) mod std {}\n",
+        "mod r#std {}\n",
+        "mod /* tên */ r#core;\n",
+        "#[path = \"evil.rs\"]\nmod std;\n",
+        "#[cfg(test)]\nmod std {}\n",
+        "#[cfg(any())]\nmod core;\n",
+        "#[cfg(test)]\nmod tests {\n    mod std {}\n}\n",
+        "mod outer {\n    #![cfg(test)]\n    mod core {}\n}\n",
+        "#[cfg(test)]\nfn f() {\n    mod std {}\n}\n",
+        "#![cfg(test)]\nmod core {}\n",
+        "macro_rules! m { () => { mod std {} }; }\n",
+        "some_macro! { mod core {} }\n",
+    ] {
+        let entries = files(&[("src/lib.rs", lib)]);
+        let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+        let payload = result.expect_err("khai báo mod std/core phải panic");
+        assert!(
+            panic_message(payload).contains("alias include qua khai báo `mod "),
+            "lib {lib:?} phải panic vì khai báo mod std/core"
+        );
+    }
+    // Use nhập std từ đường dẫn khác và mod core trong file test
+    // tách riêng cũng panic (quét mọi file).
+    for tests_source in ["use foo::std;\n", "mod core {}\n"] {
+        let entries = files(&[
+            ("src/lib.rs", "pub mod prod;\n#[cfg(test)]\nmod tests;\n"),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/tests.rs", tests_source),
+        ]);
+        let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+        let payload = result.expect_err("che std/core trong file test phải panic");
+        assert!(
+            panic_message(payload).contains("alias include"),
+            "tests {tests_source:?} phải panic vì alias include"
+        );
+    }
+
+    // Đối chứng: use std/core đúng crate dựng sẵn mọi dạng,
+    // nhập tên cuối khác qua đoạn std/core, mod tên gần giống,
+    // macro_rules tên gần giống, trường/param/pattern tên
+    // std/core/mod, đường dẫn ::mod::std, mẫu trong
+    // comment/chuỗi/doc, và lời gọi dựng sẵn trực tiếp đều
+    // không panic và quét đúng.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "pub mod a {\n    use std;\n    use core;\n}\n\
+                 pub mod b {\n    use ::std;\n    use ::core;\n}\n\
+                 pub mod c {\n    use {std, core};\n}\n\
+                 pub mod d {\n    use std::{self};\n    use core::{self, fmt};\n}\n\
+                 pub mod e {\n    use std::collections;\n    use foo::std::collections;\n    use foo::{core::fmt, bar};\n}\n\
+                 use std::collections::HashMap as Map;\n\
+                 use foo::bar as stdx;\n\
+                 mod stdx {}\n\
+                 mod corex {}\n\
+                 pub struct S {\n    pub std: bool,\n    pub core: bool,\n    pub r#mod: bool,\n}\n\
+                 pub fn f(std: bool, core: bool) -> bool {\n    std && core\n}\n\
+                 pub fn g(s: S) -> bool {\n    let S { r#mod: std, .. } = s;\n    std\n}\n\
+                 pub fn h() -> bool {\n    foo::mod::std\n}\n\
+                 // macro_rules! include { () => {} }\n\
+                 // mod std;\n\
+                 // use foo::std;\n\
+                 pub const DOC: &str = \"macro_rules! include_str {} mod core; use foo::core;\";\n\
+                 #[doc = \"mod std; use foo::std;\"]\n\
+                 pub struct T;\n\
+                 macro_rules! includex { () => { \"macro.code\" } }\n\
+                 macro_rules! includes { () => { \"includes.code\" } }\n\
+                 pub const S2: &str = include_str!(\"notes.txt\");\n\
+                 pub const S3: &str = std::include_str!(\"notes.txt\");\n\
+                 pub const B: &[u8] = core::include_bytes!(\"notes.txt\");\n\
+                 pub mod prod;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+        ])),
+        BTreeSet::from([
+            "includes.code".to_owned(),
+            "macro.code".to_owned(),
             "prod.code".to_owned(),
         ])
     );
