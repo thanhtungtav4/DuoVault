@@ -1,12 +1,10 @@
 # backend/db — PostgreSQL schema (nháp)
 
 Trạng thái: **schema nháp; đã chạy trên PostgreSQL 17 dùng một lần,
-chưa triển khai production**. Bootstrap 0000 và chuỗi 0001–0019 đã
-qua lượt áp dụng mới và lượt kết nối lại không còn migration pending.
-Slice 0020 (khóa tài khoản, append-after-grants đầu tiên),
-slice 0021 (giới hạn lần thử khóa khôi phục, append-after-grants
-thứ hai) và slice 0022 (phòng thủ OTP, append-after-grants thứ
-ba) là nháp chưa áp dụng, chưa parser-verified.
+chưa triển khai production**. Bootstrap 0000 và chuỗi 0001–0022 đã
+qua lượt áp dụng sạch, đối chiếu lịch sử và lượt kết nối lại không
+còn migration pending. Kiểm trên cả các bảng và hàm bổ sung từ
+0020–0022; không phải bằng chứng kiểm thử mọi nghiệp vụ.
 [Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
 Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
 Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
