@@ -666,6 +666,38 @@ fn window_fresh(
         && now < valid_until
 }
 
+/// Deadline chờ hủy exact từ mốc khởi tạo mở; `None` khi tràn
+/// `i64` (khởi tạo như vậy không đặt được deadline, bản ghi chứa
+/// nó là hỏng). Một định nghĩa duy nhất cho khởi tạo + dựng lại.
+fn checked_unlock_deadline(initiated_at: UnixSeconds) -> Option<UnixSeconds> {
+    initiated_at
+        .get()
+        .checked_add(ACCOUNT_UNLOCK_WAIT_SECS)
+        .map(UnixSeconds::new)
+}
+
+/// Cặp hiệu ứng đầu cố định của mọi chuyển trạng thái: audit rồi
+/// thông báo. Hiệu ứng riêng của chuyển trạng thái nối sau cặp
+/// này, không chèn trước/giữa.
+fn audit_notify_effects(
+    operation_id: AccountLockOperationId,
+    kind: AccountLockAuditKind,
+    phase: AccountLockNotificationPhase,
+    actor: AccountLockEffectActor,
+) -> Vec<AccountLockEffect> {
+    vec![
+        AccountLockEffect::RecordAudit {
+            operation_id,
+            kind,
+            actor,
+        },
+        AccountLockEffect::Notify {
+            operation_id,
+            phase,
+        },
+    ]
+}
+
 /// Trục chờ đổi email trong hạn chế ảnh chụp, nếu có.
 const fn pending_initiator(restriction: AccountRestriction) -> Option<RestrictionInitiator> {
     match restriction {
@@ -805,12 +837,35 @@ impl AccountAccountLock {
         }
     }
 
-    fn check_clock_and_generation(&self, now: UnixSeconds) -> Result<(), AccountLockError> {
+    fn check_clock(&self, now: UnixSeconds) -> Result<(), AccountLockError> {
         if now < self.state.last_event_at {
             return Err(AccountLockError::ClockRollback);
         }
+        Ok(())
+    }
+
+    fn check_generation_available(&self) -> Result<(), AccountLockError> {
         if self.state.generation == u64::MAX {
             return Err(AccountLockError::GenerationExhausted);
+        }
+        Ok(())
+    }
+
+    fn check_clock_and_generation(&self, now: UnixSeconds) -> Result<(), AccountLockError> {
+        self.check_clock(now)?;
+        self.check_generation_available()
+    }
+
+    /// Ảnh chụp phải của đúng tài khoản aggregate. Kiểm riêng
+    /// trước nhận diện thử lại ở đường gọi (lệch tài khoản thắng
+    /// `AlreadyApplied`/xung đột) và kiểm lại trong
+    /// [`Self::check_snapshot`] để hàm đó tự đủ fail-closed.
+    fn check_snapshot_account(
+        &self,
+        snapshot: &AccountLockSnapshot,
+    ) -> Result<(), AccountLockError> {
+        if snapshot.account_id != self.state.account_id {
+            return Err(AccountLockError::SnapshotMismatch);
         }
         Ok(())
     }
@@ -820,9 +875,7 @@ impl AccountAccountLock {
         snapshot: &AccountLockSnapshot,
         actor: Option<DeviceId>,
     ) -> Result<(), AccountLockError> {
-        if snapshot.account_id != self.state.account_id {
-            return Err(AccountLockError::SnapshotMismatch);
-        }
+        self.check_snapshot_account(snapshot)?;
         match snapshot.account_state {
             AccountState::Active => {}
             AccountState::Inactive => return Err(AccountLockError::AccountNotActive),
@@ -870,6 +923,25 @@ impl AccountAccountLock {
         Ok(())
     }
 
+    /// Bằng chứng thẩm quyền (grant/khẳng định khóa khôi phục)
+    /// phải mint không trước sự kiện cuối của aggregate và còn
+    /// tươi trong cửa sổ tối đa tại commit; cả hai trục đều là
+    /// `AuthorityStale`.
+    fn check_evidence_fresh(
+        &self,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        now: UnixSeconds,
+        max_window_secs: i64,
+    ) -> Result<(), AccountLockError> {
+        if observed_at < self.state.last_event_at
+            || !window_fresh(observed_at, valid_until, now, max_window_secs)
+        {
+            return Err(AccountLockError::AuthorityStale);
+        }
+        Ok(())
+    }
+
     fn validate_grant(
         &self,
         grant: &SensitiveActionGrant,
@@ -889,16 +961,12 @@ impl AccountAccountLock {
         {
             return Err(AccountLockError::AuthorityMismatch);
         }
-        if grant.observed_at() < self.state.last_event_at
-            || !window_fresh(
-                grant.observed_at(),
-                grant.valid_until(),
-                now,
-                SENSITIVE_GRANT_WINDOW_SECS,
-            )
-        {
-            return Err(AccountLockError::AuthorityStale);
-        }
+        self.check_evidence_fresh(
+            grant.observed_at(),
+            grant.valid_until(),
+            now,
+            SENSITIVE_GRANT_WINDOW_SECS,
+        )?;
         Ok(device_id)
     }
 
@@ -918,17 +986,12 @@ impl AccountAccountLock {
         {
             return Err(AccountLockError::AuthorityMismatch);
         }
-        if assertion.observed_at < self.state.last_event_at
-            || !window_fresh(
-                assertion.observed_at,
-                assertion.valid_until,
-                now,
-                RECOVERY_ASSERTION_WINDOW_SECS,
-            )
-        {
-            return Err(AccountLockError::AuthorityStale);
-        }
-        Ok(())
+        self.check_evidence_fresh(
+            assertion.observed_at,
+            assertion.valid_until,
+            now,
+            RECOVERY_ASSERTION_WINDOW_SECS,
+        )
     }
 
     /// Kiểm thẩm quyền khóa/hủy mở, trả lớp + actor. `cancel`
@@ -1004,6 +1067,19 @@ impl AccountAccountLock {
         }
     }
 
+    /// Trục fingerprint trình bày của thẩm quyền khởi tạo mở,
+    /// trích không kiểm tươi như [`Self::lock_authority_axes`].
+    fn unlock_authority_axes(
+        authority: &AccountUnlockAuthority,
+    ) -> (AccountLockAuthorityKind, Option<DeviceId>) {
+        match authority {
+            AccountUnlockAuthority::TrustedPrimary(grant) => {
+                (AccountLockAuthorityKind::TrustedDevice, grant.device_id())
+            }
+            AccountUnlockAuthority::RecoveryKey(_) => (AccountLockAuthorityKind::RecoveryKey, None),
+        }
+    }
+
     /// Khóa tài khoản ngay từ `Unlocked` với episode `lock_id`
     /// mới, hoặc hủy lần mở đang chờ khi `UnlockPending` với
     /// `lock_id` là đúng episode đang chờ (về `Locked` cùng
@@ -1074,9 +1150,7 @@ impl AccountAccountLock {
         now: UnixSeconds,
         cancel_only: bool,
     ) -> Result<AccountLockOutcome, AccountLockError> {
-        if snapshot.account_id != self.state.account_id {
-            return Err(AccountLockError::SnapshotMismatch);
-        }
+        self.check_snapshot_account(snapshot)?;
         let (kind, actor) = Self::lock_authority_axes(&authority);
         let locked_fp = AccountLockOperationFingerprint::Locked {
             lock_id,
@@ -1150,17 +1224,12 @@ impl AccountAccountLock {
                 authority: episode_authority,
                 actor: episode_actor,
             };
-            vec![
-                AccountLockEffect::RecordAudit {
-                    operation_id,
-                    kind: AccountLockAuditKind::UnlockCancelled { authority: kind },
-                    actor: AccountLockEffectActor::Account { device_id: actor },
-                },
-                AccountLockEffect::Notify {
-                    operation_id,
-                    phase: AccountLockNotificationPhase::UnlockCancelled,
-                },
-            ]
+            audit_notify_effects(
+                operation_id,
+                AccountLockAuditKind::UnlockCancelled { authority: kind },
+                AccountLockNotificationPhase::UnlockCancelled,
+                AccountLockEffectActor::Account { device_id: actor },
+            )
         } else {
             next.lock_epoch = next
                 .lock_epoch
@@ -1173,19 +1242,16 @@ impl AccountAccountLock {
                 authority: kind,
                 actor,
             };
-            vec![
-                AccountLockEffect::RecordAudit {
-                    operation_id,
-                    kind: AccountLockAuditKind::Locked {
-                        reason,
-                        authority: kind,
-                    },
-                    actor: AccountLockEffectActor::Account { device_id: actor },
+            let mut effects = audit_notify_effects(
+                operation_id,
+                AccountLockAuditKind::Locked {
+                    reason,
+                    authority: kind,
                 },
-                AccountLockEffect::Notify {
-                    operation_id,
-                    phase: AccountLockNotificationPhase::Locked,
-                },
+                AccountLockNotificationPhase::Locked,
+                AccountLockEffectActor::Account { device_id: actor },
+            );
+            effects.extend([
                 AccountLockEffect::MarkTicketAccountLock {
                     lock_id,
                     lock_epoch: next.lock_epoch,
@@ -1193,7 +1259,8 @@ impl AccountAccountLock {
                 AccountLockEffect::RevokeAllSessions,
                 AccountLockEffect::CancelPendingDeviceEnrollments,
                 AccountLockEffect::FreezePendingEmailChange,
-            ]
+            ]);
+            effects
         };
         next.last_operation = Some(AccountLockLastOperation {
             operation_id,
@@ -1221,15 +1288,8 @@ impl AccountAccountLock {
         snapshot: &AccountLockSnapshot,
         now: UnixSeconds,
     ) -> Result<AccountLockOutcome, AccountLockError> {
-        if snapshot.account_id != self.state.account_id {
-            return Err(AccountLockError::SnapshotMismatch);
-        }
-        let (kind, actor) = match &authority {
-            AccountUnlockAuthority::TrustedPrimary(grant) => {
-                (AccountLockAuthorityKind::TrustedDevice, grant.device_id())
-            }
-            AccountUnlockAuthority::RecoveryKey(_) => (AccountLockAuthorityKind::RecoveryKey, None),
-        };
+        self.check_snapshot_account(snapshot)?;
+        let (kind, actor) = Self::unlock_authority_axes(&authority);
         let fingerprint = AccountLockOperationFingerprint::UnlockInitiated {
             lock_id,
             authority: kind,
@@ -1303,11 +1363,7 @@ impl AccountAccountLock {
         if history.len() >= ACCOUNT_UNLOCK_INITIATE_MAX_PER_WINDOW as usize {
             return Err(AccountLockError::UnlockInitiateLimitReached);
         }
-        let deadline = now
-            .get()
-            .checked_add(ACCOUNT_UNLOCK_WAIT_SECS)
-            .map(UnixSeconds::new)
-            .ok_or(AccountLockError::Overflow)?;
+        let deadline = checked_unlock_deadline(now).ok_or(AccountLockError::Overflow)?;
         history.push(now);
         let mut next = self.state.clone();
         next.unlock_initiate_history = history;
@@ -1328,17 +1384,12 @@ impl AccountAccountLock {
         next.last_event_at = now;
         self.commit(next)?;
         Ok(AccountLockOutcome::Applied {
-            effects: vec![
-                AccountLockEffect::RecordAudit {
-                    operation_id,
-                    kind: AccountLockAuditKind::UnlockInitiated { authority: kind },
-                    actor: AccountLockEffectActor::Account { device_id: actor },
-                },
-                AccountLockEffect::Notify {
-                    operation_id,
-                    phase: AccountLockNotificationPhase::UnlockInitiated,
-                },
-            ],
+            effects: audit_notify_effects(
+                operation_id,
+                AccountLockAuditKind::UnlockInitiated { authority: kind },
+                AccountLockNotificationPhase::UnlockInitiated,
+                AccountLockEffectActor::Account { device_id: actor },
+            ),
         })
     }
 
@@ -1403,18 +1454,16 @@ impl AccountAccountLock {
                 _ => Err(AccountLockError::OperationConflict),
             };
         }
-        if now < self.state.last_event_at {
-            return Err(AccountLockError::ClockRollback);
-        }
+        self.check_clock(now)?;
         match self.state.lock_state {
             AccountLockState::UnlockPending {
                 lock_id,
                 unlock_deadline,
                 ..
             } if now >= unlock_deadline => {
-                if self.state.generation == u64::MAX {
-                    return Err(AccountLockError::GenerationExhausted);
-                }
+                // Generation chỉ xét khi thật sự mutate:
+                // `NoChange` ở generation cực đại vẫn thành công.
+                self.check_generation_available()?;
                 self.apply_effectuate(operation_id, lock_id, now)
             }
             AccountLockState::Unlocked
@@ -1442,23 +1491,17 @@ impl AccountAccountLock {
         next.last_event_at = now;
         let lock_epoch = next.lock_epoch;
         self.commit(next)?;
-        Ok(AccountLockOutcome::Applied {
-            effects: vec![
-                AccountLockEffect::RecordAudit {
-                    operation_id,
-                    kind: AccountLockAuditKind::UnlockEffectuated,
-                    actor: AccountLockEffectActor::System,
-                },
-                AccountLockEffect::Notify {
-                    operation_id,
-                    phase: AccountLockNotificationPhase::UnlockEffectuated,
-                },
-                AccountLockEffect::MarkTicketAccountUnlock {
-                    lock_id,
-                    lock_epoch,
-                },
-            ],
-        })
+        let mut effects = audit_notify_effects(
+            operation_id,
+            AccountLockAuditKind::UnlockEffectuated,
+            AccountLockNotificationPhase::UnlockEffectuated,
+            AccountLockEffectActor::System,
+        );
+        effects.push(AccountLockEffect::MarkTicketAccountUnlock {
+            lock_id,
+            lock_epoch,
+        });
+        Ok(AccountLockOutcome::Applied { effects })
     }
 
     #[must_use]
@@ -1531,6 +1574,10 @@ impl AccountAccountLock {
             return Err(invalid);
         }
         let last = record.last_operation;
+        // Deadline chờ của lần khởi tạo mở cuối, nếu lịch sử có
+        // mốc và deadline biểu diễn được; các nhánh trạng thái
+        // dưới so mốc sự kiện/khóa/hủy với cùng một deadline này.
+        let last_initiate_deadline = history.last().copied().and_then(checked_unlock_deadline);
         // Genesis exact: chưa chuyển trạng thái nào.
         if last.is_none()
             && (record.state != AccountLockState::Unlocked
@@ -1562,14 +1609,10 @@ impl AccountAccountLock {
                 // chỉ xảy ra ở episode khóa sau. Deadline tràn
                 // `i64` nghĩa là lần khởi tạo đó không thể đã
                 // đặt được deadline: bản ghi hỏng.
-                if record.lock_epoch >= 2 {
-                    let deadline = history[history.len() - 1]
-                        .get()
-                        .checked_add(ACCOUNT_UNLOCK_WAIT_SECS)
-                        .map(UnixSeconds::new);
-                    if deadline.is_none_or(|deadline| record.last_event_at < deadline) {
-                        return Err(invalid);
-                    }
+                if record.lock_epoch >= 2
+                    && last_initiate_deadline.is_none_or(|deadline| record.last_event_at < deadline)
+                {
+                    return Err(invalid);
                 }
                 if let Some(last) = last
                     && !matches!(
@@ -1619,16 +1662,6 @@ impl AccountAccountLock {
                         // checked — deadline tràn `i64` nghĩa là
                         // lần khởi tạo đó không thể đã effectuate
                         // được, bản ghi hỏng.
-                        let relock_floor = if record.lock_epoch >= 3 {
-                            history.last().and_then(|initiated_at| {
-                                initiated_at
-                                    .get()
-                                    .checked_add(ACCOUNT_UNLOCK_WAIT_SECS)
-                                    .map(UnixSeconds::new)
-                            })
-                        } else {
-                            None
-                        };
                         if fp_lock != lock_id
                             || fp_reason != reason
                             || fp_authority != authority
@@ -1637,7 +1670,7 @@ impl AccountAccountLock {
                             || history.iter().any(|at| *at > locked_at)
                             || (record.lock_epoch == 1 && !history.is_empty())
                             || (record.lock_epoch >= 3
-                                && relock_floor.is_none_or(|floor| locked_at < floor))
+                                && last_initiate_deadline.is_none_or(|floor| locked_at < floor))
                         {
                             return Err(invalid);
                         }
@@ -1657,17 +1690,11 @@ impl AccountAccountLock {
                         // checked đó; deadline tràn `i64` nghĩa
                         // là lần khởi tạo không thể đã đặt được
                         // deadline, bản ghi hỏng.
-                        let cancel_deadline = history.last().and_then(|initiated_at| {
-                            initiated_at
-                                .get()
-                                .checked_add(ACCOUNT_UNLOCK_WAIT_SECS)
-                                .map(UnixSeconds::new)
-                        });
                         if fp_lock != lock_id
                             || !fp_authority.actor_consistent(fp_actor)
                             || history.is_empty()
                             || history[history.len() - 1] < locked_at
-                            || cancel_deadline
+                            || last_initiate_deadline
                                 .is_none_or(|deadline| record.last_event_at >= deadline)
                         {
                             return Err(invalid);
@@ -1687,15 +1714,10 @@ impl AccountAccountLock {
                 unlock_initiator,
                 ..
             } => {
-                let expected_deadline = unlock_initiated_at
-                    .get()
-                    .checked_add(ACCOUNT_UNLOCK_WAIT_SECS)
-                    .map(UnixSeconds::new);
                 if record.lock_epoch.is_multiple_of(2)
                     || locked_at < record.created_at
                     || locked_at > unlock_initiated_at
-                    || unlock_deadline != expected_deadline.unwrap_or(unlock_deadline)
-                    || expected_deadline.is_none()
+                    || checked_unlock_deadline(unlock_initiated_at) != Some(unlock_deadline)
                     || unlock_initiated_at != record.last_event_at
                     || !authority.actor_consistent(actor)
                     || history.last() != Some(&unlock_initiated_at)
@@ -1715,7 +1737,10 @@ impl AccountAccountLock {
             }
         }
         // Fingerprint thao tác cuối tự nhất quán actor/thẩm quyền;
-        // khởi tạo mở không bao giờ từ cặp phòng thủ.
+        // khởi tạo mở không bao giờ từ cặp phòng thủ. Kiểm này suy
+        // được từ các nhánh trạng thái trên, giữ làm phòng thủ
+        // chiều sâu: sửa một nhánh không lặng lẽ mở đường cho
+        // fingerprint bất nhất lọt qua dựng lại.
         if let Some(last) = last {
             let consistent = match last.fingerprint {
                 AccountLockOperationFingerprint::Locked {
