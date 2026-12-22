@@ -502,35 +502,55 @@ fn recovery_key_attempt_expected_code(error: RecoveryKeyAttemptError) -> &'stati
     }
 }
 
+/// Mọi biến thể `CallerGuardError`, dùng chung cho hai test
+/// exhaustive bên dưới: một nguồn duy nhất, tránh hai danh sách
+/// lệch nhau khi thêm biến thể (việc thêm biến thể vẫn bị `match`
+/// exhaustive ở [`caller_guard_expected_code`] chặn biên dịch,
+/// buộc cập nhật cả bảng này).
+const CALLER_GUARD_ERRORS: [CallerGuardError; 21] = [
+    CallerGuardError::PresenceEvidenceWindowTooLong,
+    CallerGuardError::PresenceEvidenceStale,
+    CallerGuardError::InvalidViewingContext,
+    CallerGuardError::WrongItem,
+    CallerGuardError::OutsideViewingSegments,
+    CallerGuardError::BindingMismatch,
+    CallerGuardError::DerivedSessionStale,
+    CallerGuardError::ExitPlanAlreadyApplied,
+    CallerGuardError::LeaseNotCoOnlineActive,
+    CallerGuardError::FenceRollback,
+    CallerGuardError::RevocationPlanStale,
+    CallerGuardError::ExpectedRegistryFull,
+    CallerGuardError::ExpectedDuplicate,
+    CallerGuardError::ExpectedWindowInvalid,
+    CallerGuardError::ExpectedAccountMismatch,
+    CallerGuardError::ExpectedNotFound,
+    CallerGuardError::ExpectedMismatch,
+    CallerGuardError::ExpectedExpired,
+    CallerGuardError::ClockRollback,
+    CallerGuardError::InvalidChunk,
+    CallerGuardError::DeadlineReached,
+];
+
+/// Mọi biến thể `RecoveryKeyAttemptError`, dùng chung cho hai test
+/// exhaustive bên dưới (cùng lý do như [`CALLER_GUARD_ERRORS`]).
+const RECOVERY_KEY_ATTEMPT_ERRORS: [RecoveryKeyAttemptError; 9] = [
+    RecoveryKeyAttemptError::ClockRollback,
+    RecoveryKeyAttemptError::InvalidVersion,
+    RecoveryKeyAttemptError::InvalidRotation,
+    RecoveryKeyAttemptError::UnknownAttempt,
+    RecoveryKeyAttemptError::OutcomeConflict,
+    RecoveryKeyAttemptError::CounterOverflow,
+    RecoveryKeyAttemptError::GenerationExhausted,
+    RecoveryKeyAttemptError::SnapshotMismatch,
+    RecoveryKeyAttemptError::InvalidRecord,
+];
+
 #[test]
 fn single_code_checklist_enums_match_exhaustive_expectations() {
     // Mọi biến thể/nhánh của ba kiểu ở checklist header, đếm tường
     // minh để rút bớt một dòng cũng làm test đỏ.
-    let caller_guard_errors = [
-        CallerGuardError::PresenceEvidenceWindowTooLong,
-        CallerGuardError::PresenceEvidenceStale,
-        CallerGuardError::InvalidViewingContext,
-        CallerGuardError::WrongItem,
-        CallerGuardError::OutsideViewingSegments,
-        CallerGuardError::BindingMismatch,
-        CallerGuardError::DerivedSessionStale,
-        CallerGuardError::ExitPlanAlreadyApplied,
-        CallerGuardError::LeaseNotCoOnlineActive,
-        CallerGuardError::FenceRollback,
-        CallerGuardError::RevocationPlanStale,
-        CallerGuardError::ExpectedRegistryFull,
-        CallerGuardError::ExpectedDuplicate,
-        CallerGuardError::ExpectedWindowInvalid,
-        CallerGuardError::ExpectedAccountMismatch,
-        CallerGuardError::ExpectedNotFound,
-        CallerGuardError::ExpectedMismatch,
-        CallerGuardError::ExpectedExpired,
-        CallerGuardError::ClockRollback,
-        CallerGuardError::InvalidChunk,
-        CallerGuardError::DeadlineReached,
-    ];
-    assert_eq!(caller_guard_errors.len(), 21);
-    for error in caller_guard_errors {
+    assert_eq!(CALLER_GUARD_ERRORS.len(), 21);
+    for error in CALLER_GUARD_ERRORS {
         assert_eq!(
             error.public_code(),
             caller_guard_expected_code(error),
@@ -553,19 +573,8 @@ fn single_code_checklist_enums_match_exhaustive_expectations() {
         assert_eq!(format!("{error}"), "access ticket not available");
     }
 
-    let recovery_key_attempt_errors = [
-        RecoveryKeyAttemptError::ClockRollback,
-        RecoveryKeyAttemptError::InvalidVersion,
-        RecoveryKeyAttemptError::InvalidRotation,
-        RecoveryKeyAttemptError::UnknownAttempt,
-        RecoveryKeyAttemptError::OutcomeConflict,
-        RecoveryKeyAttemptError::CounterOverflow,
-        RecoveryKeyAttemptError::GenerationExhausted,
-        RecoveryKeyAttemptError::SnapshotMismatch,
-        RecoveryKeyAttemptError::InvalidRecord,
-    ];
-    assert_eq!(recovery_key_attempt_errors.len(), 9);
-    for error in recovery_key_attempt_errors {
+    assert_eq!(RECOVERY_KEY_ATTEMPT_ERRORS.len(), 9);
+    for error in RECOVERY_KEY_ATTEMPT_ERRORS {
         assert_eq!(
             error.public_code(),
             recovery_key_attempt_expected_code(error),
@@ -918,31 +927,8 @@ fn qa_co_online_wrapper_exhaustive_inner_and_handwritten_wire_golden() {
     // Mọi biến thể trong của cả hai nhánh wrapper (21 guard + 16 vé),
     // không chỉ một đại diện mỗi nhánh: mã/Display/Debug che đồng nhất,
     // Debug không lộ biến thể/lý do nội bộ.
-    let guard_errors = [
-        CallerGuardError::PresenceEvidenceWindowTooLong,
-        CallerGuardError::PresenceEvidenceStale,
-        CallerGuardError::InvalidViewingContext,
-        CallerGuardError::WrongItem,
-        CallerGuardError::OutsideViewingSegments,
-        CallerGuardError::BindingMismatch,
-        CallerGuardError::DerivedSessionStale,
-        CallerGuardError::ExitPlanAlreadyApplied,
-        CallerGuardError::LeaseNotCoOnlineActive,
-        CallerGuardError::FenceRollback,
-        CallerGuardError::RevocationPlanStale,
-        CallerGuardError::ExpectedRegistryFull,
-        CallerGuardError::ExpectedDuplicate,
-        CallerGuardError::ExpectedWindowInvalid,
-        CallerGuardError::ExpectedAccountMismatch,
-        CallerGuardError::ExpectedNotFound,
-        CallerGuardError::ExpectedMismatch,
-        CallerGuardError::ExpectedExpired,
-        CallerGuardError::ClockRollback,
-        CallerGuardError::InvalidChunk,
-        CallerGuardError::DeadlineReached,
-    ];
-    assert_eq!(guard_errors.len(), 21);
-    for error in guard_errors {
+    assert_eq!(CALLER_GUARD_ERRORS.len(), 21);
+    for error in CALLER_GUARD_ERRORS {
         assert_eq!(format!("{error:?}"), "CallerGuardError { .. }");
         let wrapped = CoOnlineExitApplyError::Guard(error);
         assert_eq!(wrapped.public_code(), "access_ticket.not_available");
@@ -979,17 +965,8 @@ fn qa_co_online_wrapper_exhaustive_inner_and_handwritten_wire_golden() {
 
     // Recovery key: Display/Debug generic cho đủ 9 biến thể ở tầng
     // registry (test phía trên mới khóa public_code).
-    for error in [
-        RecoveryKeyAttemptError::ClockRollback,
-        RecoveryKeyAttemptError::InvalidVersion,
-        RecoveryKeyAttemptError::InvalidRotation,
-        RecoveryKeyAttemptError::UnknownAttempt,
-        RecoveryKeyAttemptError::OutcomeConflict,
-        RecoveryKeyAttemptError::CounterOverflow,
-        RecoveryKeyAttemptError::GenerationExhausted,
-        RecoveryKeyAttemptError::SnapshotMismatch,
-        RecoveryKeyAttemptError::InvalidRecord,
-    ] {
+    assert_eq!(RECOVERY_KEY_ATTEMPT_ERRORS.len(), 9);
+    for error in RECOVERY_KEY_ATTEMPT_ERRORS {
         assert_eq!(format!("{error}"), "recovery key not available");
         assert_eq!(format!("{error:?}"), "RecoveryKeyAttemptError { .. }");
     }
