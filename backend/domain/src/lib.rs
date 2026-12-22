@@ -183,8 +183,8 @@
 //!   lùi (quan sát trước khi từ chối; ngoại lệ `generation`
 //!   cực đại không mutate/hiệu ứng) và thử lại exact, hợp
 //!   đồng tầng gọi nguyên tử một giao dịch/CAS `generation`
-//!   + thực thi
-//!   hiệu ứng kể cả khi lỗi, khử trùng lặp challenge/attempt
+//!   và thực thi hiệu ứng kể cả khi lỗi, khử trùng lặp
+//!   challenge/attempt
 //!   vĩnh viễn ở CSDL, ra ngoài chỉ `otp.not_available`
 //!   generic.
 //! - **Vòng đời space FR-14/FR-15** ([`lifecycle::SpaceLifecycle`]):
