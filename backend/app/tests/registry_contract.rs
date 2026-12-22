@@ -949,25 +949,29 @@ fn multi_code_enums_match_exhaustive_expectations() {
 //   thêm mã kiểu đó vẫn phải thêm vào bảng + registry bằng tay.
 //   Literal nằm trong thân `macro_rules!` được tính như production
 //   (macro chỉ expand ở test có thể che mã mồ côi; ngược lại macro
-//   expand ở production với mã chưa đăng ký thì bị bắt). Token
-//   `mod <tên>`/`mod $metavar` trong thân `macro_rules!` là
-//   fail-closed panic bất kể gate (kể cả `cfg(test)`/hằng-sai,
-//   trong `mod tests`/khối inner-gate/item bị gate, hay trong file
-//   test tách riêng): định nghĩa macro là template parser không
-//   phân giải được, không
-//   được giấu khai báo module trong đó. Token `mod $metavar`
-//   trong thân macro (định nghĩa lẫn invocation, kể cả invocation
-//   trong `mod tests`/khối inner-gate) cũng fail-closed panic bất
-//   kể gate: tên module sinh từ metavariable không phân giải tĩnh
-//   được nên không đăng ký/loại file con đúng được. Token
-//   `mod <tên>` trong macro invocation phía production, và trong
-//   macro invocation bị gate/nằm trong item bị gate, cũng
-//   fail-closed panic: khai báo `mod` thường ngoài macro để được
-//   quét/loại đúng, hoặc chuyển macro invocation vào `mod tests`.
-//   Khai báo `mod` trong thân item đơn giản bị gate
-//   (`fn`/`impl`/`const` block) và
-//   trong khối/file bị inner-gate thì được ghi là gated, không
-//   đăng ký production.
+//   expand ở production với mã chưa đăng ký thì bị bắt). Mọi token
+//   `mod` trong thân `macro_rules!` là fail-closed panic bất kể
+//   token kế tiếp là gì (tên/`$metavar`/`;`/`{`/`::`/cuối thân/...)
+//   và bất kể gate (kể cả `cfg(test)`/hằng-sai, trong
+//   `mod tests`/khối inner-gate/item bị gate, hay trong file test
+//   tách riêng), trừ dạng đường dẫn `::mod::`: định nghĩa macro là
+//   template parser không phân giải được, không được giấu khai báo
+//   module trong đó. Token `mod` không kèm tên tĩnh (kể cả
+//   `mod $metavar`) trong thân macro invocation cũng fail-closed
+//   panic bất kể gate/ngữ cảnh: tên module sinh từ
+//   metavariable/token khác không phân giải tĩnh được nên không
+//   đăng ký/loại file con đúng được. Token `mod <tên>` trong macro
+//   invocation phía production, và trong macro invocation bị
+//   gate/nằm trong item bị gate, cũng fail-closed panic: khai báo
+//   `mod` thường ngoài macro để được quét/loại đúng, hoặc chuyển
+//   macro invocation vào `mod tests` (nơi `mod <tên>` được ghi
+//   gated). Khai báo `mod` trong thân item đơn giản bị gate
+//   (`fn`/`impl`/`const` block) và trong khối/file bị inner-gate
+//   thì được ghi là gated, không đăng ký production. Khoảng trắng
+//   giữa các token là đúng `Pattern_White_Space` của Rust (TAB/LF/
+//   VT/FF/CR/space, NEL U+0085, LRM U+200E, RLM U+200F, LS U+2028,
+//   PS U+2029); ký tự trắng Unicode khác (NBSP, EM SPACE, ...) không
+//   phải khoảng trắng Rust nên không được parser bỏ qua như vậy.
 // - Crate/`src` root mới ngoài danh sách 6 gốc không được quét cho
 //   tới khi thêm gốc vào đây; mã phát hành từ crate mới có thể
 //   drift mà test này không thấy.
@@ -1012,11 +1016,30 @@ fn multi_code_enums_match_exhaustive_expectations() {
 //   không-hằng thật (đã tìm thấy cả phép gán đúng lẫn sai trong
 //   ngân sách, giữ policy `test` dương): hết ngân sách không được
 //   coi như không-hằng rồi đoán gate/quét.
-// - File nạp bằng `include!` không được parser thấy là module con:
-//   file như vậy vẫn bị quét đệ quy như production nếu nằm trong
-//   gốc quét. Khai báo `mod` thường (kèm `#[path = "..."]` kể cả
-//   escape, `#[path]` trên inline module, `name.rs`/`name/mod.rs`,
-//   module con của file test) thì được phân giải và loại đúng.
+// - File nạp bằng `include!`/`std::include!`/`core::include!` với
+//   đường dẫn string literal tĩnh (tương đối với thư mục chứa file
+//   gọi, như rustc) được đăng ký như cạnh production/gated tùy ngữ
+//   cảnh gate của lời gọi, giống khai báo `mod`: file chỉ được
+//   `include!` phía test thì bị loại, file được `include!` phía
+//   production thì quét như production kể cả khi cũng có khai báo
+//   phía test. `include!` production mà đối số không phải string
+//   literal tĩnh (`concat!`/`env!`/biến/...) hoặc trỏ tới file
+//   ngoài tập quét là fail-closed panic, vì literal trong file đó
+//   không bị quét thấy. Token `include!` trong thân `macro_rules!`
+//   panic bất kể gate, trong thân macro invocation cũng panic trừ
+//   khi invocation nằm trong inline module/inner-gate đã gated
+//   (khi đó lời gọi được ghi gated như `mod <tên>`). Khai báo
+//   `mod` thường (kèm `#[path = "..."]` kể cả escape, `#[path]`
+//   trên inline module, `name.rs`/`name/mod.rs`, module con của
+//   file test) thì được phân giải và loại đúng; nhưng khai báo
+//   `mod` phía production (kể cả trong file mồ côi trong gốc quét)
+//   mà không phân giải được vào tập quét — `#[path]` trỏ file
+//   `.txt`/file ngoài gốc quét/đường dẫn tuyệt đối, hay `mod x;`
+//   không có file ứng viên trong tập quét — là fail-closed panic
+//   thay vì bỏ qua lặng lẽ, vì file đó vẫn được rustc biên dịch
+//   mà literal trong đó không bị quét. Khai báo phía test/gated
+//   không phân giải được thì bỏ qua (file ngoài tập quét không bị
+//   quét nên không che mã mồ côi).
 // - Như ghi ở đầu file: test này không chứng minh oracle ở
 //   endpoint thật (G1) — status/thân/header/thứ tự xác thực/thời
 //   gian phản hồi đồng nhất hay không vẫn là việc của wiring G1.
@@ -1026,11 +1049,62 @@ fn multi_code_enums_match_exhaustive_expectations() {
 const PRODUCTION_SCAN_CRATES: [&str; 6] =
     ["domain", "app", "proxy", "relay", "token-broker", "runtime"];
 
-/// Bỏ qua khoảng trắng và comment (dòng/block lồng nhau) từ `index`.
+/// Ký tự có thuộc `Pattern_White_Space` của Rust không: đúng tập
+/// rustc coi là khoảng trắng giữa các token (TAB/LF/VT/FF/CR/space,
+/// NEL, LRM, RLM, LS, PS). Ký tự trắng Unicode khác (NBSP, EM
+/// SPACE, ...) không phải khoảng trắng Rust — rustc báo lỗi token
+/// lạ — nên parser không được bỏ qua chúng như khoảng trắng, và
+/// ngược lại VT/NEL/LRM/RLM/LS/PS phải được bỏ qua như rustc, nếu
+/// không gate/khai báo cách nhau bằng chúng sẽ bị parser đọc lệch
+/// (gate không nhận ra, `mod` không đăng ký) và giấu drift.
+fn is_rust_pattern_whitespace(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\n'
+            | '\u{b}'
+            | '\u{c}'
+            | '\r'
+            | ' '
+            | '\u{85}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+/// Độ dài byte của ký tự `Pattern_White_Space` tại `index` trong
+/// nguồn UTF-8, 0 nếu tại đó không phải khoảng trắng Rust. VT
+/// (0x0B) không thuộc `u8::is_ascii_whitespace` nên phải liệt kê
+/// tường minh cùng các ký tự nhiều byte.
+fn rust_whitespace_len(bytes: &[u8], index: usize) -> usize {
+    if index >= bytes.len() {
+        return 0;
+    }
+    match bytes.get(index) {
+        Some(0x09 | 0x0a | 0x0b | 0x0c | 0x0d | 0x20) => 1,
+        _ if bytes[index..].starts_with("\u{85}".as_bytes()) => 2,
+        _ if bytes[index..].starts_with("\u{200e}".as_bytes())
+            || bytes[index..].starts_with("\u{200f}".as_bytes())
+            || bytes[index..].starts_with("\u{2028}".as_bytes())
+            || bytes[index..].starts_with("\u{2029}".as_bytes()) =>
+        {
+            3
+        }
+        _ => 0,
+    }
+}
+
+/// Bỏ qua khoảng trắng Rust (`Pattern_White_Space`) và comment
+/// (dòng/block lồng nhau) từ `index`. Comment dòng kết thúc đúng
+/// tại `\n` như rustc: LS/PS/NEL/VT trong comment dòng không kết
+/// thúc comment.
 fn skip_ws_comments(bytes: &[u8], mut index: usize) -> usize {
     loop {
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
+        let whitespace_len = rust_whitespace_len(bytes, index);
+        if whitespace_len > 0 {
+            index += whitespace_len;
+            continue;
         }
         if bytes[index..].starts_with(b"//") {
             while index < bytes.len() && bytes[index] != b'\n' {
@@ -1470,24 +1544,30 @@ fn unescape_string_literal(content: &str) -> String {
                     panic!("string literal chứa escape \\u{{...}} không phải char: {content:?}")
                 }));
             }
-            // Nối dòng: `\` cuối dòng (kèm khoảng trắng) bỏ qua
-            // newline và khoảng trắng đầu dòng tiếp theo.
-            Some(ch) if ch == '\n' || ch == ' ' || ch == '\t' || ch == '\r' => {
-                let mut saw_newline = ch == '\n';
-                while let Some(&next) = chars.peek() {
-                    if next == '\n' {
-                        saw_newline = true;
-                        chars.next();
-                    } else if next.is_whitespace() {
-                        chars.next();
-                    } else {
-                        break;
-                    }
+            // Nối dòng đúng ngữ pháp rustc: `\` ngay trước `\n` hoặc
+            // `\r\n` bỏ qua newline đó và khoảng trắng đầu dòng
+            // tiếp theo, nhưng chỉ space/tab/`\r`/`\n` mới bị bỏ.
+            // Ký tự `Pattern_White_Space` khác (VT/FF/NEL/LRM/RLM/
+            // LS/PS) và ký tự trắng Unicode khác (NBSP/...) ở đầu
+            // dòng tiếp theo được rustc giữ nguyên trong giá trị
+            // chuỗi (kèm cảnh báo), nên parser cũng phải giữ —
+            // bỏ chúng sẽ phân giải sai file `#[path]`/`include!`.
+            // `\` kèm space/tab/VT/... trước newline là escape
+            // không hợp lệ ở rustc: rơi xuống nhánh panic dưới.
+            Some('\n') => {
+                while matches!(chars.peek(), Some(' ' | '\t' | '\r' | '\n')) {
+                    chars.next();
                 }
-                assert!(
-                    saw_newline,
+            }
+            Some('\r') => {
+                assert_eq!(
+                    chars.next(),
+                    Some('\n'),
                     "string literal chứa escape khoảng trắng không hợp lệ: {content:?}"
                 );
+                while matches!(chars.peek(), Some(' ' | '\t' | '\r' | '\n')) {
+                    chars.next();
+                }
             }
             other => panic!("string literal chứa escape không hỗ trợ {other:?}: {content:?}"),
         }
@@ -1504,6 +1584,11 @@ struct ParsedAttribute {
     gated: bool,
     inner: bool,
     path: Option<String>,
+    /// Span của string literal giá trị `#[path = "..."]` (gồm tiền
+    /// tố raw/dấu nháy), để `production_source` xoá trắng đối số
+    /// đường dẫn: `"checks.rs"` là đường dẫn file, không phải
+    /// literal mã công khai production.
+    path_value_span: Option<(usize, usize)>,
 }
 
 /// Bỏ qua một cặp ngoặc cân bằng mở tại `index` (`(`, `[` hoặc `{`),
@@ -1648,6 +1733,7 @@ fn parse_attribute(source: &str, index: usize) -> Option<ParsedAttribute> {
             gated,
             inner,
             path: None,
+            path_value_span: None,
         });
     }
     if single_segment && head == "path" && bytes.get(cursor) == Some(&b'=') {
@@ -1677,6 +1763,7 @@ fn parse_attribute(source: &str, index: usize) -> Option<ParsedAttribute> {
             gated: false,
             inner,
             path: Some(path),
+            path_value_span: Some((value_start, after_value)),
         });
     }
     if single_segment && head == "cfg_attr" && bytes.get(cursor) == Some(&b'(') {
@@ -1713,6 +1800,7 @@ fn parse_attribute(source: &str, index: usize) -> Option<ParsedAttribute> {
         gated: false,
         inner,
         path: None,
+        path_value_span: None,
     })
 }
 
@@ -1728,7 +1816,7 @@ fn gated_construct_panic(source: &str, start: usize) -> ! {
         .lines()
         .next()
         .unwrap_or("")
-        .trim()
+        .trim_matches(is_rust_pattern_whitespace)
         .chars()
         .take(80)
         .collect();
@@ -1788,6 +1876,104 @@ fn macro_invocation_at(source: &str, index: usize) -> Option<(usize, usize)> {
     Some((open, end))
 }
 
+/// Các đoạn đường dẫn của macro invocation tại `index`
+/// (`a::b!{...}` → `["a", "b"]`, tiền tố `::` bị bỏ), `None` nếu
+/// tại đó không phải macro invocation.
+fn macro_invocation_segments(source: &str, index: usize) -> Option<Vec<String>> {
+    let bytes = source.as_bytes();
+    let mut cursor = skip_ws_comments(bytes, index);
+    if bytes[cursor..].starts_with(b"::") {
+        cursor = skip_ws_comments(bytes, cursor + 2);
+    }
+    let mut segments = Vec::new();
+    loop {
+        let (segment, after_ident) = parse_ident(source, cursor)?;
+        segments.push(segment);
+        cursor = skip_ws_comments(bytes, after_ident);
+        if bytes[cursor..].starts_with(b"::") {
+            let next = skip_ws_comments(bytes, cursor + 2);
+            if parse_ident(source, next).is_some() {
+                cursor = next;
+                continue;
+            }
+            return None;
+        }
+        break;
+    }
+    (bytes.get(cursor) == Some(&b'!')).then_some(segments)
+}
+
+/// Macro invocation tại `index` có phải `include!` dựng sẵn của
+/// Rust không (`include!`/`std::include!`/`core::include!`, kể cả
+/// tiền tố `::` và khoảng trắng/comment `Pattern_White_Space` giữa
+/// các token). Macro người dùng tên `include` ở đường dẫn khác
+/// (`foo::include!`) không phải `include!` dựng sẵn nên không đăng
+/// ký file theo đối số của nó.
+fn is_builtin_include_invocation(source: &str, index: usize) -> bool {
+    macro_invocation_segments(source, index).is_some_and(|segments| {
+        matches!(
+            segments
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
+            ["include"] | ["std", "include"] | ["core", "include"]
+        )
+    })
+}
+
+/// Macro invocation tại `index` có phải macro dựng sẵn nhận đối số
+/// đường dẫn file không (`include!`/`include_str!`/
+/// `include_bytes!`, kể cả tiền tố `std::`/`core::`/`::`): đối số
+/// của chúng là đường dẫn (kiểu `"notes.txt"`), không phải literal
+/// mã công khai, nên `production_source` xoá trắng đối số. Chỉ
+/// `include!` mới nạp code vào biên dịch nên mới đăng ký/panic
+/// theo tập quét; `include_str!`/`include_bytes!` chỉ nạp dữ liệu.
+fn is_builtin_path_macro_invocation(source: &str, index: usize) -> bool {
+    macro_invocation_segments(source, index).is_some_and(|segments| {
+        matches!(
+            segments
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
+            ["include" | "include_str" | "include_bytes"]
+                | ["std", "include" | "include_str" | "include_bytes"]
+                | ["core", "include" | "include_str" | "include_bytes"]
+        )
+    })
+}
+
+/// Đường dẫn tĩnh của `include!(...)` có thân delimiter
+/// `open..end`: đúng một string literal thường/raw (kèm dấu phẩy
+/// cuối tùy chọn), giải escape như `#[path]`. Đối số khác
+/// (`concat!`/`env!`/biến/byte/C string/nhiều đối số) trả `None`:
+/// phía production là fail-closed panic vì file nạp vào không
+/// phân giải tĩnh được vào tập quét.
+fn include_argument_path(source: &str, open: usize, end: usize) -> Option<String> {
+    let bytes = source.as_bytes();
+    let value_start = skip_ws_comments(bytes, open + 1);
+    // Byte/C string không phải đường dẫn `include!` hợp lệ ở rustc.
+    if matches!(bytes.get(value_start), Some(b'b' | b'c')) {
+        return None;
+    }
+    let raw = consume_raw_string(bytes, value_start);
+    let (content, after_value) = raw.or_else(|| consume_quoted_string(bytes, value_start))?;
+    let (start, content_end) = content?;
+    let mut cursor = skip_ws_comments(bytes, after_value);
+    if bytes.get(cursor) == Some(&b',') {
+        cursor = skip_ws_comments(bytes, cursor + 1);
+    }
+    if cursor != end - 1 {
+        return None;
+    }
+    Some(if raw.is_some() {
+        source[start..content_end].to_owned()
+    } else {
+        unescape_string_literal(&source[start..content_end])
+    })
+}
+
 /// Thân định nghĩa `macro_rules!` tại `index` (chỉ số của token
 /// `macro_rules`): trả `(chỉ số ngoặc mở thân, chỉ số ngay sau
 /// thân)` nếu đúng dạng `macro_rules! <tên> <delimiter cân bằng>`.
@@ -1810,28 +1996,35 @@ fn macro_rules_body_at(source: &str, index: usize) -> Option<(usize, usize)> {
     Some((open, end))
 }
 
-/// Thân `macro_rules!` chứa token `mod <tên>`/`mod $metavar` là
-/// fail-closed panic bất kể gate: định nghĩa macro là template
-/// parser không phân giải được, kể cả khi định nghĩa nằm dưới
+/// Thân `macro_rules!` chứa token `mod` (bất kể token kế tiếp, trừ
+/// dạng đường dẫn `::mod::`) hoặc token `include!` là fail-closed
+/// panic bất kể gate: định nghĩa macro là template parser không
+/// phân giải được, kể cả khi định nghĩa nằm dưới
 /// `cfg(test)`/hằng-sai, trong `mod tests`/khối inner-gate/item
 /// bị gate, hay trong file test tách riêng — không được giấu khai
-/// báo module trong đó rồi trông cậy gate để loại file con.
-fn assert_macro_rules_has_no_mod_decl(source: &str, open: usize, end: usize) {
+/// báo module/file nạp vào trong đó rồi trông cậy gate để loại
+/// file con.
+fn assert_macro_rules_has_no_mod_or_include(source: &str, open: usize, end: usize) {
     assert!(
         !macro_body_has_mod_decl(source, open, end),
         "token `mod` trong macro_rules! không được parser drift phân giải bất kể gate \
-         (kể cả `mod $metavar`): khai báo mod thường ngoài macro"
+         (bất kể token kế tiếp, trừ ::mod::): khai báo mod thường ngoài macro"
+    );
+    assert!(
+        !macro_body_has_include_macro(source, open, end),
+        "token `include!` trong macro_rules! không được parser drift phân giải bất kể gate: \
+         gọi include! thường ngoài macro để đăng ký file vào tập quét"
     );
 }
 
 /// Quét toàn file tìm mọi định nghĩa `macro_rules!` chứa token
-/// `mod <tên>`/`mod $metavar` và panic bất kể gate/ngữ cảnh gated
-/// bao quanh: span bị gate bao quanh (`mod tests`, khối
-/// inner-gate, item bị gate)
-/// bị bỏ khỏi phần production nên vòng quét chính không tới được
-/// định nghĩa bên trong, nhưng miễn trừ phía test không còn nữa.
-/// Token trong comment/chuỗi/char literal/attribute không tính.
-fn assert_no_macro_rules_mod_decl_anywhere(source: &str) {
+/// `mod`/`include!` và panic bất kể gate/ngữ cảnh gated bao quanh:
+/// span bị gate bao quanh (`mod tests`, khối inner-gate, item bị
+/// gate) bị bỏ khỏi phần production nên vòng quét chính không tới
+/// được định nghĩa bên trong, nhưng miễn trừ phía test không còn
+/// nữa. Token trong comment/chuỗi/char literal/attribute không
+/// tính.
+fn assert_no_macro_rules_mod_or_include_anywhere(source: &str) {
     let bytes = source.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
@@ -1862,7 +2055,7 @@ fn assert_no_macro_rules_mod_decl_anywhere(source: &str) {
             if ident == "macro_rules"
                 && let Some((open, end)) = macro_rules_body_at(source, index)
             {
-                assert_macro_rules_has_no_mod_decl(source, open, end);
+                assert_macro_rules_has_no_mod_or_include(source, open, end);
             }
             index = after_ident;
             continue;
@@ -2314,7 +2507,7 @@ fn gated_item_end(source: &str, start: usize) -> usize {
                 };
                 // Chứa `mod` thì panic bất kể gate của chính định
                 // nghĩa này, không bỏ span như item bị gate thường.
-                assert_macro_rules_has_no_mod_decl(source, open, end);
+                assert_macro_rules_has_no_mod_or_include(source, open, end);
                 return after_gated_block_end(source, end, item_start);
             }
             _ => {
@@ -2394,12 +2587,15 @@ fn enclosing_block_end(source: &str, start: usize, brace_depth: usize) -> usize 
 /// `#[cfg(any(test, not(test)))]`) thì không bỏ; mẫu gate trong
 /// comment/chuỗi/char literal cũng không bỏ. Macro invocation bị
 /// gate có continuation `(`/`[`/guard `if`, `macro_rules!` chứa
-/// `mod` bất kể gate, và `cfg_attr` áp `cfg`/`cfg_attr` đều
-/// fail-closed panic.
+/// `mod`/`include!` bất kể gate, và `cfg_attr` áp
+/// `cfg`/`cfg_attr` đều fail-closed panic. Đối số đường dẫn của
+/// `#[path = "..."]` và `include!`/`include_str!`/
+/// `include_bytes!` phía production bị xoá trắng: đó là đường dẫn
+/// file (kiểu `"checks.rs"`), không phải literal mã công khai.
 fn production_source(source: &str) -> String {
-    // `macro_rules!` chứa `mod` panic bất kể gate, kể cả trong span
-    // gated bao quanh mà vòng quét chính sẽ bỏ qua.
-    assert_no_macro_rules_mod_decl_anywhere(source);
+    // `macro_rules!` chứa `mod`/`include!` panic bất kể gate, kể cả
+    // trong span gated bao quanh mà vòng quét chính sẽ bỏ qua.
+    assert_no_macro_rules_mod_or_include_anywhere(source);
     let bytes = source.as_bytes();
     let mut production = String::with_capacity(source.len());
     let mut brace_depth = 0_usize;
@@ -2440,12 +2636,16 @@ fn production_source(source: &str) -> String {
             let mut inner_gated = false;
             let mut has_outer = false;
             let mut valid = true;
+            let mut path_value_spans: Vec<(usize, usize)> = Vec::new();
             loop {
                 match parse_attribute(source, cursor) {
                     Some(attribute) => {
                         gated |= attribute.gated && !attribute.inner;
                         inner_gated |= attribute.gated && attribute.inner;
                         has_outer |= !attribute.inner;
+                        if let Some(span) = attribute.path_value_span {
+                            path_value_spans.push(span);
+                        }
                         cursor = attribute.end;
                         let next = skip_ws_comments(bytes, cursor);
                         if bytes.get(next) == Some(&b'#') && parse_attribute(source, next).is_some()
@@ -2484,23 +2684,51 @@ fn production_source(source: &str) -> String {
                 at_block_start = false;
                 continue;
             }
-            production.push_str(&source[index..cursor]);
+            // Xoá trắng giá trị `#[path = "..."]`: đường dẫn file
+            // không phải literal mã công khai production.
+            let mut pushed = index;
+            for (span_start, span_end) in path_value_spans {
+                production.push_str(&source[pushed..span_start]);
+                production.push_str(&" ".repeat(span_end - span_start));
+                pushed = span_end;
+            }
+            production.push_str(&source[pushed..cursor]);
             if has_outer {
                 at_block_start = false;
             }
             index = cursor;
             continue;
         }
+        // Macro đường dẫn dựng sẵn phía production
+        // (`include!`/`include_str!`/`include_bytes!`): xoá trắng
+        // đối số đường dẫn (file `include!` được đăng ký/quét
+        // riêng qua cạnh include), giữ nguyên delimiter và
+        // newline trong đối số.
+        if (bytes[index] == b':' || parse_ident(source, index).is_some())
+            && is_builtin_path_macro_invocation(source, index)
+            && let Some((open, end)) = macro_invocation_at(source, index)
+        {
+            production.push_str(&source[index..=open]);
+            for ch in source[open + 1..end - 1].chars() {
+                production.push(if ch == '\n' { '\n' } else { ' ' });
+            }
+            production.push_str(&source[end - 1..end]);
+            at_block_start = false;
+            index = end;
+            continue;
+        }
         if let Some((ident, after_ident)) = parse_ident(source, index) {
-            // `macro_rules!` chứa `mod` panic bất kể gate; định
+            // `macro_rules!` chứa `mod`/`include!` panic bất kể gate;
+            // định
             // nghĩa bị gate đã bị bỏ ở nhánh attribute phía trên
             // (và cũng panic trong `gated_item_end`), còn định
             // nghĩa tới được đây là phía production. Thân không
-            // chứa `mod` vẫn quét literal như production như cũ.
+            // chứa `mod`/`include!` vẫn quét literal như production
+            // như cũ.
             if ident == "macro_rules"
                 && let Some((open, end)) = macro_rules_body_at(source, index)
             {
-                assert_macro_rules_has_no_mod_decl(source, open, end);
+                assert_macro_rules_has_no_mod_or_include(source, open, end);
             }
             production.push_str(&source[index..after_ident]);
             at_block_start = false;
@@ -2516,7 +2744,7 @@ fn production_source(source: &str) -> String {
                 brace_depth = brace_depth.saturating_sub(1);
                 at_block_start = false;
             }
-            byte if byte.is_ascii_whitespace() => {}
+            _ if rust_whitespace_len(bytes, index) > 0 => {}
             _ => at_block_start = false,
         }
         let ch_len = source[index..].chars().next().map_or(1, char::len_utf8);
@@ -2546,25 +2774,110 @@ struct ModuleDecl {
 
 /// Khai báo module trong thân macro: `mod <tên>` (tên tĩnh, parser
 /// còn ghi được là gated khi invocation nằm trong inline
-/// module/inner-gate đã gated) hoặc `mod $metavar` (tên sinh từ
-/// metavariable, không phân giải tĩnh được ở bất kỳ ngữ cảnh nào).
+/// module/inner-gate đã gated) hoặc token `mod` không kèm tên tĩnh
+/// (`mod $metavar`, `mod;`, `mod {`, `mod ::...`, `mod` cuối thân,
+/// ...): tên module sinh từ metavariable/token khác không phân
+/// giải tĩnh được ở bất kỳ ngữ cảnh nào.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MacroModDecl {
     Named,
-    Metavar,
+    Unresolvable,
+}
+
+/// Một lời gọi `include!(...)` dựng sẵn trong file: đường dẫn tĩnh
+/// nếu đối số là đúng một string literal (`None` nếu không phân
+/// giải tĩnh được), và gate hiệu lực (attribute của chính nó,
+/// inline module/inner-gate/item bị gate bao quanh).
+struct IncludeDecl {
+    path: Option<String>,
+    gated: bool,
+}
+
+/// Mọi khai báo `mod name;` và lời gọi `include!(...)` trong một
+/// file, theo thứ tự xuất hiện.
+struct FileDeclarations {
+    modules: Vec<ModuleDecl>,
+    includes: Vec<IncludeDecl>,
 }
 
 /// Thân macro (định nghĩa `macro_rules!` hoặc macro invocation) có
-/// chứa token `mod <tên>`/`mod $metavar` không, và thuộc loại nào:
-/// khai báo module sinh bởi macro parser không phân giải được.
-/// `mod` trong comment/chuỗi/char literal không tính; `r#mod` tính
-/// như `mod`; khoảng trắng/comment giữa `mod` và tên/`$` tùy ý.
+/// chứa token `mod` không, và thuộc loại nào: khai báo module sinh
+/// bởi macro parser không phân giải được. Mọi token `mod` đều tính
+/// bất kể token kế tiếp là gì (tên/`$metavar`/`;`/`{`/`(`/`::`/
+/// chuỗi/cuối thân/...), trừ dạng đường dẫn `::mod::` (kể cả
+/// `a::mod::b`, `:: r#mod :: b`, khoảng trắng/comment
+/// `Pattern_White_Space` quanh hai `::`). `mod` trong
+/// comment/chuỗi/char literal không tính; `r#mod` tính như `mod`.
 fn macro_body_mod_decl(source: &str, start: usize, end: usize) -> Option<MacroModDecl> {
     let bytes = source.as_bytes();
-    // Quét hết thân: `mod $metavar` ở bất kỳ đâu cũng thắng
-    // `mod <tên>` đứng trước nó, vì loại metavariable panic bất kể
-    // ngữ cảnh còn loại có tên thì còn ghi gated được.
+    // Quét hết thân: token `mod` không kèm tên tĩnh ở bất kỳ đâu
+    // cũng thắng `mod <tên>` đứng trước nó, vì loại không phân giải
+    // được panic bất kể ngữ cảnh còn loại có tên thì còn ghi gated
+    // được.
     let mut named = false;
+    // Token có nghĩa ngay trước vị trí hiện tại có phải `::` không
+    // (khoảng trắng/comment không tính), để nhận dạng `::mod::`.
+    let mut prev_colon_colon = false;
+    let mut index = start;
+    while index < end {
+        let skipped = skip_ws_comments(bytes, index).min(end);
+        if skipped != index {
+            index = skipped;
+            continue;
+        }
+        if let Some((_, after)) =
+            consume_raw_string(bytes, index).or_else(|| consume_quoted_string(bytes, index))
+        {
+            prev_colon_colon = false;
+            index = after.min(end);
+            continue;
+        }
+        if bytes[index] == b'\''
+            && let Some(after) = consume_char_literal(source, bytes, index)
+        {
+            prev_colon_colon = false;
+            index = after.min(end);
+            continue;
+        }
+        if let Some((ident, after_ident)) = parse_ident(source, index) {
+            if ident == "mod" {
+                let next = skip_ws_comments(bytes, after_ident);
+                let next_colon_colon = next < end && bytes[next..].starts_with(b"::");
+                if !(prev_colon_colon && next_colon_colon) {
+                    if next < end && parse_ident(source, next).is_some() {
+                        named = true;
+                    } else {
+                        return Some(MacroModDecl::Unresolvable);
+                    }
+                }
+            }
+            prev_colon_colon = false;
+            index = after_ident;
+            continue;
+        }
+        if bytes[index] == b':' && index + 1 < end && bytes[index + 1] == b':' {
+            prev_colon_colon = true;
+            index += 2;
+            continue;
+        }
+        prev_colon_colon = false;
+        index += source[index..].chars().next().map_or(1, char::len_utf8);
+    }
+    named.then_some(MacroModDecl::Named)
+}
+
+fn macro_body_has_mod_decl(source: &str, start: usize, end: usize) -> bool {
+    macro_body_mod_decl(source, start, end).is_some()
+}
+
+/// Thân macro có chứa token `include!` không (định danh `include`
+/// kèm `!` sau khoảng trắng/comment tùy ý, kể cả `std::include!`/
+/// `foo::include!` trong thân): file nạp vào bởi macro parser
+/// không phân giải được như lời gọi `include!` thường ngoài macro.
+/// `include` trong comment/chuỗi/char literal, `include_str!`/
+/// `include_bytes!` và định danh chứa `include` không tính.
+fn macro_body_has_include_macro(source: &str, start: usize, end: usize) -> bool {
+    let bytes = source.as_bytes();
     let mut index = start;
     while index < end {
         let skipped = skip_ws_comments(bytes, index).min(end);
@@ -2585,55 +2898,52 @@ fn macro_body_mod_decl(source: &str, start: usize, end: usize) -> Option<MacroMo
             continue;
         }
         if let Some((ident, after_ident)) = parse_ident(source, index) {
-            if ident == "mod" {
+            if ident == "include" {
                 let next = skip_ws_comments(bytes, after_ident);
-                if next < end && bytes[next] == b'$' {
-                    return Some(MacroModDecl::Metavar);
-                }
-                if next < end && parse_ident(source, next).is_some() {
-                    named = true;
+                if next < end && bytes[next] == b'!' {
+                    return true;
                 }
             }
             index = after_ident;
             continue;
         }
-        index += 1;
+        index += source[index..].chars().next().map_or(1, char::len_utf8);
     }
-    named.then_some(MacroModDecl::Named)
+    false
 }
 
-fn macro_body_has_mod_decl(source: &str, start: usize, end: usize) -> bool {
-    macro_body_mod_decl(source, start, end).is_some()
-}
-
-/// Mọi khai báo `mod name;` trong file, theo thứ tự xuất hiện.
-/// Attribute chờ (`cfg`/`path`) chỉ áp cho khai báo ngay sau nó
-/// (qua `pub`/`pub(...)` và các attribute khác); token khác làm
-/// mất hiệu lực attribute chờ. Gate của inline module bao quanh,
-/// của inner attribute (`#![cfg(test)]` ở đầu file/khối), và của
-/// item đơn giản bao quanh (`#[cfg(test)] fn`/`impl`/... chứa khai
-/// báo `mod` trong thân) đều lan xuống khai báo bên trong: khai
-/// báo như vậy được ghi là gated, không đăng ký production.
-/// `macro_rules!` chứa token `mod <tên>`/`mod $metavar` là
-/// fail-closed panic bất kể gate/ngữ cảnh gated/file test tách
-/// riêng, vì thân định nghĩa là template không phân giải tĩnh
-/// được. Macro invocation chứa `mod $metavar` cũng panic bất kể
-/// ngữ cảnh: tên module không tĩnh nên không ghi gated/loại file
-/// con được. Macro invocation bị gate (hoặc nằm trong item bị
-/// gate) mà thân chứa token `mod <tên>` thì fail-closed panic như
-/// vậy; macro invocation phía production chứa `mod` cũng panic.
-/// Chỉ macro invocation chứa `mod <tên>` nằm trong inline
-/// module/inner-gate đã gated mới được quét thân để ghi các khai
-/// báo `mod` trong đó là gated. Construct bị gate ngoài
+/// Mọi khai báo `mod name;` và lời gọi `include!(...)` dựng sẵn
+/// trong file, theo thứ tự xuất hiện. Attribute chờ (`cfg`/`path`)
+/// chỉ áp cho khai báo ngay sau nó (qua `pub`/`pub(...)` và các
+/// attribute khác); token khác làm mất hiệu lực attribute chờ.
+/// Gate của inline module bao quanh, của inner attribute
+/// (`#![cfg(test)]` ở đầu file/khối), và của item đơn giản bao
+/// quanh (`#[cfg(test)] fn`/`impl`/... chứa khai báo `mod`/
+/// `include!` trong thân) đều lan xuống bên trong: khai báo/lời
+/// gọi như vậy được ghi là gated, không đăng ký production.
+/// `macro_rules!` chứa token `mod` (bất kể token kế, trừ
+/// `::mod::`) hoặc `include!` là fail-closed panic bất kể
+/// gate/ngữ cảnh gated/file test tách riêng, vì thân định nghĩa
+/// là template không phân giải tĩnh được. Macro invocation chứa
+/// token `mod` không kèm tên tĩnh cũng panic bất kể ngữ cảnh: tên
+/// module không tĩnh nên không ghi gated/loại file con được.
+/// Macro invocation bị gate (hoặc nằm trong item bị gate) mà thân
+/// chứa token `mod <tên>`/`include!` thì fail-closed panic như
+/// vậy; macro invocation phía production chứa `mod`/`include!`
+/// cũng panic. Chỉ macro invocation chứa `mod <tên>`/`include!`
+/// nằm trong inline module/inner-gate đã gated mới được quét thân
+/// để ghi các khai báo/lời gọi trong đó là gated. Construct bị
+/// gate ngoài
 /// whitelist item đơn giản (arm/guard, `let`/`for`/statement,
 /// field/variant/param, closure param, pattern/toán tử, turbofish
 /// statement, block/biểu thức) là fail-closed panic yêu cầu
 /// chuyển vào `mod tests`, trừ khi construct đã nằm trong ngữ
 /// cảnh gated (inline module/inner-gate/item bị gate bao quanh)
 /// thì gate của nó thừa và không panic.
-fn module_declarations(source: &str) -> Vec<ModuleDecl> {
+fn file_declarations(source: &str) -> FileDeclarations {
     let bytes = source.as_bytes();
     let mut declarations = Vec::new();
+    let mut includes = Vec::new();
     let mut pending_gated = false;
     let mut pending_path: Option<String> = None;
     let mut brace_depth = 0_usize;
@@ -2708,19 +3018,48 @@ fn module_declarations(source: &str) -> Vec<ModuleDecl> {
         }
         // Macro invocation (kể cả đường dẫn `a::b!`/`::a!`): thân là
         // token tree, không quét token trong đó như item thật trừ
-        // khi thân chứa `mod <tên>` và đã ở trong inline
-        // module/inner-gate (khi đó quét để ghi khai báo là gated).
-        // `mod $metavar` panic bất kể ngữ cảnh vì tên không tĩnh.
+        // khi thân chứa `mod <tên>`/`include!` và đã ở trong inline
+        // module/inner-gate (khi đó quét để ghi khai báo/lời gọi là
+        // gated). Token `mod` không kèm tên tĩnh panic bất kể ngữ
+        // cảnh vì tên không tĩnh. Riêng `include!` dựng sẵn ngoài
+        // macro được ghi lại để đăng ký file nạp vào như cạnh
+        // production/gated tùy ngữ cảnh gate.
         if let Some((open, end)) = macro_invocation_at(source, index) {
-            if let Some(mod_decl) = macro_body_mod_decl(source, open, end) {
+            if is_builtin_include_invocation(source, index) {
+                includes.push(IncludeDecl {
+                    path: include_argument_path(source, open, end),
+                    gated: pending_gated || context_gated,
+                });
+                index = if pending_gated && !context_gated {
+                    // Invocation bị gate là item đơn giản được hỗ
+                    // trợ: span chắc chắn, token tiếp nối mơ hồ thì
+                    // panic.
+                    gated_item_end(source, index)
+                } else {
+                    let next = skip_ws_comments(bytes, end);
+                    if bytes.get(next) == Some(&b';') {
+                        next + 1
+                    } else {
+                        end
+                    }
+                };
+                pending_gated = false;
+                pending_path = None;
+                continue;
+            }
+            let mod_decl = macro_body_mod_decl(source, open, end);
+            let has_include = macro_body_has_include_macro(source, open, end);
+            if mod_decl.is_some() || has_include {
                 assert!(
-                    mod_decl == MacroModDecl::Named && (inline_gated || inner_gated),
-                    "token `mod` trong macro invocation không được parser drift phân giải \
-                     (kể cả `mod $metavar` bất kể gate): khai báo mod thường ngoài macro, \
+                    mod_decl != Some(MacroModDecl::Unresolvable) && (inline_gated || inner_gated),
+                    "token `mod` trong macro invocation / token `include!` trong macro \
+                     invocation không được parser drift phân giải (kể cả `mod` không kèm \
+                     tên tĩnh bất kể gate): khai báo mod/gọi include! thường ngoài macro, \
                      hoặc chuyển macro bị gate vào `mod tests`"
                 );
-                // Quét tiếp thân macro: các khai báo `mod` trong đó
-                // được ghi gated nhờ ngữ cảnh inline/inner-gate.
+                // Quét tiếp thân macro: các khai báo `mod`/lời gọi
+                // `include!` trong đó được ghi gated nhờ ngữ cảnh
+                // inline/inner-gate.
                 pending_gated = false;
                 pending_path = None;
                 index = if bytes[index..].starts_with(b"::") {
@@ -2821,15 +3160,16 @@ fn module_declarations(source: &str) -> Vec<ModuleDecl> {
                 "macro_rules" => {
                     // Bỏ qua cả thân định nghĩa (token trong đó là
                     // template, không phải khai báo thật), nhưng
-                    // `mod <tên>`/`mod $metavar` trong thân là
-                    // fail-closed panic bất kể gate: cả khi định
+                    // token `mod` (bất kể token kế, trừ `::mod::`)
+                    // hoặc `include!` trong thân là fail-closed
+                    // panic bất kể gate: cả khi định
                     // nghĩa bị gate, nằm trong ngữ cảnh gated, hay
                     // trong file test tách
                     // riêng (hàm này quét mọi file để phân giải khai
                     // báo), không có miễn trừ phía test.
                     match macro_rules_body_at(source, index) {
                         Some((open, end)) => {
-                            assert_macro_rules_has_no_mod_decl(source, open, end);
+                            assert_macro_rules_has_no_mod_or_include(source, open, end);
                             index = if pending_gated && !context_gated {
                                 gated_item_end(source, index)
                             } else {
@@ -2949,7 +3289,10 @@ fn module_declarations(source: &str) -> Vec<ModuleDecl> {
         pending_path = None;
         index += 1;
     }
-    declarations
+    FileDeclarations {
+        modules: declarations,
+        includes,
+    }
 }
 
 /// Chuẩn hóa đường dẫn thuần từ vựng (bỏ `.`, gộp `..`) để đường
@@ -3018,6 +3361,15 @@ fn module_child_candidates(parent: &Path, decl: &ModuleDecl) -> Vec<PathBuf> {
     ]
 }
 
+/// File ứng viên của một lời gọi `include!("...")` theo luật
+/// rustc: đường dẫn tương đối với thư mục chứa file gọi (không
+/// phải thư mục module inline bao quanh), đường dẫn tuyệt đối giữ
+/// nguyên.
+fn include_child_candidate(parent: &Path, path: &str) -> PathBuf {
+    let parent_dir = parent.parent().unwrap_or_else(|| Path::new(""));
+    normalize_path(&parent_dir.join(path))
+}
+
 /// File gốc crate (`src/lib.rs`/`src/main.rs`) luôn là production,
 /// kể cả khi có khai báo lạ trỏ tới nó.
 fn is_crate_root(path: &Path) -> bool {
@@ -3034,27 +3386,44 @@ fn is_crate_root(path: &Path) -> bool {
 }
 
 /// Tập literal mã production quét được từ một tập file `(đường dẫn,
-/// nội dung)`: loại file module con được khai báo dưới gate
-/// `cfg(test)`/hằng-sai (file test tách riêng) cùng module con của
-/// chúng, trừ khi file đó cũng được khai báo ở production (dùng
-/// chung thì vẫn quét). Khai báo production nằm sau một item
-/// `cfg(test)` trong cùng file vẫn là production. File còn lại chỉ
+/// nội dung)`: loại file module con/file `include!` được khai báo
+/// dưới gate `cfg(test)`/hằng-sai (file test tách riêng) cùng
+/// module con của chúng, trừ khi file đó cũng được khai báo/
+/// `include!` ở production (dùng chung thì vẫn quét). Khai báo/
+/// lời gọi production nằm sau một item `cfg(test)` trong cùng
+/// file vẫn là production. Khai báo `mod` production mà không
+/// phân giải được vào tập quét (file `.txt`/ngoài gốc quét/thiếu
+/// file ứng viên) và `include!` production không tĩnh hoặc trỏ
+/// ngoài tập quét là fail-closed panic: rustc vẫn biên dịch file
+/// đó mà literal trong đó không bị quét thấy. File còn lại chỉ
 /// quét phần production (`production_source`).
 fn production_codes_from_files(files: &[(PathBuf, String)]) -> BTreeSet<String> {
     let sources: BTreeMap<PathBuf, &str> = files
         .iter()
         .map(|(path, source)| (normalize_path(path), source.as_str()))
         .collect();
-    // Khai báo đã phân giải: (file khai báo, bị gate, file con)
+    // Khai báo/lời gọi đã phân giải vào tập quét:
+    // (file khai báo/gọi, bị gate, file con/nạp vào)
     let mut resolved: Vec<(PathBuf, bool, PathBuf)> = Vec::new();
+    let mut declarations_by_file: Vec<(PathBuf, FileDeclarations)> = Vec::new();
     for (parent, source) in &sources {
-        for decl in module_declarations(source) {
-            for child in module_child_candidates(parent, &decl) {
+        let declarations = file_declarations(source);
+        for decl in &declarations.modules {
+            for child in module_child_candidates(parent, decl) {
                 if sources.contains_key(&child) {
                     resolved.push((parent.clone(), decl.gated, child));
                 }
             }
         }
+        for include in &declarations.includes {
+            if let Some(path) = &include.path {
+                let child = include_child_candidate(parent, path);
+                if sources.contains_key(&child) {
+                    resolved.push((parent.clone(), include.gated, child));
+                }
+            }
+        }
+        declarations_by_file.push((parent.clone(), declarations));
     }
     let roots: BTreeSet<PathBuf> = sources
         .keys()
@@ -3062,9 +3431,9 @@ fn production_codes_from_files(files: &[(PathBuf, String)]) -> BTreeSet<String> 
         .cloned()
         .collect();
 
-    // Điểm cố định: file test kéo theo module con của nó thành
-    // test, nhưng khai báo production (trước điểm cắt, từ file
-    // không phải test) luôn thắng khai báo phía test.
+    // Điểm cố định: file test kéo theo module con/file include của
+    // nó thành test, nhưng khai báo/lời gọi production (từ file
+    // không phải test) luôn thắng phía test.
     let mut test_only: BTreeSet<PathBuf> = BTreeSet::new();
     loop {
         let mut production_declared: BTreeSet<PathBuf> = roots.clone();
@@ -3084,6 +3453,55 @@ fn production_codes_from_files(files: &[(PathBuf, String)]) -> BTreeSet<String> 
             break;
         }
         test_only = next;
+    }
+
+    // Fail-closed cho khai báo/lời gọi production không phân giải
+    // được vào tập quét. File khai báo/gọi là file test tách riêng
+    // (`test_only`) thì khai báo/lời gọi trong đó là phía test dù
+    // không có gate tường minh, nên không panic; khai báo/lời gọi
+    // gated tường minh cũng không panic khi không phân giải được
+    // (file ngoài tập quét không bị quét, không che mã mồ côi).
+    for (parent, declarations) in &declarations_by_file {
+        if test_only.contains(parent) {
+            continue;
+        }
+        for decl in &declarations.modules {
+            if decl.gated {
+                continue;
+            }
+            let candidates = module_child_candidates(parent, decl);
+            assert!(
+                candidates.iter().any(|child| sources.contains_key(child)),
+                "khai báo `mod {}` production trong {} không phân giải vào tập quét \
+                 (ứng viên {candidates:?}): file .txt/ngoài gốc quét vẫn được rustc biên \
+                 dịch mà literal trong đó không bị quét; đưa file vào gốc quét hoặc \
+                 gate khai báo phía test",
+                decl.name,
+                parent.display()
+            );
+        }
+        for include in &declarations.includes {
+            if include.gated {
+                continue;
+            }
+            let Some(path) = &include.path else {
+                panic!(
+                    "include! production trong {} không phải string literal đường dẫn \
+                     tĩnh: file nạp vào không phân giải được vào tập quét; dùng \
+                     include!(\"đường/dẫn.rs\") tĩnh trong gốc quét",
+                    parent.display()
+                );
+            };
+            let child = include_child_candidate(parent, path);
+            assert!(
+                sources.contains_key(&child),
+                "include! production trong {} trỏ tới {} ngoài tập quét: literal trong \
+                 file nạp vào không bị quét; đưa file vào gốc quét hoặc gate lời gọi \
+                 phía test",
+                parent.display(),
+                child.display()
+            );
+        }
     }
 
     let mut codes = BTreeSet::new();
@@ -4582,6 +5000,542 @@ fn mod_metavar_in_macro_is_fail_closed() {
             ),
         ])),
         BTreeSet::from(["prod.code".to_owned()])
+    );
+}
+
+#[test]
+fn pattern_whitespace_variants_are_rust_whitespace() {
+    // BLOCK vòng 6 (B1): khoảng trắng Rust là đúng
+    // `Pattern_White_Space` — VT/FF/NEL/LRM/RLM/LS/PS (cộng ASCII)
+    // giữa các token phải được parser bỏ qua như rustc, nếu không
+    // gate không nhận ra/`mod` không đăng ký và literal phía test
+    // che mã mồ côi.
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    for ws in [
+        "\t", "\u{b}", "\u{c}", "\r", "\u{85}", "\u{200e}", "\u{200f}", "\u{2028}", "\u{2029}",
+    ] {
+        // Gate cách nhau bằng `ws` ở mọi vị trí token của attribute.
+        let source = format!(
+            "#[{ws}cfg{ws}({ws}any{ws}({ws}test{ws},{ws}unix{ws}){ws}){ws}]\n\
+             mod tests {{\n    const T: &str = \"orphan.code\";\n}}\n\
+             pub const A: &str = \"prod.code\";\n"
+        );
+        assert_eq!(
+            extract_public_code_literals(&production_source(&source)),
+            BTreeSet::from(["prod.code".to_owned()]),
+            "gate cách bằng {ws:?} phải bỏ literal phía test"
+        );
+        // Khai báo `mod` cách nhau bằng `ws`: file test bị loại,
+        // file production vẫn quét.
+        let lib = format!("#[cfg(test)]\nmod{ws}tests{ws};\npub{ws}mod{ws}prod{ws};\n");
+        assert_eq!(
+            production_codes_from_files(&files(&[
+                ("src/lib.rs", &lib),
+                ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+                ("src/tests.rs", "pub const T: &str = \"orphan.code\";\n"),
+            ])),
+            BTreeSet::from(["prod.code".to_owned()]),
+            "khai báo mod cách bằng {ws:?} phải đăng ký đúng"
+        );
+        // Inner gate sau `ws` ở đầu khối vẫn là đầu khối.
+        let source = format!(
+            "mod outer {{\n{ws}#![cfg(test)]\n    const T: &str = \"orphan.code\";\n}}\n\
+             pub const A: &str = \"prod.code\";\n"
+        );
+        assert_eq!(
+            extract_public_code_literals(&production_source(&source)),
+            BTreeSet::from(["prod.code".to_owned()]),
+            "inner gate sau {ws:?} ở đầu khối phải bỏ phần gated"
+        );
+    }
+
+    // Đối chứng: ký tự trắng Unicode ngoài `Pattern_White_Space`
+    // (NBSP/EM SPACE) không phải khoảng trắng Rust — parser không
+    // được bỏ qua chúng để nhận gate mà rustc không nhận.
+    for not_ws in ["\u{a0}", "\u{2003}"] {
+        let source = format!("#[cfg{not_ws}(test)]\npub const A: &str = \"orphan.code\";\n");
+        assert_eq!(
+            extract_public_code_literals(&production_source(&source)),
+            BTreeSet::from(["orphan.code".to_owned()]),
+            "{not_ws:?} không phải khoảng trắng Rust nên không gate"
+        );
+    }
+
+    // Comment dòng chỉ kết thúc tại `\n` như rustc: LS/PS/NEL/VT
+    // trong comment không mở lại code phía sau trên cùng dòng.
+    for ws in ["\u{b}", "\u{85}", "\u{2028}", "\u{2029}"] {
+        let source = format!(
+            "// #[cfg(test)]{ws}const T: &str = \"orphan.code\";\n\
+             pub const A: &str = \"prod.code\";\n"
+        );
+        assert_eq!(
+            extract_public_code_literals(&production_source(&source)),
+            BTreeSet::from(["prod.code".to_owned()]),
+            "{ws:?} trong comment dòng không kết thúc comment"
+        );
+    }
+
+    // Nối dòng chuỗi: chỉ space/tab/`\r`/`\n` đầu dòng tiếp theo bị
+    // bỏ; VT/NEL/LRM/NBSP được rustc giữ nguyên trong giá trị
+    // `#[path]`, nên file phân giải phải mang đúng ký tự đó.
+    for kept in ["\u{b}", "\u{85}", "\u{200e}", "\u{a0}"] {
+        let lib = format!(
+            "#[cfg(test)]\n#[path = \"spec/{bs}\n{kept}checks.rs\"]\nmod checks;\n\
+             pub mod prod;\n",
+            bs = '\\'
+        );
+        let checks_path = format!("src/spec/{kept}checks.rs");
+        assert_eq!(
+            production_codes_from_files(&files(&[
+                ("src/lib.rs", &lib),
+                ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+                (&checks_path, "pub const T: &str = \"orphan.code\";\n"),
+            ])),
+            BTreeSet::from(["prod.code".to_owned()]),
+            "ký tự {kept:?} sau nối dòng phải được giữ trong #[path]"
+        );
+    }
+    // Nối dòng `\` + CRLF + space/tab vẫn bỏ đúng như rustc.
+    let lib = format!(
+        "#[cfg(test)]\n#[path = \"spec/{bs}\r\n \tchecks.rs\"]\nmod checks;\n         pub mod prod;\n",
+        bs = '\\'
+    );
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            ("src/lib.rs", &lib),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/spec/checks.rs",
+                "pub const T: &str = \"orphan.code\";\n"
+            ),
+        ])),
+        BTreeSet::from(["prod.code".to_owned()])
+    );
+    // `\` kèm space/VT/NBSP trước newline là escape không hợp lệ
+    // ở rustc: fail-closed panic thay vì đoán giá trị đường dẫn.
+    for invalid in [" ", "\u{b}", "\u{a0}"] {
+        let lib = format!(
+            "#[cfg(test)]\n#[path = \"spec/{bs}{invalid}\nchecks.rs\"]\nmod checks;\n",
+            bs = '\\'
+        );
+        let entries = files(&[("src/lib.rs", &lib)]);
+        let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+        let payload = result.expect_err("escape khoảng trắng không hợp lệ phải panic");
+        assert!(
+            panic_message(payload).contains("escape"),
+            "escape {invalid:?} phải panic vì không hợp lệ"
+        );
+    }
+}
+
+#[test]
+fn mod_token_in_macro_any_following_token_is_fail_closed() {
+    // BLOCK vòng 6 (B2): mọi token `mod` trong thân macro đều
+    // fail-closed panic bất kể token kế tiếp là gì, trừ dạng đường
+    // dẫn `::mod::`. Trước đây chỉ `mod <tên>`/`mod $metavar` bị
+    // bắt, `mod;`/`mod {}`/`mod ::x`/... lọt qua.
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    for body in [
+        "mod;",
+        "mod {}",
+        "mod ()",
+        "mod []",
+        "mod ::helper;",
+        "::mod;",
+        "mod::helper;",
+        "mod \"helper\";",
+        "mod 'x';",
+        "mod 123;",
+        "mod =",
+        "mod ,",
+        "mod",
+        "r#mod;",
+        "pub mod;",
+        "mod /* tên */;",
+        "mod\u{2028};",
+        "mod\u{85}$name;",
+    ] {
+        // Trong `macro_rules!`: panic bất kể gate/ngữ cảnh.
+        for source in [
+            format!("macro_rules! m {{ () => {{ {body} }}; }}\n"),
+            format!("#[cfg(test)]\nmacro_rules! m {{ () => {{ {body} }}; }}\n"),
+            format!(
+                "#[cfg(test)]\nmod tests {{\n    macro_rules! m {{ () => {{ {body} }}; }}\n}}\n"
+            ),
+        ] {
+            let result = std::panic::catch_unwind(|| production_source(&source));
+            let payload =
+                result.expect_err("token mod trong macro_rules! phải panic bất kể token kế");
+            assert!(
+                panic_message(payload).contains("token `mod` trong macro_rules!"),
+                "source {source:?}"
+            );
+        }
+        // Trong macro invocation: production, bị gate, và trong
+        // inline module đã gated đều panic (tên không tĩnh nên
+        // không ghi gated/loại file con được).
+        for entries in [
+            vec![("src/lib.rs", format!("some_macro! {{ {body} }}\n"))],
+            vec![(
+                "src/lib.rs",
+                format!("#[cfg(test)]\nsome_macro! {{ {body} }}\n"),
+            )],
+            vec![(
+                "src/lib.rs",
+                format!("#[cfg(test)]\nmod tests {{\n    some_macro! {{ {body} }}\n}}\n"),
+            )],
+            vec![(
+                "src/lib.rs",
+                format!("mod outer {{\n    #![cfg(test)]\n    some_macro! {{ {body} }}\n}}\n"),
+            )],
+        ] {
+            let entries: Vec<(PathBuf, String)> = entries
+                .into_iter()
+                .map(|(path, source)| (PathBuf::from(path), source))
+                .collect();
+            let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+            let payload =
+                result.expect_err("token mod trong macro invocation phải panic bất kể token kế");
+            assert!(
+                panic_message(payload).contains("token `mod` trong macro invocation"),
+                "body {body:?} phải panic vì token mod trong macro invocation"
+            );
+        }
+    }
+
+    // Đối chứng: dạng đường dẫn `::mod::` không phải khai báo
+    // module nên không panic, kể cả khoảng trắng/comment quanh hai
+    // `::` và raw identifier.
+    for body in [
+        "a::mod::b",
+        "::mod::b",
+        "a :: mod :: b",
+        "a::r#mod::b",
+        "a::/*c*/mod/*c*/::b",
+        "a::\u{2028}mod\u{2028}::b",
+        "\"mod;\"",
+        "// mod;\n        a::b",
+    ] {
+        let source = format!(
+            "macro_rules! m {{ () => {{ {body} }}; }}\npub const A: &str = \"prod.code\";\n"
+        );
+        assert_eq!(
+            extract_public_code_literals(&production_source(&source)),
+            BTreeSet::from(["prod.code".to_owned()]),
+            "body {body:?} không được panic/quét nhầm"
+        );
+        let lib = format!("some_macro! {{ {body} }}\npub mod prod;\n");
+        assert_eq!(
+            production_codes_from_files(&files(&[
+                ("src/lib.rs", &lib),
+                ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            ])),
+            BTreeSet::from(["prod.code".to_owned()]),
+            "body {body:?} trong invocation không được panic"
+        );
+    }
+    // `mod <tên>` trong `mod tests` vẫn ghi gated như cũ.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\nmod tests {\n    some_macro! { mod helper; }\n}\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/tests/helper.rs",
+                "pub const T: &str = \"orphan.code\";\n",
+            ),
+        ])),
+        BTreeSet::from(["prod.code".to_owned()])
+    );
+}
+
+#[test]
+fn include_production_registers_and_unresolvable_is_fail_closed() {
+    // BLOCK vòng 6 (B3): `include!` production phải đăng ký file
+    // nạp vào như production (thắng khai báo phía test), `include!`
+    // phía test loại file đó, còn `include!` production không tĩnh
+    // hoặc trỏ ngoài tập quét là fail-closed panic.
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    // Mọi dạng lời gọi dựng sẵn/đường dẫn tĩnh đều đăng ký
+    // production: file cũng khai báo phía test vẫn được quét, và
+    // đối số `"gen.rs"` không bị trích như literal mã.
+    for invocation in [
+        "include!(\"gen.rs\");",
+        "std::include!(\"gen.rs\");",
+        "core::include!(\"gen.rs\");",
+        "::std::include!(\"gen.rs\");",
+        "include![\"gen.rs\"];",
+        "include!{ \"gen.rs\" }",
+        "include!(r#\"gen.rs\"#);",
+        "include!(\"\\u{67}en.rs\");",
+        "include!(\"gen.rs\",);",
+        "include\u{2028}!(\u{85}\"gen.rs\"\u{200e});",
+        "include!(\"./gen.rs\");",
+        "include!(\"spec/../gen.rs\");",
+        "include!(/* đường dẫn */ \"gen.rs\" /* hết */);",
+        "std\u{2028}::\u{85}include!(\"gen.rs\");",
+    ] {
+        let lib = format!("#[cfg(test)]\n#[path = \"gen.rs\"]\nmod gen_test;\n{invocation}\n");
+        assert_eq!(
+            production_codes_from_files(&files(&[
+                ("src/lib.rs", &lib),
+                ("src/gen.rs", "pub const A: &str = \"prod.code\";\n"),
+            ])),
+            BTreeSet::from(["prod.code".to_owned()]),
+            "invocation {invocation:?} phải đăng ký gen.rs là production"
+        );
+    }
+    // Đường dẫn tương đối với thư mục chứa file gọi, không phải
+    // thư mục module inline bao quanh.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "#[cfg(test)]\n#[path = \"gen.rs\"]\nmod gen_test;\n\
+                 mod inner {\n    include!(\"gen.rs\");\n}\n",
+            ),
+            ("src/gen.rs", "pub const A: &str = \"prod.code\";\n"),
+        ])),
+        BTreeSet::from(["prod.code".to_owned()])
+    );
+    // `include!` phía test loại file nạp vào, ở mọi ngữ cảnh gate.
+    for lib in [
+        "pub mod prod;\n#[cfg(test)]\ninclude!(\"checks.rs\");\n",
+        "pub mod prod;\n#[cfg(any())]\ninclude!(\"checks.rs\");\n",
+        "pub mod prod;\n#[cfg(test)]\nmod tests {\n    include!(\"checks.rs\");\n}\n",
+        "pub mod prod;\nmod outer {\n    #![cfg(test)]\n    include!(\"checks.rs\");\n}\n",
+        "pub mod prod;\n#[cfg(test)]\nfn f() {\n    include!(\"checks.rs\");\n}\n",
+    ] {
+        assert_eq!(
+            production_codes_from_files(&files(&[
+                ("src/lib.rs", lib),
+                ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+                ("src/checks.rs", "pub const T: &str = \"orphan.code\";\n"),
+            ])),
+            BTreeSet::from(["prod.code".to_owned()]),
+            "lib {lib:?}: include phía test phải loại checks.rs"
+        );
+    }
+    // File test tách riêng include file con: file con là phía
+    // test; include không phân giải được trong file test thì bỏ qua.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            ("src/lib.rs", "pub mod prod;\n#[cfg(test)]\nmod tests;\n",),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/tests.rs",
+                "include!(\"checks.rs\");\ninclude!(\"../outside.rs\");\n",
+            ),
+            ("src/checks.rs", "pub const T: &str = \"orphan.code\";\n"),
+        ])),
+        BTreeSet::from(["prod.code".to_owned()])
+    );
+    // `include!` gated không tĩnh/ngoài tập quét: bỏ qua, không panic.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\ninclude!(\"../outside.rs\");\n\
+                 #[cfg(test)]\ninclude!(concat!(\"a\", \".rs\"));\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+        ])),
+        BTreeSet::from(["prod.code".to_owned()])
+    );
+    // `include_str!`/`include_bytes!` chỉ nạp dữ liệu: không đăng
+    // ký/panic theo tập quét, đối số đường dẫn không phải literal mã.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "pub const S: &str = include_str!(\"notes.txt\");\n\
+                 pub const B: &[u8] = include_bytes!(\"data.bin\");\n\
+                 pub mod prod;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+        ])),
+        BTreeSet::from(["prod.code".to_owned()])
+    );
+
+    // `include!` production không tĩnh hoặc ngoài tập quét: panic.
+    for lib in [
+        "include!(\"../outside.rs\");\n",
+        "include!(\"spec/missing.rs\");\n",
+        "include!(\"/tmp/outside.rs\");\n",
+        "include!(\"gen.txt\");\n",
+        "include!(concat!(\"gen\", \".rs\"));\n",
+        "include!(env!(\"OUT_DIR\"));\n",
+        "include!(PATH);\n",
+        "include!();\n",
+        "include!(\"gen.rs\", \"other.rs\");\n",
+        "include!(b\"gen.rs\");\n",
+        "fn f() {\n    include!(\"../outside.rs\");\n}\n",
+        "#[cfg(test)]\nfn t() {}\ninclude!(\"../outside.rs\");\n",
+        "#[cfg(not(test))]\ninclude!(\"../outside.rs\");\n",
+    ] {
+        let entries = files(&[("src/lib.rs", lib)]);
+        let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+        let payload = result.expect_err("include production không phân giải phải panic");
+        assert!(
+            panic_message(payload).contains("include! production"),
+            "lib {lib:?} phải panic vì include production"
+        );
+    }
+    // Trong file mồ côi trong gốc quét cũng là production.
+    let entries = files(&[
+        ("src/lib.rs", "pub mod prod;\n"),
+        ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+        ("src/orphan.rs", "include!(\"../outside.rs\");\n"),
+    ]);
+    let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+    let payload = result.expect_err("include trong file mồ côi phải panic");
+    assert!(panic_message(payload).contains("include! production"));
+
+    // Token `include!` trong thân macro: `macro_rules!` panic bất
+    // kể gate, invocation production/bị gate panic, invocation
+    // trong inline module đã gated ghi lời gọi là gated.
+    for source in [
+        "macro_rules! m { () => { include!(\"gen.rs\"); }; }\n",
+        "#[cfg(test)]\nmacro_rules! m { () => { include!(\"gen.rs\"); }; }\n",
+        "#[cfg(test)]\nmod tests {\n    macro_rules! m { () => { include!(\"gen.rs\"); }; }\n}\n",
+    ] {
+        let result = std::panic::catch_unwind(|| production_source(source));
+        let payload = result.expect_err("include trong macro_rules! phải panic");
+        assert!(
+            panic_message(payload).contains("token `include!` trong macro_rules!"),
+            "source {source:?}"
+        );
+    }
+    for lib in [
+        "some_macro! { include!(\"gen.rs\"); }\n",
+        "#[cfg(test)]\nsome_macro! { include!(\"gen.rs\"); }\n",
+        "#[cfg(test)]\nfn f() {\n    some_macro! { include!(\"gen.rs\"); }\n}\n",
+    ] {
+        let entries = files(&[("src/lib.rs", lib)]);
+        let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+        let payload = result.expect_err("include trong macro invocation phải panic");
+        assert!(
+            panic_message(payload).contains("token `include!` trong macro invocation"),
+            "lib {lib:?}"
+        );
+    }
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\nmod tests {\n    \
+                 some_macro! { include!(\"checks.rs\"); }\n}\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/checks.rs", "pub const T: &str = \"orphan.code\";\n"),
+        ])),
+        BTreeSet::from(["prod.code".to_owned()])
+    );
+}
+
+#[test]
+fn production_mod_decl_unresolved_is_fail_closed() {
+    // BLOCK vòng 6 (B4): khai báo `mod` production không phân giải
+    // được vào tập quét (path `.txt`/ngoài gốc/thiếu file) là
+    // fail-closed panic; khai báo phía test/gated thì bỏ qua.
+    let files = |entries: &[(&str, &str)]| -> Vec<(PathBuf, String)> {
+        entries
+            .iter()
+            .map(|(path, source)| (PathBuf::from(path), (*source).to_owned()))
+            .collect()
+    };
+    for lib in [
+        "pub mod missing;\n",
+        "#[path = \"checks.txt\"]\npub mod checks;\n",
+        "#[path = \"../outside.rs\"]\npub mod outside;\n",
+        "#[path = \"/tmp/outside.rs\"]\npub mod outside;\n",
+        "#[path = \"spec/missing.rs\"]\npub mod missing;\n",
+        "#[path = \"../spec\"]\nmod outer {\n    pub mod checks;\n}\n",
+        "mod outer {\n    pub mod checks;\n}\n",
+        "#[cfg(test)]\nfn t() {}\npub mod missing;\n",
+        "#[cfg(not(test))]\npub mod missing;\n",
+        "#[cfg(any(all(), test))]\npub mod missing;\n",
+    ] {
+        let entries = files(&[("src/lib.rs", lib)]);
+        let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+        let payload = result.expect_err("mod production không phân giải phải panic");
+        assert!(
+            panic_message(payload).contains("không phân giải vào tập quét"),
+            "lib {lib:?} phải panic vì không phân giải vào tập quét"
+        );
+    }
+    // Khai báo trong file mồ côi trong gốc quét, và trong file
+    // được `include!` production, cũng là production.
+    for entries in [
+        files(&[
+            ("src/lib.rs", "pub mod prod;\n"),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/orphan.rs", "pub mod missing;\n"),
+        ]),
+        files(&[
+            ("src/lib.rs", "include!(\"gen.rs\");\n"),
+            ("src/gen.rs", "pub mod missing;\n"),
+        ]),
+    ] {
+        let result = std::panic::catch_unwind(move || production_codes_from_files(&entries));
+        let payload = result.expect_err("mod production không phân giải phải panic");
+        assert!(
+            panic_message(payload).contains("không phân giải vào tập quét"),
+            "entries phải panic vì không phân giải vào tập quét"
+        );
+    }
+
+    // Đối chứng: khai báo phía test/gated không phân giải được thì
+    // bỏ qua, kể cả trong file test tách riêng/item bị gate.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "pub mod prod;\n#[cfg(test)]\nmod missing;\n\
+                 #[cfg(any())]\n#[path = \"checks.txt\"]\nmod checks;\n\
+                 #[cfg(test)]\n#[path = \"../outside.rs\"]\nmod outside;\n\
+                 #[cfg(test)]\nfn f() {\n    mod inner_missing;\n}\n\
+                 mod outer {\n    #![cfg(test)]\n    mod inner_missing2;\n}\n\
+                 #[cfg(test)]\nmod tests;\n",
+            ),
+            ("src/prod.rs", "pub const A: &str = \"prod.code\";\n"),
+            (
+                "src/tests.rs",
+                "mod missing;\n#[path = \"../outside.rs\"]\nmod outside;\n",
+            ),
+        ])),
+        BTreeSet::from(["prod.code".to_owned()])
+    );
+    // Khai báo production phân giải được vẫn quét đúng, đối số
+    // `#[path]` tên file trần không bị trích như literal mã.
+    assert_eq!(
+        production_codes_from_files(&files(&[
+            (
+                "src/lib.rs",
+                "#[path = \"checks.rs\"]\npub mod checks;\n\
+                 #[path = \"spec/../prod.rs\"]\npub mod prod;\n",
+            ),
+            ("src/checks.rs", "pub const A: &str = \"prod.code\";\n"),
+            ("src/prod.rs", "pub const B: &str = \"other.code\";\n"),
+        ])),
+        BTreeSet::from(["other.code".to_owned(), "prod.code".to_owned()])
     );
 }
 
