@@ -19796,4 +19796,164 @@ mod tests {
         );
         assert_eq!(state_of(&backup), before);
     }
+
+    #[test]
+    fn disable_restriction_presenter_is_grant_device_and_writing_intact_qa() {
+        // QA Part A bổ sung: presenter lúc tiêu thụ là thiết bị
+        // trên grant, không phải thiết bị trong ảnh chụp (grant
+        // thiết bị phụ + ảnh chụp máy chính: initiator là grant
+        // thì AccountRestricted, initiator là ảnh chụp thì qua trục
+        // khởi tạo và GrantMismatch ở gắn kết); tắt bị từ chối vì
+        // phía khởi tạo không hủy bản Writing; thử lại exact bị từ
+        // chối vì hạn chế không phá bản ghi thao tác cuối.
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let snapshot_of = |restriction| {
+            snapshot_with(
+                AccountState::Active,
+                Some(primary()),
+                DeviceTrustState::TrustedPrimary,
+                restriction,
+            )
+        };
+        let secondary_grant = |now| {
+            grant_axes(
+                op(3),
+                account(),
+                secondary(),
+                SensitiveAction::DisableBackup,
+                ReauthenticationMethod::VaultPassword,
+                now,
+                now + 100,
+                now,
+            )
+        };
+        let state_of = |backup: &AccountVaultBackup| {
+            (backup.state(), backup.generation(), backup.last_event_at())
+        };
+
+        let mut backup = enabled();
+        let before = state_of(&backup);
+        assert_eq!(
+            backup.disable(
+                op(3),
+                &snapshot_of(pending(RestrictionInitiator::Known(Some(secondary())))),
+                secondary_grant(1020),
+                policy(),
+                sensitive_policy(),
+                at(1020),
+            ),
+            Err(VaultBackupError::AccountRestricted)
+        );
+        assert_eq!(state_of(&backup), before);
+        assert_eq!(
+            backup.disable(
+                op(3),
+                &snapshot_of(pending(RestrictionInitiator::Known(Some(primary())))),
+                secondary_grant(1030),
+                policy(),
+                sensitive_policy(),
+                at(1030),
+            ),
+            Err(VaultBackupError::GrantMismatch)
+        );
+        assert_eq!(state_of(&backup), before);
+        assert!(matches!(
+            backup.disable(
+                op(3),
+                &primary_snapshot(),
+                disable_grant(op(3), 1040),
+                policy(),
+                sensitive_policy(),
+                at(1040),
+            ),
+            Ok(VaultBackupOutcome::Applied { .. })
+        ));
+
+        // Bản Writing nguyên vẹn khi phía khởi tạo bị chặn; cùng
+        // định danh tắt được từ phía khác và mới hủy Writing.
+        let mut backup = enabled();
+        backup
+            .start(
+                op(3),
+                &primary_snapshot(),
+                snap(9),
+                BackupNetworkObservation::Wifi,
+                policy(),
+                at(1020),
+            )
+            .unwrap();
+        assert!(backup.has_writing());
+        let before = state_of(&backup);
+        assert_eq!(
+            backup.disable(
+                op(4),
+                &snapshot_of(pending(RestrictionInitiator::Known(Some(primary())))),
+                disable_grant(op(4), 1030),
+                policy(),
+                sensitive_policy(),
+                at(1030),
+            ),
+            Err(VaultBackupError::AccountRestricted)
+        );
+        assert_eq!(state_of(&backup), before);
+        assert!(backup.has_writing());
+        assert!(matches!(
+            backup.disable(
+                op(4),
+                &snapshot_of(pending(RestrictionInitiator::Known(Some(secondary())))),
+                disable_grant(op(4), 1040),
+                policy(),
+                sensitive_policy(),
+                at(1040),
+            ),
+            Ok(VaultBackupOutcome::Applied { .. })
+        ));
+        assert!(!backup.has_writing());
+
+        // Thử lại exact: khóa thuần/restriction Unknown chặn
+        // AlreadyApplied; thử lại sạch sau đó vẫn AlreadyApplied.
+        let mut backup = enabled();
+        backup
+            .disable(
+                op(3),
+                &primary_snapshot(),
+                disable_grant(op(3), 1020),
+                policy(),
+                sensitive_policy(),
+                at(1020),
+            )
+            .unwrap();
+        let before = state_of(&backup);
+        for (restriction, expected) in [
+            (
+                AccountRestriction::Locked {
+                    pending_email_change_initiator: None,
+                },
+                Err(VaultBackupError::AccountRestricted),
+            ),
+            (
+                AccountRestriction::Unknown,
+                Err(VaultBackupError::RestrictionUnknown),
+            ),
+            (
+                AccountRestriction::None,
+                Ok(VaultBackupOutcome::AlreadyApplied),
+            ),
+        ] {
+            assert_eq!(
+                backup.disable(
+                    op(3),
+                    &snapshot_of(restriction),
+                    disable_grant(op(3), 1030),
+                    policy(),
+                    sensitive_policy(),
+                    at(1030),
+                ),
+                expected,
+                "{restriction:?}"
+            );
+            assert_eq!(state_of(&backup), before);
+        }
+    }
 }

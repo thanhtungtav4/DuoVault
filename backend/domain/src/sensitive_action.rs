@@ -7484,4 +7484,89 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn check_restriction_at_consume_locked_unknown_and_none_presenter_qa() {
+        // QA Part A bổ sung: trục khóa kèm initiator Unknown/
+        // Known(None) và presenter None — các tổ hợp test trục
+        // khởi tạo chưa phủ. Khóa thuần presenter None vẫn chỉ
+        // RevokeDevice qua; initiator Unknown chặn mọi presenter.
+        let f = fixture();
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let locked = |initiator| AccountRestriction::Locked {
+            pending_email_change_initiator: initiator,
+        };
+        let actions = [
+            SensitiveAction::RevokeDevice {
+                target_device: f.third_device,
+            },
+            SensitiveAction::DisconnectCloud {
+                connection: f.connection,
+            },
+            SensitiveAction::DisableBackup,
+        ];
+        for action in actions {
+            let revoke = matches!(action, SensitiveAction::RevokeDevice { .. });
+            for presenter in [Some(f.device), None] {
+                assert_eq!(
+                    check_restriction_at_consume(
+                        locked(Some(RestrictionInitiator::Unknown)),
+                        action,
+                        presenter,
+                    ),
+                    Err(SensitiveActionDenial::AccountRestricted),
+                    "{action:?} {presenter:?}"
+                );
+            }
+            // Khóa kèm chờ do khóa khôi phục máy lạ khởi tạo:
+            // presenter None là phía khởi tạo; presenter có thiết
+            // bị chỉ qua ở RevokeDevice phòng thủ, hai action còn
+            // lại bị trục khóa chặn.
+            assert_eq!(
+                check_restriction_at_consume(
+                    locked(Some(RestrictionInitiator::Known(None))),
+                    action,
+                    None,
+                ),
+                Err(SensitiveActionDenial::AccountRestricted),
+                "{action:?}"
+            );
+            assert_eq!(
+                check_restriction_at_consume(
+                    locked(Some(RestrictionInitiator::Known(None))),
+                    action,
+                    Some(f.device),
+                ),
+                if revoke {
+                    Ok(())
+                } else {
+                    Err(SensitiveActionDenial::AccountRestricted)
+                },
+                "{action:?}"
+            );
+            // Khóa thuần presenter None: không trục chờ nên
+            // RevokeDevice qua, hai action còn lại bị trục khóa chặn.
+            assert_eq!(
+                check_restriction_at_consume(locked(None), action, None),
+                if revoke {
+                    Ok(())
+                } else {
+                    Err(SensitiveActionDenial::AccountRestricted)
+                },
+                "{action:?}"
+            );
+            // Initiator/restriction Unknown presenter None fail-closed.
+            assert_eq!(
+                check_restriction_at_consume(pending(RestrictionInitiator::Unknown), action, None,),
+                Err(SensitiveActionDenial::AccountRestricted),
+                "{action:?}"
+            );
+            assert_eq!(
+                check_restriction_at_consume(AccountRestriction::Unknown, action, None),
+                Err(SensitiveActionDenial::RestrictionUnknown),
+                "{action:?}"
+            );
+        }
+    }
 }

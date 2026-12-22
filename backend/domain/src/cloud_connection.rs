@@ -11935,4 +11935,118 @@ mod tests {
         );
         assert_eq!(state_of(&agg), before);
     }
+
+    #[test]
+    fn disconnect_restriction_presenter_is_grant_device_qa() {
+        // QA Part A bổ sung: presenter lúc tiêu thụ là thiết bị
+        // trên grant, không phải thiết bị trong ảnh chụp. Grant
+        // thiết bị phụ + ảnh chụp máy chính: initiator là thiết bị
+        // phụ (grant) thì AccountRestricted trước gắn kết;
+        // initiator là máy chính (ảnh chụp) thì trục khởi tạo qua
+        // và gắn kết chặn GrantMismatch. Cả hai từ chối không
+        // mutate/không tiêu hao định danh. Thử lại exact bị từ chối
+        // vì hạn chế không phá bản ghi thao tác cuối.
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let snap = |restriction| {
+            snapshot_with(
+                owner(),
+                AccountState::Active,
+                Some(primary()),
+                DeviceTrustState::TrustedPrimary,
+                restriction,
+            )
+        };
+        let secondary_grant = |now| {
+            grant_axes(
+                op(2),
+                owner(),
+                secondary(),
+                SensitiveAction::DisconnectCloud {
+                    connection: cloud(),
+                },
+                ReauthenticationMethod::VaultPassword,
+                now,
+                now + 100,
+            )
+        };
+        let state_of =
+            |agg: &AccountCloudConnection| (agg.state(), agg.generation(), agg.last_event_at());
+
+        let mut agg = created();
+        let before = state_of(&agg);
+        assert_eq!(
+            agg.disconnect(
+                op(2),
+                &snap(pending(RestrictionInitiator::Known(Some(secondary())))),
+                secondary_grant(1010),
+                policy(),
+                sensitive_policy(),
+                at(1010),
+            ),
+            Err(CloudConnectionError::AccountRestricted)
+        );
+        assert_eq!(state_of(&agg), before);
+        assert_eq!(
+            agg.disconnect(
+                op(2),
+                &snap(pending(RestrictionInitiator::Known(Some(primary())))),
+                secondary_grant(1020),
+                policy(),
+                sensitive_policy(),
+                at(1020),
+            ),
+            Err(CloudConnectionError::GrantMismatch)
+        );
+        assert_eq!(state_of(&agg), before);
+        assert_eq!(
+            agg.disconnect(
+                op(2),
+                &primary_snapshot(),
+                grant(op(2), 1030),
+                policy(),
+                sensitive_policy(),
+                at(1030),
+            ),
+            Ok(CloudConnectionOutcome::Applied {
+                effects: disconnect_effects(),
+            })
+        );
+
+        // Thử lại exact: khóa thuần/restriction Unknown cũng chặn
+        // AlreadyApplied, và sau các từ chối đó thử lại sạch vẫn
+        // AlreadyApplied (bản ghi thao tác cuối nguyên vẹn).
+        let mut agg = disconnected();
+        let before = state_of(&agg);
+        for (restriction, expected) in [
+            (
+                AccountRestriction::Locked {
+                    pending_email_change_initiator: None,
+                },
+                Err(CloudConnectionError::AccountRestricted),
+            ),
+            (
+                AccountRestriction::Unknown,
+                Err(CloudConnectionError::RestrictionUnknown),
+            ),
+            (
+                AccountRestriction::None,
+                Ok(CloudConnectionOutcome::AlreadyApplied),
+            ),
+        ] {
+            assert_eq!(
+                agg.disconnect(
+                    op(2),
+                    &snap(restriction),
+                    grant(op(2), 1020),
+                    policy(),
+                    sensitive_policy(),
+                    at(1020),
+                ),
+                expected,
+                "{restriction:?}"
+            );
+            assert_eq!(state_of(&agg), before);
+        }
+    }
 }

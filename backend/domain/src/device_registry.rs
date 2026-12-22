@@ -22304,4 +22304,115 @@ mod tests {
             assert_eq!(state_of(&aggregate), before);
         }
     }
+
+    #[test]
+    fn revoke_locked_pending_axis_unknown_and_known_none_qa() {
+        // QA Part A bổ sung: khóa kèm trục chờ initiator Unknown
+        // chặn thu hồi mọi presenter (fail-closed), khóa kèm chờ
+        // do khóa khôi phục máy lạ Known(None) cho presenter có
+        // thiết bị thu hồi phòng thủ; thử lại exact dưới khóa thuần
+        // nhận AlreadyApplied, restriction Unknown chặn thử lại,
+        // và các từ chối không phá bản ghi thao tác cuối.
+        let f = fx();
+        let locked = |initiator| AccountRestriction::Locked {
+            pending_email_change_initiator: initiator,
+        };
+        let state_of = |aggregate: &AccountDeviceRegistry| {
+            (
+                aggregate.generation(),
+                aggregate.last_event_at(),
+                aggregate.last_operation(),
+                aggregate.trust_state(Some(f.secondary)),
+            )
+        };
+
+        let mut aggregate = with_secondary(&f);
+        let before = state_of(&aggregate);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot_with(
+            &f,
+            &aggregate,
+            AccountState::Active,
+            locked(Some(RestrictionInitiator::Unknown)),
+        );
+        assert_eq!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Err(DeviceRegistryError::AccountRestricted)
+        );
+        assert_eq!(state_of(&aggregate), before);
+        // Cùng định danh trình lại khi hết hạn chế: chưa bị tiêu hao.
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                policy(),
+                at(30),
+            ),
+            Ok(DeviceRegistryOutcome::Revoked { .. })
+        ));
+
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot_with(
+            &f,
+            &aggregate,
+            AccountState::Active,
+            locked(Some(RestrictionInitiator::Known(None))),
+        );
+        assert!(matches!(
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                policy(),
+                at(20),
+            ),
+            Ok(DeviceRegistryOutcome::Revoked { .. })
+        ));
+
+        let mut aggregate = with_secondary(&f);
+        let operation = revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(20));
+        let before = state_of(&aggregate);
+        for (restriction, expected) in [
+            (
+                locked(Some(RestrictionInitiator::Unknown)),
+                Err(DeviceRegistryError::AccountRestricted),
+            ),
+            (
+                AccountRestriction::Unknown,
+                Err(DeviceRegistryError::RestrictionUnknown),
+            ),
+            (locked(None), Ok(DeviceRegistryOutcome::AlreadyApplied)),
+            (
+                AccountRestriction::None,
+                Ok(DeviceRegistryOutcome::AlreadyApplied),
+            ),
+        ] {
+            let snap = snapshot_with(&f, &aggregate, AccountState::Active, restriction);
+            assert_eq!(
+                aggregate.revoke_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                    policy(),
+                    at(30),
+                ),
+                expected,
+                "{restriction:?}"
+            );
+            assert_eq!(state_of(&aggregate), before);
+        }
+    }
 }
