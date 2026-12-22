@@ -183,7 +183,7 @@ BEGIN
     -- database, that could replace it here; the effective
     -- session value is empty too, which also catches a
     -- search_path smuggled in through connection options. The
-    -- pinned row must equal exactly ARRAY['search_path='], not
+    -- pinned row must equal exactly ARRAY['search_path=' || pg_catalog.quote_ident('')], not
     -- merely contain it: containment would let a second GUC
     -- ride along in the same row (for example
     -- session_replication_role, which disables triggers). And
@@ -195,7 +195,7 @@ BEGIN
         WHERE setrole IN (owner_oid, migrator_oid, app_oid,
                 worker_oid)
             AND setdatabase = 0
-            AND setconfig = ARRAY['search_path=']) <> 4
+            AND setconfig = ARRAY['search_path=' || pg_catalog.quote_ident('')]) <> 4
         OR EXISTS (
             SELECT 1 FROM pg_db_role_setting
             WHERE (setrole IN (owner_oid, migrator_oid, app_oid,
@@ -210,10 +210,10 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_parameter_acl AS pa
             CROSS JOIN LATERAL aclexplode(
-                coalesce(pa.paracl, '{}'::aclitem[])) AS a
+                nullif(pa.paracl, '{}'::aclitem[])) AS a
             WHERE a.grantee IN (0, owner_oid, migrator_oid,
                 app_oid, worker_oid))
-        OR current_setting('search_path') <> '' THEN
+        OR current_setting('search_path') <> pg_catalog.quote_ident('') THEN
         RAISE EXCEPTION 'duetvault grants preflight failed';
     END IF;
     -- Database ACL: the database owner (datdba, an
@@ -240,7 +240,7 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_database AS d
             CROSS JOIN LATERAL aclexplode(
-                coalesce(d.datacl, '{}'::aclitem[])) AS a
+                nullif(d.datacl, '{}'::aclitem[])) AS a
             WHERE d.datname = current_database()
                 AND (a.grantee NOT IN (migrator_oid, app_oid,
                         worker_oid, owner_oid, d.datdba)
@@ -255,7 +255,7 @@ BEGIN
                 OR count(*) <> 4
             FROM pg_database AS d
             CROSS JOIN LATERAL aclexplode(
-                coalesce(d.datacl, '{}'::aclitem[])) AS a
+                nullif(d.datacl, '{}'::aclitem[])) AS a
             WHERE d.datname = current_database()
                 AND a.grantee IN (owner_oid, migrator_oid,
                     app_oid, worker_oid)) THEN
@@ -279,7 +279,7 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_namespace AS n
             CROSS JOIN LATERAL aclexplode(
-                coalesce(n.nspacl, '{}'::aclitem[])) AS a
+                nullif(n.nspacl, '{}'::aclitem[])) AS a
             WHERE n.nspname = 'public'
                 AND (a.grantee <> (SELECT oid FROM pg_roles
                         WHERE rolname = 'pg_database_owner')
@@ -290,7 +290,7 @@ BEGIN
                 OR count(*) <> 2
             FROM pg_namespace AS n
             CROSS JOIN LATERAL aclexplode(
-                coalesce(n.nspacl, '{}'::aclitem[])) AS a
+                nullif(n.nspacl, '{}'::aclitem[])) AS a
             WHERE n.nspname = 'public') THEN
         RAISE EXCEPTION 'duetvault grants preflight failed';
     END IF;
@@ -331,7 +331,7 @@ BEGIN
     -- default, applied_at clock_timestamp() by exact deparse.
     -- Exactly four constraints (the PK and three checks),
     -- validated, local, coninhcount 0, by exact
-    -- pg_get_constraintdef including the \A/\z anchors; the
+    -- pg_get_constraintdef including the \A/\Z anchors; the
     -- G1 parser-verification pass must confirm these deparse
     -- spellings on PostgreSQL 17 and must never loosen them
     -- to a pattern match. No trigger (internal or not),
@@ -351,7 +351,7 @@ BEGIN
     -- file on purpose: manual runs without executor-created
     -- state are not a valid path, and state is never created
     -- after 0019 or backfilled.
-    IF (SELECT array_agg(relname
+    IF (SELECT array_agg(relname::text
             ORDER BY relname COLLATE "C")
         FROM pg_class
         WHERE relnamespace = migration_schema_oid
@@ -365,7 +365,7 @@ BEGIN
                     OR relpersistence <> 'p'
                     OR relreplident <> 'd'
                     OR relispartition OR relhassubclass))
-        OR (SELECT array_agg(relname
+        OR (SELECT array_agg(relname::text
                 ORDER BY relname COLLATE "C")
             FROM pg_class
             WHERE relnamespace = migration_schema_oid
@@ -391,7 +391,7 @@ BEGIN
                 AND relkind NOT IN ('r', 'i'))
         OR EXISTS (SELECT 1 FROM pg_proc
             WHERE pronamespace = migration_schema_oid)
-        OR (SELECT array_agg(typname
+        OR (SELECT array_agg(typname::text
                 ORDER BY typname COLLATE "C")
             FROM pg_type
             WHERE typnamespace = migration_schema_oid)
@@ -436,7 +436,7 @@ BEGIN
                         THEN '-'
                         ELSE (SELECT cn.nspname || '.'
                                 || co.collname || ':'
-                                || co.collprovider || ':'
+                                || co.collprovider::text || ':'
                                 || co.collisdeterministic
                             FROM pg_collation AS co
                             JOIN pg_namespace AS cn
@@ -474,7 +474,7 @@ BEGIN
                 AND at.attname = 'applied_at'
                 AND pg_get_expr(d.adbin, d.adrelid)
                     = 'clock_timestamp()')
-        OR (SELECT array_agg(con.conname || ':' || con.contype
+        OR (SELECT array_agg(con.conname || ':' || con.contype::text
                     || ':' || pg_get_constraintdef(con.oid)
                 ORDER BY con.conname COLLATE "C")
             FROM pg_constraint AS con
@@ -482,11 +482,11 @@ BEGIN
             IS DISTINCT FROM
                 ARRAY[
                     'ck_applied_migrations_name:c:'
-                    'CHECK ((name ~ E''\\A[0-9]{4}_[a-z0-9]+'
-                    '(_[a-z0-9]+)*\\.sql\\z''::text))',
+                    'CHECK ((name ~ ''\A[0-9]{4}_[a-z0-9]+'
+                    '(_[a-z0-9]+)*\.sql\Z''::text))',
                     'ck_applied_migrations_sha256:c:'
                     'CHECK ((sha256 ~ '
-                    'E''\\A[0-9a-f]{64}\\z''::text))',
+                    '''\A[0-9a-f]{64}\Z''::text))',
                     'ck_applied_migrations_version:c:'
                     'CHECK ((version >= 1))',
                     'pk_applied_migrations:p:'
@@ -494,7 +494,8 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_constraint AS con
             WHERE con.conrelid = state_table_oid
-                AND (NOT con.convalidated OR con.connoinherit
+                AND (NOT con.convalidated
+                    OR con.connoinherit IS DISTINCT FROM (con.contype = 'p')
                     OR NOT con.conislocal
                     OR con.coninhcount <> 0))
         OR EXISTS (SELECT 1 FROM pg_trigger AS t
@@ -519,21 +520,21 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_namespace AS msn
             CROSS JOIN LATERAL aclexplode(
-                coalesce(msn.nspacl, '{}'::aclitem[])) AS a
+                nullif(msn.nspacl, '{}'::aclitem[])) AS a
             WHERE msn.oid = migration_schema_oid
                 AND (a.grantee <> owner_oid
                     OR a.grantor <> owner_oid))
         OR EXISTS (
             SELECT 1 FROM pg_class AS msc
             CROSS JOIN LATERAL aclexplode(
-                coalesce(msc.relacl, '{}'::aclitem[])) AS a
+                nullif(msc.relacl, '{}'::aclitem[])) AS a
             WHERE msc.relnamespace = migration_schema_oid
                 AND (a.grantee <> owner_oid
                     OR a.grantor <> owner_oid))
         OR EXISTS (
             SELECT 1 FROM pg_type AS mst
             CROSS JOIN LATERAL aclexplode(
-                coalesce(mst.typacl, '{}'::aclitem[])) AS a
+                nullif(mst.typacl, '{}'::aclitem[])) AS a
             WHERE mst.typnamespace = migration_schema_oid
                 AND (a.grantee <> owner_oid
                     OR a.grantor <> owner_oid))
@@ -568,7 +569,7 @@ BEGIN
     -- the owner, none with row security enabled or forced, and
     -- no policy on any of them (RLS is deferred, see design
     -- note; a policy appearing early is drift, not a bonus).
-    IF (SELECT array_agg(relname
+    IF (SELECT array_agg(relname::text
             ORDER BY relname COLLATE "C")
         FROM pg_class
         WHERE relnamespace = app_schema_oid
@@ -631,10 +632,10 @@ BEGIN
     -- planner support hook rides along) and none leakproof
     -- (so no function can be pushed into a security-barrier
     -- view or a row-security qual ahead of the rows it may
-    -- see), each pinning exactly ARRAY['search_path='] as its whole
+    -- see), each pinning exactly ARRAY['search_path=' || pg_catalog.quote_ident('')] as its whole
     -- proconfig, not merely containing it, so no second GUC
     -- (for example session_replication_role) rides along.
-    IF (SELECT array_agg(proname
+    IF (SELECT array_agg(proname::text
             ORDER BY proname COLLATE "C")
         FROM pg_proc
         WHERE pronamespace = app_schema_oid) IS DISTINCT FROM
@@ -713,7 +714,7 @@ BEGIN
                     OR prolang <> (SELECT oid FROM pg_language
                         WHERE lanname = 'plpgsql')
                     OR proconfig IS DISTINCT FROM
-                        ARRAY['search_path='])) THEN
+                        ARRAY['search_path=' || pg_catalog.quote_ident('')])) THEN
         RAISE EXCEPTION 'duetvault grants preflight failed';
     END IF;
     -- No other object kind hides in schema app: no sequence,
@@ -775,7 +776,7 @@ BEGIN
             SELECT 1 FROM pg_class
             WHERE relnamespace = app_schema_oid
                 AND relkind NOT IN ('r', 'i'))
-        OR (SELECT array_agg(c.relname
+        OR (SELECT array_agg(c.relname::text
                 ORDER BY c.relname COLLATE "C")
             FROM pg_class AS c
             WHERE c.relnamespace = app_schema_oid
@@ -861,7 +862,7 @@ BEGIN
                     'uq_space_item_uploads_committed_item',
                     'uq_space_memberships_current_invite',
                     'uq_space_memberships_last_departure_invite']
-        OR (SELECT array_agg(c.relname
+        OR (SELECT array_agg(c.relname::text
                 ORDER BY c.relname COLLATE "C")
             FROM pg_class AS c
             WHERE c.relnamespace = app_schema_oid
@@ -1204,7 +1205,7 @@ BEGIN
             JOIN pg_namespace AS tn ON tn.oid = t.typnamespace
             WHERE p.pronamespace = app_schema_oid), ''),
             'UTF8')), 'hex')
-            <> 'e4a59a3fd3f5414fae4a2db35924de76904499fdb95ac4508aada1c19cf94c51'
+            <> '9efd73f17eb146566d9908a5aff3c6e3ed6ee6abe28c4205de94c36aa1e6804c'
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(t.tgname || ':' || c.relname
                     || ':' || fn.nspname || '.' || p.proname
@@ -1241,7 +1242,7 @@ BEGIN
                         THEN '-'
                         ELSE (SELECT cn.nspname || '.'
                                 || co.collname || ':'
-                                || co.collprovider || ':'
+                                || co.collprovider::text || ':'
                                 || co.collisdeterministic
                             FROM pg_collation AS co
                             JOIN pg_namespace AS cn
@@ -1270,7 +1271,7 @@ BEGIN
             WHERE c.relnamespace = app_schema_oid)
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(c.relname || ':' || con.conname
-                    || ':' || con.contype, ','
+                    || ':' || con.contype::text, ','
                 ORDER BY c.relname COLLATE "C",
                     con.conname COLLATE "C")
             FROM pg_constraint AS con
@@ -1294,22 +1295,24 @@ BEGIN
             JOIN pg_class AS c ON c.oid = con.conrelid
             WHERE c.relnamespace = app_schema_oid
                 AND con.contype = 'f' AND con.condeferrable
-                AND con.coninitdeferred) <> 5
+                AND con.condeferred) <> 5
         OR EXISTS (
             SELECT 1 FROM pg_constraint AS con
             JOIN pg_class AS c ON c.oid = con.conrelid
             WHERE c.relnamespace = app_schema_oid
-                AND (NOT con.convalidated OR con.connoinherit
+                AND (NOT con.convalidated
+                    OR con.connoinherit IS DISTINCT FROM (con.contype <> 'c')
                     OR NOT con.conislocal
                     OR con.coninhcount <> 0
                     OR (con.contype = 'f'
                         AND (con.confupdtype <> 'a'
                             OR con.confdeltype <> 'r'
                             OR con.confmatchtype <> 's'))
+                    OR (con.contype = 't' AND NOT con.condeferrable)
                     OR (con.condeferrable
-                        AND NOT (con.contype = 'f'
-                            AND con.coninitdeferred))
-                    OR (con.coninitdeferred
+                        AND NOT (con.contype IN ('f', 't')
+                            AND con.condeferred))
+                    OR (con.condeferred
                         AND NOT con.condeferrable)))
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(c.relname || ':' || tn.nspname
@@ -1542,28 +1545,28 @@ BEGIN
     IF EXISTS (
             SELECT 1 FROM pg_namespace AS n
             CROSS JOIN LATERAL aclexplode(
-                coalesce(n.nspacl, '{}'::aclitem[])) AS a
+                nullif(n.nspacl, '{}'::aclitem[])) AS a
             WHERE n.oid = app_schema_oid
                 AND (a.grantee <> owner_oid
                     OR a.grantor <> owner_oid))
         OR EXISTS (
             SELECT 1 FROM pg_class AS c
             CROSS JOIN LATERAL aclexplode(
-                coalesce(c.relacl, '{}'::aclitem[])) AS a
+                nullif(c.relacl, '{}'::aclitem[])) AS a
             WHERE c.relnamespace = app_schema_oid
                 AND (a.grantee <> owner_oid
                     OR a.grantor <> owner_oid))
         OR EXISTS (
             SELECT 1 FROM pg_proc AS p
             CROSS JOIN LATERAL aclexplode(
-                coalesce(p.proacl, '{}'::aclitem[])) AS a
+                nullif(p.proacl, '{}'::aclitem[])) AS a
             WHERE p.pronamespace = app_schema_oid
                 AND (a.grantee <> owner_oid
                     OR a.grantor <> owner_oid))
         OR EXISTS (
             SELECT 1 FROM pg_type AS t
             CROSS JOIN LATERAL aclexplode(
-                coalesce(t.typacl, '{}'::aclitem[])) AS a
+                nullif(t.typacl, '{}'::aclitem[])) AS a
             WHERE t.typnamespace = app_schema_oid
                 AND (a.grantee <> owner_oid
                     OR a.grantor <> owner_oid))
@@ -1618,7 +1621,7 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_namespace AS n
             CROSS JOIN LATERAL aclexplode(
-                coalesce(n.nspacl, '{}'::aclitem[])) AS a
+                nullif(n.nspacl, '{}'::aclitem[])) AS a
             WHERE n.oid NOT IN (app_schema_oid,
                     migration_schema_oid)
                 AND n.nspname NOT IN ('pg_catalog',
@@ -1631,7 +1634,7 @@ BEGIN
             SELECT 1 FROM pg_class AS c
             JOIN pg_namespace AS n ON n.oid = c.relnamespace
             CROSS JOIN LATERAL aclexplode(
-                coalesce(c.relacl, '{}'::aclitem[])) AS a
+                nullif(c.relacl, '{}'::aclitem[])) AS a
             WHERE n.oid NOT IN (app_schema_oid,
                     migration_schema_oid)
                 AND n.nspname NOT IN ('pg_catalog',
@@ -1645,7 +1648,7 @@ BEGIN
             JOIN pg_class AS c ON c.oid = at.attrelid
             JOIN pg_namespace AS n ON n.oid = c.relnamespace
             CROSS JOIN LATERAL aclexplode(
-                coalesce(at.attacl, '{}'::aclitem[])) AS a
+                nullif(at.attacl, '{}'::aclitem[])) AS a
             WHERE n.oid NOT IN (app_schema_oid,
                     migration_schema_oid)
                 AND n.nspname NOT IN ('pg_catalog',
@@ -1690,7 +1693,7 @@ BEGIN
                     app_oid, worker_oid)
                 OR EXISTS (
                     SELECT 1 FROM aclexplode(
-                        coalesce(w.fdwacl,
+                        nullif(w.fdwacl,
                             '{}'::aclitem[])) AS a
                     WHERE a.grantee IN (0, owner_oid,
                         migrator_oid, app_oid, worker_oid)))
@@ -1700,7 +1703,7 @@ BEGIN
                     app_oid, worker_oid)
                 OR EXISTS (
                     SELECT 1 FROM aclexplode(
-                        coalesce(s.srvacl,
+                        nullif(s.srvacl,
                             '{}'::aclitem[])) AS a
                     WHERE a.grantee IN (0, owner_oid,
                         migrator_oid, app_oid, worker_oid)))
@@ -1714,7 +1717,7 @@ BEGIN
                     app_oid, worker_oid)
                 OR EXISTS (
                     SELECT 1 FROM aclexplode(
-                        coalesce(lo.lomacl,
+                        nullif(lo.lomacl,
                             '{}'::aclitem[])) AS a
                     WHERE a.grantee IN (0, owner_oid,
                         migrator_oid, app_oid, worker_oid)))
@@ -1728,7 +1731,7 @@ BEGIN
                     app_oid, worker_oid)
                 OR EXISTS (
                     SELECT 1 FROM aclexplode(
-                        coalesce(ts.spcacl,
+                        nullif(ts.spcacl,
                             '{}'::aclitem[])) AS a
                     WHERE a.grantee IN (0, owner_oid,
                         migrator_oid, app_oid, worker_oid)))
@@ -1738,7 +1741,7 @@ BEGIN
                     app_oid, worker_oid)
                 OR EXISTS (
                     SELECT 1 FROM aclexplode(
-                        coalesce(l.lanacl,
+                        nullif(l.lanacl,
                             '{}'::aclitem[])) AS a
                     WHERE a.grantee IN (owner_oid, migrator_oid,
                         app_oid, worker_oid)))
@@ -1749,7 +1752,7 @@ BEGIN
                         app_oid, worker_oid)
                     OR EXISTS (
                         SELECT 1 FROM aclexplode(
-                            coalesce(d.datacl,
+                            nullif(d.datacl,
                                 '{}'::aclitem[])) AS a
                         WHERE a.grantee IN (owner_oid,
                             migrator_oid, app_oid,

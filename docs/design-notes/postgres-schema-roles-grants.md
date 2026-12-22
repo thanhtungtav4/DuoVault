@@ -1,5 +1,7 @@
 # Design note: PostgreSQL roles và grants (bootstrap 0000 + slice 0019)
 
+> Cập nhật kiểm chứng: [fixture chạy PostgreSQL 17 thật](../verification/pg17-disposable-apply.md). Các giới hạn/chú thích ban đầu bên dưới mô tả thời điểm viết slice; chưa có executor production, không ký gate.
+
 - **Issue/Epic:** DuetVault backend persistence, phân quyền DB
 - **Tác giả:** Dev (phần roles/grants)
 - **Người duyệt:** Tech Lead (đã duyệt thu hẹp phạm vi slice này);
@@ -224,7 +226,7 @@ failed`, không lộ giá trị hàng) khi bất kỳ điều nào sau đây sai
   thành viên của app/worker/migrator.
 - `search_path = ''` đã pin cho cả bốn role, owner gồm trong đó
   (đúng một dòng toàn cục exact cho mỗi role, đếm = 4), và dòng
-  pin đó bằng exact `setconfig = ARRAY['search_path=']`, không
+  pin đó bằng exact `setconfig = ARRAY['search_path=""']`, không
   phải containment (`@>`): containment cho phép một GUC thứ hai
   đi kèm trong cùng dòng, ví dụ `session_replication_role` (tắt
   trigger). Không dòng override theo-DB nào cho 4 role trên DB
@@ -272,7 +274,7 @@ failed`, không lộ giá trị hàng) khi bất kỳ điều nào sau đây sai
   một default `applied_at clock_timestamp()` deparse exact;
   đúng bốn constraint PK + ba CHECK validated/local/
   `coninhcount = 0` theo `pg_get_constraintdef` exact gồm
-  `\A`/`\z` (G1 parser verify deparse, cấm nới); không
+  `\A`/`\Z` (G1 parser verify deparse, cấm nới); không
   trigger internal/non-internal, rule, policy, inheritance
   parent/child, FK vào/ra, extended statistics, và publication
   chạm bảng/schema state hay `puballtables` (assert publication
@@ -297,7 +299,7 @@ failed`, không lộ giá trị hàng) khi bất kỳ điều nào sau đây sai
   function nào bị đẩy vào security-barrier view/row-security qual
   trước hàng nó được thấy) cho đủ 69 function, không
   `SECURITY DEFINER`, mỗi function có `proconfig` bằng exact
-  `ARRAY['search_path=']` (`IS DISTINCT FROM` bị reject, kể cả
+  `ARRAY['search_path=""']` (`IS DISTINCT FROM` bị reject, kể cả
   null) — không containment, nên không GUC thứ hai nào như
   `session_replication_role` đi kèm được. Mảng tên
   bảng/function/index/trigger đều

@@ -1,5 +1,7 @@
 # Design note: PostgreSQL migration runner (discovery, plan, verify)
 
+> Cập nhật kiểm chứng: [fixture chạy PostgreSQL 17 thật](../verification/pg17-disposable-apply.md). Các giới hạn/chú thích ban đầu bên dưới mô tả thời điểm viết slice; chưa có executor production, không ký gate.
+
 - **Issue/Epic:** DuetVault backend persistence, chạy migration có kiểm soát
 - **Tác giả:** Dev (phần migration runner)
 - **Người duyệt:** Tech Lead (đã duyệt thu hẹp phạm vi phần này);
@@ -234,7 +236,7 @@ Hằng số `STATE_SCHEMA_DDL` là DDL đóng băng exact, không
   `pk_applied_migrations` (PK `version`),
   `ck_applied_migrations_version` (`version >= 1`),
   `ck_applied_migrations_name` và `ck_applied_migrations_sha256`
-  neo bằng `\A`/`\z` của PostgreSQL (không dùng `^`/`$`: `$`
+  neo bằng `\A`/`\Z` của PostgreSQL (không dùng `^`/`$`: `$`
   khớp được trước newline cuối, sẽ lọt tên/checksum mang `\n`;
   phía Python cũng dùng `fullmatch` cho cùng lý do).
 - `REVOKE ALL ON TABLE migration.applied_migrations FROM
@@ -259,7 +261,7 @@ array type của bảng state (cộng TOAST của nó ở ngoại lệ owner),
 dropped/generated/identity, `attacl` null mọi cột, đúng một
 default `clock_timestamp()` theo deparse exact, đúng bốn
 constraint validated/local/`coninhcount = 0` theo
-`pg_get_constraintdef` exact gồm `\A`/`\z`, không
+`pg_get_constraintdef` exact gồm `\A`/`\Z`, không
 trigger/rule/policy/inheritance/FK hai chiều/extended
 statistics/publication chạm bảng/schema state (kể cả
 `puballtables`), ACL schema/bảng/index/type không entry nào
@@ -521,7 +523,7 @@ migration_runner.py [plan|verify] [--migrations-dir DIR]
   state phải fail. Phần này chưa có PostgreSQL thật, không bằng
   chứng G1, không tick gate.
 - **Parser verify deparse/ACL null là việc G1**: spelling exact
-  của `pg_get_constraintdef` (kể cả dạng `E'\\A…\\z'` của hai
+  của `pg_get_constraintdef` (kể cả dạng `E'\\A…\\Z'` của hai
   CHECK regex), `pg_get_expr` cho `clock_timestamp()`, và ACL
   nào materialize thành entry owner hay ở lại null sau
   `CREATE SCHEMA`/`CREATE TABLE`/`REVOKE … FROM PUBLIC` phải
@@ -616,7 +618,7 @@ dataclass/JSON/discovery; checksum đổi theo byte/comment, đổi
 tên thành drift tên; prefix đúng ra pending, apply hết pending
 rỗng, từng drift riêng, baseline bị cấm, sự kiện catalog sai
 type (`0`/`1`, `"false"`/`"true"`) fail-closed; hằng số
-khóa/session/DDL đúng hợp đồng (CHECK neo `\A`/`\z`); hình dạng
+khóa/session/DDL đúng hợp đồng (CHECK neo `\A`/`\Z`); hình dạng
 bốn bước apply; CLI plan mặc định, từ chối password/DSN/arg lạ/
 option lặp/option rỗng không echo secret, đường dẫn cấp vào và
 nội dung applied-JSON không echo vào stderr, lone surrogate

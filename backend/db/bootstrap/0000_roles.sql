@@ -148,7 +148,7 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_database AS d
             CROSS JOIN LATERAL aclexplode(
-                coalesce(d.datacl, '{}'::aclitem[])) AS a
+                nullif(d.datacl, '{}'::aclitem[])) AS a
             WHERE d.datname = current_database()
                 AND a.grantee NOT IN (0, d.datdba))
         OR NOT EXISTS (
@@ -159,7 +159,7 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_namespace AS n
             CROSS JOIN LATERAL aclexplode(
-                coalesce(n.nspacl, '{}'::aclitem[])) AS a
+                nullif(n.nspacl, '{}'::aclitem[])) AS a
             WHERE n.nspname = 'public'
                 AND a.grantee NOT IN (0, (SELECT oid
                     FROM pg_roles
@@ -177,7 +177,7 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_namespace AS n
             CROSS JOIN LATERAL aclexplode(
-                coalesce(n.nspacl, '{}'::aclitem[])) AS a
+                nullif(n.nspacl, '{}'::aclitem[])) AS a
             WHERE n.nspname NOT IN ('pg_catalog',
                     'information_schema', 'pg_toast', 'public')
                 AND n.nspname NOT LIKE 'pg\_temp\_%'
@@ -188,7 +188,7 @@ BEGIN
             SELECT 1 FROM pg_class AS c
             JOIN pg_namespace AS n ON n.oid = c.relnamespace
             CROSS JOIN LATERAL aclexplode(
-                coalesce(c.relacl, '{}'::aclitem[])) AS a
+                nullif(c.relacl, '{}'::aclitem[])) AS a
             WHERE n.nspname NOT IN ('pg_catalog',
                     'information_schema', 'pg_toast')
                 AND n.nspname NOT LIKE 'pg\_temp\_%'
@@ -200,7 +200,7 @@ BEGIN
             JOIN pg_class AS c ON c.oid = at.attrelid
             JOIN pg_namespace AS n ON n.oid = c.relnamespace
             CROSS JOIN LATERAL aclexplode(
-                coalesce(at.attacl, '{}'::aclitem[])) AS a
+                nullif(at.attacl, '{}'::aclitem[])) AS a
             WHERE n.nspname NOT IN ('pg_catalog',
                     'information_schema', 'pg_toast')
                 AND n.nspname NOT LIKE 'pg\_temp\_%'
@@ -239,7 +239,7 @@ BEGIN
                     app_oid, worker_oid)
                 OR EXISTS (
                     SELECT 1 FROM aclexplode(
-                        coalesce(w.fdwacl,
+                        nullif(w.fdwacl,
                             '{}'::aclitem[])) AS a
                     WHERE a.grantee IN (0, owner_oid,
                         migrator_oid, app_oid, worker_oid)))
@@ -249,7 +249,7 @@ BEGIN
                     app_oid, worker_oid)
                 OR EXISTS (
                     SELECT 1 FROM aclexplode(
-                        coalesce(s.srvacl,
+                        nullif(s.srvacl,
                             '{}'::aclitem[])) AS a
                     WHERE a.grantee IN (0, owner_oid,
                         migrator_oid, app_oid, worker_oid)))
@@ -263,7 +263,7 @@ BEGIN
                     app_oid, worker_oid)
                 OR EXISTS (
                     SELECT 1 FROM aclexplode(
-                        coalesce(lo.lomacl,
+                        nullif(lo.lomacl,
                             '{}'::aclitem[])) AS a
                     WHERE a.grantee IN (0, owner_oid,
                         migrator_oid, app_oid, worker_oid)))
@@ -277,7 +277,7 @@ BEGIN
                     app_oid, worker_oid)
                 OR EXISTS (
                     SELECT 1 FROM aclexplode(
-                        coalesce(ts.spcacl,
+                        nullif(ts.spcacl,
                             '{}'::aclitem[])) AS a
                     WHERE a.grantee IN (0, owner_oid,
                         migrator_oid, app_oid, worker_oid)))
@@ -287,7 +287,7 @@ BEGIN
                     app_oid, worker_oid)
                 OR EXISTS (
                     SELECT 1 FROM aclexplode(
-                        coalesce(l.lanacl,
+                        nullif(l.lanacl,
                             '{}'::aclitem[])) AS a
                     WHERE a.grantee IN (owner_oid, migrator_oid,
                         app_oid, worker_oid)))
@@ -298,7 +298,7 @@ BEGIN
                         app_oid, worker_oid)
                     OR EXISTS (
                         SELECT 1 FROM aclexplode(
-                            coalesce(d.datacl,
+                            nullif(d.datacl,
                                 '{}'::aclitem[])) AS a
                         WHERE a.grantee IN (owner_oid,
                             migrator_oid, app_oid,
@@ -306,7 +306,7 @@ BEGIN
         OR EXISTS (
             SELECT 1 FROM pg_parameter_acl AS pa
             CROSS JOIN LATERAL aclexplode(
-                coalesce(pa.paracl, '{}'::aclitem[])) AS a
+                nullif(pa.paracl, '{}'::aclitem[])) AS a
             WHERE a.grantee IN (0, owner_oid, migrator_oid,
                 app_oid, worker_oid))
         OR EXISTS (

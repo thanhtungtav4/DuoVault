@@ -1,0 +1,27 @@
+name: PG17 fixture
+
+on:
+  pull_request:
+    paths:
+      - 'backend/db/**'
+      - 'tools/db/test_pg17.py'
+      - '.github/workflows/pg17-fixture.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg17-fixture-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  apply:
+    name: PostgreSQL 17 fresh apply and resume
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Apply bootstrap and migrations on a disposable PostgreSQL 17
+        run: /usr/bin/python3 -Bu tools/db/test_pg17.py
