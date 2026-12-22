@@ -278,7 +278,7 @@ use crate::lease::{AccountState, DeviceState, MembershipState, PolicyVersion};
 use crate::permission::{Action, DeviceContext, MemberPermissions, authorize};
 use crate::quota::{ByteCount, OwnershipAdmission, OwnershipSource, ownership_admission};
 use crate::sensitive_action::{
-    AccountRestriction, SensitiveActionDenial, check_restriction_at_consume,
+    AccountRestriction, SensitiveAction, SensitiveActionDenial, check_restriction_at_consume,
     lifecycle_restriction_action,
 };
 use crate::space::{Epoch, Role};
@@ -445,14 +445,17 @@ pub struct LifecycleSnapshot {
     /// [`AccountRestriction::Unknown`], fail-closed tại điểm tiêu
     /// thụ). Chỉ thực thi tại các điểm tiêu thụ đã liệt kê —
     /// `check_sensitive` của vòng đời cho xóa space/đóng tài khoản/
-    /// chuyển chủ/đổi chế độ xóa, thu hồi thành viên
-    /// ([`crate::membership`]), xóa tệp thường
-    /// ([`crate::item_deletion`]) — và **inert** ở mọi nơi khác:
-    /// cấm xét trường này trong `validate_snapshot`/
+    /// chuyển chủ/đổi chế độ xóa, khôi phục **loại thành viên**
+    /// ([`SpaceLifecycle::recover`] khi yêu cầu xóa không phải của
+    /// chủ và thành viên còn đó: xét như thu hồi thành viên, lớp
+    /// phòng thủ), thu hồi thành viên ([`crate::membership`]), xóa
+    /// tệp thường ([`crate::item_deletion`]) — và **inert** ở mọi
+    /// nơi khác: cấm xét trường này trong `validate_snapshot`/
     /// [`SpaceLifecycle::authorize_action`] hay bất kỳ cổng quyền
-    /// nào, để đường rời/khôi phục/hoàn tất tham gia không bị blanket
-    /// chặn. Không vào bản ghi/`rehydrate`/hàng rào kỳ vọng: hạn chế
-    /// là trạng thái tài khoản hiện tại, không phải trạng thái space.
+    /// nào, để đường rời/khôi phục giữ thành viên/hoàn tất tham gia
+    /// không bị blanket chặn. Không vào bản ghi/`rehydrate`/hàng rào
+    /// kỳ vọng: hạn chế là trạng thái tài khoản hiện tại, không phải
+    /// trạng thái space.
     pub restriction: AccountRestriction,
 }
 
@@ -970,7 +973,12 @@ pub enum LifecycleOperationKind {
 /// Tham số ngữ nghĩa của một thao tác, lưu cùng thao tác cuối để thử lại
 /// cùng định danh nhưng khác tham số bị nhận là xung đột thay vì
 /// `AlreadyApplied`. Bằng chứng xác thực lại/cửa sổ hiệu lực không nằm
-/// trong fingerprint: thử lại được cấp bằng chứng tươi.
+/// trong fingerprint: thử lại được cấp bằng chứng tươi. Riêng
+/// `Recover` loại thành viên ghi [`OperationParameters::Member`] của
+/// thành viên bị loại (khôi phục giữ/không còn thành viên ghi `None`):
+/// sau khi áp dụng pha/thành viên hiện tại không còn cho biết lần
+/// khôi phục đó có loại ai không, fingerprint này là nguồn duy nhất
+/// để thử lại exact kiểm lại hạn chế như thu hồi thành viên.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum OperationParameters {
     None,
@@ -1137,8 +1145,10 @@ pub enum LifecycleError {
     #[error("provider progress regression")]
     ProviderProgressRegression,
     /// Hạn chế tài khoản của actor chặn thao tác lúc tiêu thụ (Part
-    /// B): phía khởi tạo chờ đổi email mất email cũ, hoặc tài khoản
-    /// đang khóa phòng thủ. Không mutate, không tiêu hao định danh.
+    /// B): phía khởi tạo chờ đổi email mất email cũ; khóa phòng thủ
+    /// chặn các thao tác `InitiatorBlocked` còn khôi phục loại
+    /// thành viên (phòng thủ như thu hồi) chỉ chặn phía khởi tạo.
+    /// Không mutate, không tiêu hao định danh.
     #[error("account restricted")]
     AccountRestricted,
     /// Không suy được hạn chế tài khoản của actor: fail-closed tại
@@ -1790,9 +1800,13 @@ impl SpaceLifecycle {
     /// xóa — đều `InitiatorBlocked`, presenter là thiết bị ảnh chụp
     /// mà bằng chứng đã gắn exact). Kind ánh xạ `None`
     /// (Recover/ExtendSpace/ClearSecurityLock/ClearCloudLock/
-    /// ResolveOverLimit) không xét hạn chế, kể cả `Unknown`. Điểm
-    /// kiểm duy nhất này phục vụ cả lần áp dụng đầu lẫn thử lại exact
-    /// (qua `check_replay_snapshot`), luôn trước kết cục
+    /// ResolveOverLimit) không xét hạn chế **tại đây**, kể cả
+    /// `Unknown`: riêng khôi phục loại thành viên được
+    /// [`SpaceLifecycle::recover`] kiểm thêm như `RevokeMember`
+    /// (lớp phòng thủ) vì hệ quả loại thành viên của nó không nằm
+    /// trong kind, còn khôi phục giữ/không còn thành viên thì inert.
+    /// Điểm kiểm duy nhất này phục vụ cả lần áp dụng đầu lẫn thử lại
+    /// exact (qua `check_replay_snapshot`), luôn trước kết cục
     /// `AlreadyApplied` và mọi mutate: bị từ chối thì không đổi
     /// trạng thái/`generation`/`last_event_at`/`last_operation`,
     /// không tiêu hao định danh thao tác. Thứ tự: gắn kết lệch →
@@ -1820,13 +1834,46 @@ impl SpaceLifecycle {
         // `TransferOwnership`: verdict chỉ phụ thuộc biến thể action
         // (xem doc `lifecycle_restriction_action`).
         if let Some(action) = lifecycle_restriction_action(kind, self.space_id, snapshot.actor) {
-            check_restriction_at_consume(snapshot.restriction, action, Some(snapshot.device_id))
-                .map_err(|denial| match denial {
-                    SensitiveActionDenial::RestrictionUnknown => LifecycleError::RestrictionUnknown,
-                    _ => LifecycleError::AccountRestricted,
-                })?;
+            Self::check_restriction(snapshot, action)?;
         }
         Ok(())
+    }
+
+    /// Kiểm hạn chế lúc tiêu thụ cho một action do chính aggregate
+    /// dựng, presenter là thiết bị ảnh chụp (bằng chứng đã gắn exact
+    /// thiết bị đó ở `check_sensitive` trước khi điểm này được gọi
+    /// cho khôi phục loại thành viên). Ánh xạ lỗi dùng chung mọi
+    /// điểm tiêu thụ vòng đời.
+    fn check_restriction(
+        snapshot: &LifecycleSnapshot,
+        action: SensitiveAction,
+    ) -> Result<(), LifecycleError> {
+        check_restriction_at_consume(snapshot.restriction, action, Some(snapshot.device_id))
+            .map_err(|denial| match denial {
+                SensitiveActionDenial::RestrictionUnknown => LifecycleError::RestrictionUnknown,
+                _ => LifecycleError::AccountRestricted,
+            })
+    }
+
+    /// Khôi phục loại `member` tương đương thu hồi thành viên
+    /// (`member` bị loại, epoch xoay, hủy lời mời) nên xét hạn chế
+    /// đúng như `RevokeMember` lớp phòng thủ: phía khởi tạo chờ đổi
+    /// email/`Unknown` chặn, thiết bị khác/`Known(None)`/khóa thuần
+    /// `Locked(None)` qua. Gọi trước mọi mutate và trước kết cục
+    /// thử lại exact; từ chối không đổi trạng thái, không tiêu hao
+    /// định danh thao tác.
+    fn check_recover_member_removal_restriction(
+        &self,
+        snapshot: &LifecycleSnapshot,
+        member: AccountId,
+    ) -> Result<(), LifecycleError> {
+        Self::check_restriction(
+            snapshot,
+            SensitiveAction::RevokeMember {
+                space: self.space_id,
+                member,
+            },
+        )
     }
 
     /// Ảnh chụp người nhận + xác thực lại + sẵn sàng cloud đủ dung
@@ -2478,6 +2525,20 @@ impl SpaceLifecycle {
     /// còn chủ. Mọi lần khôi phục đều xoay epoch; điều kiện nền và
     /// nghĩa vụ token/xóa nguồn giữ nguyên.
     ///
+    /// Khôi phục **loại thành viên** (yêu cầu xóa không phải của chủ
+    /// và thành viên còn đó) tương đương thu hồi thành viên nên xét
+    /// hạn chế tài khoản của chủ lúc tiêu thụ như `RevokeMember`
+    /// lớp phòng thủ, presenter là thiết bị ảnh chụp: phía khởi tạo
+    /// chờ đổi email mất email cũ (kể cả initiator `Unknown`) và
+    /// hạn chế `Unknown` chặn trước mọi mutate và trước kết cục
+    /// `AlreadyApplied` của thử lại exact, không đổi trạng thái,
+    /// không tiêu hao định danh thao tác; thiết bị khác,
+    /// `Known(None)` và khóa thuần `Locked(None)` qua. Thành viên
+    /// bị loại ghi vào fingerprint
+    /// ([`OperationParameters::Member`]) để thử lại exact kiểm lại
+    /// đúng đích đó. Khôi phục giữ thành viên hoặc không còn thành
+    /// viên thì inert với hạn chế, kể cả `Unknown`.
+    ///
     /// # Errors
     ///
     /// Như [`SpaceLifecycle::request_delete`], cộng
@@ -2489,11 +2550,32 @@ impl SpaceLifecycle {
         evidence: &SensitiveOperationEvidence,
         now: UnixSeconds,
     ) -> Result<TransitionOutcome, LifecycleError> {
+        // Thành viên lần khôi phục này sẽ loại, suy từ pha hiện tại
+        // trước mọi mutate; thử lại exact pha đã về `Open` và thành
+        // viên đã trống nên đích loại lấy từ fingerprint đã ghi.
+        let removed_member = match self.phase {
+            LifecyclePhase::RecoveryHold { requested_by, .. }
+                if requested_by != DeleteRequester::Owner =>
+            {
+                self.member
+            }
+            _ => None,
+        };
+        let parameters = match removed_member {
+            Some(member) => OperationParameters::Member { member },
+            // Cùng định danh với thao tác cuối là thử lại/xung đột:
+            // giữ nguyên fingerprint đã ghi để `begin_operation` đối
+            // chiếu loại/chủ thể/tham số như mọi thao tác khác.
+            None => match self.last_operation {
+                Some(last) if last.id == operation_id => last.parameters,
+                _ => OperationParameters::None,
+            },
+        };
         if let Some(outcome) = self.begin_operation(
             operation_id,
             LifecycleOperationKind::Recover,
             Some(snapshot.actor),
-            OperationParameters::None,
+            parameters,
             now,
             |lc| {
                 lc.check_replay_owner(
@@ -2501,18 +2583,22 @@ impl SpaceLifecycle {
                     operation_id,
                     Some((evidence, SensitiveOperationKind::Recover)),
                     now,
-                )
+                )?;
+                // Thử lại exact của khôi phục loại thành viên kiểm
+                // lại hạn chế như thu hồi trước `AlreadyApplied`;
+                // fingerprint `None` (giữ/không còn thành viên) inert.
+                if let Some(last) = lc.last_operation
+                    && let OperationParameters::Member { member } = last.parameters
+                {
+                    lc.check_recover_member_removal_restriction(snapshot, member)?;
+                }
+                Ok(())
             },
         )? {
             return Ok(outcome);
         }
         let role = self.validate_primary_snapshot(snapshot)?;
-        let LifecyclePhase::RecoveryHold {
-            requested_by,
-            deadline,
-            ..
-        } = self.phase
-        else {
+        let LifecyclePhase::RecoveryHold { deadline, .. } = self.phase else {
             return Err(LifecycleError::InvalidPhase);
         };
         if now >= deadline {
@@ -2528,12 +2614,14 @@ impl SpaceLifecycle {
             operation_id,
             now,
         )?;
+        if let Some(member) = removed_member {
+            self.check_recover_member_removal_restriction(snapshot, member)?;
+        }
         let plan = self.plan(true, true)?;
-        let former_member = if requested_by == DeleteRequester::Owner {
-            None
-        } else {
-            self.member.take()
-        };
+        let former_member = removed_member;
+        if former_member.is_some() {
+            self.member = None;
+        }
         self.phase = LifecyclePhase::Open;
         let mut effects = vec![LifecycleEffect::Audit(LifecycleEventKind::SpaceRecovered)];
         if former_member.is_some() {
@@ -2552,7 +2640,7 @@ impl SpaceLifecycle {
             operation_id,
             LifecycleOperationKind::Recover,
             Some(snapshot.actor),
-            OperationParameters::None,
+            parameters,
             effects,
             now,
         ))
@@ -4474,12 +4562,18 @@ impl SpaceLifecycle {
                 (last.kind, last.parameters),
                 (
                     LifecycleOperationKind::RequestDelete
-                        | LifecycleOperationKind::Recover
                         | LifecycleOperationKind::CancelTransfer
                         | LifecycleOperationKind::CloseAccountDeleteSpace
                         | LifecycleOperationKind::SetSecurityLock
                         | LifecycleOperationKind::ClearSecurityLock,
                     OperationParameters::None
+                ) | (
+                    // Khôi phục giữ/không còn thành viên: `None`;
+                    // khôi phục loại thành viên: `Member` của người
+                    // bị loại, để thử lại exact kiểm lại hạn chế như
+                    // thu hồi (tính khả thi xét ở dưới).
+                    LifecycleOperationKind::Recover,
+                    OperationParameters::None | OperationParameters::Member { .. }
                 ) | (
                     LifecycleOperationKind::RequestTransfer
                         | LifecycleOperationKind::BeginAccountClosureTransfer,
@@ -4829,7 +4923,18 @@ impl SpaceLifecycle {
                     requester_ok && delete_phase(DeleteCause::Requested)
                 }
                 (LifecycleOperationKind::Recover, RecordedOutcome::Applied) => {
-                    actor_is_owner && record.phase == LifecyclePhase::Open
+                    // Fingerprint `Member` là khôi phục đã loại đúng
+                    // thành viên đó: người bị loại khác chủ và chưa
+                    // có thành viên mới (tham gia mới ghi đè thao tác
+                    // cuối), nên thành viên hiện tại phải trống.
+                    let removal_ok = match last.parameters {
+                        OperationParameters::None => true,
+                        OperationParameters::Member { member } => {
+                            member != record.owner && record.member.is_none()
+                        }
+                        _ => false,
+                    };
+                    actor_is_owner && record.phase == LifecyclePhase::Open && removal_ok
                 }
                 (LifecycleOperationKind::RequestTransfer, RecordedOutcome::Applied) => {
                     let OperationParameters::Transfer { transfer_id } = last.parameters else {
@@ -20432,10 +20537,241 @@ mod tests {
         ));
     }
 
+    /// Ma trận hạn chế cho khôi phục loại thành viên, xét như
+    /// `RevokeMember` lớp phòng thủ, presenter là thiết bị chính
+    /// của chủ: phía khởi tạo chờ đổi email/`Unknown` chặn, thiết
+    /// bị khác/`Known(None)`/khóa thuần `Locked(None)` qua.
+    fn recover_removal_restriction_matrix(
+        presenter: DeviceId,
+        other: DeviceId,
+    ) -> Vec<(AccountRestriction, Option<LifecycleError>)> {
+        let pending =
+            |initiator| AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        let locked = |initiator| AccountRestriction::Locked {
+            pending_email_change_initiator: initiator,
+        };
+        vec![
+            (AccountRestriction::None, None),
+            (
+                pending(RestrictionInitiator::Known(Some(presenter))),
+                Some(LifecycleError::AccountRestricted),
+            ),
+            (pending(RestrictionInitiator::Known(Some(other))), None),
+            (pending(RestrictionInitiator::Known(None)), None),
+            (
+                pending(RestrictionInitiator::Unknown),
+                Some(LifecycleError::AccountRestricted),
+            ),
+            (locked(None), None),
+            (
+                locked(Some(RestrictionInitiator::Known(Some(presenter)))),
+                Some(LifecycleError::AccountRestricted),
+            ),
+            (locked(Some(RestrictionInitiator::Known(Some(other)))), None),
+            (locked(Some(RestrictionInitiator::Known(None))), None),
+            (
+                locked(Some(RestrictionInitiator::Unknown)),
+                Some(LifecycleError::AccountRestricted),
+            ),
+            (
+                AccountRestriction::Unknown,
+                Some(LifecycleError::RestrictionUnknown),
+            ),
+        ]
+    }
+
     #[test]
-    fn restriction_inert_in_authorize_and_recover_with_unknown() {
-        // Chống blanket: restriction inert trong authorize_action và
-        // Recover (ánh xạ None) — Unknown không chặn hai đường này.
+    fn recover_removing_member_restriction_matrix_first_apply_and_exact_retry() {
+        // Khôi phục sau yêu cầu xóa của thành viên loại thành viên
+        // (member trống, epoch xoay, hủy lời mời) nên không được
+        // lách trục khởi tạo/`Unknown` qua kind Recover inert: xét
+        // như RevokeMember lớp phòng thủ ở lần áp dụng đầu lẫn thử
+        // lại exact. Từ chối không đổi trạng thái/thành viên và
+        // không tiêu hao định danh (cùng định danh qua khi hết hạn
+        // chế, kể cả nhận lại AlreadyApplied ở thử lại).
+        let f = fx();
+        for (restriction, expected) in
+            recover_removal_restriction_matrix(f.owner_device, f.member_device)
+        {
+            // Lần áp dụng đầu: hold do thành viên yêu cầu ở at(100).
+            let mut lc = to_hold(&f);
+            let operation = op();
+            let before = lifecycle_state(&lc);
+            let result = lc.recover(
+                &snap_r(&f, &lc, f.owner, restriction),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::Recover,
+                    at(200),
+                ),
+                at(200),
+            );
+            match expected {
+                None => {
+                    let applied = effects(result.unwrap());
+                    assert!(
+                        has(&applied, LifecycleEffect::CancelInvites),
+                        "{restriction:?}"
+                    );
+                    assert_eq!(lc.member(), None, "{restriction:?}");
+                    assert_eq!(lc.phase(), LifecyclePhase::Open, "{restriction:?}");
+                }
+                Some(error) => {
+                    assert_eq!(result.err(), Some(error), "{restriction:?}");
+                    assert_eq!(lifecycle_state(&lc), before, "{restriction:?}");
+                    assert_eq!(lc.member(), Some(f.member), "{restriction:?}");
+                    // Cùng định danh qua khi hết hạn chế.
+                    let retry = lc.recover(
+                        &snap(&f, &lc, f.owner),
+                        operation,
+                        &ev(
+                            &f,
+                            f.owner,
+                            operation,
+                            SensitiveOperationKind::Recover,
+                            at(210),
+                        ),
+                        at(210),
+                    );
+                    assert!(
+                        matches!(retry, Ok(TransitionOutcome::Applied { .. })),
+                        "{restriction:?} {retry:?}"
+                    );
+                    assert_eq!(lc.member(), None, "{restriction:?}");
+                }
+            }
+
+            // Thử lại exact sau khi đã loại thành viên không hạn
+            // chế: hạn chế xuất hiện sau chặn trước AlreadyApplied
+            // nhờ fingerprint thành viên bị loại, kể cả qua
+            // record/rehydrate.
+            let mut lc = to_hold(&f);
+            let operation = op();
+            lc.recover(
+                &snap(&f, &lc, f.owner),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::Recover,
+                    at(200),
+                ),
+                at(200),
+            )
+            .unwrap();
+            assert_eq!(lc.member(), None);
+            let binding = ExpectedLifecycleBinding {
+                space_id: lc.space_id(),
+                owner: lc.owner(),
+                member: lc.member(),
+                epoch: lc.epoch(),
+                policy_version: lc.policy_version(),
+            };
+            let mut lc = SpaceLifecycle::rehydrate(lc.to_record(), &binding, at(205)).unwrap();
+            let applied = lifecycle_state(&lc);
+            let result = lc.recover(
+                &snap_r(&f, &lc, f.owner, restriction),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::Recover,
+                    at(210),
+                ),
+                at(210),
+            );
+            match expected {
+                None => assert_eq!(
+                    result.unwrap(),
+                    TransitionOutcome::AlreadyApplied,
+                    "{restriction:?}"
+                ),
+                Some(error) => {
+                    assert_eq!(result.err(), Some(error), "{restriction:?}");
+                    assert_eq!(lifecycle_state(&lc), applied, "{restriction:?}");
+                    // Cùng định danh nhận AlreadyApplied khi hết hạn chế.
+                    let retry = lc.recover(
+                        &snap(&f, &lc, f.owner),
+                        operation,
+                        &ev(
+                            &f,
+                            f.owner,
+                            operation,
+                            SensitiveOperationKind::Recover,
+                            at(220),
+                        ),
+                        at(220),
+                    );
+                    assert_eq!(
+                        retry.unwrap(),
+                        TransitionOutcome::AlreadyApplied,
+                        "{restriction:?}"
+                    );
+                    assert_eq!(lifecycle_state(&lc), applied, "{restriction:?}");
+                }
+            }
+        }
+
+        // Yêu cầu xóa của hệ thống (hết hạn) cũng loại thành viên
+        // khi khôi phục: Unknown chặn như yêu cầu của thành viên.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let expiry = ExpiryEvidence {
+            space_id: f.space,
+            deadline: at(1000),
+            behavior: ExpiryBehavior::DeleteSpace,
+            observed_at: at(200),
+            valid_until: at(1100),
+        };
+        lc.observe_space_expiry(op(), &expiry, at(1000)).unwrap();
+        assert_eq!(lc.effective_status(), Some(SpaceStatus::RecoveryHold));
+        let operation = op();
+        let before = lifecycle_state(&lc);
+        assert_eq!(
+            lc.recover(
+                &snap_r(&f, &lc, f.owner, AccountRestriction::Unknown),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::Recover,
+                    at(1100),
+                ),
+                at(1100),
+            )
+            .err(),
+            Some(LifecycleError::RestrictionUnknown)
+        );
+        assert_eq!(lifecycle_state(&lc), before);
+        assert_eq!(lc.member(), Some(f.member));
+        assert!(matches!(
+            lc.recover(
+                &snap(&f, &lc, f.owner),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::Recover,
+                    at(1110),
+                ),
+                at(1110),
+            ),
+            Ok(TransitionOutcome::Applied { .. })
+        ));
+        assert_eq!(lc.member(), None);
+    }
+
+    #[test]
+    fn restriction_inert_in_authorize_and_recover_keeping_member_with_unknown() {
+        // Chống blanket: restriction inert trong authorize_action
+        // và khôi phục giữ/không còn thành viên — Unknown không
+        // chặn các đường này, kể cả thử lại exact.
         let f = fx();
         let lc = agg(&f, DeleteMode::Recovery24h);
         assert!(lc.authorize_action(
@@ -20449,7 +20785,23 @@ mod tests {
             at(100),
         ));
 
-        let mut lc = to_hold(&f);
+        // Chủ yêu cầu xóa, thành viên còn đó: khôi phục giữ thành
+        // viên qua cả khi hạn chế Unknown.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let delete_operation = op();
+        lc.request_delete(
+            &snap(&f, &lc, f.owner),
+            delete_operation,
+            &ev(
+                &f,
+                f.owner,
+                delete_operation,
+                SensitiveOperationKind::DeleteSpace,
+                at(100),
+            ),
+            at(100),
+        )
+        .unwrap();
         let operation = op();
         let outcome = lc
             .recover(
@@ -20467,5 +20819,49 @@ mod tests {
             .unwrap();
         assert!(matches!(outcome, TransitionOutcome::Applied { .. }));
         assert_eq!(lc.phase(), LifecyclePhase::Open);
+        assert_eq!(lc.member(), Some(f.member));
+        // Thử lại exact khôi phục giữ thành viên cũng inert.
+        assert_eq!(
+            lc.recover(
+                &snap_r(&f, &lc, f.owner, AccountRestriction::Unknown),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::Recover,
+                    at(210),
+                ),
+                at(210),
+            )
+            .unwrap(),
+            TransitionOutcome::AlreadyApplied
+        );
+        assert_eq!(lc.member(), Some(f.member));
+
+        // Thành viên yêu cầu xóa nhưng đã rời trong hold: khôi phục
+        // không loại ai nữa nên Unknown vẫn qua.
+        let mut lc = to_hold(&f);
+        lc.observe_member_departure(op(), f.member, at(150))
+            .unwrap();
+        assert_eq!(lc.member(), None);
+        let operation = op();
+        let outcome = lc
+            .recover(
+                &snap_r(&f, &lc, f.owner, AccountRestriction::Unknown),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::Recover,
+                    at(200),
+                ),
+                at(200),
+            )
+            .unwrap();
+        assert!(matches!(outcome, TransitionOutcome::Applied { .. }));
+        assert_eq!(lc.phase(), LifecyclePhase::Open);
+        assert_eq!(lc.member(), None);
     }
 }

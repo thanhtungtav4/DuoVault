@@ -446,12 +446,16 @@
 //! [`crate::cloud_connection`], tắt sao lưu
 //! [`crate::vault_backup`] — và Part B — thu hồi thành viên
 //! [`crate::membership`], vòng đời space [`crate::lifecycle`] cho
-//! xóa/đóng tài khoản/chuyển chủ/đổi chế độ xóa, xóa tệp thường
-//! [`crate::item_deletion`] — qua `check_restriction_at_consume`,
-//! kể cả thử lại exact và grant/bằng chứng mint trước hạn chế; hoàn
-//! tất tham gia/rời/rút tệp khi rời/khôi phục và các kind
-//! Recover/ExtendSpace/ClearSecurityLock/ClearCloudLock/
-//! ResolveOverLimit cố ý không xét trục này lúc tiêu thụ; aggregate
+//! xóa/đóng tài khoản/chuyển chủ/đổi chế độ xóa và khôi phục loại
+//! thành viên (xét như `RevokeMember` lớp phòng thủ, đích loại ghi
+//! trong fingerprint để thử lại exact kiểm lại được), xóa tệp
+//! thường [`crate::item_deletion`] — qua
+//! `check_restriction_at_consume`, kể cả thử lại exact và
+//! grant/bằng chứng mint trước hạn chế; hoàn tất tham gia/rời/rút
+//! tệp khi rời/khôi phục giữ thành viên và các kind
+//! ExtendSpace/ClearSecurityLock/ClearCloudLock/ResolveOverLimit
+//! (cùng kind Recover qua ánh xạ kind thuần) cố ý không xét trục
+//! này lúc tiêu thụ; aggregate
 //! tiêu thụ grant còn lại chưa kiểm lại trục này lúc tiêu thụ là
 //! residual, phiên residual G1); `RestoreBackup`/`PromoteBackup` trên chính máy đích tin cậy
 //! (CTO D1–D7 đã đóng ở cổng này + aggregate; consumer thật G1/G2); chuẩn hóa/
@@ -1449,7 +1453,15 @@ fn check_restriction(
 /// space, chuyển chủ cả ba chặng, đổi chế độ xóa); `None` cho
 /// khôi phục/gia hạn/gỡ khóa bảo mật/gỡ khóa cloud/gỡ vượt hạn mức —
 /// các đường phòng thủ/khôi phục đó **không** xét hạn chế lúc tiêu
-/// thụ, kể cả hạn chế `Unknown` (chống blanket). `recipient_placeholder`
+/// thụ qua ánh xạ kind này, kể cả hạn chế `Unknown` (chống blanket).
+/// Ngoại lệ duy nhất nằm ngoài ánh xạ: khôi phục **loại thành viên**
+/// (yêu cầu xóa không phải của chủ, thành viên còn đó) tương đương
+/// thu hồi nên [`crate::lifecycle::SpaceLifecycle::recover`] tự
+/// dựng `RevokeMember { space, member }` lớp phòng thủ và kiểm
+/// riêng, kể cả thử lại exact qua fingerprint thành viên bị loại;
+/// kind `Recover` thuần không biết hệ quả loại/giữ nên vẫn `None`
+/// tại đây và khôi phục giữ thành viên vẫn inert.
+/// `recipient_placeholder`
 /// chỉ là chỗ giữ để dựng biến thể `TransferOwnership`: verdict của
 /// [`check_restriction`] chỉ phụ thuộc **biến thể** action (bảng phân
 /// loại + danh sách khóa), không bao giờ so sánh người nhận/space
@@ -1503,7 +1515,8 @@ pub(crate) fn item_restriction_action(
 /// (Part A: thu hồi thiết bị, ngắt cloud, tắt sao lưu; Part B: thu
 /// hồi thành viên [`crate::membership`], vòng đời space
 /// [`crate::lifecycle`] qua `check_sensitive` với ánh xạ
-/// [`lifecycle_restriction_action`], xóa tệp thường
+/// [`lifecycle_restriction_action`] cộng khôi phục loại thành viên
+/// tự dựng `RevokeMember`, xóa tệp thường
 /// [`crate::item_deletion`] qua [`item_restriction_action`]): grant/
 /// bằng chứng mint trước khi hạn chế xuất hiện (hạn chế `None` lúc
 /// mint) không được lách trục khởi tạo/khóa khi trình tiêu thụ, kể
@@ -1513,7 +1526,9 @@ pub(crate) fn item_restriction_action(
 /// từ aggregate/đích của nó (thu hồi thiết bị: đích truyền vào; ngắt
 /// cloud: kết nối của chính aggregate; tắt sao lưu: hằng
 /// `DisableBackup`; thu hồi thành viên: đích trích từ biến thể grant;
-/// vòng đời/tệp: ánh xạ kind ở trên) — không lấy action exact từ
+/// vòng đời/tệp: ánh xạ kind ở trên, riêng khôi phục loại thành
+/// viên là `RevokeMember` với thành viên sắp bị loại — hoặc đã ghi
+/// trong fingerprint ở thử lại exact) — không lấy action exact từ
 /// grant, gắn kết grant/bằng chứng với action đó kiểm riêng ở bước
 /// gắn kết của aggregate — và thiết bị trình: `grant.device_id()`
 /// cho aggregate tiêu thụ grant, `Some(snapshot.device_id)` cho
@@ -7654,7 +7669,9 @@ mod tests {
     fn restriction_action_mapping_exhaustive_part_b() {
         // Ánh xạ kind -> action Part B exhaustive: đúng các kind phá
         // hoại/cấu hình là Some (InitiatorBlocked), kind phòng
-        // thủ/khôi phục là None (không xét hạn chế lúc tiêu thụ).
+        // thủ/khôi phục là None qua ánh xạ kind thuần (khôi phục
+        // loại thành viên xét riêng như RevokeMember ở lifecycle,
+        // ma trận ở test vòng đời; giữ thành viên vẫn inert).
         let f = fixture();
         let lifecycle_cases = [
             (
