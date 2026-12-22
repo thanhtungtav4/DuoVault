@@ -2044,6 +2044,67 @@ impl AccountVaultBackup {
         self.check_clock_and_snapshot(snapshot, now)
     }
 
+    /// Tiền lệ dùng chung của bốn thao tác khôi phục
+    /// (`begin`/`complete`/`abort`/`cancel_restore_pin_revoked_device`):
+    /// đúng thứ tự `check_preamble` → thẩm quyền `RestoreDevice`
+    /// (`block_pending` chỉ khi bắt đầu) → định danh thiết bị đích
+    /// đã được thẩm quyền bảo đảm có mặt.
+    fn check_restore_preamble(
+        &self,
+        snapshot: &VaultBackupSnapshot,
+        policy: VaultBackupPolicy,
+        now: UnixSeconds,
+        block_pending: bool,
+    ) -> Result<DeviceId, VaultBackupError> {
+        self.check_preamble(snapshot, policy, now)?;
+        Self::check_authority(snapshot, AuthorityPath::RestoreDevice { block_pending })?;
+        Ok(snapshot.device_id.expect("restore device checked"))
+    }
+
+    /// Cổng máy chính (CTO D3) dùng chung `begin_restore`/
+    /// `complete_restore`: máy phụ chỉ khôi phục khi máy chính cũ
+    /// đã `Revoked`; máy chính tự khôi phục luôn qua (nhất quán
+    /// `TrustedPrimary` đã kiểm ở thẩm quyền). Vị trí gọi giữ
+    /// nguyên thứ tự kiểm riêng của từng đường.
+    fn check_restore_primary_gate(snapshot: &VaultBackupSnapshot) -> Result<(), VaultBackupError> {
+        if snapshot.device_trust == DeviceTrustState::TrustedSecondary
+            && snapshot.primary_trust == DeviceTrustState::TrustedPrimary
+        {
+            return Err(VaultBackupError::RestorePrimaryStillActive);
+        }
+        Ok(())
+    }
+
+    /// Chống rollback (CTO D4) dùng chung `begin_restore`/
+    /// `complete_restore`: chỉ bản `Complete` mới nhất, hoặc bản mà
+    /// mọi `Complete` mới hơn đã marker không dùng được. Vị trí
+    /// gọi giữ nguyên thứ tự kiểm riêng của từng đường.
+    fn check_restore_freshness(&self, sequence: u64) -> Result<(), VaultBackupError> {
+        if !self
+            .restore_promotion_freshness(sequence)
+            .newer_complete_all_unusable
+        {
+            return Err(VaultBackupError::RestoreSnapshotSuperseded);
+        }
+        Ok(())
+    }
+
+    /// Pin khôi phục còn trong TTL chính sách, dùng chung
+    /// `complete_restore`/`abort_restore`/
+    /// `cancel_restore_pin_revoked_device`: quá TTL là
+    /// `InvalidPhase` fail-closed (gỡ qua `observe_time`). Vị trí
+    /// gọi giữ nguyên thứ tự kiểm gắn kết riêng của từng đường.
+    fn check_restore_pin_live(
+        pin: &VaultRestorePin,
+        policy: VaultBackupPolicy,
+        now: UnixSeconds,
+    ) -> Result<(), VaultBackupError> {
+        if pin_expired(pin.started_at, now, policy.restore_pin_ttl_seconds) {
+            return Err(VaultBackupError::InvalidPhase);
+        }
+        Ok(())
+    }
+
     fn check_clock_and_snapshot(
         &self,
         snapshot: &VaultBackupSnapshot,
@@ -2999,14 +3060,7 @@ impl AccountVaultBackup {
         policy: VaultBackupPolicy,
         now: UnixSeconds,
     ) -> Result<VaultBackupOutcome, VaultBackupError> {
-        self.check_preamble(snapshot, policy, now)?;
-        Self::check_authority(
-            snapshot,
-            AuthorityPath::RestoreDevice {
-                block_pending: true,
-            },
-        )?;
-        let device_id = snapshot.device_id.expect("restore device checked");
+        let device_id = self.check_restore_preamble(snapshot, policy, now, true)?;
         let is_retry = self.check_retry(operation_id, |kind| match kind {
             VaultBackupFingerprintKind::BeginRestore {
                 device_id: recorded_device,
@@ -3066,27 +3120,14 @@ impl AccountVaultBackup {
         if app_max_format_version == 0 || format_version > app_max_format_version {
             return Err(VaultBackupError::FormatUnsupported);
         }
-        // Cổng máy chính (CTO D3), sau exact-retry/format: máy phụ
-        // chỉ ghim khôi phục khi máy chính cũ đã Revoked; máy
-        // chính tự khôi phục luôn qua (primary_trust đã nhất quán
-        // TrustedPrimary ở thẩm quyền).
-        if snapshot.device_trust == DeviceTrustState::TrustedSecondary
-            && snapshot.primary_trust == DeviceTrustState::TrustedPrimary
-        {
-            return Err(VaultBackupError::RestorePrimaryStillActive);
-        }
-        // Chống rollback (CTO D4): chỉ bản Complete mới nhất, hoặc
-        // bản mà mọi Complete mới hơn đã marker không dùng được.
-        // Bản Writing đang tồn tại không chặn begin: nó chưa phải
-        // bản Complete mới hơn; complete_restore kiểm lại nếu nó
-        // complete giữa begin–complete.
+        // Cổng máy chính (CTO D3), sau exact-retry/format.
+        Self::check_restore_primary_gate(snapshot)?;
+        // Chống rollback (CTO D4). Bản Writing đang tồn tại không
+        // chặn begin: nó chưa phải bản Complete mới hơn;
+        // complete_restore kiểm lại nếu nó complete giữa
+        // begin–complete.
         let sequence = assertion.sequence;
-        if !self
-            .restore_promotion_freshness(sequence)
-            .newer_complete_all_unusable
-        {
-            return Err(VaultBackupError::RestoreSnapshotSuperseded);
-        }
+        self.check_restore_freshness(sequence)?;
         let generation = self.next_generation()?;
         let snapshot_id = assertion.snapshot_id;
         self.restore_pin = Some(VaultRestorePin {
@@ -3151,14 +3192,7 @@ impl AccountVaultBackup {
         policy: VaultBackupPolicy,
         now: UnixSeconds,
     ) -> Result<VaultBackupOutcome, VaultBackupError> {
-        self.check_preamble(snapshot, policy, now)?;
-        Self::check_authority(
-            snapshot,
-            AuthorityPath::RestoreDevice {
-                block_pending: false,
-            },
-        )?;
-        let device_id = snapshot.device_id.expect("restore device checked");
+        let device_id = self.check_restore_preamble(snapshot, policy, now, false)?;
         let is_retry = self.check_retry(operation_id, |kind| match kind {
             VaultBackupFingerprintKind::CompleteRestore {
                 device_id: recorded_device,
@@ -3226,28 +3260,17 @@ impl AccountVaultBackup {
             .restore_pin
             .as_ref()
             .ok_or(VaultBackupError::InvalidPhase)?;
-        if pin_expired(pin.started_at, now, policy.restore_pin_ttl_seconds) {
-            return Err(VaultBackupError::InvalidPhase);
-        }
+        Self::check_restore_pin_live(pin, policy, now)?;
         // Cổng máy chính kiểm lại (CTO D3), sau exact-retry/TTL,
         // trước kết luận: máy phụ hoàn tất khi máy chính cũ còn
         // hoạt động bị chối, pin giữ nguyên, không ghi marker.
-        if snapshot.device_trust == DeviceTrustState::TrustedSecondary
-            && snapshot.primary_trust == DeviceTrustState::TrustedPrimary
-        {
-            return Err(VaultBackupError::RestorePrimaryStillActive);
-        }
+        Self::check_restore_primary_gate(snapshot)?;
         // Chống rollback kiểm lại (race bản Writing complete giữa
         // begin–complete), sau pin/TTL/cổng máy chính và trước kết
         // luận: còn bản Complete mới hơn pin chưa marker thì bản
         // ghim đã bị vượt — chối mọi kết luận, pin giữ, không ghi
         // (kể cả marker của kết luận failure bản cũ).
-        if !self
-            .restore_promotion_freshness(pin.sequence)
-            .newer_complete_all_unusable
-        {
-            return Err(VaultBackupError::RestoreSnapshotSuperseded);
-        }
+        self.check_restore_freshness(pin.sequence)?;
         match assertion.conclusion {
             RestoreVerificationConclusion::Verified
             | RestoreVerificationConclusion::MissingData
@@ -3333,14 +3356,7 @@ impl AccountVaultBackup {
         policy: VaultBackupPolicy,
         now: UnixSeconds,
     ) -> Result<VaultBackupOutcome, VaultBackupError> {
-        self.check_preamble(snapshot, policy, now)?;
-        Self::check_authority(
-            snapshot,
-            AuthorityPath::RestoreDevice {
-                block_pending: false,
-            },
-        )?;
-        let device_id = snapshot.device_id.expect("restore device checked");
+        let device_id = self.check_restore_preamble(snapshot, policy, now, false)?;
         let is_retry = self.check_retry(operation_id, |kind| match kind {
             VaultBackupFingerprintKind::AbortRestore {
                 device_id: recorded_device,
@@ -3359,9 +3375,7 @@ impl AccountVaultBackup {
         if pin.snapshot_id != snapshot_id || pin.device_id != device_id {
             return Err(VaultBackupError::InvalidPhase);
         }
-        if pin_expired(pin.started_at, now, policy.restore_pin_ttl_seconds) {
-            return Err(VaultBackupError::InvalidPhase);
-        }
+        Self::check_restore_pin_live(pin, policy, now)?;
         let sequence = pin.sequence;
         let generation = self.next_generation()?;
         self.restore_pin = None;
@@ -3418,14 +3432,7 @@ impl AccountVaultBackup {
         policy: VaultBackupPolicy,
         now: UnixSeconds,
     ) -> Result<VaultBackupOutcome, VaultBackupError> {
-        self.check_preamble(snapshot, policy, now)?;
-        Self::check_authority(
-            snapshot,
-            AuthorityPath::RestoreDevice {
-                block_pending: false,
-            },
-        )?;
-        let device_id = snapshot.device_id.expect("restore device checked");
+        let device_id = self.check_restore_preamble(snapshot, policy, now, false)?;
         let is_retry = self.check_retry(operation_id, |kind| match kind {
             VaultBackupFingerprintKind::CancelRestorePinRevokedDevice {
                 device_id: recorded_device,
@@ -3453,9 +3460,7 @@ impl AccountVaultBackup {
         {
             return Err(VaultBackupError::InvalidPhase);
         }
-        if pin_expired(pin.started_at, now, policy.restore_pin_ttl_seconds) {
-            return Err(VaultBackupError::InvalidPhase);
-        }
+        Self::check_restore_pin_live(pin, policy, now)?;
         let sequence = pin.sequence;
         let pin_device_id = pin.device_id;
         let generation = self.next_generation()?;
