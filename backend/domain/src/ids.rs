@@ -163,6 +163,11 @@
 //! use duovault_domain::ids::TicketOperationId;
 //! let _id = TicketOperationId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::RecoveryKeyAttemptId;
+//! let _id = RecoveryKeyAttemptId::default();
+//! ```
 
 use std::fmt;
 
@@ -852,6 +857,17 @@ id_types!(
     /// terminal bị purge sau hạn. Không phải bearer token/secret
     /// và tự nó không cấp quyền gì.
     TicketOperationId,
+    /// Một lần thử trình khóa khôi phục (xem
+    /// [`crate::recovery_key_attempts`]): khóa idempotency của đúng
+    /// một lần thử trên đúng một tài khoản + phiên bản khóa, dùng
+    /// chung mọi mục đích trình khóa. Tầng gọi sinh bằng CSPRNG và
+    /// khử trùng lặp vĩnh viễn theo `(account_id, attempt UUID)` ở
+    /// CSDL (A-B-A), kể cả sau khi lần thử đã có kết cục/hết TTL/
+    /// khóa đã xoay; domain chỉ giữ lần thử đang bay + lần thử cuối
+    /// đã ghi. Đây là định danh bản ghi phía server, **không** phải
+    /// khóa khôi phục, digest của khóa hay bí mật nào và tự nó
+    /// không cấp quyền gì.
+    RecoveryKeyAttemptId,
 );
 
 #[cfg(test)]
@@ -931,7 +947,8 @@ mod tests {
             QuotaOperationId,
             PasskeyId,
             TicketId,
-            TicketOperationId
+            TicketOperationId,
+            RecoveryKeyAttemptId
         );
     }
 

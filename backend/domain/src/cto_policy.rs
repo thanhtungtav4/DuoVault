@@ -119,6 +119,18 @@
 //!   Hằng `TICKET_*` không còn mồ côi: tiêu thụ bởi
 //!   [`crate::access_ticket::AccessTicketPolicy::cto`] +
 //!   `validate` của chính sách vé.
+//! - **Đã thực thi — giới hạn lần thử khóa khôi phục domain**
+//!   ([`crate::recovery_key_attempts::AccountRecoveryKeyAttempts`],
+//!   hằng `RECOVERY_KEY_*` CTO-AUTH-01 bổ sung 22/12/2026): sai
+//!   liên tiếp 1–4 không chờ, 5→15 phút, 6→1 giờ, 7→4 giờ,
+//!   8→12 giờ, từ 9→24 giờ trần (mỗi sai tiếp nạp lại 24 giờ),
+//!   không khóa vĩnh viễn; reset khi thành công, xoay khóa
+//!   `version + 1` hoặc 30 ngày không sai; tối đa một lần thử
+//!   đang bay/tài khoản, TTL 120 giây, hết TTL chưa kết cục tính
+//!   một sai fail-closed. Chỉ chặn đường trình khóa khôi phục;
+//!   nối endpoint/DB, mint khẳng định đã xác minh khóa và hiển
+//!   thị `retry_after` cho phiên đã xác thực là residual tầng
+//!   gọi (G1/G2), không chọn crypto/KDF/entropy ở đây.
 use crate::access_ticket::AccessTicketPolicy;
 use crate::account_audit_log::AccountAuditLogPolicy;
 use crate::account_closure::AccountClosurePolicy;
@@ -206,6 +218,53 @@ pub const PROVIDER_ASSERTION_WINDOW_SECS: i64 = 900;
 /// upload/account-closure/vault-transfer; grant chuyển két vẫn
 /// bị trần nhỏ hơn [`SENSITIVE_GRANT_WINDOW_SECS`].
 pub const SYSTEM_EVIDENCE_WINDOW_SECS: i64 = 900;
+
+/// Số lần sai liên tiếp đầu tiên bắt đầu cooldown trình khóa khôi
+/// phục: lần sai thứ 5 (CTO-AUTH-01, CTO bổ sung 22/12/2026).
+/// Sai liên tiếp 1–4 không chờ; khóa 256-bit nên giới hạn này
+/// chống oracle/lạm dụng/audit, không khóa vĩnh viễn.
+pub const RECOVERY_KEY_COOLDOWN_START_FAILURES: u32 = 5;
+/// Cooldown sau lần sai liên tiếp thứ 5: 15 phút
+/// (CTO-AUTH-01, CTO bổ sung 22/12/2026).
+pub const RECOVERY_KEY_COOLDOWN_5_FAILURES_SECS: i64 = 15 * 60;
+/// Cooldown sau lần sai liên tiếp thứ 6: 1 giờ
+/// (CTO-AUTH-01, CTO bổ sung 22/12/2026).
+pub const RECOVERY_KEY_COOLDOWN_6_FAILURES_SECS: i64 = SECS_PER_HOUR;
+/// Cooldown sau lần sai liên tiếp thứ 7: 4 giờ
+/// (CTO-AUTH-01, CTO bổ sung 22/12/2026).
+pub const RECOVERY_KEY_COOLDOWN_7_FAILURES_SECS: i64 = 4 * SECS_PER_HOUR;
+/// Cooldown sau lần sai liên tiếp thứ 8: 12 giờ
+/// (CTO-AUTH-01, CTO bổ sung 22/12/2026).
+pub const RECOVERY_KEY_COOLDOWN_8_FAILURES_SECS: i64 = 12 * SECS_PER_HOUR;
+/// Cooldown trần từ lần sai liên tiếp thứ 9 trở đi: 24 giờ, mỗi
+/// lần sai tiếp nạp lại đúng trần này, không tăng thêm và không
+/// khóa vĩnh viễn (CTO-AUTH-01, CTO bổ sung 22/12/2026).
+pub const RECOVERY_KEY_COOLDOWN_MAX_SECS: i64 = 24 * SECS_PER_HOUR;
+/// Số lần sai liên tiếp đầu tiên chạm trần cooldown 24 giờ: lần
+/// sai thứ 9 (CTO-AUTH-01, CTO bổ sung 22/12/2026).
+pub const RECOVERY_KEY_COOLDOWN_MAX_FAILURES: u32 = 9;
+/// Thời gian không sai để bộ đếm sai liên tiếp tự decay về 0: 30
+/// ngày kể từ lần sai cuối (CTO-AUTH-01, CTO bổ sung
+/// 22/12/2026). Thành công và xoay khóa `version + 1` cũng reset
+/// ngay, không chờ decay.
+pub const RECOVERY_KEY_FAILURE_DECAY_SECS: i64 = 30 * SECS_PER_DAY;
+/// TTL một lần thử trình khóa khôi phục đang bay: 120 giây nửa
+/// mở `[begun_at, begun_at + 120)`; hết TTL chưa ghi kết cục tính
+/// đúng một sai fail-closed (CTO-AUTH-01, CTO bổ sung
+/// 22/12/2026).
+pub const RECOVERY_KEY_ATTEMPT_TTL_SECS: i64 = 120;
+/// Trần lần thử trình khóa khôi phục đang bay mỗi tài khoản: 1,
+/// dùng chung mọi mục đích trình khóa, không tách theo
+/// IP/thiết bị/mục đích (CTO-AUTH-01, CTO bổ sung 22/12/2026).
+pub const RECOVERY_KEY_MAX_IN_FLIGHT_ATTEMPTS: u32 = 1;
+/// Lần sai liên tiếp phát thông báo khóa tạm đầu tiên trong một
+/// chuỗi sai: lần thứ 5 (CTO-AUTH-01, CTO bổ sung 22/12/2026).
+pub const RECOVERY_KEY_NOTIFY_FIRST_FAILURES: u32 = 5;
+/// Lần sai liên tiếp phát thông báo khóa tạm thứ hai (cuối) trong
+/// một chuỗi sai: lần thứ 9; các lần 6–8 và từ 10 trở đi không
+/// thông báo lại, tối đa hai thông báo mỗi chuỗi
+/// (CTO-AUTH-01, CTO bổ sung 22/12/2026).
+pub const RECOVERY_KEY_NOTIFY_SECOND_FAILURES: u32 = 9;
 
 /// Độ dài cửa sổ bằng chứng có vượt trần đóng `max_window_secs`
 /// không: cửa sổ không dương hoặc tràn miền (`valid_until -
@@ -896,6 +955,23 @@ mod tests {
         assert_eq!(PROVIDER_ASSERTION_WINDOW_SECS, 900);
         assert_eq!(SYSTEM_EVIDENCE_WINDOW_SECS, 900);
         assert_eq!(EMAIL_CHANGE_SAFETY_WAIT_SECS, 259_200);
+        // CTO bổ sung 22/12/2026: giới hạn lần thử khóa khôi
+        // phục — sai 1–4 không chờ, 5→900, 6→3.600, 7→14.400,
+        // 8→43.200, từ 9→86.400 trần; decay 30 ngày; TTL lần
+        // thử 120 giây; tối đa 1 đang bay; thông báo ở sai 5 và
+        // 9.
+        assert_eq!(RECOVERY_KEY_COOLDOWN_START_FAILURES, 5);
+        assert_eq!(RECOVERY_KEY_COOLDOWN_5_FAILURES_SECS, 900);
+        assert_eq!(RECOVERY_KEY_COOLDOWN_6_FAILURES_SECS, 3_600);
+        assert_eq!(RECOVERY_KEY_COOLDOWN_7_FAILURES_SECS, 14_400);
+        assert_eq!(RECOVERY_KEY_COOLDOWN_8_FAILURES_SECS, 43_200);
+        assert_eq!(RECOVERY_KEY_COOLDOWN_MAX_SECS, 86_400);
+        assert_eq!(RECOVERY_KEY_COOLDOWN_MAX_FAILURES, 9);
+        assert_eq!(RECOVERY_KEY_FAILURE_DECAY_SECS, 2_592_000);
+        assert_eq!(RECOVERY_KEY_ATTEMPT_TTL_SECS, 120);
+        assert_eq!(RECOVERY_KEY_MAX_IN_FLIGHT_ATTEMPTS, 1);
+        assert_eq!(RECOVERY_KEY_NOTIFY_FIRST_FAILURES, 5);
+        assert_eq!(RECOVERY_KEY_NOTIFY_SECOND_FAILURES, 9);
     }
 
     #[test]

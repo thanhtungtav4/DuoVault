@@ -102,6 +102,36 @@
 //!   ghi/khẳng định không `Clone`/`Serialize`/cache, `Debug`
 //!   che, ra ngoài chỉ `public_code` generic
 //!   `access_ticket.not_available`.
+//! - **Giới hạn lần thử khóa khôi phục**
+//!   ([`recovery_key_attempts::AccountRecoveryKeyAttempts`],
+//!   CTO-AUTH-01 bổ sung 22/12/2026): aggregate cấp tài khoản
+//!   khóa `(account_id, recovery_key_version)`, genesis lười
+//!   duy nhất mỗi tài khoản ở CSDL, mọi mục đích trình khóa
+//!   dùng chung một bộ đếm sai liên tiếp (không tách
+//!   IP/thiết bị/mục đích): sai 1–4 không chờ, 5→15 phút,
+//!   6→1 giờ, 7→4 giờ, 8→12 giờ, từ 9→24 giờ trần nạp lại
+//!   mỗi sai tiếp, không khóa vĩnh viễn; reset khi thành
+//!   công, xoay khóa `version + 1` (đi được trong cooldown
+//!   bằng mật khẩu két) hoặc decay 30 ngày không sai; tối đa
+//!   một lần thử đang bay/tài khoản TTL 120 giây, hết TTL
+//!   chưa kết cục tính một sai fail-closed không đếm đôi khi
+//!   quan sát lặp. Chỉ chặn đường trình khóa khôi phục; máy
+//!   chính/mật khẩu két/sinh trắc không bị ảnh hưởng. Hợp
+//!   đồng tầng gọi: nguyên tử một giao dịch/CAS `generation`
+//!   (kể cả kết cục `Rejected` kèm hiệu ứng quan sát hết TTL
+//!   vẫn phải ghi, không rollback mất lần sai), không mint
+//!   `VerifiedRecoveryKey*Assertion` nếu chưa admission +
+//!   ghi `Succeeded` cho đúng lần thử đó trong cùng giao dịch
+//!   với thao tác tiêu thụ, khử trùng lặp `attempt_id` vĩnh
+//!   viễn ở CSDL theo `(account_id, attempt UUID)` chống
+//!   A-B-A. Audit mọi lần sai + thành công sau sai + xoay
+//!   khóa, thông báo khóa tạm chỉ ở sai 5 và 9. Aggregate/
+//!   bản ghi không `Clone`/`Serialize`/cache, `Debug` che,
+//!   không lưu khóa/plaintext/digest, ra ngoài chỉ
+//!   `public_code` generic `recovery_key.not_available`;
+//!   `retry_after` chỉ hiển thị cho phiên đã xác thực của
+//!   chính tài khoản (residual tầng gọi G1/G2, chưa nối
+//!   endpoint/DB, không chọn crypto/KDF/entropy).
 //! - **Vòng đời space FR-14/FR-15** ([`lifecycle::SpaceLifecycle`]):
 //!   aggregate tự tính trạng thái hiệu lực từ pha + điều kiện nền bị che
 //!   và không nhận trạng thái từ ảnh chụp; cấp quyền nội dung qua
@@ -1304,6 +1334,7 @@ pub mod operation_ledger;
 pub mod permission;
 pub mod quota;
 pub mod quota_ledger;
+pub mod recovery_key_attempts;
 pub mod sensitive_action;
 pub mod space;
 pub mod space_audit_log;

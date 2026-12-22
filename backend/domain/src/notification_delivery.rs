@@ -638,8 +638,8 @@ use crate::ids::{
     AccountClosureId, AccountClosureOperationId, AccountId, CloudConnectionOperationId, DeviceId,
     DeviceOperationId, EmailChangeOperationId, EmailIdentityId, ItemOperationId,
     LifecycleOperationId, NotificationClaimId, NotificationDeliveryId, NotificationOperationId,
-    SpaceCloudMigrationOperationId, SpaceId, UploadOperationId, VaultBackupOperationId,
-    VaultTransferOperationId,
+    RecoveryKeyAttemptId, SpaceCloudMigrationOperationId, SpaceId, UploadOperationId,
+    VaultBackupOperationId, VaultTransferOperationId,
 };
 use crate::invite::UnixSeconds;
 use crate::item_deletion::{ItemAuditKind, ItemNotifyTarget};
@@ -766,6 +766,7 @@ pub enum NotificationSource {
     VaultTransfer(VaultTransferOperationId),
     SpaceCloudMigration(SpaceCloudMigrationOperationId),
     AccountClosure(AccountClosureOperationId),
+    RecoveryKeyAttempt(RecoveryKeyAttemptId),
 }
 
 impl NotificationSource {
@@ -781,6 +782,7 @@ impl NotificationSource {
             Self::VaultTransfer(id) => id.as_uuid(),
             Self::SpaceCloudMigration(id) => id.as_uuid(),
             Self::AccountClosure(id) => id.as_uuid(),
+            Self::RecoveryKeyAttempt(id) => id.as_uuid(),
         }
     }
 }
@@ -875,6 +877,13 @@ pub enum NotificationKind {
         outcome: DeletionTaskOutcome,
         undeleted: Vec<ObligationRef>,
     },
+    /// Khóa tạm đường trình khóa khôi phục (CTO-AUTH-01 bổ
+    /// sung 22/12/2026): chỉ phát ở lần sai liên tiếp thứ 5 và
+    /// thứ 9 của một chuỗi sai, người nhận là email/push của
+    /// đúng tài khoản ngữ cảnh.
+    RecoveryKeyAttemptLockout {
+        consecutive_failures: u32,
+    },
 }
 
 impl NotificationKind {
@@ -892,7 +901,8 @@ impl NotificationKind {
             Self::EmailChange(_)
             | Self::Device(_)
             | Self::VaultTransfer { .. }
-            | Self::ClosureResultEmail { .. } => NotificationPriority::Security,
+            | Self::ClosureResultEmail { .. }
+            | Self::RecoveryKeyAttemptLockout { .. } => NotificationPriority::Security,
             Self::CloudConnection(CloudNotificationDeliveryKind::OwnerSecurityEvent(_))
             | Self::VaultBackup(VaultBackupNotificationDeliveryKind::OwnerSecurityEvent(_)) => {
                 NotificationPriority::Security
@@ -1764,6 +1774,24 @@ fn validate_matrix(
                 && account_context_matches
             {
                 Ok(FormerRecipientNotice)
+            } else {
+                Err(mismatch)
+            }
+        }
+        (
+            NotificationSource::RecoveryKeyAttempt(_),
+            NotificationKind::RecoveryKeyAttemptLockout {
+                consecutive_failures,
+            },
+        ) => {
+            // Chỉ hai mốc thông báo của một chuỗi sai (5 và 9)
+            // vào sổ giao; số đếm khác là lệch ma trận.
+            if account_recipient_ok
+                && (*consecutive_failures == crate::cto_policy::RECOVERY_KEY_NOTIFY_FIRST_FAILURES
+                    || *consecutive_failures
+                        == crate::cto_policy::RECOVERY_KEY_NOTIFY_SECOND_FAILURES)
+            {
+                Ok(RecipientStillEligible)
             } else {
                 Err(mismatch)
             }

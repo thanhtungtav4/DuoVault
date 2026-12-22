@@ -518,11 +518,12 @@ use crate::email_change::{EmailChangeAuditKind, EmailChangeCancellationChannel};
 use crate::ids::{
     AccountAuditOperationId, AccountClosureId, AccountClosureOperationId,
     AccountCreationOperationId, AccountId, CloudConnectionId, CloudConnectionOperationId, DeviceId,
-    DeviceOperationId, EmailChangeOperationId, VaultBackupOperationId, VaultSnapshotId,
-    VaultTransferId, VaultTransferOperationId,
+    DeviceOperationId, EmailChangeOperationId, RecoveryKeyAttemptId, VaultBackupOperationId,
+    VaultSnapshotId, VaultTransferId, VaultTransferOperationId,
 };
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
+use crate::recovery_key_attempts::RecoveryKeyAttemptAuditKind;
 use crate::sensitive_action::DeviceTrustState;
 use crate::vault_backup::VaultBackupAuditKind;
 use crate::vault_transfer::VaultTransferAuditKind;
@@ -615,6 +616,7 @@ pub enum AccountAuditSource {
     VaultBackup(VaultBackupOperationId),
     VaultTransfer(VaultTransferOperationId),
     AccountClosure(AccountClosureOperationId),
+    RecoveryKeyAttempt(RecoveryKeyAttemptId),
 }
 
 impl AccountAuditSource {
@@ -627,6 +629,7 @@ impl AccountAuditSource {
             Self::VaultBackup(id) => id.as_uuid(),
             Self::VaultTransfer(id) => id.as_uuid(),
             Self::AccountClosure(id) => id.as_uuid(),
+            Self::RecoveryKeyAttempt(id) => id.as_uuid(),
         }
     }
 }
@@ -644,6 +647,7 @@ pub enum AccountAuditKind {
     VaultBackup(VaultBackupAuditKind),
     VaultTransfer(VaultTransferAuditKind),
     AccountClosure(AccountClosureAuditKind),
+    RecoveryKeyAttempt(RecoveryKeyAttemptAuditKind),
 }
 
 impl AccountAuditKind {
@@ -1176,6 +1180,14 @@ impl EntryAxes {
                         AccountClosureAuditKind::DeletionTaskFinished => system,
                     }
             }
+            // Trình khóa khôi phục không gắn chủ thể riêng;
+            // actor tùy đường trình (máy chính kiểm tra thử,
+            // thiết bị mới chưa tin cậy, hệ thống quan sát hết
+            // TTL) nên ma trận chỉ chốt nguồn/kind/chủ thể.
+            (
+                AccountAuditSource::RecoveryKeyAttempt(_),
+                AccountAuditKind::RecoveryKeyAttempt(_),
+            ) => subject_none,
             _ => false,
         };
         if valid {
@@ -4014,7 +4026,10 @@ mod tests {
             AccountAuditSource::VaultTransfer(_) => AccountAuditSource::AccountClosure(
                 AccountClosureOperationId::from_uuid(uuid).unwrap(),
             ),
-            AccountAuditSource::AccountClosure(_) => {
+            AccountAuditSource::AccountClosure(_) => AccountAuditSource::RecoveryKeyAttempt(
+                RecoveryKeyAttemptId::from_uuid(uuid).unwrap(),
+            ),
+            AccountAuditSource::RecoveryKeyAttempt(_) => {
                 AccountAuditSource::Genesis(AccountCreationOperationId::from_uuid(uuid).unwrap())
             }
         }
@@ -4614,6 +4629,9 @@ mod tests {
             }
             AccountAuditSource::AccountClosure(_) => {
                 AccountAuditSource::AccountClosure(id(raw, AccountClosureOperationId::from_uuid))
+            }
+            AccountAuditSource::RecoveryKeyAttempt(_) => {
+                AccountAuditSource::RecoveryKeyAttempt(id(raw, RecoveryKeyAttemptId::from_uuid))
             }
         };
         (source, kind, actor, subject)

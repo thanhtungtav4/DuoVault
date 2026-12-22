@@ -689,14 +689,14 @@ add('Chuyển chủ, tài khoản và sao lưu','Sao lưu két','S (FR-13): danh
  '<div class="row" style="margin-top:8px">'+f'<span class="chip n"{G(35)}>Máy chính mới: khôi phục thật →</span></div>',
  '<div class="spacer"></div><div class="row" style="gap:8px;margin-bottom:6px">', btn('Kiểm tra thử trên máy này (demo, không ghi đè)','primary',None,style='flex:1.2;height:46px;font-size:12.5px'), btn('Đổi đích sao lưu (demo trong màn này)','alt',None,style='flex:1;height:46px;font-size:12.5px'), '</div>')))
 
-add('Chuyển chủ, tài khoản và sao lưu','Kiểm tra lại khóa khôi phục','Reauth/mở két máy chính trước khi nhập; đối chiếu 8 nhóm trên máy; residual giới hạn số lần thử chưa chốt ghi ngay trên màn.', phone(B(
+add('Chuyển chủ, tài khoản và sao lưu','Kiểm tra lại khóa khôi phục','Reauth/mở két máy chính trước khi nhập; đối chiếu 8 nhóm trên máy; giới hạn thử/cooldown đã chốt CTO 22/12/2026 ghi ngay trên màn, chưa nối thật.', phone(B(
  hdr(37), TT('Kiểm tra khóa khôi phục','Reauth/mở két máy chính trước khi nhập (demo: đã mở); phụ/OTP-only không vào.'),
  '<div class="field focus" style="margin-top:8px;height:50px">'+ic('key','s')+'<span class="mono" style="font-size:13px;letter-spacing:.14em;line-height:1.45">•••• •••• •••• ••••<br>•••• •••• •••• ••••</span><span class="t-sm dim">8 nhóm như lúc tạo</span></div>',
  lst(R('Đối chiếu ngay trên máy','Theo thiết kế không gửi khóa lên máy chủ/không lưu lại. Tránh clipboard/chụp màn hình; OS/thiết bị bị can thiệp vẫn chụp/ghi ngoài kiểm soát app.','shield'),
      R('Demo khớp / không khớp','Khớp: chỉ lúc kiểm tra, không bảo đảm khôi phục về sau (phụ thuộc sao lưu + giữ khóa). Không khớp: kiểm tra bản ghi, không tự xoay; mất thật chưa nghi lộ: xoay khóa máy chính (mật khẩu két + reauth), đủ sàn sao lưu mới đã xác minh mới purge cũ — bọc lại chỉ ca này.','check'),
      R('Nghi khóa đã lộ: khác hẳn','Xoay epoch/DEK + mã hóa lại nội dung liên quan, hoặc Locked tới purge xác minh xong; không chỉ bọc lại. Thu hồi phiên/thiết bị liên quan trước phân phối khóa mới.','alert'),
      style='margin-top:8px'),
- note('Residual: giới hạn thử/cooldown chưa chốt; không bịa số, chưa khẳng định chống dò khóa.','g','alert','margin-top:8px;font-size:11.5px;line-height:1.42;padding:10px 12px'),
+ note('Giới hạn thử đã chốt (CTO 22/12/2026), chưa nối thật: sai liên tiếp 1–4 không chờ; 5→15 phút, 6→1 giờ, 7→4 giờ, 8→12 giờ, từ 9→24 giờ trần; đúng/xoay khóa/30 ngày không sai thì reset; tối đa 1 lần thử đang bay, TTL 120 giây hết hạn tính 1 sai. Chỉ chặn đường khóa khôi phục, xoay bằng mật khẩu két vẫn đi được trong cooldown.','g','alert','margin-top:8px;font-size:11.5px;line-height:1.42;padding:10px 12px'),
  '<div class="spacer"></div><div class="btns">', btn('Kiểm tra trên máy (demo khớp/không khớp)','primary',None,'key',style='height:44px;font-size:13px'), btn('Về Cài đặt','plain',37,style='height:44px'), '</div>')))
 
 assert len(S)==54, len(S)
