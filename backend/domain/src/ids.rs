@@ -168,6 +168,11 @@
 //! use duovault_domain::ids::RecoveryKeyAttemptId;
 //! let _id = RecoveryKeyAttemptId::default();
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::ids::RecoveryKeyRotationOperationId;
+//! let _id = RecoveryKeyRotationOperationId::default();
+//! ```
 
 use std::fmt;
 
@@ -868,6 +873,18 @@ id_types!(
     /// khóa khôi phục, digest của khóa hay bí mật nào và tự nó
     /// không cấp quyền gì.
     RecoveryKeyAttemptId,
+    /// Một thao tác xoay khóa khôi phục sang `version + 1` (xem
+    /// [`crate::recovery_key_attempts`]): khóa idempotency/audit của
+    /// đúng một lần xoay đã ghi trên đúng một tài khoản, tách rời
+    /// [`RecoveryKeyAttemptId`] để audit `KeyRotated` không bao giờ
+    /// dùng chung UUID với audit lần thử hết TTL quan sát trong cùng
+    /// giao dịch xoay. Tầng gọi sinh bằng CSPRNG, khử trùng lặp vĩnh
+    /// viễn theo `(account_id, operation UUID)` ở CSDL (A-B-A) và
+    /// không tái dùng cho lần xoay khác hay không gian định danh
+    /// thao tác nào khác của cùng tài khoản. Đây là định danh bản
+    /// ghi phía server, **không** phải khóa khôi phục, digest của
+    /// khóa hay bí mật nào và tự nó không cấp quyền gì.
+    RecoveryKeyRotationOperationId,
 );
 
 #[cfg(test)]
@@ -948,7 +965,8 @@ mod tests {
             PasskeyId,
             TicketId,
             TicketOperationId,
-            RecoveryKeyAttemptId
+            RecoveryKeyAttemptId,
+            RecoveryKeyRotationOperationId
         );
     }
 

@@ -112,7 +112,11 @@
 //!   6→1 giờ, 7→4 giờ, 8→12 giờ, từ 9→24 giờ trần nạp lại
 //!   mỗi sai tiếp, không khóa vĩnh viễn; reset khi thành
 //!   công, xoay khóa `version + 1` (đi được trong cooldown
-//!   bằng mật khẩu két) hoặc decay 30 ngày không sai; tối đa
+//!   bằng mật khẩu két, định danh thao tác xoay tường minh
+//!   tách rời `attempt_id`) hoặc decay 30 ngày không sai xét
+//!   tại thời điểm kết cục trước khi đếm (hết TTL quan sát
+//!   muộn đã decay ngay về 0 thì không thông báo khóa tạm);
+//!   tối đa
 //!   một lần thử đang bay/tài khoản TTL 120 giây, hết TTL
 //!   chưa kết cục tính một sai fail-closed không đếm đôi khi
 //!   quan sát lặp. Chỉ chặn đường trình khóa khôi phục; máy
@@ -124,8 +128,11 @@
 //!   ghi `Succeeded` cho đúng lần thử đó trong cùng giao dịch
 //!   với thao tác tiêu thụ, khử trùng lặp `attempt_id` vĩnh
 //!   viễn ở CSDL theo `(account_id, attempt UUID)` chống
-//!   A-B-A. Audit mọi lần sai + thành công sau sai + xoay
-//!   khóa, thông báo khóa tạm chỉ ở sai 5 và 9. Aggregate/
+//!   A-B-A, khử trùng lặp định danh xoay tương tự. Audit mọi
+//!   lần sai + thành công sau sai + xoay khóa, mỗi hiệu ứng
+//!   mang định danh của chính sự kiện (lần thử/thao tác xoay,
+//!   không dùng chung UUID hai entry khác kind), thông báo
+//!   khóa tạm chỉ ở sai 5 và 9. Aggregate/
 //!   bản ghi không `Clone`/`Serialize`/cache, `Debug` che,
 //!   không lưu khóa/plaintext/digest, ra ngoài chỉ
 //!   `public_code` generic `recovery_key.not_available`;
@@ -1054,18 +1061,22 @@
 //! - **Sổ nhật ký bảo mật cấp tài khoản**
 //!   ([`account_audit_log::AccountAuditLog`]): đích tiêu thụ phía
 //!   server của hiệu ứng audit genesis/thiết bị/đổi email/kết nối
-//!   cloud/sao lưu két/chuyển két/đóng tài khoản, genesis
-//!   `AccountCreated` sequence 1 append tại chỗ trong bundle tạo tài
-//!   khoản (`generation` 2). Chỉ mint
+//!   cloud/sao lưu két/chuyển két/đóng tài khoản/khóa khôi phục,
+//!   genesis `AccountCreated` sequence 1 append tại chỗ trong
+//!   bundle tạo tài khoản (`generation` 2). Chỉ mint
 //!   [`account_audit_log::VerifiedAccountAuditAppendAssertion`] từ kết
 //!   cục `Applied` của aggregate nguồn trong cùng giao dịch mà hiệu
 //!   ứng audit chứa đúng kind này, actor/chủ thể/`occurred_at` của
 //!   chính thao tác nguồn; ba đường đóng tài khoản không mang định
 //!   danh thao tác đóng fail-closed bằng nghĩa vụ tầng gọi trong doc
 //!   của [`account_audit_log`]. Entry payload tối thiểu đóng
-//!   (sequence đơn điệu không tái dùng, nguồn/kind union đóng 34
-//!   kind, actor/chủ thể đóng theo ma trận, `device_id = None` chỉ
-//!   hủy đổi email bằng OTP email cũ), không lượt xem/kind tự do/
+//!   (sequence đơn điệu không tái dùng, nguồn/kind union đóng 37
+//!   kind bảy enum, actor/chủ thể đóng theo ma trận — sai khóa
+//!   khôi phục hết TTL chỉ actor hệ thống, xoay khóa bắt buộc
+//!   actor tài khoản có thiết bị qua nguồn xoay riêng,
+//!   `device_id = None` chỉ hủy đổi email bằng OTP email cũ và
+//!   trình khóa khôi phục chưa gắn phiên tin cậy), không lượt
+//!   xem/kind tự do/
 //!   email/tên thiết bị/token/khóa/kích thước/IP/PII. Pha `Open ->
 //!   Closed -> Finished -> Deleted` (`Closed -> Deleted` khi purge
 //!   rỗng, tombstone terminal không hồi sinh); trần entry + retention
@@ -1108,11 +1119,13 @@
 //!   của [`account_audit_log`].
 //! - **Sổ giao thông báo push/email §11**
 //!   ([`notification_delivery::NotificationDelivery`]): đích tiêu thụ
-//!   phía server của mọi hiệu ứng `Notify*`/gửi-email của mười họ
-//!   aggregate (vòng đời, xóa tệp, tải lên, đổi email, sổ thiết bị,
-//!   kết nối cloud, sao lưu két, chuyển két, chuyển cloud space,
-//!   đóng tài khoản), trừ `NotifyMemberBeforeNextView` của cấu hình
-//!   space (thông báo trong ứng dụng chờ Smith). Một bản ghi cho đúng
+//!   phía server của mọi hiệu ứng `Notify*`/gửi-email của mười một
+//!   họ aggregate (vòng đời, xóa tệp, tải lên, đổi email, sổ thiết
+//!   bị, kết nối cloud, sao lưu két, chuyển két, chuyển cloud space,
+//!   đóng tài khoản, khóa tạm khóa khôi phục ưu tiên `Security` chỉ
+//!   ở sai liên tiếp 5 và 9), trừ `NotifyMemberBeforeNextView` của
+//!   cấu hình space (thông báo trong ứng dụng chờ Smith). Một bản
+//!   ghi cho đúng
 //!   một bộ ba (hiệu ứng nguồn, người nhận cụ thể chốt lúc sự kiện,
 //!   kênh suy từ dạng người nhận); chỉ mint
 //!   [`notification_delivery::VerifiedNotificationEnqueueAssertion`]

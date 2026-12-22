@@ -1,5 +1,5 @@
 //! Sổ giao thông báo push/email §11: aggregate [`NotificationDelivery`]
-//! là đích tiêu thụ phía server của mọi hiệu ứng thông báo mà mười họ
+//! là đích tiêu thụ phía server của mọi hiệu ứng thông báo mà mười một họ
 //! aggregate nguồn đã phát — vòng đời space
 //! ([`crate::lifecycle::LifecycleEffect::Notify`]), xóa từng tệp
 //! ([`crate::item_deletion::ItemDeletionEffect::Notify`]), tải lên
@@ -107,6 +107,7 @@
 //! | VaultTransfer (mọi kind thông báo) | `PushDevice`/`EmailIdentity` | `Account` | còn đủ điều kiện |
 //! | SpaceCloudMigration | `PushDevice`/`EmailIdentity` | `Space` | còn đủ điều kiện |
 //! | ClosureResultEmail | `RetainedClosureContact` đúng `closure_id` | `Account` | cựu người nhận |
+//! | RecoveryKeyAttemptLockout (chỉ sai liên tiếp 5 và 9, nguồn đúng `attempt_id` lần sai gây khóa tạm) | `PushDevice`/`EmailIdentity` của đúng tài khoản ngữ cảnh | `Account` | còn đủ điều kiện |
 //!
 //! Ràng buộc kind con đóng thêm: email cũ nhận cả ba kind thông báo
 //! đổi email, email mới chỉ `PendingChangeCancelled`/
@@ -127,7 +128,8 @@
 //!
 //! Ưu tiên suy đóng từ kind ([`NotificationPriority`], không bool
 //! tầng gọi trình): sự kiện bảo mật gồm mọi kind thiết bị, đổi
-//! email, chuyển két, đóng tài khoản, `OwnerSecurityEvent` của
+//! email, chuyển két, đóng tài khoản, khóa tạm đường trình khóa
+//! khôi phục `RecoveryKeyAttemptLockout`, `OwnerSecurityEvent` của
 //! cloud/sao lưu và vòng đời `SecurityLockSet`/`SecurityLockCleared`/
 //! `AccountClosedDeletingSpace`; còn lại `Standard`. Tầng gọi xếp
 //! hàng ưu tiên `Security` và thao tác tương tác hơn tác vụ nền

@@ -21,7 +21,17 @@
 //! là khoảng nửa mở `[last_failure_at, cooldown_until)`: trình
 //! khóa lại được đúng tại `cooldown_until`. Bộ đếm reset khi
 //! trình đúng, khi xoay khóa sang `version + 1`, hoặc decay
-//! sau 30 ngày không sai kể từ lần sai cuối. Chỉ đường trình
+//! sau 30 ngày không sai kể từ lần sai cuối. Decay xét tại
+//! thời điểm sự kiện kết cục **trước khi đếm** sự kiện đó:
+//! lần thử bắt đầu trước mốc decay nhưng ghi kết cục sau mốc
+//! decay (còn trong TTL) thì chuỗi cũ reset trước, lần sai đó
+//! đếm lại từ 1, lần đúng đó là thành công với bộ đếm 0 (không
+//! audit thành công sau sai); hết TTL cũng vậy với mốc sự kiện
+//! là mốc hết TTL. Riêng lần sai hết TTL được quan sát muộn
+//! từ 30 ngày sau mốc hết TTL trở đi thì chuỗi vừa đếm decay
+//! ngay về 0 trong cùng lần gọi và **không** phát thông báo
+//! khóa tạm (khóa tạm đã qua từ lâu), audit lần sai hết TTL
+//! vẫn phát với số đếm tại mốc hết TTL. Chỉ đường trình
 //! khóa khôi phục bị chặn: máy chính/mật khẩu két/sinh trắc
 //! không bị ảnh hưởng, và xoay khóa bằng mật khẩu két
 //! ([`AccountRecoveryKeyAttempts::record_rotation`]) đi được
@@ -51,15 +61,34 @@
 //! Mọi lần sai (kể cả hết TTL) phát
 //! [`RecoveryKeyAttemptEffect::RecordAudit`]; thành công sau
 //! khi đã có sai và xoay khóa cũng phát audit; thành công khi
-//! bộ đếm đang 0 và decay không phát audit. Thông báo khóa tạm
+//! bộ đếm đang 0 và decay không phát audit. Mỗi hiệu ứng mang
+//! định danh của chính sự kiện phát ra nó: audit/thông báo của
+//! một lần thử mang đúng `attempt_id` của lần thử đó (lần
+//! `begin_attempt` quan sát hết TTL mang định danh lần thử
+//! trước đã hết hạn, không phải định danh lần trình mới), audit
+//! xoay khóa mang [`crate::ids::RecoveryKeyRotationOperationId`]
+//! tường minh của thao tác xoay — không bao giờ dùng chung một
+//! UUID cho hai entry audit khác kind, kể cả khi xoay quan sát
+//! hết TTL trong cùng giao dịch. Thông báo khóa tạm
 //! [`RecoveryKeyAttemptEffect::NotifyRecoveryKeyAttemptLockout`]
 //! chỉ phát ở lần sai liên tiếp thứ 5 và thứ 9 (tối đa hai mỗi
-//! chuỗi sai), thứ tự audit rồi thông báo. Đích tiêu thụ audit
-//! là sổ [`crate::account_audit_log::AccountAuditLog`] (nguồn/
-//! kind `RecoveryKeyAttempt`), đích thông báo là sổ
+//! chuỗi sai, trừ lần sai hết TTL quan sát muộn đã decay ngay
+//! về 0 ở trên), thứ tự audit rồi thông báo. Đích tiêu thụ
+//! audit là sổ [`crate::account_audit_log::AccountAuditLog`]
+//! (nguồn `RecoveryKeyAttempt`/`RecoveryKeyRotation`, kind
+//! `RecoveryKeyAttempt`), đích thông báo là sổ
 //! [`crate::notification_delivery::NotificationDelivery`]
-//! (kind `RecoveryKeyAttemptLockout`); tập người nhận cụ thể
-//! chốt ở tầng gọi lúc sự kiện như các hiệu ứng thông báo khác.
+//! (nguồn `RecoveryKeyAttempt`, kind
+//! `RecoveryKeyAttemptLockout`, ưu tiên `Security`); tập người
+//! nhận cụ thể chốt ở tầng gọi lúc sự kiện như các hiệu ứng
+//! thông báo khác, `occurred_at` của audit/thông báo là `now`
+//! của lần gọi phát hiệu ứng (mốc quan sát với hết TTL, không
+//! phải mốc hết TTL đã qua). Actor audit chốt theo ma trận sổ
+//! nhật ký: lần sai không hết TTL/thành công sau sai là actor
+//! tài khoản (có thiết bị khi trình trên phiên thiết bị, không
+//! thiết bị khi trình chưa gắn phiên tin cậy), lần sai hết
+//! TTL là actor hệ thống, xoay khóa là actor tài khoản bắt
+//! buộc có thiết bị thực hiện xoay; chủ thể luôn `None`.
 //!
 //! # Bất biến phía tầng gọi
 //!
@@ -82,7 +111,18 @@
 //!   `(account_id, attempt UUID)` (A-B-A): domain chỉ giữ lần
 //!   thử đang bay + lần thử cuối đã ghi, định danh cũ hơn phải
 //!   bị sổ tầng gọi chặn trước khi gọi domain. Định danh sinh
-//!   bằng CSPRNG, không tái dùng kể cả sau xoay khóa.
+//!   bằng CSPRNG, không tái dùng kể cả sau xoay khóa. Thao tác
+//!   xoay cũng vậy: tầng gọi sinh
+//!   [`crate::ids::RecoveryKeyRotationOperationId`] bằng CSPRNG
+//!   cho đúng một ý định xoay, trình tường minh vào
+//!   [`AccountRecoveryKeyAttempts::record_rotation`], khử trùng
+//!   lặp vĩnh viễn theo `(account_id, operation UUID)` tách
+//!   rời mọi không gian định danh thao tác khác của tài khoản;
+//!   chỉ kết cục `Rotated` tiêu hao định danh (lỗi/`AttemptInProgress`
+//!   không tiêu hao, trình lại cùng định danh cho cùng ý định
+//!   xoay được), thử lại exact sau `Rotated` do sổ khử trùng
+//!   lặp tầng gọi trả kết cục đã ghi, domain không nhận lại và
+//!   định danh đã tiêu hao không dùng cho lần xoay khác.
 //! - `now`, `recovery_key_version` hiện hành và kết cục đúng/
 //!   sai suy từ CSDL/server trong giao dịch, không từ request
 //!   hay đồng hồ máy khách. Aggregate **không** nhận, lưu hay
@@ -141,7 +181,7 @@ use crate::cto_policy::{
     RECOVERY_KEY_FAILURE_DECAY_SECS, RECOVERY_KEY_NOTIFY_FIRST_FAILURES,
     RECOVERY_KEY_NOTIFY_SECOND_FAILURES,
 };
-use crate::ids::{AccountId, RecoveryKeyAttemptId};
+use crate::ids::{AccountId, RecoveryKeyAttemptId, RecoveryKeyRotationOperationId};
 use crate::invite::UnixSeconds;
 
 const PUBLIC_CODE: &str = "recovery_key.not_available";
@@ -229,6 +269,21 @@ pub enum RecoveryKeyAttemptAuditKind {
     KeyRotated { recovery_key_version: u64 },
 }
 
+/// Nguồn audit của một hiệu ứng: định danh của chính sự kiện
+/// phát ra hiệu ứng. Tầng gọi ánh xạ nguyên sang
+/// `AccountAuditSource::RecoveryKeyAttempt`/
+/// `AccountAuditSource::RecoveryKeyRotation` của sổ nhật ký;
+/// hai biến thể không bao giờ dùng chung một UUID cho hai
+/// entry khác kind.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecoveryKeyAuditSource {
+    /// Lần thử trình khóa gây ra sự kiện (sai/thành công/hết
+    /// TTL của đúng lần thử đó).
+    Attempt(RecoveryKeyAttemptId),
+    /// Thao tác xoay khóa gây ra sự kiện `KeyRotated`.
+    Rotation(RecoveryKeyRotationOperationId),
+}
+
 /// Hiệu ứng tầng gọi phải thực thi đúng một lần, cùng giao
 /// dịch/CAS `generation`, theo đúng thứ tự phát ra (audit rồi
 /// thông báo). Enum đóng, không khóa/token/nội dung két;
@@ -236,11 +291,15 @@ pub enum RecoveryKeyAttemptAuditKind {
 #[derive(PartialEq, Eq)]
 pub enum RecoveryKeyAttemptEffect {
     RecordAudit {
+        source: RecoveryKeyAuditSource,
         kind: RecoveryKeyAttemptAuditKind,
     },
     /// Thông báo khóa tạm đường khóa khôi phục, chỉ ở lần sai
-    /// liên tiếp thứ 5 và thứ 9 của một chuỗi sai.
+    /// liên tiếp thứ 5 và thứ 9 của một chuỗi sai; `attempt_id`
+    /// là lần thử sai gây ra khóa tạm (nguồn thông báo
+    /// `NotificationSource::RecoveryKeyAttempt`).
     NotifyRecoveryKeyAttemptLockout {
+        attempt_id: RecoveryKeyAttemptId,
         consecutive_failures: u32,
     },
 }
@@ -431,18 +490,40 @@ impl State {
         self.cooldown_until = None;
     }
 
-    /// Tính một lần sai tại `failure_at` trên trạng thái kế
-    /// tiếp: tăng bộ đếm checked (tràn `u32` là lỗi, không
+    /// Decay chuỗi sai tại mốc `at` nếu đã đủ 30 ngày không sai
+    /// kể từ lần sai cuối (đúng mốc là đã decay). Trả `true`
+    /// khi vừa reset. Không audit cho decay.
+    fn decay_if_due(&mut self, at: UnixSeconds) -> bool {
+        if self.consecutive_failures > 0
+            && let Some(last_failure_at) = self.last_failure_at
+            && i128::from(at.get()) - i128::from(last_failure_at.get())
+                >= i128::from(RECOVERY_KEY_FAILURE_DECAY_SECS)
+        {
+            self.reset_failure_chain();
+            return true;
+        }
+        false
+    }
+
+    /// Tính một lần sai tại mốc sự kiện `failure_at` trên trạng
+    /// thái kế tiếp: decay chuỗi cũ tại `failure_at` trước khi
+    /// đếm, tăng bộ đếm checked (tràn `u32` là lỗi, không
     /// wrap), nạp cooldown theo lịch exact, ghi lần thử cuối
     /// `Failed`, xóa lần thử đang bay nếu đúng định danh đó.
-    /// Trả hiệu ứng audit (+ thông báo ở sai 5 và 9).
+    /// Trả hiệu ứng audit mang đúng `attempt_id` này (+ thông
+    /// báo ở sai 5 và 9, trừ khi lần sai hết TTL được quan sát
+    /// tại `observed_at` từ 30 ngày sau `failure_at` trở đi —
+    /// chuỗi decay ngay về 0 ở phía gọi, khóa tạm đã qua nên
+    /// không thông báo).
     fn apply_failure(
         &mut self,
         attempt_id: RecoveryKeyAttemptId,
         purpose: RecoveryKeyAttemptPurpose,
         failure_at: UnixSeconds,
+        observed_at: UnixSeconds,
         attempt_expired: bool,
     ) -> Result<Vec<RecoveryKeyAttemptEffect>, RecoveryKeyAttemptError> {
+        self.decay_if_due(failure_at);
         let consecutive_failures = self
             .consecutive_failures
             .checked_add(1)
@@ -466,16 +547,21 @@ impl State {
             self.in_flight = None;
         }
         let mut effects = vec![RecoveryKeyAttemptEffect::RecordAudit {
+            source: RecoveryKeyAuditSource::Attempt(attempt_id),
             kind: RecoveryKeyAttemptAuditKind::AttemptFailed {
                 purpose,
                 consecutive_failures,
                 attempt_expired,
             },
         }];
-        if consecutive_failures == RECOVERY_KEY_NOTIFY_FIRST_FAILURES
-            || consecutive_failures == RECOVERY_KEY_NOTIFY_SECOND_FAILURES
+        let decayed_by_observation = i128::from(observed_at.get()) - i128::from(failure_at.get())
+            >= i128::from(RECOVERY_KEY_FAILURE_DECAY_SECS);
+        if (consecutive_failures == RECOVERY_KEY_NOTIFY_FIRST_FAILURES
+            || consecutive_failures == RECOVERY_KEY_NOTIFY_SECOND_FAILURES)
+            && !decayed_by_observation
         {
             effects.push(RecoveryKeyAttemptEffect::NotifyRecoveryKeyAttemptLockout {
+                attempt_id,
                 consecutive_failures,
             });
         }
@@ -515,6 +601,7 @@ redacted_debug!(
     RecoveryKeyAttemptPurpose,
     RecoveryKeyAttemptOutcome,
     RecoveryKeyAttemptAuditKind,
+    RecoveryKeyAuditSource,
     RecoveryKeyAttemptEffect,
     RecoveryKeyAttemptAdmission,
     RecoveryKeyBeginRejection,
@@ -663,12 +750,21 @@ impl AccountRecoveryKeyAttempts {
                 });
             }
             // Hết TTL chưa kết cục: tính đúng một sai tại mốc
-            // hết TTL, fail-closed, trước mọi xét duyệt tiếp.
+            // hết TTL, fail-closed, trước mọi xét duyệt tiếp;
+            // hiệu ứng mang định danh lần thử trước này. Quan
+            // sát muộn từ 30 ngày sau mốc hết TTL thì chuỗi vừa
+            // đếm decay ngay về 0 và không thông báo khóa tạm.
             let expired_at = in_flight
                 .expires_at()
                 .ok_or(RecoveryKeyAttemptError::CounterOverflow)?;
-            effects =
-                next.apply_failure(in_flight.attempt_id, in_flight.purpose, expired_at, true)?;
+            effects = next.apply_failure(
+                in_flight.attempt_id,
+                in_flight.purpose,
+                expired_at,
+                now,
+                true,
+            )?;
+            next.decay_if_due(now);
             next.last_event_at = now;
         }
         if next
@@ -687,13 +783,7 @@ impl AccountRecoveryKeyAttempts {
         // Decay: 30 ngày không sai kể từ lần sai cuối reset bộ
         // đếm trước khi xét cooldown (đúng mốc decay là đã
         // reset). Không audit cho decay.
-        if next.consecutive_failures > 0
-            && let Some(last_failure_at) = next.last_failure_at
-            && i128::from(now.get()) - i128::from(last_failure_at.get())
-                >= i128::from(RECOVERY_KEY_FAILURE_DECAY_SECS)
-        {
-            next.reset_failure_chain();
-        }
+        next.decay_if_due(now);
         if let Some(cooldown_until) = next.cooldown_until
             && now < cooldown_until
         {
@@ -729,9 +819,15 @@ impl AccountRecoveryKeyAttempts {
         })
     }
 
-    /// Ghi kết cục một lần thử đang bay. Kết cục trình sau TTL
-    /// tính một sai fail-closed bất kể khai gì
-    /// (`ExpiredCountedAsFailure`). Ghi lại đúng lần thử cuối
+    /// Ghi kết cục một lần thử đang bay. Decay xét tại `now`
+    /// trước khi đếm kết cục trong TTL (bắt đầu trước mốc
+    /// decay, ghi sai sau mốc decay thì đếm lại từ 1; ghi đúng
+    /// sau mốc decay là thành công bộ đếm 0 không audit).
+    /// Kết cục trình sau TTL tính một sai fail-closed bất kể
+    /// khai gì (`ExpiredCountedAsFailure`); quan sát muộn từ
+    /// 30 ngày sau mốc hết TTL thì chuỗi decay ngay về 0,
+    /// không thông báo khóa tạm và kết cục trả bộ đếm 0. Ghi
+    /// lại đúng lần thử cuối
     /// cùng kết cục là `AlreadyRecorded`, khác kết cục là
     /// `OutcomeConflict`, định danh không phải đang bay/lần
     /// cuối là `UnknownAttempt` (tầng gọi khử trùng lặp vĩnh
@@ -752,7 +848,8 @@ impl AccountRecoveryKeyAttempts {
                     .expires_at()
                     .ok_or(RecoveryKeyAttemptError::CounterOverflow)?;
                 let effects =
-                    next.apply_failure(attempt_id, in_flight.purpose, expired_at, true)?;
+                    next.apply_failure(attempt_id, in_flight.purpose, expired_at, now, true)?;
+                next.decay_if_due(now);
                 next.last_event_at = now;
                 let consecutive_failures = next.consecutive_failures;
                 let cooldown_until = next.cooldown_until;
@@ -765,6 +862,7 @@ impl AccountRecoveryKeyAttempts {
             }
             let effects = match outcome {
                 RecoveryKeyAttemptOutcome::Succeeded => {
+                    next.decay_if_due(now);
                     let previous = next.consecutive_failures;
                     next.reset_failure_chain();
                     next.in_flight = None;
@@ -774,6 +872,7 @@ impl AccountRecoveryKeyAttempts {
                     });
                     if previous > 0 {
                         vec![RecoveryKeyAttemptEffect::RecordAudit {
+                            source: RecoveryKeyAuditSource::Attempt(attempt_id),
                             kind: RecoveryKeyAttemptAuditKind::AttemptSucceededAfterFailures {
                                 purpose: in_flight.purpose,
                                 previous_consecutive_failures: previous,
@@ -784,7 +883,7 @@ impl AccountRecoveryKeyAttempts {
                     }
                 }
                 RecoveryKeyAttemptOutcome::Failed => {
-                    next.apply_failure(attempt_id, in_flight.purpose, now, false)?
+                    next.apply_failure(attempt_id, in_flight.purpose, now, now, false)?
                 }
             };
             next.last_event_at = now;
@@ -810,15 +909,25 @@ impl AccountRecoveryKeyAttempts {
 
     /// Ghi xoay khóa sang đúng `version + 1` (xoay bằng mật
     /// khẩu két đi được trong cooldown; cooldown không chặn
-    /// đường này) và reset bộ đếm. Nhảy phiên bản, lùi hoặc
-    /// giữ nguyên là `InvalidRotation` không mutate — thử lại
-    /// exact lần xoay đã ghi do sổ khử trùng lặp tầng gọi trả
-    /// kết cục, domain không nhận lại. Còn lần thử đang bay
-    /// chưa hết TTL thì `AttemptInProgress` (tối đa 120 giây);
-    /// lần thử đã hết TTL tính một sai fail-closed trước khi
-    /// xoay, hiệu ứng của nó phát trước audit xoay khóa.
+    /// đường này) và reset bộ đếm. `operation_id` là định danh
+    /// tường minh của đúng ý định xoay này, mang vào audit
+    /// `KeyRotated` (hợp đồng sinh/khử trùng lặp/tiêu hao ở
+    /// doc module). Nhảy phiên bản, lùi hoặc giữ nguyên là
+    /// `InvalidRotation` không mutate — thử lại exact lần xoay
+    /// đã ghi do sổ khử trùng lặp tầng gọi trả kết cục, domain
+    /// không nhận lại. Còn lần thử đang bay chưa hết TTL thì
+    /// `AttemptInProgress` (tối đa 120 giây); lần thử đã hết
+    /// TTL tính một sai fail-closed trước khi xoay, hiệu ứng
+    /// của nó (mang `attempt_id` lần thử đó) phát trước audit
+    /// xoay khóa (mang `operation_id`). Ngoại lệ trần bộ đếm:
+    /// chuỗi đang ở `u32::MAX` và lần thử hết TTL chưa decay
+    /// tại mốc hết TTL thì xoay bỏ qua việc đếm lần sai hết
+    /// TTL đó (không audit/thông báo cho nó, lần thử vẫn ghi
+    /// là lần cuối `Failed`) rồi reset — tràn bộ đếm không bao
+    /// giờ khóa vĩnh viễn đường xoay.
     pub fn record_rotation(
         &mut self,
+        operation_id: RecoveryKeyRotationOperationId,
         new_recovery_key_version: u64,
         now: UnixSeconds,
     ) -> Result<RecoveryKeyRotationOutcome, RecoveryKeyAttemptError> {
@@ -840,13 +949,31 @@ impl AccountRecoveryKeyAttempts {
             let expired_at = in_flight
                 .expires_at()
                 .ok_or(RecoveryKeyAttemptError::CounterOverflow)?;
-            effects =
-                next.apply_failure(in_flight.attempt_id, in_flight.purpose, expired_at, true)?;
+            // Trần bộ đếm: xoay reset bỏ qua tràn của lần sai
+            // hết TTL (xem doc hàm), không khóa vĩnh viễn.
+            let mut probe = next;
+            probe.decay_if_due(expired_at);
+            if probe.consecutive_failures == u32::MAX {
+                next.in_flight = None;
+                next.last_attempt = Some(LastAttempt {
+                    attempt_id: in_flight.attempt_id,
+                    outcome: RecoveryKeyAttemptOutcome::Failed,
+                });
+            } else {
+                effects = next.apply_failure(
+                    in_flight.attempt_id,
+                    in_flight.purpose,
+                    expired_at,
+                    now,
+                    true,
+                )?;
+            }
         }
         next.reset_failure_chain();
         next.recovery_key_version = new_recovery_key_version;
         next.last_event_at = now;
         effects.push(RecoveryKeyAttemptEffect::RecordAudit {
+            source: RecoveryKeyAuditSource::Rotation(operation_id),
             kind: RecoveryKeyAttemptAuditKind::KeyRotated {
                 recovery_key_version: new_recovery_key_version,
             },
@@ -880,16 +1007,28 @@ impl AccountRecoveryKeyAttempts {
 
     /// Dựng lại từ bản ghi, đối chiếu `expected_account_id` độc
     /// lập từ CSDL/server. Fail-closed, không tự sửa: phiên bản
-    /// khóa từ 1, `generation` từ 1; bộ đếm 0 khi và chỉ khi
-    /// không mốc sai/cooldown; bộ đếm dương đòi
+    /// khóa từ 1, `generation` từ 1; `generation == 1` là đúng
+    /// genesis rỗng (bộ đếm 0, không mốc sai/cooldown, không
+    /// lần thử đang bay/lần thử cuối — phiên bản khóa genesis
+    /// lười có thể là bất kỳ phiên bản hiện hành nào nên
+    /// phiên bản không cho sàn `generation`); bộ đếm 0 khi và
+    /// chỉ khi không mốc sai/cooldown; bộ đếm dương đòi
     /// `cooldown_until == last_failure_at +
     /// schedule(consecutive_failures)` exact (lệch một giây là
     /// từ chối), mốc sai không sau sự kiện cuối và lần thử cuối
     /// là `Failed`; lần thử đang bay/lần thử cuối all-or-none,
-    /// `begun_at` không sau sự kiện cuối, không trước mốc sai/
+    /// lần thử đang bay đòi `begun_at == last_event_at` exact
+    /// (admission là mutation cuối, mọi mutation sau đều ghi
+    /// kết cục/xoay và xóa lần đang bay), không trước mốc sai/
     /// cooldown (admission không bao giờ cấp trong cooldown),
-    /// hai định danh khác nhau. Tràn số học khi kiểm cũng là
-    /// từ chối.
+    /// hai định danh khác nhau; sàn `generation` khả thi: mỗi
+    /// lần sai trong chuỗi hiện tại cần một admission riêng và
+    /// lần sai cuối cần một mutation quan sát riêng (quan sát
+    /// hết TTL có thể trùng admission kế tiếp) nên bộ đếm dương
+    /// đòi `generation >= consecutive_failures + 2`; bộ đếm 0
+    /// đang bay kèm lần cuối đã ghi đòi ít nhất 4, chỉ lần cuối
+    /// đã ghi đòi ít nhất 3, chỉ đang bay đòi ít nhất 2. Tràn
+    /// số học khi kiểm cũng là từ chối.
     pub fn rehydrate(
         record: AccountRecoveryKeyAttemptsRecord,
         expected_account_id: AccountId,
@@ -926,7 +1065,7 @@ impl AccountRecoveryKeyAttempts {
         ) {
             (None, None, None) => None,
             (Some(attempt_id), Some(purpose), Some(begun_at)) => {
-                if begun_at > record.last_event_at
+                if begun_at != record.last_event_at
                     || record
                         .last_failure_at
                         .is_some_and(|last_failure_at| begun_at < last_failure_at)
@@ -966,6 +1105,38 @@ impl AccountRecoveryKeyAttempts {
         if record.consecutive_failures > 0
             && !last_attempt.is_some_and(|last| last.outcome == RecoveryKeyAttemptOutcome::Failed)
         {
+            return Err(invalid);
+        }
+        // Genesis generation 1 là đúng trạng thái rỗng của
+        // `create`: chưa mutation nào nên không trục nào khác
+        // được mang dấu vết.
+        if record.generation == 1
+            && (record.consecutive_failures != 0
+                || record.last_failure_at.is_some()
+                || record.cooldown_until.is_some()
+                || in_flight.is_some()
+                || last_attempt.is_some())
+        {
+            return Err(invalid);
+        }
+        // Sàn generation khả thi (chứng minh ở doc hàm): chuỗi
+        // sai dương cần mỗi lần sai một admission + một mutation
+        // quan sát lần sai cuối; đang bay kèm lần cuối đã ghi
+        // cần admission/kết cục/admission; chỉ lần cuối đã ghi
+        // cần admission + kết cục. Phiên bản khóa không cho sàn
+        // vì genesis lười bắt đầu ở phiên bản hiện hành bất kỳ.
+        let generation_floor = if record.consecutive_failures > 0 {
+            u64::from(record.consecutive_failures) + 2
+        } else if in_flight.is_some() && last_attempt.is_some() {
+            4
+        } else if in_flight.is_some() {
+            2
+        } else if last_attempt.is_some() {
+            3
+        } else {
+            1
+        };
+        if record.generation < generation_floor {
             return Err(invalid);
         }
         Ok(Self {
@@ -1008,7 +1179,15 @@ mod tests {
         purpose: RecoveryKeyAttemptPurpose,
         now: i64,
     ) -> Vec<RecoveryKeyAttemptEffect> {
-        let attempt_id = RecoveryKeyAttemptId::new();
+        fail_once_id(aggregate, purpose, now, RecoveryKeyAttemptId::new())
+    }
+
+    fn fail_once_id(
+        aggregate: &mut AccountRecoveryKeyAttempts,
+        purpose: RecoveryKeyAttemptPurpose,
+        now: i64,
+        attempt_id: RecoveryKeyAttemptId,
+    ) -> Vec<RecoveryKeyAttemptEffect> {
         let version = aggregate.recovery_key_version();
         match aggregate
             .begin_attempt(attempt_id, purpose, version, at(now))
@@ -1070,7 +1249,13 @@ mod tests {
         let mut now = 1_000_i64;
         for (index, cooldown) in expected.iter().enumerate() {
             let failures = u32::try_from(index).unwrap() + 1;
-            let effects = fail_once(&mut aggregate, RecoveryKeyAttemptPurpose::EnrollDevice, now);
+            let attempt_id = RecoveryKeyAttemptId::new();
+            let effects = fail_once_id(
+                &mut aggregate,
+                RecoveryKeyAttemptPurpose::EnrollDevice,
+                now,
+                attempt_id,
+            );
             assert_eq!(aggregate.consecutive_failures(), failures);
             assert_eq!(
                 aggregate.cooldown_until(),
@@ -1080,6 +1265,7 @@ mod tests {
             assert_eq!(
                 effects.first(),
                 Some(&RecoveryKeyAttemptEffect::RecordAudit {
+                    source: RecoveryKeyAuditSource::Attempt(attempt_id),
                     kind: RecoveryKeyAttemptAuditKind::AttemptFailed {
                         purpose: RecoveryKeyAttemptPurpose::EnrollDevice,
                         consecutive_failures: failures,
@@ -1094,6 +1280,16 @@ mod tests {
                 expected_notify,
                 "failure {failures}"
             );
+            if expected_notify == 1 {
+                assert_eq!(
+                    effects.last(),
+                    Some(&RecoveryKeyAttemptEffect::NotifyRecoveryKeyAttemptLockout {
+                        attempt_id,
+                        consecutive_failures: failures,
+                    }),
+                    "failure {failures}"
+                );
+            }
             assert_eq!(effects.len(), 1 + expected_notify, "failure {failures}");
             now += cooldown;
         }
@@ -1207,6 +1403,7 @@ mod tests {
                         assert_eq!(
                             effects,
                             vec![RecoveryKeyAttemptEffect::RecordAudit {
+                                source: RecoveryKeyAuditSource::Attempt(attempt_id),
                                 kind: RecoveryKeyAttemptAuditKind::AttemptSucceededAfterFailures {
                                     purpose: RecoveryKeyAttemptPurpose::Reauthentication,
                                     previous_consecutive_failures: failures,
@@ -1236,7 +1433,11 @@ mod tests {
         let in_cooldown = aggregate.to_record().last_failure_at.unwrap().get() + 1;
         assert!(at(in_cooldown) < aggregate.cooldown_until().unwrap());
         // Xoay bằng mật khẩu két đi được trong cooldown.
-        match aggregate.record_rotation(2, at(in_cooldown)).unwrap() {
+        let operation_id = RecoveryKeyRotationOperationId::new();
+        match aggregate
+            .record_rotation(operation_id, 2, at(in_cooldown))
+            .unwrap()
+        {
             RecoveryKeyRotationOutcome::Rotated {
                 recovery_key_version,
                 effects,
@@ -1245,6 +1446,7 @@ mod tests {
                 assert_eq!(
                     effects,
                     vec![RecoveryKeyAttemptEffect::RecordAudit {
+                        source: RecoveryKeyAuditSource::Rotation(operation_id),
                         kind: RecoveryKeyAttemptAuditKind::KeyRotated {
                             recovery_key_version: 2,
                         },
@@ -1290,7 +1492,9 @@ mod tests {
         for invalid in [0_u64, 1, 3, u64::MAX] {
             let before = aggregate.to_record();
             assert_eq!(
-                aggregate.record_rotation(invalid, at(100)).unwrap_err(),
+                aggregate
+                    .record_rotation(RecoveryKeyRotationOperationId::new(), invalid, at(100))
+                    .unwrap_err(),
                 RecoveryKeyAttemptError::InvalidRotation,
                 "version {invalid}"
             );
@@ -1299,7 +1503,9 @@ mod tests {
         // Phiên bản cực đại không xoay tiếp được (checked).
         let mut maxed = AccountRecoveryKeyAttempts::create(account(), u64::MAX, at(0)).unwrap();
         assert_eq!(
-            maxed.record_rotation(0, at(0)).unwrap_err(),
+            maxed
+                .record_rotation(RecoveryKeyRotationOperationId::new(), 0, at(0))
+                .unwrap_err(),
             RecoveryKeyAttemptError::InvalidRotation
         );
     }
@@ -1547,6 +1753,7 @@ mod tests {
                 assert_eq!(
                     effects,
                     vec![RecoveryKeyAttemptEffect::RecordAudit {
+                        source: RecoveryKeyAuditSource::Attempt(attempt_id),
                         kind: RecoveryKeyAttemptAuditKind::AttemptFailed {
                             purpose: RecoveryKeyAttemptPurpose::EnrollDevice,
                             consecutive_failures: 1,
@@ -1626,6 +1833,7 @@ mod tests {
                 assert_eq!(
                     effects.first(),
                     Some(&RecoveryKeyAttemptEffect::RecordAudit {
+                        source: RecoveryKeyAuditSource::Attempt(attempt_id),
                         kind: RecoveryKeyAttemptAuditKind::AttemptFailed {
                             purpose: RecoveryKeyAttemptPurpose::PromotePrimary,
                             consecutive_failures: 5,
@@ -1747,7 +1955,8 @@ mod tests {
             RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
         }
         let before = aggregate.to_record();
-        match aggregate.record_rotation(2, at(60)).unwrap() {
+        let operation_id = RecoveryKeyRotationOperationId::new();
+        match aggregate.record_rotation(operation_id, 2, at(60)).unwrap() {
             RecoveryKeyRotationOutcome::AttemptInProgress { effects } => {
                 assert!(effects.is_empty());
             }
@@ -1757,13 +1966,16 @@ mod tests {
         }
         assert_eq!(aggregate.to_record(), before);
         // Sau TTL: sai fail-closed phát trước audit xoay, bộ
-        // đếm reset bởi xoay.
-        match aggregate.record_rotation(2, at(120)).unwrap() {
+        // đếm reset bởi xoay. Cùng operation_id trình lại được
+        // vì AttemptInProgress không tiêu hao; hai audit mang
+        // hai định danh khác nhau (attempt vs operation).
+        match aggregate.record_rotation(operation_id, 2, at(120)).unwrap() {
             RecoveryKeyRotationOutcome::Rotated { effects, .. } => {
                 assert_eq!(effects.len(), 2);
                 assert_eq!(
                     effects.first(),
                     Some(&RecoveryKeyAttemptEffect::RecordAudit {
+                        source: RecoveryKeyAuditSource::Attempt(attempt_id),
                         kind: RecoveryKeyAttemptAuditKind::AttemptFailed {
                             purpose: RecoveryKeyAttemptPurpose::RotateRecoveryKey,
                             consecutive_failures: 1,
@@ -1774,6 +1986,7 @@ mod tests {
                 assert_eq!(
                     effects.last(),
                     Some(&RecoveryKeyAttemptEffect::RecordAudit {
+                        source: RecoveryKeyAuditSource::Rotation(operation_id),
                         kind: RecoveryKeyAttemptAuditKind::KeyRotated {
                             recovery_key_version: 2,
                         },
@@ -1819,7 +2032,9 @@ mod tests {
             RecoveryKeyAttemptError::ClockRollback
         );
         assert_eq!(
-            aggregate.record_rotation(2, at(999)).unwrap_err(),
+            aggregate
+                .record_rotation(RecoveryKeyRotationOperationId::new(), 2, at(999))
+                .unwrap_err(),
             RecoveryKeyAttemptError::ClockRollback
         );
         assert_eq!(aggregate.to_record(), before);
@@ -1999,7 +2214,19 @@ mod tests {
                 "in-flight begun in cooldown",
                 Box::new(|r| {
                     r.in_flight_begun_at = Some(at(r.cooldown_until.unwrap().get() - 1));
+                    r.last_event_at = r.in_flight_begun_at.unwrap();
                 }),
+            ),
+            (
+                "in-flight begun before last event",
+                Box::new(|r| {
+                    r.last_event_at = at(r.in_flight_begun_at.unwrap().get() + 1);
+                }),
+            ),
+            ("generation one with traces", Box::new(|r| r.generation = 1)),
+            (
+                "generation below failure floor",
+                Box::new(|r| r.generation = 6),
             ),
             ("last id only", Box::new(|r| r.last_attempt_outcome = None)),
             ("last outcome only", Box::new(|r| r.last_attempt_id = None)),
@@ -2050,7 +2277,7 @@ mod tests {
             last_attempt_id: Some(last_attempt_id),
             last_attempt_outcome: Some(RecoveryKeyAttemptOutcome::Failed),
             last_event_at: at(0),
-            generation: 7,
+            generation: u64::from(u32::MAX) + 2,
         };
         let mut aggregate = AccountRecoveryKeyAttempts::rehydrate(record, account()).unwrap();
         let attempt_id = RecoveryKeyAttemptId::new();
@@ -2134,6 +2361,7 @@ mod tests {
             format!(
                 "{:?}",
                 RecoveryKeyAttemptEffect::NotifyRecoveryKeyAttemptLockout {
+                    attempt_id,
                     consecutive_failures: 5,
                 }
             ),
@@ -2157,6 +2385,609 @@ mod tests {
             assert_eq!(error.public_code(), "recovery_key.not_available");
             assert_eq!(error.to_string(), "recovery key not available");
         }
+    }
+
+    #[test]
+    fn decay_at_outcome_and_late_expiry_observation_boundaries() {
+        // Begin trước mốc decay, ghi Failed sau mốc decay còn
+        // trong TTL: reset trước khi đếm, đếm lại 1, không
+        // thành 6 + cooldown.
+        let mut aggregate = fresh(0);
+        let last_failure = drive_failures(&mut aggregate, 5, 0);
+        let decay_at = last_failure + 2_592_000;
+        let attempt_id = RecoveryKeyAttemptId::new();
+        match aggregate
+            .begin_attempt(
+                attempt_id,
+                RecoveryKeyAttemptPurpose::VerifyCheck,
+                1,
+                at(decay_at - 60),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { .. } => {}
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        match aggregate
+            .record_outcome(
+                attempt_id,
+                RecoveryKeyAttemptOutcome::Failed,
+                at(decay_at + 30),
+            )
+            .unwrap()
+        {
+            RecoveryKeyRecordOutcome::Recorded {
+                consecutive_failures,
+                cooldown_until,
+                effects,
+            } => {
+                assert_eq!(consecutive_failures, 1);
+                assert_eq!(cooldown_until, Some(at(decay_at + 30)));
+                assert_eq!(
+                    effects,
+                    vec![RecoveryKeyAttemptEffect::RecordAudit {
+                        source: RecoveryKeyAuditSource::Attempt(attempt_id),
+                        kind: RecoveryKeyAttemptAuditKind::AttemptFailed {
+                            purpose: RecoveryKeyAttemptPurpose::VerifyCheck,
+                            consecutive_failures: 1,
+                            attempt_expired: false,
+                        },
+                    }]
+                );
+            }
+            _ => panic!("failure after decay not recorded"),
+        }
+        // Ghi đúng sau mốc decay: thành công bộ đếm 0, không
+        // audit thành công sau sai.
+        let mut aggregate = fresh(0);
+        let last_failure = drive_failures(&mut aggregate, 5, 0);
+        let decay_at = last_failure + 2_592_000;
+        let attempt_id = RecoveryKeyAttemptId::new();
+        match aggregate
+            .begin_attempt(
+                attempt_id,
+                RecoveryKeyAttemptPurpose::VerifyCheck,
+                1,
+                at(decay_at - 60),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { .. } => {}
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        match aggregate
+            .record_outcome(
+                attempt_id,
+                RecoveryKeyAttemptOutcome::Succeeded,
+                at(decay_at + 30),
+            )
+            .unwrap()
+        {
+            RecoveryKeyRecordOutcome::Recorded {
+                consecutive_failures,
+                effects,
+                ..
+            } => {
+                assert_eq!(consecutive_failures, 0);
+                assert!(effects.is_empty());
+            }
+            _ => panic!("success after decay not recorded"),
+        }
+
+        // Hết TTL quan sát một giây trước mốc decay của lần sai
+        // hết TTL: sai thứ 5 vẫn thông báo khóa tạm, chuỗi còn 5.
+        let mut aggregate = fresh(0);
+        drive_failures(&mut aggregate, 4, 0);
+        let expired_id = RecoveryKeyAttemptId::new();
+        match aggregate
+            .begin_attempt(
+                expired_id,
+                RecoveryKeyAttemptPurpose::EnrollDevice,
+                1,
+                at(0),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { .. } => {}
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        match aggregate
+            .begin_attempt(
+                RecoveryKeyAttemptId::new(),
+                RecoveryKeyAttemptPurpose::EnrollDevice,
+                1,
+                at(120 + 2_592_000 - 1),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { effects, .. } => {
+                assert_eq!(notify_count(&effects), 1);
+                assert_eq!(
+                    effects.last(),
+                    Some(&RecoveryKeyAttemptEffect::NotifyRecoveryKeyAttemptLockout {
+                        attempt_id: expired_id,
+                        consecutive_failures: 5,
+                    })
+                );
+            }
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        assert_eq!(aggregate.consecutive_failures(), 5);
+
+        // Đúng mốc decay của lần sai hết TTL: audit sai thứ 5
+        // vẫn phát, không thông báo, chuỗi decay ngay về 0.
+        let mut aggregate = fresh(0);
+        drive_failures(&mut aggregate, 4, 0);
+        let expired_id = RecoveryKeyAttemptId::new();
+        match aggregate
+            .begin_attempt(
+                expired_id,
+                RecoveryKeyAttemptPurpose::EnrollDevice,
+                1,
+                at(0),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { .. } => {}
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        match aggregate
+            .begin_attempt(
+                RecoveryKeyAttemptId::new(),
+                RecoveryKeyAttemptPurpose::EnrollDevice,
+                1,
+                at(120 + 2_592_000),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { effects, .. } => {
+                assert_eq!(
+                    effects,
+                    vec![RecoveryKeyAttemptEffect::RecordAudit {
+                        source: RecoveryKeyAuditSource::Attempt(expired_id),
+                        kind: RecoveryKeyAttemptAuditKind::AttemptFailed {
+                            purpose: RecoveryKeyAttemptPurpose::EnrollDevice,
+                            consecutive_failures: 5,
+                            attempt_expired: true,
+                        },
+                    }]
+                );
+            }
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        assert_eq!(aggregate.consecutive_failures(), 0);
+        assert_eq!(aggregate.cooldown_until(), None);
+
+        // Kết cục muộn quan sát đúng mốc decay: tính sai
+        // fail-closed trong audit nhưng kết cục trả bộ đếm 0.
+        let mut aggregate = fresh(0);
+        drive_failures(&mut aggregate, 4, 0);
+        let expired_id = RecoveryKeyAttemptId::new();
+        match aggregate
+            .begin_attempt(
+                expired_id,
+                RecoveryKeyAttemptPurpose::EnrollDevice,
+                1,
+                at(0),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { .. } => {}
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        match aggregate
+            .record_outcome(
+                expired_id,
+                RecoveryKeyAttemptOutcome::Succeeded,
+                at(120 + 2_592_000),
+            )
+            .unwrap()
+        {
+            RecoveryKeyRecordOutcome::ExpiredCountedAsFailure {
+                consecutive_failures,
+                cooldown_until,
+                effects,
+            } => {
+                assert_eq!(consecutive_failures, 0);
+                assert_eq!(cooldown_until, None);
+                assert_eq!(effects.len(), 1);
+                assert_eq!(notify_count(&effects), 0);
+            }
+            _ => panic!("late outcome not counted as failure"),
+        }
+
+        // Mốc hết TTL tự nó sau mốc decay của chuỗi cũ: decay
+        // trước khi đếm lần sai hết TTL, đếm lại 1.
+        let mut aggregate = fresh(0);
+        let last_failure = drive_failures(&mut aggregate, 5, 0);
+        let decay_at = last_failure + 2_592_000;
+        let expired_id = RecoveryKeyAttemptId::new();
+        match aggregate
+            .begin_attempt(
+                expired_id,
+                RecoveryKeyAttemptPurpose::VerifyCheck,
+                1,
+                at(decay_at - 60),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { .. } => {}
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        match aggregate
+            .begin_attempt(
+                RecoveryKeyAttemptId::new(),
+                RecoveryKeyAttemptPurpose::VerifyCheck,
+                1,
+                at(decay_at + 60),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { effects, .. } => {
+                assert_eq!(
+                    effects,
+                    vec![RecoveryKeyAttemptEffect::RecordAudit {
+                        source: RecoveryKeyAuditSource::Attempt(expired_id),
+                        kind: RecoveryKeyAttemptAuditKind::AttemptFailed {
+                            purpose: RecoveryKeyAttemptPurpose::VerifyCheck,
+                            consecutive_failures: 1,
+                            attempt_expired: true,
+                        },
+                    }]
+                );
+            }
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        assert_eq!(aggregate.consecutive_failures(), 1);
+    }
+
+    #[test]
+    fn rehydrate_rejects_genesis_traces_and_generation_floor() {
+        // Genesis generation 1 ở phiên bản hiện hành bất kỳ là
+        // hợp lệ khi đúng rỗng.
+        let genesis = AccountRecoveryKeyAttemptsRecord {
+            account_id: account(),
+            recovery_key_version: 999,
+            consecutive_failures: 0,
+            last_failure_at: None,
+            cooldown_until: None,
+            in_flight_attempt_id: None,
+            in_flight_purpose: None,
+            in_flight_begun_at: None,
+            last_attempt_id: None,
+            last_attempt_outcome: None,
+            last_event_at: at(42),
+            generation: 1,
+        };
+        assert!(AccountRecoveryKeyAttempts::rehydrate(genesis, account()).is_ok());
+        // Generation 1 mang lần thử đang bay hoặc lần cuối đã
+        // ghi là bất khả thi.
+        for mutate in [
+            |r: &mut AccountRecoveryKeyAttemptsRecord| {
+                r.in_flight_attempt_id = Some(RecoveryKeyAttemptId::new());
+                r.in_flight_purpose = Some(RecoveryKeyAttemptPurpose::VerifyCheck);
+                r.in_flight_begun_at = Some(at(42));
+            },
+            |r: &mut AccountRecoveryKeyAttemptsRecord| {
+                r.last_attempt_id = Some(RecoveryKeyAttemptId::new());
+                r.last_attempt_outcome = Some(RecoveryKeyAttemptOutcome::Succeeded);
+            },
+        ] {
+            let mut record = AccountRecoveryKeyAttemptsRecord {
+                account_id: account(),
+                recovery_key_version: 1,
+                consecutive_failures: 0,
+                last_failure_at: None,
+                cooldown_until: None,
+                in_flight_attempt_id: None,
+                in_flight_purpose: None,
+                in_flight_begun_at: None,
+                last_attempt_id: None,
+                last_attempt_outcome: None,
+                last_event_at: at(42),
+                generation: 1,
+            };
+            mutate(&mut record);
+            assert_eq!(
+                AccountRecoveryKeyAttempts::rehydrate(record, account()).unwrap_err(),
+                RecoveryKeyAttemptError::InvalidRecord
+            );
+        }
+        // Sàn generation: chỉ lần cuối đã ghi cần 3, đang bay
+        // kèm lần cuối cần 4.
+        let mut aggregate = fresh(0);
+        fail_once(&mut aggregate, RecoveryKeyAttemptPurpose::EnrollDevice, 0);
+        let mut record = aggregate.to_record();
+        record.generation = 2;
+        assert_eq!(
+            AccountRecoveryKeyAttempts::rehydrate(record, account()).unwrap_err(),
+            RecoveryKeyAttemptError::InvalidRecord
+        );
+        let mut record = valid_record();
+        record.consecutive_failures = 0;
+        record.last_failure_at = None;
+        record.cooldown_until = None;
+        record.generation = 3;
+        assert_eq!(
+            AccountRecoveryKeyAttempts::rehydrate(record, account()).unwrap_err(),
+            RecoveryKeyAttemptError::InvalidRecord
+        );
+    }
+
+    #[test]
+    fn rotation_escapes_counter_ceiling_with_expired_in_flight() {
+        let expired_id = RecoveryKeyAttemptId::new();
+        let record = AccountRecoveryKeyAttemptsRecord {
+            account_id: account(),
+            recovery_key_version: 1,
+            consecutive_failures: u32::MAX,
+            last_failure_at: Some(at(0)),
+            cooldown_until: Some(at(86_400)),
+            in_flight_attempt_id: Some(expired_id),
+            in_flight_purpose: Some(RecoveryKeyAttemptPurpose::RotateRecoveryKey),
+            in_flight_begun_at: Some(at(86_400)),
+            last_attempt_id: Some(RecoveryKeyAttemptId::new()),
+            last_attempt_outcome: Some(RecoveryKeyAttemptOutcome::Failed),
+            last_event_at: at(86_400),
+            generation: u64::from(u32::MAX) + 2,
+        };
+        let mut aggregate = AccountRecoveryKeyAttempts::rehydrate(record, account()).unwrap();
+        // Begin quan sát hết TTL ở trần bộ đếm tràn, không mutate.
+        let before = aggregate.to_record();
+        assert_eq!(
+            aggregate
+                .begin_attempt(
+                    RecoveryKeyAttemptId::new(),
+                    RecoveryKeyAttemptPurpose::EnrollDevice,
+                    1,
+                    at(86_520),
+                )
+                .unwrap_err(),
+            RecoveryKeyAttemptError::CounterOverflow
+        );
+        assert_eq!(aggregate.to_record(), before);
+        // Xoay bỏ qua tràn lần sai hết TTL và reset: không khóa
+        // vĩnh viễn, chỉ audit xoay mang operation_id.
+        let operation_id = RecoveryKeyRotationOperationId::new();
+        match aggregate
+            .record_rotation(operation_id, 2, at(86_520))
+            .unwrap()
+        {
+            RecoveryKeyRotationOutcome::Rotated {
+                recovery_key_version,
+                effects,
+            } => {
+                assert_eq!(recovery_key_version, 2);
+                assert_eq!(
+                    effects,
+                    vec![RecoveryKeyAttemptEffect::RecordAudit {
+                        source: RecoveryKeyAuditSource::Rotation(operation_id),
+                        kind: RecoveryKeyAttemptAuditKind::KeyRotated {
+                            recovery_key_version: 2,
+                        },
+                    }]
+                );
+            }
+            RecoveryKeyRotationOutcome::AttemptInProgress { .. } => {
+                panic!("rotation locked at counter ceiling")
+            }
+        }
+        assert_eq!(aggregate.consecutive_failures(), 0);
+        assert_eq!(
+            aggregate
+                .record_outcome(expired_id, RecoveryKeyAttemptOutcome::Failed, at(86_520))
+                .unwrap(),
+            RecoveryKeyRecordOutcome::AlreadyRecorded
+        );
+    }
+
+    #[test]
+    fn effects_append_audit_and_enqueue_notification_for_real() {
+        use crate::account_audit_log::{
+            AccountAuditActor, AccountAuditKind, AccountAuditLog, AccountAuditLogPolicy,
+            AccountAuditOutcome, AccountAuditSource, AccountAuditSubject,
+            VerifiedAccountAuditAppendAssertion,
+        };
+        use crate::ids::{
+            AccountCreationOperationId, DeviceId, EmailIdentityId, NotificationDeliveryId,
+        };
+        use crate::notification_delivery::{
+            NotificationContext, NotificationDelivery, NotificationDeliveryError,
+            NotificationDeliveryPolicy, NotificationKind, NotificationPriority,
+            NotificationRecipient, NotificationSource, VerifiedNotificationEnqueueAssertion,
+        };
+
+        let device_id = DeviceId::new();
+        let mut log =
+            AccountAuditLog::create(account(), AccountAuditLogPolicy::cto(), at(0)).unwrap();
+        let genesis = VerifiedAccountAuditAppendAssertion::from_server_verification(
+            account(),
+            AccountAuditSource::Genesis(AccountCreationOperationId::new()),
+            AccountAuditKind::AccountCreated,
+            AccountAuditActor::Account {
+                device_id: Some(device_id),
+            },
+            AccountAuditSubject::Device(device_id),
+            at(0),
+        );
+        assert!(matches!(
+            log.append(genesis, at(0)).unwrap(),
+            AccountAuditOutcome::Applied { .. }
+        ));
+        let append_effect = |log: &mut AccountAuditLog,
+                             effect: &RecoveryKeyAttemptEffect,
+                             actor: AccountAuditActor,
+                             occurred_at: i64| {
+            let RecoveryKeyAttemptEffect::RecordAudit { source, kind } = effect else {
+                panic!("expected audit effect");
+            };
+            let source = match source {
+                RecoveryKeyAuditSource::Attempt(attempt_id) => {
+                    AccountAuditSource::RecoveryKeyAttempt(*attempt_id)
+                }
+                RecoveryKeyAuditSource::Rotation(operation_id) => {
+                    AccountAuditSource::RecoveryKeyRotation(*operation_id)
+                }
+            };
+            let assertion = VerifiedAccountAuditAppendAssertion::from_server_verification(
+                account(),
+                source,
+                AccountAuditKind::RecoveryKeyAttempt(*kind),
+                actor,
+                AccountAuditSubject::None,
+                at(occurred_at),
+            );
+            assert!(matches!(
+                log.append(assertion, at(occurred_at)).unwrap(),
+                AccountAuditOutcome::Applied { .. }
+            ));
+        };
+
+        // Sai thứ 5: audit + thông báo cùng mang đúng attempt_id.
+        let mut aggregate = fresh(0);
+        drive_failures(&mut aggregate, 4, 0);
+        let fifth_id = RecoveryKeyAttemptId::new();
+        let effects = fail_once_id(
+            &mut aggregate,
+            RecoveryKeyAttemptPurpose::EnrollDevice,
+            0,
+            fifth_id,
+        );
+        assert_eq!(effects.len(), 2);
+        append_effect(
+            &mut log,
+            &effects[0],
+            AccountAuditActor::Account { device_id: None },
+            0,
+        );
+        let RecoveryKeyAttemptEffect::NotifyRecoveryKeyAttemptLockout {
+            attempt_id,
+            consecutive_failures,
+        } = effects[1]
+        else {
+            panic!("expected notify effect");
+        };
+        assert_eq!(attempt_id, fifth_id);
+        let delivery = NotificationDelivery::create(
+            VerifiedNotificationEnqueueAssertion::from_server_verification(
+                NotificationDeliveryId::new(),
+                NotificationSource::RecoveryKeyAttempt(attempt_id),
+                NotificationKind::RecoveryKeyAttemptLockout {
+                    consecutive_failures,
+                },
+                NotificationRecipient::EmailIdentity {
+                    account_id: account(),
+                    email_identity_id: EmailIdentityId::new(),
+                },
+                NotificationContext::Account(account()),
+                at(0),
+                NotificationDeliveryPolicy::cto(),
+            ),
+            at(0),
+        )
+        .unwrap();
+        assert_eq!(delivery.priority(), NotificationPriority::Security);
+        assert_eq!(
+            delivery.source(),
+            NotificationSource::RecoveryKeyAttempt(fifth_id)
+        );
+        assert_eq!(
+            delivery.kind(),
+            &NotificationKind::RecoveryKeyAttemptLockout {
+                consecutive_failures: 5,
+            }
+        );
+        // Số đếm ngoài hai mốc thông báo bị ma trận từ chối.
+        assert_eq!(
+            NotificationDelivery::create(
+                VerifiedNotificationEnqueueAssertion::from_server_verification(
+                    NotificationDeliveryId::new(),
+                    NotificationSource::RecoveryKeyAttempt(RecoveryKeyAttemptId::new()),
+                    NotificationKind::RecoveryKeyAttemptLockout {
+                        consecutive_failures: 6,
+                    },
+                    NotificationRecipient::EmailIdentity {
+                        account_id: account(),
+                        email_identity_id: EmailIdentityId::new(),
+                    },
+                    NotificationContext::Account(account()),
+                    at(0),
+                    NotificationDeliveryPolicy::cto(),
+                ),
+                at(0),
+            )
+            .err(),
+            Some(NotificationDeliveryError::AssertionMismatch)
+        );
+
+        // Thành công sau sai: audit mang attempt_id thành công,
+        // actor tài khoản có thiết bị.
+        let success_id = RecoveryKeyAttemptId::new();
+        match aggregate
+            .begin_attempt(
+                success_id,
+                RecoveryKeyAttemptPurpose::VerifyCheck,
+                1,
+                at(900),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { .. } => {}
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        let effects = match aggregate
+            .record_outcome(success_id, RecoveryKeyAttemptOutcome::Succeeded, at(900))
+            .unwrap()
+        {
+            RecoveryKeyRecordOutcome::Recorded { effects, .. } => effects,
+            _ => panic!("success not recorded"),
+        };
+        append_effect(
+            &mut log,
+            &effects[0],
+            AccountAuditActor::Account {
+                device_id: Some(device_id),
+            },
+            900,
+        );
+
+        // Xoay quan sát hết TTL: hai audit hai định danh khác
+        // nhau append thật liên tiếp, actor hệ thống cho hết
+        // TTL và actor có thiết bị cho xoay.
+        let expired_id = RecoveryKeyAttemptId::new();
+        match aggregate
+            .begin_attempt(
+                expired_id,
+                RecoveryKeyAttemptPurpose::RotateRecoveryKey,
+                1,
+                at(900),
+            )
+            .unwrap()
+        {
+            RecoveryKeyBeginOutcome::Admitted { .. } => {}
+            RecoveryKeyBeginOutcome::Rejected { .. } => panic!("begin rejected"),
+        }
+        let operation_id = RecoveryKeyRotationOperationId::new();
+        let effects = match aggregate
+            .record_rotation(operation_id, 2, at(1_020))
+            .unwrap()
+        {
+            RecoveryKeyRotationOutcome::Rotated { effects, .. } => effects,
+            RecoveryKeyRotationOutcome::AttemptInProgress { .. } => {
+                panic!("rotation blocked after TTL")
+            }
+        };
+        assert_eq!(effects.len(), 2);
+        append_effect(&mut log, &effects[0], AccountAuditActor::System, 1_020);
+        append_effect(
+            &mut log,
+            &effects[1],
+            AccountAuditActor::Account {
+                device_id: Some(device_id),
+            },
+            1_020,
+        );
+        assert_eq!(log.last_sequence(), 5);
     }
 
     #[test]

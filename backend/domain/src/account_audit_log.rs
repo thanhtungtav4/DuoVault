@@ -10,9 +10,12 @@
 //! ([`crate::cloud_connection::CloudConnectionEffect::Audit`]), sao
 //! lưu két ([`crate::vault_backup::VaultBackupEffect::Audit`]),
 //! chuyển két
-//! ([`crate::vault_transfer::VaultTransferEffect::RecordAudit`]) và
+//! ([`crate::vault_transfer::VaultTransferEffect::RecordAudit`]),
 //! đóng tài khoản
-//! ([`crate::account_closure::AccountClosureEffect::Audit`]).
+//! ([`crate::account_closure::AccountClosureEffect::Audit`]) và
+//! giới hạn lần thử khóa khôi phục
+//! ([`crate::recovery_key_attempts::RecoveryKeyAttemptEffect::RecordAudit`],
+//! CTO-AUTH-01 bổ sung 22/12/2026).
 //! Phạm vi thu hẹp có chủ đích: chỉ nhật ký phía server của đúng một
 //! tài khoản. Module này **không** tuyên bố AC nào đạt; thông báo/
 //! push/email đi kèm sự kiện, xuất nhật ký, múi giờ/i18n, tìm kiếm/
@@ -26,8 +29,8 @@
 //! đường dẫn provider, hash, kích thước byte, địa chỉ IP hay PII vào
 //! aggregate, bản ghi, khẳng định, hiệu ứng, lỗi hay log. Entry chỉ
 //! giữ payload tối thiểu đóng: sequence, nguồn (định danh thao tác
-//! nguồn), kind (union đóng bọc nguyên sáu enum kind hiện có cộng
-//! `AccountCreated` genesis, tổng 34 kind), actor đóng, chủ thể đóng
+//! nguồn), kind (union đóng bọc nguyên bảy enum kind hiện có cộng
+//! `AccountCreated` genesis, tổng 37 kind), actor đóng, chủ thể đóng
 //! và `occurred_at`. Không kind đăng nhập/OTP/passkey/phiên (chưa
 //! aggregate nguồn sở hữu), không entry lượt xem space/tệp (§11:
 //! không ghi từng lượt xem, xem nhật ký không ghi entry), không kind
@@ -93,10 +96,17 @@
 //! không tự chứng minh được thiết bị đó). Domain đối chiếu chéo mọi
 //! trục trình bày theo ma trận đóng nguồn/kind/actor/chủ thể: nguồn
 //! khớp họ kind, chủ thể đúng họ của kind, actor `Account` bắt buộc
-//! mang thiết bị trừ hủy đổi email bằng OTP email cũ
-//! (`PendingChangeCancelled { OldEmailOtp }` là `Account` không
-//! thiết bị duy nhất), kind hệ thống quan sát được là actor
-//! `System`, còn lại actor tài khoản. Actor không mang `AccountId`
+//! mang thiết bị trừ hai ngoại lệ không phiên thiết bị tin cậy: hủy
+//! đổi email bằng OTP email cũ (`PendingChangeCancelled
+//! { OldEmailOtp }`) và trình khóa khôi phục chưa gắn phiên tin cậy
+//! (lần sai không hết TTL/thành công sau sai, nguồn
+//! `RecoveryKeyAttempt`); kind hệ thống quan sát được là actor
+//! `System` — với khóa khôi phục chỉ lần sai hết TTL
+//! (`AttemptFailed { attempt_expired: true }`) là `System`, còn
+//! xoay khóa (`KeyRotated`, nguồn `RecoveryKeyRotation` tách rời
+//! nguồn lần thử) bắt buộc actor tài khoản mang thiết bị thực hiện
+//! xoay, chủ thể khóa khôi phục luôn `None` — còn lại actor tài
+//! khoản. Actor không mang `AccountId`
 //! riêng: sổ gắn bất biến một tài khoản, actor tài khoản luôn là chủ
 //! sổ. Lệch ma trận là `AssertionMismatch` kể cả khi mốc sự kiện
 //! cũng sai.
@@ -518,8 +528,9 @@ use crate::email_change::{EmailChangeAuditKind, EmailChangeCancellationChannel};
 use crate::ids::{
     AccountAuditOperationId, AccountClosureId, AccountClosureOperationId,
     AccountCreationOperationId, AccountId, CloudConnectionId, CloudConnectionOperationId, DeviceId,
-    DeviceOperationId, EmailChangeOperationId, RecoveryKeyAttemptId, VaultBackupOperationId,
-    VaultSnapshotId, VaultTransferId, VaultTransferOperationId,
+    DeviceOperationId, EmailChangeOperationId, RecoveryKeyAttemptId,
+    RecoveryKeyRotationOperationId, VaultBackupOperationId, VaultSnapshotId, VaultTransferId,
+    VaultTransferOperationId,
 };
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
@@ -617,6 +628,10 @@ pub enum AccountAuditSource {
     VaultTransfer(VaultTransferOperationId),
     AccountClosure(AccountClosureOperationId),
     RecoveryKeyAttempt(RecoveryKeyAttemptId),
+    /// Thao tác xoay khóa khôi phục, tách rời nguồn lần thử để
+    /// audit `KeyRotated` không dùng chung UUID với audit lần
+    /// thử hết TTL quan sát trong cùng giao dịch xoay.
+    RecoveryKeyRotation(RecoveryKeyRotationOperationId),
 }
 
 impl AccountAuditSource {
@@ -630,13 +645,14 @@ impl AccountAuditSource {
             Self::VaultTransfer(id) => id.as_uuid(),
             Self::AccountClosure(id) => id.as_uuid(),
             Self::RecoveryKeyAttempt(id) => id.as_uuid(),
+            Self::RecoveryKeyRotation(id) => id.as_uuid(),
         }
     }
 }
 
 /// Loại sự kiện của entry: `AccountCreated` genesis do module này sở
-/// hữu cộng union đóng bọc nguyên sáu enum kind hiện có của aggregate
-/// nguồn (tổng 34 kind), không sao chép biến thể, không kind tự
+/// hữu cộng union đóng bọc nguyên bảy enum kind hiện có của aggregate
+/// nguồn (tổng 37 kind), không sao chép biến thể, không kind tự
 /// do/chuỗi, không biến thể lượt xem/đăng nhập/OTP/passkey/phiên.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountAuditKind {
@@ -695,9 +711,12 @@ impl AccountAuditKind {
 /// Ai gây ra sự kiện: chủ sổ thực hiện thao tác nguồn trên một thiết
 /// bị, hoặc hệ thống quan sát được (kết nối cloud suy giảm/phục hồi,
 /// dọn dẹp/hết hạn, hoàn tất đổi email đang chờ, tác vụ xóa nền kết
-/// thúc). `device_id = None` chỉ cho hủy đổi email bằng OTP email cũ
-/// (không phiên thiết bị); mọi actor tài khoản khác bắt buộc `Some`
-/// (ma trận đóng ở doc module). Đóng, không biến thể tự do.
+/// thúc, lần thử khóa khôi phục hết TTL). `device_id = None` chỉ cho
+/// hủy đổi email bằng OTP email cũ và trình khóa khôi phục chưa gắn
+/// phiên thiết bị tin cậy (không phiên thiết bị); mọi actor tài
+/// khoản khác bắt buộc `Some`, riêng xoay khóa khôi phục bắt buộc
+/// thiết bị thực hiện xoay (ma trận đóng ở doc module). Đóng, không
+/// biến thể tự do.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountAuditActor {
     Account { device_id: Option<DeviceId> },
@@ -1085,8 +1104,8 @@ impl EntryAxes {
     /// định append và entry dựng lại từ bản ghi (bảng ở doc module):
     /// nguồn khớp họ kind, chủ thể đúng họ của kind, actor đúng phía
     /// tài khoản/hệ thống của kind, `device_id = None` chỉ hủy đổi
-    /// email bằng OTP email cũ, genesis actor và chủ thể cùng thiết
-    /// bị đầu tiên.
+    /// email bằng OTP email cũ và trình khóa khôi phục chưa gắn phiên
+    /// tin cậy, genesis actor và chủ thể cùng thiết bị đầu tiên.
     fn validate(self) -> Result<(), AccountAuditLogError> {
         // Trục actor/chủ thể gộp một chỗ: mỗi họ kind dưới đây chỉ
         // ghép đúng một phía actor với đúng một họ chủ thể.
@@ -1180,14 +1199,42 @@ impl EntryAxes {
                         AccountClosureAuditKind::DeletionTaskFinished => system,
                     }
             }
-            // Trình khóa khôi phục không gắn chủ thể riêng;
-            // actor tùy đường trình (máy chính kiểm tra thử,
-            // thiết bị mới chưa tin cậy, hệ thống quan sát hết
-            // TTL) nên ma trận chỉ chốt nguồn/kind/chủ thể.
+            // Khóa khôi phục không gắn chủ thể riêng, actor chốt
+            // exact theo kind: trình khóa (sai không hết TTL/
+            // thành công sau sai) là actor tài khoản, có thiết
+            // bị khi trình trên phiên thiết bị và không thiết
+            // bị khi chưa gắn phiên tin cậy, không bao giờ hệ
+            // thống; sai hết TTL chỉ hệ thống quan sát; xoay
+            // khóa chỉ actor tài khoản mang thiết bị thực hiện
+            // xoay và chỉ qua nguồn xoay tách rời.
             (
                 AccountAuditSource::RecoveryKeyAttempt(_),
-                AccountAuditKind::RecoveryKeyAttempt(_),
-            ) => subject_none,
+                AccountAuditKind::RecoveryKeyAttempt(kind),
+            ) => {
+                subject_none
+                    && match kind {
+                        RecoveryKeyAttemptAuditKind::AttemptFailed {
+                            attempt_expired: true,
+                            ..
+                        } => system,
+                        RecoveryKeyAttemptAuditKind::AttemptFailed {
+                            attempt_expired: false,
+                            ..
+                        }
+                        | RecoveryKeyAttemptAuditKind::AttemptSucceededAfterFailures { .. } => {
+                            account_with_device || account_without_device
+                        }
+                        RecoveryKeyAttemptAuditKind::KeyRotated { .. } => false,
+                    }
+            }
+            (
+                AccountAuditSource::RecoveryKeyRotation(_),
+                AccountAuditKind::RecoveryKeyAttempt(kind),
+            ) => {
+                subject_none
+                    && matches!(kind, RecoveryKeyAttemptAuditKind::KeyRotated { .. })
+                    && account_with_device
+            }
             _ => false,
         };
         if valid {
@@ -1984,6 +2031,7 @@ mod tests {
     };
     use crate::email_change::EmailChangeAuditKind as EmailKind;
     use crate::ids::{EmailIdentityId, SensitiveOperationId};
+    use crate::recovery_key_attempts::RecoveryKeyAttemptPurpose;
     use crate::sensitive_action::{
         ReauthenticationMethod, SensitiveAction, SensitiveActionContext, SensitiveActionGrant,
         SensitiveActionPolicy, SessionAuthentication, VerifiedReauthentication,
@@ -2068,7 +2116,7 @@ mod tests {
         )
     }
 
-    /// Toàn bộ 34 kind đúng ma trận, genesis đầu, hai kind đóng cuối
+    /// Toàn bộ 37 kind đúng ma trận, genesis đầu, hai kind đóng cuối
     /// theo thứ tự append được trong một sổ.
     fn all_kinds() -> Vec<Axes> {
         let dev = |raw| AccountAuditSource::Device(id(raw, DeviceOperationId::from_uuid));
@@ -2083,6 +2131,14 @@ mod tests {
             |raw| AccountAuditSource::VaultTransfer(id(raw, VaultTransferOperationId::from_uuid));
         let close =
             |raw| AccountAuditSource::AccountClosure(id(raw, AccountClosureOperationId::from_uuid));
+        let recovery_attempt =
+            |raw| AccountAuditSource::RecoveryKeyAttempt(id(raw, RecoveryKeyAttemptId::from_uuid));
+        let recovery_rotation = |raw| {
+            AccountAuditSource::RecoveryKeyRotation(id(
+                raw,
+                RecoveryKeyRotationOperationId::from_uuid,
+            ))
+        };
         let a = actor_account();
         let sys = AccountAuditActor::System;
         let none = AccountAuditSubject::None;
@@ -2300,6 +2356,35 @@ mod tests {
                 tsub,
             ),
             (
+                recovery_attempt(2035),
+                AccountAuditKind::RecoveryKeyAttempt(RecoveryKeyAttemptAuditKind::AttemptFailed {
+                    purpose: RecoveryKeyAttemptPurpose::EnrollDevice,
+                    consecutive_failures: 5,
+                    attempt_expired: true,
+                }),
+                sys,
+                none,
+            ),
+            (
+                recovery_attempt(2036),
+                AccountAuditKind::RecoveryKeyAttempt(
+                    RecoveryKeyAttemptAuditKind::AttemptSucceededAfterFailures {
+                        purpose: RecoveryKeyAttemptPurpose::VerifyCheck,
+                        previous_consecutive_failures: 5,
+                    },
+                ),
+                a,
+                none,
+            ),
+            (
+                recovery_rotation(2037),
+                AccountAuditKind::RecoveryKeyAttempt(RecoveryKeyAttemptAuditKind::KeyRotated {
+                    recovery_key_version: 2,
+                }),
+                a,
+                none,
+            ),
+            (
                 close(2033),
                 AccountAuditKind::AccountClosure(AccountClosureAuditKind::AccountClosed),
                 a,
@@ -2510,10 +2595,10 @@ mod tests {
     }
 
     #[test]
-    fn matrix_all_34_kinds_append_success() {
-        // 34 kind, 35 hàng: hủy đổi email có hai kênh actor riêng.
+    fn matrix_all_37_kinds_append_success() {
+        // 37 kind, 38 hàng: hủy đổi email có hai kênh actor riêng.
         let kinds = all_kinds();
-        assert_eq!(kinds.len(), 35);
+        assert_eq!(kinds.len(), 38);
         let mut log = empty_log_with(default_policy());
         for (index, axes) in kinds.into_iter().enumerate() {
             let offset = i64::try_from(index).unwrap() * 10;
@@ -2521,9 +2606,9 @@ mod tests {
             assert_eq!(sequence, u64::try_from(index).unwrap() + 1);
         }
         assert_eq!(log.phase(), AccountAuditLogPhase::Finished);
-        assert_eq!(log.generation(), 36);
-        assert_eq!(log.last_sequence(), 35);
-        assert_eq!(log.tracked_count(), 35);
+        assert_eq!(log.generation(), 39);
+        assert_eq!(log.last_sequence(), 38);
+        assert_eq!(log.tracked_count(), 38);
     }
 
     fn wrong_source(source: AccountAuditSource) -> AccountAuditSource {
@@ -2555,13 +2640,29 @@ mod tests {
     fn matrix_mismatch_each_axis_rejected_without_mutate() {
         for (index, axes) in all_kinds().into_iter().enumerate() {
             let (source, kind, actor, subject) = axes;
+            // Trình khóa khôi phục (sai không hết TTL/thành công
+            // sau sai) nhận cả actor tài khoản có/không thiết bị:
+            // đột biến actor generic không áp cho hai kind đó,
+            // ma trận exact của chúng kiểm ở test riêng.
+            let recovery_presentation = matches!(
+                kind,
+                AccountAuditKind::RecoveryKeyAttempt(
+                    RecoveryKeyAttemptAuditKind::AttemptFailed {
+                        attempt_expired: false,
+                        ..
+                    } | RecoveryKeyAttemptAuditKind::AttemptSucceededAfterFailures { .. }
+                )
+            );
             let mut mutations: Vec<Axes> = vec![
                 (wrong_source(source), kind, actor, subject),
-                (source, kind, wrong_actor(actor), subject),
                 (source, kind, actor, wrong_subject(subject)),
             ];
-            // device_id None ngoài hủy OTP email cũ luôn lệch ma trận.
-            if actor != actor_none() {
+            if !recovery_presentation {
+                mutations.push((source, kind, wrong_actor(actor), subject));
+            }
+            // device_id None ngoài hủy OTP email cũ/trình khóa
+            // khôi phục luôn lệch ma trận.
+            if actor != actor_none() && !recovery_presentation {
                 mutations.push((source, kind, actor_none(), subject));
             }
             // Genesis actor/chủ thể khác thiết bị cũng lệch.
@@ -2589,6 +2690,85 @@ mod tests {
                 );
                 assert_eq!(log.generation(), generation, "kind index {index}");
             }
+        }
+    }
+
+    #[test]
+    fn matrix_recovery_key_actor_exact_per_kind() {
+        let attempt =
+            |raw| AccountAuditSource::RecoveryKeyAttempt(id(raw, RecoveryKeyAttemptId::from_uuid));
+        let rotation = |raw| {
+            AccountAuditSource::RecoveryKeyRotation(id(
+                raw,
+                RecoveryKeyRotationOperationId::from_uuid,
+            ))
+        };
+        let failed = |attempt_expired| {
+            AccountAuditKind::RecoveryKeyAttempt(RecoveryKeyAttemptAuditKind::AttemptFailed {
+                purpose: RecoveryKeyAttemptPurpose::EnrollDevice,
+                consecutive_failures: 5,
+                attempt_expired,
+            })
+        };
+        let succeeded = AccountAuditKind::RecoveryKeyAttempt(
+            RecoveryKeyAttemptAuditKind::AttemptSucceededAfterFailures {
+                purpose: RecoveryKeyAttemptPurpose::VerifyCheck,
+                previous_consecutive_failures: 5,
+            },
+        );
+        let rotated =
+            AccountAuditKind::RecoveryKeyAttempt(RecoveryKeyAttemptAuditKind::KeyRotated {
+                recovery_key_version: 2,
+            });
+        let none = AccountAuditSubject::None;
+        // Hợp lệ: trình khóa actor tài khoản có/không thiết bị,
+        // hết TTL actor hệ thống, xoay actor có thiết bị qua
+        // nguồn xoay riêng.
+        for (index, axes) in [
+            (attempt(2101), failed(false), actor_account(), none),
+            (attempt(2102), failed(false), actor_none(), none),
+            (attempt(2103), succeeded, actor_account(), none),
+            (attempt(2104), succeeded, actor_none(), none),
+            (attempt(2105), failed(true), AccountAuditActor::System, none),
+            (rotation(2106), rotated, actor_account(), none),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut log = genesis_log();
+            append_ok(&mut log, axes, 100 + i64::try_from(index).unwrap());
+        }
+        // Lệch ma trận: hệ thống trình khóa, tài khoản quan sát
+        // hết TTL, xoay thiếu thiết bị/hệ thống/sai nguồn, kind
+        // lần thử qua nguồn xoay.
+        for axes in [
+            (
+                attempt(2201),
+                failed(false),
+                AccountAuditActor::System,
+                none,
+            ),
+            (attempt(2202), succeeded, AccountAuditActor::System, none),
+            (attempt(2203), failed(true), actor_account(), none),
+            (attempt(2204), failed(true), actor_none(), none),
+            (rotation(2205), rotated, actor_none(), none),
+            (rotation(2206), rotated, AccountAuditActor::System, none),
+            (attempt(2207), rotated, actor_account(), none),
+            (
+                rotation(2208),
+                failed(true),
+                AccountAuditActor::System,
+                none,
+            ),
+            (rotation(2209), succeeded, actor_account(), none),
+        ] {
+            let mut log = genesis_log();
+            let generation = log.generation();
+            assert_eq!(
+                append(&mut log, axes, 100).err(),
+                Some(AccountAuditLogError::AssertionMismatch)
+            );
+            assert_eq!(log.generation(), generation);
         }
     }
 
@@ -4029,7 +4209,10 @@ mod tests {
             AccountAuditSource::AccountClosure(_) => AccountAuditSource::RecoveryKeyAttempt(
                 RecoveryKeyAttemptId::from_uuid(uuid).unwrap(),
             ),
-            AccountAuditSource::RecoveryKeyAttempt(_) => {
+            AccountAuditSource::RecoveryKeyAttempt(_) => AccountAuditSource::RecoveryKeyRotation(
+                RecoveryKeyRotationOperationId::from_uuid(uuid).unwrap(),
+            ),
+            AccountAuditSource::RecoveryKeyRotation(_) => {
                 AccountAuditSource::Genesis(AccountCreationOperationId::from_uuid(uuid).unwrap())
             }
         }
@@ -4633,6 +4816,9 @@ mod tests {
             AccountAuditSource::RecoveryKeyAttempt(_) => {
                 AccountAuditSource::RecoveryKeyAttempt(id(raw, RecoveryKeyAttemptId::from_uuid))
             }
+            AccountAuditSource::RecoveryKeyRotation(_) => AccountAuditSource::RecoveryKeyRotation(
+                id(raw, RecoveryKeyRotationOperationId::from_uuid),
+            ),
         };
         (source, kind, actor, subject)
     }
