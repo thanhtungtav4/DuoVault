@@ -34,7 +34,6 @@ jobs:
           mkdir -p mobile-evidence
           xcrun xcresulttool get test-results summary --path "$out/test.xcresult" --format json > mobile-evidence/ios-test-summary.json
           xcrun simctl install "$udid" "$out/DerivedData/Build/Products/Debug-iphonesimulator/DuoVault.app"
-          xcrun simctl status_bar "$udid" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
           xcrun simctl launch "$udid" com.duovault.app
           sleep 3
           xcrun simctl io "$udid" screenshot mobile-evidence/duetvault-ios-demo.png
