@@ -21757,4 +21757,121 @@ mod tests {
             );
         }
     }
+
+    /// QA biên kết hợp fallback + deadline promote: hoàn tất khôi
+    /// phục đúng mốc thu hồi máy chính, bản 2 fallback qua bản 3
+    /// đã marker — promote tại completed+30d-1 qua, tại
+    /// completed+30d stale (fallback không gia hạn deadline);
+    /// exact-retry sau deadline vẫn `AlreadyApplied` với đúng ba
+    /// trục freshness, lệch trục xung đột; bản ghi thật rehydrate
+    /// được rất lâu sau deadline nhưng không trước `last_event_at`.
+    #[test]
+    fn qa_promote_fallback_deadline_boundary_retry_rehydrate_far_future() {
+        let max = crate::cto_policy::BACKUP_PIN_MAX_SECS;
+        for (now, ok) in [(at(20 + max - 1), true), (at(20 + max), false)] {
+            let f = fx();
+            let mut registry = with_secondary(&f);
+            revoke_ok(&f, &mut registry, f.secondary, f.primary, at(20));
+            let operation = DeviceOperationId::new();
+            let vault_snapshot = VaultSnapshotId::new();
+            let snap = snapshot(&f, &registry);
+            let generation = registry.generation();
+            let result = registry.promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                backup_evidence_freshness(
+                    &f,
+                    operation,
+                    vault_snapshot,
+                    2,
+                    (3, false, true),
+                    at(20),
+                    now,
+                ),
+                policy(),
+                now,
+            );
+            if !ok {
+                assert_eq!(result, Err(DeviceRegistryError::BackupRestoreReceiptStale));
+                assert_eq!(registry.active_primary_device_id(), None);
+                assert_eq!(registry.generation(), generation);
+                continue;
+            }
+            assert!(matches!(result, Ok(DeviceRegistryOutcome::Promoted { .. })));
+            assert_eq!(registry.active_primary_device_id(), Some(f.secondary));
+            // Exact-retry sau deadline: đúng freshness AlreadyApplied,
+            // lệch latest xung đột, không ghi thêm.
+            let generation = registry.generation();
+            let retry_at = at(20 + max + 1000);
+            let snap = snapshot(&f, &registry);
+            let retry_receipt = |latest: u64| {
+                VerifiedVaultReceiptAssertion::from_server_verification(
+                    f.account,
+                    operation,
+                    PrimaryTransferPath::BackupRestore,
+                    f.primary,
+                    f.secondary,
+                    vault_snapshot,
+                    Some(2),
+                    Some(ReauthenticationMethod::RecoveryKey),
+                    Some(backup_begin_op()),
+                    Some(backup_complete_op()),
+                    Some([7; 32]),
+                    Some(at(20)),
+                    Some(latest),
+                    Some(false),
+                    Some(true),
+                    retry_at,
+                    UnixSeconds::new(retry_at.get() + 300),
+                )
+            };
+            assert_eq!(
+                registry.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::ExactRetry {
+                        receipt: retry_receipt(3),
+                    },
+                    policy(),
+                    retry_at,
+                ),
+                Ok(DeviceRegistryOutcome::AlreadyApplied)
+            );
+            assert_eq!(
+                registry.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::ExactRetry {
+                        receipt: retry_receipt(2),
+                    },
+                    policy(),
+                    retry_at,
+                ),
+                Err(DeviceRegistryError::OperationConflict)
+            );
+            assert_eq!(registry.generation(), generation);
+            // Rehydrate genuine rất lâu sau deadline qua; trước mốc
+            // sự kiện cuối (promote) là bản ghi không nhất quán.
+            let record = registry.to_record();
+            let expected = ExpectedDeviceBinding {
+                account_id: record.account_id,
+                generation: record.generation,
+                primary_device_id: record.primary_device_id,
+            };
+            let rehydrated = AccountDeviceRegistry::rehydrate(
+                clone_record(&record),
+                &expected,
+                at(20 + 10 * max),
+            )
+            .unwrap();
+            assert_eq!(rehydrated.active_primary_device_id(), Some(f.secondary));
+            assert_eq!(
+                AccountDeviceRegistry::rehydrate(record, &expected, at(20 + max - 2)).err(),
+                Some(DeviceRegistryError::InvalidRecord)
+            );
+        }
+    }
 }

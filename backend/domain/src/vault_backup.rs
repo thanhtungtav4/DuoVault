@@ -19259,4 +19259,295 @@ mod tests {
         record.restore_unusable_sequences = vec![2];
         invalid(record, policy());
     }
+
+    /// QA biên chuỗi fallback ba bản tới Verified và race bản
+    /// `Writing` fail giữa begin–complete: marker [2, 3] giữ nguyên
+    /// khi bản 1 Verified (chỉ marker của chính bản Verified bị
+    /// xóa), freshness cho promote bản 1, exact-retry complete rất
+    /// lâu sau TTL pin vẫn `AlreadyApplied`; bản `Writing` fail
+    /// (không complete) không chặn complete bản ghim và freshness
+    /// chuyển `writing_present` true -> false, latest không đổi.
+    #[test]
+    fn qa_fallback_three_chain_verified_and_writing_fail_race() {
+        let backup_policy = min3_policy();
+        let mut backup = backup_completes(3, backup_policy);
+        for (begin_op, complete_op, raw, sequence, now, conclusion) in [
+            (
+                20_u128,
+                21_u128,
+                3_u128,
+                3_u64,
+                1080_i64,
+                RestoreVerificationConclusion::MissingData,
+            ),
+            (
+                22,
+                23,
+                2,
+                2,
+                1100,
+                RestoreVerificationConclusion::IntegrityMismatch,
+            ),
+        ] {
+            let assertion = restore_assertion(
+                &backup,
+                op(begin_op),
+                secondary(),
+                snap(raw),
+                sequence,
+                RestoreKeyKind::RecoveryKey,
+                now,
+            );
+            backup
+                .begin_restore(
+                    op(begin_op),
+                    &secondary_snapshot(),
+                    assertion,
+                    1,
+                    backup_policy,
+                    at(now),
+                )
+                .unwrap();
+            backup
+                .complete_restore(
+                    op(complete_op),
+                    &secondary_snapshot(),
+                    restore_completion_with(
+                        &backup,
+                        op(complete_op),
+                        secondary(),
+                        snap(raw),
+                        now + 10,
+                        conclusion,
+                        [7; 32],
+                    ),
+                    backup_policy,
+                    at(now + 10),
+                )
+                .unwrap();
+        }
+        assert_eq!(backup.restore_unusable_sequences(), [2, 3]);
+        let assertion = restore_assertion(
+            &backup,
+            op(24),
+            secondary(),
+            snap(1),
+            1,
+            RestoreKeyKind::VaultPassword,
+            1120,
+        );
+        backup
+            .begin_restore(
+                op(24),
+                &secondary_snapshot(),
+                assertion,
+                1,
+                backup_policy,
+                at(1120),
+            )
+            .unwrap();
+        let outcome = backup
+            .complete_restore(
+                op(25),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(25), secondary(), snap(1), 1130),
+                backup_policy,
+                at(1130),
+            )
+            .unwrap();
+        assert!(matches!(
+            effects_of(outcome).as_slice(),
+            [
+                VaultBackupEffect::Audit(VaultBackupAuditKind::RestoreCompleted),
+                VaultBackupEffect::VaultRestoreVerified { sequence: 1, .. }
+            ]
+        ));
+        assert!(backup.restore_pin().is_none());
+        assert_eq!(backup.restore_unusable_sequences(), [2, 3]);
+        let freshness = backup.restore_promotion_freshness(1);
+        assert_eq!(freshness.latest_complete_sequence(), 3);
+        assert!(!freshness.writing_present());
+        assert!(freshness.newer_complete_all_unusable());
+        assert!(freshness.allows_promotion_of(1));
+        let rehydrated = rehydrate_ok(&backup, backup_policy);
+        assert_eq!(rehydrated.restore_unusable_sequences(), [2, 3]);
+        assert!(
+            rehydrated
+                .restore_promotion_freshness(1)
+                .allows_promotion_of(1)
+        );
+        // Exact-retry complete sau TTL pin rất lâu: không kiểm lại
+        // TTL/rollback, không ghi thêm.
+        let generation = backup.generation();
+        assert_eq!(
+            backup.complete_restore(
+                op(25),
+                &secondary_snapshot(),
+                restore_completion_with(
+                    &backup,
+                    op(25),
+                    secondary(),
+                    snap(1),
+                    100_000,
+                    RestoreVerificationConclusion::Verified,
+                    [7; 32],
+                ),
+                backup_policy,
+                at(100_000),
+            ),
+            Ok(VaultBackupOutcome::AlreadyApplied)
+        );
+        assert_eq!(backup.generation(), generation);
+
+        // Race Writing fail giữa begin–complete.
+        let mut backup = backup_completes(2, backup_policy);
+        backup
+            .start(
+                op(30),
+                &primary_snapshot(),
+                snap(3),
+                BackupNetworkObservation::Wifi,
+                backup_policy,
+                at(1060),
+            )
+            .unwrap();
+        let assertion = restore_assertion(
+            &backup,
+            op(32),
+            secondary(),
+            snap(2),
+            2,
+            RestoreKeyKind::RecoveryKey,
+            1070,
+        );
+        backup
+            .begin_restore(
+                op(32),
+                &secondary_snapshot(),
+                assertion,
+                1,
+                backup_policy,
+                at(1070),
+            )
+            .unwrap();
+        let freshness = backup.restore_promotion_freshness(2);
+        assert_eq!(freshness.latest_complete_sequence(), 2);
+        assert!(freshness.writing_present());
+        assert!(!freshness.allows_promotion_of(2));
+        backup
+            .fail(
+                op(33),
+                &system_snapshot(),
+                snap(3),
+                SnapshotFailureCause::UploadInterrupted,
+                backup_policy,
+                at(1080),
+            )
+            .unwrap();
+        let freshness = backup.restore_promotion_freshness(2);
+        assert_eq!(freshness.latest_complete_sequence(), 2);
+        assert!(!freshness.writing_present());
+        assert!(freshness.newer_complete_all_unusable());
+        assert!(freshness.allows_promotion_of(2));
+        backup
+            .complete_restore(
+                op(34),
+                &secondary_snapshot(),
+                restore_completion(&backup, op(34), secondary(), snap(2), 1090),
+                backup_policy,
+                at(1090),
+            )
+            .unwrap();
+        assert!(backup.restore_pin().is_none());
+        assert!(backup.restore_unusable_sequences().is_empty());
+        rehydrate_ok(&backup, backup_policy);
+    }
+
+    /// QA biên hủy pin máy thu hồi theo TTL pin: đúng TTL-1 hủy
+    /// được, đúng TTL bị chối pin giữ (observe gỡ, không brick);
+    /// exact-retry hủy tại đúng mốc TTL và rất lâu sau vẫn
+    /// `AlreadyApplied` không ghi thêm (retry xét trước TTL).
+    #[test]
+    fn qa_cancel_pin_revoked_ttl_minus_one_retry_after_ttl() {
+        fn pinned() -> AccountVaultBackup {
+            let mut backup = backup_completes(2, policy());
+            let assertion = restore_assertion(
+                &backup,
+                op(20),
+                secondary(),
+                snap(2),
+                2,
+                RestoreKeyKind::RecoveryKey,
+                1060,
+            );
+            backup
+                .begin_restore(
+                    op(20),
+                    &secondary_snapshot(),
+                    assertion,
+                    1,
+                    policy(),
+                    at(1060),
+                )
+                .unwrap();
+            backup
+        }
+        // TTL policy() = 100: pin 1060, expiry 1160.
+        let mut backup = pinned();
+        let outcome = backup
+            .cancel_restore_pin_revoked_device(
+                op(21),
+                &primary_snapshot(),
+                snap(2),
+                DeviceTrustState::Revoked,
+                policy(),
+                at(1159),
+            )
+            .unwrap();
+        assert_eq!(
+            effects_of(outcome),
+            vec![VaultBackupEffect::Audit(
+                VaultBackupAuditKind::RestoreAborted
+            )]
+        );
+        assert!(backup.restore_pin().is_none());
+        let generation = backup.generation();
+        for now in [1160_i64, 100_000] {
+            assert_eq!(
+                backup.cancel_restore_pin_revoked_device(
+                    op(21),
+                    &primary_snapshot(),
+                    snap(2),
+                    DeviceTrustState::Revoked,
+                    policy(),
+                    at(now),
+                ),
+                Ok(VaultBackupOutcome::AlreadyApplied),
+                "now={now}"
+            );
+            assert_eq!(backup.generation(), generation);
+        }
+        rehydrate_ok(&backup, policy());
+        // Đúng expiry: hủy mới bị chối, pin giữ để observe gỡ.
+        let mut backup = pinned();
+        let generation = backup.generation();
+        assert_eq!(
+            backup.cancel_restore_pin_revoked_device(
+                op(21),
+                &primary_snapshot(),
+                snap(2),
+                DeviceTrustState::Revoked,
+                policy(),
+                at(1160),
+            ),
+            Err(VaultBackupError::InvalidPhase)
+        );
+        assert!(backup.restore_pin().is_some());
+        assert_eq!(backup.generation(), generation);
+        backup
+            .observe_time(op(21), &system_snapshot(), policy(), at(1160))
+            .unwrap();
+        assert!(backup.restore_pin().is_none());
+        rehydrate_ok(&backup, policy());
+    }
 }

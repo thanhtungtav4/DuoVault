@@ -6964,4 +6964,139 @@ mod tests {
             Some(SensitiveActionDenial::InvalidActionTarget)
         );
     }
+
+    /// QA biên cửa sổ bằng chứng và trục khởi tạo hạn chế riêng
+    /// cho `RestoreBackup`/`PromoteBackup`: cửa sổ đúng trần chứa
+    /// `now` ở đầu/cuối-1 qua, đúng `valid_until` và bằng chứng
+    /// tương lai bị chối, dài trần+1 bị chối độ dài trước; lớp
+    /// `AccountWideBlocked` chặn mọi trục khởi tạo (chính presenter,
+    /// máy khác, khóa khôi phục máy lạ, `Unknown`) và hạn chế
+    /// `Unknown` fail-closed, cả hai loại khóa.
+    #[test]
+    fn qa_restore_promote_window_restriction_initiator_boundaries() {
+        let f = fixture();
+        let snapshot = id(22, VaultSnapshotId::from_uuid);
+        let ctx = context(&f, DeviceTrustState::TrustedSecondary);
+        for action in [
+            SensitiveAction::RestoreBackup {
+                snapshot,
+                destination_device: f.device,
+            },
+            SensitiveAction::PromoteBackup {
+                snapshot,
+                destination_device: f.device,
+            },
+        ] {
+            for method in [
+                ReauthenticationMethod::VaultPassword,
+                ReauthenticationMethod::RecoveryKey,
+            ] {
+                for (observed, valid_until, now, expected) in [
+                    (NOW, NOW + CAP, NOW, Ok(())),
+                    (NOW, NOW + CAP, NOW + CAP - 1, Ok(())),
+                    (
+                        NOW,
+                        NOW + CAP,
+                        NOW + CAP,
+                        Err(SensitiveActionDenial::EvidenceOutsideValidityWindow),
+                    ),
+                    (
+                        NOW + 1,
+                        NOW + 1 + CAP,
+                        NOW,
+                        Err(SensitiveActionDenial::EvidenceOutsideValidityWindow),
+                    ),
+                    (
+                        NOW - 1,
+                        NOW + CAP,
+                        NOW,
+                        Err(SensitiveActionDenial::EvidenceWindowTooLong),
+                    ),
+                    (
+                        NOW,
+                        NOW,
+                        NOW,
+                        Err(SensitiveActionDenial::EvidenceOutsideValidityWindow),
+                    ),
+                ] {
+                    let evidence = VerifiedReauthentication::from_server_verification_with_binding(
+                        f.account,
+                        ctx.device_id,
+                        f.operation,
+                        action,
+                        method,
+                        UnixSeconds::new(observed),
+                        UnixSeconds::new(valid_until),
+                        crate::sensitive_action::SensitiveGrantBinding {
+                            param_digest: [1; 32],
+                            fence_digest: [2; 32],
+                            audience_digest: [3; 32],
+                            digest_version: 1,
+                        },
+                    );
+                    let result = authorize_sensitive_action(
+                        ctx,
+                        action,
+                        Some(evidence),
+                        SensitiveActionPolicy {
+                            max_reauthentication_window_secs: CAP,
+                        },
+                        UnixSeconds::new(now),
+                    )
+                    .map(|grant| {
+                        assert_eq!(grant.action(), action);
+                        assert_eq!(grant.method(), method);
+                        assert!(grant.obligations().is_empty());
+                    });
+                    assert_eq!(
+                        result, expected,
+                        "{method:?} observed={observed} valid_until={valid_until} now={now}"
+                    );
+                }
+                for (restriction, expected) in [
+                    (
+                        AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                            initiator: RestrictionInitiator::Known(Some(f.device)),
+                        },
+                        SensitiveActionDenial::AccountRestricted,
+                    ),
+                    (
+                        AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                            initiator: RestrictionInitiator::Known(Some(f.other_device)),
+                        },
+                        SensitiveActionDenial::AccountRestricted,
+                    ),
+                    (
+                        AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                            initiator: RestrictionInitiator::Known(None),
+                        },
+                        SensitiveActionDenial::AccountRestricted,
+                    ),
+                    (
+                        AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                            initiator: RestrictionInitiator::Unknown,
+                        },
+                        SensitiveActionDenial::AccountRestricted,
+                    ),
+                    (
+                        AccountRestriction::Unknown,
+                        SensitiveActionDenial::RestrictionUnknown,
+                    ),
+                ] {
+                    let mut restricted = ctx;
+                    restricted.restriction = restriction;
+                    assert_eq!(
+                        authorize(
+                            restricted,
+                            action,
+                            Some(evidence(&f, restricted, action, method))
+                        )
+                        .err(),
+                        Some(expected),
+                        "{method:?} restriction={restriction:?}"
+                    );
+                }
+            }
+        }
+    }
 }
