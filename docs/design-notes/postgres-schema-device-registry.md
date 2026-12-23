@@ -565,3 +565,59 @@ như slice 0001 đã ghi.
   slice 0001, chưa thiết kế.
 - Chi phí validator deferred và tranh chấp khóa đầu sổ/`FOR
   SHARE` mục chưa đo; kiểm thử deadlock/đua trần ở G1.
+
+## Slice 0026 pending device (append-after-grants, ALTER thứ hai)
+
+Slice 0026 đóng độ trễ persistence của slot pending đăng ký
+thiết bị so với domain mà không sửa 0002/0019: đầu sổ
+`account_device_registries` thêm mười cột slot nullable không
+default, không backfill (pending/candidate uuid khác nil,
+candidate khác con trỏ máy chính, digest fingerprint/nền tảng
+`bytea` đúng 32 byte khác 0, `digest_version = 1`, trạng thái
+`pending`/`consumed`/`cancelled`, mốc tạo, hết hạn đúng hiệu
+epoch 900 giây, mốc terminal trong `[created, expires)`,
+`cancelled_by` chỉ ở `cancelled`, ma trận null/present hai
+chiều, giây nguyên). Đầu sổ đăng ký trước slice giữ slot rỗng
+cạnh các thiết bị đã có; đó là trạng thái legacy khả thi
+trong guard/validator, không bịa begin lịch sử. Bốn constraint
+mới đi giao thức `_0026` NOT VALID → VALIDATE → RENAME
+canonical, không drop hay nới constraint 0002 nào.
+
+Bảng mới `account_pending_device_begin_refs(account_id,
+pending_id, begun_at, resulting_generation)` append-only vĩnh
+viễn: PK khử trùng lặp pending id theo tài khoản, FK đầu sổ,
+unique generation theo tài khoản, index `(account_id,
+begun_at)` cho trần begin. Bảng không mang candidate, digest,
+IP, email hay token. Guard/validator ba function 0002 được
+`CREATE OR REPLACE` suy từ bản đóng băng cộng trục pending:
+đầu sổ đúng một transition recorded-op/begin/cancel mỗi lần
+ghi, generation +1, trục thao tác cuối bất biến ở begin/cancel,
+con trỏ chỉ đổi ở promote; begin chỉ từ slot rỗng/terminal/
+pending đã hết hạn, candidate chưa từng có trong
+`account_devices` và khác máy chính, trần 5/giờ và 10/ngày
+cửa sổ nửa mở đếm trên refs ở guard đầu sổ, guard refs và
+validator deferred; refs insert ngay sau head-begin khớp
+slot/mốc/generation; cancel chỉ pending→cancelled trong cửa
+sổ bởi candidate hoặc máy chính `Active`; enroll chỉ qua slot
+pending khớp target trong `[created, expires)` và tiêu hao
+cùng transaction ghi đầu sổ, khớp lại ở entry insert;
+revoke/promote giữ slot exact. Validator deferred gương phần
+khả thi của rehydrate trên đầu sổ/entry/refs (slot, refs mới
+nhất là slot hiện tại, trần mọi cửa sổ, sàn generation gồm
+refs và cancel hiện tại, legacy slot rỗng). Preflight mẫu
+0025: 26 hàng state gồm 0026, pin catalog tiền trạng hai bảng
+đích theo định nghĩa và `md5(prosrc)` của `guard_fail` cùng ba
+function thay thế, không object pending có sẵn. ACL: grant
+0019 trên đầu sổ/entry giữ nguyên; refs `REVOKE PUBLIC`, app
+SELECT/INSERT, worker không grant; function `REVOKE PUBLIC`.
+
+Residual của slice: chưa áp dụng/parser-verified trên
+PostgreSQL 17 thật (fixture đã bump `LAST_MIGRATION` 26, tổng
+59 bảng/87 hàm/162 index/118 trigger, giữ 28 plant 0025 và
+thêm 24 plant 0026, lượt chạy thật còn chờ Docker); kind audit
+và thông báo pending cùng vòng đời H4 former recipient để
+slice 0027; assertion/digest computation, người nhận và
+fan-out, endpoint và rate-limit IP/session là tầng gọi; lịch
+sử begin trước 0026 không tồn tại nên accounting domain exact
+trên đầu sổ legacy chỉ khôi phục được từ begin đầu tiên sau
+slice. Không tick gate, không nâng AC, không khóa crypto.

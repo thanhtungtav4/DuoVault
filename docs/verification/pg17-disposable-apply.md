@@ -16,38 +16,31 @@ Harness tự tạo đúng một container bằng `docker run --detach --rm --net
 
 **Đường chạy:** admin chạy riêng `bootstrap/0000_roles.sql`. Sau đó một kết nối `duetvault_migrator` qua socket cục bộ lấy advisory lock, chuyển sang `duetvault_owner`, kiểm tra catalog và state trước khi đọc ledger. Với mỗi file, insert tham số hoá bằng `psql \bind`; dữ liệu UTF‑8 đã đối chiếu checksum được gửi nguyên file bằng một simple query qua `\gexec`. BEGIN lồng của file sinh cảnh báo **đã có transaction** như hợp đồng thiết kế. COMMIT của file commit cả DDL lẫn hàng state. Lỗi SQL dừng phiên, không sửa state. Kết nối mới sau lần áp dụng đầu chạy lại inventory, đọc đủ 22 tên và checksum và không chạy lại SQL.
 
-## Trạng thái fixture sau slice 0025 (chưa chạy lại)
+## Trạng thái fixture sau slice 0026 (chưa chạy lại)
 
 Fixture `tools/db/test_pg17.py` từng tụt ở `LAST_MIGRATION =
 22` trong khi chuỗi đã tới 0025; slice 0025 bump fixture lên
-25 (khớp chuỗi cuối) kèm assert ledger exact 25, catalog
-exact mới (58 bảng, 86 hàm, 159 index, 116 trigger: 0023/0024
-thêm năm bảng/bảy hàm/mười bốn index/mười trigger, 0025 ALTER
-không đổi ròng) và assert ACL/catalog 0023–0025 (26 cột
-payload nullable không default, mười lăm constraint validated
-tên canonical không còn `_0025`, dedupe exact, `PUBLIC` không
-EXECUTE bốn function thay thế), không nới assertion nào.
-Fixture chạy chuỗi tới 0024 trước, plant từng dạng drift
-định nghĩa trên bốn bảng đích của 0025 trong transaction
-kèm hàng state 25 (28 plant: CHECK mở rộng/chưa validate/
-cast cột sang text với hằng nguyên có quote/cast cột sang
-date, FK đổi action, UNIQUE đổi cột khoá, index đổi
-ordering/predicate/cast trong predicate/opclass-collation/
-expression, trigger hẹp timing/thêm `WHEN`/`UPDATE OF`/
-constraint trigger initially immediate, thân `guard_fail`
-và hai function thông báo pin thêm
-(`validate_notification_delivery`,
-`guard_notification_delivery_undeleted_refs`) thay, ACL
-bảng/cột/schema/function mở rộng gồm hai function đó, rule
-`pg_rewrite`, collation cột đổi, domain `app.text` đứng thay
-kiểu cột, cột dropped), đòi file 0025 fail preflight,
-rollback từng plant và kiểm
-ledger còn đúng 24 hàng, rồi mới áp 0025 sạch và chạy lại
-không pending. Lượt chạy PG17 thật của fixture mới **chưa
-chứng minh** (máy Dev không có Docker), gồm xác nhận hash
-định nghĩa preflight suy từ text nguồn 0004/0014 khớp
-deparse/catalog PG17 thật; bằng chứng dưới đây vẫn là lượt
-0000–0022 lịch sử.
+25 và slice 0026 bump lên 26 (khớp chuỗi cuối) kèm assert
+ledger exact 26, catalog exact mới (59 bảng, 87 hàm, 162
+index, 118 trigger: 0023/0024 thêm năm bảng/bảy hàm/mười bốn
+index/mười trigger, 0025 ALTER không đổi ròng, 0026 thêm một
+bảng/một hàm/ba index/hai trigger) và assert ACL/catalog
+0023–0026 (26 cột payload 0025, mười cột slot pending 0026
+nullable không default, constraint validated tên canonical
+không còn `_0025`/`_0026`, dedupe exact, bảng begin-refs
+exact cột/index, `PUBLIC` không EXECUTE function thay thế và
+mới), không nới assertion nào. Fixture chạy chuỗi tới 0024
+trước, plant 28 dạng drift định nghĩa trên bốn bảng đích của
+0025 kèm hàng state 25, đòi file 0025 fail preflight,
+rollback từng plant, áp 0025 sạch; rồi plant 24 dạng drift
+trên hai bảng đích của 0026, function pin và bảng begin-refs
+có sẵn kèm hàng state 26, đòi file 0026 fail preflight,
+rollback từng plant, áp 0026 sạch và chạy lại không pending.
+Lượt chạy PG17 thật của fixture mới **chưa chứng minh** (máy
+Dev không có Docker), gồm xác nhận hash định nghĩa preflight
+suy từ text nguồn 0004/0014 và 0002 khớp deparse/catalog
+PG17 thật; bằng chứng dưới đây vẫn là lượt 0000–0022 lịch
+sử.
 
 ## Bằng chứng 0000–0022
 
