@@ -4660,6 +4660,13 @@ impl AccountDeviceRegistry {
                     })
                     .map(|entry| entry.device_id)
                     .collect();
+                // Ứng viên genesis duy nhất (nếu có): đoạn đầu
+                // `None` không được dùng chính nó làm thiết bị vòng,
+                // vì khi đó không còn genesis thay thế nào khác.
+                let sole_genesis_candidate = match genesis_candidates.as_slice() {
+                    [only] => Some(*only),
+                    _ => None,
+                };
                 let available = |entry: &DeviceEntry, start: i128, end: i128| {
                     let at = start.max(i128::from(entry.enrolled_at.get()));
                     at <= end
@@ -4712,30 +4719,29 @@ impl AccountDeviceRegistry {
                         && genesis_candidates.iter().any(|candidate| {
                             *candidate != first_point && Some(*candidate) != last_enroll_candidate
                         });
-                    // Đích quay về của đoạn tra đúng một lần cho
-                    // cả lần quét thiết bị vòng của đoạn đó, dùng
-                    // chung helper `via` với chu trình dưới đây.
+                    // Hai dạng đoạn chỉ khác cổng vào và thiết bị
+                    // vòng bị loại thêm ngoài đích: đoạn có đầu
+                    // `Some(from)` đòi `from != to` và loại `from`;
+                    // đoạn đầu `None` đòi đích đã biết không phải
+                    // genesis và loại ứng viên genesis duy nhất.
+                    // Quét thiết bị vòng dùng chung một predicate
+                    // cho cả hai dạng; đích quay về tra đúng một
+                    // lần cho cả lần quét của đoạn, dùng chung
+                    // helper `via` với chu trình dưới đây.
                     let detour = segments.iter().any(|&(from, to, start, end)| {
-                        let destination_entry = lookup(to);
-                        match from {
-                            Some(from) => {
-                                from != to
-                                    && record.devices.iter().any(|entry| {
-                                        entry.device_id != from
-                                            && entry.device_id != to
-                                            && via(entry, destination_entry, start, end)
-                                    })
-                            }
-                            None => {
-                                known_non_genesis(to)
-                                    && record.devices.iter().any(|entry| {
-                                        entry.device_id != to
-                                            && !(genesis_candidates.len() == 1
-                                                && genesis_candidates[0] == entry.device_id)
-                                            && via(entry, destination_entry, start, end)
-                                    })
-                            }
+                        let (segment_open, excluded) = match from {
+                            Some(from) => (from != to, Some(from)),
+                            None => (known_non_genesis(to), sole_genesis_candidate),
+                        };
+                        if !segment_open {
+                            return false;
                         }
+                        let destination_entry = lookup(to);
+                        record.devices.iter().any(|entry| {
+                            entry.device_id != to
+                                && Some(entry.device_id) != excluded
+                                && via(entry, destination_entry, start, end)
+                        })
                     });
                     let cycle = surplus >= 3
                         && segments.iter().any(|&(from, to, start, end)| {
