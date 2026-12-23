@@ -207,11 +207,20 @@
 //! snapshot chưa đóng lệch pha đều chặn lần purge làm rỗng đó
 //! (`InvalidPhase`, không tiêu hao định danh, sổ không đổi) để
 //! worker chạy muộn luôn append được sự kiện cuối; purge một phần
-//! còn entry chưa hết hạn không bị chặn, và sau khi sự kiện cuối đã
-//! append (`Finished`) purge rỗng thành tombstone như thường. Lệch
-//! tài khoản ở aggregate đóng là `SnapshotMismatch`.
-//! Thứ tự kiểm: chính sách → đồng hồ → gắn kết tài khoản → thử lại
-//! purge exact (cùng
+//! còn entry chưa hết hạn không bị chặn bởi tác vụ, và sau khi sự
+//! kiện cuối đã append (`Finished`) purge rỗng thành tombstone như
+//! thường. Lệch tài khoản ở aggregate đóng là `SnapshotMismatch`.
+//! Riêng pha `Closed`: `closure_id` của aggregate đóng phải khớp
+//! chủ thể `AccountClosure(closure_id)` của entry `AccountClosed`
+//! còn theo dõi — aggregate cấy ghép cùng tài khoản nhưng
+//! `closure_id` khác (kể cả `NotRequired`) là `SnapshotMismatch`,
+//! kiểm trước thử lại exact như lệch tài khoản, không mutate/không
+//! tiêu hao định danh purge; purge làm rỗng `Closed` mà entry
+//! `AccountClosed` không còn theo dõi để đối chiếu cũng fail-closed
+//! `SnapshotMismatch` (không chứng minh được aggregate trình vào là
+//! lần đóng của chính sổ này), vỏ audit giữ nguyên cho sự kiện cuối.
+//! Thứ tự kiểm: chính sách → đồng hồ → gắn kết tài khoản +
+//! `closure_id` (khi còn entry đối chiếu) → thử lại purge exact (cùng
 //! [`AccountAuditOperationId`] + cùng `now` với fingerprint purge
 //! cuối là `AlreadyApplied`, kể cả sổ đã `Deleted` bởi chính lần
 //! purge đó) → UUID trùng entry còn theo dõi/fingerprint append
@@ -1506,6 +1515,24 @@ impl AccountAuditLog {
             .any(|entry| entry.axes.source.operation_uuid() == uuid)
     }
 
+    /// `closure_id` của entry `AccountClosed` còn theo dõi, lấy từ
+    /// chủ thể `AccountClosure(closure_id)` của chính entry đó;
+    /// `None` khi entry đóng không còn theo dõi (đã purge hoặc bản
+    /// ghi dựng lại không mang nó) nên không còn gì để đối chiếu
+    /// aggregate đóng trình vào.
+    fn tracked_account_closed_closure_id(&self) -> Option<AccountClosureId> {
+        self.entries
+            .iter()
+            .find_map(|entry| match entry.axes.subject {
+                AccountAuditSubject::AccountClosure(closure_id)
+                    if entry.axes.kind.is_account_closed() =>
+                {
+                    Some(closure_id)
+                }
+                _ => None,
+            })
+    }
+
     fn next_generation(&self) -> Result<u64, AccountAuditLogError> {
         self.generation
             .checked_add(1)
@@ -1619,7 +1646,10 @@ impl AccountAuditLog {
     /// server, theo đúng thứ tự kiểm ở doc module. `closure` là
     /// aggregate đóng tài khoản hiện tại của cùng tài khoản đọc trong
     /// cùng giao dịch: purge làm rỗng sổ `Closed` bị chặn tới khi
-    /// tác vụ xóa nền không còn chờ sự kiện cuối (xem doc module).
+    /// tác vụ xóa nền không còn chờ sự kiện cuối, và ở pha `Closed`
+    /// `closure_id` của aggregate phải khớp entry `AccountClosed`
+    /// còn theo dõi (lệch là `SnapshotMismatch`; làm rỗng mà không
+    /// còn entry đối chiếu cũng fail-closed, xem doc module).
     /// Không entry hết hạn là `NoChange` không ghi/không tiêu hao
     /// `operation_id`. Purge làm rỗng sổ `Closed` (chỉ khi không
     /// nghĩa vụ xóa nền)/`Finished` chuyển `Deleted` tombstone và
@@ -1640,6 +1670,29 @@ impl AccountAuditLog {
         self.policy.validate()?;
         self.check_clock(now)?;
         if closure.account_id() != self.account_id {
+            return Err(AccountAuditLogError::SnapshotMismatch);
+        }
+        // Gắn kết lần đóng: ở pha `Closed`, aggregate đã đóng trình
+        // vào phải là chính lần đóng mà entry `AccountClosed` còn
+        // theo dõi ghi nhận. Aggregate cấy ghép cùng tài khoản nhưng
+        // `closure_id` khác — nhất là bản `NotRequired` — không được
+        // mượn trạng thái tác vụ của lần đóng khác để làm rỗng sổ
+        // đang chờ sự kiện cuối của lần đóng thật. Kiểm ngay sau
+        // gắn kết tài khoản, trước nhận diện thử lại exact, không
+        // mutate/không tiêu hao `operation_id`. Aggregate chưa đóng
+        // (snapshot cũ) không mang `closure_id` để đối chiếu nên đi
+        // tiếp đường chặn `InvalidPhase` ở dưới khi làm rỗng; không
+        // còn entry đối chiếu thì chỉ lần purge làm rỗng mới
+        // fail-closed ở dưới (purge một phần/thử lại exact không
+        // cần chứng minh lần đóng).
+        if self.phase == AccountAuditLogPhase::Closed
+            && let AccountClosureState::Closed {
+                closure_id: aggregate_closure_id,
+                ..
+            } = closure.state()
+            && let Some(tracked_closure_id) = self.tracked_account_closed_closure_id()
+            && tracked_closure_id != aggregate_closure_id
+        {
             return Err(AccountAuditLogError::SnapshotMismatch);
         }
         if let Some(last) = &self.last_operation
@@ -1672,26 +1725,40 @@ impl AccountAuditLog {
             return Ok(AccountAuditOutcome::NoChange);
         }
         // Vỏ audit khi còn chờ sự kiện cuối: purge làm rỗng sổ
-        // `Closed` chỉ được khi chính aggregate đóng tài khoản xác
-        // nhận không nghĩa vụ xóa nền (`NotRequired`, không bao giờ
-        // phát `DeletionTaskFinished`). Tác vụ còn `Pending`, đã
+        // `Closed` chỉ được khi chính aggregate đóng tài khoản của
+        // lần đóng này xác nhận không nghĩa vụ xóa nền
+        // (`NotRequired`, không bao giờ phát
+        // `DeletionTaskFinished`). Tác vụ còn `Pending`, đã
         // `Finished` mà entry cuối chưa append, hay snapshot chưa
         // đóng lệch pha đều chặn lần purge làm rỗng này
         // (`InvalidPhase`, không tiêu hao `operation_id`): worker
         // chạy muộn vẫn append được `DeletionTaskFinished`, sau đó
-        // purge rỗng ở `Finished`. Purge một phần (còn entry chưa
-        // hết hạn) không bị chặn.
-        if self.phase == AccountAuditLogPhase::Closed
-            && expired == self.entries.len()
-            && !matches!(
-                closure.state(),
-                AccountClosureState::Closed {
-                    task: DeletionTaskState::NotRequired,
-                    ..
-                }
-            )
-        {
-            return Err(AccountAuditLogError::InvalidPhase);
+        // purge rỗng ở `Finished`. `closure_id` lệch entry
+        // `AccountClosed` còn theo dõi đã bị chặn
+        // `SnapshotMismatch` ở trên (đối chiếu lại tại cổng cuối
+        // này); không còn entry đó để đối chiếu thì không chứng
+        // minh được aggregate trình vào thuộc lần đóng của sổ này
+        // nên cũng fail-closed `SnapshotMismatch`, kể cả khi
+        // aggregate trình vào mang đúng `closure_id` kỳ vọng.
+        // Purge một phần (còn entry chưa hết hạn) không bị chặn bởi
+        // tác vụ.
+        if self.phase == AccountAuditLogPhase::Closed && expired == self.entries.len() {
+            match self.tracked_account_closed_closure_id() {
+                None => return Err(AccountAuditLogError::SnapshotMismatch),
+                Some(tracked_closure_id) => match closure.state() {
+                    AccountClosureState::Closed {
+                        closure_id,
+                        task: DeletionTaskState::NotRequired,
+                        ..
+                    } if closure_id == tracked_closure_id => {}
+                    AccountClosureState::Closed { closure_id, .. }
+                        if closure_id != tracked_closure_id =>
+                    {
+                        return Err(AccountAuditLogError::SnapshotMismatch);
+                    }
+                    _ => return Err(AccountAuditLogError::InvalidPhase),
+                },
+            }
         }
         let generation = self.next_generation()?;
         let through_sequence = self.entries[expired - 1].sequence;
@@ -2710,9 +2777,19 @@ mod tests {
     }
 
     /// Aggregate đóng tài khoản thật qua `confirm_closure` tại
-    /// `at(10)`: kế hoạch chỉ sao lưu `NoBackup` cho
-    /// `NotRequired`, thêm space chọn xóa cho `Pending`.
+    /// `at(10)` với `closure_id` của fixture: kế hoạch chỉ sao lưu
+    /// `NoBackup` cho `NotRequired`, thêm space chọn xóa cho
+    /// `Pending`.
     fn closed_closure(pending: bool) -> AccountClosure {
+        closed_closure_with_id(pending, closure_id())
+    }
+
+    /// Như [`closed_closure`] nhưng mang `closure_id` trình vào —
+    /// dựng aggregate cấy ghép cùng tài khoản, lần đóng khác.
+    fn closed_closure_with_id(
+        pending: bool,
+        recorded_closure_id: AccountClosureId,
+    ) -> AccountClosure {
         let mut closure = active_closure();
         let registry = AccountDeviceRegistry::create(account(), device(), at(0));
         let mut plan = vec![PlanItem::Backup {
@@ -2738,7 +2815,7 @@ mod tests {
                     registry.trust_state(Some(device())),
                 ),
                 id(2100, AccountClosureOperationId::from_uuid),
-                closure_id(),
+                recorded_closure_id,
                 plan,
                 connections,
                 ClosureConfirmationEvidence::FreshGrant(mint_grant(
@@ -2759,6 +2836,21 @@ mod tests {
 
     fn not_required_closure() -> AccountClosure {
         let closure = closed_closure(false);
+        assert!(matches!(
+            closure.state(),
+            AccountClosureState::Closed {
+                task: DeletionTaskState::NotRequired,
+                ..
+            }
+        ));
+        closure
+    }
+
+    /// Aggregate cấy ghép: cùng tài khoản, `closure_id` khác lần
+    /// đóng của fixture, tác vụ `NotRequired` — bản trình vào để
+    /// mượn trạng thái không-nghĩa-vụ của lần đóng khác.
+    fn transplant_not_required_closure() -> AccountClosure {
+        let closure = closed_closure_with_id(false, id(9999, AccountClosureId::from_uuid));
         assert!(matches!(
             closure.state(),
             AccountClosureState::Closed {
@@ -3985,6 +4077,239 @@ mod tests {
         assert_eq!(log.tracked_count(), 1);
         assert_eq!(append_ok(&mut log, deletion_axes(2034), 95), 4);
         assert_eq!(log.phase(), AccountAuditLogPhase::Finished);
+    }
+
+    /// Regression (Security BLOCK): aggregate cấy ghép cùng tài
+    /// khoản nhưng `closure_id` khác, tác vụ `NotRequired`, không
+    /// được làm rỗng sổ `Closed` của lần đóng thật còn `Pending` —
+    /// vỏ audit phải giữ cho sự kiện cuối `DeletionTaskFinished`.
+    /// Dữ liệu giả.
+    #[test]
+    fn purge_empty_closed_transplant_closure_id_not_required_rejected() {
+        let mut log = genesis_log_with(policy(100, 60));
+        append_ok(&mut log, closed_axes(2033), 10);
+        assert_eq!(log.phase(), AccountAuditLogPhase::Closed);
+        let generation = log.generation();
+        // Lần đóng thật còn Pending: purge làm rỗng bị chặn.
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &pending_closure(), at(70))
+                .err(),
+            Some(AccountAuditLogError::InvalidPhase)
+        );
+        // Cấy ghép NotRequired của lần đóng khác: lệch closure_id
+        // so với entry AccountClosed còn theo dõi là
+        // SnapshotMismatch, không mutate, không tiêu hao định danh.
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &transplant_not_required_closure(), at(70))
+                .err(),
+            Some(AccountAuditLogError::SnapshotMismatch)
+        );
+        assert_eq!(log.phase(), AccountAuditLogPhase::Closed);
+        assert_eq!(log.tracked_count(), 2);
+        assert_eq!(log.generation(), generation);
+        // Worker chạy muộn vẫn append được sự kiện cuối, rồi dùng
+        // lại chính định danh purge đã bị chặn để dọn rỗng.
+        assert_eq!(append_ok(&mut log, deletion_axes(2034), 80), 3);
+        assert_eq!(log.phase(), AccountAuditLogPhase::Finished);
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &finished_closure(), at(140))
+                .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![
+                    AccountAuditEffect::AuditEntriesPurged {
+                        count: 3,
+                        through_sequence: 3,
+                    },
+                    AccountAuditEffect::AuditLogDeleted { entry_count: 3 },
+                ],
+            }
+        );
+        assert_eq!(log.phase(), AccountAuditLogPhase::Deleted);
+        // Thử lại purge exact vẫn AlreadyApplied kể cả snapshot tác
+        // vụ cũ cùng closure_id, và sau khi dựng lại tombstone.
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &pending_closure(), at(140))
+                .unwrap(),
+            AccountAuditOutcome::AlreadyApplied
+        );
+        let mut log = AccountAuditLog::rehydrate(
+            log.to_record(),
+            ExpectedAccountAuditLogBinding {
+                account_id: account(),
+                policy: policy(100, 60),
+            },
+            at(140),
+        )
+        .unwrap();
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &finished_closure(), at(140))
+                .unwrap(),
+            AccountAuditOutcome::AlreadyApplied
+        );
+    }
+
+    /// Regression (Security BLOCK): lệch `closure_id` bị chặn cả ở
+    /// purge một phần, trước nhận diện thử lại exact (như lệch tài
+    /// khoản) và sau khi dựng lại sổ; purge một phần/thử lại exact
+    /// với aggregate đúng lần đóng vẫn hoạt động. Dữ liệu giả.
+    #[test]
+    fn purge_transplant_closure_id_rejected_partial_exact_retry_and_after_rehydrate() {
+        let mut log = genesis_log_with(policy(100, 60));
+        append_ok(&mut log, normal_axes(2001), 10);
+        append_ok(&mut log, closed_axes(2033), 30);
+        let generation = log.generation();
+        // Purge một phần tại 70 (genesis + entry thường hết hạn,
+        // entry đóng hết hạn tại 90) với aggregate cấy ghép: chặn,
+        // không mutate, không tiêu hao định danh.
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &transplant_not_required_closure(), at(70))
+                .err(),
+            Some(AccountAuditLogError::SnapshotMismatch)
+        );
+        assert_eq!(log.phase(), AccountAuditLogPhase::Closed);
+        assert_eq!(log.tracked_count(), 3);
+        assert_eq!(log.generation(), generation);
+        // Cùng định danh với aggregate đúng lần đóng còn Pending:
+        // purge một phần vẫn được.
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &pending_closure(), at(70))
+                .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![AccountAuditEffect::AuditEntriesPurged {
+                    count: 2,
+                    through_sequence: 2,
+                }],
+            }
+        );
+        assert_eq!(log.tracked_count(), 1);
+        // Thử lại exact với aggregate đúng là AlreadyApplied; trình
+        // aggregate cấy ghép cho chính lần thử lại đó là
+        // SnapshotMismatch trước nhận diện thử lại, khi entry đóng
+        // còn theo dõi để đối chiếu.
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &pending_closure(), at(70))
+                .unwrap(),
+            AccountAuditOutcome::AlreadyApplied
+        );
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &transplant_not_required_closure(), at(70))
+                .err(),
+            Some(AccountAuditLogError::SnapshotMismatch)
+        );
+        // Dựng lại rồi cấy ghép làm rỗng tại mốc entry đóng hết
+        // hạn: vẫn SnapshotMismatch; aggregate đúng còn Pending là
+        // InvalidPhase như cũ. Cả hai không tiêu hao định danh.
+        let mut log = AccountAuditLog::rehydrate(
+            log.to_record(),
+            ExpectedAccountAuditLogBinding {
+                account_id: account(),
+                policy: policy(100, 60),
+            },
+            at(70),
+        )
+        .unwrap();
+        assert_eq!(log.phase(), AccountAuditLogPhase::Closed);
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &transplant_not_required_closure(), at(90))
+                .err(),
+            Some(AccountAuditLogError::SnapshotMismatch)
+        );
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &pending_closure(), at(90))
+                .err(),
+            Some(AccountAuditLogError::InvalidPhase)
+        );
+        assert_eq!(log.tracked_count(), 1);
+        // Sự kiện cuối append được; định danh đã bị chặn dùng lại
+        // để dọn rỗng ở Finished.
+        assert_eq!(append_ok(&mut log, deletion_axes(2034), 95), 4);
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &finished_closure(), at(155))
+                .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![
+                    AccountAuditEffect::AuditEntriesPurged {
+                        count: 2,
+                        through_sequence: 4,
+                    },
+                    AccountAuditEffect::AuditLogDeleted { entry_count: 2 },
+                ],
+            }
+        );
+        assert_eq!(log.phase(), AccountAuditLogPhase::Deleted);
+    }
+
+    /// Regression (Security BLOCK): sổ `Closed` dựng lại mà entry
+    /// `AccountClosed` không còn theo dõi thì purge làm rỗng
+    /// fail-closed `SnapshotMismatch` — không còn entry đối chiếu
+    /// `closure_id`, kể cả khi aggregate trình vào mang đúng
+    /// `closure_id` kỳ vọng và `NotRequired`. Vỏ audit giữ nguyên
+    /// cho sự kiện cuối. Dữ liệu giả.
+    #[test]
+    fn purge_empty_closed_without_tracked_account_closed_fail_closed() {
+        let mut log = genesis_log_with(policy(100, 60));
+        append_ok(&mut log, normal_axes(2001), 10);
+        // Purge một phần ở Open: chỉ genesis hết hạn tại 60.
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &active_closure(), at(60))
+                .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![AccountAuditEffect::AuditEntriesPurged {
+                    count: 1,
+                    through_sequence: 1,
+                }],
+            }
+        );
+        // Bản ghi chế pha Closed chỉ còn entry trước đóng: dựng lại
+        // hợp lệ theo pha lưu trữ nhưng không mang entry đóng.
+        let mut record = log.to_record();
+        record.phase = AccountAuditLogPhase::Closed;
+        let mut log = AccountAuditLog::rehydrate(
+            record,
+            ExpectedAccountAuditLogBinding {
+                account_id: account(),
+                policy: policy(100, 60),
+            },
+            at(60),
+        )
+        .unwrap();
+        assert_eq!(log.phase(), AccountAuditLogPhase::Closed);
+        assert_eq!(log.tracked_count(), 1);
+        let generation = log.generation();
+        // Entry còn lại hết hạn tại 70: làm rỗng bị chặn fail-closed
+        // với cả aggregate đúng closure_id lẫn aggregate cấy ghép,
+        // không mutate, không tiêu hao định danh.
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &not_required_closure(), at(70))
+                .err(),
+            Some(AccountAuditLogError::SnapshotMismatch)
+        );
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &transplant_not_required_closure(), at(70))
+                .err(),
+            Some(AccountAuditLogError::SnapshotMismatch)
+        );
+        assert_eq!(log.phase(), AccountAuditLogPhase::Closed);
+        assert_eq!(log.tracked_count(), 1);
+        assert_eq!(log.generation(), generation);
+        // Sự kiện cuối vẫn append được, rồi định danh đã bị chặn
+        // dọn rỗng ở Finished như thường.
+        assert_eq!(append_ok(&mut log, deletion_axes(2034), 80), 3);
+        assert_eq!(log.phase(), AccountAuditLogPhase::Finished);
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &finished_closure(), at(140))
+                .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![
+                    AccountAuditEffect::AuditEntriesPurged {
+                        count: 2,
+                        through_sequence: 3,
+                    },
+                    AccountAuditEffect::AuditLogDeleted { entry_count: 2 },
+                ],
+            }
+        );
+        assert_eq!(log.phase(), AccountAuditLogPhase::Deleted);
     }
 
     #[test]
