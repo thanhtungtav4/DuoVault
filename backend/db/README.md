@@ -1124,9 +1124,12 @@ là trạng thái lịch sử ở thời điểm viết slice.
   function thay thế theo `md5(prosrc)` suy từ text 0001/0002,
   không object pending có sẵn); mười cột slot nullable không
   default/cấm backfill trên đầu sổ (pending/candidate uuid
-  khác nil, candidate khác máy chính, digest fingerprint/
-  nền tảng `bytea` đúng 32 byte khác 0, `digest_version = 1`,
-  trạng thái pending/consumed/cancelled, tạo/hết hạn đúng
+  khác nil, candidate khác máy chính khi pending/cancelled
+  và chỉ bằng máy chính khi consumed (promote thiết bị vừa
+  enroll qua slot consumed, slot giữ exact), digest
+  fingerprint/nền tảng `bytea` đúng 32 byte khác 0,
+  `digest_version = 1`, trạng thái pending/consumed/
+  cancelled, tạo/hết hạn đúng
   hiệu epoch 900 giây/terminal trong `[created, expires)`/
   cancelled_by, ma trận null/present hai chiều, giây nguyên;
   đầu sổ cũ giữ slot rỗng là trạng thái legacy khả thi cạnh
@@ -1519,8 +1522,8 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-sáu migration + hằng assert của runner; tổng 4870 kiểm
-tra/2176 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+sáu migration + hằng assert của runner; tổng 4872 kiểm
+tra/2179 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1540,10 +1543,12 @@ append-only không khóa share, kể cả khóa lén qua danh sách
 parser mở rộng mọi tên trong `OF` và khóa trần tính mọi
 source trong statement); fixture
 semantic đỏ ở marker/bound/matrix/inventory nghĩa thật,
-không chỉ hash), slice 0026 có 196 kiểm tra và 38 fixture
+không chỉ hash), slice 0026 có 198 kiểm tra và 41 fixture
 đột biến (TTL/digest version/độ dài digest, candidate=máy
-chính, cửa sổ terminal, cột DEFAULT/NOT NULL, giao thức
-`_0026`, trần begin hai cửa sổ ở guard đầu sổ/refs/validator,
+chính ở pending/bỏ ngoại lệ consumed, shape begin/cancel
+NULL fail-closed, cửa sổ terminal, cột DEFAULT/NOT NULL,
+giao thức `_0026`, trần begin hai cửa sổ ở guard đầu
+sổ/refs/validator,
 actor hủy, enroll không pending/không tiêu hao, revoke đổi
 slot, refs update/trục candidate, sàn generation, preflight
 state/hash, grant worker/app UPDATE, PUBLIC revoke, cửa sổ

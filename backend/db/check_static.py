@@ -25084,7 +25084,7 @@ EXPECTED_HASHES_0026 = {'alter-add-column:account_device_registries': 'b90446393
  'alter-validate-constraint:ck_account_device_registries_pending_matrix_0026': '91c2f3cf6950cffa',
  'alter-validate-constraint:ck_account_device_registries_pending_status_0026': 'd93bd87a1ac4816f',
  'alter-validate-constraint:ck_account_device_registries_pending_whole_seconds_0026': 'b6f86e5721e8e007',
- 'alter:ck_account_device_registries_pending_ids_0026': 'a0033c1f35646386',
+ 'alter:ck_account_device_registries_pending_ids_0026': 'd50d21c49561c7f9',
  'alter:ck_account_device_registries_pending_matrix_0026': '5dd0d085f2624bfe',
  'alter:ck_account_device_registries_pending_status_0026': 'c0e2c9662ca11a8c',
  'alter:ck_account_device_registries_pending_whole_seconds_0026': 'a3b3ed9ae8827327',
@@ -25094,16 +25094,16 @@ EXPECTED_HASHES_0026 = {'alter-add-column:account_device_registries': 'b90446393
  'constraint:account_pending_device_begin_refs.fk_account_pending_device_begin_refs_head': 'f8d03ac022ced0ba',
  'constraint:account_pending_device_begin_refs.pk_account_pending_device_begin_refs': '4e67384188e094fb',
  'constraint:account_pending_device_begin_refs.uq_account_pending_device_begin_refs_generation': '9b694efdc33cca33',
- 'function-body:guard_account_device_registries': '3e1347d01bddf366',
+ 'function-body:guard_account_device_registries': 'a7de03b56a5204db',
  'function-body:guard_account_devices': '37cf9266f97592e6',
  'function-body:guard_account_pending_device_begin_refs': 'a4d370eeed71c849',
  'function-body:validate_account_device_registry': '743a82b5b1489d8f',
- 'function:guard_account_device_registries': '3a3daf40b51b4b71',
+ 'function:guard_account_device_registries': '03342b72486bbbb9',
  'function:guard_account_devices': '33423881944a79ab',
  'function:guard_account_pending_device_begin_refs': '369b3eb67a3e607e',
  'function:validate_account_device_registry': '9df8c0115c15e09c',
  'index:ix_account_pending_device_begin_refs_begun': '4913affe3a5850b4',
- 'migration:normalized': '69fae86d0a31aeac',
+ 'migration:normalized': '33d326cc1515da56',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'statement:do:0': '5eb509d7d2a7bd78',
@@ -25191,8 +25191,9 @@ MARKERS_0026 = [('PD-B8 preflight exact 26 applied rows', '<> 26', 1),
  ('PD-B1 expiry exact 900 epoch difference',
   '- EXTRACT(EPOCH FROM pending_created_at) = 900',
   1),
- ('PD-B1 candidate never primary in matrix',
-  'pending_candidate_device_id <> primary_device_id',
+ ('PD-B1 candidate primary only once consumed',
+  'pending_candidate_device_id <> primary_device_id OR '
+  "pending_status IS NOT DISTINCT FROM 'consumed'",
   1),
  ('PD-B2 generation exactly one step',
   'NEW.generation <> OLD.generation + 1',
@@ -25206,6 +25207,14 @@ MARKERS_0026 = [('PD-B8 preflight exact 26 applied rows', '<> 26', 1),
   1),
  ('PD-B2 cancel shape pending to cancelled',
   "OLD.pending_status = 'pending' AND NEW.pending_status = 'cancelled'",
+  1),
+ ('PD-B2 begin shape null status fail closed',
+  "is_begin := COALESCE(NOT is_recorded AND "
+  "NEW.pending_status = 'pending'",
+  1),
+ ('PD-B2 cancel shape null status fail closed',
+  "is_cancel := COALESCE(NOT is_recorded AND "
+  "OLD.pending_status = 'pending'",
   1),
  ('PD-B2 recorded shape fresh operation',
   'is_recorded := NEW.last_operation_id IS DISTINCT FROM '
@@ -25932,11 +25941,30 @@ def mutation_fixtures_0026(sql: str) -> list[tuple[str, str, bool]]:
          once("octet_length(pending_platform_digest) = 32",
               "octet_length(pending_platform_digest) >= 1"),
          True),
-        ("0026 candidate primary allowed rejected",
-         once("AND pending_candidate_device_id\n"
-              "                    <> primary_device_id",
-              "AND pending_candidate_device_id IS NOT NULL"),
+        ("0026 candidate primary in pending allowed rejected",
+         once("OR pending_status\n"
+              "                        IS NOT DISTINCT FROM "
+              "'consumed'",
+              "OR pending_status\n"
+              "                        IS NOT DISTINCT FROM "
+              "'pending'"),
          True),
+        ("0026 consumed candidate primary exception dropped "
+         "rejected",
+         once("AND (pending_candidate_device_id\n"
+              "                        <> primary_device_id\n"
+              "                    OR pending_status\n"
+              "                        IS NOT DISTINCT FROM "
+              "'consumed')",
+              "AND pending_candidate_device_id\n"
+              "                        <> primary_device_id"),
+         True),
+        ("0026 begin shape null guard dropped rejected",
+         once("is_begin := COALESCE(NOT is_recorded",
+              "is_begin := (NOT is_recorded"), True),
+        ("0026 cancel shape null guard dropped rejected",
+         once("is_cancel := COALESCE(NOT is_recorded",
+              "is_cancel := (NOT is_recorded"), True),
         ("0026 pending status widened rejected",
          once("pending_status IN ('pending', 'consumed', "
               "'cancelled')",

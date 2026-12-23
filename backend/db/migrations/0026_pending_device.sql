@@ -71,7 +71,10 @@
 -- fan-out obligation.
 -- State guards (end of file) enforce, in the database itself:
 -- PD-B1 the pending slot matrix (identifiers never nil, the
--- candidate never the primary pointer, both digests exactly
+-- candidate never the primary pointer while pending or
+-- cancelled and the primary only once consumed, when a later
+-- promote of the enrolled candidate moves the pointer onto
+-- it with the slot kept exact, both digests exactly
 -- 32 bytes and never all zero, digest version exactly 1,
 -- whole-second instants, expiry the exact 900 second epoch
 -- difference, terminal instant in the half-open window
@@ -1148,9 +1151,14 @@ ALTER TABLE app.account_device_registries
 -- identifier, candidate, both digests and digest version,
 -- status, creation and expiry in every state, the terminal
 -- instant exactly in the terminal states and the cancelling
--- device exactly in the cancelled state. Expiry is the exact
--- epoch difference of 900 seconds, never an interval addition
--- a timezone rule could shift, and the terminal instant lies
+-- device exactly in the cancelled state. The candidate is
+-- never the primary pointer while pending or cancelled; a
+-- consumed slot may carry candidate equal to the primary,
+-- because promoting the just-enrolled candidate moves the
+-- pointer onto it while the consumed slot stays exact. Expiry
+-- is the exact epoch difference of 900 seconds, never an
+-- interval addition a timezone rule could shift, and the
+-- terminal instant lies
 -- in the half-open window [created, expires).
 ALTER TABLE app.account_device_registries
     ADD CONSTRAINT ck_account_device_registries_pending_ids_0026
@@ -1161,8 +1169,10 @@ ALTER TABLE app.account_device_registries
         AND (pending_candidate_device_id IS NULL
             OR (pending_candidate_device_id
                     <> '00000000-0000-0000-0000-000000000000'::uuid
-                AND pending_candidate_device_id
-                    <> primary_device_id))
+                AND (pending_candidate_device_id
+                        <> primary_device_id
+                    OR pending_status
+                        IS NOT DISTINCT FROM 'consumed')))
         AND (pending_cancelled_by_device_id IS NULL
             OR pending_cancelled_by_device_id
                 <> '00000000-0000-0000-0000-000000000000'::uuid)
@@ -1405,13 +1415,19 @@ BEGIN
         -- a head write matching none of them fails.
         is_recorded := NEW.last_operation_id
             IS DISTINCT FROM OLD.last_operation_id;
-        is_begin := NOT is_recorded
+        -- COALESCE to false: a null pending status on either
+        -- side makes the shape test null, and a null shape
+        -- must fail closed below, never slip past the
+        -- exactly-one-transition test as a null condition.
+        is_begin := COALESCE(NOT is_recorded
             AND NEW.pending_status = 'pending'
-            AND NEW.pending_id IS DISTINCT FROM OLD.pending_id;
-        is_cancel := NOT is_recorded
+            AND NEW.pending_id IS DISTINCT FROM OLD.pending_id,
+            false);
+        is_cancel := COALESCE(NOT is_recorded
             AND OLD.pending_status = 'pending'
             AND NEW.pending_status = 'cancelled'
-            AND NEW.pending_id IS NOT DISTINCT FROM OLD.pending_id;
+            AND NEW.pending_id IS NOT DISTINCT FROM OLD.pending_id,
+            false);
         IF NEW.account_id <> OLD.account_id
             OR NEW.created_at <> OLD.created_at
             OR NEW.generation <> OLD.generation + 1

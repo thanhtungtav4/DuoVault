@@ -572,7 +572,11 @@ Slice 0026 đóng độ trễ persistence của slot pending đăng ký
 thiết bị so với domain mà không sửa 0002/0019: đầu sổ
 `account_device_registries` thêm mười cột slot nullable không
 default, không backfill (pending/candidate uuid khác nil,
-candidate khác con trỏ máy chính, digest fingerprint/nền tảng
+candidate khác con trỏ máy chính khi pending/cancelled và chỉ
+bằng máy chính khi consumed — promote thiết bị vừa enroll
+chuyển con trỏ lên candidate trong khi slot consumed giữ
+exact, nên CHECK `pending_ids` điều kiện hoá theo trạng thái
+thay vì cấm vô điều kiện — digest fingerprint/nền tảng
 `bytea` đúng 32 byte khác 0, `digest_version = 1`, trạng thái
 `pending`/`consumed`/`cancelled`, mốc tạo, hết hạn đúng hiệu
 epoch 900 giây, mốc terminal trong `[created, expires)`,
