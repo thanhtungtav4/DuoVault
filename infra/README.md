@@ -82,8 +82,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   slice SQL), recovery-revoke→`0031` (`d1a95d7`); schema `0025–0031` là
   nháp CHƯA proven trên PG17 thật, chờ Dot chạy lại + cross-review. (3)
   app chưa nối DB, `dev.sh` smoke không tự áp schema và executor
-  production chưa có. Mốc code `d1a95d7` đã push 23/12/2026, trước commit
-  đồng bộ docs này.
+  production chưa có. Fix P0 Docker/P1 `dev.sh`/planner/closure-audit purge/CI PG17 đã vào main, chờ Dot cross-review.
+  Mốc code `d1a95d7` đã push, trước commit đồng bộ docs này.
   Smoke không in raw
   body health (body từ mạng có thể chứa ký tự điều khiển/newline giả mạo
   log): validate `status`/`service` trước, chỉ in dạng canonical tự dựng,
