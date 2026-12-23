@@ -286,9 +286,10 @@
 //! trong chính phiên đó, cấm nhận binding từ request.
 //! Endpoint chuyển két fake ở tầng app đã suy expected từ
 //! scope, kiểm phiên sống + presenter đúng vai và từ chối
-//! generic cho ba thao tác grant (khởi tạo/thử lại qua đó
-//! enforce luôn bind phiên của khẳng định ghép cặp); confirm
-//! chưa có endpoint. Khẳng định lưu tạm relay
+//! generic cho bốn thao tác (ba thao tác grant + confirm;
+//! khởi tạo/thử lại/confirm qua đó enforce luôn bind phiên
+//! của khẳng định ghép cặp/toàn vẹn). Khẳng định lưu tạm
+//! relay
 //! (`VerifiedRelayStoredAssertion`) và khẳng định dọn relay
 //! (`VerifiedRelayCleanupAssertion`) chưa bind phiên —
 //! residual giữ nguyên; sổ tiêu hao grant nguyên tử (atomic
@@ -495,10 +496,10 @@
 //! còn lại là tiêu thụ nguyên tử grant/fence/actor
 //! tại commit (sổ grant nguyên tử chưa trục phiên, khẳng định
 //! lưu tạm/dọn relay chưa bind phiên, endpoint chuyển két
-//! fake mới enforce trục phiên cho ba thao tác grant + khẳng
-//! định ghép cặp qua khởi tạo/thử lại, confirm chưa endpoint
-//! — domain chỉ đối chiếu exact binding được trình, không
-//! thẩm định presenter/phiên sống),
+//! fake mới enforce trục phiên cho bốn thao tác (ba grant +
+//! confirm, gồm khẳng định ghép cặp/toàn vẹn) — domain chỉ
+//! đối chiếu exact binding được trình, không thẩm định
+//! presenter/phiên sống),
 //! người nhận thông báo/email, cơ chế ack wipe G2 và
 //! kiểm chứng staging/integration, công nghệ kết nối cục bộ chéo
 //! nền tảng,

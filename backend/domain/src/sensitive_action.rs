@@ -923,9 +923,10 @@ impl PendingEmailChangeRetryBinding {
 /// exact phiên đích kỳ vọng ở `initiate_promotion` — bằng
 /// chứng không bind (`None`) tự fail. Endpoint chuyển két fake
 /// ở tầng app enforce phiên còn sống/presenter đúng vai cho
-/// ba thao tác grant đó và suy phiên kỳ vọng từ scope (domain
-/// không thẩm định hai điều này). Residual: confirm/các thao
-/// tác chuyển két còn lại chưa endpoint, khẳng định lưu
+/// bốn thao tác đó (ba grant + confirm) và suy phiên kỳ vọng
+/// từ scope (domain không thẩm định hai điều này). Residual:
+/// các thao tác chuyển két còn lại chưa endpoint, khẳng định
+/// lưu
 /// tạm/dọn relay chưa bind phiên, sổ tiêu hao grant nguyên tử
 /// chưa có trục phiên, và các
 /// aggregate/endpoint khác chưa enforce bind — residual ghi ở

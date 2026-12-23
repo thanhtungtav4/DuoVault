@@ -1017,9 +1017,10 @@
 //!   bind/bind phiên cũ không ack): residual domain không thẩm
 //!   định binding thuộc presenter/phiên sống; endpoint chuyển
 //!   két fake ở tầng app suy expected từ scope + enforce phiên
-//!   sống/presenter đúng vai cho ba thao tác grant (aggregate
-//!   caller giữ, confirm/thao tác còn lại chưa endpoint), khẳng
-//!   định lưu tạm/dọn relay chưa bind, sổ grant nguyên tử chưa
+//!   sống/presenter đúng vai cho bốn thao tác (ba grant +
+//!   confirm; aggregate caller giữ, thao tác còn lại chưa
+//!   endpoint), khẳng định lưu tạm/dọn relay chưa bind, sổ
+//!   grant nguyên tử chưa
 //!   trục phiên; con trỏ không đổi tới promote
 //!   hiệu lực, chờ
 //!   đổi email chặn create/confirm/initiate/effectuate nhưng dọn

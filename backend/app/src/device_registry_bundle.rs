@@ -284,8 +284,8 @@
 //!   genesis là `pub(crate)`), chưa xác thực thật/rate-limit; dữ
 //!   liệu mất khi restart, không nối binary/router, không phải
 //!   bằng chứng G1/production/AC, không khóa crypto. Session
-//!   được kiểm ở sáu thao tác sổ thiết bị trên và ba thao tác
-//!   grant chuyển két (endpoint chuyển két giữ khóa store suốt
+//!   được kiểm ở sáu thao tác sổ thiết bị trên và bốn thao tác
+//!   chuyển két (endpoint chuyển két giữ khóa store suốt
 //!   thao tác domain qua `with_live_presenter_session`): chưa
 //!   xác thực thật và chưa có call-site register thật (login
 //!   cấp phiên), kho dev slot/lời mời chưa kiểm session, chưa

@@ -17,14 +17,15 @@
 //! [`device_registry_endpoint`] — endpoint layer fake sổ thiết bị
 //! bind tài khoản + thiết bị/phiên trình diện theo
 //! [`AuthenticatedScope`] đối chiếu sổ thiết bị + sổ phiên fake
-//! trong store (session kiểm ở sáu thao tác sổ thiết bị và ba
-//! thao tác grant chuyển két; chưa
+//! trong store (session kiểm ở sáu thao tác sổ thiết bị và
+//! bốn thao tác chuyển két; chưa
 //! xác thực thật/call-site register thật/logout, kho dev chưa kiểm
 //! session), một `public_code` generic duy nhất, không
 //! HTTP/DTO/credential thật, [`vault_transfer_endpoint`] —
 //! endpoint layer fake chuyển két enforce bind phiên presenter
-//! (khởi tạo/thử lại khởi tạo máy nguồn, initiate promote máy
-//! đích; phiên sống + presenter đúng vai trong critical section
+//! (khởi tạo/thử lại khởi tạo máy nguồn, confirm/initiate
+//! promote máy đích; phiên sống + presenter đúng vai trong
+//! critical section
 //! store, expected binding suy từ scope, aggregate do caller
 //! giữ, các thao tác chuyển két còn lại chưa endpoint), một
 //! `public_code` generic duy nhất. Chưa có DTO,
