@@ -27,7 +27,7 @@ Một ô không đạt nhưng vẫn muốn đi tiếp → ghi quyết định ch
 
 ### Chưa đủ điều kiện ký G0
 
-**Chưa ký G0.** Trạng thái 22/12/2026 (main `ded252e`, AC 25/24/20/0): CI chưa chạy do push trực tiếp bypass ruleset, migration draft `0000–0019` chưa áp PostgreSQL thật, mobile chưa biên dịch thật — không ô nào tick thêm. Còn thiếu: bằng chứng ô monorepo/CI/Docker cục bộ ở trên, và duyệt timebox spike + danh sách kiểm thử âm B-S4 (tick backlog chỉ khẳng định backlog tồn tại, chưa khẳng định tiêu chí bảo mật đủ). Các điểm mở B-S1/B-S3 ghi nhận với hạn chốt G2; chính sách B-S2 đã chốt 20/12/2026 nhưng định dạng/thuật toán chờ ADR G1/thẩm định G2.
+**Chưa ký G0.** Trạng thái 23/12/2026 (main `4007f67` đã push, AC 25/24/20/0): fixture PostgreSQL 17 disposable đã áp thật `0000–0022` (fresh + reconnect, 0 pending), `0023` là nháp chưa áp PG17, schema `0020–0023` là append-after-grants, registry 36 mã công khai; fix P0 Docker/P1 `dev.sh`/planner/closure-audit purge/CI PG17 đã vào main, chờ Dot cross-review; app chưa nối DB, executor production chưa có, residual G1/G2 còn nguyên — không ô nào tick thêm, G0 chưa ký. Còn thiếu: bằng chứng ô monorepo/CI/Docker cục bộ ở trên, và duyệt timebox spike + danh sách kiểm thử âm B-S4 (tick backlog chỉ khẳng định backlog tồn tại, chưa khẳng định tiêu chí bảo mật đủ). Các điểm mở B-S1/B-S3 ghi nhận với hạn chốt G2; chính sách B-S2 đã chốt 20/12/2026 nhưng định dạng/thuật toán chờ ADR G1/thẩm định G2.
 
 Quy tắc ký: khi mọi ô G0 có bằng chứng đạt, **Ember CTO ký phần kỹ thuật**; **Smith xác nhận phần chi tiền/pháp lý/phát hành** (mua VPS, thương hiệu/pháp lý, mốc phát hành — [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) mục 15). Không tick ô chưa có bằng chứng và không ký trước khi bằng chứng đạt.
 
