@@ -114,7 +114,8 @@
 //!   domain được, các thao tác chuyển két còn lại chưa endpoint,
 //!   khẳng định dọn relay cố ý không bind phiên người dùng
 //!   (system attestation sessionless, BLOCK sub-scope riêng),
-//!   sổ grant nguyên tử chưa trục phiên. Mint bind
+//!   sổ grant nguyên tử đã trục phiên presenter nhưng chưa
+//!   nối endpoint này. Mint bind
 //!   phiên là kỷ luật
 //!   call-site phía server (grant:
 //!   `from_server_verification_with_binding_and_session`;
@@ -214,8 +215,9 @@
 //!   khẳng định dọn relay chuyển két cố ý không bind phiên
 //!   người dùng (system attestation sessionless, BLOCK
 //!   sub-scope riêng), sổ tiêu thụ grant
-//!   nguyên tử tầng app chưa mang trục
-//!   phiên vào tuple đối chiếu, và chuyển đổi grant sang biên
+//!   nguyên tử tầng app đã mang trục phiên presenter vào tuple
+//!   đối chiếu nhưng chưa nối endpoint/aggregate, và chuyển đổi
+//!   grant sang biên
 //!   nhận lifecycle/item làm rơi binding. Mở rộng enforce sang
 //!   các đường còn lại là phần sau, không suy ra từ phần này.
 //! - `account_state`/`restriction`/`primary_device_id` trong

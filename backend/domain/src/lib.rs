@@ -1026,8 +1026,9 @@
 //!   retry), khẳng định dọn relay cố ý không bind phiên người
 //!   dùng (system attestation worker/scheduler sessionless,
 //!   residual xác thực nội bộ + xác minh xóa relay là BLOCK
-//!   sub-scope riêng), sổ grant nguyên tử chưa
-//!   trục phiên; con trỏ không đổi tới promote
+//!   sub-scope riêng), sổ grant nguyên tử đã trục phiên
+//!   presenter nhưng chưa nối commit; con trỏ không đổi tới
+//!   promote
 //!   hiệu lực, chờ
 //!   đổi email chặn create/confirm/initiate/effectuate nhưng dọn
 //!   dẹp vẫn chạy. Hiệu ứng

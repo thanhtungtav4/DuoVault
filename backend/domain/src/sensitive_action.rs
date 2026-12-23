@@ -933,7 +933,8 @@ impl PendingEmailChangeRetryBinding {
 /// phiên người dùng (system attestation worker/scheduler
 /// sessionless, residual xác thực nội bộ + xác minh xóa relay
 /// là BLOCK sub-scope riêng), sổ tiêu hao grant nguyên tử
-/// chưa có trục phiên, và các
+/// đã có trục phiên presenter nhưng chưa nối endpoint/
+/// aggregate tại commit, và các
 /// aggregate/endpoint khác chưa enforce bind — residual ghi ở
 /// từng aggregate/endpoint.
 #[derive(PartialEq, Eq)]

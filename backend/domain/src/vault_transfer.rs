@@ -311,7 +311,7 @@
 //! (BLOCK sub-scope riêng, cấm dummy UUID/`Option` bypass,
 //! không expose `confirm_relay_cleanup` qua endpoint phiên
 //! người dùng); sổ tiêu hao grant nguyên tử (atomic grant
-//! ledger) chưa có trục phiên.
+//! ledger) đã có trục phiên presenter, chưa nối commit.
 //!
 //! # Hiệu ứng đóng, thứ tự cố định, đúng một lần
 //!
@@ -513,7 +513,8 @@
 //! G2 đóng fail-closed: TTL ghép cặp/relay/lưu tạm/nhận + cửa sổ
 //! hủy đã chốt CTO-TRANSFER-01 và tách trường ở domain; residual
 //! còn lại là tiêu thụ nguyên tử grant/fence/actor
-//! tại commit (sổ grant nguyên tử chưa trục phiên, khẳng định
+//! tại commit (sổ grant nguyên tử đã trục phiên presenter
+//! nhưng chưa nối commit, khẳng định
 //! dọn relay cố ý không bind phiên người dùng — system
 //! attestation sessionless, residual xác thực nội bộ
 //! worker/scheduler + xác minh xóa relay là BLOCK sub-scope

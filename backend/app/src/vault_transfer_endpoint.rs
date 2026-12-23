@@ -123,7 +123,8 @@
 //!   sessionless + xác minh xóa relay thật (BLOCK sub-scope
 //!   riêng), và `confirm_relay_cleanup` không được expose qua
 //!   endpoint phiên người dùng này. Sổ tiêu thụ grant nguyên
-//!   tử tầng app chưa mang trục phiên, scheduler không phiên
+//!   tử tầng app đã mang trục phiên presenter nhưng chưa nối
+//!   endpoint này, scheduler không phiên
 //!   (sessionless) cho effectuate là BLOCK sub-scope riêng,
 //!   cấm dummy UUID/`Option` bypass. Mở rộng enforce sang các
 //!   đường còn lại là phần sau, không suy ra từ phần này.

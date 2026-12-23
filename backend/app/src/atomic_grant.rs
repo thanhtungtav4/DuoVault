@@ -16,7 +16,11 @@
 //!   `operation_id` mới (trừ ngoại lệ thử lại đổi email đang chờ ở
 //!   domain, vẫn mint grant mới).
 //! - Tuple exact đối chiếu: tài khoản, thiết bị actor (`Option`, máy
-//!   lạ `None` không khớp thiết bị nào), action (gồm đích trong enum),
+//!   lạ `None` không khớp thiết bị nào), phiên đăng nhập presenter
+//!   ([`AuthSessionId`] non-`Option`: grant không bind phiên hoặc
+//!   bind phiên khác đều lệch, fail-closed — grant mint trong phiên
+//!   này không tiêu thụ được ở phiên khác dù cùng tài khoản/thiết
+//!   bị), action (gồm đích trong enum),
 //!   [`SensitiveGrantBinding`] nguyên khối (param/fence/audience
 //!   digest + phiên bản) và cờ `pending_email_change_retry`. Kỳ vọng
 //!   ([`ExpectedGrantUse`]) do aggregate đích suy từ trạng thái server
@@ -84,6 +88,8 @@ use duovault_domain::sensitive_action::{
     SensitiveGrantBinding,
 };
 
+use crate::auth_scope::AuthSessionId;
+
 /// Trần độ dài cửa sổ grant (CTO-AUTH-01): bản ghi rehydrate có cửa sổ
 /// dài hơn là bất khả thi từ cổng thật, từ chối toàn sổ.
 const MAX_GRANT_WINDOW_SECS: i64 = duovault_domain::cto_policy::REAUTHENTICATION_WINDOW_SECS;
@@ -95,6 +101,14 @@ pub struct ExpectedGrantUse {
     pub account_id: AccountId,
     /// Thiết bị actor kỳ vọng; `None` chỉ khớp grant máy lạ.
     pub device_id: Option<DeviceId>,
+    /// Phiên đăng nhập presenter kỳ vọng, suy từ
+    /// `AuthenticatedScope` đã xác thực của request trình grant
+    /// (không chép từ request/grant): grant phải bind exact phiên
+    /// này; trong cửa sổ grant, không bind/lệch phiên đều
+    /// `Mismatch` và cháy khóa (ngoài cửa sổ kết cục
+    /// `OutsideWindow` thắng, khóa vẫn cháy).
+    /// Non-`Option` cố ý: không có đường tiêu thụ không phiên.
+    pub session_id: AuthSessionId,
     pub action: SensitiveAction,
     pub binding: SensitiveGrantBinding,
     pub pending_email_change_retry: bool,
@@ -111,8 +125,8 @@ impl fmt::Debug for ExpectedGrantUse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GrantConsumptionOutcome {
     Applied,
-    /// Lệch action/param/fence/audience/actor/cờ thử lại, hoặc binding
-    /// không hợp lệ, trong cửa sổ grant.
+    /// Lệch action/param/fence/audience/actor/phiên presenter/cờ thử
+    /// lại, hoặc binding không hợp lệ, trong cửa sổ grant.
     BurnedMismatch,
     /// Trình ngoài cửa sổ `observed_at <= now < valid_until`.
     BurnedOutsideWindow,
@@ -125,6 +139,11 @@ pub enum GrantConsumptionOutcome {
 pub struct ConsumedGrantRecord {
     pub account_id: AccountId,
     pub device_id: Option<DeviceId>,
+    // Cố ý không lưu định danh phiên presenter: snapshot công khai
+    // kèm bộ ba tài khoản/thiết bị/phiên là đủ vật liệu dựng scope
+    // giả nếu phiên còn sống. `Applied` chỉ suy ra grant đã bind
+    // exact phiên presenter lúc tiêu thụ; attribution phiên thuộc
+    // persistence G1 có kiểm soát truy cập riêng.
     pub operation_id: SensitiveOperationId,
     pub action: SensitiveAction,
     pub method: ReauthenticationMethod,
@@ -169,6 +188,7 @@ impl fmt::Debug for ExpectedAtomicGrantBinding {
 pub struct GrantConsumptionReceipt {
     account_id: AccountId,
     device_id: Option<DeviceId>,
+    presenter_session_id: AuthSessionId,
     operation_id: SensitiveOperationId,
     action: SensitiveAction,
     binding: SensitiveGrantBinding,
@@ -184,6 +204,14 @@ impl GrantConsumptionReceipt {
     #[must_use]
     pub const fn device_id(&self) -> Option<DeviceId> {
         self.device_id
+    }
+
+    /// Biên nhận có thuộc exact phiên presenter này không:
+    /// aggregate đối chiếu với phiên của scope trước hiệu ứng.
+    /// Chỉ đối chiếu, không trích xuất định danh phiên.
+    #[must_use]
+    pub fn is_bound_to_session(&self, session_id: AuthSessionId) -> bool {
+        self.presenter_session_id == session_id
     }
 
     #[must_use]
@@ -229,7 +257,8 @@ pub enum AtomicGrantError {
     SnapshotMismatch,
     /// Khóa đã bị chiếm (exact-retry, replay hay A-B-A).
     AlreadyConsumed,
-    /// Lệch tuple exact hoặc binding không hợp lệ; khóa đã cháy.
+    /// Lệch tuple exact (gồm phiên presenter: grant không bind/lệch
+    /// phiên) hoặc binding không hợp lệ; khóa đã cháy.
     Mismatch,
     /// Ngoài cửa sổ grant; khóa đã cháy.
     OutsideWindow,
@@ -378,6 +407,7 @@ impl AtomicGrantLedger {
         let in_window = grant.observed_at() <= now && now < grant.valid_until();
         let exact = grant.account_id() == expected.account_id
             && grant.device_id() == expected.device_id
+            && grant.is_bound_to_session(expected.session_id.session_binding())
             && grant.action() == expected.action
             && binding == expected.binding
             && grant.is_pending_email_change_retry() == expected.pending_email_change_retry;
@@ -416,6 +446,7 @@ impl AtomicGrantLedger {
         result.map(|()| GrantConsumptionReceipt {
             account_id: key.0,
             device_id: grant.device_id(),
+            presenter_session_id: expected.session_id,
             operation_id: key.1,
             action: grant.action(),
             binding,
@@ -531,6 +562,12 @@ mod tests {
     fn other_device() -> DeviceId {
         id(3, DeviceId::from_uuid)
     }
+    fn session() -> AuthSessionId {
+        AuthSessionId::from_server_issued(Uuid::from_u128(4)).unwrap()
+    }
+    fn other_session() -> AuthSessionId {
+        AuthSessionId::from_server_issued(Uuid::from_u128(44)).unwrap()
+    }
     fn operation(n: u128) -> SensitiveOperationId {
         id(100 + n, SensitiveOperationId::from_uuid)
     }
@@ -559,6 +596,17 @@ mod tests {
         act: SensitiveAction,
         bind: SensitiveGrantBinding,
     ) -> SensitiveActionGrant {
+        grant_with_session(op, acct, dev, act, bind, Some(session()))
+    }
+
+    fn grant_with_session(
+        op: u128,
+        acct: AccountId,
+        dev: Option<DeviceId>,
+        act: SensitiveAction,
+        bind: SensitiveGrantBinding,
+        sess: Option<AuthSessionId>,
+    ) -> SensitiveActionGrant {
         let context = SensitiveActionContext {
             account_id: acct,
             account_state: AccountState::Active,
@@ -567,7 +615,7 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: AccountRestriction::None,
         };
-        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding_and_session(
             acct,
             dev,
             operation(op),
@@ -576,6 +624,7 @@ mod tests {
             UnixSeconds::new(1_000),
             UnixSeconds::new(1_300),
             bind,
+            sess.map(AuthSessionId::session_binding),
         );
         authorize_sensitive_action(
             context,
@@ -591,6 +640,7 @@ mod tests {
         ExpectedGrantUse {
             account_id: account(),
             device_id: Some(device()),
+            session_id: session(),
             action: action(),
             binding: binding(),
             pending_email_change_retry: false,
@@ -613,6 +663,8 @@ mod tests {
         assert_eq!(receipt.operation_id(), operation(1));
         assert_eq!(receipt.account_id(), account());
         assert_eq!(receipt.device_id(), Some(device()));
+        assert!(receipt.is_bound_to_session(session()));
+        assert!(!receipt.is_bound_to_session(other_session()));
         assert_eq!(receipt.action(), action());
         assert_eq!(receipt.binding(), binding());
         // Exact-retry: grant mới mint cùng operation_id, trùng mọi trục.
@@ -634,6 +686,9 @@ mod tests {
         cases.push(e);
         let mut e = expected();
         e.device_id = None;
+        cases.push(e);
+        let mut e = expected();
+        e.session_id = other_session();
         cases.push(e);
         let mut e = expected();
         e.action = SensitiveAction::ExportVault;
@@ -668,6 +723,57 @@ mod tests {
                 "case {i}"
             );
         }
+    }
+
+    #[test]
+    fn unbound_or_other_session_grant_burns_fail_closed() {
+        // Grant không bind phiên: không có đường tiêu thụ không
+        // phiên, lệch trục phiên và cháy khóa.
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        let unbound = grant_with_session(1, account(), Some(device()), action(), binding(), None);
+        assert_eq!(
+            ledger.consume(unbound, expected(), now()).unwrap_err(),
+            AtomicGrantError::Mismatch
+        );
+        assert_eq!(
+            ledger.consume(grant(1), expected(), now()).unwrap_err(),
+            AtomicGrantError::AlreadyConsumed
+        );
+        // Grant bind phiên khác trình ở phiên kỳ vọng: transplant
+        // giữa hai phiên cùng tài khoản/thiết bị bị chặn + cháy.
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        let transplanted = grant_with_session(
+            1,
+            account(),
+            Some(device()),
+            action(),
+            binding(),
+            Some(other_session()),
+        );
+        assert_eq!(
+            ledger.consume(transplanted, expected(), now()).unwrap_err(),
+            AtomicGrantError::Mismatch
+        );
+        assert_eq!(
+            ledger.consume(grant(1), expected(), now()).unwrap_err(),
+            AtomicGrantError::AlreadyConsumed
+        );
+        let (records, _) = ledger.export_snapshot().unwrap();
+        assert_eq!(records[0].outcome, GrantConsumptionOutcome::BurnedMismatch);
+        // Ngoài cửa sổ + lệch phiên: OutsideWindow thắng, vẫn cháy.
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        let mut wrong_session = expected();
+        wrong_session.session_id = other_session();
+        assert_eq!(
+            ledger
+                .consume(grant(1), wrong_session, UnixSeconds::new(1_300))
+                .unwrap_err(),
+            AtomicGrantError::OutsideWindow
+        );
+        assert_eq!(
+            ledger.consume(grant(1), expected(), now()).unwrap_err(),
+            AtomicGrantError::AlreadyConsumed
+        );
     }
 
     #[test]
@@ -986,6 +1092,11 @@ mod tests {
             assert_eq!(error.public_code(), "sensitive_action.not_available");
         }
         assert_eq!(format!("{:?}", expected()), "ExpectedGrantUse(..)");
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        let receipt = ledger.consume(grant(1), expected(), now()).unwrap();
+        assert_eq!(format!("{receipt:?}"), "GrantConsumptionReceipt(..)");
+        let record = ledger.export_snapshot().unwrap().0.remove(0);
+        assert_eq!(format!("{record:?}"), "ConsumedGrantRecord(..)");
         assert_eq!(
             format!("{:?}", checkpoint(2)),
             "ExpectedAtomicGrantBinding(..)"
