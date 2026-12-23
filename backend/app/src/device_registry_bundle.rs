@@ -1045,6 +1045,24 @@ impl DeviceRegistryBundleStore {
         Ok(())
     }
 
+    /// Peek sổ grant cho đường không grant (enroll recovery/
+    /// promote): operation đã cháy/áp dụng qua grant là
+    /// `AlreadyConsumed`, không ghi sổ.
+    fn reject_burned_grant_operation(
+        &self,
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+    ) -> Result<(), DeviceRegistryBundleError> {
+        if self.grant_ledger.contains(
+            account_id,
+            SensitiveOperationId::from_uuid(operation_id.as_uuid())
+                .ok_or(DeviceRegistryBundleError::InvalidBundle)?,
+        )? {
+            return Err(AtomicGrantError::AlreadyConsumed.into());
+        }
+        Ok(())
+    }
+
     /// Seed bundle giả. Chỉ kiểm nhất quán `account_id` + limits;
     /// cố ý không validate derivation để test được đường load chối
     /// (load/begin chối fail-closed mỗi lần). Tài khoản đã có bundle
@@ -1706,14 +1724,8 @@ impl DeviceRegistryBundleStore {
         // được với grant tươi. RecoveryKey không qua sổ.
         // Đường recovery không ghi sổ nhưng peek khóa: operation
         // đã cháy/áp dụng qua grant không dùng lại được.
-        if matches!(evidence, EnrollmentEvidence::RecoveryKey(_))
-            && self.grant_ledger.contains(
-                account_id,
-                SensitiveOperationId::from_uuid(operation_id.as_uuid())
-                    .ok_or(DeviceRegistryBundleError::InvalidBundle)?,
-            )?
-        {
-            return Err(AtomicGrantError::AlreadyConsumed.into());
+        if matches!(evidence, EnrollmentEvidence::RecoveryKey(_)) {
+            self.reject_burned_grant_operation(account_id, operation_id)?;
         }
         let prepared = match (&evidence, expected_grant_binding) {
             (EnrollmentEvidence::PrimaryDeviceApproval { grant, .. }, Some(binding)) => {
@@ -2066,13 +2078,7 @@ impl DeviceRegistryBundleStore {
         )?;
         // Promote không grant: peek sổ, operation đã cháy/áp
         // dụng qua grant không dùng lại được.
-        if self.grant_ledger.contains(
-            account_id,
-            SensitiveOperationId::from_uuid(operation_id.as_uuid())
-                .ok_or(DeviceRegistryBundleError::InvalidBundle)?,
-        )? {
-            return Err(AtomicGrantError::AlreadyConsumed.into());
-        }
+        self.reject_burned_grant_operation(account_id, operation_id)?;
         let outcome = aggregate.promote_primary(
             operation_id,
             destination_device_id,
