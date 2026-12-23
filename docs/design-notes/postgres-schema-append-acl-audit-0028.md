@@ -119,9 +119,19 @@ statement and its output in the incident record.
    statements naming the investigated grantee and privilege. No
    CASCADE, no dynamic SQL, no wildcard repair script.
 3. Revoke the object ACL back to the owner alone, exactly these 12
-   tables, 17 functions and 24 types, from PUBLIC, worker, migrator
-   and app (app is revoked too and re-granted in step 4, so a
-   grantable or excess app entry cannot survive):
+   tables, 17 functions and 12 row types, from PUBLIC, worker,
+   migrator and app (app is revoked too and re-granted in step 4,
+   so a grantable or excess app entry cannot survive). The 12 array
+   types are deliberately absent from this list: PostgreSQL forbids
+   setting privileges on array types, so `GRANT`/`REVOKE ... ON
+   TYPE app._<table>` errors out and an array type's `typacl` is
+   never set through GRANT/REVOKE; access to an array type follows
+   the privileges of its element (here row) type, which is what the
+   row-type revokes below repair. The audit still pins the array
+   `typacl` (AA-B4); if that pin itself has drifted, there is no
+   GRANT/REVOKE repair for it — stop and treat it like the TOAST
+   case in step 9 (outside this runbook, break-glass/superuser
+   incident, no direct catalog edits), never by weakening 0028:
 
 ```sql
 REVOKE ALL ON TABLE app.account_locks FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
@@ -153,18 +163,6 @@ REVOKE ALL ON FUNCTION app.guard_account_relay_admission_ledgers() FROM PUBLIC, 
 REVOKE ALL ON FUNCTION app.guard_account_relay_admissions() FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
 REVOKE ALL ON FUNCTION app.guard_account_relay_admission_meters() FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
 REVOKE ALL ON FUNCTION app.validate_account_relay_admissions() FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_lock_operations FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_locks FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_otp_defence_refs FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_otp_defences FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_recovery_key_attempt_refs FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_recovery_key_attempts FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_relay_admission_ledgers FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_relay_admission_meters FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_relay_admissions FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_unlock_initiate_history FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_vault_transfer_operations FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app._account_vault_transfers FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
 REVOKE ALL ON TYPE app.account_lock_operations FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
 REVOKE ALL ON TYPE app.account_locks FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
 REVOKE ALL ON TYPE app.account_otp_defence_refs FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
@@ -201,8 +199,10 @@ GRANT SELECT, INSERT ON TABLE app.account_relay_admissions TO duetvault_app;
 GRANT SELECT, INSERT, DELETE ON TABLE app.account_unlock_initiate_history TO duetvault_app;
 ```
 
-   Functions and types get no re-grant: the owner EXECUTE / USAGE
-   entry alone is the target state.
+   Functions and row types get no re-grant: the owner EXECUTE /
+   USAGE entry alone is the target state. Array types get no
+   re-grant either — none is possible (see step 3); their access
+   follows the row type.
 5. Column ACL, column by column: for every column of the 12 tables
    carrying a non-null `attacl`, revoke each exploded privilege
    from each named grantee with an exact column list, for example
@@ -214,14 +214,59 @@ GRANT SELECT, INSERT, DELETE ON TABLE app.account_unlock_initiate_history TO due
    that too), re-grant it exactly, for example `GRANT MAINTAIN ON
    TABLE app.account_locks TO duetvault_owner;`, after establishing
    who revoked it.
-7. Planted objects: a sequence or domain in schema `app`, or a
-   renamed target table, is investigated as its own incident; drop
-   or rename back only by exact named statement after evidence is
-   preserved. No CASCADE.
-8. Re-apply slice 0028 through the executor. It must pass clean;
-   if it still rejects, return to step 1 with the new diff. Only a
-   green 0028 plus the investigation record closes the incident,
-   and even then only for the end state (see Limits).
+7. Schema `app` ACL drift: the exact target is owner CREATE and
+   USAGE, app USAGE, worker USAGE, every entry granted by the
+   owner and not grantable, and no entry for PUBLIC, the migrator
+   or any other grantee. Repair it the same revoke-then-re-grant
+   way, so a grantable or excess entry cannot survive:
+
+```sql
+REVOKE ALL ON SCHEMA app FROM PUBLIC, duetvault_migrator, duetvault_app, duetvault_worker;
+GRANT USAGE ON SCHEMA app TO duetvault_app;
+GRANT USAGE ON SCHEMA app TO duetvault_worker;
+GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
+```
+
+   An unknown grantee on the schema is revoked by exact name
+   (`REVOKE ALL ON SCHEMA app FROM <grantee>;`) only after the
+   step 1 investigation clears it, never by pattern. If the
+   schema owner itself has drifted from `duetvault_owner`, that is
+   outside this step: stop and escalate as in step 9, since
+   re-owning a schema is not an owner-session ACL repair.
+8. Planted same-name overload: if one of the 17 function names
+   carries an extra overload (any non-zero argument list), the
+   zero-argument canonical function is not touched. Dump the
+   overload exactly (identity arguments, owner, `prosecdef`, ACL,
+   body) and its dependents (triggers, views, rules) in step 1,
+   establish who created it and whether it was ever called, and
+   preserve that evidence. Only then drop it by exact named
+   statement with its full argument types, for example
+   `DROP FUNCTION app.guard_account_locks(integer);` — one
+   statement per planted overload, no CASCADE, no wildcard. If a
+   dependent object blocks the drop, stop and investigate that
+   dependent as its own incident; never force it with CASCADE. A
+   deliberate overload is documented and taken back through review
+   as a new slice, never silently adopted by weakening 0028.
+9. TOAST drift is outside this runbook. If a TOAST table behind
+   one of the 12 tables has the wrong owner, a non-null `relacl`,
+   the wrong `relkind`, or sits outside `pg_toast`, do not attempt
+   repair in the owner/migrator session and do not edit the
+   catalogs directly: stop, preserve the step 1 evidence, and
+   escalate to the documented break-glass/superuser path as its
+   own incident. Note that a bare superuser REVOKE can leave an
+   empty `relacl` (`{}`), which still fails the audit's exact
+   `relacl IS NULL` pin, so the break-glass plan must restore and
+   verify the exact end state (owner, `pg_toast`, `relkind = 't'`,
+   `relacl` NULL) — by a reviewed rebuild/restore of the affected
+   table if that is what it takes — before 0028 is re-applied.
+10. Planted objects: a sequence or domain in schema `app`, or a
+    renamed target table, is investigated as its own incident;
+    drop or rename back only by exact named statement after
+    evidence is preserved. No CASCADE.
+11. Re-apply slice 0028 through the executor. It must pass clean;
+    if it still rejects, return to step 1 with the new diff. Only
+    a green 0028 plus the investigation record closes the
+    incident, and even then only for the end state (see Limits).
 
 ## Verification in this slice
 

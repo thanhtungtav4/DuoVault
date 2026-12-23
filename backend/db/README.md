@@ -1261,9 +1261,14 @@ là trạng thái lịch sử ở thời điểm viết slice.
   Chứng minh end-state lúc chạy, không chứng minh chưa từng
   plant; BLOCK auto-revoke, repair theo runbook ops ngoài
   migration trong design note (điều tra trước, revoke exact
-  12 bảng/17 function/24 type từ PUBLIC/worker/migrator/app +
-  cấp lại ma trận app, column từng cột, không CASCADE/dynamic,
-  grantee lạ đích danh sau điều tra, áp lại 0028). Residual:
+  12 bảng/17 function/12 row type từ PUBLIC/worker/migrator/app
+  — array type không GRANT/REVOKE được, `typacl` của nó không
+  set bằng GRANT/REVOKE, quyền theo element/row type — + cấp
+  lại ma trận app, column từng cột, repair exact ACL schema
+  `app`, drop overload trồng thêm đích danh sau điều tra, TOAST
+  drift ngoài runbook (break-glass/superuser), không
+  CASCADE/dynamic, grantee lạ đích danh sau điều tra, áp lại
+  0028). Residual:
   `typacl` array type pin theo convention, chưa xác nhận trên
   PostgreSQL 17 thật, fixture PG17 (14 plant + catalog) sẽ
   chứng minh; chưa tuyên bố đóng gap 0020–0024. Thiết kế:
