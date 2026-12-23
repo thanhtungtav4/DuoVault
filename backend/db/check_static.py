@@ -21,9 +21,11 @@ append-after-grants slice and an audit-only slice) and
 append-after-grants slice and a function-replace repair
 slice), 0030 (account lock validator repair, the
 eleventh append-after-grants slice and a function-replace
-repair slice) and 0031 (device registry recovery revoke,
+repair slice), 0031 (device registry recovery revoke,
 the twelfth append-after-grants slice and an ALTER plus
-function-replace slice).
+function-replace slice) and 0032 (device registry last
+operation axes, the thirteenth append-after-grants slice
+and an ALTER plus function-replace slice).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -410,6 +412,8 @@ MIGRATION_0030 = (MIGRATIONS_DIR
                   / "0030_account_lock_validator.sql")
 MIGRATION_0031 = (MIGRATIONS_DIR
                   / "0031_device_registry_recovery_revoke.sql")
+MIGRATION_0032 = (MIGRATIONS_DIR
+                  / "0032_device_registry_last_operation_axes.sql")
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -33374,6 +33378,1674 @@ def mutation_fixtures_0031(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Slice 0032 (device registry last operation axes), the
+# thirteenth append-after-grants slice and an ALTER plus
+# function-replace slice: its own inventories, hashes, markers
+# and fixtures, its own preflight asserting the exact 32
+# applied rows including its own plus the exact pre-state
+# catalog of its three target tables (the registry head and
+# entries of slices 0002 and 0026 and the account operation
+# ledger entries of slice 0001, the head exact at 27 columns
+# and 12 check constraints) by definition (hashes derived
+# below from the frozen 0001, 0002, 0026 and 0031 text and
+# the frozen inventories, exact ACL row sets, the slice 0019
+# default-privilege rows as slice 0027 pinned them,
+# guard_fail, the head and entry guard bodies of slice 0026
+# and the replaced slice 0031 validator body by full pg_proc
+# profile and digest with no overload, the old matrix
+# constraint validated with its definition hash derived from
+# the frozen slice 0031 text and no _0032 constraint
+# standing, all seven user triggers by exact profile, the
+# exact schema app inventories of slice 0028 as slices 0029
+# and 0030 pinned them, no extra migration or public object,
+# no event trigger, no committed head row with no recorded
+# operation past genesis and no backup-restore promote
+# recording a vault-password reauth, neither of which the
+# old matrix could ever have admitted), then exactly one
+# ALTER sequence (the twelve nullable axis columns with no
+# default, the last-operation matrix added NOT VALID under a
+# _0032 name as the frozen slice 0031 text with the axes
+# hunk beside the axis identifier and whole-second
+# constraints under _0032 names, the old matrix dropped, the
+# replacements validated and renamed to the canonical names)
+# and two CREATE OR REPLACE FUNCTION statements whose bodies
+# are the slice 0026 head guard and the slice 0031 validator
+# verbatim except the axes hunk, PUBLIC revoked again on
+# both and no grant at all, the worker role granted nothing
+# and no row written or backfilled. The hunk admits the
+# grandfather shapes exactly as committed pre-axes state and
+# the full-axis shapes exact, fixes the null kind so the
+# first pending begin on a genesis head can commit, and
+# rejects a partial axis set on every branch; the revoke
+# branch of slice 0031 stands with every axis null. All
+# three replacement texts are compared semantically against
+# the frozen slice 0031 matrix, slice 0026 guard body and
+# slice 0031 validator body with only the hunk applied,
+# never copied from slice 0032. The slice is a draft, not
+# yet proven on a real PostgreSQL 17 instance.
+# ---------------------------------------------------------------------
+EXPECTED_FUNCTIONS_0032 = [
+    'guard_account_device_registries',
+    'validate_account_device_registry']
+EXPECTED_HASHES_0032 = {
+    'alter-add-column:account_device_registries':
+        '71566df1f1faf410',
+    'alter-drop-constraint:ck_account_device_registries_last_operation_matrix':
+        '16ee38b7c9f9bbfa',
+    'alter-rename-constraint:ck_account_device_registries_last_operation_ids_0032':
+        '942b0d2005f4eaaf',
+    'alter-rename-constraint:ck_account_device_registries_last_operation_matrix_0032':
+        '792765901c277bcf',
+    'alter-rename-constraint:ck_account_device_registries_last_operation_whole_seconds_0032':
+        'de0d89c27a02b759',
+    'alter-validate-constraint:ck_account_device_registries_last_operation_ids_0032':
+        '0f24004441da8460',
+    'alter-validate-constraint:ck_account_device_registries_last_operation_matrix_0032':
+        '42b28ac0bb1a2a6d',
+    'alter-validate-constraint:ck_account_device_registries_last_operation_whole_seconds_0032':
+        'fdaa8968ba38df27',
+    'alter:ck_account_device_registries_last_operation_ids_0032':
+        'd926f880e3cc54b5',
+    'alter:ck_account_device_registries_last_operation_matrix_0032':
+        '0e667858c2585008',
+    'alter:ck_account_device_registries_last_operation_whole_seconds_0032':
+        '20ffe4f0d73a2c3e',
+    'function-body:guard_account_device_registries':
+        '593cf03b4abff315',
+    'function-body:validate_account_device_registry':
+        '591a318085a4ae62',
+    'function:guard_account_device_registries':
+        'fe349f0f0f8bb578',
+    'function:validate_account_device_registry':
+        '7f1fabe6ae7b3f70',
+    'migration:normalized':
+        'e44d4b271da9efbc',
+    'statement:begin':
+        'e6f07d43b5c21db0',
+    'statement:commit':
+        '9505cacb7c710ed1',
+    'statement:do:0':
+        '89f29c3dbcea41d1',
+    'statement:revoke:0':
+        '08b2ba0992029c9e',
+    'statement:revoke:1':
+        '2b73b2ae5e2fa104'}
+EXPECTED_KINDS_0032 = [
+    'begin', 'do', 'alter-add-column', 'alter', 'alter',
+    'alter', 'alter-drop-constraint',
+    'alter-validate-constraint', 'alter-validate-constraint',
+    'alter-validate-constraint', 'alter-rename-constraint',
+    'alter-rename-constraint', 'alter-rename-constraint',
+    'function-replace', 'function-replace', 'revoke',
+    'revoke', 'commit']
+EXPECTED_RETURN_COUNTS_0032 = {
+    'guard_account_device_registries': 1,
+    'validate_account_device_registry': 1,
+}
+EXPECTED_ADDED_COLUMNS_0032 = {
+    "account_device_registries": [
+        ("last_operation_pending_id", "uuid"),
+        ("last_operation_pending_fingerprint_digest", "bytea"),
+        ("last_operation_pending_platform_digest", "bytea"),
+        ("last_operation_pending_digest_version", "bigint"),
+        ("last_operation_snapshot_sequence", "bigint"),
+        ("last_operation_begin_operation_id", "uuid"),
+        ("last_operation_complete_operation_id", "uuid"),
+        ("last_operation_manifest_digest", "bytea"),
+        ("last_operation_restore_completed_at", "timestamptz"),
+        ("last_operation_latest_complete_sequence", "bigint"),
+        ("last_operation_writing_present", "boolean"),
+        ("last_operation_newer_complete_all_unusable",
+         "boolean"),
+    ],
+}
+# Slice 0032 is an ALTER plus function-replace slice: alter,
+# drop and revoke are its own vocabulary, pinned exact by the
+# statement kinds and the parsed revoke matrix in
+# validate_0032 instead of the forbidden list. Grant stays
+# forbidden (this slice grants nothing new, the worker role
+# included), as do the secret, identity and evidence axes the
+# matrix, guard and validator must never carry. The pending
+# and manifest digest identifiers stand in the replaced
+# texts, so the digest fragment is allowlisted by exact
+# identifier in validate_0032, as slice 0026 did.
+FORBIDDEN_WORDS_0032 = [
+    word for word in FORBIDDEN_WORDS
+    if word not in ("alter", "drop", "revoke")
+] + [
+    "push", "attestation", "assertion", "pii",
+    "wipe", "evidence", "verification", "endpoint", "payload",
+    "session", "code", "backfill",
+]
+MARKERS_0032 = [
+    ('AX-B5 two functions replaced',
+     'CREATE OR REPLACE FUNCTION', 2),
+    ('AX-B2 twelve axis columns added',
+     'ADD COLUMN last_operation_', 12),
+    ('AX-B2 matrix added not valid under 0032 name',
+     'ck_account_device_registries_last_operation_matrix_0032', 3),
+    ('AX-B2 ids constraint under 0032 name',
+     'ck_account_device_registries_last_operation_ids_0032', 3),
+    ('AX-B2 whole seconds constraint under 0032 name',
+     'ck_account_device_registries_last_operation_whole_seconds_0032', 3),
+    ('AX-B2 constraints not valid thrice',
+     'NOT VALID', 3),
+    ('AX-B2 old matrix dropped once',
+     'DROP CONSTRAINT', 1),
+    ('AX-B2 replacements validated thrice',
+     'VALIDATE CONSTRAINT', 3),
+    ('AX-B2 replacements renamed thrice',
+     'RENAME CONSTRAINT', 3),
+    ('AX-B2 restore window bound twice',
+     '2592000', 2),
+    ('AX-B2 sequence bounds four times',
+     'BETWEEN 1 AND 1000000000', 4),
+    ('AX-B2 matrix recovery revoke was_primary true',
+     'last_operation_was_primary IS TRUE', 1),
+    ('AX-B4 validator recovery branch was_primary true',
+     'head_was_primary IS TRUE', 1),
+    ('AX-B4 validator recovery branch target primary',
+     'head_target = head_primary', 3),
+    ('AX-B4 validator legacy provable judged',
+     'legacy_provable', 4),
+    ('AX-B4 validator enroll axes full judged',
+     'enroll_axes_full', 9),
+    ('AX-B4 validator promote axes full judged',
+     'promote_axes_full', 3),
+    ('AX-B4 validator trusted actor primary',
+     'head_actor IS DISTINCT FROM head_primary', 1),
+    ('AX-B3 guard recorded enroll axes exact slot',
+     'NEW.last_operation_pending_id IS DISTINCT FROM OLD.pending_id', 1),
+    ('AX-B3 guard backup restore completion bound',
+     'from_revoked > NEW.last_operation_restore_completed_at', 1),
+    ('preflight exact 32 applied rows',
+     '<> 32', 1),
+    ('preflight own state row',
+     "'32:0032_device_registry_last_operation_axes.sql'", 1),
+    ('preflight advisory lock pin',
+     'pg_locks', 1),
+    ('preflight advisory classid pin',
+     '529953579', 1),
+    ('preflight advisory objid pin',
+     '3079774004', 1),
+    ('preflight advisory granted pin',
+     'AND granted', 1),
+    ('preflight advisory mode pin',
+     "mode = 'ExclusiveLock'", 1),
+    ('preflight advisory own session pin',
+     'pid = pg_backend_pid()', 1),
+    ('preflight pinned function body digests',
+     "md5(prosrc) = '", 4),
+    ('preflight no overload, exact four pinned rows',
+     "validate_account_device_registry')) <> 4", 1),
+    ('preflight guard_fail pinned by name',
+     "proname = 'guard_fail'", 1),
+    ('preflight head guard pinned by name',
+     "proname = 'guard_account_device_registries'", 1),
+    ('preflight entry guard pinned by name',
+     "proname = 'guard_account_devices'", 1),
+    ('preflight validator pinned by name',
+     "proname = 'validate_account_device_registry'", 1),
+    ('preflight pinned functions not security definer',
+     'NOT prosecdef', 4),
+    ('preflight pinned functions zero arguments',
+     'pronargs = 0', 4),
+    ('preflight pinned functions plain functions',
+     "prokind = 'f'", 4),
+    ('preflight pinned functions volatile',
+     "provolatile = 'v'", 4),
+    ('preflight pinned functions parallel unsafe',
+     "proparallel = 'u'", 4),
+    ('preflight pinned functions no support function',
+     "prosupport = '0'::oid", 4),
+    ('preflight pinned functions not leakproof',
+     'proleakproof', 4),
+    ('preflight pinned functions search_path config',
+     'proconfig IS NOT DISTINCT FROM', 4),
+    ('preflight pinned function name lists',
+     "proname IN ('guard_fail',", 3),
+    ('preflight schema nspacl pins',
+     'n.nspacl', 4),
+    ('preflight function proacl pin',
+     'proacl', 9),
+    ('preflight table relacl pin',
+     'c.relacl', 3),
+    ('preflight type typacl pin',
+     't.typacl', 1),
+    ('preflight default acl rows pinned',
+     'FROM pg_default_acl AS d', 1),
+    ('preflight default acl four roles only',
+     'd.defaclrole IN (owner_oid, migrator_oid, app_oid, worker_oid)', 1),
+    ('preflight migrator session',
+     "session_user <> 'duetvault_migrator'", 1),
+    ('preflight owner role',
+     "current_user <> 'duetvault_owner'", 1),
+    ('preflight membership pin',
+     'pg_auth_members', 2),
+    ('preflight membership sole migrator in owner, set only, no admin, no inherit',
+     'roleid = owner_oid AND member = migrator_oid AND admin_option IS FALSE AND inherit_option IS FALSE AND set_option IS TRUE', 1),
+    ('preflight session replication role origin exact',
+     "current_setting('session_replication_role') <> 'origin'", 1),
+    ('preflight role search_path pin',
+     'pg_db_role_setting', 2),
+    ('preflight parameter acl pin',
+     'pg_parameter_acl', 1),
+    ('preflight table identity lists',
+     "relname IN ('account_device_registries',", 14),
+    ('preflight table row security pin',
+     'NOT relrowsecurity', 1),
+    ('preflight table force row security pin',
+     'NOT relforcerowsecurity', 1),
+    ('preflight column attacl pin',
+     'a.attacl IS NULL', 1),
+    ('preflight dropped column ban',
+     'a.attisdropped', 4),
+    ('preflight definition hash pins',
+     'encode(sha256(convert_to(coalesce((', 5),
+    ('preflight constraint definition hash',
+     'FROM pg_constraint AS con', 3),
+    ('preflight matrix convalidated pin',
+     'AND con.convalidated AND NOT con.condeferrable', 1),
+    ('preflight leftover 0032 constraint ban',
+     "conname LIKE '%\\_0032'", 1),
+    ('preflight internal trigger linkage',
+     'con.oid = tg.tgconstraint', 3),
+    ('preflight trigger tgtype pin',
+     'tg.tgtype', 3),
+    ('preflight trigger tgenabled pin',
+     'tg.tgenabled', 3),
+    ('preflight trigger tgqual pin',
+     'tg.tgqual IS NULL', 3),
+    ('preflight trigger tgattr empty pin',
+     "tg.tgattr::text = ''", 2),
+    ('preflight trigger tgnargs pin',
+     'tg.tgnargs', 1),
+    ('preflight trigger tgdeferrable pin',
+     'tg.tgdeferrable', 3),
+    ('preflight trigger tginitdeferred pin',
+     'tg.tginitdeferred', 3),
+    ('preflight trigger tgfoid pin',
+     'tg.tgfoid', 3),
+    ('preflight trigger constraint identity join',
+     'LEFT JOIN pg_constraint AS con', 1),
+    ('preflight trigger constraint name identity',
+     "coalesce(con.conname::text, '-')", 1),
+    ('preflight trigger constraint type identity',
+     "coalesce(con.contype::text, '-')", 1),
+    ('preflight trigger tgparentid pin',
+     'tg.tgparentid', 1),
+    ('preflight trigger old transition table pin',
+     'tg.tgoldtable IS NULL', 2),
+    ('preflight trigger new transition table pin',
+     'tg.tgnewtable IS NULL', 2),
+    ('preflight trigger tgargs empty pin',
+     "tg.tgargs = ''::bytea", 2),
+    ('preflight trigger user triggers only',
+     'NOT tg.tgisinternal', 2),
+    ('preflight head guard trigger named',
+     ':trg_account_device_registries_guard:', 1),
+    ('preflight head constraint trigger named',
+     ':trg_account_device_registries_valid:', 2),
+    ('preflight entry guard trigger named',
+     ':trg_account_devices_guard:', 1),
+    ('preflight entry constraint trigger named',
+     ':trg_account_devices_valid:', 2),
+    ('preflight ledger guard trigger named',
+     ':trg_account_operation_ledger_entries_guard:', 1),
+    ('preflight ledger immutable trigger named',
+     ':trg_account_operation_ledger_entries_immutable:', 1),
+    ('preflight ledger constraint trigger named',
+     ':trg_account_operation_ledger_entries_valid:', 2),
+    ('preflight rewrite rule ban',
+     'pg_rewrite', 1),
+    ('preflight policy ban',
+     'pg_policy', 1),
+    ('preflight inheritance ban',
+     'pg_inherits', 1),
+    ('preflight publication rel ban',
+     'pg_publication_rel', 1),
+    ('preflight publication namespace ban',
+     'pg_publication_namespace', 1),
+    ('preflight all-tables publication ban',
+     'puballtables', 1),
+    ('preflight event trigger ban',
+     'pg_event_trigger', 1),
+    ('preflight schema inventory temp prefix',
+     "left(nspname, 8) <> 'pg_temp_'", 1),
+    ('preflight schema inventory toast temp prefix',
+     "left(nspname, 14) <> 'pg_toast_temp_'", 1),
+    ('preflight migration inventory state table',
+     "ARRAY['applied_migrations']", 1),
+    ('preflight public object ban',
+     'relnamespace = public_schema_oid', 1),
+    ('preflight committed null kind past genesis ban',
+     'last_operation_kind IS NULL AND generation > 1', 1),
+    ('preflight committed backup vault reauth ban',
+     "last_operation_transfer_path = 'backup_restore' AND last_operation_reauth_method = 'vault_password'", 1),
+]
+BOUND_MARKERS_0032 = []
+EXPECTED_GRANTS_0032 = set()
+EXPECTED_REVOKES_0032 = {
+    ("all", "function app.guard_account_device_registries()",
+     "public"),
+    ("all", "function app.validate_account_device_registry()",
+     "public"),
+}
+EXPECTED_SCHEMA_ACL_0032 = EXPECTED_SCHEMA_ACL_0027
+EXPECTED_PINNED_FUNCTIONS_0032 = [
+    "guard_account_device_registries",
+    "guard_account_devices",
+    "validate_account_device_registry",
+]
+EXPECTED_MIGRATION_SCHEMA_ACL_0032 = [
+    "duetvault_owner:CREATE:false:duetvault_owner",
+    "duetvault_owner:USAGE:false:duetvault_owner",
+]
+_0032_TARGET_TABLES = [
+    "account_device_registries",
+    "account_devices",
+    "account_operation_ledger_entries",
+]
+_0032_TABLE_GRANTS = {
+    "account_device_registries": ["INSERT", "SELECT", "UPDATE"],
+    "account_devices": ["INSERT", "SELECT", "UPDATE"],
+    "account_operation_ledger_entries": ["INSERT", "SELECT"],
+}
+EXPECTED_RELACL_0032 = [
+    f"{table}:{role}:{privilege}:false:duetvault_owner"
+    for table in sorted(_0032_TABLE_GRANTS)
+    for role, privilege in sorted(
+        [("duetvault_owner", privilege)
+         for privilege in _0026_OWNER_TABLE_PRIVILEGES]
+        + [("duetvault_app", privilege)
+           for privilege in _0032_TABLE_GRANTS[table]])]
+EXPECTED_STATE_RELACL_0032 = [
+    f"applied_migrations:duetvault_owner:{privilege}"
+    ":false:duetvault_owner"
+    for privilege in sorted(_0026_OWNER_TABLE_PRIVILEGES)]
+EXPECTED_TYPE_ACL_0032 = sorted(
+    f"{name}:duetvault_owner:USAGE:false:duetvault_owner"
+    for table in _0032_TARGET_TABLES
+    for name in (table, f"_{table}"))
+_0032_COLUMNS = {
+    "account_device_registries": (
+        EXPECTED_COLUMNS_0002["account_device_registries"]
+        + [(name, kind, False) for name, kind in
+           EXPECTED_ADDED_COLUMNS_0026[
+               "account_device_registries"]]),
+    "account_devices": EXPECTED_COLUMNS_0002["account_devices"],
+    "account_operation_ledger_entries": EXPECTED_COLUMNS[
+        "account_operation_ledger_entries"],
+}
+EXPECTED_TABLE_SHAPE_0032 = [
+    "account_device_registries:27:12",
+    "account_devices:5:3",
+    "account_operation_ledger_entries:9:8",
+]
+_0032_TYPE_NAMESPACE = {
+    **_0026_TYPE_NAMESPACE,
+    "bytea": "pg_catalog.bytea",
+}
+EXPECTED_COLUMN_ROWS_0032 = [
+    f"{table}.{column}:"
+    f"{_0032_TYPE_NAMESPACE[kind]}:"
+    f"{str(not_null).lower()}"
+    for table in sorted(_0032_TARGET_TABLES)
+    for column, kind, not_null in _0032_COLUMNS[table]]
+EXPECTED_APPLIED_ROWS_0032 = [
+    f"{int(path.name[:4])}:{path.name}"
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql"))
+    if int(path.name[:4]) <= 32]
+EXPECTED_FUNCTION_ACL_0032 = sorted(
+    [f"{name}:duetvault_owner:EXECUTE:false:duetvault_owner"
+     for name in EXPECTED_PINNED_FUNCTIONS_0032]
+    + [f"guard_fail:{role}:EXECUTE:false:duetvault_owner"
+       for role in ("duetvault_app", "duetvault_owner",
+                    "duetvault_worker")])
+EXPECTED_FUNCTION_RETURNS_0032 = sorted(
+    [f"{name}:pg_catalog.trigger"
+     for name in EXPECTED_PINNED_FUNCTIONS_0032]
+    + ["guard_fail:pg_catalog.void"])
+EXPECTED_DEFAULT_ACL_0032 = EXPECTED_DEFAULT_ACL_0027
+EXPECTED_TRIGGER_PROFILE_0032 = EXPECTED_TRIGGER_PROFILE_0031
+
+_0032_MATRIX_HUNK = [
+    ('NULL AND generation =',
+     'NULL AND ( ( generation ='),
+    ('created_at AND',
+     'created_at AND pending_status IS NULL ) OR ( generation >= 2 AND pending_status IS NOT NULL ) ) AND'),
+    ('last_operation_was_primary IS NULL AND last_operation_vault_snapshot_id IS NULL ) OR (',
+     'last_operation_was_primary IS NULL AND last_operation_vault_snapshot_id IS NULL AND last_operation_pending_id IS NULL AND last_operation_pending_fingerprint_digest IS NULL AND last_operation_pending_platform_digest IS NULL AND last_operation_pending_digest_version IS NULL AND last_operation_snapshot_sequence IS NULL AND last_operation_begin_operation_id IS NULL AND last_operation_complete_operation_id IS NULL AND last_operation_manifest_digest IS NULL AND last_operation_restore_completed_at IS NULL AND last_operation_latest_complete_sequence IS NULL AND last_operation_writing_present IS NULL AND last_operation_newer_complete_all_unusable IS NULL ) OR ('),
+    ('last_operation_from_device_id IS NULL AND last_operation_reauth_method IS NULL AND last_operation_transfer_path IS NULL AND',
+     'last_operation_from_device_id IS NULL AND last_operation_transfer_path IS NULL AND'),
+    ('<> last_operation_resulting_primary_device_id AND (',
+     '<> last_operation_resulting_primary_device_id AND last_operation_snapshot_sequence IS NULL AND last_operation_begin_operation_id IS NULL AND last_operation_complete_operation_id IS NULL AND last_operation_manifest_digest IS NULL AND last_operation_restore_completed_at IS NULL AND last_operation_latest_complete_sequence IS NULL AND last_operation_writing_present IS NULL AND last_operation_newer_complete_all_unusable IS NULL AND ( ( last_operation_pending_id IS NULL AND last_operation_pending_fingerprint_digest IS NULL AND last_operation_pending_platform_digest IS NULL AND last_operation_pending_digest_version IS NULL AND last_operation_reauth_method IS NULL AND ('),
+    ('IS NULL ) )',
+     "IS NULL ) ) ) OR ( last_operation_pending_id IS NOT NULL AND last_operation_pending_fingerprint_digest IS NOT NULL AND octet_length( last_operation_pending_fingerprint_digest ) = 32 AND last_operation_pending_fingerprint_digest <> '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea AND last_operation_pending_platform_digest IS NOT NULL AND octet_length( last_operation_pending_platform_digest ) = 32 AND last_operation_pending_platform_digest <> '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea AND last_operation_pending_digest_version IS NOT NULL AND last_operation_pending_digest_version = 1 AND ( ( last_operation_enrollment_method = 'trusted_device_approval' AND last_operation_actor_device_id IS NOT NULL AND last_operation_actor_device_id <> last_operation_target_device_id AND last_operation_reauth_method IN ( 'vault_password', 'biometric_current_set' ) ) OR ( last_operation_enrollment_method = 'recovery_key' AND last_operation_actor_device_id IS NULL AND last_operation_reauth_method IS NULL ) ) ) )"),
+    ('last_operation_vault_snapshot_id IS NULL ) OR (',
+     'last_operation_vault_snapshot_id IS NULL AND last_operation_pending_id IS NULL AND last_operation_pending_fingerprint_digest IS NULL AND last_operation_pending_platform_digest IS NULL AND last_operation_pending_digest_version IS NULL AND last_operation_snapshot_sequence IS NULL AND last_operation_begin_operation_id IS NULL AND last_operation_complete_operation_id IS NULL AND last_operation_manifest_digest IS NULL AND last_operation_restore_completed_at IS NULL AND last_operation_latest_complete_sequence IS NULL AND last_operation_writing_present IS NULL AND last_operation_newer_complete_all_unusable IS NULL ) OR ('),
+    ('NOT NULL AND ( ( last_operation_transfer_path',
+     'NOT NULL AND last_operation_pending_id IS NULL AND last_operation_pending_fingerprint_digest IS NULL AND last_operation_pending_platform_digest IS NULL AND last_operation_pending_digest_version IS NULL AND ( ( last_operation_transfer_path'),
+    ("( 'vault_password', 'biometric_current_set' ) ) OR ( last_operation_transfer_path",
+     "( 'vault_password', 'biometric_current_set' ) AND last_operation_snapshot_sequence IS NULL AND last_operation_begin_operation_id IS NULL AND last_operation_complete_operation_id IS NULL AND last_operation_manifest_digest IS NULL AND last_operation_restore_completed_at IS NULL AND last_operation_latest_complete_sequence IS NULL AND last_operation_writing_present IS NULL AND last_operation_newer_complete_all_unusable IS NULL ) OR ( last_operation_transfer_path"),
+    ("'recovery_key' )",
+     "'recovery_key' AND last_operation_snapshot_sequence IS NULL AND last_operation_begin_operation_id IS NULL AND last_operation_complete_operation_id IS NULL AND last_operation_manifest_digest IS NULL AND last_operation_restore_completed_at IS NULL AND last_operation_latest_complete_sequence IS NULL AND last_operation_writing_present IS NULL AND last_operation_newer_complete_all_unusable IS NULL ) OR ( last_operation_transfer_path = 'backup_restore' AND last_operation_actor_device_id IS NULL AND last_operation_reauth_method IN ( 'vault_password', 'recovery_key' ) AND last_operation_snapshot_sequence IS NOT NULL AND last_operation_snapshot_sequence BETWEEN 1 AND 1000000000 AND last_operation_begin_operation_id IS NOT NULL AND last_operation_complete_operation_id IS NOT NULL AND last_operation_begin_operation_id <> last_operation_complete_operation_id AND last_operation_begin_operation_id <> last_operation_id AND last_operation_complete_operation_id <> last_operation_id AND last_operation_manifest_digest IS NOT NULL AND octet_length( last_operation_manifest_digest ) = 32 AND last_operation_manifest_digest <> '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea AND last_operation_restore_completed_at IS NOT NULL AND last_operation_restore_completed_at <= last_operation_recorded_at AND EXTRACT(EPOCH FROM last_operation_recorded_at) - EXTRACT(EPOCH FROM last_operation_restore_completed_at) < 2592000 AND last_operation_latest_complete_sequence IS NOT NULL AND last_operation_latest_complete_sequence BETWEEN 1 AND 1000000000 AND last_operation_latest_complete_sequence >= last_operation_snapshot_sequence AND last_operation_writing_present IS FALSE AND last_operation_newer_complete_all_unusable IS NOT NULL AND ( last_operation_snapshot_sequence = last_operation_latest_complete_sequence OR last_operation_newer_complete_all_unusable IS TRUE ) )"),
+]
+
+
+_0032_GUARD_HUNK = [
+    ('text; account_created',
+     'text; from_revoked timestamptz; account_created'),
+    ('IS NOT NULL OR NEW.pending_cancelled_by_device_id IS NOT NULL OR NEW.created_at',
+     'IS NOT NULL OR NEW.pending_cancelled_by_device_id IS NOT NULL OR NEW.last_operation_pending_id IS NOT NULL OR NEW.last_operation_pending_fingerprint_digest IS NOT NULL OR NEW.last_operation_pending_platform_digest IS NOT NULL OR NEW.last_operation_pending_digest_version IS NOT NULL OR NEW.last_operation_snapshot_sequence IS NOT NULL OR NEW.last_operation_begin_operation_id IS NOT NULL OR NEW.last_operation_complete_operation_id IS NOT NULL OR NEW.last_operation_manifest_digest IS NOT NULL OR NEW.last_operation_restore_completed_at IS NOT NULL OR NEW.last_operation_latest_complete_sequence IS NOT NULL OR NEW.last_operation_writing_present IS NOT NULL OR NEW.last_operation_newer_complete_all_unusable IS NOT NULL OR NEW.created_at'),
+    ('OR (OLD.last_operation_kind IS NOT',
+     "OR (OLD.last_operation_kind = 'enroll' AND OLD.last_operation_pending_id IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM app.account_pending_device_begin_refs WHERE account_id = NEW.account_id AND pending_id = OLD.last_operation_pending_id )) OR (OLD.last_operation_kind IS NOT"),
+    ('OLD.last_operation_vault_snapshot_id THEN',
+     'OLD.last_operation_vault_snapshot_id OR NEW.last_operation_pending_id IS DISTINCT FROM OLD.last_operation_pending_id OR NEW.last_operation_pending_fingerprint_digest IS DISTINCT FROM OLD.last_operation_pending_fingerprint_digest OR NEW.last_operation_pending_platform_digest IS DISTINCT FROM OLD.last_operation_pending_platform_digest OR NEW.last_operation_pending_digest_version IS DISTINCT FROM OLD.last_operation_pending_digest_version OR NEW.last_operation_snapshot_sequence IS DISTINCT FROM OLD.last_operation_snapshot_sequence OR NEW.last_operation_begin_operation_id IS DISTINCT FROM OLD.last_operation_begin_operation_id OR NEW.last_operation_complete_operation_id IS DISTINCT FROM OLD.last_operation_complete_operation_id OR NEW.last_operation_manifest_digest IS DISTINCT FROM OLD.last_operation_manifest_digest OR NEW.last_operation_restore_completed_at IS DISTINCT FROM OLD.last_operation_restore_completed_at OR NEW.last_operation_latest_complete_sequence IS DISTINCT FROM OLD.last_operation_latest_complete_sequence OR NEW.last_operation_writing_present IS DISTINCT FROM OLD.last_operation_writing_present OR NEW.last_operation_newer_complete_all_unusable IS DISTINCT FROM OLD.last_operation_newer_complete_all_unusable THEN'),
+    ('app.guard_fail(); END IF; SELECT status INTO',
+     "app.guard_fail(); END IF; IF (NEW.last_operation_kind = 'enroll' AND (NEW.last_operation_pending_id IS DISTINCT FROM OLD.pending_id OR NEW.last_operation_pending_fingerprint_digest IS DISTINCT FROM OLD.pending_fingerprint_digest OR NEW.last_operation_pending_platform_digest IS DISTINCT FROM OLD.pending_platform_digest OR NEW.last_operation_pending_digest_version IS DISTINCT FROM OLD.pending_digest_version OR (NEW.last_operation_enrollment_method = 'trusted_device_approval' AND NEW.last_operation_actor_device_id IS DISTINCT FROM OLD.primary_device_id))) THEN PERFORM app.guard_fail(); END IF; SELECT status INTO"),
+    ('SHARE; SELECT status INTO from_status',
+     'SHARE; SELECT status, revoked_at INTO from_status'),
+    ('INTO from_status FROM',
+     'INTO from_status, from_revoked FROM'),
+    ("'revoked') THEN",
+     "'revoked') OR (NEW.last_operation_kind = 'promote' AND NEW.last_operation_transfer_path = 'backup_restore' AND (NEW.last_operation_restore_completed_at IS NULL OR from_revoked IS NULL OR from_revoked > NEW.last_operation_restore_completed_at)) THEN"),
+]
+
+
+_0032_VALIDATOR_HUNK = [
+    ('head_was_primary boolean;',
+     'head_was_primary boolean; head_last_operation_pending_id uuid; head_last_operation_pending_fingerprint_digest bytea; head_last_operation_pending_platform_digest bytea; head_last_operation_pending_digest_version bigint; head_last_operation_snapshot_sequence bigint; head_last_operation_begin_operation_id uuid; head_last_operation_complete_operation_id uuid; head_last_operation_manifest_digest bytea; head_last_operation_restore_completed_at timestamptz; head_last_operation_latest_complete_sequence bigint; head_last_operation_writing_present boolean; head_last_operation_newer_complete_all_unusable boolean; head_pending_fingerprint_digest bytea; head_pending_platform_digest bytea; head_pending_digest_version bigint; first_begun_at timestamptz; candidate_enrolled timestamptz; from_revoked timestamptz; legacy_provable boolean; enroll_axes_full boolean; promote_axes_full boolean;'),
+    ('last_operation_was_primary, pending_id,',
+     'last_operation_was_primary, last_operation_pending_id, last_operation_pending_fingerprint_digest, last_operation_pending_platform_digest, last_operation_pending_digest_version, last_operation_snapshot_sequence, last_operation_begin_operation_id, last_operation_complete_operation_id, last_operation_manifest_digest, last_operation_restore_completed_at, last_operation_latest_complete_sequence, last_operation_writing_present, last_operation_newer_complete_all_unusable, pending_id,'),
+    ('pending_status, pending_created_at,',
+     'pending_status, pending_fingerprint_digest, pending_platform_digest, pending_digest_version, pending_created_at,'),
+    ('head_was_primary, head_pending_id,',
+     'head_was_primary, head_last_operation_pending_id, head_last_operation_pending_fingerprint_digest, head_last_operation_pending_platform_digest, head_last_operation_pending_digest_version, head_last_operation_snapshot_sequence, head_last_operation_begin_operation_id, head_last_operation_complete_operation_id, head_last_operation_manifest_digest, head_last_operation_restore_completed_at, head_last_operation_latest_complete_sequence, head_last_operation_writing_present, head_last_operation_newer_complete_all_unusable, head_pending_id,'),
+    ('head_pending_status, head_pending_created,',
+     'head_pending_status, head_pending_fingerprint_digest, head_pending_platform_digest, head_pending_digest_version, head_pending_created,'),
+    ('= NEW.account_id; SELECT enrolled_at',
+     "= NEW.account_id; SELECT min(begun_at) INTO first_begun_at FROM app.account_pending_device_begin_refs WHERE account_id = NEW.account_id; SELECT enrolled_at INTO candidate_enrolled FROM app.account_devices WHERE account_id = NEW.account_id AND device_id = head_target; SELECT revoked_at INTO from_revoked FROM app.account_devices WHERE account_id = NEW.account_id AND device_id = head_from; legacy_provable := head_kind = 'enroll' AND (ref_count = 0 OR COALESCE(candidate_enrolled < first_begun_at, false)); enroll_axes_full := head_last_operation_pending_id IS NOT NULL AND head_last_operation_pending_fingerprint_digest IS NOT NULL AND head_last_operation_pending_platform_digest IS NOT NULL AND head_last_operation_pending_digest_version IS NOT NULL; promote_axes_full := head_last_operation_snapshot_sequence IS NOT NULL AND head_last_operation_begin_operation_id IS NOT NULL AND head_last_operation_complete_operation_id IS NOT NULL AND head_last_operation_manifest_digest IS NOT NULL AND head_last_operation_restore_completed_at IS NOT NULL AND head_last_operation_latest_complete_sequence IS NOT NULL AND head_last_operation_writing_present IS NOT NULL AND head_last_operation_newer_complete_all_unusable IS NOT NULL; SELECT enrolled_at"),
+    ('THEN IF head_generation =',
+     'THEN IF head_last_operation_pending_id IS NOT NULL OR head_last_operation_pending_fingerprint_digest IS NOT NULL OR head_last_operation_pending_platform_digest IS NOT NULL OR head_last_operation_pending_digest_version IS NOT NULL OR head_last_operation_snapshot_sequence IS NOT NULL OR head_last_operation_begin_operation_id IS NOT NULL OR head_last_operation_complete_operation_id IS NOT NULL OR head_last_operation_manifest_digest IS NOT NULL OR head_last_operation_restore_completed_at IS NOT NULL OR head_last_operation_latest_complete_sequence IS NOT NULL OR head_last_operation_writing_present IS NOT NULL OR head_last_operation_newer_complete_all_unusable IS NOT NULL THEN PERFORM app.guard_fail(); END IF; IF head_generation ='),
+    ('head_primary OR head_reauth_method IS',
+     'head_primary OR head_last_operation_snapshot_sequence IS NOT NULL OR head_last_operation_begin_operation_id IS NOT NULL OR head_last_operation_complete_operation_id IS NOT NULL OR head_last_operation_manifest_digest IS NOT NULL OR head_last_operation_restore_completed_at IS NOT NULL OR head_last_operation_latest_complete_sequence IS NOT NULL OR head_last_operation_writing_present IS NOT NULL OR head_last_operation_newer_complete_all_unusable IS NOT NULL OR NOT (( head_last_operation_pending_id IS NULL AND head_last_operation_pending_fingerprint_digest IS NULL AND head_last_operation_pending_platform_digest IS NULL AND head_last_operation_pending_digest_version IS NULL ) OR enroll_axes_full) OR (legacy_provable AND (enroll_axes_full OR head_reauth_method IS'),
+    ('IS NOT NULL OR (head_enrollment_method',
+     'IS NOT NULL)) OR (NOT legacy_provable AND NOT enroll_axes_full AND head_reauth_method IS NOT NULL) OR (head_enrollment_method'),
+    (')) OR (head_enrollment_method =',
+     ")) OR (enroll_axes_full AND head_enrollment_method = 'trusted_device_approval' AND (head_actor IS DISTINCT FROM head_primary OR head_reauth_method IS NULL OR head_reauth_method NOT IN ( 'vault_password', 'biometric_current_set' ))) OR (head_enrollment_method ="),
+    ('NOT NULL) OR (head_pending_status',
+     "NOT NULL) OR (enroll_axes_full AND head_enrollment_method = 'recovery_key' AND head_reauth_method IS NOT NULL) OR (enroll_axes_full AND NOT EXISTS ( SELECT 1 FROM app.account_pending_device_begin_refs WHERE account_id = NEW.account_id AND pending_id = head_last_operation_pending_id AND EXTRACT(EPOCH FROM head_recorded) - EXTRACT(EPOCH FROM begun_at) >= 0 AND EXTRACT(EPOCH FROM head_recorded) - EXTRACT(EPOCH FROM begun_at) < 900 )) OR (enroll_axes_full AND (head_pending_status IS NULL OR (head_pending_id = head_last_operation_pending_id AND NOT ( head_pending_status = 'consumed' AND head_pending_candidate = head_target AND head_pending_fingerprint_digest = head_last_operation_pending_fingerprint_digest AND head_pending_platform_digest = head_last_operation_pending_platform_digest AND head_pending_digest_version = head_last_operation_pending_digest_version AND head_pending_terminal = head_recorded )) OR (head_pending_id <> head_last_operation_pending_id AND NOT ( head_pending_status IN ( 'pending', 'cancelled' ) AND head_pending_created >= head_recorded )))) OR (head_pending_status"),
+    ('head_primary) OR head_reauth_method IS',
+     'head_primary) OR head_last_operation_pending_id IS NOT NULL OR head_last_operation_pending_fingerprint_digest IS NOT NULL OR head_last_operation_pending_platform_digest IS NOT NULL OR head_last_operation_pending_digest_version IS NOT NULL OR head_last_operation_snapshot_sequence IS NOT NULL OR head_last_operation_begin_operation_id IS NOT NULL OR head_last_operation_complete_operation_id IS NOT NULL OR head_last_operation_manifest_digest IS NOT NULL OR head_last_operation_restore_completed_at IS NOT NULL OR head_last_operation_latest_complete_sequence IS NOT NULL OR head_last_operation_writing_present IS NOT NULL OR head_last_operation_newer_complete_all_unusable IS NOT NULL OR head_reauth_method IS'),
+    ("head_from ) OR (head_transfer_path = 'direct_transfer'",
+     "head_from ) OR head_last_operation_pending_id IS NOT NULL OR head_last_operation_pending_fingerprint_digest IS NOT NULL OR head_last_operation_pending_platform_digest IS NOT NULL OR head_last_operation_pending_digest_version IS NOT NULL OR (head_transfer_path = 'direct_transfer'"),
+    ("'vault_password', 'biometric_current_set' ))) OR (head_transfer_path",
+     "'vault_password', 'biometric_current_set' ) OR head_last_operation_snapshot_sequence IS NOT NULL OR head_last_operation_begin_operation_id IS NOT NULL OR head_last_operation_complete_operation_id IS NOT NULL OR head_last_operation_manifest_digest IS NOT NULL OR head_last_operation_restore_completed_at IS NOT NULL OR head_last_operation_latest_complete_sequence IS NOT NULL OR head_last_operation_writing_present IS NOT NULL OR head_last_operation_newer_complete_all_unusable IS NOT NULL)) OR (head_transfer_path"),
+    ("NULL OR head_reauth_method IS DISTINCT FROM 'recovery_key' OR",
+     'NULL OR'),
+    ("'revoked' ))) OR",
+     "'revoked' ) OR NOT (( head_last_operation_snapshot_sequence IS NULL AND head_last_operation_begin_operation_id IS NULL AND head_last_operation_complete_operation_id IS NULL AND head_last_operation_manifest_digest IS NULL AND head_last_operation_restore_completed_at IS NULL AND head_last_operation_latest_complete_sequence IS NULL AND head_last_operation_writing_present IS NULL AND head_last_operation_newer_complete_all_unusable IS NULL AND head_reauth_method = 'recovery_key' ) OR ( promote_axes_full AND head_reauth_method IN ( 'vault_password', 'recovery_key' ) AND head_last_operation_snapshot_sequence BETWEEN 1 AND 1000000000 AND head_last_operation_latest_complete_sequence BETWEEN 1 AND 1000000000 AND head_last_operation_latest_complete_sequence >= head_last_operation_snapshot_sequence AND head_last_operation_writing_present IS FALSE AND ( head_last_operation_snapshot_sequence = head_last_operation_latest_complete_sequence OR head_last_operation_newer_complete_all_unusable IS TRUE ) AND octet_length( head_last_operation_manifest_digest ) = 32 AND head_last_operation_manifest_digest <> '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea AND head_last_operation_begin_operation_id <> head_last_operation_complete_operation_id AND head_last_operation_begin_operation_id <> head_operation_id AND head_last_operation_complete_operation_id <> head_operation_id AND from_revoked IS NOT NULL AND from_revoked <= head_last_operation_restore_completed_at AND head_last_operation_restore_completed_at <= head_recorded AND EXTRACT(EPOCH FROM head_recorded) - EXTRACT(EPOCH FROM head_last_operation_restore_completed_at) < 2592000 )))) OR"),
+]
+
+
+def _0032_apply_hunk(text: str, hunk: list) -> str:
+    """Frozen text with only the axes hunk applied: every
+    replacement anchor must stand exactly once in the
+    evolving text, so drift in the frozen predecessor or in
+    the hunk itself fails here instead of comparing two
+    copies of slice 0032."""
+    for old, new in hunk:
+        assert text.count(old) == 1, old[:80]
+        text = text.replace(old, new, 1)
+    return text
+
+
+_0032_MD5_CACHE: dict = {}
+
+
+def _0032_body_md5s() -> dict:
+    """guard_fail, the two guard and replaced-validator body
+    md5s, derived from the frozen slice 0001, 0026 and 0031
+    file text (the extracted dollar-quoted body verbatim,
+    which is the prosrc PostgreSQL stores), never copied
+    from slice 0032, so the SQL literal and this derivation
+    must agree and drift in either direction fails."""
+    if _0032_MD5_CACHE:
+        return _0032_MD5_CACHE
+    derived = {}
+    for key, path, name in (
+            ("guard_fail", MIGRATION, "guard_fail"),
+            ("guard_account_device_registries",
+             MIGRATION_0026,
+             "guard_account_device_registries"),
+            ("guard_account_devices",
+             MIGRATION_0026,
+             "guard_account_devices"),
+            ("validate_account_device_registry",
+             MIGRATION_0031,
+             "validate_account_device_registry")):
+        verbatim = strip_sql(path.read_text(encoding="utf-8"),
+                             strip_strings=False)
+        (_parsed, failures, _tables, _indexes, _functions,
+         bodies, _triggers, _kinds, _alters) = classify(
+            verbatim)
+        assert not failures, (path, failures[:3])
+        derived[key] = hashlib.md5(
+            bodies[name].encode("utf-8")).hexdigest()
+    _0032_MD5_CACHE.update(derived)
+    return _0032_MD5_CACHE
+
+
+_0032_DEFINITION_CACHE: dict = {}
+
+
+def _0032_definition_hashes() -> dict:
+    """(count, sha256) per definition row set of the three
+    target tables, derived from the frozen slice 0001, 0002,
+    0026 and 0032-predecessor 0031 file text and inventories
+    exactly as slices 0025 to 0027 and 0029 to 0031 derived
+    theirs: constraint
+    records with the referenced-constraint identity and the
+    normalized check expression plus literal multiset (the
+    head carrying its slice 0026 pending columns, four
+    pending constraints under their canonical names and the
+    slice 0031 matrix segment in place of the slice 0002
+    one), index
+    records, user trigger records with constraint identity
+    and transition tables, internal RI trigger records of
+    the eighteen foreign keys touching the tables (the three
+    declared on them and the fifteen declared elsewhere
+    referencing the head or the entries, parsed from the
+    frozen chain before this slice), and column records with
+    attacl IS NULL. The old matrix definition md5s (the
+    normalized expression and its literal multiset, derived
+    from the frozen slice 0002 segment) ride along for the
+    explicit matrix pin. Never copied from slice 0032, so
+    the SQL hash literal and this derivation must agree."""
+    if _0032_DEFINITION_CACHE:
+        return _0032_DEFINITION_CACHE
+    columns = _0032_COLUMNS
+    triggers = dict(EXPECTED_TRIGGERS_0002)
+    for name, spec in EXPECTED_TRIGGERS.items():
+        if spec[2] == "account_operation_ledger_entries":
+            triggers[name] = spec
+    objects: dict[str, str] = {}
+    index_statements: dict[str, str] = {}
+    for path in (MIGRATION, MIGRATION_0002, MIGRATION_0026):
+        verbatim = strip_sql(path.read_text(encoding="utf-8"),
+                             strip_strings=False)
+        (parsed, failures, _tables, indexes, _functions,
+         _bodies, _triggers, _kinds, _alters) = classify(
+            verbatim)
+        assert not failures, (path, failures[:3])
+        objects.update(parsed)
+        index_statements.update(indexes)
+
+    def md5(text: str) -> str:
+        return hashlib.md5(text.encode()).hexdigest()
+
+    def split_cols(text: str) -> list[str]:
+        return [col.strip() for col in text.split(",")
+                if col.strip()]
+
+    segments = []
+    for table in _0032_TARGET_TABLES:
+        for key, segment in objects.items():
+            if key.startswith(f"constraint:{table}."):
+                segments.append(
+                    (table, key.split(".", 1)[1], segment))
+    for key, segment in objects.items():
+        if key.startswith(
+                "alter:ck_account_device_registries_pending_"):
+            name = key.split(":", 1)[1]
+            assert name.endswith("_0026"), name
+            segments.append((
+                "account_device_registries",
+                name[:-len("_0026")], segment))
+    _matrix_objects, *_matrix_rest = classify(strip_sql(
+        MIGRATION_0031.read_text(encoding="utf-8"),
+        strip_strings=False))
+    _matrix_segment = _matrix_objects[
+        "alter:ck_account_device_registries"
+        "_last_operation_matrix_0031"]
+    segments = [
+        (table, name,
+         _matrix_segment
+         if name == ("ck_account_device_registries"
+                     "_last_operation_matrix")
+         else segment)
+        for table, name, segment in segments]
+    constraint_rows = []
+    matrix_md5s = {}
+    for table, name, segment in segments:
+        flat = norm(segment)
+        low = flat.lower()
+        if re.search(r"\bcheck\s*\(", low):
+            start = re.search(r"\bcheck\s*\(", low).end() - 1
+            depth = 0
+            in_quote = False
+            end = start
+            while end < len(flat):
+                char = flat[end]
+                if char == "'":
+                    in_quote = not in_quote
+                elif not in_quote:
+                    if char == "(":
+                        depth += 1
+                    elif char == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                end += 1
+            expr = flat[start + 1:end]
+            row = ":".join([
+                table, name, "c", "true", "false", "false",
+                "false", "true", "0", "app",
+                _check_conkey(expr, columns[table]),
+                "-", "-", "-", "-", "-", "-", "-", "-", "-",
+                md5(_derived_check_expr(expr, columns[table])),
+                md5(_0025_literal_multiset(expr))])
+            if name == ("ck_account_device_registries"
+                        "_last_operation_matrix"):
+                matrix_md5s = {
+                    "matrix_expr": md5(_derived_check_expr(
+                        expr, columns[table])),
+                    "matrix_literals": md5(
+                        _0025_literal_multiset(expr)),
+                }
+        elif "foreign key" in low:
+            match = re.search(
+                r"foreign key \(([^)]*)\) references "
+                r"app\.(\w+) \(([^)]*)\) on delete "
+                r"restrict on update no action", low)
+            assert match, flat
+            cols = split_cols(match.group(1))
+            ref_table = match.group(2)
+            ref_cols = split_cols(match.group(3))
+            row = ":".join([
+                table, name, "f", "true", "false", "false",
+                "true", "true", "0", "app", ",".join(cols),
+                f"app.{ref_table}", ",".join(ref_cols),
+                "r", "a", "s",
+                *_fk_ref_fields(ref_table, ref_cols, 31),
+                "-", "-"])
+        elif "primary key" in low:
+            cols = split_cols(re.search(
+                r"primary key \(([^)]*)\)", low).group(1))
+            row = ":".join([
+                table, name, "p", "true", "false", "false",
+                "true", "true", "0", "app", ",".join(cols),
+                "-", "-", "-", "-", "-", name, "-", "-", "-",
+                "-", "-"])
+        elif "unique" in low:
+            match = re.search(
+                r"unique(?: nulls not distinct)? "
+                r"\(([^)]*)\)", low)
+            assert match, flat
+            cols = split_cols(match.group(1))
+            row = ":".join([
+                table, name, "u", "true", "false", "false",
+                "true", "true", "0", "app", ",".join(cols),
+                "-", "-", "-", "-", "-", name, "-", "-", "-",
+                "-", "-"])
+        else:
+            raise AssertionError(flat)
+        constraint_rows.append((table, name, row))
+    for name, spec in triggers.items():
+        if spec[0]:
+            constraint_rows.append((spec[2], name, ":".join([
+                spec[2], name, "t", "true", "true", "true",
+                "true", "true", "0", "app", "-", "-", "-",
+                "-", "-", "-", "-", "-", "-", "-", "-", "-"])))
+    constraint_rows.sort(key=lambda item: (item[0], item[1]))
+    assert matrix_md5s, "frozen matrix segment missing"
+
+    foreign_keys = []
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        if int(path.name[:4]) >= 31:
+            continue
+        verbatim = strip_sql(path.read_text(encoding="utf-8"),
+                             strip_strings=False)
+        parsed, failures, *_rest = classify(verbatim)
+        assert all(
+            failure.startswith(
+                "unclassified statement: "
+                "'ALTER DEFAULT PRIVILEGES")
+            for failure in failures), (path, failures[:3])
+        for key, segment in parsed.items():
+            low = norm(segment).lower()
+            if "foreign key" not in low:
+                continue
+            if key.startswith("constraint:"):
+                table, name = key[
+                    len("constraint:"):].split(".", 1)
+                match = re.search(
+                    r"foreign key \(([^)]*)\) references "
+                    r"app\.(\w+) \(([^)]*)\)", low)
+                assert match, (key, low)
+                if (table in _0032_TARGET_TABLES
+                        or match.group(2)
+                        in _0032_TARGET_TABLES):
+                    foreign_keys.append(
+                        (name, table, match.group(2)))
+            elif key.startswith("alter:"):
+                match = re.match(
+                    r"alter table app\.(\w+) add constraint "
+                    r"(\w+) foreign key \(([^)]*)\) "
+                    r"references app\.(\w+) \(([^)]*)\)", low)
+                if match and (
+                        match.group(1) in _0032_TARGET_TABLES
+                        or match.group(4)
+                        in _0032_TARGET_TABLES):
+                    foreign_keys.append((
+                        match.group(2), match.group(1),
+                        match.group(4)))
+
+    opclasses = {
+        "uuid": "pg_catalog.uuid_ops",
+        "bigint": "pg_catalog.int8_ops",
+        "timestamptz": "pg_catalog.timestamptz_ops",
+        "numeric": "pg_catalog.numeric_ops",
+        "text": "pg_catalog.text_ops",
+        "boolean": "pg_catalog.bool_ops",
+        "bytea": "pg_catalog.bytea_ops",
+    }
+    column_types = {
+        table: {name: kind for name, kind, _ in cols}
+        for table, cols in columns.items()}
+
+    def index_row(name, table, unique, primary,
+                  nulls_not_distinct, cols, predicate):
+        return ":".join([
+            name, "app", table, str(unique).lower(),
+            str(primary).lower(),
+            str(nulls_not_distinct).lower(), "true", "false",
+            "false", "false", "true", "true", "true",
+            str(len(cols)), str(len(cols)), "btree", "0",
+            "true", ",".join(cols),
+            ",".join(opclasses[column_types[table][col]]
+                     for col in cols),
+            ",".join(
+                "pg_catalog.default:d:true"
+                if column_types[table][col] == "text" else "-"
+                for col in cols),
+            ",".join("0" for _col in cols),
+            _0025_canonical_expr(predicate)
+            if predicate else "-",
+            "true"])
+
+    index_rows = []
+    for name, statement in index_statements.items():
+        match = re.match(
+            r"create (unique )?index (\w+) on app\.(\w+) "
+            r"\(([^)]*)\)( nulls not distinct)?"
+            r"(?: where (.+))?$",
+            norm(statement), re.IGNORECASE)
+        assert match, statement
+        if match.group(3).lower() not in _0032_TARGET_TABLES:
+            continue
+        index_rows.append((name, index_row(
+            name, match.group(3).lower(), bool(match.group(1)),
+            False, bool(match.group(5)),
+            split_cols(match.group(4).lower()),
+            match.group(6))))
+    for table, name, segment in segments:
+        low = norm(segment).lower()
+        if "primary key" in low:
+            cols = split_cols(re.search(
+                r"primary key \(([^)]*)\)", low).group(1))
+            index_rows.append((name, index_row(
+                name, table, True, True, False, cols, None)))
+        elif "unique" in low:
+            match = re.search(
+                r"unique( nulls not distinct)? "
+                r"\(([^)]*)\)", low)
+            index_rows.append((name, index_row(
+                name, table, True, False, bool(match.group(1)),
+                split_cols(match.group(2)), None)))
+    index_rows.sort(key=lambda item: item[0])
+
+    trigger_rows = []
+    for name, spec in triggers.items():
+        timing = spec[1]
+        tgtype = (1
+                  + (2 if timing.startswith("BEFORE") else 0)
+                  + (4 if "INSERT" in timing else 0)
+                  + (8 if "DELETE" in timing else 0)
+                  + (16 if "UPDATE" in timing else 0))
+        trigger_rows.append((name, ":".join([
+            name, spec[2], f"app.{spec[4]}", str(tgtype),
+            str(spec[0]).lower(), str(spec[3]).lower(), "O",
+            "true", "true", "true", "true", "true",
+            name if spec[0] else "-"])))
+    trigger_rows.sort(key=lambda item: item[0])
+
+    internal_rows = []
+    for name, table, ref_table in foreign_keys:
+        for function, trigger_table, tgtype in [
+                ("RI_FKey_check_ins", table, 5),
+                ("RI_FKey_check_upd", table, 17),
+                ("RI_FKey_restrict_del", ref_table, 9),
+                ("RI_FKey_noaction_upd", ref_table, 17)]:
+            internal_rows.append(
+                ((name, trigger_table, function), ":".join([
+                    name, trigger_table,
+                    f"pg_catalog.{function}", str(tgtype),
+                    "false", "false", "O", "true"])))
+    internal_rows.sort(key=lambda item: item[0])
+
+    column_rows = []
+    for table in sorted(_0032_TARGET_TABLES):
+        for column, kind, _not_null in columns[table]:
+            collation = ("pg_catalog.default:d:true"
+                         if kind == "text" else "-")
+            column_rows.append(
+                f"{table}.{column}:{collation}:true:-1")
+
+    def row_hash(rows: list[str]) -> tuple[int, str]:
+        return len(rows), _definition_hash(rows)
+
+    _0032_DEFINITION_CACHE.update({
+        "_constraint_rows": [
+            row for _table, _name, row in constraint_rows],
+        "constraint": row_hash(
+            [row for _table, _name, row in constraint_rows]),
+        "index": row_hash([row for _name, row in index_rows]),
+        "trigger": row_hash(
+            [row for _name, row in trigger_rows]),
+        "internal": row_hash(
+            [row for _key, row in internal_rows]),
+        "column": row_hash(column_rows),
+        **matrix_md5s,
+    })
+    return _0032_DEFINITION_CACHE
+
+def validate_0032(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0032."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0032 ")
+    check("append-after-grants" in lower
+          and "thirteenth append-after-grants" in lower
+          and "32:0032_device_registry_last_operation_axes.sql"
+              in lower,
+          "0032 header states the thirteenth "
+          "append-after-grants ALTER plus function-replace "
+          "shape")
+    check("no backfill" in lower
+          and "no committed head row with no recorded"
+              in lower
+          and "operation past" in lower
+          and "grandfather shape" in lower,
+          "0032 header states no backfill, the grandfather "
+          "shape and the impossible head rows")
+    check("not yet proven on a real postgresql 17" in lower
+          and "must not be described as closing" in lower,
+          "0032 header records the repair as not yet proven "
+          "on a real PostgreSQL 17 instance")
+    check("first pending begin on a" in lower
+          and "fails the matrix check" in lower,
+          "0032 header states the defect: the first pending "
+          "begin on a genesis head fails the matrix CHECK")
+    _check_guard_markers(
+        check, sql, "0032",
+        ("AX-B1", "AX-B2", "AX-B3", "AX-B4", "AX-B5"))
+
+    check(kinds == EXPECTED_KINDS_0032,
+          f"0032 statement-kind sequence exact ({kinds})")
+    _check_hashes(check, objects, EXPECTED_HASHES_0032, "0032 ")
+    check(not tables and not indexes and not triggers
+          and set(alters) == {
+              "ck_account_device_registries"
+              "_last_operation_matrix_0032",
+              "ck_account_device_registries"
+              "_last_operation_ids_0032",
+              "ck_account_device_registries"
+              "_last_operation_whole_seconds_0032"}
+          and all(
+              alters.get(name, (None,))[0]
+              == "account_device_registries"
+              and alters.get(name, (None, ""))[1].endswith(
+                  "NOT VALID")
+              for name in alters),
+          "0032 creates no table, index or trigger and "
+          "alters only the matrix, ids and whole-seconds "
+          "constraints, all NOT VALID "
+          f"(tables {sorted(tables)}, "
+          f"indexes {sorted(indexes)}, "
+          f"triggers {sorted(triggers)}, "
+          f"alters {sorted(alters)})")
+    for table in sorted(EXPECTED_ADDED_COLUMNS_0032):
+        stmt = objects.get(f"alter-add-column:{table}", "")
+        added = [(name.lower(), typ.lower()) for name, typ in
+                 re.findall(
+                     r"ADD COLUMN\s+\"?(\w+)\"?\s+"
+                     r"(text|bigint|boolean|uuid|bytea|"
+                     r"timestamptz)\b",
+                     stmt, re.IGNORECASE)]
+        check(added == EXPECTED_ADDED_COLUMNS_0032[table]
+              and "not null" not in norm(stmt).lower()
+              and "default" not in norm(stmt).lower(),
+              f"0032 {table} added column inventory exact, "
+              "nullable with no default "
+              f"(found {added})")
+    check("updated_at" not in scan,
+          "0032 has no updated_at column or axis")
+
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0032,
+        "0032 ", "0032 no SET other than search_path pins")
+    check(flat.count("PERFORM app.guard_fail()") == 24
+          and flat.count("RAISE EXCEPTION") == 18
+          and flat.count(
+              "RAISE EXCEPTION "
+              "'duetvault device registry last operation axes "
+              "preflight failed'") == 18,
+          "0032 guard errors reuse guard_fail, preflight "
+          "raises are the eighteen generic ones")
+    check("DETAIL" not in code,
+          "0032 no DETAIL in guard errors")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 0,
+          "0032 deferred: no constraint trigger created, the "
+          "slice 0002 and 0026 triggers stand")
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0032,
+        EXPECTED_RETURN_COUNTS_0032, 0,
+        "0032 ", "0032 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    # The repair itself, parsed from the replacement matrix
+    # and both replacement bodies and compared against the
+    # frozen slice 0031 matrix segment, slice 0026 head
+    # guard body and slice 0031 validator body derived here
+    # from those files' text: each replacement must be the
+    # frozen text verbatim except the axes hunk, so widening
+    # a grandfather shape, admitting a partial axis set,
+    # loosening a bound, the actor, reauth, slot, reference,
+    # restore or freshness demand, or weakening any other
+    # guard or validator demand fails here semantically and
+    # not only on the frozen hash.
+    frozen_objects, *_frozen_rest = classify(strip_sql(
+        MIGRATION_0031.read_text(encoding="utf-8"),
+        strip_strings=False))
+    frozen_matrix_flat = norm(frozen_objects[
+        "alter:ck_account_device_registries"
+        "_last_operation_matrix_0031"]).replace(
+            "_last_operation_matrix_0031",
+            "_last_operation_matrix_0032", 1)
+    expected_matrix_flat = _0032_apply_hunk(
+        frozen_matrix_flat, _0032_MATRIX_HUNK)
+    alter_flat = norm(objects.get(
+        "alter:ck_account_device_registries"
+        "_last_operation_matrix_0032", ""))
+    check(alter_flat == expected_matrix_flat
+          and expected_matrix_flat != frozen_matrix_flat,
+          "0032 matrix verbatim except axes hunk exact: the "
+          "frozen slice 0031 matrix with the null kind fixed, "
+          "grandfather and full-axis enroll and "
+          "backup-restore promote shapes, every axis null on "
+          "revoke and direct promote, partial axes rejected")
+    check("last_operation_kind = 'enroll'" in alter_flat
+          and "last_operation_pending_digest_version = 1"
+              in alter_flat
+          and "last_operation_writing_present IS FALSE"
+              in alter_flat
+          and "last_operation_newer_complete_all_unusable "
+              "IS TRUE" in alter_flat
+          and "last_operation_kind = 'revoke' "
+              "AND last_operation_actor_device_id IS NOT NULL"
+              in alter_flat,
+          "0032 matrix axes bounds exact: digest version 1, "
+          "writing present false, newer complete all "
+          "unusable beside an older restore, revoke actor "
+          "present")
+    for name, frozen_path, hunk, label in (
+            ("guard_account_device_registries",
+             MIGRATION_0026, _0032_GUARD_HUNK,
+             "0032 guard body verbatim except axes hunk "
+             "exact: the frozen slice 0026 head guard with "
+             "genesis axes null, begin and cancel keeping "
+             "every axis exact, recorded enroll axes the "
+             "exact consumed slot, trusted actor the prior "
+             "primary, backup restore completion no earlier "
+             "than the source revocation"),
+            ("validate_account_device_registry",
+             MIGRATION_0031, _0032_VALIDATOR_HUNK,
+             "0032 validator body verbatim except axes hunk "
+             "exact: the frozen slice 0031 validator with "
+             "legacy-provable, grandfather and full-axis "
+             "judgment exact")):
+        body = function_bodies.get(name, "")
+        body_flat = norm(strip_sql(
+            body, strip_strings=False,
+            strip_dollar_interior=True))
+        frozen_verbatim = strip_sql(
+            frozen_path.read_text(encoding="utf-8"),
+            strip_strings=False)
+        (_parsed, _failures, _tables, _indexes, _functions,
+         frozen_bodies, _triggers, _kinds,
+         _alters) = classify(frozen_verbatim)
+        frozen_flat = norm(strip_sql(
+            frozen_bodies.get(name, ""),
+            strip_strings=False, strip_dollar_interior=True))
+        expected_flat = _0032_apply_hunk(frozen_flat, hunk)
+        check(body_flat == expected_flat
+              and expected_flat != frozen_flat,
+              label)
+    validator_flat = norm(strip_sql(
+        function_bodies.get(
+            "validate_account_device_registry", ""),
+        strip_strings=False, strip_dollar_interior=True))
+    check("legacy_provable" in validator_flat
+          and "candidate_enrolled < first_begun_at"
+              in validator_flat
+          and "head_actor IS DISTINCT FROM head_primary"
+              in validator_flat
+          and "from_revoked" in validator_flat
+          and "2592000" in validator_flat,
+          "0032 validator axes demand exact: legacy-provable "
+          "from the first begin instant, trusted actor the "
+          "primary pointer, source revocation and restore "
+          "window judged")
+
+    _check_markers(check, flat, MARKERS_0032,
+                   BOUND_MARKERS_0032, "0032 ")
+    body_md5s = _0032_body_md5s()
+    for name in ("guard_fail",
+                 "guard_account_device_registries",
+                 "guard_account_devices",
+                 "validate_account_device_registry"):
+        check(flat.count(
+                  f"md5(prosrc) = '{body_md5s[name]}'") == 1
+              and flat.count(f"proname = '{name}'") == 1,
+              f"0032 preflight pinned function body digest "
+              f"exact {name} (derived from the frozen "
+              f"slice text)")
+    definition_hashes = _0032_definition_hashes()
+    for label, key, expected_count in (
+            ("constraint", "constraint", 34),
+            ("index", "index", 7),
+            ("trigger", "trigger", 7),
+            ("internal RI trigger", "internal", 72),
+            ("column", "column", 41)):
+        count, digest_hex = definition_hashes[key]
+        check(count == expected_count
+              and flat.count(f"'{digest_hex}'") == 1,
+              f"0032 preflight {label} definition hash exact "
+              f"({count} rows derived from slices 0001, "
+              f"0002, 0026 and 0031)")
+    check(flat.count(
+              f"'{definition_hashes['matrix_expr']}'") == 1
+          and flat.count(
+              f"'{definition_hashes['matrix_literals']}'")
+          == 1,
+          "0032 preflight matrix definition hash exact "
+          "(normalized expression and literal multiset "
+          "derived from the frozen slice 0031 segment)")
+    check(_constraint_rows_well_formed(
+              definition_hashes["_constraint_rows"])
+          and _uq_for_pk_plant_rejected(
+              definition_hashes["_constraint_rows"]),
+          "0032 constraint records carry the SQL record's "
+          "22 fields and a referenced primary key swapped "
+          "for a unique constraint over the same columns "
+          "under the same pk_ name is rejected by the "
+          "referenced contype pin")
+    expected_arrays = [
+        ("applied rows", EXPECTED_APPLIED_ROWS_0032),
+        ("relacl", EXPECTED_RELACL_0032),
+        ("schema acl", EXPECTED_SCHEMA_ACL_0032),
+        ("migration schema acl",
+         EXPECTED_MIGRATION_SCHEMA_ACL_0032),
+        ("state relacl", EXPECTED_STATE_RELACL_0032),
+        ("type acl", EXPECTED_TYPE_ACL_0032),
+        ("function acl", EXPECTED_FUNCTION_ACL_0032),
+        ("function return", EXPECTED_FUNCTION_RETURNS_0032),
+        ("default acl", EXPECTED_DEFAULT_ACL_0032),
+        ("table shape", EXPECTED_TABLE_SHAPE_0032),
+        ("column rows", EXPECTED_COLUMN_ROWS_0032),
+        ("trigger profile", EXPECTED_TRIGGER_PROFILE_0032),
+        ("migration tables", ["applied_migrations"]),
+        ("migration indexes", ["pk_applied_migrations"]),
+        ("migration types",
+         ["_applied_migrations", "applied_migrations"]),
+        ("table inventory", EXPECTED_TABLE_NAMES_0028),
+        ("function inventory", EXPECTED_FUNCTION_NAMES_0028),
+        ("index inventory", EXPECTED_INDEX_NAMES_0028),
+        ("trigger inventory", EXPECTED_TRIGGER_NAMES_0028),
+    ]
+    found_arrays = _exact_arrays(flat)
+    check(len(found_arrays) == len(expected_arrays),
+          f"0032 preflight exact array count exact "
+          f"({len(found_arrays)} arrays, "
+          f"{len(expected_arrays)} expected)")
+    for (label, rows), found in zip(
+            expected_arrays, found_arrays):
+        check(found == rows,
+              f"0032 preflight {label} exact array exact "
+              f"({len(rows)} rows, in order)")
+
+    _check_references_and_instants(
+        check, scan, "0032 ", expected_references=0)
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0032, "0032 ",
+                     skip_phrases=("if not exists", "quote_ident",
+                                   "create or replace"))
+    check(scan.count("quote_ident") == 6
+          and scan.count("if not exists") == 2
+          and scan.count("create or replace") == 2,
+          "0032 quote_ident, IF NOT EXISTS and CREATE OR "
+          "REPLACE only in the preflight pins and the two "
+          "replaced functions")
+    identifiers = re.findall(r"[a-z][a-z0-9_]*", scan)
+    check(all(
+        not any(fragment in identifier.replace(
+            "session_user", "").replace(
+            "pending_fingerprint_digest", "").replace(
+            "pending_platform_digest", "").replace(
+            "pending_digest_version", "").replace(
+            "manifest_digest", "")
+            for fragment in (
+                "secret", "plaintext", "digest", "password",
+                "token", "pii", "hmac", "pepper", "passkey",
+                "session", "payload", "credential",
+                "address", "phone", "signature", "bearer",
+                "jwt", "salt", "nonce", "cookie", "url",
+                "location", "private", "label", "manifest",
+                "ciphertext", "assertion", "attestation",
+                "evidence", "wipe", "push", "content",
+                "verification", "endpoint"))
+        for identifier in identifiers),
+        "0032 no secret-bearing identifier fragment "
+        "outside the session_user and pending and manifest "
+        "digest allowlist")
+    check(len(re.findall(r"\bpublic\b", scan)) == 2
+          and scan.count("from public") == 2,
+          "0032 PUBLIC only as the two revoke targets")
+    statements = _grant_statements(sql)
+    grant_matrix, grant_unparsed = _parse_grant_matrix(
+        statements, "grant")
+    revoke_matrix, revoke_unparsed = _parse_grant_matrix(
+        statements, "revoke")
+    check(grant_matrix == EXPECTED_GRANTS_0032
+          and not grant_unparsed,
+          "0032 grant matrix exact, no new grant, worker "
+          f"nothing (found {sorted(grant_matrix)}, "
+          f"unparsed {grant_unparsed})")
+    check(revoke_matrix == EXPECTED_REVOKES_0032
+          and not revoke_unparsed,
+          "0032 revoke matrix exact, PUBLIC on the two "
+          f"replaced functions only (found "
+          f"{sorted(revoke_matrix)}, "
+          f"unparsed {revoke_unparsed})")
+    check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
+                                 scan))) == []
+          and "with grant option" not in scan
+          and "all privileges" not in scan,
+          "0032 no role named in code, no grant option, no "
+          "ALL PRIVILEGES")
+
+    _check_naming(
+        check, {}, set(), {}, set(), EXPECTED_FUNCTIONS_0032,
+        "0032 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0032 identifiers fit the 63-byte PostgreSQL limit",
+        "0032 ",
+        extra_named=[
+            "ck_account_device_registries"
+            "_last_operation_matrix",
+            "ck_account_device_registries"
+            "_last_operation_matrix_0032",
+            "ck_account_device_registries"
+            "_last_operation_ids",
+            "ck_account_device_registries"
+            "_last_operation_ids_0032",
+            "ck_account_device_registries"
+            "_last_operation_whole_seconds",
+            "ck_account_device_registries"
+            "_last_operation_whole_seconds_0032",
+            "trg_account_device_registries_guard",
+            "trg_account_device_registries_valid",
+            "trg_account_devices_guard",
+            "trg_account_devices_valid",
+            "trg_account_operation_ledger_entries_guard",
+            "trg_account_operation_ledger_entries_immutable",
+            "trg_account_operation_ledger_entries_valid"])
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0032, "0032 ",
+                   "0032 dollar-quote markers pair with "
+                   "function and preflight inventory",
+                   extra_dollar_blocks=1)
+
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0032(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0032."""
+    once = _fixture_once(sql, "0032 ")
+    nth = _fixture_nth(sql, "0032 ")
+
+    def flip(hex_digest: str) -> str:
+        return ("1" if hex_digest[0] == "0" else "0") \
+            + hex_digest[1:]
+
+    body_md5s = _0032_body_md5s()
+    definition_hashes = _0032_definition_hashes()
+    fixtures = [
+        # The matrix hunk: every axis bound and shape.
+        ("0032 matrix digest version widened rejected",
+         once("AND last_operation_pending_digest_version = 1",
+              "AND last_operation_pending_digest_version >= 1"),
+         True),
+        ("0032 matrix writing present allowed rejected",
+         once("AND last_operation_writing_present IS FALSE",
+              "AND last_operation_writing_present IS NOT NULL"),
+         True),
+        ("0032 matrix sequence bound widened rejected",
+         once("AND last_operation_snapshot_sequence\n"
+              "                                BETWEEN 1 "
+              "AND 1000000000",
+              "AND last_operation_snapshot_sequence\n"
+              "                                BETWEEN 0 "
+              "AND 1000000000"),
+         True),
+        ("0032 matrix restore window widened rejected",
+         nth("< 2592000", "< 5184000", 1), True),
+        ("0032 matrix null kind slot demand dropped rejected",
+         once("AND pending_status IS NOT NULL\n"
+              "                )\n            )",
+              "AND pending_status IS NULL\n"
+              "                )\n            )"),
+         True),
+        ("0032 axis column dropped rejected",
+         once("    ADD COLUMN last_operation_pending_id uuid,\n",
+              ""), True),
+        ("0032 axis column retyped rejected",
+         once("ADD COLUMN last_operation_writing_present "
+              "boolean,",
+              "ADD COLUMN last_operation_writing_present "
+              "bigint,"), True),
+        ("0032 matrix added validated instead of not valid "
+         "rejected",
+         nth("    ) NOT VALID;", "    );", 1), True),
+        ("0032 matrix drop skipped rejected",
+         once("ALTER TABLE app.account_device_registries\n"
+              "    DROP CONSTRAINT "
+              "ck_account_device_registries"
+              "_last_operation_matrix;\n\n", ""), True),
+        ("0032 ids validate skipped rejected",
+         once("ALTER TABLE app.account_device_registries\n"
+              "    VALIDATE CONSTRAINT "
+              "ck_account_device_registries"
+              "_last_operation_ids_0032;\n\n", ""), True),
+        ("0032 ids rename skipped rejected",
+         once("ALTER TABLE app.account_device_registries\n"
+              "    RENAME CONSTRAINT "
+              "ck_account_device_registries"
+              "_last_operation_ids_0032\n"
+              "    TO ck_account_device_registries"
+              "_last_operation_ids;\n\n", ""), True),
+        # The guard hunk.
+        ("0032 guard genesis axis allowed rejected",
+         once("            OR NEW.last_operation_pending_id "
+              "IS NOT NULL\n", ""), True),
+        ("0032 guard previous bundle reference dropped "
+         "rejected",
+         once("                AND OLD.last_operation_pending_id "
+              "IS NOT NULL\n",
+              "                AND OLD.last_operation_pending_id "
+              "IS NULL\n"), True),
+        ("0032 guard recorded enroll axes slot loosened "
+         "rejected",
+         once("                    AND (NEW.last_operation_pending_id\n"
+              "                            IS DISTINCT FROM "
+              "OLD.pending_id",
+              "                    AND (NEW.last_operation_pending_id\n"
+              "                            IS NOT DISTINCT FROM "
+              "OLD.pending_id"), True),
+        ("0032 guard trusted actor primary loosened rejected",
+         once("                                    "
+              "OLD.primary_device_id)))",
+              "                                    "
+              "OLD.last_operation_target_device_id)))"),
+         True),
+        ("0032 guard backup restore bound loosened rejected",
+         once("                        OR from_revoked\n"
+              "                            > NEW."
+              "last_operation_restore_completed_at))",
+              "                        OR from_revoked\n"
+              "                            < NEW."
+              "last_operation_restore_completed_at))"),
+         True),
+        # The validator hunk.
+        ("0032 validator legacy provable widened rejected",
+         once("legacy_provable := head_kind = 'enroll'",
+              "legacy_provable := head_kind IS NOT NULL"),
+         True),
+        ("0032 validator legacy boundary loosened rejected",
+         once("candidate_enrolled < first_begun_at",
+              "candidate_enrolled <= first_begun_at"), True),
+        ("0032 validator trusted actor primary loosened "
+         "rejected",
+         once("head_actor IS DISTINCT FROM head_primary",
+              "head_actor IS NOT DISTINCT FROM head_primary"),
+         True),
+        ("0032 validator restore window widened rejected",
+         nth("< 2592000", "< 5184000", 2), True),
+        # Preflight pins.
+        ("0032 preflight validator body digest flipped "
+         "rejected",
+         once(body_md5s["validate_account_device_registry"],
+              flip(body_md5s[
+                  "validate_account_device_registry"])),
+         True),
+        ("0032 preflight guard_fail body digest flipped "
+         "rejected",
+         once(body_md5s["guard_fail"],
+              flip(body_md5s["guard_fail"])), True),
+        ("0032 preflight head guard body digest flipped "
+         "rejected",
+         once(body_md5s["guard_account_device_registries"],
+              flip(body_md5s[
+                  "guard_account_device_registries"])),
+         True),
+        ("0032 preflight entry guard body digest flipped "
+         "rejected",
+         once(body_md5s["guard_account_devices"],
+              flip(body_md5s["guard_account_devices"])),
+         True),
+        ("0032 preflight validator body digest pin inverted "
+         "rejected",
+         nth("AND md5(prosrc) = '",
+             "AND md5(prosrc) <> '", 4), True),
+        ("0032 preflight row count loosened rejected",
+         once("applied_migrations) <> 32",
+              "applied_migrations) <> 30"), True),
+        ("0032 preflight own state row renamed rejected",
+         once("'32:0032_device_registry_last_operation_axes.sql'",
+              "'32:0032_last_operation_axes.sql'"), True),
+        ("0032 preflight overload pin loosened rejected",
+         once("validate_account_device_registry')) <> 4",
+              "validate_account_device_registry')) <> 5"),
+         True),
+        ("0032 preflight advisory classid flipped rejected",
+         once("classid = 529953579::oid",
+              "classid = 529953580::oid"), True),
+        ("0032 preflight advisory objid flipped rejected",
+         once("objid = 3079774004::oid",
+              "objid = 3079774005::oid"), True),
+        ("0032 preflight advisory granted pin dropped "
+         "rejected",
+         once("                AND granted\n",
+              "                AND NOT granted\n"), True),
+        ("0032 preflight matrix expr hash flipped rejected",
+         once(definition_hashes["matrix_expr"],
+              flip(definition_hashes["matrix_expr"])), True),
+        ("0032 preflight matrix literal hash flipped "
+         "rejected",
+         once(definition_hashes["matrix_literals"],
+              flip(definition_hashes["matrix_literals"])),
+         True),
+        ("0032 preflight matrix convalidated pin inverted "
+         "rejected",
+         once("                AND con.convalidated\n"
+              "                AND NOT con.condeferrable",
+              "                AND NOT con.convalidated\n"
+              "                AND NOT con.condeferrable"),
+         True),
+        ("0032 preflight leftover 0032 ban dropped "
+         "rejected",
+         once("                AND conname LIKE '%\\_0032' "
+              "ESCAPE '\\') THEN",
+              "                AND conname LIKE '%\\_0031' "
+              "ESCAPE '\\') THEN"), True),
+        ("0032 preflight committed null kind ban weakened "
+         "rejected",
+         once("            WHERE last_operation_kind IS NULL\n"
+              "                AND generation > 1)",
+              "            WHERE last_operation_kind IS NULL\n"
+              "                AND generation > 2)"), True),
+        ("0032 preflight committed backup vault ban weakened "
+         "rejected",
+         once("                    = 'vault_password') THEN",
+              "                    = 'biometric_current_set') "
+              "THEN"), True),
+        ("0032 preflight constraint trigger tgtype row "
+         "changed rejected",
+         once("'account_device_registries:"
+              "trg_account_device_registries_valid:"
+              "app.validate_account_device_registry:21:",
+              "'account_device_registries:"
+              "trg_account_device_registries_valid:"
+              "app.validate_account_device_registry:5:'"),
+         True),
+        ("0032 preflight schema acl row widened rejected",
+         once("'duetvault_app:USAGE:false:duetvault_owner'",
+              "'duetvault_worker:USAGE:false:duetvault_owner'"),
+         True),
+        ("0032 preflight function acl row widened rejected",
+         once("'validate_account_device_registry:"
+              "duetvault_owner:EXECUTE:false:duetvault_owner'",
+              "'validate_account_device_registry:"
+              "duetvault_worker:EXECUTE:false:duetvault_owner'"),
+         True),
+        ("0032 preflight default acl worker row allowed "
+         "rejected",
+         once("'duetvault_owner:app:r:duetvault_owner:SELECT:"
+              "false:duetvault_owner'",
+              "'duetvault_owner:app:r:duetvault_worker:SELECT:"
+              "false:duetvault_owner'"), True),
+        ("0032 preflight guard trigger tgtype row changed "
+         "rejected",
+         once("'account_devices:"
+              "trg_account_devices_guard:"
+              "app.guard_account_devices:31:",
+              "'account_devices:"
+              "trg_account_devices_guard:"
+              "app.guard_account_devices:21:'"), True),
+        ("0032 preflight trigger constraint identity row "
+         "changed rejected",
+         once("trg_account_devices_valid:t:",
+              "trg_account_devices_valid:f:"), True),
+        ("0032 preflight trigger transition table pin "
+         "dropped rejected",
+         once("tg.tgoldtable IS NULL",
+              "tg.tgoldtable IS NOT NULL"), True),
+        ("0032 preflight relacl row widened rejected",
+         once("'account_operation_ledger_entries:"
+              "duetvault_app:INSERT:false:duetvault_owner'",
+              "'account_operation_ledger_entries:"
+              "duetvault_app:DELETE:false:duetvault_owner'"),
+         True),
+        ("0032 preflight column row retyped rejected",
+         once("'account_device_registries.generation:"
+              "pg_catalog.int8:true'",
+              "'account_device_registries.generation:"
+              "pg_catalog.text:true'"), True),
+        ("0032 preflight column attacl pin inverted "
+         "rejected",
+         once("|| ':' || (a.attacl IS NULL)",
+              "|| ':' || (a.attacl IS NOT NULL)"), True),
+        ("0032 preflight constraint definition hash flipped "
+         "rejected",
+         once(definition_hashes["constraint"][1],
+              flip(definition_hashes["constraint"][1])),
+         True),
+        ("0032 preflight index definition hash flipped "
+         "rejected",
+         once(definition_hashes["index"][1],
+              flip(definition_hashes["index"][1])), True),
+        ("0032 preflight trigger definition hash flipped "
+         "rejected",
+         once(definition_hashes["trigger"][1],
+              flip(definition_hashes["trigger"][1])), True),
+        ("0032 preflight internal RI definition hash "
+         "flipped rejected",
+         once(definition_hashes["internal"][1],
+              flip(definition_hashes["internal"][1])), True),
+        ("0032 preflight column definition hash flipped "
+         "rejected",
+         once(definition_hashes["column"][1],
+              flip(definition_hashes["column"][1])), True),
+        ("0032 preflight rewrite rule ban dropped rejected",
+         once("FROM pg_rewrite AS rw",
+              "FROM pg_policy AS rw"), True),
+        ("0032 preflight inheritance ban dropped rejected",
+         once("FROM pg_inherits",
+              "FROM pg_policy"), True),
+        ("0032 preflight publication ban dropped rejected",
+         once("FROM pg_publication_rel",
+              "FROM pg_policy"), True),
+        ("0032 preflight session replication role origin "
+         "weakened rejected",
+         once("        OR current_setting('session_replication_role')\n"
+              "            <> 'origin'",
+              "        OR current_setting('session_replication_role')\n"
+              "            <> 'replica'"), True),
+        ("0032 preflight membership admin option allowed "
+         "rejected",
+         once("                AND admin_option IS FALSE",
+              "                AND admin_option IS TRUE"), True),
+        ("0032 preflight membership set option dropped "
+         "rejected",
+         once("                AND set_option IS TRUE",
+              "                AND set_option IS FALSE"), True),
+        ("0032 preflight migration schema acl row widened "
+         "rejected",
+         nth("'duetvault_owner:CREATE:false:duetvault_owner'",
+             "'duetvault_app:CREATE:false:duetvault_owner'",
+             2), True),
+        ("0032 preflight state relacl row widened rejected",
+         once("'applied_migrations:duetvault_owner:DELETE:"
+              "false:duetvault_owner'",
+              "'applied_migrations:duetvault_worker:DELETE:"
+              "false:duetvault_owner'"), True),
+        ("0032 preflight type acl row widened rejected",
+         once("'account_devices:duetvault_owner:"
+              "USAGE:false:duetvault_owner'",
+              "'account_devices:duetvault_worker:"
+              "USAGE:false:duetvault_owner'"), True),
+        ("0032 preflight event trigger ban dropped "
+         "rejected",
+         once("EXISTS (SELECT 1 FROM pg_event_trigger)",
+              "EXISTS (SELECT 1 FROM pg_policy)"), True),
+        ("0032 preflight table inventory row renamed "
+         "rejected",
+         once("'account_relay_admission_meters', "
+              "'account_relay_admissions',",
+              "'account_relay_admission_meters', "
+              "'account_relay_admissions_planted',"), True),
+        ("0032 preflight migration inventory row renamed "
+         "rejected",
+         once("ARRAY['applied_migrations']",
+              "ARRAY['applied_migrations_planted']"), True),
+        ("0032 preflight public object ban dropped "
+         "rejected",
+         once("relnamespace = public_schema_oid",
+              "relnamespace = migration_schema_oid"), True),
+        ("0032 preflight exact array extra row rejected",
+         once("'duetvault_worker:USAGE:false:"
+              "duetvault_owner']",
+              "'duetvault_worker:USAGE:false:"
+              "duetvault_owner', "
+              "'duetvault_worker:CREATE:false:"
+              "duetvault_owner']"), True),
+        ("0032 preflight exact array dropped row rejected",
+         once("                "
+              "'account_devices:5:3',\n",
+              ""), True),
+        ("0032 preflight exact array duplicated row "
+         "rejected",
+         once("'account_devices:5:3',",
+              "'account_devices:5:3', "
+              "'account_devices:5:3',"), True),
+        ("0032 preflight exact array extra pin rejected",
+         once("    IF EXISTS (\n"
+              "            SELECT 1 FROM "
+              "app.account_device_registries\n"
+              "            WHERE last_operation_kind IS NULL",
+              "    IF ARRAY['planted'] IS DISTINCT FROM "
+              "ARRAY['planted']\n"
+              "        OR EXISTS (\n"
+              "            SELECT 1 FROM "
+              "app.account_device_registries\n"
+              "            WHERE last_operation_kind IS NULL"),
+         True),
+        # Replacement shape and ACL.
+        ("0032 plain CREATE FUNCTION rejected",
+         once("CREATE OR REPLACE FUNCTION "
+              "app.guard_account_device_registries()",
+              "CREATE FUNCTION "
+              "app.guard_account_device_registries()"),
+         True),
+        ("0032 security definer rejected",
+         nth("    LANGUAGE plpgsql\n    SET search_path",
+             "    LANGUAGE plpgsql\n    SECURITY DEFINER\n"
+             "    SET search_path", 1), True),
+        ("0032 search_path changed rejected",
+         nth("    SET search_path = ''\nAS $$",
+             "    SET search_path = 'app'\nAS $$", 1), True),
+        ("0032 guard revoke skipped rejected",
+         once("REVOKE ALL ON FUNCTION "
+              "app.guard_account_device_registries()\n"
+              "    FROM PUBLIC;\n", ""), True),
+        ("0032 validator revoke skipped rejected",
+         once("REVOKE ALL ON FUNCTION "
+              "app.validate_account_device_registry()\n"
+              "    FROM PUBLIC;\n", ""), True),
+        ("0032 worker grant rejected",
+         once("\nCOMMIT;",
+              "\nGRANT EXECUTE ON FUNCTION "
+              "app.validate_account_device_registry() "
+              "TO duetvault_worker;\n\nCOMMIT;"), True),
+        ("0032 comment-only noise accepted",
+         once("BEGIN;", "-- comment-only noise\nBEGIN;"),
+         False),
+        ("0032 reformat-only noise accepted",
+         once("CREATE OR REPLACE FUNCTION "
+              "app.validate_account_device_registry()",
+              "CREATE  OR   REPLACE FUNCTION "
+              "app.validate_account_device_registry()"),
+         False),
+    ]
+    # Every rejected fixture must fail on a semantic marker,
+    # matrix, guard, validator, inventory, ACL or
+    # unclassified check, not only on the frozen hash, so a
+    # future marker removal cannot silently demote a group
+    # back to hash-only cover.
+    semantic_tokens = (
+        "marker x", "matrix verbatim except axes",
+        "matrix axes bounds exact",
+        "guard body verbatim except axes",
+        "validator body verbatim except axes",
+        "validator axes demand exact",
+        "added column inventory exact",
+        "grant matrix exact", "revoke matrix exact",
+        "statement-kind sequence exact",
+        "pinned function body digest exact",
+        "definition hash exact",
+        "exact array exact", "exact array count exact",
+        "absent in code",
+        "search_path", "unclassified statement")
+    for label, mutated, rejected in fixtures:
+        if not rejected:
+            continue
+        _, failures = validate_0032(mutated)
+        assert any(token in failure
+                   for failure in failures
+                   for token in semantic_tokens), (
+            f"0032 fixture rejected only by hash or a generic "
+            f"check: {label} (failures: {failures[:3]})")
+    fixtures += _dollar_quote_comment_fixtures(sql, "0032 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(
+        sql, "0032 ")
+    _assert_fixtures_mutated(sql, fixtures, "0032 ")
+    return fixtures
+
+
 def validate_state_inventory_assert(runner_text: str):
     """Frozen executor-contract assert: exact inventory, raise-only."""
     checker = _Checker()
@@ -33848,6 +35520,9 @@ def main() -> int:
         ("0031_device_registry_recovery_revoke",
          MIGRATION_0031, validate_0031,
          mutation_fixtures_0031),
+        ("0032_device_registry_last_operation_axes",
+         MIGRATION_0032, validate_0032,
+         mutation_fixtures_0032),
         ("recfield chain (cross-file NEW/OLD column "
          "derivation)", MIGRATIONS_DIR,
          validate_recfield_chain,
