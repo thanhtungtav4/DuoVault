@@ -169,8 +169,12 @@ functions and 24 row and array types slices 0020..0024
 created -- those slices pinned no default-privilege rows and
 revoked PUBLIC alone -- plus the exact schema app ACL, the
 exact slice 0019 default-privilege rows, no column ACL,
-TOAST owner with null relacl and no sequence or domain in
-schema app, and no grant, revoke, alter, create or dynamic
+TOAST owner with null relacl, no sequence or domain in
+schema app, the inventory ban with exact catalog counts
+(59 tables, 87 functions, 162 indexes, 118 user triggers),
+no indirect access path over the 12 tables and deep column,
+trigger and TOAST-presence identity pins, and no grant,
+revoke, alter, create or dynamic
 SQL at all (no auto-revoke; repair is the manual ops
 runbook, and the array-type typacl pin stays unconfirmed
 until the disposable PG17 fixture runs); slice
@@ -27592,7 +27596,12 @@ def mutation_fixtures_0027(sql: str) -> list[tuple[str, str, bool]]:
 # no default-privilege rows and revoked PUBLIC alone), the
 # exact schema app ACL, the exact slice 0019 default-privilege
 # rows, no column ACL, TOAST owner with null relacl, cheap
-# identity pins and no sequence or domain in schema app. It
+# identity pins, no sequence or domain in schema app, the
+# inventory ban with exact catalog counts (59 tables, 87
+# functions, 162 indexes, 118 user triggers), no indirect
+# access path (rewrite rule, policy, inheritance either
+# direction, publication explicit or all-tables) and deep
+# column, trigger and TOAST-presence identity pins. It
 # proves the end state when it runs, never that no plant ever
 # existed; repair stays the manual ops runbook, no auto-revoke.
 # The array-type typacl pin is convention-pinned and not yet
@@ -27639,11 +27648,227 @@ EXPECTED_FUNCTIONS_0028 = [
 EXPECTED_TYPES_0028 = sorted(
     [name for table in EXPECTED_TABLES_0028
      for name in (table, f"_{table}")])
+EXPECTED_COLUMNS_0028 = {'account_lock_operations': ['account_id',
+                             'operation_id',
+                             'operation_kind',
+                             'lock_id',
+                             'reason',
+                             'authority',
+                             'actor_device_id',
+                             'occurred_at',
+                             'resulting_state_kind',
+                             'resulting_lock_epoch',
+                             'resulting_generation'],
+ 'account_locks': ['account_id',
+                   'state_kind',
+                   'lock_id',
+                   'locked_at',
+                   'lock_reason',
+                   'lock_authority',
+                   'lock_actor_device_id',
+                   'unlock_initiated_at',
+                   'unlock_deadline',
+                   'unlock_initiator_kind',
+                   'unlock_initiator_device_id',
+                   'lock_epoch',
+                   'generation',
+                   'created_at',
+                   'last_event_at',
+                   'last_operation_id',
+                   'last_operation_kind',
+                   'last_operation_lock_id',
+                   'last_operation_reason',
+                   'last_operation_authority',
+                   'last_operation_actor_device_id'],
+ 'account_otp_defence_refs': ['account_id',
+                              'identifier',
+                              'identifier_kind',
+                              'purpose',
+                              'email_identity_id',
+                              'challenge_id',
+                              'recorded_at',
+                              'resulting_generation'],
+ 'account_otp_defences': ['account_id',
+                          'sign_in_challenge_id',
+                          'sign_in_email_identity_id',
+                          'sign_in_issued_at',
+                          'sign_in_expires_at',
+                          'sign_in_failed_attempts',
+                          'sign_in_in_flight_attempt_id',
+                          'sign_in_in_flight_begun_at',
+                          'account_creation_challenge_id',
+                          'account_creation_email_identity_id',
+                          'account_creation_issued_at',
+                          'account_creation_expires_at',
+                          'account_creation_failed_attempts',
+                          'account_creation_in_flight_attempt_id',
+                          'account_creation_in_flight_begun_at',
+                          'old_email_for_change_challenge_id',
+                          'old_email_for_change_email_identity_id',
+                          'old_email_for_change_issued_at',
+                          'old_email_for_change_expires_at',
+                          'old_email_for_change_failed_attempts',
+                          'old_email_for_change_in_flight_attempt_id',
+                          'old_email_for_change_in_flight_begun_at',
+                          'new_email_for_change_challenge_id',
+                          'new_email_for_change_email_identity_id',
+                          'new_email_for_change_issued_at',
+                          'new_email_for_change_expires_at',
+                          'new_email_for_change_failed_attempts',
+                          'new_email_for_change_in_flight_attempt_id',
+                          'new_email_for_change_in_flight_begun_at',
+                          'defensive_old_email_challenge_id',
+                          'defensive_old_email_email_identity_id',
+                          'defensive_old_email_issued_at',
+                          'defensive_old_email_expires_at',
+                          'defensive_old_email_failed_attempts',
+                          'defensive_old_email_in_flight_attempt_id',
+                          'defensive_old_email_in_flight_begun_at',
+                          'issue_1_purpose',
+                          'issue_1_email_identity_id',
+                          'issue_1_issued_at',
+                          'issue_2_purpose',
+                          'issue_2_email_identity_id',
+                          'issue_2_issued_at',
+                          'issue_3_purpose',
+                          'issue_3_email_identity_id',
+                          'issue_3_issued_at',
+                          'issue_4_purpose',
+                          'issue_4_email_identity_id',
+                          'issue_4_issued_at',
+                          'issue_5_purpose',
+                          'issue_5_email_identity_id',
+                          'issue_5_issued_at',
+                          'last_terminal_challenge_id',
+                          'last_attempt_id',
+                          'last_attempt_challenge_id',
+                          'last_attempt_outcome',
+                          'last_burn_witness_at',
+                          'suppressed_burns',
+                          'last_event_at',
+                          'generation',
+                          'last_mutation_kind',
+                          'last_mutation_id'],
+ 'account_recovery_key_attempt_refs': ['account_id',
+                                       'identifier',
+                                       'identifier_kind',
+                                       'purpose',
+                                       'recovery_key_version',
+                                       'resulting_generation',
+                                       'recorded_at'],
+ 'account_recovery_key_attempts': ['account_id',
+                                   'recovery_key_version',
+                                   'consecutive_failures',
+                                   'last_failure_at',
+                                   'cooldown_until',
+                                   'in_flight_attempt_id',
+                                   'in_flight_purpose',
+                                   'in_flight_begun_at',
+                                   'last_attempt_id',
+                                   'last_attempt_outcome',
+                                   'last_event_at',
+                                   'generation',
+                                   'last_mutation_kind',
+                                   'last_mutation_id'],
+ 'account_relay_admission_ledgers': ['account_id',
+                                     'last_observed_at',
+                                     'active_store_forward_transfer_id',
+                                     'generation'],
+ 'account_relay_admission_meters': ['account_id',
+                                    'transfer_id',
+                                    'used_bytes',
+                                    'generation'],
+ 'account_relay_admissions': ['account_id',
+                              'transfer_id',
+                              'admitted_at'],
+ 'account_unlock_initiate_history': ['account_id',
+                                     'operation_id',
+                                     'initiated_at'],
+ 'account_vault_transfer_operations': ['account_id',
+                                       'operation_id',
+                                       'transfer_id',
+                                       'kind',
+                                       'resulting_generation',
+                                       'recorded_at'],
+ 'account_vault_transfers': ['account_id',
+                             'transfer_id',
+                             'source_device_id',
+                             'destination_device_id',
+                             'channel',
+                             'vault_snapshot_id',
+                             'total_bytes',
+                             'declared_vault_ciphertext_bytes',
+                             'manifest_digest',
+                             'relay_consent',
+                             'cellular_allowed',
+                             'method',
+                             'pairing_ttl_secs',
+                             'relay_session_ttl_secs',
+                             'store_forward_retention_secs',
+                             'received_verified_ttl_secs',
+                             'promote_cancellation_window_secs',
+                             'phase',
+                             'relay_cleanup',
+                             'sent_bytes',
+                             'received_bytes',
+                             'created_at',
+                             'pairing_deadline',
+                             'relay_deadline',
+                             'stored_at',
+                             'retention_deadline',
+                             'received_verified_at',
+                             'received_deadline',
+                             'promote_initiated_at',
+                             'promote_effective_at',
+                             'promote_effectuated_at',
+                             'generation',
+                             'last_event_at',
+                             'last_operation_id',
+                             'last_operation_kind',
+                             'last_operation_actor_device_id',
+                             'last_operation_method',
+                             'last_operation_reason',
+                             'last_operation_cause']}
+EXPECTED_TRIGGERS_0028 = {'account_lock_operations': ['trg_account_lock_operations_guard',
+                             'trg_account_lock_operations_valid'],
+ 'account_locks': ['trg_account_locks_guard',
+                   'trg_account_locks_valid'],
+ 'account_otp_defence_refs': ['trg_account_otp_defence_refs_guard',
+                              'trg_account_otp_defence_refs_valid'],
+ 'account_otp_defences': ['trg_account_otp_defences_guard',
+                          'trg_account_otp_defences_valid'],
+ 'account_recovery_key_attempt_refs': ['trg_account_recovery_key_attempt_refs_guard',
+                                       'trg_account_recovery_key_attempt_refs_valid'],
+ 'account_recovery_key_attempts': ['trg_account_recovery_key_attempts_guard',
+                                   'trg_account_recovery_key_attempts_valid'],
+ 'account_relay_admission_ledgers': ['trg_account_relay_admission_ledgers_guard',
+                                     'trg_account_relay_admission_ledgers_valid'],
+ 'account_relay_admission_meters': ['trg_account_relay_admission_meters_guard',
+                                    'trg_account_relay_admission_meters_valid'],
+ 'account_relay_admissions': ['trg_account_relay_admissions_guard',
+                              'trg_account_relay_admissions_valid'],
+ 'account_unlock_initiate_history': ['trg_account_unlock_initiate_history_guard',
+                                     'trg_account_unlock_initiate_history_valid'],
+ 'account_vault_transfer_operations': ['trg_account_vault_transfer_operations_guard',
+                                       'trg_account_vault_transfer_operations_valid'],
+ 'account_vault_transfers': ['trg_account_vault_transfers_guard',
+                             'trg_account_vault_transfers_valid']}
+# The eight audited tables carrying text or bytea columns,
+# each of which must keep a TOAST table; the numeric-only
+# meter table is deliberately not TOAST-pinned.
+EXPECTED_TOAST_TABLES_0028 = ['account_lock_operations',
+ 'account_locks',
+ 'account_otp_defence_refs',
+ 'account_otp_defences',
+ 'account_recovery_key_attempt_refs',
+ 'account_recovery_key_attempts',
+ 'account_vault_transfer_operations',
+ 'account_vault_transfers']
 EXPECTED_HASHES_0028 = {
-    'migration:normalized': '58acf89ec00b9065',
+    'migration:normalized': 'da59c1d66baf5611',
     'statement:begin': 'e6f07d43b5c21db0',
     'statement:commit': '9505cacb7c710ed1',
-    'statement:do:0': '4d54e849c7a3a447'}
+    'statement:do:0': 'b035b08fa5a09707'}
 EXPECTED_KINDS_0028 = ['begin', 'do', 'commit']
 # Audit-only: every base forbidden word stays forbidden,
 # grant, revoke, alter and drop included, so an auto-repair
@@ -27680,6 +27905,33 @@ MARKERS_0028 = [
      "FROM pg_default_acl AS d", 1),
     ("AA-B6 default acl four roles only",
      "d.defaclrole IN (owner_oid, migrator_oid,", 1),
+    ("AA-B7 view matview partitioned foreign ban",
+     "relkind IN ('v', 'm', 'p', 'f')", 1),
+    ("AA-B7 no security definer in app",
+     "AND prosecdef)", 1),
+    ("AA-B7 exact table count", "<> 59", 1),
+    ("AA-B7 exact function count", "<> 87", 1),
+    ("AA-B7 exact index count", "<> 162", 1),
+    ("AA-B7 exact user trigger count", "<> 118", 1),
+    ("AA-B7 index relkind count query",
+     "AND relkind = 'i') <> 162", 1),
+    ("AA-B8 rewrite rule ban", "FROM pg_rewrite AS rw", 1),
+    ("AA-B8 rewrite return exception only",
+     "rw.rulename <> '_RETURN'", 1),
+    ("AA-B8 policy ban", "FROM pg_policy", 1),
+    ("AA-B8 inheritance ban both directions",
+     "FROM pg_inherits", 1),
+    ("AA-B8 inheritance child axis", "inhrelid IN", 1),
+    ("AA-B8 inheritance parent axis", "inhparent IN", 1),
+    ("AA-B8 publication rel ban",
+     "FROM pg_publication_rel", 1),
+    ("AA-B8 all-tables publication ban", "puballtables", 1),
+    ("AA-B8 column pin attnum order", "a.attnum)", 1),
+    ("AA-B8 column pin live columns only",
+     "NOT a.attisdropped", 1),
+    ("AA-B8 trigger pin user triggers only",
+     "t.tgname COLLATE", 1),
+    ("AA-B8 toast presence pin", "reltoastrelid = 0", 1),
     ("acl explode every axis", "aclexplode", 6),
     ("empty acl left join rendering",
      "LEFT JOIN LATERAL aclexplode", 5),
@@ -27736,10 +27988,15 @@ def validate_0028(sql: str) -> tuple[int, list[str]]:
           and "not yet been confirmed on a real" in lower,
           "0028 header records the array-type typacl "
           "residual as unconfirmed on real PostgreSQL 17")
+    check("replaced in place" in lower
+          and "not caught by" in lower
+          and "outside this audit's" in lower,
+          "0028 header records the in-place body replacement "
+          "residual, never claiming it fails")
     _check_guard_markers(
         check, sql, "0028",
         ("AA-B1", "AA-B2", "AA-B3", "AA-B4", "AA-B5",
-         "AA-B6"))
+         "AA-B6", "AA-B7", "AA-B8"))
 
     check(kinds == EXPECTED_KINDS_0028,
           f"0028 statement-kind sequence exact ({kinds})")
@@ -27753,12 +28010,12 @@ def validate_0028(sql: str) -> tuple[int, list[str]]:
           f"functions {functions}, "
           f"triggers {sorted(triggers)}, "
           f"alters {sorted(alters)})")
-    check(flat.count("RAISE EXCEPTION") == 13
+    check(flat.count("RAISE EXCEPTION") == 16
           and flat.count(
               "RAISE EXCEPTION "
               "'duetvault append acl audit preflight "
-              "failed'") == 13,
-          "0028 preflight raises are the thirteen generic "
+              "failed'") == 16,
+          "0028 preflight raises are the sixteen generic "
           "ones")
     check("DETAIL" not in code,
           "0028 no DETAIL in guard errors")
@@ -27767,14 +28024,26 @@ def validate_0028(sql: str) -> tuple[int, list[str]]:
           "exploded privilege literal")
 
     # Every audited object name is load-bearing: each table
-    # name is pinned in the identity, table ACL, attacl and
-    # TOAST lists plus the type ACL list (seven quoted
-    # occurrences), each function in the identity, overload
-    # and function ACL lists (three), each array type once
-    # in the type ACL list.
+    # name is pinned in the identity, indirect-access,
+    # column, trigger, table ACL, attacl and TOAST lists plus
+    # the row-type, array-type and type ACL lists (ten quoted
+    # occurrences, eleven for the eight TOAST-pinned tables),
+    # each function in the identity, overload and function
+    # ACL lists (three), each array type once in the type ACL
+    # list, every pinned column and trigger literal once.
     for table in EXPECTED_TABLES_0028:
-        check(flat.count(f"'{table}'") == 7,
+        check(flat.count(f"'{table}'") == (
+                  11 if table in EXPECTED_TOAST_TABLES_0028
+                  else 10),
               f"0028 table {table} pinned in every list")
+        check(all(flat.count(f"'{table}.{column}'") == 1
+                  for column in EXPECTED_COLUMNS_0028[table]),
+              f"0028 table {table} exact column pin "
+              f"({len(EXPECTED_COLUMNS_0028[table])} columns)")
+        check(all(flat.count(f"'{table}:{trigger}'") == 1
+                  for trigger in EXPECTED_TRIGGERS_0028[table]),
+              f"0028 table {table} exact trigger pin "
+              f"({len(EXPECTED_TRIGGERS_0028[table])} triggers)")
         check(flat.count(f"'_{table}'") == 1,
               f"0028 array type _{table} pinned once")
     for name in EXPECTED_FUNCTIONS_0028:
@@ -27934,6 +28203,48 @@ def mutation_fixtures_0028(sql: str) -> list[tuple[str, str, bool]]:
               "'28:0028_other.sql'"), True),
         ("0028 identity count loosened rejected",
          once("pronargs = 0", "pronargs >= 0"), True),
+        ("0028 view ban narrowed rejected",
+         once("relkind IN ('v', 'm', 'p', 'f')",
+              "relkind IN ('m', 'p', 'f')"), True),
+        ("0028 security definer ban inverted rejected",
+         once("AND prosecdef)", "AND NOT prosecdef)"), True),
+        ("0028 table count loosened rejected",
+         once("<> 59", "<> 60"), True),
+        ("0028 function count loosened rejected",
+         once("<> 87", "<> 88"), True),
+        ("0028 index count loosened rejected",
+         once("<> 162", "<> 163"), True),
+        ("0028 trigger count loosened rejected",
+         once("<> 118", "<> 119"), True),
+        ("0028 rewrite rule ban dropped rejected",
+         once("FROM pg_rewrite AS rw",
+              "FROM pg_rewrite_x AS rw"), True),
+        ("0028 policy ban dropped rejected",
+         once("FROM pg_policy", "FROM pg_policy_x"), True),
+        ("0028 inheritance parent axis dropped rejected",
+         once("OR inhparent IN (SELECT oid FROM audited)",
+              "OR inhrelid IN (SELECT oid FROM audited)"),
+         True),
+        ("0028 publication ban dropped rejected",
+         once("FROM pg_publication_rel",
+              "FROM pg_publication_rel_x"), True),
+        ("0028 all-tables publication ban dropped rejected",
+         once("WHERE puballtables", "WHERE NOT puballtables"),
+         True),
+        ("0028 column pin entry renamed rejected",
+         once("'account_locks.state_kind'",
+              "'account_locks.state_kind_x'"), True),
+        ("0028 column pin order loosened rejected",
+         once("ORDER BY c.relname COLLATE \"C\", a.attnum)",
+              "ORDER BY c.relname COLLATE \"C\", a.attname)"),
+         True),
+        ("0028 trigger pin entry renamed rejected",
+         once("'account_locks:trg_account_locks_guard'",
+              "'account_locks:trg_account_locks_guard_x'"),
+         True),
+        ("0028 toast presence pin inverted rejected",
+         once("reltoastrelid = 0", "reltoastrelid <> 0"),
+         True),
         ("0028 grant statement inserted rejected",
          once("\nCOMMIT;",
               "\nGRANT SELECT ON app.account_locks "

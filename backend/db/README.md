@@ -25,11 +25,15 @@ trên một bảng đích, function pin, cột canceller có sẵn và hai
 plant default-privileges như 0026, cộng sau lượt áp sạch hai
 plant hàng thật trục canceller bị `kind_values` reject đúng
 tên constraint cùng hai hàng đối chứng được nhận, trong một
-transaction rollback) cùng 0028 (14 plant ACL trên object
-0020–0024: worker/app/PUBLIC/migrator/`pg_read_all_data`
-thừa, app grantable, worker EXECUTE/USAGE type, column ACL,
-default-privileges plant, revoke grant app hợp lệ, revoke
-owner-entry, sequence trồng, rename bảng đích), đòi reject,
+transaction rollback) cùng 0028 (24 plant ACL/inventory trên
+object 0020–0024: worker/app/PUBLIC/migrator/
+`pg_read_all_data` thừa, app grantable, worker EXECUTE/USAGE
+type, column ACL, default-privileges plant, revoke grant app
+hợp lệ, revoke owner-entry, sequence trồng, rename bảng
+đích, view + function security-definer grant worker, bảng/
+index/trigger thừa, rewrite rule, policy, inheritance
+child, swap hai bảng cùng ACL profile, drop-recreate rỗng
+cùng tên + grant), đòi reject,
 rollback từng plant; lượt chạy thật của fixture mới còn
 residual. Kind
 audit pending vẫn ngoài scope 0027, chờ quyết domain riêng;
@@ -1249,7 +1253,17 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `relrowsecurity` false, 17 function pronargs 0/owner/return
   trigger/prosecdef false + không overload, 12 row type nối
   `typrelid`, 12 array type nối `typelem`, không
-  sequence/domain trong `app`), mảng ACL exact explode gồm
+  sequence/domain trong `app`, inventory ban không
+  view/matview/partitioned/foreign table, không function
+  security-definer trong `app`, đếm exact 59 bảng/87
+  function/162 index/118 user trigger, không đường truy cập
+  gián tiếp trên 12 bảng (rewrite rule, policy, inheritance
+  hai chiều, publication explicit/all-tables), pin sâu 181
+  cột đúng thứ tự + 24 trigger theo bảng + TOAST hiện diện ở
+  tám bảng text/bytea — swap hai bảng cùng ACL profile hay
+  drop-recreate rỗng cùng tên/grant đều reject; body guard
+  `CREATE OR REPLACE` tại chỗ là residual ngoài scope), mảng
+  ACL exact explode gồm
   grantor + `is_grantable` (ACL rỗng render dòng `-` qua LEFT
   JOIN): bảng owner đủ 8 quyền, app SELECT/INSERT/UPDATE sáu
   bảng đầu, SELECT/INSERT năm bảng append-only,
@@ -1270,7 +1284,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   CASCADE/dynamic, grantee lạ đích danh sau điều tra, áp lại
   0028). Residual:
   `typacl` array type pin theo convention, chưa xác nhận trên
-  PostgreSQL 17 thật, fixture PG17 (14 plant + catalog) sẽ
+  PostgreSQL 17 thật, fixture PG17 (24 plant + catalog) sẽ
   chứng minh; chưa tuyên bố đóng gap 0020–0024. Thiết kế:
   `docs/design-notes/postgres-schema-append-acl-audit-0028.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,

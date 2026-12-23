@@ -44,8 +44,14 @@
 -- proves the end state at the moment it runs; it does not
 -- prove no plant ever existed, that no excess privilege was
 -- ever exercised, or that data was never read through one.
--- Residual, stated plainly: the array-type typacl pin (the
--- owner USAGE entry alone on each of the 12 array types) is
+-- Residuals, stated plainly: a guard or validator body
+-- replaced in place (same name, same zero arguments, same
+-- owner, same ACL, prosecdef still false) is not caught by
+-- this slice: function-body definition drift rests on the
+-- reviewed chain and operations, outside this audit's
+-- scope, and no claim below says otherwise. The
+-- array-type typacl pin (the owner USAGE entry alone on
+-- each of the 12 array types) is
 -- pinned by the same convention as the row types and has
 -- not yet been confirmed on a real PostgreSQL 17 instance;
 -- the disposable PG17 fixture plant and catalog checks are
@@ -62,8 +68,9 @@
 -- 1:0001_foundation.sql through 28:0028_append_acl_audit.sql
 -- including this file's own row, which the executor inserts
 -- in the same transaction before sending the file;
--- AA-B2 cheap identity pins, so a renamed, replaced or
--- overloaded object fails instead of passing by name alone:
+-- AA-B2 cheap identity pins, so a renamed or overloaded
+-- object fails instead of passing by name alone (a body
+-- replaced in place does not, per the residual above):
 -- the 12 tables by relkind r, owner and relrowsecurity false,
 -- the 17 functions by zero arguments, owner, trigger return
 -- type and prosecdef false with no same-name overload, the
@@ -93,7 +100,28 @@
 -- (the owner revoke-PUBLIC set only, no row at all for the
 -- migrator, app or worker role), so a plant still present
 -- fails here beside the object ACL it may already have
--- widened. Drift outside these axes rests on the reviewed
+-- widened;
+-- AA-B7 the schema app inventory ban and exact catalog
+-- counts: no view, materialized view, partitioned or
+-- foreign table in schema app, no security-definer function
+-- anywhere in schema app, and exactly 59 ordinary tables,
+-- 87 pg_proc rows, 162 indexes and 118 user triggers in
+-- schema app under the count definitions stated at the
+-- check, so an extra table, function, index or trigger
+-- planted beside the audited objects fails even with no
+-- excess ACL entry;
+-- AA-B8 no indirect access path over the 12 tables (no
+-- rewrite rule in schema app beyond a view _RETURN rule, no
+-- row-security policy, no inheritance link in either
+-- direction, no publication membership explicit or
+-- all-tables) and deep identity pins: the exact live column
+-- names in declaration order and exact user trigger names
+-- of each audited table as slices 0020..0024 created them,
+-- plus a TOAST table present behind the eight audited
+-- tables carrying text or bytea columns, so swapping two
+-- same-ACL-profile audited tables or dropping one and
+-- recreating it empty under the same name and grants fails
+-- here. Drift outside these axes rests on the reviewed
 -- chain, the executor state assert and operations, as
 -- recorded in the design note. The one generic preflight
 -- error carries no detail.
@@ -105,7 +133,10 @@ BEGIN;
 -- and roles, the exact 28 applied rows including this file's
 -- own row, schema app owned by the owner with its exact ACL,
 -- cheap identity pins for the 12 tables, 17 functions and 24
--- row and array types slices 0020..0024 created, their exact
+-- row and array types slices 0020..0024 created, the schema
+-- app inventory ban with exact catalog counts, no indirect
+-- access path over the 12 tables, deep column, trigger and
+-- TOAST-presence identity pins, their exact
 -- exploded ACL arrays (grantor and is_grantable included, an
 -- empty ACL rendering one '-' row through the left join), no
 -- column ACL, TOAST owner and null relacl, no sequence or
@@ -282,9 +313,10 @@ BEGIN
     -- joined to their table by typrelid and the 12 array
     -- types to their row type by typelem, both owned by the
     -- owner in schema app, and schema app holds no sequence
-    -- and no domain at all. A renamed table, a replaced or
-    -- overloaded function or a planted sequence fails here
-    -- instead of passing by name alone.
+    -- and no domain at all. A renamed table, an overloaded
+    -- function or a planted sequence fails here instead of
+    -- passing by name alone; a function body replaced in
+    -- place does not, as the header residual records.
     IF (SELECT count(*) FROM pg_class
             WHERE relnamespace = app_schema_oid
                 AND relkind = 'r'
@@ -397,6 +429,263 @@ BEGIN
             SELECT 1 FROM pg_type
             WHERE typnamespace = app_schema_oid
                 AND typtype = 'd') THEN
+        RAISE EXCEPTION 'duetvault append acl audit preflight failed';
+    END IF;
+    -- Inventory ban and exact catalog counts for schema app,
+    -- so an indirect-access object the name lists above never
+    -- mention still fails: no view, materialized view,
+    -- partitioned table or foreign table in schema app, no
+    -- security-definer function anywhere in schema app, and
+    -- the exact object counts of the reviewed chain -- 59
+    -- ordinary tables (pg_class relkind 'r' in schema app),
+    -- 87 functions (every pg_proc row in schema app,
+    -- procedures and aggregates included), 162 indexes
+    -- (pg_class relkind 'i' in schema app; TOAST indexes live
+    -- in pg_toast and are not counted) and 118 user triggers
+    -- (pg_trigger rows on schema app tables with tgisinternal
+    -- false; internal foreign-key triggers are not counted).
+    -- An extra table, function, index or trigger planted
+    -- beside the audited objects moves a count and fails
+    -- here even when it carries no excess ACL entry.
+    IF EXISTS (
+            SELECT 1 FROM pg_class
+            WHERE relnamespace = app_schema_oid
+                AND relkind IN ('v', 'm', 'p', 'f'))
+        OR EXISTS (
+            SELECT 1 FROM pg_proc
+            WHERE pronamespace = app_schema_oid
+                AND prosecdef)
+        OR (SELECT count(*) FROM pg_class
+            WHERE relnamespace = app_schema_oid
+                AND relkind = 'r') <> 59
+        OR (SELECT count(*) FROM pg_proc
+            WHERE pronamespace = app_schema_oid) <> 87
+        OR (SELECT count(*) FROM pg_class
+            WHERE relnamespace = app_schema_oid
+                AND relkind = 'i') <> 162
+        OR (SELECT count(*) FROM pg_trigger AS t
+            JOIN pg_class AS c ON c.oid = t.tgrelid
+            WHERE c.relnamespace = app_schema_oid
+                AND NOT t.tgisinternal) <> 118 THEN
+        RAISE EXCEPTION 'duetvault append acl audit preflight failed';
+    END IF;
+    -- No indirect access path over the 12 audited tables: no
+    -- rewrite rule on any schema app relation (the _RETURN
+    -- rule of a view aside, and views themselves are banned
+    -- above), no row-security policy on an audited table, no
+    -- inheritance link with an audited table as child or as
+    -- parent, and no publication membership for an audited
+    -- table, neither by explicit pg_publication_rel row nor
+    -- by an all-tables publication. Each of these could hand
+    -- a grantee rows the exact table ACL matrix below never
+    -- granted.
+    IF EXISTS (
+        WITH audited AS (
+            SELECT oid FROM pg_class
+            WHERE relnamespace = app_schema_oid
+                AND relkind = 'r'
+                AND relname IN (
+                    'account_lock_operations', 'account_locks',
+                    'account_otp_defence_refs', 'account_otp_defences',
+                    'account_recovery_key_attempt_refs', 'account_recovery_key_attempts',
+                    'account_relay_admission_ledgers', 'account_relay_admission_meters',
+                    'account_relay_admissions', 'account_unlock_initiate_history',
+                    'account_vault_transfer_operations', 'account_vault_transfers'))
+        SELECT 1 FROM pg_rewrite AS rw
+            JOIN pg_class AS c ON c.oid = rw.ev_class
+            WHERE c.relnamespace = app_schema_oid
+                AND rw.rulename <> '_RETURN'
+        UNION ALL
+        SELECT 1 FROM pg_policy
+            WHERE polrelid IN (SELECT oid FROM audited)
+        UNION ALL
+        SELECT 1 FROM pg_inherits
+            WHERE inhrelid IN (SELECT oid FROM audited)
+                OR inhparent IN (SELECT oid FROM audited)
+        UNION ALL
+        SELECT 1 FROM pg_publication_rel
+            WHERE prrelid IN (SELECT oid FROM audited)
+        UNION ALL
+        SELECT 1 FROM pg_publication
+            WHERE puballtables) THEN
+        RAISE EXCEPTION 'duetvault append acl audit preflight failed';
+    END IF;
+    -- Deep identity pins for the 12 audited tables: the exact
+    -- live column names in declaration order (attnum order,
+    -- dropped columns excluded) and the exact user trigger
+    -- names on each table, both as slices 0020..0024 created
+    -- them, plus a TOAST table present behind each of the
+    -- eight audited tables carrying text or bytea columns.
+    -- Swapping the names of two audited tables with the same
+    -- ACL profile, or dropping one and recreating it empty
+    -- under the same name with the same grants, passes the
+    -- name and ACL pins above and fails here: the columns
+    -- and trigger names travel with the original table, and
+    -- an empty recreation carries neither its triggers nor,
+    -- for the eight, its TOAST table unless the recreation
+    -- also restores them, which the trigger pin still
+    -- catches by name. The numeric-only meter table is not
+    -- TOAST-pinned: whether its numeric column alone earns a
+    -- TOAST table is not asserted here.
+    IF (SELECT array_agg(
+                c.relname || '.' || a.attname
+                ORDER BY c.relname COLLATE "C", a.attnum)
+            FROM pg_attribute AS a
+            JOIN pg_class AS c ON c.oid = a.attrelid
+            WHERE c.relnamespace = app_schema_oid
+                AND c.relkind = 'r'
+                AND a.attnum > 0
+                AND NOT a.attisdropped
+                AND c.relname IN (
+                    'account_lock_operations', 'account_locks',
+                    'account_otp_defence_refs', 'account_otp_defences',
+                    'account_recovery_key_attempt_refs', 'account_recovery_key_attempts',
+                    'account_relay_admission_ledgers', 'account_relay_admission_meters',
+                    'account_relay_admissions', 'account_unlock_initiate_history',
+                    'account_vault_transfer_operations', 'account_vault_transfers'))
+            IS DISTINCT FROM ARRAY[
+                'account_lock_operations.account_id', 'account_lock_operations.operation_id',
+                'account_lock_operations.operation_kind', 'account_lock_operations.lock_id',
+                'account_lock_operations.reason', 'account_lock_operations.authority',
+                'account_lock_operations.actor_device_id', 'account_lock_operations.occurred_at',
+                'account_lock_operations.resulting_state_kind', 'account_lock_operations.resulting_lock_epoch',
+                'account_lock_operations.resulting_generation', 'account_locks.account_id',
+                'account_locks.state_kind', 'account_locks.lock_id',
+                'account_locks.locked_at', 'account_locks.lock_reason',
+                'account_locks.lock_authority', 'account_locks.lock_actor_device_id',
+                'account_locks.unlock_initiated_at', 'account_locks.unlock_deadline',
+                'account_locks.unlock_initiator_kind', 'account_locks.unlock_initiator_device_id',
+                'account_locks.lock_epoch', 'account_locks.generation',
+                'account_locks.created_at', 'account_locks.last_event_at',
+                'account_locks.last_operation_id', 'account_locks.last_operation_kind',
+                'account_locks.last_operation_lock_id', 'account_locks.last_operation_reason',
+                'account_locks.last_operation_authority', 'account_locks.last_operation_actor_device_id',
+                'account_otp_defence_refs.account_id', 'account_otp_defence_refs.identifier',
+                'account_otp_defence_refs.identifier_kind', 'account_otp_defence_refs.purpose',
+                'account_otp_defence_refs.email_identity_id', 'account_otp_defence_refs.challenge_id',
+                'account_otp_defence_refs.recorded_at', 'account_otp_defence_refs.resulting_generation',
+                'account_otp_defences.account_id', 'account_otp_defences.sign_in_challenge_id',
+                'account_otp_defences.sign_in_email_identity_id', 'account_otp_defences.sign_in_issued_at',
+                'account_otp_defences.sign_in_expires_at', 'account_otp_defences.sign_in_failed_attempts',
+                'account_otp_defences.sign_in_in_flight_attempt_id', 'account_otp_defences.sign_in_in_flight_begun_at',
+                'account_otp_defences.account_creation_challenge_id', 'account_otp_defences.account_creation_email_identity_id',
+                'account_otp_defences.account_creation_issued_at', 'account_otp_defences.account_creation_expires_at',
+                'account_otp_defences.account_creation_failed_attempts', 'account_otp_defences.account_creation_in_flight_attempt_id',
+                'account_otp_defences.account_creation_in_flight_begun_at', 'account_otp_defences.old_email_for_change_challenge_id',
+                'account_otp_defences.old_email_for_change_email_identity_id', 'account_otp_defences.old_email_for_change_issued_at',
+                'account_otp_defences.old_email_for_change_expires_at', 'account_otp_defences.old_email_for_change_failed_attempts',
+                'account_otp_defences.old_email_for_change_in_flight_attempt_id', 'account_otp_defences.old_email_for_change_in_flight_begun_at',
+                'account_otp_defences.new_email_for_change_challenge_id', 'account_otp_defences.new_email_for_change_email_identity_id',
+                'account_otp_defences.new_email_for_change_issued_at', 'account_otp_defences.new_email_for_change_expires_at',
+                'account_otp_defences.new_email_for_change_failed_attempts', 'account_otp_defences.new_email_for_change_in_flight_attempt_id',
+                'account_otp_defences.new_email_for_change_in_flight_begun_at', 'account_otp_defences.defensive_old_email_challenge_id',
+                'account_otp_defences.defensive_old_email_email_identity_id', 'account_otp_defences.defensive_old_email_issued_at',
+                'account_otp_defences.defensive_old_email_expires_at', 'account_otp_defences.defensive_old_email_failed_attempts',
+                'account_otp_defences.defensive_old_email_in_flight_attempt_id', 'account_otp_defences.defensive_old_email_in_flight_begun_at',
+                'account_otp_defences.issue_1_purpose', 'account_otp_defences.issue_1_email_identity_id',
+                'account_otp_defences.issue_1_issued_at', 'account_otp_defences.issue_2_purpose',
+                'account_otp_defences.issue_2_email_identity_id', 'account_otp_defences.issue_2_issued_at',
+                'account_otp_defences.issue_3_purpose', 'account_otp_defences.issue_3_email_identity_id',
+                'account_otp_defences.issue_3_issued_at', 'account_otp_defences.issue_4_purpose',
+                'account_otp_defences.issue_4_email_identity_id', 'account_otp_defences.issue_4_issued_at',
+                'account_otp_defences.issue_5_purpose', 'account_otp_defences.issue_5_email_identity_id',
+                'account_otp_defences.issue_5_issued_at', 'account_otp_defences.last_terminal_challenge_id',
+                'account_otp_defences.last_attempt_id', 'account_otp_defences.last_attempt_challenge_id',
+                'account_otp_defences.last_attempt_outcome', 'account_otp_defences.last_burn_witness_at',
+                'account_otp_defences.suppressed_burns', 'account_otp_defences.last_event_at',
+                'account_otp_defences.generation', 'account_otp_defences.last_mutation_kind',
+                'account_otp_defences.last_mutation_id', 'account_recovery_key_attempt_refs.account_id',
+                'account_recovery_key_attempt_refs.identifier', 'account_recovery_key_attempt_refs.identifier_kind',
+                'account_recovery_key_attempt_refs.purpose', 'account_recovery_key_attempt_refs.recovery_key_version',
+                'account_recovery_key_attempt_refs.resulting_generation', 'account_recovery_key_attempt_refs.recorded_at',
+                'account_recovery_key_attempts.account_id', 'account_recovery_key_attempts.recovery_key_version',
+                'account_recovery_key_attempts.consecutive_failures', 'account_recovery_key_attempts.last_failure_at',
+                'account_recovery_key_attempts.cooldown_until', 'account_recovery_key_attempts.in_flight_attempt_id',
+                'account_recovery_key_attempts.in_flight_purpose', 'account_recovery_key_attempts.in_flight_begun_at',
+                'account_recovery_key_attempts.last_attempt_id', 'account_recovery_key_attempts.last_attempt_outcome',
+                'account_recovery_key_attempts.last_event_at', 'account_recovery_key_attempts.generation',
+                'account_recovery_key_attempts.last_mutation_kind', 'account_recovery_key_attempts.last_mutation_id',
+                'account_relay_admission_ledgers.account_id', 'account_relay_admission_ledgers.last_observed_at',
+                'account_relay_admission_ledgers.active_store_forward_transfer_id', 'account_relay_admission_ledgers.generation',
+                'account_relay_admission_meters.account_id', 'account_relay_admission_meters.transfer_id',
+                'account_relay_admission_meters.used_bytes', 'account_relay_admission_meters.generation',
+                'account_relay_admissions.account_id', 'account_relay_admissions.transfer_id',
+                'account_relay_admissions.admitted_at', 'account_unlock_initiate_history.account_id',
+                'account_unlock_initiate_history.operation_id', 'account_unlock_initiate_history.initiated_at',
+                'account_vault_transfer_operations.account_id', 'account_vault_transfer_operations.operation_id',
+                'account_vault_transfer_operations.transfer_id', 'account_vault_transfer_operations.kind',
+                'account_vault_transfer_operations.resulting_generation', 'account_vault_transfer_operations.recorded_at',
+                'account_vault_transfers.account_id', 'account_vault_transfers.transfer_id',
+                'account_vault_transfers.source_device_id', 'account_vault_transfers.destination_device_id',
+                'account_vault_transfers.channel', 'account_vault_transfers.vault_snapshot_id',
+                'account_vault_transfers.total_bytes', 'account_vault_transfers.declared_vault_ciphertext_bytes',
+                'account_vault_transfers.manifest_digest', 'account_vault_transfers.relay_consent',
+                'account_vault_transfers.cellular_allowed', 'account_vault_transfers.method',
+                'account_vault_transfers.pairing_ttl_secs', 'account_vault_transfers.relay_session_ttl_secs',
+                'account_vault_transfers.store_forward_retention_secs', 'account_vault_transfers.received_verified_ttl_secs',
+                'account_vault_transfers.promote_cancellation_window_secs', 'account_vault_transfers.phase',
+                'account_vault_transfers.relay_cleanup', 'account_vault_transfers.sent_bytes',
+                'account_vault_transfers.received_bytes', 'account_vault_transfers.created_at',
+                'account_vault_transfers.pairing_deadline', 'account_vault_transfers.relay_deadline',
+                'account_vault_transfers.stored_at', 'account_vault_transfers.retention_deadline',
+                'account_vault_transfers.received_verified_at', 'account_vault_transfers.received_deadline',
+                'account_vault_transfers.promote_initiated_at', 'account_vault_transfers.promote_effective_at',
+                'account_vault_transfers.promote_effectuated_at', 'account_vault_transfers.generation',
+                'account_vault_transfers.last_event_at', 'account_vault_transfers.last_operation_id',
+                'account_vault_transfers.last_operation_kind', 'account_vault_transfers.last_operation_actor_device_id',
+                'account_vault_transfers.last_operation_method', 'account_vault_transfers.last_operation_reason',
+                'account_vault_transfers.last_operation_cause']
+        OR (SELECT array_agg(
+                c.relname || ':' || t.tgname
+                ORDER BY c.relname COLLATE "C",
+                    t.tgname COLLATE "C")
+            FROM pg_trigger AS t
+            JOIN pg_class AS c ON c.oid = t.tgrelid
+            WHERE c.relnamespace = app_schema_oid
+                AND c.relkind = 'r'
+                AND NOT t.tgisinternal
+                AND c.relname IN (
+                    'account_lock_operations', 'account_locks',
+                    'account_otp_defence_refs', 'account_otp_defences',
+                    'account_recovery_key_attempt_refs', 'account_recovery_key_attempts',
+                    'account_relay_admission_ledgers', 'account_relay_admission_meters',
+                    'account_relay_admissions', 'account_unlock_initiate_history',
+                    'account_vault_transfer_operations', 'account_vault_transfers'))
+            IS DISTINCT FROM ARRAY[
+                'account_lock_operations:trg_account_lock_operations_guard',
+                'account_lock_operations:trg_account_lock_operations_valid',
+                'account_locks:trg_account_locks_guard',
+                'account_locks:trg_account_locks_valid',
+                'account_otp_defence_refs:trg_account_otp_defence_refs_guard',
+                'account_otp_defence_refs:trg_account_otp_defence_refs_valid',
+                'account_otp_defences:trg_account_otp_defences_guard',
+                'account_otp_defences:trg_account_otp_defences_valid',
+                'account_recovery_key_attempt_refs:trg_account_recovery_key_attempt_refs_guard',
+                'account_recovery_key_attempt_refs:trg_account_recovery_key_attempt_refs_valid',
+                'account_recovery_key_attempts:trg_account_recovery_key_attempts_guard',
+                'account_recovery_key_attempts:trg_account_recovery_key_attempts_valid',
+                'account_relay_admission_ledgers:trg_account_relay_admission_ledgers_guard',
+                'account_relay_admission_ledgers:trg_account_relay_admission_ledgers_valid',
+                'account_relay_admission_meters:trg_account_relay_admission_meters_guard',
+                'account_relay_admission_meters:trg_account_relay_admission_meters_valid',
+                'account_relay_admissions:trg_account_relay_admissions_guard',
+                'account_relay_admissions:trg_account_relay_admissions_valid',
+                'account_unlock_initiate_history:trg_account_unlock_initiate_history_guard',
+                'account_unlock_initiate_history:trg_account_unlock_initiate_history_valid',
+                'account_vault_transfer_operations:trg_account_vault_transfer_operations_guard',
+                'account_vault_transfer_operations:trg_account_vault_transfer_operations_valid',
+                'account_vault_transfers:trg_account_vault_transfers_guard',
+                'account_vault_transfers:trg_account_vault_transfers_valid']
+        OR EXISTS (
+            SELECT 1 FROM pg_class
+            WHERE relnamespace = app_schema_oid
+                AND relkind = 'r'
+                AND reltoastrelid = 0
+                AND relname IN (
+                    'account_lock_operations', 'account_locks',
+                    'account_otp_defence_refs', 'account_otp_defences',
+                    'account_recovery_key_attempt_refs', 'account_recovery_key_attempts',
+                    'account_vault_transfer_operations', 'account_vault_transfers')) THEN
         RAISE EXCEPTION 'duetvault append acl audit preflight failed';
     END IF;
     -- The exact table ACL matrix, exploded entry by entry:

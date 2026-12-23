@@ -48,13 +48,19 @@ MIGRATOR = "duetvault_migrator"
 # functions, a pre-existing canceller column and the owner
 # default privileges in schema app with the 0027 state row
 # inserted, and require the 0027 preflight to reject it;
-# before 0028 applies they likewise plant one ACL drift at a
-# time on the 0020-0024 objects it audits (excess worker, app,
-# PUBLIC, migrator and pg_read_all_data table entries, a
-# grantable app entry, worker function and row-type entries,
-# a column ACL, a default-privileges auto-grant, a revoked
-# legitimate app grant, a revoked owner entry, a planted
-# sequence and a renamed target table) with the 0028 state
+# before 0028 applies they likewise plant one ACL or
+# inventory drift at a time on the 0020-0024 objects it
+# audits (excess worker, app, PUBLIC, migrator and
+# pg_read_all_data table entries, a grantable app entry,
+# worker function and row-type entries, a column ACL, a
+# default-privileges auto-grant, a revoked legitimate app
+# grant, a revoked owner entry, a planted sequence, a
+# renamed target table, a view and a security-definer
+# function granted to the worker role, an extra table,
+# index and trigger, a rewrite rule, a row-security policy,
+# an inheritance child, two same-ACL-profile tables swapped
+# by name, and a target table dropped and recreated empty
+# under the same name and grants) with the 0028 state
 # row inserted, and require the 0028 audit to reject it; each
 # plant rolls back, so the clean apply that follows proves
 # the unplanted catalog passes. After the clean apply, real
@@ -311,9 +317,13 @@ def check_0028_catalog(s):
     carry the owner USAGE typacl entry alone (the array-type
     half is what this fixture proves or refutes on real
     PG17), no column ACL on the 12 tables, no sequence or
-    domain in schema app, TOAST owner with null relacl, and
-    the exact exploded default-privilege rows for the four
-    roles."""
+    domain in schema app, TOAST owner with null relacl, the
+    exact exploded default-privilege rows for the four
+    roles, no view, materialized view, partitioned or
+    foreign table and no security-definer function in schema
+    app, no rewrite rule, policy, inheritance link or
+    publication membership over the 12 tables, and their
+    exact 181 live columns and 24 user triggers."""
     types = s.send("""SELECT typname,
             typowner = 'duetvault_owner'::regrole,
             typacl IS NOT NULL,
@@ -406,6 +416,106 @@ def check_0028_catalog(s):
                         OR tc.relacl IS NOT NULL));""")
             == ["0|0|0"],
             "0028 sequence, domain or TOAST drift present")
+    require(s.send("""SELECT
+            (SELECT count(*) FROM pg_class
+                WHERE relnamespace = 'app'::regnamespace
+                    AND relkind IN ('v', 'm', 'p', 'f')),
+            (SELECT count(*) FROM pg_proc
+                WHERE pronamespace = 'app'::regnamespace
+                    AND prosecdef),
+            (SELECT count(*) FROM pg_rewrite AS rw
+                JOIN pg_class AS c ON c.oid = rw.ev_class
+                WHERE c.relnamespace = 'app'::regnamespace
+                    AND rw.rulename <> '_RETURN'),
+            (SELECT count(*) FROM pg_policy AS pol
+                JOIN pg_class AS c ON c.oid = pol.polrelid
+                WHERE c.relnamespace = 'app'::regnamespace
+                    AND c.relname IN (
+                        'account_locks',
+                        'account_lock_operations',
+                        'account_unlock_initiate_history',
+                        'account_recovery_key_attempts',
+                        'account_recovery_key_attempt_refs',
+                        'account_otp_defences',
+                        'account_otp_defence_refs',
+                        'account_vault_transfers',
+                        'account_vault_transfer_operations',
+                        'account_relay_admissions',
+                        'account_relay_admission_ledgers',
+                        'account_relay_admission_meters')),
+            (SELECT count(*) FROM pg_inherits AS inh
+                JOIN pg_class AS c
+                    ON c.oid IN (inh.inhrelid, inh.inhparent)
+                WHERE c.relnamespace = 'app'::regnamespace
+                    AND c.relname IN (
+                        'account_locks',
+                        'account_lock_operations',
+                        'account_unlock_initiate_history',
+                        'account_recovery_key_attempts',
+                        'account_recovery_key_attempt_refs',
+                        'account_otp_defences',
+                        'account_otp_defence_refs',
+                        'account_vault_transfers',
+                        'account_vault_transfer_operations',
+                        'account_relay_admissions',
+                        'account_relay_admission_ledgers',
+                        'account_relay_admission_meters')),
+            (SELECT count(*) FROM pg_publication_rel AS pr
+                JOIN pg_class AS c ON c.oid = pr.prrelid
+                WHERE c.relnamespace = 'app'::regnamespace
+                    AND c.relname IN (
+                        'account_locks',
+                        'account_lock_operations',
+                        'account_unlock_initiate_history',
+                        'account_recovery_key_attempts',
+                        'account_recovery_key_attempt_refs',
+                        'account_otp_defences',
+                        'account_otp_defence_refs',
+                        'account_vault_transfers',
+                        'account_vault_transfer_operations',
+                        'account_relay_admissions',
+                        'account_relay_admission_ledgers',
+                        'account_relay_admission_meters')),
+            (SELECT count(*) FROM pg_publication
+                WHERE puballtables),
+            (SELECT count(*) FROM pg_attribute AS a
+                JOIN pg_class AS c ON c.oid = a.attrelid
+                WHERE c.relnamespace = 'app'::regnamespace
+                    AND c.relkind = 'r' AND a.attnum > 0
+                    AND NOT a.attisdropped
+                    AND c.relname IN (
+                        'account_locks',
+                        'account_lock_operations',
+                        'account_unlock_initiate_history',
+                        'account_recovery_key_attempts',
+                        'account_recovery_key_attempt_refs',
+                        'account_otp_defences',
+                        'account_otp_defence_refs',
+                        'account_vault_transfers',
+                        'account_vault_transfer_operations',
+                        'account_relay_admissions',
+                        'account_relay_admission_ledgers',
+                        'account_relay_admission_meters')),
+            (SELECT count(*) FROM pg_trigger AS t
+                JOIN pg_class AS c ON c.oid = t.tgrelid
+                WHERE c.relnamespace = 'app'::regnamespace
+                    AND NOT t.tgisinternal
+                    AND c.relname IN (
+                        'account_locks',
+                        'account_lock_operations',
+                        'account_unlock_initiate_history',
+                        'account_recovery_key_attempts',
+                        'account_recovery_key_attempt_refs',
+                        'account_otp_defences',
+                        'account_otp_defence_refs',
+                        'account_vault_transfers',
+                        'account_vault_transfer_operations',
+                        'account_relay_admissions',
+                        'account_relay_admission_ledgers',
+                        'account_relay_admission_meters'));""")
+            == ["0|0|0|0|0|0|0|181|24"],
+            "0028 inventory, indirect-access or deep "
+            "identity drift present")
     require(s.send("""SELECT count(*),
             count(*) FILTER (WHERE a.grantee
                 = 'duetvault_owner'::regrole
@@ -1334,8 +1444,17 @@ PLANTS_0027 = [
 # migrator, pg_read_all_data, grantable, function, row type,
 # column, default-privileges), every missing legitimate entry
 # (revoked app grant, revoked owner entry), the planted
-# sequence and the renamed target table must reject, each
-# plant rolling back to the exact 27-row ledger.
+# sequence, the renamed target table, the view and
+# security-definer function granted to the worker role, the
+# extra table, index and trigger, the rewrite rule, the
+# row-security policy, the inheritance child, the two
+# same-ACL-profile tables swapped by name and the target
+# table dropped and recreated empty under the same name and
+# grants must reject, each plant rolling back to the exact
+# 27-row ledger. A publication plant is not plantable from
+# the owner session (CREATE PUBLICATION needs database
+# CREATE privilege the owner does not hold), so the
+# publication axis rests on the catalog assert above.
 PLANTS_0028 = [
     ("worker select on table",
      "GRANT SELECT ON app.account_locks "
@@ -1377,6 +1496,53 @@ PLANTS_0028 = [
     ("target table renamed",
      "ALTER TABLE app.account_locks "
      "RENAME TO account_locks_planted;"),
+    ("view granted to worker",
+     "CREATE VIEW app.planted_view AS "
+     "SELECT account_id FROM app.account_locks; "
+     "GRANT SELECT ON app.planted_view "
+     "TO duetvault_worker;"),
+    ("security definer function granted to worker",
+     "CREATE FUNCTION app.planted_secdef() "
+     "RETURNS bigint LANGUAGE sql SECURITY DEFINER "
+     "SET search_path = '' AS $$ SELECT count(*) "
+     "FROM app.account_locks $$; "
+     "GRANT EXECUTE ON FUNCTION app.planted_secdef() "
+     "TO duetvault_worker;"),
+    ("extra table planted in app",
+     "CREATE TABLE app.planted_extra "
+     "(account_id uuid NOT NULL);"),
+    ("extra index planted in app",
+     "CREATE INDEX planted_idx "
+     "ON app.account_locks (state_kind);"),
+    ("extra trigger planted on target table",
+     "CREATE TRIGGER planted_trg BEFORE INSERT "
+     "ON app.account_locks FOR EACH ROW "
+     "EXECUTE FUNCTION app.guard_account_locks();"),
+    ("rewrite rule planted on target table",
+     "CREATE RULE planted_rule AS ON INSERT "
+     "TO app.account_locks DO INSTEAD NOTHING;"),
+    ("row security policy planted on target table",
+     "CREATE POLICY planted_policy "
+     "ON app.account_locks USING (true);"),
+    ("inheritance child planted under target table",
+     "CREATE TABLE app.planted_child () "
+     "INHERITS (app.account_locks);"),
+    ("same acl profile tables swapped by name",
+     "ALTER TABLE app.account_lock_operations "
+     "RENAME TO planted_swap_tmp; "
+     "ALTER TABLE app.account_vault_transfer_operations "
+     "RENAME TO account_lock_operations; "
+     "ALTER TABLE app.planted_swap_tmp "
+     "RENAME TO account_vault_transfer_operations;"),
+    ("target table dropped and recreated empty",
+     "DROP TABLE app.account_unlock_initiate_history; "
+     "CREATE TABLE app.account_unlock_initiate_history "
+     "(account_id uuid NOT NULL, "
+     "operation_id uuid NOT NULL, "
+     "initiated_at timestamptz NOT NULL); "
+     "GRANT SELECT, INSERT, DELETE "
+     "ON app.account_unlock_initiate_history "
+     "TO duetvault_app;"),
 ]
 
 
@@ -1386,8 +1552,9 @@ def check_fixture_shape():
     # landed) or if a plant inventory silently shrinks or
     # duplicates a label: the docs state 28 plants for 0025,
     # 26 for 0026, 18 preflight plants for 0027 plus its two
-    # accepted and two rejected canceller row plants, and 14
-    # ACL plants for 0028, and a dropped plant would
+    # accepted and two rejected canceller row plants, and 24
+    # ACL and inventory plants for 0028, and a dropped plant
+    # would
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
@@ -1403,7 +1570,7 @@ def check_fixture_shape():
     require(len(labels) == 18 and len(set(labels)) == 18,
             "0027 plant inventory shrank or duplicated a label")
     labels = [label for label, _plant in PLANTS_0028]
-    require(len(labels) == 14 and len(set(labels)) == 14,
+    require(len(labels) == 24 and len(set(labels)) == 24,
             "0028 plant inventory shrank or duplicated "
             "a label")
     labels = [label for label, _insert
