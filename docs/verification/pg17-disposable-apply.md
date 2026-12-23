@@ -16,6 +16,39 @@ Harness tự tạo đúng một container bằng `docker run --detach --rm --net
 
 **Đường chạy:** admin chạy riêng `bootstrap/0000_roles.sql`. Sau đó một kết nối `duetvault_migrator` qua socket cục bộ lấy advisory lock, chuyển sang `duetvault_owner`, kiểm tra catalog và state trước khi đọc ledger. Với mỗi file, insert tham số hoá bằng `psql \bind`; dữ liệu UTF‑8 đã đối chiếu checksum được gửi nguyên file bằng một simple query qua `\gexec`. BEGIN lồng của file sinh cảnh báo **đã có transaction** như hợp đồng thiết kế. COMMIT của file commit cả DDL lẫn hàng state. Lỗi SQL dừng phiên, không sửa state. Kết nối mới sau lần áp dụng đầu chạy lại inventory, đọc đủ 22 tên và checksum và không chạy lại SQL.
 
+## Bằng chứng lịch sử PR #19 trước khi sửa preflight (nền 8cdd08e)
+
+- Nền: `8cdd08e37469822d96a8a69f066480a47fe81663`. Chạy
+  `/usr/local/bin/python3 -Bu tools/db/test_pg17.py` trên Mac với
+  Python **3.13.7**, Docker client/engine **29.10.1** và
+  PostgreSQL **17.12** (Debian, Linux aarch64), image
+  `postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9`.
+  Chỉ dữ liệu giả trong container tạm không mạng, port hay volume host.
+- Ban đầu bootstrap + 24 version commit đúng tên/checksum. Ca tạo
+  trigger giả dừng vì `DELETE trigger's WHEN condition cannot reference NEW values`.
+  Fixture dùng `WHEN (false)` cho hai trigger nhiều sự kiện: catalog
+  vẫn có `tgqual`, không đổi loại/sự kiện hoặc hạ yêu cầu preflight.
+  Ca tạo index giả tiếp theo bị từ chối vì `timestamptz::date`
+  phụ thuộc timezone phiên. Dùng UTC cố định trước khi chuyển sang
+  date: vẫn là predicate có phép chuyển kiểu và PG cho dựng index.
+- Sau sửa fixture, cả 28 ca 0025 tạo được, các lượt đều abort rồi
+  rollback về đúng ledger 24. Tuy nhiên **lượt sạch, không plant**, cũng
+  fail ở preflight 0025. Không coi đây là bằng chứng rằng từng ca plant
+  dừng vì kiểm tra riêng nhắm tới nó. Chưa áp được 0025–0028, chưa có
+  bằng chứng 28/28, 0 pending hay ACL/catalog cuối trên PG17 thật.
+- Đọc catalog ở một cluster sạch thứ hai, ngay sau 0024: chỉ digest
+  constraints trong khối 0025 lệch; indexes, user/internal FK triggers
+  và columns đều khớp. PG17 trả 19 trường cho 47 CHECK (có
+  `conkey`), còn checker dựng 18; 8 FK có `conindid` trỏ đến index
+  được tham chiếu, checker kỳ vọng `-`. Sau khi so các trường tương
+  ứng còn ba biểu thức CHECK notification deparse khác kỳ vọng.
+  Không sửa migration SQL, checker, quyền, điều kiện hoặc gate.
+- **Bằng chứng DML độc lập, chỉ ở schema đến 0024:** đăng nhập
+  `duetvault_app`, tạo một tài khoản giả kèm đầu ledger và mục thứ
+  nhất trong một transaction rồi commit. Tạo bộ thứ hai rồi rollback.
+  Kết nối mới đọc đúng `1|1|1` dòng ở ba bảng. Đây không phải bằng
+  chứng cho thay đổi từ 0025 trở đi hoặc cho ứng dụng production.
+
 ## Trạng thái fixture sau slice 0028 (Dot PR #19: dừng ở preflight 0025)
 
 Schema `0023–0028` là nháp chưa áp PG17 thật (`0025–0027` là
