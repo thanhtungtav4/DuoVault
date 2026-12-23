@@ -11,7 +11,8 @@
 //! spike S10), [`atomic_grant`] — sổ tiêu thụ grant nhạy cảm nguyên
 //! tử trong bộ nhớ (residual #22), và [`device_registry_bundle`] —
 //! adapter bundle sổ thiết bị fake/in-memory khóa derivation legacy
-//! pending provenance + ghi begin/cancel/enroll/revoke/promote nguyên tử dưới CAS và
+//! pending provenance + ghi begin/cancel/enroll/revoke/promote nguyên tử dưới CAS,
+//! sổ tham chiếu thao tác thiết bị append-only khử trùng lặp A-B-A, và
 //! genesis bind `plan_account_creation` (insert sổ thiết bị, trả remainder). Chưa có endpoint nghiệp
 //! vụ, DTO, xác thực thật hay persistence DB thật; các module trên
 //! chưa được nối vào

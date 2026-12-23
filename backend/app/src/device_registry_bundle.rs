@@ -79,6 +79,7 @@
 //!         max_bundles: 1,
 //!         max_entries_per_bundle: 1,
 //!         max_refs_per_bundle: 1,
+//!         max_operation_refs_per_bundle: 1,
 //!     },
 //! )
 //! .unwrap();
@@ -100,6 +101,7 @@
 //!         max_bundles: 1,
 //!         max_entries_per_bundle: 1,
 //!         max_refs_per_bundle: 1,
+//!         max_operation_refs_per_bundle: 1,
 //!     },
 //! )
 //! .unwrap();
@@ -159,9 +161,31 @@
 //!   (generation cũ là `CasConflict` trước domain),
 //!   assertion/grant/evidence cháy theo giá trị trên mọi từ chối
 //!   adapter, effects chỉ trả sau swap và discard khi lỗi trước
-//!   swap, cancel/revoke không `CapacityFull` (không thêm
-//!   entry/ref). Không API `save(record)` generic, không export
+//!   swap, cancel không `CapacityFull` (không thêm entry/ref
+//!   nào). Không API `save(record)` generic, không export
 //!   bundle.
+//! - Sổ tham chiếu thao tác thiết bị đã áp dụng (append-only,
+//!   cạnh bundle trong cùng giá trị lưu trữ/`Mutex`/lần swap,
+//!   khóa `(account_id, operation_id)`, trần tường minh
+//!   `max_operation_refs_per_bundle`): enroll/revoke/promote
+//!   thành công append đúng một ref cùng swap; begin/cancel giữ
+//!   refs nguyên vẹn; genesis refs rỗng; seed nạp một ref từ
+//!   last-op seed nếu có id. Thứ tự cố định: lock → `NotFound` →
+//!   snapshot tài khoản → CAS → derivation → bất biến refs +
+//!   kiểm tái dùng → domain đúng một lần → capacity → dựng
+//!   bundle/self-check/khớp ref → một swap duy nhất. Id đã có
+//!   trong refs mà không phải last-op hiện tại là
+//!   [`DeviceRegistryBundleError::OperationIdAlreadyUsed`]
+//!   fail-closed trước domain, không phân biệt exact/khác
+//!   trục/khác kind (A-B-A exact không nhận `AlreadyApplied` tại
+//!   adapter: phân loại exact thuộc caller tra sổ thao tác tài
+//!   khoản trước khi gọi/mint grant); id đúng last-op để domain
+//!   quyết exact-retry/xung đột sau mọi cổng bằng chứng tươi;
+//!   domain từ chối không append, id không bị tiêu hao; refs đầy
+//!   là `CapacityFull` cho thao tác mới (exact-retry last-op vẫn
+//!   `AlreadyApplied`, tái dùng vẫn `OperationIdAlreadyUsed`),
+//!   không evict/TTL/ghi đè. Không getter/lookup refs công khai,
+//!   `Debug` che toàn bộ.
 //! - Lỗi phân biệt lý do chỉ cho nội bộ; ra ngoài chỉ
 //!   [`DeviceRegistryBundleError::public_code`] generic duy nhất,
 //!   không phân biệt được legacy/thiếu trục/không tồn tại/CAS.
@@ -186,9 +210,16 @@
 //!   `LegacyEnroll` không map record→hàng exact được và bị
 //!   `InvalidBundle` fail-closed không swap (enroll/revoke/
 //!   promote ghi đè last-op vẫn qua). Pending tiêu hao/hủy được,
-//!   genesis/cancel/revoke ghi được nên end-to-end fake đầy đủ;
-//!   A-B-A operation-id cũ ngoài thao tác cuối chưa có ledger bền
-//!   vững nên không tuyên bố dedup vĩnh viễn, effects trả ra chưa
+//!   genesis/cancel/revoke ghi được nên end-to-end fake đầy đủ.
+//!   Dedupe A-B-A chỉ họ Device, chỉ thao tác đã áp dụng qua
+//!   store này cộng last-op của seed (lịch sử seed trước last-op
+//!   không được bảo vệ), mất khi restart; chéo họ (UUID tạo tài
+//!   khoản/`backup_operation_id`/email/membership/sensitive tái
+//!   dùng làm device operation và ngược lại) thuộc tra/ghi sổ
+//!   thao tác tài khoản của caller trong cùng giao dịch, adapter
+//!   không tuyên bố dedupe toàn tài khoản hay bằng chứng PK/guard
+//!   PostgreSQL thật. Trần refs đầy là brick ghi thao tác thiết
+//!   bị mới vĩnh viễn trong store. Effects trả ra chưa
 //!   được thực thi (caller/G1 thực thi đúng một lần cùng
 //!   transaction), token direct-transfer cháy trên
 //!   từ chối adapter nên G1 phải CAS-check trước effectuate hoặc
@@ -259,6 +290,7 @@ pub enum DeviceRegistryBundleError {
     CapacityFull,
     InvalidLimits,
     PendingIdAlreadyUsed,
+    OperationIdAlreadyUsed,
     UnsupportedLastOperationAxes,
     Poisoned,
     Domain(DeviceRegistryError),
@@ -283,6 +315,7 @@ impl fmt::Debug for DeviceRegistryBundleError {
             Self::CapacityFull => "CapacityFull",
             Self::InvalidLimits => "InvalidLimits",
             Self::PendingIdAlreadyUsed => "PendingIdAlreadyUsed",
+            Self::OperationIdAlreadyUsed => "OperationIdAlreadyUsed",
             Self::UnsupportedLastOperationAxes => "UnsupportedLastOperationAxes",
             Self::Poisoned => "Poisoned",
             Self::Domain(_) => "Domain(..)",
@@ -710,13 +743,62 @@ pub struct DeviceRegistryBundleStoreLimits {
     pub max_bundles: usize,
     pub max_entries_per_bundle: usize,
     pub max_refs_per_bundle: usize,
+    /// Trần sổ tham chiếu thao tác thiết bị đã áp dụng (khử trùng
+    /// lặp A-B-A) cho một tài khoản. Đầy là brick ghi thao tác
+    /// thiết bị mới trong store (không evict/TTL/ghi đè); cấu
+    /// hình phải đủ lớn cho vòng đời tài khoản.
+    pub max_operation_refs_per_bundle: usize,
+}
+
+/// Một mục sổ tham chiếu thao tác thiết bị đã áp dụng qua store
+/// này (append-only, không evict/TTL/ghi đè): hàng rào khử trùng
+/// lặp A-B-A họ Device, khóa `(account_id, operation_id)` với
+/// `account_id` là khóa map của store. Không lưu fingerprint/
+/// digest: phân loại exact-retry thuộc tra cứu sổ thao tác tài
+/// khoản của caller, adapter chỉ chặn tái dùng fail-closed.
+/// Trường private, `Debug` che toàn bộ, không getter/lookup
+/// công khai (oracle tồn tại thao tác).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StoredDeviceOperationRef {
+    operation_id: DeviceOperationId,
+    /// Thao tác áp dụng qua store: luôn `Some`. Ref nạp từ
+    /// last-op của bundle seed: chép nguyên hàng seed, có thể
+    /// `None` khi hàng hỏng (derivation vẫn fail-closed).
+    kind: Option<LastOperationKindRow>,
+    target_device_id: Option<DeviceId>,
+    recorded_at: Option<UnixSeconds>,
+    /// `generation` đầu sổ ngay sau thao tác; `None` đúng ở ref
+    /// seed (không biết generation kết quả thật của last-op seed).
+    resulting_generation: Option<i64>,
+}
+
+impl fmt::Debug for StoredDeviceOperationRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StoredDeviceOperationRef(..)")
+    }
+}
+
+/// Giá trị lưu trữ một tài khoản: bundle gương hàng DB + sổ
+/// tham chiếu thao tác thiết bị, cùng một `Mutex`, cùng một lần
+/// swap nguyên tử. Refs không nằm trong bundle (bundle là đầu
+/// vào seed/gương hàng DB, seed không bịa được lịch sử refs).
+#[derive(Clone)]
+struct StoredDeviceRegistry {
+    bundle: DeviceRegistryBundle,
+    operation_refs: Vec<StoredDeviceOperationRef>,
+}
+
+impl fmt::Debug for StoredDeviceRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StoredDeviceRegistry(..)")
+    }
 }
 
 /// Store bundle dev trong bộ nhớ một tiến trình. Chưa nối
 /// binary/router/endpoint, không phải bằng chứng G1/production/AC.
 pub struct DeviceRegistryBundleStore {
     limits: DeviceRegistryBundleStoreLimits,
-    bundles: Mutex<HashMap<AccountId, DeviceRegistryBundle>>,
+    bundles: Mutex<HashMap<AccountId, StoredDeviceRegistry>>,
 }
 
 impl fmt::Debug for DeviceRegistryBundleStore {
@@ -733,6 +815,7 @@ impl DeviceRegistryBundleStore {
         if limits.max_bundles == 0
             || limits.max_entries_per_bundle == 0
             || limits.max_refs_per_bundle == 0
+            || limits.max_operation_refs_per_bundle == 0
         {
             return Err(DeviceRegistryBundleError::InvalidLimits);
         }
@@ -744,7 +827,7 @@ impl DeviceRegistryBundleStore {
 
     fn lock(
         &self,
-    ) -> Result<MutexGuard<'_, HashMap<AccountId, DeviceRegistryBundle>>, DeviceRegistryBundleError>
+    ) -> Result<MutexGuard<'_, HashMap<AccountId, StoredDeviceRegistry>>, DeviceRegistryBundleError>
     {
         self.bundles
             .lock()
@@ -785,7 +868,27 @@ impl DeviceRegistryBundleStore {
         if bundles.len() >= self.limits.max_bundles {
             return Err(DeviceRegistryBundleError::CapacityFull);
         }
-        bundles.insert(bundle.head.account_id, bundle);
+        // Nạp đúng một ref từ last-op seed (nếu có) để A-B-A qua
+        // seed không qua mặt được; lịch sử trước last-op seed là
+        // không biết (residual doc module). Ref seed tính vào
+        // trần (trần dương nên một ref luôn vừa).
+        let operation_refs = match bundle.head.last_operation.id {
+            Some(operation_id) => vec![StoredDeviceOperationRef {
+                operation_id,
+                kind: bundle.head.last_operation.kind,
+                target_device_id: bundle.head.last_operation.target_device_id,
+                recorded_at: bundle.head.last_operation.recorded_at,
+                resulting_generation: None,
+            }],
+            None => Vec::new(),
+        };
+        bundles.insert(
+            bundle.head.account_id,
+            StoredDeviceRegistry {
+                bundle,
+                operation_refs,
+            },
+        );
         Ok(())
     }
 
@@ -828,7 +931,13 @@ impl DeviceRegistryBundleStore {
         let now = parts.device_registry.created_at();
         let next = bundle_from_record(&parts.device_registry, None, false)?;
         self_check(&next, &parts.device_registry, now)?;
-        bundles.insert(account_id, next);
+        bundles.insert(
+            account_id,
+            StoredDeviceRegistry {
+                bundle: next,
+                operation_refs: Vec::new(),
+            },
+        );
         Ok(GenesisRegistryOutcome {
             generation: 1,
             remainder: AccountCreationRemainder {
@@ -852,7 +961,7 @@ impl DeviceRegistryBundleStore {
         let bundles = self.lock()?;
         bundles
             .get(&account_id)
-            .map(|bundle| bundle.head.generation)
+            .map(|stored| stored.bundle.head.generation)
             .ok_or(DeviceRegistryBundleError::NotFound)
     }
 
@@ -870,10 +979,10 @@ impl DeviceRegistryBundleStore {
         now: UnixSeconds,
     ) -> Result<AccountDeviceRegistry, DeviceRegistryBundleError> {
         let bundles = self.lock()?;
-        let bundle = bundles
+        let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?;
-        derive_registry(bundle, expected, now)
+        derive_registry(&stored.bundle, expected, now)
     }
 
     /// Begin pending nguyên tử slot+ref dưới CAS `generation` (hợp
@@ -896,10 +1005,12 @@ impl DeviceRegistryBundleStore {
         now: UnixSeconds,
     ) -> Result<PendingDeviceOutcome, DeviceRegistryBundleError> {
         let mut bundles = self.lock()?;
-        let bundle = bundles
+        let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
             .clone();
+        let bundle = stored.bundle;
+        let operation_refs = stored.operation_refs;
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -970,7 +1081,13 @@ impl DeviceRegistryBundleStore {
             ..expected
         };
         derive_registry(&next, &next_expected, now)?;
-        bundles.insert(account_id, next);
+        bundles.insert(
+            account_id,
+            StoredDeviceRegistry {
+                bundle: next,
+                operation_refs,
+            },
+        );
         Ok(outcome)
     }
 
@@ -1003,10 +1120,12 @@ impl DeviceRegistryBundleStore {
         now: UnixSeconds,
     ) -> Result<PendingDeviceOutcome, DeviceRegistryBundleError> {
         let mut bundles = self.lock()?;
-        let bundle = bundles
+        let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
             .clone();
+        let bundle = stored.bundle;
+        let operation_refs = stored.operation_refs;
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -1029,7 +1148,13 @@ impl DeviceRegistryBundleStore {
         }
         let next = bundle_from_record(&aggregate, Some(&bundle), false)?;
         self_check(&next, &aggregate, now)?;
-        bundles.insert(account_id, next);
+        bundles.insert(
+            account_id,
+            StoredDeviceRegistry {
+                bundle: next,
+                operation_refs,
+            },
+        );
         Ok(outcome)
     }
 
@@ -1043,8 +1168,8 @@ impl DeviceRegistryBundleStore {
     ///
     /// # Errors
     /// `NotFound`, `CasConflict`, `SnapshotMismatch`, `InvalidBundle`,
-    /// `UnsupportedLastOperationAxes`, `CapacityFull`, `Domain(..)`,
-    /// `Poisoned`.
+    /// `UnsupportedLastOperationAxes`, `OperationIdAlreadyUsed`,
+    /// `CapacityFull`, `Domain(..)`, `Poisoned`.
     #[allow(clippy::too_many_arguments)]
     pub fn enroll_device(
         &self,
@@ -1058,10 +1183,12 @@ impl DeviceRegistryBundleStore {
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryBundleError> {
         let mut bundles = self.lock()?;
-        let bundle = bundles
+        let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
             .clone();
+        let bundle = stored.bundle;
+        let operation_refs = stored.operation_refs;
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -1075,6 +1202,12 @@ impl DeviceRegistryBundleStore {
             primary_device_id: snapshot.primary_device_id,
         };
         let mut aggregate = derive_registry(&bundle, &expected, now)?;
+        check_operation_reuse(
+            &operation_refs,
+            &aggregate,
+            operation_id,
+            self.limits.max_operation_refs_per_bundle,
+        )?;
         let outcome = aggregate.enroll_device(
             operation_id,
             candidate_device_id,
@@ -1089,12 +1222,28 @@ impl DeviceRegistryBundleStore {
         if !matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }) {
             return Err(DeviceRegistryBundleError::InvalidBundle);
         }
-        if bundle.entries.len() >= self.limits.max_entries_per_bundle {
+        if bundle.entries.len() >= self.limits.max_entries_per_bundle
+            || operation_refs.len() >= self.limits.max_operation_refs_per_bundle
+        {
             return Err(DeviceRegistryBundleError::CapacityFull);
         }
         let next = bundle_from_record(&aggregate, Some(&bundle), true)?;
         self_check(&next, &aggregate, now)?;
-        bundles.insert(account_id, next);
+        let operation_refs = append_operation_ref(
+            operation_refs,
+            &next,
+            operation_id,
+            LastOperationKindRow::Enroll,
+            candidate_device_id,
+            now,
+        )?;
+        bundles.insert(
+            account_id,
+            StoredDeviceRegistry {
+                bundle: next,
+                operation_refs,
+            },
+        );
         Ok(outcome)
     }
 
@@ -1109,16 +1258,17 @@ impl DeviceRegistryBundleStore {
     /// lệch/unsupported; `AlreadyApplied` không swap/không tăng
     /// generation/không effects và chỉ nhận khi
     /// `expected_generation` đúng generation hiện tại sau thu hồi
-    /// (generation cũ là `CasConflict`, domain không được gọi;
-    /// A-B-A operation-id cũ ngoài thao tác cuối chưa có ledger
-    /// bền nên không tuyên bố dedup vĩnh viễn). Không
-    /// `CapacityFull` (không thêm entry/ref); outcome lạ từ domain
-    /// là `InvalidBundle` không swap. Mọi lỗi giữ bundle nguyên
-    /// vẹn và discard effects.
+    /// (generation cũ là `CasConflict`, domain không được gọi).
+    /// Operation-id đã áp dụng ngoài last-op là
+    /// `OperationIdAlreadyUsed` trước domain (A-B-A, doc module);
+    /// refs đầy là `CapacityFull` sau domain. Outcome lạ từ
+    /// domain là `InvalidBundle` không swap. Mọi lỗi giữ bundle
+    /// nguyên vẹn và discard effects.
     ///
     /// # Errors
     /// `NotFound`, `CasConflict`, `SnapshotMismatch`, `InvalidBundle`,
-    /// `UnsupportedLastOperationAxes`, `Domain(..)`, `Poisoned`.
+    /// `UnsupportedLastOperationAxes`, `OperationIdAlreadyUsed`,
+    /// `CapacityFull`, `Domain(..)`, `Poisoned`.
     #[allow(clippy::too_many_arguments)]
     pub fn revoke_device(
         &self,
@@ -1132,10 +1282,12 @@ impl DeviceRegistryBundleStore {
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryBundleError> {
         let mut bundles = self.lock()?;
-        let bundle = bundles
+        let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
             .clone();
+        let bundle = stored.bundle;
+        let operation_refs = stored.operation_refs;
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -1149,6 +1301,12 @@ impl DeviceRegistryBundleStore {
             primary_device_id: snapshot.primary_device_id,
         };
         let mut aggregate = derive_registry(&bundle, &expected, now)?;
+        check_operation_reuse(
+            &operation_refs,
+            &aggregate,
+            operation_id,
+            self.limits.max_operation_refs_per_bundle,
+        )?;
         let outcome = aggregate.revoke_device(
             operation_id,
             target_device_id,
@@ -1163,9 +1321,26 @@ impl DeviceRegistryBundleStore {
         if !matches!(outcome, DeviceRegistryOutcome::Revoked { .. }) {
             return Err(DeviceRegistryBundleError::InvalidBundle);
         }
+        if operation_refs.len() >= self.limits.max_operation_refs_per_bundle {
+            return Err(DeviceRegistryBundleError::CapacityFull);
+        }
         let next = bundle_from_record(&aggregate, Some(&bundle), true)?;
         self_check(&next, &aggregate, now)?;
-        bundles.insert(account_id, next);
+        let operation_refs = append_operation_ref(
+            operation_refs,
+            &next,
+            operation_id,
+            LastOperationKindRow::Revoke,
+            target_device_id,
+            now,
+        )?;
+        bundles.insert(
+            account_id,
+            StoredDeviceRegistry {
+                bundle: next,
+                operation_refs,
+            },
+        );
         Ok(outcome)
     }
 
@@ -1177,8 +1352,8 @@ impl DeviceRegistryBundleStore {
     /// record.
     ///
     /// # Errors
-    /// Như [`Self::enroll_device`] trừ `CapacityFull` (không thêm
-    /// entry/ref).
+    /// Như [`Self::enroll_device`] (gồm `OperationIdAlreadyUsed`
+    /// A-B-A trước domain và `CapacityFull` khi refs đầy).
     #[allow(clippy::too_many_arguments)]
     pub fn promote_primary(
         &self,
@@ -1192,10 +1367,12 @@ impl DeviceRegistryBundleStore {
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryBundleError> {
         let mut bundles = self.lock()?;
-        let bundle = bundles
+        let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
             .clone();
+        let bundle = stored.bundle;
+        let operation_refs = stored.operation_refs;
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -1209,6 +1386,12 @@ impl DeviceRegistryBundleStore {
             primary_device_id: snapshot.primary_device_id,
         };
         let mut aggregate = derive_registry(&bundle, &expected, now)?;
+        check_operation_reuse(
+            &operation_refs,
+            &aggregate,
+            operation_id,
+            self.limits.max_operation_refs_per_bundle,
+        )?;
         let outcome = aggregate.promote_primary(
             operation_id,
             destination_device_id,
@@ -1223,11 +1406,110 @@ impl DeviceRegistryBundleStore {
         if !matches!(outcome, DeviceRegistryOutcome::Promoted { .. }) {
             return Err(DeviceRegistryBundleError::InvalidBundle);
         }
+        if operation_refs.len() >= self.limits.max_operation_refs_per_bundle {
+            return Err(DeviceRegistryBundleError::CapacityFull);
+        }
         let next = bundle_from_record(&aggregate, Some(&bundle), true)?;
         self_check(&next, &aggregate, now)?;
-        bundles.insert(account_id, next);
+        let operation_refs = append_operation_ref(
+            operation_refs,
+            &next,
+            operation_id,
+            LastOperationKindRow::Promote,
+            destination_device_id,
+            now,
+        )?;
+        bundles.insert(
+            account_id,
+            StoredDeviceRegistry {
+                bundle: next,
+                operation_refs,
+            },
+        );
         Ok(outcome)
     }
+}
+
+/// Hàng rào khử trùng lặp A-B-A họ Device, kiểm sau CAS +
+/// derivation, trước domain (thứ tự cố định doc module): bất
+/// biến nội bộ sổ refs (không trùng id, không vượt trần,
+/// last-op đã derive có mặt trong refs, refs rỗng đúng khi chưa
+/// có last-op) lệch là `InvalidBundle` fail-closed; id đã có
+/// trong refs mà không phải last-op hiện tại là
+/// `OperationIdAlreadyUsed` — không phân biệt exact/khác trục,
+/// domain không được gọi, bằng chứng/grant cháy theo giá trị.
+/// Id đúng last-op để domain quyết exact-retry/xung đột sau mọi
+/// cổng bằng chứng tươi như cũ.
+fn check_operation_reuse(
+    operation_refs: &[StoredDeviceOperationRef],
+    aggregate: &AccountDeviceRegistry,
+    operation_id: DeviceOperationId,
+    max_operation_refs: usize,
+) -> Result<(), DeviceRegistryBundleError> {
+    let invalid = || DeviceRegistryBundleError::InvalidBundle;
+    if operation_refs.len() > max_operation_refs {
+        return Err(invalid());
+    }
+    let mut seen = HashSet::with_capacity(operation_refs.len());
+    if operation_refs
+        .iter()
+        .any(|operation_ref| !seen.insert(operation_ref.operation_id))
+    {
+        return Err(invalid());
+    }
+    let last_operation_id = aggregate.last_operation().map(|last| last.id);
+    match last_operation_id {
+        Some(last_id) => {
+            if !seen.contains(&last_id) {
+                return Err(invalid());
+            }
+        }
+        None => {
+            if !operation_refs.is_empty() {
+                return Err(invalid());
+            }
+        }
+    }
+    if seen.contains(&operation_id) && last_operation_id != Some(operation_id) {
+        return Err(DeviceRegistryBundleError::OperationIdAlreadyUsed);
+    }
+    Ok(())
+}
+
+/// Append đúng một ref cho thao tác vừa áp dụng, sau
+/// `bundle_from_record` + `self_check`, trước swap duy nhất:
+/// ref phải khớp đầu sổ mới exact (id/kind/target/recorded_at)
+/// và id chưa từng có trong refs, lệch là `InvalidBundle`
+/// không swap. Capacity đã xét trước đó (sau domain, trước
+/// dựng bundle) nên append ở đây không bao giờ evict/ghi đè.
+fn append_operation_ref(
+    mut operation_refs: Vec<StoredDeviceOperationRef>,
+    next: &DeviceRegistryBundle,
+    operation_id: DeviceOperationId,
+    kind: LastOperationKindRow,
+    target_device_id: DeviceId,
+    now: UnixSeconds,
+) -> Result<Vec<StoredDeviceOperationRef>, DeviceRegistryBundleError> {
+    let invalid = || DeviceRegistryBundleError::InvalidBundle;
+    let last = next.head.last_operation;
+    if last.id != Some(operation_id)
+        || last.kind != Some(kind)
+        || last.target_device_id != Some(target_device_id)
+        || last.recorded_at != Some(now)
+        || operation_refs
+            .iter()
+            .any(|operation_ref| operation_ref.operation_id == operation_id)
+    {
+        return Err(invalid());
+    }
+    operation_refs.push(StoredDeviceOperationRef {
+        operation_id,
+        kind: Some(kind),
+        target_device_id: Some(target_device_id),
+        recorded_at: Some(now),
+        resulting_generation: Some(next.head.generation),
+    });
+    Ok(operation_refs)
 }
 
 /// Dựng bundle mới hoàn toàn từ record aggregate + refs cũ (cấm
@@ -2111,6 +2393,7 @@ mod tests {
             max_bundles: 8,
             max_entries_per_bundle: 32,
             max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 64,
         })
         .unwrap()
     }
@@ -3029,6 +3312,7 @@ mod tests {
                 max_bundles: 0,
                 max_entries_per_bundle: 1,
                 max_refs_per_bundle: 1,
+                max_operation_refs_per_bundle: 64,
             })
             .unwrap_err(),
             DeviceRegistryBundleError::InvalidLimits
@@ -3038,6 +3322,7 @@ mod tests {
             max_bundles: 1,
             max_entries_per_bundle: 32,
             max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 64,
         })
         .unwrap();
         store.seed_bundle(legacy_two_bundle(&f)).unwrap();
@@ -3613,6 +3898,7 @@ mod tests {
             max_bundles: 8,
             max_entries_per_bundle: 1,
             max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 64,
         })
         .unwrap();
         let (bundle, pending_id) = plain_pending_bundle(&f);
@@ -3643,6 +3929,7 @@ mod tests {
             max_bundles: 8,
             max_entries_per_bundle: 2,
             max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 64,
         })
         .unwrap();
         let (bundle, pending_id) = plain_pending_bundle(&f);
@@ -3746,7 +4033,13 @@ mod tests {
         store: &DeviceRegistryBundleStore,
         account_id: AccountId,
     ) -> DeviceRegistryBundle {
-        store.lock().unwrap().get(&account_id).unwrap().clone()
+        store
+            .lock()
+            .unwrap()
+            .get(&account_id)
+            .unwrap()
+            .bundle
+            .clone()
     }
 
     fn cancel_assertion(
@@ -3957,6 +4250,7 @@ mod tests {
             max_bundles: 1,
             max_entries_per_bundle: 1,
             max_refs_per_bundle: 1,
+            max_operation_refs_per_bundle: 64,
         })
         .unwrap();
         let (request, _otp, vault) = genesis_args(&f, f.primary, 0);
@@ -4079,6 +4373,7 @@ mod tests {
             max_bundles: 1,
             max_entries_per_bundle: 32,
             max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 64,
         })
         .unwrap();
         genesis_ok(&store, &f);
@@ -4116,6 +4411,7 @@ mod tests {
             max_bundles: 1,
             max_entries_per_bundle: 32,
             max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 64,
         })
         .unwrap();
         genesis_ok(&store, &f);
@@ -4171,6 +4467,7 @@ mod tests {
                 max_bundles: 1,
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
             })
             .unwrap(),
         );
@@ -4213,6 +4510,7 @@ mod tests {
                 max_bundles: 8,
                 max_entries_per_bundle: 1,
                 max_refs_per_bundle: 1,
+                max_operation_refs_per_bundle: 64,
             })
             .unwrap();
             let pending_id = genesis_and_begin(&store, &f, f.secondary);
@@ -4518,6 +4816,7 @@ mod tests {
             max_bundles: 8,
             max_entries_per_bundle: 2,
             max_refs_per_bundle: 1,
+            max_operation_refs_per_bundle: 64,
         })
         .unwrap();
         genesis_begin_enroll_secondary(&store, &f);
@@ -5734,5 +6033,949 @@ mod tests {
         assert_eq!(row.was_primary, Some(true));
         assert!(row.enroll_axes_all_null());
         assert!(row.promote_axes_all_null());
+    }
+
+    #[test]
+    fn operation_id_aba_enroll_blocked_exact_cross_kind_and_precedence() {
+        let f = fx();
+        let store = new_store();
+        let pending_id = genesis_and_begin(&store, &f, f.secondary);
+        let operation_a = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f.account,
+                2,
+                operation_a,
+                f.secondary,
+                &snapshot(&f),
+                trusted_evidence(&f, operation_a, f.secondary, pending_id, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        let operation_b = DeviceOperationId::new();
+        store
+            .revoke_device(
+                f.account,
+                3,
+                operation_b,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation_b,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    300,
+                ),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+        let after_b = stored_bundle(&store, f.account);
+
+        // A-B-A exact (bằng chứng tươi cùng mọi trục): chặn
+        // fail-closed tại adapter, không AlreadyApplied, domain
+        // không chạy, trạng thái nguyên vẹn.
+        let error = store
+            .enroll_device(
+                f.account,
+                4,
+                operation_a,
+                f.secondary,
+                &snapshot(&f),
+                trusted_evidence(&f, operation_a, f.secondary, pending_id, 350),
+                policy(),
+                at(350),
+            )
+            .unwrap_err();
+        assert_eq!(error, DeviceRegistryBundleError::OperationIdAlreadyUsed);
+        assert_eq!(format!("{error:?}"), "OperationIdAlreadyUsed");
+        assert_eq!(error.public_code(), "device_registry.not_available");
+        assert_eq!(stored_bundle(&store, f.account), after_b);
+
+        // Tái dùng A chéo kind: revoke và promote đều bị chặn
+        // trước domain, không phân biệt exact/khác trục.
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    4,
+                    operation_a,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation_a,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        360,
+                    ),
+                    policy(),
+                    at(360),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::OperationIdAlreadyUsed
+        );
+        assert_eq!(
+            store
+                .promote_primary(
+                    f.account,
+                    4,
+                    operation_a,
+                    f.secondary,
+                    &snapshot(&f),
+                    PromotionEvidence::ExactRetry {
+                        receipt: backup_receipt(&f, operation_a, VaultSnapshotId::new(), 370),
+                    },
+                    policy(),
+                    at(370),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::OperationIdAlreadyUsed
+        );
+        assert_eq!(stored_bundle(&store, f.account), after_b);
+
+        // Precedence: generation cũ là CasConflict, snapshot lệch
+        // tài khoản là SnapshotMismatch, không lộ tín hiệu tái
+        // dùng; tài khoản không tồn tại là NotFound.
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    3,
+                    operation_a,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation_a,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        380,
+                    ),
+                    policy(),
+                    at(380),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::CasConflict
+        );
+        let other = fx();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    4,
+                    operation_a,
+                    f.secondary,
+                    &snapshot(&other),
+                    revoke_grant(
+                        &f,
+                        operation_a,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        390,
+                    ),
+                    policy(),
+                    at(390),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::SnapshotMismatch
+        );
+        assert_eq!(
+            store
+                .revoke_device(
+                    other.account,
+                    4,
+                    operation_a,
+                    f.secondary,
+                    &snapshot(&other),
+                    revoke_grant(
+                        &f,
+                        operation_a,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        390,
+                    ),
+                    policy(),
+                    at(390),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::NotFound
+        );
+        assert_eq!(stored_bundle(&store, f.account), after_b);
+
+        // Thao tác hợp lệ tiếp theo vẫn qua: begin + enroll máy
+        // thứ ba bằng operation-id mới.
+        let pending_third = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                4,
+                &snapshot(&f),
+                assertion(&f, pending_third, f.third, 400),
+                policy(),
+                at(400),
+            )
+            .unwrap();
+        let operation_c = DeviceOperationId::new();
+        let outcome = store
+            .enroll_device(
+                f.account,
+                5,
+                operation_c,
+                f.third,
+                &snapshot(&f),
+                trusted_evidence(&f, operation_c, f.third, pending_third, 500),
+                policy(),
+                at(500),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+        assert_eq!(store.generation(f.account).unwrap(), 6);
+    }
+
+    #[test]
+    fn operation_id_aba_revoke_and_promote_blocked() {
+        // Revoke A -> enroll B -> trình lại A grant tươi exact.
+        let f = fx();
+        let store = new_store();
+        genesis_begin_enroll_secondary(&store, &f);
+        let operation_a = DeviceOperationId::new();
+        store
+            .revoke_device(
+                f.account,
+                3,
+                operation_a,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation_a,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    300,
+                ),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        let pending_third = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                4,
+                &snapshot(&f),
+                assertion(&f, pending_third, f.third, 400),
+                policy(),
+                at(400),
+            )
+            .unwrap();
+        let operation_b = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f.account,
+                5,
+                operation_b,
+                f.third,
+                &snapshot(&f),
+                trusted_evidence(&f, operation_b, f.third, pending_third, 500),
+                policy(),
+                at(500),
+            )
+            .unwrap();
+        let after_b = stored_bundle(&store, f.account);
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    6,
+                    operation_a,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation_a,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        550,
+                    ),
+                    policy(),
+                    at(550),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::OperationIdAlreadyUsed
+        );
+        assert_eq!(stored_bundle(&store, f.account), after_b);
+
+        // Promote A (backup restore) -> enroll B -> trình lại A
+        // bằng biên nhận ExactRetry tươi cùng trục: chặn tại
+        // adapter, không AlreadyApplied/ExactRetryNotAllowed.
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(revoked_primary_bundle(&f)).unwrap();
+        let operation_a = DeviceOperationId::new();
+        let snapshot_id = VaultSnapshotId::new();
+        let begin_op = VaultBackupOperationId::new();
+        let complete_op = VaultBackupOperationId::new();
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation_a,
+            PrimaryTransferPath::BackupRestore,
+            f.primary,
+            f.secondary,
+            snapshot_id,
+            Some(1),
+            Some(ReauthenticationMethod::RecoveryKey),
+            Some(begin_op),
+            Some(complete_op),
+            Some([5; 32]),
+            Some(at(350)),
+            Some(1),
+            Some(false),
+            Some(false),
+            at(390),
+            at(500),
+        );
+        let assertion_promote = VerifiedBackupRestorePromotionAssertion::from_server_verification(
+            f.account,
+            operation_a,
+            f.secondary,
+            snapshot_id,
+            1,
+            ReauthenticationMethod::RecoveryKey,
+            begin_op,
+            complete_op,
+            [5; 32],
+            1,
+            false,
+            false,
+            at(390),
+            at(500),
+        );
+        store
+            .promote_primary(
+                f.account,
+                4,
+                operation_a,
+                f.secondary,
+                &snapshot(&f),
+                PromotionEvidence::BackupRestore {
+                    assertion: assertion_promote,
+                    receipt,
+                },
+                policy(),
+                at(400),
+            )
+            .unwrap();
+        let mut snap = snapshot(&f);
+        snap.primary_device_id = f.secondary;
+        let pending_third = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                5,
+                &snap,
+                assertion(&f, pending_third, f.third, 450),
+                policy(),
+                at(450),
+            )
+            .unwrap();
+        let operation_b = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f.account,
+                6,
+                operation_b,
+                f.third,
+                &snap,
+                recovery_evidence(&f, operation_b, f.third, pending_third, 500),
+                policy(),
+                at(500),
+            )
+            .unwrap();
+        let after_b = stored_bundle(&store, f.account);
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation_a,
+            PrimaryTransferPath::BackupRestore,
+            f.primary,
+            f.secondary,
+            snapshot_id,
+            Some(1),
+            Some(ReauthenticationMethod::RecoveryKey),
+            Some(begin_op),
+            Some(complete_op),
+            Some([5; 32]),
+            Some(at(350)),
+            Some(1),
+            Some(false),
+            Some(false),
+            at(540),
+            at(650),
+        );
+        assert_eq!(
+            store
+                .promote_primary(
+                    f.account,
+                    7,
+                    operation_a,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::ExactRetry { receipt },
+                    policy(),
+                    at(550),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::OperationIdAlreadyUsed
+        );
+        assert_eq!(stored_bundle(&store, f.account), after_b);
+        assert_eq!(store.generation(f.account).unwrap(), 7);
+    }
+
+    #[test]
+    fn operation_refs_capacity_full_and_rejected_id_not_consumed() {
+        // Trần refs = 0 là InvalidLimits.
+        assert_eq!(
+            DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+                max_bundles: 1,
+                max_entries_per_bundle: 1,
+                max_refs_per_bundle: 1,
+                max_operation_refs_per_bundle: 0,
+            })
+            .unwrap_err(),
+            DeviceRegistryBundleError::InvalidLimits
+        );
+
+        // Trần refs = 1: A áp dụng, exact-retry A vẫn
+        // AlreadyApplied, B mới CapacityFull nguyên trạng và B
+        // không bị append (trình lại vẫn CapacityFull, không
+        // OperationIdAlreadyUsed); lỗi domain khi đầy thắng
+        // capacity.
+        let f = fx();
+        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 8,
+            max_entries_per_bundle: 32,
+            max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 1,
+        })
+        .unwrap();
+        let pending_id = genesis_and_begin(&store, &f, f.secondary);
+        let operation_a = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f.account,
+                2,
+                operation_a,
+                f.secondary,
+                &snapshot(&f),
+                trusted_evidence(&f, operation_a, f.secondary, pending_id, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        let outcome = store
+            .enroll_device(
+                f.account,
+                3,
+                operation_a,
+                f.secondary,
+                &snapshot(&f),
+                trusted_evidence(&f, operation_a, f.secondary, pending_id, 250),
+                policy(),
+                at(250),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+        let after_a = stored_bundle(&store, f.account);
+        let operation_b = DeviceOperationId::new();
+        for now_offset in [300, 350] {
+            assert_eq!(
+                store
+                    .revoke_device(
+                        f.account,
+                        3,
+                        operation_b,
+                        f.secondary,
+                        &snapshot(&f),
+                        revoke_grant(
+                            &f,
+                            operation_b,
+                            f.primary,
+                            f.secondary,
+                            ReauthenticationMethod::VaultPassword,
+                            now_offset,
+                        ),
+                        policy(),
+                        at(now_offset),
+                    )
+                    .unwrap_err(),
+                DeviceRegistryBundleError::CapacityFull
+            );
+            assert_eq!(stored_bundle(&store, f.account), after_a);
+        }
+        let operation_unknown = DeviceOperationId::new();
+        assert!(matches!(
+            store
+                .revoke_device(
+                    f.account,
+                    3,
+                    operation_unknown,
+                    f.third,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation_unknown,
+                        f.primary,
+                        f.third,
+                        ReauthenticationMethod::VaultPassword,
+                        400,
+                    ),
+                    policy(),
+                    at(400),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::Domain(_)
+        ));
+        assert_eq!(stored_bundle(&store, f.account), after_a);
+
+        // Domain từ chối không tiêu hao id: trình lại cùng id
+        // hợp lệ áp dụng được, sau đó A-B-A bị chặn.
+        let f = fx();
+        let store = new_store();
+        genesis_begin_enroll_secondary(&store, &f);
+        let operation_x = DeviceOperationId::new();
+        assert!(matches!(
+            store
+                .revoke_device(
+                    f.account,
+                    3,
+                    operation_x,
+                    f.third,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation_x,
+                        f.primary,
+                        f.third,
+                        ReauthenticationMethod::VaultPassword,
+                        300,
+                    ),
+                    policy(),
+                    at(300),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::Domain(_)
+        ));
+        store
+            .revoke_device(
+                f.account,
+                3,
+                operation_x,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation_x,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    350,
+                ),
+                policy(),
+                at(350),
+            )
+            .unwrap();
+        let pending_third = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                4,
+                &snapshot(&f),
+                assertion(&f, pending_third, f.third, 400),
+                policy(),
+                at(400),
+            )
+            .unwrap();
+        let operation_y = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f.account,
+                5,
+                operation_y,
+                f.third,
+                &snapshot(&f),
+                trusted_evidence(&f, operation_y, f.third, pending_third, 500),
+                policy(),
+                at(500),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    6,
+                    operation_x,
+                    f.third,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation_x,
+                        f.primary,
+                        f.third,
+                        ReauthenticationMethod::VaultPassword,
+                        550,
+                    ),
+                    policy(),
+                    at(550),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::OperationIdAlreadyUsed
+        );
+    }
+
+    #[test]
+    fn operation_refs_seed_cross_account_and_begin_cancel_preserve() {
+        // Seed nạp ref last-op: B áp dụng rồi A (last-op seed)
+        // bị chặn; ref seed tính vào trần.
+        let f = fx();
+        let bundle = legacy_two_bundle(&f);
+        let operation_a = bundle.head.last_operation.id.unwrap();
+        let store = new_store();
+        store.seed_bundle(bundle).unwrap();
+        let operation_b = DeviceOperationId::new();
+        store
+            .revoke_device(
+                f.account,
+                2,
+                operation_b,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation_b,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    200,
+                ),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    3,
+                    operation_a,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation_a,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        250,
+                    ),
+                    policy(),
+                    at(250),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::OperationIdAlreadyUsed
+        );
+
+        let f = fx();
+        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 8,
+            max_entries_per_bundle: 32,
+            max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 1,
+        })
+        .unwrap();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        let operation_b = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    2,
+                    operation_b,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation_b,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        200,
+                    ),
+                    policy(),
+                    at(200),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::CapacityFull
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 2);
+
+        // Khóa theo tài khoản: cùng operation UUID áp dụng ở hai
+        // tài khoản khác nhau.
+        let store = new_store();
+        let f1 = fx();
+        let pending1 = genesis_and_begin(&store, &f1, f1.secondary);
+        let operation = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f1.account,
+                2,
+                operation,
+                f1.secondary,
+                &snapshot(&f1),
+                trusted_evidence(&f1, operation, f1.secondary, pending1, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        let f2 = fx();
+        let pending2 = genesis_and_begin(&store, &f2, f2.secondary);
+        let outcome = store
+            .enroll_device(
+                f2.account,
+                2,
+                operation,
+                f2.secondary,
+                &snapshot(&f2),
+                trusted_evidence(&f2, operation, f2.secondary, pending2, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+
+        // Begin/cancel chen giữa không đụng refs: exact-retry A
+        // ở generation hiện tại vẫn AlreadyApplied, sau B thì A
+        // bị chặn.
+        let f = fx();
+        let store = new_store();
+        let pending_id = genesis_and_begin(&store, &f, f.secondary);
+        let operation_a = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f.account,
+                2,
+                operation_a,
+                f.secondary,
+                &snapshot(&f),
+                trusted_evidence(&f, operation_a, f.secondary, pending_id, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        let pending_third = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                3,
+                &snapshot(&f),
+                assertion(&f, pending_third, f.third, 300),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        store
+            .cancel_pending_device(
+                f.account,
+                4,
+                &snapshot(&f),
+                cancel_assertion(&f, pending_third, f.primary, 350),
+                policy(),
+                at(350),
+            )
+            .unwrap();
+        let outcome = store
+            .enroll_device(
+                f.account,
+                5,
+                operation_a,
+                f.secondary,
+                &snapshot(&f),
+                trusted_evidence(&f, operation_a, f.secondary, pending_id, 400),
+                policy(),
+                at(400),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+        let operation_b = DeviceOperationId::new();
+        store
+            .revoke_device(
+                f.account,
+                5,
+                operation_b,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation_b,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    450,
+                ),
+                policy(),
+                at(450),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .enroll_device(
+                    f.account,
+                    6,
+                    operation_a,
+                    f.secondary,
+                    &snapshot(&f),
+                    trusted_evidence(&f, operation_a, f.secondary, pending_id, 500),
+                    policy(),
+                    at(500),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::OperationIdAlreadyUsed
+        );
+    }
+
+    #[test]
+    fn operation_id_concurrent_same_id_one_wins_then_aba_blocked() {
+        let f = Arc::new(fx());
+        let store = Arc::new(
+            DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 3,
+            })
+            .unwrap(),
+        );
+        genesis_begin_enroll_secondary(&store, &f);
+        let operation_a = DeviceOperationId::new();
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let f = Arc::clone(&f);
+            let store = Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                store.revoke_device(
+                    f.account,
+                    3,
+                    operation_a,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation_a,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        300,
+                    ),
+                    policy(),
+                    at(300),
+                )
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Ok(DeviceRegistryOutcome::Revoked { .. })))
+                .count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Err(DeviceRegistryBundleError::CasConflict)))
+                .count(),
+            1
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+        // Refs đầy ba mục sau B (enroll đầu + A + B): A bị chặn,
+        // C mới CapacityFull.
+        let pending_third = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                4,
+                &snapshot(&f),
+                assertion(&f, pending_third, f.third, 400),
+                policy(),
+                at(400),
+            )
+            .unwrap();
+        let operation_b = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f.account,
+                5,
+                operation_b,
+                f.third,
+                &snapshot(&f),
+                trusted_evidence(&f, operation_b, f.third, pending_third, 500),
+                policy(),
+                at(500),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    6,
+                    operation_a,
+                    f.third,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation_a,
+                        f.primary,
+                        f.third,
+                        ReauthenticationMethod::VaultPassword,
+                        550,
+                    ),
+                    policy(),
+                    at(550),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::OperationIdAlreadyUsed
+        );
+        let operation_c = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    6,
+                    operation_c,
+                    f.third,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation_c,
+                        f.primary,
+                        f.third,
+                        ReauthenticationMethod::VaultPassword,
+                        600,
+                    ),
+                    policy(),
+                    at(600),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::CapacityFull
+        );
     }
 }
