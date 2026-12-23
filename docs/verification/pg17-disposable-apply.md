@@ -16,12 +16,18 @@ Harness tự tạo đúng một container bằng `docker run --detach --rm --net
 
 **Đường chạy:** admin chạy riêng `bootstrap/0000_roles.sql`. Sau đó một kết nối `duetvault_migrator` qua socket cục bộ lấy advisory lock, chuyển sang `duetvault_owner`, kiểm tra catalog và state trước khi đọc ledger. Với mỗi file, insert tham số hoá bằng `psql \bind`; dữ liệu UTF‑8 đã đối chiếu checksum được gửi nguyên file bằng một simple query qua `\gexec`. BEGIN lồng của file sinh cảnh báo **đã có transaction** như hợp đồng thiết kế. COMMIT của file commit cả DDL lẫn hàng state. Lỗi SQL dừng phiên, không sửa state. Kết nối mới sau lần áp dụng đầu chạy lại inventory, đọc đủ 22 tên và checksum và không chạy lại SQL.
 
-## Trạng thái fixture sau slice 0028 (chưa chạy lại)
+## Trạng thái fixture sau slice 0028 (Dot PR #19: dừng ở preflight 0025)
 
 Schema `0023–0028` là nháp chưa áp PG17 thật (`0025–0027` là
 slice ALTER, `0028` audit-only), mốc code `8cdd08e`
 (23/12/2026, trước commit đồng bộ docs này), chờ Dot
-cross-review. Fixture `tools/db/test_pg17.py` từng tụt ở
+cross-review. Tin mới từ Dot PR #19: lượt PostgreSQL 17
+thật dừng sạch ở preflight `0025` — 55/64 constraint records
+lệch derivation (47 CHECK `conkey`, 8 FK `conindid`, 3 CHECK
+expression khác), nên `0025–0028` chưa áp/chưa proven trên
+PG17 thật; bằng chứng thật vẫn `0000–0022`, phần kế Ember sửa
+preflight `0025` derivation, chờ cross-review. Fixture
+`tools/db/test_pg17.py` từng tụt ở
 `LAST_MIGRATION = 22` trong khi chuỗi đã tới 0025; slice 0025
 bump fixture lên 25, slice 0026 lên 26, slice 0027 lên 27 và
 slice 0028 lên 28 (khớp chuỗi cuối) kèm assert ledger exact
@@ -35,8 +41,9 @@ slot pending 0026 nullable không default, constraint
 validated tên canonical không còn `_0025`/`_0026`, dedupe
 exact, bảng begin-refs exact cột/index, `PUBLIC` không
 EXECUTE function thay thế và mới), không nới assertion nào.
-Các đếm catalog trên là assert khai trong fixture chưa chạy
-thật, không phải catalog đã đo trên PG17. Theo thiết kế
+Các đếm catalog trên là assert khai trong fixture chưa
+proven trên PG17 thật (lượt Dot PR #19 dừng ở preflight
+`0025`), không phải catalog đã đo trên PG17. Theo thiết kế
 fixture: chạy chuỗi tới 0024 trước, plant 28 dạng drift định
 nghĩa trên bốn bảng đích của 0025 kèm hàng state 25, đòi file
 0025 fail preflight, rollback từng plant, áp 0025 sạch; rồi
@@ -69,8 +76,9 @@ tên `migration.accounts`, FK ngoài từ bảng giả cùng tên
 `migration.account_locks`) kèm hàng state 28, đòi file 0028
 audit reject từng plant, rollback từng plant, áp 0028 sạch
 và chạy lại không pending. Toàn bộ plant/áp sạch ở đoạn này
-là mô tả thiết kế fixture trong code, chưa phải lượt chạy
-thật. Residual gap 0020–0024: năm slice đó không pin
+là mô tả thiết kế fixture trong code; lượt chạy thật của Dot
+(PR #19) dừng sạch ở preflight `0025` trước các bước đó, nên
+chưa proven. Residual gap 0020–0024: năm slice đó không pin
 `pg_default_acl` và chỉ revoke PUBLIC, nên plant
 default-privileges trước lúc chúng áp dụng có thể đã tự cấp
 worker/app thừa lên object của chúng; fixture chạy chuỗi
@@ -79,14 +87,18 @@ sạch và pin 0026 không chứng minh/dọn hồi tố ACL các object
 function/24 type row+array của 0020–0024, schema `app`,
 `pg_default_acl`, attacl/TOAST, fail-closed không
 auto-revoke (repair theo runbook ops trong design note) —
-nhưng 0028 là nháp chưa chạy PostgreSQL 17 thật, pin
+nhưng 0028 là nháp chưa áp PostgreSQL 17 thật, pin
 `typacl` array type chưa được xác nhận trên PG17 thật, nên
-chưa tuyên bố đóng gap ACL trước khi fixture PG17 chạy thật
-xanh; vẫn cần lượt chạy thật đó (và ops repair nếu audit
-phát hiện lệch). Lượt chạy PG17 thật của fixture mới
-(`LAST_MIGRATION = 28`) **chưa chứng minh** (máy Dev không có
-Docker), gồm xác nhận hash định nghĩa preflight suy từ text
-nguồn 0004/0014 và 0002 khớp deparse/catalog PG17 thật;
+chưa tuyên bố đóng gap ACL trước khi có lượt PG17 thật áp
+sạch tới 0028; vẫn cần lượt chạy thật đó (và ops repair nếu
+audit phát hiện lệch). Lượt chạy PG17 thật của Dot (PR #19)
+dừng sạch ở preflight `0025` — 55/64 constraint records lệch
+derivation (47 CHECK `conkey`, 8 FK `conindid`, 3 CHECK
+expression khác) — nên `0025–0028` chưa áp/chưa proven,
+fixture mới (`LAST_MIGRATION = 28`) **chưa chứng minh**, gồm
+xác nhận hash định nghĩa preflight suy từ text nguồn
+0004/0014 và 0002 khớp deparse/catalog PG17 thật; phần kế
+Ember sửa preflight `0025` derivation, chờ cross-review;
 bằng chứng dưới đây vẫn là lượt 0000–0022 lịch sử.
 
 ## Bằng chứng 0000–0022

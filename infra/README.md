@@ -75,7 +75,12 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   PostgreSQL 17 disposable đã áp thật `0000–0022` (fresh + reconnect,
   0 pending; [bằng chứng](../docs/verification/pg17-disposable-apply.md)),
   còn schema `0023–0028` là nháp chưa áp PG17 thật (`0025–0027` là
-  slice ALTER, `0028` audit-only); (3) app chưa nối DB, `dev.sh` smoke
+  slice ALTER, `0028` audit-only). Tin mới từ Dot PR #19: lượt
+  PostgreSQL 17 thật dừng sạch ở preflight `0025` — 55/64 constraint
+  records lệch derivation (47 CHECK `conkey`, 8 FK `conindid`, 3 CHECK
+  expression khác), nên `0025–0028` chưa áp/chưa proven trên PG17 thật;
+  bằng chứng thật vẫn `0000–0022`, phần kế Ember sửa preflight `0025`
+  derivation, chờ cross-review; (3) app chưa nối DB, `dev.sh` smoke
   không tự áp schema và executor production chưa có. Fix P0 Docker/P1
   `dev.sh` đã vào main, mốc code `8cdd08e` (23/12/2026, trước commit
   đồng bộ docs này), chờ Dot cross-review.
