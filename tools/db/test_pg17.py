@@ -19,9 +19,11 @@ MIGRATOR = "duetvault_migrator"
 # landed; slice 0025 bumped it to 25, slice 0026 to 26 and
 # slice 0027 bumps it to 27, slice 0028 (audit-only, no
 # net catalog change) to 28, slice 0029 (validator
-# repair, no net catalog change) to 29 and slice 0030
-# (validator repair, no net catalog change) to the chain
-# end (0030) so
+# repair, no net catalog change) to 29, slice 0030
+# (validator repair, no net catalog change) to 30 and
+# slice 0031 (device registry recovery revoke, an ALTER
+# plus function-replace slice with no net table, function,
+# index or trigger change) to the chain end (0031) so
 # a fresh apply proves the whole chain again. Catalog totals below move
 # with it: 0023/0024 add five tables, seven functions,
 # fourteen indexes (explicit plus PK/unique constraint
@@ -35,10 +37,12 @@ MIGRATOR = "duetvault_migrator"
 # slice with no net table, function, index or trigger change
 # at all, 0029 replaces one function body in place with
 # no net table, function, index or trigger change either,
-# and 0030 likewise replaces one function body in place.
+# 0030 likewise replaces one function body in place, and
+# 0031 replaces one matrix constraint and one function
+# body in place.
 # No assertion is loosened:
 # every total stays an exact equality, and the ACL/catalog
-# checks grow to cover the 0023-0030 objects. Before 0025
+# checks grow to cover the 0023-0031 objects. Before 0025
 # applies, the plant checks below apply the chain to 0024,
 # plant one definition drift at a time on the four 0025
 # target tables inside a transaction with the 0025 state row
@@ -155,8 +159,37 @@ MIGRATOR = "duetvault_migrator"
 # history pass the current-head check, so only the
 # per-snapshot initiate history demand can reject it)
 # plus a history DELETE snapshot, which the replaced
-# validator must reject.
-LAST_MIGRATION = 30
+# validator must reject. Before 0031 applies, the
+# recovery-key revoke of the primary by an active
+# secondary must fail the slice 0002 matrix CHECK by name
+# (the defect itself), and the 0031 plants likewise plant
+# one drift at a time on the objects it pins -- the
+# validator it replaces, the two guard functions and
+# guard_fail (body, ACL, overload), their triggers, the
+# three target tables' relacl, type and column ACL,
+# constraints (the matrix widened, left unvalidated and a
+# leftover _0031 constraint beside it), columns, row
+# security, policy, rule, extra trigger, inheritance and
+# foreign key, a recovery-key revoke head row planted past
+# the dropped old matrix, the schema migration and state
+# ACLs, extra objects in app and migration, a sequence, a
+# disabled or initially immediate constraint trigger and
+# the owner default privileges in schema app -- with the
+# 0031 state row inserted, and require the 0031 preflight
+# to reject it; each plant rolls back, so the clean apply
+# that follows proves the unplanted catalog passes. After
+# the clean apply, device registry row plants run inside
+# transactions that roll back: the recovery-key revoke of
+# the primary by the active secondary and the password
+# revoke of the secondary accepted at their commit state,
+# the recovery-key revoke of the secondary rejected by
+# the widened matrix CHECK by name and by the replaced
+# validator alone with the matrix dropped inside the
+# plant, a revoked actor rejected by the head guard, and
+# a self actor, a null actor and was_primary false beside
+# the primary target each rejected by the matrix CHECK by
+# name.
+LAST_MIGRATION = 31
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
     to_regnamespace('app') IS NOT NULL;"""
@@ -321,7 +354,7 @@ def run(cid, expected_pending, final=True):
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
             == ["162|118"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
-        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0030 ACL/catalog exact; state schema private",
+        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0031 ACL/catalog exact; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -401,6 +434,7 @@ def check_append_acl(cid, s):
     check_0028_catalog(s)
     check_0029_row_plants(cid, s)
     check_0030_row_plants(cid, s)
+    check_0031_row_plants(cid, s)
 
 
 def check_0028_catalog(s):
@@ -3004,6 +3038,663 @@ def check_0030_row_plants(cid, s):
           flush=True)
 
 
+_ACCOUNT_0031 = "12121212-1212-4121-8121-121212121212"
+_PRIMARY_0031 = "23232323-2323-4232-8232-232323232323"
+_SECONDARY_0031 = "34343434-3434-4343-8343-343434343434"
+_PENDING_0031 = "45454545-4545-4454-8454-454545454545"
+_LEDGER_OPERATION_0031 = "56565656-5656-4565-8565-565656565656"
+_ENROLL_OPERATION_0031 = "67676767-6767-4676-8676-676767676767"
+_REVOKE_OPERATION_0031 = "78787878-7878-4787-8787-787878787878"
+_SECOND_REVOKE_OPERATION_0031 = (
+    "89898989-8989-4898-8898-898989898989")
+# One instant per bundle transaction, as slice 0030: the
+# genesis guard demands the head created instant equal the
+# account created instant exact, and every operation axis
+# carries the same recorded instant, so the bundle
+# statements must not each read their own statement clock
+# across a second boundary. Every caller runs the bundle
+# inside BEGIN.
+_INSTANT_0031 = ("pg_catalog.date_trunc('second', "
+                 "pg_catalog.transaction_timestamp())")
+
+
+def _0031_ledger_entry(account, operation, sequence, kind,
+                       outcome, resulting_generation):
+    return f"""INSERT INTO app.account_operation_ledger_entries (
+        account_id, operation_id, sequence, fingerprint,
+        family, kind, outcome, resulting_generation,
+        recorded_at)
+    VALUES ('{account}', '{operation}', {sequence},
+        pg_catalog.decode(
+            '01010101010101010101010101010101'
+            '01010101010101010101010101010101', 'hex'),
+        'device', '{kind}', '{outcome}',
+        {resulting_generation}, {_INSTANT_0031});"""
+
+
+def _0031_ledger_head_update(account, generation, entry_count):
+    return f"""UPDATE app.account_operation_ledgers
+    SET generation = {generation},
+        entry_count = {entry_count},
+        next_sequence = {entry_count + 1},
+        updated_at = {_INSTANT_0031}
+    WHERE account_id = '{account}';"""
+
+
+def _0031_genesis_statements(account):
+    """Account, its exact account operation ledger genesis,
+    the genesis registry head and its single active primary
+    entry, all at the bundle instant."""
+    instant = _INSTANT_0031
+    return [
+        f"""INSERT INTO app.accounts (
+        account_id, generation, created_at)
+    VALUES ('{account}', 1, {instant});""",
+        f"""INSERT INTO app.account_operation_ledgers (
+        account_id, generation, entry_count, next_sequence,
+        max_tracked_entries, created_at, updated_at)
+    VALUES ('{account}', 2, 1, 2, 200000, {instant},
+        {instant});""",
+        _0031_ledger_entry(
+            account, _LEDGER_OPERATION_0031, 1,
+            "create", "created", "NULL"),
+        f"""INSERT INTO app.account_device_registries (
+        account_id, primary_device_id, generation,
+        created_at, last_event_at,
+        last_operation_id, last_operation_kind,
+        last_operation_recorded_at,
+        last_operation_resulting_primary_device_id,
+        last_operation_target_device_id,
+        last_operation_from_device_id,
+        last_operation_actor_device_id,
+        last_operation_enrollment_method,
+        last_operation_reauth_method,
+        last_operation_transfer_path,
+        last_operation_was_primary,
+        last_operation_vault_snapshot_id,
+        pending_id, pending_candidate_device_id,
+        pending_fingerprint_digest, pending_platform_digest,
+        pending_digest_version, pending_status,
+        pending_created_at, pending_expires_at,
+        pending_terminal_at, pending_cancelled_by_device_id)
+    VALUES ('{account}', '{_PRIMARY_0031}', 1, {instant},
+        {instant}, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, NULL, NULL);""",
+        f"""INSERT INTO app.account_devices (
+        account_id, device_id, status, enrolled_at,
+        revoked_at)
+    VALUES ('{account}', '{_PRIMARY_0031}', 'active',
+        {instant}, NULL);""",
+    ]
+
+
+def _0031_enroll_statements(account):
+    """Genesis, then the pending begin (head generation 2
+    plus its begin reference) and the enroll bundle (head
+    generation 3 consuming the slot, the secondary entry,
+    its ledger entry and the ledger head step), the
+    secondary approved by the primary."""
+    instant = _INSTANT_0031
+    statements = _0031_genesis_statements(account)
+    statements += [
+        f"""UPDATE app.account_device_registries
+    SET generation = 2, last_event_at = {instant},
+        pending_id = '{_PENDING_0031}',
+        pending_candidate_device_id = '{_SECONDARY_0031}',
+        pending_fingerprint_digest = pg_catalog.decode(
+            '02020202020202020202020202020202'
+            '02020202020202020202020202020202', 'hex'),
+        pending_platform_digest = pg_catalog.decode(
+            '03030303030303030303030303030303'
+            '03030303030303030303030303030303', 'hex'),
+        pending_digest_version = 1,
+        pending_status = 'pending',
+        pending_created_at = {instant},
+        pending_expires_at = {instant}
+            + interval '900 seconds',
+        pending_terminal_at = NULL,
+        pending_cancelled_by_device_id = NULL
+    WHERE account_id = '{account}';""",
+        f"""INSERT INTO app.account_pending_device_begin_refs (
+        account_id, pending_id, begun_at,
+        resulting_generation)
+    VALUES ('{account}', '{_PENDING_0031}', {instant}, 2);""",
+        f"""UPDATE app.account_device_registries
+    SET generation = 3, last_event_at = {instant},
+        last_operation_id = '{_ENROLL_OPERATION_0031}',
+        last_operation_kind = 'enroll',
+        last_operation_recorded_at = {instant},
+        last_operation_resulting_primary_device_id
+            = '{_PRIMARY_0031}',
+        last_operation_target_device_id
+            = '{_SECONDARY_0031}',
+        last_operation_from_device_id = NULL,
+        last_operation_actor_device_id = '{_PRIMARY_0031}',
+        last_operation_enrollment_method
+            = 'trusted_device_approval',
+        last_operation_reauth_method = NULL,
+        last_operation_transfer_path = NULL,
+        last_operation_was_primary = NULL,
+        last_operation_vault_snapshot_id = NULL,
+        pending_status = 'consumed',
+        pending_terminal_at = {instant}
+    WHERE account_id = '{account}';""",
+        f"""INSERT INTO app.account_devices (
+        account_id, device_id, status, enrolled_at,
+        revoked_at)
+    VALUES ('{account}', '{_SECONDARY_0031}', 'active',
+        {instant}, NULL);""",
+        _0031_ledger_entry(
+            account, _ENROLL_OPERATION_0031, 2,
+            "enroll", "enrolled", 3),
+        _0031_ledger_head_update(account, 3, 2),
+    ]
+    return statements
+
+
+def _0031_revoke_head_statement(account, operation, target,
+                                actor, reauth, was_primary,
+                                generation):
+    actor_sql = f"'{actor}'" if actor else "NULL"
+    return f"""UPDATE app.account_device_registries
+    SET generation = {generation},
+        last_event_at = {_INSTANT_0031},
+        last_operation_id = '{operation}',
+        last_operation_kind = 'revoke',
+        last_operation_recorded_at = {_INSTANT_0031},
+        last_operation_resulting_primary_device_id
+            = '{_PRIMARY_0031}',
+        last_operation_target_device_id = '{target}',
+        last_operation_from_device_id = NULL,
+        last_operation_actor_device_id = {actor_sql},
+        last_operation_enrollment_method = NULL,
+        last_operation_reauth_method = '{reauth}',
+        last_operation_transfer_path = NULL,
+        last_operation_was_primary = {was_primary},
+        last_operation_vault_snapshot_id = NULL
+    WHERE account_id = '{account}';"""
+
+
+def _0031_revoke_statements(account, target, actor, reauth,
+                            was_primary):
+    """The enroll bundle, then one revoke bundle at head
+    generation 4: head write, entry transition, ledger
+    entry and ledger head step, in protocol order."""
+    statements = _0031_enroll_statements(account)
+    statements += [
+        _0031_revoke_head_statement(
+            account, _REVOKE_OPERATION_0031, target, actor,
+            reauth, was_primary, 4),
+        f"""UPDATE app.account_devices
+    SET status = 'revoked', revoked_at = {_INSTANT_0031}
+    WHERE account_id = '{account}'
+        AND device_id = '{target}';""",
+        _0031_ledger_entry(
+            account, _REVOKE_OPERATION_0031, 3,
+            "revoke", "revoked", 4),
+        _0031_ledger_head_update(account, 4, 3),
+    ]
+    return statements
+
+
+def _0031_matrix_reject_statement(account, operation, target,
+                                  actor, reauth, was_primary,
+                                  generation=4):
+    """The revoke head write alone inside a DO block that
+    passes only when the matrix CHECK itself rejects it by
+    name, so a guard rejection or an accepted write cannot
+    masquerade as the matrix rejection."""
+    head = _0031_revoke_head_statement(
+        account, operation, target, actor, reauth,
+        was_primary, generation)
+    return f"""DO $$
+DECLARE
+    constraint_name text;
+BEGIN
+    BEGIN
+{head}
+        RAISE EXCEPTION 'recovery revoke accepted';
+    EXCEPTION WHEN check_violation THEN
+        GET STACKED DIAGNOSTICS
+            constraint_name = CONSTRAINT_NAME;
+        IF constraint_name <>
+            'ck_account_device_registries_last_operation_matrix'
+        THEN
+            RAISE;
+        END IF;
+    END;
+END;
+$$;"""
+
+
+# One planted drift per case on the objects slice 0031 pins,
+# applied as the owner inside a transaction that also carries
+# the 0031 state row, exactly as the 0025-0030 plants above,
+# with the seeded genesis lock head standing throughout.
+# guard_fail, the two guard functions and the replaced
+# validator are pinned by full pg_proc profile and body
+# digest with no same-name overload, their exact proacl and
+# return types, the three tables by exact relacl, type ACL,
+# columns and definition hashes, all seven user triggers by
+# exact profile with constraint identity, the old matrix
+# constraint validated with its slice 0002 definition hash
+# and no _0031 constraint standing, the exact schema app
+# inventories, no extra migration or public object, no
+# sequence, no committed recovery-key revoke head row and
+# the exact slice 0019 default-privilege rows, so every
+# plant must reject before the ALTER sequence runs.
+PLANTS_0031 = [
+    ("validator body replaced trivial",
+     "CREATE OR REPLACE FUNCTION "
+     "app.validate_account_device_registry() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NULL;\nEND;\n$$;"),
+    ("guard_fail body drifted",
+     "CREATE OR REPLACE FUNCTION app.guard_fail() "
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("public execute on validator",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.validate_account_device_registry() TO PUBLIC;"),
+    ("worker execute on validator",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.validate_account_device_registry() "
+     "TO duetvault_worker;"),
+    ("validator overload planted",
+     "CREATE FUNCTION "
+     "app.validate_account_device_registry(integer) "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NULL;\nEND;\n$$;"),
+    ("head constraint trigger disabled",
+     "ALTER TABLE app.account_device_registries "
+     "DISABLE TRIGGER "
+     "trg_account_device_registries_valid;"),
+    ("entry constraint trigger initially immediate",
+     "DROP TRIGGER "
+     "trg_account_devices_valid "
+     "ON app.account_devices;\n"
+     "CREATE CONSTRAINT TRIGGER "
+     "trg_account_devices_valid "
+     "AFTER INSERT OR UPDATE "
+     "ON app.account_devices "
+     "DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW "
+     "EXECUTE FUNCTION "
+     "app.validate_account_device_registry();"),
+    ("default privileges grant worker select on tables",
+     "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner "
+     "IN SCHEMA app GRANT SELECT ON TABLES "
+     "TO duetvault_worker;"),
+    # Guard functions and triggers of the three tables.
+    ("head guard trigger disabled",
+     "ALTER TABLE app.account_device_registries "
+     "DISABLE TRIGGER trg_account_device_registries_guard;"),
+    ("entry guard trigger disabled",
+     "ALTER TABLE app.account_devices "
+     "DISABLE TRIGGER trg_account_devices_guard;"),
+    ("head guard body replaced trivial",
+     "CREATE OR REPLACE FUNCTION "
+     "app.guard_account_device_registries() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+    ("entry guard body replaced trivial",
+     "CREATE OR REPLACE FUNCTION "
+     "app.guard_account_devices() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+    ("head guard overload planted",
+     "CREATE FUNCTION "
+     "app.guard_account_device_registries(integer) "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+    ("worker execute on head guard",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.guard_account_device_registries() "
+     "TO duetvault_worker;"),
+    ("guard trigger recreated without delete",
+     "DROP TRIGGER trg_account_devices_guard "
+     "ON app.account_devices;\n"
+     "CREATE TRIGGER trg_account_devices_guard "
+     "BEFORE INSERT OR UPDATE "
+     "ON app.account_devices "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_devices();"),
+    ("guard trigger recreated update of column",
+     "DROP TRIGGER trg_account_device_registries_guard "
+     "ON app.account_device_registries;\n"
+     "CREATE TRIGGER trg_account_device_registries_guard "
+     "BEFORE INSERT OR UPDATE OF generation OR DELETE "
+     "ON app.account_device_registries "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_device_registries();"),
+    # Tables: ACL, constraints, columns, RLS, indirect paths.
+    ("worker select on entries",
+     "GRANT SELECT ON TABLE "
+     "app.account_devices "
+     "TO duetvault_worker;"),
+    ("app delete on ledger entries",
+     "GRANT DELETE ON TABLE "
+     "app.account_operation_ledger_entries "
+     "TO duetvault_app;"),
+    ("worker column select on primary device",
+     "GRANT SELECT (primary_device_id) ON TABLE "
+     "app.account_device_registries "
+     "TO duetvault_worker;"),
+    ("worker usage on entry row type",
+     "GRANT USAGE ON TYPE app.account_devices "
+     "TO duetvault_worker;"),
+    ("check constraint definition widened",
+     "ALTER TABLE app.account_device_registries "
+     "DROP CONSTRAINT "
+     "ck_account_device_registries_generation;\n"
+     "ALTER TABLE app.account_device_registries "
+     "ADD CONSTRAINT "
+     "ck_account_device_registries_generation "
+     "CHECK (generation BETWEEN 0 AND 1000000000);"),
+    ("matrix constraint definition widened",
+     "ALTER TABLE app.account_device_registries "
+     "DROP CONSTRAINT "
+     "ck_account_device_registries_last_operation_matrix;\n"
+     "ALTER TABLE app.account_device_registries "
+     "ADD CONSTRAINT "
+     "ck_account_device_registries_last_operation_matrix "
+     "CHECK (true);"),
+    ("matrix constraint not validated",
+     "ALTER TABLE app.account_device_registries "
+     "DROP CONSTRAINT "
+     "ck_account_device_registries_last_operation_matrix;\n"
+     "ALTER TABLE app.account_device_registries "
+     "ADD CONSTRAINT "
+     "ck_account_device_registries_last_operation_matrix "
+     "CHECK (true) NOT VALID;"),
+    ("leftover 0031 constraint planted",
+     "ALTER TABLE app.account_device_registries "
+     "ADD CONSTRAINT "
+     "ck_account_device_registries"
+     "_last_operation_matrix_0031 "
+     "CHECK (true) NOT VALID;"),
+    ("column added to entries",
+     "ALTER TABLE app.account_devices "
+     "ADD COLUMN planted_axis bigint;"),
+    ("row security enabled on head",
+     "ALTER TABLE app.account_device_registries "
+     "ENABLE ROW LEVEL SECURITY;"),
+    ("policy planted on head",
+     "CREATE POLICY planted_policy "
+     "ON app.account_device_registries "
+     "USING (true);"),
+    ("rewrite rule planted on entries",
+     "CREATE RULE planted_rule AS ON INSERT "
+     "TO app.account_devices "
+     "DO INSTEAD NOTHING;"),
+    ("extra trigger planted on ledger entries",
+     "CREATE TRIGGER trg_planted_extra "
+     "BEFORE INSERT ON app.account_operation_ledger_entries "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_operation_ledger_entries();"),
+    ("inheritance child planted under entries",
+     "CREATE TABLE app.planted_child () "
+     "INHERITS (app.account_devices);"),
+    ("entry foreign key dropped",
+     "ALTER TABLE app.account_devices "
+     "DROP CONSTRAINT "
+     "fk_account_devices_registry;"),
+    # Committed-state shape: a recovery-key revoke head row
+    # planted past the dropped old matrix (the definition
+    # hash and the committed-state ban both stand against
+    # it; the old matrix itself would have rejected the
+    # head write, which the old-matrix plant before this
+    # slice proves separately).
+    ("recovery revoke head row planted",
+     "ALTER TABLE app.account_device_registries "
+     "DROP CONSTRAINT "
+     "ck_account_device_registries_last_operation_matrix;\n"
+     + "\n".join(_0031_revoke_statements(
+         _ACCOUNT_0031, _PRIMARY_0031, _SECONDARY_0031,
+         "recovery_key", "true"))),
+    # Migration schema, state, extra objects, event trigger.
+    ("worker usage on migration schema",
+     "GRANT USAGE ON SCHEMA migration "
+     "TO duetvault_worker;"),
+    ("worker select on state table",
+     "GRANT SELECT ON TABLE migration.applied_migrations "
+     "TO duetvault_worker;"),
+    ("extra table planted in app",
+     "CREATE TABLE app.planted_extra "
+     "(planted_id uuid NOT NULL);"),
+    ("extra function planted in app",
+     "CREATE FUNCTION app.planted_extra() "
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\nEND;\n$$;"),
+    ("table planted in migration",
+     "CREATE TABLE migration.planted_extra "
+     "(planted_id uuid NOT NULL);"),
+    # An event trigger itself needs a superuser to plant,
+    # which the owner session rightly is not; the sequence
+    # plant covers the same no-extra-object preflight block
+    # from the owner session, and the event-trigger ban
+    # stays pinned statically.
+    ("sequence planted in app",
+     "CREATE SEQUENCE app.planted_seq;"),
+]
+
+
+def check_0031_old_matrix_plant(cid):
+    """The defect itself, before slice 0031 applies: the
+    enroll bundle stands, then the recovery-key revoke of
+    the primary by the active secondary is attempted at the
+    head write and must fail the slice 0002 matrix CHECK by
+    name; the whole bundle rolls back and no registry row
+    remains beside the seeded genesis lock head."""
+    with contextlib.closing(
+            Session(cid, on_error_stop=False)) as rejected:
+        rejected.send("SET ROLE duetvault_owner;")
+        rejected.send("SET search_path = '';")
+        rejected.send("BEGIN;")
+        for statement in _0031_enroll_statements(
+                _ACCOUNT_0031):
+            rejected.send(statement)
+        rejected.send(_0031_matrix_reject_statement(
+            _ACCOUNT_0031, _REVOKE_OPERATION_0031,
+            _PRIMARY_0031, _SECONDARY_0031,
+            "recovery_key", "true"))
+        require(rejected.send("SELECT 'matrix-rejected';")
+                == ["matrix-rejected"],
+                "slice 0002 matrix accepted a recovery-key "
+                "revoke of the primary")
+        rejected.send("ROLLBACK;")
+        require(rejected.send(
+            "SELECT (SELECT count(*) FROM app.accounts), "
+            "(SELECT count(*) FROM "
+            "app.account_device_registries), "
+            "(SELECT count(*) FROM app.account_devices);")
+            == ["1|0|0"],
+            "0031 old-matrix plant left state behind")
+    print("row plant checks: recovery-key revoke of the "
+          "primary rejected by the slice 0002 matrix CHECK, "
+          "rolled back", flush=True)
+
+
+def check_0031_row_plants(cid, s):
+    """Regression row plants for the slice 0031 repair, run
+    after the clean apply inside transactions that roll
+    back, against the seeded genesis baseline of one
+    account and no registry row. The recovery-key revoke of
+    the primary by the active secondary and the password
+    revoke of the secondary are accepted at their commit
+    state with the validator forced immediate; the
+    recovery-key revoke of the secondary is rejected by the
+    widened matrix CHECK by name and, with the matrix
+    dropped inside the plant transaction, by the replaced
+    validator alone; a revoked actor is rejected by the
+    head guard, and a self actor, a null actor and
+    was_primary false beside the primary target are each
+    rejected by the matrix CHECK by name."""
+    for label, target, actor, reauth, was_primary, state in (
+            ("recovery-key revoke of the primary by the "
+             "active secondary",
+             _PRIMARY_0031, _SECONDARY_0031,
+             "recovery_key", "true", "revoked|active"),
+            ("password revoke of the secondary",
+             _SECONDARY_0031, _PRIMARY_0031,
+             "vault_password", "false", "active|revoked")):
+        s.send("BEGIN;")
+        for statement in _0031_revoke_statements(
+                _ACCOUNT_0031, target, actor, reauth,
+                was_primary):
+            s.send(statement)
+        s.send("SET CONSTRAINTS "
+               "app.trg_account_device_registries_valid, "
+               "app.trg_account_devices_valid, "
+               "app.trg_account_pending_device_begin_refs_valid "
+               "IMMEDIATE;")
+        require(s.send(
+            "SELECT (SELECT generation FROM "
+            "app.account_device_registries "
+            f"WHERE account_id = '{_ACCOUNT_0031}'), "
+            "(SELECT status FROM app.account_devices "
+            f"WHERE account_id = '{_ACCOUNT_0031}' "
+            f"AND device_id = '{_PRIMARY_0031}'), "
+            "(SELECT status FROM app.account_devices "
+            f"WHERE account_id = '{_ACCOUNT_0031}' "
+            f"AND device_id = '{_SECONDARY_0031}'), "
+            "(SELECT count(*) FROM "
+            "app.account_operation_ledger_entries "
+            f"WHERE account_id = '{_ACCOUNT_0031}');")
+            == ["4|" + state + "|3"],
+            f"0031 {label} row plant state mismatch")
+        s.send("ROLLBACK;")
+        require(s.send(
+            "SELECT (SELECT count(*) FROM app.accounts), "
+            "(SELECT count(*) FROM "
+            "app.account_device_registries), "
+            "(SELECT count(*) FROM app.account_devices);")
+            == ["1|0|0"],
+            f"0031 {label} row plant did not roll back clean")
+        print(f"row plant checks: {label} accepted at its "
+              "commit state, rolled back", flush=True)
+    for label, target, actor, reauth, was_primary in (
+            ("recovery-key revoke of the secondary",
+             _SECONDARY_0031, _PRIMARY_0031,
+             "recovery_key", "false"),
+            ("self revoke of the primary",
+             _PRIMARY_0031, _PRIMARY_0031,
+             "recovery_key", "true"),
+            ("actorless revoke of the primary",
+             _PRIMARY_0031, None,
+             "recovery_key", "true"),
+            ("recovery-key revoke of the primary with "
+             "was_primary false",
+             _PRIMARY_0031, _SECONDARY_0031,
+             "recovery_key", "false")):
+        with contextlib.closing(
+                Session(cid, on_error_stop=False)) as rejected:
+            rejected.send("SET ROLE duetvault_owner;")
+            rejected.send("SET search_path = '';")
+            rejected.send("BEGIN;")
+            for statement in _0031_enroll_statements(
+                    _ACCOUNT_0031):
+                rejected.send(statement)
+            rejected.send(_0031_matrix_reject_statement(
+                _ACCOUNT_0031, _REVOKE_OPERATION_0031,
+                target, actor, reauth, was_primary))
+            require(rejected.send("SELECT 'matrix-rejected';")
+                    == ["matrix-rejected"],
+                    f"0031 widened matrix accepted a {label}")
+            rejected.send("ROLLBACK;")
+            require(rejected.send(
+                "SELECT (SELECT count(*) FROM app.accounts), "
+                "(SELECT count(*) FROM "
+                "app.account_device_registries), "
+                "(SELECT count(*) FROM app.account_devices);")
+                == ["1|0|0"],
+                f"0031 {label} plant left state behind")
+        print(f"row plant checks: {label} rejected by the "
+              "widened matrix CHECK, rolled back", flush=True)
+    # Validator-only variant: the matrix dropped inside the
+    # plant transaction, so only the replaced validator's
+    # revoke reauth hunk can reject the recovery-key revoke
+    # of the secondary at its commit state.
+    with contextlib.closing(
+            Session(cid, on_error_stop=False)) as rejected:
+        rejected.send("SET ROLE duetvault_owner;")
+        rejected.send("SET search_path = '';")
+        rejected.send("BEGIN;")
+        rejected.send(
+            "ALTER TABLE app.account_device_registries "
+            "DROP CONSTRAINT "
+            "ck_account_device_registries"
+            "_last_operation_matrix;")
+        for statement in _0031_revoke_statements(
+                _ACCOUNT_0031, _SECONDARY_0031,
+                _PRIMARY_0031, "recovery_key", "false"):
+            rejected.send(statement)
+        require(rejected.send("SELECT 'planted';")
+                == ["planted"],
+                "0031 validator-only plant itself failed")
+        rejected.send(
+            "SET CONSTRAINTS "
+            "app.trg_account_device_registries_valid, "
+            "app.trg_account_devices_valid IMMEDIATE;")
+        probe = rejected.send("SELECT 'applied';")
+        rejected.send("ROLLBACK;")
+        require(probe == [],
+                "0031 validator accepted a recovery-key "
+                "revoke of the secondary")
+        require(rejected.send(
+            "SELECT (SELECT count(*) FROM app.accounts), "
+            "(SELECT count(*) FROM "
+            "app.account_device_registries), "
+            "(SELECT count(*) FROM app.account_devices);")
+            == ["1|0|0"],
+            "0031 validator-only plant left state behind")
+    print("row plant checks: recovery-key revoke of the "
+          "secondary rejected by the replaced validator "
+          "alone, rolled back", flush=True)
+    # Revoked actor: the secondary is revoked first, then
+    # presents the recovery key against the primary; the
+    # head guard's active-actor demand must reject it.
+    with contextlib.closing(
+            Session(cid, on_error_stop=False)) as rejected:
+        rejected.send("SET ROLE duetvault_owner;")
+        rejected.send("SET search_path = '';")
+        rejected.send("BEGIN;")
+        for statement in _0031_revoke_statements(
+                _ACCOUNT_0031, _SECONDARY_0031,
+                _PRIMARY_0031, "vault_password", "false"):
+            rejected.send(statement)
+        head = _0031_revoke_head_statement(
+            _ACCOUNT_0031, _SECOND_REVOKE_OPERATION_0031,
+            _PRIMARY_0031, _SECONDARY_0031,
+            "recovery_key", "true", 5)
+        rejected.send(f"""DO $$
+BEGIN
+    BEGIN
+{head}
+        RAISE EXCEPTION 'revoked actor accepted';
+    EXCEPTION WHEN SQLSTATE '55000' THEN
+        NULL;
+    END;
+END;
+$$;""")
+        require(rejected.send("SELECT 'guard-rejected';")
+                == ["guard-rejected"],
+                "0031 head guard accepted a revoked actor")
+        rejected.send("ROLLBACK;")
+        require(rejected.send(
+            "SELECT (SELECT count(*) FROM app.accounts), "
+            "(SELECT count(*) FROM "
+            "app.account_device_registries), "
+            "(SELECT count(*) FROM app.account_devices);")
+            == ["1|0|0"],
+            "0031 revoked actor plant left state behind")
+    print("row plant checks: recovery-key revoke by a "
+          "revoked actor rejected by the head guard, "
+          "rolled back", flush=True)
+
+
 def check_fixture_shape():
     # Fail closed before Docker starts if the fixture lags the
     # migration chain again (it sat at 22 while 0023-0025
@@ -3018,12 +3709,17 @@ def check_fixture_shape():
     # head, old-body transition error plant and genesis,
     # lock bundle, initiate bundle, withheld-operation,
     # withheld-history, per-snapshot-history and
-    # history-delete row plants,
+    # history-delete row plants, and 38 preflight plants
+    # for 0031 plus its old-matrix recovery-revoke
+    # rejection plant and recovery-revoke-primary,
+    # password-revoke-secondary, recovery-revoke-secondary
+    # (matrix and validator-only), revoked-actor, self,
+    # null-actor and was_primary-false row plants,
     # and a dropped plant would
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 30,
+    require(files[-1].version == LAST_MIGRATION == 31,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -3058,6 +3754,10 @@ def check_fixture_shape():
     labels = [label for label, _plant in PLANTS_0030]
     require(len(labels) == 38 and len(set(labels)) == 38,
             "0030 plant inventory shrank or duplicated "
+            "a label")
+    labels = [label for label, _plant in PLANTS_0031]
+    require(len(labels) == 38 and len(set(labels)) == 38,
+            "0031 plant inventory shrank or duplicated "
             "a label")
     labels = [label for label, _insert
               in ROW_PLANTS_0027_ACCEPTED
@@ -3217,6 +3917,9 @@ def main():
         seed_0030_genesis_head(cid)
         check_0030_old_body_plant(cid)
         check_preflight_plants(cid, 30, PLANTS_0030)
+        run(cid, [30], final=False)
+        check_0031_old_matrix_plant(cid)
+        check_preflight_plants(cid, 31, PLANTS_0031)
         run(cid, [LAST_MIGRATION])
         run(cid, ())
 
