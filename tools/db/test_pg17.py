@@ -108,12 +108,17 @@ MIGRATOR = "duetvault_migrator"
 # three lock tables, their relacl, column ACL,
 # constraints, columns, row security, policy, rule, extra
 # trigger, inheritance and foreign key, an operation row,
-# a history row, a non-genesis head row and a genesis head
+# a history row, a non-genesis head row, a genesis head
 # row planted past its disabled-then-reenabled guard with
 # its created instant one second off its account created
 # instant (validator-valid, so only the preflight
 # account-instant equality can reject it) beside the
-# seeded genesis head, the schema migration and state
+# seeded genesis head, and the seeded account created
+# instant nulled past its dropped NOT NULL and its
+# disabled-then-reenabled guard (no insert queues a
+# deferred validator, so only the null-safe preflight
+# comparison can reject it; a plain <> would pass on the
+# null result), the schema migration and state
 # ACLs, extra objects in app and migration, a sequence,
 # a disabled or initially immediate constraint trigger and
 # the owner default privileges in schema app -- with the
@@ -2609,17 +2614,26 @@ PLANTS_0030 = [
     # body could never have committed. Each plant bundle
     # carries its account operation ledger genesis, so the
     # rejection is the preflight emptiness, not the
-    # deferred ledger validator at COMMIT. The last plant
-    # is genesis-shaped and validator-valid (a genesis
+    # deferred ledger validator at COMMIT. The last two
+    # plants isolate the preflight account-instant
+    # equality, the slice 0020 genesis guard demand. The
+    # first is genesis-shaped and validator-valid (a genesis
     # snapshot carries no operation and the retained
     # history is empty, so the replaced validator would
     # pass it at COMMIT) with only its created and event
     # instants one second off the account created instant,
     # planted past the head guard disabled for the insert
     # and re-enabled before the file runs, so neither the
-    # guard nor the trigger-profile pin covers it: only
-    # the preflight account-instant equality, the slice
-    # 0020 genesis guard demand, can reject it.
+    # guard nor the trigger-profile pin covers it. The
+    # second drops the NOT NULL on accounts.created_at,
+    # disables the account guard, nulls the seeded account
+    # created instant and re-enables the guard: the update
+    # queues no deferred validator (the account ledger
+    # constraint trigger is insert-only and no lock row is
+    # touched), the accounts column shape is outside the
+    # three pinned tables, and a plain <> comparison would
+    # yield null and pass, so only the null-safe
+    # IS DISTINCT FROM disjunct can reject it.
     ("operation row planted",
      "\n".join(_0030_lock_statements(_ACCOUNT_0030_PLANT))),
     ("history row planted",
@@ -2636,6 +2650,15 @@ PLANTS_0030 = [
                       "+ interval '1 second'"))
      + "\nALTER TABLE app.account_locks "
        "ENABLE TRIGGER trg_account_locks_guard;"),
+    ("genesis account created instant null planted",
+     "ALTER TABLE app.accounts "
+     "ALTER COLUMN created_at DROP NOT NULL;\n"
+     "ALTER TABLE app.accounts "
+     "DISABLE TRIGGER trg_accounts_guard;\n"
+     f"UPDATE app.accounts SET created_at = NULL "
+     f"WHERE account_id = '{_ACCOUNT_0030_SEED}';\n"
+     "ALTER TABLE app.accounts "
+     "ENABLE TRIGGER trg_accounts_guard;"),
     # Migration schema, state, extra objects, event trigger.
     ("worker usage on migration schema",
      "GRANT USAGE ON SCHEMA migration "
@@ -2973,7 +2996,7 @@ def check_fixture_shape():
     # accepted and two rejected canceller row plants, 33
     # ACL and inventory plants for 0028, 34 preflight
     # plants for 0029 plus its genesis, valid bundle and
-    # record-without-meter regression row plants, and 37
+    # record-without-meter regression row plants, and 38
     # preflight plants for 0030 plus its seeded genesis
     # head, old-body transition error plant and genesis,
     # lock bundle, initiate bundle, withheld-operation,
@@ -3003,7 +3026,7 @@ def check_fixture_shape():
             "0029 plant inventory shrank or duplicated "
             "a label")
     labels = [label for label, _plant in PLANTS_0030]
-    require(len(labels) == 37 and len(set(labels)) == 37,
+    require(len(labels) == 38 and len(set(labels)) == 38,
             "0030 plant inventory shrank or duplicated "
             "a label")
     labels = [label for label, _insert

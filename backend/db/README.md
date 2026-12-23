@@ -58,7 +58,7 @@ thái commit và bundle thiếu meter bị reject, ép validator
 immediate trong transaction rollback — snapshot đầu sổ
 dưới body 0024 lỗi đọc `NEW.transfer_id`, trường hàng đầu
 sổ không có, nên plant genesis là regression proof của
-bản sửa) cùng 0030 (37 plant preflight trên object nó
+bản sửa) cùng 0030 (38 plant preflight trên object nó
 pin như 0029: body validator/guard thay trivial,
 `guard_fail` drift, PUBLIC/worker EXECUTE, overload cùng
 tên, disable guard/constraint trigger, constraint trigger
@@ -66,10 +66,14 @@ lịch sử tạo lại `INITIALLY IMMEDIATE`, guard trigger tạo
 lại thiếu DELETE/`UPDATE OF`, worker/app thừa trên
 relacl/column ACL, check nới, cột thêm, RLS/policy/rule/
 trigger thừa/inheritance/FK drop, hàng operation/lịch
-sử/đầu qua genesis và đầu genesis lệch mốc tạo tài khoản
+sử/đầu qua genesis, đầu genesis lệch mốc tạo tài khoản
 một giây trồng qua guard tắt-rồi-bật lại (validator-valid,
 chỉ pin mốc tài khoản của preflight reject được) cạnh đầu
-genesis seed, ACL schema
+genesis seed và mốc tạo tài khoản seed bị null hoá qua
+drop NOT NULL + guard tài khoản tắt-rồi-bật lại (không
+insert nên không queue validator deferred, `<>` trần cho
+kết quả null mà qua, chỉ so sánh null-safe
+`IS DISTINCT FROM` của preflight reject được), ACL schema
 `migration`/state thừa, object thừa ở
 `app`/`migration`, sequence, default-privileges plant;
 trước khi 0030 áp, một bundle genesis seed (tài khoản,
@@ -1479,8 +1483,9 @@ là trạng thái lịch sử ở thời điểm viết slice.
   1, `lock_epoch` 0, unlocked, mọi trục
   episode/chờ/thao tác cuối null, mốc tạo = mốc sự kiện
   = mốc tạo của hàng `accounts`, join trái thiếu hàng tài
-  khoản thì fail-closed — đẳng thức guard genesis 0020
-  đòi mà validator không phán lại).
+  khoản và mốc tạo tài khoản null đều fail-closed nhờ so
+  sánh null-safe `IS DISTINCT FROM` — đẳng thức guard
+  genesis 0020 đòi mà validator không phán lại).
   Một `CREATE OR REPLACE FUNCTION`, `REVOKE ALL ... FROM
   PUBLIC` lại trên validator, không bảng/cột/constraint/
   index/trigger/function/grant mới, worker không grant,
@@ -1493,7 +1498,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   nên không bị reject. Residual: nháp chưa áp dụng, chưa
   chứng minh trên PostgreSQL 17 thật, fixture PG17
   (bundle genesis seed kèm sổ thao tác tài khoản genesis
-  + plant lỗi body cũ + 37 plant preflight +
+  + plant lỗi body cũ + 38 plant preflight +
   plant hàng genesis/bundle khóa/bundle initiate/thiếu
   operation/thiếu lịch sử/thiếu lịch sử per-snapshot/
   DELETE lịch sử) mới là bằng
@@ -1898,7 +1903,7 @@ python3 backend/db/check_static.py
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + ba mươi
 migration + hằng assert của runner; tổng 5717 kiểm
-tra/2460 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+tra/2461 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1970,7 +1975,7 @@ trigger/relacl/column ACL/emptiness/event trigger/
 inventory, exact-array thêm/bỏ/trùng hàng và thêm pin;
 fixture bị reject đỏ ở marker/pairing/main-chain/
 exact-array/definition/ACL thật, không chỉ hash), slice
-0030 có 213 kiểm tra và 75 fixture đột biến (hai IF
+0030 có 213 kiểm tra và 76 fixture đột biến (hai IF
 per-snapshot revert AND-guard, nhánh ngoài bỏ/nới sang
 bảng khác/phủ định, nới đòi operation/initiate từng
 snapshot và xét đầu hiện tại, `md5` body cũ
@@ -1978,7 +1983,8 @@ guard/validator flip/invert, hash định nghĩa flip, state
 30→29, SECURITY DEFINER, đổi `search_path`, bỏ revoke/
 thêm grant worker, pin guard trigger/relacl/column ACL/
 genesis-only gồm đẳng thức mốc tạo tài khoản join trái
-fail-closed, `num_nonnulls` = 0 hai trục,
+fail-closed và so sánh null-safe `IS DISTINCT FROM`
+(revert về `<>` trần đỏ riêng), `num_nonnulls` = 0 hai trục,
 `session_replication_role` origin và membership sole
 migrator-in-owner set-only/event trigger/inventory,
 exact-array thêm/bỏ/trùng hàng và thêm pin; fixture bị reject đỏ ở

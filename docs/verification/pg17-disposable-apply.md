@@ -167,13 +167,16 @@ rỗng; sổ thao tác genesis là phần qua
 plant sau đó mang baseline một tài khoản/một đầu khóa/
 một đầu sổ/một mục sổ), một bundle chuyển khóa hợp lệ
 ép snapshot operation immediate dưới body 0020 đòi lỗi
-(defect thật, rollback), plant 37 dạng drift trên
+(defect thật, rollback), plant 38 dạng drift trên
 object 0030 pin —
-gồm hàng operation, hàng lịch sử, hàng đầu qua genesis
-và đầu genesis lệch mốc tạo tài khoản một giây trồng qua
+gồm hàng operation, hàng lịch sử, hàng đầu qua genesis,
+đầu genesis lệch mốc tạo tài khoản một giây trồng qua
 guard tắt-rồi-bật lại (validator-valid, chỉ pin mốc tài
 khoản của preflight reject được) trồng cạnh đầu genesis
-seed — kèm hàng state 30, đòi
+seed và mốc tạo tài khoản seed null hoá qua drop NOT
+NULL + guard tài khoản tắt-rồi-bật lại (chỉ so sánh
+null-safe `IS DISTINCT FROM` reject được) — kèm hàng
+state 30, đòi
 file 0030 fail preflight, rollback từng plant, áp 0030
 sạch và chạy lại không pending. Sau lượt áp sạch, plant
 hàng relay của 0029 (genesis đầu sổ, bundle admission hợp

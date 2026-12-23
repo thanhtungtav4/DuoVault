@@ -30480,9 +30480,12 @@ def mutation_fixtures_0029(sql: str) -> list[tuple[str, str, bool]]:
 # shape (operation and history tables empty, every head
 # row in the exact genesis shape, its created instant
 # exactly its accounts row created instant under a left
-# join that fails closed on a missing account row, the
-# equality the slice 0020 head guard demanded and the
-# validator never re-judges). Every exact-array pin
+# join that fails closed on a missing account row and a
+# null-safe IS DISTINCT FROM comparison that fails closed
+# on a null accounts created instant instead of passing
+# on the null result a plain <> would yield, the equality
+# the slice 0020 head guard demanded and the validator
+# never re-judges). Every exact-array pin
 # is parsed and compared whole, in order, so an extra,
 # dropped or duplicated row inside an array fails here and
 # not only on the frozen hash, and the replacement body is
@@ -30502,13 +30505,13 @@ EXPECTED_HASHES_0030 = {
     'function:validate_account_lock':
         '3bb220fb914731f2',
     'migration:normalized':
-        'ae72ea2ac85b05c3',
+        'ba169479e81b060a',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        'af94e86496e15eee',
+        '35f08e1b4d7983f0',
     'statement:revoke:0':
         '2cdc031bf3285918'}
 EXPECTED_KINDS_0030 = [
@@ -30707,10 +30710,11 @@ MARKERS_0030 = [
     ("preflight head genesis account instant left join",
      "LEFT JOIN app.accounts AS a "
      "ON a.account_id = l.account_id", 1),
-    ("preflight head genesis account instant equality, "
-     "missing account fails closed",
+    ("preflight head genesis account instant equality "
+     "null-safe, missing account and null account instant "
+     "fail closed",
      "a.account_id IS NULL OR "
-     "l.created_at <> a.created_at", 1),
+     "l.created_at IS DISTINCT FROM a.created_at", 1),
 ]
 BOUND_MARKERS_0030 = []
 EXPECTED_GRANTS_0030 = set()
@@ -31613,8 +31617,15 @@ def mutation_fixtures_0030(sql: str) -> list[tuple[str, str, bool]]:
          True),
         ("0030 preflight genesis account instant equality "
          "weakened rejected",
-         once("                OR l.created_at <> a.created_at) THEN",
+         once("                OR l.created_at IS DISTINCT FROM\n"
+              "                    a.created_at) THEN",
               "                OR l.created_at < a.created_at) THEN"),
+         True),
+        ("0030 preflight genesis account instant null-safe "
+         "comparison reverted to plain <> rejected",
+         once("                OR l.created_at IS DISTINCT FROM\n"
+              "                    a.created_at) THEN",
+              "                OR l.created_at <> a.created_at) THEN"),
          True),
         ("0030 preflight genesis account left join weakened "
          "to inner rejected",

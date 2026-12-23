@@ -103,7 +103,9 @@
 -- 1, lock_epoch 0, unlocked, every episode, pending and
 -- last operation axis null, created and event instants
 -- equal and the created instant exactly the accounts row
--- created instant the slice 0020 head guard demanded) for
+-- created instant the slice 0020 head guard demanded, a
+-- null accounts created instant failing closed under the
+-- null-safe comparison, not passing on a null result) for
 -- the replaced body to judge from here on. That
 -- shape is asserted in the preflight, not merely stated
 -- here: an operation or history row, or a head row past
@@ -147,8 +149,9 @@
 -- public object, no event trigger, and the genesis-only
 -- committed shape: operation and history tables empty,
 -- every head row in the exact genesis shape, its created
--- instant exactly its accounts row created instant, a
--- head row with no accounts row failing closed);
+-- instant exactly its accounts row created instant under
+-- a null-safe comparison, a head row with no accounts row
+-- or a null accounts created instant failing closed);
 -- LV-B2 the two per-snapshot demands nested inside one
 -- outer branch keyed on the trigger table, entered only
 -- for a queued head snapshot, so an operation or history
@@ -1884,9 +1887,12 @@ BEGIN
     -- operation or history row, a head row past genesis, or
     -- a genesis-shaped head row whose created instant is
     -- off its account created instant (or whose account row
-    -- is absent, which the left join fails closed instead
-    -- of passing on a null comparison) was planted past the
-    -- guards by a route outside the reviewed chain and is
+    -- is absent, which the left join fails closed, or whose
+    -- account created instant is null, which the null-safe
+    -- IS DISTINCT FROM comparison fails closed instead of
+    -- passing on the null result a plain <> would yield)
+    -- was planted past the guards by a route outside the
+    -- reviewed chain and is
     -- drift the replaced body must not silently adopt and
     -- re-judge; a genesis head row on its account created
     -- instant, the one state the old body admitted, passes.
@@ -1919,7 +1925,8 @@ BEGIN
             LEFT JOIN app.accounts AS a
                 ON a.account_id = l.account_id
             WHERE a.account_id IS NULL
-                OR l.created_at <> a.created_at) THEN
+                OR l.created_at IS DISTINCT FROM
+                    a.created_at) THEN
         RAISE EXCEPTION 'duetvault account lock validator preflight failed';
     END IF;
 END
