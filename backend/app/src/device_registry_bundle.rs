@@ -40,18 +40,93 @@
 //!   `InvalidBundle`; đủ 8 trục chuỗi khôi phục/freshness dựng
 //!   `Promote` exact từ đầu sổ, reauth mật khẩu két/khóa khôi
 //!   phục, cấm bịa `None`.
-//! - [`DeviceRegistryBundleStore::create_genesis_registry`]
-//!   insert-if-absent trong một critical section: đã có bundle (kể
-//!   cả trùng exact thiết bị/mốc) là `AlreadySeeded`, không ghi đè,
-//!   không `AlreadyApplied`, và kiểm tồn tại trước trần
-//!   `max_bundles` (`CapacityFull` khi đầy); bundle dựng hoàn toàn
-//!   từ record `AccountDeviceRegistry::create` (`generation = 1`,
-//!   đúng một mục `Active` là máy chính, slot/last-op/refs rỗng),
-//!   derivation + self-check xanh mới insert, không sentinel
-//!   `expected_generation` 0/-1. Adapter không chứng minh quyền
-//!   tạo tài khoản: caller chỉ gọi trong giao dịch genesis qua
-//!   [`duovault_domain::account_creation::plan_account_creation`]
-//!   của domain, cấm bool/scope giả thay kế hoạch đó.
+//! - [`DeviceRegistryBundleStore::create_genesis_registry`] là
+//!   đường genesis duy nhất của bề mặt production: nhận
+//!   [`AccountCreationRequest`] + hai khẳng định genesis theo giá
+//!   trị (cháy trên mọi đường, kể cả lỗi), tự gọi
+//!   [`plan_account_creation`] trong cùng critical section với
+//!   insert — không nhận `account_id`/`device_id`/`now` rời,
+//!   không nhận bundle đã plan sẵn (cửa sổ khẳng định/khả dụng
+//!   email cũ, transplant aggregate), không bool/scope thay kế
+//!   hoạch. Thứ tự cố định: lock → plan → kiểm effects exact
+//!   `[AuditEntryRecorded{1}, OperationRecorded{1}]` →
+//!   `AlreadySeeded` → `CapacityFull` → dựng bundle từ chính
+//!   aggregate sổ thiết bị trong bundle đã plan + self-check →
+//!   insert. Cấm pre-check tồn tại/capacity trước plan (oracle
+//!   tồn tại tài khoản/capacity cho khẳng định rác). Đã có bundle
+//!   kể cả trùng exact mọi trục là `AlreadySeeded`, không
+//!   `AlreadyApplied`: store không lưu fingerprint nên không
+//!   phân loại exact-retry, thử lại exact thuộc caller tra sổ
+//!   khử trùng lặp trước khi gọi, trong phiên nghi thức genesis
+//!   đã xác thực. Thành công trả [`GenesisRegistryOutcome`]:
+//!   `generation = 1` + [`AccountCreationRemainder`] gồm bảy
+//!   aggregate còn lại và fingerprint (trường private, getter
+//!   tham chiếu, không bản sao sổ thiết bị đã insert, không
+//!   effects — đã tiêu thụ tại chỗ trong bundle). Mọi lỗi drop
+//!   remainder/effects, không trả phần nào. Lỗi genesis bọc
+//!   [`GenesisRegistryError`], `public_code` generic duy nhất
+//!   `account.creation_not_available` mọi biến thể. `seed_bundle`
+//!   chỉ tồn tại trong build test (`#[cfg(test)]`), bề mặt
+//!   production không có đường insert bundle dựng tay:
+//!
+//! ```compile_fail
+//! use duovault_app::device_registry_bundle::{
+//!     DeviceRegistryBundle, DeviceRegistryBundleStore,
+//!     DeviceRegistryBundleStoreLimits,
+//! };
+//! let store = DeviceRegistryBundleStore::new(
+//!     DeviceRegistryBundleStoreLimits {
+//!         max_bundles: 1,
+//!         max_entries_per_bundle: 1,
+//!         max_refs_per_bundle: 1,
+//!     },
+//! )
+//! .unwrap();
+//! let _ = store.seed_bundle(DeviceRegistryBundle {
+//!     head: todo!(),
+//!     entries: Vec::new(),
+//!     refs: Vec::new(),
+//! });
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::device_registry_bundle::{
+//!     DeviceRegistryBundleStore, DeviceRegistryBundleStoreLimits,
+//! };
+//! use duovault_domain::ids::{AccountId, DeviceId};
+//! use duovault_domain::invite::UnixSeconds;
+//! let store = DeviceRegistryBundleStore::new(
+//!     DeviceRegistryBundleStoreLimits {
+//!         max_bundles: 1,
+//!         max_entries_per_bundle: 1,
+//!         max_refs_per_bundle: 1,
+//!     },
+//! )
+//! .unwrap();
+//! let _ = store.create_genesis_registry(
+//!     AccountId::new(),
+//!     DeviceId::new(),
+//!     UnixSeconds::new(0),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::device_registry_bundle::DeviceRegistryBundleStore;
+//! use duovault_domain::account_creation::{
+//!     AccountCreationRequest, VerifiedAccountEmailOtpAssertion,
+//!     VerifiedVaultGenesisAssertion,
+//! };
+//! fn reuse(
+//!     store: &DeviceRegistryBundleStore,
+//!     request: AccountCreationRequest,
+//!     otp: VerifiedAccountEmailOtpAssertion,
+//!     vault: VerifiedVaultGenesisAssertion,
+//! ) {
+//!     let _ = store.create_genesis_registry(request, otp, vault);
+//!     let _ = store.create_genesis_registry(request, otp, vault);
+//! }
+//! ```
+//!
 //! - [`DeviceRegistryBundleStore::begin_pending_device`] một
 //!   critical section trọn vẹn: CAS `generation`, derivation +
 //!   rehydrate, khử trùng lặp `pending_id` vĩnh viễn trên refs
@@ -118,6 +193,15 @@
 //!   transaction), token direct-transfer cháy trên
 //!   từ chối adapter nên G1 phải CAS-check trước effectuate hoặc
 //!   rollback cùng transaction.
+//! - Genesis fake không atomic toàn tài khoản: sổ thiết bị đã
+//!   insert trong store này trước khi caller persist remainder;
+//!   caller drop/lỗi giữa chừng là genesis nửa vời. API không
+//!   enforce duy nhất toàn cục `device_id`/`email_identity`/
+//!   `operation_id` (store khóa theo `account_id`, khả dụng
+//!   email là snapshot caller đưa, không email index), không
+//!   chứng minh OTP/két thật (khẳng định là khẳng định tầng gọi
+//!   sau xác minh server). G1 thật ghi tám bản ghi + đặt chỗ
+//!   email trong một transaction.
 //! - Cột text DB dùng enum hàng đóng riêng (bảng map ở từng enum);
 //!   text lạ không biểu diễn được ở fake, parser
 //!   text/uuid/timestamptz giây nguyên là residual tầng DB. Chưa suy
@@ -129,6 +213,14 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
+use duovault_domain::account_audit_log::AccountAuditLog;
+use duovault_domain::account_closure::AccountClosure;
+use duovault_domain::account_creation::{
+    AccountCreationEffect, AccountCreationError, AccountCreationFingerprint,
+    AccountCreationRequest, VerifiedAccountEmailOtpAssertion, VerifiedVaultGenesisAssertion,
+    plan_account_creation,
+};
+use duovault_domain::device_directive::DeviceDirectiveLedger;
 use duovault_domain::device_registry::{
     AccountDeviceRegistry, AccountDeviceRegistryRecord, DeviceEntry, DeviceLastOperation,
     DeviceOperationFingerprint, DeviceRecordedOutcome, DeviceRegistryError, DeviceRegistryOutcome,
@@ -138,12 +230,16 @@ use duovault_domain::device_registry::{
     PromotionEvidence, VerifiedPendingDeviceCancellationAssertion,
     VerifiedPendingDeviceRequestAssertion,
 };
+use duovault_domain::email_change::AccountEmailChange;
 use duovault_domain::ids::{
     AccountId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId, VaultBackupOperationId,
     VaultSnapshotId,
 };
 use duovault_domain::invite::UnixSeconds;
+use duovault_domain::operation_ledger::AccountOperationLedger;
+use duovault_domain::quota_ledger::AccountQuotaLedger;
 use duovault_domain::sensitive_action::{ReauthenticationMethod, SensitiveActionGrant};
+use duovault_domain::vault_backup::AccountVaultBackup;
 
 /// Trần `generation` đầu sổ theo CHECK DB (`1..=1_000_000_000`).
 const MAX_GENERATION: i64 = 1_000_000_000;
@@ -198,6 +294,121 @@ impl fmt::Debug for DeviceRegistryBundleError {
 impl From<DeviceRegistryError> for DeviceRegistryBundleError {
     fn from(error: DeviceRegistryError) -> Self {
         Self::Domain(error)
+    }
+}
+
+/// Lỗi đường genesis đã bind kế hoạch: phân biệt lý do nội bộ
+/// (plan domain vs bundle store), ra ngoài chỉ
+/// [`Self::public_code`] generic duy nhất của tạo tài khoản,
+/// không phân biệt plan/`AlreadySeeded`/`CapacityFull`/`Poisoned`
+/// (oracle tồn tại tài khoản/email). `Debug` che toàn bộ.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GenesisRegistryError {
+    Plan(AccountCreationError),
+    Bundle(DeviceRegistryBundleError),
+}
+
+impl GenesisRegistryError {
+    /// Mã công khai generic duy nhất cho mọi biến thể genesis.
+    #[must_use]
+    pub const fn public_code(self) -> &'static str {
+        "account.creation_not_available"
+    }
+}
+
+impl fmt::Debug for GenesisRegistryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Plan(_) => "Plan(..)",
+            Self::Bundle(_) => "Bundle(..)",
+        })
+    }
+}
+
+impl From<AccountCreationError> for GenesisRegistryError {
+    fn from(error: AccountCreationError) -> Self {
+        Self::Plan(error)
+    }
+}
+
+impl From<DeviceRegistryBundleError> for GenesisRegistryError {
+    fn from(error: DeviceRegistryBundleError) -> Self {
+        Self::Bundle(error)
+    }
+}
+
+/// Bảy aggregate genesis còn lại + fingerprint sau khi sổ thiết
+/// bị đã insert vào store: caller persist trong cùng giao dịch
+/// genesis của mình (fake: residual nửa vời ở doc module).
+/// Trường private, getter tham chiếu; không bản sao sổ thiết bị,
+/// không effects (đã tiêu thụ tại chỗ), không `Clone`.
+pub struct AccountCreationRemainder {
+    email_change: AccountEmailChange,
+    account_closure: AccountClosure,
+    vault_backup: AccountVaultBackup,
+    audit_log: AccountAuditLog,
+    quota_ledger: AccountQuotaLedger,
+    operation_ledger: AccountOperationLedger,
+    device_directive_ledger: DeviceDirectiveLedger,
+    fingerprint: AccountCreationFingerprint,
+}
+
+impl fmt::Debug for AccountCreationRemainder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccountCreationRemainder(..)")
+    }
+}
+
+macro_rules! remainder_getters {
+    ($($field:ident: $ty:ty),+ $(,)?) => {$(
+        #[must_use]
+        pub const fn $field(&self) -> &$ty {
+            &self.$field
+        }
+    )+};
+}
+
+impl AccountCreationRemainder {
+    remainder_getters!(
+        email_change: AccountEmailChange,
+        account_closure: AccountClosure,
+        vault_backup: AccountVaultBackup,
+        audit_log: AccountAuditLog,
+        quota_ledger: AccountQuotaLedger,
+        operation_ledger: AccountOperationLedger,
+        device_directive_ledger: DeviceDirectiveLedger,
+        fingerprint: AccountCreationFingerprint
+    );
+}
+
+/// Kết quả genesis thành công: `generation` sổ thiết bị đã insert
+/// (luôn 1) + remainder caller phải persist. `Debug` che.
+pub struct GenesisRegistryOutcome {
+    generation: i64,
+    remainder: AccountCreationRemainder,
+}
+
+impl fmt::Debug for GenesisRegistryOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GenesisRegistryOutcome(..)")
+    }
+}
+
+impl GenesisRegistryOutcome {
+    #[must_use]
+    pub const fn generation(&self) -> i64 {
+        self.generation
+    }
+
+    #[must_use]
+    pub const fn remainder(&self) -> &AccountCreationRemainder {
+        &self.remainder
+    }
+
+    /// Tiêu hao outcome lấy remainder theo giá trị để persist.
+    #[must_use]
+    pub fn into_remainder(self) -> AccountCreationRemainder {
+        self.remainder
     }
 }
 
@@ -549,10 +760,8 @@ impl DeviceRegistryBundleStore {
     /// # Errors
     /// `InvalidBundle` khi `account_id` entries/refs lệch đầu sổ,
     /// `CapacityFull` khi vượt trần, `AlreadySeeded`, `Poisoned`.
-    pub fn seed_bundle(
-        &self,
-        bundle: DeviceRegistryBundle,
-    ) -> Result<(), DeviceRegistryBundleError> {
+    #[cfg(test)]
+    fn seed_bundle(&self, bundle: DeviceRegistryBundle) -> Result<(), DeviceRegistryBundleError> {
         if bundle.entries.len() > self.limits.max_entries_per_bundle
             || bundle.refs.len() > self.limits.max_refs_per_bundle
         {
@@ -580,37 +789,59 @@ impl DeviceRegistryBundleStore {
         Ok(())
     }
 
-    /// Genesis insert-if-absent (hợp đồng ở doc module): bundle
-    /// dựng hoàn toàn từ record `AccountDeviceRegistry::create`
-    /// (`generation = 1`, một mục `Active`, slot/last-op/refs
-    /// rỗng), derivation + self-check trước insert, toàn bộ cùng
-    /// một critical section. Adapter không chứng minh quyền tạo
-    /// tài khoản — caller chỉ gọi trong giao dịch genesis qua
-    /// [`duovault_domain::account_creation::plan_account_creation`],
-    /// cấm bool/scope giả thay kế hoạch đó. Đã có bundle kể cả
-    /// trùng exact là `AlreadySeeded` không ghi đè (không
-    /// `AlreadyApplied`), kiểm tồn tại trước trần `max_bundles`.
+    /// Genesis đã bind kế hoạch (hợp đồng ở doc module): plan
+    /// trong cùng critical section với insert, thứ tự lock →
+    /// plan → effects exact → `AlreadySeeded` → `CapacityFull` →
+    /// bundle từ aggregate sổ thiết bị của bundle đã plan +
+    /// self-check → insert. Yêu cầu + hai khẳng định cháy theo
+    /// giá trị trên mọi đường; mọi lỗi drop remainder/effects.
     ///
     /// # Errors
-    /// `AlreadySeeded`, `CapacityFull`, `InvalidBundle`, `Poisoned`.
+    /// [`GenesisRegistryError::Plan`] khi kế hoạch từ chối,
+    /// [`GenesisRegistryError::Bundle`] với `AlreadySeeded`,
+    /// `CapacityFull`, `InvalidBundle` (effects lệch/self-check)
+    /// hoặc `Poisoned`. Ra ngoài chỉ `public_code` generic.
     pub fn create_genesis_registry(
         &self,
-        account_id: AccountId,
-        initial_device_id: DeviceId,
-        now: UnixSeconds,
-    ) -> Result<i64, DeviceRegistryBundleError> {
+        request: AccountCreationRequest,
+        otp: VerifiedAccountEmailOtpAssertion,
+        vault: VerifiedVaultGenesisAssertion,
+    ) -> Result<GenesisRegistryOutcome, GenesisRegistryError> {
         let mut bundles = self.lock()?;
+        let bundle = plan_account_creation(request, otp, vault)?;
+        if bundle.effects()
+            != [
+                AccountCreationEffect::AuditEntryRecorded { sequence: 1 },
+                AccountCreationEffect::OperationRecorded { sequence: 1 },
+            ]
+        {
+            return Err(DeviceRegistryBundleError::InvalidBundle.into());
+        }
+        let parts = bundle.into_parts();
+        let account_id = parts.device_registry.account_id();
         if bundles.contains_key(&account_id) {
-            return Err(DeviceRegistryBundleError::AlreadySeeded);
+            return Err(DeviceRegistryBundleError::AlreadySeeded.into());
         }
         if bundles.len() >= self.limits.max_bundles {
-            return Err(DeviceRegistryBundleError::CapacityFull);
+            return Err(DeviceRegistryBundleError::CapacityFull.into());
         }
-        let aggregate = AccountDeviceRegistry::create(account_id, initial_device_id, now);
-        let next = bundle_from_record(&aggregate, None, false)?;
-        self_check(&next, &aggregate, now)?;
+        let now = parts.device_registry.created_at();
+        let next = bundle_from_record(&parts.device_registry, None, false)?;
+        self_check(&next, &parts.device_registry, now)?;
         bundles.insert(account_id, next);
-        Ok(1)
+        Ok(GenesisRegistryOutcome {
+            generation: 1,
+            remainder: AccountCreationRemainder {
+                email_change: parts.email_change,
+                account_closure: parts.account_closure,
+                vault_backup: parts.vault_backup,
+                audit_log: parts.audit_log,
+                quota_ledger: parts.quota_ledger,
+                operation_ledger: parts.operation_ledger,
+                device_directive_ledger: parts.device_directive_ledger,
+                fingerprint: parts.fingerprint,
+            },
+        })
     }
 
     /// `generation` hiện tại cho giao thức thử lại sau CAS conflict.
@@ -1727,19 +1958,28 @@ const fn map_reauth(row: ReauthMethodRow) -> ReauthenticationMethod {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use duovault_domain::account_audit_log::AccountAuditLogPolicy;
+    use duovault_domain::account_creation::{AccountCreationPolicy, RecoverySetup};
+    use duovault_domain::device_directive::DeviceDirectivePolicy;
     use duovault_domain::device_registry::{
         DeviceRegistryEffect, PendingDeviceCanceller, VerifiedBackupRestorePromotionAssertion,
         VerifiedPrimaryDeviceApprovalAssertion, VerifiedRecoveryKeyEnrollmentAssertion,
         VerifiedVaultReceiptAssertion,
     };
-    use duovault_domain::ids::{SensitiveOperationId, VaultBackupOperationId};
+    use duovault_domain::email_change::EmailIdentityAvailability;
+    use duovault_domain::ids::{AccountCreationOperationId, EmailIdentityId, SensitiveOperationId};
     use duovault_domain::lease::AccountState;
+    use duovault_domain::operation_ledger::{
+        AccountOperationLedgerPolicy, OperationIntentFingerprint,
+    };
+    use duovault_domain::quota_ledger::AccountQuotaLedgerPolicy;
     use duovault_domain::sensitive_action::DeviceTrustState;
     use duovault_domain::sensitive_action::{
         AccountRestriction, SensitiveAction, SensitiveActionContext, SensitiveActionPolicy,
         SensitiveGrantBinding, SessionAuthentication, VerifiedReauthentication,
         authorize_sensitive_action,
     };
+    use duovault_domain::vault_backup::VaultBackupPolicy;
     use std::sync::Arc;
 
     const T0: i64 = 1_700_000_000;
@@ -1748,11 +1988,15 @@ mod tests {
         UnixSeconds::new(T0 + offset)
     }
 
+    #[derive(Clone, Copy)]
     struct Fx {
         account: AccountId,
         primary: DeviceId,
         secondary: DeviceId,
         third: DeviceId,
+        operation: AccountCreationOperationId,
+        email: EmailIdentityId,
+        backup_operation: VaultBackupOperationId,
     }
 
     fn fx() -> Fx {
@@ -1761,7 +2005,105 @@ mod tests {
             primary: DeviceId::new(),
             secondary: DeviceId::new(),
             third: DeviceId::new(),
+            operation: AccountCreationOperationId::new(),
+            email: EmailIdentityId::new(),
+            backup_operation: VaultBackupOperationId::new(),
         }
+    }
+
+    /// Yêu cầu + hai khẳng định genesis hợp lệ exact cho `f`,
+    /// thiết bị đầu `device`, mốc `now_offset` (cửa sổ khẳng định
+    /// bao quanh mốc). Mỗi lời gọi dựng khẳng định tươi.
+    fn genesis_args(
+        f: &Fx,
+        device: DeviceId,
+        now_offset: i64,
+    ) -> (
+        AccountCreationRequest,
+        VerifiedAccountEmailOtpAssertion,
+        VerifiedVaultGenesisAssertion,
+    ) {
+        genesis_args_with(f, device, now_offset, EmailIdentityAvailability::Available)
+    }
+
+    fn genesis_args_with(
+        f: &Fx,
+        device: DeviceId,
+        now_offset: i64,
+        availability: EmailIdentityAvailability,
+    ) -> (
+        AccountCreationRequest,
+        VerifiedAccountEmailOtpAssertion,
+        VerifiedVaultGenesisAssertion,
+    ) {
+        let request = AccountCreationRequest {
+            operation_id: f.operation,
+            account_id: f.account,
+            email_identity: f.email,
+            device_id: device,
+            backup_operation_id: f.backup_operation,
+            availability,
+            policy: AccountCreationPolicy {
+                max_assertion_window_seconds: 600,
+            },
+            backup_policy: VaultBackupPolicy {
+                max_assertion_window_seconds: 300,
+                min_retained_complete: 2,
+                max_tracked_snapshots: 6,
+                restore_pin_ttl_seconds: 3600,
+            },
+            audit_policy: AccountAuditLogPolicy {
+                max_tracked_entries: 100,
+                retention_seconds: 90 * 24 * 60 * 60,
+            },
+            quota_policy: AccountQuotaLedgerPolicy {
+                max_tracked_entries: 1000,
+                terminal_retention_seconds: 90 * 24 * 60 * 60,
+            },
+            operation_ledger_policy: AccountOperationLedgerPolicy {
+                max_tracked_entries: 10_000,
+            },
+            operation_ledger_fingerprint: OperationIntentFingerprint::from_bytes([0x5A; 32]),
+            directive_policy: DeviceDirectivePolicy {
+                max_tracked_entries: 100,
+                terminal_retention_seconds: 90 * 24 * 60 * 60,
+                max_assertion_window_seconds: 600,
+            },
+            now: at(now_offset),
+        };
+        let otp = VerifiedAccountEmailOtpAssertion::from_server_verification(
+            f.account,
+            f.operation,
+            f.email,
+            at(now_offset - 60),
+            at(now_offset + 240),
+        );
+        let vault = VerifiedVaultGenesisAssertion::from_server_verification(
+            f.account,
+            f.operation,
+            device,
+            RecoverySetup::File,
+            at(now_offset - 60),
+            at(now_offset + 240),
+        );
+        (request, otp, vault)
+    }
+
+    fn genesis_ok(store: &DeviceRegistryBundleStore, f: &Fx) -> GenesisRegistryOutcome {
+        let (request, otp, vault) = genesis_args(f, f.primary, 0);
+        store.create_genesis_registry(request, otp, vault).unwrap()
+    }
+
+    fn genesis_err(
+        store: &DeviceRegistryBundleStore,
+        f: &Fx,
+        device: DeviceId,
+        now_offset: i64,
+    ) -> GenesisRegistryError {
+        let (request, otp, vault) = genesis_args(f, device, now_offset);
+        store
+            .create_genesis_registry(request, otp, vault)
+            .unwrap_err()
     }
 
     fn new_store() -> DeviceRegistryBundleStore {
@@ -3479,12 +3821,7 @@ mod tests {
         f: &Fx,
         candidate: DeviceId,
     ) -> PendingDeviceEnrollmentId {
-        assert_eq!(
-            store
-                .create_genesis_registry(f.account, f.primary, at(0))
-                .unwrap(),
-            1
-        );
+        assert_eq!(genesis_ok(store, f).generation(), 1);
         let pending_id = PendingDeviceEnrollmentId::new();
         let outcome = store
             .begin_pending_device(
@@ -3533,12 +3870,37 @@ mod tests {
     fn genesis_create_exact_load_and_begin_next() {
         let f = fx();
         let store = new_store();
-        assert_eq!(
-            store
-                .create_genesis_registry(f.account, f.primary, at(0))
-                .unwrap(),
-            1
-        );
+        let outcome = genesis_ok(&store, &f);
+        assert_eq!(outcome.generation(), 1);
+        // Remainder: bảy aggregate cùng tài khoản/mốc genesis,
+        // generation 6x1 + audit/operation 2, fingerprint exact.
+        let remainder = outcome.remainder();
+        assert_eq!(remainder.email_change().account_id(), f.account);
+        assert_eq!(remainder.email_change().generation(), 1);
+        assert_eq!(remainder.email_change().created_at(), at(0));
+        assert_eq!(remainder.account_closure().account_id(), f.account);
+        assert_eq!(remainder.account_closure().generation(), 1);
+        assert_eq!(remainder.account_closure().created_at(), at(0));
+        assert_eq!(remainder.vault_backup().account_id(), f.account);
+        assert_eq!(remainder.vault_backup().generation(), 1);
+        assert_eq!(remainder.vault_backup().created_at(), at(0));
+        assert_eq!(remainder.audit_log().account_id(), f.account);
+        assert_eq!(remainder.audit_log().generation(), 2);
+        assert_eq!(remainder.audit_log().tracked_count(), 1);
+        assert_eq!(remainder.quota_ledger().account_id(), f.account);
+        assert_eq!(remainder.quota_ledger().generation(), 1);
+        assert_eq!(remainder.quota_ledger().created_at(), at(0));
+        assert_eq!(remainder.operation_ledger().account_id(), f.account);
+        assert_eq!(remainder.operation_ledger().generation(), 2);
+        assert_eq!(remainder.device_directive_ledger().account_id(), f.account);
+        assert_eq!(remainder.device_directive_ledger().generation(), 1);
+        let fingerprint = remainder.fingerprint();
+        assert_eq!(fingerprint.operation_id(), f.operation);
+        assert_eq!(fingerprint.account_id(), f.account);
+        assert_eq!(fingerprint.email_identity(), f.email);
+        assert_eq!(fingerprint.device_id(), f.primary);
+        assert_eq!(fingerprint.backup_operation_id(), f.backup_operation);
+        assert_eq!(fingerprint.recovery_setup(), RecoverySetup::File);
         let bundle = stored_bundle(&store, f.account);
         assert_eq!(bundle.head.account_id, f.account);
         assert_eq!(bundle.head.primary_device_id, f.primary);
@@ -3585,38 +3947,166 @@ mod tests {
     }
 
     #[test]
+    fn genesis_plan_errors_leave_store_empty_no_reservation() {
+        // Từng lớp lỗi plan: gắn kết OTP lệch, cửa sổ hết hạn,
+        // availability Unavailable/Unknown, va UUID, policy hỏng.
+        // Store rỗng sau mỗi lỗi, genesis hợp lệ sau đó thành
+        // công ngay cả max_bundles = 1.
+        let f = fx();
+        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 1,
+            max_entries_per_bundle: 1,
+            max_refs_per_bundle: 1,
+        })
+        .unwrap();
+        let (request, _otp, vault) = genesis_args(&f, f.primary, 0);
+        let bad_otp = VerifiedAccountEmailOtpAssertion::from_server_verification(
+            f.account,
+            f.operation,
+            EmailIdentityId::new(),
+            at(-60),
+            at(240),
+        );
+        assert_eq!(
+            store
+                .create_genesis_registry(request, bad_otp, vault)
+                .unwrap_err(),
+            GenesisRegistryError::Plan(AccountCreationError::EmailOtpAssertionMismatch)
+        );
+        let (request, otp, vault) = genesis_args(&f, f.primary, 0);
+        let expired_otp = VerifiedAccountEmailOtpAssertion::from_server_verification(
+            f.account,
+            f.operation,
+            f.email,
+            at(-600),
+            at(-1),
+        );
+        let _ = otp;
+        assert!(matches!(
+            store
+                .create_genesis_registry(request, expired_otp, vault)
+                .unwrap_err(),
+            GenesisRegistryError::Plan(_)
+        ));
+        let (request, otp, _vault) = genesis_args(&f, f.primary, 0);
+        let bad_vault = VerifiedVaultGenesisAssertion::from_server_verification(
+            f.account,
+            f.operation,
+            f.secondary,
+            RecoverySetup::File,
+            at(-60),
+            at(240),
+        );
+        assert_eq!(
+            store
+                .create_genesis_registry(request, otp, bad_vault)
+                .unwrap_err(),
+            GenesisRegistryError::Plan(AccountCreationError::VaultGenesisAssertionMismatch)
+        );
+        for availability in [
+            EmailIdentityAvailability::Unavailable,
+            EmailIdentityAvailability::Unknown,
+        ] {
+            let (request, otp, vault) = genesis_args_with(&f, f.primary, 0, availability);
+            assert!(matches!(
+                store
+                    .create_genesis_registry(request, otp, vault)
+                    .unwrap_err(),
+                GenesisRegistryError::Plan(_)
+            ));
+        }
+        let (mut request, otp, vault) = genesis_args(&f, f.primary, 0);
+        request.email_identity = EmailIdentityId::from_uuid(f.account.as_uuid()).unwrap();
+        assert!(matches!(
+            store
+                .create_genesis_registry(request, otp, vault)
+                .unwrap_err(),
+            GenesisRegistryError::Plan(_)
+        ));
+        let (mut request, otp, vault) = genesis_args(&f, f.primary, 0);
+        request.policy.max_assertion_window_seconds = 0;
+        assert_eq!(
+            store
+                .create_genesis_registry(request, otp, vault)
+                .unwrap_err(),
+            GenesisRegistryError::Plan(AccountCreationError::InvalidPolicy)
+        );
+        assert_eq!(
+            store.generation(f.account).unwrap_err(),
+            DeviceRegistryBundleError::NotFound
+        );
+        // Không rò reservation: genesis hợp lệ qua với trần 1/1/1.
+        assert_eq!(genesis_ok(&store, &f).generation(), 1);
+    }
+
+    #[test]
     fn genesis_duplicate_exact_and_different_already_seeded_no_overwrite() {
         let f = fx();
         let store = new_store();
-        store
-            .create_genesis_registry(f.account, f.primary, at(0))
-            .unwrap();
+        genesis_ok(&store, &f);
         let before = stored_bundle(&store, f.account);
-        // Trùng exact, khác thiết bị đầu, khác mốc: đều
-        // AlreadySeeded, không AlreadyApplied, không ghi đè.
-        for (initial, now) in [(f.primary, at(0)), (f.third, at(0)), (f.primary, at(50))] {
+        // Trùng exact intent (khẳng định tươi), khác thiết bị
+        // đầu, khác mốc: đều AlreadySeeded, không AlreadyApplied,
+        // không ghi đè, không phân biệt.
+        for (initial, now_offset) in [(f.primary, 0), (f.third, 0), (f.primary, 50)] {
             assert_eq!(
-                store
-                    .create_genesis_registry(f.account, initial, now)
-                    .unwrap_err(),
-                DeviceRegistryBundleError::AlreadySeeded
+                genesis_err(&store, &f, initial, now_offset),
+                GenesisRegistryError::Bundle(DeviceRegistryBundleError::AlreadySeeded)
             );
             assert_eq!(stored_bundle(&store, f.account), before);
         }
         assert_eq!(store.generation(f.account).unwrap(), 1);
-        // Bundle seed sẵn cũng chặn genesis, không ghi đè.
+        // Bundle seed sẵn (chỉ test) cũng chặn genesis.
         let f = fx();
         let store = new_store();
         store.seed_bundle(legacy_two_bundle(&f)).unwrap();
         let before = stored_bundle(&store, f.account);
         assert_eq!(
-            store
-                .create_genesis_registry(f.account, f.primary, at(0))
-                .unwrap_err(),
-            DeviceRegistryBundleError::AlreadySeeded
+            genesis_err(&store, &f, f.primary, 0),
+            GenesisRegistryError::Bundle(DeviceRegistryBundleError::AlreadySeeded)
         );
         assert_eq!(stored_bundle(&store, f.account), before);
         assert_eq!(store.generation(f.account).unwrap(), 2);
+    }
+
+    #[test]
+    fn genesis_plan_first_precedence_no_oracle() {
+        // Tài khoản đã tồn tại + khẳng định hỏng -> lỗi plan,
+        // không AlreadySeeded; store đầy + khẳng định hỏng ->
+        // lỗi plan, không CapacityFull.
+        let f = fx();
+        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 1,
+            max_entries_per_bundle: 32,
+            max_refs_per_bundle: 64,
+        })
+        .unwrap();
+        genesis_ok(&store, &f);
+        for target in [f, fx()] {
+            let (request, _otp, vault) = genesis_args(&target, target.primary, 0);
+            let bad_otp = VerifiedAccountEmailOtpAssertion::from_server_verification(
+                target.account,
+                target.operation,
+                EmailIdentityId::new(),
+                at(-60),
+                at(240),
+            );
+            assert_eq!(
+                store
+                    .create_genesis_registry(request, bad_otp, vault)
+                    .unwrap_err(),
+                GenesisRegistryError::Plan(AccountCreationError::EmailOtpAssertionMismatch)
+            );
+        }
+        // public_code generic duy nhất mọi biến thể genesis.
+        for error in [
+            GenesisRegistryError::Plan(AccountCreationError::InvalidPolicy),
+            GenesisRegistryError::Bundle(DeviceRegistryBundleError::AlreadySeeded),
+            GenesisRegistryError::Bundle(DeviceRegistryBundleError::CapacityFull),
+            GenesisRegistryError::Bundle(DeviceRegistryBundleError::Poisoned),
+        ] {
+            assert_eq!(error.public_code(), "account.creation_not_available");
+        }
     }
 
     #[test]
@@ -3628,23 +4118,17 @@ mod tests {
             max_refs_per_bundle: 64,
         })
         .unwrap();
-        store
-            .create_genesis_registry(f.account, f.primary, at(0))
-            .unwrap();
+        genesis_ok(&store, &f);
         let other = fx();
         assert_eq!(
-            store
-                .create_genesis_registry(other.account, other.primary, at(0))
-                .unwrap_err(),
-            DeviceRegistryBundleError::CapacityFull
+            genesis_err(&store, &other, other.primary, 0),
+            GenesisRegistryError::Bundle(DeviceRegistryBundleError::CapacityFull)
         );
         // Tồn tại kiểm trước capacity: tài khoản cũ vẫn
         // AlreadySeeded khi store đã đầy.
         assert_eq!(
-            store
-                .create_genesis_registry(f.account, f.primary, at(0))
-                .unwrap_err(),
-            DeviceRegistryBundleError::AlreadySeeded
+            genesis_err(&store, &f, f.primary, 0),
+            GenesisRegistryError::Bundle(DeviceRegistryBundleError::AlreadySeeded)
         );
         assert_eq!(
             store.generation(other.account).unwrap_err(),
@@ -3654,14 +4138,17 @@ mod tests {
 
     #[test]
     fn genesis_concurrent_exactly_one_wins() {
-        let f = Arc::new(fx());
+        // Cùng tài khoản exact intent: một Ok, một AlreadySeeded.
+        let f = fx();
         let store = Arc::new(new_store());
         let mut handles = Vec::new();
         for _ in 0..2 {
-            let f = Arc::clone(&f);
             let store = Arc::clone(&store);
             handles.push(std::thread::spawn(move || {
-                store.create_genesis_registry(f.account, f.primary, at(0))
+                let (request, otp, vault) = genesis_args(&f, f.primary, 0);
+                store
+                    .create_genesis_registry(request, otp, vault)
+                    .map(|outcome| outcome.generation())
             }));
         }
         let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
@@ -3669,12 +4156,50 @@ mod tests {
         assert_eq!(
             results
                 .iter()
-                .filter(|r| **r == Err(DeviceRegistryBundleError::AlreadySeeded))
+                .filter(|r| {
+                    **r == Err(GenesisRegistryError::Bundle(
+                        DeviceRegistryBundleError::AlreadySeeded,
+                    ))
+                })
                 .count(),
             1
         );
         assert_eq!(store.generation(f.account).unwrap(), 1);
+        // Khác tài khoản, max_bundles = 1: một Ok, một CapacityFull.
+        let store = Arc::new(
+            DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+                max_bundles: 1,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+            })
+            .unwrap(),
+        );
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let store = Arc::clone(&store);
+            let target = fx();
+            handles.push(std::thread::spawn(move || {
+                let (request, otp, vault) = genesis_args(&target, target.primary, 0);
+                store
+                    .create_genesis_registry(request, otp, vault)
+                    .map(|outcome| outcome.generation())
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| **r == Ok(1)).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| {
+                    **r == Err(GenesisRegistryError::Bundle(
+                        DeviceRegistryBundleError::CapacityFull,
+                    ))
+                })
+                .count(),
+            1
+        );
     }
+
     #[test]
     fn cancel_primary_and_candidate_exact_reload() {
         for (actor_is_primary, expected_canceller) in [
@@ -4984,12 +5509,7 @@ mod tests {
         let f = fx();
         let store = new_store();
         // Genesis gen 1.
-        assert_eq!(
-            store
-                .create_genesis_registry(f.account, f.primary, at(0))
-                .unwrap(),
-            1
-        );
+        assert_eq!(genesis_ok(&store, &f).generation(), 1);
         // Begin gen 2, cancel gen 3.
         let first_pending = PendingDeviceEnrollmentId::new();
         store

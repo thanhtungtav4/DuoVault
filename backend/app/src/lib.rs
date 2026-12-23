@@ -11,7 +11,8 @@
 //! spike S10), [`atomic_grant`] — sổ tiêu thụ grant nhạy cảm nguyên
 //! tử trong bộ nhớ (residual #22), và [`device_registry_bundle`] —
 //! adapter bundle sổ thiết bị fake/in-memory khóa derivation legacy
-//! pending provenance + ghi genesis/begin/cancel/enroll/revoke/promote nguyên tử dưới CAS. Chưa có endpoint nghiệp
+//! pending provenance + ghi begin/cancel/enroll/revoke/promote nguyên tử dưới CAS và
+//! genesis bind `plan_account_creation` (insert sổ thiết bị, trả remainder). Chưa có endpoint nghiệp
 //! vụ, DTO, xác thực thật hay persistence DB thật; các module trên
 //! chưa được nối vào
 //! binary/`main`/router/proxy và không phải bằng chứng
@@ -32,8 +33,9 @@ pub use auth_scope::{
     AuthScopeError, AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion,
 };
 pub use device_registry_bundle::{
-    DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleError, DeviceRegistryBundleStore,
-    DeviceRegistryBundleStoreLimits, DeviceRegistryHeadRow, DeviceStatusRow, EnrollmentMethodRow,
+    AccountCreationRemainder, DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleError,
+    DeviceRegistryBundleStore, DeviceRegistryBundleStoreLimits, DeviceRegistryHeadRow,
+    DeviceStatusRow, EnrollmentMethodRow, GenesisRegistryError, GenesisRegistryOutcome,
     LastOperationKindRow, LastOperationRow, PendingBeginRefRow, PendingSlotRow, PendingStatusRow,
     ReauthMethodRow, TransferPathRow,
 };
