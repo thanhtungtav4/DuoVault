@@ -25,7 +25,7 @@ trên một bảng đích, function pin, cột canceller có sẵn và hai
 plant default-privileges như 0026, cộng sau lượt áp sạch hai
 plant hàng thật trục canceller bị `kind_values` reject đúng
 tên constraint cùng hai hàng đối chứng được nhận, trong một
-transaction rollback) cùng 0028 (31 plant ACL/inventory trên
+transaction rollback) cùng 0028 (33 plant ACL/inventory trên
 object 0020–0024: worker/app/PUBLIC/migrator/
 `pg_read_all_data` thừa, app grantable, worker EXECUTE/USAGE
 type, column ACL, default-privileges plant, revoke grant app
@@ -36,7 +36,9 @@ child, swap hai bảng cùng ACL profile, drop-recreate rỗng
 cùng tên + grant, publication `FOR TABLES IN SCHEMA app`,
 view + function security-definer trong schema `migration`,
 disable guard trigger, add-then-drop column, schema
-non-system mới, composite type standalone), đòi reject,
+non-system mới, composite type standalone, FK retarget
+sang bảng giả cùng tên `migration.accounts`, FK ngoài từ
+bảng giả cùng tên `migration.account_locks`), đòi reject,
 rollback từng plant; lượt chạy thật của fixture mới còn
 residual. Kind
 audit pending vẫn ngoài scope 0027, chờ quyết domain riêng;
@@ -1257,8 +1259,10 @@ là trạng thái lịch sử ở thời điểm viết slice.
   trigger/prosecdef false + không overload, 12 row type nối
   `typrelid`, 12 array type nối `typelem`, không
   sequence/domain trong `app`/`migration`/`public`, schema
-  inventory không schema non-system ngoài ba schema đó,
-  owner không sở hữu schema thứ ba, ACL `public` exact như
+  inventory không schema non-system ngoài ba schema đó
+  (temp family miễn trừ bằng prefix `left()` exact,
+  fail-closed, không `LIKE`), owner không sở hữu schema
+  thứ ba, ACL `public` exact như
   0019, inventory ban không view/matview/partitioned
   table-or-index/foreign table/composite standalone, không
   function security-definer, không composite type lạ ngoài
@@ -1270,7 +1274,12 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `pg_publication_namespace`/all-tables), pin sâu 181 cột
   đúng thứ tự + không cột dropped + 24 trigger profile
   (function/`tgtype`/`tgenabled`/không WHEN/không column
-  list) + 20 FK/56 internal trigger + TOAST hiện diện ở
+  list) + 20 FK (cả hai phía bảng thường schema `app`:
+  referencing relkind `r`, referenced namespace `app` +
+  relkind `r`, FK ngoài xét cả schema lẫn tên nên bảng
+  cùng tên ở schema khác vẫn là ngoài, internal trigger
+  chỉ link key đã pin ở một trong hai phía)/56 internal
+  trigger + TOAST hiện diện ở
   tám bảng text/bytea — swap hai bảng cùng ACL profile,
   disable/retarget guard trigger hay drop-recreate rỗng
   cùng tên/grant đều reject; body guard `CREATE OR REPLACE`
@@ -1297,11 +1306,14 @@ là trạng thái lịch sử ở thời điểm viết slice.
   drift ngoài runbook (break-glass/superuser), không
   CASCADE/dynamic, grantee lạ đích danh sau điều tra, re-grant
   `pg_default_acl` hợp lệ bị revoke, owner entry grantable/
-  grantor lạ, `DISABLE ROW LEVEL SECURITY` sau drop policy,
-  repair publication theo schema, dump inventory ở bước điều
-  tra, áp lại 0028). Residual:
+  grantor lạ (kể cả grantor lạ trên schema `app`), `DISABLE
+  ROW LEVEL SECURITY` sau drop policy, repair publication
+  theo schema, dump inventory + FK schema cả hai phía ở bước
+  điều tra, repair FK retarget/drop bảng giả cùng tên,
+  internal RI trigger bị disable là break-glass/superuser,
+  áp lại 0028). Residual:
   `typacl` array type pin theo convention, chưa xác nhận trên
-  PostgreSQL 17 thật, fixture PG17 (31 plant + catalog) sẽ
+  PostgreSQL 17 thật, fixture PG17 (33 plant + catalog) sẽ
   chứng minh; chưa tuyên bố đóng gap 0020–0024. Thiết kế:
   `docs/design-notes/postgres-schema-append-acl-audit-0028.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,

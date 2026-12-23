@@ -131,8 +131,13 @@
 -- table (name, function schema and name, tgtype, enabled
 -- state, no WHEN clause, no column list, no arguments,
 -- deferrable and constraint shape as slices 0020..0024
--- created them), the exact foreign-key inventory and the
--- internal trigger count and linkage behind it, plus a
+-- created them), the exact foreign-key inventory (both
+-- sides pinned to ordinary tables in schema app, so a key
+-- retargeted at a same-name table in migration or public
+-- fails), no foreign key into an audited table from any
+-- other schema or table (a same-name referencing table in
+-- another schema included), and the internal trigger
+-- count and linkage behind the pinned keys, plus a
 -- TOAST table present behind the eight audited tables
 -- carrying text or bytea columns, so swapping two
 -- same-ACL-profile audited tables, disabling or
@@ -142,7 +147,10 @@
 -- a recreation restoring the full pinned profile and a
 -- body replaced in place pass, per the residuals above;
 -- AA-B9 the schema inventory: no non-system schema
--- outside app, migration and public, the owner owning no
+-- outside app, migration and public (the pg_temp and
+-- pg_toast_temp families aside by exact left() prefix,
+-- never a LIKE pattern whose escaping could widen the
+-- exemption), the owner owning no
 -- third schema and the other three roles owning none,
 -- and schema public exactly as slice 0019 left it (owned
 -- by pg_database_owner, its ACL the owner USAGE and
@@ -468,7 +476,11 @@ BEGIN
     -- Schema inventory: no non-system schema outside app,
     -- migration and public (a fresh schema is where a view
     -- or security-definer function over the audited tables
-    -- would hide from every app-scoped pin), the owner owns
+    -- would hide from every app-scoped pin; the temp
+    -- families are exempted by exact left() prefix only,
+    -- fail-closed, never a LIKE pattern whose underscore
+    -- escaping depends on string settings and could widen
+    -- the exemption), the owner owns
     -- app and migration and no third schema, the migrator,
     -- app and worker roles own no schema at all, and schema
     -- public is exactly as slice 0019 left it: owned by
@@ -481,8 +493,8 @@ BEGIN
             WHERE nspname NOT IN ('app', 'migration', 'public',
                     'pg_catalog', 'information_schema',
                     'pg_toast')
-                AND nspname NOT LIKE 'pg\_temp\_%'
-                AND nspname NOT LIKE 'pg\_toast\_temp\_%')
+                AND left(nspname, 8) <> 'pg_temp_'
+                AND left(nspname, 14) <> 'pg_toast_temp_')
         OR EXISTS (
             SELECT 1 FROM pg_namespace
             WHERE nspowner IN (migrator_oid, app_oid,
@@ -885,13 +897,28 @@ BEGIN
     -- foreign-key array renders referencing table,
     -- constraint name, referenced table, convalidated and
     -- condeferrable for the 20 keys slices 0020..0024
-    -- created; no foreign key from outside the 12 points at
-    -- an audited table, and the internal triggers behind
-    -- the keys number exactly 56 on the 12 tables (two per
-    -- key on the referencing side, two per key on the
-    -- referenced side for the eight keys whose referenced
-    -- table is audited), every one enabled and linked by
-    -- tgconstraint to a pinned key. Swapping the names of
+    -- created, and its filter pins both sides to ordinary
+    -- tables in schema app (referencing relkind 'r',
+    -- referenced relnamespace app and relkind 'r'), so a
+    -- key retargeted at a same-name table outside app --
+    -- migration.accounts standing in for app.accounts --
+    -- drops out of the array and fails instead of passing
+    -- on the referenced name alone; no foreign key from
+    -- outside the 12 points at an audited table, outside
+    -- judged by schema as well as name, so a referencing
+    -- table in another schema carrying an audited name
+    -- still counts as external, and the internal triggers
+    -- behind the keys number exactly 56 on the 12 tables
+    -- (two per key on the referencing side, two per key on
+    -- the referenced side for the eight keys whose
+    -- referenced table is audited), every one enabled and
+    -- linked by tgconstraint to a pinned key: the linked
+    -- constraint's referencing table is an audited ordinary
+    -- table in schema app, its referenced table an
+    -- ordinary table in schema app, and the trigger sits
+    -- on one of the two sides of that key, which together
+    -- with the exact array above leaves only the 20
+    -- pinned tuples a trigger can link to. Swapping the names of
     -- two audited tables with the same ACL profile, or
     -- dropping one and recreating it empty under the same
     -- name with the same grants, passes the name and ACL
@@ -1079,6 +1106,9 @@ BEGIN
             JOIN pg_class AS rc ON rc.oid = con.confrelid
             WHERE con.contype = 'f'
                 AND c.relnamespace = app_schema_oid
+                AND c.relkind = 'r'
+                AND rc.relnamespace = app_schema_oid
+                AND rc.relkind = 'r'
                 AND c.relname IN (
                     'account_lock_operations', 'account_locks',
                     'account_otp_defence_refs', 'account_otp_defences',
@@ -1120,13 +1150,14 @@ BEGIN
                     'account_relay_admission_ledgers', 'account_relay_admission_meters',
                     'account_relay_admissions', 'account_unlock_initiate_history',
                     'account_vault_transfer_operations', 'account_vault_transfers')
-                AND c.relname NOT IN (
+                AND (c.relnamespace <> app_schema_oid
+                    OR c.relname NOT IN (
                     'account_lock_operations', 'account_locks',
                     'account_otp_defence_refs', 'account_otp_defences',
                     'account_recovery_key_attempt_refs', 'account_recovery_key_attempts',
                     'account_relay_admission_ledgers', 'account_relay_admission_meters',
                     'account_relay_admissions', 'account_unlock_initiate_history',
-                    'account_vault_transfer_operations', 'account_vault_transfers'))
+                    'account_vault_transfer_operations', 'account_vault_transfers')))
         OR (SELECT count(*) FROM pg_trigger AS t
             JOIN pg_class AS c ON c.oid = t.tgrelid
             WHERE c.relnamespace = app_schema_oid
@@ -1155,8 +1186,28 @@ BEGIN
                 AND (t.tgenabled <> 'O'
                     OR NOT EXISTS (
                         SELECT 1 FROM pg_constraint AS con
+                        JOIN pg_class AS fc
+                            ON fc.oid = con.conrelid
+                        JOIN pg_class AS rc
+                            ON rc.oid = con.confrelid
                         WHERE con.oid = t.tgconstraint
-                            AND con.contype = 'f')))
+                            AND con.contype = 'f'
+                            AND fc.relnamespace
+                                = app_schema_oid
+                            AND fc.relkind = 'r'
+                            AND fc.relname IN (
+                    'account_lock_operations', 'account_locks',
+                    'account_otp_defence_refs', 'account_otp_defences',
+                    'account_recovery_key_attempt_refs', 'account_recovery_key_attempts',
+                    'account_relay_admission_ledgers', 'account_relay_admission_meters',
+                    'account_relay_admissions', 'account_unlock_initiate_history',
+                    'account_vault_transfer_operations', 'account_vault_transfers')
+                            AND rc.relnamespace
+                                = app_schema_oid
+                            AND rc.relkind = 'r'
+                            AND (t.tgrelid = con.conrelid
+                                OR t.tgrelid
+                                    = con.confrelid))))
         OR EXISTS (
             SELECT 1 FROM pg_class
             WHERE relnamespace = app_schema_oid

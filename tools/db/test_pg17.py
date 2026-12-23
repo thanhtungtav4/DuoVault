@@ -63,8 +63,11 @@ MIGRATOR = "duetvault_migrator"
 # under the same name and grants, a FOR TABLES IN SCHEMA
 # publication, a view and a security-definer function in
 # schema migration, a disabled guard trigger, a dropped
-# column, a fresh non-system schema and a standalone
-# composite type) with the 0028 state
+# column, a fresh non-system schema, a standalone
+# composite type, a foreign key retargeted at a same-name
+# fake table in schema migration and an external foreign
+# key from a same-name referencing table in schema
+# migration) with the 0028 state
 # row inserted, and require the 0028 audit to reject it; each
 # plant rolls back, so the clean apply that follows proves
 # the unplanted catalog passes. After the clean apply, real
@@ -332,8 +335,10 @@ def check_0028_catalog(s):
     membership (explicit, by schema or all-tables) over
     the 12 tables, no dropped column on them, their exact
     181 live columns and 24 user triggers all enabled with
-    no WHEN clause, and the 20 foreign keys with 56
-    internal triggers behind them."""
+    no WHEN clause, and the 20 foreign keys (both sides
+    ordinary tables in schema app, referenced namespace
+    and relkind included) with 56 internal triggers
+    behind them."""
     types = s.send("""SELECT typname,
             typowner = 'duetvault_owner'::regrole,
             typacl IS NOT NULL,
@@ -531,9 +536,9 @@ def check_0028_catalog(s):
                 WHERE nspname NOT IN ('app', 'migration',
                         'public', 'pg_catalog',
                         'information_schema', 'pg_toast')
-                    AND nspname NOT LIKE 'pg\\_temp\\_%'
-                    AND nspname NOT LIKE
-                        'pg\\_toast\\_temp\\_%'),
+                    AND left(nspname, 8) <> 'pg_temp_'
+                    AND left(nspname, 14)
+                        <> 'pg_toast_temp_'),
             (SELECT count(*) FROM pg_namespace
                 WHERE nspname = 'public'
                     AND nspowner = 'pg_database_owner'
@@ -588,8 +593,12 @@ def check_0028_catalog(s):
                         OR t.tgnargs <> 0)),
             (SELECT count(*) FROM pg_constraint AS con
                 JOIN pg_class AS c ON c.oid = con.conrelid
+                JOIN pg_class AS rc ON rc.oid = con.confrelid
                 WHERE con.contype = 'f'
                     AND c.relnamespace = 'app'::regnamespace
+                    AND c.relkind = 'r'
+                    AND rc.relnamespace = 'app'::regnamespace
+                    AND rc.relkind = 'r'
                     AND c.relname IN (
                         'account_locks',
                         'account_lock_operations',
@@ -1565,8 +1574,13 @@ PLANTS_0027 = [
 # security-definer function planted in schema migration
 # (the owner owns that schema too), the disabled guard
 # trigger, the add-then-drop column, the fresh non-system
-# schema (the same database CREATE entry) and the
-# standalone composite type must reject, each plant
+# schema (the same database CREATE entry), the standalone
+# composite type, the foreign key retargeted at a fake
+# migration.accounts (same referenced name, wrong schema:
+# the referenced-namespace pin is what rejects it, the
+# internal-trigger count stays 56) and the external
+# foreign key from a fake migration.account_locks (same
+# referencing name, wrong schema) must reject, each plant
 # rolling back to the exact 27-row ledger.
 PLANTS_0028 = [
     ("worker select on table",
@@ -1684,6 +1698,25 @@ PLANTS_0028 = [
     ("standalone composite type planted",
      "CREATE TYPE app.planted_composite "
      "AS (account_id uuid);"),
+    ("foreign key retargeted at migration.accounts",
+     "CREATE TABLE migration.accounts "
+     "(account_id uuid NOT NULL, "
+     "CONSTRAINT pk_planted_accounts "
+     "PRIMARY KEY (account_id)); "
+     "ALTER TABLE app.account_locks "
+     "DROP CONSTRAINT fk_account_locks_account; "
+     "ALTER TABLE app.account_locks "
+     "ADD CONSTRAINT fk_account_locks_account "
+     "FOREIGN KEY (account_id) "
+     "REFERENCES migration.accounts (account_id) "
+     "ON DELETE RESTRICT ON UPDATE NO ACTION;"),
+    ("external foreign key name collision in migration",
+     "CREATE TABLE migration.account_locks "
+     "(account_id uuid NOT NULL, "
+     "CONSTRAINT fk_planted_external "
+     "FOREIGN KEY (account_id) "
+     "REFERENCES app.account_locks (account_id) "
+     "ON DELETE RESTRICT ON UPDATE NO ACTION);"),
 ]
 
 
@@ -1693,7 +1726,7 @@ def check_fixture_shape():
     # landed) or if a plant inventory silently shrinks or
     # duplicates a label: the docs state 28 plants for 0025,
     # 26 for 0026, 18 preflight plants for 0027 plus its two
-    # accepted and two rejected canceller row plants, and 31
+    # accepted and two rejected canceller row plants, and 33
     # ACL and inventory plants for 0028, and a dropped plant
     # would
     # otherwise only change the printed count at the end of a
@@ -1711,7 +1744,7 @@ def check_fixture_shape():
     require(len(labels) == 18 and len(set(labels)) == 18,
             "0027 plant inventory shrank or duplicated a label")
     labels = [label for label, _plant in PLANTS_0028]
-    require(len(labels) == 31 and len(set(labels)) == 31,
+    require(len(labels) == 33 and len(set(labels)) == 33,
             "0028 plant inventory shrank or duplicated "
             "a label")
     labels = [label for label, _insert

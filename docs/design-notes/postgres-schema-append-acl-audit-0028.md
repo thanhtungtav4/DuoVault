@@ -129,12 +129,28 @@ The DO block asserts, fail-closed with one generic error:
   it under the same name with a different shape, rejects where
   a name-only pin would pass; the exact foreign-key inventory
   (20 keys by referencing table, constraint name, referenced
-  table, `convalidated`, `condeferrable`), no foreign key from
-  outside the 12 pointing at an audited table, and exactly 56
-  internal triggers on the 12 (two per key on the referencing
-  side, two per key on the referenced side for the eight keys
-  whose referenced table is audited), each enabled and linked
-  by `tgconstraint` to a pinned key; and a TOAST table present
+  table, `convalidated`, `condeferrable`, with both sides
+  pinned to ordinary tables in schema `app` — referencing
+  `relkind = 'r'`, referenced `relnamespace` = `app` and
+  `relkind = 'r'` — so a key retargeted at a same-name table
+  outside `app`, `migration.accounts` standing in for
+  `app.accounts`, drops out of the array and rejects instead
+  of passing on the referenced name alone), no foreign key
+  from outside the 12 pointing at an audited table, outside
+  judged by schema as well as name
+  (`c.relnamespace <> app OR c.relname NOT IN` the 12, so a
+  referencing table in another schema carrying an audited
+  name still counts as external), and exactly 56 internal
+  triggers on the 12 (two per key on the referencing side,
+  two per key on the referenced side for the eight keys
+  whose referenced table is audited), each enabled and
+  linked by `tgconstraint` to a pinned key: the linked
+  constraint's referencing table is an audited ordinary
+  table in schema `app`, its referenced table an ordinary
+  table in schema `app`, and the trigger sits on one of the
+  two sides of that key, which together with the exact
+  array leaves only the 20 pinned tuples a trigger can link
+  to; and a TOAST table present
   (`reltoastrelid <> 0`) behind each of the eight audited
   tables carrying text or bytea columns. Swapping the names of
   two same-ACL-profile audited tables, or dropping one and
@@ -144,7 +160,10 @@ The DO block asserts, fail-closed with one generic error:
 - AA-B9 the schema inventory: no non-system schema outside
   `app`, `migration` and `public` (system schemas
   `pg_catalog`, `information_schema`, `pg_toast` and the
-  `pg_temp_*`/`pg_toast_temp_*` families aside), the owner
+  `pg_temp_*`/`pg_toast_temp_*` families aside, the temp
+  families exempted by exact `left()` prefix only,
+  fail-closed, never a `LIKE` pattern whose underscore
+  escaping could widen the exemption), the owner
   owning `app` and `migration` and no third schema, the
   migrator, app and worker roles owning no schema at all, and
   schema `public` exactly as slice 0019 left it (owned by
@@ -163,7 +182,7 @@ The DO block asserts, fail-closed with one generic error:
 - Array-type `typacl` unconfirmed: the owner-USAGE-alone pin on the
   12 array types follows the row-type convention and has not been
   confirmed on a real PostgreSQL 17 instance. The disposable PG17
-  fixture (`tools/db/test_pg17.py`, `check_0028_catalog` plus the 31
+  fixture (`tools/db/test_pg17.py`, `check_0028_catalog` plus the 33
   `PLANTS_0028` cases) is what will prove or refute it. Until that
   fixture runs green, this slice must not be described as closing
   the 0020-0024 residual gap.
@@ -218,8 +237,18 @@ statement and its output in the incident record.
    the deep trigger profile (`tgfoid` function, `tgtype`,
    `tgenabled`, `tgqual`, `tgattr`, `tgnargs`, deferrable and
    constraint shape), dropped columns (`attisdropped`), and the
-   foreign-key and internal-trigger inventory on the 12; diff
-   against the exact arrays in the migration. For every
+   foreign-key and internal-trigger inventory with the schema
+   of both sides of every key: for each `pg_constraint`
+   `contype = 'f'` row touching an audited table on either
+   side, the referencing schema and table and its `relkind`,
+   the constraint name, the referenced schema and table and
+   its `relkind`, `convalidated` and `condeferrable` (a
+   name-only dump cannot show a key retargeted at
+   `migration.accounts` or an external key from a same-name
+   table in another schema), plus every internal trigger on
+   the 12 with its table, name, `tgenabled` and the
+   `tgconstraint` key it links to; diff against the exact
+   arrays in the migration. For every
    excess or missing entry, establish who granted it, when, and
    whether it was exercised (audit logs, `pg_stat` history,
    application logs). An unexplained grantee is treated as a
@@ -415,7 +444,23 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
 
    An unknown grantee on the schema is revoked by exact name
    (`REVOKE ALL ON SCHEMA app FROM <grantee>;`) only after the
-   step 1 investigation clears it, never by pattern. If the
+   step 1 investigation clears it, never by pattern. The
+   grantor axis applies here exactly as in step 6: the audit
+   pins every schema `app` entry granted by the owner and not
+   grantable, and an entry whose grantor is not the owner —
+   an owner, app or worker entry included — cannot be
+   revoked from the owner session at all (only the grantor,
+   or a superuser, revokes a grant, and an owner-session
+   REVOKE of another grantor's entry revokes nothing, so the
+   revoke-then-re-grant above would leave it standing):
+   identify the grantor in the step 1 dump, establish how it
+   obtained grant authority on the schema, revoke it as that
+   grantor under investigation or escalate to the step 9
+   break-glass path, then re-grant the exact entry from the
+   owner session so the grantor axis renders
+   `duetvault_owner` again. Never leave a strange-grantor
+   schema entry in place because the privilege set looks
+   right. If the
    schema owner itself has drifted from `duetvault_owner`, that is
    outside this step: stop and escalate as in step 9, since
    re-owning a schema is not an owner-session ACL repair.
@@ -463,7 +508,10 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
     stray composite type, a fresh non-system schema, a rewrite
     rule, a row-security policy, an inheritance child, a
     publication membership, a disabled or retargeted guard
-    trigger, a dropped column, or a renamed target table is
+    trigger, a disabled internal RI trigger, a foreign key
+    retargeted at a same-name fake table outside `app`, an
+    external foreign key from a same-name table in another
+    schema, a dropped column, or a renamed target table is
     investigated as its own incident; remove it only by exact
     named statement after evidence is preserved and dependents
     are dumped — `DROP VIEW <schema>.<name>;`,
@@ -497,6 +545,44 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
     or column-list trigger is dropped and recreated exactly as
     slices 0020-0024 created it, under review, after
     establishing what writes passed while it was altered. A
+    disabled internal foreign-key (RI) trigger is not an
+    owner-session repair: enabling or disabling an internal
+    trigger requires superuser, so it is the step 9
+    break-glass case — enable the exact
+    `RI_ConstraintTrigger_<oid>` named in the step 1 dump on
+    its exact table there, then verify all 56 internal
+    triggers render `tgenabled` `O` and link by
+    `tgconstraint` to a pinned key, and establish what writes
+    passed while referential integrity was not enforced
+    (rows that no longer satisfy their key are a data
+    incident, not something re-enabling the trigger repairs).
+    A foreign key retargeted at a same-name fake table
+    outside `app` (for example `fk_account_locks_account`
+    referencing `migration.accounts` instead of
+    `app.accounts`) is repaired in this order, after the
+    step 1 dump records both schemas of both sides and the
+    fake table's contents and dependents are preserved as
+    evidence: drop the retargeted constraint by exact name,
+    re-add it exactly as slices 0020-0024 created it
+    referencing the `app` table (same columns, same
+    `ON DELETE`/`ON UPDATE` actions, validated — never
+    `NOT VALID`, which the audit's `convalidated` pin
+    rejects; if existing rows fail validation against the
+    real referenced table, stop: that is a data incident to
+    investigate, not a reason to force the constraint), and
+    only then drop the fake table by exact named statement
+    (`DROP TABLE migration.accounts;`, no CASCADE; a
+    dependent that blocks the drop is its own incident). An
+    external foreign key into an audited table from a
+    same-name referencing table in another schema (for
+    example `migration.account_locks` referencing
+    `app.account_locks`) is removed the same way: dump the
+    fake table and its constraint, drop the constraint by
+    exact name or the fake table itself by exact named
+    statement (`DROP TABLE migration.account_locks;`, no
+    CASCADE), and verify the internal-trigger count is back
+    to exactly 56, since the external key's referenced-side
+    RI triggers sat on the audited table. A
     dropped column (`attisdropped`) has no in-place repair —
     the catalog row cannot be cleared — so it is the step 9
     break-glass case (reviewed rebuild/restore of the affected
@@ -526,7 +612,7 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
   schema-inventory/inventory/indirect/deep-identity markers,
   exact 181-column, 24-trigger-profile, 20-foreign-key and
   59/87/162/118 name-inventory pins, grant and revoke matrices
-  empty) and `mutation_fixtures_0028`, 50 fixtures (dropped
+  empty) and `mutation_fixtures_0028`, 62 fixtures (dropped
   table/function/type, widened privilege, worker entry, grantable
   entry, dropped attacl and default-privilege pins, ledger shrunk
   to 27, narrowed view ban, inverted security-definer ban, each
@@ -535,14 +621,19 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
   publication-namespace and migration/public rewrite bans,
   dropped trigger tgtype/tgenabled/tgqual/function pins,
   inverted dropped-column ban, renamed foreign-key entry,
-  loosened internal-trigger count, dropped
+  loosened internal-trigger count, each foreign-key axis
+  dropped in turn (referencing relkind, referenced
+  namespace, referenced relkind, external-key schema axis,
+  internal-linkage referencing schema/relkind/audited list,
+  referenced schema/relkind and either-side pin), loosened
+  temp and toast-temp `left()` prefixes, dropped
   rewrite/policy/publication bans, inheritance parent axis
   dropped, renamed column/trigger pin entries, column order
   loosened, inverted TOAST-presence pin, inserted GRANT /
   REVOKE / ALTER all rejected; comment and reformat noise
   accepted).
 - `tools/db/test_pg17.py`: `LAST_MIGRATION` 27 to 28, fixture shape
-  assert exact, main flow `run [27] final=False`, 31 `PLANTS_0028`
+  assert exact, main flow `run [27] final=False`, 33 `PLANTS_0028`
   cases each in a transaction with the state row 28 inserted,
   requiring rejection and rollback to the 27-row ledger, then
   `run [28]` and `run ()`; catalog totals stay 59 tables, 87
@@ -556,7 +647,9 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
   membership (explicit, by schema or all-tables) over the 12
   tables, no dropped column, their exact 181 live columns and
   24 user triggers all enabled with no WHEN clause, and the 20
-  foreign keys with 56 internal triggers. The 17 inventory
+  foreign keys (referenced namespace and relkind pinned in
+  the catalog count, both sides ordinary tables in `app`)
+  with 56 internal triggers. The 19 inventory
   plants are a view and a security-definer function granted to
   the worker role, an extra table, index and trigger, a rewrite
   rule, a row-security policy, an inheritance child, two
@@ -565,7 +658,10 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
   `FOR TABLES IN SCHEMA app` publication, a view and a
   security-definer function in schema `migration`, a disabled
   guard trigger, an add-then-drop column, a fresh non-system
-  schema and a standalone composite type. The publication and
+  schema, a standalone composite type, a foreign key
+  retargeted at a fake `migration.accounts` and an external
+  foreign key from a fake `migration.account_locks`. The
+  publication and
   fresh-schema plants are plantable from the owner session:
   slice 0019 pins the owner CREATE entry on the database, which
   is exactly the privilege `CREATE PUBLICATION` and
