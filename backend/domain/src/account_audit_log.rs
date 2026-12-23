@@ -7167,4 +7167,333 @@ mod tests {
             assert_eq!(format!("{error:?}"), "AccountAuditLogError(..)");
         }
     }
+
+    // --- QA regression: purge Closed × closure đối chiếu
+    // (biên retention, lệch pha snapshot, cấy ghép closure_id) ---
+    #[test]
+    fn qa_purge_closed_boundary_states_transplants_nochange() {
+        let transplant_pending =
+            closed_closure_with_id(true, id(9999, AccountClosureId::from_uuid));
+        let mut transplant_finished =
+            closed_closure_with_id(true, id(9999, AccountClosureId::from_uuid));
+        transplant_finished
+            .observe_time(at(10 + 30 * 86_400))
+            .unwrap();
+        let other = AccountClosure::create(other_account(), at(0));
+        let mut log = genesis_log_with(policy(100, 60));
+        append_ok(&mut log, closed_axes(2033), 10);
+        let before = qa_snapshot(&log);
+        // 59: chưa entry nào hết hạn. Đúng lần đóng (mọi trạng thái
+        // tác vụ/snapshot Active) là NoChange; cấy ghép mọi trạng
+        // thái tác vụ và lệch tài khoản là SnapshotMismatch trước
+        // cả NoChange. Đồng hồ lùi thắng cả hai loại lệch.
+        for closure in [&pending_closure(), &active_closure(), &finished_closure()] {
+            assert_eq!(
+                log.purge_expired(purge_id(3000), closure, at(59)).unwrap(),
+                AccountAuditOutcome::NoChange
+            );
+        }
+        for closure in [
+            &transplant_not_required_closure(),
+            &transplant_pending,
+            &transplant_finished,
+            &other,
+        ] {
+            assert_eq!(
+                log.purge_expired(purge_id(3000), closure, at(59)).err(),
+                Some(AccountAuditLogError::SnapshotMismatch)
+            );
+            assert_eq!(
+                log.purge_expired(purge_id(3000), closure, at(9)).err(),
+                Some(AccountAuditLogError::ClockRollback)
+            );
+        }
+        assert_eq!(qa_snapshot(&log), before);
+        // 69: chỉ genesis hết hạn (entry đóng hết hạn đúng 70):
+        // purge một phần với aggregate đúng còn Pending.
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &pending_closure(), at(69))
+                .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![AccountAuditEffect::AuditEntriesPurged {
+                    count: 1,
+                    through_sequence: 1,
+                }],
+            }
+        );
+        let partial = qa_snapshot(&log);
+        // 69 lần nữa: đúng lần đóng NoChange, cấy ghép vẫn
+        // SnapshotMismatch trước NoChange.
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &pending_closure(), at(69))
+                .unwrap(),
+            AccountAuditOutcome::NoChange
+        );
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &transplant_not_required_closure(), at(69))
+                .err(),
+            Some(AccountAuditLogError::SnapshotMismatch)
+        );
+        // 70: entry đóng hết hạn đúng biên. Pending/Finished-chưa-
+        // append/Active chặn InvalidPhase, mọi cấy ghép/lệch tài
+        // khoản SnapshotMismatch, không mutate/không tiêu hao id.
+        for closure in [&pending_closure(), &finished_closure(), &active_closure()] {
+            assert_eq!(
+                log.purge_expired(purge_id(3001), closure, at(70)).err(),
+                Some(AccountAuditLogError::InvalidPhase)
+            );
+        }
+        for closure in [
+            &transplant_not_required_closure(),
+            &transplant_pending,
+            &transplant_finished,
+            &other,
+        ] {
+            assert_eq!(
+                log.purge_expired(purge_id(3001), closure, at(70)).err(),
+                Some(AccountAuditLogError::SnapshotMismatch)
+            );
+        }
+        assert_eq!(qa_snapshot(&log), partial);
+        // Dựng lại rồi NotRequired đúng lần đóng: chính id đã qua
+        // NoChange + bị chặn vẫn dùng được, tombstone đúng biên.
+        let mut log = qa_rehydrate(&log, policy(100, 60), 70).unwrap();
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &not_required_closure(), at(70))
+                .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![
+                    AccountAuditEffect::AuditEntriesPurged {
+                        count: 1,
+                        through_sequence: 2,
+                    },
+                    AccountAuditEffect::AuditLogDeleted { entry_count: 1 },
+                ],
+            }
+        );
+        assert_eq!(log.phase(), AccountAuditLogPhase::Deleted);
+    }
+
+    #[test]
+    fn qa_purge_open_finished_deleted_closure_lag_and_aba() {
+        let other = AccountClosure::create(other_account(), at(0));
+        // Open mà snapshot đóng đi trước (Pending/cấy ghép): purge
+        // rỗng vẫn Open, không tombstone, đóng + sự kiện cuối append
+        // tiếp được. Lệch tài khoản chặn và không tiêu hao id.
+        let mut log = genesis_log_with(policy(100, 60));
+        append_ok(&mut log, normal_axes(2001), 10);
+        let before = qa_snapshot(&log);
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &other, at(70)).err(),
+            Some(AccountAuditLogError::SnapshotMismatch)
+        );
+        assert_eq!(qa_snapshot(&log), before);
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &pending_closure(), at(70))
+                .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![AccountAuditEffect::AuditEntriesPurged {
+                    count: 2,
+                    through_sequence: 2,
+                }],
+            }
+        );
+        assert_eq!(log.phase(), AccountAuditLogPhase::Open);
+        assert_eq!(append_ok(&mut log, closed_axes(2033), 80), 3);
+        assert_eq!(append_ok(&mut log, deletion_axes(2034), 90), 4);
+        let mut log = genesis_log_with(policy(100, 60));
+        log.purge_expired(purge_id(3000), &transplant_not_required_closure(), at(60))
+            .unwrap();
+        assert_eq!(log.phase(), AccountAuditLogPhase::Open);
+        // Finished: sự kiện cuối đã append nên purge rỗng tombstone
+        // bất kể snapshot Active/Pending/cấy ghép/Finished; chỉ lệch
+        // tài khoản chặn.
+        for closure in [
+            active_closure(),
+            pending_closure(),
+            transplant_not_required_closure(),
+            finished_closure(),
+        ] {
+            let mut log = genesis_log_with(policy(100, 60));
+            append_ok(&mut log, closed_axes(2033), 10);
+            append_ok(&mut log, deletion_axes(2034), 20);
+            assert_eq!(
+                log.purge_expired(purge_id(3000), &other, at(80)).err(),
+                Some(AccountAuditLogError::SnapshotMismatch)
+            );
+            assert_eq!(
+                log.purge_expired(purge_id(3000), &closure, at(80)).unwrap(),
+                AccountAuditOutcome::Applied {
+                    effects: vec![
+                        AccountAuditEffect::AuditEntriesPurged {
+                            count: 3,
+                            through_sequence: 3,
+                        },
+                        AccountAuditEffect::AuditLogDeleted { entry_count: 3 },
+                    ],
+                }
+            );
+            assert_eq!(log.phase(), AccountAuditLogPhase::Deleted);
+        }
+        // Finished purge một phần với cấy ghép, rồi Deleted: thử lại
+        // exact với cấy ghép AA, lệch tài khoản SnapshotMismatch,
+        // cùng id khác now xung đột, id mới InvalidPhase.
+        let mut log = genesis_log_with(policy(100, 60));
+        append_ok(&mut log, closed_axes(2033), 10);
+        append_ok(&mut log, deletion_axes(2034), 20);
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &transplant_not_required_closure(), at(70))
+                .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![AccountAuditEffect::AuditEntriesPurged {
+                    count: 2,
+                    through_sequence: 2,
+                }],
+            }
+        );
+        assert_eq!(log.phase(), AccountAuditLogPhase::Finished);
+        log.purge_expired(purge_id(3001), &active_closure(), at(80))
+            .unwrap();
+        assert_eq!(log.phase(), AccountAuditLogPhase::Deleted);
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &transplant_not_required_closure(), at(80))
+                .unwrap(),
+            AccountAuditOutcome::AlreadyApplied
+        );
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &other, at(80)).err(),
+            Some(AccountAuditLogError::SnapshotMismatch)
+        );
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &finished_closure(), at(81))
+                .err(),
+            Some(AccountAuditLogError::OperationConflict)
+        );
+        assert_eq!(
+            log.purge_expired(purge_id(3002), &transplant_not_required_closure(), at(90))
+                .err(),
+            Some(AccountAuditLogError::InvalidPhase)
+        );
+        // A-B-A: purge một phần A, append sự kiện cuối B (occurred
+        // trước mốc purge A), trình lại A exact: không AA giả, không
+        // xóa thêm (NoChange, snapshot nguyên); B exact AA khi còn
+        // theo dõi, InvalidPhase sau tombstone.
+        let mut log = genesis_log_with(policy(100, 60));
+        append_ok(&mut log, normal_axes(2001), 10);
+        append_ok(&mut log, closed_axes(2033), 30);
+        log.purge_expired(purge_id(3000), &pending_closure(), at(70))
+            .unwrap();
+        assert_eq!(append_ok(&mut log, deletion_axes(2034), 65), 4);
+        let before = qa_snapshot(&log);
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &finished_closure(), at(70))
+                .unwrap(),
+            AccountAuditOutcome::NoChange
+        );
+        assert_eq!(qa_snapshot(&log), before);
+        assert_eq!(
+            append(&mut log, deletion_axes(2034), 65).unwrap(),
+            AccountAuditOutcome::AlreadyApplied
+        );
+        log.purge_expired(purge_id(3001), &finished_closure(), at(125))
+            .unwrap();
+        assert_eq!(log.phase(), AccountAuditLogPhase::Deleted);
+        assert_eq!(
+            append(&mut log, deletion_axes(2034), 65).err(),
+            Some(AccountAuditLogError::InvalidPhase)
+        );
+    }
+
+    #[test]
+    fn qa_purge_closed_without_tracked_partial_then_empty_and_overflow() {
+        // Closed dựng lại không còn entry đóng, nhiều entry: purge
+        // một phần (kể cả cấy ghép) được, purge làm rỗng fail-closed
+        // SnapshotMismatch với mọi snapshot, sự kiện cuối vẫn vào.
+        let mut log = genesis_log_with(policy(100, 60));
+        append_ok(&mut log, normal_axes(2001), 10);
+        append_ok(&mut log, normal_axes(2002), 20);
+        log.purge_expired(purge_id(3000), &active_closure(), at(60))
+            .unwrap();
+        let mut record = log.to_record();
+        record.phase = AccountAuditLogPhase::Closed;
+        let mut log = AccountAuditLog::rehydrate(
+            record,
+            ExpectedAccountAuditLogBinding {
+                account_id: account(),
+                policy: policy(100, 60),
+            },
+            at(60),
+        )
+        .unwrap();
+        assert_eq!(
+            log.purge_expired(purge_id(3001), &transplant_not_required_closure(), at(70))
+                .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![AccountAuditEffect::AuditEntriesPurged {
+                    count: 1,
+                    through_sequence: 2,
+                }],
+            }
+        );
+        let before = qa_snapshot(&log);
+        for closure in [
+            &pending_closure(),
+            &not_required_closure(),
+            &active_closure(),
+            &transplant_not_required_closure(),
+        ] {
+            assert_eq!(
+                log.purge_expired(purge_id(3002), closure, at(80)).err(),
+                Some(AccountAuditLogError::SnapshotMismatch)
+            );
+        }
+        assert_eq!(qa_snapshot(&log), before);
+        assert_eq!(append_ok(&mut log, deletion_axes(2034), 85), 4);
+        assert_eq!(
+            log.purge_expired(purge_id(3002), &finished_closure(), at(145))
+                .unwrap(),
+            AccountAuditOutcome::Applied {
+                effects: vec![
+                    AccountAuditEffect::AuditEntriesPurged {
+                        count: 2,
+                        through_sequence: 4,
+                    },
+                    AccountAuditEffect::AuditLogDeleted { entry_count: 2 },
+                ],
+            }
+        );
+        // Tràn retention ở Closed: entry giữ lại, đúng lần đóng
+        // NoChange mọi trạng thái, cấy ghép SnapshotMismatch.
+        let created = UnixSeconds::new(i64::MAX - 10);
+        let mut log = AccountAuditLog::create(account(), policy(100, 100), created).unwrap();
+        log.append(qa_assertion_at(genesis_axes(), created), created)
+            .unwrap();
+        log.append(qa_assertion_at(closed_axes(2033), created), created)
+            .unwrap();
+        for closure in [&pending_closure(), &active_closure(), &finished_closure()] {
+            assert_eq!(
+                log.purge_expired(purge_id(3000), closure, UnixSeconds::new(i64::MAX))
+                    .unwrap(),
+                AccountAuditOutcome::NoChange
+            );
+        }
+        assert_eq!(
+            log.purge_expired(
+                purge_id(3000),
+                &transplant_not_required_closure(),
+                UnixSeconds::new(i64::MAX)
+            )
+            .err(),
+            Some(AccountAuditLogError::SnapshotMismatch)
+        );
+        assert_eq!(log.phase(), AccountAuditLogPhase::Closed);
+        assert_eq!(log.tracked_count(), 2);
+        // Chính sách hỏng thắng đồng hồ + lệch closure.
+        log.policy = policy(0, 60);
+        assert_eq!(
+            log.purge_expired(purge_id(3000), &transplant_not_required_closure(), at(9))
+                .err(),
+            Some(AccountAuditLogError::InvalidPolicy)
+        );
+    }
 }
