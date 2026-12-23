@@ -200,12 +200,31 @@
 //! tầng gọi tại ảnh chụp sự kiện (residual: domain không tự
 //! chứng minh được hai trục đó từ bản ghi giao).
 //!
+//! Bảng người nhận khóa/mở tài khoản (`AccountLock`) đã đóng
+//! phía aggregate nguồn qua
+//! [`crate::account_lock::account_lock_notification_recipients`]:
+//! ảnh chụp tại sự kiện trong cùng giao dịch phát hiệu ứng —
+//! push mọi thiết bị tin cậy `Active` của đúng tài khoản, gồm
+//! actor (trần [`crate::cto_policy::MAX_TRUSTED_DEVICES`] = 10),
+//! rồi đúng một danh tính email hiện tại ở cuối; không thiết bị
+//! `Active` nào thì chỉ email. Cấm tuyệt đối người nhận former
+//! (`FormerOwnerEmail`/`RetainedClosureContact`/thành viên-cựu
+//! thành viên space), ops và tài khoản khác; người nhận đóng
+//! băng tại sự kiện, ức chế lúc claim theo cơ chế sẵn có.
+//! Residual rõ: tập push **đầy đủ** mọi máy `Active`, gồm actor,
+//! và email là danh tính **hiện tại** là nghĩa vụ tầng gọi tại
+//! ảnh chụp sự kiện — domain chỉ ép phần kiểm được từ bản ghi
+//! giao (dạng người nhận push/email, cùng tài khoản ngữ cảnh,
+//! lớp còn đủ điều kiện, ưu tiên `Security`) ở cả enqueue lẫn
+//! rehydrate, không hứa domain ép được đủ tập người nhận.
+//!
 //! Ưu tiên suy đóng từ kind ([`NotificationPriority`], không bool
 //! tầng gọi trình): sự kiện bảo mật gồm mọi kind thiết bị, đổi
 //! email, chuyển két, đóng tài khoản, khóa tạm đường trình khóa
 //! khôi phục `RecoveryKeyAttemptLockout`, nhân chứng đốt OTP
-//! `OtpChallengeBurned`, `OwnerSecurityEvent` của
-//! cloud/sao lưu và vòng đời `SecurityLockSet`/`SecurityLockCleared`/
+//! `OtpChallengeBurned`, khóa/mở tài khoản `AccountLock`,
+//! `OwnerSecurityEvent` của cloud/sao lưu và vòng đời
+//! `SecurityLockSet`/`SecurityLockCleared`/
 //! `AccountClosedDeletingSpace`; còn lại `Standard`. Tầng gọi xếp
 //! hàng ưu tiên `Security` và thao tác tương tác hơn tác vụ nền
 //! (§12.1).
@@ -1066,10 +1085,9 @@ pub enum NotificationKind {
     },
     /// Khóa/mở tài khoản phòng thủ (CTO-AUTH-01/CTO-NOTIFY-01
     /// bổ sung 22/12/2026): payload chỉ pha, người nhận push/
-    /// email của đúng tài khoản ngữ cảnh theo bảng ảnh chụp tại
-    /// sự kiện (mọi máy tin cậy `Active` gồm actor + đúng một
-    /// email hiện tại; không máy `Active` chỉ email). Không lý
-    /// do khóa, actor, email/IP/passkey trong payload.
+    /// email của đúng tài khoản ngữ cảnh theo bảng người nhận
+    /// `AccountLock` ở doc module. Không lý do khóa, actor,
+    /// email/IP/passkey trong payload.
     AccountLock {
         phase: AccountLockNotificationPhase,
     },
