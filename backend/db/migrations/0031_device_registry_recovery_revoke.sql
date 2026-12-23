@@ -116,12 +116,13 @@
 -- the recovery revoke of a secondary, revoked actor, self
 -- actor, null actor and was_primary false rejections) is
 -- what will prove or refute the repair, and until that
--- fixture runs green this slice must not be described as
--- closing the defect. Drift elsewhere in the earlier
--- inventory or grant matrix after those slices ran is not
--- re-asserted here beyond the pins above: it rests on the
--- reviewed chain, the executor state assert and
--- operations, as recorded in the design note.
+-- fixture runs green this slice
+-- must not be described as closing the defect. Drift
+-- elsewhere in the earlier inventory or grant matrix
+-- after those slices ran is not re-asserted here beyond
+-- the pins above: it rests on the reviewed chain, the
+-- executor state assert and operations, as recorded in
+-- the design note.
 -- State guards (end of file) enforce, in the database
 -- itself:
 -- RR-B1 the fail-closed preflight above (exact executor
@@ -318,7 +319,6 @@ BEGIN
                 app_oid, worker_oid)) THEN
         RAISE EXCEPTION 'duetvault device registry recovery revoke preflight failed';
     END IF;
-    -- Schemas app and migration belong
     -- Schemas app and migration belong to the owner, the state
     -- table belongs to the owner, and the applied rows are
     -- exactly the 31 version and name pairs of the chain
@@ -1370,7 +1370,7 @@ BEGIN
     -- (the _RETURN rule of a view aside, and views
     -- themselves are banned below) and none at all on a
     -- migration or public relation, no row-security policy
-    -- on a lock table, no inheritance link with a target
+    -- on a target table, no inheritance link with a target
     -- table as child or as parent, no publication
     -- membership reaching a target table (explicit, by
     -- schema or all-tables), and any TOAST table behind a

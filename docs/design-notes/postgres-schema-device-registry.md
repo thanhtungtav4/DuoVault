@@ -740,13 +740,16 @@ không nâng AC, không khóa crypto.
 
 ## Slice 0031 recovery revoke (append-after-grants thứ mười hai)
 
-Slice 0031 đóng đúng độ trễ persistence của nhánh revoke bằng
+Slice 0031 nhắm đóng đúng độ trễ persistence của nhánh revoke bằng
 khóa khôi phục mà domain đã thừa nhận — thu hồi máy chính bằng
 `recovery_key` bởi một thiết bị phụ `active` khác — mà ma trận
 0002 và validator 0026 còn chặn vì nhánh revoke chỉ nhận
-`vault_password`/`biometric_current_set`. Slice là ALTER cộng
-function-replace, không sửa 0002/0026/0019: constraint ma trận
-được thay bằng giao thức thêm bản `_0031` `NOT VALID` (toàn văn
+`vault_password`/`biometric_current_set`; slice còn nháp, chưa
+proven trên PostgreSQL 17 thật, nên chưa được mô tả là đã đóng
+độ trễ đó cho tới khi fixture PG17 chạy xanh (residual cuối mục).
+Slice là ALTER cộng function-replace, không sửa
+0002/0026/0019: constraint ma trận được thay bằng giao thức thêm
+bản `_0031` `NOT VALID` (toàn văn
 ma trận 0002, đúng một hunk ở nhánh revoke: reauth
 `vault_password`/`biometric_current_set` HOẶC `recovery_key`
 kèm `was_primary IS TRUE` và đích bằng con trỏ kết quả) → drop

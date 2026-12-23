@@ -29762,8 +29762,8 @@ def validate_0029(sql: str) -> tuple[int, list[str]]:
           and "necessarily empty" in lower,
           "0029 header states no backfill, the slice 0024 "
           "tables necessarily empty")
-    check("not yet proven on a real postgresql" in lower
-          and "must not be described as" in lower,
+    check("not yet proven on a real postgresql 17" in lower
+          and "must not be described as closing" in lower,
           "0029 header records the repair as not yet proven "
           "on a real PostgreSQL 17 instance")
     check("new.transfer_id" in lower
@@ -31145,8 +31145,8 @@ def validate_0030(sql: str) -> tuple[int, list[str]]:
           and "genesis-only" in lower,
           "0030 header states no backfill, the committed "
           "lock state necessarily genesis-only")
-    check("not yet proven on a real postgresql" in lower
-          and "must not be described as" in lower,
+    check("not yet proven on a real postgresql 17" in lower
+          and "must not be described as closing" in lower,
           "0030 header records the repair as not yet proven "
           "on a real PostgreSQL 17 instance")
     check("new.last_operation_" in lower
@@ -31883,13 +31883,13 @@ EXPECTED_HASHES_0031 = {
     'function:validate_account_device_registry':
         '2049414b3f80cdb7',
     'migration:normalized':
-        '8a31da01eb88fe40',
+        '7c738c03688b9bf0',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        '8dc4d0be03e3d95d',
+        '5b09e16526a8e4b5',
     'statement:revoke:0':
         '2b73b2ae5e2fa104'}
 EXPECTED_KINDS_0031 = [
@@ -32568,8 +32568,8 @@ def validate_0031(sql: str) -> tuple[int, list[str]]:
               in lower,
           "0031 header states no backfill, no committed "
           "recovery-key revoke head row can exist")
-    check("not yet proven on a real postgresql" in lower
-          and "must not be described as" in lower,
+    check("not yet proven on a real postgresql 17" in lower
+          and "must not be described as closing" in lower,
           "0031 header records the repair as not yet proven "
           "on a real PostgreSQL 17 instance")
     check("revoke of the primary" in lower
