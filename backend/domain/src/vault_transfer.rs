@@ -178,10 +178,12 @@
 //! hủy hai pha sau kèm `RequireVaultWipeOnDevice(destination)`,
 //! chạy cả khi chờ đổi email/tài khoản không hoạt động. Đã
 //! effectuate là điểm không quay lại: cửa sổ hủy đã kết thúc và
-//! token hoàn tất đã mint (bearer trong giao dịch effectuate ->
-//! promote -> complete) nên hủy sau effectuate là `InvalidPhase`
-//! — ghi `Cancelled` + wipe trong khi token giữ lại vẫn promote
-//! được máy đích là lách cửa sổ hủy khi tách giao dịch; vô hiệu
+//! token hoàn tất bind exact phiên presenter đã mint cho giao
+//! dịch effectuate -> promote -> complete nên hủy sau
+//! effectuate là `InvalidPhase` — ghi `Cancelled` + wipe trong
+//! khi token giữ lại vẫn promote được máy đích (đúng phiên
+//! presenter đã bind) là lách cửa sổ hủy khi tách giao dịch;
+//! vô hiệu
 //! đích thu hồi vẫn chạy sau effectuate vì sổ thiết bị chặn
 //! promote tới đích `Revoked`. `fail`
 //! nguyên nhân đóng
@@ -3314,12 +3316,13 @@ impl VaultTransfer {
             return self.retry_outcome();
         }
         let received_phase = self.phase.is_received_active();
-        // Effectuate là điểm không quay lại: token hoàn tất đã
-        // mint (bearer trong giao dịch effectuate -> promote ->
-        // complete, sổ thiết bị không biết pha chuyển két) nên
-        // hủy sau effectuate mà ghi được sẽ phát wipe +
-        // `Cancelled` trong khi token giữ lại vẫn promote được
-        // máy đích — tách giao dịch không được lách cửa sổ hủy
+        // Effectuate là điểm không quay lại: token hoàn tất
+        // bind exact phiên presenter đã mint cho giao dịch
+        // effectuate -> promote -> complete (sổ thiết bị không
+        // biết pha chuyển két) nên hủy sau effectuate mà ghi
+        // được sẽ phát wipe + `Cancelled` trong khi token giữ
+        // lại vẫn promote được máy đích (đúng phiên presenter
+        // đã bind) — tách giao dịch không được lách cửa sổ hủy
         // đã kết thúc. Vô hiệu đích thu hồi vẫn chạy sau
         // effectuate: sổ thiết bị chặn promote tới đích
         // `Revoked` nên token không dùng được nữa.
