@@ -273,11 +273,11 @@
 //! còn sống không — call-site phải suy `expected_session_binding`
 //! từ scope phiên sống của đúng máy trình grant (nguồn khi
 //! khởi tạo/thử lại khởi tạo, đích khi initiate) và mint grant
-//! trong chính phiên đó, cấm nhận binding từ request. Phần này
-//! domain-only, chưa có wrapper/endpoint chuyển két enforce
-//! trục phiên; endpoint tương lai có nghĩa vụ suy expected từ
-//! scope, kiểm phiên sống + presenter đúng máy và từ chối
-//! generic trước khi chạm aggregate. Khẳng định ghép cặp
+//! trong chính phiên đó, cấm nhận binding từ request. Endpoint
+//! chuyển két fake ở tầng app đã suy expected từ scope, kiểm
+//! phiên sống + presenter đúng vai và từ chối generic cho ba
+//! thao tác grant này (aggregate do caller giữ, các thao tác
+//! còn lại chưa endpoint). Khẳng định ghép cặp
 //! (pairing) và khẳng định toàn vẹn nhận két (receipt) chưa
 //! bind phiên; sổ tiêu hao grant nguyên tử (atomic grant
 //! ledger) chưa có trục phiên.
@@ -479,9 +479,10 @@
 //! hủy đã chốt CTO-TRANSFER-01 và tách trường ở domain; residual
 //! còn lại là tiêu thụ nguyên tử grant/fence/actor
 //! tại commit (sổ grant nguyên tử chưa trục phiên, khẳng định
-//! pairing/receipt chưa bind phiên, endpoint chuyển két tương
-//! lai chưa enforce trục phiên — domain chỉ đối chiếu exact
-//! binding được trình, không thẩm định presenter/phiên sống),
+//! pairing/receipt chưa bind phiên, endpoint chuyển két fake
+//! mới enforce trục phiên cho ba thao tác grant — domain chỉ
+//! đối chiếu exact binding được trình, không thẩm định
+//! presenter/phiên sống),
 //! người nhận thông báo/email, cơ chế ack wipe G2 và
 //! kiểm chứng staging/integration, công nghệ kết nối cục bộ chéo
 //! nền tảng,

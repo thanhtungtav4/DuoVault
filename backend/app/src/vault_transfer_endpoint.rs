@@ -1,0 +1,1068 @@
+//! Endpoint layer fake cho chuyển két: enforce bind phiên
+//! presenter cho ba thao tác mang grant nhạy cảm, một
+//! `public_code` generic duy nhất.
+//!
+//! # Hợp đồng
+//!
+//! - [`VaultTransferEndpoint`] mượn [`DeviceRegistryBundleStore`]
+//!   (sổ phiên fake + sổ thiết bị) và trần tuổi scope do cấu hình
+//!   server gắn lúc dựng (constructor tường minh, không
+//!   `Default`, không hằng bịa). Ba thao tác:
+//!   `create_transfer`, `retry_create_transfer`,
+//!   `initiate_promotion`. Không HTTP/DTO/credential thật, không
+//!   nối router/`main`/binary, không persistence aggregate:
+//!   aggregate [`VaultTransfer`] do tầng gọi giữ và truyền
+//!   `&mut` (thử lại khởi tạo/initiate), kết cục tạo trả nguyên
+//!   aggregate + effects của domain.
+//! - Tài khoản đích **suy từ scope** (`scope.account_id()`), chữ
+//!   ký không có tham số `AccountId` nào và không có tham số
+//!   `expected_session_binding` nào: binding kỳ vọng luôn suy từ
+//!   chính phiên của scope trình diện, cấm nhận binding từ
+//!   request/tầng gọi. Thứ tự cố định mọi thao tác: (1)
+//!   `scope.require_fresh(server_now, max_scope_age_secs)` trước
+//!   mọi lần gọi store/domain; (2) ảnh chụp đúng tài khoản của
+//!   scope và `actor_device_id` đúng thiết bị trình diện của
+//!   scope; (3) presenter đúng vai — khởi tạo/thử lại khởi tạo
+//!   là máy nguồn (nguồn trong khẳng định ghép cặp khi khởi tạo,
+//!   nguồn của aggregate khi thử lại), initiate promote là máy
+//!   đích của aggregate; (4) trong cùng critical section của
+//!   store (giữ `Mutex` sổ phiên/thiết bị suốt thao tác domain,
+//!   thu hồi phiên/thiết bị không chen ngang được): phiên trình
+//!   diện còn sống (bộ ba tài khoản/`session_id`/thiết bị, cửa
+//!   sổ `[issued_at, expires_at)` theo bản ghi, chưa thu hồi),
+//!   thiết bị trình diện không có mục `Revoked` trong sổ, rồi
+//!   mới gọi domain với `expected_session_binding` suy từ scope
+//!   và chính sách nội bộ [`VaultTransferPolicy::cto`] (không
+//!   nhận policy từ caller: truyền policy là cho phép nới cửa
+//!   sổ/TTL). Domain đối chiếu grant bind exact phiên đó: grant
+//!   không bind, bind phiên khác — kể cả phiên khác của cùng
+//!   tài khoản/thiết bị, phiên cũ sau đăng nhập lại, hay phiên
+//!   của thiết bị/tài khoản khác — đều lỗi generic duy nhất,
+//!   trạng thái aggregate không đổi. Exact-retry bind phiên cũ
+//!   trình ở phiên mới không ack `AlreadyApplied`; thử lại cần
+//!   verify tươi trong phiên hiện tại mint grant mới bind phiên
+//!   hiện tại (cùng định danh thao tác dùng lại được; điều kiện
+//!   wiring G1: grant phải re-mint được từ verify tươi ở phiên
+//!   retry, nếu không bind sẽ brick retry sau đăng nhập lại).
+//! - `server_now` chỉ từ đồng hồ server, không bao giờ từ
+//!   request (fake không dựng clock trait: kỷ luật call-site).
+//!   `server_snapshot` do tầng server cấp độc lập từ hàng tài
+//!   khoản/sổ thiết bị cùng giao dịch, cấm chép từ aggregate/
+//!   request (vô hiệu hóa hàng rào mismatch); lệch tài khoản/
+//!   actor là lỗi generic, không chạm store/domain. Grant/
+//!   khẳng định ghép cặp truyền theo giá trị như domain, cháy
+//!   trên mọi đường kể cả scope stale và presenter lệch (kiểm
+//!   xảy ra sau khi caller đã nộp bằng chứng): lỗi generic
+//!   không có nghĩa bằng chứng còn dùng lại được.
+//! - Mọi lỗi ánh xạ vào một [`VaultTransferEndpointError`] duy
+//!   nhất, `public_code` đúng `vault.transfer_not_available`
+//!   (khớp hằng contracts): scope stale, snapshot/presenter
+//!   lệch, phiên chưa register/đã thu hồi/hết hạn/chưa tới
+//!   `issued_at`/bind thiết bị khác/tài khoản khác, trình diện
+//!   `Revoked`, tài khoản chưa genesis, store poisoned và toàn
+//!   bộ lỗi domain (grant không bind/lệch phiên, pha, cửa sổ,
+//!   thẩm quyền, xung đột thao tác) không phân biệt được từ
+//!   ngoài. Không `source()` lộ lỗi trong, `Debug`/`Display`
+//!   một nhãn che duy nhất, không ID/mốc thời gian. Ánh xạ
+//!   HTTP/rate-limit thuộc lớp HTTP thật sau này và chỉ được
+//!   dựa trên tín hiệu toàn cục, không theo trạng thái tài
+//!   khoản; phần fake này không làm.
+//! - Outcome/effects trả nguyên của domain, không cắt effects,
+//!   không tự thực thi effects trong wrapper. Outcome là nội bộ
+//!   server: effects chứa định danh máy/chuyển nên không
+//!   serialize ra client/DTO/log; caller thực thi đúng một lần
+//!   sau CAS thành công, tiêu hao grant nguyên tử cùng giao
+//!   dịch (ngoại lệ exact-retry theo domain).
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! use duovault_domain::ids::AccountId;
+//! fn raw_account(endpoint: &VaultTransferEndpoint<'_>, account: AccountId) {
+//!     let _ = endpoint.create_transfer(account, todo!(), todo!(), todo!(), todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! # Giới hạn trung thực / residual G1
+//!
+//! - Fake/in-memory: mint scope là kỷ luật call-site, chưa xác
+//!   thực thật (passkey/token), chưa có call-site register thật
+//!   (login cấp phiên; register là `pub(crate)` trên store),
+//!   chưa logout endpoint, chưa persistence phiên/aggregate
+//!   (mất khi restart, một tiến trình), trần phiên đầy là brick
+//!   register mới tới khi có retention/prune. Aggregate không
+//!   nằm trong store: caller giữ aggregate và vẫn gọi thẳng
+//!   domain công khai được ngoài endpoint (endpoint là kỷ luật
+//!   call-site, không phải hàng rào duy nhất như sổ thiết bị
+//!   `pub(crate)`); CAS/audit/outbox/tiêu hao grant nguyên tử
+//!   cùng giao dịch là nghĩa vụ caller, fake này không làm.
+//!   Giữ `Mutex` store suốt thao tác domain chỉ chống chen
+//!   ngang thu hồi phiên/thiết bị trong tiến trình fake; G1
+//!   thật kiểm bản ghi phiên + trình diện trong cùng giao dịch
+//!   PostgreSQL với CAS aggregate.
+//! - Chỉ ba thao tác mang grant được expose. Các thao tác còn
+//!   lại của aggregate (begin/progress/mark-stored/receipt/
+//!   confirm/effectuate/complete/cancel/fail/invalidate/
+//!   observe/cleanup) chưa có endpoint enforce phiên sống/
+//!   presenter; khẳng định ghép cặp/toàn vẹn nhận két chưa
+//!   bind phiên, sổ tiêu thụ grant nguyên tử tầng app chưa
+//!   mang trục phiên, scheduler không phiên (sessionless) cho
+//!   effectuate là BLOCK sub-scope riêng, cấm dummy
+//!   UUID/`Option` bypass. Mở rộng enforce sang các đường còn
+//!   lại là phần sau, không suy ra từ phần này.
+//! - Ảnh chụp thẩm quyền fake là server-asserted; G1 thật suy
+//!   từ hàng tài khoản/sổ thiết bị trong cùng transaction/CAS.
+//!   Timing side-channel, rate-limit, DoS trần store chưa xử
+//!   lý. Không tick gate/nâng AC/khóa crypto, không phải bằng
+//!   chứng G1/production.
+
+use std::fmt;
+
+use duovault_contracts::VAULT_TRANSFER_NOT_AVAILABLE;
+use duovault_domain::ids::{DeviceId, VaultTransferId, VaultTransferOperationId};
+use duovault_domain::invite::UnixSeconds;
+use duovault_domain::sensitive_action::SensitiveActionGrant;
+use duovault_domain::vault_transfer::{
+    VaultTransfer, VaultTransferCreateOutcome, VaultTransferOutcome, VaultTransferPolicy,
+    VaultTransferSnapshot, VerifiedVaultPairingAssertion,
+};
+
+use crate::auth_scope::AuthenticatedScope;
+use crate::device_registry_bundle::DeviceRegistryBundleStore;
+
+/// Lỗi endpoint chuyển két duy nhất: mọi nguyên nhân (scope
+/// stale, snapshot/presenter/phiên lệch, mọi lỗi store/domain)
+/// gộp vào một biến thể không chứa chi tiết nào. Ra ngoài chỉ
+/// [`Self::public_code`] generic; `Debug`/`Display` một nhãn
+/// che.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct VaultTransferEndpointError;
+
+impl VaultTransferEndpointError {
+    /// Mã công khai generic duy nhất, khớp hằng contracts.
+    #[must_use]
+    pub const fn public_code(self) -> &'static str {
+        VAULT_TRANSFER_NOT_AVAILABLE
+    }
+}
+
+impl fmt::Debug for VaultTransferEndpointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VaultTransferEndpointError")
+    }
+}
+
+impl fmt::Display for VaultTransferEndpointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("vault transfer not available")
+    }
+}
+
+impl std::error::Error for VaultTransferEndpointError {}
+
+/// Endpoint fake chuyển két bind theo scope (hợp đồng ở doc
+/// module). Mượn store sổ thiết bị/phiên, trần tuổi scope là
+/// cấu hình server.
+pub struct VaultTransferEndpoint<'a> {
+    store: &'a DeviceRegistryBundleStore,
+    max_scope_age_secs: u64,
+}
+
+impl fmt::Debug for VaultTransferEndpoint<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VaultTransferEndpoint(..)")
+    }
+}
+
+impl<'a> VaultTransferEndpoint<'a> {
+    /// Dựng endpoint với trần tuổi scope (giây) do cấu hình
+    /// server chốt; không `Default`, không hằng trong module.
+    #[must_use]
+    pub const fn new(store: &'a DeviceRegistryBundleStore, max_scope_age_secs: u64) -> Self {
+        Self {
+            store,
+            max_scope_age_secs,
+        }
+    }
+
+    /// Cổng chung trước store/domain: scope tươi, ảnh chụp đúng
+    /// tài khoản của scope, actor của ảnh chụp đúng thiết bị
+    /// trình diện, presenter đúng vai của thao tác. Mọi lệch là
+    /// lỗi generic duy nhất; bằng chứng đã nộp cháy theo giá trị
+    /// ở tầng gọi.
+    fn gate(
+        &self,
+        scope: &AuthenticatedScope,
+        server_snapshot: &VaultTransferSnapshot,
+        presenter: DeviceId,
+        server_now: UnixSeconds,
+    ) -> Result<(), VaultTransferEndpointError> {
+        scope
+            .require_fresh(server_now, self.max_scope_age_secs)
+            .map_err(|_| VaultTransferEndpointError)?;
+        if server_snapshot.account_id() != scope.account_id()
+            || server_snapshot.actor_device_id() != Some(scope.device_id())
+            || scope.device_id() != presenter
+        {
+            return Err(VaultTransferEndpointError);
+        }
+        Ok(())
+    }
+
+    /// Chạy thao tác domain trong critical section phiên sống
+    /// của store: phiên trình diện còn hợp lệ và thiết bị trình
+    /// diện không `Revoked` được kiểm trong cùng lần giữ khóa
+    /// với thao tác domain, mọi lỗi gộp generic duy nhất.
+    fn run<T>(
+        &self,
+        scope: &AuthenticatedScope,
+        server_now: UnixSeconds,
+        operation: impl FnOnce() -> Result<T, duovault_domain::vault_transfer::VaultTransferError>,
+    ) -> Result<T, VaultTransferEndpointError> {
+        self.store
+            .with_live_presenter_session(
+                scope.account_id(),
+                scope.device_id(),
+                scope.session_id(),
+                server_now,
+                operation,
+            )
+            .map_err(|_| VaultTransferEndpointError)?
+            .map_err(|_| VaultTransferEndpointError)
+    }
+
+    /// Khởi tạo chuyển két bởi máy nguồn trình diện: grant
+    /// `TransferVault` bắt buộc bind exact phiên của scope,
+    /// phiên còn sống, presenter là nguồn trong khẳng định ghép
+    /// cặp. Grant/khẳng định cháy theo giá trị trên mọi đường.
+    ///
+    /// # Errors
+    /// [`VaultTransferEndpointError`] generic duy nhất.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_transfer(
+        &self,
+        scope: &AuthenticatedScope,
+        transfer_id: VaultTransferId,
+        operation_id: VaultTransferOperationId,
+        grant: SensitiveActionGrant,
+        pairing: VerifiedVaultPairingAssertion,
+        server_snapshot: &VaultTransferSnapshot,
+        server_now: UnixSeconds,
+    ) -> Result<VaultTransferCreateOutcome, VaultTransferEndpointError> {
+        self.gate(
+            scope,
+            server_snapshot,
+            pairing.source_device_id(),
+            server_now,
+        )?;
+        let expected = scope.session_id().session_binding();
+        self.run(scope, server_now, move || {
+            VaultTransfer::create(
+                transfer_id,
+                operation_id,
+                grant,
+                pairing,
+                server_snapshot,
+                expected,
+                VaultTransferPolicy::cto(),
+                server_now,
+            )
+        })
+    }
+
+    /// Thử lại khởi tạo exact bởi máy nguồn trình diện: grant
+    /// tươi bắt buộc bind exact phiên hiện tại của scope (phiên
+    /// cũ không ack), phiên còn sống, aggregate đúng tài khoản
+    /// của scope. Grant/khẳng định cháy theo giá trị trên mọi
+    /// đường; lỗi generic giữ aggregate nguyên vẹn.
+    ///
+    /// # Errors
+    /// [`VaultTransferEndpointError`] generic duy nhất.
+    #[allow(clippy::too_many_arguments)]
+    pub fn retry_create_transfer(
+        &self,
+        scope: &AuthenticatedScope,
+        transfer: &mut VaultTransfer,
+        operation_id: VaultTransferOperationId,
+        grant: SensitiveActionGrant,
+        pairing: VerifiedVaultPairingAssertion,
+        server_snapshot: &VaultTransferSnapshot,
+        server_now: UnixSeconds,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        if transfer.account_id() != scope.account_id() {
+            return Err(VaultTransferEndpointError);
+        }
+        self.gate(
+            scope,
+            server_snapshot,
+            transfer.source_device_id(),
+            server_now,
+        )?;
+        let expected = scope.session_id().session_binding();
+        self.run(scope, server_now, move || {
+            transfer.retry_create(
+                operation_id,
+                grant,
+                pairing,
+                server_snapshot,
+                expected,
+                VaultTransferPolicy::cto(),
+                server_now,
+            )
+        })
+    }
+
+    /// Khởi tạo promote bởi máy đích trình diện: grant
+    /// `PromoteVaultTransfer` bắt buộc bind exact phiên của
+    /// scope, phiên còn sống, aggregate đúng tài khoản của
+    /// scope. Grant cháy theo giá trị trên mọi đường; lỗi
+    /// generic giữ aggregate nguyên vẹn.
+    ///
+    /// # Errors
+    /// [`VaultTransferEndpointError`] generic duy nhất.
+    pub fn initiate_promotion(
+        &self,
+        scope: &AuthenticatedScope,
+        transfer: &mut VaultTransfer,
+        operation_id: VaultTransferOperationId,
+        grant: SensitiveActionGrant,
+        server_snapshot: &VaultTransferSnapshot,
+        server_now: UnixSeconds,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        self.gate(
+            scope,
+            server_snapshot,
+            transfer.destination_device_id(),
+            server_now,
+        )?;
+        if transfer.account_id() != scope.account_id() {
+            return Err(VaultTransferEndpointError);
+        }
+        let expected = scope.session_id().session_binding();
+        self.run(scope, server_now, move || {
+            transfer.initiate_promotion(
+                operation_id,
+                grant,
+                server_snapshot,
+                expected,
+                VaultTransferPolicy::cto(),
+                server_now,
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth_scope::AuthSessionId;
+    use crate::device_registry_bundle::DeviceRegistryBundleStoreLimits;
+    use duovault_domain::account_audit_log::AccountAuditLogPolicy;
+    use duovault_domain::account_creation::{
+        AccountCreationPolicy, AccountCreationRequest, RecoverySetup,
+        VerifiedAccountEmailOtpAssertion, VerifiedVaultGenesisAssertion,
+    };
+    use duovault_domain::device_directive::DeviceDirectivePolicy;
+    use duovault_domain::email_change::EmailIdentityAvailability;
+    use duovault_domain::ids::{
+        AccountCreationOperationId, AccountId, EmailIdentityId, SensitiveOperationId,
+        VaultBackupOperationId, VaultSnapshotId,
+    };
+    use duovault_domain::lease::AccountState;
+    use duovault_domain::operation_ledger::{
+        AccountOperationLedgerPolicy, OperationIntentFingerprint,
+    };
+    use duovault_domain::quota_ledger::AccountQuotaLedgerPolicy;
+    use duovault_domain::sensitive_action::{
+        AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
+        SensitiveActionContext, SensitiveActionPolicy, SensitiveGrantBinding,
+        SessionAuthentication, VerifiedReauthentication, authorize_sensitive_action,
+    };
+    use duovault_domain::vault_backup::VaultBackupPolicy;
+    use duovault_domain::vault_transfer::{
+        OtherActiveVaultTransfer, VaultTransferChannel, VaultTransferPhase,
+        VerifiedVaultReceiptIntegrityAssertion,
+    };
+    use uuid::Uuid;
+
+    const T0: i64 = 1_700_000_000;
+    const MAX_AGE: u64 = 60;
+
+    fn at(offset: i64) -> UnixSeconds {
+        UnixSeconds::new(T0 + offset)
+    }
+
+    #[derive(Clone, Copy)]
+    struct Fx {
+        account: AccountId,
+        primary: DeviceId,
+        secondary: DeviceId,
+        source_session: AuthSessionId,
+        destination_session: AuthSessionId,
+    }
+
+    fn new_session() -> AuthSessionId {
+        AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap()
+    }
+
+    /// Store đã genesis máy chính + phiên sống cho nguồn/đích
+    /// (đích chưa enroll vẫn register được, phiên tiền-enroll).
+    fn setup() -> (DeviceRegistryBundleStore, Fx) {
+        let f = Fx {
+            account: AccountId::new(),
+            primary: DeviceId::new(),
+            secondary: DeviceId::new(),
+            source_session: new_session(),
+            destination_session: new_session(),
+        };
+        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 8,
+            max_entries_per_bundle: 32,
+            max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 64,
+        })
+        .unwrap();
+        let operation = AccountCreationOperationId::new();
+        let email = EmailIdentityId::new();
+        store
+            .create_genesis_registry(
+                AccountCreationRequest {
+                    operation_id: operation,
+                    account_id: f.account,
+                    email_identity: email,
+                    device_id: f.primary,
+                    backup_operation_id: VaultBackupOperationId::new(),
+                    availability: EmailIdentityAvailability::Available,
+                    policy: AccountCreationPolicy {
+                        max_assertion_window_seconds: 600,
+                    },
+                    backup_policy: VaultBackupPolicy {
+                        max_assertion_window_seconds: 300,
+                        min_retained_complete: 2,
+                        max_tracked_snapshots: 6,
+                        restore_pin_ttl_seconds: 3600,
+                    },
+                    audit_policy: AccountAuditLogPolicy {
+                        max_tracked_entries: 100,
+                        retention_seconds: 90 * 24 * 60 * 60,
+                    },
+                    quota_policy: AccountQuotaLedgerPolicy {
+                        max_tracked_entries: 1000,
+                        terminal_retention_seconds: 90 * 24 * 60 * 60,
+                    },
+                    operation_ledger_policy: AccountOperationLedgerPolicy {
+                        max_tracked_entries: 10_000,
+                    },
+                    operation_ledger_fingerprint: OperationIntentFingerprint::from_bytes(
+                        [0x5A; 32],
+                    ),
+                    directive_policy: DeviceDirectivePolicy {
+                        max_tracked_entries: 100,
+                        terminal_retention_seconds: 90 * 24 * 60 * 60,
+                        max_assertion_window_seconds: 600,
+                    },
+                    now: at(0),
+                },
+                VerifiedAccountEmailOtpAssertion::from_server_verification(
+                    f.account,
+                    operation,
+                    email,
+                    at(-60),
+                    at(240),
+                ),
+                VerifiedVaultGenesisAssertion::from_server_verification(
+                    f.account,
+                    operation,
+                    f.primary,
+                    RecoverySetup::File,
+                    at(-60),
+                    at(240),
+                ),
+            )
+            .unwrap();
+        for (device, session) in [
+            (f.primary, f.source_session),
+            (f.secondary, f.destination_session),
+        ] {
+            store
+                .register_session(f.account, device, session, at(-1_000), at(100_000))
+                .unwrap();
+        }
+        (store, f)
+    }
+
+    fn scope(
+        f: &Fx,
+        device: DeviceId,
+        session: AuthSessionId,
+        verified: i64,
+    ) -> AuthenticatedScope {
+        AuthenticatedScope::from_server_verification(f.account, device, session, at(verified))
+    }
+
+    fn source_scope(f: &Fx) -> AuthenticatedScope {
+        scope(f, f.primary, f.source_session, 0)
+    }
+
+    fn destination_scope(f: &Fx) -> AuthenticatedScope {
+        scope(f, f.secondary, f.destination_session, 0)
+    }
+
+    fn snapshot(f: &Fx, actor: DeviceId, other: OtherActiveVaultTransfer) -> VaultTransferSnapshot {
+        VaultTransferSnapshot::new(
+            f.account,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.primary,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(actor),
+            if actor == f.primary {
+                DeviceTrustState::TrustedPrimary
+            } else {
+                DeviceTrustState::TrustedSecondary
+            },
+            other,
+        )
+    }
+
+    /// Grant bind phiên cho trước (`None` = không bind, đường
+    /// mint cũ endpoint phải chối).
+    fn grant(
+        f: &Fx,
+        actor: DeviceId,
+        action: SensitiveAction,
+        operation: VaultTransferOperationId,
+        session: Option<AuthSessionId>,
+    ) -> SensitiveActionGrant {
+        authorize_sensitive_action(
+            SensitiveActionContext {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                device_id: Some(actor),
+                device_trust: if actor == f.primary {
+                    DeviceTrustState::TrustedPrimary
+                } else {
+                    DeviceTrustState::TrustedSecondary
+                },
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction: AccountRestriction::None,
+            },
+            action,
+            Some(
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    f.account,
+                    Some(actor),
+                    SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                    at(0),
+                    at(300),
+                    SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                    session.map(AuthSessionId::session_binding),
+                ),
+            ),
+            SensitiveActionPolicy {
+                max_reauthentication_window_secs: 300,
+            },
+            at(0),
+        )
+        .unwrap()
+    }
+
+    fn pairing(
+        f: &Fx,
+        transfer_id: VaultTransferId,
+        operation: VaultTransferOperationId,
+        vault_snapshot: VaultSnapshotId,
+    ) -> VerifiedVaultPairingAssertion {
+        VerifiedVaultPairingAssertion::from_server_verification(
+            f.account,
+            transfer_id,
+            operation,
+            f.primary,
+            f.secondary,
+            VaultTransferChannel::Local,
+            vault_snapshot,
+            100,
+            100,
+            [9; 32],
+            false,
+            false,
+            at(0),
+            at(300),
+        )
+    }
+
+    fn create_via_endpoint(
+        endpoint: &VaultTransferEndpoint<'_>,
+        f: &Fx,
+    ) -> (
+        VaultTransfer,
+        VaultTransferId,
+        VaultTransferOperationId,
+        VaultSnapshotId,
+    ) {
+        let transfer_id = VaultTransferId::new();
+        let operation = VaultTransferOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let outcome = endpoint
+            .create_transfer(
+                &source_scope(f),
+                transfer_id,
+                operation,
+                grant(
+                    f,
+                    f.primary,
+                    SensitiveAction::TransferVault {
+                        destination_device: f.secondary,
+                    },
+                    operation,
+                    Some(f.source_session),
+                ),
+                pairing(f, transfer_id, operation, vault_snapshot),
+                &snapshot(f, f.primary, OtherActiveVaultTransfer::None),
+                at(0),
+            )
+            .unwrap();
+        (outcome.transfer, transfer_id, operation, vault_snapshot)
+    }
+
+    fn assert_generic(error: VaultTransferEndpointError, f: &Fx) {
+        assert_eq!(error, VaultTransferEndpointError);
+        assert_eq!(error.public_code(), "vault.transfer_not_available");
+        assert_eq!(format!("{error:?}"), "VaultTransferEndpointError");
+        assert_eq!(format!("{error:#?}"), "VaultTransferEndpointError");
+        assert_eq!(error.to_string(), "vault transfer not available");
+        for rendered in [format!("{error:?}"), error.to_string()] {
+            assert!(!rendered.contains(&f.account.to_string()));
+            assert!(!rendered.contains(&f.primary.to_string()));
+            assert!(!rendered.contains(&T0.to_string()));
+        }
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
+    fn happy_create_retry_and_initiate_bind_presenter_session() {
+        let (store, f) = setup();
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        assert_eq!(format!("{endpoint:?}"), "VaultTransferEndpoint(..)");
+
+        let (mut transfer, transfer_id, operation, vault_snapshot) =
+            create_via_endpoint(&endpoint, &f);
+        assert_eq!(transfer.phase(), VaultTransferPhase::Paired);
+        assert_eq!(transfer.generation(), 1);
+
+        // Exact-retry cùng phiên nguồn: ack, không đổi trạng thái.
+        let outcome = endpoint
+            .retry_create_transfer(
+                &source_scope(&f),
+                &mut transfer,
+                operation,
+                grant(
+                    &f,
+                    f.primary,
+                    SensitiveAction::TransferVault {
+                        destination_device: f.secondary,
+                    },
+                    operation,
+                    Some(f.source_session),
+                ),
+                pairing(&f, transfer_id, operation, vault_snapshot),
+                &snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
+                at(0),
+            )
+            .unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::AlreadyApplied);
+        assert_eq!(transfer.generation(), 1);
+
+        // Lái aggregate tới ReceivedVerified bằng domain trực
+        // tiếp (setup; các thao tác này chưa có endpoint —
+        // residual doc module), rồi initiate qua endpoint bởi
+        // máy đích bind phiên đích.
+        let policy = VaultTransferPolicy::cto();
+        let snap = snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer);
+        transfer
+            .begin_transfer(VaultTransferOperationId::new(), &snap, policy, at(0))
+            .unwrap();
+        transfer
+            .report_progress(VaultTransferOperationId::new(), &snap, 100, policy, at(0))
+            .unwrap();
+        let confirm_operation = VaultTransferOperationId::new();
+        transfer
+            .confirm_receipt(
+                confirm_operation,
+                VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+                    f.account,
+                    transfer_id,
+                    confirm_operation,
+                    f.secondary,
+                    vault_snapshot,
+                    100,
+                    at(0),
+                    at(300),
+                ),
+                &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
+                policy,
+                at(0),
+            )
+            .unwrap();
+        let initiate_operation = VaultTransferOperationId::new();
+        let outcome = endpoint
+            .initiate_promotion(
+                &destination_scope(&f),
+                &mut transfer,
+                initiate_operation,
+                grant(
+                    &f,
+                    f.secondary,
+                    SensitiveAction::PromoteVaultTransfer {
+                        destination_device: f.secondary,
+                    },
+                    initiate_operation,
+                    Some(f.destination_session),
+                ),
+                &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
+                at(0),
+            )
+            .unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(transfer.phase(), VaultTransferPhase::PromotePending);
+    }
+
+    #[test]
+    fn create_generic_matrix_unbound_cross_session_presenter_snapshot_stale() {
+        let (store, f) = setup();
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+
+        // Grant không bind / bind phiên đích / presenter là đích
+        // / actor ảnh chụp lệch presenter / scope stale: cùng
+        // một lỗi generic, không aggregate nào được tạo.
+        for (session, presenter_scope, actor, verified) in [
+            (None, source_scope(&f), f.primary, 0),
+            (Some(f.destination_session), source_scope(&f), f.primary, 0),
+            (
+                Some(f.source_session),
+                destination_scope(&f),
+                f.secondary,
+                0,
+            ),
+            (Some(f.source_session), source_scope(&f), f.secondary, 0),
+        ] {
+            let transfer_id = VaultTransferId::new();
+            let operation = VaultTransferOperationId::new();
+            let error = endpoint
+                .create_transfer(
+                    &presenter_scope,
+                    transfer_id,
+                    operation,
+                    grant(
+                        &f,
+                        f.primary,
+                        SensitiveAction::TransferVault {
+                            destination_device: f.secondary,
+                        },
+                        operation,
+                        session,
+                    ),
+                    pairing(&f, transfer_id, operation, VaultSnapshotId::new()),
+                    &snapshot(&f, actor, OtherActiveVaultTransfer::None),
+                    at(verified),
+                )
+                .unwrap_err();
+            assert_generic(error, &f);
+        }
+        let transfer_id = VaultTransferId::new();
+        let operation = VaultTransferOperationId::new();
+        let stale = scope(&f, f.primary, f.source_session, -(MAX_AGE as i64) - 1);
+        assert_generic(
+            endpoint
+                .create_transfer(
+                    &stale,
+                    transfer_id,
+                    operation,
+                    grant(
+                        &f,
+                        f.primary,
+                        SensitiveAction::TransferVault {
+                            destination_device: f.secondary,
+                        },
+                        operation,
+                        Some(f.source_session),
+                    ),
+                    pairing(&f, transfer_id, operation, VaultSnapshotId::new()),
+                    &snapshot(&f, f.primary, OtherActiveVaultTransfer::None),
+                    at(0),
+                )
+                .unwrap_err(),
+            &f,
+        );
+
+        // Sau ma trận lỗi, đường đúng vẫn tạo được (không đốt
+        // trạng thái store/phiên).
+        let (transfer, ..) = create_via_endpoint(&endpoint, &f);
+        assert_eq!(transfer.phase(), VaultTransferPhase::Paired);
+    }
+
+    #[test]
+    fn dead_or_unregistered_session_generic_no_state_change() {
+        let (store, f) = setup();
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, transfer_id, operation, vault_snapshot) =
+            create_via_endpoint(&endpoint, &f);
+
+        // Phiên chưa register trình retry: generic, không ack,
+        // aggregate nguyên vẹn.
+        let stranger = new_session();
+        assert_generic(
+            endpoint
+                .retry_create_transfer(
+                    &scope(&f, f.primary, stranger, 0),
+                    &mut transfer,
+                    operation,
+                    grant(
+                        &f,
+                        f.primary,
+                        SensitiveAction::TransferVault {
+                            destination_device: f.secondary,
+                        },
+                        operation,
+                        Some(stranger),
+                    ),
+                    pairing(&f, transfer_id, operation, vault_snapshot),
+                    &snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
+                    at(0),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(transfer.generation(), 1);
+
+        // Thu hồi phiên nguồn rồi trình đúng phiên đó: generic
+        // kể cả exact-retry (không ack cho phiên đã chết).
+        store.revoke_session(f.account, f.source_session).unwrap();
+        assert_generic(
+            endpoint
+                .retry_create_transfer(
+                    &source_scope(&f),
+                    &mut transfer,
+                    operation,
+                    grant(
+                        &f,
+                        f.primary,
+                        SensitiveAction::TransferVault {
+                            destination_device: f.secondary,
+                        },
+                        operation,
+                        Some(f.source_session),
+                    ),
+                    pairing(&f, transfer_id, operation, vault_snapshot),
+                    &snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
+                    at(0),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(transfer.generation(), 1);
+
+        // Đăng nhập lại phiên nguồn mới: grant bind phiên cũ
+        // không ack, grant bind phiên mới ack exact-retry.
+        let fresh = new_session();
+        store
+            .register_session(f.account, f.primary, fresh, at(-10), at(100_000))
+            .unwrap();
+        for (session, ack) in [(f.source_session, false), (fresh, true)] {
+            let result = endpoint.retry_create_transfer(
+                &scope(&f, f.primary, fresh, 0),
+                &mut transfer,
+                operation,
+                grant(
+                    &f,
+                    f.primary,
+                    SensitiveAction::TransferVault {
+                        destination_device: f.secondary,
+                    },
+                    operation,
+                    Some(session),
+                ),
+                pairing(&f, transfer_id, operation, vault_snapshot),
+                &snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
+                at(0),
+            );
+            if ack {
+                assert_eq!(result.unwrap(), VaultTransferOutcome::AlreadyApplied);
+            } else {
+                assert_generic(result.unwrap_err(), &f);
+            }
+        }
+        assert_eq!(transfer.generation(), 1);
+    }
+
+    #[test]
+    fn initiate_presenter_and_binding_generic_no_state_change() {
+        let (store, f) = setup();
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, ..) = create_via_endpoint(&endpoint, &f);
+        let generation = transfer.generation();
+
+        // Presenter nguồn initiate / grant đích không bind /
+        // grant bind phiên nguồn trình ở phiên đích: generic,
+        // aggregate nguyên vẹn (pha Paired cũng chưa initiate
+        // được, nhưng lỗi không phân biệt nguyên nhân).
+        for (presenter_scope, actor, session) in [
+            (source_scope(&f), f.primary, Some(f.source_session)),
+            (destination_scope(&f), f.secondary, None),
+            (destination_scope(&f), f.secondary, Some(f.source_session)),
+        ] {
+            let operation = VaultTransferOperationId::new();
+            assert_generic(
+                endpoint
+                    .initiate_promotion(
+                        &presenter_scope,
+                        &mut transfer,
+                        operation,
+                        grant(
+                            &f,
+                            f.secondary,
+                            SensitiveAction::PromoteVaultTransfer {
+                                destination_device: f.secondary,
+                            },
+                            operation,
+                            session,
+                        ),
+                        &snapshot(&f, actor, OtherActiveVaultTransfer::ThisTransfer),
+                        at(0),
+                    )
+                    .unwrap_err(),
+                &f,
+            );
+            assert_eq!(transfer.generation(), generation);
+            assert_eq!(transfer.phase(), VaultTransferPhase::Paired);
+        }
+    }
+
+    #[test]
+    fn qa_presenter_isolation_and_expired_session_generic() {
+        let (store, f) = setup();
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, transfer_id, operation, vault_snapshot) =
+            create_via_endpoint(&endpoint, &f);
+
+        // Retry bởi máy đích (presenter sai vai, phiên đích sống,
+        // grant bind đúng phiên nguồn): generic, không ack.
+        assert_generic(
+            endpoint
+                .retry_create_transfer(
+                    &destination_scope(&f),
+                    &mut transfer,
+                    operation,
+                    grant(
+                        &f,
+                        f.primary,
+                        SensitiveAction::TransferVault {
+                            destination_device: f.secondary,
+                        },
+                        operation,
+                        Some(f.source_session),
+                    ),
+                    pairing(&f, transfer_id, operation, vault_snapshot),
+                    &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
+                    at(0),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(transfer.generation(), 1);
+
+        // Phiên nguồn đã hết hạn nhưng scope tươi: generic kể cả
+        // exact-retry bind đúng phiên đó, aggregate nguyên vẹn.
+        let expired = new_session();
+        store
+            .register_session(f.account, f.primary, expired, at(-100), at(-10))
+            .unwrap();
+        assert_generic(
+            endpoint
+                .retry_create_transfer(
+                    &scope(&f, f.primary, expired, 0),
+                    &mut transfer,
+                    operation,
+                    grant(
+                        &f,
+                        f.primary,
+                        SensitiveAction::TransferVault {
+                            destination_device: f.secondary,
+                        },
+                        operation,
+                        Some(expired),
+                    ),
+                    pairing(&f, transfer_id, operation, vault_snapshot),
+                    &snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
+                    at(0),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(transfer.generation(), 1);
+
+        // Initiate ở ReceivedVerified bởi presenter nguồn (pha
+        // hợp lệ, grant đích bind đúng phiên đích): chỉ cổng
+        // presenter của endpoint chặn, generic, nguyên vẹn.
+        let policy = VaultTransferPolicy::cto();
+        let snap = snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer);
+        transfer
+            .begin_transfer(VaultTransferOperationId::new(), &snap, policy, at(0))
+            .unwrap();
+        transfer
+            .report_progress(VaultTransferOperationId::new(), &snap, 100, policy, at(0))
+            .unwrap();
+        let confirm_operation = VaultTransferOperationId::new();
+        transfer
+            .confirm_receipt(
+                confirm_operation,
+                VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+                    f.account,
+                    transfer_id,
+                    confirm_operation,
+                    f.secondary,
+                    vault_snapshot,
+                    100,
+                    at(0),
+                    at(300),
+                ),
+                &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
+                policy,
+                at(0),
+            )
+            .unwrap();
+        let generation = transfer.generation();
+        let initiate_operation = VaultTransferOperationId::new();
+        assert_generic(
+            endpoint
+                .initiate_promotion(
+                    &source_scope(&f),
+                    &mut transfer,
+                    initiate_operation,
+                    grant(
+                        &f,
+                        f.secondary,
+                        SensitiveAction::PromoteVaultTransfer {
+                            destination_device: f.secondary,
+                        },
+                        initiate_operation,
+                        Some(f.destination_session),
+                    ),
+                    &snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
+                    at(0),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(transfer.generation(), generation);
+        assert_eq!(transfer.phase(), VaultTransferPhase::ReceivedVerified);
+    }
+}

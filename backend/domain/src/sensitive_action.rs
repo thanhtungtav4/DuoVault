@@ -918,11 +918,12 @@ impl PendingEmailChangeRetryBinding {
 /// grant `TransferVault` bind exact phiên nguồn kỳ vọng ở
 /// `create`/`retry_create` và grant `PromoteVaultTransfer` bind
 /// exact phiên đích kỳ vọng ở `initiate_promotion` — grant
-/// không bind (`None`) tự fail. Residual: chưa có endpoint
-/// chuyển két enforce phiên còn sống/presenter đúng máy
-/// (domain không thẩm định hai điều này; call-site phải suy
-/// phiên kỳ vọng từ scope phiên sống của đúng máy trình
-/// grant), khẳng định pairing/receipt chưa bind phiên, sổ tiêu
+/// không bind (`None`) tự fail. Endpoint chuyển két fake ở
+/// tầng app enforce phiên còn sống/presenter đúng vai cho ba
+/// thao tác grant đó và suy phiên kỳ vọng từ scope (domain
+/// không thẩm định hai điều này). Residual: các thao tác
+/// chuyển két còn lại chưa endpoint, khẳng định
+/// pairing/receipt chưa bind phiên, sổ tiêu
 /// hao grant nguyên tử chưa có trục phiên, và các
 /// aggregate/endpoint khác chưa enforce bind — residual ghi ở
 /// từng aggregate/endpoint.

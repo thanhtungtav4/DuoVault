@@ -17,10 +17,17 @@
 //! [`device_registry_endpoint`] — endpoint layer fake sổ thiết bị
 //! bind tài khoản + thiết bị/phiên trình diện theo
 //! [`AuthenticatedScope`] đối chiếu sổ thiết bị + sổ phiên fake
-//! trong store (session chỉ kiểm ở sáu thao tác sổ thiết bị; chưa
+//! trong store (session kiểm ở sáu thao tác sổ thiết bị và ba
+//! thao tác grant chuyển két; chưa
 //! xác thực thật/call-site register thật/logout, kho dev chưa kiểm
 //! session), một `public_code` generic duy nhất, không
-//! HTTP/DTO/credential thật. Chưa có DTO,
+//! HTTP/DTO/credential thật, [`vault_transfer_endpoint`] —
+//! endpoint layer fake chuyển két enforce bind phiên presenter
+//! (khởi tạo/thử lại khởi tạo máy nguồn, initiate promote máy
+//! đích; phiên sống + presenter đúng vai trong critical section
+//! store, expected binding suy từ scope, aggregate do caller
+//! giữ, các thao tác chuyển két còn lại chưa endpoint), một
+//! `public_code` generic duy nhất. Chưa có DTO,
 //! xác thực thật hay persistence DB thật; các module trên
 //! chưa được nối vào
 //! binary/`main`/router/proxy và không phải bằng chứng
@@ -34,6 +41,7 @@ pub mod device_registry_bundle;
 pub mod device_registry_endpoint;
 pub mod in_memory_dev_store;
 pub(crate) mod session_registry;
+pub mod vault_transfer_endpoint;
 
 pub use atomic_grant::{
     AtomicGrantError, AtomicGrantLedger, ConsumedGrantRecord, ExpectedAtomicGrantBinding,
@@ -51,6 +59,7 @@ pub use device_registry_bundle::{
 };
 pub use device_registry_endpoint::{DeviceRegistryEndpoint, DeviceRegistryEndpointError};
 pub use in_memory_dev_store::{DevStoreLimits, InMemoryDevStore, StoreError};
+pub use vault_transfer_endpoint::{VaultTransferEndpoint, VaultTransferEndpointError};
 
 use duovault_runtime::{Router, ServiceInfo};
 

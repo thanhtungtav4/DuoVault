@@ -1013,9 +1013,10 @@
 //!   fingerprint/bản ghi/rehydrate; thử lại grant tươi bind
 //!   phiên hiện tại/mới ack, không bind/bind phiên cũ không
 //!   ack): residual domain không thẩm định binding thuộc
-//!   presenter/phiên sống, call-site suy expected từ scope,
-//!   chưa wrapper/endpoint chuyển két enforce (endpoint tương
-//!   lai có nghĩa vụ đó), pairing/receipt chưa bind, sổ grant
+//!   presenter/phiên sống; endpoint chuyển két fake ở tầng app
+//!   suy expected từ scope + enforce phiên sống/presenter đúng
+//!   vai cho ba thao tác grant (aggregate caller giữ, thao tác
+//!   còn lại chưa endpoint), pairing/receipt chưa bind, sổ grant
 //!   nguyên tử chưa trục phiên; con trỏ không đổi tới promote
 //!   hiệu lực, chờ
 //!   đổi email chặn create/confirm/initiate/effectuate nhưng dọn

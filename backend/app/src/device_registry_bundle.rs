@@ -284,7 +284,9 @@
 //!   genesis là `pub(crate)`), chưa xác thực thật/rate-limit; dữ
 //!   liệu mất khi restart, không nối binary/router, không phải
 //!   bằng chứng G1/production/AC, không khóa crypto. Session
-//!   mới chỉ được kiểm ở sáu thao tác sổ thiết bị trên: chưa
+//!   được kiểm ở sáu thao tác sổ thiết bị trên và ba thao tác
+//!   grant chuyển két (endpoint chuyển két giữ khóa store suốt
+//!   thao tác domain qua `with_live_presenter_session`): chưa
 //!   xác thực thật và chưa có call-site register thật (login
 //!   cấp phiên), kho dev slot/lời mời chưa kiểm session, chưa
 //!   logout endpoint, chưa nối revoke-all vào flow đóng tài
@@ -1152,6 +1154,41 @@ impl DeviceRegistryBundleStore {
             .ok_or(DeviceRegistryBundleError::NotFound)?;
         session_registry::revoke_for_device(&mut stored.sessions, device_id);
         Ok(())
+    }
+
+    /// Chạy `operation` trong critical section phiên trình diện
+    /// còn sống: giữ `Mutex` suốt thao tác để thu hồi phiên/
+    /// thiết bị không chen ngang giữa kiểm phiên và thao tác
+    /// (endpoint chuyển két fake; aggregate chuyển két không nằm
+    /// trong store này). Phiên lệch/hết hạn/đã thu hồi là
+    /// `ScopeSessionMismatch`, thiết bị trình diện đã `Revoked`
+    /// trong sổ là `ScopeDeviceMismatch` (entries thô, không
+    /// derivation); `operation` không chạy khi kiểm thất bại.
+    /// `operation` cấm gọi lại store (deadlock `Mutex` không
+    /// reentrant) — chỉ thao tác domain thuần.
+    ///
+    /// # Errors
+    /// `NotFound`, `ScopeSessionMismatch`, `ScopeDeviceMismatch`,
+    /// `Poisoned`.
+    pub(crate) fn with_live_presenter_session<T>(
+        &self,
+        account_id: AccountId,
+        scope_device_id: DeviceId,
+        scope_session_id: AuthSessionId,
+        now: UnixSeconds,
+        operation: impl FnOnce() -> T,
+    ) -> Result<T, DeviceRegistryBundleError> {
+        let bundles = self.lock()?;
+        let stored = bundles
+            .get(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?;
+        check_scope_session(&stored.sessions, scope_session_id, scope_device_id, now)?;
+        if device_is_revoked(&stored.bundle.entries, scope_device_id) {
+            return Err(DeviceRegistryBundleError::ScopeDeviceMismatch);
+        }
+        let outcome = operation();
+        drop(bundles);
+        Ok(outcome)
     }
 
     /// `generation` hiện tại cho giao thức thử lại sau CAS conflict.

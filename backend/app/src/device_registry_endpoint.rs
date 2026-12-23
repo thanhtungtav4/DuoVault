@@ -104,12 +104,13 @@
 //!   chuyển két (`create`/`retry_create` đối chiếu exact phiên
 //!   nguồn kỳ vọng, `initiate_promotion` exact phiên đích kỳ
 //!   vọng, grant không bind tự fail); endpoint này không có thao
-//!   tác chuyển két và chưa có endpoint chuyển két enforce trục
-//!   phiên — residual: domain không thẩm định binding thuộc
-//!   presenter/phiên sống, call-site suy expected từ scope,
-//!   endpoint chuyển két tương lai có nghĩa vụ suy expected từ
-//!   scope phiên sống + presenter đúng máy, pairing/receipt
-//!   chưa bind, sổ grant nguyên tử chưa trục phiên. Mint bind
+//!   tác chuyển két, endpoint chuyển két fake
+//!   ([`crate::vault_transfer_endpoint`]) enforce phiên sống +
+//!   presenter đúng vai và suy expected từ scope cho ba thao
+//!   tác grant đó — residual: aggregate do caller giữ/gọi thẳng
+//!   domain được, các thao tác chuyển két còn lại chưa endpoint,
+//!   pairing/receipt chưa bind, sổ grant nguyên tử chưa trục
+//!   phiên. Mint bind
 //!   phiên là kỷ luật
 //!   call-site phía server (grant:
 //!   `from_server_verification_with_binding_and_session`;
@@ -184,8 +185,8 @@
 //!   thực thật (passkey/token); một thao tác một request, scope
 //!   `&` dùng lại nhiều call trong tiến trình không bị kiểu ngăn;
 //!   remint scope trong tiến trình qua getter công khai vẫn được.
-//! - `session_id` được kiểm **chỉ ở sáu thao tác sổ thiết bị**
-//!   này, đối chiếu sổ phiên fake trong store (bind
+//! - `session_id` được kiểm ở sáu thao tác sổ thiết bị
+//!   này (và ba thao tác grant chuyển két ở endpoint riêng), đối chiếu sổ phiên fake trong store (bind
 //!   account+device, `issued_at`/`expires_at` theo bản ghi, thu
 //!   hồi từng phiên/theo thiết bị/tất cả ở tầng store). Residual:
 //!   chưa xác thực thật và chưa có call-site register thật
@@ -200,9 +201,9 @@
 //!   transaction PostgreSQL với đối chiếu trình diện.
 //! - Bind phiên của grant/assertion/token enforce ở endpoint sổ
 //!   thiết bị này; riêng grant `TransferVault`/
-//!   `PromoteVaultTransfer` enforce ở domain chuyển két (đối
-//!   chiếu exact expected phiên nguồn/đích, chưa có endpoint
-//!   chuyển két enforce phiên sống/presenter); các
+//!   `PromoteVaultTransfer` enforce ở domain chuyển két +
+//!   endpoint chuyển két fake (phiên sống/presenter đúng vai,
+//!   expected suy từ scope); các
 //!   aggregate/endpoint khác chưa bắt buộc (bằng chứng không
 //!   bind vẫn dùng được ở đó), pairing/receipt chuyển két chưa
 //!   bind, sổ tiêu thụ grant nguyên tử tầng app chưa mang trục

@@ -37,8 +37,9 @@
 //!
 //! - Fake/in-memory một tiến trình: chưa xác thực thật, chưa có
 //!   call-site register thật (login), chưa logout endpoint, chưa
-//!   persistence; mất khi restart. Session chỉ được kiểm ở sáu
-//!   thao tác sổ thiết bị, kho dev chưa kiểm. Không phải bằng
+//!   persistence; mất khi restart. Session được kiểm ở sáu
+//!   thao tác sổ thiết bị và ba thao tác grant chuyển két, kho
+//!   dev chưa kiểm. Không phải bằng
 //!   chứng G1/production/AC, không khóa crypto.
 
 use std::fmt;
