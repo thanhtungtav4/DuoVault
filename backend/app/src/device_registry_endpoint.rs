@@ -2238,7 +2238,7 @@ mod tests {
             store
                 .register_session(f.account, f.primary, new_session_id(), at(310), at(1_000))
                 .unwrap_err(),
-            DeviceRegistryBundleError::ScopeDeviceMismatch
+            DeviceRegistryBundleError::SessionDeviceRevoked
         );
         // Exact-retry revoke bởi actor: AlreadyApplied, không
         // hồi sinh phiên máy đích; trình diện máy đích generic.
@@ -2397,7 +2397,7 @@ mod tests {
                         at(expires)
                     )
                     .unwrap_err(),
-                DeviceRegistryBundleError::InvalidBundle
+                DeviceRegistryBundleError::InvalidSessionWindow
             );
         }
         // Trùng định danh khi sống, khi đã revoke, khi đã hết hạn
@@ -2410,14 +2410,14 @@ mod tests {
             store
                 .register_session(f.account, f.secondary, id, at(0), at(10))
                 .unwrap_err(),
-            DeviceRegistryBundleError::InvalidBundle
+            DeviceRegistryBundleError::SessionIdAlreadyUsed
         );
         store.revoke_session(f.account, id).unwrap();
         assert_eq!(
             store
                 .register_session(f.account, f.primary, id, at(20), at(30))
                 .unwrap_err(),
-            DeviceRegistryBundleError::InvalidBundle
+            DeviceRegistryBundleError::SessionIdAlreadyUsed
         );
         let expired = new_session_id();
         store
@@ -2427,7 +2427,7 @@ mod tests {
             store
                 .register_session(f.account, f.primary, expired, at(20), at(30))
                 .unwrap_err(),
-            DeviceRegistryBundleError::InvalidBundle
+            DeviceRegistryBundleError::SessionIdAlreadyUsed
         );
         // Tài khoản chưa genesis: NotFound nội bộ.
         let ghost = fx();
@@ -2818,7 +2818,7 @@ mod tests {
                         UnixSeconds::new(edge),
                     )
                     .unwrap_err(),
-                DeviceRegistryBundleError::InvalidBundle
+                DeviceRegistryBundleError::InvalidSessionWindow
             );
         }
     }
@@ -2834,7 +2834,9 @@ mod tests {
             DeviceRegistryBundleError::ScopeDeviceMismatch,
             DeviceRegistryBundleError::NotFound,
             DeviceRegistryBundleError::CapacityFull,
-            DeviceRegistryBundleError::InvalidBundle,
+            DeviceRegistryBundleError::InvalidSessionWindow,
+            DeviceRegistryBundleError::SessionIdAlreadyUsed,
+            DeviceRegistryBundleError::SessionDeviceRevoked,
             DeviceRegistryBundleError::Poisoned,
         ] {
             assert_eq!(error.public_code(), DEVICE_REGISTRY_NOT_AVAILABLE);

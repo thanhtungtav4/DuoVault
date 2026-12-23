@@ -348,6 +348,9 @@ pub enum DeviceRegistryBundleError {
     UnsupportedLastOperationAxes,
     ScopeDeviceMismatch,
     ScopeSessionMismatch,
+    InvalidSessionWindow,
+    SessionIdAlreadyUsed,
+    SessionDeviceRevoked,
     Poisoned,
     Domain(DeviceRegistryError),
 }
@@ -375,6 +378,9 @@ impl fmt::Debug for DeviceRegistryBundleError {
             Self::UnsupportedLastOperationAxes => "UnsupportedLastOperationAxes",
             Self::ScopeDeviceMismatch => "ScopeDeviceMismatch",
             Self::ScopeSessionMismatch => "ScopeSessionMismatch",
+            Self::InvalidSessionWindow => "InvalidSessionWindow",
+            Self::SessionIdAlreadyUsed => "SessionIdAlreadyUsed",
+            Self::SessionDeviceRevoked => "SessionDeviceRevoked",
             Self::Poisoned => "Poisoned",
             Self::Domain(_) => "Domain(..)",
         };
@@ -1036,10 +1042,11 @@ impl DeviceRegistryBundleStore {
     ///
     /// # Errors
     /// `NotFound` khi tài khoản chưa genesis,
-    /// `ScopeDeviceMismatch` khi thiết bị đã `Revoked`,
-    /// `InvalidBundle` khi `expires_at <= issued_at` hoặc trùng
-    /// `session_id`, `CapacityFull` khi đầy trần phiên,
-    /// `Poisoned`. Ra ngoài chỉ `public_code` generic.
+    /// `SessionDeviceRevoked` khi thiết bị đã `Revoked`,
+    /// `InvalidSessionWindow` khi `expires_at <= issued_at`,
+    /// `SessionIdAlreadyUsed` khi trùng `session_id`,
+    /// `CapacityFull` khi đầy trần phiên, `Poisoned`. Ra ngoài
+    /// chỉ `public_code` generic.
     // Chưa có call-site login/logout thật (residual doc
     // module): chỉ test trong crate gọi tới khi nối endpoint.
     #[allow(dead_code)]
@@ -1055,13 +1062,8 @@ impl DeviceRegistryBundleStore {
         let stored = bundles
             .get_mut(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?;
-        if stored
-            .bundle
-            .entries
-            .iter()
-            .any(|entry| entry.device_id == device_id && entry.status == DeviceStatusRow::Revoked)
-        {
-            return Err(DeviceRegistryBundleError::ScopeDeviceMismatch);
+        if device_is_revoked(&stored.bundle.entries, device_id) {
+            return Err(DeviceRegistryBundleError::SessionDeviceRevoked);
         }
         session_registry::register(
             &mut stored.sessions,
@@ -1072,8 +1074,9 @@ impl DeviceRegistryBundleStore {
             self.limits.max_sessions_per_bundle,
         )
         .map_err(|error| match error {
-            RegisterSessionError::InvalidWindow | RegisterSessionError::DuplicateSessionId => {
-                DeviceRegistryBundleError::InvalidBundle
+            RegisterSessionError::InvalidWindow => DeviceRegistryBundleError::InvalidSessionWindow,
+            RegisterSessionError::DuplicateSessionId => {
+                DeviceRegistryBundleError::SessionIdAlreadyUsed
             }
             RegisterSessionError::CapacityFull => DeviceRegistryBundleError::CapacityFull,
         })
@@ -1172,9 +1175,7 @@ impl DeviceRegistryBundleStore {
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?;
         check_scope_session(&stored.sessions, scope_session_id, scope_device_id, now)?;
-        if stored.bundle.entries.iter().any(|entry| {
-            entry.device_id == scope_device_id && entry.status == DeviceStatusRow::Revoked
-        }) {
+        if device_is_revoked(&stored.bundle.entries, scope_device_id) {
             return Err(DeviceRegistryBundleError::ScopeDeviceMismatch);
         }
         Ok(stored.bundle.head.generation)
@@ -1783,6 +1784,16 @@ fn check_scope_session(
     } else {
         Err(DeviceRegistryBundleError::ScopeSessionMismatch)
     }
+}
+
+/// Thiết bị có mục `Revoked` trong entries thô của bundle hay
+/// không, kiểm trong cùng critical section không derivation:
+/// register phiên ánh xạ sang `SessionDeviceRevoked`, thiết bị
+/// trình diện ở `generation` sang `ScopeDeviceMismatch`.
+fn device_is_revoked(entries: &[DeviceEntryRow], device_id: DeviceId) -> bool {
+    entries
+        .iter()
+        .any(|entry| entry.device_id == device_id && entry.status == DeviceStatusRow::Revoked)
 }
 
 /// Đối chiếu thiết bị trình diện của scope với sổ đã derive,
