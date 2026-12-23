@@ -360,27 +360,49 @@ trường thừa trên snapshot đầu sổ biến mất. Preflight
 0029 fail-closed theo mẫu 0027: session/role/membership/
 search_path/parameter ACL exact, đúng 29 hàng state gồm
 hàng của chính nó, schema `app`/`migration` owner đúng +
-ACL schema `app` exact, hàng `pg_default_acl` exact như
-0026/0027, `guard_fail` và validator bị thay theo full
-profile `pg_proc` + `proacl`/return type exact +
-`md5(prosrc)` body cũ (checker suy digest validator độc
-lập từ text 0024 đóng băng), không overload cùng tên, ba
-constraint trigger theo profile exact; một
+ACL schema `app`/`migration` và state table exact, hàng
+`pg_default_acl` exact như 0026/0027, `guard_fail`, ba
+guard function và validator bị thay theo full profile
+`pg_proc` + `proacl`/return type exact + `md5(prosrc)`
+body cũ (checker suy digest guard/validator độc lập từ
+text 0024 đóng băng), không overload cùng tên, ba bảng
+theo relacl/type ACL/cột exact và hash định nghĩa
+constraint/index/trigger/internal RI/column (checker suy
+từ text + inventory 0024 như 0025–0027), không policy/
+rule/inheritance/publication trên ba bảng, sáu user
+trigger theo profile exact gồm identity constraint và
+không transition table, inventory tên schema `app` exact
+59/87/162/118 như 0028, không object thừa ở
+`migration`/`public`, không event trigger, ba bảng được
+assert rỗng (không chỉ ghi prose); một
 `CREATE OR REPLACE FUNCTION`, revoke PUBLIC lại, không
 grant/bảng/trigger mới, worker không gì. Không backfill,
 không sửa dữ liệu: ba bảng 0024 tất yếu rỗng dưới chuỗi
 đã duyệt vì không bundle ghi đầu sổ/record/meter nào
 commit qua được snapshot đầu sổ, nên không trạng thái
 admission đã commit nào tồn tại để body mới phán lại;
-hàng trồng qua đường ngoài chuỗi đã duyệt là drift,
-không phải nghĩa vụ backfill của slice này. Checker tĩnh
-parse semantic bản sửa (`TG_TABLE_NAME` và
-`NEW.transfer_id` đúng hai lần, chỉ trong nhánh lồng,
-main OR-chain không mang cả hai) và fixture PG17 mang 8
-plant preflight 0029 cộng plant hàng genesis regression
-sau lượt áp sạch (account + đầu sổ genesis generation 1
-hai trục null, ép `trg_account_relay_admission_ledgers_valid`
-immediate trong transaction rollback, đòi thành công).
+hàng trồng qua đường ngoài chuỗi đã duyệt là drift và
+làm slice fail-closed ở assert rỗng, không phải nghĩa vụ
+backfill của slice này. Checker tĩnh parse semantic bản
+sửa (`TG_TABLE_NAME` và `NEW.transfer_id` đúng hai lần,
+chỉ trong nhánh lồng, main OR-chain không mang cả hai;
+toàn body còn lại — query trạng thái commit, main chain,
+holder check — so exact nên nới disjunct nào cũng đỏ
+semantic; mọi pin exact-array parse nguyên mảng theo thứ
+tự nên thêm/bỏ/trùng hàng không còn lỗ subset) và
+fixture PG17 mang 34 plant preflight 0029 (guard
+function/trigger, relacl/column ACL/constraint/cột/RLS/
+policy/rule/trigger thừa/inheritance/FK, hàng trồng sẵn,
+ACL `migration`/state, object thừa, event trigger) cộng
+plant hàng regression sau lượt áp sạch: genesis đầu sổ
+generation 1 hai trục null ép
+`trg_account_relay_admission_ledgers_valid` immediate
+đòi thành công, một bundle admission realtime hợp lệ
+(account, device, transfer paired, genesis, record,
+meter, head CAS) ép cả ba constraint trigger immediate
+phán tại trạng thái commit đòi thành công, và cùng
+bundle thiếu meter bị snapshot record reject, tất cả
+trong transaction rollback.
 0029 là nháp chưa áp dụng, chưa chứng minh trên
 PostgreSQL 17 thật: fixture đó chạy xanh mới là bằng
 chứng đóng defect, tài liệu này không tuyên bố đã đóng.
@@ -516,5 +538,6 @@ nghĩa thật, không chỉ hash hay check generic.
   dụng, chưa kiểm chứng đồng thời/deadlock/khóa đầu sổ
   dưới tải; bằng chứng hiện tại là checker tĩnh + fixture
   đột biến + test runner, và defect pairing ở mục trên
-  chỉ đóng khi fixture PG17 (8 plant preflight 0029 +
-  plant hàng genesis regression) chạy thật xanh.
+  chỉ đóng khi fixture PG17 (34 plant preflight 0029 +
+  plant hàng genesis/bundle hợp lệ/thiếu meter) chạy
+  thật xanh.

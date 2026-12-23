@@ -73,23 +73,31 @@ MIGRATOR = "duetvault_migrator"
 # migration) with the 0028 state
 # row inserted, and require the 0028 audit to reject it; each
 # plant rolls back; before 0029 applies they likewise plant
-# one drift at a time on the validator it replaces, on
-# guard_fail, on the validator ACL (PUBLIC and worker
-# EXECUTE), a same-name overload, a disabled ledger
-# constraint trigger, a constraint trigger recreated
-# initially immediate and the owner default privileges in
-# schema app, with the 0029 state row inserted, and require
-# the 0029 preflight to reject it; each plant rolls back,
-# so the clean apply that follows proves the unplanted
-# catalog passes. After the clean apply, real canceller row
-# plants (two accepted counterparts, two null-axis rows
-# rejected by kind_values by name) run inside one
-# transaction that rolls back, and a genesis relay
-# admission ledger row plant forces the replaced validator
-# immediate inside a transaction that rolls back: under the
-# slice 0024 body that snapshot errored on NEW.transfer_id,
-# a field the head row does not carry, so its success is
-# the regression proof of the repair.
+# one drift at a time on the objects it pins -- the
+# validator it replaces and guard_fail (body, ACL, overload),
+# the guard functions and triggers of the three relay
+# tables (a disabled meter or record guard is the byte
+# budget and session window bypass), their relacl, column
+# ACL, constraints, columns, row security, policy, rule,
+# extra trigger, inheritance and foreign key, a row already
+# sitting in a relay table, the schema migration and state
+# ACLs, extra objects in app and public, an event trigger,
+# a disabled or initially immediate constraint trigger and
+# the owner default privileges in schema app -- with the
+# 0029 state row inserted, and require the 0029 preflight
+# to reject it; each plant rolls back, so the clean apply
+# that follows proves the unplanted catalog passes. After
+# the clean apply, real canceller row plants (two accepted
+# counterparts, two null-axis rows rejected by kind_values
+# by name) run inside one transaction that rolls back, and
+# relay row plants force the replaced validator immediate
+# inside transactions that roll back: the genesis ledger
+# snapshot (under the slice 0024 body it errored on
+# NEW.transfer_id, a field the head row does not carry, so
+# its success is the regression proof of the repair), one
+# valid admission bundle judged at its commit state, and
+# the same bundle with the meter withheld, which the
+# record snapshot must reject.
 LAST_MIGRATION = 29
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
@@ -254,14 +262,14 @@ def run(cid, expected_pending, final=True):
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
             == ["162|118"], "index or user-trigger inventory mismatch")
-        check_append_acl(s)
+        check_append_acl(cid, s)
         print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0029 ACL/catalog exact; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
 
 
-def check_append_acl(s):
+def check_append_acl(cid, s):
     """Check the newly added objects separately from the historical total."""
     rows = s.send("""SELECT relname,
             relowner = 'duetvault_owner'::regrole,
@@ -333,7 +341,7 @@ def check_append_acl(s):
     check_0026_catalog(s)
     check_0027_catalog(s)
     check_0028_catalog(s)
-    check_0029_genesis_row_plant(s)
+    check_0029_row_plants(cid, s)
 
 
 def check_0028_catalog(s):
@@ -1779,12 +1787,16 @@ PLANTS_0028 = [
 # One planted drift per case on the objects slice 0029 pins,
 # applied as the owner inside a transaction that also carries
 # the 0029 state row, exactly as the 0025/0026/0027/0028
-# plants above. The replaced validator and guard_fail are
-# pinned by full pg_proc profile and body digest with no
-# same-name overload, their exact proacl and return types,
-# the three constraint triggers by exact profile and the
-# exact slice 0019 default-privilege rows, so every plant
-# must reject before the CREATE OR REPLACE runs.
+# plants above. guard_fail, the three guard functions and
+# the replaced validator are pinned by full pg_proc profile
+# and body digest with no same-name overload, their exact
+# proacl and return types, the three tables by exact
+# relacl, type ACL, columns and definition hashes, all six
+# user triggers by exact profile with constraint identity,
+# the exact schema app inventories, no extra migration or
+# public object, no event trigger, the three tables empty
+# and the exact slice 0019 default-privilege rows, so every
+# plant must reject before the CREATE OR REPLACE runs.
 PLANTS_0029 = [
     ("validator body replaced trivial",
      "CREATE OR REPLACE FUNCTION "
@@ -1827,25 +1839,247 @@ PLANTS_0029 = [
      "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner "
      "IN SCHEMA app GRANT SELECT ON TABLES "
      "TO duetvault_worker;"),
+    # Guard functions and triggers of the three tables.
+    ("meter guard trigger disabled",
+     "ALTER TABLE app.account_relay_admission_meters "
+     "DISABLE TRIGGER "
+     "trg_account_relay_admission_meters_guard;"),
+    ("record guard trigger disabled",
+     "ALTER TABLE app.account_relay_admissions "
+     "DISABLE TRIGGER trg_account_relay_admissions_guard;"),
+    ("meter guard body replaced trivial",
+     "CREATE OR REPLACE FUNCTION "
+     "app.guard_account_relay_admission_meters() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+    ("record guard body replaced trivial",
+     "CREATE OR REPLACE FUNCTION "
+     "app.guard_account_relay_admissions() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+    ("meter guard overload planted",
+     "CREATE FUNCTION "
+     "app.guard_account_relay_admission_meters(integer) "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+    ("worker execute on meter guard",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.guard_account_relay_admission_meters() "
+     "TO duetvault_worker;"),
+    ("guard trigger recreated without delete",
+     "DROP TRIGGER trg_account_relay_admission_meters_guard "
+     "ON app.account_relay_admission_meters;\n"
+     "CREATE TRIGGER trg_account_relay_admission_meters_guard "
+     "BEFORE INSERT OR UPDATE "
+     "ON app.account_relay_admission_meters "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_relay_admission_meters();"),
+    ("guard trigger recreated update of column",
+     "DROP TRIGGER trg_account_relay_admissions_guard "
+     "ON app.account_relay_admissions;\n"
+     "CREATE TRIGGER trg_account_relay_admissions_guard "
+     "BEFORE INSERT OR UPDATE OF admitted_at OR DELETE "
+     "ON app.account_relay_admissions "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_relay_admissions();"),
+    # Tables: ACL, constraints, columns, RLS, indirect paths.
+    ("worker select on meters",
+     "GRANT SELECT ON TABLE "
+     "app.account_relay_admission_meters "
+     "TO duetvault_worker;"),
+    ("app delete on admission records",
+     "GRANT DELETE ON TABLE app.account_relay_admissions "
+     "TO duetvault_app;"),
+    ("worker column select on used bytes",
+     "GRANT SELECT (used_bytes) ON TABLE "
+     "app.account_relay_admission_meters "
+     "TO duetvault_worker;"),
+    ("check constraint definition widened",
+     "ALTER TABLE app.account_relay_admission_ledgers "
+     "DROP CONSTRAINT "
+     "ck_account_relay_admission_ledgers_generation;\n"
+     "ALTER TABLE app.account_relay_admission_ledgers "
+     "ADD CONSTRAINT "
+     "ck_account_relay_admission_ledgers_generation "
+     "CHECK (generation BETWEEN 0 AND 1000000000);"),
+    ("column added to meters",
+     "ALTER TABLE app.account_relay_admission_meters "
+     "ADD COLUMN planted_axis bigint;"),
+    ("row security enabled on ledgers",
+     "ALTER TABLE app.account_relay_admission_ledgers "
+     "ENABLE ROW LEVEL SECURITY;"),
+    ("policy planted on ledgers",
+     "CREATE POLICY planted_policy "
+     "ON app.account_relay_admission_ledgers "
+     "USING (true);"),
+    ("rewrite rule planted on records",
+     "CREATE RULE planted_rule AS ON INSERT "
+     "TO app.account_relay_admissions "
+     "DO INSTEAD NOTHING;"),
+    ("extra trigger planted on meters",
+     "CREATE TRIGGER trg_planted_extra "
+     "BEFORE INSERT ON app.account_relay_admission_meters "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_relay_admission_meters();"),
+    ("inheritance child planted under records",
+     "CREATE TABLE app.planted_child () "
+     "INHERITS (app.account_relay_admissions);"),
+    ("meter foreign key dropped",
+     "ALTER TABLE app.account_relay_admission_meters "
+     "DROP CONSTRAINT "
+     "fk_account_relay_admission_meters_admission;"),
+    ("row planted in ledgers",
+     "INSERT INTO app.accounts "
+     "(account_id, generation, created_at) VALUES "
+     "('55555555-5555-4555-8555-555555555555', 1, "
+     "pg_catalog.date_trunc('second', "
+     "pg_catalog.statement_timestamp()));\n"
+     "INSERT INTO app.account_relay_admission_ledgers "
+     "(account_id, last_observed_at, "
+     "active_store_forward_transfer_id, generation) VALUES "
+     "('55555555-5555-4555-8555-555555555555', NULL, NULL, 1);"),
+    # Migration schema, state, extra objects, event trigger.
+    ("worker usage on migration schema",
+     "GRANT USAGE ON SCHEMA migration "
+     "TO duetvault_worker;"),
+    ("worker select on state table",
+     "GRANT SELECT ON TABLE migration.applied_migrations "
+     "TO duetvault_worker;"),
+    ("extra table planted in app",
+     "CREATE TABLE app.planted_extra "
+     "(planted_id uuid NOT NULL);"),
+    ("extra function planted in app",
+     "CREATE FUNCTION app.planted_extra() "
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\nEND;\n$$;"),
+    ("table planted in public",
+     "CREATE TABLE public.planted_extra "
+     "(planted_id uuid NOT NULL);"),
+    ("event trigger planted",
+     "CREATE FUNCTION app.planted_event() "
+     "RETURNS event_trigger LANGUAGE plpgsql "
+     "SET search_path = '' "
+     "AS $$\nBEGIN\nEND;\n$$;\n"
+     "CREATE EVENT TRIGGER planted_event "
+     "ON ddl_command_end "
+     "EXECUTE FUNCTION app.planted_event();"),
 ]
 
 
 _ACCOUNT_0029 = "55555555-5555-4555-8555-555555555555"
 
 
-def check_0029_genesis_row_plant(s):
-    """Regression row plant for the slice 0029 repair, run
-    after the clean apply inside one transaction that rolls
-    back: an account and its genesis relay admission ledger
-    head (generation 1, last observed instant and slot
-    holder both null), then the queued head snapshot forced
-    immediate. Under the slice 0024 body the validator
-    read NEW.transfer_id in its main OR-chain, a field the
-    head row does not carry, and this snapshot errored
-    instead of judging the bundle, so no admission bundle
-    could commit; under the replaced body it must succeed.
-    The session runs with ON_ERROR_STOP, so an error here
-    stops the fixture instead of passing silently."""
+def _0029_bundle_statements(with_meter):
+    """One valid realtime admission bundle in protocol
+    order: account, device registry genesis and enroll of
+    the destination device, the paired realtime transfer,
+    the relay head genesis, the admission record, its byte
+    meter (unless withheld) and the head CAS to generation
+    2 at the admitted instant. Every guard of the touched
+    tables judges its own write; the relay constraint
+    triggers judge the bundle at its commit state when the
+    caller forces them immediate."""
+    instant = _INSTANT_0027
+    account = _ACCOUNT_0029
+    source = "66666666-6666-4666-8666-666666666666"
+    destination = "77777777-7777-4777-8777-777777777777"
+    transfer = "88888888-8888-4888-8888-888888888888"
+    statements = [
+        f"""INSERT INTO app.accounts (
+        account_id, generation, created_at)
+    VALUES ('{account}', 1, {instant});""",
+        f"""INSERT INTO app.account_device_registries (
+        account_id, primary_device_id, generation,
+        created_at, last_event_at)
+    VALUES ('{account}', '{source}', 1, {instant},
+        {instant});""",
+        f"""INSERT INTO app.account_devices (
+        account_id, device_id, status, enrolled_at,
+        revoked_at)
+    VALUES ('{account}', '{source}', 'active', {instant},
+        NULL);""",
+        f"""UPDATE app.account_device_registries
+    SET generation = 2, last_event_at = {instant},
+        last_operation_id =
+            'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        last_operation_kind = 'enroll',
+        last_operation_recorded_at = {instant},
+        last_operation_resulting_primary_device_id =
+            '{source}',
+        last_operation_target_device_id = '{destination}',
+        last_operation_actor_device_id = '{source}',
+        last_operation_enrollment_method =
+            'trusted_device_approval'
+    WHERE account_id = '{account}';""",
+        f"""INSERT INTO app.account_devices (
+        account_id, device_id, status, enrolled_at,
+        revoked_at)
+    VALUES ('{account}', '{destination}', 'active',
+        {instant}, NULL);""",
+        f"""INSERT INTO app.account_vault_transfers (
+        account_id, transfer_id, source_device_id,
+        destination_device_id, channel, vault_snapshot_id,
+        total_bytes, declared_vault_ciphertext_bytes,
+        manifest_digest, relay_consent, cellular_allowed,
+        method, pairing_ttl_secs, relay_session_ttl_secs,
+        store_forward_retention_secs,
+        received_verified_ttl_secs,
+        promote_cancellation_window_secs, phase,
+        relay_cleanup, sent_bytes, received_bytes,
+        created_at, pairing_deadline, relay_deadline,
+        generation, last_event_at, last_operation_id,
+        last_operation_kind, last_operation_actor_device_id)
+    VALUES ('{account}', '{transfer}', '{source}',
+        '{destination}', 'realtime_relay',
+        '99999999-9999-4999-8999-999999999999', 1000, 1000,
+        pg_catalog.decode(
+            '01010101010101010101010101010101'
+            '01010101010101010101010101010101', 'hex'),
+        true, false, 'vault_password', 900, 3600, 604800,
+        3600, 60, 'paired', 'not_required', 0, 0, {instant},
+        {instant} + interval '900 seconds',
+        {instant} + interval '3600 seconds', 1, {instant},
+        'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'create',
+        '{source}');""",
+        f"""INSERT INTO app.account_relay_admission_ledgers (
+        account_id, last_observed_at,
+        active_store_forward_transfer_id, generation)
+    VALUES ('{account}', NULL, NULL, 1);""",
+        f"""INSERT INTO app.account_relay_admissions (
+        account_id, transfer_id, admitted_at)
+    VALUES ('{account}', '{transfer}', {instant});""",
+    ]
+    if with_meter:
+        statements.append(
+            f"""INSERT INTO app.account_relay_admission_meters (
+        account_id, transfer_id, used_bytes, generation)
+    VALUES ('{account}', '{transfer}', 0, 1);""")
+    statements.append(
+        f"""UPDATE app.account_relay_admission_ledgers
+    SET last_observed_at = {instant}, generation = 2
+    WHERE account_id = '{account}';""")
+    return statements
+
+
+def check_0029_row_plants(cid, s):
+    """Regression row plants for the slice 0029 repair, run
+    after the clean apply inside transactions that roll
+    back. First the genesis head alone, its queued snapshot
+    forced immediate: under the slice 0024 body the
+    validator read NEW.transfer_id in its main OR-chain, a
+    field the head row does not carry, and this snapshot
+    errored instead of judging the bundle, so no admission
+    bundle could commit; under the replaced body it must
+    succeed. Then one valid realtime admission bundle
+    (account, devices, paired transfer, head genesis,
+    record, meter, head CAS) with all three relay
+    constraint triggers forced immediate, the commit-state
+    judgment a real commit would make. Then the same
+    bundle with the meter withheld, on a session without
+    ON_ERROR_STOP, which the record snapshot must reject
+    when forced immediate. The main session runs with
+    ON_ERROR_STOP, so an error there stops the fixture
+    instead of passing silently."""
     instant = _INSTANT_0027
     s.send("BEGIN;")
     s.send(f"""INSERT INTO app.accounts (
@@ -1872,7 +2106,64 @@ def check_0029_genesis_row_plant(s):
     print("row plant checks: genesis ledger snapshot "
           "accepted by the replaced validator, rolled back",
           flush=True)
-
+    s.send("BEGIN;")
+    for statement in _0029_bundle_statements(with_meter=True):
+        s.send(statement)
+    s.send("SET CONSTRAINTS "
+           "app.trg_account_relay_admission_ledgers_valid, "
+           "app.trg_account_relay_admissions_valid, "
+           "app.trg_account_relay_admission_meters_valid "
+           "IMMEDIATE;")
+    require(s.send(
+        "SELECT (SELECT generation FROM "
+        "app.account_relay_admission_ledgers), "
+        "(SELECT count(*) FROM app.account_relay_admissions), "
+        "(SELECT count(*) FROM "
+        "app.account_relay_admission_meters);")
+        == ["2|1|1"],
+        "0029 valid bundle row plant state mismatch")
+    s.send("ROLLBACK;")
+    require(s.send(
+        "SELECT (SELECT count(*) FROM app.accounts), "
+        "(SELECT count(*) FROM "
+        "app.account_relay_admission_ledgers), "
+        "(SELECT count(*) FROM app.account_relay_admissions), "
+        "(SELECT count(*) FROM "
+        "app.account_relay_admission_meters);")
+        == ["0|0|0|0"],
+        "0029 valid bundle row plant did not roll back clean")
+    print("row plant checks: valid admission bundle "
+          "accepted at its commit state, rolled back",
+          flush=True)
+    with contextlib.closing(
+            Session(cid, on_error_stop=False)) as rejected:
+        rejected.send("SET ROLE duetvault_owner;")
+        rejected.send("SET search_path = '';")
+        rejected.send("BEGIN;")
+        for statement in _0029_bundle_statements(
+                with_meter=False):
+            rejected.send(statement)
+        require(rejected.send("SELECT 'planted';")
+                == ["planted"],
+                "0029 record-without-meter plant itself failed")
+        rejected.send(
+            "SET CONSTRAINTS "
+            "app.trg_account_relay_admissions_valid "
+            "IMMEDIATE;")
+        probe = rejected.send("SELECT 'applied';")
+        rejected.send("ROLLBACK;")
+        require(probe == [],
+                "0029 validator accepted a record "
+                "without its meter")
+        require(rejected.send(
+            "SELECT (SELECT count(*) FROM app.accounts), "
+            "(SELECT count(*) FROM "
+            "app.account_relay_admissions);") == ["0|0"],
+            "0029 record-without-meter plant left state "
+            "behind")
+    print("row plant checks: record without its meter "
+          "rejected by the replaced validator, rolled back",
+          flush=True)
 
 def check_fixture_shape():
     # Fail closed before Docker starts if the fixture lags the
@@ -1881,8 +2172,9 @@ def check_fixture_shape():
     # duplicates a label: the docs state 29 plants for 0025,
     # 27 for 0026, 19 preflight plants for 0027 plus its two
     # accepted and two rejected canceller row plants, 33
-    # ACL and inventory plants for 0028 and 8 preflight
-    # plants for 0029 plus its genesis regression row plant,
+    # ACL and inventory plants for 0028 and 34 preflight
+    # plants for 0029 plus its genesis, valid bundle and
+    # record-without-meter regression row plants,
     # and a dropped plant would
     # otherwise only change the printed count at the end of a
     # green run.
@@ -1903,7 +2195,7 @@ def check_fixture_shape():
             "0028 plant inventory shrank or duplicated "
             "a label")
     labels = [label for label, _plant in PLANTS_0029]
-    require(len(labels) == 8 and len(set(labels)) == 8,
+    require(len(labels) == 34 and len(set(labels)) == 34,
             "0029 plant inventory shrank or duplicated "
             "a label")
     labels = [label for label, _insert
