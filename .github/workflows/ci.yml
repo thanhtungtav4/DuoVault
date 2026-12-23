@@ -84,6 +84,7 @@ jobs:
               - '.gitmodules'
             android:
               - 'android/**'
+              - 'tools/mobile/verify.sh'
               - '.github/workflows/ci.yml'
               - '.gitattributes'
               - '**/.gitattributes'
@@ -198,9 +199,6 @@ jobs:
     if: needs.docs.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    defaults:
-      run:
-        working-directory: android
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -210,7 +208,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
-      - run: ./gradlew assembleDebug testDebugUnitTest lintDebug
+      - run: bash tools/mobile/verify.sh android
 
   pg17:
     name: PostgreSQL 17 fresh apply and resume

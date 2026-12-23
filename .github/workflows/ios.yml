@@ -13,18 +13,51 @@ jobs:
     name: iOS
     runs-on: macos-15
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: ios
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - run: brew install xcodegen
-      - run: xcodegen generate
       - name: Pick an iPhone simulator
         id: sim
+        shell: bash
         run: |
-          udid=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")))')
-          echo "udid=$udid" >> "$GITHUB_OUTPUT"
-      - run: xcodebuild test -project DuoVault.xcodeproj -scheme DuoVault -destination "id=${{ steps.sim.outputs.udid }}" CODE_SIGNING_ALLOWED=NO -quiet
+          set -euo pipefail
+          IFS=$'\t' read -r udid name runtime < <(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print("\t".join(next((x["udid"], x["name"], k) for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone"))))')
+          printf 'Simulator UDID: %s\nSimulator name: %s\nSimulator runtime: %s\n' "$udid" "$name" "$runtime"
+          {
+            printf 'udid=%s\n' "$udid"
+            printf 'name=%s\n' "$name"
+            printf 'runtime=%s\n' "$runtime"
+          } >> "$GITHUB_OUTPUT"
+      - name: Record toolchain and simulator
+        env:
+          SIMULATOR_UDID: ${{ steps.sim.outputs.udid }}
+          SIMULATOR_NAME: ${{ steps.sim.outputs.name }}
+          SIMULATOR_RUNTIME: ${{ steps.sim.outputs.runtime }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodegen --version
+          sw_vers
+          xcrun simctl list runtimes
+          printf 'Simulator UDID: %s\nSimulator name: %s\nSimulator runtime: %s\n' "$SIMULATOR_UDID" "$SIMULATOR_NAME" "$SIMULATOR_RUNTIME"
+      - name: Verify iOS
+        env:
+          SIMULATOR_UDID: ${{ steps.sim.outputs.udid }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          udid="$SIMULATOR_UDID"
+          status=0
+          bash tools/mobile/verify.sh ios "$udid" "$RUNNER_TEMP/ios-verify-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || status=$?
+          if [[ -e "$RUNNER_TEMP/ios-verify-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/test.xcresult" ]]; then
+            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/ios-verify-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/test.xcresult" || {
+              summary_status=$?
+              if (( status == 0 )); then
+                status=$summary_status
+              fi
+            }
+          fi
+          exit "$status"
