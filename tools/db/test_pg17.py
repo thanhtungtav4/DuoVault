@@ -46,7 +46,10 @@ MIGRATOR = "duetvault_migrator"
 # default privileges in schema app with the 0027 state row
 # inserted, and require the 0027 preflight to reject it; each
 # plant rolls back, so the clean apply that follows proves
-# the unplanted catalog passes.
+# the unplanted catalog passes. After the clean apply, real
+# canceller row plants (two accepted counterparts, two
+# null-axis rows rejected by kind_values by name) run inside
+# one transaction that rolls back.
 LAST_MIGRATION = 27
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
@@ -936,6 +939,141 @@ def check_0027_catalog(s):
         ORDER BY proname COLLATE "C";""")
     require(funcs == ["guard_notification_deliveries|t|f|f"],
             "0027 replaced guard ACL mismatch: " + repr(funcs))
+    check_0027_canceller_row_plants(s)
+
+
+# Real-row plants for the 0027 canceller axis, run after the
+# clean apply inside one transaction that always rolls back.
+# The two positive controls are the exact counterparts of the
+# two rejected rows (pending_cancelled carrying candidate,
+# lifecycle with a null variant and a null canceller), so a
+# rejection below is the canceller axis alone, not some other
+# shape error: each rejected insert must fail on
+# ck_notification_deliveries_kind_values by name. Without the
+# IS TRUE wrap around kind_values both rejected rows evaluate
+# that check to null -- pending_cancelled with a null
+# canceller, and a null variant carrying candidate -- and a
+# bare CHECK would admit them. The parent account and space
+# rows satisfy the immediate guards and foreign keys; the
+# rollback means deferred bundle validators never fire, so
+# what is proven here is the immediate CHECK, guard and FK
+# behaviour of real rows, nothing about a committable bundle.
+def _0027_delivery_insert(delivery, source_operation, source,
+                          target, variant, subkind, subject,
+                          context_kind, context_space,
+                          context_account, canceller):
+    def lit(value):
+        return "NULL" if value is None else f"'{value}'"
+
+    instant = ("pg_catalog.date_trunc('second', "
+               "pg_catalog.statement_timestamp())")
+    return f"""INSERT INTO app.notification_deliveries (
+        delivery_id, source_kind, source_operation_id,
+        notify_target, variant_kind, subkind,
+        kind_subject_device_id, recipient_kind,
+        recipient_account_id, recipient_identity_id,
+        context_kind, context_space_id, context_account_id,
+        policy_max_attempts, policy_initial_backoff_seconds,
+        policy_max_backoff_seconds, policy_jitter_percent,
+        policy_claim_ttl_seconds,
+        policy_max_delivery_age_seconds,
+        policy_terminal_retention_seconds, occurred_at,
+        created_at, state_kind, attempt_count, next_attempt_at,
+        generation, kind_pending_cancelled_by)
+    VALUES ('{delivery}', '{source}', '{source_operation}',
+        {lit(target)}, {lit(variant)}, {lit(subkind)},
+        {lit(subject)}, 'email_identity',
+        '11111111-1111-4111-8111-111111111111',
+        '33333333-3333-4333-8333-333333333333',
+        '{context_kind}', {lit(context_space)},
+        {lit(context_account)}, 3, 10, 100, 10, 30, 86400,
+        86400, {instant}, {instant}, 'pending', 0, {instant},
+        1, {lit(canceller)});"""
+
+
+_ACCOUNT_0027 = "11111111-1111-4111-8111-111111111111"
+_SPACE_0027 = "22222222-2222-4222-8222-222222222222"
+_CANDIDATE_0027 = "44444444-4444-4444-8444-444444444444"
+ROW_PLANTS_0027_ACCEPTED = [
+    ("pending_cancelled with candidate canceller accepted",
+     _0027_delivery_insert(
+         "55555555-5555-4555-8555-555555555555",
+         "99999999-9999-4999-8999-999999999999",
+         "pending_device", None, "pending_cancelled", None,
+         _CANDIDATE_0027, "account", None, _ACCOUNT_0027,
+         "candidate")),
+    ("lifecycle null variant with null canceller accepted",
+     _0027_delivery_insert(
+         "66666666-6666-4666-8666-666666666666",
+         "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+         "lifecycle", "owner", None, "delete_requested",
+         None, "space", _SPACE_0027, None, None)),
+]
+ROW_PLANTS_0027_REJECTED = [
+    ("pending_cancelled with null canceller rejected",
+     _0027_delivery_insert(
+         "77777777-7777-4777-8777-777777777777",
+         "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+         "pending_device", None, "pending_cancelled", None,
+         _CANDIDATE_0027, "account", None, _ACCOUNT_0027,
+         None)),
+    ("lifecycle null variant with candidate canceller "
+     "rejected",
+     _0027_delivery_insert(
+         "88888888-8888-4888-8888-888888888888",
+         "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+         "lifecycle", "owner", None, "delete_requested",
+         None, "space", _SPACE_0027, None, "candidate")),
+]
+
+
+def check_0027_canceller_row_plants(s):
+    instant = ("pg_catalog.date_trunc('second', "
+               "pg_catalog.statement_timestamp())")
+    s.send("BEGIN;")
+    s.send(f"""INSERT INTO app.accounts (
+        account_id, generation, created_at)
+    VALUES ('{_ACCOUNT_0027}', 1, {instant});""")
+    s.send(f"""INSERT INTO app.spaces (
+        space_id, owner_account_id, generation, epoch,
+        policy_version, membership_version, manifest_version,
+        created_at, updated_at)
+    VALUES ('{_SPACE_0027}', '{_ACCOUNT_0027}', 1, 1, 1, 1,
+        1, {instant}, {instant});""")
+    for label, insert in ROW_PLANTS_0027_ACCEPTED:
+        print(f"row plant check: {label}", flush=True)
+        s.send(insert)
+    for label, insert in ROW_PLANTS_0027_REJECTED:
+        print(f"row plant check: {label}", flush=True)
+        s.send(f"""DO $$
+DECLARE
+    violated text;
+BEGIN
+    BEGIN
+        {insert}
+        RAISE EXCEPTION '0027 canceller row plant accepted';
+    EXCEPTION WHEN check_violation THEN
+        GET STACKED DIAGNOSTICS violated = CONSTRAINT_NAME;
+        IF violated <>
+            'ck_notification_deliveries_kind_values' THEN
+            RAISE;
+        END IF;
+    END;
+END
+$$;""")
+    require(s.send(
+        "SELECT count(*) FROM app.notification_deliveries;")
+        == ["2"], "0027 canceller row plants left a row behind")
+    s.send("ROLLBACK;")
+    require(s.send(
+        "SELECT (SELECT count(*) FROM app.accounts), "
+        "(SELECT count(*) FROM app.spaces), "
+        "(SELECT count(*) FROM app.notification_deliveries);")
+        == ["0|0|0"],
+        "0027 canceller row plants did not roll back clean")
+    print("row plant checks: 2 canceller rows accepted, "
+          "2 null-axis rows rejected by kind_values, "
+          "rolled back", flush=True)
 
 
 # One planted definition drift per case, each on the 0027
@@ -1061,7 +1199,9 @@ def check_fixture_shape():
     # migration chain again (it sat at 22 while 0023-0025
     # landed) or if a plant inventory silently shrinks or
     # duplicates a label: the docs state 28 plants for 0025,
-    # 26 for 0026 and 18 for 0027, and a dropped plant would
+    # 26 for 0026, 18 preflight plants for 0027 plus its two
+    # accepted and two rejected canceller row plants, and a
+    # dropped plant would
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
@@ -1076,6 +1216,14 @@ def check_fixture_shape():
     labels = [label for label, _plant in PLANTS_0027]
     require(len(labels) == 18 and len(set(labels)) == 18,
             "0027 plant inventory shrank or duplicated a label")
+    labels = [label for label, _insert
+              in ROW_PLANTS_0027_ACCEPTED
+              + ROW_PLANTS_0027_REJECTED]
+    require(len(ROW_PLANTS_0027_ACCEPTED) == 2
+            and len(ROW_PLANTS_0027_REJECTED) == 2
+            and len(set(labels)) == 4,
+            "0027 row plant inventory shrank or duplicated "
+            "a label")
 
 
 def check_preflight_plants(cid, version, plants):

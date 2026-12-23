@@ -26246,12 +26246,12 @@ EXPECTED_HASHES_0027 = {'alter-add-column:notification_deliveries': 'a2553389c39
  'alter-validate-constraint:ck_notification_deliveries_kind_values_0027': '94fea7d844c2683e',
  'alter:ck_notification_deliveries_closed_sets_0027': 'd4448b05e8a921c7',
  'alter:ck_notification_deliveries_kind_matrix_0027': 'b4aafc667a021c35',
- 'alter:ck_notification_deliveries_kind_values_0027': '79a12ca7d70f2d20',
+ 'alter:ck_notification_deliveries_kind_values_0027': '68eb5f7b7670d1ea',
  'drop-index:uq_notification_deliveries_dedupe': '427a3b762a664784',
  'function-body:guard_notification_deliveries': '4494b72f08228312',
  'function:guard_notification_deliveries': '29d304833f8c6957',
  'index:uq_notification_deliveries_dedupe': 'bb3b6ac40a957c2d',
- 'migration:normalized': 'bac76ddfec9667f5',
+ 'migration:normalized': 'bfc9ad4daf926c8e',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'statement:do:0': '232fc686660e9ffc',
@@ -26294,6 +26294,8 @@ MARKERS_0027 = [
      "'candidate', 'primary'", 1),
     ("FN-B2 canceller axis column, values, dedupe and guard",
      "kind_pending_cancelled_by", 6),
+    ("FN-B2 kind matrix and kind values IS TRUE null "
+     "fail closed", ") IS TRUE) NOT VALID", 2),
     ("FN-B3 former_member literal closed set and guard "
      "eligibility only", "'former_member'", 2),
     ("FN-B3 owner member lifecycle and item upload targets",
@@ -26948,18 +26950,76 @@ def validate_0027(sql: str) -> tuple[int, list[str]]:
           "0027 pending kind matrix exact: pending source, "
           "candidate subject, null axes, account context, "
           "push/email recipient never the candidate")
+    # The canceller iff under SQL three-valued logic,
+    # modelled over every variant/canceller combination
+    # including both nulls: the disjunction alone is null
+    # for pending_cancelled with a null canceller and for a
+    # null variant carrying a canceller, and a bare CHECK
+    # admits a null result, so only the IS TRUE wrap around
+    # the whole kind values check makes those rows reject.
+    # The other kind values axes are each IS NULL OR a value
+    # test, never null, so the canceller axis alone decides
+    # null admission here.
+    def sql_and(left, right):
+        if left is False or right is False:
+            return False
+        if left is None or right is None:
+            return None
+        return True
+
+    def sql_or(left, right):
+        if left is True or right is True:
+            return True
+        if left is None or right is None:
+            return None
+        return False
+
+    values_wrapped = (
+        values.startswith(
+            "CHECK (( (kind_recovery_consecutive_failures "
+            "IS NULL")
+        and values.endswith(
+            "kind_pending_cancelled_by IS NULL)) ) "
+            "IS TRUE) NOT VALID"))
+
+    def canceller_admitted(variant, canceller):
+        present = sql_and(
+            None if variant is None
+            else variant == "pending_cancelled",
+            None if canceller is None
+            else canceller in ("candidate", "primary"))
+        absent = sql_and(
+            variant != "pending_cancelled",
+            canceller is None)
+        result = sql_or(present, absent)
+        return result is True if values_wrapped \
+            else result is not False
+
     check("((variant_kind = 'pending_cancelled' AND "
           "kind_pending_cancelled_by IN ('candidate', "
           "'primary')) OR (variant_kind IS DISTINCT FROM "
           "'pending_cancelled' AND kind_pending_cancelled_by "
           "IS NULL))" in values
+          and values_wrapped
+          and all(
+              canceller_admitted(variant, canceller)
+              == ((variant == "pending_cancelled"
+                   and canceller in ("candidate", "primary"))
+                  or (variant != "pending_cancelled"
+                      and canceller is None))
+              for variant in ("pending_cancelled",
+                              "pending_begun", None)
+              for canceller in ("candidate", "primary",
+                                None, "system"))
           and "'pending_device'" in closed
           and "'pending_begun'" in closed
           and "'pending_cancelled'" in closed
           and "'former_member'" in closed,
           "0027 canceller kind values matrix exact: present "
           "exactly on pending_cancelled, candidate or primary, "
-          "closed sets keep former_member literal")
+          "IS TRUE wrap null fail closed on pending_cancelled "
+          "with null canceller and null variant with a "
+          "canceller, closed sets keep former_member literal")
     check("variant_kind IN ('enrolled', 'revoked') AND "
           "kind_subject_device_id IS NOT NULL AND "
           "num_nonnulls(kind_from_device_id, "
@@ -27272,6 +27332,17 @@ def mutation_fixtures_0027(sql: str) -> list[tuple[str, str, bool]]:
               "AND ((variant_kind = 'pending_begun'\n"
               "                AND kind_pending_cancelled_by IN"),
          True),
+        ("0027 kind values IS TRUE wrap dropped rejected",
+         once("ADD CONSTRAINT "
+              "ck_notification_deliveries_kind_values_0027 "
+              "CHECK ((",
+              "ADD CONSTRAINT "
+              "ck_notification_deliveries_kind_values_0027 "
+              "CHECK (").replace(
+              "                AND kind_pending_cancelled_by "
+              "IS NULL))\n    ) IS TRUE) NOT VALID;",
+              "                AND kind_pending_cancelled_by "
+              "IS NULL))\n    ) NOT VALID;"), True),
         ("0027 column NOT NULL rejected",
          once("ADD COLUMN kind_pending_cancelled_by text;",
               "ADD COLUMN kind_pending_cancelled_by text "

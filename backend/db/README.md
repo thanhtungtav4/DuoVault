@@ -18,9 +18,12 @@ kèm assert ledger/catalog exact và plant-test preflight 0025
 (28 plant trên bốn bảng đích), 0026 (26 plant trên hai
 bảng đích, function pin, bảng begin-refs có sẵn và hai plant
 default-privileges owner schema `app` grant SELECT
-bảng→worker / UPDATE bảng→app) cùng 0027 (18 plant trên một
-bảng đích, function pin, cột canceller có sẵn và hai plant
-default-privileges như 0026), đòi reject, rollback từng
+bảng→worker / UPDATE bảng→app) cùng 0027 (18 plant preflight
+trên một bảng đích, function pin, cột canceller có sẵn và hai
+plant default-privileges như 0026, cộng sau lượt áp sạch hai
+plant hàng thật trục canceller bị `kind_values` reject đúng
+tên constraint cùng hai hàng đối chứng được nhận, trong một
+transaction rollback), đòi reject, rollback từng
 plant; lượt chạy thật của fixture mới còn residual. Kind
 audit pending vẫn ngoài scope 0027, chờ quyết domain riêng;
 consumer `SendFormerMemberNotice`, fan-out và endpoint chưa
@@ -1214,7 +1217,11 @@ là trạng thái lịch sử ở thời điểm viết slice.
   former_owner_email; former_member không nhánh nào) +
   cấm push chủ thể enrolled/revoked và push from/to ở
   primary_transferred, `kind_values` thêm trục
-  cancelled_by; không đụng state/operation/
+  cancelled_by và bọc toàn check `IS TRUE` như `kind_matrix`
+  (không bọc thì `pending_cancelled` + canceller NULL và
+  variant NULL + canceller cho kết quả NULL, CHECK trần vẫn
+  nhận, dedupe nhân hàng canceller thứ ba không người hủy);
+  không đụng state/operation/
   feasible_generation; dedupe index drop/tạo lại
   `NULLS NOT DISTINCT` thêm `kind_pending_cancelled_by`;
   guard `CREATE OR REPLACE` = thân 0025 + trục cột mới bất
@@ -1594,8 +1601,8 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-bảy migration + hằng assert của runner; tổng 5057 kiểm
-tra/2259 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+bảy migration + hằng assert của runner; tổng 5058 kiểm
+tra/2260 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1638,10 +1645,12 @@ thêm, cast chỉ sau string literal/hằng nguyên cạnh cast
 text/kiểu cột qualify namespace, và chứng minh canonicalizer
 nguồn↔deparse khớp mà cast cột bị reject; fixture bị reject
 đỏ ở marker/bound/inventory/matrix thật, không chỉ hash),
-slice 0027 có 182 kiểm tra và 76 fixture đột biến (gồm
+slice 0027 có 183 kiểm tra và 77 fixture đột biến (gồm
 marker/fixture semantic từng literal pending/former/candidate/
 primary, nới/cắt nhánh H4 27/3/9/0, shape nhánh pending,
-trục canceller iff/giá trị/backfill, cấm push chủ thể,
+trục canceller iff/giá trị/backfill và mô hình NULL ba trị
+bỏ bọc `IS TRUE` của `kind_values` đỏ ở marker/matrix,
+cấm push chủ thể,
 giao thức `_0027`, dedupe thiếu trục canceller, guard trục
 mới, grant mới, preflight state/hash định nghĩa/body
 digest/ACL/rule/`pg_default_acl`; fixture bị reject đỏ ở

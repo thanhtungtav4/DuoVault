@@ -88,7 +88,11 @@
 -- only, and a push recipient never the candidate subject);
 -- FN-B2 the canceller axis (kind_pending_cancelled_by present
 -- exactly on pending_cancelled, with the closed values
--- candidate and primary, absent on every other kind);
+-- candidate and primary, absent on every other kind, the
+-- whole kind values check wrapped IS TRUE so a null axis
+-- combination -- pending_cancelled with no canceller, or a
+-- canceller on a null variant -- fails closed instead of
+-- passing a bare CHECK as a null result);
 -- FN-B3 the H4 lifecycle matrix tightened to the domain
 -- table (owner and member targets over all 27 lifecycle
 -- subkinds to push or email, former_owner over exactly
@@ -1231,8 +1235,17 @@ ALTER TABLE app.notification_deliveries
 -- (enrolled, revoked and both primary transfer sides). Kind
 -- values gains the canceller axis: present exactly on
 -- pending_cancelled with values candidate and primary,
--- absent on every other kind. The state, operation and
--- feasible generation constraints are not touched.
+-- absent on every other kind. The whole kind values check
+-- is wrapped IS TRUE, as the kind matrix is: the canceller
+-- disjunction alone is null for pending_cancelled with a
+-- null canceller (the IN test is null, the distinct-from
+-- arm false) and for a null variant carrying a canceller
+-- (the equality arm null, the is-null arm false), and a
+-- bare CHECK admits a null result, so without the wrap
+-- both shapes would persist and the dedupe key would carry
+-- a third, unattributed canceller row beside candidate and
+-- primary. The state, operation and feasible generation
+-- constraints are not touched.
 -- ---------------------------------------------------------------------
 ALTER TABLE app.notification_deliveries
     ADD CONSTRAINT ck_notification_deliveries_closed_sets_0027 CHECK (
@@ -1618,7 +1631,7 @@ ALTER TABLE app.notification_deliveries
     ) IS TRUE) NOT VALID;
 
 ALTER TABLE app.notification_deliveries
-    ADD CONSTRAINT ck_notification_deliveries_kind_values_0027 CHECK (
+    ADD CONSTRAINT ck_notification_deliveries_kind_values_0027 CHECK ((
         (kind_recovery_consecutive_failures IS NULL
             OR kind_recovery_consecutive_failures IN (5, 9))
         AND (kind_otp_purpose IS NULL
@@ -1640,7 +1653,7 @@ ALTER TABLE app.notification_deliveries
                     ('candidate', 'primary'))
             OR (variant_kind IS DISTINCT FROM 'pending_cancelled'
                 AND kind_pending_cancelled_by IS NULL))
-    ) NOT VALID;
+    ) IS TRUE) NOT VALID;
 
 
 -- ---------------------------------------------------------------------

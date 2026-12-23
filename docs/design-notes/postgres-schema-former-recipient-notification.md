@@ -67,7 +67,13 @@ keeps the `former_member` recipient literal),
 subject-push exclusions) and
 `ck_notification_deliveries_kind_values` (the canceller axis:
 present exactly when `variant_kind = 'pending_cancelled'`, values
-`candidate` / `primary`). The `state`, `operation` and
+`candidate` / `primary`, the whole check wrapped `IS TRUE` as
+the kind matrix is: the canceller disjunction alone evaluates
+to null for `pending_cancelled` with a null canceller and for
+a null variant carrying a canceller, and a bare CHECK admits a
+null result, so without the wrap both shapes would persist and
+the dedupe key would carry a third, unattributed canceller row
+beside candidate and primary). The `state`, `operation` and
 `feasible_generation` constraints are untouched. The dedupe unique
 index is dropped and recreated `NULLS NOT DISTINCT` with
 `kind_pending_cancelled_by` added, so a candidate-cancelled and a
@@ -106,7 +112,10 @@ function, trigger or grant; the worker role gains nothing.
   deparse conventions proven by the 0025/0026 plants, but only a
   real apply confirms the deparse byte-for-byte; the disposable
   PG17 fixture now covers the chain to 0027 with 18 preflight
-  plants for this slice, ready for that run.
+  plants for this slice plus, after the clean apply, real-row
+  canceller plants in one rolled-back transaction (the two
+  accepted counterparts and the two null-axis rows rejected by
+  `kind_values` by name), ready for that run.
 - Pending audit kinds are out of scope and wait on a separate
   domain decision; this slice adds no audit kind.
 - `SendFormerMemberNotice` still has no consumer; fan-out,
