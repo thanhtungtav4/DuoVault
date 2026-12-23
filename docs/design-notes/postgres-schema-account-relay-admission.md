@@ -32,9 +32,11 @@
   trần khai báo relay 5368709120 byte (đã bắt ở CHECK hàng
   chuyển 0023), quyết định CTO mục 8/16#17/17
 
-> **Giới hạn bằng chứng.** Đây là nháp thiết kế kèm một file
+> **Giới hạn bằng chứng.** Đây là nháp thiết kế kèm các file
 > SQL nháp
-> (`backend/db/migrations/0024_account_relay_admission.sql`).
+> (`backend/db/migrations/0024_account_relay_admission.sql`
+> và bản sửa validator
+> `backend/db/migrations/0029_account_relay_admission_validator.sql`).
 > Chưa áp dụng vào bất kỳ cơ sở dữ liệu nào, SQL chưa được
 > PostgreSQL parse hay áp dụng trong phần này, và tài liệu
 > này **không phải bằng chứng G0/G1**, không tick gate nào,
@@ -320,6 +322,69 @@ validator cùng gương trạng thái commit. Tài khoản chưa đầu
 sổ vô hình với validator: genesis là nghĩa vụ tầng gọi,
 vắng là unknown.
 
+#### Defect validator 0024 và bản sửa slice 0029
+
+Body validator slice 0024 có defect chặn commit: hai
+disjunct pairing (snapshot record đòi meter của chính nó,
+snapshot meter đòi record của chính nó) nằm **trong main
+IF OR-chain** và cả hai đọc `NEW.transfer_id`. Một function
+đứng sau ba constraint trigger, mà hàng đầu sổ
+`account_relay_admission_ledgers` không có cột
+`transfer_id`, nên khi snapshot đầu sổ xếp hàng chạy tại
+commit, chain chạm disjunct đọc trường hàng đó không mang
+và commit **lỗi** thay vì phán bundle. Mọi bundle
+admission đều xếp snapshot đầu sổ (genesis hoặc head CAS,
+release CAS cũng vậy) nên không bundle nào commit được
+dưới body 0024 — genesis đơn độc (generation 1, hai trục
+null, chưa record/meter) đã lỗi tại commit. Gốc rễ là vị
+trí của hai disjunct, không phải nội dung kiểm pairing:
+đếm meter = đếm record trong main chain và holder check
+đều đúng, chỉ phép đọc `NEW.transfer_id` trên hàng đầu sổ
+là không có nghĩa.
+
+Slice 0024 bất biến nên bản sửa là slice append 0029
+(function-replace repair, append-after-grants thứ mười),
+thay đúng một body function và không gì khác: hai
+disjunct dời ra khỏi main OR-chain thành nhánh lồng sau
+main IF và trước holder check — `IF TG_TABLE_NAME =
+'account_relay_admissions'` đòi meter của record,
+`ELSIF TG_TABLE_NAME = 'account_relay_admission_meters'`
+đòi record của meter, mỗi nhánh chỉ vào khi hàng xếp
+hàng mang `transfer_id`; snapshot đầu sổ không vào nhánh
+nào, vẫn bị main chain (đếm meter = đếm record gồm trong
+đó) và holder check phán. Mọi dòng còn lại là body 0024
+nguyên văn, `guard_fail` trong body 2→4, nên không trạng
+thái commit nào domain reject thành admissible và không
+trạng thái nào domain admit thành rejected; chỉ lỗi
+trường thừa trên snapshot đầu sổ biến mất. Preflight
+0029 fail-closed theo mẫu 0027: session/role/membership/
+search_path/parameter ACL exact, đúng 29 hàng state gồm
+hàng của chính nó, schema `app`/`migration` owner đúng +
+ACL schema `app` exact, hàng `pg_default_acl` exact như
+0026/0027, `guard_fail` và validator bị thay theo full
+profile `pg_proc` + `proacl`/return type exact +
+`md5(prosrc)` body cũ (checker suy digest validator độc
+lập từ text 0024 đóng băng), không overload cùng tên, ba
+constraint trigger theo profile exact; một
+`CREATE OR REPLACE FUNCTION`, revoke PUBLIC lại, không
+grant/bảng/trigger mới, worker không gì. Không backfill,
+không sửa dữ liệu: ba bảng 0024 tất yếu rỗng dưới chuỗi
+đã duyệt vì không bundle ghi đầu sổ/record/meter nào
+commit qua được snapshot đầu sổ, nên không trạng thái
+admission đã commit nào tồn tại để body mới phán lại;
+hàng trồng qua đường ngoài chuỗi đã duyệt là drift,
+không phải nghĩa vụ backfill của slice này. Checker tĩnh
+parse semantic bản sửa (`TG_TABLE_NAME` và
+`NEW.transfer_id` đúng hai lần, chỉ trong nhánh lồng,
+main OR-chain không mang cả hai) và fixture PG17 mang 8
+plant preflight 0029 cộng plant hàng genesis regression
+sau lượt áp sạch (account + đầu sổ genesis generation 1
+hai trục null, ép `trg_account_relay_admission_ledgers_valid`
+immediate trong transaction rollback, đòi thành công).
+0029 là nháp chưa áp dụng, chưa chứng minh trên
+PostgreSQL 17 thật: fixture đó chạy xanh mới là bằng
+chứng đóng defect, tài liệu này không tuyên bố đã đóng.
+
 ### Thứ tự khóa (RA-B5)
 
 Đầu sổ các lớp trước khóa trước aggregate nguồn lớp 5.
@@ -446,7 +511,10 @@ nghĩa thật, không chỉ hash hay check generic.
   aggregate (đóng tài khoản, khóa phòng thủ, đổi email) —
   nghĩa vụ tầng gọi cùng transaction, slice/review sau khi
   nối relay thật.
-- **Chưa PostgreSQL 17 thật/đồng thời:** SQL chưa
-  parser-verify, chưa áp dụng, chưa kiểm chứng đồng
-  thời/deadlock/khóa đầu sổ dưới tải; bằng chứng hiện tại
-  là checker tĩnh + fixture đột biến + test runner.
+- **Chưa PostgreSQL 17 thật/đồng thời:** SQL 0024 và bản
+  sửa validator 0029 đều chưa parser-verify, chưa áp
+  dụng, chưa kiểm chứng đồng thời/deadlock/khóa đầu sổ
+  dưới tải; bằng chứng hiện tại là checker tĩnh + fixture
+  đột biến + test runner, và defect pairing ở mục trên
+  chỉ đóng khi fixture PG17 (8 plant preflight 0029 +
+  plant hàng genesis regression) chạy thật xanh.

@@ -17,9 +17,10 @@ IMAGE = "postgres:17"
 MIGRATOR = "duetvault_migrator"
 # The fixture lagged the chain at 22 while slices 0023 and 0024
 # landed; slice 0025 bumped it to 25, slice 0026 to 26 and
-# slice 0027 bumps it to 27 and slice 0028 (audit-only, no
-# net catalog change) to the chain end (0028) so a fresh apply
-# proves the whole chain again. Catalog totals below move
+# slice 0027 bumps it to 27, slice 0028 (audit-only, no
+# net catalog change) to 28 and slice 0029 (validator
+# repair, no net catalog change) to the chain end (0029) so
+# a fresh apply proves the whole chain again. Catalog totals below move
 # with it: 0023/0024 add five tables, seven functions,
 # fourteen indexes (explicit plus PK/unique constraint
 # indexes) and ten triggers, 0025 is an ALTER slice with no
@@ -28,11 +29,13 @@ MIGRATOR = "duetvault_migrator"
 # plus PK and unique constraint indexes) and two triggers
 # beside its ten pending slot columns, 0027 is an ALTER
 # slice with no net table, function, index or trigger change
-# beside its one canceller column, and 0028 is an audit-only
+# beside its one canceller column, 0028 is an audit-only
 # slice with no net table, function, index or trigger change
-# at all. No assertion is loosened:
+# at all, and 0029 replaces one function body in place with
+# no net table, function, index or trigger change either.
+# No assertion is loosened:
 # every total stays an exact equality, and the ACL/catalog
-# checks grow to cover the 0023-0028 objects. Before 0025
+# checks grow to cover the 0023-0029 objects. Before 0025
 # applies, the plant checks below apply the chain to 0024,
 # plant one definition drift at a time on the four 0025
 # target tables inside a transaction with the 0025 state row
@@ -69,12 +72,25 @@ MIGRATOR = "duetvault_migrator"
 # key from a same-name referencing table in schema
 # migration) with the 0028 state
 # row inserted, and require the 0028 audit to reject it; each
-# plant rolls back, so the clean apply that follows proves
-# the unplanted catalog passes. After the clean apply, real
-# canceller row plants (two accepted counterparts, two
-# null-axis rows rejected by kind_values by name) run inside
-# one transaction that rolls back.
-LAST_MIGRATION = 28
+# plant rolls back; before 0029 applies they likewise plant
+# one drift at a time on the validator it replaces, on
+# guard_fail, on the validator ACL (PUBLIC and worker
+# EXECUTE), a same-name overload, a disabled ledger
+# constraint trigger, a constraint trigger recreated
+# initially immediate and the owner default privileges in
+# schema app, with the 0029 state row inserted, and require
+# the 0029 preflight to reject it; each plant rolls back,
+# so the clean apply that follows proves the unplanted
+# catalog passes. After the clean apply, real canceller row
+# plants (two accepted counterparts, two null-axis rows
+# rejected by kind_values by name) run inside one
+# transaction that rolls back, and a genesis relay
+# admission ledger row plant forces the replaced validator
+# immediate inside a transaction that rolls back: under the
+# slice 0024 body that snapshot errored on NEW.transfer_id,
+# a field the head row does not carry, so its success is
+# the regression proof of the repair.
+LAST_MIGRATION = 29
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
     to_regnamespace('app') IS NOT NULL;"""
@@ -239,7 +255,7 @@ def run(cid, expected_pending, final=True):
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
             == ["162|118"], "index or user-trigger inventory mismatch")
         check_append_acl(s)
-        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0028 ACL/catalog exact; state schema private",
+        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0029 ACL/catalog exact; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -317,6 +333,7 @@ def check_append_acl(s):
     check_0026_catalog(s)
     check_0027_catalog(s)
     check_0028_catalog(s)
+    check_0029_genesis_row_plant(s)
 
 
 def check_0028_catalog(s):
@@ -1759,19 +1776,118 @@ PLANTS_0028 = [
 ]
 
 
+# One planted drift per case on the objects slice 0029 pins,
+# applied as the owner inside a transaction that also carries
+# the 0029 state row, exactly as the 0025/0026/0027/0028
+# plants above. The replaced validator and guard_fail are
+# pinned by full pg_proc profile and body digest with no
+# same-name overload, their exact proacl and return types,
+# the three constraint triggers by exact profile and the
+# exact slice 0019 default-privilege rows, so every plant
+# must reject before the CREATE OR REPLACE runs.
+PLANTS_0029 = [
+    ("validator body replaced trivial",
+     "CREATE OR REPLACE FUNCTION "
+     "app.validate_account_relay_admissions() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NULL;\nEND;\n$$;"),
+    ("guard_fail body drifted",
+     "CREATE OR REPLACE FUNCTION app.guard_fail() "
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("public execute on validator",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.validate_account_relay_admissions() TO PUBLIC;"),
+    ("worker execute on validator",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.validate_account_relay_admissions() "
+     "TO duetvault_worker;"),
+    ("validator overload planted",
+     "CREATE FUNCTION "
+     "app.validate_account_relay_admissions(integer) "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NULL;\nEND;\n$$;"),
+    ("ledger constraint trigger disabled",
+     "ALTER TABLE app.account_relay_admission_ledgers "
+     "DISABLE TRIGGER "
+     "trg_account_relay_admission_ledgers_valid;"),
+    ("meter constraint trigger initially immediate",
+     "DROP TRIGGER trg_account_relay_admission_meters_valid "
+     "ON app.account_relay_admission_meters;\n"
+     "CREATE CONSTRAINT TRIGGER "
+     "trg_account_relay_admission_meters_valid "
+     "AFTER INSERT OR UPDATE "
+     "ON app.account_relay_admission_meters "
+     "DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW "
+     "EXECUTE FUNCTION "
+     "app.validate_account_relay_admissions();"),
+    ("default privileges grant worker select on tables",
+     "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner "
+     "IN SCHEMA app GRANT SELECT ON TABLES "
+     "TO duetvault_worker;"),
+]
+
+
+_ACCOUNT_0029 = "55555555-5555-4555-8555-555555555555"
+
+
+def check_0029_genesis_row_plant(s):
+    """Regression row plant for the slice 0029 repair, run
+    after the clean apply inside one transaction that rolls
+    back: an account and its genesis relay admission ledger
+    head (generation 1, last observed instant and slot
+    holder both null), then the queued head snapshot forced
+    immediate. Under the slice 0024 body the validator
+    read NEW.transfer_id in its main OR-chain, a field the
+    head row does not carry, and this snapshot errored
+    instead of judging the bundle, so no admission bundle
+    could commit; under the replaced body it must succeed.
+    The session runs with ON_ERROR_STOP, so an error here
+    stops the fixture instead of passing silently."""
+    instant = _INSTANT_0027
+    s.send("BEGIN;")
+    s.send(f"""INSERT INTO app.accounts (
+        account_id, generation, created_at)
+    VALUES ('{_ACCOUNT_0029}', 1, {instant});""")
+    s.send(f"""INSERT INTO app.account_relay_admission_ledgers (
+        account_id, last_observed_at,
+        active_store_forward_transfer_id, generation)
+    VALUES ('{_ACCOUNT_0029}', NULL, NULL, 1);""")
+    s.send("SET CONSTRAINTS "
+           "app.trg_account_relay_admission_ledgers_valid "
+           "IMMEDIATE;")
+    require(s.send(
+        "SELECT count(*) FROM "
+        "app.account_relay_admission_ledgers;") == ["1"],
+        "0029 genesis row plant left no ledger row behind")
+    s.send("ROLLBACK;")
+    require(s.send(
+        "SELECT (SELECT count(*) FROM app.accounts), "
+        "(SELECT count(*) FROM "
+        "app.account_relay_admission_ledgers);")
+        == ["0|0"],
+        "0029 genesis row plant did not roll back clean")
+    print("row plant checks: genesis ledger snapshot "
+          "accepted by the replaced validator, rolled back",
+          flush=True)
+
+
 def check_fixture_shape():
     # Fail closed before Docker starts if the fixture lags the
     # migration chain again (it sat at 22 while 0023-0025
     # landed) or if a plant inventory silently shrinks or
     # duplicates a label: the docs state 29 plants for 0025,
     # 27 for 0026, 19 preflight plants for 0027 plus its two
-    # accepted and two rejected canceller row plants, and 33
-    # ACL and inventory plants for 0028, and a dropped plant
-    # would
+    # accepted and two rejected canceller row plants, 33
+    # ACL and inventory plants for 0028 and 8 preflight
+    # plants for 0029 plus its genesis regression row plant,
+    # and a dropped plant would
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 28,
+    require(files[-1].version == LAST_MIGRATION == 29,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -1785,6 +1901,10 @@ def check_fixture_shape():
     labels = [label for label, _plant in PLANTS_0028]
     require(len(labels) == 33 and len(set(labels)) == 33,
             "0028 plant inventory shrank or duplicated "
+            "a label")
+    labels = [label for label, _plant in PLANTS_0029]
+    require(len(labels) == 8 and len(set(labels)) == 8,
+            "0029 plant inventory shrank or duplicated "
             "a label")
     labels = [label for label, _insert
               in ROW_PLANTS_0027_ACCEPTED
@@ -1850,6 +1970,8 @@ def main():
         check_preflight_plants(cid, 27, PLANTS_0027)
         run(cid, [27], final=False)
         check_preflight_plants(cid, 28, PLANTS_0028)
+        run(cid, [28], final=False)
+        check_preflight_plants(cid, 29, PLANTS_0029)
         run(cid, [LAST_MIGRATION])
         run(cid, ())
 

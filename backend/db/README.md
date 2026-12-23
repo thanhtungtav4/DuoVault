@@ -11,11 +11,13 @@ slice 0025 (kind audit + thông báo, append-after-grants
 thứ sáu và slice ALTER đầu tiên của chuỗi), slice 0026
 (pending device, append-after-grants thứ bảy và slice ALTER
 thứ hai), slice 0027 (former-recipient + kind thông báo
-pending, append-after-grants thứ tám và slice ALTER thứ ba)
-và slice 0028 (audit ACL append-after-grants, thứ chín,
-audit-only không grant/revoke/alter/create) là nháp chưa áp
+pending, append-after-grants thứ tám và slice ALTER thứ ba),
+slice 0028 (audit ACL append-after-grants, thứ chín,
+audit-only không grant/revoke/alter/create) và slice 0029
+(sửa validator nhận phiên relay, append-after-grants thứ
+mười, function-replace repair một body) là nháp chưa áp
 dụng trên PostgreSQL 17 thật, chưa parser-verified. Fixture
-PG17 đã bump `LAST_MIGRATION` 22→28
+PG17 đã bump `LAST_MIGRATION` 22→29
 kèm assert ledger/catalog exact và plant-test preflight 0025
 (29 plant trên bốn bảng đích, gồm plant PK bảng tham chiếu ngoài target bị thay bằng UNIQUE cùng cột/cùng tên `pk_`), 0026 (27 plant trên hai
 bảng đích, function pin, bảng begin-refs có sẵn và hai plant
@@ -38,9 +40,18 @@ view + function security-definer trong schema `migration`,
 disable guard trigger, add-then-drop column, schema
 non-system mới, composite type standalone, FK retarget
 sang bảng giả cùng tên `migration.accounts`, FK ngoài từ
-bảng giả cùng tên `migration.account_locks`), đòi reject,
-rollback từng plant; lượt chạy thật của fixture mới còn
-residual. Kind
+bảng giả cùng tên `migration.account_locks`) cùng 0029 (8
+plant preflight trên object nó pin: body validator thay
+trivial, `guard_fail` drift, PUBLIC/worker EXECUTE trên
+validator, overload cùng tên, disable constraint trigger
+đầu sổ, constraint trigger meter tạo lại `INITIALLY
+IMMEDIATE`, default-privileges plant; cộng sau lượt áp
+sạch plant hàng genesis đầu sổ ép validator immediate
+trong một transaction rollback — snapshot đầu sổ dưới
+body 0024 lỗi đọc `NEW.transfer_id`, trường hàng đầu sổ
+không có, nên plant này là regression proof của bản sửa),
+đòi reject, rollback từng plant; lượt chạy thật của
+fixture mới còn residual. Kind
 audit pending vẫn ngoài scope 0027, chờ quyết domain riêng;
 consumer `SendFormerMemberNotice`, fan-out và endpoint chưa
 có. Gap 0020–0024 (năm slice đó tạo bảng/function mới mà không
@@ -1316,12 +1327,58 @@ là trạng thái lịch sử ở thời điểm viết slice.
   PostgreSQL 17 thật, fixture PG17 (33 plant + catalog) sẽ
   chứng minh; chưa tuyên bố đóng gap 0020–0024. Thiết kế:
   `docs/design-notes/postgres-schema-append-acl-audit-0028.md`.
+- `migrations/0029_account_relay_admission_validator.sql` —
+  slice sửa validator nhận phiên relay, append-after-grants
+  thứ mười, function-replace repair chạy sau 0001–0028
+  (không sửa file slice nào trước, đặc biệt 0024 bất biến
+  và pin audit 0028 giữ nguyên): defect là hai disjunct
+  pairing của validator 0024 nằm trong main IF OR-chain và
+  đọc `NEW.transfer_id`, trường bảng đầu sổ
+  `account_relay_admission_ledgers` không có, nên snapshot
+  đầu sổ xếp hàng lỗi tại commit thay vì được phán — mọi
+  bundle admission đều xếp snapshot đầu sổ (genesis/head
+  CAS, release CAS cũng vậy) nên không bundle nào commit
+  được dưới body 0024, genesis đơn độc đã lỗi. Fix dời
+  đúng hai disjunct đó ra khỏi main chain vào nhánh lồng
+  `IF TG_TABLE_NAME = 'account_relay_admissions'` đòi meter
+  của record / `ELSIF ..._meters` đòi record của meter,
+  sau main IF và trước holder check, mỗi nhánh chỉ vào
+  khi hàng xếp hàng mang `transfer_id`, snapshot đầu sổ
+  không vào nhánh nào và vẫn bị main chain (đếm meter =
+  đếm record) + holder check phán; mọi dòng còn lại của
+  validator là body 0024 nguyên văn (phương trình
+  generation, `last_observed_at`, holder mới nhất, release
+  vẫn nghĩa vụ tầng gọi cùng transaction terminal,
+  genesis vẫn nghĩa vụ tầng gọi), `guard_fail` trong body
+  2→4. Preflight fail-closed session/role/membership/
+  search_path/parameter ACL exact như 0027 + đúng 29 hàng
+  state gồm hàng của chính nó + schema `app`/`migration`
+  owner đúng và ACL schema `app` exact + hàng
+  `pg_default_acl` exact như 0026/0027 + `guard_fail` và
+  validator bị thay theo full profile `pg_proc`, `proacl`
+  + return type exact và `md5(prosrc)` body cũ (validator
+  theo body 0024, checker suy độc lập từ text 0024 đóng
+  băng), không overload cùng tên + ba constraint trigger
+  0024 theo profile exact (tên/bảng/`tgtype` 21/21/5/
+  deferrable + initially deferred/enabled/`tgfoid`/
+  `tgqual` NULL/`tgattr` rỗng/không argument). Một
+  `CREATE OR REPLACE FUNCTION`, `REVOKE ALL ... FROM
+  PUBLIC` lại trên validator, không bảng/cột/constraint/
+  index/trigger/function/grant mới, worker không grant,
+  ACL 0019/0024 nguyên; không backfill và không sửa dữ
+  liệu — ba bảng 0024 tất yếu rỗng dưới chuỗi đã duyệt vì
+  không bundle ghi đầu sổ/record/meter nào commit qua
+  được snapshot đầu sổ. Residual: nháp chưa áp dụng, chưa
+  chứng minh trên PostgreSQL 17 thật, fixture PG17 (8
+  plant preflight + plant hàng genesis regression) mới là
+  bằng chứng đóng defect. Thiết kế:
+  `docs/design-notes/postgres-schema-account-relay-admission.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
   0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng;
-  slice 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027 và 0028 append-after-grants có inventory/hash/
+  slice 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027, 0028 và 0029 append-after-grants có inventory/hash/
   marker/fixture riêng cộng hash DO preflight/từng câu
   grant-revoke theo vị trí và ma trận grant/revoke parse exact
   (worker không grant; riêng 0025 whitelist ALTER exact: thêm
@@ -1339,7 +1396,15 @@ là trạng thái lịch sử ở thời điểm viết slice.
   OR REPLACE FUNCTION với PUBLIC revoke lại, không grant
   mới, kèm parse semantic ma trận H4 27/3/9/0, nhánh
   pending, trục canceller iff, cấm push chủ thể và hash
-  định nghĩa tiền trạng suy độc lập từ text 0014+0025);
+  định nghĩa tiền trạng suy độc lập từ text 0014+0025;
+  riêng 0029 một CREATE OR REPLACE FUNCTION sửa validator
+  0024 với PUBLIC revoke lại, không grant mới, kèm parse
+  semantic nhánh pairing lồng (`TG_TABLE_NAME` và
+  `NEW.transfer_id` đúng hai lần, chỉ trong nhánh lồng
+  sau main IF trước holder check, main OR-chain không
+  mang cả hai), `md5(prosrc)` body cũ suy độc lập từ text
+  0024 đóng băng và pin profile ba constraint trigger/
+  ACL schema + function/`pg_default_acl` exact);
   bootstrap 0000 và slice 0019 có validator whitelist statement
   đóng riêng, hằng `STATE_INVENTORY_ASSERT_SQL` trong
   `migration_runner.py` có validator hash/marker riêng đối chiếu
@@ -1687,8 +1752,8 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-tám migration + hằng assert của runner; tổng 5299 kiểm
-tra/2325 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+chín migration + hằng assert của runner; tổng 5442 kiểm
+tra/2351 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1750,7 +1815,13 @@ chỉ hash), slice 0028 có 223 kiểm tra và 62 fixture đột
 biến (audit-only ACL/`pg_default_acl`/inventory gián tiếp
 object 0020–0024, name inventory 59/87/162/118, FK
 referenced-schema; fixture bị reject đỏ ở marker/inventory
-thật, không chỉ hash).
+thật, không chỉ hash), slice 0029 có 143 kiểm tra và 26
+fixture đột biến (nhánh pairing xóa/đảo tên bảng/revert
+vào main OR-chain, `md5` body cũ flip/invert, state
+29→28, SECURITY DEFINER, đổi `search_path`, bỏ revoke/
+thêm grant worker, pin trigger profile/ACL/`pg_default_acl`;
+fixture bị reject đỏ ở marker/pairing/inventory/ACL thật,
+không chỉ hash).
 Riêng bootstrap 0000 có 67 kiểm tra và 73 fixture đột biến,
 slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm

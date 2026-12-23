@@ -16,7 +16,10 @@ append-after-grants slice and the second ALTER slice) and
 0027 (former recipient and pending notification, the eighth
 append-after-grants slice and the third ALTER slice) and
 0028 (append-after-grants ACL audit, the ninth
-append-after-grants slice and an audit-only slice).
+append-after-grants slice and an audit-only slice) and
+0029 (account relay admission validator repair, the tenth
+append-after-grants slice and a function-replace repair
+slice).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -184,6 +187,31 @@ revoke, alter, create or dynamic
 SQL at all (no auto-revoke; repair is the manual ops
 runbook, and the array-type typacl pin stays unconfirmed
 until the disposable PG17 fixture runs); slice
+0029 (account relay admission validator repair) is the
+tenth append-after-grants slice and a function-replace
+repair slice in the same shape: its own inventories,
+hashes, markers and fixtures, its own preflight asserting
+the exact 29 applied rows including its own plus schema
+app and migration ownership with the exact schema app ACL,
+the exact slice 0019 default-privilege rows, guard_fail
+and the replaced slice 0024 validator by full pg_proc
+profile, exact proacl and return type and body digest
+(the validator digest derived here from the frozen slice
+0024 text) with no same-name overload, and the three
+slice 0024 constraint triggers by exact profile, then one
+CREATE OR REPLACE FUNCTION whose body is the slice 0024
+validator verbatim except the two pairing disjuncts move
+out of the main IF OR-chain -- where they read
+NEW.transfer_id, a field the head row does not carry, so
+the queued head snapshot errored at commit and no relay
+admission bundle could commit -- into a nested
+TG_TABLE_NAME branch after the main IF and before the
+holder check, checked semantically (TG_TABLE_NAME and
+NEW.transfer_id exactly twice, nested only, the main
+chain carrying neither), PUBLIC revoked again and no
+grant at all, the worker role granted nothing, no row
+written or backfilled, the slice 0024 tables necessarily
+empty; slice
 0019
 stays immutable
 and no slice loosens another.
@@ -310,6 +338,8 @@ MIGRATION_0025 = MIGRATIONS_DIR / "0025_audit_notification_kinds.sql"
 MIGRATION_0026 = MIGRATIONS_DIR / "0026_pending_device.sql"
 MIGRATION_0027 = MIGRATIONS_DIR / "0027_former_recipient_notification.sql"
 MIGRATION_0028 = MIGRATIONS_DIR / "0028_append_acl_audit.sql"
+MIGRATION_0029 = (MIGRATIONS_DIR
+                  / "0029_account_relay_admission_validator.sql")
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -1649,7 +1679,9 @@ def classify(code: str):
     silently skipped. Append-after-grants slices (0020 on) also
     classify their one preflight DO block and their own
     GRANT/REVOKE statements, hash-frozen by position; slices
-    0025 and 0027 additionally classify the exact ALTER whitelist
+    0025, 0027 and 0029 additionally classify their
+    CREATE OR REPLACE FUNCTION statements and slices 0025
+    and 0027 the exact ALTER whitelist
     (nullable ADD COLUMN, DROP/VALIDATE/RENAME CONSTRAINT,
     DROP INDEX) and its CREATE OR REPLACE FUNCTION statements;
     slices 0001..0018 carry none of those statements, so their
@@ -29014,6 +29046,611 @@ def mutation_fixtures_0028(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Slice 0029 (account relay admission validator repair): the
+# tenth append-after-grants slice, one DO preflight, one
+# CREATE OR REPLACE FUNCTION and one REVOKE between BEGIN and
+# COMMIT. It repairs the slice 0024 validator, whose two
+# pairing disjuncts sat inside the main IF OR-chain reading
+# NEW.transfer_id, a field the head row does not carry, so
+# the queued head snapshot errored at commit and no relay
+# admission bundle could commit. The replacement body is the
+# slice 0024 body verbatim except those disjuncts move into
+# a nested TG_TABLE_NAME branch after the main IF and before
+# the holder check; the preflight pins the exact session and
+# roles, the exact 29 applied rows including its own, schema
+# app and migration ownership with the exact schema app ACL,
+# the exact slice 0019 default-privilege rows as slices 0026
+# and 0027 pinned them, guard_fail and the replaced
+# validator by full pg_proc profile, exact proacl and return
+# type and body digest (the validator digest derived here
+# from the frozen slice 0024 text, never copied from 0029)
+# with no same-name overload, and the three slice 0024
+# constraint triggers by exact profile. No table, column,
+# constraint, index, trigger, function or grant is created,
+# the worker role is granted nothing, and no row is written
+# or backfilled: under the reviewed chain the three slice
+# 0024 tables are necessarily empty. The slice is a draft,
+# not yet proven on a real PostgreSQL 17 instance.
+# ---------------------------------------------------------------------
+EXPECTED_FUNCTIONS_0029 = ['validate_account_relay_admissions']
+EXPECTED_HASHES_0029 = {
+    'function-body:validate_account_relay_admissions':
+        '886c4be7e0a7b44d',
+    'function:validate_account_relay_admissions':
+        'b358efc775c67027',
+    'migration:normalized': '634fef44b89ef912',
+    'statement:begin': 'e6f07d43b5c21db0',
+    'statement:commit': '9505cacb7c710ed1',
+    'statement:do:0': '48c699e88a008423',
+    'statement:revoke:0': 'c37dd61689258bcc'}
+EXPECTED_KINDS_0029 = [
+    'begin', 'do', 'function-replace', 'revoke', 'commit']
+EXPECTED_RETURN_COUNTS_0029 = {
+    'validate_account_relay_admissions': 1,
+}
+# Slice 0029 is a function-replace repair slice: revoke is
+# its own vocabulary, pinned exact by the statement
+# inventory and the parsed revoke matrix in validate_0029
+# instead of the forbidden list. Every other base word
+# stays forbidden (including "alter", "drop", "default"
+# and "grant": this slice alters and drops nothing, adds
+# no column and grants nothing new, the worker role
+# included), plus the secret, identity and evidence axes
+# the validator must never carry, as slice 0027 listed
+# them.
+FORBIDDEN_WORDS_0029 = [
+    word for word in FORBIDDEN_WORDS
+    if word not in ("revoke",)
+] + [
+    "push", "attestation", "assertion", "digest", "pii",
+    "wipe", "evidence", "verification", "endpoint", "payload",
+    "session", "code", "reason", "backfill",
+]
+MARKERS_0029 = [
+    ("RV-B4 one function replaced",
+     "CREATE OR REPLACE FUNCTION", 1),
+    ("RV-B2 pairing branch keyed on trigger table twice",
+     "TG_TABLE_NAME", 2),
+    ("RV-B2 pairing branch reads transfer_id twice",
+     "NEW.transfer_id", 2),
+    ("RV-B2 pairing meter branch is the ELSIF",
+     "ELSIF TG_TABLE_NAME", 1),
+    ("RV-B3 guard_fail main, pairing and holder",
+     "PERFORM app.guard_fail()", 4),
+    ("RV-B3 generation equation",
+     "head_row.generation", 1),
+    ("RV-B3 meter count equals record count",
+     "meter_count <> record_count", 1),
+    ("RV-B3 holder check stands after pairing",
+     "holder_admitted_at IS NULL", 1),
+    ("preflight exact 29 applied rows", "<> 29", 1),
+    ("preflight own state row",
+     "'29:0029_account_relay_admission_validator.sql'", 1),
+    ("preflight guard_fail and replaced validator body "
+     "digests", "md5(prosrc) = '", 2),
+    ("preflight no overload, exact two pinned rows",
+     "validate_account_relay_admissions')) <> 2", 1),
+    ("preflight guard_fail pinned by name",
+     "proname = 'guard_fail'", 1),
+    ("preflight validator pinned by name",
+     "proname = 'validate_account_relay_admissions'", 1),
+    ("preflight pinned functions not security definer",
+     "NOT prosecdef", 2),
+    ("preflight pinned functions zero arguments",
+     "pronargs = 0", 2),
+    ("preflight pinned functions plain functions",
+     "prokind = 'f'", 2),
+    ("preflight pinned functions volatile",
+     "provolatile = 'v'", 2),
+    ("preflight pinned functions parallel unsafe",
+     "proparallel = 'u'", 2),
+    ("preflight pinned functions no support function",
+     "prosupport = '0'::oid", 2),
+    ("preflight pinned functions not leakproof",
+     "proleakproof", 2),
+    ("preflight pinned functions search_path config",
+     "proconfig IS NOT DISTINCT FROM", 2),
+    ("preflight pinned function name lists",
+     "proname IN ('guard_fail',", 3),
+    ("preflight schema nspacl pin", "n.nspacl", 1),
+    ("preflight function proacl pin", "proacl", 5),
+    ("preflight default acl rows pinned",
+     "FROM pg_default_acl AS d", 1),
+    ("preflight default acl four roles only",
+     "d.defaclrole IN (owner_oid, migrator_oid, app_oid, "
+     "worker_oid)", 1),
+    ("preflight migrator session",
+     "session_user <> 'duetvault_migrator'", 1),
+    ("preflight owner role",
+     "current_user <> 'duetvault_owner'", 1),
+    ("preflight membership pin", "pg_auth_members", 2),
+    ("preflight role search_path pin",
+     "pg_db_role_setting", 2),
+    ("preflight parameter acl pin", "pg_parameter_acl", 1),
+    ("preflight trigger tgtype pin", "tg.tgtype", 1),
+    ("preflight trigger tgenabled pin", "tg.tgenabled", 1),
+    ("preflight trigger tgqual pin", "tg.tgqual IS NULL", 1),
+    ("preflight trigger tgattr empty pin",
+     "tg.tgattr::text = ''", 1),
+    ("preflight trigger tgnargs pin", "tg.tgnargs", 1),
+    ("preflight trigger tgdeferrable pin",
+     "tg.tgdeferrable", 1),
+    ("preflight trigger tginitdeferred pin",
+     "tg.tginitdeferred", 1),
+    ("preflight trigger tgfoid pin", "tg.tgfoid", 1),
+    ("preflight trigger tgconstraint pin",
+     "tg.tgconstraint", 1),
+    ("preflight trigger tgparentid pin",
+     "tg.tgparentid", 1),
+    ("preflight trigger user triggers only",
+     "NOT tg.tgisinternal", 1),
+    ("preflight ledgers constraint trigger named",
+     "'trg_account_relay_admission_ledgers_valid'", 1),
+    ("preflight admissions constraint trigger named",
+     "'trg_account_relay_admissions_valid'", 1),
+    ("preflight meters constraint trigger named",
+     "'trg_account_relay_admission_meters_valid'", 1),
+]
+BOUND_MARKERS_0029 = []
+EXPECTED_GRANTS_0029 = set()
+EXPECTED_REVOKES_0029 = {
+    ("all", "function app.validate_account_relay_admissions()",
+     "public"),
+}
+EXPECTED_SCHEMA_ACL_0029 = EXPECTED_SCHEMA_ACL_0027
+EXPECTED_PINNED_FUNCTIONS_0029 = [
+    "validate_account_relay_admissions",
+]
+EXPECTED_FUNCTION_ACL_0029 = sorted(
+    [f"{name}:duetvault_owner:EXECUTE:false:duetvault_owner"
+     for name in EXPECTED_PINNED_FUNCTIONS_0029]
+    + [f"guard_fail:{role}:EXECUTE:false:duetvault_owner"
+       for role in ("duetvault_app", "duetvault_owner",
+                    "duetvault_worker")])
+EXPECTED_FUNCTION_RETURNS_0029 = sorted(
+    [f"{name}:pg_catalog.trigger"
+     for name in EXPECTED_PINNED_FUNCTIONS_0029]
+    + ["guard_fail:pg_catalog.void"])
+EXPECTED_DEFAULT_ACL_0029 = EXPECTED_DEFAULT_ACL_0027
+EXPECTED_TRIGGER_PROFILE_0029 = [
+    "account_relay_admission_ledgers:"
+    "trg_account_relay_admission_ledgers_valid:"
+    "app.validate_account_relay_admissions:"
+    "21:O:true:true:0:true:true:true:true",
+    "account_relay_admission_meters:"
+    "trg_account_relay_admission_meters_valid:"
+    "app.validate_account_relay_admissions:"
+    "21:O:true:true:0:true:true:true:true",
+    "account_relay_admissions:"
+    "trg_account_relay_admissions_valid:"
+    "app.validate_account_relay_admissions:"
+    "5:O:true:true:0:true:true:true:true",
+]
+_0029_MD5_CACHE: dict = {}
+
+
+def _0029_body_md5s() -> dict:
+    """guard_fail and replaced-validator body md5s, derived
+    from the frozen slice 0001 and 0024 file text (the
+    extracted dollar-quoted body verbatim, which is the
+    prosrc PostgreSQL stores), never copied from slice
+    0029, so the SQL literal and this derivation must agree
+    and drift in either direction fails."""
+    if _0029_MD5_CACHE:
+        return _0029_MD5_CACHE
+    derived = {}
+    for key, path, name in (
+            ("guard_fail", MIGRATION, "guard_fail"),
+            ("validate_account_relay_admissions",
+             MIGRATION_0024,
+             "validate_account_relay_admissions")):
+        verbatim = strip_sql(path.read_text(encoding="utf-8"),
+                             strip_strings=False)
+        (_parsed, failures, _tables, _indexes, _functions,
+         bodies, _triggers, _kinds, _alters) = classify(
+            verbatim)
+        assert not failures, (path, failures[:3])
+        derived[key] = hashlib.md5(
+            bodies[name].encode("utf-8")).hexdigest()
+    _0029_MD5_CACHE.update(derived)
+    return _0029_MD5_CACHE
+
+
+def validate_0029(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0029."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0029 ")
+    check("append-after-grants" in lower
+          and "tenth append-after-grants" in lower
+          and "29:0029_account_relay_admission_validator.sql"
+              in lower,
+          "0029 header states the tenth append-after-grants "
+          "function-replace repair shape")
+    check("no backfill" in lower
+          and "necessarily empty" in lower,
+          "0029 header states no backfill, the slice 0024 "
+          "tables necessarily empty")
+    check("not yet proven on a real postgresql 17" in lower
+          and "must not be described as closing" in lower,
+          "0029 header records the repair as not yet proven "
+          "on a real PostgreSQL 17 instance")
+    check("new.transfer_id" in lower
+          and "no relay admission bundle can commit" in lower,
+          "0029 header states the defect: pairing disjuncts "
+          "in the main OR-chain reading NEW.transfer_id")
+    _check_guard_markers(
+        check, sql, "0029",
+        ("RV-B1", "RV-B2", "RV-B3", "RV-B4"))
+
+    check(kinds == EXPECTED_KINDS_0029,
+          f"0029 statement-kind sequence exact ({kinds})")
+    _check_hashes(check, objects, EXPECTED_HASHES_0029, "0029 ")
+    check(not tables and not indexes and not triggers
+          and not alters,
+          "0029 creates no table, index or trigger and "
+          f"alters nothing (tables {sorted(tables)}, "
+          f"indexes {sorted(indexes)}, "
+          f"triggers {sorted(triggers)}, "
+          f"alters {sorted(alters)})")
+    check("updated_at" not in scan,
+          "0029 has no updated_at column or axis")
+
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0029,
+        "0029 ", "0029 no SET other than search_path pins")
+    check(flat.count("PERFORM app.guard_fail()") == 4
+          and flat.count("RAISE EXCEPTION") == 10
+          and flat.count(
+              "RAISE EXCEPTION "
+              "'duetvault account relay admission validator "
+              "preflight failed'") == 10,
+          "0029 guard errors reuse guard_fail, preflight "
+          "raises are the ten generic ones")
+    check("DETAIL" not in code,
+          "0029 no DETAIL in guard errors")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 0,
+          "0029 deferred: no constraint trigger created, the "
+          "slice 0024 triggers stand")
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0029,
+        EXPECTED_RETURN_COUNTS_0029, 0,
+        "0029 ", "0029 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    # The repair itself, parsed from the replacement body:
+    # TG_TABLE_NAME and NEW.transfer_id each exactly twice,
+    # both only inside the nested pairing branch after the
+    # main IF and before the holder check, the main OR-chain
+    # carrying neither, and the branch exact -- a queued
+    # record demands its meter, a queued meter demands its
+    # record, a queued head snapshot enters neither branch.
+    # Reverting the disjuncts into the main chain, deleting
+    # a branch or swapping the table names fails here and
+    # not only on the frozen hash.
+    body = function_bodies.get(
+        "validate_account_relay_admissions", "")
+    body_flat = norm(strip_sql(
+        body, strip_strings=False,
+        strip_dollar_interior=True))
+    main_start = body_flat.find(
+        "IF head_row.account_id IS NULL")
+    main_end = body_flat.find(
+        "THEN PERFORM app.guard_fail(); END IF;",
+        main_start)
+    holder_start = body_flat.find(
+        "IF head_row.active_store_forward_transfer_id "
+        "IS NOT NULL", main_end)
+    main_chain = (body_flat[main_start:main_end]
+                  if -1 < main_start < main_end else "")
+    pairing = (body_flat[main_end + len(
+                   "THEN PERFORM app.guard_fail(); END IF;"):
+                   holder_start].strip()
+               if -1 < main_end < holder_start else "")
+    check(body_flat.count("TG_TABLE_NAME") == 2
+          and body_flat.count("NEW.transfer_id") == 2
+          and "TG_TABLE_NAME" not in main_chain
+          and "NEW.transfer_id" not in main_chain
+          and "meter_count <> record_count" in main_chain
+          and pairing == (
+              "IF TG_TABLE_NAME = "
+              "'account_relay_admissions' THEN "
+              "IF NOT EXISTS ( SELECT 1 FROM "
+              "app.account_relay_admission_meters "
+              "WHERE account_id = NEW.account_id "
+              "AND transfer_id = NEW.transfer_id) THEN "
+              "PERFORM app.guard_fail(); END IF; "
+              "ELSIF TG_TABLE_NAME = "
+              "'account_relay_admission_meters' THEN "
+              "IF NOT EXISTS ( SELECT 1 FROM "
+              "app.account_relay_admissions "
+              "WHERE account_id = NEW.account_id "
+              "AND transfer_id = NEW.transfer_id) THEN "
+              "PERFORM app.guard_fail(); END IF; END IF;"),
+          "0029 pairing branch exact: TG_TABLE_NAME and "
+          "NEW.transfer_id twice, nested only, main OR-chain "
+          "carries neither, record demands meter and meter "
+          "demands record before the holder check")
+
+    _check_markers(check, flat, MARKERS_0029,
+                   BOUND_MARKERS_0029, "0029 ")
+    body_md5s = _0029_body_md5s()
+    check(flat.count(
+              f"md5(prosrc) = '{body_md5s['guard_fail']}'")
+          == 1,
+          "0029 preflight guard_fail body digest exact "
+          "(derived from slice 0001)")
+    check(flat.count(
+              "md5(prosrc) = '"
+              f"{body_md5s['validate_account_relay_admissions']}'")
+          == 1
+          and flat.count(
+              "proname = 'validate_account_relay_admissions'")
+          == 1,
+          "0029 preflight pinned function body digest exact "
+          "validate_account_relay_admissions (derived from "
+          "slice 0024)")
+    for label, rows in (
+            ("schema acl", EXPECTED_SCHEMA_ACL_0029),
+            ("function acl", EXPECTED_FUNCTION_ACL_0029),
+            ("function return", EXPECTED_FUNCTION_RETURNS_0029),
+            ("default acl", EXPECTED_DEFAULT_ACL_0029),
+            ("trigger profile", EXPECTED_TRIGGER_PROFILE_0029)):
+        check(all(flat.count(f"'{row}'") == 1 for row in rows),
+              f"0029 preflight {label} exact rows "
+              f"({len(rows)} rows)")
+
+    _check_references_and_instants(
+        check, scan, "0029 ", expected_references=0)
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0029, "0029 ",
+                     skip_phrases=("if not exists", "quote_ident",
+                                   "create or replace"))
+    check(scan.count("quote_ident") == 4
+          and scan.count("if not exists") == 3
+          and scan.count("create or replace") == 1,
+          "0029 quote_ident, IF NOT EXISTS and CREATE OR "
+          "REPLACE only in the preflight pins, the pairing "
+          "branch and the one replaced function")
+    identifiers = re.findall(r"[a-z][a-z0-9_]*", scan)
+    check(all(
+        not any(fragment in identifier.replace(
+            "session_user", "")
+            for fragment in (
+                "secret", "plaintext", "digest", "password",
+                "token", "pii", "hmac", "pepper", "passkey",
+                "session", "payload", "credential",
+                "address", "phone", "signature", "bearer",
+                "jwt", "salt", "nonce", "cookie", "url",
+                "location", "private", "label", "manifest",
+                "ciphertext", "assertion", "attestation",
+                "evidence", "wipe", "push", "content",
+                "verification", "endpoint"))
+        for identifier in identifiers),
+        "0029 no secret-bearing identifier fragment "
+        "outside the session_user allowlist")
+    check(len(re.findall(r"\bpublic\b", scan)) == 1
+          and scan.count("from public") == 1,
+          "0029 PUBLIC only as the one revoke target")
+    statements = _grant_statements(sql)
+    grant_matrix, grant_unparsed = _parse_grant_matrix(
+        statements, "grant")
+    revoke_matrix, revoke_unparsed = _parse_grant_matrix(
+        statements, "revoke")
+    check(grant_matrix == EXPECTED_GRANTS_0029
+          and not grant_unparsed,
+          "0029 grant matrix exact, no new grant, worker "
+          f"nothing (found {sorted(grant_matrix)}, "
+          f"unparsed {grant_unparsed})")
+    check(revoke_matrix == EXPECTED_REVOKES_0029
+          and not revoke_unparsed,
+          "0029 revoke matrix exact, PUBLIC on the replaced "
+          f"validator only (found {sorted(revoke_matrix)}, "
+          f"unparsed {revoke_unparsed})")
+    check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
+                                 scan))) == []
+          and "with grant option" not in scan
+          and "all privileges" not in scan,
+          "0029 no role named in code, no grant option, no "
+          "ALL PRIVILEGES")
+
+    _check_naming(
+        check, {}, set(), {}, set(), EXPECTED_FUNCTIONS_0029,
+        "0029 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0029 identifiers fit the 63-byte PostgreSQL limit",
+        "0029 ",
+        extra_named=[
+            "trg_account_relay_admission_ledgers_valid",
+            "trg_account_relay_admissions_valid",
+            "trg_account_relay_admission_meters_valid"])
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0029, "0029 ",
+                   "0029 dollar-quote markers pair with function "
+                   "and preflight inventory",
+                   extra_dollar_blocks=1)
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0029(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0029."""
+    once = _fixture_once(sql, "0029 ")
+    nth = _fixture_nth(sql, "0029 ")
+
+    def flip(hex_digest: str) -> str:
+        return ("1" if hex_digest[0] == "0" else "0") \
+            + hex_digest[1:]
+
+    body_md5s = _0029_body_md5s()
+    # The nested pairing branch as written, comment included,
+    # so the branch-deleted and revert-to-OR fixtures remove
+    # exactly it and nothing else.
+    pairing_start = sql.index(
+        "    -- The pairing checks, nested by trigger table:")
+    holder_start = sql.index(
+        "    -- The holder is the open store and forward "
+        "record itself", pairing_start)
+    pairing_block = sql[pairing_start:holder_start]
+    elsif_start = sql.index(
+        "    ELSIF TG_TABLE_NAME", pairing_start)
+    branch_deleted = (sql[:elsif_start]
+                      + "    END IF;\n"
+                      + sql[holder_start:])
+    names_swapped = once(
+        "'account_relay_admissions'",
+        "'account_relay_admissions_swap'").replace(
+            "'account_relay_admission_meters'",
+            "'account_relay_admissions'", 1).replace(
+                "'account_relay_admissions_swap'",
+                "'account_relay_admission_meters'", 1)
+    revert_or = sql.replace(pairing_block, "", 1).replace(
+        "            AND store_forward_open_count <> 1)\n"
+        "    THEN\n",
+        "            AND store_forward_open_count <> 1)\n"
+        "        OR (TG_TABLE_NAME = "
+        "'account_relay_admissions'\n"
+        "            AND NOT EXISTS (\n"
+        "                SELECT 1\n"
+        "                FROM app.account_relay_admission_meters\n"
+        "                WHERE account_id = NEW.account_id\n"
+        "                    AND transfer_id = "
+        "NEW.transfer_id))\n"
+        "        OR (TG_TABLE_NAME = "
+        "'account_relay_admission_meters'\n"
+        "            AND NOT EXISTS (\n"
+        "                SELECT 1\n"
+        "                FROM app.account_relay_admissions\n"
+        "                WHERE account_id = NEW.account_id\n"
+        "                    AND transfer_id = "
+        "NEW.transfer_id))\n"
+        "    THEN\n", 1)
+    fixtures = [
+        # The repair itself.
+        ("0029 pairing branch deleted rejected",
+         branch_deleted, True),
+        ("0029 pairing table names swapped rejected",
+         names_swapped, True),
+        ("0029 pairing disjuncts reverted into main OR-chain "
+         "rejected", revert_or, True),
+        # Preflight pins.
+        ("0029 preflight validator body digest flipped "
+         "rejected",
+         once(body_md5s["validate_account_relay_admissions"],
+              flip(body_md5s[
+                  "validate_account_relay_admissions"])),
+         True),
+        ("0029 preflight guard_fail body digest flipped "
+         "rejected",
+         once(body_md5s["guard_fail"],
+              flip(body_md5s["guard_fail"])), True),
+        ("0029 preflight validator body digest pin inverted "
+         "rejected",
+         nth("AND md5(prosrc) = '",
+             "AND md5(prosrc) <> '", 2), True),
+        ("0029 preflight row count loosened rejected",
+         once("applied_migrations) <> 29",
+              "applied_migrations) <> 28"), True),
+        ("0029 preflight own state row renamed rejected",
+         once("'29:0029_account_relay_admission_validator.sql'",
+              "'29:0029_validator.sql'"), True),
+        ("0029 preflight overload pin loosened rejected",
+         once("validate_account_relay_admissions')) <> 2",
+              "validate_account_relay_admissions')) <> 3"),
+         True),
+        ("0029 preflight trigger tgtype row changed rejected",
+         once("'account_relay_admission_ledgers:"
+              "trg_account_relay_admission_ledgers_valid:"
+              "app.validate_account_relay_admissions:21:",
+              "'account_relay_admission_ledgers:"
+              "trg_account_relay_admission_ledgers_valid:"
+              "app.validate_account_relay_admissions:5:"),
+         True),
+        ("0029 preflight schema acl row widened rejected",
+         once("'duetvault_app:USAGE:false:duetvault_owner'",
+              "'duetvault_worker:USAGE:false:duetvault_owner'"),
+         True),
+        ("0029 preflight function acl row widened rejected",
+         once("'validate_account_relay_admissions:"
+              "duetvault_owner:EXECUTE:false:duetvault_owner'",
+              "'validate_account_relay_admissions:"
+              "duetvault_worker:EXECUTE:false:duetvault_owner'"),
+         True),
+        ("0029 preflight default acl worker row allowed "
+         "rejected",
+         once("'duetvault_owner:app:r:duetvault_owner:SELECT:"
+              "false:duetvault_owner'",
+              "'duetvault_owner:app:r:duetvault_worker:SELECT:"
+              "false:duetvault_owner'"), True),
+        # Replacement shape and ACL.
+        ("0029 plain CREATE FUNCTION rejected",
+         once("CREATE OR REPLACE FUNCTION "
+              "app.validate_account_relay_admissions()",
+              "CREATE FUNCTION "
+              "app.validate_account_relay_admissions()"),
+         True),
+        ("0029 security definer rejected",
+         once("    LANGUAGE plpgsql\n    SET search_path",
+              "    LANGUAGE plpgsql\n    SECURITY DEFINER\n"
+              "    SET search_path"), True),
+        ("0029 search_path changed rejected",
+         once("    SET search_path = ''\nAS $$",
+              "    SET search_path = 'app'\nAS $$"), True),
+        ("0029 revoke skipped rejected",
+         once("REVOKE ALL ON FUNCTION "
+              "app.validate_account_relay_admissions() "
+              "FROM PUBLIC;\n", ""), True),
+        ("0029 worker grant rejected",
+         once("\nCOMMIT;",
+              "\nGRANT EXECUTE ON FUNCTION "
+              "app.validate_account_relay_admissions() "
+              "TO duetvault_worker;\n\nCOMMIT;"), True),
+        ("0029 comment-only noise accepted",
+         once("BEGIN;", "-- comment-only noise\nBEGIN;"),
+         False),
+        ("0029 reformat-only noise accepted",
+         once("CREATE OR REPLACE FUNCTION "
+              "app.validate_account_relay_admissions()",
+              "CREATE  OR   REPLACE FUNCTION "
+              "app.validate_account_relay_admissions()"),
+         False),
+    ]
+    # Every rejected fixture must fail on a semantic marker,
+    # pairing, inventory, ACL or unclassified-statement
+    # check, not only on the frozen hash, so a future marker
+    # removal cannot silently demote a group back to
+    # hash-only cover.
+    semantic_tokens = (
+        "marker x", "pairing branch exact",
+        "grant matrix exact", "revoke matrix exact",
+        "statement-kind sequence exact",
+        "guard_fail body digest exact",
+        "pinned function body digest exact",
+        "schema acl exact rows", "function acl exact rows",
+        "function return exact rows",
+        "default acl exact rows",
+        "trigger profile exact rows", "absent in code",
+        "search_path", "unclassified statement")
+    for label, mutated, rejected in fixtures:
+        if not rejected:
+            continue
+        _, failures = validate_0029(mutated)
+        assert any(token in failure
+                   for failure in failures
+                   for token in semantic_tokens), (
+            f"0029 fixture rejected only by hash or a generic "
+            f"check: {label} (failures: {failures[:3]})")
+    fixtures += _dollar_quote_comment_fixtures(sql, "0029 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(
+        sql, "0029 ")
+    _assert_fixtures_mutated(sql, fixtures, "0029 ")
+    return fixtures
+
+
+
 def validate_state_inventory_assert(runner_text: str):
     """Frozen executor-contract assert: exact inventory, raise-only."""
     checker = _Checker()
@@ -29201,6 +29838,9 @@ def main() -> int:
          validate_0027, mutation_fixtures_0027),
         ("0028_append_acl_audit", MIGRATION_0028,
          validate_0028, mutation_fixtures_0028),
+        ("0029_account_relay_admission_validator",
+         MIGRATION_0029, validate_0029,
+         mutation_fixtures_0029),
         ("migration_runner STATE_INVENTORY_ASSERT_SQL "
          "(executor contract, not executed)", MIGRATION_RUNNER,
          validate_state_inventory_assert,
