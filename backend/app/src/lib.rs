@@ -8,10 +8,12 @@
 //! thực thật), [`in_memory_dev_store`] — kho dev trong bộ nhớ cho đúng
 //! hai slot (sổ khử trùng lặp cấp tài khoản và ô lời mời của space),
 //! [`caller_guard`] — logic thuần canh tầng gọi cho lease/vé (residual
-//! spike S10), và [`atomic_grant`] — sổ tiêu thụ grant nhạy cảm nguyên
-//! tử trong bộ nhớ (residual #22). Chưa có endpoint nghiệp vụ, DTO, xác
-//! thực thật hay persistence; auth scope, kho dev, caller guard và sổ
-//! grant chưa được nối vào
+//! spike S10), [`atomic_grant`] — sổ tiêu thụ grant nhạy cảm nguyên
+//! tử trong bộ nhớ (residual #22), và [`device_registry_bundle`] —
+//! adapter bundle sổ thiết bị fake/in-memory khóa derivation legacy
+//! pending provenance + ghi begin nguyên tử. Chưa có endpoint nghiệp
+//! vụ, DTO, xác thực thật hay persistence DB thật; các module trên
+//! chưa được nối vào
 //! binary/`main`/router/proxy và không phải bằng chứng
 //! G1/production/AC nào.
 #![forbid(unsafe_code)]
@@ -19,6 +21,7 @@
 pub mod atomic_grant;
 pub mod auth_scope;
 pub mod caller_guard;
+pub mod device_registry_bundle;
 pub mod in_memory_dev_store;
 
 pub use atomic_grant::{
@@ -27,6 +30,12 @@ pub use atomic_grant::{
 };
 pub use auth_scope::{
     AuthScopeError, AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion,
+};
+pub use device_registry_bundle::{
+    DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleError, DeviceRegistryBundleStore,
+    DeviceRegistryBundleStoreLimits, DeviceRegistryHeadRow, DeviceStatusRow, EnrollmentMethodRow,
+    LastOperationKindRow, LastOperationRow, PendingBeginRefRow, PendingSlotRow, PendingStatusRow,
+    ReauthMethodRow, TransferPathRow,
 };
 pub use in_memory_dev_store::{DevStoreLimits, InMemoryDevStore, StoreError};
 

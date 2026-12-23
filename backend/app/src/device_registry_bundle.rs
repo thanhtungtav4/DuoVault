@@ -1,0 +1,1842 @@
+//! Adapter bundle sổ thiết bị ở tầng app (fake/in-memory): khóa hợp
+//! đồng derivation legacy pending provenance + ghi begin nguyên tử
+//! trước khi nối PostgreSQL thật ở G1.
+//!
+//! # Hợp đồng
+//!
+//! - Bundle gương đúng hàng DB slice 0002/0026: đầu sổ (12 trục thao
+//!   tác cuối + 10 trục slot pending), mục thiết bị, begin refs
+//!   append-only. Kiểu hàng chỉ đến từ hàng DB/seed giả, không bao
+//!   giờ từ request/API/log; `Debug` che toàn bộ định danh/digest.
+//! - [`DeviceRegistryBundleStore::load_registry`] derivation trong
+//!   một critical section (mô phỏng một transaction đọc
+//!   head+entries+refs, không ghép snapshot hai lần đọc): slot 10
+//!   trục `NULL` đúng khi refs rỗng (lệch hai chiều là reject, không
+//!   tự suy/sửa); refs có thì `t` là `begun_at` của ref
+//!   `resulting_generation` nhỏ nhất và `E_L` bằng số mục đăng ký
+//!   trước `t` trừ genesis; `E_L = 0` dùng `rehydrate` thường,
+//!   `E_L >= 1` trình [`LegacyPendingProvenance`] suy exact từ
+//!   bundle. Lịch sử begin trình domain là exact các `begun_at`
+//!   trong `(slot.created_at - 86_400, slot.created_at]`, không cắt
+//!   ở 10. Provenance không nằm trong bản ghi, suy lại mỗi load và
+//!   không bao giờ là bằng chứng đầu sổ thật sự legacy.
+//! - Map fingerprint thao tác cuối kiểm ma trận nullability 0002 +
+//!   nhánh revoke `recovery_key` của 0031 exact trước khi dựng.
+//!   Đăng ký legacy (refs rỗng hoặc ứng viên đăng ký trước `t`) dựng
+//!   `LegacyEnroll`; đăng ký thường không bao giờ hạ cấp xuống
+//!   `LegacyEnroll` — đường phê duyệt máy chính thiếu trục reauth
+//!   trên đầu sổ nên fail-closed
+//!   [`DeviceRegistryBundleError::UnsupportedLastOperationAxes`] kể
+//!   cả slot `consumed` còn nguyên, cấm điền reauth mặc định; đường
+//!   khóa khôi phục chỉ dựng `Enroll` exact khi slot `consumed` hiện
+//!   tại khớp exact ứng viên/mốc ghi. Promote `backup_restore`
+//!   thiếu trục chuỗi khôi phục/freshness trên đầu sổ hiện tại nên
+//!   cũng unsupported, cấm bịa `None`.
+//! - [`DeviceRegistryBundleStore::begin_pending_device`] một
+//!   critical section trọn vẹn: CAS `generation`, derivation +
+//!   rehydrate, khử trùng lặp `pending_id` vĩnh viễn trên refs
+//!   (gương PK refs; chỉ slot `pending` hiện tại khớp định danh
+//!   mới để domain quyết exact-retry/xung đột, slot terminal tái
+//!   dùng định danh bị chối trước domain), gọi domain begin, rồi
+//!   chỉ swap bundle
+//!   mới (slot + ref + `generation + 1` cùng lúc) sau khi tự kiểm
+//!   derivation lại bundle mới xanh; mọi lỗi giữ bundle lưu trữ
+//!   nguyên vẹn. Hệ quả chủ đích: begin thay slot `consumed` đang
+//!   là bản sao duy nhất của trục pending cho enroll khóa khôi phục
+//!   thường bị chặn unsupported thay vì tạo đầu sổ không load lại
+//!   được — hy sinh khả dụng để giữ fail-closed. CAS lệch thì
+//!   domain không được gọi và assertion trình lên cháy theo giá trị.
+//! - Không API `save(record)`/`save(aggregate)` generic, không
+//!   export bundle ra ngoài store, không ghi
+//!   enroll/cancel/revoke/promote/genesis trong phần này.
+//! - Lỗi phân biệt lý do chỉ cho nội bộ; ra ngoài chỉ
+//!   [`DeviceRegistryBundleError::public_code`] generic duy nhất,
+//!   không phân biệt được legacy/thiếu trục/không tồn tại/CAS.
+//!
+//! # Giới hạn trung thực / residual G1
+//!
+//! - `Mutex` một tiến trình không phải bằng chứng transaction
+//!   isolation, row lock, FK, guard/validator deferred hay CAS
+//!   `UPDATE ... WHERE generation = ?` của PostgreSQL 17 thật; seed
+//!   giả dựng được đầu sổ legacy tùy ý nên provenance vẫn không là
+//!   bằng chứng legacy. G1 thật phải đọc head+entries+refs trong
+//!   một transaction và ghi slot+ref cùng transaction dưới CAS
+//!   `generation`.
+//! - Residual fingerprint chưa đóng: đầu sổ enroll thường đường máy
+//!   chính, enroll khóa khôi phục sau khi slot `consumed` bị thay,
+//!   và promote `backup_restore` đều không load được (kể cả để
+//!   begin) tới slice bổ sung trục lên đầu sổ. Adapter này chưa làm
+//!   sổ thiết bị dùng được end-to-end: pending tạo ra chưa tiêu hao
+//!   được qua adapter.
+//! - Cột text DB dùng enum hàng đóng riêng (bảng map ở từng enum);
+//!   text lạ không biểu diễn được ở fake, parser
+//!   text/uuid/timestamptz giây nguyên là residual tầng DB. Chưa suy
+//!   snapshot từ hàng tài khoản thật, chưa endpoint/xác thực/
+//!   rate-limit; dữ liệu mất khi restart, không nối binary/router,
+//!   không phải bằng chứng G1/production/AC, không khóa crypto.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::{Mutex, MutexGuard};
+
+use duovault_domain::device_registry::{
+    AccountDeviceRegistry, AccountDeviceRegistryRecord, DeviceEntry, DeviceLastOperation,
+    DeviceOperationFingerprint, DeviceRecordedOutcome, DeviceRegistryError, DeviceRegistryPolicy,
+    DeviceRegistrySnapshot, DeviceStatus, EnrollmentMethod, ExpectedDeviceBinding,
+    LegacyPendingProvenance, PendingDeviceBinding, PendingDeviceEnrollment, PendingDeviceOutcome,
+    PendingDeviceStatus, PrimaryTransferPath, VerifiedPendingDeviceRequestAssertion,
+};
+use duovault_domain::ids::{
+    AccountId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId, VaultSnapshotId,
+};
+use duovault_domain::invite::UnixSeconds;
+use duovault_domain::sensitive_action::ReauthenticationMethod;
+
+/// Trần `generation` đầu sổ theo CHECK DB (`1..=1_000_000_000`).
+const MAX_GENERATION: i64 = 1_000_000_000;
+/// Cửa sổ lịch sử begin trình domain: một ngày trước mốc tạo slot.
+const HISTORY_WINDOW_SECS: i128 = 86_400;
+
+/// Lỗi adapter bundle, phân biệt lý do cho nội bộ server. Ra ngoài
+/// chỉ [`Self::public_code`] generic; `Debug` che, cấm đưa ra
+/// API/log (oracle trạng thái legacy/thiết bị).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DeviceRegistryBundleError {
+    InvalidBundle,
+    SnapshotMismatch,
+    CasConflict,
+    NotFound,
+    AlreadySeeded,
+    CapacityFull,
+    InvalidLimits,
+    PendingIdAlreadyUsed,
+    UnsupportedLastOperationAxes,
+    Poisoned,
+    Domain(DeviceRegistryError),
+}
+
+impl DeviceRegistryBundleError {
+    /// Mã công khai generic duy nhất cho mọi biến thể.
+    #[must_use]
+    pub const fn public_code(self) -> &'static str {
+        "device_registry.not_available"
+    }
+}
+
+impl fmt::Debug for DeviceRegistryBundleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::InvalidBundle => "InvalidBundle",
+            Self::SnapshotMismatch => "SnapshotMismatch",
+            Self::CasConflict => "CasConflict",
+            Self::NotFound => "NotFound",
+            Self::AlreadySeeded => "AlreadySeeded",
+            Self::CapacityFull => "CapacityFull",
+            Self::InvalidLimits => "InvalidLimits",
+            Self::PendingIdAlreadyUsed => "PendingIdAlreadyUsed",
+            Self::UnsupportedLastOperationAxes => "UnsupportedLastOperationAxes",
+            Self::Poisoned => "Poisoned",
+            Self::Domain(_) => "Domain(..)",
+        };
+        f.write_str(name)
+    }
+}
+
+impl From<DeviceRegistryError> for DeviceRegistryBundleError {
+    fn from(error: DeviceRegistryError) -> Self {
+        Self::Domain(error)
+    }
+}
+
+/// `last_operation_kind` DB: `enroll`/`revoke`/`promote`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LastOperationKindRow {
+    Enroll,
+    Revoke,
+    Promote,
+}
+
+/// `last_operation_enrollment_method` DB:
+/// `trusted_device_approval`/`recovery_key`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EnrollmentMethodRow {
+    TrustedDeviceApproval,
+    RecoveryKey,
+}
+
+/// `last_operation_reauth_method` DB:
+/// `vault_password`/`biometric_current_set`/`recovery_key`. Không
+/// có biến thể `Unknown`: text lạ không biểu diễn được ở fake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReauthMethodRow {
+    VaultPassword,
+    BiometricCurrentSet,
+    RecoveryKey,
+}
+
+/// `last_operation_transfer_path` DB: `direct_transfer`/`backup_restore`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransferPathRow {
+    DirectTransfer,
+    BackupRestore,
+}
+
+/// Trạng thái slot pending DB: `pending`/`consumed`/`cancelled`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PendingStatusRow {
+    Pending,
+    Consumed,
+    Cancelled,
+}
+
+/// Trạng thái mục thiết bị DB: `active`/`revoked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeviceStatusRow {
+    Active,
+    Revoked,
+}
+
+/// 12 trục thao tác cuối trên đầu sổ (slice 0002). Trường công khai
+/// để seed hàng giả; tính nhất quán kiểm ở derivation, không ở đây.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LastOperationRow {
+    pub id: Option<DeviceOperationId>,
+    pub kind: Option<LastOperationKindRow>,
+    pub recorded_at: Option<UnixSeconds>,
+    pub resulting_primary_device_id: Option<DeviceId>,
+    pub target_device_id: Option<DeviceId>,
+    pub from_device_id: Option<DeviceId>,
+    pub actor_device_id: Option<DeviceId>,
+    pub enrollment_method: Option<EnrollmentMethodRow>,
+    pub reauth_method: Option<ReauthMethodRow>,
+    pub transfer_path: Option<TransferPathRow>,
+    pub was_primary: Option<bool>,
+    pub vault_snapshot_id: Option<VaultSnapshotId>,
+}
+
+impl LastOperationRow {
+    /// Mọi trục `NULL` (genesis/chưa thao tác).
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            id: None,
+            kind: None,
+            recorded_at: None,
+            resulting_primary_device_id: None,
+            target_device_id: None,
+            from_device_id: None,
+            actor_device_id: None,
+            enrollment_method: None,
+            reauth_method: None,
+            transfer_path: None,
+            was_primary: None,
+            vault_snapshot_id: None,
+        }
+    }
+
+    const fn is_empty(self) -> bool {
+        self.id.is_none()
+            && self.kind.is_none()
+            && self.recorded_at.is_none()
+            && self.resulting_primary_device_id.is_none()
+            && self.target_device_id.is_none()
+            && self.from_device_id.is_none()
+            && self.actor_device_id.is_none()
+            && self.enrollment_method.is_none()
+            && self.reauth_method.is_none()
+            && self.transfer_path.is_none()
+            && self.was_primary.is_none()
+            && self.vault_snapshot_id.is_none()
+    }
+}
+
+impl fmt::Debug for LastOperationRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LastOperationRow(..)")
+    }
+}
+
+/// 10 trục slot pending trên đầu sổ (slice 0026): cả mười `NULL`
+/// đúng khi chưa từng begin (refs rỗng).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PendingSlotRow {
+    pub pending_id: Option<PendingDeviceEnrollmentId>,
+    pub candidate_device_id: Option<DeviceId>,
+    pub fingerprint_digest: Option<[u8; 32]>,
+    pub platform_digest: Option<[u8; 32]>,
+    pub digest_version: Option<i64>,
+    pub status: Option<PendingStatusRow>,
+    pub created_at: Option<UnixSeconds>,
+    pub expires_at: Option<UnixSeconds>,
+    pub terminal_at: Option<UnixSeconds>,
+    pub cancelled_by_device_id: Option<DeviceId>,
+}
+
+impl PendingSlotRow {
+    /// Mọi trục `NULL` (chưa từng begin).
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            pending_id: None,
+            candidate_device_id: None,
+            fingerprint_digest: None,
+            platform_digest: None,
+            digest_version: None,
+            status: None,
+            created_at: None,
+            expires_at: None,
+            terminal_at: None,
+            cancelled_by_device_id: None,
+        }
+    }
+
+    const fn is_empty(self) -> bool {
+        self.pending_id.is_none()
+            && self.candidate_device_id.is_none()
+            && self.fingerprint_digest.is_none()
+            && self.platform_digest.is_none()
+            && self.digest_version.is_none()
+            && self.status.is_none()
+            && self.created_at.is_none()
+            && self.expires_at.is_none()
+            && self.terminal_at.is_none()
+            && self.cancelled_by_device_id.is_none()
+    }
+}
+
+impl fmt::Debug for PendingSlotRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PendingSlotRow(..)")
+    }
+}
+
+/// Hàng đầu sổ `account_device_registries`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DeviceRegistryHeadRow {
+    pub account_id: AccountId,
+    pub primary_device_id: DeviceId,
+    /// Cột `bigint` DB; hợp lệ `1..=1_000_000_000`.
+    pub generation: i64,
+    pub created_at: UnixSeconds,
+    pub last_event_at: UnixSeconds,
+    pub last_operation: LastOperationRow,
+    pub pending_slot: PendingSlotRow,
+}
+
+impl fmt::Debug for DeviceRegistryHeadRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceRegistryHeadRow")
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Hàng mục thiết bị `account_devices`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DeviceEntryRow {
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub status: DeviceStatusRow,
+    pub enrolled_at: UnixSeconds,
+    pub revoked_at: Option<UnixSeconds>,
+}
+
+impl fmt::Debug for DeviceEntryRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DeviceEntryRow(..)")
+    }
+}
+
+/// Hàng begin ref `account_pending_device_begin_refs`, append-only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PendingBeginRefRow {
+    pub account_id: AccountId,
+    pub pending_id: PendingDeviceEnrollmentId,
+    pub begun_at: UnixSeconds,
+    /// `generation` đầu sổ ngay sau begin này.
+    pub resulting_generation: i64,
+}
+
+impl fmt::Debug for PendingBeginRefRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingBeginRefRow")
+            .field("resulting_generation", &self.resulting_generation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Bundle một tài khoản: đầu sổ + mục thiết bị + begin refs, như
+/// đọc trong một transaction. Chỉ seed vào store; không export ra.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DeviceRegistryBundle {
+    pub head: DeviceRegistryHeadRow,
+    pub entries: Vec<DeviceEntryRow>,
+    pub refs: Vec<PendingBeginRefRow>,
+}
+
+impl fmt::Debug for DeviceRegistryBundle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceRegistryBundle")
+            .field("generation", &self.head.generation)
+            .field("entries", &self.entries.len())
+            .field("refs", &self.refs.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Trần store tường minh, mọi trần phải dương; đầy là fail-closed,
+/// không delete/evict/overwrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceRegistryBundleStoreLimits {
+    pub max_bundles: usize,
+    pub max_entries_per_bundle: usize,
+    pub max_refs_per_bundle: usize,
+}
+
+/// Store bundle dev trong bộ nhớ một tiến trình. Chưa nối
+/// binary/router/endpoint, không phải bằng chứng G1/production/AC.
+pub struct DeviceRegistryBundleStore {
+    limits: DeviceRegistryBundleStoreLimits,
+    bundles: Mutex<HashMap<AccountId, DeviceRegistryBundle>>,
+}
+
+impl fmt::Debug for DeviceRegistryBundleStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DeviceRegistryBundleStore(..)")
+    }
+}
+
+impl DeviceRegistryBundleStore {
+    /// # Errors
+    /// [`DeviceRegistryBundleError::InvalidLimits`] khi bất kỳ trần
+    /// nào bằng 0.
+    pub fn new(limits: DeviceRegistryBundleStoreLimits) -> Result<Self, DeviceRegistryBundleError> {
+        if limits.max_bundles == 0
+            || limits.max_entries_per_bundle == 0
+            || limits.max_refs_per_bundle == 0
+        {
+            return Err(DeviceRegistryBundleError::InvalidLimits);
+        }
+        Ok(Self {
+            limits,
+            bundles: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn lock(
+        &self,
+    ) -> Result<MutexGuard<'_, HashMap<AccountId, DeviceRegistryBundle>>, DeviceRegistryBundleError>
+    {
+        self.bundles
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)
+    }
+
+    /// Seed bundle giả. Chỉ kiểm nhất quán `account_id` + limits;
+    /// cố ý không validate derivation để test được đường load chối
+    /// (load/begin chối fail-closed mỗi lần). Tài khoản đã có bundle
+    /// là [`DeviceRegistryBundleError::AlreadySeeded`], không ghi đè
+    /// (ghi đè là oracle rollback).
+    ///
+    /// # Errors
+    /// `InvalidBundle` khi `account_id` entries/refs lệch đầu sổ,
+    /// `CapacityFull` khi vượt trần, `AlreadySeeded`, `Poisoned`.
+    pub fn seed_bundle(
+        &self,
+        bundle: DeviceRegistryBundle,
+    ) -> Result<(), DeviceRegistryBundleError> {
+        if bundle.entries.len() > self.limits.max_entries_per_bundle
+            || bundle.refs.len() > self.limits.max_refs_per_bundle
+        {
+            return Err(DeviceRegistryBundleError::CapacityFull);
+        }
+        if bundle
+            .entries
+            .iter()
+            .any(|entry| entry.account_id != bundle.head.account_id)
+            || bundle
+                .refs
+                .iter()
+                .any(|begin_ref| begin_ref.account_id != bundle.head.account_id)
+        {
+            return Err(DeviceRegistryBundleError::InvalidBundle);
+        }
+        let mut bundles = self.lock()?;
+        if bundles.contains_key(&bundle.head.account_id) {
+            return Err(DeviceRegistryBundleError::AlreadySeeded);
+        }
+        if bundles.len() >= self.limits.max_bundles {
+            return Err(DeviceRegistryBundleError::CapacityFull);
+        }
+        bundles.insert(bundle.head.account_id, bundle);
+        Ok(())
+    }
+
+    /// `generation` hiện tại cho giao thức thử lại sau CAS conflict.
+    ///
+    /// # Errors
+    /// `NotFound`, `Poisoned`.
+    pub fn generation(&self, account_id: AccountId) -> Result<i64, DeviceRegistryBundleError> {
+        let bundles = self.lock()?;
+        bundles
+            .get(&account_id)
+            .map(|bundle| bundle.head.generation)
+            .ok_or(DeviceRegistryBundleError::NotFound)
+    }
+
+    /// Derivation + rehydrate aggregate từ bundle lưu trữ, toàn bộ
+    /// trong critical section. Aggregate trả ra chỉ là snapshot
+    /// đọc; mutation trên nó không được persist.
+    ///
+    /// # Errors
+    /// `NotFound`, `SnapshotMismatch`, `InvalidBundle`,
+    /// `UnsupportedLastOperationAxes`, `Domain(..)`, `Poisoned`.
+    pub fn load_registry(
+        &self,
+        account_id: AccountId,
+        expected: &ExpectedDeviceBinding,
+        now: UnixSeconds,
+    ) -> Result<AccountDeviceRegistry, DeviceRegistryBundleError> {
+        let bundles = self.lock()?;
+        let bundle = bundles
+            .get(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?;
+        derive_registry(bundle, expected, now)
+    }
+
+    /// Begin pending nguyên tử slot+ref dưới CAS `generation` (hợp
+    /// đồng ở doc module). CAS lệch: domain không được gọi,
+    /// assertion cháy theo giá trị, bundle không đổi.
+    ///
+    /// # Errors
+    /// `NotFound`, `CasConflict`, `SnapshotMismatch`,
+    /// `PendingIdAlreadyUsed`, `InvalidBundle`,
+    /// `UnsupportedLastOperationAxes`, `CapacityFull`,
+    /// `Domain(..)`, `Poisoned`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_pending_device(
+        &self,
+        account_id: AccountId,
+        expected_generation: i64,
+        snapshot: &DeviceRegistrySnapshot,
+        assertion: VerifiedPendingDeviceRequestAssertion,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+    ) -> Result<PendingDeviceOutcome, DeviceRegistryBundleError> {
+        let mut bundles = self.lock()?;
+        let bundle = bundles
+            .get(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?
+            .clone();
+        if snapshot.account_id != account_id {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        if bundle.head.generation != expected_generation {
+            return Err(DeviceRegistryBundleError::CasConflict);
+        }
+        let expected = ExpectedDeviceBinding {
+            account_id,
+            generation: u64::try_from(expected_generation)
+                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
+            primary_device_id: snapshot.primary_device_id,
+        };
+        let mut aggregate = derive_registry(&bundle, &expected, now)?;
+        // Khử trùng lặp pending_id vĩnh viễn trên refs (PK DB):
+        // định danh của slot hiện tại để domain quyết exact-retry/
+        // xung đột, định danh cũ đã bị thay chối trước domain.
+        if bundle
+            .refs
+            .iter()
+            .any(|begin_ref| begin_ref.pending_id == assertion.pending_id())
+            && (bundle.head.pending_slot.pending_id != Some(assertion.pending_id())
+                || bundle.head.pending_slot.status != Some(PendingStatusRow::Pending))
+        {
+            return Err(DeviceRegistryBundleError::PendingIdAlreadyUsed);
+        }
+        let outcome = aggregate.begin_pending_device(snapshot, assertion, policy, now)?;
+        if matches!(outcome, PendingDeviceOutcome::AlreadyPending) {
+            return Ok(outcome);
+        }
+        if bundle.refs.len() >= self.limits.max_refs_per_bundle {
+            return Err(DeviceRegistryBundleError::CapacityFull);
+        }
+        let new_generation = expected_generation
+            .checked_add(1)
+            .filter(|generation| *generation <= MAX_GENERATION)
+            .ok_or(DeviceRegistryBundleError::InvalidBundle)?;
+        let slot = aggregate
+            .pending_device()
+            .ok_or(DeviceRegistryBundleError::InvalidBundle)?;
+        let mut next = bundle;
+        next.head.generation = new_generation;
+        next.head.last_event_at = now;
+        next.head.pending_slot = PendingSlotRow {
+            pending_id: Some(slot.pending_id),
+            candidate_device_id: Some(slot.candidate_device_id),
+            fingerprint_digest: Some(slot.binding.fingerprint_digest),
+            platform_digest: Some(slot.binding.platform_digest),
+            digest_version: Some(i64::from(slot.binding.digest_version)),
+            status: Some(PendingStatusRow::Pending),
+            created_at: Some(slot.created_at),
+            expires_at: Some(slot.expires_at),
+            terminal_at: None,
+            cancelled_by_device_id: None,
+        };
+        next.refs.push(PendingBeginRefRow {
+            account_id,
+            pending_id: slot.pending_id,
+            begun_at: now,
+            resulting_generation: new_generation,
+        });
+        // Tự kiểm derivation bundle mới trước khi swap: begin thay
+        // slot consumed duy nhất giữ trục pending của enroll khóa
+        // khôi phục thường bị chặn ở đây, bundle cũ nguyên vẹn.
+        let next_expected = ExpectedDeviceBinding {
+            generation: u64::try_from(new_generation)
+                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
+            ..expected
+        };
+        derive_registry(&next, &next_expected, now)?;
+        bundles.insert(account_id, next);
+        Ok(outcome)
+    }
+}
+
+/// Derivation bundle → aggregate, fail-closed, không sửa dữ liệu.
+fn derive_registry(
+    bundle: &DeviceRegistryBundle,
+    expected: &ExpectedDeviceBinding,
+    now: UnixSeconds,
+) -> Result<AccountDeviceRegistry, DeviceRegistryBundleError> {
+    let head = &bundle.head;
+    if !(1..=MAX_GENERATION).contains(&head.generation) {
+        return Err(DeviceRegistryBundleError::InvalidBundle);
+    }
+    if head.account_id != expected.account_id
+        || u64::try_from(head.generation).ok() != Some(expected.generation)
+        || head.primary_device_id != expected.primary_device_id
+    {
+        return Err(DeviceRegistryBundleError::SnapshotMismatch);
+    }
+    // Entries: đúng tài khoản, sắp xếp tăng duy nhất theo device_id
+    // (thứ tự là trách nhiệm query của adapter).
+    if bundle
+        .entries
+        .iter()
+        .any(|entry| entry.account_id != head.account_id)
+        || bundle
+            .entries
+            .windows(2)
+            .any(|pair| pair[0].device_id >= pair[1].device_id)
+    {
+        return Err(DeviceRegistryBundleError::InvalidBundle);
+    }
+    // Refs: đúng tài khoản, duy nhất pending_id/generation, trong
+    // trần generation, begun_at đơn điệu theo resulting_generation.
+    let mut refs: Vec<&PendingBeginRefRow> = bundle.refs.iter().collect();
+    refs.sort_by_key(|begin_ref| begin_ref.resulting_generation);
+    let mut pending_ids = HashSet::new();
+    if refs.iter().any(|begin_ref| {
+        begin_ref.account_id != head.account_id
+            || !(2..=head.generation).contains(&begin_ref.resulting_generation)
+            || !pending_ids.insert(begin_ref.pending_id)
+    }) || refs.windows(2).any(|pair| {
+        pair[0].resulting_generation >= pair[1].resulting_generation
+            || pair[0].begun_at > pair[1].begun_at
+    }) || i64::try_from(refs.len()).map_or(true, |count| count > head.generation - 1)
+    {
+        return Err(DeviceRegistryBundleError::InvalidBundle);
+    }
+    // Slot 10 trục NULL đúng khi refs rỗng, lệch hai chiều reject.
+    let slot = if refs.is_empty() {
+        if !head.pending_slot.is_empty() {
+            return Err(DeviceRegistryBundleError::InvalidBundle);
+        }
+        None
+    } else {
+        Some(parse_slot(&head.pending_slot)?)
+    };
+    if let (Some(slot), Some(latest)) = (slot, refs.last())
+        && (latest.pending_id != slot.pending_id || latest.begun_at != slot.created_at)
+    {
+        return Err(DeviceRegistryBundleError::InvalidBundle);
+    }
+    // t/E_L exact từ refs + entries.
+    let (first_begin_at, legacy_enroll_count) = match refs.first() {
+        None => {
+            let count = u64::try_from(bundle.entries.len())
+                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?;
+            (None, count.saturating_sub(1))
+        }
+        Some(first) => {
+            let before = bundle
+                .entries
+                .iter()
+                .filter(|entry| entry.enrolled_at < first.begun_at)
+                .count();
+            let legacy = before
+                .checked_sub(1)
+                .ok_or(DeviceRegistryBundleError::InvalidBundle)?;
+            (
+                Some(first.begun_at),
+                u64::try_from(legacy).map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
+            )
+        }
+    };
+    // Lịch sử exact trong (slot.created - 86_400, slot.created],
+    // không cắt ở 10: quá trần trình nguyên cho domain chối.
+    let history: Vec<UnixSeconds> = match slot {
+        None => Vec::new(),
+        Some(slot) => {
+            let floor = i128::from(slot.created_at.get()) - HISTORY_WINDOW_SECS;
+            refs.iter()
+                .map(|begin_ref| begin_ref.begun_at)
+                .filter(|begun_at| {
+                    i128::from(begun_at.get()) > floor && *begun_at <= slot.created_at
+                })
+                .collect()
+        }
+    };
+    let last_operation = map_last_operation(bundle, slot, first_begin_at)?;
+    let record = AccountDeviceRegistryRecord::from_storage(
+        head.account_id,
+        head.primary_device_id,
+        bundle
+            .entries
+            .iter()
+            .map(|entry| DeviceEntry {
+                device_id: entry.device_id,
+                status: match entry.status {
+                    DeviceStatusRow::Active => DeviceStatus::Active,
+                    DeviceStatusRow::Revoked => DeviceStatus::Revoked,
+                },
+                enrolled_at: entry.enrolled_at,
+                revoked_at: entry.revoked_at,
+            })
+            .collect(),
+        expected.generation,
+        head.created_at,
+        head.last_event_at,
+        last_operation,
+        slot,
+        history,
+    );
+    if legacy_enroll_count == 0 {
+        Ok(AccountDeviceRegistry::rehydrate(record, expected, now)?)
+    } else {
+        Ok(AccountDeviceRegistry::rehydrate_with_legacy_provenance(
+            record,
+            expected,
+            now,
+            LegacyPendingProvenance::from_persistence_bundle(first_begin_at, legacy_enroll_count),
+        )?)
+    }
+}
+
+/// Parse 10 trục slot khi refs có: 8 trục bắt buộc `Some`,
+/// terminal/cancelled theo ma trận trạng thái, digest hợp lệ.
+fn parse_slot(row: &PendingSlotRow) -> Result<PendingDeviceEnrollment, DeviceRegistryBundleError> {
+    let invalid = || DeviceRegistryBundleError::InvalidBundle;
+    let status = match row.status.ok_or_else(invalid)? {
+        PendingStatusRow::Pending => {
+            if row.terminal_at.is_some() || row.cancelled_by_device_id.is_some() {
+                return Err(invalid());
+            }
+            PendingDeviceStatus::Pending
+        }
+        PendingStatusRow::Consumed => {
+            if row.terminal_at.is_none() || row.cancelled_by_device_id.is_some() {
+                return Err(invalid());
+            }
+            PendingDeviceStatus::Consumed
+        }
+        PendingStatusRow::Cancelled => {
+            if row.terminal_at.is_none() || row.cancelled_by_device_id.is_none() {
+                return Err(invalid());
+            }
+            PendingDeviceStatus::Cancelled
+        }
+    };
+    let fingerprint_digest = row.fingerprint_digest.ok_or_else(invalid)?;
+    let platform_digest = row.platform_digest.ok_or_else(invalid)?;
+    if row.digest_version != Some(i64::from(PendingDeviceBinding::SUPPORTED_DIGEST_VERSION))
+        || fingerprint_digest == [0; 32]
+        || platform_digest == [0; 32]
+    {
+        return Err(invalid());
+    }
+    Ok(PendingDeviceEnrollment {
+        pending_id: row.pending_id.ok_or_else(invalid)?,
+        candidate_device_id: row.candidate_device_id.ok_or_else(invalid)?,
+        binding: PendingDeviceBinding {
+            fingerprint_digest,
+            platform_digest,
+            digest_version: PendingDeviceBinding::SUPPORTED_DIGEST_VERSION,
+        },
+        status,
+        created_at: row.created_at.ok_or_else(invalid)?,
+        expires_at: row.expires_at.ok_or_else(invalid)?,
+        terminal_at: row.terminal_at,
+        cancelled_by_device_id: row.cancelled_by_device_id,
+    })
+}
+
+/// Map 12 trục thao tác cuối → fingerprint domain, kiểm ma trận
+/// nullability 0002 + nhánh revoke 0031 exact; trục thừa/thiếu bất
+/// kỳ nhánh nào là `InvalidBundle`, thiếu trục fingerprint thường
+/// là `UnsupportedLastOperationAxes` (không bịa/hạ cấp).
+fn map_last_operation(
+    bundle: &DeviceRegistryBundle,
+    slot: Option<PendingDeviceEnrollment>,
+    first_begin_at: Option<UnixSeconds>,
+) -> Result<Option<DeviceLastOperation>, DeviceRegistryBundleError> {
+    let row = bundle.head.last_operation;
+    let invalid = || DeviceRegistryBundleError::InvalidBundle;
+    let Some(kind) = row.kind else {
+        if row.is_empty() {
+            return Ok(None);
+        }
+        return Err(invalid());
+    };
+    let id = row.id.ok_or_else(invalid)?;
+    let recorded_at = row.recorded_at.ok_or_else(invalid)?;
+    let resulting_primary = row.resulting_primary_device_id.ok_or_else(invalid)?;
+    let target = row.target_device_id.ok_or_else(invalid)?;
+    let fingerprint = match kind {
+        LastOperationKindRow::Enroll => {
+            let method_row = row.enrollment_method.ok_or_else(invalid)?;
+            if row.from_device_id.is_some()
+                || row.reauth_method.is_some()
+                || row.transfer_path.is_some()
+                || row.was_primary.is_some()
+                || row.vault_snapshot_id.is_some()
+                || target == resulting_primary
+            {
+                return Err(invalid());
+            }
+            let method = match method_row {
+                EnrollmentMethodRow::TrustedDeviceApproval => {
+                    if row.actor_device_id.is_none() || row.actor_device_id == Some(target) {
+                        return Err(invalid());
+                    }
+                    EnrollmentMethod::PrimaryDeviceApproval
+                }
+                EnrollmentMethodRow::RecoveryKey => {
+                    if row.actor_device_id.is_some() {
+                        return Err(invalid());
+                    }
+                    EnrollmentMethod::RecoveryKey
+                }
+            };
+            let candidate = bundle
+                .entries
+                .iter()
+                .find(|entry| entry.device_id == target)
+                .ok_or_else(invalid)?;
+            let legacy = first_begin_at.is_none_or(|t| candidate.enrolled_at < t);
+            if legacy {
+                DeviceOperationFingerprint::LegacyEnroll {
+                    candidate_device_id: target,
+                    method,
+                    approver_device_id: row.actor_device_id,
+                }
+            } else if method_row == EnrollmentMethodRow::TrustedDeviceApproval {
+                // Trục reauth không có trên đầu sổ: fail-closed kể
+                // cả slot consumed còn nguyên, cấm điền mặc định.
+                return Err(DeviceRegistryBundleError::UnsupportedLastOperationAxes);
+            } else {
+                // Khóa khôi phục thường: chỉ exact khi slot consumed
+                // hiện tại khớp ứng viên + mốc ghi.
+                let slot = slot
+                    .filter(|slot| {
+                        slot.status == PendingDeviceStatus::Consumed
+                            && slot.candidate_device_id == target
+                            && slot.terminal_at == Some(recorded_at)
+                    })
+                    .ok_or(DeviceRegistryBundleError::UnsupportedLastOperationAxes)?;
+                DeviceOperationFingerprint::Enroll {
+                    candidate_device_id: target,
+                    pending_id: slot.pending_id,
+                    binding: slot.binding,
+                    method,
+                    approver_device_id: None,
+                    reauth_method: None,
+                }
+            }
+        }
+        LastOperationKindRow::Revoke => {
+            let actor = row.actor_device_id.ok_or_else(invalid)?;
+            let reauth = row.reauth_method.ok_or_else(invalid)?;
+            let was_primary = row.was_primary.ok_or_else(invalid)?;
+            if row.from_device_id.is_some()
+                || row.enrollment_method.is_some()
+                || row.transfer_path.is_some()
+                || row.vault_snapshot_id.is_some()
+                || actor == target
+                || was_primary != (target == resulting_primary)
+                || (reauth == ReauthMethodRow::RecoveryKey
+                    && !(was_primary && target == resulting_primary))
+            {
+                return Err(invalid());
+            }
+            DeviceOperationFingerprint::Revoke {
+                target_device_id: target,
+                actor_device_id: Some(actor),
+                method: map_reauth(reauth),
+                was_primary,
+            }
+        }
+        LastOperationKindRow::Promote => {
+            let from = row.from_device_id.ok_or_else(invalid)?;
+            let transfer = row.transfer_path.ok_or_else(invalid)?;
+            let snapshot_id = row.vault_snapshot_id.ok_or_else(invalid)?;
+            let reauth = row.reauth_method.ok_or_else(invalid)?;
+            if row.enrollment_method.is_some()
+                || row.was_primary.is_some()
+                || from == target
+                || target != resulting_primary
+            {
+                return Err(invalid());
+            }
+            match transfer {
+                TransferPathRow::DirectTransfer => {
+                    if row.actor_device_id != Some(from) || reauth == ReauthMethodRow::RecoveryKey {
+                        return Err(invalid());
+                    }
+                }
+                TransferPathRow::BackupRestore => {
+                    if row.actor_device_id.is_some() || reauth != ReauthMethodRow::RecoveryKey {
+                        return Err(invalid());
+                    }
+                    // Đầu sổ thiếu trục chuỗi khôi phục/freshness:
+                    // unsupported, cấm bịa None.
+                    return Err(DeviceRegistryBundleError::UnsupportedLastOperationAxes);
+                }
+            }
+            DeviceOperationFingerprint::Promote {
+                from_device_id: from,
+                to_device_id: target,
+                path: PrimaryTransferPath::DirectTransfer,
+                vault_snapshot_id: snapshot_id,
+                actor_device_id: row.actor_device_id,
+                method: map_reauth(reauth),
+                snapshot_sequence: None,
+                begin_operation_id: None,
+                complete_operation_id: None,
+                manifest_digest: None,
+                restore_completed_at: None,
+                latest_complete_sequence: None,
+                writing_present: None,
+                newer_complete_all_unusable: None,
+            }
+        }
+    };
+    Ok(Some(DeviceLastOperation {
+        id,
+        fingerprint,
+        outcome: match kind {
+            LastOperationKindRow::Enroll => DeviceRecordedOutcome::Enrolled,
+            LastOperationKindRow::Revoke => DeviceRecordedOutcome::Revoked,
+            LastOperationKindRow::Promote => DeviceRecordedOutcome::Promoted,
+        },
+        recorded_at,
+        resulting_primary_device_id: resulting_primary,
+    }))
+}
+
+const fn map_reauth(row: ReauthMethodRow) -> ReauthenticationMethod {
+    match row {
+        ReauthMethodRow::VaultPassword => ReauthenticationMethod::VaultPassword,
+        ReauthMethodRow::BiometricCurrentSet => ReauthenticationMethod::BiometricCurrentSet,
+        ReauthMethodRow::RecoveryKey => ReauthenticationMethod::RecoveryKey,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use duovault_domain::lease::AccountState;
+    use duovault_domain::sensitive_action::AccountRestriction;
+    use std::sync::Arc;
+
+    const T0: i64 = 1_700_000_000;
+
+    fn at(offset: i64) -> UnixSeconds {
+        UnixSeconds::new(T0 + offset)
+    }
+
+    struct Fx {
+        account: AccountId,
+        primary: DeviceId,
+        secondary: DeviceId,
+        third: DeviceId,
+    }
+
+    fn fx() -> Fx {
+        Fx {
+            account: AccountId::new(),
+            primary: DeviceId::new(),
+            secondary: DeviceId::new(),
+            third: DeviceId::new(),
+        }
+    }
+
+    fn new_store() -> DeviceRegistryBundleStore {
+        DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 8,
+            max_entries_per_bundle: 32,
+            max_refs_per_bundle: 64,
+        })
+        .unwrap()
+    }
+
+    fn entry(f: &Fx, device_id: DeviceId, enrolled_offset: i64) -> DeviceEntryRow {
+        DeviceEntryRow {
+            account_id: f.account,
+            device_id,
+            status: DeviceStatusRow::Active,
+            enrolled_at: at(enrolled_offset),
+            revoked_at: None,
+        }
+    }
+
+    fn sorted_entries(mut entries: Vec<DeviceEntryRow>) -> Vec<DeviceEntryRow> {
+        entries.sort_by_key(|entry| entry.device_id);
+        entries
+    }
+
+    fn head(f: &Fx, generation: i64, last_event_offset: i64) -> DeviceRegistryHeadRow {
+        DeviceRegistryHeadRow {
+            account_id: f.account,
+            primary_device_id: f.primary,
+            generation,
+            created_at: at(0),
+            last_event_at: at(last_event_offset),
+            last_operation: LastOperationRow::empty(),
+            pending_slot: PendingSlotRow::empty(),
+        }
+    }
+
+    fn enroll_op(
+        candidate: DeviceId,
+        actor: Option<DeviceId>,
+        method: EnrollmentMethodRow,
+        recorded_offset: i64,
+        resulting_primary: DeviceId,
+    ) -> LastOperationRow {
+        LastOperationRow {
+            id: Some(DeviceOperationId::new()),
+            kind: Some(LastOperationKindRow::Enroll),
+            recorded_at: Some(at(recorded_offset)),
+            resulting_primary_device_id: Some(resulting_primary),
+            target_device_id: Some(candidate),
+            actor_device_id: actor,
+            enrollment_method: Some(method),
+            ..LastOperationRow::empty()
+        }
+    }
+
+    /// Đầu sổ legacy hai máy chưa từng begin, generation 2.
+    fn legacy_two_bundle(f: &Fx) -> DeviceRegistryBundle {
+        let mut head = head(f, 2, 100);
+        head.last_operation = enroll_op(
+            f.secondary,
+            Some(f.primary),
+            EnrollmentMethodRow::TrustedDeviceApproval,
+            100,
+            f.primary,
+        );
+        DeviceRegistryBundle {
+            head,
+            entries: sorted_entries(vec![entry(f, f.primary, 0), entry(f, f.secondary, 100)]),
+            refs: Vec::new(),
+        }
+    }
+
+    fn expected(f: &Fx, generation: u64) -> ExpectedDeviceBinding {
+        ExpectedDeviceBinding {
+            account_id: f.account,
+            generation,
+            primary_device_id: f.primary,
+        }
+    }
+
+    fn binding() -> PendingDeviceBinding {
+        PendingDeviceBinding {
+            fingerprint_digest: [7; 32],
+            platform_digest: [9; 32],
+            digest_version: 1,
+        }
+    }
+
+    fn slot_row(
+        pending_id: PendingDeviceEnrollmentId,
+        candidate: DeviceId,
+        status: PendingStatusRow,
+        created_offset: i64,
+        terminal_offset: Option<i64>,
+        cancelled_by: Option<DeviceId>,
+    ) -> PendingSlotRow {
+        PendingSlotRow {
+            pending_id: Some(pending_id),
+            candidate_device_id: Some(candidate),
+            fingerprint_digest: Some([7; 32]),
+            platform_digest: Some([9; 32]),
+            digest_version: Some(1),
+            status: Some(status),
+            created_at: Some(at(created_offset)),
+            expires_at: Some(at(created_offset + 900)),
+            terminal_at: terminal_offset.map(at),
+            cancelled_by_device_id: cancelled_by,
+        }
+    }
+
+    fn begin_ref(
+        f: &Fx,
+        pending_id: PendingDeviceEnrollmentId,
+        begun_offset: i64,
+        resulting_generation: i64,
+    ) -> PendingBeginRefRow {
+        PendingBeginRefRow {
+            account_id: f.account,
+            pending_id,
+            begun_at: at(begun_offset),
+            resulting_generation,
+        }
+    }
+
+    fn snapshot(f: &Fx) -> DeviceRegistrySnapshot {
+        DeviceRegistrySnapshot {
+            account_id: f.account,
+            account_state: AccountState::Active,
+            restriction: AccountRestriction::None,
+            primary_device_id: f.primary,
+        }
+    }
+
+    fn assertion(
+        f: &Fx,
+        pending_id: PendingDeviceEnrollmentId,
+        candidate: DeviceId,
+        now_offset: i64,
+    ) -> VerifiedPendingDeviceRequestAssertion {
+        VerifiedPendingDeviceRequestAssertion::from_server_verification(
+            f.account,
+            pending_id,
+            candidate,
+            binding(),
+            at(now_offset - 10),
+            at(now_offset + 100),
+        )
+    }
+
+    fn policy() -> DeviceRegistryPolicy {
+        DeviceRegistryPolicy {
+            max_assertion_window_secs: 300,
+        }
+    }
+
+    #[test]
+    fn legacy_never_begun_two_and_three_devices_derive_provenance() {
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 2), at(100))
+            .unwrap();
+        assert_eq!(
+            aggregate.legacy_pending_provenance(),
+            Some(LegacyPendingProvenance::from_persistence_bundle(None, 1))
+        );
+
+        // Ba máy legacy: E_L = 2, thao tác cuối là enroll máy thứ ba.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.head.generation = 3;
+        bundle.head.last_event_at = at(200);
+        bundle.head.last_operation = enroll_op(
+            f.third,
+            Some(f.primary),
+            EnrollmentMethodRow::TrustedDeviceApproval,
+            200,
+            f.primary,
+        );
+        bundle.entries = sorted_entries(vec![
+            entry(&f, f.primary, 0),
+            entry(&f, f.secondary, 100),
+            entry(&f, f.third, 200),
+        ]);
+        store.seed_bundle(bundle).unwrap();
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(200))
+            .unwrap();
+        assert_eq!(
+            aggregate.legacy_pending_provenance(),
+            Some(LegacyPendingProvenance::from_persistence_bundle(None, 2))
+        );
+    }
+
+    #[test]
+    fn first_begin_on_legacy_is_atomic_and_reloads_with_provenance() {
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        let pending_id = PendingDeviceEnrollmentId::new();
+        let outcome = store
+            .begin_pending_device(
+                f.account,
+                2,
+                &snapshot(&f),
+                assertion(&f, pending_id, f.third, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            PendingDeviceOutcome::PendingCreated { .. }
+        ));
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(200))
+            .unwrap();
+        assert_eq!(
+            aggregate.legacy_pending_provenance(),
+            Some(LegacyPendingProvenance::from_persistence_bundle(
+                Some(at(200)),
+                1
+            ))
+        );
+        assert_eq!(aggregate.pending_begin_history(), &[at(200)]);
+        assert_eq!(aggregate.last_event_at(), at(200));
+
+        // Exact-retry: AlreadyPending, không ref/generation mới.
+        let outcome = store
+            .begin_pending_device(
+                f.account,
+                3,
+                &snapshot(&f),
+                assertion(&f, pending_id, f.third, 300),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        assert!(matches!(outcome, PendingDeviceOutcome::AlreadyPending));
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+    }
+
+    #[test]
+    fn first_begin_at_last_event_is_domain_error_and_bundle_unchanged() {
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        let error = store
+            .begin_pending_device(
+                f.account,
+                2,
+                &snapshot(&f),
+                assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 100),
+                policy(),
+                at(100),
+            )
+            .unwrap_err();
+        assert!(matches!(error, DeviceRegistryBundleError::Domain(_)));
+        assert_eq!(store.generation(f.account).unwrap(), 2);
+    }
+
+    #[test]
+    fn cas_conflict_and_seed_overwrite_fail_closed() {
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        assert_eq!(
+            store.seed_bundle(legacy_two_bundle(&f)).unwrap_err(),
+            DeviceRegistryBundleError::AlreadySeeded
+        );
+        let error = store
+            .begin_pending_device(
+                f.account,
+                99,
+                &snapshot(&f),
+                assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap_err();
+        assert_eq!(error, DeviceRegistryBundleError::CasConflict);
+        assert_eq!(store.generation(f.account).unwrap(), 2);
+    }
+
+    #[test]
+    fn slot_refs_mismatch_both_directions_rejected() {
+        // Slot có trục nhưng refs rỗng.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.head.pending_slot = slot_row(
+            PendingDeviceEnrollmentId::new(),
+            f.third,
+            PendingStatusRow::Pending,
+            200,
+            None,
+            None,
+        );
+        store.seed_bundle(bundle).unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 2), at(200))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+
+        // Refs có nhưng slot NULL.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle
+            .refs
+            .push(begin_ref(&f, PendingDeviceEnrollmentId::new(), 200, 2));
+        store.seed_bundle(bundle).unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 2), at(200))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+    }
+
+    #[test]
+    fn structural_fail_closed_cases() {
+        // generation ngoài CHECK DB.
+        for generation in [0, -1, MAX_GENERATION + 1] {
+            let f = fx();
+            let store = new_store();
+            let mut bundle = legacy_two_bundle(&f);
+            bundle.head.generation = generation;
+            store.seed_bundle(bundle).unwrap();
+            assert_eq!(
+                store
+                    .load_registry(f.account, &expected(&f, 2), at(100))
+                    .unwrap_err(),
+                DeviceRegistryBundleError::InvalidBundle
+            );
+        }
+        // Lệch expected generation/primary.
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 3), at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::SnapshotMismatch
+        );
+        let mut wrong_primary = expected(&f, 2);
+        wrong_primary.primary_device_id = f.secondary;
+        assert_eq!(
+            store
+                .load_registry(f.account, &wrong_primary, at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::SnapshotMismatch
+        );
+        // Trùng entry.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.entries.push(entry(&f, f.secondary, 100));
+        bundle.entries = sorted_entries(bundle.entries);
+        store.seed_bundle(bundle).unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 2), at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        // kind None kèm trục thừa.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.head.last_operation = LastOperationRow {
+            was_primary: Some(true),
+            ..LastOperationRow::empty()
+        };
+        store.seed_bundle(bundle).unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 2), at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+    }
+
+    /// Sổ thường E_L = 0: genesis + begin pending, chưa enroll.
+    fn plain_pending_bundle(f: &Fx) -> (DeviceRegistryBundle, PendingDeviceEnrollmentId) {
+        let pending_id = PendingDeviceEnrollmentId::new();
+        let mut head = head(f, 2, 100);
+        head.pending_slot = slot_row(
+            pending_id,
+            f.secondary,
+            PendingStatusRow::Pending,
+            100,
+            None,
+            None,
+        );
+        (
+            DeviceRegistryBundle {
+                head,
+                entries: vec![entry(f, f.primary, 0)],
+                refs: vec![begin_ref(f, pending_id, 100, 2)],
+            },
+            pending_id,
+        )
+    }
+
+    #[test]
+    fn plain_bundle_has_no_provenance_and_slot_matrix_enforced() {
+        let f = fx();
+        let store = new_store();
+        let (bundle, _) = plain_pending_bundle(&f);
+        store.seed_bundle(bundle).unwrap();
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 2), at(100))
+            .unwrap();
+        assert_eq!(aggregate.legacy_pending_provenance(), None);
+
+        // Pending kèm terminal_at: ma trận sai.
+        let f = fx();
+        let store = new_store();
+        let (mut bundle, _) = plain_pending_bundle(&f);
+        bundle.head.pending_slot.terminal_at = Some(at(150));
+        store.seed_bundle(bundle).unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 2), at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+
+        // Digest 0 / version lạ.
+        for mutate in [
+            (|b: &mut DeviceRegistryBundle| b.head.pending_slot.fingerprint_digest = Some([0; 32]))
+                as fn(&mut DeviceRegistryBundle),
+            |b: &mut DeviceRegistryBundle| b.head.pending_slot.digest_version = Some(2),
+            |b: &mut DeviceRegistryBundle| b.head.pending_slot.candidate_device_id = None,
+        ] {
+            let f = fx();
+            let store = new_store();
+            let (mut bundle, _) = plain_pending_bundle(&f);
+            mutate(&mut bundle);
+            store.seed_bundle(bundle).unwrap();
+            assert_eq!(
+                store
+                    .load_registry(f.account, &expected(&f, 2), at(100))
+                    .unwrap_err(),
+                DeviceRegistryBundleError::InvalidBundle
+            );
+        }
+
+        // Ref mới nhất lệch slot.
+        let f = fx();
+        let store = new_store();
+        let (mut bundle, _) = plain_pending_bundle(&f);
+        bundle.refs[0].pending_id = PendingDeviceEnrollmentId::new();
+        store.seed_bundle(bundle).unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 2), at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+    }
+
+    /// Enroll thường khóa khôi phục, slot consumed còn nguyên.
+    fn recovery_enroll_bundle(f: &Fx) -> DeviceRegistryBundle {
+        let pending_id = PendingDeviceEnrollmentId::new();
+        let mut head = head(f, 3, 200);
+        head.last_operation = enroll_op(
+            f.secondary,
+            None,
+            EnrollmentMethodRow::RecoveryKey,
+            200,
+            f.primary,
+        );
+        head.pending_slot = slot_row(
+            pending_id,
+            f.secondary,
+            PendingStatusRow::Consumed,
+            100,
+            Some(200),
+            None,
+        );
+        DeviceRegistryBundle {
+            head,
+            entries: sorted_entries(vec![entry(f, f.primary, 0), entry(f, f.secondary, 200)]),
+            refs: vec![begin_ref(f, pending_id, 100, 2)],
+        }
+    }
+
+    #[test]
+    fn normal_recovery_enroll_loads_but_begin_replacing_consumed_slot_blocked() {
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(recovery_enroll_bundle(&f)).unwrap();
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(200))
+            .unwrap();
+        assert_eq!(aggregate.legacy_pending_provenance(), None);
+        // Begin thay slot consumed: tự kiểm bundle mới unsupported,
+        // bundle lưu trữ không đổi.
+        let error = store
+            .begin_pending_device(
+                f.account,
+                3,
+                &snapshot(&f),
+                assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 300),
+                policy(),
+                at(300),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+    }
+
+    #[test]
+    fn normal_trusted_enroll_and_backup_promote_unsupported() {
+        // Enroll thường máy chính sau t, slot consumed exact: vẫn
+        // unsupported vì thiếu trục reauth.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = recovery_enroll_bundle(&f);
+        bundle.head.last_operation = enroll_op(
+            f.secondary,
+            Some(f.primary),
+            EnrollmentMethodRow::TrustedDeviceApproval,
+            200,
+            f.primary,
+        );
+        store.seed_bundle(bundle).unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 3), at(200))
+                .unwrap_err(),
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+
+        // Promote backup_restore: thiếu trục chuỗi khôi phục.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.head.generation = 3;
+        bundle.head.primary_device_id = f.secondary;
+        bundle.head.last_event_at = at(200);
+        bundle.head.last_operation = LastOperationRow {
+            id: Some(DeviceOperationId::new()),
+            kind: Some(LastOperationKindRow::Promote),
+            recorded_at: Some(at(200)),
+            resulting_primary_device_id: Some(f.secondary),
+            target_device_id: Some(f.secondary),
+            from_device_id: Some(f.primary),
+            reauth_method: Some(ReauthMethodRow::RecoveryKey),
+            transfer_path: Some(TransferPathRow::BackupRestore),
+            vault_snapshot_id: Some(VaultSnapshotId::new()),
+            ..LastOperationRow::empty()
+        };
+        store.seed_bundle(bundle).unwrap();
+        let mut expected = expected(&f, 3);
+        expected.primary_device_id = f.secondary;
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected, at(200))
+                .unwrap_err(),
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+    }
+
+    #[test]
+    fn revoke_recovery_secondary_rejected() {
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.head.generation = 3;
+        bundle.head.last_event_at = at(200);
+        bundle.head.last_operation = LastOperationRow {
+            id: Some(DeviceOperationId::new()),
+            kind: Some(LastOperationKindRow::Revoke),
+            recorded_at: Some(at(200)),
+            resulting_primary_device_id: Some(f.primary),
+            target_device_id: Some(f.secondary),
+            actor_device_id: Some(f.primary),
+            reauth_method: Some(ReauthMethodRow::RecoveryKey),
+            was_primary: Some(false),
+            ..LastOperationRow::empty()
+        };
+        store.seed_bundle(bundle).unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 3), at(200))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+    }
+
+    #[test]
+    fn pending_id_reuse_from_old_ref_rejected() {
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        let first_pending = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                2,
+                &snapshot(&f),
+                assertion(&f, first_pending, f.third, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        // Slot hết hạn, begin định danh mới thay thế.
+        store
+            .begin_pending_device(
+                f.account,
+                3,
+                &snapshot(&f),
+                assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 1_200),
+                policy(),
+                at(1_200),
+            )
+            .unwrap();
+        // Tái dùng pending_id cũ trong refs: chối trước domain.
+        let error = store
+            .begin_pending_device(
+                f.account,
+                4,
+                &snapshot(&f),
+                assertion(&f, first_pending, f.third, 1_300),
+                policy(),
+                at(1_300),
+            )
+            .unwrap_err();
+        assert_eq!(error, DeviceRegistryBundleError::PendingIdAlreadyUsed);
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+    }
+
+    #[test]
+    fn limits_zero_and_capacity_fail_closed() {
+        assert_eq!(
+            DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+                max_bundles: 0,
+                max_entries_per_bundle: 1,
+                max_refs_per_bundle: 1,
+            })
+            .unwrap_err(),
+            DeviceRegistryBundleError::InvalidLimits
+        );
+        let f = fx();
+        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 1,
+            max_entries_per_bundle: 32,
+            max_refs_per_bundle: 64,
+        })
+        .unwrap();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        let other = fx();
+        assert_eq!(
+            store.seed_bundle(legacy_two_bundle(&other)).unwrap_err(),
+            DeviceRegistryBundleError::CapacityFull
+        );
+    }
+
+    #[test]
+    fn concurrent_begin_same_generation_exactly_one_wins() {
+        let f = Arc::new(fx());
+        let store = Arc::new(new_store());
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let f = Arc::clone(&f);
+            let store = Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                store.begin_pending_device(
+                    f.account,
+                    2,
+                    &snapshot(&f),
+                    assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 200),
+                    policy(),
+                    at(200),
+                )
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+    }
+
+    #[test]
+    fn history_window_boundary_exact() {
+        // t = 200 đúng sàn cửa sổ slot.created - 86_400: bị loại;
+        // t+1 và slot.created được nhận, không cắt/phồng.
+        let f = fx();
+        let slot_created = 200 + 86_400;
+        let current = PendingDeviceEnrollmentId::new();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.head.generation = 5;
+        bundle.head.last_event_at = at(slot_created);
+        bundle.head.pending_slot = slot_row(
+            current,
+            f.third,
+            PendingStatusRow::Pending,
+            slot_created,
+            None,
+            None,
+        );
+        bundle.refs = vec![
+            begin_ref(&f, PendingDeviceEnrollmentId::new(), 200, 3),
+            begin_ref(&f, PendingDeviceEnrollmentId::new(), 201, 4),
+            begin_ref(&f, current, slot_created, 5),
+        ];
+        let aggregate = derive_registry(&bundle, &expected(&f, 5), at(slot_created)).unwrap();
+        assert_eq!(
+            aggregate.pending_begin_history(),
+            &[at(201), at(slot_created)]
+        );
+        assert_eq!(
+            aggregate.legacy_pending_provenance(),
+            Some(LegacyPendingProvenance::from_persistence_bundle(
+                Some(at(200)),
+                1
+            ))
+        );
+    }
+
+    #[test]
+    fn refs_structural_duplicates_and_range_rejected() {
+        // Trùng pending_id.
+        let f = fx();
+        let (mut bundle, pending_id) = plain_pending_bundle(&f);
+        bundle.head.generation = 3;
+        bundle.refs.push(begin_ref(&f, pending_id, 200, 3));
+        assert_eq!(
+            derive_registry(&bundle, &expected(&f, 3), at(200)).unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        // Trùng resulting_generation.
+        let f = fx();
+        let (mut bundle, _) = plain_pending_bundle(&f);
+        bundle.head.generation = 3;
+        bundle
+            .refs
+            .push(begin_ref(&f, PendingDeviceEnrollmentId::new(), 200, 2));
+        assert_eq!(
+            derive_registry(&bundle, &expected(&f, 3), at(200)).unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        // resulting_generation vượt head.
+        let f = fx();
+        let (mut bundle, _) = plain_pending_bundle(&f);
+        bundle.refs[0].resulting_generation = 3;
+        assert_eq!(
+            derive_registry(&bundle, &expected(&f, 2), at(100)).unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        // begun_at không đơn điệu theo resulting_generation.
+        let f = fx();
+        let (mut bundle, _) = plain_pending_bundle(&f);
+        bundle.head.generation = 3;
+        bundle.head.last_event_at = at(50);
+        bundle.head.pending_slot = slot_row(
+            PendingDeviceEnrollmentId::new(),
+            f.secondary,
+            PendingStatusRow::Pending,
+            50,
+            None,
+            None,
+        );
+        let current = bundle.head.pending_slot.pending_id.unwrap();
+        bundle.refs.push(begin_ref(&f, current, 50, 3));
+        assert_eq!(
+            derive_registry(&bundle, &expected(&f, 3), at(100)).unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+    }
+
+    #[test]
+    fn direct_promote_and_revoke_recovery_primary_load() {
+        // Promote direct trên đầu sổ legacy chưa begin.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.head.generation = 3;
+        bundle.head.primary_device_id = f.secondary;
+        bundle.head.last_event_at = at(200);
+        bundle.head.last_operation = LastOperationRow {
+            id: Some(DeviceOperationId::new()),
+            kind: Some(LastOperationKindRow::Promote),
+            recorded_at: Some(at(200)),
+            resulting_primary_device_id: Some(f.secondary),
+            target_device_id: Some(f.secondary),
+            from_device_id: Some(f.primary),
+            actor_device_id: Some(f.primary),
+            reauth_method: Some(ReauthMethodRow::VaultPassword),
+            transfer_path: Some(TransferPathRow::DirectTransfer),
+            vault_snapshot_id: Some(VaultSnapshotId::new()),
+            ..LastOperationRow::empty()
+        };
+        store.seed_bundle(bundle).unwrap();
+        let mut binding = expected(&f, 3);
+        binding.primary_device_id = f.secondary;
+        let aggregate = store.load_registry(f.account, &binding, at(200)).unwrap();
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
+
+        // Revoke máy chính bằng khóa khôi phục (nhánh 0031).
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.head.generation = 3;
+        bundle.head.last_event_at = at(200);
+        bundle.head.last_operation = LastOperationRow {
+            id: Some(DeviceOperationId::new()),
+            kind: Some(LastOperationKindRow::Revoke),
+            recorded_at: Some(at(200)),
+            resulting_primary_device_id: Some(f.primary),
+            target_device_id: Some(f.primary),
+            actor_device_id: Some(f.secondary),
+            reauth_method: Some(ReauthMethodRow::RecoveryKey),
+            was_primary: Some(true),
+            ..LastOperationRow::empty()
+        };
+        for entry in &mut bundle.entries {
+            if entry.device_id == f.primary {
+                entry.status = DeviceStatusRow::Revoked;
+                entry.revoked_at = Some(at(200));
+            }
+        }
+        store.seed_bundle(bundle).unwrap();
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(200))
+            .unwrap();
+        assert_eq!(aggregate.active_primary_device_id(), None);
+    }
+
+    #[test]
+    fn public_code_generic_and_debug_masked() {
+        let f = fx();
+        let bundle = legacy_two_bundle(&f);
+        for error in [
+            DeviceRegistryBundleError::InvalidBundle,
+            DeviceRegistryBundleError::SnapshotMismatch,
+            DeviceRegistryBundleError::CasConflict,
+            DeviceRegistryBundleError::NotFound,
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes,
+        ] {
+            assert_eq!(error.public_code(), "device_registry.not_available");
+        }
+        let debug = format!("{bundle:?} {:?} {:?}", bundle.head, bundle.entries[0]);
+        assert!(!debug.contains(&f.account.to_string()));
+        assert!(!debug.contains(&f.primary.to_string()));
+    }
+}
