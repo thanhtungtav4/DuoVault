@@ -74,8 +74,12 @@ MIGRATOR = "duetvault_migrator"
 # fake table in schema migration and an external foreign
 # key from a same-name referencing table in schema
 # migration) with the 0028 state
-# row inserted, and require the 0028 audit to reject it; each
-# plant rolls back; before 0029 applies they likewise plant
+# row inserted, and require the 0028 audit to reject it; the
+# transactional plants roll back, except the FOR TABLES IN
+# SCHEMA publication, which only a superuser can create, so
+# the disposable container admin plants it committed and the
+# fixture drops it in a finally block (see ADMIN_PLANTS);
+# before 0029 applies they likewise plant
 # one drift at a time on the objects it pins -- the
 # validator it replaces and guard_fail (body, ACL, overload),
 # the guard functions and triggers of the three relay
@@ -1681,7 +1685,8 @@ PLANTS_0027 = [
 # One planted ACL drift per case on the 0020-0024 objects
 # slice 0028 audits, applied as the owner inside a transaction
 # that also carries the 0028 state row, exactly as the
-# 0025/0026/0027 plants above. The audit is read-only and
+# 0025/0026/0027 plants above, except the one ADMIN_PLANTS
+# entry below. The audit is read-only and
 # fail-closed: every excess entry (worker, app, PUBLIC,
 # migrator, pg_read_all_data, grantable, function, row type,
 # column, default-privileges), every missing legitimate entry
@@ -1692,11 +1697,14 @@ PLANTS_0027 = [
 # row-security policy, the inheritance child, the two
 # same-ACL-profile tables swapped by name, the target
 # table dropped and recreated empty under the same name and
-# grants, the FOR TABLES IN SCHEMA publication (plantable
-# from the owner session: slice 0019 pins the owner CREATE
-# entry on the database, which is exactly the privilege
-# CREATE PUBLICATION requires, and FOR TABLES IN SCHEMA
-# app needs no table ownership beyond that), the view and
+# grants, the FOR TABLES IN SCHEMA publication (not
+# plantable from the owner session: that form requires a
+# superuser, the owner CREATE entry on the database that
+# slice 0019 pins is not enough, and the migrator and owner
+# roles are NOSUPERUSER, so the disposable container admin
+# plants it committed through ADMIN_PLANTS below and the
+# fixture drops it in a finally block; it does not roll
+# back with the other plants), the view and
 # security-definer function planted in schema migration
 # (the owner owns that schema too), the disabled guard
 # trigger, the add-then-drop column, the fresh non-system
@@ -1706,8 +1714,10 @@ PLANTS_0027 = [
 # the referenced-namespace pin is what rejects it, the
 # internal-trigger count stays 56) and the external
 # foreign key from a fake migration.account_locks (same
-# referencing name, wrong schema) must reject, each plant
-# rolling back to the exact 27-row ledger.
+# referencing name, wrong schema) must reject, the
+# transactional plants rolling back and the admin
+# publication dropped in finally, each leaving the exact
+# 27-row ledger.
 PLANTS_0028 = [
     ("worker select on table",
      "GRANT SELECT ON app.account_locks "
@@ -1844,6 +1854,27 @@ PLANTS_0028 = [
      "REFERENCES app.account_locks (account_id) "
      "ON DELETE RESTRICT ON UPDATE NO ACTION);"),
 ]
+
+
+# The one plant the migrator/owner session cannot plant:
+# CREATE PUBLICATION ... FOR TABLES IN SCHEMA requires a
+# superuser, and both roles are NOSUPERUSER, so this entry
+# is planted committed by the disposable container admin
+# (one-shot psql as postgres, the fixture container's own
+# --network none --rm tmpfs admin; no other credential and
+# no grant to any fixture role) and dropped in a finally
+# block by check_admin_publication_plant, while the
+# migration itself still runs in the migrator/owner
+# session. The pin is exact -- this dict, this key, this
+# SQL string -- and check_fixture_shape plus the plant
+# runner both require the PLANTS_0028 entry to match it
+# character for character, so no other SQL can be routed
+# through the admin path by editing the plant list alone.
+ADMIN_PLANTS = {
+    (28, "publication for tables in schema app"): (
+        "CREATE PUBLICATION planted_pub "
+        "FOR TABLES IN SCHEMA app;"),
+}
 
 
 # One planted drift per case on the objects slice 0029 pins,
@@ -3007,6 +3038,19 @@ def check_fixture_shape():
     require(len(labels) == 33 and len(set(labels)) == 33,
             "0028 plant inventory shrank or duplicated "
             "a label")
+    # Fail closed on the admin route: exactly the one pinned
+    # (version, label) -> SQL entry, and the plant list entry
+    # carrying that label must hold the pinned SQL string.
+    require(ADMIN_PLANTS == {
+        (28, "publication for tables in schema app"):
+            "CREATE PUBLICATION planted_pub "
+            "FOR TABLES IN SCHEMA app;"},
+            "admin plant pin drifted")
+    require([plant for label, plant in PLANTS_0028
+             if label == "publication for tables in schema app"]
+            == [ADMIN_PLANTS[
+                (28, "publication for tables in schema app")]],
+            "admin plant SQL does not match its pin")
     labels = [label for label, _plant in PLANTS_0029]
     require(len(labels) == 34 and len(set(labels)) == 34,
             "0029 plant inventory shrank or duplicated "
@@ -3025,6 +3069,81 @@ def check_fixture_shape():
             "a label")
 
 
+def check_admin_publication_plant(cid, s, version, label,
+                                  plant, insert, b64):
+    # The ADMIN_PLANTS entry, planted committed by the
+    # disposable container admin because FOR TABLES IN
+    # SCHEMA requires a superuser. It cannot roll back with
+    # the migrator transaction, so cleanup is an explicit
+    # admin DROP in finally, entered only after the CREATE
+    # has succeeded; the migration still runs in the
+    # migrator/owner session s, exactly as for every other
+    # plant, and the rejection and ledger checks run only
+    # after cleanup has verified the publication and its
+    # namespace row are gone.
+    require(ADMIN_PLANTS.get((version, label)) == plant,
+            f"admin plant SQL does not match its pin: {label}")
+    require(s.send("""SELECT count(*) FROM pg_publication
+            WHERE pubname = 'planted_pub';""") == ["0"],
+            "planted_pub already exists before admin plant")
+    subprocess.run(
+        [*psql(cid, "postgres", on_error_stop=True),
+         "-c", plant], check=True)
+    probe = None
+    try:
+        require(s.send("""SELECT
+                (SELECT count(*) FROM pg_publication
+                    WHERE pubname = 'planted_pub'),
+                (SELECT count(*) FROM pg_publication
+                    WHERE pubname = 'planted_pub'
+                      AND pubowner = 'postgres'::regrole
+                      AND NOT puballtables),
+                (SELECT count(*)
+                    FROM pg_publication_namespace AS pn
+                    JOIN pg_publication AS p
+                      ON p.oid = pn.pnpubid
+                    WHERE p.pubname = 'planted_pub'
+                      AND pn.pnnspid
+                          = 'app'::regnamespace),
+                (SELECT count(*)
+                    FROM pg_publication_namespace AS pn
+                    JOIN pg_publication AS p
+                      ON p.oid = pn.pnpubid
+                    WHERE p.pubname = 'planted_pub');""")
+                == ["1|1|1|1"],
+                "admin plant publication shape mismatch")
+        s.send("BEGIN;")
+        s.bind(insert.sql, insert.parameters)
+        require(s.send("SELECT 'planted';") == ["planted"],
+                f"plant itself failed: {label}")
+        s.send(f"SELECT convert_from(decode('{b64}', 'base64'),'UTF8')\n\\gexec")
+        probe = s.send("SELECT 'applied';")
+    finally:
+        try:
+            s.send("ROLLBACK;")
+        finally:
+            subprocess.run(
+                [*psql(cid, "postgres", on_error_stop=True),
+                 "-c", "DROP PUBLICATION planted_pub;"],
+                check=True)
+            require(s.send("""SELECT
+                    (SELECT count(*) FROM pg_publication
+                        WHERE pubname = 'planted_pub'),
+                    (SELECT count(*)
+                        FROM pg_publication_namespace
+                        WHERE pnnspid
+                            = 'app'::regnamespace);""")
+                    == ["0|0"],
+                    "admin plant cleanup left publication or "
+                    "namespace row behind")
+    require(probe == [],
+            f"{version:04d} preflight accepted plant: {label}")
+    require(s.send(
+        "SELECT count(*) FROM migration.applied_migrations;")
+        == [str(version - 1)],
+        f"plant left state behind: {label}")
+
+
 def check_preflight_plants(cid, version, plants):
     files = runner.discover_migrations(DB / "migrations")
     migration = [m for m in files if m.version == version][0]
@@ -3037,6 +3156,10 @@ def check_preflight_plants(cid, version, plants):
         s.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
         for label, plant in plants:
             print(f"plant check: {label}", flush=True)
+            if (version, label) in ADMIN_PLANTS:
+                check_admin_publication_plant(
+                    cid, s, version, label, plant, insert, b64)
+                continue
             s.send("BEGIN;")
             s.send(plant)
             s.bind(insert.sql, insert.parameters)
@@ -3053,9 +3176,18 @@ def check_preflight_plants(cid, version, plants):
                 f"plant left state behind: {label}")
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"],
                 "unlock failed")
-    print(f"plant checks: {len(plants)} definition drifts "
-          f"rejected by the {version:04d} preflight, each "
-          "rolled back", flush=True)
+    admin = sum(1 for label, _plant in plants
+                if (version, label) in ADMIN_PLANTS)
+    if admin:
+        print(f"plant checks: {len(plants)} definition drifts "
+              f"rejected by the {version:04d} preflight, "
+              f"{len(plants) - admin} rolled back and {admin} "
+              "admin plant committed then dropped in finally",
+              flush=True)
+    else:
+        print(f"plant checks: {len(plants)} definition drifts "
+              f"rejected by the {version:04d} preflight, each "
+              "rolled back", flush=True)
 
 
 def main():

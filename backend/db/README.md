@@ -99,7 +99,10 @@ pending cuối qua xét đầu hiện tại, chỉ đòi lịch sử
 per-snapshot reject được) và snapshot DELETE lịch sử
 bị reject, ép validator immediate trong transaction
 rollback trừ đầu genesis seed),
-đòi reject, rollback từng plant; lượt chạy thật của
+đòi reject, rollback từng plant (riêng publication 0028 do
+admin disposable của container trồng committed rồi drop
+trong `finally`, vì `FOR TABLES IN SCHEMA` cần superuser
+mà migrator/owner NOSUPERUSER); lượt chạy thật của
 fixture mới còn residual. Kind
 audit pending vẫn ngoài scope 0027, chờ quyết domain riêng;
 consumer `SendFormerMemberNotice`, fan-out và endpoint chưa

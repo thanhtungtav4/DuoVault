@@ -590,10 +590,15 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
     blocks the drop is its own incident. A publication the
     owner session cannot alter (owned outside the four roles)
     is likewise the step 9 break-glass case, not a reason to
-    weaken 0028; note the owner does hold the database CREATE
-    entry slice 0019 pins, so an owner-created publication —
-    `FOR TABLES IN SCHEMA` included — is alterable and droppable
-    from the owner session. Two audited tables swapped
+    weaken 0028; note the database CREATE entry slice 0019
+    pins for the owner does not make a `FOR TABLES IN SCHEMA`
+    (or `FOR ALL TABLES`) publication owner-creatable:
+    PostgreSQL requires a superuser for those forms and the
+    migrator and owner roles are NOSUPERUSER, so such a
+    publication is created by a superuser and, unless its
+    ownership was transferred, sits outside the four roles —
+    removing it is the break-glass/admin path, never a grant
+    to the owner. Two audited tables swapped
     by name, or an audited table dropped and recreated empty, are
     not ACL repairs at all: stop, preserve evidence, establish
     whether writes landed under the wrong name or were lost, and
@@ -634,8 +639,11 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
   accepted).
 - `tools/db/test_pg17.py`: `LAST_MIGRATION` 27 to 28, fixture shape
   assert exact, main flow `run [27] final=False`, 33 `PLANTS_0028`
-  cases each in a transaction with the state row 28 inserted,
-  requiring rejection and rollback to the 27-row ledger, then
+  cases — 32 in a transaction with the state row 28 inserted,
+  plus the publication plant committed by the disposable
+  container admin (below) — each requiring rejection and
+  leaving the 27-row ledger after rollback or the finally
+  drop, then
   `run [28]` and `run ()`; catalog totals stay 59 tables, 87
   functions, 162 indexes, 118 triggers; `check_0028_catalog` asserts
   typacl, attacl, no sequence/domain, TOAST, `pg_default_acl`, no
@@ -661,11 +669,25 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
   schema, a standalone composite type, a foreign key
   retargeted at a fake `migration.accounts` and an external
   foreign key from a fake `migration.account_locks`. The
-  publication and
-  fresh-schema plants are plantable from the owner session:
+  fresh-schema plant is plantable from the owner session:
   slice 0019 pins the owner CREATE entry on the database, which
-  is exactly the privilege `CREATE PUBLICATION` and
-  `CREATE SCHEMA` require.
+  is exactly the privilege `CREATE SCHEMA` requires. The
+  publication plant is not: `FOR TABLES IN SCHEMA` requires a
+  superuser and the migrator and owner roles are NOSUPERUSER,
+  so the fixture pins that one entry in `ADMIN_PLANTS`
+  (exact key and SQL, fail-closed against the `PLANTS_0028`
+  entry), plants it committed through a one-shot psql as the
+  disposable container admin `postgres`, verifies from the
+  migrator session exactly one publication owned by
+  `postgres`, not all-tables, with exactly one
+  `pg_publication_namespace` row for schema `app`, runs the
+  migration in the migrator/owner session as for every other
+  plant, then in `finally` rolls the migrator transaction
+  back first, drops the publication as admin
+  (`DROP PUBLICATION planted_pub`, no `IF EXISTS`) and
+  verifies zero publication and namespace rows before
+  checking rejection and the 27-row ledger. It does not roll
+  back with the other 32 plants.
   The fixture itself has not run in this slice (no Docker/PG17 on
   the authoring VM); that run is the residual proof, array-type
   typacl included.

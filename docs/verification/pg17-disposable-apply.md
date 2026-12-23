@@ -112,7 +112,15 @@ trigger, add-then-drop column, schema non-system mới,
 composite type standalone, FK retarget sang bảng giả cùng
 tên `migration.accounts`, FK ngoài từ bảng giả cùng tên
 `migration.account_locks`) kèm hàng state 28, đòi file 0028
-audit reject từng plant, rollback từng plant, áp 0028 sạch
+audit reject từng plant; 32 plant rollback trong transaction,
+riêng publication `FOR TABLES IN SCHEMA app` cần superuser
+(migrator/owner NOSUPERUSER, CREATE trên database không đủ)
+nên admin disposable của container trồng committed qua
+one-shot psql `postgres` theo pin `ADMIN_PLANTS`, migration
+vẫn chạy session migrator, rồi rollback session migrator
+trước, `DROP PUBLICATION planted_pub` (không `IF EXISTS`)
+trong `finally` và verify 0 hàng publication/namespace rồi
+mới kiểm reject + ledger 27; áp 0028 sạch
 và chạy lại không pending. Toàn bộ plant/áp sạch ở đoạn này
 là mô tả thiết kế fixture trong code; lượt chạy thật của Dot
 (PR #19) dừng sạch ở preflight `0025` trước các bước đó, nên
