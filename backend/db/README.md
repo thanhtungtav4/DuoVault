@@ -8,16 +8,23 @@ còn migration pending. Kiểm trên cả các bảng và hàm bổ sung từ
 Slice 0023 (chuyển két, append-after-grants thứ tư),
 slice 0024 (nhận phiên relay, append-after-grants thứ năm),
 slice 0025 (kind audit + thông báo, append-after-grants
-thứ sáu và slice ALTER đầu tiên của chuỗi) và slice 0026
+thứ sáu và slice ALTER đầu tiên của chuỗi), slice 0026
 (pending device, append-after-grants thứ bảy và slice ALTER
-thứ hai) là nháp chưa áp dụng trên PostgreSQL 17 thật, chưa
-parser-verified. Fixture PG17 đã bump `LAST_MIGRATION` 22→26
+thứ hai) và slice 0027 (former-recipient + kind thông báo
+pending, append-after-grants thứ tám và slice ALTER thứ ba)
+là nháp chưa áp dụng trên PostgreSQL 17 thật, chưa
+parser-verified. Fixture PG17 đã bump `LAST_MIGRATION` 22→27
 kèm assert ledger/catalog exact và plant-test preflight 0025
-(28 plant trên bốn bảng đích) cùng 0026 (26 plant trên hai
+(28 plant trên bốn bảng đích), 0026 (26 plant trên hai
 bảng đích, function pin, bảng begin-refs có sẵn và hai plant
 default-privileges owner schema `app` grant SELECT
-bảng→worker / UPDATE bảng→app), đòi reject, rollback từng
-plant; lượt chạy thật của fixture mới còn residual. Residual
+bảng→worker / UPDATE bảng→app) cùng 0027 (18 plant trên một
+bảng đích, function pin, cột canceller có sẵn và hai plant
+default-privileges như 0026), đòi reject, rollback từng
+plant; lượt chạy thật của fixture mới còn residual. Kind
+audit pending vẫn ngoài scope 0027, chờ quyết domain riêng;
+consumer `SendFormerMemberNotice`, fan-out và endpoint chưa
+có. Residual
 gap 0020–0024: năm slice append-after-grants đó tạo
 bảng/function mới mà không pin `pg_default_acl` và chỉ revoke
 PUBLIC, nên default-privileges plant trước lúc chúng áp dụng
@@ -680,7 +687,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   cộng assert kề chạm state, không đọc hàng, chỉ raise
   `inconsistent_state`) **trước khi đọc/tin hàng** và trước plan
   — bảng giả đủ 25 hàng nhưng owner lạ/trigger trồng hàng fail
-  ngay, không bỏ qua chuỗi tới 0019/0026 — chỉ tạo state khi schema
+  ngay, không bỏ qua chuỗi tới 0019/0027 — chỉ tạo state khi schema
   `migration` vắng + state vắng + `app` vắng + applied rỗng
   trong transaction riêng rồi assert lại/re-read/plan/apply
   0001 kèm hàng state; resume state có/`app` chưa/applied rỗng
@@ -693,7 +700,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   đọc sau assert inventory, cấm placeholder `0` trước khi đọc
   hàng của bảng state đang tồn tại — cổng pre-read chỉ chạy khi
   bảng state vắng), cấm repair/baseline/backfill/force/skip.
-  Chạy tay 0001–0026 không còn hợp lệ, thiếu state thì 0019 và
+  Chạy tay 0001–0027 không còn hợp lệ, thiếu state thì 0019 và
   slice append-after-grants sau nó fail có chủ đích.
 - `migrations/0019_grants.sql` — chạy cuối sau 0001–0018 trong
   session migrator đã `SET ROLE duetvault_owner`: DO preflight
@@ -1172,12 +1179,56 @@ là trạng thái lịch sử ở thời điểm viết slice.
   kind audit/thông báo pending + H4 (để 0027), chưa
   PostgreSQL 17 thật. Thiết kế:
   `docs/design-notes/postgres-schema-device-registry.md`.
+- `migrations/0027_former_recipient_notification.sql` — slice
+  former-recipient + kind thông báo pending,
+  append-after-grants thứ tám và slice ALTER thứ ba của
+  chuỗi, một bảng đích `notification_deliveries`, chạy sau
+  0001–0026 (0014/0025 bất biến, không sửa file của chúng):
+  preflight fail-closed session/role exact + đúng 27 hàng
+  state gồm hàng của chính nó + catalog tiền trạng exact của
+  bảng đích theo định nghĩa suy từ text 0014+0025 (hash
+  constraint/index/trigger/RI nội bộ của bốn FK chạm bảng
+  đích/cột, `relacl`/`nspacl`/`proacl` exact, không rule
+  `pg_rewrite`, `guard_fail` + guard thân 0025 +
+  validator/refs-guard thân 0014 theo `md5(prosrc)`, pin
+  exact hàng `pg_default_acl` như 0026); một cột mới duy
+  nhất `kind_pending_cancelled_by text` nullable không
+  default/cấm backfill, giá trị `{candidate, primary}`,
+  present ⟺ `variant_kind = 'pending_cancelled'`
+  (`source_operation_id` mang pending_id,
+  `kind_subject_device_id` mang candidate); ba constraint
+  thay thế giao thức `_0027 NOT VALID` → DROP bản gốc →
+  VALIDATE → RENAME canonical: `closed_sets` thêm source
+  `pending_device` + variant `pending_begun`/
+  `pending_cancelled` (giữ literal `former_member`),
+  `kind_matrix` thêm nhánh pending (notify_target/subkind/
+  closure_outcome NULL, subject NOT NULL,
+  from/to/primary/to_identity NULL, bốn cột payload 0025
+  NULL, context account = recipient account, recipient
+  push_device/email_identity, recipient_device khác
+  candidate) + siết H4 lifecycle không grandfather
+  ((owner|member)×27 subkind×push/email ∪
+  former_owner×{transfer_committed,
+  source_deletion_confirmed, source_deletion_failed}×
+  push/email ∪ former_owner_email×9 subkind×recipient
+  former_owner_email; former_member không nhánh nào) +
+  cấm push chủ thể enrolled/revoked và push from/to ở
+  primary_transferred, `kind_values` thêm trục
+  cancelled_by; không đụng state/operation/
+  feasible_generation; dedupe index drop/tạo lại
+  `NULLS NOT DISTINCT` thêm `kind_pending_cancelled_by`;
+  guard `CREATE OR REPLACE` = thân 0025 + trục cột mới bất
+  biến genesis, `REVOKE PUBLIC`, không grant/bảng/function
+  mới, worker không grant; ngoài scope kind audit pending
+  (chờ quyết domain), consumer `SendFormerMemberNotice`,
+  fan-out, endpoint, chưa PostgreSQL 17 thật. Thiết kế:
+  `docs/design-notes/postgres-schema-former-recipient-notification.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
   0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng;
-  slice 0020, 0021, 0022, 0023, 0024, 0025 và 0026 append-after-grants có inventory/hash/
+  slice 0020, 0021, 0022, 0023, 0024, 0025, 0026 và 0027 append-after-grants có inventory/hash/
   marker/fixture riêng cộng hash DO preflight/từng câu
   grant-revoke theo vị trí và ma trận grant/revoke parse exact
   (worker không grant; riêng 0025 whitelist ALTER exact: thêm
@@ -1188,7 +1239,14 @@ là trạng thái lịch sử ở thời điểm viết slice.
   0026 whitelist ALTER thêm kiểu cột uuid/bytea/timestamptz,
   bốn constraint `_0026` NOT VALID → VALIDATE → RENAME không
   drop bản gốc, ba CREATE OR REPLACE + một bảng/hai trigger
-  refs mới, ma trận grant/revoke exact);
+  refs mới, ma trận grant/revoke exact; riêng 0027 whitelist
+  ALTER một cột text nullable không default, ba constraint
+  `_0027` NOT VALID → DROP bản gốc → VALIDATE → RENAME
+  canonical, một DROP INDEX cạnh dedupe tạo lại, một CREATE
+  OR REPLACE FUNCTION với PUBLIC revoke lại, không grant
+  mới, kèm parse semantic ma trận H4 27/3/9/0, nhánh
+  pending, trục canceller iff, cấm push chủ thể và hash
+  định nghĩa tiền trạng suy độc lập từ text 0014+0025);
   bootstrap 0000 và slice 0019 có validator whitelist statement
   đóng riêng, hằng `STATE_INVENTORY_ASSERT_SQL` trong
   `migration_runner.py` có validator hash/marker riêng đối chiếu
@@ -1536,8 +1594,8 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-sáu migration + hằng assert của runner; tổng 4872 kiểm
-tra/2179 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+bảy migration + hằng assert của runner; tổng 5057 kiểm
+tra/2259 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1579,7 +1637,16 @@ catalog/định nghĩa/ACL/digest gồm hai function thông báo pin
 thêm, cast chỉ sau string literal/hằng nguyên cạnh cast
 text/kiểu cột qualify namespace, và chứng minh canonicalizer
 nguồn↔deparse khớp mà cast cột bị reject; fixture bị reject
-đỏ ở marker/bound/inventory/matrix thật, không chỉ hash).
+đỏ ở marker/bound/inventory/matrix thật, không chỉ hash),
+slice 0027 có 182 kiểm tra và 76 fixture đột biến (gồm
+marker/fixture semantic từng literal pending/former/candidate/
+primary, nới/cắt nhánh H4 27/3/9/0, shape nhánh pending,
+trục canceller iff/giá trị/backfill, cấm push chủ thể,
+giao thức `_0027`, dedupe thiếu trục canceller, guard trục
+mới, grant mới, preflight state/hash định nghĩa/body
+digest/ACL/rule/`pg_default_acl`; fixture bị reject đỏ ở
+marker/bound/inventory/matrix/definition/ACL thật, không
+chỉ hash).
 Riêng bootstrap 0000 có 67 kiểm tra và 73 fixture đột biến,
 slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm

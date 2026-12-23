@@ -11,8 +11,10 @@ vault transfers, the fourth append-after-grants slice) and
 0024 (account relay admission, the fifth append-after-grants
 slice), 0025 (audit and notification kinds, the sixth
 append-after-grants slice and the first ALTER slice of that
-chain) and 0026 (pending device, the seventh
-append-after-grants slice and the second ALTER slice).
+chain), 0026 (pending device, the seventh
+append-after-grants slice and the second ALTER slice) and
+0027 (former recipient and pending notification, the eighth
+append-after-grants slice and the third ALTER slice).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -134,7 +136,27 @@ validator triggers, three CREATE OR REPLACE FUNCTION
 statements with PUBLIC revoked again, and an exact ACL block
 (app select and insert on the references, worker nothing,
 the slice 0019 grants on the head and entries standing);
-slice 0019
+slice 0027 (former recipient and pending notification) is
+the eighth append-after-grants slice and the third ALTER
+slice in the same shape: its own inventories, hashes,
+markers and fixtures, its own preflight asserting the exact
+27 applied rows including its own plus the exact pre-state
+catalog of its one target table notification_deliveries by
+definition (hashes derived from the frozen 0014 and 0025
+text, exact ACL and default-privilege row sets, no
+pg_rewrite rule, guard_fail, the replaced guard by its 0025
+body digest and the two pinned 0014 notification function
+body digests), one nullable canceller column and three
+replacement constraints added NOT VALID under a _0027 name
+with the three originals dropped, validated and renamed
+(closed sets gaining the pending source and variants, the
+kind matrix gaining the pending branch, the H4 lifecycle
+table tightened with no grandfathering and the subject push
+exclusion completed, kind values gaining the canceller
+axis), the dedupe index recreated with the canceller axis,
+one CREATE OR REPLACE guard with PUBLIC revoked again and
+no grant at all, the worker role granted nothing; slice
+0019
 stays immutable
 and no slice loosens another.
 Bootstrap 0000 (four roles, sole membership, fail-closed drift
@@ -258,6 +280,7 @@ MIGRATION_0023 = MIGRATIONS_DIR / "0023_account_vault_transfers.sql"
 MIGRATION_0024 = MIGRATIONS_DIR / "0024_account_relay_admission.sql"
 MIGRATION_0025 = MIGRATIONS_DIR / "0025_audit_notification_kinds.sql"
 MIGRATION_0026 = MIGRATIONS_DIR / "0026_pending_device.sql"
+MIGRATION_0027 = MIGRATIONS_DIR / "0027_former_recipient_notification.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -749,7 +772,8 @@ ALTER_STMT = re.compile(
 # Slice 0025 ALTER whitelist, exact forms only: nullable
 # ADD COLUMN of a closed type list (text, bigint and boolean
 # for slice 0025, uuid, bytea and timestamptz added for the
-# slice 0026 pending slot; no NOT NULL, no DEFAULT,
+# slice 0026 pending slot, text again for the slice 0027
+# canceller column; no NOT NULL, no DEFAULT,
 # no identity or generated axis can be spelled), DROP /
 # VALIDATE / RENAME CONSTRAINT by bare name (no IF EXISTS, no
 # CASCADE), DROP INDEX by schema-qualified bare name, and
@@ -1595,8 +1619,8 @@ def classify(code: str):
     inventories. Unclassifiable statements are failures, never
     silently skipped. Append-after-grants slices (0020 on) also
     classify their one preflight DO block and their own
-    GRANT/REVOKE statements, hash-frozen by position; slice
-    0025 additionally classifies its exact ALTER whitelist
+    GRANT/REVOKE statements, hash-frozen by position; slices
+    0025 and 0027 additionally classify the exact ALTER whitelist
     (nullable ADD COLUMN, DROP/VALIDATE/RENAME CONSTRAINT,
     DROP INDEX) and its CREATE OR REPLACE FUNCTION statements;
     slices 0001..0018 carry none of those statements, so their
@@ -26162,6 +26186,1313 @@ def mutation_fixtures_0026(sql: str) -> list[tuple[str, str, bool]]:
 
 
 
+# ---------------------------------------------------------------------
+# Slice 0027 (former recipient and pending notification), the
+# eighth append-after-grants slice and the third ALTER slice
+# of that chain: own inventories, hashes, markers and fixtures
+# like slice 0025, on the one target table
+# notification_deliveries. Its preflight DO block is
+# hash-frozen by position asserting the exact 27 applied rows
+# and the exact pre-state catalog of that table by definition
+# (hashes derived below from the frozen 0014 and 0025 text:
+# the 0014 table with the four 0025 payload columns, its three
+# replaced or new notification constraints and its recreated
+# dedupe index; exact ACL and default-privilege row sets, no
+# pg_rewrite rule, guard_fail, the replaced guard by its 0025
+# body digest and the two pinned 0014 notification functions).
+# One nullable canceller column, three replacement constraints
+# added NOT VALID under a _0027 name with the three originals
+# dropped, validated and renamed, the dedupe index recreated
+# with the canceller axis, and one CREATE OR REPLACE guard
+# with PUBLIC revoked again and no grant at all. Nothing here
+# loosens any 0001..0026 inventory, hash or grant matrix, and
+# slices 0014, 0019, 0025 and 0026 stay immutable: the widened
+# and tightened matrices and the replaced guard body are the
+# frozen predecessor texts with only the pending branch, the
+# H4 lifecycle table, the subject push exclusion and the
+# canceller axis inserted.
+# ---------------------------------------------------------------------
+
+EXPECTED_ADDED_COLUMNS_0027 = {
+    'notification_deliveries': [
+        ('kind_pending_cancelled_by', 'text')],
+}
+EXPECTED_CONSTRAINTS_0027 = {
+    'notification_deliveries': [
+        'ck_notification_deliveries_closed_sets',
+        'ck_notification_deliveries_kind_matrix',
+        'ck_notification_deliveries_kind_values'],
+}
+EXPECTED_DROPPED_CONSTRAINTS_0027 = {
+    name: 'notification_deliveries'
+    for name in EXPECTED_CONSTRAINTS_0027[
+        'notification_deliveries']}
+EXPECTED_ALTERS_0027 = {
+    f'{name}_0027': 'notification_deliveries'
+    for name in EXPECTED_CONSTRAINTS_0027[
+        'notification_deliveries']}
+EXPECTED_TABLES_0027 = set(EXPECTED_ADDED_COLUMNS_0027)
+EXPECTED_INDEXES_0027 = {'uq_notification_deliveries_dedupe'}
+EXPECTED_FUNCTIONS_0027 = ['guard_notification_deliveries']
+EXPECTED_HASHES_0027 = {'alter-add-column:notification_deliveries': 'a2553389c39c7275',
+ 'alter-drop-constraint:ck_notification_deliveries_closed_sets': 'ff831441c081d512',
+ 'alter-drop-constraint:ck_notification_deliveries_kind_matrix': '28baa132365ab80f',
+ 'alter-drop-constraint:ck_notification_deliveries_kind_values': '54cd6530bc34378a',
+ 'alter-rename-constraint:ck_notification_deliveries_closed_sets_0027': '13d972951c61f18d',
+ 'alter-rename-constraint:ck_notification_deliveries_kind_matrix_0027': '0f7ce23ae406e832',
+ 'alter-rename-constraint:ck_notification_deliveries_kind_values_0027': '984961f2930946f4',
+ 'alter-validate-constraint:ck_notification_deliveries_closed_sets_0027': '1e0f46354e01fdd4',
+ 'alter-validate-constraint:ck_notification_deliveries_kind_matrix_0027': '564348e96088ae46',
+ 'alter-validate-constraint:ck_notification_deliveries_kind_values_0027': '94fea7d844c2683e',
+ 'alter:ck_notification_deliveries_closed_sets_0027': 'd4448b05e8a921c7',
+ 'alter:ck_notification_deliveries_kind_matrix_0027': 'b4aafc667a021c35',
+ 'alter:ck_notification_deliveries_kind_values_0027': '79a12ca7d70f2d20',
+ 'drop-index:uq_notification_deliveries_dedupe': '427a3b762a664784',
+ 'function-body:guard_notification_deliveries': '4494b72f08228312',
+ 'function:guard_notification_deliveries': '29d304833f8c6957',
+ 'index:uq_notification_deliveries_dedupe': 'bb3b6ac40a957c2d',
+ 'migration:normalized': 'bac76ddfec9667f5',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'statement:do:0': '232fc686660e9ffc',
+ 'statement:revoke:0': '9093a09802e3eb60'}
+EXPECTED_KINDS_0027 = [
+    'begin', 'do', 'alter-add-column', 'alter', 'alter',
+    'alter', 'alter-drop-constraint', 'alter-drop-constraint',
+    'alter-drop-constraint', 'alter-validate-constraint',
+    'alter-validate-constraint', 'alter-validate-constraint',
+    'alter-rename-constraint', 'alter-rename-constraint',
+    'alter-rename-constraint', 'drop-index', 'index',
+    'function-replace', 'revoke', 'commit']
+EXPECTED_RETURN_COUNTS_0027 = {
+    'guard_notification_deliveries': 1,
+}
+# Slice 0027 is an ALTER slice: alter, drop and revoke are its
+# own vocabulary, pinned exact by the statement inventories
+# and the parsed revoke matrix in validate_0027 instead of
+# the forbidden list. Every other base word stays forbidden
+# (including "default": the one new column may carry none,
+# and "grant": this slice grants nothing new, the worker role
+# included), plus the secret, identity and evidence axes the
+# canceller column must never carry.
+FORBIDDEN_WORDS_0027 = [
+    word for word in FORBIDDEN_WORDS
+    if word not in ("alter", "drop", "revoke")
+] + [
+    "push", "attestation", "assertion", "digest", "pii",
+    "wipe", "evidence", "verification", "endpoint", "payload",
+    "session", "code", "reason", "backfill",
+]
+MARKERS_0027 = [
+    ("FN-B1 pending source closed set and kind matrix",
+     "'pending_device'", 2),
+    ("FN-B1 pending begun variant closed set and matrix",
+     "'pending_begun'", 2),
+    ("FN-B1/FN-B2 pending cancelled variant all axes",
+     "'pending_cancelled'", 4),
+    ("FN-B2 canceller values candidate and primary",
+     "'candidate', 'primary'", 1),
+    ("FN-B2 canceller axis column, values, dedupe and guard",
+     "kind_pending_cancelled_by", 6),
+    ("FN-B3 former_member literal closed set and guard "
+     "eligibility only", "'former_member'", 2),
+    ("FN-B3 owner member lifecycle and item upload targets",
+     "notify_target IN ('owner', 'member')", 3),
+    ("FN-B3 former owner lifecycle branch exact",
+     "notify_target = 'former_owner'", 1),
+    ("FN-B3 former owner email lifecycle branch exact",
+     "notify_target = 'former_owner_email'", 1),
+    ("FN-B3 former owner literal closed set, matrix and guard",
+     "'former_owner'", 3),
+    ("FN-B3 former owner email literal all axes",
+     "'former_owner_email'", 6),
+    ("FN-B1/FN-B4 subject push exclusion recipient distinct",
+     "recipient_device_id IS DISTINCT FROM", 5),
+    ("FN-B5 dedupe nulls not distinct recreated",
+     "NULLS NOT DISTINCT", 1),
+    ("FN-B6 three constraints added NOT VALID",
+     "NOT VALID", 3),
+    ("FN-B6 _0027 names add, validate and rename only",
+     "_0027", 9),
+    ("FN-B6 one nullable column added", "ADD COLUMN", 1),
+    ("FN-B7 one function replaced",
+     "CREATE OR REPLACE FUNCTION", 1),
+    ("FN-B7 dedupe index dropped once",
+     "DROP INDEX app.uq_notification_deliveries_dedupe", 1),
+    ("preflight exact 27 applied rows", "<> 27", 1),
+    ("preflight own state row",
+     "'27:0027_former_recipient_notification.sql'", 1),
+    ("preflight guard_fail, replaced guard and two pinned "
+     "notification function body digests",
+     "md5(prosrc) = '", 4),
+    ("preflight default acl rows pinned",
+     "FROM pg_default_acl AS d", 1),
+    ("preflight default acl four roles only",
+     "d.defaclrole IN (owner_oid, migrator_oid, app_oid, "
+     "worker_oid)", 1),
+    ("preflight cast stripped only after string literal",
+     "(''[^'']*'')\\s*::\\s*(?:text|uuid|bigint|integer|"
+     "boolean|numeric|double precision|timestamp with time "
+     "zone|timestamp without time zone|interval|date)", 2),
+    ("preflight quoted integer unquoted only beside bigint "
+     "or numeric cast",
+     "'''(-?[0-9]+)''\\s*::\\s*(bigint|numeric)", 2),
+    ("preflight literal multiset integer exclusion only "
+     "beside bigint or numeric cast",
+     "m[2] IN ('bigint', 'numeric')", 1),
+    ("preflight retained cast spacing normalized",
+     "' :: ', 'g'", 2),
+    ("preflight parentheses normalized to spacing",
+     "'[()\\[\\]]', ' ', 'g'", 2),
+    ("preflight column type namespace qualified",
+     "tn.nspname::text", 1),
+    ("preflight check definition conbin token stream",
+     "pg_get_expr( con.conbin, con.conrelid)", 1),
+    ("preflight check definition literal multiset",
+     "pg_get_expr(con.conbin, con.conrelid)", 1),
+    ("preflight index predicate definition",
+     "pg_get_expr( ix.indpred, ix.indrelid)", 1),
+    ("preflight constraint conkey pin", "con.conkey", 1),
+    ("preflight constraint confkey pin", "con.confkey", 1),
+    ("preflight constraint confrelid pin", "con.confrelid", 4),
+    ("preflight constraint confdeltype pin",
+     "con.confdeltype", 1),
+    ("preflight constraint confupdtype pin",
+     "con.confupdtype", 1),
+    ("preflight constraint confmatchtype pin",
+     "con.confmatchtype", 1),
+    ("preflight index indkey pin", "ix.indkey", 2),
+    ("preflight index indclass pin", "ix.indclass", 1),
+    ("preflight index indcollation pin", "ix.indcollation", 1),
+    ("preflight index indoption pin", "ix.indoption", 1),
+    ("preflight index indpred pin", "ix.indpred", 3),
+    ("preflight index indexprs pin", "ix.indexprs", 2),
+    ("preflight trigger tgtype pin", "tg.tgtype", 2),
+    ("preflight trigger tgdeferrable pin",
+     "tg.tgdeferrable", 2),
+    ("preflight trigger tginitdeferred pin",
+     "tg.tginitdeferred", 2),
+    ("preflight trigger tgqual pin", "tg.tgqual IS NULL", 2),
+    ("preflight trigger tgattr empty pin",
+     "tg.tgattr::text = ''", 1),
+    ("preflight rewrite rule pin", "pg_rewrite", 1),
+    ("preflight column attcollation pin", "a.attcollation", 2),
+    ("preflight column attacl pin", "a.attacl IS NULL", 1),
+    ("preflight schema nspacl pin", "n.nspacl", 1),
+    ("preflight table relacl pin", "relacl", 3),
+    ("preflight function proacl pin", "proacl", 9),
+    ("preflight migrator session",
+     "session_user <> 'duetvault_migrator'", 1),
+    ("preflight owner role",
+     "current_user <> 'duetvault_owner'", 1),
+    ("preflight live column count sixty-three",
+     "c.relnatts <> 63", 1),
+    ("preflight check constraint count ten",
+     "c.relchecks <> 10", 1),
+    ("state matrix constraint untouched, preflight row only",
+     "ck_notification_deliveries_state_matrix", 1),
+    ("operation matrix constraint untouched, preflight row "
+     "only", "ck_notification_deliveries_operation_matrix", 1),
+    ("feasible generation constraint untouched, preflight "
+     "row only",
+     "ck_notification_deliveries_feasible_generation", 1),
+]
+BOUND_MARKERS_0027 = [
+    ("notification lockout failures five or nine",
+     r"\bIN \(5, 9\)", 1),
+    ("OTP suppressed burns u32 ceiling",
+     r"\bBETWEEN 0 AND 4294967295\b", 1),
+    ("clock window ahead", "interval '60 seconds'", 2),
+    ("clock window behind", "interval '300 seconds'", 2),
+]
+EXPECTED_GRANTS_0027 = set()
+EXPECTED_REVOKES_0027 = {
+    ("all", "function app.guard_notification_deliveries()",
+     "public"),
+}
+
+# Definition hashes asserted by the 0027 preflight, derived
+# here from the frozen slice 0014 and 0025 inventories and
+# file text (never copied from 0027), so the SQL literal and
+# this derivation must agree and drift in either direction
+# fails. They pin the definition behind each name on the one
+# target table as slices 0014 and 0025 left it: every
+# constraint (flags, conkey, confkey, confrelid, confdeltype,
+# confupdtype, confmatchtype, backing index, and for a check
+# the md5 of the normalized pg_get_expr(conbin) token stream
+# plus the exact literal multiset; closed_sets and kind_matrix
+# by their slice 0025 replacement definitions and kind_values
+# by its slice 0025 definition), every index (indkey,
+# indclass, indcollation, indoption, normalized indpred,
+# indexprs IS NULL and the flag/count/method shape; the
+# dedupe index by its slice 0025 column list), both user
+# triggers (tgtype, tgdeferrable, tginitdeferred, tgqual IS
+# NULL, tgattr empty, arguments, transition tables,
+# constraint binding), the internal RI triggers of the four
+# foreign keys touching the table (its three foreign keys
+# and the undeleted child foreign key into it), and every
+# column (the slice 0014 columns with the four slice 0025
+# payload columns last; attcollation, attacl IS NULL,
+# atttypmod). The expression normalization is the slice 0025
+# canonicalizer, reused unchanged. The exact ACL row sets
+# below are the slice 0019 matrix restricted to the target
+# table, schema app and the four pinned functions
+# (guard_fail, the replaced guard and the two slice 0014
+# notification functions pinned without replacement), and
+# the default-privilege rows are the slice 0026 pin.
+_0027_TABLE_GRANTS = {
+    "duetvault_app": ["SELECT", "INSERT"],
+    "duetvault_worker": ["SELECT", "UPDATE"],
+}
+EXPECTED_RELACL_0027 = [
+    f"notification_deliveries:{role}:{privilege}:false:"
+    "duetvault_owner"
+    for role, privilege in sorted(
+        [("duetvault_owner", privilege)
+         for privilege in _0025_OWNER_TABLE_PRIVILEGES]
+        + [(role, privilege)
+           for role, privileges in _0027_TABLE_GRANTS.items()
+           for privilege in privileges])]
+EXPECTED_SCHEMA_ACL_0027 = EXPECTED_SCHEMA_ACL_0025
+EXPECTED_PINNED_FUNCTIONS_0027 = [
+    "guard_notification_deliveries",
+    "guard_notification_delivery_undeleted_refs",
+    "validate_notification_delivery",
+]
+EXPECTED_FUNCTION_ACL_0027 = sorted(
+    [f"{name}:duetvault_owner:EXECUTE:false:duetvault_owner"
+     for name in EXPECTED_PINNED_FUNCTIONS_0027]
+    + [f"guard_fail:{role}:EXECUTE:false:duetvault_owner"
+       for role in ("duetvault_app", "duetvault_owner",
+                    "duetvault_worker")])
+EXPECTED_FUNCTION_RETURNS_0027 = sorted(
+    [f"{name}:pg_catalog.trigger"
+     for name in EXPECTED_PINNED_FUNCTIONS_0027]
+    + ["guard_fail:pg_catalog.void"])
+EXPECTED_DEFAULT_ACL_0027 = EXPECTED_DEFAULT_ACL_0026
+_0027_COLUMNS = (
+    list(EXPECTED_COLUMNS_0014["notification_deliveries"])
+    + [(name, kind, False) for name, kind
+       in EXPECTED_ADDED_COLUMNS_0025[
+           "notification_deliveries"]])
+EXPECTED_COLUMN_TYPE_ROWS_0027 = {}
+for _column, _kind, _not_null in _0027_COLUMNS:
+    _row = (f"{_column}:{_0025_TYPE_NAMESPACE[_kind]}:"
+            f"{str(_not_null).lower()}")
+    EXPECTED_COLUMN_TYPE_ROWS_0027[_row] = (
+        EXPECTED_COLUMN_TYPE_ROWS_0027.get(_row, 0) + 1)
+_0027_DEFINITION_CACHE: dict = {}
+
+
+def _0027_definition_hashes() -> dict:
+    """(count, sha256) per definition row set plus the
+    guard_fail, replaced guard and two pinned notification
+    function body md5s, derived from slices 0001, 0014 and
+    0025 file text and the frozen inventories."""
+    if _0027_DEFINITION_CACHE:
+        return _0027_DEFINITION_CACHE
+    parsed_by_path = {}
+    for path in (MIGRATION, MIGRATION_0014, MIGRATION_0025):
+        verbatim = strip_sql(path.read_text(encoding="utf-8"),
+                             strip_strings=False)
+        (parsed, failures, _tables, indexes, _functions,
+         bodies, triggers, _kinds, alters) = classify(verbatim)
+        assert not failures, (path, failures[:3])
+        parsed_by_path[path] = (parsed, indexes, bodies,
+                                triggers, alters)
+    objects_0014, indexes_0014, bodies_0014, triggers_0014, _ = (
+        parsed_by_path[MIGRATION_0014])
+    _objects_0025, indexes_0025, bodies_0025, _triggers, alters_0025 = (
+        parsed_by_path[MIGRATION_0025])
+    bodies_0001 = parsed_by_path[MIGRATION][2]
+
+    def md5(text: str) -> str:
+        return hashlib.md5(text.encode()).hexdigest()
+
+    def split_cols(text: str) -> list[str]:
+        return [col.strip() for col in text.split(",")
+                if col.strip()]
+
+    # Constraint segments of the pre-state: slice 0014, with
+    # closed_sets and kind_matrix replaced and kind_values
+    # added by their slice 0025 definitions.
+    segments = {}
+    for key, segment in objects_0014.items():
+        if key.startswith("constraint:notification_deliveries."):
+            segments[key.split(".", 1)[1]] = segment
+    for name in EXPECTED_CONSTRAINTS_0027[
+            "notification_deliveries"]:
+        table, rest = alters_0025[f"{name}_0025"]
+        assert table == "notification_deliveries"
+        assert rest.endswith("NOT VALID"), rest
+        segments[name] = (
+            f"CONSTRAINT {name} "
+            + rest[:-len("NOT VALID")].rstrip())
+    constraint_rows = []
+    foreign_keys = []
+    for name, segment in segments.items():
+        flat = norm(segment)
+        low = flat.lower()
+        if re.search(r"\bcheck\s*\(", low):
+            start = re.search(r"\bcheck\s*\(", low).end() - 1
+            depth = 0
+            in_quote = False
+            end = start
+            while end < len(flat):
+                char = flat[end]
+                if char == "'":
+                    in_quote = not in_quote
+                elif not in_quote:
+                    if char == "(":
+                        depth += 1
+                    elif char == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                end += 1
+            expr = flat[start + 1:end]
+            row = ":".join([
+                "notification_deliveries", name, "c", "true",
+                "false", "false", "false", "true", "0", "app",
+                "-", "-", "-", "-", "-", "-",
+                md5(_0025_canonical_expr(expr)),
+                md5(_0025_literal_multiset(expr))])
+        elif "foreign key" in low:
+            match = re.search(
+                r"foreign key \(([^)]*)\) references "
+                r"app\.(\w+) \(([^)]*)\) on delete restrict "
+                r"on update no action", low)
+            assert match, flat
+            cols = split_cols(match.group(1))
+            ref_table = match.group(2)
+            ref_cols = split_cols(match.group(3))
+            foreign_keys.append(
+                (name, "notification_deliveries", ref_table))
+            row = ":".join([
+                "notification_deliveries", name, "f", "true",
+                "false", "false", "true", "true", "0", "app",
+                ",".join(cols), f"app.{ref_table}",
+                ",".join(ref_cols), "r", "a", "s", "-", "-",
+                "-"])
+        elif "primary key" in low:
+            cols = split_cols(re.search(
+                r"primary key \(([^)]*)\)", low).group(1))
+            row = ":".join([
+                "notification_deliveries", name, "p", "true",
+                "false", "false", "true", "true", "0", "app",
+                ",".join(cols), "-", "-", "-", "-", "-", name,
+                "-", "-"])
+        else:
+            raise AssertionError(flat)
+        constraint_rows.append((name, row))
+    # The undeleted child foreign key into the target table
+    # touches it, so its RI triggers are pinned too.
+    for key, segment in objects_0014.items():
+        if not key.startswith(
+                "constraint:"
+                "notification_delivery_undeleted_refs."):
+            continue
+        name = key.split(".", 1)[1]
+        low = norm(segment).lower()
+        if "foreign key" in low:
+            match = re.search(
+                r"foreign key \(([^)]*)\) references "
+                r"app\.(\w+) \(([^)]*)\)", low)
+            if match and match.group(2) == (
+                    "notification_deliveries"):
+                foreign_keys.append((
+                    name,
+                    "notification_delivery_undeleted_refs",
+                    "notification_deliveries"))
+    constraint_rows.append((
+        "trg_notification_deliveries_valid", ":".join([
+            "notification_deliveries",
+            "trg_notification_deliveries_valid", "t", "true",
+            "true", "true", "true", "true", "0", "app", "-",
+            "-", "-", "-", "-", "-", "-", "-", "-"])))
+    constraint_rows.sort(key=lambda item: item[0])
+
+    opclasses = {
+        "uuid": "pg_catalog.uuid_ops",
+        "text": "pg_catalog.text_ops",
+        "bigint": "pg_catalog.int8_ops",
+        "boolean": "pg_catalog.bool_ops",
+        "timestamptz": "pg_catalog.timestamptz_ops",
+    }
+    column_types = {name: kind for name, kind, _ in _0027_COLUMNS}
+
+    def index_row(name, unique, primary, nulls_not_distinct,
+                  cols, predicate):
+        return ":".join([
+            name, "app", "notification_deliveries",
+            str(unique).lower(), str(primary).lower(),
+            str(nulls_not_distinct).lower(), "true", "false",
+            "false", "false", "true", "true", "true",
+            str(len(cols)), str(len(cols)), "btree", "0",
+            "true", ",".join(cols),
+            ",".join(opclasses[column_types[col]]
+                     for col in cols),
+            ",".join(
+                "pg_catalog.default:d:true"
+                if column_types[col] == "text" else "-"
+                for col in cols),
+            ",".join("0" for _col in cols),
+            _0025_canonical_expr(predicate) if predicate
+            else "-",
+            "true"])
+
+    index_rows = []
+    index_statements = dict(indexes_0014)
+    index_statements["uq_notification_deliveries_dedupe"] = (
+        indexes_0025["uq_notification_deliveries_dedupe"])
+    for name, statement in index_statements.items():
+        match = re.match(
+            r"create (unique )?index (\w+) on app\.(\w+) "
+            r"\(([^)]*)\)( nulls not distinct)?"
+            r"(?: where (.+))?$",
+            norm(statement), re.IGNORECASE)
+        assert match, statement
+        if match.group(3).lower() != "notification_deliveries":
+            continue
+        index_rows.append((name, index_row(
+            name, bool(match.group(1)), False,
+            bool(match.group(5)),
+            split_cols(match.group(4).lower()),
+            match.group(6))))
+    pk_cols = split_cols(re.search(
+        r"primary key \(([^)]*)\)",
+        norm(segments["pk_notification_deliveries"]).lower()
+    ).group(1))
+    index_rows.append((
+        "pk_notification_deliveries",
+        index_row("pk_notification_deliveries", True, True,
+                  False, pk_cols, None)))
+    index_rows.sort(key=lambda item: item[0])
+
+    trigger_rows = []
+    for name in ("trg_notification_deliveries_guard",
+                 "trg_notification_deliveries_valid"):
+        spec = triggers_0014[name]
+        timing = spec[1]
+        tgtype = (1
+                  + (2 if timing.startswith("BEFORE") else 0)
+                  + (4 if "INSERT" in timing else 0)
+                  + (8 if "DELETE" in timing else 0)
+                  + (16 if "UPDATE" in timing else 0))
+        trigger_rows.append((name, ":".join([
+            name, spec[2], f"app.{spec[4]}", str(tgtype),
+            str(spec[0]).lower(), str(spec[3]).lower(), "O",
+            "true", "true", "true", "true", "true",
+            name if spec[0] else "-"])))
+    trigger_rows.sort(key=lambda item: item[0])
+
+    internal_rows = []
+    for name, table, ref_table in foreign_keys:
+        for function, trigger_table, tgtype in [
+                ("RI_FKey_check_ins", table, 5),
+                ("RI_FKey_check_upd", table, 17),
+                ("RI_FKey_restrict_del", ref_table, 9),
+                ("RI_FKey_noaction_upd", ref_table, 17)]:
+            internal_rows.append(((name, trigger_table, function),
+                                  ":".join([
+                                      name, trigger_table,
+                                      f"pg_catalog.{function}",
+                                      str(tgtype), "false",
+                                      "false", "O", "true"])))
+    internal_rows.sort(key=lambda item: item[0])
+
+    column_rows = [
+        f"notification_deliveries.{column}:"
+        f"{'pg_catalog.default:d:true' if kind == 'text' else '-'}"
+        ":true:-1"
+        for column, kind, _not_null in _0027_COLUMNS]
+
+    def row_hash(rows: list[str]) -> tuple[int, str]:
+        return len(rows), _definition_hash(rows)
+
+    _0027_DEFINITION_CACHE.update({
+        "constraint": row_hash(
+            [row for _name, row in constraint_rows]),
+        "index": row_hash([row for _name, row in index_rows]),
+        "trigger": row_hash(
+            [row for _name, row in trigger_rows]),
+        "internal": row_hash(
+            [row for _key, row in internal_rows]),
+        "column": row_hash(column_rows),
+        "guard_fail_md5": md5(bodies_0001["guard_fail"]),
+        "guard_notification_deliveries_md5": md5(
+            bodies_0025["guard_notification_deliveries"]),
+        "validate_notification_delivery_md5": md5(
+            bodies_0014["validate_notification_delivery"]),
+        "guard_notification_delivery_undeleted_refs_md5": md5(
+            bodies_0014[
+                "guard_notification_delivery_undeleted_refs"]),
+    })
+    return _0027_DEFINITION_CACHE
+
+
+def validate_0027(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0027."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0027 ")
+    check("append-after-grants" in lower
+          and "0014, 0019,\n-- 0025 and 0026 are immutable"
+          in lower
+          and "27:0027_former_recipient_notification.sql"
+          in lower,
+          "0027 header states the append-after-grants ALTER "
+          "shape")
+    check("backfills nothing" in lower
+          and "no default" in lower,
+          "0027 header states no backfill and no default")
+    _check_guard_markers(
+        check, sql, "0027",
+        ("FN-B1", "FN-B2", "FN-B3", "FN-B4", "FN-B5", "FN-B6",
+         "FN-B7"))
+
+    check(kinds == EXPECTED_KINDS_0027,
+          f"0027 statement-kind sequence exact ({kinds})")
+    _check_hashes(check, objects, EXPECTED_HASHES_0027, "0027 ")
+    check(not tables and not triggers,
+          "0027 creates no table and no trigger "
+          f"(tables {sorted(tables)}, "
+          f"triggers {sorted(triggers)})")
+
+    for table in sorted(EXPECTED_ADDED_COLUMNS_0027):
+        stmt = objects.get(f"alter-add-column:{table}", "")
+        added = [(name.lower(), typ.lower()) for name, typ in
+                 re.findall(
+                     r"ADD COLUMN\s+\"?(\w+)\"?\s+"
+                     r"(text|bigint|boolean|uuid|bytea|"
+                     r"timestamptz)\b",
+                     stmt, re.IGNORECASE)]
+        check(added == EXPECTED_ADDED_COLUMNS_0027[table],
+              f"0027 {table} added column inventory exact "
+              f"(found {added})")
+    check("updated_at" not in scan,
+          "0027 has no updated_at column or axis")
+
+    # Constraint protocol inventory exact: three _0027
+    # additions each ending NOT VALID on the target table,
+    # the three slice 0025 originals dropped, all three
+    # validated and renamed to the canonical name.
+    check({name: table for name, (table, rest) in alters.items()}
+          == EXPECTED_ALTERS_0027
+          and all(rest.endswith("NOT VALID")
+                  for table, rest in alters.values()),
+          "0027 added constraint inventory exact, all NOT "
+          f"VALID (found {sorted(alters)})")
+    dropped = {}
+    validated = {}
+    renamed = {}
+    for key, stmt in objects.items():
+        if key.startswith("alter-drop-constraint:"):
+            match = ALTER_DROP_CONSTRAINT_STMT.match(stmt)
+            dropped[match.group(2).lower()] = \
+                match.group(1).lower()
+        elif key.startswith("alter-validate-constraint:"):
+            match = ALTER_VALIDATE_CONSTRAINT_STMT.match(stmt)
+            validated[match.group(2).lower()] = \
+                match.group(1).lower()
+        elif key.startswith("alter-rename-constraint:"):
+            match = ALTER_RENAME_CONSTRAINT_STMT.match(stmt)
+            renamed[match.group(2).lower()] = (
+                match.group(1).lower(), match.group(3).lower())
+    check(dropped == EXPECTED_DROPPED_CONSTRAINTS_0027,
+          "0027 dropped original constraint inventory exact "
+          f"(found {sorted(dropped)})")
+    check(validated == EXPECTED_ALTERS_0027,
+          "0027 validated constraint inventory exact "
+          f"(found {sorted(validated)})")
+    check(renamed == {
+              f"{name}_0027": ("notification_deliveries", name)
+              for name in EXPECTED_CONSTRAINTS_0027[
+                  "notification_deliveries"]},
+          "0027 renamed constraint inventory exact, canonical "
+          f"names restored (found {sorted(renamed)})")
+    check(scan.count("_0027") == 9,
+          "0027 _0027 names only in the three add, validate "
+          "and rename statements of this file")
+
+    check(set(indexes) == EXPECTED_INDEXES_0027,
+          "0027 index set exact "
+          f"(found {sorted(indexes)})")
+    check(re.search(
+              r"CREATE UNIQUE INDEX "
+              r"uq_notification_deliveries_dedupe "
+              r"ON app\.notification_deliveries \( "
+              r"source_kind, source_operation_id, notify_target, "
+              r"variant_kind, subkind, kind_subject_device_id, "
+              r"kind_from_device_id, kind_to_device_id, "
+              r"kind_primary_device_id, kind_to_identity_id, "
+              r"closure_outcome, "
+              r"kind_recovery_consecutive_failures, "
+              r"kind_otp_purpose, kind_otp_suppressed_burns, "
+              r"kind_account_lock_phase, "
+              r"kind_pending_cancelled_by, recipient_kind, "
+              r"recipient_account_id, recipient_device_id, "
+              r"recipient_identity_id, recipient_closure_id \) "
+              r"NULLS NOT DISTINCT;", flat) is not None,
+          "0027 dedupe index exact with the canceller axis "
+          "inside the enqueue key")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0027,
+        "0027 ", "0027 no SET other than search_path pins")
+    check(flat.count("PERFORM app.guard_fail()") == 9
+          and flat.count("RAISE EXCEPTION") == 12
+          and flat.count(
+              "RAISE EXCEPTION "
+              "'duetvault former recipient notification "
+              "preflight failed'") == 12,
+          "0027 guard errors reuse guard_fail, preflight "
+          "raises are the twelve generic ones")
+    check("DETAIL" not in code,
+          "0027 no DETAIL in guard errors")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 0,
+          "0027 deferred: no constraint trigger created, the "
+          "slice 0014 triggers stand")
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0027,
+        EXPECTED_RETURN_COUNTS_0027, 0,
+        "0027 ", "0027 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    # Semantic matrix checks, parsed from the replacement
+    # constraint text itself: the H4 lifecycle table exact
+    # (27 owner/member subkinds, three former_owner, nine
+    # former_owner_email, former_member in no branch), the
+    # pending branch exact, the canceller iff exact and the
+    # subject push exclusions exact, so a loosened branch
+    # fails here and not only on the frozen hash.
+    matrix = alters.get(
+        "ck_notification_deliveries_kind_matrix_0027",
+        ("", ""))[1]
+    closed = alters.get(
+        "ck_notification_deliveries_closed_sets_0027",
+        ("", ""))[1]
+    values = alters.get(
+        "ck_notification_deliveries_kind_values_0027",
+        ("", ""))[1]
+
+    def subkind_list(pattern: str) -> list[str]:
+        match = re.search(pattern, matrix)
+        if not match:
+            return []
+        return re.findall(r"'([a-z_]+)'", match.group(1))
+
+    lifecycle_subkinds = subkind_list(
+        r"source_kind = 'lifecycle'.*?subkind IN \(([^)]*)\)")
+    former_subkinds = subkind_list(
+        r"notify_target = 'former_owner' AND subkind IN "
+        r"\(([^)]*)\)")
+    former_email_subkinds = subkind_list(
+        r"notify_target = 'former_owner_email' AND subkind IN "
+        r"\(([^)]*)\)")
+    check(lifecycle_subkinds == [
+              "delete_requested", "space_recovered",
+              "provider_deletion_started",
+              "provider_deletion_progress",
+              "provider_deletion_failed", "space_deleted",
+              "transfer_requested", "transfer_cancelled",
+              "transfer_copy_started", "transfer_committed",
+              "transfer_timed_out", "source_deletion_confirmed",
+              "source_deletion_failed",
+              "account_closure_transfer_started",
+              "account_closed_deleting_space",
+              "space_expired_access_ceased", "space_extended",
+              "over_limit_started", "over_limit_resolved",
+              "over_limit_overdue", "security_lock_set",
+              "security_lock_cleared", "cloud_lock_set",
+              "cloud_lock_cleared", "member_joined",
+              "member_departed", "delete_mode_changed"]
+          and former_subkinds == [
+              "transfer_committed", "source_deletion_confirmed",
+              "source_deletion_failed"]
+          and former_email_subkinds == [
+              "account_closed_deleting_space",
+              "account_closure_transfer_started",
+              "transfer_copy_started", "transfer_committed",
+              "transfer_timed_out", "source_deletion_confirmed",
+              "source_deletion_failed",
+              "provider_deletion_failed", "space_deleted"]
+          and "'former_member'" not in matrix
+          and "notify_target IN ('owner', 'member') AND "
+              "recipient_kind IN ('push_device', "
+              "'email_identity')" in matrix
+          and "recipient_kind = 'former_owner_email')))" in matrix,
+          "0027 H4 lifecycle matrix exact: owner/member 27, "
+          "former_owner 3, former_owner_email 9, former_member "
+          "no branch")
+    check("(source_kind = 'pending_device' AND "
+          "notify_target IS NULL AND variant_kind IN "
+          "('pending_begun', 'pending_cancelled') AND subkind "
+          "IS NULL AND closure_outcome IS NULL AND "
+          "kind_subject_device_id IS NOT NULL AND "
+          "num_nonnulls(kind_from_device_id, "
+          "kind_to_device_id, kind_primary_device_id, "
+          "kind_to_identity_id) = 0 AND "
+          "num_nonnulls(kind_recovery_consecutive_failures, "
+          "kind_otp_purpose, kind_otp_suppressed_burns, "
+          "kind_account_lock_phase) = 0 AND context_kind = "
+          "'account' AND context_account_id = "
+          "recipient_account_id AND recipient_kind IN "
+          "('push_device', 'email_identity') AND "
+          "recipient_device_id IS DISTINCT FROM "
+          "kind_subject_device_id)" in matrix,
+          "0027 pending kind matrix exact: pending source, "
+          "candidate subject, null axes, account context, "
+          "push/email recipient never the candidate")
+    check("((variant_kind = 'pending_cancelled' AND "
+          "kind_pending_cancelled_by IN ('candidate', "
+          "'primary')) OR (variant_kind IS DISTINCT FROM "
+          "'pending_cancelled' AND kind_pending_cancelled_by "
+          "IS NULL))" in values
+          and "'pending_device'" in closed
+          and "'pending_begun'" in closed
+          and "'pending_cancelled'" in closed
+          and "'former_member'" in closed,
+          "0027 canceller kind values matrix exact: present "
+          "exactly on pending_cancelled, candidate or primary, "
+          "closed sets keep former_member literal")
+    check("variant_kind IN ('enrolled', 'revoked') AND "
+          "kind_subject_device_id IS NOT NULL AND "
+          "num_nonnulls(kind_from_device_id, "
+          "kind_to_device_id, kind_primary_device_id) = 0 AND "
+          "recipient_device_id IS DISTINCT FROM "
+          "kind_subject_device_id" in matrix
+          and "recipient_device_id IS DISTINCT FROM "
+              "kind_from_device_id AND recipient_device_id IS "
+              "DISTINCT FROM kind_to_device_id" in matrix,
+          "0027 subject push exclusion matrix exact: enrolled, "
+          "revoked and both primary transfer sides")
+
+    _check_markers(check, flat, MARKERS_0027,
+                   BOUND_MARKERS_0027, "0027 ")
+    definition_hashes = _0027_definition_hashes()
+    for label, key, expected_count in (
+            ("constraint", "constraint", 15),
+            ("index", "index", 5),
+            ("trigger", "trigger", 2),
+            ("internal RI trigger", "internal", 16),
+            ("column", "column", 63)):
+        count, digest_hex = definition_hashes[key]
+        check(count == expected_count
+              and flat.count(f"'{digest_hex}'") == 1,
+              f"0027 preflight {label} definition hash exact "
+              f"({count} rows derived from slices 0014/0025)")
+    check(flat.count(
+              f"md5(prosrc) = "
+              f"'{definition_hashes['guard_fail_md5']}'") == 1,
+          "0027 preflight guard_fail body digest exact "
+          "(derived from slice 0001)")
+    for name in EXPECTED_PINNED_FUNCTIONS_0027:
+        check(flat.count(
+                  f"md5(prosrc) = "
+                  f"'{definition_hashes[name + '_md5']}'") == 1
+              and flat.count(f"proname = '{name}'") == 1,
+              f"0027 preflight pinned function body digest "
+              f"exact {name} (derived from slices 0014/0025)")
+    check(all(flat.count(f"'{row}'") == count
+              for row, count
+              in EXPECTED_COLUMN_TYPE_ROWS_0027.items()),
+          "0027 preflight column type namespace exact rows "
+          f"({sum(EXPECTED_COLUMN_TYPE_ROWS_0027.values())} "
+          "rows, pg_catalog-qualified)")
+    # Canonicalizer proofs, the slice 0025 mirror reused:
+    # source and deparse spellings land on one token stream,
+    # while a cast on a column or a quoted integer beside a
+    # text cast never canonicalizes to the frozen form.
+    canonical = _0025_canonical_expr
+    multiset = _0025_literal_multiset
+    check(canonical("variant_kind IN ('pending_begun', "
+                    "'pending_cancelled')")
+          == canonical("variant_kind = ANY (ARRAY["
+                       "'pending_begun'::text, "
+                       "'pending_cancelled'::text])")
+          and canonical("generation >= 1")
+          != canonical("generation::text >= '1'")
+          and multiset("generation >= '1'::text") == "1"
+          and multiset("generation >= 1") == "",
+          "0027 canonicalizer source and deparse spellings "
+          "agree, column casts and quoted integer beside "
+          "text cast rejected")
+    for label, rows in (
+            ("relacl", EXPECTED_RELACL_0027),
+            ("schema acl", EXPECTED_SCHEMA_ACL_0027),
+            ("function acl", EXPECTED_FUNCTION_ACL_0027),
+            ("function return", EXPECTED_FUNCTION_RETURNS_0027),
+            ("default acl", EXPECTED_DEFAULT_ACL_0027)):
+        check(all(flat.count(f"'{row}'") == 1 for row in rows),
+              f"0027 preflight {label} exact rows "
+              f"({len(rows)} rows)")
+    # Out of scope stays absent: no pending audit kind, no
+    # SendFormerMemberNotice consumer, no audit table touched.
+    check("account_audit" not in scan
+          and "send_former" not in scan
+          and "former_member_notice" not in scan
+          and "pending_audit" not in scan,
+          "0027 out of scope stays absent: pending audit "
+          "kinds and SendFormerMemberNotice consumer")
+
+    # No foreign key is created and no instant column is
+    # added, so the shared references/instants check (which
+    # demands a timestamptz code axis) does not apply; pin
+    # both absences and the preflight timestamptz rows here.
+    check(scan.count("references app.") == 0
+          and re.search(r"\btimestamp\b", scan) is None
+          and flat.count("pg_catalog.timestamptz") == 10,
+          "0027 no foreign key created, instants stay "
+          "timestamptz in the preflight catalog rows")
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0027, "0027 ",
+                     skip_phrases=("if not exists", "quote_ident",
+                                   "create or replace"))
+    check(scan.count("quote_ident") == 6
+          and scan.count("if not exists") == 1
+          and scan.count("create or replace") == 1,
+          "0027 quote_ident, IF NOT EXISTS and CREATE OR "
+          "REPLACE only in the preflight pins and the one "
+          "replaced function")
+    identifiers = re.findall(r"[a-z][a-z0-9_]*", scan)
+    check(all(
+        not any(fragment in identifier.replace("session_user", "")
+                for fragment in (
+                    "secret", "plaintext", "digest", "password",
+                    "token", "pii", "hmac", "pepper", "passkey",
+                    "session", "payload", "credential",
+                    "address", "phone", "signature", "bearer",
+                    "jwt", "salt", "nonce", "cookie", "url",
+                    "location", "private", "label", "manifest",
+                    "ciphertext", "assertion", "attestation",
+                    "evidence", "wipe", "push", "content",
+                    "verification", "endpoint"))
+        for identifier in identifiers),
+        "0027 no secret-bearing identifier fragment "
+        "outside the session_user allowlist")
+    check(len(re.findall(r"\bpublic\b", scan)) == 1
+          and scan.count("from public") == 1,
+          "0027 PUBLIC only as the one revoke target")
+    statements = _grant_statements(sql)
+    grant_matrix, grant_unparsed = _parse_grant_matrix(
+        statements, "grant")
+    revoke_matrix, revoke_unparsed = _parse_grant_matrix(
+        statements, "revoke")
+    check(grant_matrix == EXPECTED_GRANTS_0027
+          and not grant_unparsed,
+          "0027 grant matrix exact, no new grant, worker "
+          f"nothing (found {sorted(grant_matrix)}, "
+          f"unparsed {grant_unparsed})")
+    check(revoke_matrix == EXPECTED_REVOKES_0027
+          and not revoke_unparsed,
+          "0027 revoke matrix exact, PUBLIC on the replaced "
+          f"guard only (found {sorted(revoke_matrix)}, "
+          f"unparsed {revoke_unparsed})")
+    check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
+                                 scan))) == []
+          and "with grant option" not in scan
+          and "all privileges" not in scan,
+          "0027 no role named in code, no grant option, no "
+          "ALL PRIVILEGES")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0027, EXPECTED_INDEXES_0027,
+        {}, EXPECTED_TABLES_0027, EXPECTED_FUNCTIONS_0027,
+        "0027 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0027 identifiers fit the 63-byte PostgreSQL limit",
+        "0027 ",
+        extra_named=[f"{name}_0027"
+                     for names in
+                     EXPECTED_CONSTRAINTS_0027.values()
+                     for name in names])
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0027, "0027 ",
+                   "0027 dollar-quote markers pair with function "
+                   "and preflight inventory",
+                   extra_dollar_blocks=1)
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0027(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0027."""
+    once = _fixture_once(sql, "0027 ")
+    nth = _fixture_nth(sql, "0027 ")
+
+    def flip(hex_digest: str) -> str:
+        return ("1" if hex_digest[0] == "0" else "0") \
+            + hex_digest[1:]
+
+    fixtures = []
+    # Every new source, variant, canceller and former literal
+    # is load-bearing: renaming one occurrence breaks its
+    # marker count and the semantic matrix checks.
+    for literal in (
+            "pending_device", "pending_begun",
+            "pending_cancelled", "candidate", "primary",
+            "former_owner", "former_member"):
+        fixtures.append((
+            f"0027 literal {literal} renamed rejected",
+            once(f"'{literal}'", f"'{literal}_x'"), True))
+    fixtures += [
+        # H4 lifecycle tightening.
+        ("0027 former member lifecycle branch restored rejected",
+         once("notify_target IN ('owner', 'member')\n"
+              "                AND recipient_kind IN ('push_device',",
+              "notify_target IN ('owner', 'member', "
+              "'former_member')\n"
+              "                AND recipient_kind IN ('push_device',"),
+         True),
+        ("0027 former owner subkind widened rejected",
+         once("AND subkind IN ('transfer_committed',\n"
+              "                        'source_deletion_confirmed',\n"
+              "                        'source_deletion_failed')",
+              "AND subkind IN ('transfer_committed',\n"
+              "                        'source_deletion_confirmed',\n"
+              "                        'source_deletion_failed',\n"
+              "                        'space_deleted')"), True),
+        ("0027 former owner subkind dropped rejected",
+         once("AND subkind IN ('transfer_committed',\n"
+              "                        'source_deletion_confirmed',\n"
+              "                        'source_deletion_failed')",
+              "AND subkind IN ('transfer_committed',\n"
+              "                        'source_deletion_confirmed')"),
+         True),
+        ("0027 former owner email subkind dropped rejected",
+         once("'provider_deletion_failed', 'space_deleted')\n"
+              "                    AND recipient_kind = "
+              "'former_owner_email'",
+              "'provider_deletion_failed')\n"
+              "                    AND recipient_kind = "
+              "'former_owner_email'"), True),
+        ("0027 former owner email subkind widened rejected",
+         once("AND subkind IN ('account_closed_deleting_space',",
+              "AND subkind IN ('delete_requested',\n"
+              "                        'account_closed_deleting_space',"),
+         True),
+        ("0027 former owner email recipient loosened rejected",
+         once("AND recipient_kind = 'former_owner_email')))",
+              "AND recipient_kind IN ('former_owner_email',\n"
+              "                        'email_identity')))"), True),
+        ("0027 owner member email recipient dropped rejected",
+         nth("AND recipient_kind IN ('push_device',\n"
+             "                    'email_identity'))",
+             "AND recipient_kind IN ('push_device'))", 1), True),
+        # Pending branch shape.
+        ("0027 pending notify target allowed rejected",
+         once("OR (source_kind = 'pending_device'\n"
+              "            AND notify_target IS NULL",
+              "OR (source_kind = 'pending_device'\n"
+              "            AND notify_target IS NOT NULL"), True),
+        ("0027 pending begun variant dropped rejected",
+         once("AND variant_kind IN ('pending_begun', "
+              "'pending_cancelled')",
+              "AND variant_kind IN ('pending_cancelled')"), True),
+        ("0027 pending subkind allowed rejected",
+         once("AND variant_kind IN ('pending_begun', "
+              "'pending_cancelled')\n"
+              "            AND subkind IS NULL",
+              "AND variant_kind IN ('pending_begun', "
+              "'pending_cancelled')\n"
+              "            AND subkind IS NOT NULL"), True),
+        ("0027 pending candidate subject dropped rejected",
+         once("AND closure_outcome IS NULL\n"
+              "            AND kind_subject_device_id IS NOT NULL\n"
+              "            AND num_nonnulls(kind_from_device_id,",
+              "AND closure_outcome IS NULL\n"
+              "            AND kind_subject_device_id IS NULL\n"
+              "            AND num_nonnulls(kind_from_device_id,"),
+         True),
+        ("0027 pending from axis allowed rejected",
+         once("AND num_nonnulls(kind_from_device_id, "
+              "kind_to_device_id,\n"
+              "                kind_primary_device_id, "
+              "kind_to_identity_id) = 0\n"
+              "            AND num_nonnulls("
+              "kind_recovery_consecutive_failures,",
+              "AND num_nonnulls(kind_to_device_id,\n"
+              "                kind_primary_device_id, "
+              "kind_to_identity_id) = 0\n"
+              "            AND num_nonnulls("
+              "kind_recovery_consecutive_failures,"), True),
+        ("0027 pending payload axis allowed rejected",
+         once("AND num_nonnulls(kind_recovery_consecutive_failures,\n"
+              "                kind_otp_purpose, "
+              "kind_otp_suppressed_burns,\n"
+              "                kind_account_lock_phase) = 0\n"
+              "            AND context_kind = 'account'",
+              "AND num_nonnulls(kind_recovery_consecutive_failures,\n"
+              "                kind_otp_suppressed_burns,\n"
+              "                kind_account_lock_phase) = 0\n"
+              "            AND context_kind = 'account'"), True),
+        ("0027 pending space context allowed rejected",
+         nth("AND context_kind = 'account'\n"
+             "            AND context_account_id = "
+             "recipient_account_id\n"
+             "            AND recipient_kind IN ('push_device', "
+             "'email_identity')\n"
+             "            AND recipient_device_id IS DISTINCT FROM\n"
+             "                kind_subject_device_id)",
+             "AND context_kind = 'space'\n"
+             "            AND context_account_id = "
+             "recipient_account_id\n"
+             "            AND recipient_kind IN ('push_device', "
+             "'email_identity')\n"
+             "            AND recipient_device_id IS DISTINCT FROM\n"
+             "                kind_subject_device_id)", 1), True),
+        ("0027 pending recipient account unpinned rejected",
+         nth("AND context_account_id = recipient_account_id\n"
+             "            AND recipient_kind IN ('push_device', "
+             "'email_identity')\n"
+             "            AND recipient_device_id IS DISTINCT FROM\n"
+             "                kind_subject_device_id)",
+             "AND context_account_id <> recipient_account_id\n"
+             "            AND recipient_kind IN ('push_device', "
+             "'email_identity')\n"
+             "            AND recipient_device_id IS DISTINCT FROM\n"
+             "                kind_subject_device_id)", 1), True),
+        ("0027 pending candidate push allowed rejected",
+         nth("AND recipient_device_id IS DISTINCT FROM\n"
+             "                kind_subject_device_id)",
+             "AND recipient_device_id IS NOT DISTINCT FROM\n"
+             "                kind_subject_device_id)", 1), True),
+        # Canceller axis and column protocol.
+        ("0027 canceller value widened rejected",
+         once("kind_pending_cancelled_by IN\n"
+              "                    ('candidate', 'primary')",
+              "kind_pending_cancelled_by IN\n"
+              "                    ('candidate', 'primary', "
+              "'system')"), True),
+        ("0027 canceller present on begun rejected",
+         once("AND ((variant_kind = 'pending_cancelled'\n"
+              "                AND kind_pending_cancelled_by IN",
+              "AND ((variant_kind = 'pending_begun'\n"
+              "                AND kind_pending_cancelled_by IN"),
+         True),
+        ("0027 column NOT NULL rejected",
+         once("ADD COLUMN kind_pending_cancelled_by text;",
+              "ADD COLUMN kind_pending_cancelled_by text "
+              "NOT NULL;"), True),
+        ("0027 column DEFAULT rejected",
+         once("ADD COLUMN kind_pending_cancelled_by text;",
+              "ADD COLUMN kind_pending_cancelled_by text "
+              "DEFAULT 'primary';"), True),
+        ("0027 backfill update rejected",
+         once("\nCOMMIT;",
+              "\nUPDATE app.notification_deliveries SET "
+              "kind_pending_cancelled_by = 'primary';\n\nCOMMIT;"),
+         True),
+        # Subject push exclusion.
+        ("0027 enrolled revoked subject push allowed rejected",
+         once("kind_primary_device_id) = 0 AND\n"
+              "                recipient_device_id IS DISTINCT FROM\n"
+              "                kind_subject_device_id) OR "
+              "(variant_kind =",
+              "kind_primary_device_id) = 0 AND\n"
+              "                recipient_device_id IS NOT DISTINCT "
+              "FROM\n"
+              "                kind_subject_device_id) OR "
+              "(variant_kind ="), True),
+        ("0027 primary from push allowed rejected",
+         once("recipient_device_id IS DISTINCT FROM\n"
+              "                kind_from_device_id",
+              "recipient_device_id IS NOT DISTINCT FROM\n"
+              "                kind_from_device_id"), True),
+        ("0027 primary to push allowed rejected",
+         once("AND recipient_device_id IS\n"
+              "                DISTINCT FROM kind_to_device_id",
+              "AND recipient_device_id IS NOT\n"
+              "                DISTINCT FROM kind_to_device_id"),
+         True),
+        # ALTER and dedupe protocol.
+        ("0027 constraint validated at add rejected",
+         once("NOT VALID;", ";"), True),
+        ("0027 original constraint kept rejected",
+         once("    DROP CONSTRAINT "
+              "ck_notification_deliveries_kind_matrix;\n", ""),
+         True),
+        ("0027 constraint validation skipped rejected",
+         once("    VALIDATE CONSTRAINT "
+              "ck_notification_deliveries_kind_matrix_0027;\n",
+              ""), True),
+        ("0027 constraint rename skipped rejected",
+         once("    RENAME CONSTRAINT "
+              "ck_notification_deliveries_kind_values_0027\n"
+              "    TO ck_notification_deliveries_kind_values;\n",
+              ""), True),
+        ("0027 dedupe canceller axis dropped rejected",
+         once("        kind_account_lock_phase, "
+              "kind_pending_cancelled_by,\n",
+              "        kind_account_lock_phase,\n"), True),
+        ("0027 dedupe drop skipped rejected",
+         once("DROP INDEX app.uq_notification_deliveries_"
+              "dedupe;\n", ""), True),
+        ("0027 plain CREATE FUNCTION rejected",
+         once("CREATE OR REPLACE FUNCTION "
+              "app.guard_notification_deliveries()",
+              "CREATE FUNCTION "
+              "app.guard_notification_deliveries()"), True),
+        ("0027 revoke skipped rejected",
+         once("REVOKE ALL ON FUNCTION "
+              "app.guard_notification_deliveries() FROM "
+              "PUBLIC;\n", ""), True),
+        ("0027 worker grant rejected",
+         once("\nCOMMIT;",
+              "\nGRANT SELECT ON app.notification_deliveries "
+              "TO duetvault_worker;\n\nCOMMIT;"), True),
+        ("0027 guard canceller axis mutable rejected",
+         once("            OR NEW.kind_pending_cancelled_by IS "
+              "DISTINCT FROM OLD.kind_pending_cancelled_by\n",
+              ""), True),
+        ("0027 preflight row count loosened rejected",
+         once(") <> 27", ") <> 26"), True),
+        ("0027 preflight body digest pin dropped rejected",
+         once("AND md5(prosrc) = '", "AND md5(prosrc) <> '"),
+         True),
+        ("0027 preflight conbin pin dropped rejected",
+         once("lower(pg_get_expr(\n"
+              "                            con.conbin, "
+              "con.conrelid))",
+              "lower(pg_get_expr(\n"
+              "                            con.conbin, "
+              "con.conrelid + 1))"), True),
+        ("0027 preflight confdeltype pin dropped rejected",
+         once("THEN con.confdeltype::text",
+              "THEN con.confupdtype::text"), True),
+        ("0027 preflight indclass pin dropped rejected",
+         once("ix.indclass::text", "ix.indkey::text"), True),
+        ("0027 preflight tgattr pin loosened rejected",
+         once("tg.tgattr::text = ''",
+              "tg.tgattr::text <> ''"), True),
+        ("0027 preflight rewrite rule pin dropped rejected",
+         once("SELECT 1 FROM pg_rewrite AS rw",
+              "SELECT 1 FROM pg_class AS rw"), True),
+        ("0027 preflight attacl pin loosened rejected",
+         once("a.attacl IS NULL", "a.attacl IS NOT NULL"),
+         True),
+        ("0027 preflight relacl row widened rejected",
+         once("'notification_deliveries:duetvault_worker:"
+              "UPDATE:false:duetvault_owner'",
+              "'notification_deliveries:duetvault_worker:"
+              "DELETE:false:duetvault_owner'"), True),
+        ("0027 preflight function acl row widened rejected",
+         once("'guard_notification_deliveries:duetvault_owner:"
+              "EXECUTE:false:duetvault_owner'",
+              "'guard_notification_deliveries:duetvault_worker:"
+              "EXECUTE:false:duetvault_owner'"), True),
+        ("0027 preflight function return row changed rejected",
+         once("'guard_notification_delivery_undeleted_refs:"
+              "pg_catalog.trigger'",
+              "'guard_notification_delivery_undeleted_refs:"
+              "pg_catalog.void'"), True),
+        ("0027 preflight column type namespace dropped rejected",
+         once("'delivery_id:pg_catalog.uuid:true'",
+              "'delivery_id:uuid:true'"), True),
+        ("0027 preflight default acl assert dropped rejected",
+         once("WHERE d.defaclrole IN (owner_oid, migrator_oid,\n"
+              "                app_oid, worker_oid))",
+              "WHERE false)"), True),
+        ("0027 preflight default acl worker row allowed "
+         "rejected",
+         once("'duetvault_owner:app:r:duetvault_owner:SELECT:"
+              "false:duetvault_owner'",
+              "'duetvault_owner:app:r:duetvault_worker:SELECT:"
+              "false:duetvault_owner'"), True),
+        ("0027 preflight literal-only cast strip widened to "
+         "column casts rejected",
+         once("(''[^'']*'')\\s*::\\s*(?:text|uuid|bigint|"
+              "integer|boolean|numeric|double precision|"
+              "timestamp with time zone|timestamp without "
+              "time zone|interval|date)",
+              "::(?:text|uuid|bigint|integer|boolean|numeric|"
+              "double precision|timestamp with time zone|"
+              "timestamp without time zone|interval|date)"),
+         True),
+        ("0027 preflight quoted integer unquote widened to "
+         "text cast rejected",
+         once("'''(-?[0-9]+)''\\s*::\\s*(bigint|numeric)'",
+              "'''(-?[0-9]+)''\\s*::\\s*"
+              "(bigint|numeric|text)'"), True),
+        ("0027 preflight literal multiset exclusion widened "
+         "to text cast rejected",
+         once("m[2] IN ('bigint', 'numeric')",
+              "m[2] IN ('bigint', 'numeric', 'text')"), True),
+        ("0027 preflight live column count loosened rejected",
+         once("c.relnatts <> 63", "c.relnatts <> 64"), True),
+        ("0027 comment-only noise accepted",
+         once("BEGIN;", "-- comment-only noise\nBEGIN;"), False),
+        ("0027 reformat-only noise accepted",
+         once("ALTER TABLE app.notification_deliveries\n"
+              "    ADD COLUMN kind_pending_cancelled_by text;",
+              "ALTER  TABLE   app.notification_deliveries\n"
+              "    ADD COLUMN kind_pending_cancelled_by   text;"),
+         False),
+    ]
+    # Definition and body digest literals flipped: each must
+    # fail its exact definition hash or body digest check.
+    definition_hashes = _0027_definition_hashes()
+    for label, key in (
+            ("constraint", "constraint"), ("index", "index"),
+            ("trigger", "trigger"),
+            ("internal trigger", "internal"),
+            ("column", "column")):
+        digest_hex = definition_hashes[key][1]
+        fixtures.append((
+            f"0027 preflight {label} definition hash flipped "
+            "rejected",
+            once(digest_hex, flip(digest_hex)), True))
+    for label, key in (
+            ("guard_fail", "guard_fail_md5"),
+            ("guard_notification_deliveries",
+             "guard_notification_deliveries_md5"),
+            ("validate_notification_delivery",
+             "validate_notification_delivery_md5"),
+            ("guard_notification_delivery_undeleted_refs",
+             "guard_notification_delivery_undeleted_refs_md5")):
+        digest_hex = definition_hashes[key]
+        fixtures.append((
+            f"0027 preflight {label} body digest flipped "
+            "rejected",
+            once(digest_hex, flip(digest_hex)), True))
+    # Every rejected fixture must fail on a semantic marker,
+    # bound, inventory, matrix or unclassified-statement
+    # check, not only on the frozen hash, so a future marker
+    # removal cannot silently demote a group back to hash-only
+    # cover.
+    semantic_tokens = (
+        "marker x", "bound x", "grant matrix exact",
+        "revoke matrix exact", "added column inventory exact",
+        "added constraint inventory exact",
+        "dropped original constraint inventory exact",
+        "validated constraint inventory exact",
+        "renamed constraint inventory exact", "index set exact",
+        "dedupe index exact", "statement-kind sequence exact",
+        "definition hash exact", "guard_fail body digest exact",
+        "pinned function body digest exact",
+        "column type namespace exact rows",
+        "relacl exact rows", "schema acl exact rows",
+        "function acl exact rows", "function return exact rows",
+        "default acl exact rows", "matrix exact",
+        "out of scope stays absent", "unclassified statement")
+    for label, mutated, rejected in fixtures:
+        if not rejected:
+            continue
+        _, failures = validate_0027(mutated)
+        assert any(token in failure
+                   for failure in failures
+                   for token in semantic_tokens), (
+            f"0027 fixture rejected only by hash or a generic "
+            f"check: {label} (failures: {failures[:3]})")
+    fixtures += _dollar_quote_comment_fixtures(sql, "0027 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(
+        sql, "0027 ")
+    _assert_fixtures_mutated(sql, fixtures, "0027 ")
+    return fixtures
+
+
 def validate_state_inventory_assert(runner_text: str):
     """Frozen executor-contract assert: exact inventory, raise-only."""
     checker = _Checker()
@@ -26345,6 +27676,8 @@ def main() -> int:
          validate_0025, mutation_fixtures_0025),
         ("0026_pending_device", MIGRATION_0026,
          validate_0026, mutation_fixtures_0026),
+        ("0027_former_recipient_notification", MIGRATION_0027,
+         validate_0027, mutation_fixtures_0027),
         ("migration_runner STATE_INVENTORY_ASSERT_SQL "
          "(executor contract, not executed)", MIGRATION_RUNNER,
          validate_state_inventory_assert,

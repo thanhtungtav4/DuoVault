@@ -16,31 +16,38 @@ DATABASE = "duetvault_fixture"
 IMAGE = "postgres:17"
 MIGRATOR = "duetvault_migrator"
 # The fixture lagged the chain at 22 while slices 0023 and 0024
-# landed; slice 0025 bumped it to 25 and slice 0026 bumps it to
-# the chain end (0026) so a fresh apply proves the whole chain
-# again. Catalog totals below move with it: 0023/0024 add five
-# tables, seven functions, fourteen indexes (explicit plus
-# PK/unique constraint indexes) and ten triggers, 0025 is an
-# ALTER slice with no net table, function, index or trigger
-# change, and 0026 adds one table, one function, three indexes
-# (explicit begun index plus PK and unique constraint indexes)
-# and two triggers beside its ten pending slot columns. No
-# assertion is loosened: every total stays an exact equality,
-# and the ACL/catalog checks grow to cover the 0023-0026
-# objects. Before 0025 applies, the plant checks below apply
-# the chain to 0024, plant one definition drift at a time on
-# the four 0025 target tables inside a transaction with the
-# 0025 state row inserted, and require the 0025 preflight to
-# reject it; before 0026 applies they likewise plant drift on
-# the two 0026 target tables, its pinned functions, a
-# pre-existing begin-reference table and the owner default
-# privileges in schema app (an auto-grant to the worker role
-# and excess app privileges, which would otherwise land on
-# the new table at CREATE time) with the 0026 state row
-# inserted, and require the 0026 preflight to reject it; each
+# landed; slice 0025 bumped it to 25, slice 0026 to 26 and
+# slice 0027 bumps it to the chain end (0027) so a fresh apply
+# proves the whole chain again. Catalog totals below move
+# with it: 0023/0024 add five tables, seven functions,
+# fourteen indexes (explicit plus PK/unique constraint
+# indexes) and ten triggers, 0025 is an ALTER slice with no
+# net table, function, index or trigger change, 0026 adds one
+# table, one function, three indexes (explicit begun index
+# plus PK and unique constraint indexes) and two triggers
+# beside its ten pending slot columns, and 0027 is an ALTER
+# slice with no net table, function, index or trigger change
+# beside its one canceller column. No assertion is loosened:
+# every total stays an exact equality, and the ACL/catalog
+# checks grow to cover the 0023-0027 objects. Before 0025
+# applies, the plant checks below apply the chain to 0024,
+# plant one definition drift at a time on the four 0025
+# target tables inside a transaction with the 0025 state row
+# inserted, and require the 0025 preflight to reject it;
+# before 0026 applies they likewise plant drift on the two
+# 0026 target tables, its pinned functions, a pre-existing
+# begin-reference table and the owner default privileges in
+# schema app (an auto-grant to the worker role and excess app
+# privileges, which would otherwise land on the new table at
+# CREATE time) with the 0026 state row inserted, and require
+# the 0026 preflight to reject it; before 0027 applies they
+# likewise plant drift on its one target table, its pinned
+# functions, a pre-existing canceller column and the owner
+# default privileges in schema app with the 0027 state row
+# inserted, and require the 0027 preflight to reject it; each
 # plant rolls back, so the clean apply that follows proves
 # the unplanted catalog passes.
-LAST_MIGRATION = 26
+LAST_MIGRATION = 27
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
     to_regnamespace('app') IS NOT NULL;"""
@@ -205,7 +212,7 @@ def run(cid, expected_pending, final=True):
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
             == ["162|118"], "index or user-trigger inventory mismatch")
         check_append_acl(s)
-        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0026 ACL/catalog exact; state schema private",
+        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0027 ACL/catalog exact; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -247,7 +254,7 @@ def check_append_acl(s):
         "account_unlock_initiate_history|t|f|t|f|f|f|t",
         "account_vault_transfer_operations|t|f|f|f|f|f|t",
         "account_vault_transfers|t|t|f|f|f|f|t",
-    ], "0020-0026 table ownership or grants mismatch: " + repr(rows))
+    ], "0020-0027 table ownership or grants mismatch: " + repr(rows))
     funcs = s.send("""SELECT proname,
             proowner = 'duetvault_owner'::regrole,
             has_function_privilege('duetvault_app',oid,'EXECUTE'),
@@ -278,9 +285,10 @@ def check_append_acl(s):
         "validate_account_lock", "validate_account_otp_defences",
         "validate_account_recovery_key_attempts", "validate_account_relay_admissions",
         "validate_account_vault_transfers",
-    )], "0020-0026 function ownership or grants mismatch: " + repr(funcs))
+    )], "0020-0027 function ownership or grants mismatch: " + repr(funcs))
     check_0025_catalog(s)
     check_0026_catalog(s)
+    check_0027_catalog(s)
 
 
 def check_0025_catalog(s):
@@ -412,10 +420,11 @@ def check_0025_catalog(s):
                         "kind_primary_device_id,kind_to_identity_id,"
                         "closure_outcome,kind_recovery_consecutive_failures,"
                         "kind_otp_purpose,kind_otp_suppressed_burns,"
-                        "kind_account_lock_phase,recipient_kind,"
+                        "kind_account_lock_phase,"
+                        "kind_pending_cancelled_by,recipient_kind,"
                         "recipient_account_id,recipient_device_id,"
                         "recipient_identity_id,recipient_closure_id}"],
-            "0025 dedupe index mismatch: " + repr(dedupe))
+            "0025/0027 dedupe index mismatch: " + repr(dedupe))
     funcs = s.send("""SELECT proname,
             proowner = 'duetvault_owner'::regrole,
             has_function_privilege('public', oid, 'EXECUTE')
@@ -857,15 +866,206 @@ PLANTS_0026 = [
 ]
 
 
+def check_0027_catalog(s):
+    """Slice 0027 ALTER end state: exact canceller column,
+    validated canonical constraints, dedupe key with the
+    canceller axis and replaced-guard ACL, nothing _0027."""
+    cols = s.send("""SELECT a.attname || ':' || ty.typname
+        FROM pg_attribute AS a
+        JOIN pg_class AS c ON c.oid = a.attrelid
+        JOIN pg_type AS ty ON ty.oid = a.atttypid
+        WHERE c.relnamespace = 'app'::regnamespace
+          AND c.relname = 'notification_deliveries'
+          AND a.attnum > 0 AND NOT a.attisdropped
+          AND NOT a.attnotnull AND NOT a.atthasdef
+          AND a.attidentity = '' AND a.attgenerated = ''
+          AND a.attname = 'kind_pending_cancelled_by'
+        ORDER BY a.attnum;""")
+    require(cols == ["kind_pending_cancelled_by:text"],
+            "0027 canceller column mismatch: " + repr(cols))
+    cons = s.send("""SELECT conname FROM pg_constraint AS con
+        JOIN pg_class AS c ON c.oid = con.conrelid
+        WHERE c.relnamespace = 'app'::regnamespace
+          AND con.convalidated
+          AND conname IN (
+            'ck_notification_deliveries_closed_sets',
+            'ck_notification_deliveries_kind_matrix',
+            'ck_notification_deliveries_kind_values')
+        ORDER BY conname COLLATE "C";""")
+    require(cons == [
+        "ck_notification_deliveries_closed_sets",
+        "ck_notification_deliveries_kind_matrix",
+        "ck_notification_deliveries_kind_values",
+    ], "0027 validated constraints mismatch: " + repr(cons))
+    require(s.send("""SELECT count(*) FROM pg_constraint AS con
+        JOIN pg_class AS c ON c.oid = con.conrelid
+        WHERE c.relnamespace = 'app'::regnamespace
+          AND conname LIKE '%\\_0027';""") == ["0"],
+        "0027 constraint name left behind")
+    dedupe = s.send("""SELECT array_agg(a.attname::text ORDER BY k.ord)
+        FROM pg_index AS ix
+        JOIN pg_class AS ic ON ic.oid = ix.indexrelid
+        JOIN pg_class AS t ON t.oid = ix.indrelid
+        CROSS JOIN LATERAL unnest(
+            string_to_array(ix.indkey::text, ' ')::integer[])
+            WITH ORDINALITY AS k(attnum, ord)
+        JOIN pg_attribute AS a
+            ON a.attrelid = t.oid AND a.attnum = k.attnum
+        WHERE ic.relnamespace = 'app'::regnamespace
+          AND ic.relname = 'uq_notification_deliveries_dedupe'
+          AND ix.indisunique AND ix.indnullsnotdistinct
+          AND ix.indpred IS NULL AND ix.indexprs IS NULL;""")
+    require(dedupe == ["{source_kind,source_operation_id,notify_target,"
+                        "variant_kind,subkind,kind_subject_device_id,"
+                        "kind_from_device_id,kind_to_device_id,"
+                        "kind_primary_device_id,kind_to_identity_id,"
+                        "closure_outcome,kind_recovery_consecutive_failures,"
+                        "kind_otp_purpose,kind_otp_suppressed_burns,"
+                        "kind_account_lock_phase,kind_pending_cancelled_by,"
+                        "recipient_kind,recipient_account_id,"
+                        "recipient_device_id,recipient_identity_id,"
+                        "recipient_closure_id}"],
+            "0027 dedupe index mismatch: " + repr(dedupe))
+    funcs = s.send("""SELECT proname,
+            proowner = 'duetvault_owner'::regrole,
+            has_function_privilege('public', oid, 'EXECUTE'),
+            has_function_privilege('duetvault_worker', oid, 'EXECUTE')
+        FROM pg_proc WHERE pronamespace = 'app'::regnamespace
+          AND pronargs = 0
+          AND proname = 'guard_notification_deliveries'
+        ORDER BY proname COLLATE "C";""")
+    require(funcs == ["guard_notification_deliveries|t|f|f"],
+            "0027 replaced guard ACL mismatch: " + repr(funcs))
+
+
+# One planted definition drift per case, each on the 0027
+# target table, a pinned function, a pre-existing canceller
+# column or the owner default privileges in schema app,
+# applied as the owner inside a transaction that also carries
+# the 0027 state row, exactly as the 0025/0026 plants above.
+# The two default-privilege plants are the auto-grants a
+# drifted pg_default_acl row would apply at CREATE time
+# (worker SELECT, excess app UPDATE); the 0027 preflight pins
+# the exact slice 0019 default-privilege rows for the four
+# roles, so both must reject before any ALTER.
+PLANTS_0027 = [
+    ("check constraint definition widened",
+     "ALTER TABLE app.notification_deliveries "
+     "DROP CONSTRAINT ck_notification_deliveries_closed_sets;\n"
+     "ALTER TABLE app.notification_deliveries "
+     "ADD CONSTRAINT ck_notification_deliveries_closed_sets "
+     "CHECK (source_kind IN ('lifecycle', 'planted'));"),
+    ("check constraint not validated",
+     "ALTER TABLE app.notification_deliveries "
+     "DROP CONSTRAINT ck_notification_deliveries_kind_values;\n"
+     "ALTER TABLE app.notification_deliveries "
+     "ADD CONSTRAINT ck_notification_deliveries_kind_values "
+     "CHECK (kind_account_lock_phase IS NULL OR "
+     "kind_account_lock_phase IN ('locked', "
+     "'unlock_initiated', 'unlock_cancelled', "
+     "'unlock_effectuated')) NOT VALID;"),
+    ("foreign key delete action changed",
+     "ALTER TABLE app.notification_deliveries "
+     "DROP CONSTRAINT fk_notification_deliveries_context_account;\n"
+     "ALTER TABLE app.notification_deliveries "
+     "ADD CONSTRAINT fk_notification_deliveries_context_account "
+     "FOREIGN KEY (context_account_id) REFERENCES app.accounts "
+     "(account_id) ON DELETE CASCADE ON UPDATE NO ACTION;"),
+    ("dedupe index opclass and collation changed",
+     "DROP INDEX app.uq_notification_deliveries_dedupe;\n"
+     "CREATE UNIQUE INDEX uq_notification_deliveries_dedupe "
+     "ON app.notification_deliveries ("
+     "source_kind text_pattern_ops, source_operation_id, "
+     "notify_target, variant_kind, subkind, "
+     "kind_subject_device_id, kind_from_device_id, "
+     "kind_to_device_id, kind_primary_device_id, "
+     "kind_to_identity_id, closure_outcome, "
+     "kind_recovery_consecutive_failures, kind_otp_purpose, "
+     "kind_otp_suppressed_burns, kind_account_lock_phase, "
+     "recipient_kind, recipient_account_id, "
+     "recipient_device_id, recipient_identity_id, "
+     "recipient_closure_id) NULLS NOT DISTINCT;"),
+    ("index ordering option changed",
+     "DROP INDEX app.ix_notification_deliveries_claim_expiry;\n"
+     "CREATE INDEX ix_notification_deliveries_claim_expiry "
+     "ON app.notification_deliveries (claim_expires_at DESC) "
+     "WHERE state_kind = 'claimed';"),
+    ("trigger timing narrowed",
+     "DROP TRIGGER trg_notification_deliveries_guard "
+     "ON app.notification_deliveries;\n"
+     "CREATE TRIGGER trg_notification_deliveries_guard "
+     "BEFORE INSERT ON app.notification_deliveries "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_notification_deliveries();"),
+    ("constraint trigger initially immediate",
+     "DROP TRIGGER trg_notification_deliveries_valid "
+     "ON app.notification_deliveries;\n"
+     "CREATE CONSTRAINT TRIGGER trg_notification_deliveries_valid "
+     "AFTER INSERT OR UPDATE ON app.notification_deliveries "
+     "DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW "
+     "EXECUTE FUNCTION app.validate_notification_delivery();"),
+    ("guard_notification_deliveries body replaced",
+     "CREATE OR REPLACE FUNCTION "
+     "app.guard_notification_deliveries() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("validate_notification_delivery body replaced",
+     "CREATE OR REPLACE FUNCTION "
+     "app.validate_notification_delivery() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("guard_notification_delivery_undeleted_refs body "
+     "replaced",
+     "CREATE OR REPLACE FUNCTION "
+     "app.guard_notification_delivery_undeleted_refs() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("table acl widened",
+     "GRANT DELETE ON app.notification_deliveries "
+     "TO duetvault_worker;"),
+    ("column acl planted",
+     "GRANT SELECT (source_kind) "
+     "ON app.notification_deliveries TO duetvault_worker;"),
+    ("function acl widened",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.guard_notification_deliveries() TO duetvault_worker;"),
+    ("rewrite rule planted",
+     "CREATE RULE planted_rule AS ON INSERT "
+     "TO app.notification_deliveries DO INSTEAD NOTHING;"),
+    ("column collation changed",
+     "ALTER TABLE app.notification_deliveries "
+     "ALTER COLUMN source_kind TYPE text "
+     "COLLATE \"C\";"),
+    ("canceller column pre-exists",
+     "ALTER TABLE app.notification_deliveries "
+     "ADD COLUMN kind_pending_cancelled_by text;"),
+    ("default privileges grant worker select on tables",
+     "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner "
+     "IN SCHEMA app GRANT SELECT ON TABLES "
+     "TO duetvault_worker;"),
+    ("default privileges grant app update on tables",
+     "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner "
+     "IN SCHEMA app GRANT UPDATE ON TABLES "
+     "TO duetvault_app;"),
+]
+
+
 def check_fixture_shape():
     # Fail closed before Docker starts if the fixture lags the
     # migration chain again (it sat at 22 while 0023-0025
     # landed) or if a plant inventory silently shrinks or
-    # duplicates a label: the docs state 28 plants for 0025
-    # and 26 for 0026, and a dropped plant would otherwise
-    # only change the printed count at the end of a green run.
+    # duplicates a label: the docs state 28 plants for 0025,
+    # 26 for 0026 and 18 for 0027, and a dropped plant would
+    # otherwise only change the printed count at the end of a
+    # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 26,
+    require(files[-1].version == LAST_MIGRATION == 27,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 28 and len(set(labels)) == 28,
@@ -873,6 +1073,9 @@ def check_fixture_shape():
     labels = [label for label, _plant in PLANTS_0026]
     require(len(labels) == 26 and len(set(labels)) == 26,
             "0026 plant inventory shrank or duplicated a label")
+    labels = [label for label, _plant in PLANTS_0027]
+    require(len(labels) == 18 and len(set(labels)) == 18,
+            "0027 plant inventory shrank or duplicated a label")
 
 
 def check_preflight_plants(cid, version, plants):
@@ -925,6 +1128,8 @@ def main():
         check_preflight_plants(cid, 25, PLANTS_0025)
         run(cid, [25], final=False)
         check_preflight_plants(cid, 26, PLANTS_0026)
+        run(cid, [26], final=False)
+        check_preflight_plants(cid, 27, PLANTS_0027)
         run(cid, [LAST_MIGRATION])
         run(cid, ())
 
