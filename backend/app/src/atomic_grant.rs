@@ -881,8 +881,8 @@ mod tests {
         assert_eq!(binding, checkpoint(3));
 
         // Cắt đuôi records nhưng checkpoint lưu độc lập vẫn giữ mốc
-        // cũ: phần còn lại tự nó liên tục 1..=2, chỉ checkpoint mới
-        // phát hiện khóa thứ ba đã bị cắt mất.
+        // mới (3): phần còn lại tự nó liên tục 1..=2, chỉ checkpoint
+        // mới phát hiện khóa thứ ba đã bị cắt mất.
         let truncated = records[..2].to_vec();
         assert_eq!(
             AtomicGrantLedger::rehydrate(10, truncated, binding).unwrap_err(),
@@ -934,6 +934,39 @@ mod tests {
         assert_eq!(
             AtomicGrantLedger::rehydrate(1, records, checkpoint(99)).unwrap_err(),
             AtomicGrantError::InvalidLimit
+        );
+    }
+
+    #[test]
+    fn export_snapshot_empty_checkpoint_zero_and_mismatch_precedes_record_validation() {
+        // Sổ chưa chiếm khóa nào: snapshot rỗng kèm checkpoint 0,
+        // nạp lại đúng cặp đó được sổ rỗng dùng tiếp từ generation 1.
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        let (records, binding) = ledger.export_snapshot().unwrap();
+        assert!(records.is_empty());
+        assert_eq!(binding, checkpoint(0));
+        let restored = AtomicGrantLedger::rehydrate(10, records, binding).unwrap();
+        assert!(restored.is_empty().unwrap());
+        let receipt = restored.consume(grant(1), expected(), now()).unwrap();
+        assert_eq!(receipt.generation(), 1);
+
+        // Doubly-invalid: bản ghi tự nó bất hợp lệ (digest 0) và số
+        // bản ghi cũng lệch checkpoint. Thứ tự đã ghi trong doc
+        // rehydrate là checkpoint trước validate từng bản ghi, nên
+        // lỗi phải là SnapshotMismatch, không phải InvalidRecord.
+        ledger.consume(grant(1), expected(), now()).unwrap();
+        let mut invalid = ledger.export_snapshot().unwrap().0.remove(0);
+        invalid.binding.param_digest = [0; 32];
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(10, vec![invalid], checkpoint(2)).unwrap_err(),
+            AtomicGrantError::SnapshotMismatch
+        );
+        // Cùng bản ghi hỏng đó với checkpoint khớp số lượng thì mới
+        // tới validate và ra InvalidRecord (chứng tỏ ca trên thật sự
+        // doubly-invalid, không phải bản ghi vốn hợp lệ).
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(10, vec![invalid], checkpoint(1)).unwrap_err(),
+            AtomicGrantError::InvalidRecord
         );
     }
 
