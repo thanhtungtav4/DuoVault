@@ -108,7 +108,11 @@ MIGRATOR = "duetvault_migrator"
 # three lock tables, their relacl, column ACL,
 # constraints, columns, row security, policy, rule, extra
 # trigger, inheritance and foreign key, an operation row,
-# a history row and a non-genesis head row beside the
+# a history row, a non-genesis head row and a genesis head
+# row planted past its disabled-then-reenabled guard with
+# its created instant one second off its account created
+# instant (validator-valid, so only the preflight
+# account-instant equality can reject it) beside the
 # seeded genesis head, the schema migration and state
 # ACLs, extra objects in app and migration, a sequence,
 # a disabled or initially immediate constraint trigger and
@@ -136,8 +140,13 @@ MIGRATOR = "duetvault_migrator"
 # row does not carry, so its success is the regression
 # proof of the repair), the initiate bundle with its
 # history row, and the same bundles with the operation row
-# and the history row withheld plus a history DELETE
-# snapshot, which the replaced validator must reject.
+# and the history row withheld, an initiate-cancel-
+# reinitiate bundle whose first initiate history row alone
+# is withheld (the final pending head and its retained
+# history pass the current-head check, so only the
+# per-snapshot initiate history demand can reject it)
+# plus a history DELETE snapshot, which the replaced
+# validator must reject.
 LAST_MIGRATION = 30
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
@@ -2223,6 +2232,9 @@ _LOCK_0030 = "33333333-3333-4333-8333-333333333333"
 _LOCK_OPERATION_0030 = "44444444-4444-4444-8444-444444444444"
 _INITIATE_OPERATION_0030 = "66666666-6666-4666-8666-666666666666"
 _LEDGER_OPERATION_0030 = "56565656-5656-4565-8565-565656565656"
+_CANCEL_OPERATION_0030 = "77777777-7777-4777-8777-777777777777"
+_SECOND_INITIATE_OPERATION_0030 = (
+    "88888888-8888-4888-8888-888888888888")
 # One instant per bundle transaction: the genesis guard
 # demands the head created instant equal the account
 # created instant exact, so the bundle statements must not
@@ -2232,7 +2244,7 @@ _INSTANT_0030 = ("pg_catalog.date_trunc('second', "
                  "pg_catalog.transaction_timestamp())")
 
 
-def _0030_genesis_statements(account):
+def _0030_genesis_statements(account, lock_instant=None):
     """Account, its exact account operation ledger genesis
     and its exact genesis lock head, the one bundle the
     slice 0020 validator admitted: lock generation 1,
@@ -2249,8 +2261,13 @@ def _0030_genesis_statements(account):
     commit, and the operation, history and non-genesis
     preflight plants would be rejected by the ledger
     validator instead of the genesis-only emptiness they
-    exist to prove."""
+    exist to prove. lock_instant overrides only the head
+    created and event instants, for the one preflight
+    plant that stands a genesis-shaped head off its
+    account created instant past a disabled guard."""
     instant = _INSTANT_0030
+    if lock_instant is None:
+        lock_instant = instant
     return [
         f"""INSERT INTO app.accounts (
         account_id, generation, created_at)
@@ -2281,8 +2298,8 @@ def _0030_genesis_statements(account):
         last_operation_authority,
         last_operation_actor_device_id)
     VALUES ('{account}', 'unlocked', NULL, NULL, NULL, NULL,
-        NULL, NULL, NULL, NULL, NULL, 0, 1, {instant},
-        {instant}, NULL, NULL, NULL, NULL, NULL, NULL);""",
+        NULL, NULL, NULL, NULL, NULL, 0, 1, {lock_instant},
+        {lock_instant}, NULL, NULL, NULL, NULL, NULL, NULL);""",
     ]
 
 
@@ -2362,6 +2379,81 @@ def _0030_initiate_statements(account, with_history=True):
         account_id, operation_id, initiated_at)
     VALUES ('{account}', '{_INITIATE_OPERATION_0030}',
         {instant});""")
+    return statements
+
+
+def _0030_per_snapshot_history_statements(account):
+    """Initiate with its history row withheld, cancel, then
+    initiate again with only the second history row kept,
+    all at the one bundle instant. The final head is
+    unlock_pending at generation 5 retaining exactly its
+    own initiate history row, so the current-head judgment
+    passes it; the queued first initiate snapshot alone
+    demands the withheld first history row, and the second
+    initiate operation at the same instant is no retention
+    prune proof, so only the per-snapshot initiate history
+    demand can reject the bundle. That isolation is the
+    point: the plain withheld-history bundle beside it is
+    also rejected by the current-head pending rule."""
+    instant = _INSTANT_0030
+    statements = _0030_initiate_statements(
+        account, with_history=False)
+    statements.append(
+        f"""UPDATE app.account_locks
+    SET state_kind = 'locked',
+        unlock_initiated_at = NULL, unlock_deadline = NULL,
+        unlock_initiator_kind = NULL,
+        unlock_initiator_device_id = NULL,
+        generation = 4, last_event_at = {instant},
+        last_operation_id = '{_CANCEL_OPERATION_0030}',
+        last_operation_kind = 'unlock_cancelled',
+        last_operation_lock_id = '{_LOCK_0030}',
+        last_operation_reason = 'precautionary',
+        last_operation_authority = 'recovery_key',
+        last_operation_actor_device_id = NULL
+    WHERE account_id = '{account}';""")
+    statements.append(
+        f"""INSERT INTO app.account_lock_operations (
+        account_id, operation_id, operation_kind, lock_id,
+        reason, authority, actor_device_id, occurred_at,
+        resulting_state_kind, resulting_lock_epoch,
+        resulting_generation)
+    VALUES ('{account}', '{_CANCEL_OPERATION_0030}',
+        'unlock_cancelled', '{_LOCK_0030}', 'precautionary',
+        'recovery_key', NULL, {instant}, 'locked', 1, 4);""")
+    statements.append(
+        f"""UPDATE app.account_locks
+    SET state_kind = 'unlock_pending',
+        unlock_initiated_at = {instant},
+        unlock_deadline = {instant}
+            + interval '86400 seconds',
+        unlock_initiator_kind = 'recovery_key',
+        unlock_initiator_device_id = NULL,
+        generation = 5, last_event_at = {instant},
+        last_operation_id =
+            '{_SECOND_INITIATE_OPERATION_0030}',
+        last_operation_kind = 'unlock_initiated',
+        last_operation_lock_id = '{_LOCK_0030}',
+        last_operation_reason = NULL,
+        last_operation_authority = 'recovery_key',
+        last_operation_actor_device_id = NULL
+    WHERE account_id = '{account}';""")
+    statements.append(
+        f"""INSERT INTO app.account_lock_operations (
+        account_id, operation_id, operation_kind, lock_id,
+        reason, authority, actor_device_id, occurred_at,
+        resulting_state_kind, resulting_lock_epoch,
+        resulting_generation)
+    VALUES ('{account}',
+        '{_SECOND_INITIATE_OPERATION_0030}',
+        'unlock_initiated', '{_LOCK_0030}', NULL,
+        'recovery_key', NULL, {instant}, 'unlock_pending',
+        1, 5);""")
+    statements.append(
+        f"""INSERT INTO app.account_unlock_initiate_history (
+        account_id, operation_id, initiated_at)
+    VALUES ('{account}',
+        '{_SECOND_INITIATE_OPERATION_0030}', {instant});""")
     return statements
 
 
@@ -2517,7 +2609,17 @@ PLANTS_0030 = [
     # body could never have committed. Each plant bundle
     # carries its account operation ledger genesis, so the
     # rejection is the preflight emptiness, not the
-    # deferred ledger validator at COMMIT.
+    # deferred ledger validator at COMMIT. The last plant
+    # is genesis-shaped and validator-valid (a genesis
+    # snapshot carries no operation and the retained
+    # history is empty, so the replaced validator would
+    # pass it at COMMIT) with only its created and event
+    # instants one second off the account created instant,
+    # planted past the head guard disabled for the insert
+    # and re-enabled before the file runs, so neither the
+    # guard nor the trigger-profile pin covers it: only
+    # the preflight account-instant equality, the slice
+    # 0020 genesis guard demand, can reject it.
     ("operation row planted",
      "\n".join(_0030_lock_statements(_ACCOUNT_0030_PLANT))),
     ("history row planted",
@@ -2525,6 +2627,15 @@ PLANTS_0030 = [
     ("non-genesis head planted",
      "\n".join(_0030_lock_statements(
          _ACCOUNT_0030_PLANT, with_operation=False))),
+    ("genesis head off account created instant planted",
+     "ALTER TABLE app.account_locks "
+     "DISABLE TRIGGER trg_account_locks_guard;\n"
+     + "\n".join(_0030_genesis_statements(
+         _ACCOUNT_0030_PLANT,
+         lock_instant=f"{_INSTANT_0030} "
+                      "+ interval '1 second'"))
+     + "\nALTER TABLE app.account_locks "
+       "ENABLE TRIGGER trg_account_locks_guard;"),
     # Migration schema, state, extra objects, event trigger.
     ("worker usage on migration schema",
      "GRANT USAGE ON SCHEMA migration "
@@ -2652,7 +2763,12 @@ def check_0030_row_plants(cid, s):
     initiate bundle with its history row judged at its
     commit state. Then the same bundles with the operation
     row and the history row withheld, which the queued
-    head snapshot must reject, and a history DELETE
+    head snapshot must reject, an initiate-cancel-
+    reinitiate bundle with only the first initiate history
+    row withheld, which the final pending head passes at
+    the current-head check so only the per-snapshot
+    initiate history demand can reject it, and a history
+    DELETE
     snapshot (guard disabled inside the plant transaction
     only, because the retention floor rightly keeps every
     fixture-reachable history row undeletable) which the
@@ -2766,6 +2882,11 @@ def check_0030_row_plants(cid, s):
             ("initiate bundle without its history row",
              _0030_initiate_statements(
                  _ACCOUNT_0030, with_history=False),
+             "app.trg_account_locks_valid"),
+            ("initiate-cancel-reinitiate bundle without its "
+             "first history row",
+             _0030_per_snapshot_history_statements(
+                 _ACCOUNT_0030),
              "app.trg_account_locks_valid")):
         with contextlib.closing(
                 Session(cid, on_error_stop=False)) as rejected:
@@ -2852,11 +2973,12 @@ def check_fixture_shape():
     # accepted and two rejected canceller row plants, 33
     # ACL and inventory plants for 0028, 34 preflight
     # plants for 0029 plus its genesis, valid bundle and
-    # record-without-meter regression row plants, and 36
+    # record-without-meter regression row plants, and 37
     # preflight plants for 0030 plus its seeded genesis
     # head, old-body transition error plant and genesis,
     # lock bundle, initiate bundle, withheld-operation,
-    # withheld-history and history-delete row plants,
+    # withheld-history, per-snapshot-history and
+    # history-delete row plants,
     # and a dropped plant would
     # otherwise only change the printed count at the end of a
     # green run.
@@ -2881,7 +3003,7 @@ def check_fixture_shape():
             "0029 plant inventory shrank or duplicated "
             "a label")
     labels = [label for label, _plant in PLANTS_0030]
-    require(len(labels) == 36 and len(set(labels)) == 36,
+    require(len(labels) == 37 and len(set(labels)) == 37,
             "0030 plant inventory shrank or duplicated "
             "a label")
     labels = [label for label, _insert

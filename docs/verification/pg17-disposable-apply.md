@@ -167,18 +167,24 @@ rỗng; sổ thao tác genesis là phần qua
 plant sau đó mang baseline một tài khoản/một đầu khóa/
 một đầu sổ/một mục sổ), một bundle chuyển khóa hợp lệ
 ép snapshot operation immediate dưới body 0020 đòi lỗi
-(defect thật, rollback), plant 36 dạng drift trên
+(defect thật, rollback), plant 37 dạng drift trên
 object 0030 pin —
-gồm hàng operation, hàng lịch sử và hàng đầu qua genesis
-trồng cạnh đầu genesis seed — kèm hàng state 30, đòi
+gồm hàng operation, hàng lịch sử, hàng đầu qua genesis
+và đầu genesis lệch mốc tạo tài khoản một giây trồng qua
+guard tắt-rồi-bật lại (validator-valid, chỉ pin mốc tài
+khoản của preflight reject được) trồng cạnh đầu genesis
+seed — kèm hàng state 30, đòi
 file 0030 fail preflight, rollback từng plant, áp 0030
 sạch và chạy lại không pending. Sau lượt áp sạch, plant
 hàng relay của 0029 (genesis đầu sổ, bundle admission hợp
 lệ, bundle thiếu meter bị reject) và plant hàng khóa của
 0030 (genesis, bundle khóa hợp lệ và bundle initiate kèm
 lịch sử phán tại trạng thái commit, bundle thiếu hàng
-operation/lịch sử và snapshot DELETE lịch sử bị reject)
-ép validator immediate trong transaction rollback.
+operation/lịch sử, bundle initiate-cancel-reinitiate
+thiếu riêng hàng lịch sử initiate đầu (chỉ đòi lịch sử
+per-snapshot reject được) và snapshot DELETE lịch sử bị
+reject) ép validator immediate trong transaction
+rollback.
 Toàn bộ đoạn này là mô tả thiết kế fixture trong code:
 **0029 và 0030 chưa áp, chưa proven trên PostgreSQL 17
 thật** trong môi trường viết slice này (không Docker/

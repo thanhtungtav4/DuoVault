@@ -30478,7 +30478,11 @@ def mutation_fixtures_0029(sql: str) -> list[tuple[str, str, bool]]:
 # as slice 0029 pinned them, no extra migration or public
 # object, no event trigger, and the genesis-only committed
 # shape (operation and history tables empty, every head
-# row in the exact genesis shape). Every exact-array pin
+# row in the exact genesis shape, its created instant
+# exactly its accounts row created instant under a left
+# join that fails closed on a missing account row, the
+# equality the slice 0020 head guard demanded and the
+# validator never re-judges). Every exact-array pin
 # is parsed and compared whole, in order, so an extra,
 # dropped or duplicated row inside an array fails here and
 # not only on the frozen hash, and the replacement body is
@@ -30498,13 +30502,13 @@ EXPECTED_HASHES_0030 = {
     'function:validate_account_lock':
         '3bb220fb914731f2',
     'migration:normalized':
-        'e508846240a50b5f',
+        'ae72ea2ac85b05c3',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        '1f63b3ec1c46f9be',
+        'af94e86496e15eee',
     'statement:revoke:0':
         '2cdc031bf3285918'}
 EXPECTED_KINDS_0030 = [
@@ -30601,6 +30605,14 @@ MARKERS_0030 = [
     ("preflight owner role",
      "current_user <> 'duetvault_owner'", 1),
     ("preflight membership pin", "pg_auth_members", 2),
+    ("preflight membership sole migrator in owner, set "
+     "only, no admin, no inherit",
+     "roleid = owner_oid AND member = migrator_oid AND "
+     "admin_option IS FALSE AND inherit_option IS FALSE "
+     "AND set_option IS TRUE", 1),
+    ("preflight session replication role origin exact",
+     "current_setting('session_replication_role') "
+     "<> 'origin'", 1),
     ("preflight role search_path pin",
      "pg_db_role_setting", 2),
     ("preflight parameter acl pin", "pg_parameter_acl", 1),
@@ -30690,6 +30702,15 @@ MARKERS_0030 = [
      "state_kind = 'unlocked'", 2),
     ("preflight head genesis shape axes null",
      "num_nonnulls(", 2),
+    ("preflight head genesis shape axes null count zero",
+     ") = 0", 2),
+    ("preflight head genesis account instant left join",
+     "LEFT JOIN app.accounts AS a "
+     "ON a.account_id = l.account_id", 1),
+    ("preflight head genesis account instant equality, "
+     "missing account fails closed",
+     "a.account_id IS NULL OR "
+     "l.created_at <> a.created_at", 1),
 ]
 BOUND_MARKERS_0030 = []
 EXPECTED_GRANTS_0030 = set()
@@ -31590,6 +31611,44 @@ def mutation_fixtures_0030(sql: str) -> list[tuple[str, str, bool]]:
          once("                AND created_at = last_event_at))",
               "                AND created_at <= last_event_at))"),
          True),
+        ("0030 preflight genesis account instant equality "
+         "weakened rejected",
+         once("                OR l.created_at <> a.created_at) THEN",
+              "                OR l.created_at < a.created_at) THEN"),
+         True),
+        ("0030 preflight genesis account left join weakened "
+         "to inner rejected",
+         once("            LEFT JOIN app.accounts AS a\n",
+              "            JOIN app.accounts AS a\n"), True),
+        ("0030 preflight genesis missing account disjunct "
+         "inverted rejected",
+         once("            WHERE a.account_id IS NULL\n",
+              "            WHERE a.account_id IS NOT NULL\n"),
+         True),
+        ("0030 preflight genesis episode axes null count "
+         "weakened rejected",
+         once("                    unlock_initiator_device_id) = 0",
+              "                    unlock_initiator_device_id) >= 0"),
+         True),
+        ("0030 preflight genesis last operation axes null "
+         "count weakened rejected",
+         once("                    last_operation_actor_device_id) = 0",
+              "                    last_operation_actor_device_id) >= 0"),
+         True),
+        ("0030 preflight session replication role origin "
+         "weakened rejected",
+         once("        OR current_setting('session_replication_role')\n"
+              "            <> 'origin'",
+              "        OR current_setting('session_replication_role')\n"
+              "            <> 'replica'"), True),
+        ("0030 preflight membership admin option allowed "
+         "rejected",
+         once("                AND admin_option IS FALSE",
+              "                AND admin_option IS TRUE"), True),
+        ("0030 preflight membership set option dropped "
+         "rejected",
+         once("                AND set_option IS TRUE",
+              "                AND set_option IS FALSE"), True),
         # Migration schema, state, inventory, event trigger.
         ("0030 preflight migration schema acl row widened "
          "rejected",

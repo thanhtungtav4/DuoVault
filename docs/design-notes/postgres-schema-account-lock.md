@@ -386,8 +386,10 @@ exact 59/87/162/118 như 0028/0029, không object thừa ở
 operation + lịch sử rỗng, mọi hàng đầu nếu có đúng hình
 genesis: generation 1, `lock_epoch` 0, unlocked, mọi
 trục episode/chờ/thao tác cuối null, mốc tạo = mốc sự
-kiện); một `CREATE OR REPLACE FUNCTION`, revoke PUBLIC
-lại, không grant/bảng/trigger mới, worker không gì.
+kiện = mốc tạo hàng `accounts`, join trái thiếu hàng tài
+khoản fail-closed — đẳng thức guard genesis 0020 đòi mà
+validator không phán lại); một `CREATE OR REPLACE
+FUNCTION`, revoke PUBLIC lại, không grant/bảng/trigger mới, worker không gì.
 Không backfill, không sửa dữ liệu: dưới chuỗi đã duyệt
 không bundle chuyển nào commit qua được snapshot
 operation xếp hàng, nên trạng thái khóa đã commit tất
@@ -404,12 +406,14 @@ còn; revert AND-guard, nới nhánh ngoài sang bảng khác/
 phủ định/bỏ nhánh, nới từng đòi per-snapshot hay xét đầu
 hiện tại đều đỏ semantic, không chỉ hash; mọi pin
 exact-array parse nguyên mảng theo thứ tự) và fixture
-PG17 mang 36 plant preflight 0030 (guard
+PG17 mang 37 plant preflight 0030 (guard
 function/trigger, relacl/column ACL/constraint/cột/RLS/
 policy/rule/trigger thừa/inheritance/FK, hàng
-operation/lịch sử/đầu qua genesis trồng sẵn cạnh đầu
-genesis seed, ACL `migration`/state, object thừa,
-sequence) cộng, trước khi 0030 áp, một bundle genesis
+operation/lịch sử/đầu qua genesis và đầu genesis lệch
+mốc tạo tài khoản một giây trồng qua guard tắt-rồi-bật
+lại (validator-valid, chỉ pin mốc tài khoản reject được)
+cạnh đầu genesis seed, ACL `migration`/state, object
+thừa, sequence) cộng, trước khi 0030 áp, một bundle genesis
 seed (tài khoản, sổ thao tác tài khoản genesis và đầu
 khóa genesis) commit thật đứng suốt fixture để lượt áp
 sạch chứng minh preflight nhận genesis chứ không chỉ
@@ -426,8 +430,11 @@ và bundle initiate kèm hàng lịch sử phán tại trạng thái
 commit đòi thành công — snapshot operation dưới body
 0020 lỗi đọc `NEW.last_operation_id` nên bundle khóa là
 regression proof của bản sửa — cùng bundle thiếu hàng
-operation, bundle initiate thiếu hàng lịch sử và
-snapshot DELETE lịch sử bị reject, tất cả trong
+operation, bundle initiate thiếu hàng lịch sử, bundle
+initiate-cancel-reinitiate thiếu riêng hàng lịch sử
+initiate đầu (đầu pending cuối qua xét đầu hiện tại, chỉ
+đòi lịch sử per-snapshot reject được) và snapshot DELETE
+lịch sử bị reject, tất cả trong
 transaction rollback trừ đầu genesis seed.
 0030 là nháp chưa áp dụng, chưa chứng minh trên
 PostgreSQL 17 thật: fixture đó chạy xanh mới là bằng
@@ -557,12 +564,15 @@ Dot không chồng phần này.
   secret/`updated_at`, ALTER, comment/reformat chấp nhận,
   dollar-quote/apostrophe dùng chung).
 - `python3 backend/db/check_static.py`: suite 0030
-  (208 kiểm tra, 67 fixture đột biến) so body thay thế
+  (213 kiểm tra, 75 fixture đột biến) so body thay thế
   với body 0020 đóng băng chỉ khác nesting, revert
   AND-guard/nới nhánh ngoài/đòi per-snapshot/xét đầu hiện
   tại, `md5` body cũ guard/validator, hash định nghĩa ba
   bảng, state 30 hàng, pin guard trigger/relacl/column
-  ACL/genesis-only/event trigger/inventory, exact-array
+  ACL/genesis-only gồm đẳng thức mốc tạo tài khoản join
+  trái fail-closed, `num_nonnulls` = 0,
+  `session_replication_role` origin, membership sole
+  migrator-in-owner/event trigger/inventory, exact-array
   thêm/bỏ/trùng hàng và thêm pin; fixture bị reject đỏ ở
   marker/nesting/verbatim/exact-array/definition/ACL
   thật, không chỉ hash.
@@ -586,9 +596,10 @@ Dot không chồng phần này.
   AND-guard đọc `NEW.last_operation_*` ngoài hàng đầu sổ)
   cũng là nháp chưa chứng minh trên PostgreSQL 17 thật:
   fixture PG17 (đầu genesis seed + plant lỗi body cũ +
-  36 plant preflight 0030 + plant hàng genesis/bundle
+  37 plant preflight 0030 + plant hàng genesis/bundle
   khóa/bundle initiate/thiếu operation/thiếu lịch sử/
-  DELETE lịch sử) chạy xanh mới đóng defect, chưa tuyên
+  thiếu lịch sử per-snapshot/DELETE lịch sử) chạy xanh
+  mới đóng defect, chưa tuyên
   bố đã đóng.
 - Preflight 0020 không khẳng định lại inventory 46
   bảng/69 function hay ma trận grant 0019: drift bởi role
