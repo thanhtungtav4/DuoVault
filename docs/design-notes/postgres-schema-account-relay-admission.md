@@ -362,7 +362,12 @@ vị trí khóa hàng chuyển trước khóa đầu sổ trong guard
 record, đối chiếu lock clause với quyền `UPDATE` của role
 gọi (inventory khóa exact + mọi bảng bị khóa đều thuộc tập
 app được `UPDATE` gồm accounts 0019/hàng chuyển 0023/đầu
-sổ + meter 0024; record append-only không khóa), từ cấm + quét mảnh identifier không allowlist
+sổ + meter 0024; record append-only không khóa; parser mở
+rộng mọi tên trong danh sách `OF a, b, ...` và khóa trần
+không `OF` tính mọi source trong statement, nên khóa lén
+record qua `OF t, a` hay `FOR SHARE` trần trên join
+record/chuyển đều đỏ lock-privilege chứ không chỉ hash),
+từ cấm + quét mảnh identifier không allowlist
 digest, và fixture đột biến semantic: preflight 24
 hàng/object trồng, grant worker/`DELETE` đầu sổ + meter/
 `UPDATE` + `DELETE` record, cột channel/digest/declared/
@@ -377,7 +382,8 @@ rollback/ngoài cửa sổ, kênh local/pha terminal/sau pairing
 deadline, bỏ head-CAS/meter + đếm validator khác tài
 khoản, holder không mới nhất, exact-retry ghi lại, đảo thứ
 tự bundle text, khóa share record ở genesis meter/qua alias
-record khi hạch toán (app không có `UPDATE` trên record),
+record/danh sách `OF t, a`/`FOR SHARE` trần trên join khi
+hạch toán (app không có `UPDATE` trên record),
 comment/reformat và dollar-quote chung.
 Fixture semantic phải đỏ ở marker/bound/matrix/inventory
 nghĩa thật, không chỉ hash hay check generic.

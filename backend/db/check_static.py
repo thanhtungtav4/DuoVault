@@ -20395,22 +20395,36 @@ def validate_0024(sql: str) -> tuple[int, list[str]]:
     # these tables, so it can never invoke these guards and
     # the app role is the only invoker to cross against. The
     # append-only records must stay unlocked: presence is
-    # pinned by primary key and foreign key, not a lock.
+    # pinned by primary key and foreign key, not a lock. The
+    # parser expands every name in an OF list (FOR SHARE OF
+    # t, a locks both tables, not only the first) and reads
+    # a bare lock clause as locking every source in its
+    # statement, as PostgreSQL does (a bare FOR SHARE on the
+    # record/transfer join locks the record too); either
+    # form smuggled past a first-target-only parse would
+    # leave the inventory and the cross-check green and die
+    # only on the frozen hash. A name that resolves to no
+    # source, or a bare clause with no source, records None
+    # so both checks below fail closed.
     locked_tables = []
     for fragment in flat.split(";"):
         for lock in re.finditer(
                 r"\bFOR (SHARE|UPDATE|NO KEY UPDATE|KEY SHARE)\b"
-                r"(?: OF (\w+))?", fragment):
+                r"(?: OF (\w+(?:\s*,\s*\w+)*))?", fragment):
             sources = re.findall(
                 r"\b(?:FROM|JOIN) (app\.\w+)(?: AS (\w+))?",
-                fragment[:lock.start()])
+                fragment)
             if lock.group(2):
-                target = next(
-                    (table for table, alias in sources
-                     if alias == lock.group(2)), None)
+                targets = [
+                    next((table for table, alias in sources
+                          if alias == name), None)
+                    for name in re.split(r"\s*,\s*",
+                                         lock.group(2))]
             else:
-                target = sources[-1][0] if sources else None
-            locked_tables.append((target, lock.group(1)))
+                targets = [table for table, _ in sources] \
+                    or [None]
+            locked_tables.extend(
+                (target, lock.group(1)) for target in targets)
     app_update_tables = {
         table for privilege, table, role in EXPECTED_GRANTS_0024
         if privilege == "update" and role == "duetvault_app"
@@ -20694,6 +20708,14 @@ def mutation_fixtures_0024(sql: str) -> list[tuple[str, str, bool]]:
          "app update privilege rejected",
          once("        FOR SHARE OF t;",
               "        FOR SHARE OF a;"), True),
+        ("0024 meter accounting record share lock via OF "
+         "list without app update privilege rejected",
+         once("        FOR SHARE OF t;",
+              "        FOR SHARE OF t, a;"), True),
+        ("0024 meter accounting bare share lock on record "
+         "join without app update privilege rejected",
+         once("        FOR SHARE OF t;",
+              "        FOR SHARE;"), True),
         ("0024 meter generation step two allowed rejected",
          nth("NEW.generation <> OLD.generation + 1",
              "NEW.generation <> OLD.generation + 2", 2), True),
@@ -20928,8 +20950,10 @@ def mutation_fixtures_0024(sql: str) -> list[tuple[str, str, bool]]:
     # branch, clock rollback and window, local channel,
     # terminal phase and pairing deadline, omitted head CAS
     # and meter with account-scoped validator counts, holder
-    # not latest, exact-retry rewrite, and the admit and
-    # release bundle text order) must be rejected on a real
+    # not latest, exact-retry rewrite, record share lock at
+    # meter genesis and in alias, OF-list and bare-join form
+    # at meter accounting, and the admit and release bundle
+    # text order) must be rejected on a real
     # semantic marker/check, not only on the frozen hash and
     # not only on a generic statement-kind or read-count
     # check: assert a marker, bound, grant/revoke matrix,
