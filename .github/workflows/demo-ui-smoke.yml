@@ -82,11 +82,16 @@ jobs:
           printf 'no\n' | "$tools/avdmanager" create avd -n duetvault_demo_ui -k "$system_image"
           "$ANDROID_HOME/emulator/emulator" -avd duetvault_demo_ui -no-window -no-audio \
             -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/demo-emulator.log" 2>&1 &
-          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
-          timeout 180s adb wait-for-device
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$adb" version
+          trap '"$adb" emu kill >/dev/null 2>&1 || true' EXIT
+          if ! timeout 180s "$adb" wait-for-device; then
+            tail -80 "$RUNNER_TEMP/demo-emulator.log"
+            exit 1
+          fi
           booted=false
           for ((i = 0; i < 150; i++)); do
-            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
+            if [[ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
               booted=true
               break
             fi
@@ -96,14 +101,14 @@ jobs:
             tail -80 "$RUNNER_TEMP/demo-emulator.log"
             exit 1
           fi
-          adb shell input keyevent 82
+          "$adb" shell input keyevent 82
           for animation in window_animation_scale transition_animation_scale animator_duration_scale; do
-            adb shell settings put global "$animation" 0
+            "$adb" shell settings put global "$animation" 0
           done
           mkdir -p demo-ui-android
           (cd android && ./gradlew --no-daemon --console=plain connectedDebugAndroidTest)
           for shot in duetvault-android-space-detail duetvault-android-quota; do
-            adb exec-out run-as com.duovault.app cat "cache/$shot.png" > "demo-ui-android/$shot.png"
+            "$adb" exec-out run-as com.duovault.app cat "cache/$shot.png" > "demo-ui-android/$shot.png"
             test -s "demo-ui-android/$shot.png"
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
