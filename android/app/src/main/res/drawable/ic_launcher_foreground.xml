@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- DuetVault lock, derived from design/tools/icons.svg. Keep in sync with render-demo-icon.swift. -->
+    <path
+        android:pathData="M41,48 V41 C41,33.82 46.82,28 54,28 C61.18,28 67,33.82 67,41 V48"
+        android:strokeColor="#6ADBBE"
+        android:strokeLineCap="round"
+        android:strokeWidth="5" />
+    <path
+        android:fillColor="#6ADBBE"
+        android:pathData="M40,46 H68 A7,7 0,0 1,75 53 V70 A7,7 0,0 1,68 77 H40 A7,7 0,0 1,33 70 V53 A7,7 0,0 1,40 46 Z" />
+    <path
+        android:fillColor="#0B0C0E"
+        android:pathData="M54,55 A3.5,3.5 0,1 1,52.5 61.65 L52.5,67 A1.5,1.5 0,0 0,55.5 67 V61.65 A3.5,3.5 0,0 1,54 55 Z" />
+</vector>

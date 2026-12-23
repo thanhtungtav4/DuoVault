@@ -38,7 +38,9 @@
     <string name="space_demo_invite">Lời mời mẫu</string>
     <string name="space_detail_title">Chi tiết Space</string>
     <string name="space_detail_members">Thành viên (mẫu)</string>
-    <string name="space_detail_members_format">%1$d thành viên</string>
+    <plurals name="space_detail_members_count">
+        <item quantity="other">%1$d thành viên</item>
+    </plurals>
     <string name="space_detail_storage">Dung lượng của bạn trong Space này (mẫu)</string>
     <string name="space_detail_note">Chi tiết mẫu của bản demo: chưa có thao tác thật. Tổng đã dùng của Space sở hữu gồm cả thành viên — xem Gói &amp; dung lượng để đối chiếu.</string>
     <string name="settings_title">Cài đặt</string>

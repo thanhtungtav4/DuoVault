@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -59,8 +60,9 @@ fun SpaceDetailScreen(space: DemoData.DemoSpace) {
         ) {
             InfoRow(
                 titleRes = R.string.space_detail_members,
-                value = stringResource(
-                    R.string.space_detail_members_format,
+                value = pluralStringResource(
+                    R.plurals.space_detail_members_count,
+                    space.memberCount,
                     space.memberCount,
                 ),
             )
