@@ -958,6 +958,14 @@ def check_0027_catalog(s):
 # rollback means deferred bundle validators never fire, so
 # what is proven here is the immediate CHECK, guard and FK
 # behaviour of real rows, nothing about a committable bundle.
+_ACCOUNT_0027 = "11111111-1111-4111-8111-111111111111"
+_SPACE_0027 = "22222222-2222-4222-8222-222222222222"
+_IDENTITY_0027 = "33333333-3333-4333-8333-333333333333"
+_CANDIDATE_0027 = "44444444-4444-4444-8444-444444444444"
+_INSTANT_0027 = ("pg_catalog.date_trunc('second', "
+                 "pg_catalog.statement_timestamp())")
+
+
 def _0027_delivery_insert(delivery, source_operation, source,
                           target, variant, subkind, subject,
                           context_kind, context_space,
@@ -965,8 +973,7 @@ def _0027_delivery_insert(delivery, source_operation, source,
     def lit(value):
         return "NULL" if value is None else f"'{value}'"
 
-    instant = ("pg_catalog.date_trunc('second', "
-               "pg_catalog.statement_timestamp())")
+    instant = _INSTANT_0027
     return f"""INSERT INTO app.notification_deliveries (
         delivery_id, source_kind, source_operation_id,
         notify_target, variant_kind, subkind,
@@ -983,17 +990,14 @@ def _0027_delivery_insert(delivery, source_operation, source,
     VALUES ('{delivery}', '{source}', '{source_operation}',
         {lit(target)}, {lit(variant)}, {lit(subkind)},
         {lit(subject)}, 'email_identity',
-        '11111111-1111-4111-8111-111111111111',
-        '33333333-3333-4333-8333-333333333333',
+        '{_ACCOUNT_0027}',
+        '{_IDENTITY_0027}',
         '{context_kind}', {lit(context_space)},
         {lit(context_account)}, 3, 10, 100, 10, 30, 86400,
         86400, {instant}, {instant}, 'pending', 0, {instant},
         1, {lit(canceller)});"""
 
 
-_ACCOUNT_0027 = "11111111-1111-4111-8111-111111111111"
-_SPACE_0027 = "22222222-2222-4222-8222-222222222222"
-_CANDIDATE_0027 = "44444444-4444-4444-8444-444444444444"
 ROW_PLANTS_0027_ACCEPTED = [
     ("pending_cancelled with candidate canceller accepted",
      _0027_delivery_insert(
@@ -1028,8 +1032,7 @@ ROW_PLANTS_0027_REJECTED = [
 
 
 def check_0027_canceller_row_plants(s):
-    instant = ("pg_catalog.date_trunc('second', "
-               "pg_catalog.statement_timestamp())")
+    instant = _INSTANT_0027
     s.send("BEGIN;")
     s.send(f"""INSERT INTO app.accounts (
         account_id, generation, created_at)
