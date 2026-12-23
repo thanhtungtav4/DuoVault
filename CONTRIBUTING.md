@@ -2,7 +2,7 @@
 
 Tài liệu này là quy trình làm việc chung. Quy chuẩn viết code ở [docs/standards/coding-standards.md](docs/standards/coding-standards.md), quy tắc bảo mật và mật mã ở [docs/standards/security-rules.md](docs/standards/security-rules.md), các quyết định kiến trúc ở [docs/adr/](docs/adr/README.md), cách chia việc và cổng phát hành ở [docs/process/](docs/process/work-breakdown.md).
 
-> CI (`.github/workflows/ci.yml`) chỉ chạy trên pull request, chỉ dùng runner Linux, và bỏ qua phần Rust/Android khi PR không đụng tới. iOS build/test trên máy có Xcode; `ios.yml` chỉ chạy khi bấm tay. Hook trên máy (`lefthook.yml`) chạy cùng các kiểm tra trước khi commit/push để ít tốn phút CI.
+> CI (`.github/workflows/ci.yml`) chạy trên pull request (`opened`/`synchronize`/`reopened`/`edited` — sửa tiêu đề, nội dung hay base cũng chạy lại mọi job), trên push lên `main` và khi bấm tay; chỉ dùng runner Linux. Rust/Android bị bỏ qua khi PR không đụng tới, và bước PostgreSQL 17 chỉ bỏ qua khi PR dưới 3000 file và không đụng vùng DB; PR từ 3000 file trở lên thì paths-filter không còn đáng tin nên mọi phần đều ép chạy (fail-closed). iOS build/test trên máy có Xcode; `ios.yml` chỉ chạy khi bấm tay. Hook trên máy (`lefthook.yml`) chạy cùng các kiểm tra trước khi commit/push để ít tốn phút CI. Cấm dùng `[skip ci]` (và các biến thể `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`) trong commit message hay tiêu đề PR: nó tắt CI và làm mất bằng chứng kiểm chứng theo SHA.
 
 ## 0. Cài đặt một lần
 
@@ -16,8 +16,10 @@ Xcode cài từ App Store (cần cho iOS). Chi tiết từng phần: `core/READM
 
 - **Trước commit:** quét bí mật, link nội bộ, mockup và ma trận AC đã sinh lại, `cargo fmt`, thông điệp commit.
 - **Trước push:** `clippy` + test Rust nếu đổi Rust; unit test + lint Android nếu đổi Android.
-- **CI trên PR:** chạy lại các kiểm tra trên (job `Docs`, `Rust`, `Android` là required checks); job `Rust` còn chạy DB static check (`backend/db/check_static.py`) và migration runner tests (`backend/db/test_migration_runner.py`).
-- Push thẳng `main` không chạy CI (chỉ pull request và bấm tay), nên đừng dựa vào CI để bắt lỗi sau khi code đã vào `main`.
+- **CI trên PR:** chạy lại các kiểm tra trên. Required checks gồm `Docs`, `Rust`, `Android` và `PostgreSQL 17 fresh apply and resume`; job `Rust` còn chạy DB static check (`backend/db/check_static.py`) và migration runner tests (`backend/db/test_migration_runner.py`). Job `Rust`/`Android` bị paths-filter bỏ qua vẫn báo “Success”; job PostgreSQL 17 luôn báo check (chỉ bỏ qua bước chạy thật bên trong khi PR dưới 3000 file và không đụng `backend/db`, `tools/db`, `.github/workflows/ci.yml`, `.gitattributes` hay `.gitmodules`).
+- **CI trên push `main`:** mỗi push/merge vào `main` chạy lại toàn bộ CI (gồm PostgreSQL 17) và là bằng chứng kiểm chứng sau merge gắn với đúng SHA đó — khi báo “CI xanh trên `main`” phải nêu SHA và lần chạy tương ứng, không suy từ CI của PR. Đây không phải lý do để push thẳng `main`: quy tắc ở mục 2 (mọi thay đổi qua PR, required checks xanh trước merge) vẫn giữ nguyên.
+- **Cấm `[skip ci]`:** không đặt `[skip ci]` hay biến thể (`[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`) trong commit message/tiêu đề PR. Reviewer thấy token này thì yêu cầu bỏ và chạy lại CI; thiếu check không bao giờ tính là xanh.
+- **Bật required checks trên GitHub (việc Settings của Smith, chưa tuyên bố đã bật):** thứ tự bắt buộc là (1) merge thay đổi `ci.yml` vào `main` trước, (2) chờ lần chạy CI trên push `main` của đúng SHA merge đó và xác nhận đủ bốn tên check ở trên xuất hiện, rồi (3) Smith mới vào Settings thêm ruleset/branch protection cho `main` với bốn required status checks đó. Thêm required check trước khi workflow đã có trên `main` sẽ làm PR chờ một check không bao giờ báo. Các mục Settings liên quan cũng do Smith bật và tài liệu này không khẳng định chúng đã bật: require actions pinned to a full-length commit SHA (pin GitHub Actions), require review from Code Owners, require branches to be up to date before merging, và dismiss stale pull request approvals when new commits are pushed. Cho tới khi Smith bật và xác nhận, required checks ở trên là quy ước quy trình, chưa phải rào chắn GitHub tự cưỡng chế.
 
 ## 1. Nguồn sự thật
 
@@ -60,6 +62,7 @@ Refs: FR-09a, AC-39
 - Ghi mã FR/AC/O/R của spec ở dòng `Refs:` khi commit thực hiện hoặc thay đổi một yêu cầu.
 - Thay đổi phá tương thích (định dạng tệp, API, schema) thêm `!` sau loại và mục `BREAKING CHANGE:` trong thân.
 - Một commit làm một việc. Không trộn format lại toàn tệp với thay đổi logic.
+- Không dùng `[skip ci]` hay biến thể (`[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`) trong commit message: CI phải chạy để có bằng chứng theo SHA, kể cả trên push `main` sau merge.
 
 ## 4. Pull Request
 
@@ -69,7 +72,7 @@ Mỗi PR cần có:
 2. **Cách kiểm tra:** lệnh đã chạy, ảnh chụp/quay màn hình nếu đổi UI.
 3. **Ảnh hưởng bảo mật:** “không” hoặc mô tả ngắn (xem mục 6).
 4. **Checklist:**
-   - [ ] CI xanh (format, lint, test).
+   - [ ] CI xanh (format, lint, test) — gồm `Docs`, `Rust`, `Android`, `PostgreSQL 17 fresh apply and resume`; không dùng `[skip ci]`/biến thể trong tiêu đề PR hay commit, thiếu check không tính là xanh. Sửa tiêu đề/nội dung/base (`edited`) sẽ chạy lại mọi job nên gộp các lần sửa, tránh tốn phút CI.
    - [ ] Có test cho hành vi mới hoặc lỗi vừa sửa.
    - [ ] Đã cập nhật spec/ADR/README nếu thay đổi hành vi hoặc quyết định.
    - [ ] Không có bí mật, dữ liệu thật, email/ảnh cá nhân trong diff.
@@ -104,7 +107,7 @@ Người review kiểm tra: đúng spec, có test, lỗi xử lý đầy đủ, 
 
 - Nêu trong PR: tên, phiên bản, giấy phép, mức độ bảo trì, vì sao không dùng thứ đã có.
 - Giấy phép chấp nhận: MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0. Khác thì hỏi trước.
-- Rust: ghim phiên bản trong `Cargo.lock` (commit file này cho cả binary lẫn workspace). CI đã dựng (`.github/workflows/ci.yml`, action pin theo SHA từ commit `913748b`); khi job Rust chạy, nó chạy `cargo-deny@0.22.3` (`cargo deny check`) để chặn giấy phép và advisory. Chưa có bằng chứng CI xanh: CI chỉ trigger trên pull request/bấm tay, các push thẳng `main` gần đây không trigger CI.
+- Rust: ghim phiên bản trong `Cargo.lock` (commit file này cho cả binary lẫn workspace). CI đã dựng (`.github/workflows/ci.yml`, action pin theo SHA từ commit `913748b`); khi job Rust chạy, nó chạy `cargo-deny@0.22.3` (`cargo deny check`) để chặn giấy phép và advisory. CI trigger trên pull request, push `main` và bấm tay; bằng chứng CI xanh phải gắn với đúng SHA/lần chạy đã quan sát (trên PR là head SHA, sau merge là SHA trên `main`), chưa quan sát lần chạy xanh cho SHA đó thì không tuyên bố đã xanh.
 
 ## 8. Báo lỗ hổng bảo mật
 
