@@ -19,3 +19,13 @@ hay instrumented tests.
 - `allowBackup=false` để két không vào bản sao lưu của Android.
 - Hilt (DI) thêm khi có dịch vụ đầu tiên cần tiêm; lõi Rust (UniFFI + `cargo-ndk`) gắn ở spike S8.
 - `applicationId` `com.duovault.app` là tạm.
+
+Smoke giao diện và số thành viên (0/1/2, tiếng Việt và tiếng Anh), chỉ dùng dữ liệu demo.
+Bật một emulator Android API 29+ dành cho test, rồi chạy:
+
+```bash
+cd android && ./gradlew connectedDebugAndroidTest
+```
+
+Kết quả: `app/build/reports/androidTests/connected/debug/`. Launcher dùng adaptive icon
+trong `app/src/main/res/mipmap-anydpi-v26/`, cùng biểu tượng ổ khóa với iOS.

@@ -24,3 +24,14 @@ cho `xcodebuild test`. Cả hai dùng app demo, không cần ký hay backend.
 - `DuoVault/App/` điểm vào app; `Features/Shell|Vault|Spaces|Settings|Shared/` khung demo DuetVault (cổng khóa, tab Két/Space/Cài đặt, màn dung lượng; dữ liệu giả `DemoData`, chưa mã hóa, không máy chủ, điều hướng bằng trạng thái của `ShellViewModel`); `DesignSystem/` token màu từ mockup v2 và `Components/` dùng chung; `Resources/Localizable.xcstrings` chuỗi tiếng Việt và tiếng Anh. Tên hiển thị DuetVault, bundle/target giữ nguyên.
 - Chưa gắn lõi Rust: đóng gói XCFramework và gọi qua UniFFI là phần của spike S8.
 - Bundle ID `com.duovault.app` là tạm, đổi theo tên miền thật trước khi tạo App ID trên Apple Developer.
+
+Chạy thêm smoke giao diện trong simulator iOS 17+ đã chọn (dữ liệu mẫu; tách khỏi scheme test đơn vị):
+
+```bash
+cd ios && xcodegen generate
+xcodebuild test -project DuoVault.xcodeproj -scheme DuoVaultSmoke \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
+```
+
+Launcher demo dùng `DuoVault/Resources/Assets.xcassets/AppIcon.appiconset/DemoIcon.png`.
+Để sinh lại ảnh từ root, chạy `xcrun swift tools/mobile/render-demo-icon.swift ios/DuoVault/Resources/Assets.xcassets/AppIcon.appiconset/DemoIcon.png`.

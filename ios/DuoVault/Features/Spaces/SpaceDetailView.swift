@@ -42,9 +42,6 @@ struct SpaceDetailView: View {
     }
 
     private var membersText: String {
-        String(
-            format: String(localized: "space.detail.members.format"),
-            Int64(space.memberCount)
-        )
+        SpaceMemberLabel.text(for: space.memberCount)
     }
 }
