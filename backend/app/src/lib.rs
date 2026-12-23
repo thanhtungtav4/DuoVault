@@ -13,8 +13,11 @@
 //! adapter bundle sổ thiết bị fake/in-memory khóa derivation legacy
 //! pending provenance + ghi begin/cancel/enroll/revoke/promote nguyên tử dưới CAS,
 //! sổ tham chiếu thao tác thiết bị append-only khử trùng lặp A-B-A, và
-//! genesis bind `plan_account_creation` (insert sổ thiết bị, trả remainder). Chưa có endpoint nghiệp
-//! vụ, DTO, xác thực thật hay persistence DB thật; các module trên
+//! genesis bind `plan_account_creation` (insert sổ thiết bị, trả remainder),
+//! [`device_registry_endpoint`] — endpoint layer fake sổ thiết bị
+//! bind tài khoản theo [`AuthenticatedScope`], một `public_code`
+//! generic duy nhất, không HTTP/DTO/credential thật. Chưa có DTO,
+//! xác thực thật hay persistence DB thật; các module trên
 //! chưa được nối vào
 //! binary/`main`/router/proxy và không phải bằng chứng
 //! G1/production/AC nào.
@@ -24,6 +27,7 @@ pub mod atomic_grant;
 pub mod auth_scope;
 pub mod caller_guard;
 pub mod device_registry_bundle;
+pub mod device_registry_endpoint;
 pub mod in_memory_dev_store;
 
 pub use atomic_grant::{
@@ -40,6 +44,7 @@ pub use device_registry_bundle::{
     LastOperationKindRow, LastOperationRow, PendingBeginRefRow, PendingSlotRow, PendingStatusRow,
     ReauthMethodRow, TransferPathRow,
 };
+pub use device_registry_endpoint::{DeviceRegistryEndpoint, DeviceRegistryEndpointError};
 pub use in_memory_dev_store::{DevStoreLimits, InMemoryDevStore, StoreError};
 
 use duovault_runtime::{Router, ServiceInfo};

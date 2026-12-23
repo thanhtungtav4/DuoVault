@@ -236,9 +236,11 @@
 //! - Cột text DB dùng enum hàng đóng riêng (bảng map ở từng enum);
 //!   text lạ không biểu diễn được ở fake, parser
 //!   text/uuid/timestamptz giây nguyên là residual tầng DB. Chưa suy
-//!   snapshot từ hàng tài khoản thật, chưa endpoint/xác thực/
-//!   rate-limit; dữ liệu mất khi restart, không nối binary/router,
-//!   không phải bằng chứng G1/production/AC, không khóa crypto.
+//!   snapshot từ hàng tài khoản thật; endpoint fake bind scope ở
+//!   [`crate::device_registry_endpoint`] (store methods ngoài
+//!   genesis là `pub(crate)`), chưa xác thực thật/rate-limit; dữ
+//!   liệu mất khi restart, không nối binary/router, không phải
+//!   bằng chứng G1/production/AC, không khóa crypto.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -957,7 +959,10 @@ impl DeviceRegistryBundleStore {
     ///
     /// # Errors
     /// `NotFound`, `Poisoned`.
-    pub fn generation(&self, account_id: AccountId) -> Result<i64, DeviceRegistryBundleError> {
+    pub(crate) fn generation(
+        &self,
+        account_id: AccountId,
+    ) -> Result<i64, DeviceRegistryBundleError> {
         let bundles = self.lock()?;
         bundles
             .get(&account_id)
@@ -972,7 +977,10 @@ impl DeviceRegistryBundleStore {
     /// # Errors
     /// `NotFound`, `SnapshotMismatch`, `InvalidBundle`,
     /// `UnsupportedLastOperationAxes`, `Domain(..)`, `Poisoned`.
-    pub fn load_registry(
+    // Chỉ test trong crate dùng: endpoint fake cố ý không expose
+    // aggregate (chưa có DTO danh sách thiết bị).
+    #[allow(dead_code)]
+    pub(crate) fn load_registry(
         &self,
         account_id: AccountId,
         expected: &ExpectedDeviceBinding,
@@ -995,7 +1003,7 @@ impl DeviceRegistryBundleStore {
     /// `UnsupportedLastOperationAxes`, `CapacityFull`,
     /// `Domain(..)`, `Poisoned`.
     #[allow(clippy::too_many_arguments)]
-    pub fn begin_pending_device(
+    pub(crate) fn begin_pending_device(
         &self,
         account_id: AccountId,
         expected_generation: i64,
@@ -1110,7 +1118,7 @@ impl DeviceRegistryBundleStore {
     /// `NotFound`, `CasConflict`, `SnapshotMismatch`, `InvalidBundle`,
     /// `UnsupportedLastOperationAxes`, `Domain(..)`, `Poisoned`.
     #[allow(clippy::too_many_arguments)]
-    pub fn cancel_pending_device(
+    pub(crate) fn cancel_pending_device(
         &self,
         account_id: AccountId,
         expected_generation: i64,
@@ -1171,7 +1179,7 @@ impl DeviceRegistryBundleStore {
     /// `UnsupportedLastOperationAxes`, `OperationIdAlreadyUsed`,
     /// `CapacityFull`, `Domain(..)`, `Poisoned`.
     #[allow(clippy::too_many_arguments)]
-    pub fn enroll_device(
+    pub(crate) fn enroll_device(
         &self,
         account_id: AccountId,
         expected_generation: i64,
@@ -1270,7 +1278,7 @@ impl DeviceRegistryBundleStore {
     /// `UnsupportedLastOperationAxes`, `OperationIdAlreadyUsed`,
     /// `CapacityFull`, `Domain(..)`, `Poisoned`.
     #[allow(clippy::too_many_arguments)]
-    pub fn revoke_device(
+    pub(crate) fn revoke_device(
         &self,
         account_id: AccountId,
         expected_generation: i64,
@@ -1355,7 +1363,7 @@ impl DeviceRegistryBundleStore {
     /// Như [`Self::enroll_device`] (gồm `OperationIdAlreadyUsed`
     /// A-B-A trước domain và `CapacityFull` khi refs đầy).
     #[allow(clippy::too_many_arguments)]
-    pub fn promote_primary(
+    pub(crate) fn promote_primary(
         &self,
         account_id: AccountId,
         expected_generation: i64,
