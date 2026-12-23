@@ -39,8 +39,11 @@
 > `LAST_MIGRATION` 22→25 kèm assert ledger/catalog exact vì
 > fixture tụt sau chuỗi 0023–0025, và trước khi áp 0025 nó
 > plant từng dạng drift định nghĩa trên bốn bảng đích
-> (constraint/index/trigger/`guard_fail`/ACL/rule/collation/
-> cột dropped) trong transaction rollback để đòi preflight
+> (constraint/index/trigger/`guard_fail` + hai function thông
+> báo pin thêm/ACL/rule/collation/domain `app.text`/cột
+> dropped, gồm cast cột sang text với hằng nguyên có quote
+> và cast cột sang date) trong transaction rollback để đòi
+> preflight
 > reject; lượt chạy PG17 thật của fixture mới vẫn là
 > residual (máy Dev không có Docker), nên hash định nghĩa
 > suy từ text nguồn 0004/0014 chưa được PG17 thật xác nhận.
@@ -85,8 +88,12 @@ tiền trạng exact của bốn bảng đích**
 (`account_audit_logs`, `account_audit_log_entries`,
 `notification_deliveries`,
 `notification_delivery_undeleted_refs`) **theo định nghĩa,
-không chỉ theo tên**: cột theo tên/kiểu/nullability đúng thứ
-tự vị trí, không default/identity/generated ở cột đích nào,
+không chỉ theo tên**: cột theo tên/kiểu qualify namespace
+(`pg_catalog.text`/`pg_catalog.uuid`/`pg_catalog.int8`/
+`pg_catalog.bool`/`pg_catalog.timestamptz`, nên domain
+`app.text` không đứng thay cột text được)/nullability đúng
+thứ tự vị trí, không default/identity/generated ở cột đích
+nào,
 kèm `attcollation`, `attacl IS NULL`, `atttypmod` và không
 cột dropped; cả 64 constraint (47 CHECK, 8 FK, 3 PK, 2
 UNIQUE, 4 constraint-trigger) theo cờ validated/deferrable/
@@ -96,12 +103,20 @@ deferred/no-inherit/local/inhcount, namespace, `conkey`/
 chuỗi token chuẩn hoá `pg_get_expr(conbin)` cộng multiset
 literal exact (chuẩn hoá chỉ xoá cách viết deparse: case —
 multiset literal giữ case literal exact — qualify
-`pg_catalog`, cast, `EXTRACT`/`date_part('epoch', …)`,
-`IN`/`= ANY (ARRAY[…])`, `NOT IN`/`<> ALL (ARRAY[…])`, hằng
-số nguyên có quote, ngoặc và khoảng trắng; checker mở
-`BETWEEN` nguồn thành dạng `>=`/`<=` PG deparse; thứ tự
-token/toán tử/định danh/literal bị pin, chỉ regroup giữ
-nguyên chuỗi token là dạng không phân biệt được); cả 13
+`pg_catalog`, cast ngay sau string literal, `EXTRACT`/
+`date_part('epoch', …)`, `IN`/`= ANY (ARRAY[…])`, `NOT IN`/
+`<> ALL (ARRAY[…])`, hằng số nguyên có quote chỉ cạnh cast
+`bigint`/`numeric` (cạnh cast `text` giữ quote và mục
+multiset, nên `'1'::text` không thành `1`), ngoặc thành
+khoảng trắng và spacing cast/toán tử; checker mở `BETWEEN`
+nguồn thành dạng `>=`/`<=` PG deparse và canonicalizer
+Python của checker khớp chuỗi regexp SQL token-từng-token,
+gồm spacing `::uuid` và ngoặc hàm, nên catalog sạch không
+bị reject vì spelling; thứ tự token/toán tử/định danh/
+literal bị pin, cast trên cột/biểu thức
+(`max_tracked_entries::text >= '1'`,
+`last_occurred_at::date`) bị giữ lại và fail, chỉ regroup
+giữ nguyên chuỗi token là dạng không phân biệt được); cả 13
 index theo cờ unique/primary/nulls-not-distinct/immediate/
 clustered/exclusion/replica-identity/valid/ready/live, số
 cột/key, access method, tablespace, options, `indkey`,
@@ -117,10 +132,13 @@ rule `pg_rewrite`, không RLS/policy; `relacl` exact bốn bảng
 (owner mọi quyền bảng + đúng grant app/worker 0019, không
 grantable, không grantee lạ), `nspacl` exact schema `app`
 (owner CREATE/USAGE, app/worker chỉ USAGE), và `guard_fail`
-cùng bốn function thay thế theo owner/thuộc tính/kiểu trả
+cùng bốn function thay thế và hai function thông báo slice
+0014 không thay thế (`validate_notification_delivery`,
+`guard_notification_delivery_undeleted_refs`, trigger của
+chúng đứng trên bảng đích) theo owner/thuộc tính/kiểu trả
 về qualify/`proacl` exact/`md5(prosrc)` thân đóng băng
-(`guard_fail`: owner/app/worker EXECUTE; bốn function thay
-thế: chỉ owner). Hash định nghĩa do checker tĩnh suy từ
+(`guard_fail`: owner/app/worker EXECUTE; sáu function còn
+lại: chỉ owner). Hash định nghĩa do checker tĩnh suy từ
 inventory + text nguồn đóng băng 0004/0014 (không chép từ
 0025), cùng mẫu hash định nghĩa 0019. Cột/constraint/index/
 trigger/rule/ACL/thân function trồng hay định nghĩa lại
@@ -235,19 +253,27 @@ nullable kiểu đóng, `ADD CONSTRAINT NOT VALID` tên `_0025`,
 `DROP`/`VALIDATE`/`RENAME CONSTRAINT`, một `DROP INDEX` cạnh
 index dedupe tạo lại, bốn `CREATE OR REPLACE FUNCTION` với
 `PUBLIC` revoke lại và không grant): mọi dạng `ALTER`/`DROP`/
-replace khác bị reject ở file này và mọi file khác. Fixture
+replace khác bị reject ở file này và mọi file khác. fixture
 đột biến gồm từng literal kind/nguồn/mục đích/lý do/thẩm
 quyền/pha/subkind, biên số, giao thức constraint, cột
 `NOT NULL`/`DEFAULT`, backfill, dedupe, grant mới, preflight
 (hash định nghĩa constraint/index/trigger/RI/cột,
-`guard_fail` digest, fragment `conbin`/`confdeltype`/
-`indclass`/`indoption`/`tgattr`/`tgqual`/`pg_rewrite`/
-`attacl`, hàng `relacl`/`nspacl`/`proacl` exact) và đối
-chiếu guard; fixture bị reject phải đỏ ở
+`guard_fail` + hai function thông báo pin thêm digest,
+fragment `conbin`/`confdeltype`/`indclass`/`indoption`/
+`tgattr`/`tgqual`/`pg_rewrite`/`attacl`, hàng
+`relacl`/`nspacl`/`proacl`/kiểu trả về exact, nới cast chỉ-
+sau-literal thành cast cột, nới bỏ-quote/loại-multiset hằng
+nguyên sang cast `text`, bỏ spacing cast/ngoặc, bỏ qualify
+namespace kiểu cột) và đối chiếu guard, cộng chứng minh
+canonicalizer nguồn↔deparse khớp mà cast cột/hằng nguyên
+cạnh cast text bị reject; fixture bị reject phải đỏ ở
 marker/bound/inventory/matrix thật, không chỉ hash. Fixture
 PG17 plant từng dạng drift định nghĩa tương ứng trên DB
-thật trước khi áp 0025 (xem giới hạn bằng chứng), mỗi plant
-rollback và ledger giữ đúng 24 hàng.
+thật trước khi áp 0025 (xem giới hạn bằng chứng), gồm
+`max_tracked_entries::text >= '1'`,
+`last_occurred_at::date`, cast trong predicate index, thân/
+ACL hai function thông báo pin thêm và domain `app.text`;
+mỗi plant rollback và ledger giữ đúng 24 hàng.
 
 ## Residual / ngoài phạm vi
 

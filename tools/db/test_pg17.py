@@ -26,10 +26,14 @@ MIGRATOR = "duetvault_migrator"
 # the 0023-0025 objects. Before 0025 applies, the plant checks
 # below apply the chain to 0024, plant one definition drift at
 # a time on the four 0025 target tables (check/FK/unique
-# constraint definition, index option/predicate/opclass/
-# expression, trigger timing/WHEN/UPDATE OF/deferrable,
-# guard_fail body, table/schema/function/column ACL, rewrite
-# rule, column collation, dropped column) inside a transaction
+# constraint definition including a column cast to text with
+# a quoted integer and a column cast to date, index option/
+# predicate including a predicate cast/opclass/expression,
+# trigger timing/WHEN/UPDATE OF/deferrable, guard_fail and
+# the two pinned notification function bodies, table/schema/
+# function/column ACL, rewrite rule, column collation, a
+# domain app.text column type, dropped column) inside a
+# transaction
 # with the 0025 state row inserted, and require the 0025
 # preflight to reject it; each plant rolls back, so the clean
 # 0025 apply that follows proves the unplanted catalog passes.
@@ -529,6 +533,53 @@ PLANTS_0025 = [
      "ALTER TABLE app.account_audit_log_entries "
      "ALTER COLUMN enrollment_method TYPE text "
      "COLLATE \"C\";"),
+    ("check constraint column cast to text with quoted "
+     "integer planted",
+     "ALTER TABLE app.account_audit_logs "
+     "DROP CONSTRAINT ck_account_audit_logs_policy;\n"
+     "ALTER TABLE app.account_audit_logs "
+     "ADD CONSTRAINT ck_account_audit_logs_policy CHECK "
+     "(max_tracked_entries::text >= '1' "
+     "AND max_tracked_entries <= 50000 "
+     "AND retention_seconds BETWEEN 1 AND 31536000);"),
+    ("check constraint column cast to date planted",
+     "ALTER TABLE app.account_audit_logs "
+     "DROP CONSTRAINT ck_account_audit_logs_last_occurred;\n"
+     "ALTER TABLE app.account_audit_logs "
+     "ADD CONSTRAINT ck_account_audit_logs_last_occurred "
+     "CHECK (last_occurred_at::date >= created_at::date);"),
+    ("index predicate cast planted",
+     "DROP INDEX app.ix_notification_deliveries_claim_expiry;\n"
+     "CREATE INDEX ix_notification_deliveries_claim_expiry "
+     "ON app.notification_deliveries (claim_expires_at) "
+     "WHERE claim_expires_at::date IS NOT NULL;"),
+    ("validate_notification_delivery body replaced",
+     "CREATE OR REPLACE FUNCTION "
+     "app.validate_notification_delivery() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("guard_notification_delivery_undeleted_refs body "
+     "replaced",
+     "CREATE OR REPLACE FUNCTION "
+     "app.guard_notification_delivery_undeleted_refs() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("validate_notification_delivery acl widened",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.validate_notification_delivery() "
+     "TO duetvault_app;"),
+    ("guard_notification_delivery_undeleted_refs acl widened",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.guard_notification_delivery_undeleted_refs() "
+     "TO duetvault_worker;"),
+    ("column domain app.text planted",
+     "CREATE DOMAIN app.text AS text;\n"
+     "ALTER TABLE app.account_audit_logs "
+     "ALTER COLUMN phase TYPE app.text;"),
     ("dropped column planted",
      "ALTER TABLE app.notification_delivery_undeleted_refs "
      "ADD COLUMN planted_axis text;\n"

@@ -23,8 +23,10 @@
 -- before sending the file, the owner-owned schema app with its
 -- exact ACL, and the exact pre-state catalog of its four
 -- target tables by definition, not by name alone -- columns
--- by name, type and nullability in position order with
--- collation and no column ACL or dropped column, every
+-- by name, namespace-qualified type (pg_catalog.text, so a
+-- domain app.text cannot stand in) and nullability in
+-- position order with collation and no column ACL or
+-- dropped column, every
 -- constraint (check, foreign key, primary key, unique and
 -- constraint trigger) by validated, deferrable, inheritance,
 -- local and namespace flags, its conkey and confkey column
@@ -32,15 +34,20 @@
 -- confmatchtype actions, its backing index, and for a check
 -- constraint the md5 of the normalized pg_get_expr(conbin)
 -- token stream plus the exact literal multiset (normalization
--- erases only deparse spelling -- case, casts, pg_catalog
--- qualification, IN against = ANY (ARRAY[...]), NOT IN
--- against <> ALL (ARRAY[...]), EXTRACT against
--- date_part('epoch', ...), quoted integer constants,
--- parentheses, brackets and spacing, with the source BETWEEN
+-- erases only deparse spelling -- case, a cast immediately
+-- after a string literal, pg_catalog qualification, IN
+-- against = ANY (ARRAY[...]), NOT IN against
+-- <> ALL (ARRAY[...]), EXTRACT against
+-- date_part('epoch', ...), a quoted integer constant only
+-- beside a bigint or numeric cast, parentheses and brackets
+-- as spacing and cast spacing, with the source BETWEEN
 -- expanded to its >= / <= deparse form by the checker that
 -- derives the hash -- so token order, operators, identifiers
--- and literals are pinned and only a regrouping that keeps
--- the exact token stream is not distinguished), every index
+-- and literals are pinned, a cast on a column or expression
+-- (max_tracked_entries::text, last_occurred_at::date) and a
+-- quoted integer beside a text cast are retained and fail,
+-- and only a regrouping that keeps the exact token stream
+-- is not distinguished), every index
 -- by unique, primary, nulls-not-distinct, immediate,
 -- clustered, exclusion, replica-identity, valid, ready and
 -- live flags, key count, access method, tablespace, options,
@@ -55,9 +62,12 @@
 -- constraint, table, function, tgtype, deferrable flags,
 -- enabled state and tgqual IS NULL, no pg_rewrite rule, no
 -- row security and no policy, the exact relacl of the four
--- tables, guard_fail and the four functions it replaces by
--- owner, attributes, return type, exact proacl and body
--- digest -- so a planted or redefined column, constraint,
+-- tables, guard_fail, the four functions it replaces and
+-- the two slice 0014 notification functions it does not
+-- replace (validate_notification_delivery and
+-- guard_notification_delivery_undeleted_refs) by owner,
+-- attributes, return type, exact proacl and body digest --
+-- so a planted or redefined column, constraint,
 -- index, trigger, rule, ACL or function body on a target
 -- table fails here instead of being adopted or silently
 -- widened). Running the chain by hand (for example
@@ -155,8 +165,9 @@ BEGIN;
 -- (account_audit_logs, account_audit_log_entries,
 -- notification_deliveries and
 -- notification_delivery_undeleted_refs) by definition, not by
--- name alone: columns by name, type and nullability in
--- position order with no default, identity or generated axis
+-- name alone: columns by name, namespace-qualified type and
+-- nullability in position order with no default, identity
+-- or generated axis
 -- anywhere, collation and no column ACL or dropped column,
 -- constraints (including the four constraint-trigger rows)
 -- by name, type and validated flag in the arrays below and by
@@ -170,7 +181,8 @@ BEGIN;
 -- dedupe index by its exact old column list and unique nulls
 -- not distinct shape, no pg_rewrite rule, no row security and
 -- no policy, the exact relacl of the four tables, and
--- guard_fail plus the four replaced functions by owner,
+-- guard_fail plus the four replaced functions and the two
+-- pinned slice 0014 notification functions by owner,
 -- attributes, return type, exact proacl and body digest.
 -- Drift elsewhere in the earlier inventory or grant
 -- matrix after those slices ran is not re-asserted here: it
@@ -337,12 +349,17 @@ BEGIN
     END IF;
     -- The four target tables exist in schema app under the
     -- owner with the slice 0019 table attributes, and
-    -- guard_fail plus the four functions this slice replaces
-    -- exist with their exact frozen attributes and body
-    -- digests and no PUBLIC privilege (their exact proacl and
-    -- return types are pinned with the ACL block below): a
-    -- planted or drifted guard body, guard_fail included,
-    -- fails here instead of being replaced over.
+    -- guard_fail, the four functions this slice replaces and
+    -- the two slice 0014 notification functions it does not
+    -- replace (validate_notification_delivery and
+    -- guard_notification_delivery_undeleted_refs, whose
+    -- triggers stand on the target tables) exist with their
+    -- exact frozen attributes and body digests and no PUBLIC
+    -- privilege (their exact proacl and return types are
+    -- pinned with the ACL block below): a planted or drifted
+    -- guard or validator body, guard_fail included, fails
+    -- here instead of being replaced over or standing
+    -- unexamined.
     IF (SELECT count(*) FROM pg_class
             WHERE relnamespace = app_schema_oid
                 AND relkind = 'r'
@@ -495,11 +512,62 @@ BEGIN
                     SELECT 1
                     FROM aclexplode(
                         nullif(proacl, '{}'::aclitem[])) AS a
+                    WHERE a.grantee = 0))
+        OR NOT EXISTS (
+            SELECT 1 FROM pg_proc
+            WHERE pronamespace = app_schema_oid
+                AND proname = 'validate_notification_delivery'
+                AND proowner = owner_oid
+                AND NOT prosecdef
+                AND pronargs = 0
+                AND prokind = 'f'
+                AND provolatile = 'v'
+                AND NOT proisstrict
+                AND proparallel = 'u'
+                AND prosupport = '0'::oid
+                AND NOT proleakproof
+                AND prolang = (SELECT oid FROM pg_language
+                    WHERE lanname = 'plpgsql')
+                AND proconfig IS NOT DISTINCT FROM
+                    ARRAY['search_path='
+                        || pg_catalog.quote_ident('')]
+                AND md5(prosrc) = 'e5c8843d52d5f974247326cae8b01909'
+                AND proacl IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM aclexplode(
+                        nullif(proacl, '{}'::aclitem[])) AS a
+                    WHERE a.grantee = 0))
+        OR NOT EXISTS (
+            SELECT 1 FROM pg_proc
+            WHERE pronamespace = app_schema_oid
+                AND proname = 'guard_notification_delivery_undeleted_refs'
+                AND proowner = owner_oid
+                AND NOT prosecdef
+                AND pronargs = 0
+                AND prokind = 'f'
+                AND provolatile = 'v'
+                AND NOT proisstrict
+                AND proparallel = 'u'
+                AND prosupport = '0'::oid
+                AND NOT proleakproof
+                AND prolang = (SELECT oid FROM pg_language
+                    WHERE lanname = 'plpgsql')
+                AND proconfig IS NOT DISTINCT FROM
+                    ARRAY['search_path='
+                        || pg_catalog.quote_ident('')]
+                AND md5(prosrc) = '713ed97197de228828c0f0e779d3726f'
+                AND proacl IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM aclexplode(
+                        nullif(proacl, '{}'::aclitem[])) AS a
                     WHERE a.grantee = 0)) THEN
         RAISE EXCEPTION 'duetvault audit notification kinds preflight failed';
     END IF;
     -- The exact pre-state catalog of the four target tables:
-    -- columns by name, type and nullability in position order
+    -- columns by name, namespace-qualified type and
+    -- nullability in position order
     -- (so no payload column of this slice pre-exists and no
     -- axis was added, dropped, retyped or reordered since
     -- slices 0004 and 0014), no default, identity or generated
@@ -575,40 +643,42 @@ BEGIN
                 'recipient_account_id', 'recipient_device_id',
                 'recipient_identity_id', 'recipient_closure_id']
         OR (SELECT array_agg(
-                a.attname::text || ':' || ty.typname::text
+                a.attname::text || ':' || tn.nspname::text
+                    || '.' || ty.typname::text
                     || ':' || a.attnotnull::text
                 ORDER BY a.attnum)
             FROM pg_attribute AS a
             JOIN pg_class AS c ON c.oid = a.attrelid
             JOIN pg_type AS ty ON ty.oid = a.atttypid
+            JOIN pg_namespace AS tn ON tn.oid = ty.typnamespace
             WHERE c.relnamespace = app_schema_oid
                 AND c.relname = 'account_audit_logs'
                 AND a.attnum > 0 AND NOT a.attisdropped)
             IS DISTINCT FROM ARRAY[
-                'account_id:uuid:true', 'phase:text:true',
-                'max_tracked_entries:int8:true',
-                'retention_seconds:int8:true', 'generation:int8:true',
-                'first_sequence:int8:true', 'last_sequence:int8:true',
-                'purged_count:int8:true', 'created_at:timestamptz:true',
-                'last_occurred_at:timestamptz:true',
-                'last_operation_kind:text:true',
-                'last_operation_id:uuid:true',
-                'last_operation_recorded_at:timestamptz:true',
-                'last_operation_source_kind:text:false',
-                'last_operation_entry_kind:text:false',
-                'last_operation_enrollment_method:text:false',
-                'last_operation_was_primary:bool:false',
-                'last_operation_transfer_path:text:false',
-                'last_operation_cancellation_channel:text:false',
-                'last_operation_transfer_channel:text:false',
-                'last_operation_failure_cause:text:false',
-                'last_operation_actor_kind:text:false',
-                'last_operation_actor_device_id:uuid:false',
-                'last_operation_subject_kind:text:false',
-                'last_operation_subject_id:uuid:false',
-                'last_operation_sequence:int8:false',
-                'last_operation_purged_count:int8:false',
-                'last_operation_through_sequence:int8:false']
+                'account_id:pg_catalog.uuid:true', 'phase:pg_catalog.text:true',
+                'max_tracked_entries:pg_catalog.int8:true',
+                'retention_seconds:pg_catalog.int8:true', 'generation:pg_catalog.int8:true',
+                'first_sequence:pg_catalog.int8:true', 'last_sequence:pg_catalog.int8:true',
+                'purged_count:pg_catalog.int8:true', 'created_at:pg_catalog.timestamptz:true',
+                'last_occurred_at:pg_catalog.timestamptz:true',
+                'last_operation_kind:pg_catalog.text:true',
+                'last_operation_id:pg_catalog.uuid:true',
+                'last_operation_recorded_at:pg_catalog.timestamptz:true',
+                'last_operation_source_kind:pg_catalog.text:false',
+                'last_operation_entry_kind:pg_catalog.text:false',
+                'last_operation_enrollment_method:pg_catalog.text:false',
+                'last_operation_was_primary:pg_catalog.bool:false',
+                'last_operation_transfer_path:pg_catalog.text:false',
+                'last_operation_cancellation_channel:pg_catalog.text:false',
+                'last_operation_transfer_channel:pg_catalog.text:false',
+                'last_operation_failure_cause:pg_catalog.text:false',
+                'last_operation_actor_kind:pg_catalog.text:false',
+                'last_operation_actor_device_id:pg_catalog.uuid:false',
+                'last_operation_subject_kind:pg_catalog.text:false',
+                'last_operation_subject_id:pg_catalog.uuid:false',
+                'last_operation_sequence:pg_catalog.int8:false',
+                'last_operation_purged_count:pg_catalog.int8:false',
+                'last_operation_through_sequence:pg_catalog.int8:false']
         OR (SELECT array_agg(
                 con.conname::text || ':' || con.contype::text
                     || ':' || con.convalidated::text
@@ -663,25 +733,27 @@ BEGIN
                 'trg_account_audit_logs_guard:guard_account_audit_logs',
                 'trg_account_audit_logs_valid:validate_account_audit_log']
         OR (SELECT array_agg(
-                a.attname::text || ':' || ty.typname::text
+                a.attname::text || ':' || tn.nspname::text
+                    || '.' || ty.typname::text
                     || ':' || a.attnotnull::text
                 ORDER BY a.attnum)
             FROM pg_attribute AS a
             JOIN pg_class AS c ON c.oid = a.attrelid
             JOIN pg_type AS ty ON ty.oid = a.atttypid
+            JOIN pg_namespace AS tn ON tn.oid = ty.typnamespace
             WHERE c.relnamespace = app_schema_oid
                 AND c.relname = 'account_audit_log_entries'
                 AND a.attnum > 0 AND NOT a.attisdropped)
             IS DISTINCT FROM ARRAY[
-                'account_id:uuid:true', 'sequence:int8:true',
-                'source_kind:text:true', 'source_operation_id:uuid:true',
-                'kind:text:true', 'enrollment_method:text:false',
-                'was_primary:bool:false', 'transfer_path:text:false',
-                'cancellation_channel:text:false',
-                'transfer_channel:text:false', 'failure_cause:text:false',
-                'actor_kind:text:true', 'actor_device_id:uuid:false',
-                'subject_kind:text:true', 'subject_id:uuid:false',
-                'occurred_at:timestamptz:true']
+                'account_id:pg_catalog.uuid:true', 'sequence:pg_catalog.int8:true',
+                'source_kind:pg_catalog.text:true', 'source_operation_id:pg_catalog.uuid:true',
+                'kind:pg_catalog.text:true', 'enrollment_method:pg_catalog.text:false',
+                'was_primary:pg_catalog.bool:false', 'transfer_path:pg_catalog.text:false',
+                'cancellation_channel:pg_catalog.text:false',
+                'transfer_channel:pg_catalog.text:false', 'failure_cause:pg_catalog.text:false',
+                'actor_kind:pg_catalog.text:true', 'actor_device_id:pg_catalog.uuid:false',
+                'subject_kind:pg_catalog.text:true', 'subject_id:pg_catalog.uuid:false',
+                'occurred_at:pg_catalog.timestamptz:true']
         OR (SELECT array_agg(
                 con.conname::text || ':' || con.contype::text
                     || ':' || con.convalidated::text
@@ -739,66 +811,68 @@ BEGIN
                 'trg_account_audit_log_entries_guard:guard_account_audit_log_entries',
                 'trg_account_audit_log_entries_valid:validate_account_audit_log']
         OR (SELECT array_agg(
-                a.attname::text || ':' || ty.typname::text
+                a.attname::text || ':' || tn.nspname::text
+                    || '.' || ty.typname::text
                     || ':' || a.attnotnull::text
                 ORDER BY a.attnum)
             FROM pg_attribute AS a
             JOIN pg_class AS c ON c.oid = a.attrelid
             JOIN pg_type AS ty ON ty.oid = a.atttypid
+            JOIN pg_namespace AS tn ON tn.oid = ty.typnamespace
             WHERE c.relnamespace = app_schema_oid
                 AND c.relname = 'notification_deliveries'
                 AND a.attnum > 0 AND NOT a.attisdropped)
             IS DISTINCT FROM ARRAY[
-                'delivery_id:uuid:true', 'source_kind:text:true',
-                'source_operation_id:uuid:true',
-                'notify_target:text:false', 'variant_kind:text:false',
-                'subkind:text:false', 'kind_subject_device_id:uuid:false',
-                'kind_from_device_id:uuid:false',
-                'kind_to_device_id:uuid:false',
-                'kind_primary_device_id:uuid:false',
-                'kind_to_identity_id:uuid:false',
-                'closure_outcome:text:false', 'recipient_kind:text:true',
-                'recipient_account_id:uuid:true',
-                'recipient_device_id:uuid:false',
-                'recipient_identity_id:uuid:false',
-                'recipient_closure_id:uuid:false',
-                'context_kind:text:true', 'context_space_id:uuid:false',
-                'context_account_id:uuid:false',
-                'policy_max_attempts:int8:true',
-                'policy_initial_backoff_seconds:int8:true',
-                'policy_max_backoff_seconds:int8:true',
-                'policy_jitter_percent:int8:true',
-                'policy_claim_ttl_seconds:int8:true',
-                'policy_max_delivery_age_seconds:int8:true',
-                'policy_terminal_retention_seconds:int8:true',
-                'occurred_at:timestamptz:true',
-                'created_at:timestamptz:true', 'state_kind:text:true',
-                'attempt_count:int8:true',
-                'next_attempt_at:timestamptz:false', 'claim_id:uuid:false',
-                'claimed_at:timestamptz:false',
-                'claim_expires_at:timestamptz:false',
-                'failure_kind:text:false',
-                'failure_retry_after_seconds:int8:false',
-                'suppression_reason:text:false',
-                'terminal_at:timestamptz:false',
-                'terminal_kind:text:false', 'generation:int8:true',
-                'last_operation_id:uuid:false',
-                'last_operation_kind:text:false',
-                'last_operation_at:timestamptz:false',
-                'last_claim_id:uuid:false',
-                'last_eligibility_class:text:false',
-                'last_observed_at:timestamptz:false',
-                'last_attempt:int8:false',
-                'last_claim_expires_at:timestamptz:false',
-                'last_reclaimed_attempt:int8:false',
-                'last_outcome_kind:text:false',
-                'last_failure_kind:text:false',
-                'last_failure_retry_after_seconds:int8:false',
-                'last_jitter_seconds:int8:false',
-                'last_applied_backoff_seconds:int8:false',
-                'last_next_attempt_at:timestamptz:false',
-                'last_reason:text:false', 'last_attempts_done:int8:false',
-                'resulting_generation:int8:false']
+                'delivery_id:pg_catalog.uuid:true', 'source_kind:pg_catalog.text:true',
+                'source_operation_id:pg_catalog.uuid:true',
+                'notify_target:pg_catalog.text:false', 'variant_kind:pg_catalog.text:false',
+                'subkind:pg_catalog.text:false', 'kind_subject_device_id:pg_catalog.uuid:false',
+                'kind_from_device_id:pg_catalog.uuid:false',
+                'kind_to_device_id:pg_catalog.uuid:false',
+                'kind_primary_device_id:pg_catalog.uuid:false',
+                'kind_to_identity_id:pg_catalog.uuid:false',
+                'closure_outcome:pg_catalog.text:false', 'recipient_kind:pg_catalog.text:true',
+                'recipient_account_id:pg_catalog.uuid:true',
+                'recipient_device_id:pg_catalog.uuid:false',
+                'recipient_identity_id:pg_catalog.uuid:false',
+                'recipient_closure_id:pg_catalog.uuid:false',
+                'context_kind:pg_catalog.text:true', 'context_space_id:pg_catalog.uuid:false',
+                'context_account_id:pg_catalog.uuid:false',
+                'policy_max_attempts:pg_catalog.int8:true',
+                'policy_initial_backoff_seconds:pg_catalog.int8:true',
+                'policy_max_backoff_seconds:pg_catalog.int8:true',
+                'policy_jitter_percent:pg_catalog.int8:true',
+                'policy_claim_ttl_seconds:pg_catalog.int8:true',
+                'policy_max_delivery_age_seconds:pg_catalog.int8:true',
+                'policy_terminal_retention_seconds:pg_catalog.int8:true',
+                'occurred_at:pg_catalog.timestamptz:true',
+                'created_at:pg_catalog.timestamptz:true', 'state_kind:pg_catalog.text:true',
+                'attempt_count:pg_catalog.int8:true',
+                'next_attempt_at:pg_catalog.timestamptz:false', 'claim_id:pg_catalog.uuid:false',
+                'claimed_at:pg_catalog.timestamptz:false',
+                'claim_expires_at:pg_catalog.timestamptz:false',
+                'failure_kind:pg_catalog.text:false',
+                'failure_retry_after_seconds:pg_catalog.int8:false',
+                'suppression_reason:pg_catalog.text:false',
+                'terminal_at:pg_catalog.timestamptz:false',
+                'terminal_kind:pg_catalog.text:false', 'generation:pg_catalog.int8:true',
+                'last_operation_id:pg_catalog.uuid:false',
+                'last_operation_kind:pg_catalog.text:false',
+                'last_operation_at:pg_catalog.timestamptz:false',
+                'last_claim_id:pg_catalog.uuid:false',
+                'last_eligibility_class:pg_catalog.text:false',
+                'last_observed_at:pg_catalog.timestamptz:false',
+                'last_attempt:pg_catalog.int8:false',
+                'last_claim_expires_at:pg_catalog.timestamptz:false',
+                'last_reclaimed_attempt:pg_catalog.int8:false',
+                'last_outcome_kind:pg_catalog.text:false',
+                'last_failure_kind:pg_catalog.text:false',
+                'last_failure_retry_after_seconds:pg_catalog.int8:false',
+                'last_jitter_seconds:pg_catalog.int8:false',
+                'last_applied_backoff_seconds:pg_catalog.int8:false',
+                'last_next_attempt_at:pg_catalog.timestamptz:false',
+                'last_reason:pg_catalog.text:false', 'last_attempts_done:pg_catalog.int8:false',
+                'resulting_generation:pg_catalog.int8:false']
         OR (SELECT array_agg(
                 con.conname::text || ':' || con.contype::text
                     || ':' || con.convalidated::text
@@ -848,18 +922,20 @@ BEGIN
                 'trg_notification_deliveries_guard:guard_notification_deliveries',
                 'trg_notification_deliveries_valid:validate_notification_delivery']
         OR (SELECT array_agg(
-                a.attname::text || ':' || ty.typname::text
+                a.attname::text || ':' || tn.nspname::text
+                    || '.' || ty.typname::text
                     || ':' || a.attnotnull::text
                 ORDER BY a.attnum)
             FROM pg_attribute AS a
             JOIN pg_class AS c ON c.oid = a.attrelid
             JOIN pg_type AS ty ON ty.oid = a.atttypid
+            JOIN pg_namespace AS tn ON tn.oid = ty.typnamespace
             WHERE c.relnamespace = app_schema_oid
                 AND c.relname = 'notification_delivery_undeleted_refs'
                 AND a.attnum > 0 AND NOT a.attisdropped)
             IS DISTINCT FROM ARRAY[
-                'delivery_id:uuid:true', 'ref_kind:text:true',
-                'ref_space_id:uuid:false']
+                'delivery_id:pg_catalog.uuid:true', 'ref_kind:pg_catalog.text:true',
+                'ref_space_id:pg_catalog.uuid:false']
         OR (SELECT array_agg(
                 con.conname::text || ':' || con.contype::text
                     || ':' || con.convalidated::text
@@ -915,14 +991,21 @@ BEGIN
     -- exact literal multiset. The normalization chain below
     -- erases only deparse spelling: case (the literal multiset
     -- beside it keeps literal case exact), pg_catalog
-    -- qualification, casts, EXTRACT against
+    -- qualification, a cast immediately after a string
+    -- literal (a cast on a column or expression is retained:
+    -- max_tracked_entries::text >= '1' and
+    -- last_occurred_at::date fail), EXTRACT against
     -- date_part('epoch', ...), IN against = ANY (ARRAY[...]),
-    -- NOT IN against <> ALL (ARRAY[...]), quoted integer
-    -- constants, parentheses, brackets and spacing; the
-    -- checker expands each source BETWEEN to the >= / <= form
-    -- PostgreSQL deparses. Token order, operators, identifiers
-    -- and literals stay pinned; a regrouping that preserves
-    -- the exact token stream is the one form not distinguished.
+    -- NOT IN against <> ALL (ARRAY[...]), a quoted integer
+    -- constant only beside a bigint or numeric cast (beside
+    -- a text cast its quotes and its literal-multiset entry
+    -- stay), parentheses and brackets as spacing, and cast
+    -- spacing; the checker expands each source BETWEEN to the
+    -- >= / <= form PostgreSQL deparses, and its canonicalizer
+    -- mirrors this chain token for token. Token order,
+    -- operators, identifiers and literals stay pinned; a
+    -- regrouping that preserves the exact token stream is the
+    -- one form not distinguished.
     -- Indexes: all 13 by name, namespace, table, unique,
     -- primary, nulls-not-distinct, immediate, clustered,
     -- exclusion, replica-identity, valid, ready and live
@@ -992,19 +1075,21 @@ BEGIN
                         btrim(regexp_replace(regexp_replace(
                         regexp_replace(regexp_replace(regexp_replace(
                         regexp_replace(regexp_replace(regexp_replace(
-                        regexp_replace(lower(pg_get_expr(
+                        regexp_replace(regexp_replace(lower(pg_get_expr(
                             con.conbin, con.conrelid)),
                             'pg_catalog\.', '', 'g'),
-                            '::(text|uuid|bigint|integer|boolean|numeric|double precision|timestamp with time zone|timestamp without time zone|interval|date)',
-                            '', 'g'),
-                            'date_part\(''epoch'',',
+                            '''(-?[0-9]+)''\s*::\s*(bigint|numeric)',
+                            '\1', 'g'),
+                            '(''[^'']*'')\s*::\s*(?:text|uuid|bigint|integer|boolean|numeric|double precision|timestamp with time zone|timestamp without time zone|interval|date)',
+                            '\1', 'g'),
+                            'date_part\s*\(\s*''epoch''\s*,',
                             'extract(epoch from', 'g'),
-                            '= any \(array\[', ' in (', 'g'),
-                            '<> all \(array\[', ' not in (', 'g'),
-                            '''(-?[0-9]+)''', '\1', 'g'),
-                            '[()\[\]]', '', 'g'),
+                            '=\s*any\s*\(\s*array\s*\[', ' in (', 'g'),
+                            '<>\s*all\s*\(\s*array\s*\[', ' not in (', 'g'),
+                            '[()\[\]]', ' ', 'g'),
                             '(<>|<=|>=|=|<|>|\+|-|\*|/|%|,)',
                             ' \1 ', 'g'),
+                            '::', ' :: ', 'g'),
                             '\s+', ' ', 'g')))
                         ELSE '-' END
                     || ':' || CASE WHEN con.contype = 'c' THEN md5(
@@ -1014,9 +1099,11 @@ BEGIN
                             FROM regexp_matches(
                                 pg_get_expr(con.conbin,
                                     con.conrelid),
-                                '''([^'']*)''', 'g') AS m
+                                '''([^'']*)''(?:\s*::\s*(?:pg_catalog\.)?(text|uuid|bigint|integer|boolean|numeric|double precision|timestamp with time zone|timestamp without time zone|interval|date))?',
+                                'g') AS m
                             WHERE m[1] <> 'epoch'
-                                AND m[1] !~ '^-?[0-9]+$'), ''))
+                                AND NOT (m[1] ~ '^-?[0-9]+$'
+                                    AND m[2] IN ('bigint', 'numeric'))), ''))
                         ELSE '-' END,
                 ',' ORDER BY c.relname COLLATE "C",
                     con.conname COLLATE "C")
@@ -1028,7 +1115,7 @@ BEGIN
                     'notification_deliveries',
                     'notification_delivery_undeleted_refs')), ''),
             'UTF8')), 'hex')
-            <> '9986b28a01b55cb07932adc65ad37dfd366f3d721d3ccfae11c881552dac31cd'
+            <> '064d56fa2cf9cced0e4e9d68161dea491ffefe1876f70958e4f7dda00442f10a'
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(
                 ic.relname || ':'
@@ -1100,19 +1187,21 @@ BEGIN
                         ELSE btrim(regexp_replace(regexp_replace(
                         regexp_replace(regexp_replace(regexp_replace(
                         regexp_replace(regexp_replace(regexp_replace(
-                        regexp_replace(lower(pg_get_expr(
+                        regexp_replace(regexp_replace(lower(pg_get_expr(
                             ix.indpred, ix.indrelid)),
                             'pg_catalog\.', '', 'g'),
-                            '::(text|uuid|bigint|integer|boolean|numeric|double precision|timestamp with time zone|timestamp without time zone|interval|date)',
-                            '', 'g'),
-                            'date_part\(''epoch'',',
+                            '''(-?[0-9]+)''\s*::\s*(bigint|numeric)',
+                            '\1', 'g'),
+                            '(''[^'']*'')\s*::\s*(?:text|uuid|bigint|integer|boolean|numeric|double precision|timestamp with time zone|timestamp without time zone|interval|date)',
+                            '\1', 'g'),
+                            'date_part\s*\(\s*''epoch''\s*,',
                             'extract(epoch from', 'g'),
-                            '= any \(array\[', ' in (', 'g'),
-                            '<> all \(array\[', ' not in (', 'g'),
-                            '''(-?[0-9]+)''', '\1', 'g'),
-                            '[()\[\]]', '', 'g'),
+                            '=\s*any\s*\(\s*array\s*\[', ' in (', 'g'),
+                            '<>\s*all\s*\(\s*array\s*\[', ' not in (', 'g'),
+                            '[()\[\]]', ' ', 'g'),
                             '(<>|<=|>=|=|<|>|\+|-|\*|/|%|,)',
                             ' \1 ', 'g'),
+                            '::', ' :: ', 'g'),
                             '\s+', ' ', 'g'))
                         END
                     || ':' || (ix.indexprs IS NULL),
@@ -1267,10 +1356,11 @@ BEGIN
     -- (owner CREATE and USAGE, app and worker USAGE only),
     -- the proacl of guard_fail (owner, app and worker EXECUTE,
     -- the one direct-call helper slice 0019 grants) and of the
-    -- four replaced functions (owner EXECUTE only), and the
-    -- schema-qualified return type of all five functions, so a
-    -- same-named function returning a type from another schema
-    -- cannot stand in for a guard.
+    -- four replaced functions and the two pinned slice 0014
+    -- notification functions (owner EXECUTE only), and the
+    -- schema-qualified return type of all seven functions, so
+    -- a same-named function returning a type from another
+    -- schema cannot stand in for a guard or validator.
     IF (SELECT array_agg(
                 c.relname || ':' || coalesce(gr.rolname, '-')
                     || ':' || a.privilege_type
@@ -1371,7 +1461,9 @@ BEGIN
                     'guard_account_audit_logs',
                     'guard_account_audit_log_entries',
                     'validate_account_audit_log',
-                    'guard_notification_deliveries'))
+                    'guard_notification_deliveries',
+                    'validate_notification_delivery',
+                    'guard_notification_delivery_undeleted_refs'))
             IS DISTINCT FROM ARRAY[
                 'guard_account_audit_log_entries:duetvault_owner:EXECUTE:false:duetvault_owner',
                 'guard_account_audit_logs:duetvault_owner:EXECUTE:false:duetvault_owner',
@@ -1379,7 +1471,9 @@ BEGIN
                 'guard_fail:duetvault_owner:EXECUTE:false:duetvault_owner',
                 'guard_fail:duetvault_worker:EXECUTE:false:duetvault_owner',
                 'guard_notification_deliveries:duetvault_owner:EXECUTE:false:duetvault_owner',
-                'validate_account_audit_log:duetvault_owner:EXECUTE:false:duetvault_owner']
+                'guard_notification_delivery_undeleted_refs:duetvault_owner:EXECUTE:false:duetvault_owner',
+                'validate_account_audit_log:duetvault_owner:EXECUTE:false:duetvault_owner',
+                'validate_notification_delivery:duetvault_owner:EXECUTE:false:duetvault_owner']
         OR (SELECT array_agg(
                 p.proname || ':' || tn.nspname || '.' || t.typname
                 ORDER BY p.proname COLLATE "C")
@@ -1391,13 +1485,17 @@ BEGIN
                     'guard_account_audit_logs',
                     'guard_account_audit_log_entries',
                     'validate_account_audit_log',
-                    'guard_notification_deliveries'))
+                    'guard_notification_deliveries',
+                    'validate_notification_delivery',
+                    'guard_notification_delivery_undeleted_refs'))
             IS DISTINCT FROM ARRAY[
                 'guard_account_audit_log_entries:pg_catalog.trigger',
                 'guard_account_audit_logs:pg_catalog.trigger',
                 'guard_fail:pg_catalog.void',
                 'guard_notification_deliveries:pg_catalog.trigger',
-                'validate_account_audit_log:pg_catalog.trigger'] THEN
+                'guard_notification_delivery_undeleted_refs:pg_catalog.trigger',
+                'validate_account_audit_log:pg_catalog.trigger',
+                'validate_notification_delivery:pg_catalog.trigger'] THEN
         RAISE EXCEPTION 'duetvault audit notification kinds preflight failed';
     END IF;
     -- No rewrite rule on a target table (a rule could rewrite

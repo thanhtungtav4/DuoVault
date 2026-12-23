@@ -29,13 +29,19 @@ tên canonical không còn `_0025`, dedupe exact, `PUBLIC` không
 EXECUTE bốn function thay thế), không nới assertion nào.
 Fixture chạy chuỗi tới 0024 trước, plant từng dạng drift
 định nghĩa trên bốn bảng đích của 0025 trong transaction
-kèm hàng state 25 (CHECK mở rộng/chưa validate, FK đổi
-action, UNIQUE đổi cột khoá, index đổi ordering/predicate/
-opclass-collation/expression, trigger hẹp timing/thêm
-`WHEN`/`UPDATE OF`/constraint trigger initially immediate,
-thân `guard_fail` thay, ACL bảng/cột/schema/function mở
-rộng, rule `pg_rewrite`, collation cột đổi, cột dropped),
-đòi file 0025 fail preflight, rollback từng plant và kiểm
+kèm hàng state 25 (28 plant: CHECK mở rộng/chưa validate/
+cast cột sang text với hằng nguyên có quote/cast cột sang
+date, FK đổi action, UNIQUE đổi cột khoá, index đổi
+ordering/predicate/cast trong predicate/opclass-collation/
+expression, trigger hẹp timing/thêm `WHEN`/`UPDATE OF`/
+constraint trigger initially immediate, thân `guard_fail`
+và hai function thông báo pin thêm
+(`validate_notification_delivery`,
+`guard_notification_delivery_undeleted_refs`) thay, ACL
+bảng/cột/schema/function mở rộng gồm hai function đó, rule
+`pg_rewrite`, collation cột đổi, domain `app.text` đứng thay
+kiểu cột, cột dropped), đòi file 0025 fail preflight,
+rollback từng plant và kiểm
 ledger còn đúng 24 hàng, rồi mới áp 0025 sạch và chạy lại
 không pending. Lượt chạy PG17 thật của fixture mới **chưa
 chứng minh** (máy Dev không có Docker), gồm xác nhận hash

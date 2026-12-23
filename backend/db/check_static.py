@@ -21294,10 +21294,10 @@ EXPECTED_HASHES_0025 = {'alter-add-column:account_audit_log_entries': '32449187b
  'function:guard_notification_deliveries': 'c4e3af7ab490c27a',
  'function:validate_account_audit_log': 'b62bdeca259de26b',
  'index:uq_notification_deliveries_dedupe': '0961774d14d4e7a3',
- 'migration:normalized': 'c4ba8e2c36994cc3',
+ 'migration:normalized': '93b1503e30cedbac',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': '24ca32a4baffb61b',
+ 'statement:do:0': '82069cd40f017770',
  'statement:revoke:0': '20cf8deacfe7e812',
  'statement:revoke:1': 'fa4f01b8a78a8467',
  'statement:revoke:2': '616937762104aa42',
@@ -21481,8 +21481,24 @@ MARKERS_0025 = [
     ("preflight exact 25 applied rows", "<> 25", 1),
     ("preflight own state row",
      "'25:0025_audit_notification_kinds.sql'", 1),
-    ("preflight guard_fail and four replaced function body "
-     "digests", "md5(prosrc) = '", 5),
+    ("preflight guard_fail, four replaced and two pinned "
+     "notification function body digests", "md5(prosrc) = '", 7),
+    ("preflight cast stripped only after string literal",
+     "(''[^'']*'')\\s*::\\s*(?:text|uuid|bigint|integer|"
+     "boolean|numeric|double precision|timestamp with time "
+     "zone|timestamp without time zone|interval|date)", 2),
+    ("preflight quoted integer unquoted only beside bigint "
+     "or numeric cast",
+     "'''(-?[0-9]+)''\\s*::\\s*(bigint|numeric)", 2),
+    ("preflight literal multiset integer exclusion only "
+     "beside bigint or numeric cast",
+     "m[2] IN ('bigint', 'numeric')", 1),
+    ("preflight retained cast spacing normalized",
+     "' :: ', 'g'", 2),
+    ("preflight parentheses normalized to spacing",
+     "'[()\\[\\]]', ' ', 'g'", 2),
+    ("preflight column type namespace qualified",
+     "tn.nspname::text", 4),
     ("preflight check definition conbin token stream",
      "pg_get_expr( con.conbin, con.conrelid)", 1),
     ("preflight check definition literal multiset",
@@ -21517,7 +21533,7 @@ MARKERS_0025 = [
     ("preflight column attacl pin", "a.attacl IS NULL", 1),
     ("preflight schema nspacl pin", "n.nspacl", 1),
     ("preflight table relacl pin", "relacl", 3),
-    ("preflight function proacl pin", "proacl", 11),
+    ("preflight function proacl pin", "proacl", 15),
     ("preflight migrator session",
      "session_user <> 'duetvault_migrator'", 1),
     ("preflight owner role",
@@ -21616,16 +21632,27 @@ EXPECTED_REVOKES_0025 = {
 # normalization mirrors the SQL regexp_replace chain over the
 # PostgreSQL deparse and erases only deparse spelling: case
 # (the literal multiset keeps literal case exact), pg_catalog
-# qualification, casts, EXTRACT against date_part('epoch', ...),
-# IN against = ANY (ARRAY[...]), NOT IN against
-# <> ALL (ARRAY[...]), quoted integer constants, parentheses,
-# brackets and spacing; the source BETWEEN is expanded here to
+# qualification, a cast immediately after a string literal
+# (the deparse form 'open'::text / '...'::uuid; a cast on a
+# column or expression, max_tracked_entries::text or
+# last_occurred_at::date, is retained and fails), EXTRACT
+# against date_part('epoch', ...), IN against
+# = ANY (ARRAY[...]), NOT IN against <> ALL (ARRAY[...]), a
+# quoted integer constant only beside a bigint or numeric
+# cast (the deparse form of an int8/numeric constant; beside
+# a text cast the quotes and the literal-multiset entry stay,
+# so '1'::text never canonicalizes to 1), parentheses and
+# brackets as spacing, and cast/operator spacing (the source
+# token join spaces ::uuid, the deparse does not); the source
+# BETWEEN is expanded here to
 # the >= / <= form PostgreSQL deparses. Token order, operators,
 # identifiers and literals stay pinned; a regrouping that
 # preserves the exact token stream is the one form not
 # distinguished, as the design note records. The exact ACL row
 # sets below are the slice 0019 matrix restricted to the four
-# target tables, schema app and the five pinned functions.
+# target tables, schema app and the seven pinned functions
+# (guard_fail, the four replaced functions and the two slice
+# 0014 notification functions pinned without replacement).
 _0025_TARGET_TABLES = [
     "account_audit_logs",
     "account_audit_log_entries",
@@ -21664,16 +21691,48 @@ EXPECTED_SCHEMA_ACL_0025 = [
         ("duetvault_owner", "CREATE"),
         ("duetvault_owner", "USAGE"),
         ("duetvault_worker", "USAGE")])]
+# The four replaced functions plus the two slice 0014
+# notification functions this slice does not replace but whose
+# triggers stand on its target tables: all six are pinned by
+# body digest, attributes, exact proacl and return type, like
+# guard_fail, so a planted validator or undeleted-refs guard
+# body fails the preflight instead of standing unexamined.
+EXPECTED_PINNED_FUNCTIONS_0025 = EXPECTED_FUNCTIONS_0025 + [
+    "guard_notification_delivery_undeleted_refs",
+    "validate_notification_delivery",
+]
 EXPECTED_FUNCTION_ACL_0025 = sorted(
     [f"{name}:duetvault_owner:EXECUTE:false:duetvault_owner"
-     for name in EXPECTED_FUNCTIONS_0025]
+     for name in EXPECTED_PINNED_FUNCTIONS_0025]
     + [f"guard_fail:{role}:EXECUTE:false:duetvault_owner"
        for role in ("duetvault_app", "duetvault_owner",
                     "duetvault_worker")])
 EXPECTED_FUNCTION_RETURNS_0025 = sorted(
     [f"{name}:pg_catalog.trigger"
-     for name in EXPECTED_FUNCTIONS_0025]
+     for name in EXPECTED_PINNED_FUNCTIONS_0025]
     + ["guard_fail:pg_catalog.void"])
+# Column rows of the preflight catalog arrays, derived from
+# the frozen 0004/0014 inventories with the type qualified by
+# its namespace (pg_catalog.text, never bare text), so a
+# domain app.text standing in for a text column fails: the
+# typname alone would match. Counts are exact occurrences in
+# the preflight arrays (a row may repeat across tables).
+_0025_TYPE_NAMESPACE = {
+    "text": "pg_catalog.text",
+    "uuid": "pg_catalog.uuid",
+    "bigint": "pg_catalog.int8",
+    "boolean": "pg_catalog.bool",
+    "timestamptz": "pg_catalog.timestamptz",
+}
+EXPECTED_COLUMN_TYPE_ROWS_0025 = {}
+for _table in _0025_TARGET_TABLES:
+    for _column, _kind, _not_null in (
+            {**EXPECTED_COLUMNS_0004,
+             **EXPECTED_COLUMNS_0014}[_table]):
+        _row = (f"{_column}:{_0025_TYPE_NAMESPACE[_kind]}:"
+                f"{str(_not_null).lower()}")
+        EXPECTED_COLUMN_TYPE_ROWS_0025[_row] = (
+            EXPECTED_COLUMN_TYPE_ROWS_0025.get(_row, 0) + 1)
 _0025_EXPR_TOKEN = re.compile(
     r"'(?:[^']|'')*'"
     r"|[a-z_][a-z0-9_]*"
@@ -21753,51 +21812,81 @@ def _0025_canonical_expr(expr: str) -> str:
     """Mirror of the SQL normalization chain over pg_get_expr
     output, applied to the source expression (with BETWEEN
     expanded first, as PostgreSQL deparse already shows the
-    expanded form)."""
+    expanded form). Only a cast immediately after a string
+    literal is erased, plus the quoted-integer form beside a
+    bigint/numeric cast; a cast on a column or expression is
+    retained, so max_tracked_entries::text >= '1' and
+    last_occurred_at::date never canonicalize to the frozen
+    forms. Parentheses/brackets become spacing and retained
+    casts are spaced, so the Python token join (which spaces
+    ::uuid and function parentheses) and the deparse spelling
+    ('...'::uuid, num_nonnulls(...), floor(...),
+    date_part('epoch', ...)) land on one token stream."""
     text = _0025_expand_between(expr.lower())
     text = re.sub(r"pg_catalog\.", "", text)
+    text = re.sub(r"'(-?[0-9]+)'\s*::\s*(bigint|numeric)",
+                  r"\1", text)
     text = re.sub(
-        r"::(text|uuid|bigint|integer|boolean|numeric"
-        r"|double precision|timestamp with time zone"
+        r"('[^']*')\s*::\s*(?:text|uuid|bigint|integer|boolean"
+        r"|numeric|double precision|timestamp with time zone"
         r"|timestamp without time zone|interval|date)",
-        "", text)
-    text = re.sub(r"date_part\('epoch',", "extract(epoch from",
+        r"\1", text)
+    text = re.sub(r"date_part\s*\(\s*'epoch'\s*,",
+                  "extract(epoch from",
                   text)
-    text = re.sub(r"= any \(array\[", " in (", text)
-    text = re.sub(r"<> all \(array\[", " not in (", text)
-    text = re.sub(r"'(-?[0-9]+)'", r"\1", text)
-    text = re.sub(r"[()\[\]]", "", text)
+    text = re.sub(r"=\s*any\s*\(\s*array\s*\[", " in (", text)
+    text = re.sub(r"<>\s*all\s*\(\s*array\s*\[", " not in (",
+                  text)
+    text = re.sub(r"[()\[\]]", " ", text)
     text = re.sub(r"(<>|<=|>=|=|<|>|\+|-|\*|/|%|,)", r" \1 ",
                   text)
+    text = re.sub(r"::", " :: ", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
 def _0025_literal_multiset(expr: str) -> str:
-    literals = re.findall(r"'((?:[^']|'')*)'", expr)
-    literals = [literal for literal in literals
-                if literal != "epoch"
-                and not re.fullmatch(r"-?[0-9]+", literal)]
+    """Exact literal multiset, mirror of the SQL extraction:
+    every quoted literal except the date_part 'epoch' artifact,
+    and an integer literal is excluded only beside a bigint
+    or numeric cast (its deparse constant form); beside a
+    text cast, or bare, it stays in the multiset."""
+    literals = []
+    for literal, cast in re.findall(
+            r"'([^']*)'(?:\s*::\s*(?:pg_catalog\.)?"
+            r"(text|uuid|bigint|integer|boolean|numeric"
+            r"|double precision|timestamp with time zone"
+            r"|timestamp without time zone|interval|date))?",
+            expr):
+        if literal == "epoch":
+            continue
+        if (re.fullmatch(r"-?[0-9]+", literal)
+                and cast in ("bigint", "numeric")):
+            continue
+        literals.append(literal)
     return ",".join(sorted(literals))
 
 
 def _0025_definition_hashes() -> dict:
     """(count, sha256) per definition row set plus the
-    guard_fail body md5, derived from slices 0001, 0004 and
-    0014 file text and the frozen inventories."""
+    guard_fail and two pinned notification function body md5s,
+    derived from slices 0001, 0004 and 0014 file text and the
+    frozen inventories."""
     if _0025_DEFINITION_CACHE:
         return _0025_DEFINITION_CACHE
     columns = {**EXPECTED_COLUMNS_0004, **EXPECTED_COLUMNS_0014}
     triggers = {**EXPECTED_TRIGGERS_0004, **EXPECTED_TRIGGERS_0014}
     objects: dict[str, str] = {}
     index_statements: dict[str, str] = {}
+    frozen_bodies: dict[str, str] = {}
     for path in (MIGRATION_0004, MIGRATION_0014):
         verbatim = strip_sql(path.read_text(encoding="utf-8"),
                              strip_strings=False)
         (parsed, failures, _tables, indexes, _functions,
-         _bodies, _triggers, _kinds, _alters) = classify(verbatim)
+         bodies, _triggers, _kinds, _alters) = classify(verbatim)
         assert not failures, (path, failures[:3])
         objects.update(parsed)
         index_statements.update(indexes)
+        frozen_bodies.update(bodies)
 
     def md5(text: str) -> str:
         return hashlib.md5(text.encode()).hexdigest()
@@ -22004,6 +22093,11 @@ def _0025_definition_hashes() -> dict:
             [row for _key, row in internal_rows]),
         "column": row_hash(column_rows),
         "guard_fail_md5": md5(bodies["guard_fail"]),
+        "validate_notification_delivery_md5": md5(
+            frozen_bodies["validate_notification_delivery"]),
+        "guard_notification_delivery_undeleted_refs_md5": md5(
+            frozen_bodies[
+                "guard_notification_delivery_undeleted_refs"]),
     })
     return _0025_DEFINITION_CACHE
 
@@ -22171,10 +22265,78 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
               f"'{definition_hashes['guard_fail_md5']}'") == 1,
           "0025 preflight guard_fail body digest exact "
           "(derived from slice 0001)")
+    for name in ("validate_notification_delivery",
+                 "guard_notification_delivery_undeleted_refs"):
+        check(flat.count(
+                  f"md5(prosrc) = "
+                  f"'{definition_hashes[name + '_md5']}'") == 1
+              and flat.count(f"proname = '{name}'") == 1,
+              f"0025 preflight pinned function body digest "
+              f"exact {name} (derived from slice 0014)")
+    # Column catalog rows qualified by type namespace, exact
+    # occurrence counts derived from the frozen inventories:
+    # a domain app.text in place of pg_catalog.text fails.
+    check(all(flat.count(f"'{row}'") == count
+              for row, count
+              in EXPECTED_COLUMN_TYPE_ROWS_0025.items()),
+          "0025 preflight column type namespace exact rows "
+          f"({sum(EXPECTED_COLUMN_TYPE_ROWS_0025.values())} "
+          "rows, pg_catalog-qualified)")
+    # Canonicalizer proofs, Python mirror of the SQL chain:
+    # source and deparse spellings land on one token stream
+    # (clean catalog passes), while a cast on a column or a
+    # quoted integer beside a text cast never canonicalizes
+    # to the frozen form (planted definition fails).
+    canonical = _0025_canonical_expr
+    multiset = _0025_literal_multiset
+    check(canonical("phase IN ('open', 'closed')")
+          == canonical("phase = ANY (ARRAY['open'::text, "
+                       "'closed'::text])")
+          and canonical(
+              "account_id <> "
+              "'00000000-0000-0000-0000-000000000000'::uuid")
+          == canonical(
+              "(account_id <> "
+              "'00000000-0000-0000-0000-000000000000'::uuid)")
+          and canonical(
+              "EXTRACT(EPOCH FROM created_at) <= "
+              "(EXTRACT(EPOCH FROM occurred_at) + "
+              "policy_max_delivery_age_seconds)")
+          == canonical(
+              "date_part('epoch'::text, created_at) <= "
+              "(date_part('epoch'::text, occurred_at) + "
+              "policy_max_delivery_age_seconds)")
+          and canonical("extract(epoch from x) > 253402300799")
+          == canonical("date_part('epoch'::text, x) > "
+                       "'253402300799'::numeric")
+          and canonical("num_nonnulls(a, b) IN (0, 4)")
+          == canonical(
+              "num_nonnulls(a, b) = ANY (ARRAY[0, 4])")
+          and canonical("FLOOR(EXTRACT(EPOCH FROM x))")
+          == canonical("floor(date_part('epoch'::text, x))"),
+          "0025 canonicalizer source and deparse spellings "
+          "agree (cast ::uuid spacing, ANY/ARRAY, date_part, "
+          "quoted numeric constant, function parentheses)")
+    check(canonical("max_tracked_entries >= 1")
+          != canonical("max_tracked_entries::text >= '1'")
+          and canonical("max_tracked_entries >= 1")
+          != canonical("max_tracked_entries >= '1'::text")
+          and canonical("last_occurred_at >= created_at")
+          != canonical(
+              "last_occurred_at::date >= created_at::date")
+          and multiset("max_tracked_entries >= '1'::text")
+          == "1"
+          and multiset("max_tracked_entries >= 1") == ""
+          and multiset("x > '253402300799'::numeric") == "",
+          "0025 canonicalizer retains column casts and "
+          "quoted integer beside text cast "
+          "(max_tracked_entries::text >= '1', "
+          "last_occurred_at::date rejected)")
     # Exact ACL row sets: every relacl row of the four target
     # tables, every nspacl row of schema app, every proacl row
-    # and return type of guard_fail and the four replaced
-    # functions, each exactly once in the preflight arrays.
+    # and return type of guard_fail, the four replaced
+    # functions and the two pinned notification functions,
+    # each exactly once in the preflight arrays.
     for label, rows in (
             ("relacl", EXPECTED_RELACL_0025),
             ("schema acl", EXPECTED_SCHEMA_ACL_0025),
@@ -22203,14 +22365,14 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
     # Forbidden words and phrases, with the preflight
     # exceptions pinned by exact count instead: quote_ident
     # appears only in the empty-search_path pins of the
-    # preflight and the five pinned function attribute pins
+    # preflight and the seven pinned function attribute pins
     # (never dynamic SQL), IF NOT EXISTS only as its
     # schema-owner assert, and CREATE OR REPLACE only as the
     # four replaced functions.
     _check_forbidden(check, scan, FORBIDDEN_WORDS_0025, "0025 ",
                      skip_phrases=("if not exists", "quote_ident",
                                    "create or replace"))
-    check(scan.count("quote_ident") == 7
+    check(scan.count("quote_ident") == 9
           and scan.count("if not exists") == 1
           and scan.count("create or replace") == 4,
           "0025 quote_ident, IF NOT EXISTS and CREATE OR "
@@ -22286,6 +22448,10 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
 def mutation_fixtures_0025(sql: str) -> list[tuple[str, str, bool]]:
     """(label, mutated sql, expect_rejected) for slice 0025."""
     once = _fixture_once(sql, "0025 ")
+
+    def flip(hex_digest: str) -> str:
+        return ("1" if hex_digest[0] == "0" else "0") \
+            + hex_digest[1:]
     fixtures = []
     # Every new audit kind, source, purpose, reason, authority,
     # phase and subkind literal is load-bearing: renaming one
@@ -22418,31 +22584,31 @@ def mutation_fixtures_0025(sql: str) -> list[tuple[str, str, bool]]:
         ("0025 preflight constraint definition hash flipped "
          "rejected",
          once(_0025_definition_hashes()["constraint"][1],
-              "0" + _0025_definition_hashes()["constraint"][1][1:]),
+              flip(_0025_definition_hashes()["constraint"][1])),
          True),
         ("0025 preflight index definition hash flipped rejected",
          once(_0025_definition_hashes()["index"][1],
-              "0" + _0025_definition_hashes()["index"][1][1:]),
+              flip(_0025_definition_hashes()["index"][1])),
          True),
         ("0025 preflight trigger definition hash flipped "
          "rejected",
          once(_0025_definition_hashes()["trigger"][1],
-              "0" + _0025_definition_hashes()["trigger"][1][1:]),
+              flip(_0025_definition_hashes()["trigger"][1])),
          True),
         ("0025 preflight internal trigger definition hash "
          "flipped rejected",
          once(_0025_definition_hashes()["internal"][1],
-              "0" + _0025_definition_hashes()["internal"][1][1:]),
+              flip(_0025_definition_hashes()["internal"][1])),
          True),
         ("0025 preflight column definition hash flipped "
          "rejected",
          once(_0025_definition_hashes()["column"][1],
-              "0" + _0025_definition_hashes()["column"][1][1:]),
+              flip(_0025_definition_hashes()["column"][1])),
          True),
         ("0025 preflight guard_fail body digest flipped "
          "rejected",
          once(_0025_definition_hashes()["guard_fail_md5"],
-              "0" + _0025_definition_hashes()["guard_fail_md5"][1:]),
+              flip(_0025_definition_hashes()["guard_fail_md5"])),
          True),
         ("0025 preflight conbin pin dropped rejected",
          once("lower(pg_get_expr(\n"
@@ -22493,6 +22659,64 @@ def mutation_fixtures_0025(sql: str) -> list[tuple[str, str, bool]]:
          once("            OR NEW.kind_account_lock_phase "
               "IS DISTINCT FROM OLD.kind_account_lock_phase\n",
               ""), True),
+        ("0025 preflight literal-only cast strip widened to "
+         "column casts rejected",
+         once("(''[^'']*'')\\s*::\\s*(?:text|uuid|bigint|"
+              "integer|boolean|numeric|double precision|"
+              "timestamp with time zone|timestamp without "
+              "time zone|interval|date)",
+              "::(?:text|uuid|bigint|integer|boolean|numeric|"
+              "double precision|timestamp with time zone|"
+              "timestamp without time zone|interval|date)"),
+         True),
+        ("0025 preflight quoted integer unquote widened to "
+         "text cast rejected",
+         once("'''(-?[0-9]+)''\\s*::\\s*(bigint|numeric)'",
+              "'''(-?[0-9]+)''\\s*::\\s*"
+              "(bigint|numeric|text)'"), True),
+        ("0025 preflight literal multiset exclusion widened "
+         "to text cast rejected",
+         once("m[2] IN ('bigint', 'numeric')",
+              "m[2] IN ('bigint', 'numeric', 'text')"), True),
+        ("0025 preflight retained cast spacing dropped "
+         "rejected",
+         once("' :: ', 'g'", "'', 'g'"), True),
+        ("0025 preflight parenthesis spacing dropped "
+         "rejected",
+         once("'[()\\[\\]]', ' ', 'g'",
+              "'[()\\[\\]]', '', 'g'"), True),
+        ("0025 preflight column type namespace dropped "
+         "rejected",
+         once("'phase:pg_catalog.text:true'",
+              "'phase:text:true'"), True),
+        ("0025 preflight validate_notification_delivery "
+         "digest flipped rejected",
+         once(_0025_definition_hashes()[
+                  "validate_notification_delivery_md5"],
+              flip(_0025_definition_hashes()[
+                  "validate_notification_delivery_md5"])),
+         True),
+        ("0025 preflight undeleted refs guard digest flipped "
+         "rejected",
+         once(_0025_definition_hashes()[
+                  "guard_notification_delivery_"
+                  "undeleted_refs_md5"],
+              flip(_0025_definition_hashes()[
+                  "guard_notification_delivery_"
+                  "undeleted_refs_md5"])), True),
+        ("0025 preflight validate_notification_delivery acl "
+         "row widened rejected",
+         once("'validate_notification_delivery:"
+              "duetvault_owner:EXECUTE:false:duetvault_owner'",
+              "'validate_notification_delivery:"
+              "duetvault_app:EXECUTE:false:duetvault_owner'"),
+         True),
+        ("0025 preflight undeleted refs guard return row "
+         "changed rejected",
+         once("'guard_notification_delivery_undeleted_refs:"
+              "pg_catalog.trigger'",
+              "'guard_notification_delivery_undeleted_refs:"
+              "pg_catalog.void'"), True),
         ("0025 comment-only noise accepted",
          once("BEGIN;", "-- comment-only noise\nBEGIN;"), False),
         ("0025 reformat-only noise accepted",
@@ -22516,8 +22740,10 @@ def mutation_fixtures_0025(sql: str) -> list[tuple[str, str, bool]]:
         "renamed constraint inventory exact", "index set exact",
         "dedupe index exact", "statement-kind sequence exact",
         "definition hash exact", "guard_fail body digest exact",
+        "pinned function body digest exact",
+        "column type namespace exact rows",
         "relacl exact rows", "schema acl exact rows",
-        "function acl exact rows",
+        "function acl exact rows", "function return exact rows",
         "out of scope stays absent", "unclassified statement")
     for label, mutated, rejected in fixtures:
         if not rejected:
