@@ -170,10 +170,16 @@ created -- those slices pinned no default-privilege rows and
 revoked PUBLIC alone -- plus the exact schema app ACL, the
 exact slice 0019 default-privilege rows, no column ACL,
 TOAST owner with null relacl, no sequence or domain in
-schema app, the inventory ban with exact catalog counts
-(59 tables, 87 functions, 162 indexes, 118 user triggers),
-no indirect access path over the 12 tables and deep column,
-trigger and TOAST-presence identity pins, and no grant,
+app, migration or public, the schema inventory (no
+non-system schema outside the three, public exact as 0019),
+the inventory ban across the three schemas with exact name
+inventories (59 tables, 87 functions, 162 indexes, 118 user
+triggers by table and name), the pinned indirect access
+paths over the 12 tables (publication by schema included)
+and deep column, dropped-column, trigger-profile,
+foreign-key, internal-trigger and TOAST-presence identity
+pins -- a body replaced in place and a full-profile
+recreation staying residuals -- and no grant,
 revoke, alter, create or dynamic
 SQL at all (no auto-revoke; repair is the manual ops
 runbook, and the array-type typacl pin stays unconfirmed
@@ -27596,12 +27602,23 @@ def mutation_fixtures_0027(sql: str) -> list[tuple[str, str, bool]]:
 # no default-privilege rows and revoked PUBLIC alone), the
 # exact schema app ACL, the exact slice 0019 default-privilege
 # rows, no column ACL, TOAST owner with null relacl, cheap
-# identity pins, no sequence or domain in schema app, the
-# inventory ban with exact catalog counts (59 tables, 87
-# functions, 162 indexes, 118 user triggers), no indirect
-# access path (rewrite rule, policy, inheritance either
-# direction, publication explicit or all-tables) and deep
-# column, trigger and TOAST-presence identity pins. It
+# identity pins, no sequence or domain in app, migration
+# or public, the schema inventory (no non-system schema
+# outside the three, owner owns no third schema, public
+# exact as 0019), the inventory ban (view, matview,
+# partitioned table or index, foreign table, standalone
+# composite type, security-definer function and stray
+# composite type across the three schemas) with exact name
+# inventories (59 tables, 87 functions, 162 indexes, 118
+# user triggers by table and name, so a compensating
+# drop-plus-add cannot hide behind a count), the pinned
+# indirect access paths (rewrite rule, policy, inheritance
+# either direction, publication explicit, by schema or
+# all-tables) and deep column, dropped-column,
+# trigger-profile, foreign-key, internal-trigger and
+# TOAST-presence identity pins. A body replaced in place
+# and a recreation restoring the full pinned profile are
+# residuals, never claimed caught. It
 # proves the end state when it runs, never that no plant ever
 # existed; repair stays the manual ops runbook, no auto-revoke.
 # The array-type typacl pin is convention-pinned and not yet
@@ -27864,11 +27881,21 @@ EXPECTED_TOAST_TABLES_0028 = ['account_lock_operations',
  'account_recovery_key_attempts',
  'account_vault_transfer_operations',
  'account_vault_transfers']
+# Exact schema app name inventories extracted from the
+# reviewed chain 0001..0027 (59 CREATE TABLE app names, 87
+# unique pg_proc names, 85 explicit index names plus 77
+# primary-key/unique constraint index names, 118 trigger
+# table:name pairs); the fixture catalog totals 59/87/162/
+# 118 are the cross-check.
+EXPECTED_TABLE_NAMES_0028 = ['account_access_ticket_entries', 'account_access_ticket_mark_charges', 'account_access_ticket_mark_served', 'account_access_ticket_refs', 'account_access_ticket_revocation_marks', 'account_access_tickets', 'account_audit_log_entries', 'account_audit_logs', 'account_closure_connections', 'account_closure_obligations', 'account_closures', 'account_cloud_connections', 'account_device_directive_entries', 'account_device_directive_ledgers', 'account_device_registries', 'account_devices', 'account_email_changes', 'account_lock_operations', 'account_locks', 'account_operation_ledger_entries', 'account_operation_ledgers', 'account_otp_defence_refs', 'account_otp_defences', 'account_pending_device_begin_refs', 'account_quota_ledger_entries', 'account_quota_ledger_markers', 'account_quota_ledgers', 'account_recovery_key_attempt_refs', 'account_recovery_key_attempts', 'account_relay_admission_ledgers', 'account_relay_admission_meters', 'account_relay_admissions', 'account_unlock_initiate_history', 'account_vault_backup_pruned_marks', 'account_vault_backup_snapshots', 'account_vault_backups', 'account_vault_transfer_operations', 'account_vault_transfers', 'accounts', 'lease_lineage', 'leases', 'notification_deliveries', 'notification_delivery_undeleted_refs', 'outbox_events', 'owner_approval_consumptions', 'space_audit_log_entries', 'space_audit_logs', 'space_cloud_storages', 'space_configurations', 'space_invite_slots', 'space_invites', 'space_item_deletions', 'space_item_uploads', 'space_lifecycles', 'space_memberships', 'space_operation_ledger_entries', 'space_operation_ledgers', 'spaces', 'tombstones']
+EXPECTED_FUNCTION_NAMES_0028 = ['guard_account_access_ticket_entries', 'guard_account_access_ticket_mark_charges', 'guard_account_access_ticket_mark_served', 'guard_account_access_ticket_refs', 'guard_account_access_ticket_revocation_marks', 'guard_account_access_tickets', 'guard_account_audit_log_entries', 'guard_account_audit_logs', 'guard_account_closure_connections', 'guard_account_closure_obligations', 'guard_account_closures', 'guard_account_cloud_connections', 'guard_account_device_directive_entries', 'guard_account_device_directive_ledgers', 'guard_account_device_registries', 'guard_account_devices', 'guard_account_email_changes', 'guard_account_lock_operations', 'guard_account_locks', 'guard_account_operation_ledger_entries', 'guard_account_operation_ledgers', 'guard_account_otp_defence_refs', 'guard_account_otp_defences', 'guard_account_pending_device_begin_refs', 'guard_account_quota_ledger_entries', 'guard_account_quota_ledger_markers', 'guard_account_quota_ledgers', 'guard_account_recovery_key_attempt_refs', 'guard_account_recovery_key_attempts', 'guard_account_relay_admission_ledgers', 'guard_account_relay_admission_meters', 'guard_account_relay_admissions', 'guard_account_unlock_initiate_history', 'guard_account_vault_backup_pruned_marks', 'guard_account_vault_backup_snapshots', 'guard_account_vault_backups', 'guard_account_vault_transfer_operations', 'guard_account_vault_transfers', 'guard_accounts', 'guard_fail', 'guard_lease_lineage', 'guard_leases', 'guard_notification_deliveries', 'guard_notification_delivery_undeleted_refs', 'guard_outbox_events', 'guard_owner_approval_consumptions', 'guard_space_audit_log_entries', 'guard_space_audit_logs', 'guard_space_cloud_storages', 'guard_space_configurations', 'guard_space_invite_slots', 'guard_space_invites', 'guard_space_item_deletions', 'guard_space_item_uploads', 'guard_space_lifecycles', 'guard_space_memberships', 'guard_space_operation_ledger_entries', 'guard_space_operation_ledgers', 'guard_spaces', 'guard_tombstones', 'reject_ledger_mutation', 'validate_account_access_tickets', 'validate_account_audit_log', 'validate_account_closure', 'validate_account_cloud_connection', 'validate_account_device_directive_ledger', 'validate_account_device_registry', 'validate_account_email_change', 'validate_account_ledger', 'validate_account_lock', 'validate_account_otp_defences', 'validate_account_quota_ledger', 'validate_account_recovery_key_attempts', 'validate_account_relay_admissions', 'validate_account_vault_backup', 'validate_account_vault_transfers', 'validate_invite_slot', 'validate_lease_session', 'validate_notification_delivery', 'validate_space_audit_log', 'validate_space_cloud_storage', 'validate_space_configuration', 'validate_space_item_deletion', 'validate_space_item_upload', 'validate_space_ledger', 'validate_space_lifecycle', 'validate_space_membership']
+EXPECTED_INDEX_NAMES_0028 = ['ix_account_access_ticket_entries_issued_at', 'ix_account_access_ticket_entries_outstanding', 'ix_account_audit_log_entries_actor_device', 'ix_account_audit_log_entries_subject_device', 'ix_account_cloud_connections_owner', 'ix_account_device_directive_entries_delivery', 'ix_account_device_directive_entries_device', 'ix_account_device_directive_entries_purge', 'ix_account_device_directive_entries_space', 'ix_account_devices_active', 'ix_account_devices_enrolled', 'ix_account_email_changes_pending_effective', 'ix_account_locks_unlock_deadline', 'ix_account_pending_device_begin_refs_begun', 'ix_account_quota_ledger_entries_released', 'ix_account_quota_ledger_entries_space_state', 'ix_account_quota_ledger_markers_space', 'ix_account_relay_admissions_account_admitted', 'ix_account_unlock_initiate_history_initiated', 'ix_account_vault_transfers_pairing_deadline', 'ix_account_vault_transfers_received_deadline', 'ix_account_vault_transfers_relay_deadline', 'ix_account_vault_transfers_retention_deadline', 'ix_lease_lineage_lease', 'ix_leases_account_device', 'ix_leases_account_history', 'ix_leases_active_by_account', 'ix_leases_active_by_device', 'ix_leases_active_by_space', 'ix_leases_session_history', 'ix_leases_space_history', 'ix_notification_deliveries_claim_expiry', 'ix_notification_deliveries_due', 'ix_notification_deliveries_terminal_purge', 'ix_outbox_events_aggregate', 'ix_outbox_events_pending', 'ix_outbox_events_recipient_account', 'ix_outbox_events_recipient_pending', 'ix_owner_approval_consumptions_account', 'ix_owner_approval_consumptions_account_device', 'ix_owner_approval_consumptions_approver', 'ix_owner_approval_consumptions_first_lease', 'ix_owner_approval_consumptions_space', 'ix_space_audit_log_entries_actor_account', 'ix_space_audit_log_entries_item', 'ix_space_invite_slots_owner_account', 'ix_space_invites_consumed_by', 'ix_space_invites_owner_account', 'ix_space_invites_space_history', 'ix_space_item_deletions_hold_deadline', 'ix_space_item_deletions_pending_event', 'ix_space_item_uploads_reserved_deadline', 'ix_space_memberships_current_account', 'ix_spaces_owner_account', 'ix_tombstones_retain_until', 'pk_account_access_ticket_entries', 'pk_account_access_ticket_mark_charges', 'pk_account_access_ticket_mark_served', 'pk_account_access_ticket_revocation_marks', 'pk_account_access_tickets', 'pk_account_audit_log_entries', 'pk_account_audit_logs', 'pk_account_closure_connections', 'pk_account_closures', 'pk_account_cloud_connections', 'pk_account_device_directive_entries', 'pk_account_device_directive_ledgers', 'pk_account_device_registries', 'pk_account_devices', 'pk_account_email_changes', 'pk_account_lock_operations', 'pk_account_locks', 'pk_account_operation_ledger_entries', 'pk_account_operation_ledgers', 'pk_account_otp_defence_refs', 'pk_account_otp_defences', 'pk_account_pending_device_begin_refs', 'pk_account_quota_ledger_entries', 'pk_account_quota_ledger_markers', 'pk_account_quota_ledgers', 'pk_account_recovery_key_attempt_refs', 'pk_account_recovery_key_attempts', 'pk_account_relay_admission_ledgers', 'pk_account_relay_admission_meters', 'pk_account_relay_admissions', 'pk_account_unlock_initiate_history', 'pk_account_vault_backup_pruned_marks', 'pk_account_vault_backup_snapshots', 'pk_account_vault_backups', 'pk_account_vault_transfer_operations', 'pk_account_vault_transfers', 'pk_accounts', 'pk_lease_lineage', 'pk_leases', 'pk_notification_deliveries', 'pk_outbox_events', 'pk_owner_approval_consumptions', 'pk_space_audit_log_entries', 'pk_space_audit_logs', 'pk_space_cloud_storages', 'pk_space_configurations', 'pk_space_invite_slots', 'pk_space_invites', 'pk_space_item_deletions', 'pk_space_item_uploads', 'pk_space_lifecycles', 'pk_space_memberships', 'pk_space_operation_ledger_entries', 'pk_space_operation_ledgers', 'pk_spaces', 'pk_tombstones', 'uq_account_access_ticket_entries_consume_operation', 'uq_account_access_ticket_entries_device_challenge', 'uq_account_access_ticket_entries_finish_operation', 'uq_account_access_ticket_entries_issue_operation', 'uq_account_access_ticket_entries_ticket', 'uq_account_access_ticket_refs_operation', 'uq_account_access_ticket_refs_ticket', 'uq_account_access_ticket_revocation_marks_operation', 'uq_account_audit_log_entries_account_closed', 'uq_account_audit_log_entries_deletion_finished', 'uq_account_audit_log_entries_source_operation', 'uq_account_closure_obligations_backup', 'uq_account_closure_obligations_space', 'uq_account_closure_obligations_transfer', 'uq_account_cloud_connections_effective', 'uq_account_cloud_connections_storage', 'uq_account_device_directive_entries_directive', 'uq_account_device_directive_entries_pending_axis', 'uq_account_device_directive_entries_source_tuple', 'uq_account_devices_device_id', 'uq_account_email_changes_current', 'uq_account_email_changes_pending_to', 'uq_account_operation_ledger_entries_sequence', 'uq_account_pending_device_begin_refs_generation', 'uq_account_quota_ledger_entries_held_space', 'uq_account_quota_ledger_entries_reserve_op', 'uq_account_quota_ledger_entries_upload', 'uq_account_quota_ledger_markers_transfer', 'uq_account_relay_admission_meters_transfer', 'uq_account_relay_admissions_transfer', 'uq_account_vault_backup_snapshots_snapshot', 'uq_account_vault_transfers_one_active', 'uq_account_vault_transfers_transfer', 'uq_lease_lineage_session_position', 'uq_leases_lease_session', 'uq_leases_one_active_per_session', 'uq_notification_deliveries_dedupe', 'uq_notification_delivery_undeleted_refs_key', 'uq_outbox_events_dedupe_key', 'uq_owner_approval_consumptions_session', 'uq_space_audit_log_entries_source_operation', 'uq_space_invite_slots_current_invite', 'uq_space_invites_active_code_digest', 'uq_space_invites_invite_space_owner', 'uq_space_invites_one_active_per_space', 'uq_space_item_uploads_committed_item', 'uq_space_item_uploads_space_reserve_operation', 'uq_space_memberships_current_invite', 'uq_space_memberships_last_departure_invite', 'uq_space_operation_ledger_entries_sequence', 'uq_spaces_space_owner']
+EXPECTED_TRIGGER_NAMES_0028 = ['account_access_ticket_entries:trg_account_access_ticket_entries_guard', 'account_access_ticket_entries:trg_account_access_ticket_entries_valid', 'account_access_ticket_mark_charges:trg_account_access_ticket_mark_charges_guard', 'account_access_ticket_mark_charges:trg_account_access_ticket_mark_charges_valid', 'account_access_ticket_mark_served:trg_account_access_ticket_mark_served_guard', 'account_access_ticket_mark_served:trg_account_access_ticket_mark_served_valid', 'account_access_ticket_refs:trg_account_access_ticket_refs_guard', 'account_access_ticket_refs:trg_account_access_ticket_refs_valid', 'account_access_ticket_revocation_marks:trg_account_access_ticket_revocation_marks_guard', 'account_access_ticket_revocation_marks:trg_account_access_ticket_revocation_marks_valid', 'account_access_tickets:trg_account_access_tickets_guard', 'account_access_tickets:trg_account_access_tickets_valid', 'account_audit_log_entries:trg_account_audit_log_entries_guard', 'account_audit_log_entries:trg_account_audit_log_entries_valid', 'account_audit_logs:trg_account_audit_logs_guard', 'account_audit_logs:trg_account_audit_logs_valid', 'account_closure_connections:trg_account_closure_connections_guard', 'account_closure_connections:trg_account_closure_connections_valid', 'account_closure_obligations:trg_account_closure_obligations_guard', 'account_closure_obligations:trg_account_closure_obligations_valid', 'account_closures:trg_account_closures_guard', 'account_closures:trg_account_closures_valid', 'account_cloud_connections:trg_account_cloud_connections_guard', 'account_cloud_connections:trg_account_cloud_connections_valid', 'account_device_directive_entries:trg_account_device_directive_entries_guard', 'account_device_directive_entries:trg_account_device_directive_entries_valid', 'account_device_directive_ledgers:trg_account_device_directive_ledgers_guard', 'account_device_directive_ledgers:trg_account_device_directive_ledgers_valid', 'account_device_registries:trg_account_device_registries_guard', 'account_device_registries:trg_account_device_registries_valid', 'account_devices:trg_account_devices_guard', 'account_devices:trg_account_devices_valid', 'account_email_changes:trg_account_email_changes_guard', 'account_email_changes:trg_account_email_changes_valid', 'account_lock_operations:trg_account_lock_operations_guard', 'account_lock_operations:trg_account_lock_operations_valid', 'account_locks:trg_account_locks_guard', 'account_locks:trg_account_locks_valid', 'account_operation_ledger_entries:trg_account_operation_ledger_entries_guard', 'account_operation_ledger_entries:trg_account_operation_ledger_entries_immutable', 'account_operation_ledger_entries:trg_account_operation_ledger_entries_valid', 'account_operation_ledgers:trg_account_operation_ledgers_guard', 'account_operation_ledgers:trg_account_operation_ledgers_valid', 'account_otp_defence_refs:trg_account_otp_defence_refs_guard', 'account_otp_defence_refs:trg_account_otp_defence_refs_valid', 'account_otp_defences:trg_account_otp_defences_guard', 'account_otp_defences:trg_account_otp_defences_valid', 'account_pending_device_begin_refs:trg_account_pending_device_begin_refs_guard', 'account_pending_device_begin_refs:trg_account_pending_device_begin_refs_valid', 'account_quota_ledger_entries:trg_account_quota_ledger_entries_guard', 'account_quota_ledger_entries:trg_account_quota_ledger_entries_valid', 'account_quota_ledger_markers:trg_account_quota_ledger_markers_guard', 'account_quota_ledger_markers:trg_account_quota_ledger_markers_valid', 'account_quota_ledgers:trg_account_quota_ledgers_guard', 'account_quota_ledgers:trg_account_quota_ledgers_valid', 'account_recovery_key_attempt_refs:trg_account_recovery_key_attempt_refs_guard', 'account_recovery_key_attempt_refs:trg_account_recovery_key_attempt_refs_valid', 'account_recovery_key_attempts:trg_account_recovery_key_attempts_guard', 'account_recovery_key_attempts:trg_account_recovery_key_attempts_valid', 'account_relay_admission_ledgers:trg_account_relay_admission_ledgers_guard', 'account_relay_admission_ledgers:trg_account_relay_admission_ledgers_valid', 'account_relay_admission_meters:trg_account_relay_admission_meters_guard', 'account_relay_admission_meters:trg_account_relay_admission_meters_valid', 'account_relay_admissions:trg_account_relay_admissions_guard', 'account_relay_admissions:trg_account_relay_admissions_valid', 'account_unlock_initiate_history:trg_account_unlock_initiate_history_guard', 'account_unlock_initiate_history:trg_account_unlock_initiate_history_valid', 'account_vault_backup_pruned_marks:trg_account_vault_backup_pruned_marks_guard', 'account_vault_backup_pruned_marks:trg_account_vault_backup_pruned_marks_valid', 'account_vault_backup_snapshots:trg_account_vault_backup_snapshots_guard', 'account_vault_backup_snapshots:trg_account_vault_backup_snapshots_valid', 'account_vault_backups:trg_account_vault_backups_guard', 'account_vault_backups:trg_account_vault_backups_valid', 'account_vault_transfer_operations:trg_account_vault_transfer_operations_guard', 'account_vault_transfer_operations:trg_account_vault_transfer_operations_valid', 'account_vault_transfers:trg_account_vault_transfers_guard', 'account_vault_transfers:trg_account_vault_transfers_valid', 'accounts:trg_accounts_guard', 'accounts:trg_accounts_ledger_valid', 'lease_lineage:trg_lease_lineage_guard', 'lease_lineage:trg_lease_lineage_session_valid', 'leases:trg_leases_guard', 'leases:trg_leases_session_valid', 'notification_deliveries:trg_notification_deliveries_guard', 'notification_deliveries:trg_notification_deliveries_valid', 'notification_delivery_undeleted_refs:trg_notification_delivery_undeleted_refs_guard', 'notification_delivery_undeleted_refs:trg_notification_delivery_undeleted_refs_valid', 'outbox_events:trg_outbox_events_guard', 'owner_approval_consumptions:trg_owner_approval_consumptions_guard', 'space_audit_log_entries:trg_space_audit_log_entries_guard', 'space_audit_log_entries:trg_space_audit_log_entries_valid', 'space_audit_logs:trg_space_audit_logs_guard', 'space_audit_logs:trg_space_audit_logs_valid', 'space_cloud_storages:trg_space_cloud_storages_guard', 'space_cloud_storages:trg_space_cloud_storages_valid', 'space_configurations:trg_space_configurations_guard', 'space_configurations:trg_space_configurations_valid', 'space_invite_slots:trg_space_invite_slots_guard', 'space_invite_slots:trg_space_invite_slots_valid', 'space_invites:trg_space_invites_guard', 'space_invites:trg_space_invites_slot_valid', 'space_item_deletions:trg_space_item_deletions_guard', 'space_item_deletions:trg_space_item_deletions_valid', 'space_item_uploads:trg_space_item_uploads_guard', 'space_item_uploads:trg_space_item_uploads_valid', 'space_lifecycles:trg_space_lifecycles_guard', 'space_lifecycles:trg_space_lifecycles_valid', 'space_memberships:trg_space_memberships_guard', 'space_memberships:trg_space_memberships_valid', 'space_operation_ledger_entries:trg_space_operation_ledger_entries_guard', 'space_operation_ledger_entries:trg_space_operation_ledger_entries_immutable', 'space_operation_ledger_entries:trg_space_operation_ledger_entries_valid', 'space_operation_ledgers:trg_space_operation_ledgers_guard', 'space_operation_ledgers:trg_space_operation_ledgers_valid', 'spaces:trg_spaces_guard', 'spaces:trg_spaces_invite_slot_valid', 'spaces:trg_spaces_ledger_valid', 'tombstones:trg_tombstones_guard']
 EXPECTED_HASHES_0028 = {
-    'migration:normalized': 'da59c1d66baf5611',
+    'migration:normalized': 'bc212a1a28549dde',
     'statement:begin': 'e6f07d43b5c21db0',
     'statement:commit': '9505cacb7c710ed1',
-    'statement:do:0': 'b035b08fa5a09707'}
+    'statement:do:0': '0fe60f140bf2d200'}
 EXPECTED_KINDS_0028 = ['begin', 'do', 'commit']
 # Audit-only: every base forbidden word stays forbidden,
 # grant, revoke, alter and drop included, so an auto-repair
@@ -27889,7 +27916,7 @@ MARKERS_0028 = [
     ("AA-B2 function zero arguments pin", "pronargs = 0", 1),
     ("AA-B2 function overload pin", "pronargs <> 0", 1),
     ("AA-B2 function prosecdef pin", "NOT p.prosecdef", 1),
-    ("AA-B2 row type typrelid join", "typrelid", 2),
+    ("AA-B2 row type typrelid join", "typrelid", 3),
     ("AA-B2 array type typelem join", "t.typelem", 1),
     ("AA-B2 no sequence in app", "relkind = 'S'", 1),
     ("AA-B2 no domain in app", "typtype = 'd'", 1),
@@ -27900,21 +27927,29 @@ MARKERS_0028 = [
     ("AA-B5 toast join pin", "c.reltoastrelid", 1),
     ("AA-B5 toast relacl null pin",
      "tc.relacl IS NOT NULL", 1),
-    ("AA-B6 schema nspacl explode", "n.nspacl", 1),
+    ("AA-B6 schema nspacl explode", "n.nspacl", 3),
     ("AA-B6 default acl rows pinned",
      "FROM pg_default_acl AS d", 1),
     ("AA-B6 default acl four roles only",
      "d.defaclrole IN (owner_oid, migrator_oid,", 1),
-    ("AA-B7 view matview partitioned foreign ban",
-     "relkind IN ('v', 'm', 'p', 'f')", 1),
-    ("AA-B7 no security definer in app",
+    ("AA-B7 view matview partitioned foreign composite ban",
+     "relkind IN ('v', 'm', 'p', 'f', 'I', 'c')", 1),
+    ("AA-B7 ban across three schemas",
+     "relnamespace IN (app_schema_oid,", 2),
+    ("AA-B7 no security definer in three schemas",
      "AND prosecdef)", 1),
-    ("AA-B7 exact table count", "<> 59", 1),
-    ("AA-B7 exact function count", "<> 87", 1),
-    ("AA-B7 exact index count", "<> 162", 1),
-    ("AA-B7 exact user trigger count", "<> 118", 1),
-    ("AA-B7 index relkind count query",
-     "AND relkind = 'i') <> 162", 1),
+    ("AA-B7 stray composite type ban",
+     "t.typtype = 'c'", 2),
+    ("AA-B7 table and index name inventories",
+     "array_agg(relname::text", 2),
+    ("AA-B7 function name inventory",
+     "array_agg(proname::text", 1),
+    ("AA-B7 trigger name inventory and deep profile",
+     "c.relname || ':' || t.tgname", 2),
+    ("AA-B9 non-system schema ban", "NOT LIKE", 2),
+    ("AA-B9 owner third schema ban",
+     "nspowner IN (migrator_oid, app_oid,", 1),
+    ("AA-B9 public owner pin", "'pg_database_owner'", 2),
     ("AA-B8 rewrite rule ban", "FROM pg_rewrite AS rw", 1),
     ("AA-B8 rewrite return exception only",
      "rw.rulename <> '_RETURN'", 1),
@@ -27925,18 +27960,38 @@ MARKERS_0028 = [
     ("AA-B8 inheritance parent axis", "inhparent IN", 1),
     ("AA-B8 publication rel ban",
      "FROM pg_publication_rel", 1),
+    ("AA-B8 publication namespace ban",
+     "FROM pg_publication_namespace", 1),
+    ("AA-B8 publication namespace app axis",
+     "pnnspid IN (app_schema_oid,", 1),
+    ("AA-B8 rewrite ban migration public",
+     "OR c.relnamespace IN (migration_schema_oid,", 1),
     ("AA-B8 all-tables publication ban", "puballtables", 1),
     ("AA-B8 column pin attnum order", "a.attnum)", 1),
     ("AA-B8 column pin live columns only",
      "NOT a.attisdropped", 1),
     ("AA-B8 trigger pin user triggers only",
-     "t.tgname COLLATE", 1),
+     "t.tgname COLLATE", 2),
+    ("AA-B8 trigger function pin", "fn.nspname", 1),
+    ("AA-B8 trigger tgtype pin", "t.tgtype::text", 1),
+    ("AA-B8 trigger tgenabled pin", "t.tgenabled::text", 1),
+    ("AA-B8 trigger tgqual null pin",
+     "(t.tgqual IS NULL)::text", 1),
+    ("AA-B8 trigger tgattr empty pin", "t.tgattr::text", 1),
+    ("AA-B8 trigger tgnargs pin", "t.tgnargs::text", 1),
+    ("AA-B8 dropped column ban", "AND a.attisdropped", 1),
+    ("AA-B8 foreign key inventory", "con.contype = 'f'", 3),
+    ("AA-B8 internal trigger count", "<> 56", 1),
+    ("AA-B8 internal trigger linkage",
+     "con.oid = t.tgconstraint", 1),
+    ("AA-B2 force row security pin",
+     "NOT relforcerowsecurity", 1),
     ("AA-B8 toast presence pin", "reltoastrelid = 0", 1),
-    ("acl explode every axis", "aclexplode", 6),
+    ("acl explode every axis", "aclexplode", 8),
     ("empty acl left join rendering",
      "LEFT JOIN LATERAL aclexplode", 5),
     ("grantor axis rendered", "a.grantor", 5),
-    ("is_grantable axis rendered", "a.is_grantable", 5),
+    ("is_grantable axis rendered", "a.is_grantable", 6),
 ]
 BOUND_MARKERS_0028 = []
 EXPECTED_GRANTS_0028 = set()
@@ -27990,13 +28045,24 @@ def validate_0028(sql: str) -> tuple[int, list[str]]:
           "residual as unconfirmed on real PostgreSQL 17")
     check("replaced in place" in lower
           and "not caught by" in lower
-          and "outside this audit's" in lower,
+          and "this audit's" in lower,
           "0028 header records the in-place body replacement "
           "residual, never claiming it fails")
+    check("full pinned profile" in lower
+          and "not object" in lower
+          and "no claim is made beyond these pinned axes"
+              in lower,
+          "0028 header records the full-profile recreation "
+          "residual and makes no absolute no-indirect claim")
+    check("pg_publication_namespace" in lower
+          and "schema inventory" in lower
+          and "name inventories" in lower,
+          "0028 header states publication-namespace, schema "
+          "inventory and name-inventory axes")
     _check_guard_markers(
         check, sql, "0028",
         ("AA-B1", "AA-B2", "AA-B3", "AA-B4", "AA-B5",
-         "AA-B6", "AA-B7", "AA-B8"))
+         "AA-B6", "AA-B7", "AA-B8", "AA-B9"))
 
     check(kinds == EXPECTED_KINDS_0028,
           f"0028 statement-kind sequence exact ({kinds})")
@@ -28010,12 +28076,12 @@ def validate_0028(sql: str) -> tuple[int, list[str]]:
           f"functions {functions}, "
           f"triggers {sorted(triggers)}, "
           f"alters {sorted(alters)})")
-    check(flat.count("RAISE EXCEPTION") == 16
+    check(flat.count("RAISE EXCEPTION") == 17
           and flat.count(
               "RAISE EXCEPTION "
               "'duetvault append acl audit preflight "
-              "failed'") == 16,
-          "0028 preflight raises are the sixteen generic "
+              "failed'") == 17,
+          "0028 preflight raises are the seventeen generic "
           "ones")
     check("DETAIL" not in code,
           "0028 no DETAIL in guard errors")
@@ -28025,16 +28091,20 @@ def validate_0028(sql: str) -> tuple[int, list[str]]:
 
     # Every audited object name is load-bearing: each table
     # name is pinned in the identity, indirect-access,
-    # column, trigger, table ACL, attacl and TOAST lists plus
-    # the row-type, array-type and type ACL lists (ten quoted
-    # occurrences, eleven for the eight TOAST-pinned tables),
-    # each function in the identity, overload and function
-    # ACL lists (three), each array type once in the type ACL
-    # list, every pinned column and trigger literal once.
+    # column, trigger-profile, dropped-column, foreign-key
+    # (three lists), internal-trigger (two lists), table
+    # ACL, attacl and TOAST lists plus the row-type,
+    # array-type, type ACL and 59-name inventory lists
+    # (seventeen quoted occurrences, eighteen for the eight
+    # TOAST-pinned tables), each function in the identity,
+    # overload, function ACL and 87-name inventory lists
+    # (four), each array type once in the type ACL list,
+    # every pinned column and trigger literal once, and
+    # every inventory name at least once.
     for table in EXPECTED_TABLES_0028:
         check(flat.count(f"'{table}'") == (
-                  11 if table in EXPECTED_TOAST_TABLES_0028
-                  else 10),
+                  18 if table in EXPECTED_TOAST_TABLES_0028
+                  else 17),
               f"0028 table {table} pinned in every list")
         check(all(flat.count(f"'{table}.{column}'") == 1
                   for column in EXPECTED_COLUMNS_0028[table]),
@@ -28047,8 +28117,17 @@ def validate_0028(sql: str) -> tuple[int, list[str]]:
         check(flat.count(f"'_{table}'") == 1,
               f"0028 array type _{table} pinned once")
     for name in EXPECTED_FUNCTIONS_0028:
-        check(flat.count(f"'{name}'") == 3,
+        check(flat.count(f"'{name}'") == 4,
               f"0028 function {name} pinned in every list")
+    for label, names in (
+            ("table", EXPECTED_TABLE_NAMES_0028),
+            ("function", EXPECTED_FUNCTION_NAMES_0028),
+            ("index", EXPECTED_INDEX_NAMES_0028),
+            ("trigger", EXPECTED_TRIGGER_NAMES_0028)):
+        check(all(flat.count(f"'{name}'") >= 1
+                  for name in names),
+              f"0028 {label} name inventory exact "
+              f"({len(names)} names)")
 
     _check_markers(check, flat, MARKERS_0028,
                    BOUND_MARKERS_0028, "0028 ")
@@ -28204,18 +28283,61 @@ def mutation_fixtures_0028(sql: str) -> list[tuple[str, str, bool]]:
         ("0028 identity count loosened rejected",
          once("pronargs = 0", "pronargs >= 0"), True),
         ("0028 view ban narrowed rejected",
-         once("relkind IN ('v', 'm', 'p', 'f')",
+         once("relkind IN ('v', 'm', 'p', 'f', 'I', 'c')",
               "relkind IN ('m', 'p', 'f')"), True),
         ("0028 security definer ban inverted rejected",
          once("AND prosecdef)", "AND NOT prosecdef)"), True),
-        ("0028 table count loosened rejected",
-         once("<> 59", "<> 60"), True),
-        ("0028 function count loosened rejected",
-         once("<> 87", "<> 88"), True),
-        ("0028 index count loosened rejected",
-         once("<> 162", "<> 163"), True),
-        ("0028 trigger count loosened rejected",
-         once("<> 118", "<> 119"), True),
+        ("0028 table name inventory entry renamed rejected",
+         once("'account_access_ticket_refs',",
+              "'account_access_ticket_refs_x',"), True),
+        ("0028 function name inventory entry renamed rejected",
+         once("'guard_account_access_tickets',",
+              "'guard_account_access_tickets_x',"), True),
+        ("0028 index name inventory entry renamed rejected",
+         once("'ix_spaces_owner_account',",
+              "'ix_spaces_owner_account_x',"), True),
+        ("0028 trigger name inventory entry renamed rejected",
+         once("'accounts:trg_accounts_guard',",
+              "'accounts:trg_accounts_guard_x',"), True),
+        ("0028 schema inventory loosened rejected",
+         once("nspname NOT IN ('app', 'migration', 'public',",
+              "nspname NOT IN ('app', 'migration', 'public', "
+              "'planted_schema',"), True),
+        ("0028 public owner pin dropped rejected",
+         once("WHERE oid = public_schema_oid\n"
+              "                AND nspowner = (SELECT oid "
+              "FROM pg_roles",
+              "WHERE oid = public_schema_oid\n"
+              "                AND nspowner <> (SELECT oid "
+              "FROM pg_roles"), True),
+        ("0028 composite type ban dropped rejected",
+         once("AND t.typtype = 'c'", "AND t.typtype = 'x'"),
+         True),
+        ("0028 publication namespace ban dropped rejected",
+         once("FROM pg_publication_namespace",
+              "FROM pg_publication_namespace_x"), True),
+        ("0028 rewrite migration public ban dropped rejected",
+         once("OR c.relnamespace IN (migration_schema_oid,",
+              "OR c.relnamespace IN (app_schema_oid,"), True),
+        ("0028 trigger tgtype pin dropped rejected",
+         once("t.tgtype::text", "'31'"), True),
+        ("0028 trigger tgenabled pin dropped rejected",
+         once("t.tgenabled::text", "'O'"), True),
+        ("0028 trigger tgqual pin dropped rejected",
+         once("(t.tgqual IS NULL)::text", "'true'"), True),
+        ("0028 trigger function pin dropped rejected",
+         once("fn.nspname || '.' || f.proname",
+              "'app.guard_account_locks'"), True),
+        ("0028 dropped column ban inverted rejected",
+         once("AND a.attisdropped\n",
+              "AND NOT a.attisdropped\n"), True),
+        ("0028 foreign key inventory entry renamed rejected",
+         once("'account_locks:fk_account_locks_account:"
+              "accounts:true:false'",
+              "'account_locks:fk_account_locks_account_x:"
+              "accounts:true:false'"), True),
+        ("0028 internal trigger count loosened rejected",
+         once("<> 56", "<> 57"), True),
         ("0028 rewrite rule ban dropped rejected",
          once("FROM pg_rewrite AS rw",
               "FROM pg_rewrite_x AS rw"), True),
@@ -28239,8 +28361,12 @@ def mutation_fixtures_0028(sql: str) -> list[tuple[str, str, bool]]:
               "ORDER BY c.relname COLLATE \"C\", a.attname)"),
          True),
         ("0028 trigger pin entry renamed rejected",
-         once("'account_locks:trg_account_locks_guard'",
-              "'account_locks:trg_account_locks_guard_x'"),
+         once("'account_locks:trg_account_locks_guard:"
+              "app.guard_account_locks:31:O:true:true:0:"
+              "false:false:false:true'",
+              "'account_locks:trg_account_locks_guard_x:"
+              "app.guard_account_locks:31:O:true:true:0:"
+              "false:false:false:true'"),
          True),
         ("0028 toast presence pin inverted rejected",
          once("reltoastrelid = 0", "reltoastrelid <> 0"),

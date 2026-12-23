@@ -76,34 +76,81 @@ The DO block asserts, fail-closed with one generic error:
   owner revoke-PUBLIC set only, 28 exploded entries, no row at all
   for the migrator, app or worker role), the same array slices
   0026/0027 pin.
-- AA-B7 inventory ban and exact catalog counts for schema `app`:
-  no view, materialized view, partitioned table or foreign table
-  (`relkind` `v`/`m`/`p`/`f`), no security-definer function
-  anywhere in schema `app`, and exactly 59 ordinary tables
-  (`pg_class` `relkind = 'r'` in `app`), 87 functions (every
-  `pg_proc` row in `app`, procedures and aggregates included),
-  162 indexes (`pg_class` `relkind = 'i'` in `app`; TOAST indexes
-  live in `pg_toast` and are not counted) and 118 user triggers
-  (`pg_trigger` on `app` tables with `tgisinternal` false;
-  internal foreign-key triggers are not counted) — the same count
-  definitions the PG17 fixture catalog assert uses, so an extra
-  table, function, index or trigger planted beside the audited
-  objects rejects even with no excess ACL entry.
-- AA-B8 no indirect access path over the 12 tables and deep
-  identity pins: no rewrite rule on any schema `app` relation
-  (a view `_RETURN` rule aside, and views are banned by AA-B7),
-  no row-security policy on an audited table, no inheritance
-  link with an audited table as child or parent, no publication
-  membership for an audited table by explicit
-  `pg_publication_rel` row or all-tables publication; the exact
-  live column names in declaration (`attnum`) order, 181 columns
-  across the 12 tables, and exact user trigger names per table,
-  24 in all, as slices 0020-0024 created them; and a TOAST table
-  present (`reltoastrelid <> 0`) behind each of the eight audited
+- AA-B7 inventory ban and exact name inventories: no view,
+  materialized view, partitioned table or partitioned index,
+  foreign table or standalone composite type (`relkind`
+  `v`/`m`/`p`/`f`/`I`/`c`) in schema `app`, `migration` or
+  `public`, no security-definer function in any of the three,
+  and no stray composite type (`typtype = 'c'`) in any of the
+  three beyond the row type of an ordinary table there (joined
+  by `typrelid`, same name, same schema); schema `app` then
+  carries the exact name inventories of the reviewed chain —
+  59 ordinary tables (`pg_class` `relkind = 'r'` in `app`), 87
+  functions (every `pg_proc` row in `app`, procedures and
+  aggregates included, so a same-name overload renders a
+  duplicate entry), 162 indexes (`pg_class` `relkind = 'i'` in
+  `app`; TOAST indexes live in `pg_toast` and are not counted)
+  and 118 user triggers by table and name (`pg_trigger` on
+  `app` tables with `tgisinternal` false; internal foreign-key
+  triggers are pinned by AA-B8) — extracted from migrations
+  0001-0027 (59 `CREATE TABLE app` names, 87 unique function
+  names, 85 explicit index names plus 77 primary-key/unique
+  constraint index names, 118 trigger pairs) under the same
+  definitions the PG17 fixture catalog totals use. Names, not
+  bare counts: an extra table, function, index or trigger
+  planted beside the audited objects rejects even with no
+  excess ACL entry, and a compensating drop-plus-add that
+  would keep a count unchanged still moves the name array.
+- AA-B8 the pinned indirect access paths over the 12 tables
+  and deep identity pins: no rewrite rule on any schema `app`
+  relation (a view `_RETURN` rule aside, and views are banned
+  by AA-B7) and none at all on a `migration` or `public`
+  relation, no row-security policy on an audited table, no
+  inheritance link with an audited table as child or parent,
+  and no publication membership reaching an audited table by
+  explicit `pg_publication_rel` row, by
+  `pg_publication_namespace` row covering schema `app`,
+  `migration` or `public` (`FOR TABLES IN SCHEMA` creates no
+  `pg_publication_rel` row, so the namespace axis is the only
+  place that plant shows), or by all-tables publication; the
+  exact live column names in declaration (`attnum`) order, 181
+  columns across the 12 tables, with no dropped column
+  (`attisdropped` count zero, so an add-then-drop plant cannot
+  hide behind the live-column pin); the exact user trigger
+  profile per table, 24 in all — name, function schema and
+  name, `tgtype`, `tgenabled`, `tgqual IS NULL`, `tgattr`
+  empty, `tgnargs`, `tgdeferrable`, `tginitdeferred`,
+  `tgconstraint` present and `tgparentid` zero, as slices
+  0020-0024 created them (guards BEFORE INSERT OR UPDATE OR
+  DELETE FOR EACH ROW, `tgtype` 31; validators AFTER constraint
+  triggers DEFERRABLE INITIALLY DEFERRED, `tgtype` 21/5/13; no
+  WHEN clause, no UPDATE OF column list, all enabled `O`), so
+  disabling, retargeting or narrowing a guard, or recreating
+  it under the same name with a different shape, rejects where
+  a name-only pin would pass; the exact foreign-key inventory
+  (20 keys by referencing table, constraint name, referenced
+  table, `convalidated`, `condeferrable`), no foreign key from
+  outside the 12 pointing at an audited table, and exactly 56
+  internal triggers on the 12 (two per key on the referencing
+  side, two per key on the referenced side for the eight keys
+  whose referenced table is audited), each enabled and linked
+  by `tgconstraint` to a pinned key; and a TOAST table present
+  (`reltoastrelid <> 0`) behind each of the eight audited
   tables carrying text or bytea columns. Swapping the names of
   two same-ACL-profile audited tables, or dropping one and
-  recreating it empty under the same name and grants, fails here
-  even though the name and ACL pins pass.
+  recreating it empty under the same name and grants, fails
+  here even though the name and ACL pins pass. No absolute
+  no-indirect-access claim is made beyond these pinned axes.
+- AA-B9 the schema inventory: no non-system schema outside
+  `app`, `migration` and `public` (system schemas
+  `pg_catalog`, `information_schema`, `pg_toast` and the
+  `pg_temp_*`/`pg_toast_temp_*` families aside), the owner
+  owning `app` and `migration` and no third schema, the
+  migrator, app and worker roles owning no schema at all, and
+  schema `public` exactly as slice 0019 left it (owned by
+  `pg_database_owner`, ACL that entry alone with USAGE and
+  CREATE both present, neither grantable, nothing for PUBLIC,
+  the four roles or any unknown grantee).
 
 ## Limits and residual
 
@@ -116,26 +163,36 @@ The DO block asserts, fail-closed with one generic error:
 - Array-type `typacl` unconfirmed: the owner-USAGE-alone pin on the
   12 array types follows the row-type convention and has not been
   confirmed on a real PostgreSQL 17 instance. The disposable PG17
-  fixture (`tools/db/test_pg17.py`, `check_0028_catalog` plus the 24
+  fixture (`tools/db/test_pg17.py`, `check_0028_catalog` plus the 31
   `PLANTS_0028` cases) is what will prove or refute it. Until that
   fixture runs green, this slice must not be described as closing
   the 0020-0024 residual gap.
-- Function-body replacement residual: a guard or validator body
-  replaced in place by `CREATE OR REPLACE` (same name, zero
-  arguments, owner, ACL, `prosecdef` still false) passes every
-  axis here. Definition drift of that shape rests on the reviewed
-  chain, the executor state assert and operations, outside this
-  audit's scope; this slice must not be described as proving the
-  guard bodies are the reviewed ones.
+- Function-body replacement and full-profile recreation
+  residuals: a guard or validator body replaced in place by
+  `CREATE OR REPLACE` (same name, zero arguments, owner, ACL,
+  `prosecdef` still false) passes every axis here, and so does
+  an audited table dropped and recreated with its full pinned
+  profile restored (same columns in order, no dropped column,
+  triggers with the same function, `tgtype` and enabled state,
+  foreign keys, ACL and TOAST table). This audit pins the
+  end-state profile, not object identity, history or definition
+  text. Definition drift outside the pinned axes (column types
+  and defaults, check constraints, index definitions, function
+  bodies, event triggers, extensions, foreign servers and
+  subscriptions among them) rests on the reviewed chain, the
+  executor state assert and operations, outside this audit's
+  scope; this slice must not be described as proving the guard
+  bodies are the reviewed ones or as closing every indirect
+  access path.
 - The numeric-only meter table
   (`account_relay_admission_meters`) is not TOAST-presence-pinned:
   whether its numeric column alone earns a TOAST table is not
   asserted; the eight text/bytea tables are pinned, and the
   column and trigger pins cover the meter table's identity.
-- Drift outside these axes (other object definitions, other
-  schemas, database-level ACL, role memberships beyond the four
-  roles) rests on the reviewed chain, the executor state assert
-  and operations.
+- Drift outside these axes (other object definitions,
+  database-level ACL, role memberships beyond the four roles)
+  rests on the reviewed chain, the executor state assert and
+  operations.
 
 ## Ops runbook: repair outside the migration
 
@@ -148,7 +205,21 @@ statement and its output in the incident record.
 1. Investigate before revoking anything. Dump the exploded ACL of
    the 12 tables, 17 functions and 24 types, every column ACL, the
    schema `app` ACL and every `pg_default_acl` row for the four
-   roles; diff against the exact arrays in the migration. For every
+   roles, and the full inventory the audit pins: every
+   non-system schema with its owner and ACL (schema `public`
+   included), the schema `app` name inventories (59 tables, 87
+   functions, 162 indexes, 118 user triggers by table and name),
+   every view, materialized view, partitioned or foreign
+   relation, standalone or stray composite type and
+   security-definer function in `app`, `migration` or `public`,
+   every rewrite rule, policy and inheritance link touching the
+   12 tables, every publication with its `pg_publication_rel`
+   and `pg_publication_namespace` rows and `puballtables` flag,
+   the deep trigger profile (`tgfoid` function, `tgtype`,
+   `tgenabled`, `tgqual`, `tgattr`, `tgnargs`, deferrable and
+   constraint shape), dropped columns (`attisdropped`), and the
+   foreign-key and internal-trigger inventory on the 12; diff
+   against the exact arrays in the migration. For every
    excess or missing entry, establish who granted it, when, and
    whether it was exercised (audit logs, `pg_stat` history,
    application logs). An unexplained grantee is treated as a
@@ -184,7 +255,18 @@ statement and its output in the incident record.
    ACL (`{}`), it still renders a `-` entry and still fails the
    audit: stop and treat it like the TOAST case in step 9
    (break-glass/superuser incident, no direct catalog edits),
-   never by weakening 0028.
+   never by weakening 0028. The mirror drift also rejects: a
+   legitimate owner entry of the exact 0019 set revoked (a
+   missing exploded row in the audit array) is re-granted
+   exactly, one statement per missing entry, after establishing
+   who revoked it — schema-scoped rows as in
+   `ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner IN SCHEMA
+   app GRANT SELECT ON TABLES TO duetvault_owner;`, the global
+   schemas row without `IN SCHEMA` as in
+   `ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner GRANT
+   CREATE, USAGE ON SCHEMAS TO duetvault_owner;` — never a
+   blanket re-grant of the whole set, which would mask which
+   entries were touched.
 3. Revoke the object ACL back to the owner alone, exactly these 12
    tables, 17 functions and 12 row types, from PUBLIC, worker,
    migrator and app (app is revoked too and re-granted in step 4,
@@ -298,7 +380,26 @@ GRANT SELECT, INSERT, DELETE ON TABLE app.account_unlock_initiate_history TO due
    each of the 12 row types whose owner USAGE entry is missing).
    The 12 array types take no re-grant, exactly as in step 3: no
    GRANT on an array type is possible, and a drifted array
-   `typacl` is the step 9 break-glass case.
+   `typacl` is the step 9 break-glass case. Two owner-entry
+   shapes need their own handling, because the exact arrays pin
+   `is_grantable` false and grantor the owner on every entry: an
+   owner entry carrying GRANT OPTION (granted by the owner) is
+   stripped exactly, for example `REVOKE GRANT OPTION FOR
+   SELECT ON TABLE app.account_locks FROM duetvault_owner;`
+   (one statement per grantable entry, function and row-type
+   entries included), or revoked wholesale and re-granted as
+   above; and an entry whose grantor is not the owner — owner
+   entry included — cannot be revoked from the owner session at
+   all (PostgreSQL lets only the grantor, or a superuser,
+   revoke a grant, and an owner-session REVOKE of another
+   grantor's entry revokes nothing): identify the grantor in
+   step 1, establish how it obtained grant authority, and
+   revoke it as that grantor under investigation or escalate
+   to the step 9 break-glass path, then re-grant the exact
+   owner entry from the owner session so the grantor axis
+   renders `duetvault_owner` again. Never leave a
+   strange-grantor entry in place because the privilege set
+   looks right.
 7. Schema `app` ACL drift: the exact target is owner CREATE and
    USAGE, app USAGE, worker USAGE, every entry granted by the
    owner and not grantable, and no entry for PUBLIC, the migrator
@@ -353,27 +454,60 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
    verify the exact end state (owner, `pg_toast`, `relkind = 't'`,
    `relacl` NULL) — by a reviewed rebuild/restore of the affected
    table if that is what it takes — before 0028 is re-applied.
-10. Planted objects: a sequence or domain in schema `app`, a view
-    or materialized view over an audited table, a
-    security-definer or other extra function, an extra table,
-    index or trigger, a rewrite rule, a row-security policy, an
-    inheritance child, a publication membership, or a renamed
-    target table is investigated as its own incident; remove it
-    only by exact named statement after evidence is preserved
-    and dependents are dumped — `DROP VIEW app.<name>;`,
-    `DROP MATERIALIZED VIEW app.<name>;`, `DROP FUNCTION
-    app.<name>(<identity arguments>);` (step 8 for procedures
-    and aggregates), `DROP TABLE app.<name>;`, `DROP INDEX
-    app.<name>;`, `DROP TRIGGER <name> ON app.<table>;`,
+10. Planted objects: a sequence or domain in `app`, `migration`
+    or `public`, a view or materialized view over an audited
+    table in any of the three schemas, a security-definer or
+    other extra function in any of the three, an extra, dropped
+    or renamed table, function, index or trigger against the
+    name inventories, a partitioned index or standalone or
+    stray composite type, a fresh non-system schema, a rewrite
+    rule, a row-security policy, an inheritance child, a
+    publication membership, a disabled or retargeted guard
+    trigger, a dropped column, or a renamed target table is
+    investigated as its own incident; remove it only by exact
+    named statement after evidence is preserved and dependents
+    are dumped — `DROP VIEW <schema>.<name>;`,
+    `DROP MATERIALIZED VIEW <schema>.<name>;`, `DROP FUNCTION
+    <schema>.<name>(<identity arguments>);` (step 8 for
+    procedures and aggregates), `DROP TABLE app.<name>;`,
+    `DROP INDEX app.<name>;`, `DROP TYPE app.<name>;` for a
+    standalone composite, `DROP TRIGGER <name> ON app.<table>;`,
     `DROP RULE <name> ON app.<table>;`, `DROP POLICY <name> ON
     app.<table>;`, `ALTER TABLE app.<child> NO INHERIT
-    app.<parent>;` or dropping the child table itself, and for a
-    publication `ALTER PUBLICATION <name> DROP TABLE
-    app.<table>;` or `DROP PUBLICATION <name>;`. No CASCADE; a
-    dependent that blocks the drop is its own incident. A
-    publication the owner session cannot alter (publications are
-    owned outside the four roles) is the step 9 break-glass
-    case, not a reason to weaken 0028. Two audited tables swapped
+    app.<parent>;` or dropping the child table itself, and for
+    a publication `ALTER PUBLICATION <name> DROP TABLE
+    app.<table>;`, `ALTER PUBLICATION <name> DROP TABLES IN
+    SCHEMA app;` (the schema-membership repair; `migration` and
+    `public` likewise by exact schema name) or
+    `DROP PUBLICATION <name>;`. A fresh schema is dropped only
+    once its contents are dumped and removed object by object:
+    `DROP SCHEMA <name>;` with no CASCADE, so a non-empty schema
+    blocks and its contents stay visible. Schema `public` ACL
+    or owner drift is not an owner-session repair (it belongs
+    to `pg_database_owner`): step 9 break-glass. A row-security
+    policy plant usually arrives with row security switched on:
+    after `DROP POLICY`, restore the pinned state exactly with
+    `ALTER TABLE app.<table> NO FORCE ROW LEVEL SECURITY;` and
+    `ALTER TABLE app.<table> DISABLE ROW LEVEL SECURITY;` (both,
+    in that order, per affected table; the audit pins
+    `relrowsecurity` and `relforcerowsecurity` false). A
+    disabled or replica/always guard trigger is restored with
+    `ALTER TABLE app.<table> ENABLE TRIGGER <name>;`, which
+    renders `tgenabled` `O` again; a retargeted, WHEN-narrowed
+    or column-list trigger is dropped and recreated exactly as
+    slices 0020-0024 created it, under review, after
+    establishing what writes passed while it was altered. A
+    dropped column (`attisdropped`) has no in-place repair —
+    the catalog row cannot be cleared — so it is the step 9
+    break-glass case (reviewed rebuild/restore of the affected
+    table), never a catalog edit. No CASCADE; a dependent that
+    blocks the drop is its own incident. A publication the
+    owner session cannot alter (owned outside the four roles)
+    is likewise the step 9 break-glass case, not a reason to
+    weaken 0028; note the owner does hold the database CREATE
+    entry slice 0019 pins, so an owner-created publication —
+    `FOR TABLES IN SCHEMA` included — is alterable and droppable
+    from the owner session. Two audited tables swapped
     by name, or an audited table dropped and recreated empty, are
     not ACL repairs at all: stop, preserve evidence, establish
     whether writes landed under the wrong name or were lost, and
@@ -389,36 +523,53 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
 
 - `backend/db/check_static.py`: `validate_0028` (statement kinds
   exact `begin/do/commit`, hash freeze, object/ACL/pin/attacl and
-  inventory/indirect/deep-identity markers, exact 181-column and
-  24-trigger pins, grant and revoke matrices empty) and
-  `mutation_fixtures_0028`, 38 fixtures (dropped
+  schema-inventory/inventory/indirect/deep-identity markers,
+  exact 181-column, 24-trigger-profile, 20-foreign-key and
+  59/87/162/118 name-inventory pins, grant and revoke matrices
+  empty) and `mutation_fixtures_0028`, 50 fixtures (dropped
   table/function/type, widened privilege, worker entry, grantable
   entry, dropped attacl and default-privilege pins, ledger shrunk
   to 27, narrowed view ban, inverted security-definer ban, each
-  catalog count loosened, dropped rewrite/policy/publication
-  bans, inheritance parent axis dropped, renamed column/trigger
-  pin entries, column order loosened, inverted TOAST-presence
-  pin, inserted GRANT / REVOKE / ALTER all rejected; comment and
-  reformat noise accepted).
+  name-inventory entry renamed, loosened schema inventory,
+  dropped public-owner and composite-type pins, dropped
+  publication-namespace and migration/public rewrite bans,
+  dropped trigger tgtype/tgenabled/tgqual/function pins,
+  inverted dropped-column ban, renamed foreign-key entry,
+  loosened internal-trigger count, dropped
+  rewrite/policy/publication bans, inheritance parent axis
+  dropped, renamed column/trigger pin entries, column order
+  loosened, inverted TOAST-presence pin, inserted GRANT /
+  REVOKE / ALTER all rejected; comment and reformat noise
+  accepted).
 - `tools/db/test_pg17.py`: `LAST_MIGRATION` 27 to 28, fixture shape
-  assert exact, main flow `run [27] final=False`, 24 `PLANTS_0028`
+  assert exact, main flow `run [27] final=False`, 31 `PLANTS_0028`
   cases each in a transaction with the state row 28 inserted,
   requiring rejection and rollback to the 27-row ledger, then
   `run [28]` and `run ()`; catalog totals stay 59 tables, 87
   functions, 162 indexes, 118 triggers; `check_0028_catalog` asserts
   typacl, attacl, no sequence/domain, TOAST, `pg_default_acl`, no
-  view/matview/partitioned/foreign table, no security-definer
-  function, no rewrite rule, policy, inheritance link or
-  publication membership over the 12 tables, and their exact 181
-  live columns and 24 user triggers. The 10 inventory plants are
-  a view and a security-definer function granted to the worker
-  role, an extra table, index and trigger, a rewrite rule, a
-  row-security policy, an inheritance child, two
-  same-ACL-profile tables swapped by name, and a target table
-  dropped and recreated empty under the same name and grants; a
-  publication plant is not plantable from the owner session
-  (`CREATE PUBLICATION` needs database CREATE privilege), so that
-  axis rests on the catalog assert.
+  view/matview/partitioned table or index/foreign table or
+  standalone composite type and no security-definer function in
+  `app`, `migration` or `public`, no non-system schema outside
+  the three, schema `public` owned by `pg_database_owner`, no
+  rewrite rule, policy, inheritance link or publication
+  membership (explicit, by schema or all-tables) over the 12
+  tables, no dropped column, their exact 181 live columns and
+  24 user triggers all enabled with no WHEN clause, and the 20
+  foreign keys with 56 internal triggers. The 17 inventory
+  plants are a view and a security-definer function granted to
+  the worker role, an extra table, index and trigger, a rewrite
+  rule, a row-security policy, an inheritance child, two
+  same-ACL-profile tables swapped by name, a target table
+  dropped and recreated empty under the same name and grants, a
+  `FOR TABLES IN SCHEMA app` publication, a view and a
+  security-definer function in schema `migration`, a disabled
+  guard trigger, an add-then-drop column, a fresh non-system
+  schema and a standalone composite type. The publication and
+  fresh-schema plants are plantable from the owner session:
+  slice 0019 pins the owner CREATE entry on the database, which
+  is exactly the privilege `CREATE PUBLICATION` and
+  `CREATE SCHEMA` require.
   The fixture itself has not run in this slice (no Docker/PG17 on
   the authoring VM); that run is the residual proof, array-type
   typacl included.

@@ -25,7 +25,7 @@ trên một bảng đích, function pin, cột canceller có sẵn và hai
 plant default-privileges như 0026, cộng sau lượt áp sạch hai
 plant hàng thật trục canceller bị `kind_values` reject đúng
 tên constraint cùng hai hàng đối chứng được nhận, trong một
-transaction rollback) cùng 0028 (24 plant ACL/inventory trên
+transaction rollback) cùng 0028 (31 plant ACL/inventory trên
 object 0020–0024: worker/app/PUBLIC/migrator/
 `pg_read_all_data` thừa, app grantable, worker EXECUTE/USAGE
 type, column ACL, default-privileges plant, revoke grant app
@@ -33,7 +33,10 @@ hợp lệ, revoke owner-entry, sequence trồng, rename bảng
 đích, view + function security-definer grant worker, bảng/
 index/trigger thừa, rewrite rule, policy, inheritance
 child, swap hai bảng cùng ACL profile, drop-recreate rỗng
-cùng tên + grant), đòi reject,
+cùng tên + grant, publication `FOR TABLES IN SCHEMA app`,
+view + function security-definer trong schema `migration`,
+disable guard trigger, add-then-drop column, schema
+non-system mới, composite type standalone), đòi reject,
 rollback từng plant; lượt chạy thật của fixture mới còn
 residual. Kind
 audit pending vẫn ngoài scope 0027, chờ quyết domain riêng;
@@ -1253,16 +1256,27 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `relrowsecurity` false, 17 function pronargs 0/owner/return
   trigger/prosecdef false + không overload, 12 row type nối
   `typrelid`, 12 array type nối `typelem`, không
-  sequence/domain trong `app`, inventory ban không
-  view/matview/partitioned/foreign table, không function
-  security-definer trong `app`, đếm exact 59 bảng/87
-  function/162 index/118 user trigger, không đường truy cập
-  gián tiếp trên 12 bảng (rewrite rule, policy, inheritance
-  hai chiều, publication explicit/all-tables), pin sâu 181
-  cột đúng thứ tự + 24 trigger theo bảng + TOAST hiện diện ở
-  tám bảng text/bytea — swap hai bảng cùng ACL profile hay
-  drop-recreate rỗng cùng tên/grant đều reject; body guard
-  `CREATE OR REPLACE` tại chỗ là residual ngoài scope), mảng
+  sequence/domain trong `app`/`migration`/`public`, schema
+  inventory không schema non-system ngoài ba schema đó,
+  owner không sở hữu schema thứ ba, ACL `public` exact như
+  0019, inventory ban không view/matview/partitioned
+  table-or-index/foreign table/composite standalone, không
+  function security-definer, không composite type lạ ngoài
+  row type kỳ vọng trong cả ba schema, name inventory exact
+  59 bảng/87 function/162 index/118 user trigger theo tên
+  (drop+add bù trừ count vẫn reject), các đường gián tiếp
+  đã pin trên 12 bảng (rewrite rule, policy, inheritance
+  hai chiều, publication explicit/theo schema
+  `pg_publication_namespace`/all-tables), pin sâu 181 cột
+  đúng thứ tự + không cột dropped + 24 trigger profile
+  (function/`tgtype`/`tgenabled`/không WHEN/không column
+  list) + 20 FK/56 internal trigger + TOAST hiện diện ở
+  tám bảng text/bytea — swap hai bảng cùng ACL profile,
+  disable/retarget guard trigger hay drop-recreate rỗng
+  cùng tên/grant đều reject; body guard `CREATE OR REPLACE`
+  tại chỗ và recreate khôi phục full pinned profile là
+  residual ngoài scope, không tuyên bố no-indirect tuyệt
+  đối ngoài trục đã pin), mảng
   ACL exact explode gồm
   grantor + `is_grantable` (ACL rỗng render dòng `-` qua LEFT
   JOIN): bảng owner đủ 8 quyền, app SELECT/INSERT/UPDATE sáu
@@ -1281,10 +1295,13 @@ là trạng thái lịch sử ở thời điểm viết slice.
   lại ma trận app, column từng cột, repair exact ACL schema
   `app`, drop overload trồng thêm đích danh sau điều tra, TOAST
   drift ngoài runbook (break-glass/superuser), không
-  CASCADE/dynamic, grantee lạ đích danh sau điều tra, áp lại
-  0028). Residual:
+  CASCADE/dynamic, grantee lạ đích danh sau điều tra, re-grant
+  `pg_default_acl` hợp lệ bị revoke, owner entry grantable/
+  grantor lạ, `DISABLE ROW LEVEL SECURITY` sau drop policy,
+  repair publication theo schema, dump inventory ở bước điều
+  tra, áp lại 0028). Residual:
   `typacl` array type pin theo convention, chưa xác nhận trên
-  PostgreSQL 17 thật, fixture PG17 (24 plant + catalog) sẽ
+  PostgreSQL 17 thật, fixture PG17 (31 plant + catalog) sẽ
   chứng minh; chưa tuyên bố đóng gap 0020–0024. Thiết kế:
   `docs/design-notes/postgres-schema-append-acl-audit-0028.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
