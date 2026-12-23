@@ -22,8 +22,8 @@ pub mod caller_guard;
 pub mod in_memory_dev_store;
 
 pub use atomic_grant::{
-    AtomicGrantError, AtomicGrantLedger, ConsumedGrantRecord, ExpectedGrantUse,
-    GrantConsumptionOutcome, GrantConsumptionReceipt,
+    AtomicGrantError, AtomicGrantLedger, ConsumedGrantRecord, ExpectedAtomicGrantBinding,
+    ExpectedGrantUse, GrantConsumptionOutcome, GrantConsumptionReceipt,
 };
 pub use auth_scope::{
     AuthScopeError, AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion,

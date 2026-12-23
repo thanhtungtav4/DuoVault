@@ -34,6 +34,15 @@
 //!   lệ hay `consumed_at` mâu thuẫn kết cục đều từ chối **toàn bộ**
 //!   sổ, không nạp một phần. Sổ đầy/tràn generation/mutex poison đều
 //!   fail-closed, không ghi đè bản ghi cũ.
+//! - Snapshot rehydrate còn phải khớp checkpoint độc lập
+//!   [`ExpectedAtomicGrantBinding`]: số bản ghi phải đúng bằng
+//!   `last_generation` kỳ vọng, lệch bất kỳ chiều nào (cắt đuôi sổ,
+//!   rollback về snapshot cũ, sổ rỗng mà checkpoint dương) đều
+//!   [`AtomicGrantError::SnapshotMismatch`]. Tầng gọi **phải** lưu
+//!   `last_generation` độc lập với records và cập nhật nó cùng lúc
+//!   với mỗi lần `consume` chiếm khóa; lưu checkpoint chung một blob
+//!   với records thì kẻ cắt/rollback blob sửa cả hai cùng lúc và đối
+//!   chiếu vô tác dụng.
 //!
 //! # Giới hạn trung thực / residual G1
 //!
@@ -52,6 +61,12 @@
 //! - Bản ghi tiêu thụ giữ vĩnh viễn theo khóa (chống replay/A-B-A);
 //!   chính sách lưu trữ/xóa tombstone là quyết định G1/G6, sổ dev chỉ
 //!   có trần số bản ghi fail-closed khi đầy.
+//! - Checkpoint `last_generation` chỉ phát hiện lệch **số lượng** bản
+//!   ghi so với mốc tầng gọi lưu độc lập. Residual G1: rollback cả
+//!   records lẫn checkpoint về cùng một mốc cũ, hoặc thay nội dung
+//!   bản ghi mà giữ nguyên số lượng, đều không phát hiện được ở tầng
+//!   này; chống các ca đó thuộc giao dịch/ràng buộc CSDL thật ở G1,
+//!   module này không dựng hash-chain và không khóa crypto.
 //! - Lỗi phân biệt lý do chỉ cho nội bộ server; ra ngoài chỉ trả
 //!   [`AtomicGrantError::public_code`] generic duy nhất, cấm đưa
 //!   `Debug` của lỗi/bản ghi/grant ra API hay log (oracle trạng thái).
@@ -129,6 +144,25 @@ impl fmt::Debug for ConsumedGrantRecord {
     }
 }
 
+/// Checkpoint độc lập tầng gọi kỳ vọng khi rehydrate: `generation`
+/// cuối cùng đã chiếm khóa (`0` khi sổ chưa chiếm khóa nào), suy từ
+/// nơi lưu **tách khỏi** records và cập nhật cùng lúc với mỗi lần
+/// `consume`, không chép từ chính records đem nạp (chép từ records
+/// thì đối chiếu tự khớp và vô nghĩa; lưu chung một blob với records
+/// cũng vô tác dụng vì cắt/rollback blob sửa cả hai). Số bản ghi
+/// nạp lại phải đúng bằng `last_generation`, lệch bất kỳ chiều nào
+/// đều [`AtomicGrantError::SnapshotMismatch`]. `Debug` che.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ExpectedAtomicGrantBinding {
+    pub last_generation: u64,
+}
+
+impl fmt::Debug for ExpectedAtomicGrantBinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ExpectedAtomicGrantBinding(..)")
+    }
+}
+
 /// Biên nhận tiêu thụ thành công: aggregate chỉ áp hiệu ứng khi cầm
 /// biên nhận này trong cùng giao dịch. Trường riêng tư, không
 /// `Clone`/`Copy`/`Serialize`, `Debug` che.
@@ -189,6 +223,10 @@ pub enum AtomicGrantError {
     InvalidLimit,
     /// Bản ghi rehydrate bất khả thi/mâu thuẫn: từ chối toàn sổ.
     InvalidRecord,
+    /// Số bản ghi rehydrate lệch `last_generation` của checkpoint
+    /// độc lập (cắt đuôi, rollback snapshot cũ, sổ rỗng mà
+    /// checkpoint dương, hay ngược lại): từ chối toàn sổ.
+    SnapshotMismatch,
     /// Khóa đã bị chiếm (exact-retry, replay hay A-B-A).
     AlreadyConsumed,
     /// Lệch tuple exact hoặc binding không hợp lệ; khóa đã cháy.
@@ -252,18 +290,31 @@ impl AtomicGrantLedger {
 
     /// Nạp lại sổ từ bản ghi đã export, fail-closed toàn phần: trùng
     /// khóa/`generation`, binding lạ, cửa sổ bất khả thi hay
-    /// `consumed_at` mâu thuẫn kết cục đều từ chối toàn bộ.
+    /// `consumed_at` mâu thuẫn kết cục đều từ chối toàn bộ. Số bản
+    /// ghi phải đúng bằng `expected.last_generation` của checkpoint
+    /// tầng gọi lưu độc lập (sổ rỗng chỉ hợp lệ khi checkpoint bằng
+    /// 0); xem doc module về nghĩa vụ lưu/cập nhật checkpoint và
+    /// residual rollback cả hai/thay nội dung cùng số lượng.
+    ///
+    /// Thứ tự kiểm: trần trước, rồi checkpoint, rồi mới validate
+    /// từng bản ghi như cũ.
     ///
     /// # Errors
     /// [`AtomicGrantError::InvalidLimit`] nếu trần 0 hoặc số bản ghi
-    /// vượt trần; [`AtomicGrantError::InvalidRecord`] nếu bất kỳ bản
-    /// ghi nào không hợp lệ.
+    /// vượt trần; [`AtomicGrantError::SnapshotMismatch`] nếu số bản
+    /// ghi lệch `expected.last_generation` bất kỳ chiều nào;
+    /// [`AtomicGrantError::InvalidRecord`] nếu bất kỳ bản ghi nào
+    /// không hợp lệ.
     pub fn rehydrate(
         limit: usize,
         records: Vec<ConsumedGrantRecord>,
+        expected: ExpectedAtomicGrantBinding,
     ) -> Result<Self, AtomicGrantError> {
         if limit == 0 || records.len() > limit {
             return Err(AtomicGrantError::InvalidLimit);
+        }
+        if records.len() as u64 != expected.last_generation {
+            return Err(AtomicGrantError::SnapshotMismatch);
         }
         let mut by_key: HashMap<(AccountId, SensitiveOperationId), ConsumedGrantRecord> =
             HashMap::with_capacity(records.len());
@@ -372,15 +423,23 @@ impl AtomicGrantLedger {
         })
     }
 
-    /// Export bản ghi theo thứ tự `generation` để lưu/rehydrate.
+    /// Export snapshot để lưu/rehydrate: bản ghi theo thứ tự
+    /// `generation` kèm checkpoint `last_generation` tương ứng, lấy
+    /// trong **một** lần khóa để hai phía không lệch nhau giữa chừng.
+    /// Tầng gọi phải lưu checkpoint độc lập với records và cập nhật
+    /// nó cùng lúc với mỗi lần `consume`; lưu chung một blob thì đối
+    /// chiếu khi rehydrate vô tác dụng (doc module).
     ///
     /// # Errors
     /// [`AtomicGrantError::Poisoned`] nếu mutex poison.
-    pub fn export_records(&self) -> Result<Vec<ConsumedGrantRecord>, AtomicGrantError> {
+    pub fn export_snapshot(
+        &self,
+    ) -> Result<(Vec<ConsumedGrantRecord>, ExpectedAtomicGrantBinding), AtomicGrantError> {
         let inner = self.lock()?;
         let mut records: Vec<ConsumedGrantRecord> = inner.records.values().copied().collect();
         records.sort_by_key(|record| record.generation);
-        Ok(records)
+        let last_generation = records.last().map_or(0, |record| record.generation);
+        Ok((records, ExpectedAtomicGrantBinding { last_generation }))
     }
 
     /// Số khóa đã chiếm.
@@ -540,6 +599,10 @@ mod tests {
 
     fn now() -> UnixSeconds {
         UnixSeconds::new(1_100)
+    }
+
+    fn checkpoint(last_generation: u64) -> ExpectedAtomicGrantBinding {
+        ExpectedAtomicGrantBinding { last_generation }
     }
 
     #[test]
@@ -732,12 +795,13 @@ mod tests {
         let mut bad = expected();
         bad.binding.fence_digest = [9; 32];
         assert!(ledger.consume(grant(2), bad, now()).is_err());
-        let records = ledger.export_records().unwrap();
+        let (records, binding) = ledger.export_snapshot().unwrap();
         assert_eq!(records.len(), 2);
+        assert_eq!(binding, checkpoint(2));
         assert_eq!(records[0].generation, 1);
         assert_eq!(records[1].outcome, GrantConsumptionOutcome::BurnedMismatch);
 
-        let restored = AtomicGrantLedger::rehydrate(10, records).unwrap();
+        let restored = AtomicGrantLedger::rehydrate(10, records, binding).unwrap();
         assert_eq!(
             restored.consume(grant(1), expected(), now()).unwrap_err(),
             AtomicGrantError::AlreadyConsumed
@@ -747,25 +811,25 @@ mod tests {
             AtomicGrantError::AlreadyConsumed
         );
         let receipt = restored.consume(grant(3), expected(), now()).unwrap();
-        assert_eq!(receipt.generation(), 3);
+        assert_eq!(receipt.generation(), binding.last_generation + 1);
     }
 
     #[test]
     fn rehydrate_rejects_impossible_records_wholesale() {
         let ledger = AtomicGrantLedger::new(10).unwrap();
         ledger.consume(grant(1), expected(), now()).unwrap();
-        let good = ledger.export_records().unwrap().remove(0);
+        let good = ledger.export_snapshot().unwrap().0.remove(0);
 
         let mut dup_key = good;
         dup_key.generation = 2;
         assert_eq!(
-            AtomicGrantLedger::rehydrate(10, vec![good, dup_key]).unwrap_err(),
+            AtomicGrantLedger::rehydrate(10, vec![good, dup_key], checkpoint(2)).unwrap_err(),
             AtomicGrantError::InvalidRecord
         );
         let mut dup_gen = good;
         dup_gen.operation_id = operation(2);
         assert_eq!(
-            AtomicGrantLedger::rehydrate(10, vec![good, dup_gen]).unwrap_err(),
+            AtomicGrantLedger::rehydrate(10, vec![good, dup_gen], checkpoint(2)).unwrap_err(),
             AtomicGrantError::InvalidRecord
         );
         for mutate in [
@@ -784,24 +848,92 @@ mod tests {
             let mut record = good;
             mutate(&mut record);
             assert_eq!(
-                AtomicGrantLedger::rehydrate(10, vec![record]).unwrap_err(),
+                AtomicGrantLedger::rehydrate(10, vec![record], checkpoint(1)).unwrap_err(),
                 AtomicGrantError::InvalidRecord
             );
         }
         assert_eq!(
-            AtomicGrantLedger::rehydrate(0, vec![]).unwrap_err(),
+            AtomicGrantLedger::rehydrate(0, vec![], checkpoint(0)).unwrap_err(),
             AtomicGrantError::InvalidLimit
         );
         assert_eq!(
-            AtomicGrantLedger::rehydrate(1, vec![good, dup_key]).unwrap_err(),
+            AtomicGrantLedger::rehydrate(1, vec![good, dup_key], checkpoint(2)).unwrap_err(),
             AtomicGrantError::InvalidLimit
         );
         // Generation chạm trần: next không dựng được, từ chối toàn sổ.
         let mut maxed = good;
         maxed.generation = u64::MAX;
         assert_eq!(
-            AtomicGrantLedger::rehydrate(10, vec![maxed]).unwrap_err(),
+            AtomicGrantLedger::rehydrate(10, vec![maxed], checkpoint(1)).unwrap_err(),
             AtomicGrantError::InvalidRecord
+        );
+    }
+
+    #[test]
+    fn rehydrate_snapshot_mismatch_on_truncated_tail_and_rollback() {
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        ledger.consume(grant(1), expected(), now()).unwrap();
+        let (old_records, old_binding) = ledger.export_snapshot().unwrap();
+        assert_eq!(old_binding, checkpoint(1));
+        ledger.consume(grant(2), expected(), now()).unwrap();
+        ledger.consume(grant(3), expected(), now()).unwrap();
+        let (records, binding) = ledger.export_snapshot().unwrap();
+        assert_eq!(binding, checkpoint(3));
+
+        // Cắt đuôi records nhưng checkpoint lưu độc lập vẫn giữ mốc
+        // cũ: phần còn lại tự nó liên tục 1..=2, chỉ checkpoint mới
+        // phát hiện khóa thứ ba đã bị cắt mất.
+        let truncated = records[..2].to_vec();
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(10, truncated, binding).unwrap_err(),
+            AtomicGrantError::SnapshotMismatch
+        );
+        // Rollback records về snapshot cũ trong khi checkpoint độc
+        // lập đã tiến tới mốc mới: cũng lệch, từ chối toàn sổ.
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(10, old_records, binding).unwrap_err(),
+            AtomicGrantError::SnapshotMismatch
+        );
+    }
+
+    #[test]
+    fn rehydrate_snapshot_mismatch_both_directions_and_empty() {
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        ledger.consume(grant(1), expected(), now()).unwrap();
+        ledger.consume(grant(2), expected(), now()).unwrap();
+        let (records, binding) = ledger.export_snapshot().unwrap();
+        assert_eq!(binding, checkpoint(2));
+
+        // Checkpoint lớn hơn số bản ghi và nhỏ hơn số bản ghi đều
+        // lệch: đối chiếu hai chiều, không chỉ chặn cắt đuôi.
+        for last_generation in [3, 1, 0] {
+            assert_eq!(
+                AtomicGrantLedger::rehydrate(10, records.clone(), checkpoint(last_generation))
+                    .unwrap_err(),
+                AtomicGrantError::SnapshotMismatch,
+                "last_generation {last_generation}"
+            );
+        }
+        // Sổ rỗng chỉ hợp lệ với checkpoint 0.
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(10, vec![], checkpoint(1)).unwrap_err(),
+            AtomicGrantError::SnapshotMismatch
+        );
+        let empty = AtomicGrantLedger::rehydrate(10, vec![], checkpoint(0)).unwrap();
+        assert!(empty.is_empty().unwrap());
+        let receipt = empty.consume(grant(1), expected(), now()).unwrap();
+        assert_eq!(receipt.generation(), 1);
+        // Checkpoint vượt trần nhưng số bản ghi trong trần: vẫn là
+        // lệch snapshot, không phải lỗi trần.
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(2, records.clone(), checkpoint(3)).unwrap_err(),
+            AtomicGrantError::SnapshotMismatch
+        );
+        // Trần kiểm trước checkpoint: bản ghi vượt trần thì
+        // InvalidLimit dù checkpoint cũng lệch.
+        assert_eq!(
+            AtomicGrantLedger::rehydrate(1, records, checkpoint(99)).unwrap_err(),
+            AtomicGrantError::InvalidLimit
         );
     }
 
@@ -813,9 +945,17 @@ mod tests {
             AtomicGrantError::OutsideWindow,
             AtomicGrantError::LedgerFull,
             AtomicGrantError::Poisoned,
+            AtomicGrantError::SnapshotMismatch,
+            AtomicGrantError::InvalidLimit,
+            AtomicGrantError::InvalidRecord,
+            AtomicGrantError::GenerationExhausted,
         ] {
             assert_eq!(error.public_code(), "sensitive_action.not_available");
         }
         assert_eq!(format!("{:?}", expected()), "ExpectedGrantUse(..)");
+        assert_eq!(
+            format!("{:?}", checkpoint(2)),
+            "ExpectedAtomicGrantBinding(..)"
+        );
     }
 }
