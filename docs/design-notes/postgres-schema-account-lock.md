@@ -377,7 +377,7 @@ cấm, fixture đột biến từng guard/validator/preflight/ACL.
   SQLSTATE/detail/định danh khỏi response và log; lý do
   khóa chỉ audit + `param_digest`, không payload thông
   báo.
-- Họ sổ thao tác chung, audit 44 kind, thông báo pha,
+- Họ sổ thao tác chung, audit 46 kind, thông báo pha,
   đóng băng đích đổi email, mẫu thư: tầng gọi/G1, slice
   này không bịa taxonomy.
 

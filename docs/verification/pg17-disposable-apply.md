@@ -16,6 +16,21 @@ Harness tự tạo đúng một container bằng `docker run --detach --rm --net
 
 **Đường chạy:** admin chạy riêng `bootstrap/0000_roles.sql`. Sau đó một kết nối `duetvault_migrator` qua socket cục bộ lấy advisory lock, chuyển sang `duetvault_owner`, kiểm tra catalog và state trước khi đọc ledger. Với mỗi file, insert tham số hoá bằng `psql \bind`; dữ liệu UTF‑8 đã đối chiếu checksum được gửi nguyên file bằng một simple query qua `\gexec`. BEGIN lồng của file sinh cảnh báo **đã có transaction** như hợp đồng thiết kế. COMMIT của file commit cả DDL lẫn hàng state. Lỗi SQL dừng phiên, không sửa state. Kết nối mới sau lần áp dụng đầu chạy lại inventory, đọc đủ 22 tên và checksum và không chạy lại SQL.
 
+## Trạng thái fixture sau slice 0025 (chưa chạy lại)
+
+Fixture `tools/db/test_pg17.py` từng tụt ở `LAST_MIGRATION =
+22` trong khi chuỗi đã tới 0025; slice 0025 bump fixture lên
+25 (khớp chuỗi cuối) kèm assert ledger exact 25, catalog
+exact mới (58 bảng, 86 hàm, 159 index, 116 trigger: 0023/0024
+thêm năm bảng/bảy hàm/mười bốn index/mười trigger, 0025 ALTER
+không đổi ròng) và assert ACL/catalog 0023–0025 (26 cột
+payload nullable không default, mười lăm constraint validated
+tên canonical không còn `_0025`, dedupe exact, `PUBLIC` không
+EXECUTE bốn function thay thế), không nới assertion nào.
+Lượt chạy PG17 thật của fixture mới **chưa chứng minh** (máy
+Dev không có Docker); bằng chứng dưới đây vẫn là lượt
+0000–0022 lịch sử.
+
 ## Bằng chứng 0000–0022
 
 - Nền trước khi sửa: **538fdd4eaab629412a03e6dab88cf60f04a73614**.

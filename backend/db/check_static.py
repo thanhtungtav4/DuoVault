@@ -9,7 +9,9 @@ append-after-grants slice), 0022 (account OTP defence,
 the third append-after-grants slice), 0023 (account
 vault transfers, the fourth append-after-grants slice) and
 0024 (account relay admission, the fifth append-after-grants
-slice).
+slice) and 0025 (audit and notification kinds, the sixth
+append-after-grants slice and the first ALTER slice of that
+chain).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -94,7 +96,21 @@ matrices exact for its three tables, one explicit index beside
 the two transfer unique indexes and four functions with the
 worker role granted nothing and no relay role created, the
 channel, declared size and manifest digest derived from the
-slice 0023 transfer row and never stored again; slice 0019
+slice 0023 transfer row and never stored again; slice 0025
+(audit and notification kinds) is the sixth append-after-grants
+slice and the first ALTER slice of that chain: it likewise
+carries its own inventories, hashes, markers and fixtures, its
+own preflight asserting the exact 25 applied rows including its
+own plus the exact pre-state catalog of its four target tables
+(columns, constraints, indexes, triggers, the dedupe index
+column list and the replaced function body digests), and an
+exact ALTER whitelist -- nullable ADD COLUMN with no default,
+ADD CONSTRAINT NOT VALID under a _0025 name, DROP CONSTRAINT,
+VALIDATE CONSTRAINT, RENAME CONSTRAINT to the canonical name,
+one DROP INDEX beside its recreated dedupe index and four
+CREATE OR REPLACE FUNCTION statements with PUBLIC revoked again
+and no new grant -- every other ALTER, DROP or replace form
+rejected in this and every other file; slice 0019
 stays immutable
 and no slice loosens another.
 Bootstrap 0000 (four roles, sole membership, fail-closed drift
@@ -216,6 +232,7 @@ MIGRATION_0021 = MIGRATIONS_DIR / "0021_account_recovery_key_attempts.sql"
 MIGRATION_0022 = MIGRATIONS_DIR / "0022_account_otp_defence.sql"
 MIGRATION_0023 = MIGRATIONS_DIR / "0023_account_vault_transfers.sql"
 MIGRATION_0024 = MIGRATIONS_DIR / "0024_account_relay_admission.sql"
+MIGRATION_0025 = MIGRATIONS_DIR / "0025_audit_notification_kinds.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -703,6 +720,49 @@ ALTER_STMT = re.compile(
     r'^alter\s+table\s+"?app"?\s*\.\s*"?([a-z][a-z0-9_]*)"?\s+'
     r'add\s+constraint\s+"?([a-z][a-z0-9_]*)"?\s+(.*)$',
     re.IGNORECASE | re.DOTALL,
+)
+# Slice 0025 ALTER whitelist, exact forms only: nullable
+# ADD COLUMN of a closed type list (no NOT NULL, no DEFAULT,
+# no identity or generated axis can be spelled), DROP /
+# VALIDATE / RENAME CONSTRAINT by bare name (no IF EXISTS, no
+# CASCADE), DROP INDEX by schema-qualified bare name, and
+# CREATE OR REPLACE FUNCTION beside the plain CREATE FUNCTION
+# form. Every other ALTER, DROP or replace statement in any
+# file stays unclassified and therefore rejected; slices
+# 0001..0024 carry none of these forms, so their kinds and
+# hashes are unchanged.
+ALTER_ADD_COLUMN_STMT = re.compile(
+    r'^alter\s+table\s+"?app"?\s*\.\s*"?([a-z][a-z0-9_]*)"?\s+'
+    r'add\s+column\s+"?[a-z][a-z0-9_]*"?\s+'
+    r'(?:text|bigint|boolean)'
+    r'(?:\s*,\s*add\s+column\s+"?[a-z][a-z0-9_]*"?\s+'
+    r'(?:text|bigint|boolean))*$',
+    re.IGNORECASE | re.DOTALL,
+)
+ALTER_DROP_CONSTRAINT_STMT = re.compile(
+    r'^alter\s+table\s+"?app"?\s*\.\s*"?([a-z][a-z0-9_]*)"?\s+'
+    r'drop\s+constraint\s+"?([a-z][a-z0-9_]*)"?$',
+    re.IGNORECASE | re.DOTALL,
+)
+ALTER_VALIDATE_CONSTRAINT_STMT = re.compile(
+    r'^alter\s+table\s+"?app"?\s*\.\s*"?([a-z][a-z0-9_]*)"?\s+'
+    r'validate\s+constraint\s+"?([a-z][a-z0-9_]*)"?$',
+    re.IGNORECASE | re.DOTALL,
+)
+ALTER_RENAME_CONSTRAINT_STMT = re.compile(
+    r'^alter\s+table\s+"?app"?\s*\.\s*"?([a-z][a-z0-9_]*)"?\s+'
+    r'rename\s+constraint\s+"?([a-z][a-z0-9_]*)"?\s+to\s+'
+    r'"?([a-z][a-z0-9_]*)"?$',
+    re.IGNORECASE | re.DOTALL,
+)
+DROP_INDEX_STMT = re.compile(
+    r'^drop\s+index\s+"?app"?\s*\.\s*"?([a-z][a-z0-9_]*)"?$',
+    re.IGNORECASE | re.DOTALL,
+)
+FUNCTION_REPLACE_STMT = re.compile(
+    r'^create\s+or\s+replace\s+function\s+"?app"?\s*\.\s*'
+    r'"?([a-z][a-z0-9_]*)"?\s*\(\s*\)',
+    re.IGNORECASE,
 )
 
 # Frozen truncated SHA-256 of each normalized object (see module
@@ -1508,9 +1568,12 @@ def classify(code: str):
     inventories. Unclassifiable statements are failures, never
     silently skipped. Append-after-grants slices (0020 on) also
     classify their one preflight DO block and their own
-    GRANT/REVOKE statements, hash-frozen by position; slices
-    0001..0018 carry none of those statements, so their kinds
-    and hashes are unchanged."""
+    GRANT/REVOKE statements, hash-frozen by position; slice
+    0025 additionally classifies its exact ALTER whitelist
+    (nullable ADD COLUMN, DROP/VALIDATE/RENAME CONSTRAINT,
+    DROP INDEX) and its CREATE OR REPLACE FUNCTION statements;
+    slices 0001..0018 carry none of those statements, so their
+    kinds and hashes are unchanged."""
     objects: dict[str, str] = {}
     failures: list[str] = []
     tables: dict[str, str] = {}
@@ -1592,6 +1655,59 @@ def classify(code: str):
                 failures.append(f"duplicate alter {name}")
             alters[name] = (m.group(1).lower(), norm(m.group(3)))
             objects[f"alter:{name}"] = stmt
+        elif (m := ALTER_ADD_COLUMN_STMT.match(stmt)):
+            name = m.group(1).lower()
+            kinds.append("alter-add-column")
+            key = f"alter-add-column:{name}"
+            if key in objects:
+                failures.append(f"duplicate {key}")
+            objects[key] = stmt
+        elif (m := ALTER_DROP_CONSTRAINT_STMT.match(stmt)):
+            name = m.group(2).lower()
+            kinds.append("alter-drop-constraint")
+            key = f"alter-drop-constraint:{name}"
+            if key in objects:
+                failures.append(f"duplicate {key}")
+            objects[key] = stmt
+        elif (m := ALTER_VALIDATE_CONSTRAINT_STMT.match(stmt)):
+            name = m.group(2).lower()
+            kinds.append("alter-validate-constraint")
+            key = f"alter-validate-constraint:{name}"
+            if key in objects:
+                failures.append(f"duplicate {key}")
+            objects[key] = stmt
+        elif (m := ALTER_RENAME_CONSTRAINT_STMT.match(stmt)):
+            name = m.group(2).lower()
+            kinds.append("alter-rename-constraint")
+            key = f"alter-rename-constraint:{name}"
+            if key in objects:
+                failures.append(f"duplicate {key}")
+            objects[key] = stmt
+        elif (m := DROP_INDEX_STMT.match(stmt)):
+            name = m.group(1).lower()
+            kinds.append("drop-index")
+            key = f"drop-index:{name}"
+            if key in objects:
+                failures.append(f"duplicate {key}")
+            objects[key] = stmt
+        elif (m := FUNCTION_REPLACE_STMT.match(stmt)):
+            name = m.group(1).lower()
+            kinds.append("function-replace")
+            if name in functions:
+                failures.append(f"duplicate function {name}")
+            functions.append(name)
+            objects[f"function:{name}"] = stmt
+            opening = _DOLLAR_TAG.search(stmt)
+            closing = (stmt.find(opening.group(0), opening.end())
+                       if opening else -1)
+            if opening and closing != -1:
+                body = stmt[opening.end():closing]
+            else:
+                body = ""
+                failures.append(
+                    f"function {name} body not dollar-quoted")
+            function_bodies[name] = body
+            objects[f"function-body:{name}"] = body
         elif re.match(r'do\s+\$\$', flat_stmt, re.I):
             kinds.append("do")
             key = f"statement:do:{kinds.count('do') - 1}"
@@ -21001,6 +21117,861 @@ _TRIGGER_DICTS_0001_0018 = [
     EXPECTED_TRIGGERS_0017, EXPECTED_TRIGGERS_0018]
 
 
+
+# ---------------------------------------------------------------------
+# Slice 0025 (audit and notification kinds), the sixth
+# append-after-grants slice and the first ALTER slice of that
+# chain: own inventories, hashes, markers and fixtures like
+# slice 0024, plus the exact ALTER whitelist of the classifier
+# (nullable ADD COLUMN, ADD CONSTRAINT NOT VALID under a _0025
+# name, DROP CONSTRAINT, VALIDATE CONSTRAINT, RENAME CONSTRAINT
+# to the canonical name, one DROP INDEX beside its recreated
+# dedupe index, four CREATE OR REPLACE FUNCTION statements),
+# its preflight DO block hash-frozen by position asserting the
+# exact 25 applied rows and the exact pre-state catalog of the
+# four target tables, and its revoke matrix parsed exact with
+# no grant at all. Nothing here loosens any 0001..0024
+# inventory, hash or grant matrix, and slices 0004, 0014 and
+# 0019 stay immutable: the widened matrices and replaced guard
+# bodies are the frozen predecessor texts with only the new
+# kinds, sources, families and payload axes inserted.
+# ---------------------------------------------------------------------
+
+EXPECTED_ADDED_COLUMNS_0025 = {'account_audit_log_entries': [('recovery_purpose', 'text'),
+                               ('recovery_consecutive_failures', 'bigint'),
+                               ('recovery_attempt_expired', 'boolean'),
+                               ('recovery_previous_consecutive_failures',
+                                'bigint'),
+                               ('recovery_key_version', 'bigint'),
+                               ('otp_purpose', 'text'),
+                               ('otp_suppressed_burns', 'bigint'),
+                               ('otp_attempt_expired', 'boolean'),
+                               ('otp_previous_failed_attempts', 'bigint'),
+                               ('account_lock_reason', 'text'),
+                               ('account_lock_authority', 'text')],
+ 'account_audit_logs': [('last_operation_recovery_purpose', 'text'),
+                        ('last_operation_recovery_consecutive_failures',
+                         'bigint'),
+                        ('last_operation_recovery_attempt_expired',
+                         'boolean'),
+                        ('last_operation_recovery_previous_consecutive_failures',
+                         'bigint'),
+                        ('last_operation_recovery_key_version', 'bigint'),
+                        ('last_operation_otp_purpose', 'text'),
+                        ('last_operation_otp_suppressed_burns', 'bigint'),
+                        ('last_operation_otp_attempt_expired', 'boolean'),
+                        ('last_operation_otp_previous_failed_attempts',
+                         'bigint'),
+                        ('last_operation_account_lock_reason', 'text'),
+                        ('last_operation_account_lock_authority', 'text')],
+ 'notification_deliveries': [('kind_recovery_consecutive_failures',
+                              'bigint'),
+                             ('kind_otp_purpose', 'text'),
+                             ('kind_otp_suppressed_burns', 'bigint'),
+                             ('kind_account_lock_phase', 'text')]}
+EXPECTED_CONSTRAINTS_0025 = {'account_audit_log_entries': ['ck_account_audit_log_entries_source_kind',
+                               'ck_account_audit_log_entries_kind',
+                               'ck_account_audit_log_entries_sub_axes',
+                               'ck_account_audit_log_entries_axes_matrix',
+                               'ck_account_audit_log_entries_value_sets',
+                               'ck_account_audit_log_entries_value_bounds'],
+ 'account_audit_logs': ['ck_account_audit_logs_operation_source_kind',
+                        'ck_account_audit_logs_operation_entry_kind',
+                        'ck_account_audit_logs_operation_sub_axes',
+                        'ck_account_audit_logs_operation_matrix',
+                        'ck_account_audit_logs_operation_value_sets',
+                        'ck_account_audit_logs_operation_value_bounds'],
+ 'notification_deliveries': ['ck_notification_deliveries_closed_sets',
+                             'ck_notification_deliveries_kind_matrix',
+                             'ck_notification_deliveries_kind_values']}
+EXPECTED_DROPPED_CONSTRAINTS_0025 = {'ck_account_audit_log_entries_axes_matrix': 'account_audit_log_entries',
+ 'ck_account_audit_log_entries_kind': 'account_audit_log_entries',
+ 'ck_account_audit_log_entries_source_kind': 'account_audit_log_entries',
+ 'ck_account_audit_log_entries_sub_axes': 'account_audit_log_entries',
+ 'ck_account_audit_logs_operation_entry_kind': 'account_audit_logs',
+ 'ck_account_audit_logs_operation_matrix': 'account_audit_logs',
+ 'ck_account_audit_logs_operation_source_kind': 'account_audit_logs',
+ 'ck_account_audit_logs_operation_sub_axes': 'account_audit_logs',
+ 'ck_notification_deliveries_closed_sets': 'notification_deliveries',
+ 'ck_notification_deliveries_kind_matrix': 'notification_deliveries'}
+EXPECTED_ALTERS_0025 = {'ck_account_audit_log_entries_axes_matrix_0025': 'account_audit_log_entries',
+ 'ck_account_audit_log_entries_kind_0025': 'account_audit_log_entries',
+ 'ck_account_audit_log_entries_value_bounds_0025': 'account_audit_log_entries',
+ 'ck_account_audit_log_entries_value_sets_0025': 'account_audit_log_entries',
+ 'ck_account_audit_log_entries_source_kind_0025': 'account_audit_log_entries',
+ 'ck_account_audit_log_entries_sub_axes_0025': 'account_audit_log_entries',
+ 'ck_account_audit_logs_operation_entry_kind_0025': 'account_audit_logs',
+ 'ck_account_audit_logs_operation_matrix_0025': 'account_audit_logs',
+ 'ck_account_audit_logs_operation_value_bounds_0025': 'account_audit_logs',
+ 'ck_account_audit_logs_operation_value_sets_0025': 'account_audit_logs',
+ 'ck_account_audit_logs_operation_source_kind_0025': 'account_audit_logs',
+ 'ck_account_audit_logs_operation_sub_axes_0025': 'account_audit_logs',
+ 'ck_notification_deliveries_closed_sets_0025': 'notification_deliveries',
+ 'ck_notification_deliveries_kind_matrix_0025': 'notification_deliveries',
+ 'ck_notification_deliveries_kind_values_0025': 'notification_deliveries'}
+EXPECTED_TABLES_0025 = set(EXPECTED_ADDED_COLUMNS_0025)
+EXPECTED_INDEXES_0025 = {"uq_notification_deliveries_dedupe"}
+EXPECTED_FUNCTIONS_0025 = [
+    "guard_account_audit_logs",
+    "guard_account_audit_log_entries",
+    "validate_account_audit_log",
+    "guard_notification_deliveries",
+]
+EXPECTED_HASHES_0025 = {'alter-add-column:account_audit_log_entries': '32449187b29f8df3',
+ 'alter-add-column:account_audit_logs': '6701c59508d8aa5e',
+ 'alter-add-column:notification_deliveries': '57995254e3192d8b',
+ 'alter-drop-constraint:ck_account_audit_log_entries_axes_matrix': 'd687dd5c1b06d4c0',
+ 'alter-drop-constraint:ck_account_audit_log_entries_kind': 'f46b07acab2b928c',
+ 'alter-drop-constraint:ck_account_audit_log_entries_source_kind': '2dd8a23ea7c9cae1',
+ 'alter-drop-constraint:ck_account_audit_log_entries_sub_axes': 'e402944185ea877c',
+ 'alter-drop-constraint:ck_account_audit_logs_operation_entry_kind': '36551ee4154dc530',
+ 'alter-drop-constraint:ck_account_audit_logs_operation_matrix': '88191178a171c293',
+ 'alter-drop-constraint:ck_account_audit_logs_operation_source_kind': '582b1a8af9b6abc8',
+ 'alter-drop-constraint:ck_account_audit_logs_operation_sub_axes': 'fb191d0f65738526',
+ 'alter-drop-constraint:ck_notification_deliveries_closed_sets': 'ff831441c081d512',
+ 'alter-drop-constraint:ck_notification_deliveries_kind_matrix': '28baa132365ab80f',
+ 'alter-rename-constraint:ck_account_audit_log_entries_axes_matrix_0025': '7501e3c49a3017ea',
+ 'alter-rename-constraint:ck_account_audit_log_entries_kind_0025': '82b52077212baa84',
+ 'alter-rename-constraint:ck_account_audit_log_entries_value_bounds_0025': '1cefe6da2973ce37',
+ 'alter-rename-constraint:ck_account_audit_log_entries_value_sets_0025': 'd72f373c3e6faff3',
+ 'alter-rename-constraint:ck_account_audit_log_entries_source_kind_0025': '27fbe8595c61d1f9',
+ 'alter-rename-constraint:ck_account_audit_log_entries_sub_axes_0025': 'c932404b14fb9964',
+ 'alter-rename-constraint:ck_account_audit_logs_operation_entry_kind_0025': '3ee0223ece37d29f',
+ 'alter-rename-constraint:ck_account_audit_logs_operation_matrix_0025': 'dc95a9f52624b674',
+ 'alter-rename-constraint:ck_account_audit_logs_operation_value_bounds_0025': 'b00999144233c003',
+ 'alter-rename-constraint:ck_account_audit_logs_operation_value_sets_0025': '8d58af731e32d815',
+ 'alter-rename-constraint:ck_account_audit_logs_operation_source_kind_0025': 'ec0f1e3740804797',
+ 'alter-rename-constraint:ck_account_audit_logs_operation_sub_axes_0025': '8f6415a41c794fc1',
+ 'alter-rename-constraint:ck_notification_deliveries_closed_sets_0025': '444051f86beb7e66',
+ 'alter-rename-constraint:ck_notification_deliveries_kind_matrix_0025': 'bf40d31516862c27',
+ 'alter-rename-constraint:ck_notification_deliveries_kind_values_0025': 'e2e8c4cc97d5039d',
+ 'alter-validate-constraint:ck_account_audit_log_entries_axes_matrix_0025': 'f453434b3bf9d50b',
+ 'alter-validate-constraint:ck_account_audit_log_entries_kind_0025': 'd10c49292a208661',
+ 'alter-validate-constraint:ck_account_audit_log_entries_value_bounds_0025': '5fd3f3e4a8b67b65',
+ 'alter-validate-constraint:ck_account_audit_log_entries_value_sets_0025': '8a8f412addf945a5',
+ 'alter-validate-constraint:ck_account_audit_log_entries_source_kind_0025': 'e6ddfda2f598007b',
+ 'alter-validate-constraint:ck_account_audit_log_entries_sub_axes_0025': '1f519be81fcbf91c',
+ 'alter-validate-constraint:ck_account_audit_logs_operation_entry_kind_0025': '1e13a3275f154c92',
+ 'alter-validate-constraint:ck_account_audit_logs_operation_matrix_0025': '2f10d75b2c30be1d',
+ 'alter-validate-constraint:ck_account_audit_logs_operation_value_bounds_0025': 'ea2ddf670e7eff65',
+ 'alter-validate-constraint:ck_account_audit_logs_operation_value_sets_0025': '084388e5688198ac',
+ 'alter-validate-constraint:ck_account_audit_logs_operation_source_kind_0025': 'cbdd7af59ffa4bd5',
+ 'alter-validate-constraint:ck_account_audit_logs_operation_sub_axes_0025': 'c5490b3e1254c8e1',
+ 'alter-validate-constraint:ck_notification_deliveries_closed_sets_0025': '6ec69fba304ca24b',
+ 'alter-validate-constraint:ck_notification_deliveries_kind_matrix_0025': 'c258a1b611932563',
+ 'alter-validate-constraint:ck_notification_deliveries_kind_values_0025': 'f9513ad3e7c050b2',
+ 'alter:ck_account_audit_log_entries_axes_matrix_0025': '8c3af82b490d98c6',
+ 'alter:ck_account_audit_log_entries_kind_0025': '5ab8b679ed4708ef',
+ 'alter:ck_account_audit_log_entries_value_bounds_0025': '06590aedcdb30721',
+ 'alter:ck_account_audit_log_entries_value_sets_0025': '79062eeb92779118',
+ 'alter:ck_account_audit_log_entries_source_kind_0025': '3c912203bed334f0',
+ 'alter:ck_account_audit_log_entries_sub_axes_0025': '0203bfdd923e8384',
+ 'alter:ck_account_audit_logs_operation_entry_kind_0025': '298e6972cd12582e',
+ 'alter:ck_account_audit_logs_operation_matrix_0025': '476831ddaa0bcdac',
+ 'alter:ck_account_audit_logs_operation_value_bounds_0025': '304f4b29118740f0',
+ 'alter:ck_account_audit_logs_operation_value_sets_0025': '4a4d9d244679d954',
+ 'alter:ck_account_audit_logs_operation_source_kind_0025': '1e597a24cdc1ae64',
+ 'alter:ck_account_audit_logs_operation_sub_axes_0025': 'ea3ea453efad4a8f',
+ 'alter:ck_notification_deliveries_closed_sets_0025': '85aae85bca48efe1',
+ 'alter:ck_notification_deliveries_kind_matrix_0025': 'b4dd1247b7175536',
+ 'alter:ck_notification_deliveries_kind_values_0025': '68700b994d84882e',
+ 'drop-index:uq_notification_deliveries_dedupe': '427a3b762a664784',
+ 'function-body:guard_account_audit_log_entries': '86d5ff8efad26b8f',
+ 'function-body:guard_account_audit_logs': '827bcdf0b9e59b7c',
+ 'function-body:guard_notification_deliveries': '79e49c462af5a6e8',
+ 'function-body:validate_account_audit_log': '7278aba10f7a1894',
+ 'function:guard_account_audit_log_entries': '9ae0a1ec3d6c890d',
+ 'function:guard_account_audit_logs': '53a40b4904848f83',
+ 'function:guard_notification_deliveries': 'c4e3af7ab490c27a',
+ 'function:validate_account_audit_log': 'b62bdeca259de26b',
+ 'index:uq_notification_deliveries_dedupe': '0961774d14d4e7a3',
+ 'migration:normalized': 'caa16c618e1a72cf',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'statement:do:0': 'fbc58b79b9ee4a97',
+ 'statement:revoke:0': '20cf8deacfe7e812',
+ 'statement:revoke:1': 'fa4f01b8a78a8467',
+ 'statement:revoke:2': '616937762104aa42',
+ 'statement:revoke:3': '9093a09802e3eb60'}
+EXPECTED_KINDS_0025 = ['begin',
+ 'do',
+ 'alter-add-column',
+ 'alter-add-column',
+ 'alter-add-column',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter-drop-constraint',
+ 'alter-drop-constraint',
+ 'alter-drop-constraint',
+ 'alter-drop-constraint',
+ 'alter-drop-constraint',
+ 'alter-drop-constraint',
+ 'alter-drop-constraint',
+ 'alter-drop-constraint',
+ 'alter-drop-constraint',
+ 'alter-drop-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'drop-index',
+ 'index',
+ 'function-replace',
+ 'function-replace',
+ 'function-replace',
+ 'function-replace',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0025 = {
+    "guard_account_audit_logs": 1,
+    "guard_account_audit_log_entries": 2,
+    "validate_account_audit_log": 1,
+    "guard_notification_deliveries": 1,
+}
+
+# Slice 0025 is the ALTER slice: alter, drop, revoke and
+# public are its own vocabulary, pinned exact by the statement
+# inventories and the parsed revoke matrix in validate_0025
+# instead of the forbidden list. Every other base word stays
+# forbidden (including "default": no new column may carry one,
+# and "grant": this slice grants nothing new), plus the
+# secret, identity and evidence axes the payload columns must
+# never carry. The account lock reason axis exists only on the
+# audit entry and head fingerprint; the notification payload
+# carries the phase alone, pinned by absence checks below.
+FORBIDDEN_WORDS_0025 = [
+    word for word in FORBIDDEN_WORDS
+    if word not in ("alter", "drop", "revoke")
+] + [
+    "push", "attestation", "assertion", "digest", "pii",
+    "wipe", "evidence", "verification", "endpoint", "payload",
+    "session", "code", "reason", "backfill",
+]
+MARKERS_0025 = [
+    ("AN-B1 audit kind restore_failed entry, head and matrix",
+     "'restore_failed'", 3),
+    ("AN-B1 audit kind transfer_promote_initiated entry, head "
+     "and matrix", "'transfer_promote_initiated'", 3),
+    ("AN-B1 audit kind transfer_promote_effectuated entry, "
+     "head and matrix", "'transfer_promote_effectuated'", 3),
+    ("AN-B1 audit kind recovery_attempt_failed all axes",
+     "'recovery_attempt_failed'", 11),
+    ("AN-B1 audit kind recovery succeeded all axes",
+     "'recovery_attempt_succeeded_after_failures'", 8),
+    ("AN-B1 audit kind recovery_key_rotated all axes",
+     "'recovery_key_rotated'", 5),
+    ("AN-B1 audit kind otp_challenge_burned all axes",
+     "'otp_challenge_burned'", 12),
+    ("AN-B1 audit kind otp_verified_after_failures all axes",
+     "'otp_verified_after_failures'", 9),
+    ("AN-B1 audit kind account_locked all axes",
+     "'account_locked'", 10),
+    ("AN-B1 audit kind account_unlock_initiated all axes",
+     "'account_unlock_initiated'", 8),
+    ("AN-B1 audit kind account_unlock_cancelled all axes",
+     "'account_unlock_cancelled'", 8),
+    ("AN-B1 audit kind account_unlock_effectuated entry, head "
+     "and matrix", "'account_unlock_effectuated'", 3),
+    ("AN-B1 audit source recovery_key_attempt entry, head, "
+     "matrix and notification family",
+     "'recovery_key_attempt'", 7),
+    ("AN-B1 audit source recovery_key_rotation entry, head "
+     "and matrix", "'recovery_key_rotation'", 3),
+    ("AN-B1 audit source otp_attempt entry, head, matrix and "
+     "notification family", "'otp_attempt'", 7),
+    ("AN-B1 audit source account_lock entry, head, matrix and "
+     "notification family", "'account_lock'", 7),
+    ("AN-B3 notification subkind promote_initiated closed set "
+     "and kind matrix", "'promote_initiated'", 2),
+    ("AN-B1 recovery purpose set entry and head",
+     "'enroll_device'", 2),
+    ("AN-B1/AN-B3 OTP purpose set entry, head and notification",
+     "'sign_in'", 3),
+    ("AN-B1 account lock reason set entry and head",
+     "'suspected_compromise'", 2),
+    ("AN-B2 account lock authority trusted device branches",
+     "account_lock_authority = 'trusted_device'", 2),
+    ("AN-B2 recovery attempt expired system branch exact",
+     "recovery_attempt_expired IS TRUE", 1),
+    ("AN-B2 recovery attempt presentation and head exception",
+     "recovery_attempt_expired IS FALSE", 2),
+    ("AN-B2 OTP burn expired system branch exact",
+     "otp_attempt_expired IS TRUE", 1),
+    ("AN-B2 OTP burn presentation and head exception",
+     "otp_attempt_expired IS FALSE", 2),
+    ("AN-B2 new kinds subject none entry matrix",
+     "subject_kind = 'none' AND subject_id IS NULL", 6),
+    ("AN-B3 notification lockout failures axis all pins",
+     "kind_recovery_consecutive_failures", 10),
+    ("AN-B3 notification OTP purpose axis all pins",
+     "kind_otp_purpose", 10),
+    ("AN-B3 notification OTP suppressed axis all pins",
+     "kind_otp_suppressed_burns", 10),
+    ("AN-B3 notification account lock phase axis all pins",
+     "kind_account_lock_phase", 10),
+    ("AN-B3 account lock phase set locked first",
+     "'locked', 'unlock_initiated'", 1),
+    ("AN-B4 dedupe nulls not distinct recreated",
+     "NULLS NOT DISTINCT", 1),
+    ("AN-B5 fifteen constraints added NOT VALID",
+     "NOT VALID", 15),
+    ("AN-B5 _0025 names add, validate and rename only",
+     "_0025", 45),
+    ("AN-B5 twenty-six nullable columns added",
+     "ADD COLUMN", 26),
+    ("AN-B6 four functions replaced",
+     "CREATE OR REPLACE FUNCTION", 4),
+    ("AN-B6 head guard payload fingerprint comparisons",
+     "IS NOT DISTINCT FROM OLD.last_operation_", 20),
+    ("AN-B6 entry guard payload match comparisons",
+     "IS DISTINCT FROM NEW.", 23),
+    ("AN-B6 validator payload fingerprint comparisons",
+     "IS NOT DISTINCT FROM head_", 19),
+    ("preflight exact 25 applied rows", "<> 25", 1),
+    ("preflight own state row",
+     "'25:0025_audit_notification_kinds.sql'", 1),
+    ("preflight four replaced function body digests",
+     "md5(prosrc) = '", 4),
+    ("preflight migrator session",
+     "session_user <> 'duetvault_migrator'", 1),
+    ("preflight owner role",
+     "current_user <> 'duetvault_owner'", 1),
+    ("AN-B1 recovery purpose promote_primary entry and head",
+     "'promote_primary'", 2),
+    ("AN-B1 recovery purpose reauthentication entry and head",
+     "'reauthentication'", 2),
+    ("AN-B1 recovery purpose email_change_lost_old entry/head",
+     "'email_change_lost_old'", 2),
+    ("AN-B1 recovery purpose rotate_recovery_key entry/head",
+     "'rotate_recovery_key'", 2),
+    ("AN-B1 recovery purpose verify_check entry and head",
+     "'verify_check'", 2),
+    ("AN-B1/AN-B3 OTP purpose account_creation all axes",
+     "'account_creation'", 3),
+    ("AN-B1/AN-B3 OTP purpose old_email_for_change all axes",
+     "'old_email_for_change'", 3),
+    ("AN-B1/AN-B3 OTP purpose new_email_for_change all axes",
+     "'new_email_for_change'", 3),
+    ("AN-B1/AN-B3 OTP purpose defensive_old_email all axes",
+     "'defensive_old_email'", 3),
+    ("AN-B1 lock reason lost_or_stolen_device entry/head",
+     "'lost_or_stolen_device'", 2),
+    ("AN-B1 lock reason precautionary entry and head",
+     "'precautionary'", 2),
+    ("AN-B1 lock authority trusted_device all axes",
+     "'trusted_device'", 5),
+    ("AN-B1 lock authority defensive_pair all axes",
+     "'defensive_pair'", 5),
+    ("AN-B3 lock phase unlock_initiated notification only",
+     "'unlock_initiated'", 1),
+    ("AN-B3 lock phase unlock_cancelled notification only",
+     "'unlock_cancelled'", 1),
+    ("AN-B3 lock phase unlock_effectuated notification only",
+     "'unlock_effectuated'", 1),
+    ("AN-B2 recovery expired system actor exact branch",
+     "recovery_attempt_expired IS TRUE AND actor_kind = 'system'",
+     1),
+    ("AN-B2 OTP verified account without device exact branch",
+     "kind = 'otp_verified_after_failures' AND actor_kind = "
+     "'account' AND actor_device_id IS NULL", 1),
+    ("AN-B2 unlock initiated recovery key authority branch",
+     "kind = 'account_unlock_initiated' AND "
+     "account_lock_authority = 'recovery_key'", 1),
+    ("AN-B2 promote effectuated in system transfer branch",
+     "'transfer_promote_effectuated', 'transfer_expired'", 1),
+    ("preflight head guard trigger catalog pin",
+     "'trg_account_audit_logs_guard:guard_account_audit_logs'",
+     1),
+]
+BOUND_MARKERS_0025 = [
+    ("recovery failures and previous failures u32 floor one",
+     r"\bBETWEEN 1 AND 4294967295\b", 4),
+    ("rotated key version floor two ceiling",
+     r"\bBETWEEN 2 AND 1000000000\b", 2),
+    ("OTP suppressed burns u32 entry, head, notification",
+     r"\bBETWEEN 0 AND 4294967295\b", 3),
+    ("OTP previous failed attempts one to four",
+     r"\bBETWEEN 1 AND 4\b", 2),
+    ("notification lockout failures five or nine",
+     r"\bIN \(5, 9\)", 1),
+    ("clock window ahead", "interval '60 seconds'", 5),
+    ("clock window behind", "interval '300 seconds'", 5),
+]
+EXPECTED_GRANTS_0025 = set()
+EXPECTED_REVOKES_0025 = {
+    ("all", "function app.guard_account_audit_logs()",
+     "public"),
+    ("all", "function app.guard_account_audit_log_entries()",
+     "public"),
+    ("all", "function app.validate_account_audit_log()",
+     "public"),
+    ("all", "function app.guard_notification_deliveries()",
+     "public"),
+}
+
+
+def validate_0025(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0025."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0025 ")
+    check("append-after-grants" in lower
+          and "0004, 0014 and 0019 are immutable" in lower
+          and "25:0025_audit_notification_kinds.sql" in lower,
+          "0025 header states the append-after-grants ALTER "
+          "shape")
+    check("backfills nothing" in lower
+          and "no default" in lower,
+          "0025 header states no backfill and no default")
+    _check_guard_markers(
+        check, sql, "0025",
+        ("AN-B1", "AN-B2", "AN-B3", "AN-B4", "AN-B5", "AN-B6",
+         "AN-B7"))
+
+    check(kinds == EXPECTED_KINDS_0025,
+          f"0025 statement-kind sequence exact ({kinds})")
+    _check_hashes(check, objects, EXPECTED_HASHES_0025, "0025 ")
+    check(not tables and not triggers,
+          "0025 creates no table and no trigger "
+          f"(tables {sorted(tables)}, "
+          f"triggers {sorted(triggers)})")
+
+    # Added-column inventory exact per table, in order, with
+    # the closed type list of the classifier whitelist: no
+    # NOT NULL, no DEFAULT, no identity or generated axis can
+    # be spelled in an accepted statement at all.
+    for table in sorted(EXPECTED_ADDED_COLUMNS_0025):
+        stmt = objects.get(f"alter-add-column:{table}", "")
+        added = [(name.lower(), typ.lower()) for name, typ in
+                 re.findall(
+                     r"ADD COLUMN\s+\"?(\w+)\"?\s+"
+                     r"(text|bigint|boolean)\b",
+                     stmt, re.IGNORECASE)]
+        check(added == EXPECTED_ADDED_COLUMNS_0025[table],
+              f"0025 {table} added column inventory exact "
+              f"(found {added})")
+    check("updated_at" not in scan,
+          "0025 has no updated_at column or axis")
+
+    # Constraint protocol inventory exact: fifteen _0025
+    # additions each ending NOT VALID on its own table, the ten
+    # originals dropped, all fifteen validated and renamed to
+    # the canonical name on the same table.
+    check({name: table for name, (table, rest) in alters.items()}
+          == EXPECTED_ALTERS_0025
+          and all(rest.endswith("NOT VALID")
+                  for table, rest in alters.values()),
+          "0025 added constraint inventory exact, all NOT "
+          f"VALID (found {sorted(alters)})")
+    dropped = {}
+    validated = {}
+    renamed = {}
+    for key, stmt in objects.items():
+        flat_stmt = norm(stmt)
+        if key.startswith("alter-drop-constraint:"):
+            match = ALTER_DROP_CONSTRAINT_STMT.match(stmt)
+            dropped[match.group(2).lower()] = \
+                match.group(1).lower()
+        elif key.startswith("alter-validate-constraint:"):
+            match = ALTER_VALIDATE_CONSTRAINT_STMT.match(stmt)
+            validated[match.group(2).lower()] = \
+                match.group(1).lower()
+        elif key.startswith("alter-rename-constraint:"):
+            match = ALTER_RENAME_CONSTRAINT_STMT.match(stmt)
+            renamed[match.group(2).lower()] = (
+                match.group(1).lower(), match.group(3).lower())
+    check(dropped == EXPECTED_DROPPED_CONSTRAINTS_0025,
+          "0025 dropped original constraint inventory exact "
+          f"(found {sorted(dropped)})")
+    check(validated == EXPECTED_ALTERS_0025,
+          "0025 validated constraint inventory exact "
+          f"(found {sorted(validated)})")
+    check(renamed == {
+              f"{name}_0025": (table, name)
+              for table, names in
+              EXPECTED_CONSTRAINTS_0025.items()
+              for name in names},
+          "0025 renamed constraint inventory exact, canonical "
+          f"names restored (found {sorted(renamed)})")
+
+    check(set(indexes) == EXPECTED_INDEXES_0025,
+          "0025 index set exact "
+          f"(found {sorted(indexes)})")
+    check(re.search(
+              r"CREATE UNIQUE INDEX "
+              r"uq_notification_deliveries_dedupe "
+              r"ON app\.notification_deliveries \( "
+              r"source_kind, source_operation_id, notify_target, "
+              r"variant_kind, subkind, kind_subject_device_id, "
+              r"kind_from_device_id, kind_to_device_id, "
+              r"kind_primary_device_id, kind_to_identity_id, "
+              r"closure_outcome, "
+              r"kind_recovery_consecutive_failures, "
+              r"kind_otp_purpose, kind_otp_suppressed_burns, "
+              r"kind_account_lock_phase, recipient_kind, "
+              r"recipient_account_id, recipient_device_id, "
+              r"recipient_identity_id, recipient_closure_id \) "
+              r"NULLS NOT DISTINCT;", flat) is not None,
+          "0025 dedupe index exact with the four payload axes "
+          "inside the enqueue key")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0025,
+        "0025 ", "0025 no SET other than search_path pins")
+    # Guard rejections reuse the one generic guard_fail; the
+    # only RAISE EXCEPTION statements are the eight preflight
+    # raises with their one generic message.
+    check(flat.count("PERFORM app.guard_fail()") == 25
+          and flat.count("RAISE EXCEPTION") == 8
+          and flat.count(
+              "RAISE EXCEPTION "
+              "'duetvault audit notification kinds preflight "
+              "failed'") == 8,
+          "0025 guard errors reuse guard_fail, preflight "
+          "raises are the eight generic ones")
+    check("DETAIL" not in code,
+          "0025 no DETAIL in guard errors")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 0,
+          "0025 deferred: no constraint trigger created, the "
+          "slice 0004 and 0014 triggers stand")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0025,
+        EXPECTED_RETURN_COUNTS_0025, 0,
+        "0025 ", "0025 EXECUTE only as trigger EXECUTE FUNCTION",
+        early_return_function="guard_account_audit_log_entries",
+        early_return_marker="return old;",
+        early_label_suffix=" beyond the purge DELETE return")
+
+    _check_markers(check, flat, MARKERS_0025,
+                   BOUND_MARKERS_0025, "0025 ")
+    # Out-of-scope axes stay absent: no pending device kind, no
+    # H4 former recipient family, no notification lock reason
+    # or promote effectuated subkind, and the vault transfer
+    # failure cause axis keeps exactly its slice 0004 count.
+    check("pending_device" not in scan
+          and "former_recipient" not in scan
+          and "kind_account_lock_reason" not in scan
+          and "'promote_effectuated'" not in flat
+          and flat.count("failure_cause") == 18,
+          "0025 out of scope stays absent: pending device, H4 "
+          "former recipient, notification lock reason and "
+          "promote effectuated subkind, failure cause count "
+          "unchanged")
+
+    _check_references_and_instants(check, scan, "0025 ",
+                                   expected_references=0)
+
+    # Forbidden words and phrases, with the preflight
+    # exceptions pinned by exact count instead: quote_ident
+    # appears only in the empty-search_path pins of the
+    # preflight and the four replaced function attribute pins
+    # (never dynamic SQL), IF NOT EXISTS only as its
+    # schema-owner assert, and CREATE OR REPLACE only as the
+    # four replaced functions.
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0025, "0025 ",
+                     skip_phrases=("if not exists", "quote_ident",
+                                   "create or replace"))
+    check(scan.count("quote_ident") == 6
+          and scan.count("if not exists") == 1
+          and scan.count("create or replace") == 4,
+          "0025 quote_ident, IF NOT EXISTS and CREATE OR "
+          "REPLACE only in the preflight pins and the four "
+          "replaced functions")
+    identifiers = re.findall(r"[a-z][a-z0-9_]*", scan)
+    check(all(
+        not any(fragment in identifier.replace("session_user", "")
+                for fragment in (
+                    "secret", "plaintext", "digest", "password",
+                    "token", "pii", "hmac", "pepper", "passkey",
+                    "session", "payload", "credential",
+                    "address", "phone", "signature", "bearer",
+                    "jwt", "salt", "nonce", "cookie", "url",
+                    "location", "private", "label", "manifest",
+                    "ciphertext", "assertion", "attestation",
+                    "evidence", "wipe", "push", "content",
+                    "verification", "endpoint"))
+        for identifier in identifiers),
+        "0025 no secret-bearing identifier fragment "
+        "outside the session_user allowlist")
+    # PUBLIC appears only as the revoke target of the four
+    # restated function revokes, and the parsed grant/revoke
+    # matrices are exact: no grant at all, no worker or app
+    # role named in code, no grant option.
+    check(len(re.findall(r"\bpublic\b", scan)) == 4
+          and scan.count("from public") == 4,
+          "0025 PUBLIC only as the four revoke targets")
+    statements = _grant_statements(sql)
+    grant_matrix, grant_unparsed = _parse_grant_matrix(
+        statements, "grant")
+    revoke_matrix, revoke_unparsed = _parse_grant_matrix(
+        statements, "revoke")
+    check(grant_matrix == EXPECTED_GRANTS_0025
+          and not grant_unparsed,
+          "0025 grant matrix exact, no new grant "
+          f"(found {sorted(grant_matrix)}, "
+          f"unparsed {grant_unparsed})")
+    check(revoke_matrix == EXPECTED_REVOKES_0025
+          and not revoke_unparsed,
+          "0025 revoke matrix exact, PUBLIC on the four "
+          f"replaced functions only "
+          f"(found {sorted(revoke_matrix)}, "
+          f"unparsed {revoke_unparsed})")
+    check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
+                                 scan))) == []
+          and "with grant option" not in scan
+          and "all privileges" not in scan,
+          "0025 no role named in code, no grant option, no "
+          "ALL PRIVILEGES")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0025, EXPECTED_INDEXES_0025,
+        {}, EXPECTED_TABLES_0025, EXPECTED_FUNCTIONS_0025,
+        "0025 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0025 identifiers fit the 63-byte PostgreSQL limit",
+        "0025 ",
+        extra_named=[f"{name}_0025"
+                     for names in
+                     EXPECTED_CONSTRAINTS_0025.values()
+                     for name in names])
+
+    # Parentheses balance plus dollar-quote pairing: the four
+    # replaced functions and the one preflight DO block.
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0025, "0025 ",
+                   "0025 dollar-quote markers pair with function "
+                   "and preflight inventory",
+                   extra_dollar_blocks=1)
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0025(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0025."""
+    once = _fixture_once(sql, "0025 ")
+    fixtures = []
+    # Every new audit kind, source, purpose, reason, authority,
+    # phase and subkind literal is load-bearing: renaming one
+    # occurrence breaks the frozen hash and its marker count.
+    for literal in (
+            "restore_failed", "transfer_promote_initiated",
+            "transfer_promote_effectuated",
+            "recovery_attempt_failed",
+            "recovery_attempt_succeeded_after_failures",
+            "recovery_key_rotated", "otp_challenge_burned",
+            "otp_verified_after_failures", "account_locked",
+            "account_unlock_initiated",
+            "account_unlock_cancelled",
+            "account_unlock_effectuated", "recovery_key_attempt",
+            "recovery_key_rotation", "otp_attempt",
+            "account_lock", "promote_initiated", "enroll_device",
+            "promote_primary", "reauthentication",
+            "email_change_lost_old", "rotate_recovery_key",
+            "verify_check", "sign_in", "account_creation",
+            "old_email_for_change", "new_email_for_change",
+            "defensive_old_email", "suspected_compromise",
+            "lost_or_stolen_device", "precautionary",
+            "trusted_device", "defensive_pair", "unlock_initiated",
+            "unlock_cancelled", "unlock_effectuated"):
+        fixtures.append((
+            f"0025 literal {literal} renamed rejected",
+            once(f"'{literal}'", f"'{literal}_x'"), True))
+    fixtures += [
+        ("0025 recovery expired actor system loosened rejected",
+         once("recovery_attempt_expired IS TRUE\n"
+              "                        AND actor_kind = 'system'",
+              "recovery_attempt_expired IS TRUE\n"
+              "                        AND actor_kind = 'account'"),
+         True),
+        ("0025 OTP verified device demanded rejected",
+         once("kind = 'otp_verified_after_failures'\n"
+              "                        AND actor_kind = 'account'\n"
+              "                        AND actor_device_id IS NULL",
+              "kind = 'otp_verified_after_failures'\n"
+              "                        AND actor_kind = 'account'\n"
+              "                        AND actor_device_id IS NOT NULL"),
+         True),
+        ("0025 unlock initiated defensive pair allowed rejected",
+         once("kind = 'account_unlock_initiated'\n"
+              "                        AND account_lock_authority\n"
+              "                            = 'recovery_key'",
+              "kind = 'account_unlock_initiated'\n"
+              "                        AND account_lock_authority\n"
+              "                            = 'defensive_pair'"),
+         True),
+        ("0025 promote effectuated actor account rejected",
+         once("'transfer_promote_effectuated',\n"
+              "                            'transfer_expired'",
+              "'transfer_promote_effectuated',\n"
+              "                            'transfer_completed'"),
+         True),
+        ("0025 recovery failures ceiling widened rejected",
+         once("BETWEEN 1 AND 4294967295",
+              "BETWEEN 1 AND 4294967296"), True),
+        ("0025 recovery failures floor dropped rejected",
+         once("BETWEEN 1 AND 4294967295",
+              "BETWEEN 0 AND 4294967295"), True),
+        ("0025 key version floor dropped rejected",
+         once("BETWEEN 2 AND 1000000000",
+              "BETWEEN 1 AND 1000000000"), True),
+        ("0025 OTP previous ceiling widened rejected",
+         once("BETWEEN 1 AND 4", "BETWEEN 1 AND 5"), True),
+        ("0025 OTP suppressed floor raised rejected",
+         once("BETWEEN 0 AND 4294967295",
+              "BETWEEN 1 AND 4294967295"), True),
+        ("0025 lockout failures widened rejected",
+         once("IN (5, 9)", "IN (5, 9, 13)"), True),
+        ("0025 constraint validated at add rejected",
+         once("NOT VALID;", ";"), True),
+        ("0025 original constraint kept rejected",
+         once("    DROP CONSTRAINT "
+              "ck_account_audit_log_entries_kind;\n", ""),
+         True),
+        ("0025 constraint validation skipped rejected",
+         once("    VALIDATE CONSTRAINT "
+              "ck_account_audit_log_entries_kind_0025;\n", ""),
+         True),
+        ("0025 constraint rename skipped rejected",
+         once("    RENAME CONSTRAINT "
+              "ck_account_audit_log_entries_kind_0025\n"
+              "    TO ck_account_audit_log_entries_kind;\n", ""),
+         True),
+        ("0025 column NOT NULL rejected",
+         once("ADD COLUMN recovery_purpose text",
+              "ADD COLUMN recovery_purpose text NOT NULL"), True),
+        ("0025 column DEFAULT rejected",
+         once("ADD COLUMN otp_suppressed_burns bigint",
+              "ADD COLUMN otp_suppressed_burns bigint DEFAULT 0"),
+         True),
+        ("0025 extra payload column rejected",
+         once("    ADD COLUMN kind_account_lock_phase text;",
+              "    ADD COLUMN kind_account_lock_phase text,\n"
+              "    ADD COLUMN kind_account_lock_reason text;"),
+         True),
+        ("0025 backfill update rejected",
+         once("\nCOMMIT;", "\nUPDATE app.account_audit_logs "
+              "SET generation = generation;\n\nCOMMIT;"), True),
+        ("0025 dedupe payload axis dropped rejected",
+         once("        kind_otp_purpose, kind_otp_suppressed_burns,\n",
+              ""), True),
+        ("0025 dedupe drop skipped rejected",
+         once("DROP INDEX app.uq_notification_deliveries_dedupe;\n",
+              ""), True),
+        ("0025 plain CREATE FUNCTION rejected",
+         once("CREATE OR REPLACE FUNCTION "
+              "app.guard_account_audit_logs()",
+              "CREATE FUNCTION app.guard_account_audit_logs()"),
+         True),
+        ("0025 revoke skipped rejected",
+         once("REVOKE ALL ON FUNCTION "
+              "app.validate_account_audit_log() FROM PUBLIC;\n",
+              ""), True),
+        ("0025 new grant rejected",
+         once("\nCOMMIT;", "\nGRANT SELECT ON "
+              "app.account_audit_logs TO duetvault_app;"
+              "\n\nCOMMIT;"), True),
+        ("0025 preflight row count loosened rejected",
+         once(") <> 25", ") <> 24"), True),
+        ("0025 preflight body digest pin dropped rejected",
+         once("AND md5(prosrc) = '", "AND md5(prosrc) <> '"),
+         True),
+        ("0025 preflight catalog pin loosened rejected",
+         once("'trg_account_audit_logs_guard:guard_account_audit_logs'",
+              "'trg_account_audit_logs_guard:guard_account_audit_logs_x'"), True),
+        ("0025 guard payload comparison dropped rejected",
+         once("                        AND recovery_purpose "
+              "IS NOT DISTINCT FROM\n"
+              "                            OLD.last_operation_"
+              "recovery_purpose\n", ""), True),
+        ("0025 notification genesis axis mutable rejected",
+         once("            OR NEW.kind_account_lock_phase "
+              "IS DISTINCT FROM OLD.kind_account_lock_phase\n",
+              ""), True),
+        ("0025 comment-only noise accepted",
+         once("BEGIN;", "-- comment-only noise\nBEGIN;"), False),
+        ("0025 reformat-only noise accepted",
+         once("ALTER TABLE app.notification_deliveries\n"
+              "    ADD COLUMN kind_recovery_consecutive_failures "
+              "bigint,",
+              "ALTER  TABLE   app.notification_deliveries\n"
+              "    ADD COLUMN kind_recovery_consecutive_failures"
+              "   bigint,"), False),
+    ]
+    # Every rejected fixture must fail on a semantic marker,
+    # bound, inventory, matrix or unclassified-statement check,
+    # not only on the frozen hash, so a future marker removal
+    # cannot silently demote a group back to hash-only cover.
+    semantic_tokens = (
+        "marker x", "bound x", "grant matrix exact",
+        "revoke matrix exact", "added column inventory exact",
+        "added constraint inventory exact",
+        "dropped original constraint inventory exact",
+        "validated constraint inventory exact",
+        "renamed constraint inventory exact", "index set exact",
+        "dedupe index exact", "statement-kind sequence exact",
+        "out of scope stays absent", "unclassified statement")
+    for label, mutated, rejected in fixtures:
+        if not rejected:
+            continue
+        _, failures = validate_0025(mutated)
+        assert any(token in failure
+                   for failure in failures
+                   for token in semantic_tokens), (
+            f"0025 fixture rejected only by hash or a generic "
+            f"check: {label} (failures: {failures[:3]})")
+    fixtures += _dollar_quote_comment_fixtures(sql, "0025 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(
+        sql, "0025 ")
+    _assert_fixtures_mutated(sql, fixtures, "0025 ")
+    return fixtures
+
+
 def _constraint_indexes(*constraint_dicts):
     """PRIMARY KEY / UNIQUE constraint names: each backs one
     index in pg_class, distinct from the explicit CREATE INDEX
@@ -23399,6 +24370,8 @@ def main() -> int:
          validate_0023, mutation_fixtures_0023),
         ("0024_account_relay_admission", MIGRATION_0024,
          validate_0024, mutation_fixtures_0024),
+        ("0025_audit_notification_kinds", MIGRATION_0025,
+         validate_0025, mutation_fixtures_0025),
         ("migration_runner STATE_INVENTORY_ASSERT_SQL "
          "(executor contract, not executed)", MIGRATION_RUNNER,
          validate_state_inventory_assert,

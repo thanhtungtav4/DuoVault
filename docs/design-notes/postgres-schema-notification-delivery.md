@@ -31,6 +31,12 @@
 > X" dưới đây nghĩa là "schema nháp được viết để bảo đảm X khi
 > được áp dụng đúng sau slice 0001", chưa được chứng minh trên
 > PostgreSQL 17 thật.
+>
+> **Bổ sung slice 0025:** ba họ nhân chứng mới (khóa tạm khóa
+> khôi phục, đốt OTP, pha khóa tài khoản) + subkind
+> `promote_initiated`, bốn cột payload trong khóa dedupe tạo
+> lại, đóng ở slice ALTER 0025, file 0014 bất biến; xem
+> `postgres-schema-audit-notification-kinds.md`.
 
 ## Vấn đề
 

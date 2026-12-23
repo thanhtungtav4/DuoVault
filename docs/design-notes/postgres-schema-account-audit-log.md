@@ -27,6 +27,14 @@
 > dưới đây nghĩa là "schema nháp được viết để bảo đảm X khi
 > được áp dụng đúng sau slice 0001 và 0002", chưa được chứng
 > minh trên PostgreSQL 17 thật.
+>
+> **Bổ sung slice 0025:** độ trễ 34→46 kind của sổ này (12
+> kind restore/promote/recovery/OTP/lock, bốn nguồn mới, trục
+> payload mục + fingerprint) đóng ở slice ALTER 0025, file
+> 0004 bất biến; xem
+> `postgres-schema-audit-notification-kinds.md`. Các khẳng
+> định 34 kind dưới đây là trạng thái slice 0004 tại thời
+> điểm viết.
 
 ## Vấn đề
 

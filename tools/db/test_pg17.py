@@ -15,7 +15,16 @@ import migration_runner as runner  # noqa: E402
 DATABASE = "duetvault_fixture"
 IMAGE = "postgres:17"
 MIGRATOR = "duetvault_migrator"
-LAST_MIGRATION = 22
+# The fixture lagged the chain at 22 while slices 0023 and 0024
+# landed; bump it to the chain end (0025) so a fresh apply proves
+# the whole chain again. Catalog totals below move with it:
+# 0023/0024 add five tables, seven functions, fourteen indexes
+# (explicit plus PK/unique constraint indexes) and ten triggers,
+# and 0025 is an ALTER slice with no net table, function, index
+# or trigger change. No assertion is loosened: every total stays
+# an exact equality, and the ACL/catalog checks grow to cover
+# the 0023-0025 objects.
+LAST_MIGRATION = 25
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
     to_regnamespace('app') IS NOT NULL;"""
@@ -145,9 +154,9 @@ def run(cid, expected_pending):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["53|53|53"], "table inventory or app grants mismatch")
+        require(stats == ["58|58|58"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["79"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["86"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -157,9 +166,9 @@ def run(cid, expected_pending):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["145|106"], "index or user-trigger inventory mismatch")
+            == ["159|116"], "index or user-trigger inventory mismatch")
         check_append_acl(s)
-        print("catalog: 53 app tables; 79 functions; 145 indexes; 106 user triggers; 0020–0022 ACL exact; state schema private",
+        print("catalog: 58 app tables; 86 functions; 159 indexes; 116 user triggers; 0020-0025 ACL/catalog exact; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -181,7 +190,10 @@ def check_append_acl(s):
         WHERE relnamespace='app'::regnamespace AND relkind='r'
           AND relname IN ('account_locks', 'account_lock_operations',
                 'account_unlock_initiate_history', 'account_recovery_key_attempts',
-                'account_recovery_key_attempt_refs', 'account_otp_defences', 'account_otp_defence_refs')
+                'account_recovery_key_attempt_refs', 'account_otp_defences', 'account_otp_defence_refs',
+                'account_vault_transfers', 'account_vault_transfer_operations',
+                'account_relay_admissions', 'account_relay_admission_ledgers',
+                'account_relay_admission_meters')
         ORDER BY relname COLLATE "C";""")
     require(rows == [
         "account_lock_operations|t|f|f|f|f|f|t",
@@ -190,8 +202,13 @@ def check_append_acl(s):
         "account_otp_defences|t|t|f|f|f|f|t",
         "account_recovery_key_attempt_refs|t|f|f|f|f|f|t",
         "account_recovery_key_attempts|t|t|f|f|f|f|t",
+        "account_relay_admission_ledgers|t|t|f|f|f|f|t",
+        "account_relay_admission_meters|t|t|f|f|f|f|t",
+        "account_relay_admissions|t|f|f|f|f|f|t",
         "account_unlock_initiate_history|t|f|t|f|f|f|t",
-    ], "0020–0022 table ownership or grants mismatch: " + repr(rows))
+        "account_vault_transfer_operations|t|f|f|f|f|f|t",
+        "account_vault_transfers|t|t|f|f|f|f|t",
+    ], "0020-0024 table ownership or grants mismatch: " + repr(rows))
     funcs = s.send("""SELECT proname,
             proowner = 'duetvault_owner'::regrole,
             has_function_privilege('duetvault_app',oid,'EXECUTE'),
@@ -204,15 +221,171 @@ def check_append_acl(s):
                 'guard_account_unlock_initiate_history', 'validate_account_lock',
                 'guard_account_recovery_key_attempts', 'guard_account_recovery_key_attempt_refs',
                 'validate_account_recovery_key_attempts', 'guard_account_otp_defences',
-                'guard_account_otp_defence_refs', 'validate_account_otp_defences')
+                'guard_account_otp_defence_refs', 'validate_account_otp_defences',
+                'guard_account_vault_transfers', 'guard_account_vault_transfer_operations',
+                'validate_account_vault_transfers',
+                'guard_account_relay_admission_ledgers', 'guard_account_relay_admissions',
+                'guard_account_relay_admission_meters', 'validate_account_relay_admissions')
         ORDER BY proname COLLATE "C";""")
     require(funcs == [f"{name}|t|f|f|f|t" for name in (
         "guard_account_lock_operations", "guard_account_locks",
         "guard_account_otp_defence_refs", "guard_account_otp_defences",
         "guard_account_recovery_key_attempt_refs", "guard_account_recovery_key_attempts",
-        "guard_account_unlock_initiate_history", "validate_account_lock",
-        "validate_account_otp_defences", "validate_account_recovery_key_attempts",
-    )], "0020–0022 function ownership or grants mismatch: " + repr(funcs))
+        "guard_account_relay_admission_ledgers", "guard_account_relay_admission_meters",
+        "guard_account_relay_admissions", "guard_account_unlock_initiate_history",
+        "guard_account_vault_transfer_operations", "guard_account_vault_transfers",
+        "validate_account_lock", "validate_account_otp_defences",
+        "validate_account_recovery_key_attempts", "validate_account_relay_admissions",
+        "validate_account_vault_transfers",
+    )], "0020-0024 function ownership or grants mismatch: " + repr(funcs))
+    check_0025_catalog(s)
+
+
+def check_0025_catalog(s):
+    """Slice 0025 ALTER end state: exact columns, constraints,
+    dedupe key and replaced-function ACL, nothing left _0025."""
+    cols = s.send("""SELECT c.relname || '.' || a.attname || ':' || ty.typname
+        FROM pg_attribute AS a
+        JOIN pg_class AS c ON c.oid = a.attrelid
+        JOIN pg_type AS ty ON ty.oid = a.atttypid
+        WHERE c.relnamespace = 'app'::regnamespace
+          AND a.attnum > 0 AND NOT a.attisdropped
+          AND NOT a.attnotnull AND NOT a.atthasdef
+          AND a.attidentity = '' AND a.attgenerated = ''
+          AND (c.relname, a.attname) IN (
+            ('account_audit_log_entries', 'recovery_purpose'),
+            ('account_audit_log_entries', 'recovery_consecutive_failures'),
+            ('account_audit_log_entries', 'recovery_attempt_expired'),
+            ('account_audit_log_entries', 'recovery_previous_consecutive_failures'),
+            ('account_audit_log_entries', 'recovery_key_version'),
+            ('account_audit_log_entries', 'otp_purpose'),
+            ('account_audit_log_entries', 'otp_suppressed_burns'),
+            ('account_audit_log_entries', 'otp_attempt_expired'),
+            ('account_audit_log_entries', 'otp_previous_failed_attempts'),
+            ('account_audit_log_entries', 'account_lock_reason'),
+            ('account_audit_log_entries', 'account_lock_authority'),
+            ('account_audit_logs', 'last_operation_recovery_purpose'),
+            ('account_audit_logs', 'last_operation_recovery_consecutive_failures'),
+            ('account_audit_logs', 'last_operation_recovery_attempt_expired'),
+            ('account_audit_logs', 'last_operation_recovery_previous_consecutive_failures'),
+            ('account_audit_logs', 'last_operation_recovery_key_version'),
+            ('account_audit_logs', 'last_operation_otp_purpose'),
+            ('account_audit_logs', 'last_operation_otp_suppressed_burns'),
+            ('account_audit_logs', 'last_operation_otp_attempt_expired'),
+            ('account_audit_logs', 'last_operation_otp_previous_failed_attempts'),
+            ('account_audit_logs', 'last_operation_account_lock_reason'),
+            ('account_audit_logs', 'last_operation_account_lock_authority'),
+            ('notification_deliveries', 'kind_recovery_consecutive_failures'),
+            ('notification_deliveries', 'kind_otp_purpose'),
+            ('notification_deliveries', 'kind_otp_suppressed_burns'),
+            ('notification_deliveries', 'kind_account_lock_phase'))
+        ORDER BY 1 COLLATE "C";""")
+    require(cols == [
+        "account_audit_log_entries.account_lock_authority:text",
+        "account_audit_log_entries.account_lock_reason:text",
+        "account_audit_log_entries.otp_attempt_expired:bool",
+        "account_audit_log_entries.otp_previous_failed_attempts:int8",
+        "account_audit_log_entries.otp_purpose:text",
+        "account_audit_log_entries.otp_suppressed_burns:int8",
+        "account_audit_log_entries.recovery_attempt_expired:bool",
+        "account_audit_log_entries.recovery_consecutive_failures:int8",
+        "account_audit_log_entries.recovery_key_version:int8",
+        "account_audit_log_entries.recovery_previous_consecutive_failures:int8",
+        "account_audit_log_entries.recovery_purpose:text",
+        "account_audit_logs.last_operation_account_lock_authority:text",
+        "account_audit_logs.last_operation_account_lock_reason:text",
+        "account_audit_logs.last_operation_otp_attempt_expired:bool",
+        "account_audit_logs.last_operation_otp_previous_failed_attempts:int8",
+        "account_audit_logs.last_operation_otp_purpose:text",
+        "account_audit_logs.last_operation_otp_suppressed_burns:int8",
+        "account_audit_logs.last_operation_recovery_attempt_expired:bool",
+        "account_audit_logs.last_operation_recovery_consecutive_failures:int8",
+        "account_audit_logs.last_operation_recovery_key_version:int8",
+        "account_audit_logs.last_operation_recovery_previous_consecutive_failures:int8",
+        "account_audit_logs.last_operation_recovery_purpose:text",
+        "notification_deliveries.kind_account_lock_phase:text",
+        "notification_deliveries.kind_otp_purpose:text",
+        "notification_deliveries.kind_otp_suppressed_burns:int8",
+        "notification_deliveries.kind_recovery_consecutive_failures:int8",
+    ], "0025 payload columns mismatch: " + repr(cols))
+    cons = s.send("""SELECT conname FROM pg_constraint AS con
+        JOIN pg_class AS c ON c.oid = con.conrelid
+        WHERE c.relnamespace = 'app'::regnamespace
+          AND con.convalidated
+          AND conname IN (
+            'ck_account_audit_log_entries_source_kind',
+            'ck_account_audit_log_entries_kind',
+            'ck_account_audit_log_entries_sub_axes',
+            'ck_account_audit_log_entries_axes_matrix',
+            'ck_account_audit_log_entries_value_sets',
+            'ck_account_audit_log_entries_value_bounds',
+            'ck_account_audit_logs_operation_source_kind',
+            'ck_account_audit_logs_operation_entry_kind',
+            'ck_account_audit_logs_operation_sub_axes',
+            'ck_account_audit_logs_operation_matrix',
+            'ck_account_audit_logs_operation_value_sets',
+            'ck_account_audit_logs_operation_value_bounds',
+            'ck_notification_deliveries_closed_sets',
+            'ck_notification_deliveries_kind_matrix',
+            'ck_notification_deliveries_kind_values')
+        ORDER BY conname COLLATE "C";""")
+    require(cons == [
+        "ck_account_audit_log_entries_axes_matrix",
+        "ck_account_audit_log_entries_kind",
+        "ck_account_audit_log_entries_source_kind",
+        "ck_account_audit_log_entries_sub_axes",
+        "ck_account_audit_log_entries_value_bounds",
+        "ck_account_audit_log_entries_value_sets",
+        "ck_account_audit_logs_operation_entry_kind",
+        "ck_account_audit_logs_operation_matrix",
+        "ck_account_audit_logs_operation_source_kind",
+        "ck_account_audit_logs_operation_sub_axes",
+        "ck_account_audit_logs_operation_value_bounds",
+        "ck_account_audit_logs_operation_value_sets",
+        "ck_notification_deliveries_closed_sets",
+        "ck_notification_deliveries_kind_matrix",
+        "ck_notification_deliveries_kind_values",
+    ], "0025 validated constraints mismatch: " + repr(cons))
+    require(s.send("""SELECT count(*) FROM pg_constraint AS con
+        JOIN pg_class AS c ON c.oid = con.conrelid
+        WHERE c.relnamespace = 'app'::regnamespace
+          AND conname LIKE '%\\_0025';""") == ["0"],
+        "0025 constraint name left behind")
+    dedupe = s.send("""SELECT array_agg(a.attname::text ORDER BY k.ord)
+        FROM pg_index AS ix
+        JOIN pg_class AS ic ON ic.oid = ix.indexrelid
+        JOIN pg_class AS t ON t.oid = ix.indrelid
+        CROSS JOIN LATERAL unnest(
+            string_to_array(ix.indkey::text, ' ')::integer[])
+            WITH ORDINALITY AS k(attnum, ord)
+        JOIN pg_attribute AS a
+            ON a.attrelid = t.oid AND a.attnum = k.attnum
+        WHERE ic.relnamespace = 'app'::regnamespace
+          AND ic.relname = 'uq_notification_deliveries_dedupe'
+          AND ix.indisunique AND ix.indnullsnotdistinct
+          AND ix.indpred IS NULL AND ix.indexprs IS NULL;""")
+    require(dedupe == ["{source_kind,source_operation_id,notify_target,"
+                        "variant_kind,subkind,kind_subject_device_id,"
+                        "kind_from_device_id,kind_to_device_id,"
+                        "kind_primary_device_id,kind_to_identity_id,"
+                        "closure_outcome,kind_recovery_consecutive_failures,"
+                        "kind_otp_purpose,kind_otp_suppressed_burns,"
+                        "kind_account_lock_phase,recipient_kind,"
+                        "recipient_account_id,recipient_device_id,"
+                        "recipient_identity_id,recipient_closure_id}"],
+            "0025 dedupe index mismatch: " + repr(dedupe))
+    funcs = s.send("""SELECT proname,
+            proowner = 'duetvault_owner'::regrole,
+            has_function_privilege('public', oid, 'EXECUTE')
+        FROM pg_proc WHERE pronamespace = 'app'::regnamespace
+          AND pronargs = 0 AND proname IN (
+            'guard_account_audit_logs', 'guard_account_audit_log_entries',
+            'validate_account_audit_log', 'guard_notification_deliveries')
+        ORDER BY proname COLLATE "C";""")
+    require(funcs == [f"{name}|t|f" for name in (
+        "guard_account_audit_log_entries", "guard_account_audit_logs",
+        "guard_notification_deliveries", "validate_account_audit_log",
+    )], "0025 replaced function ACL mismatch: " + repr(funcs))
 
 
 def main():

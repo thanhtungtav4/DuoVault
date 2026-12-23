@@ -25,7 +25,7 @@
 //! ([`crate::account_lock::AccountLockEffect::RecordAudit`],
 //! CTO-AUTH-01 bổ sung 22/12/2026: bốn kind
 //! `Locked`/`UnlockInitiated`/`UnlockCancelled`/
-//! `UnlockEffectuated`, tổng 44 kind; lý do chỉ ở `Locked` cộng
+//! `UnlockEffectuated`, tổng 46 kind; lý do chỉ ở `Locked` cộng
 //! lớp thẩm quyền, chủ thể `None`, actor thiết bị tin cậy mang
 //! thiết bị, cặp phòng thủ/khóa khôi phục không thiết bị,
 //! effectuate `System`, khởi tạo từ cặp phòng thủ không khả
@@ -44,7 +44,7 @@
 //! aggregate, bản ghi, khẳng định, hiệu ứng, lỗi hay log. Entry chỉ
 //! giữ payload tối thiểu đóng: sequence, nguồn (định danh thao tác
 //! nguồn), kind (union đóng bọc nguyên chín enum kind hiện có cộng
-//! `AccountCreated` genesis, tổng 44 kind), actor đóng, chủ thể đóng
+//! `AccountCreated` genesis, tổng 46 kind), actor đóng, chủ thể đóng
 //! và `occurred_at`. Không kind đăng nhập/passkey/phiên (passkey cố
 //! ý không kind riêng), không entry lượt xem space/tệp (§11:
 //! không ghi từng lượt xem, xem nhật ký không ghi entry), không kind
@@ -711,7 +711,7 @@ impl AccountAuditSource {
 
 /// Loại sự kiện của entry: `AccountCreated` genesis do module này sở
 /// hữu cộng union đóng bọc nguyên chín enum kind hiện có của aggregate
-/// nguồn (tổng 44 kind), không sao chép biến thể, không kind tự
+/// nguồn (tổng 46 kind), không sao chép biến thể, không kind tự
 /// do/chuỗi, không biến thể lượt xem/đăng nhập/passkey/phiên.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountAuditKind {
@@ -2351,7 +2351,7 @@ mod tests {
         )
     }
 
-    /// Toàn bộ 44 kind đúng ma trận, genesis đầu, hai kind đóng cuối
+    /// Toàn bộ 46 kind đúng ma trận, genesis đầu, hai kind đóng cuối
     /// theo thứ tự append được trong một sổ.
     fn all_kinds() -> Vec<Axes> {
         let dev = |raw| AccountAuditSource::Device(id(raw, DeviceOperationId::from_uuid));
@@ -2560,6 +2560,18 @@ mod tests {
                 xfer(2026),
                 AccountAuditKind::VaultTransfer(TransferKind::ReceiptVerified),
                 a,
+                tsub,
+            ),
+            (
+                xfer(2097),
+                AccountAuditKind::VaultTransfer(TransferKind::PromoteInitiated),
+                a,
+                tsub,
+            ),
+            (
+                xfer(2098),
+                AccountAuditKind::VaultTransfer(TransferKind::PromoteEffectuated),
+                sys,
                 tsub,
             ),
             (
@@ -3097,10 +3109,10 @@ mod tests {
     }
 
     #[test]
-    fn matrix_all_44_kinds_append_success() {
-        // 44 kind, 45 hàng: hủy đổi email có hai kênh actor riêng.
+    fn matrix_all_46_kinds_append_success() {
+        // 46 kind, 47 hàng: hủy đổi email có hai kênh actor riêng.
         let kinds = all_kinds();
-        assert_eq!(kinds.len(), 45);
+        assert_eq!(kinds.len(), 47);
         let mut log = empty_log_with(default_policy());
         for (index, axes) in kinds.into_iter().enumerate() {
             let offset = i64::try_from(index).unwrap() * 10;
@@ -3108,9 +3120,9 @@ mod tests {
             assert_eq!(sequence, u64::try_from(index).unwrap() + 1);
         }
         assert_eq!(log.phase(), AccountAuditLogPhase::Finished);
-        assert_eq!(log.generation(), 46);
-        assert_eq!(log.last_sequence(), 45);
-        assert_eq!(log.tracked_count(), 45);
+        assert_eq!(log.generation(), 48);
+        assert_eq!(log.last_sequence(), 47);
+        assert_eq!(log.tracked_count(), 47);
     }
 
     fn wrong_source(source: AccountAuditSource) -> AccountAuditSource {

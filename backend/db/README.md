@@ -5,9 +5,14 @@ chưa triển khai production**. Bootstrap 0000 và chuỗi 0001–0022 đã
 qua lượt áp dụng sạch, đối chiếu lịch sử và lượt kết nối lại không
 còn migration pending. Kiểm trên cả các bảng và hàm bổ sung từ
 0020–0022; không phải bằng chứng kiểm thử mọi nghiệp vụ.
-Slice 0023 (chuyển két, append-after-grants thứ tư) và
+Slice 0023 (chuyển két, append-after-grants thứ tư),
 slice 0024 (nhận phiên relay, append-after-grants thứ năm)
-là nháp chưa áp dụng trên PostgreSQL 17 thật, chưa parser-verified.
+và slice 0025 (kind audit + thông báo, append-after-grants
+thứ sáu và slice ALTER đầu tiên của chuỗi) là nháp chưa áp
+dụng trên PostgreSQL 17 thật, chưa parser-verified. Fixture
+PG17 đã bump `LAST_MIGRATION` 22→25 kèm assert ledger/catalog
+exact (fixture tụt sau chuỗi 0023–0025), lượt chạy thật của
+fixture mới còn residual.
 [Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
 Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
 Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
@@ -661,8 +666,8 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `STATE_INVENTORY_ASSERT_SQL` (đúng IF inventory state của 0019
   cộng assert kề chạm state, không đọc hàng, chỉ raise
   `inconsistent_state`) **trước khi đọc/tin hàng** và trước plan
-  — bảng giả đủ 24 hàng nhưng owner lạ/trigger trồng hàng fail
-  ngay, không bỏ qua chuỗi tới 0019/0024 — chỉ tạo state khi schema
+  — bảng giả đủ 25 hàng nhưng owner lạ/trigger trồng hàng fail
+  ngay, không bỏ qua chuỗi tới 0019/0025 — chỉ tạo state khi schema
   `migration` vắng + state vắng + `app` vắng + applied rỗng
   trong transaction riêng rồi assert lại/re-read/plan/apply
   0001 kèm hàng state; resume state có/`app` chưa/applied rỗng
@@ -675,7 +680,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   đọc sau assert inventory, cấm placeholder `0` trước khi đọc
   hàng của bảng state đang tồn tại — cổng pre-read chỉ chạy khi
   bảng state vắng), cấm repair/baseline/backfill/force/skip.
-  Chạy tay 0001–0024 không còn hợp lệ, thiếu state thì 0019 và
+  Chạy tay 0001–0025 không còn hợp lệ, thiếu state thì 0019 và
   slice append-after-grants sau nó fail có chủ đích.
 - `migrations/0019_grants.sql` — chạy cuối sau 0001–0018 trong
   session migrator đã `SET ROLE duetvault_owner`: DO preflight
@@ -1057,15 +1062,49 @@ là trạng thái lịch sử ở thời điểm viết slice.
   chờ wiring, endpoint/đóng băng chéo là residual, chưa
   PostgreSQL 17 thật/đồng thời, không đóng #17. Thiết kế:
   `docs/design-notes/postgres-schema-account-relay-admission.md`.
+- `migrations/0025_audit_notification_kinds.sql` — slice
+  kind audit + thông báo, append-after-grants thứ sáu và
+  slice ALTER đầu tiên của chuỗi, chạy sau 0001–0024
+  (0004/0014/0019 bất biến, không sửa file của chúng):
+  preflight fail-closed session/role exact + đúng 25 hàng
+  state gồm hàng của chính nó + catalog tiền trạng exact
+  bốn bảng đích (cột/constraint/index/trigger, dedupe theo
+  cột cũ, bốn function thay thế theo thuộc tính +
+  `md5(prosrc)`); audit 34→46 kind (restore_failed, hai
+  promote chuyển két, ba khóa khôi phục, hai OTP, bốn khóa
+  tài khoản) trên bốn nguồn mới, mười một cột payload mục +
+  mười một cột fingerprint đầu sổ (mục đích/lý do/thẩm
+  quyền tái dùng literal 0020–0022, failures ≥1 trần u32,
+  version 2..1000000000, OTP previous 1..4, suppressed
+  0..u32), ma trận actor/chủ thể exact domain (restore chủ
+  thể snapshot, promote chủ thể chuyển, recovery/OTP/lock
+  chủ thể none, hết TTL hệ thống, OTP không thiết bị duy
+  nhất, lock theo thẩm quyền, defensive-pair initiate không
+  khả thi); thông báo ba họ mới (lockout failures đúng
+  {5, 9}, OTP purpose + suppressed, lock phase bốn giá trị
+  không reason) + subkind `promote_initiated`, payload bốn
+  cột trong khóa dedupe tạo lại `NULLS NOT DISTINCT`;
+  giao thức ALTER một transaction: cột nullable không
+  default/cấm backfill, mười lăm constraint `NOT VALID` tên
+  `_0025` → drop mười bản gốc → validate → rename canonical,
+  bốn function guard/validator `CREATE OR REPLACE` (thân
+  tiền nhiệm chèn đúng trục payload) + `REVOKE PUBLIC`, không
+  grant mới; ngoài scope pending-device/H4/failure-cause/
+  endpoint, chưa PostgreSQL 17 thật. Thiết kế:
+  `docs/design-notes/postgres-schema-audit-notification-kinds.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
   0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng;
-  slice 0020, 0021, 0022, 0023 và 0024 append-after-grants có inventory/hash/
+  slice 0020, 0021, 0022, 0023, 0024 và 0025 append-after-grants có inventory/hash/
   marker/fixture riêng cộng hash DO preflight/từng câu
   grant-revoke theo vị trí và ma trận grant/revoke parse exact
-  (worker không grant);
+  (worker không grant; riêng 0025 whitelist ALTER exact: thêm
+  cột nullable không default, ADD CONSTRAINT NOT VALID tên
+  `_0025` → DROP bản gốc → VALIDATE → RENAME canonical, một
+  DROP INDEX cạnh dedupe tạo lại, bốn CREATE OR REPLACE
+  FUNCTION với PUBLIC revoke lại, không grant mới);
   bootstrap 0000 và slice 0019 có validator whitelist statement
   đóng riêng, hằng `STATE_INVENTORY_ASSERT_SQL` trong
   `migration_runner.py` có validator hash/marker riêng đối chiếu
@@ -1413,8 +1452,8 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-bốn migration + hằng assert của runner; tổng 4451 kiểm
-tra/2039 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+lăm migration + hằng assert của runner; tổng 4627 kiểm
+tra/2111 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1434,7 +1473,14 @@ append-only không khóa share, kể cả khóa lén qua danh sách
 parser mở rộng mọi tên trong `OF` và khóa trần tính mọi
 source trong statement); fixture
 semantic đỏ ở marker/bound/matrix/inventory nghĩa thật,
-không chỉ hash).
+không chỉ hash), slice 0025 có 176 kiểm tra và 72 fixture
+đột biến (gồm marker/fixture semantic từng literal
+kind/nguồn/mục đích/lý do/thẩm quyền/pha, biên
+failures/version/OTP/lockout, giao thức
+NOT VALID→DROP→VALIDATE→RENAME, cột NOT NULL/DEFAULT,
+backfill, dedupe thiếu trục payload, grant mới và preflight
+catalog/digest; fixture bị reject đỏ ở
+marker/bound/inventory/matrix thật, không chỉ hash).
 Riêng bootstrap 0000 có 67 kiểm tra và 73 fixture đột biến,
 slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm
