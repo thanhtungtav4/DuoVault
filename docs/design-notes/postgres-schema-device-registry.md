@@ -99,7 +99,9 @@ nullability theo từng kind, không trục nào lọt ngoài nhánh:
   thiết bị phụ, không tự thành máy chính); from/reauth/đường
   chuyển/`was_primary`/ảnh chụp đều null.
 - **Revoke:** actor NOT NULL và ≠ đích; reauth NOT NULL và chỉ
-  `vault_password`/`biometric_current_set`; `was_primary` NOT
+  `vault_password`/`biometric_current_set` ở slice 0002 (slice
+  0031 dưới đây nới đúng một nhánh: thêm `recovery_key` chỉ khi
+  `was_primary` đúng và đích bằng con trỏ kết quả); `was_primary` NOT
   NULL và bằng đúng (đích = con trỏ kết quả);
   from/enrollment/đường chuyển/ảnh chụp đều null.
 - **Promote:** from NOT NULL và ≠ đích, đích = con trỏ kết quả,
@@ -126,7 +128,7 @@ Chưa sửa SQL/checker slice 0002 trong đợt domain này; khi nối persisten
 - Fingerprint promote thêm `last_operation_snapshot_sequence`, `last_operation_begin_operation_id`, `last_operation_complete_operation_id`, `last_operation_manifest_digest` (32 byte khác 0), `last_operation_restore_completed_at`. Direct transfer mọi trục này null; backup restore mọi trục non-null, sequence dương, begin khác complete và cả hai khác operation promote, actor null, reauth là `vault_password` hoặc `recovery_key` đúng loại khóa khôi phục.
 - Promote backup chỉ khi nguồn là máy chính cũ đã `revoked`, `revoked_at <= restore_completed_at <= recorded_at` và `recorded_at - restore_completed_at < 2592000` giây; exact-retry dùng fingerprint đã ghi, không kiểm lại hạn/trạng thái.
 - Fingerprint promote thêm ba trục freshness `last_operation_latest_complete_sequence` (sequence dương), `last_operation_writing_present` (boolean), `last_operation_newer_complete_all_unusable` (boolean): direct transfer cả ba null; backup restore cả ba non-null, `writing_present = false`, `latest >= snapshot_sequence > 0` và sequence bằng latest hoặc `newer_complete_all_unusable = true` (fallback qua marker), cùng hạn promote ở trên khi dựng lại. Khẳng định/biên nhận promote mang cùng ba trục mint từ aggregate sao lưu trong cùng giao dịch promote, lệch trục là mismatch/xung đột exact-retry; bằng chứng tươi không lưu, chỉ fingerprint ba trục được lưu.
-- Revoke reauth thêm `recovery_key` chỉ khi `was_primary` đúng và đích bằng con trỏ máy chính của bản ghi; khóa khôi phục không thu hồi máy phụ. Khẳng định/biên nhận promote là bằng chứng tươi không lưu, chỉ fingerprint exact ở trên được lưu.
+- Revoke reauth thêm `recovery_key` chỉ khi `was_primary` đúng và đích bằng con trỏ máy chính của bản ghi; khóa khôi phục không thu hồi máy phụ. (Phần revoke này đã có SQL nháp ở slice 0031 dưới đây; các trục promote của mục bổ sung vẫn chưa SQL.) Khẳng định/biên nhận promote là bằng chứng tươi không lưu, chỉ fingerprint exact ở trên được lưu.
 
 ### Vòng tròn đầu sổ ↔ mục và con trỏ máy chính
 
@@ -735,3 +737,57 @@ binding của thao tác cuối và reauth của enroll (nới ma trận
 nullability `kind=enroll` tương ứng) — hoặc adapter
 fail-closed ở các ca đó trước dữ liệu thật. Không tick gate,
 không nâng AC, không khóa crypto.
+
+## Slice 0031 recovery revoke (append-after-grants thứ mười hai)
+
+Slice 0031 đóng đúng độ trễ persistence của nhánh revoke bằng
+khóa khôi phục mà domain đã thừa nhận — thu hồi máy chính bằng
+`recovery_key` bởi một thiết bị phụ `active` khác — mà ma trận
+0002 và validator 0026 còn chặn vì nhánh revoke chỉ nhận
+`vault_password`/`biometric_current_set`. Slice là ALTER cộng
+function-replace, không sửa 0002/0026/0019: constraint ma trận
+được thay bằng giao thức thêm bản `_0031` `NOT VALID` (toàn văn
+ma trận 0002, đúng một hunk ở nhánh revoke: reauth
+`vault_password`/`biometric_current_set` HOẶC `recovery_key`
+kèm `was_primary IS TRUE` và đích bằng con trỏ kết quả) → drop
+bản cũ → `VALIDATE` → rename về tên canonical; validator
+`validate_account_device_registry` được `CREATE OR REPLACE`
+bằng body 0026 nguyên văn trừ đúng hunk gương (phủ định cùng
+disjunction, `head_was_primary IS TRUE` và đích bằng con trỏ
+đầu sổ), rồi `REVOKE ALL ... FROM PUBLIC`. Mọi trục khác giữ
+nguyên: actor vẫn NOT NULL, khác đích, và guard đầu sổ vẫn đòi
+actor `active` lúc ghi nên actor đã thu hồi, actor là chính
+đích, actor vắng mặt và `was_primary = false` cạnh đích máy
+chính đều bị chặn; khóa khôi phục vẫn không thu hồi được máy
+phụ ở cả ma trận lẫn validator. Không bảng/cột/index/trigger/
+guard/grant mới, không hàng nào ghi hay backfill, con trỏ máy
+chính giữ nguyên trỏ vào mục đã thu hồi như mọi revoke.
+
+Preflight fail-closed mẫu 0029/0030: 31 hàng state gồm chính
+0031, khóa advisory của chính session, ACL exact, hàng
+`pg_default_acl` của 0019, `guard_fail` cùng hai guard và
+validator 0026 theo hồ sơ `pg_proc` đầy đủ, proacl, kiểu trả
+và digest body suy từ text đóng băng 0026, không overload cùng
+tên; ba bảng đầu sổ/mục/sổ thao tác theo relacl, ACL kiểu, cột
+và hash định nghĩa, bảy trigger người dùng theo hồ sơ exact;
+ma trận cũ đã validate, hash định nghĩa khớp bản đóng băng
+0002, không constraint `_0031` sót; inventory schema `app`
+exact như 0028 đã pin ở 0029/0030, không object thừa ở
+`migration`/`public`, không event trigger; và không hàng đầu
+sổ committed nào mang revoke `recovery_key` (trạng thái đó
+không thể tồn tại dưới ma trận cũ, thấy nó là drift).
+
+Residual của slice: nháp, chưa áp dụng/parser-verified trên
+PostgreSQL 17 thật. Checker tĩnh giữ slice bằng 210 check và
+83 mutation fixture suy từ text đóng băng 0002/0026 cộng hunk;
+fixture PG17 đã mở rộng tới 0031 (trước khi áp, bundle thu hồi
+máy chính bằng khóa khôi phục phải fail đúng CHECK ma trận
+theo tên; 38 plant drift đòi preflight reject; sau khi áp,
+thu hồi máy chính bằng khóa khôi phục bởi máy phụ active và
+thu hồi máy phụ bằng mật khẩu két được chấp nhận ở trạng thái
+commit, thu hồi máy phụ bằng khóa khôi phục bị chặn ở cả ma
+trận theo tên lẫn validator đơn độc, actor đã thu hồi bị
+guard chặn, actor là chính đích/vắng mặt và `was_primary`
+false bị ma trận chặn theo tên) nhưng lượt chạy thật còn chờ
+Docker/PostgreSQL. Không tick gate, không nâng AC, không khóa
+crypto.

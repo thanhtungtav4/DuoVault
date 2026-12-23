@@ -149,7 +149,7 @@ derivation `0025–0027` đã sửa phía checker như trên, chờ
 Dot chạy lại PG17 thật + cross-review; bằng chứng dưới
 đây vẫn là lượt 0000–0022 lịch sử.
 
-## Trạng thái fixture sau slice 0029–0030 (chưa chạy PG17 thật)
+## Trạng thái fixture sau slice 0029–0031 (chưa chạy PG17 thật)
 
 Slice 0029 (sửa validator nhận phiên relay: hai disjunct
 pairing đọc `NEW.transfer_id` trong main OR-chain làm
@@ -160,8 +160,15 @@ khoản cùng anti-pattern: hai IF per-snapshot AND-guard
 operation/lịch sử và DELETE lịch sử lỗi tại commit, không
 chuyển khóa nào commit được, genesis đơn độc commit
 được) đều là function-replace repair append-after-grants,
-không đổi ròng catalog: fixture `tools/db/test_pg17.py`
-đã bump `LAST_MIGRATION` 28→29→30, catalog assert giữ
+và slice 0031 (thu hồi máy chính bằng khóa khôi phục:
+ma trận 0002 và validator 0026 chỉ nhận mật khẩu két/
+sinh trắc học ở nhánh revoke nên thao tác domain thừa
+nhận không commit được; ALTER thay ma trận bằng bản
+`_0031` NOT VALID → drop bản cũ → validate → rename với
+đúng một hunk nhánh revoke, cộng function-replace
+validator 0026 với hunk gương) cũng không đổi ròng
+catalog: fixture `tools/db/test_pg17.py`
+đã bump `LAST_MIGRATION` 28→29→30→31, catalog assert giữ
 nguyên 59 bảng, 87 hàm, 162 index, 118 trigger, không
 nới assertion nào. Theo thiết kế fixture: sau 0028, plant
 34 dạng drift trên object 0029 pin kèm hàng state 29, đòi
@@ -187,7 +194,16 @@ NULL + guard tài khoản tắt-rồi-bật lại (chỉ so sánh
 null-safe `IS DISTINCT FROM` reject được) — kèm hàng
 state 30, đòi
 file 0030 fail preflight, rollback từng plant, áp 0030
-sạch và chạy lại không pending. Sau lượt áp sạch, plant
+sạch; rồi trước khi 0031 áp, bundle enroll hai thiết bị
+cạnh bundle genesis seed và thao tác thu hồi máy chính
+bằng khóa khôi phục bởi máy phụ active phải fail đúng
+CHECK ma trận 0002 theo tên (defect thật, rollback),
+plant 38 dạng drift trên object 0031 pin — gồm ma trận
+nới/chưa validate, constraint `_0031` sót và hàng đầu
+revoke `recovery_key` trồng qua ma trận đã drop — kèm
+hàng state 31, đòi file 0031 fail preflight, rollback
+từng plant, áp 0031 sạch và chạy lại không pending.
+Sau lượt áp sạch, plant
 hàng relay của 0029 (genesis đầu sổ, bundle admission hợp
 lệ, bundle thiếu meter bị reject) và plant hàng khóa của
 0030 (genesis, bundle khóa hợp lệ và bundle initiate kèm
@@ -195,18 +211,29 @@ lịch sử phán tại trạng thái commit, bundle thiếu hàng
 operation/lịch sử, bundle initiate-cancel-reinitiate
 thiếu riêng hàng lịch sử initiate đầu (chỉ đòi lịch sử
 per-snapshot reject được) và snapshot DELETE lịch sử bị
-reject) ép validator immediate trong transaction
-rollback.
+reject) và plant hàng thiết bị của 0031 (thu hồi máy
+chính bằng khóa khôi phục bởi máy phụ active và thu hồi
+máy phụ bằng mật khẩu két phán tại trạng thái commit;
+thu hồi máy phụ bằng khóa khôi phục bị CHECK ma trận
+theo tên và, ma trận drop trong transaction plant, bị
+validator đã thay đơn độc reject; actor đã thu hồi bị
+guard đầu sổ reject; actor là chính đích, actor vắng
+mặt và `was_primary` false cạnh đích máy chính bị CHECK
+ma trận theo tên reject) ép validator immediate trong
+transaction rollback.
 Toàn bộ đoạn này là mô tả thiết kế fixture trong code:
-**0029 và 0030 chưa áp, chưa proven trên PostgreSQL 17
-thật** trong môi trường viết slice này (không Docker/
+**0029, 0030 và 0031 chưa áp, chưa proven trên
+PostgreSQL 17 thật** trong môi trường viết slice này (không Docker/
 PostgreSQL 17), và bằng chứng thật ở các mục dưới vẫn là
 lượt lịch sử tới 0022 cùng lượt PR #19 dừng ở preflight
 0025 sau khi 0000–0024 commit. Chỉ lượt fixture chạy
 xanh trên PG17 thật — gồm plant lỗi body cũ trước 0030,
-đầu genesis seed qua preflight 0030 và bundle khóa/
-initiate qua validator đã thay — mới đóng hai defect
-validator 0024 và 0020; tài liệu này không tuyên bố đã
+đầu genesis seed qua preflight 0030, bundle khóa/
+initiate qua validator đã thay, plant lỗi ma trận cũ
+trước 0031 và bundle thu hồi máy chính bằng khóa khôi
+phục qua ma trận/validator đã thay — mới đóng hai defect
+validator 0024 và 0020 cùng defect ma trận/validator
+revoke `recovery_key`; tài liệu này không tuyên bố đã
 đóng, không tick gate, không nâng AC.
 
 ## Bằng chứng 0000–0022

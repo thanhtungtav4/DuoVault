@@ -15,11 +15,14 @@ pending, append-after-grants thứ tám và slice ALTER thứ ba),
 slice 0028 (audit ACL append-after-grants, thứ chín,
 audit-only không grant/revoke/alter/create), slice 0029
 (sửa validator nhận phiên relay, append-after-grants thứ
-mười, function-replace repair một body) và slice 0030
+mười, function-replace repair một body), slice 0030
 (sửa validator khóa tài khoản, append-after-grants thứ
-mười một, function-replace repair một body) là nháp chưa
+mười một, function-replace repair một body) và slice 0031
+(thu hồi máy chính bằng khóa khôi phục, append-after-grants
+thứ mười hai, ALTER ma trận cộng function-replace validator)
+là nháp chưa
 áp dụng trên PostgreSQL 17 thật, chưa parser-verified.
-Fixture PG17 đã bump `LAST_MIGRATION` 22→30
+Fixture PG17 đã bump `LAST_MIGRATION` 22→31
 kèm assert ledger/catalog exact và plant-test preflight 0025
 (29 plant trên bốn bảng đích, gồm plant PK bảng tham chiếu ngoài target bị thay bằng UNIQUE cùng cột/cùng tên `pk_`), 0026 (27 plant trên hai
 bảng đích, function pin, bảng begin-refs có sẵn và hai plant
@@ -98,7 +101,27 @@ reinitiate thiếu riêng hàng lịch sử initiate đầu (đầu
 pending cuối qua xét đầu hiện tại, chỉ đòi lịch sử
 per-snapshot reject được) và snapshot DELETE lịch sử
 bị reject, ép validator immediate trong transaction
-rollback trừ đầu genesis seed),
+rollback trừ đầu genesis seed) cùng 0031 (trước khi 0031 áp,
+bundle thu hồi máy chính bằng khóa khôi phục bởi máy phụ
+active phải fail đúng CHECK ma trận 0002 theo tên, rollback;
+38 plant preflight trên object nó pin như 0029/0030: body
+validator/guard thay trivial, `guard_fail` drift,
+PUBLIC/worker EXECUTE, overload cùng tên, disable
+guard/constraint trigger, constraint trigger mục tạo lại
+`INITIALLY IMMEDIATE`, guard trigger tạo lại thiếu
+DELETE/`UPDATE OF`, worker/app thừa trên relacl/column
+ACL/type, check nới, ma trận nới/chưa validate, constraint
+`_0031` sót, cột thêm, RLS/policy/rule/trigger thừa/
+inheritance/FK drop, hàng đầu revoke `recovery_key` trồng
+qua ma trận đã drop, ACL schema `migration`/state thừa,
+object thừa ở `app`/`migration`, sequence,
+default-privileges plant; cộng sau lượt áp sạch thu hồi
+máy chính bằng khóa khôi phục và thu hồi máy phụ bằng mật
+khẩu két được nhận ở trạng thái commit, thu hồi máy phụ
+bằng khóa khôi phục bị ma trận theo tên và validator đơn
+độc reject, actor đã thu hồi bị guard reject, actor là
+chính đích/vắng mặt và `was_primary` false bị ma trận theo
+tên reject, transaction rollback),
 đòi reject, rollback từng plant (riêng publication 0028 do
 admin disposable của container trồng committed rồi drop
 trong `finally`, vì `FOR TABLES IN SCHEMA` cần superuser
@@ -1507,12 +1530,65 @@ là trạng thái lịch sử ở thời điểm viết slice.
   DELETE lịch sử) mới là bằng
   chứng đóng defect. Thiết kế:
   `docs/design-notes/postgres-schema-account-lock.md`.
+- `migrations/0031_device_registry_recovery_revoke.sql` —
+  slice thu hồi máy chính bằng khóa khôi phục,
+  append-after-grants thứ mười hai, ALTER cộng
+  function-replace chạy sau 0001–0030 (không sửa file
+  slice nào trước): defect là ma trận 0002 và validator
+  0026 chỉ nhận `vault_password`/`biometric_current_set`
+  ở nhánh revoke, nên thao tác domain thừa nhận — thu hồi
+  máy chính bằng `recovery_key` bởi thiết bị phụ `active`
+  — không commit được, trong khi khóa khôi phục thu hồi
+  máy phụ vẫn phải bị chặn. Fix thay constraint ma trận
+  bằng giao thức thêm bản `_0031` `NOT VALID` (toàn văn
+  ma trận 0002, đúng một hunk nhánh revoke: thêm
+  `recovery_key` kèm `was_primary IS TRUE` và đích bằng
+  con trỏ kết quả) → DROP bản cũ → `VALIDATE` → RENAME
+  canonical, và `CREATE OR REPLACE` validator bằng body
+  0026 nguyên văn trừ hunk gương phủ định cùng
+  disjunction (`head_was_primary IS TRUE`, đích bằng con
+  trỏ đầu sổ, disjunct reauth null giữ fail-closed), rồi
+  `REVOKE ALL ... FROM PUBLIC` lại; actor vẫn NOT NULL,
+  khác đích và `active` theo guard đầu sổ, mọi trục khác
+  nguyên văn, không bảng/cột/index/trigger/guard/grant
+  mới, worker không grant, không backfill. Preflight
+  fail-closed session/role/membership/search_path/
+  parameter ACL/advisory lock của chính session exact như
+  0029/0030 + đúng 31 hàng state gồm hàng của chính nó +
+  schema `app`/`migration` owner đúng và ACL schema
+  `app`/`migration` + state table exact + hàng
+  `pg_default_acl` exact như 0026/0027 + `guard_fail`,
+  hai guard function và validator bị thay theo full
+  profile `pg_proc`, `proacl` + return type exact và
+  `md5(prosrc)` body 0026 (checker suy độc lập từ text
+  0026 đóng băng), không overload cùng tên + ba bảng
+  `account_device_registries`/`account_devices`/
+  `account_operation_ledger_entries` theo relacl/type
+  ACL/cột exact và hash định nghĩa constraint/index/
+  trigger/internal RI/column (checker suy từ text +
+  inventory đóng băng), không policy/rule/inheritance/
+  publication trên ba bảng + bảy user trigger theo
+  profile exact gồm identity constraint + ma trận cũ đã
+  validate với hash định nghĩa khớp bản đóng băng 0002
+  và không constraint `_0031` sót + inventory tên schema
+  `app` exact 59/87/162/118 như 0028–0030, không object
+  thừa ở `migration`/`public`, không event trigger, và
+  không hàng đầu sổ committed nào mang revoke
+  `recovery_key`. Residual: nháp chưa áp dụng, chưa
+  chứng minh trên PostgreSQL 17 thật, fixture PG17
+  (plant lỗi ma trận cũ trước khi áp + 38 plant
+  preflight + plant hàng thu hồi máy chính/máy phụ,
+  thu hồi máy phụ bằng khóa khôi phục ở ma trận và
+  validator đơn độc, actor đã thu hồi/chính đích/vắng
+  mặt, `was_primary` false) mới là bằng chứng đóng
+  defect. Thiết kế:
+  `docs/design-notes/postgres-schema-device-registry.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
   0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng;
-  slice 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027, 0028, 0029 và 0030 append-after-grants có inventory/hash/
+  slice 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027, 0028, 0029, 0030 và 0031 append-after-grants có inventory/hash/
   marker/fixture riêng cộng hash DO preflight/từng câu
   grant-revoke theo vị trí và ma trận grant/revoke parse exact
   (worker không grant; riêng 0025 whitelist ALTER exact: thêm
@@ -1557,7 +1633,23 @@ là trạng thái lịch sử ở thời điểm viết slice.
   đóng băng, mọi pin exact-array parse nguyên mảng theo
   thứ tự, pin profile sáu trigger/ACL bảng + schema +
   state + type + function/`pg_default_acl`/inventory và
-  hình genesis-only exact);
+  hình genesis-only exact; riêng 0031 whitelist ALTER
+  exact một dãy ADD ma trận `_0031` NOT VALID → DROP bản
+  gốc → VALIDATE → RENAME canonical cạnh một CREATE OR
+  REPLACE FUNCTION với PUBLIC revoke lại, không grant
+  mới, kèm so semantic ma trận với text 0002 đóng băng
+  chỉ khác hunk revoke và body validator với body 0026
+  đóng băng chỉ khác hunk gương (bỏ `was_primary`/đích
+  bằng con trỏ, actor null/bằng đích, reauth null, nới
+  promote `backup_restore`, enroll `recovery_key` có
+  actor, yếu từng conjunct validator đều đỏ semantic,
+  không chỉ hash), `md5(prosrc)` body cũ, hash định
+  nghĩa ba bảng và hash ma trận cũ suy độc lập từ text
+  0002/0026 đóng băng, mọi pin exact-array parse nguyên
+  mảng theo thứ tự, pin profile bảy trigger/ACL bảng +
+  schema + state + type + function/`pg_default_acl`/
+  inventory, ma trận cũ đã validate, không `_0031` sót
+  và không hàng revoke `recovery_key` committed);
   bootstrap 0000 và slice 0019 có validator whitelist statement
   đóng riêng, hằng `STATE_INVENTORY_ASSERT_SQL` trong
   `migration_runner.py` có validator hash/marker riêng đối chiếu
@@ -1992,7 +2084,23 @@ fail-closed và so sánh null-safe `IS DISTINCT FROM`
 migrator-in-owner set-only/event trigger/inventory,
 exact-array thêm/bỏ/trùng hàng và thêm pin; fixture bị reject đỏ ở
 marker/nesting/verbatim/exact-array/definition/ACL thật,
-không chỉ hash). Suite recfield cross-file (không slice mới)
+không chỉ hash), slice 0031 có 210 kiểm tra và 83 fixture
+đột biến (ma trận bỏ `was_primary`/đích bằng con trỏ, nới
+method recovery, actor null/bằng đích, reauth null, nới
+promote `backup_restore`, enroll `recovery_key` có actor,
+bỏ NOT VALID/drop/validate/rename, validator bỏ/yếu từng
+conjunct, bỏ disjunct reauth null, nới tập đóng, bỏ NOT,
+yếu đòi actor active, flip `md5` body cũ, state 31→30/
+thiếu hàng của chính nó/overload, pin advisory
+classid/objid/granted, hash ma trận/convalidated/
+constraint `_0031` sót, yếu cấm committed, ACL/
+`pg_default_acl`/relacl/type ACL/cột, hash định nghĩa,
+rule/inheritance/publication/event trigger/inventory/
+`public`/`migration`, exact-array thêm/bỏ/trùng hàng và
+thêm pin, plain CREATE FUNCTION, SECURITY DEFINER, sai
+`search_path`, bỏ revoke/thêm grant worker; fixture bị
+reject đỏ ở marker/semantic/exact-array/definition/ACL
+thật, không chỉ hash). Suite recfield cross-file (không slice mới)
 suy lại cột của 59 bảng, 118 trigger và 86 trigger function
 từ toàn chuỗi, pin exact, và kiểm mọi đọc `NEW.`/`OLD.` chỉ
 chạm cột có trên bảng mà nhánh `IF TG_TABLE_NAME` của nó cho
