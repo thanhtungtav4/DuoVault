@@ -2115,9 +2115,9 @@ là trạng thái lịch sử ở thời điểm viết slice.
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + ba mươi
-migration + hằng assert của runner; tổng 5982 kiểm
-tra/2468 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + ba mươi hai
+migration + hằng assert của runner; tổng 6427 kiểm
+tra/2642 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
