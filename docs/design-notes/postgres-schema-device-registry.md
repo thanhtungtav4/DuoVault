@@ -641,6 +641,97 @@ object đó trước dữ liệu thật; kind audit
 và thông báo pending cùng vòng đời H4 former recipient để
 slice 0027; assertion/digest computation, người nhận và
 fan-out, endpoint và rate-limit IP/session là tầng gọi; lịch
-sử begin trước 0026 không tồn tại nên accounting domain exact
-trên đầu sổ legacy chỉ khôi phục được từ begin đầu tiên sau
-slice. Không tick gate, không nâng AC, không khóa crypto.
+sử begin trước 0026 không tồn tại nên đầu sổ legacy khôi phục
+accounting bằng provenance domain thay vì chờ begin đầu tiên
+(exact chỉ khi adapter suy đúng `t`/`E_L` — residual provenance
+dưới đây): `LegacyPendingProvenance(first_begin_at, E_L)`
+(trường riêng tư, `Debug` che, dựng qua
+`from_persistence_bundle`) trình qua
+`rehydrate_with_legacy_provenance`, `rehydrate` thường không
+đổi bất biến nào và bản ghi không mang provenance. Domain chỉ
+kiểm provenance nhất quán với bản ghi trình cùng: `E_L >= 1`;
+chưa từng begin thì slot trống, lịch sử
+rỗng, hơn một thiết bị, `E_L` bằng số thiết bị trừ genesis; đã
+begin tại `t` thì slot còn, `E_L` bằng exact số mục đăng ký
+trước `t` trừ genesis, `created_at < t <= slot.created_at`, mốc
+lịch sử không trước `t` (và `t` nằm trong lịch sử khi còn trong
+cửa sổ ngày của slot); genesis/`generation = 1` vẫn chối kể cả
+có provenance. Fingerprint thao tác cuối của đăng ký legacy là
+`LegacyEnroll { candidate, method, approver }` (đầu sổ cũ không
+mang trục pending/digest/reauth), chỉ hợp lệ dưới provenance với
+ứng viên đăng ký trước `t` hoặc chưa từng begin, approver máy
+phụ vẫn chối như stance thường, fingerprint đăng ký thường dưới
+provenance đòi ứng viên đăng ký không trước `t`; suy giảm
+exact-retry: thử lại đăng ký legacy bằng bằng chứng thường là
+`OperationConflict` chứ không `AlreadyApplied` (khử trùng lặp
+định danh vĩnh viễn ở tầng gọi vẫn chặn), không bịa trục pending
+để nâng cấp fingerprint. Accounting chỉnh đúng năm điểm: sàn
+slot trừ `E_L`; sàn begin dùng số đăng ký thường
+`(device_count - 1) - E_L`; sàn begin đăng ký gần chỉ đếm đăng
+ký không trước `t`; trần begin cũ ngoài cửa sổ neo tại `t` thay
+mốc tạo sổ; cơ chế lẻ thay slot hết hạn chỉ tính khoảng từ
+`max(created_at, t)` và hạn chót đăng ký thường — parity
+surplus, sàn chuyển máy chính, actor hủy nguyên, trừ hệ quả
+chưa-từng-begin: chưa begin nào xảy ra nên không vòng
+begin/hủy nào hấp thụ surplus chẵn, surplus chỉ còn do chuyển
+máy chính vượt sàn và hình dạng chuyển máy chính bất khả thi
+(đúng hai thiết bị, thao tác cuối `LegacyEnroll`) đòi surplus
+bằng 0; cổng hơn một thiết bị slot trống chỉ mở cho
+provenance chưa-từng-begin hợp lệ. Begin đầu tiên trên aggregate legacy chưa từng begin đòi
+`now` strictly sau `last_event_at`
+(`LegacyFirstBeginTooEarly`, `public_code` generic không đổi,
+không mã công khai mới) rồi chốt `t = now`; đăng ký khi slot
+trống vẫn `PendingNotFound`. Điều kiện adapter bundle G1 (chưa
+triển khai ở slice này): đọc đầu sổ + mục thiết bị + begin refs
+trong một transaction, hàng rào kỳ vọng/CAS theo `generation`
+của chính bundle đó, không ghép đầu sổ một giao dịch với
+entry/refs giao dịch khác; mười trục slot `NULL` đúng khi
+refs = 0, lệch hai chiều là reject fail-closed không tự suy
+hay sửa; refs có thì `t` là `begun_at` của ref
+`resulting_generation` nhỏ nhất và `E_L` suy exact bằng số mục
+đăng ký trước `t` trừ genesis, `E_L = 0` dùng `rehydrate`
+thường không provenance, refs = 0 với hơn một thiết bị là
+provenance chưa-từng-begin `E_L` bằng số thiết bị trừ genesis;
+lịch sử trình domain là exact các `begun_at` của refs trong
+`(slot.created_at - 86_400, slot.created_at]` đã sắp xếp, không
+cắt/phồng/bịa mốc; ghi begin là cập nhật slot đầu sổ + insert
+ref cùng một transaction dưới CAS `generation`, không ghi một
+phía; map fingerprint thao tác cuối từ bundle: `kind=enroll`
+với ứng viên enrolled trước `t` hoặc chưa từng begin
+(refs = 0) dựng `LegacyEnroll`, ứng viên không trước `t`
+(enrolled từ `t` trở đi) dựng `Enroll` exact hoặc fail-closed
+theo residual dưới đây, không hạ cấp xuống `LegacyEnroll`.
+Residual provenance: provenance là khẳng định của tầng gọi,
+domain chỉ kiểm `t`/`E_L` nhất quán với bản ghi trình cùng,
+không chứng minh được `t`/`E_L` đúng sự thật lịch sử hay đầu
+sổ thật sự legacy; khai `t` muộn hơn kèm `E_L` tăng tương ứng
+(nhất quán nội bộ nhưng sai sự thật) không bị chối và hạ được
+sàn accounting, kèm bản ghi cắt ngắn lịch sử begin thì trần
+begin/khử trùng lặp dựa trên lịch sử cũng reset được. Vì vậy
+adapter PHẢI suy exact `t`/`E_L` từ begin refs trong một
+transaction + CAS `generation` như điều kiện bundle trên,
+không suy từ request của máy khách, slot `NULL` hay số refs
+đơn thuần, và không bao giờ dùng provenance làm bằng chứng
+legacy.
+Residual persistence lag fingerprint thường gồm cả hai trục
+pending và reauth: đầu sổ hiện chỉ mang
+candidate/method/approver của thao tác cuối, không mang
+`pending_id`/digest binding, và ma trận schema ép
+`last_operation_reauth_method` null ở `kind=enroll` trong khi
+domain đòi `reauth_method` là `Some`
+(`vault_password`/`biometric_current_set`) cho approver máy
+chính — nên adapter không bao giờ dựng được exact fingerprint
+`Enroll` thường đường máy chính từ schema hiện tại, kể cả khi
+slot `consumed` còn nguyên khớp `pending_id`/binding; chỉ
+đường recovery-key (approver/reauth đều `None`) dựng được, và
+chỉ tới khi slot `consumed` bị begin kế tiếp thay thế thì
+trục pending của nó cũng mất. Adapter fail-closed đường máy
+chính ngay cả khi slot `consumed` còn nguyên, không tự điền
+reauth mặc định (bất kỳ giá trị nào) hay bịa trục pending, và
+không hạ cấp đăng ký sau `t` xuống `LegacyEnroll` (domain
+chối ứng viên đăng ký không trước `t`). Đóng residual này cần
+slice bổ sung cả hai trục lên đầu sổ — `pending_id`/digest
+binding của thao tác cuối và reauth của enroll (nới ma trận
+nullability `kind=enroll` tương ứng) — hoặc adapter
+fail-closed ở các ca đó trước dữ liệu thật. Không tick gate,
+không nâng AC, không khóa crypto.

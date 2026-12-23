@@ -1881,6 +1881,28 @@ pub enum DeviceOperationFingerprint {
         /// đúng ở đường khóa khôi phục.
         reauth_method: Option<ReauthenticationMethod>,
     },
+    /// Đăng ký legacy trước slice pending (0026): đầu sổ cũ chỉ
+    /// mang ứng viên/phương thức/thiết bị phê duyệt của thao tác
+    /// cuối, không có trục pending/digest/reauth nên không dựng
+    /// được fingerprint [`DeviceOperationFingerprint::Enroll`]
+    /// exact. Chỉ hợp lệ dưới
+    /// [`LegacyPendingProvenance`] qua
+    /// [`AccountDeviceRegistry::rehydrate_with_legacy_provenance`]
+    /// và ứng viên phải đăng ký trước begin đầu tiên (hoặc chưa
+    /// từng begin); `rehydrate` thường chối tuyệt đối. Hệ quả suy
+    /// giảm: thử lại exact lần đăng ký legacy trình bằng chứng
+    /// thường (có trục pending) không khớp fingerprint này nên
+    /// là `OperationConflict`, không `AlreadyApplied` — tầng gọi
+    /// vẫn khử trùng lặp định danh vĩnh viễn. Phê duyệt máy phụ
+    /// vẫn bất khả thi như fingerprint thường: phê duyệt máy
+    /// chính đòi approver đúng con trỏ máy chính kết quả đang
+    /// `Active`, khóa khôi phục đòi approver `None`.
+    LegacyEnroll {
+        candidate_device_id: DeviceId,
+        method: EnrollmentMethod,
+        /// Thiết bị phê duyệt; `None` đúng ở đường khóa khôi phục.
+        approver_device_id: Option<DeviceId>,
+    },
     Revoke {
         target_device_id: DeviceId,
         /// Thiết bị trình grant; bản ghi hợp lệ luôn `Some` đang tin
@@ -1937,6 +1959,71 @@ pub struct DeviceLastOperation {
     /// Con trỏ máy chính sau thao tác (đăng ký/thu hồi: không đổi, kể
     /// cả khi trỏ thiết bị đã thu hồi; chuyển: máy đích).
     pub resulting_primary_device_id: DeviceId,
+}
+
+/// Nguồn gốc pending của đầu sổ legacy đăng ký thiết bị trước
+/// slice pending (0026): các lần đăng ký non-genesis đầu tiên
+/// không tiêu hao begin nào và không để lại lịch sử begin, nên
+/// accounting `generation`/lịch sử của `rehydrate` thường không
+/// áp nguyên vẹn được. Adapter persistence (G1) suy provenance
+/// này từ bundle một giao dịch đầu sổ + mục thiết bị + begin
+/// refs (điều kiện bundle ở design note slice 0026) và trình
+/// qua [`AccountDeviceRegistry::rehydrate_with_legacy_provenance`];
+/// domain chỉ kiểm provenance nhất quán với bản ghi trình
+/// cùng, khai sai nhất quán nội bộ không bị chối (rủi ro tồn
+/// dư ở
+/// [`LegacyPendingProvenance::from_persistence_bundle`]). Bản ghi
+/// [`AccountDeviceRegistryRecord`] không mang provenance:
+/// adapter suy lại từ bundle ở mỗi lần tải. Trường riêng tư,
+/// `Debug` đã che.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LegacyPendingProvenance {
+    /// Mốc begin pending thành công đầu tiên sau slice; `None`
+    /// khi đầu sổ legacy chưa từng begin (slot trống, lịch sử
+    /// rỗng, mọi thiết bị non-genesis đều là đăng ký legacy).
+    first_begin_at: Option<UnixSeconds>,
+    /// Số đăng ký legacy non-genesis trước begin đầu tiên
+    /// (`E_L >= 1`); đăng ký thường sau begin đầu tiên không
+    /// tính vào đây.
+    legacy_enroll_count: u64,
+}
+
+impl LegacyPendingProvenance {
+    /// Dựng provenance từ bundle persistence adapter đã đọc
+    /// trong một giao dịch: `first_begin_at` là `begun_at` của
+    /// begin ref có `resulting_generation` nhỏ nhất (`None` khi
+    /// chưa có ref nào), `legacy_enroll_count` suy exact từ số
+    /// mục thiết bị đăng ký trước mốc đó trừ genesis (chưa begin
+    /// thì mọi thiết bị non-genesis). Đây là khẳng định của
+    /// tầng gọi, không phải kiểm chứng của domain. Rủi ro tồn
+    /// dư: domain ở
+    /// [`AccountDeviceRegistry::rehydrate_with_legacy_provenance`]
+    /// chỉ kiểm provenance nhất quán với bản ghi trình cùng
+    /// (`E_L` khớp số mục đăng ký trước `t` trừ genesis,
+    /// slot/lịch sử khớp `t`), không thẩm định được `t`/`E_L`
+    /// có đúng sự thật lịch sử hay không. Khai sai nhưng nhất
+    /// quán nội bộ — dời `t` muộn hơn kèm `E_L` tăng tương ứng
+    /// — không bị chối và hạ được sàn accounting (sàn slot/begin
+    /// trừ `E_L` lớn hơn, đăng ký thường bị đếm thành legacy);
+    /// kèm bản ghi cắt ngắn `pending_begin_history` thì trần
+    /// begin/khử trùng lặp dựa trên lịch sử cũng reset được.
+    /// Vì vậy adapter PHẢI suy exact `t`/`E_L` từ begin refs
+    /// đọc cùng đầu sổ + mục thiết bị trong một giao dịch, với
+    /// hàng rào/CAS `generation` của chính bundle đó, như điều
+    /// kiện bundle ở design note slice 0026 — không suy từ
+    /// request của máy khách, slot `NULL` hay số refs đơn
+    /// thuần — và provenance không bao giờ là bằng chứng đầu sổ
+    /// thật sự legacy.
+    #[must_use]
+    pub const fn from_persistence_bundle(
+        first_begin_at: Option<UnixSeconds>,
+        legacy_enroll_count: u64,
+    ) -> Self {
+        Self {
+            first_begin_at,
+            legacy_enroll_count,
+        }
+    }
 }
 
 /// Lỗi sổ thiết bị phía server. Phân biệt lý do cho nội bộ; ra ngoài
@@ -2097,6 +2184,16 @@ pub enum DeviceRegistryError {
     /// generic, không `retry-after`/số đếm.
     #[error("device registry not available")]
     PendingBeginRateLimitReached,
+    /// Begin đầu tiên trên aggregate legacy chưa từng begin
+    /// ([`LegacyPendingProvenance`] với `first_begin_at` là
+    /// `None`) tại `now == last_event_at`: mốc begin đầu tiên
+    /// phải strictly sau mốc sự kiện cuối để tách exact các
+    /// đăng ký legacy (đăng ký đúng mốc begin đầu tiên sẽ bị
+    /// đếm thành đăng ký thường). Không mutate; thử lại ở giây
+    /// kế tiếp. Ra ngoài chỉ `public_code` generic như mọi biến
+    /// thể, không mã công khai mới.
+    #[error("device registry not available")]
+    LegacyFirstBeginTooEarly,
     #[error("device registry not available")]
     Overflow,
     #[error("device registry not available")]
@@ -2142,6 +2239,7 @@ redacted_debug!(
     DeviceRegistryOutcome,
     DeviceOperationFingerprint,
     DeviceLastOperation,
+    LegacyPendingProvenance,
     DeviceRegistryError,
     AccountDeviceRegistryRecord,
     ExpectedDeviceBinding,
@@ -2188,6 +2286,13 @@ pub struct AccountDeviceRegistry {
     created_at: UnixSeconds,
     last_event_at: UnixSeconds,
     last_operation: Option<DeviceLastOperation>,
+    /// Nguồn gốc legacy của đầu sổ đăng ký trước slice pending;
+    /// `None` ở sổ thường (kể cả [`AccountDeviceRegistry::create`]).
+    /// Begin đầu tiên trên aggregate legacy chưa từng begin
+    /// chuyển `first_begin_at` từ `None` sang `Some(now)`, các
+    /// thao tác khác giữ nguyên. Không nằm trong bản ghi: tầng
+    /// gọi suy lại từ bundle persistence mỗi lần tải.
+    legacy_pending_provenance: Option<LegacyPendingProvenance>,
 }
 
 impl fmt::Debug for AccountDeviceRegistry {
@@ -2231,6 +2336,7 @@ impl AccountDeviceRegistry {
             created_at: now,
             last_event_at: now,
             last_operation: None,
+            legacy_pending_provenance: None,
         }
     }
 
@@ -2299,6 +2405,16 @@ impl AccountDeviceRegistry {
     #[must_use]
     pub const fn pending_device(&self) -> Option<PendingDeviceEnrollment> {
         self.pending_device
+    }
+
+    /// Nguồn gốc legacy của aggregate nếu dựng qua
+    /// [`AccountDeviceRegistry::rehydrate_with_legacy_provenance`];
+    /// `None` ở sổ thường. Tầng gọi dùng để đối chiếu/trình lại
+    /// cùng provenance khi dựng lại từ bản ghi đã lưu, hoặc suy
+    /// lại từ bundle persistence (bản ghi không mang provenance).
+    #[must_use]
+    pub const fn legacy_pending_provenance(&self) -> Option<LegacyPendingProvenance> {
+        self.legacy_pending_provenance
     }
 
     /// Mốc begin pending thành công gần nhất (không giảm, tối đa
@@ -2830,6 +2946,12 @@ impl AccountDeviceRegistry {
     /// không mutate/không hiệu ứng, khẳng định đã trình bị cháy.
     /// Người nhận thông báo chốt sau mutation cùng giao dịch theo
     /// [`AccountDeviceRegistry::device_enrollment_notification_recipients`].
+    /// Trên aggregate legacy chưa từng begin
+    /// ([`LegacyPendingProvenance`]), begin đầu tiên đòi `now`
+    /// strictly sau mốc sự kiện cuối
+    /// (`LegacyFirstBeginTooEarly` khi bằng, sau kiểm slot/ứng
+    /// viên, trước trần begin) và chốt mốc biên provenance tại
+    /// `now`.
     ///
     /// # Errors
     ///
@@ -2877,6 +2999,20 @@ impl AccountDeviceRegistry {
         if self.device(assertion.candidate_device_id).is_some() {
             return Err(DeviceRegistryError::CandidateAlreadyRegistered);
         }
+        // Begin đầu tiên trên aggregate legacy chưa từng begin
+        // phải strictly sau mốc sự kiện cuối: mốc begin đầu tiên
+        // là biên tách đăng ký legacy/thường của provenance, một
+        // đăng ký legacy đúng giây đó sẽ bị đếm nhầm thành đăng
+        // ký thường khi dựng lại. Đồng hồ lùi đã bị
+        // `ClockRollback` chặn ở preamble nên ở đây chỉ còn
+        // `now == last_event_at`.
+        if matches!(
+            self.legacy_pending_provenance,
+            Some(provenance) if provenance.first_begin_at.is_none()
+        ) && now == self.last_event_at
+        {
+            return Err(DeviceRegistryError::LegacyFirstBeginTooEarly);
+        }
         if self.pending_begin_rate_limited(now) {
             return Err(DeviceRegistryError::PendingBeginRateLimitReached);
         }
@@ -2898,6 +3034,14 @@ impl AccountDeviceRegistry {
         });
         self.record_pending_begin(now);
         self.record_pending_mutation(generation, now);
+        // Begin thành công đầu tiên của đầu sổ legacy chốt mốc
+        // biên provenance tại `now` (đã đòi strictly sau mốc sự
+        // kiện cuối ở trên); begin sau đó giữ nguyên mốc biên.
+        if let Some(provenance) = self.legacy_pending_provenance.as_mut()
+            && provenance.first_begin_at.is_none()
+        {
+            provenance.first_begin_at = Some(now);
+        }
         Ok(PendingDeviceOutcome::PendingCreated {
             effects: vec![DeviceRegistryEffect::NotifyPendingDeviceBegun {
                 pending_id: assertion.pending_id,
@@ -3436,6 +3580,7 @@ impl AccountDeviceRegistry {
                     }
                 }
                 DeviceOperationFingerprint::Enroll { .. }
+                | DeviceOperationFingerprint::LegacyEnroll { .. }
                 | DeviceOperationFingerprint::Revoke { .. } => {
                     return Err(DeviceRegistryError::OperationConflict);
                 }
@@ -3969,6 +4114,90 @@ impl AccountDeviceRegistry {
         expected: &ExpectedDeviceBinding,
         now: UnixSeconds,
     ) -> Result<Self, DeviceRegistryError> {
+        Self::rehydrate_inner(record, expected, now, None)
+    }
+
+    /// Dựng lại aggregate của đầu sổ legacy đăng ký thiết bị
+    /// trước slice pending (0026) từ bản ghi + [`LegacyPendingProvenance`]
+    /// adapter suy từ bundle persistence một giao dịch (đầu sổ +
+    /// mục thiết bị + begin refs, CAS `generation`; điều kiện
+    /// bundle ở design note slice 0026). Mọi bất biến của
+    /// [`AccountDeviceRegistry::rehydrate`] giữ nguyên, trừ
+    /// đúng các điểm accounting phụ thuộc số đăng ký legacy
+    /// `E_L` và mốc begin đầu tiên `t`:
+    ///
+    /// - Kiểm chéo provenance: `E_L >= 1`; chưa từng begin
+    ///   (`t` là `None`) thì slot trống, lịch sử rỗng, hơn một
+    ///   thiết bị và `E_L` bằng số thiết bị trừ genesis; đã
+    ///   begin thì slot còn, `E_L` bằng exact số mục đăng ký
+    ///   trước `t` trừ genesis và `created_at < t <=
+    ///   slot.created_at`, mọi mốc lịch sử không trước `t` (và
+    ///   `t` nằm trong lịch sử khi còn trong cửa sổ ngày của
+    ///   slot). Genesis/`generation == 1` vẫn chối kể cả có
+    ///   provenance.
+    /// - Fingerprint [`DeviceOperationFingerprint::LegacyEnroll`]
+    ///   chỉ hợp lệ ở đây, ứng viên đăng ký trước `t` (hoặc chưa
+    ///   từng begin), approver theo đúng stance thường (máy phụ
+    ///   duyệt chối); fingerprint đăng ký thường dưới provenance
+    ///   đòi ứng viên đăng ký không trước `t`.
+    /// - Accounting chỉnh đúng năm điểm: sàn slot trừ `E_L`
+    ///   (đăng ký legacy không tiêu hao begin); sàn begin dùng
+    ///   số đăng ký thường `(device_count - 1) - E_L` thay tổng
+    ///   đăng ký (kể cả sàn tổng begin khi chuyển máy chính
+    ///   không hấp thụ được surplus); sàn begin đăng ký gần chỉ
+    ///   đếm đăng ký không trước `t`; trần begin cũ ngoài cửa sổ
+    ///   neo tại `t` thay mốc tạo sổ; cơ chế lẻ thay slot hết
+    ///   hạn chỉ tính khoảng từ `max(created_at, t)` và hạn
+    ///   chót của đăng ký thường. Parity surplus, sàn chuyển
+    ///   máy chính và actor hủy giữ nguyên, trừ hệ quả của
+    ///   provenance chưa-từng-begin: chưa begin nào xảy ra nên
+    ///   không vòng begin/hủy nào hấp thụ được surplus chẵn —
+    ///   surplus chỉ còn do chuyển máy chính vượt sàn, và hình
+    ///   dạng chuyển máy chính bất khả thi (đúng hai thiết bị,
+    ///   thao tác cuối `LegacyEnroll`: trước đăng ký đó chỉ có
+    ///   genesis nên không đích chuyển, chuyển/thu hồi sau đó
+    ///   ghi đè thao tác cuối, begin sau đó tạo slot + chốt
+    ///   `t`) đòi surplus bằng 0. Cổng hơn một thiết
+    ///   bị mà slot trống chỉ mở khi provenance chưa-từng-begin
+    ///   hợp lệ.
+    ///
+    /// Aggregate giữ provenance (xem
+    /// [`AccountDeviceRegistry::legacy_pending_provenance`]);
+    /// begin đầu tiên chuyển `t` từ `None` sang `Some(now)` và
+    /// đòi `now` strictly sau mốc sự kiện cuối
+    /// (`LegacyFirstBeginTooEarly`), đăng ký khi slot trống vẫn
+    /// `PendingNotFound`. Bản ghi không mang provenance nên
+    /// adapter suy lại từ bundle ở mỗi lần tải; provenance lệch
+    /// bản ghi là `InvalidRecord` theo kiểm chéo trên, nhưng
+    /// kiểm chéo chỉ là nhất quán với bản ghi — đầu sổ thường
+    /// khai `t`/`E_L` sai sự thật mà nhất quán nội bộ vẫn được
+    /// nhận và hạ được sàn accounting (rủi ro tồn dư ở
+    /// [`LegacyPendingProvenance::from_persistence_bundle`]).
+    /// Đầu sổ legacy mà `E_L` suy ra bằng 0 thì dùng
+    /// [`AccountDeviceRegistry::rehydrate`] thường.
+    ///
+    /// # Errors
+    ///
+    /// Như [`AccountDeviceRegistry::rehydrate`]:
+    /// [`DeviceRegistryError::SnapshotMismatch`] khi hàng rào kỳ
+    /// vọng lệch, [`DeviceRegistryError::InvalidRecord`] khi bất
+    /// kỳ bất biến/provenance nào khác vỡ; cùng `public_code`
+    /// generic.
+    pub fn rehydrate_with_legacy_provenance(
+        record: AccountDeviceRegistryRecord,
+        expected: &ExpectedDeviceBinding,
+        now: UnixSeconds,
+        provenance: LegacyPendingProvenance,
+    ) -> Result<Self, DeviceRegistryError> {
+        Self::rehydrate_inner(record, expected, now, Some(provenance))
+    }
+
+    fn rehydrate_inner(
+        record: AccountDeviceRegistryRecord,
+        expected: &ExpectedDeviceBinding,
+        now: UnixSeconds,
+        provenance: Option<LegacyPendingProvenance>,
+    ) -> Result<Self, DeviceRegistryError> {
         if record.account_id != expected.account_id
             || record.generation != expected.generation
             || record.primary_device_id != expected.primary_device_id
@@ -3976,6 +4205,11 @@ impl AccountDeviceRegistry {
             return Err(DeviceRegistryError::SnapshotMismatch);
         }
         let invalid = DeviceRegistryError::InvalidRecord;
+        // Trục provenance legacy (thường: `E_L = 0`, chưa có mốc
+        // biên) cho năm điểm accounting chỉnh ở dưới; kiểm chéo
+        // provenance với bản ghi ngay sau kiểm con trỏ máy chính.
+        let legacy_enroll_count = provenance.map_or(0, |provenance| provenance.legacy_enroll_count);
+        let first_begin_at = provenance.and_then(|provenance| provenance.first_begin_at);
         let device_count = u64::try_from(record.devices.len()).unwrap_or(u64::MAX);
         if record.generation == 0
             || record.devices.is_empty()
@@ -4030,6 +4264,63 @@ impl AccountDeviceRegistry {
         };
         if lookup(record.primary_device_id).is_none() {
             return Err(invalid);
+        }
+        // Kiểm chéo provenance legacy với bản ghi, fail-closed:
+        // `E_L >= 1` (đầu sổ không legacy dùng `rehydrate`
+        // thường); chưa từng begin thì slot trống + lịch sử rỗng
+        // + hơn một thiết bị + mọi thiết bị non-genesis đều
+        // legacy (`E_L = device_count - 1`); đã begin thì slot
+        // còn (slot không bao giờ bị xóa sau begin đầu tiên),
+        // `created_at < t <= slot.created_at`, `E_L` bằng exact
+        // số mục đăng ký trước `t` trừ genesis, mọi mốc lịch sử
+        // không trước `t` và chính `t` nằm trong lịch sử khi còn
+        // trong cửa sổ ngày của slot hiện tại (begin đầu tiên
+        // chỉ bị prune khi ngoài cửa sổ đó). Genesis
+        // `generation == 1` không qua được: một thiết bị thì
+        // `E_L` exact bằng 0, hơn một thiết bị thì
+        // `device_count > generation` đã chối ở trên.
+        if let Some(provenance) = provenance {
+            let provenance_ok = provenance.legacy_enroll_count >= 1
+                && match provenance.first_begin_at {
+                    None => {
+                        record.pending_device.is_none()
+                            && record.pending_begin_history.is_empty()
+                            && record.devices.len() > 1
+                            && provenance.legacy_enroll_count == device_count - 1
+                    }
+                    Some(first_begin_at) => {
+                        let enrolled_before_first_begin = u64::try_from(
+                            record
+                                .devices
+                                .iter()
+                                .filter(|entry| entry.enrolled_at < first_begin_at)
+                                .count(),
+                        )
+                        .unwrap_or(u64::MAX);
+                        record.created_at < first_begin_at
+                            && enrolled_before_first_begin >= 1
+                            && provenance.legacy_enroll_count
+                                == enrolled_before_first_begin - 1
+                            && record.pending_device.is_some_and(|slot| {
+                                first_begin_at <= slot.created_at
+                                    && record
+                                        .pending_begin_history
+                                        .iter()
+                                        .all(|at| *at >= first_begin_at)
+                                    && (i128::from(first_begin_at.get())
+                                        <= i128::from(slot.created_at.get())
+                                            - i128::from(
+                                                crate::cto_policy::PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS,
+                                            )
+                                        || record
+                                            .pending_begin_history
+                                            .contains(&first_begin_at))
+                            })
+                    }
+                };
+            if !provenance_ok {
+                return Err(invalid);
+            }
         }
         // Slot pending nhất quán: digest hợp lệ, hạn đúng
         // `created_at + TTL` checked, mốc tạo trong
@@ -4187,18 +4478,28 @@ impl AccountDeviceRegistry {
             ),
             _ => (None, None),
         };
+        // Thao tác cuối là đăng ký (thường hay legacy): một
+        // predicate dùng chung cho thứ tự hủy cùng giây ở đây
+        // và sàn begin khi chuyển máy chính bất khả thi ở dưới.
+        let last_is_enrollment = matches!(
+            record.last_operation,
+            Some(last)
+                if matches!(
+                    last.fingerprint,
+                    DeviceOperationFingerprint::Enroll { .. }
+                        | DeviceOperationFingerprint::LegacyEnroll { .. }
+                )
+        );
         let cancel_after_last = match (cancel_terminal_at, record.last_operation) {
             (Some(terminal_at), Some(last)) => {
                 terminal_at > last.recorded_at
-                    || (terminal_at == last.recorded_at
-                        && matches!(last.fingerprint, DeviceOperationFingerprint::Enroll { .. }))
+                    || (terminal_at == last.recorded_at && last_is_enrollment)
             }
             _ => false,
         };
         let cancel_same_second_ambiguous = match (cancel_terminal_at, record.last_operation) {
             (Some(terminal_at), Some(last)) => {
-                terminal_at == last.recorded_at
-                    && !matches!(last.fingerprint, DeviceOperationFingerprint::Enroll { .. })
+                terminal_at == last.recorded_at && !last_is_enrollment
             }
             _ => false,
         };
@@ -4217,6 +4518,7 @@ impl AccountDeviceRegistry {
             Some(last) => match last.fingerprint {
                 DeviceOperationFingerprint::Promote { from_device_id, .. } => from_device_id,
                 DeviceOperationFingerprint::Enroll { .. }
+                | DeviceOperationFingerprint::LegacyEnroll { .. }
                 | DeviceOperationFingerprint::Revoke { .. } => primary,
             },
             None => primary,
@@ -4317,17 +4619,22 @@ impl AccountDeviceRegistry {
         // hủy sau thao tác cuối (gồm cùng giây đăng ký cuối) đã
         // bị ép actor là con trỏ hiện tại ở trên nên không thêm
         // mốc. Sàn
-        // slot: mỗi thiết bị ngoài genesis là một lần đăng ký
-        // tiêu hao một begin riêng (`device_count - 1` begin);
-        // slot `Pending`/`Cancelled` hiện tại là một begin nữa
+        // slot: mỗi lần đăng ký thường ngoài genesis tiêu hao
+        // một begin riêng — `E_N = (device_count - 1) - E_L`
+        // begin, trong đó `E_L` lần đăng ký legacy trước begin
+        // đầu tiên không tiêu hao begin nào (thường `E_L = 0`
+        // nên `E_N = device_count - 1`); slot
+        // `Pending`/`Cancelled` hiện tại là một begin nữa
         // chưa phục vụ lần đăng ký nào (ứng viên chưa trong sổ),
         // `Cancelled` cộng thêm lần hủy của chính nó; slot
-        // `Consumed` là begin của chính lần đăng ký ứng viên đó
-        // (ít nhất một begin kể cả sổ một thiết bị, dù ca đó bị
-        // loại ở kiểm ứng viên genesis trên). Slot không bao giờ
-        // bị xóa, chỉ bị begin mới thay thế, nên sổ hơn một thiết
-        // bị (đã có đăng ký) bắt buộc còn slot. Con trỏ máy chính
-        // có trong sổ đã kiểm ở trên.
+        // `Consumed` là begin của chính lần đăng ký thường của
+        // ứng viên đó, đã đếm trong `E_N` (ít nhất một begin kể
+        // cả sổ một thiết bị, dù ca đó bị loại ở kiểm ứng viên
+        // genesis trên). Slot không bao giờ bị xóa, chỉ bị begin
+        // mới thay thế, nên sổ hơn một thiết bị (đã có đăng ký)
+        // bắt buộc còn slot, trừ đầu sổ legacy chưa từng begin
+        // ở cổng dưới đây. Con trỏ máy chính có trong sổ đã
+        // kiểm ở trên.
         let active_count = record
             .devices
             .iter()
@@ -4370,9 +4677,17 @@ impl AccountDeviceRegistry {
             }
             _ => base_promote_floor,
         };
-        if record.devices.len() > 1 && record.pending_device.is_none() {
+        // Cổng hơn một thiết bị mà slot trống chỉ mở cho đầu sổ
+        // legacy chưa từng begin đã qua kiểm chéo provenance ở
+        // trên; mọi ca còn lại slot không bao giờ bị xóa sau
+        // lần đăng ký/begin đầu tiên.
+        let legacy_pre_first_begin = provenance.is_some() && first_begin_at.is_none();
+        if record.devices.len() > 1 && record.pending_device.is_none() && !legacy_pre_first_begin {
             return Err(invalid);
         }
+        // Điểm accounting legacy 1/5: đăng ký legacy không tiêu
+        // hao begin nên sàn slot trừ `E_L` (thường `E_L = 0`
+        // không đổi; slot trống chưa-từng-begin bão hòa về 0).
         let slot_floor = match record.pending_device {
             None => 0,
             Some(slot) => match slot.status {
@@ -4380,7 +4695,8 @@ impl AccountDeviceRegistry {
                 PendingDeviceStatus::Cancelled => device_count.saturating_add(1),
                 PendingDeviceStatus::Consumed => device_count.saturating_sub(1).max(1),
             },
-        };
+        }
+        .saturating_sub(legacy_enroll_count);
         let required = revoked_count
             .saturating_add(min_promotes)
             .saturating_add(slot_floor);
@@ -4391,17 +4707,26 @@ impl AccountDeviceRegistry {
         // vượt sàn bắt buộc. Surplus chẵn luôn khả thi bằng các
         // vòng begin/hủy pending ngay giây tạo sổ (ứng viên lạ,
         // máy chính genesis hủy, không để lại dấu vết ngoài
-        // `generation`). Surplus lẻ đòi đúng một cơ chế lẻ cộng
-        // các vòng chẵn đó:
+        // `generation`) — dưới provenance legacy các vòng đó chỉ
+        // nằm từ begin đầu tiên `t` trở đi (trước `t` chưa
+        // begin nào xảy ra), và đầu sổ legacy chưa từng begin
+        // (`t` là `None`, slot trống) không có vòng begin/hủy
+        // hay thay slot hết hạn nào cả: surplus ở đó chỉ còn do
+        // chuyển máy chính vượt sàn `min_promotes` (thu hồi đã
+        // đếm exact trong sàn), nên hình dạng chuyển máy chính
+        // bất khả thi ở kiểm ngay dưới đây đòi surplus bằng 0
+        // thay vì giả định vòng begin/hủy. Surplus lẻ đòi đúng
+        // một cơ chế lẻ cộng các vòng chẵn đó:
         // - thay slot hết hạn: một begin thừa mà slot của nó hết
         //   hạn trước begin kế tiếp đã đếm trong sàn (begin của
-        //   một lần đăng ký, hạn chót là mốc đăng ký đó, hoặc
-        //   begin của slot hiện tại). Slot thừa chiếm chỗ từ lúc
-        //   slot rảnh (mốc tạo sổ hoặc mốc tiêu hao của lần đăng
-        //   ký trước) nên cơ chế này khả thi đúng khi một khoảng
-        //   rảnh như vậy dài ít nhất TTL; đăng ký ứng viên
-        //   `Consumed` hiện tại không phải hạn chót riêng vì
-        //   begin của nó là mốc tạo slot hiện tại.
+        //   một lần đăng ký thường, hạn chót là mốc đăng ký đó,
+        //   hoặc begin của slot hiện tại). Slot thừa chiếm chỗ
+        //   từ lúc slot rảnh (mốc tạo sổ — dưới provenance là
+        //   `max(created_at, t)` — hoặc mốc tiêu hao của lần
+        //   đăng ký thường trước) nên cơ chế này khả thi đúng
+        //   khi một khoảng rảnh như vậy dài ít nhất TTL; đăng ký
+        //   ứng viên `Consumed` hiện tại không phải hạn chót
+        //   riêng vì begin của nó là mốc tạo slot hiện tại.
         // - đường chuyển máy chính lệch parity so với sàn: vòng
         //   qua thiết bị thứ ba trong một đoạn con trỏ bắt buộc
         //   (actor hủy, con trỏ trước thao tác cuối; đoạn chuyển
@@ -4430,13 +4755,49 @@ impl AccountDeviceRegistry {
         // bất kể độ lớn: hai thiết bị chuyển qua lại giữ nguyên
         // parity, begin/hủy đi theo cặp.
         let surplus = non_enroll_operations - required;
+        // Đầu sổ legacy chưa từng begin mà chuyển máy chính bất
+        // khả thi — đúng hai thiết bị, thao tác cuối
+        // `LegacyEnroll` — thì surplus phải bằng 0: trước lần
+        // đăng ký legacy đó sổ chỉ có genesis (ứng viên khác
+        // máy chính, đăng ký không đổi con trỏ) nên không đích
+        // chuyển nào; chuyển/thu hồi sau đó ghi đè thao tác
+        // cuối thành `Promote`/`Revoke`; begin sau đó tạo slot
+        // + ref và chốt `t`, hủy đòi begin trước — cả hai mâu
+        // thuẫn trạng thái chưa-begin (slot trống, `t` là
+        // `None`). Vòng begin/hủy giả định cho surplus chẵn ở
+        // trên vì vậy không khả thi ở hình dạng này, và
+        // `generation` phồng chẵn (vd 4/6 thay vì 2) là bất khả
+        // thi. Các hình dạng chưa-begin còn lại surplus chẵn
+        // đều khả thi bằng vòng chuyển máy chính qua lại: thao
+        // tác cuối thu hồi/chuyển thì vòng qua lại trước thao
+        // tác cuối rồi quay về con trỏ trước nó, hơn hai thiết
+        // bị thao tác cuối `LegacyEnroll` thì trước đăng ký
+        // cuối đã có ít nhất hai thiết bị cùng `Active` để
+        // vòng qua lại (genesis bị thu hồi cũng chỉ sau khi đã
+        // chuyển sang thiết bị thứ hai cùng `Active` với nó).
+        if legacy_pre_first_begin
+            && device_count == 2
+            && matches!(
+                record.last_operation,
+                Some(last)
+                    if matches!(
+                        last.fingerprint,
+                        DeviceOperationFingerprint::LegacyEnroll { .. }
+                    )
+            )
+            && surplus != 0
+        {
+            return Err(invalid);
+        }
         // Neo độ dài lịch sử begin vào accounting trên. Đặt
         // `B`/`C`/`X`/`P` là tổng begin/hủy/begin hết hạn bị thay
-        // thế/chuyển máy chính từ genesis, `E = device_count - 1`
-        // là số đăng ký non-genesis. Phân hoạch begin theo kết
-        // cục slot cho `B = E + C + X + current_pending` (slot
-        // `Cancelled` hiện tại nằm trong `C`, `Consumed` hiện tại
-        // nằm trong `E`), và
+        // thế/chuyển máy chính từ genesis, `E_L` là số đăng ký
+        // legacy và `E_N = (device_count - 1) - E_L` là số đăng
+        // ký thường non-genesis (thường `E_L = 0`). Phân hoạch
+        // begin theo kết cục slot cho
+        // `B = E_N + C + X + current_pending` (slot `Cancelled`
+        // hiện tại nằm trong `C`, `Consumed` hiện tại nằm trong
+        // `E_N`, đăng ký legacy không tiêu hao begin nào), và
         // `non_enroll_operations = B + C + revoked_count + P`:
         // mỗi mục `Revoked` đúng một lần thu hồi (đích phải
         // `Active`, `Revoked` vĩnh viễn, mục không bao giờ bị
@@ -4451,34 +4812,39 @@ impl AccountDeviceRegistry {
         // current_cancelled - revoked_count - min_promotes
         // = surplus + slot_floor - current_cancelled
         // <= surplus + begin_floor`, trong đó `begin_floor` là
-        // sàn begin theo slot (`E` cộng slot `Pending`/
+        // sàn begin theo slot (`E_N` cộng slot `Pending`/
         // `Cancelled` hiện tại, ít nhất 1 khi có slot). Lịch sử
         // dài hơn là phồng mốc bất khả thi (vd `generation = 2`
         // một begin mà lịch sử 10 mốc gây khóa oan).
-        // Sàn enroll gần: begin của lần đăng ký tại `e` nằm trong
-        // `(e - TTL, e]`, nên `e >= slot.created_at - 86_400 +
-        // TTL` buộc begin đó trong cửa sổ ngày của slot; các
-        // begin đăng ký phân biệt nhau và phân biệt begin slot
-        // `Pending`/`Cancelled` hiện tại (ứng viên chưa đăng
-        // ký), còn slot `Consumed` đã được đếm qua chính lần
-        // đăng ký ứng viên của nó.
+        // Sàn enroll gần: begin của lần đăng ký thường tại `e`
+        // nằm trong `(e - TTL, e]`, nên `e >= slot.created_at -
+        // 86_400 + TTL` buộc begin đó trong cửa sổ ngày của
+        // slot; các begin đăng ký phân biệt nhau và phân biệt
+        // begin slot `Pending`/`Cancelled` hiện tại (ứng viên
+        // chưa đăng ký), còn slot `Consumed` đã được đếm qua
+        // chính lần đăng ký ứng viên của nó. Đăng ký legacy
+        // không có begin nào nên không đóng góp sàn này.
         // Sàn surplus khi chuyển máy chính không hấp thụ được
         // surplus, tức chứng minh được `P = 0`:
         // - sổ một thiết bị không có đích chuyển khác nguồn;
         // - chưa thao tác cuối thì chưa lần chuyển nào xảy ra
         //   (chuyển ghi thao tác cuối);
-        // - sổ đúng hai thiết bị và thao tác cuối là đăng ký:
-        //   ở bản ghi hợp lệ ứng viên đăng ký cuối khác máy chính
-        //   (kiểm fingerprint ở dưới) và không phải genesis
-        //   (begin đòi ứng viên chưa từng có trong sổ, genesis đã
-        //   có từ đầu và mục không bao giờ bị xóa), nên thiết bị
-        //   còn lại — máy chính — là genesis và ứng viên là thiết
-        //   bị thứ hai được thêm đúng ở thao tác cuối. Trước thao
-        //   tác đó sổ chỉ có genesis nên không đích chuyển nào;
-        //   sau đó begin/hủy không chuyển máy chính, còn một lần
-        //   chuyển thật sẽ ghi đè thao tác cuối thành `Promote`.
-        //   Vậy `P = 0` bất kể phương thức đăng ký (phê duyệt hay
-        //   khóa khôi phục) và slot hiện tại.
+        // - sổ đúng hai thiết bị và thao tác cuối là đăng ký
+        //   (thường hay `LegacyEnroll`): ở bản ghi hợp lệ ứng
+        //   viên đăng ký cuối khác máy chính (kiểm fingerprint ở
+        //   dưới) và không phải genesis (đăng ký thường qua begin
+        //   đòi ứng viên chưa từng có trong sổ, đăng ký legacy
+        //   thêm ứng viên vào sổ; genesis đã có từ đầu và mục
+        //   không bao giờ bị xóa), nên thiết bị còn lại — máy
+        //   chính — là genesis và ứng viên là thiết bị thứ hai
+        //   được thêm đúng ở thao tác cuối. Trước thao tác đó sổ
+        //   chỉ có genesis nên không đích chuyển nào; sau đó
+        //   begin/hủy không chuyển máy chính, còn một lần chuyển
+        //   thật sẽ ghi đè thao tác cuối thành `Promote`. Vậy
+        //   `P = 0` bất kể phương thức đăng ký (phê duyệt hay
+        //   khóa khôi phục) và slot hiện tại; riêng đầu sổ
+        //   legacy chưa từng begin còn không có begin/hủy nào
+        //   sau đó nên surplus cũng phải bằng 0 (kiểm ở trên).
         // Không mở rộng thêm: sổ hơn hai thiết bị thao tác cuối
         // đăng ký vẫn có thể đã chuyển máy chính qua lại giữa các
         // thiết bị có trước đăng ký cuối (vd genesis → phụ →
@@ -4487,27 +4853,35 @@ impl AccountDeviceRegistry {
         // chuyển trước đó, nên các ca đó surplus có thể do
         // chuyển máy chính hấp thụ và áp sàn này sẽ khóa oan.
         // Khi `P = 0`,
-        // `C = B - E - current_pending - X <= B - E -
+        // `C = B - E_N - current_pending - X <= B - E_N -
         // current_pending` cho
-        // `non_enroll_operations <= 2B - E - current_pending +
+        // `non_enroll_operations <= 2B - E_N - current_pending +
         // revoked_count`, tức sàn tổng begin ở dưới. Begin cũ
         // ngoài cửa sổ nằm trong `[created_at, slot.created_at -
-        // 86_400]`; chia khoảng này thành các block độ dài cửa
+        // 86_400]` — dưới provenance neo đầu khoảng tại begin
+        // đầu tiên `t` thay mốc tạo sổ, vì trước `t` chưa begin
+        // nào; chia khoảng này thành các block độ dài cửa
         // sổ ngày cộng một block dư ngắn hơn cửa sổ ngày, mỗi
         // block chứa tối đa trần ngày begin và block dư còn bị
         // chặn bởi cách chia block giờ của chính nó, vì begin
         // thứ trần+1 trong một block thấy đủ trần mốc trước
-        // trong cửa sổ trượt của chính nó (sổ trẻ `created_at >
-        // slot.created_at - 86_400` thì không begin cũ nào).
+        // trong cửa sổ trượt của chính nó (khoảng neo trẻ hơn
+        // biên cửa sổ thì không begin cũ nào).
         // Begin trong cửa sổ = `B` trừ begin cũ nên ít nhất sàn
         // tổng trừ trần cũ: cắt lịch sử dưới sàn này là bất khả
         // thi. Ngoài các trường hợp `P = 0` chứng minh được đó,
         // chuyển qua lại giữa hai thiết bị có thể hấp thụ surplus
-        // và surplus sổ già có thể là vòng begin/hủy cũ, nên chỉ
-        // áp sàn enroll gần để không khóa oan bản ghi hợp lệ đó.
+        // và surplus sổ già có thể là vòng begin/hủy cũ (dưới
+        // provenance: vòng từ `t` trở đi), nên chỉ áp sàn enroll
+        // gần để không khóa oan bản ghi hợp lệ đó.
         {
             let history_len = u64::try_from(record.pending_begin_history.len()).unwrap_or(u64::MAX);
-            let enroll_count = device_count - 1;
+            // Điểm accounting legacy 2/5: sàn begin đếm theo số
+            // đăng ký thường `E_N = (device_count - 1) - E_L`
+            // (mỗi đăng ký thường tiêu hao một begin, đăng ký
+            // legacy không); kiểm chéo provenance bảo đảm
+            // `E_L <= device_count - 1`, thường `E_L = 0`.
+            let enroll_count = device_count - 1 - legacy_enroll_count;
             let (current_pending, current_cancelled) = match record.pending_device {
                 Some(slot) => match slot.status {
                     PendingDeviceStatus::Pending => (1, 0),
@@ -4527,10 +4901,19 @@ impl AccountDeviceRegistry {
                     i128::from(crate::cto_policy::PENDING_DEVICE_BEGIN_DAY_WINDOW_SECS);
                 let recent_enroll_threshold =
                     slot_at - day_window + i128::from(crate::cto_policy::PENDING_DEVICE_TTL_SECS);
+                // Điểm accounting legacy 3/5: sàn begin đăng ký
+                // gần chỉ đếm đăng ký thường (không trước mốc
+                // begin đầu tiên `t`); đăng ký legacy gần slot
+                // không buộc một begin nào trong lịch sử.
                 let recent_enroll_begins = u64::try_from(
                     non_genesis_enrolled_at
                         .iter()
-                        .filter(|enrolled_at| **enrolled_at >= recent_enroll_threshold)
+                        .filter(|enrolled_at| {
+                            **enrolled_at >= recent_enroll_threshold
+                                && first_begin_at.is_none_or(|first_begin_at| {
+                                    **enrolled_at >= i128::from(first_begin_at.get())
+                                })
+                        })
                         .count(),
                 )
                 .unwrap_or(u64::MAX);
@@ -4539,13 +4922,7 @@ impl AccountDeviceRegistry {
                 let promotes_impossible = device_count <= 1
                     || match record.last_operation {
                         None => true,
-                        Some(last) => {
-                            device_count == 2
-                                && matches!(
-                                    last.fingerprint,
-                                    DeviceOperationFingerprint::Enroll { .. }
-                                )
-                        }
+                        Some(_) => device_count == 2 && last_is_enrollment,
                     };
                 if promotes_impossible {
                     let twice_begin_floor = non_enroll_operations
@@ -4553,7 +4930,13 @@ impl AccountDeviceRegistry {
                         .saturating_add(current_pending);
                     let begin_total_floor = begin_floor
                         .max(twice_begin_floor.saturating_sub(revoked_count).div_ceil(2));
-                    let created_at = i128::from(record.created_at.get());
+                    // Điểm accounting legacy 4/5: begin cũ ngoài
+                    // cửa sổ chỉ có thể nằm từ mốc begin đầu tiên
+                    // `t` (thường: mốc tạo sổ) tới biên cửa sổ.
+                    let created_at = first_begin_at.map_or_else(
+                        || i128::from(record.created_at.get()),
+                        |first_begin_at| i128::from(first_begin_at.get()),
+                    );
                     let old_begin_ceiling = if created_at > slot_at - day_window {
                         0
                     } else {
@@ -4579,17 +4962,32 @@ impl AccountDeviceRegistry {
         }
         if !surplus.is_multiple_of(2) {
             let ttl = i128::from(crate::cto_policy::PENDING_DEVICE_TTL_SECS);
+            // Điểm accounting legacy 5/5: khoảng trống thay slot
+            // hết hạn chỉ tính từ `max(created_at, t)` và hạn
+            // chót của đăng ký thường (không trước `t`); khoảng
+            // trống trước begin đầu tiên không chứa begin nào
+            // nên không hấp thụ được surplus lẻ.
             let expiry_pathway = record.pending_device.is_some_and(|slot| {
                 let deadlines = Self::sorted_without_one_genesis(
                     record
                         .devices
                         .iter()
-                        .filter(|entry| !is_consumed_candidate(entry.device_id))
+                        .filter(|entry| {
+                            !is_consumed_candidate(entry.device_id)
+                                && first_begin_at.is_none_or(|first_begin_at| {
+                                    entry.enrolled_at >= first_begin_at
+                                })
+                        })
                         .map(|entry| i128::from(entry.enrolled_at.get()))
                         .collect(),
                     i128::from(record.created_at.get()),
                 );
-                let mut free_at = i128::from(record.created_at.get());
+                let mut free_at = first_begin_at.map_or_else(
+                    || i128::from(record.created_at.get()),
+                    |first_begin_at| {
+                        i128::from(record.created_at.get()).max(i128::from(first_begin_at.get()))
+                    },
+                );
                 let mut fits = false;
                 for deadline in deadlines
                     .into_iter()
@@ -4608,6 +5006,10 @@ impl AccountDeviceRegistry {
                 // bị vòng hay genesis thay thế được.
                 let last_enroll_candidate = match last.fingerprint {
                     DeviceOperationFingerprint::Enroll {
+                        candidate_device_id,
+                        ..
+                    }
+                    | DeviceOperationFingerprint::LegacyEnroll {
                         candidate_device_id,
                         ..
                     } => Some(candidate_device_id),
@@ -4869,10 +5271,21 @@ impl AccountDeviceRegistry {
                         },
                         DeviceRecordedOutcome::Enrolled,
                     ) => {
+                        // Dưới provenance legacy, đăng ký thường
+                        // chỉ xảy ra từ begin đầu tiên trở đi:
+                        // ứng viên đăng ký trước `t` (hoặc chưa
+                        // từng begin) phải mang fingerprint
+                        // `LegacyEnroll`, không hạ/nâng cấp lẫn
+                        // nhau được.
                         let candidate_ok = matches!(
                             lookup(candidate_device_id),
                             Some(entry) if entry.status == DeviceStatus::Active
                                 && entry.enrolled_at == last.recorded_at
+                                && provenance.is_none_or(|_| {
+                                    first_begin_at.is_some_and(|first_begin_at| {
+                                        entry.enrolled_at >= first_begin_at
+                                    })
+                                })
                         ) && candidate_device_id != record.primary_device_id;
                         // Phê duyệt: approver đúng con trỏ máy chính
                         // kết quả + đang Active + reauth mật khẩu
@@ -4925,6 +5338,59 @@ impl AccountDeviceRegistry {
                                     }
                                 },
                             };
+                        candidate_ok && approver_ok && pending_ok
+                    }
+                    (
+                        DeviceOperationFingerprint::LegacyEnroll {
+                            candidate_device_id,
+                            method,
+                            approver_device_id,
+                        },
+                        DeviceRecordedOutcome::Enrolled,
+                    ) => {
+                        // Chỉ hợp lệ dưới provenance legacy
+                        // (`rehydrate` thường chối tuyệt đối) và
+                        // ứng viên đăng ký trước begin đầu tiên
+                        // hoặc chưa từng begin. Approver theo
+                        // đúng stance thường: phê duyệt máy chính
+                        // đòi approver đúng con trỏ kết quả đang
+                        // `Active` khác ứng viên (máy phụ duyệt
+                        // bất khả thi), khóa khôi phục đòi
+                        // approver `None`. Sau đăng ký legacy chỉ
+                        // begin/hủy còn xảy ra mà không ghi đè
+                        // thao tác cuối, nên slot hoặc trống
+                        // (chưa từng begin) hoặc `Pending`/
+                        // `Cancelled` bắt đầu strictly sau mốc
+                        // ghi; slot `Consumed` đòi một lần đăng
+                        // ký thường nữa ghi đè thao tác cuối.
+                        let candidate_ok = provenance.is_some()
+                            && matches!(
+                                lookup(candidate_device_id),
+                                Some(entry) if entry.status == DeviceStatus::Active
+                                    && entry.enrolled_at == last.recorded_at
+                                    && first_begin_at.is_none_or(|first_begin_at| {
+                                        entry.enrolled_at < first_begin_at
+                                    })
+                            )
+                            && candidate_device_id != record.primary_device_id;
+                        let approver_ok = match (method, approver_device_id) {
+                            (EnrollmentMethod::RecoveryKey, None) => true,
+                            (EnrollmentMethod::PrimaryDeviceApproval, Some(approver)) => {
+                                approver == last.resulting_primary_device_id
+                                    && approver != candidate_device_id
+                                    && is_active(approver)
+                            }
+                            _ => false,
+                        };
+                        let pending_ok = match record.pending_device {
+                            None => first_begin_at.is_none(),
+                            Some(slot) => match slot.status {
+                                PendingDeviceStatus::Consumed => false,
+                                PendingDeviceStatus::Pending | PendingDeviceStatus::Cancelled => {
+                                    slot.created_at > last.recorded_at
+                                }
+                            },
+                        };
                         candidate_ok && approver_ok && pending_ok
                     }
                     (
@@ -5062,6 +5528,7 @@ impl AccountDeviceRegistry {
                     }
                     // Fingerprint và kết cục lệch loại.
                     (DeviceOperationFingerprint::Enroll { .. }, _)
+                    | (DeviceOperationFingerprint::LegacyEnroll { .. }, _)
                     | (DeviceOperationFingerprint::Revoke { .. }, _)
                     | (DeviceOperationFingerprint::Promote { .. }, _) => false,
                 };
@@ -5080,6 +5547,7 @@ impl AccountDeviceRegistry {
             created_at: record.created_at,
             last_event_at: record.last_event_at,
             last_operation: record.last_operation,
+            legacy_pending_provenance: provenance,
         })
     }
 }
@@ -22438,5 +22906,1150 @@ mod tests {
             );
             assert_eq!(state_of(&aggregate), before);
         }
+    }
+
+    // ---- Legacy pending provenance (slice 0026) ----
+
+    fn legacy_entry(device_id: DeviceId, enrolled_offset: i64) -> DeviceEntry {
+        DeviceEntry {
+            device_id,
+            status: DeviceStatus::Active,
+            enrolled_at: at(enrolled_offset),
+            revoked_at: None,
+        }
+    }
+
+    fn legacy_slot(
+        candidate: DeviceId,
+        created_offset: i64,
+        status: PendingDeviceStatus,
+        terminal_offset: Option<i64>,
+        cancelled_by: Option<DeviceId>,
+    ) -> PendingDeviceEnrollment {
+        PendingDeviceEnrollment {
+            pending_id: pending_id_for(candidate),
+            candidate_device_id: candidate,
+            binding: pending_binding(),
+            status,
+            created_at: at(created_offset),
+            expires_at: at(created_offset + 900),
+            terminal_at: terminal_offset.map(at),
+            cancelled_by_device_id: cancelled_by,
+        }
+    }
+
+    fn legacy_enroll_last_op(
+        operation: DeviceOperationId,
+        candidate: DeviceId,
+        method: EnrollmentMethod,
+        approver: Option<DeviceId>,
+        recorded_offset: i64,
+        resulting_primary: DeviceId,
+    ) -> DeviceLastOperation {
+        DeviceLastOperation {
+            id: operation,
+            fingerprint: DeviceOperationFingerprint::LegacyEnroll {
+                candidate_device_id: candidate,
+                method,
+                approver_device_id: approver,
+            },
+            outcome: DeviceRecordedOutcome::Enrolled,
+            recorded_at: at(recorded_offset),
+            resulting_primary_device_id: resulting_primary,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn legacy_record(
+        f: &Fx,
+        primary: DeviceId,
+        mut devices: Vec<DeviceEntry>,
+        generation: u64,
+        last_event_offset: i64,
+        last_operation: Option<DeviceLastOperation>,
+        pending_device: Option<PendingDeviceEnrollment>,
+        history_offsets: &[i64],
+    ) -> AccountDeviceRegistryRecord {
+        devices.sort_by_key(|entry| entry.device_id);
+        AccountDeviceRegistryRecord {
+            account_id: f.account,
+            primary_device_id: primary,
+            devices,
+            pending_device,
+            pending_begin_history: history_offsets.iter().map(|offset| at(*offset)).collect(),
+            generation,
+            created_at: T0,
+            last_event_at: at(last_event_offset),
+            last_operation,
+        }
+    }
+
+    fn provenance(
+        first_begin_offset: Option<i64>,
+        legacy_enroll_count: u64,
+    ) -> LegacyPendingProvenance {
+        LegacyPendingProvenance::from_persistence_bundle(
+            first_begin_offset.map(at),
+            legacy_enroll_count,
+        )
+    }
+
+    fn expected_of_record(record: &AccountDeviceRegistryRecord) -> ExpectedDeviceBinding {
+        ExpectedDeviceBinding {
+            account_id: record.account_id,
+            generation: record.generation,
+            primary_device_id: record.primary_device_id,
+        }
+    }
+
+    fn rehydrate_legacy(
+        record: AccountDeviceRegistryRecord,
+        provenance: LegacyPendingProvenance,
+        now_offset: i64,
+    ) -> Result<AccountDeviceRegistry, DeviceRegistryError> {
+        let expected = expected_of_record(&record);
+        AccountDeviceRegistry::rehydrate_with_legacy_provenance(
+            record,
+            &expected,
+            at(now_offset),
+            provenance,
+        )
+    }
+
+    fn rehydrate_plain(
+        record: AccountDeviceRegistryRecord,
+        now_offset: i64,
+    ) -> Result<AccountDeviceRegistry, DeviceRegistryError> {
+        let expected = expected_of_record(&record);
+        AccountDeviceRegistry::rehydrate(record, &expected, at(now_offset))
+    }
+
+    /// Đầu sổ legacy hai máy `generation = 2`: genesis + máy phụ
+    /// đăng ký legacy tại at(100), chưa từng begin, slot trống.
+    fn legacy_two_record(
+        f: &Fx,
+        operation: DeviceOperationId,
+        method: EnrollmentMethod,
+        approver: Option<DeviceId>,
+    ) -> AccountDeviceRegistryRecord {
+        legacy_record(
+            f,
+            f.primary,
+            vec![legacy_entry(f.primary, 0), legacy_entry(f.secondary, 100)],
+            2,
+            100,
+            Some(legacy_enroll_last_op(
+                operation,
+                f.secondary,
+                method,
+                approver,
+                100,
+                f.primary,
+            )),
+            None,
+            &[],
+        )
+    }
+
+    fn legacy_two_agg(
+        f: &Fx,
+        method: EnrollmentMethod,
+        approver: Option<DeviceId>,
+    ) -> (AccountDeviceRegistry, DeviceOperationId) {
+        let operation = DeviceOperationId::new();
+        let aggregate = rehydrate_legacy(
+            legacy_two_record(f, operation, method, approver),
+            provenance(None, 1),
+            100,
+        )
+        .unwrap();
+        (aggregate, operation)
+    }
+
+    fn assert_legacy_round_trip(aggregate: &AccountDeviceRegistry, now_offset: i64) {
+        let provenance = aggregate.legacy_pending_provenance().unwrap();
+        let expected = ExpectedDeviceBinding {
+            account_id: aggregate.account_id(),
+            generation: aggregate.generation(),
+            primary_device_id: aggregate.primary_device_id(),
+        };
+        let restored = AccountDeviceRegistry::rehydrate_with_legacy_provenance(
+            aggregate.to_record(),
+            &expected,
+            at(now_offset),
+            provenance,
+        )
+        .unwrap();
+        assert_eq!(restored.generation(), aggregate.generation());
+        assert_eq!(restored.devices().len(), aggregate.devices().len());
+        assert_eq!(restored.pending_device(), aggregate.pending_device());
+        assert_eq!(
+            restored.pending_begin_history(),
+            aggregate.pending_begin_history()
+        );
+        assert_eq!(restored.legacy_pending_provenance(), Some(provenance));
+    }
+
+    #[test]
+    fn legacy_provenance_accept_two_devices_primary_approval_and_recovery_key() {
+        let f = fx();
+        // Sổ thường không mang provenance; Debug provenance đã che.
+        assert_eq!(agg(&f).legacy_pending_provenance(), None);
+        assert_eq!(
+            format!("{:?}", provenance(None, 1)),
+            "LegacyPendingProvenance(..)"
+        );
+        for (method, approver) in [
+            (EnrollmentMethod::PrimaryDeviceApproval, Some(f.primary)),
+            (EnrollmentMethod::RecoveryKey, None),
+        ] {
+            let operation = DeviceOperationId::new();
+            let aggregate = rehydrate_legacy(
+                legacy_two_record(&f, operation, method, approver),
+                provenance(None, 1),
+                100,
+            )
+            .unwrap();
+            assert_eq!(aggregate.generation(), 2);
+            assert_eq!(aggregate.devices().len(), 2);
+            assert_eq!(aggregate.pending_device(), None);
+            assert_eq!(
+                aggregate.legacy_pending_provenance(),
+                Some(provenance(None, 1))
+            );
+            // Cùng bản ghi qua rehydrate thường bị chối (slot
+            // trống cạnh hai thiết bị + fingerprint legacy).
+            assert_eq!(
+                rehydrate_plain(legacy_two_record(&f, operation, method, approver), 100)
+                    .map(|_| ()),
+                Err(DeviceRegistryError::InvalidRecord)
+            );
+        }
+        // Generation phồng chẵn 4 thay vì 2: surplus chẵn 2
+        // không vòng begin/hủy nào hấp thụ được (begin tạo slot
+        // + chốt t, hủy đòi begin trước) và chuyển máy chính
+        // bất khả thi ở hình dạng hai thiết bị thao tác cuối
+        // LegacyEnroll, nên chối dù parity chẵn.
+        let mut record = legacy_two_record(
+            &f,
+            DeviceOperationId::new(),
+            EnrollmentMethod::PrimaryDeviceApproval,
+            Some(f.primary),
+        );
+        record.generation = 4;
+        assert_eq!(
+            rehydrate_legacy(record, provenance(None, 1), 100).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+    }
+
+    #[test]
+    fn legacy_enroll_pending_not_found_and_exact_retry_conflict_no_mutate() {
+        let f = fx();
+        let (mut aggregate, operation) =
+            legacy_two_agg(&f, EnrollmentMethod::PrimaryDeviceApproval, Some(f.primary));
+        // Slot trống: đăng ký thường vẫn PendingNotFound, không mutate.
+        let new_operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate.enroll_device(
+                new_operation,
+                f.third,
+                &snap,
+                recovery_enroll(&f, new_operation, f.third, at(100)),
+                policy(),
+                at(100),
+            ),
+            Err(DeviceRegistryError::PendingNotFound)
+        );
+        assert_eq!(aggregate.generation(), 2);
+        assert_eq!(aggregate.devices().len(), 2);
+        assert_eq!(
+            aggregate.legacy_pending_provenance(),
+            Some(provenance(None, 1))
+        );
+        // Exact-retry đăng ký legacy bằng bằng chứng thường cùng
+        // định danh: fingerprint có trục pending không khớp
+        // LegacyEnroll nên OperationConflict, không AlreadyApplied.
+        let snap = snapshot(&f, &aggregate);
+        let rejected = aggregate
+            .enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                approval(&f, operation, f.primary, f.secondary, at(100)),
+                policy(),
+                at(100),
+            )
+            .unwrap_err();
+        assert_eq!(rejected, DeviceRegistryError::OperationConflict);
+        assert_eq!(rejected.public_code(), "device_registry.not_available");
+        assert_eq!(aggregate.generation(), 2);
+        assert_eq!(aggregate.devices().len(), 2);
+    }
+
+    #[test]
+    fn legacy_first_begin_too_early_then_begin_round_trip_plain_rehydrate_rejected() {
+        let f = fx();
+        let (mut aggregate, _) =
+            legacy_two_agg(&f, EnrollmentMethod::PrimaryDeviceApproval, Some(f.primary));
+        // Begin đầu tiên đúng giây sự kiện cuối: quá sớm, không mutate.
+        let rejected = begin_result(
+            &f,
+            &mut aggregate,
+            pending_id_for(f.third),
+            f.third,
+            pending_binding(),
+            at(100),
+        )
+        .unwrap_err();
+        assert_eq!(rejected, DeviceRegistryError::LegacyFirstBeginTooEarly);
+        assert_eq!(rejected.public_code(), "device_registry.not_available");
+        assert_eq!(aggregate.generation(), 2);
+        assert_eq!(aggregate.pending_device(), None);
+        assert!(aggregate.pending_begin_history().is_empty());
+        assert_eq!(
+            aggregate.legacy_pending_provenance(),
+            Some(provenance(None, 1))
+        );
+        // Giây kế tiếp begin được, provenance chốt t = now.
+        begin_ok(&f, &mut aggregate, f.third, at(101));
+        assert_eq!(aggregate.generation(), 3);
+        assert_eq!(
+            aggregate.legacy_pending_provenance(),
+            Some(provenance(Some(101), 1))
+        );
+        assert_legacy_round_trip(&aggregate, 101);
+        // Cùng bản ghi qua rehydrate thường bị chối accounting
+        // (sàn slot thường đòi hai begin, mới có một).
+        assert_eq!(
+            rehydrate_plain(aggregate.to_record(), 101).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+    }
+
+    #[test]
+    fn legacy_begin_enroll_begin_cancel_round_trip_each_step() {
+        let f = fx();
+        let (mut aggregate, _) = legacy_two_agg(&f, EnrollmentMethod::RecoveryKey, None);
+        begin_ok(&f, &mut aggregate, f.third, at(101));
+        assert_legacy_round_trip(&aggregate, 101);
+        let operation = DeviceOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .enroll_device(
+                operation,
+                f.third,
+                &snap,
+                approval(&f, operation, f.primary, f.third, at(101)),
+                policy(),
+                at(101),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+        assert_legacy_round_trip(&aggregate, 101);
+        begin_ok(&f, &mut aggregate, f.fourth, at(102));
+        assert_legacy_round_trip(&aggregate, 102);
+        let outcome = cancel_result(
+            &f,
+            &mut aggregate,
+            pending_id_for(f.fourth),
+            f.primary,
+            at(103),
+        )
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            PendingDeviceOutcome::PendingCancelled { .. }
+        ));
+        assert_eq!(aggregate.generation(), 6);
+        assert_eq!(aggregate.pending_begin_history(), [at(101), at(102)]);
+        assert_eq!(
+            aggregate.legacy_pending_provenance(),
+            Some(provenance(Some(101), 1))
+        );
+        assert_legacy_round_trip(&aggregate, 103);
+    }
+
+    #[test]
+    fn legacy_revoke_and_promote_operations_round_trip() {
+        let f = fx();
+        let (mut aggregate, _) =
+            legacy_two_agg(&f, EnrollmentMethod::PrimaryDeviceApproval, Some(f.primary));
+        revoke_ok(&f, &mut aggregate, f.primary, f.secondary, at(200));
+        assert_eq!(
+            aggregate.legacy_pending_provenance(),
+            Some(provenance(None, 1))
+        );
+        assert_legacy_round_trip(&aggregate, 200);
+
+        let (mut aggregate, _) = legacy_two_agg(&f, EnrollmentMethod::RecoveryKey, None);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let snap = snapshot(&f, &aggregate);
+        let outcome = aggregate
+            .promote_primary(
+                operation,
+                f.secondary,
+                &snap,
+                completion_evidence(f.account, f.primary, f.secondary, vault_snapshot, at(200)),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
+        assert_legacy_round_trip(&aggregate, 200);
+    }
+
+    #[test]
+    fn legacy_revoke_and_promote_surplus_records_accepted() {
+        let f = fx();
+        // Thu hồi legacy: surplus 0 sau sàn revoked_count.
+        let record = legacy_record(
+            &f,
+            f.primary,
+            vec![
+                legacy_entry(f.primary, 0),
+                legacy_entry(f.secondary, 100),
+                DeviceEntry {
+                    status: DeviceStatus::Revoked,
+                    revoked_at: Some(at(300)),
+                    ..legacy_entry(f.third, 200)
+                },
+            ],
+            4,
+            300,
+            Some(DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Revoke {
+                    target_device_id: f.third,
+                    actor_device_id: Some(f.primary),
+                    method: ReauthenticationMethod::VaultPassword,
+                    was_primary: false,
+                },
+                outcome: DeviceRecordedOutcome::Revoked,
+                recorded_at: at(300),
+                resulting_primary_device_id: f.primary,
+            }),
+            None,
+            &[],
+        );
+        assert!(rehydrate_legacy(record, provenance(None, 2), 300).is_ok());
+        // Vòng chuyển máy chính genesis -> phụ -> phụ -> genesis
+        // để lại surplus lẻ 1, cơ chế vòng qua thiết bị thứ ba
+        // hấp thụ như bản ghi thường.
+        let record = legacy_record(
+            &f,
+            f.primary,
+            vec![
+                legacy_entry(f.primary, 0),
+                legacy_entry(f.secondary, 100),
+                legacy_entry(f.third, 200),
+            ],
+            6,
+            400,
+            Some(DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Promote {
+                    from_device_id: f.third,
+                    to_device_id: f.primary,
+                    path: PrimaryTransferPath::DirectTransfer,
+                    vault_snapshot_id: VaultSnapshotId::new(),
+                    actor_device_id: Some(f.third),
+                    method: ReauthenticationMethod::VaultPassword,
+                    snapshot_sequence: None,
+                    begin_operation_id: None,
+                    complete_operation_id: None,
+                    manifest_digest: None,
+                    restore_completed_at: None,
+                    latest_complete_sequence: None,
+                    writing_present: None,
+                    newer_complete_all_unusable: None,
+                },
+                outcome: DeviceRecordedOutcome::Promoted,
+                recorded_at: at(400),
+                resulting_primary_device_id: f.primary,
+            }),
+            None,
+            &[],
+        );
+        assert!(rehydrate_legacy(record, provenance(None, 2), 400).is_ok());
+        // Surplus chẵn 2 ở các hình dạng chưa-begin còn lại đều
+        // khả thi bằng vòng chuyển máy chính qua lại, không cần
+        // vòng begin/hủy: hơn hai thiết bị thao tác cuối
+        // LegacyEnroll (vòng genesis <-> phụ trước đăng ký thứ
+        // ba, generation 5 thay vì 3)...
+        let record = legacy_record(
+            &f,
+            f.primary,
+            vec![
+                legacy_entry(f.primary, 0),
+                legacy_entry(f.secondary, 100),
+                legacy_entry(f.third, 200),
+            ],
+            5,
+            200,
+            Some(legacy_enroll_last_op(
+                DeviceOperationId::new(),
+                f.third,
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.primary),
+                200,
+                f.primary,
+            )),
+            None,
+            &[],
+        );
+        assert!(rehydrate_legacy(record, provenance(None, 2), 200).is_ok());
+        // ...hai thiết bị thao tác cuối thu hồi (vòng qua lại
+        // trước thu hồi, generation 5 thay vì 3)...
+        let record = legacy_record(
+            &f,
+            f.primary,
+            vec![
+                legacy_entry(f.primary, 0),
+                DeviceEntry {
+                    status: DeviceStatus::Revoked,
+                    revoked_at: Some(at(300)),
+                    ..legacy_entry(f.secondary, 100)
+                },
+            ],
+            5,
+            300,
+            Some(DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Revoke {
+                    target_device_id: f.secondary,
+                    actor_device_id: Some(f.primary),
+                    method: ReauthenticationMethod::VaultPassword,
+                    was_primary: false,
+                },
+                outcome: DeviceRecordedOutcome::Revoked,
+                recorded_at: at(300),
+                resulting_primary_device_id: f.primary,
+            }),
+            None,
+            &[],
+        );
+        assert!(rehydrate_legacy(record, provenance(None, 1), 300).is_ok());
+        // ...và hai thiết bị thao tác cuối chuyển máy chính
+        // (vòng qua lại trước lần chuyển cuối, generation 5
+        // thay vì 3).
+        let record = legacy_record(
+            &f,
+            f.secondary,
+            vec![legacy_entry(f.primary, 0), legacy_entry(f.secondary, 100)],
+            5,
+            200,
+            Some(DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Promote {
+                    from_device_id: f.primary,
+                    to_device_id: f.secondary,
+                    path: PrimaryTransferPath::DirectTransfer,
+                    vault_snapshot_id: VaultSnapshotId::new(),
+                    actor_device_id: Some(f.primary),
+                    method: ReauthenticationMethod::VaultPassword,
+                    snapshot_sequence: None,
+                    begin_operation_id: None,
+                    complete_operation_id: None,
+                    manifest_digest: None,
+                    restore_completed_at: None,
+                    latest_complete_sequence: None,
+                    writing_present: None,
+                    newer_complete_all_unusable: None,
+                },
+                outcome: DeviceRecordedOutcome::Promoted,
+                recorded_at: at(200),
+                resulting_primary_device_id: f.secondary,
+            }),
+            None,
+            &[],
+        );
+        assert!(rehydrate_legacy(record, provenance(None, 1), 200).is_ok());
+    }
+
+    #[test]
+    fn legacy_enroll_one_hour_before_first_begin_history_one_accepted() {
+        let f = fx();
+        // Ứng viên legacy đăng ký đúng một giờ trước begin đầu
+        // tiên; lịch sử chỉ mốc begin đó.
+        let record = |f: &Fx| {
+            legacy_record(
+                f,
+                f.primary,
+                vec![legacy_entry(f.primary, 0), legacy_entry(f.secondary, 100)],
+                3,
+                3_700,
+                Some(legacy_enroll_last_op(
+                    DeviceOperationId::new(),
+                    f.secondary,
+                    EnrollmentMethod::PrimaryDeviceApproval,
+                    Some(f.primary),
+                    100,
+                    f.primary,
+                )),
+                Some(legacy_slot(
+                    f.third,
+                    3_700,
+                    PendingDeviceStatus::Pending,
+                    None,
+                    None,
+                )),
+                &[3_700],
+            )
+        };
+        let aggregate = rehydrate_legacy(record(&f), provenance(Some(3_700), 1), 3_700).unwrap();
+        assert_eq!(aggregate.pending_begin_history(), [at(3_700)]);
+        assert_legacy_round_trip(&aggregate, 3_700);
+        // E_L exact khi t là Some: lệch xuống 0 hay lên 2 đều
+        // chối (số mục đăng ký trước t trừ genesis đúng bằng 1).
+        for legacy_enroll_count in [0, 2] {
+            assert_eq!(
+                rehydrate_legacy(
+                    record(&f),
+                    provenance(Some(3_700), legacy_enroll_count),
+                    3_700
+                )
+                .map(|_| ()),
+                Err(DeviceRegistryError::InvalidRecord),
+                "E_L = {legacy_enroll_count}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_provenance_cross_check_rejects() {
+        let f = fx();
+        let operation = DeviceOperationId::new();
+        let two = |f: &Fx| {
+            legacy_two_record(
+                f,
+                operation,
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.primary),
+            )
+        };
+        // E_L lệch và E_L = 0.
+        for provenance in [provenance(None, 2), provenance(None, 0)] {
+            assert_eq!(
+                rehydrate_legacy(two(&f), provenance, 100).map(|_| ()),
+                Err(DeviceRegistryError::InvalidRecord)
+            );
+        }
+        // Slot trống mà lịch sử không rỗng.
+        let mut record = two(&f);
+        record.pending_begin_history = vec![at(100)];
+        assert_eq!(
+            rehydrate_legacy(record, provenance(None, 1), 100).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+        // Slot trống mà first_begin_at là Some.
+        assert_eq!(
+            rehydrate_legacy(two(&f), provenance(Some(200), 1), 200).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+        // Slot có mà first_begin_at là None.
+        let record = legacy_record(
+            &f,
+            f.primary,
+            vec![legacy_entry(f.primary, 0), legacy_entry(f.secondary, 100)],
+            3,
+            200,
+            Some(legacy_enroll_last_op(
+                operation,
+                f.secondary,
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.primary),
+                100,
+                f.primary,
+            )),
+            Some(legacy_slot(
+                f.third,
+                200,
+                PendingDeviceStatus::Pending,
+                None,
+                None,
+            )),
+            &[200],
+        );
+        assert_eq!(
+            rehydrate_legacy(record, provenance(None, 1), 200).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+        // Genesis generation 1 kể cả có provenance.
+        let record = legacy_record(
+            &f,
+            f.primary,
+            vec![legacy_entry(f.primary, 0)],
+            1,
+            0,
+            None,
+            None,
+            &[],
+        );
+        assert_eq!(
+            rehydrate_legacy(record, provenance(None, 1), 0).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+    }
+
+    #[test]
+    fn legacy_enroll_fingerprint_plain_rehydrate_and_secondary_approver_rejected() {
+        let f = fx();
+        // Hình dạng accounting thường hợp lệ (begin + đăng ký,
+        // slot consumed exact) nhưng fingerprint LegacyEnroll:
+        // rehydrate thường chối tuyệt đối.
+        let record = legacy_record(
+            &f,
+            f.primary,
+            vec![legacy_entry(f.primary, 0), legacy_entry(f.secondary, 100)],
+            3,
+            100,
+            Some(legacy_enroll_last_op(
+                DeviceOperationId::new(),
+                f.secondary,
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.primary),
+                100,
+                f.primary,
+            )),
+            Some(consumed_slot(f.secondary, at(100))),
+            &[100],
+        );
+        assert_eq!(
+            rehydrate_plain(record, 100).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+        // Approver máy phụ, khóa khôi phục kèm approver, phê
+        // duyệt thiếu approver: stance thường, chối cả ba.
+        for (method, approver) in [
+            (EnrollmentMethod::PrimaryDeviceApproval, Some(f.secondary)),
+            (EnrollmentMethod::RecoveryKey, Some(f.primary)),
+            (EnrollmentMethod::PrimaryDeviceApproval, None),
+        ] {
+            let record = legacy_record(
+                &f,
+                f.primary,
+                vec![
+                    legacy_entry(f.primary, 0),
+                    legacy_entry(f.secondary, 100),
+                    legacy_entry(f.third, 200),
+                ],
+                3,
+                200,
+                Some(legacy_enroll_last_op(
+                    DeviceOperationId::new(),
+                    f.third,
+                    method,
+                    approver,
+                    200,
+                    f.primary,
+                )),
+                None,
+                &[],
+            );
+            assert_eq!(
+                rehydrate_legacy(record, provenance(None, 2), 200).map(|_| ()),
+                Err(DeviceRegistryError::InvalidRecord),
+                "{method:?} {approver:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_candidate_at_or_after_first_begin_and_normal_candidate_before_it_rejected() {
+        let f = fx();
+        // LegacyEnroll ứng viên đăng ký sau t (E_L exact vẫn
+        // đúng nhờ một đăng ký legacy khác trước t).
+        let record = legacy_record(
+            &f,
+            f.primary,
+            vec![
+                legacy_entry(f.primary, 0),
+                legacy_entry(f.secondary, 100),
+                legacy_entry(f.third, 5_000),
+            ],
+            5,
+            100_000,
+            Some(legacy_enroll_last_op(
+                DeviceOperationId::new(),
+                f.third,
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.primary),
+                5_000,
+                f.primary,
+            )),
+            Some(legacy_slot(
+                f.fourth,
+                100_000,
+                PendingDeviceStatus::Pending,
+                None,
+                None,
+            )),
+            &[100_000],
+        );
+        assert_eq!(
+            rehydrate_legacy(record, provenance(Some(4_000), 1), 100_000).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+        // Enroll thường ứng viên đăng ký trước t dưới provenance.
+        let record = legacy_record(
+            &f,
+            f.primary,
+            vec![
+                legacy_entry(f.primary, 0),
+                legacy_entry(f.secondary, 100),
+                legacy_entry(f.third, 5_000),
+            ],
+            5,
+            7_000,
+            Some(DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Enroll {
+                    candidate_device_id: f.third,
+                    pending_id: pending_id_for(f.third),
+                    binding: pending_binding(),
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
+                    approver_device_id: Some(f.primary),
+                    reauth_method: Some(ReauthenticationMethod::VaultPassword),
+                },
+                outcome: DeviceRecordedOutcome::Enrolled,
+                recorded_at: at(5_000),
+                resulting_primary_device_id: f.primary,
+            }),
+            Some(legacy_slot(
+                f.fourth,
+                7_000,
+                PendingDeviceStatus::Pending,
+                None,
+                None,
+            )),
+            &[6_000, 7_000],
+        );
+        assert_eq!(
+            rehydrate_legacy(record, provenance(Some(6_000), 2), 7_000).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+    }
+
+    #[test]
+    fn legacy_generation_floor_and_history_inflate_cut_rejected() {
+        let f = fx();
+        let last_op = |f: &Fx| {
+            Some(legacy_enroll_last_op(
+                DeviceOperationId::new(),
+                f.secondary,
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.primary),
+                100,
+                f.primary,
+            ))
+        };
+        let two_devices = |f: &Fx| vec![legacy_entry(f.primary, 0), legacy_entry(f.secondary, 100)];
+        // Generation thiếu theo sàn đã chỉnh: slot Pending đòi
+        // begin đầu tiên (generation 3), slot Cancelled đòi thêm
+        // hủy (generation 4).
+        let record = legacy_record(
+            &f,
+            f.primary,
+            two_devices(&f),
+            2,
+            200,
+            last_op(&f),
+            Some(legacy_slot(
+                f.third,
+                200,
+                PendingDeviceStatus::Pending,
+                None,
+                None,
+            )),
+            &[200],
+        );
+        assert_eq!(
+            rehydrate_legacy(record, provenance(Some(200), 1), 200).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+        let record = legacy_record(
+            &f,
+            f.primary,
+            two_devices(&f),
+            3,
+            300,
+            last_op(&f),
+            Some(legacy_slot(
+                f.third,
+                200,
+                PendingDeviceStatus::Cancelled,
+                Some(300),
+                Some(f.primary),
+            )),
+            &[200],
+        );
+        assert_eq!(
+            rehydrate_legacy(record, provenance(Some(200), 1), 300).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+        // Lịch sử phồng: hai mốc cho một begin khả thi.
+        let record = legacy_record(
+            &f,
+            f.primary,
+            two_devices(&f),
+            3,
+            200,
+            last_op(&f),
+            Some(legacy_slot(
+                f.third,
+                200,
+                PendingDeviceStatus::Pending,
+                None,
+                None,
+            )),
+            &[200, 200],
+        );
+        assert_eq!(
+            rehydrate_legacy(record, provenance(Some(200), 1), 200).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+        // Lịch sử cắt mốc begin của đăng ký thường gần slot:
+        // sàn recent-enroll đòi hai mốc, cắt còn một bị chối;
+        // lịch sử đủ hai mốc thì nhận.
+        let enroll_record = |history: &[i64]| {
+            legacy_record(
+                &f,
+                f.primary,
+                vec![
+                    legacy_entry(f.primary, 0),
+                    legacy_entry(f.secondary, 100),
+                    legacy_entry(f.third, 99_500),
+                ],
+                5,
+                100_000,
+                Some(DeviceLastOperation {
+                    id: DeviceOperationId::new(),
+                    fingerprint: DeviceOperationFingerprint::Enroll {
+                        candidate_device_id: f.third,
+                        pending_id: pending_id_for(f.third),
+                        binding: pending_binding(),
+                        method: EnrollmentMethod::PrimaryDeviceApproval,
+                        approver_device_id: Some(f.primary),
+                        reauth_method: Some(ReauthenticationMethod::VaultPassword),
+                    },
+                    outcome: DeviceRecordedOutcome::Enrolled,
+                    recorded_at: at(99_500),
+                    resulting_primary_device_id: f.primary,
+                }),
+                Some(legacy_slot(
+                    f.fourth,
+                    100_000,
+                    PendingDeviceStatus::Pending,
+                    None,
+                    None,
+                )),
+                history,
+            )
+        };
+        assert_eq!(
+            rehydrate_legacy(
+                enroll_record(&[100_000]),
+                provenance(Some(10_000), 1),
+                100_000
+            )
+            .map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+        assert!(
+            rehydrate_legacy(
+                enroll_record(&[99_500, 100_000]),
+                provenance(Some(10_000), 1),
+                100_000
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn legacy_accounting_old_begin_ceiling_and_expiry_gap_anchored_at_first_begin() {
+        let f = fx();
+        // Điểm 4/5: trần begin cũ ngoài cửa sổ neo tại t thay
+        // mốc tạo sổ. Hai máy legacy (phụ at(100)), t =
+        // at(213_000), slot Pending at(300_000), lịch sử chỉ
+        // [at(300_000)] (t đã ngoài cửa sổ ngày của slot nên
+        // được prune). Neo tại t trần begin cũ là 5 nên
+        // generation 22 (sàn tổng begin 11, sàn lịch sử 6) bị
+        // chối; neo tại mốc tạo sổ trần là 30 sẽ nhận sai.
+        // Generation 13 (sàn tổng begin 6, sàn lịch sử 1) nhận.
+        for (generation, accepted) in [(22, false), (13, true)] {
+            let mut record = legacy_two_record(
+                &f,
+                DeviceOperationId::new(),
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.primary),
+            );
+            record.generation = generation;
+            record.last_event_at = at(300_000);
+            record.pending_device = Some(legacy_slot(
+                f.third,
+                300_000,
+                PendingDeviceStatus::Pending,
+                None,
+                None,
+            ));
+            record.pending_begin_history = vec![at(300_000)];
+            let result = rehydrate_legacy(record, provenance(Some(213_000), 1), 300_000);
+            assert_eq!(result.is_ok(), accepted, "generation = {generation}");
+        }
+        // Điểm 5/5 phía nhận: surplus lẻ 1 được khoảng trống
+        // thay slot hết hạn từ t hấp thụ khi slot cách t đúng
+        // 1_000 giây (>= TTL 900); slot cách t 500 giây thì
+        // khoảng trống duy nhất ngắn hơn TTL nên chối (neo tại
+        // mốc tạo sổ cả hai đều đủ dài và sẽ nhận sai ca sau).
+        for (slot_offset, accepted) in [(2_000, true), (1_500, false)] {
+            let mut record = legacy_two_record(
+                &f,
+                DeviceOperationId::new(),
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.primary),
+            );
+            record.generation = 4;
+            record.last_event_at = at(slot_offset);
+            record.pending_device = Some(legacy_slot(
+                f.third,
+                slot_offset,
+                PendingDeviceStatus::Pending,
+                None,
+                None,
+            ));
+            record.pending_begin_history = vec![at(1_000), at(slot_offset)];
+            let result = rehydrate_legacy(record, provenance(Some(1_000), 1), slot_offset);
+            assert_eq!(result.is_ok(), accepted, "slot at({slot_offset})");
+        }
+    }
+
+    #[test]
+    fn legacy_history_before_first_begin_and_missing_first_begin_rejected() {
+        let f = fx();
+        // Lịch sử chứa mốc trước t: t = at(200), slot
+        // at(200), lịch sử [at(150), at(200)] — mốc at(150)
+        // không begin nào trước begin đầu tiên sinh ra được.
+        let mut record = legacy_two_record(
+            &f,
+            DeviceOperationId::new(),
+            EnrollmentMethod::PrimaryDeviceApproval,
+            Some(f.primary),
+        );
+        record.generation = 5;
+        record.last_event_at = at(200);
+        record.pending_device = Some(legacy_slot(
+            f.third,
+            200,
+            PendingDeviceStatus::Pending,
+            None,
+            None,
+        ));
+        record.pending_begin_history = vec![at(150), at(200)];
+        assert_eq!(
+            rehydrate_legacy(record, provenance(Some(200), 1), 200).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+        // Lịch sử thiếu chính t khi t còn trong cửa sổ ngày
+        // của slot: ba thiết bị E_L = 2, t = at(1_000), slot
+        // Pending at(2_000), generation 5; lịch sử chỉ
+        // [at(2_000)] bị chối, đủ [at(1_000), at(2_000)] nhận.
+        for (history, accepted) in [(&[2_000][..], false), (&[1_000, 2_000][..], true)] {
+            let record = legacy_record(
+                &f,
+                f.primary,
+                vec![
+                    legacy_entry(f.primary, 0),
+                    legacy_entry(f.secondary, 100),
+                    legacy_entry(f.third, 200),
+                ],
+                5,
+                2_000,
+                Some(legacy_enroll_last_op(
+                    DeviceOperationId::new(),
+                    f.third,
+                    EnrollmentMethod::PrimaryDeviceApproval,
+                    Some(f.primary),
+                    200,
+                    f.primary,
+                )),
+                Some(legacy_slot(
+                    f.fourth,
+                    2_000,
+                    PendingDeviceStatus::Pending,
+                    None,
+                    None,
+                )),
+                history,
+            );
+            let result = rehydrate_legacy(record, provenance(Some(1_000), 2), 2_000);
+            assert_eq!(result.is_ok(), accepted, "history = {history:?}");
+        }
+    }
+
+    #[test]
+    fn legacy_odd_surplus_pre_begin_expiry_gap_rejected_normal_counterpart_accepted() {
+        let f = fx();
+        // Surplus lẻ 1 mà khoảng trống hết hạn duy nhất nằm
+        // trước begin đầu tiên (t = mốc tạo slot): cơ chế lẻ
+        // không tính khoảng tiền-begin nên chối.
+        let devices = vec![
+            legacy_entry(f.primary, 0),
+            legacy_entry(f.secondary, 100),
+            legacy_entry(f.third, 200),
+        ];
+        let slot = legacy_slot(f.fourth, 90_000, PendingDeviceStatus::Pending, None, None);
+        let record = legacy_record(
+            &f,
+            f.primary,
+            devices.clone(),
+            5,
+            90_000,
+            Some(legacy_enroll_last_op(
+                DeviceOperationId::new(),
+                f.third,
+                EnrollmentMethod::PrimaryDeviceApproval,
+                Some(f.primary),
+                200,
+                f.primary,
+            )),
+            Some(slot),
+            &[90_000],
+        );
+        assert_eq!(
+            rehydrate_legacy(record, provenance(Some(90_000), 2), 90_000).map(|_| ()),
+            Err(DeviceRegistryError::InvalidRecord)
+        );
+        // Bản ghi thường cùng hình dạng thiết bị/slot/lịch sử
+        // (generation cao hơn đúng E_L begin đăng ký legacy
+        // không tiêu hao): surplus lẻ được khoảng trống hết hạn
+        // sau đăng ký cuối hấp thụ nên nhận.
+        let record = legacy_record(
+            &f,
+            f.primary,
+            devices,
+            7,
+            90_000,
+            Some(DeviceLastOperation {
+                id: DeviceOperationId::new(),
+                fingerprint: DeviceOperationFingerprint::Enroll {
+                    candidate_device_id: f.third,
+                    pending_id: pending_id_for(f.third),
+                    binding: pending_binding(),
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
+                    approver_device_id: Some(f.primary),
+                    reauth_method: Some(ReauthenticationMethod::VaultPassword),
+                },
+                outcome: DeviceRecordedOutcome::Enrolled,
+                recorded_at: at(200),
+                resulting_primary_device_id: f.primary,
+            }),
+            Some(slot),
+            &[90_000],
+        );
+        assert!(rehydrate_plain(record, 90_000).is_ok());
     }
 }
