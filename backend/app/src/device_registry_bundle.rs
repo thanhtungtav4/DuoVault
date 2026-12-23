@@ -7292,10 +7292,16 @@ mod tests {
                 .unwrap_err(),
             DeviceRegistryBundleError::OperationIdAlreadyUsed
         );
-        // Promote đích là máy vừa bị thu hồi: đối chiếu phiên
-        // chặn trước cả trình diện/tái dùng (phiên máy đích đã
-        // chết cùng lần swap revoke, không ack cho máy đã thu
-        // hồi), vẫn fail-closed không đổi trạng thái.
+        // Promote đích là máy vừa bị thu hồi: `test_session`
+        // register cho máy `Revoked` bị chối
+        // `ScopeDeviceMismatch` và lỗi bị bỏ qua có chủ đích,
+        // nên `session_id` trình lên chưa từng tồn tại trong sổ
+        // phiên; đối chiếu phiên chặn trước cả trình diện/tái
+        // dùng vì phiên không tồn tại (không phải phiên đã
+        // register bị thu hồi cùng lần swap revoke — hành vi đó
+        // khóa ở test endpoint
+        // `session_revoke_device_kills_target_sessions_actor_lives`),
+        // vẫn fail-closed không đổi trạng thái.
         assert_eq!(
             store
                 .promote_primary(
@@ -8274,6 +8280,54 @@ mod tests {
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::CapacityFull
+        );
+    }
+
+    #[test]
+    fn cancel_pending_active_candidate_seed_rejected_sessions_live() {
+        // Nhánh cancel giữ phiên ứng viên đang `Active` không
+        // dựng được hợp lệ: begin chối ứng viên đã có trong sổ
+        // (`CandidateAlreadyRegistered` ở domain) và rehydrate
+        // đòi ứng viên `Pending` chưa từng có entry
+        // (`candidate_new`), nên trạng thái đó chỉ tới được qua
+        // seed hỏng. Seed như vậy phải bị derivation chối
+        // fail-closed trước domain: không swap, phiên actor và
+        // phiên ứng viên `Active` đều không bị thu hồi.
+        let f = fx();
+        let store = new_store();
+        let (mut bundle, pending_id) = plain_pending_bundle(&f);
+        bundle.entries.push(entry(&f, f.secondary, 50));
+        bundle.entries = sorted_entries(bundle.entries);
+        store.seed_bundle(bundle).unwrap();
+        let primary_session = test_session(&store, f.account, f.primary);
+        let candidate_session = test_session(&store, f.account, f.secondary);
+        let before = stored_bundle(&store, f.account);
+        let error = store
+            .cancel_pending_device(
+                f.account,
+                f.primary,
+                primary_session,
+                2,
+                &snapshot(&f),
+                cancel_assertion(&f, pending_id, f.primary, 150),
+                policy(),
+                at(150),
+            )
+            .unwrap_err();
+        assert!(matches!(error, DeviceRegistryBundleError::Domain(_)));
+        assert_eq!(error.public_code(), "device_registry.not_available");
+        assert_eq!(stored_bundle(&store, f.account), before);
+        assert_eq!(
+            store
+                .generation(f.account, f.primary, primary_session, at(150))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            store
+                .generation(f.account, f.secondary, candidate_session, at(150))
+                .unwrap(),
+            2
         );
     }
 }

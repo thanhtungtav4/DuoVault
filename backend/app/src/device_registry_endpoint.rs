@@ -2557,6 +2557,273 @@ mod tests {
     }
 
     #[test]
+    fn session_promote_exact_retry_live_ack_revoked_no_ack() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+
+        // Enroll máy phụ, thu hồi máy chính, promote máy phụ
+        // bằng đúng phiên fixture của nó (gen 1 -> 5).
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        endpoint
+            .enroll_device(
+                &scope_as(&f, f.secondary, 150),
+                2,
+                enroll_op,
+                f.secondary,
+                &snap,
+                recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
+                at(150),
+            )
+            .unwrap();
+        let revoke_op = DeviceOperationId::new();
+        endpoint
+            .revoke_device(
+                &scope_as(&f, f.secondary, 200),
+                3,
+                revoke_op,
+                f.primary,
+                &snap,
+                revoke_grant(&f, revoke_op, f.secondary, f.primary, 200),
+                at(200),
+            )
+            .unwrap();
+        // Trục bằng chứng cố định để exact-retry trình receipt
+        // tươi cùng mọi trục (helper mint id ngẫu nhiên mỗi lần).
+        let promote_op = DeviceOperationId::new();
+        let snapshot_id = VaultSnapshotId::new();
+        let begin_op = VaultBackupOperationId::new();
+        let complete_op = VaultBackupOperationId::new();
+        let receipt = |now_offset: i64| {
+            VerifiedVaultReceiptAssertion::from_server_verification(
+                f.account,
+                promote_op,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                snapshot_id,
+                Some(1),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(begin_op),
+                Some(complete_op),
+                Some([5; 32]),
+                Some(at(210)),
+                Some(1),
+                Some(false),
+                Some(false),
+                at(now_offset - 10),
+                at(now_offset + 100),
+            )
+        };
+        let assertion = VerifiedBackupRestorePromotionAssertion::from_server_verification(
+            f.account,
+            promote_op,
+            f.secondary,
+            snapshot_id,
+            1,
+            ReauthenticationMethod::RecoveryKey,
+            begin_op,
+            complete_op,
+            [5; 32],
+            1,
+            false,
+            false,
+            at(240),
+            at(350),
+        );
+        let outcome = endpoint
+            .promote_primary(
+                &scope_as(&f, f.secondary, 250),
+                4,
+                promote_op,
+                f.secondary,
+                &snap,
+                PromotionEvidence::BackupRestore {
+                    assertion,
+                    receipt: receipt(250),
+                },
+                at(250),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+
+        // Exact-retry bằng chính phiên đã promote: AlreadyApplied,
+        // generation không đổi, phiên sống tiếp sau promote/retry.
+        let mut snap_new_primary = snap;
+        snap_new_primary.primary_device_id = f.secondary;
+        let outcome = endpoint
+            .promote_primary(
+                &scope_as(&f, f.secondary, 270),
+                5,
+                promote_op,
+                f.secondary,
+                &snap_new_primary,
+                PromotionEvidence::ExactRetry {
+                    receipt: receipt(270),
+                },
+                at(270),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 270), at(270))
+                .unwrap(),
+            5
+        );
+
+        // Thu hồi phiên đó rồi exact-retry: generic, không ack
+        // cho phiên đã chết; register phiên mới (login lại) thì
+        // exact-retry vẫn AlreadyApplied, trạng thái nguyên vẹn.
+        let dead = fixture_session(&f, f.secondary);
+        store.revoke_session(f.account, dead).unwrap();
+        assert_generic(
+            endpoint
+                .promote_primary(
+                    &scope_with_session(&f, f.secondary, dead, 280),
+                    5,
+                    promote_op,
+                    f.secondary,
+                    &snap_new_primary,
+                    PromotionEvidence::ExactRetry {
+                        receipt: receipt(280),
+                    },
+                    at(280),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        register_fixture_session(&store, &f, f.secondary);
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 290), at(290))
+                .unwrap(),
+            5
+        );
+        let outcome = endpoint
+            .promote_primary(
+                &scope_as(&f, f.secondary, 290),
+                5,
+                promote_op,
+                f.secondary,
+                &snap_new_primary,
+                PromotionEvidence::ExactRetry {
+                    receipt: receipt(290),
+                },
+                at(290),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+    }
+
+    #[test]
+    fn session_capacity_revoke_no_free_same_device_and_extreme_window() {
+        // Trần đầy rồi thu hồi một phiên: bản ghi đã thu hồi vẫn
+        // chiếm trần (chưa retention/prune), register mới vẫn
+        // CapacityFull, phiên còn lại sống.
+        let f = fx();
+        let capped = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 8,
+            max_entries_per_bundle: 32,
+            max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 2,
+        })
+        .unwrap();
+        genesis(&capped, &f);
+        let capped_endpoint = DeviceRegistryEndpoint::new(&capped, MAX_AGE);
+        capped
+            .revoke_session(f.account, fixture_session(&f, f.secondary))
+            .unwrap();
+        assert_eq!(
+            capped
+                .register_session(f.account, f.secondary, new_session_id(), at(0), at(1_000))
+                .unwrap_err(),
+            DeviceRegistryBundleError::CapacityFull
+        );
+        assert_generic(
+            capped_endpoint
+                .generation(&scope_as(&f, f.secondary, 0), at(0))
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(capped_endpoint.generation(&scope(&f, 0), at(0)).unwrap(), 1);
+
+        // Hai phiên cùng một thiết bị: thu hồi một phiên, phiên
+        // kia của cùng máy vẫn dùng được.
+        let g = fx();
+        let store = store();
+        genesis(&store, &g);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let second_primary = new_session_id();
+        store
+            .register_session(g.account, g.primary, second_primary, at(0), at(1_000))
+            .unwrap();
+        store
+            .revoke_session(g.account, fixture_session(&g, g.primary))
+            .unwrap();
+        assert_generic(endpoint.generation(&scope(&g, 0), at(0)).unwrap_err(), &g);
+        assert_eq!(
+            endpoint
+                .generation(&scope_with_session(&g, g.primary, second_primary, 0), at(0))
+                .unwrap(),
+            1
+        );
+
+        // Cửa sổ cực trị qua store: [i64::MIN, i64::MAX) register
+        // được, biên issued qua và biên expires chối không tràn;
+        // cửa sổ rỗng tại cực trị bị chối.
+        let extreme = new_session_id();
+        store
+            .register_session(
+                g.account,
+                g.primary,
+                extreme,
+                UnixSeconds::new(i64::MIN),
+                UnixSeconds::new(i64::MAX),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .generation(g.account, g.primary, extreme, UnixSeconds::new(i64::MIN))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store
+                .generation(g.account, g.primary, extreme, UnixSeconds::new(i64::MAX))
+                .unwrap_err(),
+            DeviceRegistryBundleError::ScopeSessionMismatch
+        );
+        for edge in [i64::MIN, i64::MAX] {
+            assert_eq!(
+                store
+                    .register_session(
+                        g.account,
+                        g.primary,
+                        new_session_id(),
+                        UnixSeconds::new(edge),
+                        UnixSeconds::new(edge),
+                    )
+                    .unwrap_err(),
+                DeviceRegistryBundleError::InvalidBundle
+            );
+        }
+    }
+
+    #[test]
     fn session_public_code_and_debug_redacted() {
         let f = fx();
         // Mọi lỗi nội bộ liên quan phiên cùng một public_code
