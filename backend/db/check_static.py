@@ -29671,7 +29671,7 @@ def _0029_definition_hashes() -> dict:
     return _0029_DEFINITION_CACHE
 
 
-def _0029_exact_arrays(flat: str) -> list[list[str]]:
+def _exact_arrays(flat: str) -> list[list[str]]:
     """Every IS DISTINCT FROM ARRAY[...] literal of the
     preflight, parsed whole: the string literals of each
     array in order. Comparing these lists exact, instead of
@@ -30007,7 +30007,7 @@ def validate_0029(sql: str) -> tuple[int, list[str]]:
         ("index inventory", EXPECTED_INDEX_NAMES_0028),
         ("trigger inventory", EXPECTED_TRIGGER_NAMES_0028),
     ]
-    found_arrays = _0029_exact_arrays(flat)
+    found_arrays = _exact_arrays(flat)
     check(len(found_arrays) == len(expected_arrays),
           f"0029 preflight exact array count exact "
           f"({len(found_arrays)} arrays, "
@@ -31087,40 +31087,6 @@ def _0030_definition_hashes() -> dict:
     return _0030_DEFINITION_CACHE
 
 
-def _0030_exact_arrays(flat: str) -> list[list[str]]:
-    """Every IS DISTINCT FROM ARRAY[...] literal of the
-    preflight, parsed whole: the string literals of each
-    array in order. Comparing these lists exact, instead of
-    checking each expected row occurs once, closes the
-    subset hole an extra, dropped or duplicated row inside
-    an array would otherwise pass through on hash alone."""
-    arrays = []
-    for match in re.finditer(
-            r"IS DISTINCT FROM ARRAY\[", flat):
-        depth = 1
-        in_quote = False
-        index = match.end()
-        while index < len(flat) and depth:
-            char = flat[index]
-            if char == "'":
-                if in_quote and flat[index + 1:index + 2] == "'":
-                    index += 1
-                else:
-                    in_quote = not in_quote
-            elif not in_quote:
-                if char == "[":
-                    depth += 1
-                elif char == "]":
-                    depth -= 1
-            index += 1
-        segment = flat[match.end():index - 1]
-        arrays.append([
-            literal.replace("''", "'")
-            for literal in re.findall(
-                r"'((?:[^']|'')*)'", segment)])
-    return arrays
-
-
 def validate_0030(sql: str) -> tuple[int, list[str]]:
     """Return (check count, failure labels) for slice 0030."""
     checker = _Checker()
@@ -31254,7 +31220,6 @@ def validate_0030(sql: str) -> tuple[int, list[str]]:
     _check_markers(check, flat, MARKERS_0030,
                    BOUND_MARKERS_0030, "0030 ")
     body_md5s = _0030_body_md5s()
-    definition_hashes = _0030_definition_hashes()
     for name in ("guard_fail",
                  "guard_account_locks",
                  "guard_account_lock_operations",
@@ -31322,7 +31287,7 @@ def validate_0030(sql: str) -> tuple[int, list[str]]:
         ("index inventory", EXPECTED_INDEX_NAMES_0028),
         ("trigger inventory", EXPECTED_TRIGGER_NAMES_0028),
     ]
-    found_arrays = _0030_exact_arrays(flat)
+    found_arrays = _exact_arrays(flat)
     check(len(found_arrays) == len(expected_arrays),
           f"0030 preflight exact array count exact "
           f"({len(found_arrays)} arrays, "

@@ -2249,6 +2249,55 @@ _INSTANT_0030 = ("pg_catalog.date_trunc('second', "
                  "pg_catalog.transaction_timestamp())")
 
 
+def _0030_operation_statement(account, operation, kind,
+                              reason, resulting_state,
+                              generation):
+    """One exact account_lock_operations row at the bundle
+    instant: the one lock, recovery-key authority, no actor
+    device, lock_epoch 1. reason is the SQL literal the
+    head axis carries ('precautionary' or NULL)."""
+    return f"""INSERT INTO app.account_lock_operations (
+        account_id, operation_id, operation_kind, lock_id,
+        reason, authority, actor_device_id, occurred_at,
+        resulting_state_kind, resulting_lock_epoch,
+        resulting_generation)
+    VALUES ('{account}', '{operation}', '{kind}',
+        '{_LOCK_0030}', {reason}, 'recovery_key', NULL,
+        {_INSTANT_0030}, '{resulting_state}', 1,
+        {generation});"""
+
+
+def _0030_history_statement(account, operation):
+    """One exact initiate history row at the bundle
+    instant."""
+    return f"""INSERT INTO app.account_unlock_initiate_history (
+        account_id, operation_id, initiated_at)
+    VALUES ('{account}', '{operation}', {_INSTANT_0030});"""
+
+
+def _0030_initiate_head_statement(account, operation,
+                                  generation):
+    """Head CAS to unlock_pending at the bundle instant,
+    deadline exactly 86400 seconds after it, recovery-key
+    initiator, the initiate operation as last operation."""
+    instant = _INSTANT_0030
+    return f"""UPDATE app.account_locks
+    SET state_kind = 'unlock_pending',
+        unlock_initiated_at = {instant},
+        unlock_deadline = {instant}
+            + interval '86400 seconds',
+        unlock_initiator_kind = 'recovery_key',
+        unlock_initiator_device_id = NULL,
+        generation = {generation}, last_event_at = {instant},
+        last_operation_id = '{operation}',
+        last_operation_kind = 'unlock_initiated',
+        last_operation_lock_id = '{_LOCK_0030}',
+        last_operation_reason = NULL,
+        last_operation_authority = 'recovery_key',
+        last_operation_actor_device_id = NULL
+    WHERE account_id = '{account}';"""
+
+
 def _0030_genesis_statements(account, lock_instant=None):
     """Account, its exact account operation ledger genesis
     and its exact genesis lock head, the one bundle the
@@ -2331,15 +2380,9 @@ def _0030_lock_statements(account, with_operation=True):
         last_operation_actor_device_id = NULL
     WHERE account_id = '{account}';""")
     if with_operation:
-        statements.append(
-            f"""INSERT INTO app.account_lock_operations (
-        account_id, operation_id, operation_kind, lock_id,
-        reason, authority, actor_device_id, occurred_at,
-        resulting_state_kind, resulting_lock_epoch,
-        resulting_generation)
-    VALUES ('{account}', '{_LOCK_OPERATION_0030}', 'locked',
-        '{_LOCK_0030}', 'precautionary', 'recovery_key',
-        NULL, {instant}, 'locked', 1, 2);""")
+        statements.append(_0030_operation_statement(
+            account, _LOCK_OPERATION_0030, "locked",
+            "'precautionary'", "locked", 2))
     return statements
 
 
@@ -2350,40 +2393,15 @@ def _0030_initiate_statements(account, with_history=True):
     instant, its exact operation row and its exact history
     row (unless the history row is withheld for the
     negative plant)."""
-    instant = _INSTANT_0030
     statements = _0030_lock_statements(account)
-    statements.append(
-        f"""UPDATE app.account_locks
-    SET state_kind = 'unlock_pending',
-        unlock_initiated_at = {instant},
-        unlock_deadline = {instant}
-            + interval '86400 seconds',
-        unlock_initiator_kind = 'recovery_key',
-        unlock_initiator_device_id = NULL,
-        generation = 3, last_event_at = {instant},
-        last_operation_id = '{_INITIATE_OPERATION_0030}',
-        last_operation_kind = 'unlock_initiated',
-        last_operation_lock_id = '{_LOCK_0030}',
-        last_operation_reason = NULL,
-        last_operation_authority = 'recovery_key',
-        last_operation_actor_device_id = NULL
-    WHERE account_id = '{account}';""")
-    statements.append(
-        f"""INSERT INTO app.account_lock_operations (
-        account_id, operation_id, operation_kind, lock_id,
-        reason, authority, actor_device_id, occurred_at,
-        resulting_state_kind, resulting_lock_epoch,
-        resulting_generation)
-    VALUES ('{account}', '{_INITIATE_OPERATION_0030}',
-        'unlock_initiated', '{_LOCK_0030}', NULL,
-        'recovery_key', NULL, {instant}, 'unlock_pending',
-        1, 3);""")
+    statements.append(_0030_initiate_head_statement(
+        account, _INITIATE_OPERATION_0030, 3))
+    statements.append(_0030_operation_statement(
+        account, _INITIATE_OPERATION_0030,
+        "unlock_initiated", "NULL", "unlock_pending", 3))
     if with_history:
-        statements.append(
-            f"""INSERT INTO app.account_unlock_initiate_history (
-        account_id, operation_id, initiated_at)
-    VALUES ('{account}', '{_INITIATE_OPERATION_0030}',
-        {instant});""")
+        statements.append(_0030_history_statement(
+            account, _INITIATE_OPERATION_0030))
     return statements
 
 
@@ -2417,48 +2435,16 @@ def _0030_per_snapshot_history_statements(account):
         last_operation_authority = 'recovery_key',
         last_operation_actor_device_id = NULL
     WHERE account_id = '{account}';""")
-    statements.append(
-        f"""INSERT INTO app.account_lock_operations (
-        account_id, operation_id, operation_kind, lock_id,
-        reason, authority, actor_device_id, occurred_at,
-        resulting_state_kind, resulting_lock_epoch,
-        resulting_generation)
-    VALUES ('{account}', '{_CANCEL_OPERATION_0030}',
-        'unlock_cancelled', '{_LOCK_0030}', 'precautionary',
-        'recovery_key', NULL, {instant}, 'locked', 1, 4);""")
-    statements.append(
-        f"""UPDATE app.account_locks
-    SET state_kind = 'unlock_pending',
-        unlock_initiated_at = {instant},
-        unlock_deadline = {instant}
-            + interval '86400 seconds',
-        unlock_initiator_kind = 'recovery_key',
-        unlock_initiator_device_id = NULL,
-        generation = 5, last_event_at = {instant},
-        last_operation_id =
-            '{_SECOND_INITIATE_OPERATION_0030}',
-        last_operation_kind = 'unlock_initiated',
-        last_operation_lock_id = '{_LOCK_0030}',
-        last_operation_reason = NULL,
-        last_operation_authority = 'recovery_key',
-        last_operation_actor_device_id = NULL
-    WHERE account_id = '{account}';""")
-    statements.append(
-        f"""INSERT INTO app.account_lock_operations (
-        account_id, operation_id, operation_kind, lock_id,
-        reason, authority, actor_device_id, occurred_at,
-        resulting_state_kind, resulting_lock_epoch,
-        resulting_generation)
-    VALUES ('{account}',
-        '{_SECOND_INITIATE_OPERATION_0030}',
-        'unlock_initiated', '{_LOCK_0030}', NULL,
-        'recovery_key', NULL, {instant}, 'unlock_pending',
-        1, 5);""")
-    statements.append(
-        f"""INSERT INTO app.account_unlock_initiate_history (
-        account_id, operation_id, initiated_at)
-    VALUES ('{account}',
-        '{_SECOND_INITIATE_OPERATION_0030}', {instant});""")
+    statements.append(_0030_operation_statement(
+        account, _CANCEL_OPERATION_0030,
+        "unlock_cancelled", "'precautionary'", "locked", 4))
+    statements.append(_0030_initiate_head_statement(
+        account, _SECOND_INITIATE_OPERATION_0030, 5))
+    statements.append(_0030_operation_statement(
+        account, _SECOND_INITIATE_OPERATION_0030,
+        "unlock_initiated", "NULL", "unlock_pending", 5))
+    statements.append(_0030_history_statement(
+        account, _SECOND_INITIATE_OPERATION_0030))
     return statements
 
 
