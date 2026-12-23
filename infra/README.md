@@ -71,19 +71,32 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19 fixture merge
-  `4c7c2a5`; [bằng chứng](../docs/verification/pg17-disposable-apply.md));
-  schema `0025–0031` là nháp CHƯA proven trên PG17 thật, chờ Dot chạy lại +
-  cross-review. Finding Dot đã sửa phía code/checker, chưa đóng tới khi
-  Dot chạy lại PG17 thật + cross-review: preflight `0025–0027` derivation
-  (`99beda7`+`50ab084`), BLOCK `0024` COMMIT genesis→slice `0029`,
-  account-lock validator→`0030`, fixture publication admin disposable
-  (`afb125d`/`489836b`), legacy pending provenance domain `45af141` (không
-  slice SQL), recovery-revoke→`0031` (`d1a95d7`); schema `0025–0031` là
-  nháp CHƯA proven trên PG17 thật, chờ Dot chạy lại + cross-review. (3)
-  app chưa nối DB, `dev.sh` smoke không tự áp schema và executor
-  production chưa có. Fix P0 Docker/P1 `dev.sh`/planner/closure-audit purge/CI PG17 đã vào main, chờ Dot cross-review.
-  Mốc code `d1a95d7` đã push, trước commit đồng bộ docs này.
+  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) mốc code
+  `51ebecd` đã push (trước commit đồng bộ docs này), AC 25/24/20/0; PG17
+  thật Dot áp `0000–0024`, ledger 24 (PR #19 fixture merge `4c7c2a5`; [bằng
+  chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032`
+  đã push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy lại + cross-review,
+  finding Dot chưa đóng. Finding Dot đã sửa phía code/checker, chưa đóng tới
+  khi Dot chạy lại PG17 thật + cross-review: preflight `0025–0027`
+  derivation (`99beda7`+`50ab084`), BLOCK `0024` COMMIT genesis→slice
+  `0029`, account-lock validator→`0030`, fixture publication admin
+  disposable (`afb125d`/`489836b`), legacy pending provenance domain
+  `45af141` (không slice SQL), recovery-revoke→`0031`, trục thao tác cuối +
+  begin đầu tiên→`0032` đã push (`567844a`…`f9c4d69`, checker 6427/2642);
+  schema `0025–0032` đã push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy
+  lại + cross-review. Schema `0020–0032` append-after-grants, registry 36 mã
+  công khai. Adapter bundle fake/in-memory (`b1b8252`, `610502b`, `16e1be9`,
+  `a9c9800`), sổ tham chiếu chống A-B-A (`e281894`), endpoint fake bind
+  scope lỗi generic (`7a49c31`), đối chiếu device/session scope (`85b5e23`,
+  `4ad236a`), session revocation registry fake cùng transaction tới mốc
+  `51ebecd`, workspace 2.873 test. (3) Toàn bộ fake/in-memory:
+  app chưa nối DB, `dev.sh` smoke không tự áp schema, chưa HTTP thật,
+  executor production chưa có, crypto chưa khóa, G0 chưa ký,
+  không tick gate. PR #17 đã merge (`6f96c50`; chỉ ghi nhận đã merge,
+  không suy ra CI xanh/kết quả thiết bị); Dependabot #8 đang HOLD và
+  #18 (Gradle) chưa có verdict; fix P0 Docker/P1 `dev.sh`/planner/
+  closure-audit purge/CI PG17 đã vào main, chờ Dot cross-review;
+  residual G1/G2 còn nguyên.
   Smoke không in raw
   body health (body từ mạng có thể chứa ký tự điều khiển/newline giả mạo
   log): validate `status`/`service` trước, chỉ in dạng canonical tự dựng,
