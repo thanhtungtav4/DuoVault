@@ -1346,10 +1346,8 @@ impl VerifiedVaultReceiptIntegrityAssertion {
 
     /// Bằng chứng có bind exact phiên `expected` hay không:
     /// không bind là `false` với mọi phiên. Nhận tham chiếu
-    /// (khác mẫu by-value của assertion sổ thiết bị) vì cùng
-    /// một `expected_session_binding` phải đối chiếu cả grant
-    /// lẫn khẳng định ghép cặp trong `create`/`retry_create`,
-    /// mà binding cố ý không `Clone`/`Copy` chống transplant.
+    /// để nhất quán với khẳng định ghép cặp; `confirm_receipt`
+    /// chỉ đối chiếu binding này một lần.
     #[must_use]
     pub fn is_bound_to_session(&self, expected: &GrantSessionBinding) -> bool {
         self.session_binding.as_ref() == Some(expected)
