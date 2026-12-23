@@ -69,10 +69,16 @@ trigger thừa/inheritance/FK drop, hàng operation/lịch
 sử/đầu qua genesis trồng sẵn cạnh đầu genesis seed, ACL
 schema `migration`/state thừa, object thừa ở
 `app`/`migration`, sequence, default-privileges plant;
-trước khi 0030 áp, một đầu genesis seed commit thật đứng
-suốt fixture để lượt áp sạch chứng minh preflight nhận
-genesis chứ không chỉ bảng rỗng, và một bundle chuyển
-khóa hợp lệ ép snapshot operation immediate dưới body
+trước khi 0030 áp, một bundle genesis seed (tài khoản,
+sổ thao tác tài khoản genesis và đầu khóa genesis) commit
+thật đứng suốt fixture để lượt áp sạch chứng minh
+preflight nhận genesis chứ không chỉ bảng rỗng — sổ
+thao tác genesis là phần qua `validate_account_ledger`
+tại COMMIT, thiếu nó seed không commit được và ba plant
+operation/lịch sử/đầu qua genesis bị validator sổ che
+thay vì bị preflight genesis-only reject — và một
+bundle chuyển khóa hợp lệ ép snapshot operation
+immediate dưới body
 0020 đòi lỗi — hai IF per-snapshot AND-guard của 0020 đọc
 `NEW.last_operation_*`, trường hàng operation/lịch sử
 không có và DELETE lịch sử không có `NEW`, nên không
@@ -1476,8 +1482,9 @@ là trạng thái lịch sử ở thời điểm viết slice.
   trong preflight chứ không chỉ ghi trong header, còn
   hàng đầu genesis là trạng thái duy nhất body cũ nhận
   nên không bị reject. Residual: nháp chưa áp dụng, chưa
-  chứng minh trên PostgreSQL 17 thật, fixture PG17 (đầu
-  genesis seed + plant lỗi body cũ + 36 plant preflight +
+  chứng minh trên PostgreSQL 17 thật, fixture PG17
+  (bundle genesis seed kèm sổ thao tác tài khoản genesis
+  + plant lỗi body cũ + 36 plant preflight +
   plant hàng genesis/bundle khóa/bundle initiate/thiếu
   operation/thiếu lịch sử/DELETE lịch sử) mới là bằng
   chứng đóng defect. Thiết kế:

@@ -157,14 +157,18 @@ nguyên 59 bảng, 87 hàm, 162 index, 118 trigger, không
 nới assertion nào. Theo thiết kế fixture: sau 0028, plant
 34 dạng drift trên object 0029 pin kèm hàng state 29, đòi
 file 0029 fail preflight, rollback từng plant, áp 0029
-sạch; rồi một đầu khóa genesis exact commit thật và đứng
-suốt phần còn lại của fixture (trạng thái duy nhất body
-0020 nhận, để lượt áp sạch 0030 chứng minh preflight
-0030 nhận hàng đầu genesis chứ không chỉ bảng rỗng; mọi
-đếm hàng plant sau đó mang baseline một tài khoản/một
-đầu), một bundle chuyển khóa hợp lệ ép snapshot
-operation immediate dưới body 0020 đòi lỗi (defect thật,
-rollback), plant 36 dạng drift trên object 0030 pin —
+sạch; rồi một bundle genesis exact (tài khoản, sổ thao
+tác tài khoản genesis và đầu khóa genesis) commit thật
+và đứng suốt phần còn lại của fixture (trạng thái duy
+nhất body 0020 nhận, để lượt áp sạch 0030 chứng minh
+preflight 0030 nhận hàng đầu genesis chứ không chỉ bảng
+rỗng; sổ thao tác genesis là phần qua
+`validate_account_ledger` tại COMMIT, và mọi đếm hàng
+plant sau đó mang baseline một tài khoản/một đầu khóa/
+một đầu sổ/một mục sổ), một bundle chuyển khóa hợp lệ
+ép snapshot operation immediate dưới body 0020 đòi lỗi
+(defect thật, rollback), plant 36 dạng drift trên
+object 0030 pin —
 gồm hàng operation, hàng lịch sử và hàng đầu qua genesis
 trồng cạnh đầu genesis seed — kèm hàng state 30, đòi
 file 0030 fail preflight, rollback từng plant, áp 0030

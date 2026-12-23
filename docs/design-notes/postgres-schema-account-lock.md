@@ -409,10 +409,16 @@ function/trigger, relacl/column ACL/constraint/cột/RLS/
 policy/rule/trigger thừa/inheritance/FK, hàng
 operation/lịch sử/đầu qua genesis trồng sẵn cạnh đầu
 genesis seed, ACL `migration`/state, object thừa,
-sequence) cộng, trước khi 0030 áp, một đầu genesis seed
-commit thật đứng suốt fixture để lượt áp sạch chứng minh
-preflight nhận genesis chứ không chỉ bảng rỗng, một
-bundle chuyển khóa hợp lệ ép snapshot operation
+sequence) cộng, trước khi 0030 áp, một bundle genesis
+seed (tài khoản, sổ thao tác tài khoản genesis và đầu
+khóa genesis) commit thật đứng suốt fixture để lượt áp
+sạch chứng minh preflight nhận genesis chứ không chỉ
+bảng rỗng — sổ thao tác genesis qua
+`validate_account_ledger` tại COMMIT và đi kèm mọi
+bundle plant để ba plant operation/lịch sử/đầu qua
+genesis bị preflight genesis-only reject chứ không bị
+validator sổ che — một bundle
+chuyển khóa hợp lệ ép snapshot operation
 immediate dưới body 0020 đòi lỗi (defect thật), và sau
 lượt áp sạch plant hàng regression: genesis đầu sổ, một
 bundle khóa hợp lệ (genesis, head CAS, hàng operation)

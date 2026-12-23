@@ -89,13 +89,17 @@ MIGRATOR = "duetvault_migrator"
 # the owner default privileges in schema app -- with the
 # 0029 state row inserted, and require the 0029 preflight
 # to reject it; each plant rolls back. Before 0030 applies
-# one exact genesis lock head is committed and stands for
-# the rest of the fixture (the one committed shape the
-# slice 0020 validator admitted, so the clean 0030 apply
-# proves its preflight accepts a genesis head and not only
-# empty tables; every later row-plant count carries it as
-# the baseline of one account and one head), one valid
-# lock transition bundle is forced immediate under the
+# one exact genesis bundle (account, account operation
+# ledger genesis and genesis lock head) is committed and
+# stands for the rest of the fixture (the one committed
+# shape the slice 0020 validator admitted, so the clean
+# 0030 apply proves its preflight accepts a genesis head
+# and not only empty tables; the ledger genesis is what
+# passes validate_account_ledger at COMMIT, and every
+# later row-plant count carries the seed as the baseline
+# of one account, one lock head, one ledger head and one
+# ledger entry), one valid lock
+# transition bundle is forced immediate under the
 # slice 0020 body and must error on the queued operation
 # snapshot (the defect itself), and the 0030 plants
 # likewise plant one drift at a time on the objects it
@@ -2107,10 +2111,12 @@ def _0029_bundle_statements(with_meter):
 def check_0029_row_plants(cid, s):
     """Regression row plants for the slice 0029 repair, run
     after the clean apply inside transactions that roll
-    back. First the genesis head alone, its queued snapshot
-    forced immediate: under the slice 0024 body the
-    validator read NEW.transfer_id in its main OR-chain, a
-    field the head row does not carry, and this snapshot
+    back, against the seeded 0030 genesis baseline of one
+    committed account. First the genesis head alone, its
+    queued snapshot forced immediate: under the slice 0024
+    body the validator read NEW.transfer_id in its main
+    OR-chain, a field the head row does not carry, and
+    this snapshot
     errored instead of judging the bundle, so no admission
     bundle could commit; under the replaced body it must
     succeed. Then one valid realtime admission bundle
@@ -2201,7 +2207,7 @@ def check_0029_row_plants(cid, s):
         require(rejected.send(
             "SELECT (SELECT count(*) FROM app.accounts), "
             "(SELECT count(*) FROM "
-            "app.account_relay_admissions);") == ["0|0"],
+            "app.account_relay_admissions);") == ["1|0"],
             "0029 record-without-meter plant left state "
             "behind")
     print("row plant checks: record without its meter "
@@ -2216,6 +2222,7 @@ _ACCOUNT_0030_OLD = "12121212-1212-4121-8121-121212121212"
 _LOCK_0030 = "33333333-3333-4333-8333-333333333333"
 _LOCK_OPERATION_0030 = "44444444-4444-4444-8444-444444444444"
 _INITIATE_OPERATION_0030 = "66666666-6666-4666-8666-666666666666"
+_LEDGER_OPERATION_0030 = "56565656-5656-4565-8565-565656565656"
 # One instant per bundle transaction: the genesis guard
 # demands the head created instant equal the account
 # created instant exact, so the bundle statements must not
@@ -2226,16 +2233,43 @@ _INSTANT_0030 = ("pg_catalog.date_trunc('second', "
 
 
 def _0030_genesis_statements(account):
-    """Account plus its exact genesis lock head, the one
-    bundle the slice 0020 validator admitted: generation 1,
+    """Account, its exact account operation ledger genesis
+    and its exact genesis lock head, the one bundle the
+    slice 0020 validator admitted: lock generation 1,
     lock_epoch 0, unlocked, every episode, pending and last
     operation axis null, created and event instants equal
-    to the account created instant."""
+    to the account created instant. The ledger genesis
+    (head generation 2, entry_count 1, next_sequence 2,
+    created and updated instants equal to the bundle
+    instant, one sequence 1 entry with a nonzero 32-byte
+    fingerprint recorded at the same instant) is part of
+    every bundle: the deferred validate_account_ledger
+    snapshot queued by the account insert judges the
+    bundle at COMMIT, so a bundle without it could never
+    commit, and the operation, history and non-genesis
+    preflight plants would be rejected by the ledger
+    validator instead of the genesis-only emptiness they
+    exist to prove."""
     instant = _INSTANT_0030
     return [
         f"""INSERT INTO app.accounts (
         account_id, generation, created_at)
     VALUES ('{account}', 1, {instant});""",
+        f"""INSERT INTO app.account_operation_ledgers (
+        account_id, generation, entry_count, next_sequence,
+        max_tracked_entries, created_at, updated_at)
+    VALUES ('{account}', 2, 1, 2, 200000, {instant},
+        {instant});""",
+        f"""INSERT INTO app.account_operation_ledger_entries (
+        account_id, operation_id, sequence, fingerprint,
+        family, kind, outcome, resulting_generation,
+        recorded_at)
+    VALUES ('{account}', '{_LEDGER_OPERATION_0030}', 1,
+        pg_catalog.decode(
+            '01010101010101010101010101010101'
+            '01010101010101010101010101010101', 'hex'),
+        'account_creation', 'create', 'created', NULL,
+        {instant});""",
         f"""INSERT INTO app.account_locks (
         account_id, state_kind, lock_id, locked_at,
         lock_reason, lock_authority, lock_actor_device_id,
@@ -2480,7 +2514,10 @@ PLANTS_0030 = [
      "fk_account_unlock_initiate_history_operation;"),
     # Genesis-only committed shape: the seeded genesis head
     # stands, so each plant adds the one row shape the old
-    # body could never have committed.
+    # body could never have committed. Each plant bundle
+    # carries its account operation ledger genesis, so the
+    # rejection is the preflight emptiness, not the
+    # deferred ledger validator at COMMIT.
     ("operation row planted",
      "\n".join(_0030_lock_statements(_ACCOUNT_0030_PLANT))),
     ("history row planted",
@@ -2516,13 +2553,16 @@ PLANTS_0030 = [
 
 
 def seed_0030_genesis_head(cid):
-    """Commit one exact genesis head before slice 0030
-    applies, so the clean apply proves the preflight
-    accepts the one committed shape the slice 0020 body
-    admitted instead of only proving it on empty tables.
-    The row stands for the rest of the fixture; every later
-    row-plant count carries it as the baseline of one
-    account and one head."""
+    """Commit one exact genesis bundle (account, account
+    operation ledger genesis, genesis lock head) before
+    slice 0030 applies, so the clean apply proves the
+    preflight accepts the one committed shape the slice
+    0020 body admitted instead of only proving it on empty
+    tables; the ledger genesis is what lets the bundle
+    pass validate_account_ledger at COMMIT. The rows stand
+    for the rest of the fixture; every later row-plant
+    count carries them as the baseline of one account, one
+    lock head, one ledger head and one ledger entry."""
     with contextlib.closing(Session(cid)) as s:
         s.send("SET ROLE duetvault_owner;")
         s.send("SET search_path = '';")
@@ -2532,10 +2572,18 @@ def seed_0030_genesis_head(cid):
             s.send(statement)
         s.send("COMMIT;")
         require(s.send(
-            "SELECT count(*) FROM app.account_locks "
+            "SELECT (SELECT count(*) FROM app.account_locks "
             "WHERE generation = 1 AND lock_epoch = 0 "
             "AND state_kind = 'unlocked' "
-            "AND last_operation_id IS NULL;") == ["1"],
+            "AND last_operation_id IS NULL), "
+            "(SELECT count(*) FROM "
+            "app.account_operation_ledgers "
+            "WHERE generation = 2 AND entry_count = 1 "
+            "AND next_sequence = 2 "
+            "AND created_at = updated_at), "
+            "(SELECT count(*) FROM "
+            "app.account_operation_ledger_entries "
+            "WHERE sequence = 1);") == ["1|1|1"],
             "0030 genesis seed did not commit exact")
     print("seed checks: genesis lock head committed under "
           "the slice 0020 validator, standing for the 0030 "
@@ -2575,8 +2623,12 @@ def check_0030_old_body_plant(cid):
             "SELECT (SELECT count(*) FROM app.accounts), "
             "(SELECT count(*) FROM app.account_locks), "
             "(SELECT count(*) FROM "
-            "app.account_lock_operations);")
-            == ["1|1|0"],
+            "app.account_lock_operations), "
+            "(SELECT count(*) FROM "
+            "app.account_operation_ledgers), "
+            "(SELECT count(*) FROM "
+            "app.account_operation_ledger_entries);")
+            == ["1|1|0|1|1"],
             "0030 old-body plant left state behind")
     print("row plant checks: lock transition bundle "
           "rejected under the slice 0020 validator, "
@@ -2587,7 +2639,8 @@ def check_0030_row_plants(cid, s):
     """Regression row plants for the slice 0030 repair, run
     after the clean apply inside transactions that roll
     back, against the seeded genesis baseline of one
-    account and one head. First a second genesis head
+    account, one lock head, one ledger head and one
+    ledger entry. First a second genesis bundle
     alone, its queued snapshot forced immediate. Then one
     valid lock transition bundle (genesis, head CAS,
     operation row) with all three lock constraint triggers
@@ -2613,13 +2666,22 @@ def check_0030_row_plants(cid, s):
            "app.trg_account_locks_valid "
            "IMMEDIATE;")
     require(s.send(
-        "SELECT count(*) FROM app.account_locks;") == ["2"],
+        "SELECT (SELECT count(*) FROM app.account_locks), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledgers), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledger_entries);")
+        == ["2|2|2"],
         "0030 genesis row plant left no head row behind")
     s.send("ROLLBACK;")
     require(s.send(
         "SELECT (SELECT count(*) FROM app.accounts), "
-        "(SELECT count(*) FROM app.account_locks);")
-        == ["1|1"],
+        "(SELECT count(*) FROM app.account_locks), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledgers), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledger_entries);")
+        == ["1|1|1|1"],
         "0030 genesis row plant did not roll back clean")
     print("row plant checks: genesis lock head accepted "
           "by the replaced validator, rolled back",
@@ -2637,15 +2699,23 @@ def check_0030_row_plants(cid, s):
         f"WHERE account_id = '{_ACCOUNT_0030}'), "
         "(SELECT count(*) FROM app.account_lock_operations), "
         "(SELECT count(*) FROM "
-        "app.account_unlock_initiate_history);")
-        == ["2|1|0"],
+        "app.account_unlock_initiate_history), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledgers), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledger_entries);")
+        == ["2|1|0|2|2"],
         "0030 valid lock bundle row plant state mismatch")
     s.send("ROLLBACK;")
     require(s.send(
         "SELECT (SELECT count(*) FROM app.accounts), "
         "(SELECT count(*) FROM app.account_locks), "
-        "(SELECT count(*) FROM app.account_lock_operations);")
-        == ["1|1|0"],
+        "(SELECT count(*) FROM app.account_lock_operations), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledgers), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledger_entries);")
+        == ["1|1|0|1|1"],
         "0030 valid lock bundle row plant did not roll "
         "back clean")
     print("row plant checks: valid lock transition bundle "
@@ -2664,8 +2734,12 @@ def check_0030_row_plants(cid, s):
         f"WHERE account_id = '{_ACCOUNT_0030}'), "
         "(SELECT count(*) FROM app.account_lock_operations), "
         "(SELECT count(*) FROM "
-        "app.account_unlock_initiate_history);")
-        == ["3|2|1"],
+        "app.account_unlock_initiate_history), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledgers), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledger_entries);")
+        == ["3|2|1|2|2"],
         "0030 initiate bundle row plant state mismatch")
     s.send("ROLLBACK;")
     require(s.send(
@@ -2673,8 +2747,12 @@ def check_0030_row_plants(cid, s):
         "(SELECT count(*) FROM app.account_locks), "
         "(SELECT count(*) FROM app.account_lock_operations), "
         "(SELECT count(*) FROM "
-        "app.account_unlock_initiate_history);")
-        == ["1|1|0|0"],
+        "app.account_unlock_initiate_history), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledgers), "
+        "(SELECT count(*) FROM "
+        "app.account_operation_ledger_entries);")
+        == ["1|1|0|0|1|1"],
         "0030 initiate bundle row plant did not roll "
         "back clean")
     print("row plant checks: initiate bundle with history "
@@ -2711,8 +2789,12 @@ def check_0030_row_plants(cid, s):
                 "(SELECT count(*) FROM "
                 "app.account_lock_operations), "
                 "(SELECT count(*) FROM "
-                "app.account_unlock_initiate_history);")
-                == ["1|1|0|0"],
+                "app.account_unlock_initiate_history), "
+                "(SELECT count(*) FROM "
+                "app.account_operation_ledgers), "
+                "(SELECT count(*) FROM "
+                "app.account_operation_ledger_entries);")
+                == ["1|1|0|0|1|1"],
                 f"0030 {label} plant left state behind")
         print(f"row plant checks: {label} rejected by the "
               "replaced validator, rolled back", flush=True)
@@ -2749,8 +2831,12 @@ def check_0030_row_plants(cid, s):
             "SELECT (SELECT count(*) FROM app.accounts), "
             "(SELECT count(*) FROM app.account_locks), "
             "(SELECT count(*) FROM "
-            "app.account_unlock_initiate_history);")
-            == ["1|1|0"],
+            "app.account_unlock_initiate_history), "
+            "(SELECT count(*) FROM "
+            "app.account_operation_ledgers), "
+            "(SELECT count(*) FROM "
+            "app.account_operation_ledger_entries);")
+            == ["1|1|0|1|1"],
             "0030 history delete plant left state behind")
     print("row plant checks: history delete snapshot "
           "rejected by the replaced validator, rolled back",
