@@ -1687,8 +1687,8 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-bảy migration + hằng assert của runner; tổng 5058 kiểm
-tra/2260 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+tám migration + hằng assert của runner; tổng 5281 kiểm
+tra/2322 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1741,7 +1741,11 @@ giao thức `_0027`, dedupe thiếu trục canceller, guard trục
 mới, grant mới, preflight state/hash định nghĩa/body
 digest/ACL/rule/`pg_default_acl`; fixture bị reject đỏ ở
 marker/bound/inventory/matrix/definition/ACL thật, không
-chỉ hash).
+chỉ hash), slice 0028 có 223 kiểm tra và 62 fixture đột
+biến (audit-only ACL/`pg_default_acl`/inventory gián tiếp
+object 0020–0024, name inventory 59/87/162/118, FK
+referenced-schema; fixture bị reject đỏ ở marker/inventory
+thật, không chỉ hash).
 Riêng bootstrap 0000 có 67 kiểm tra và 73 fixture đột biến,
 slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm
