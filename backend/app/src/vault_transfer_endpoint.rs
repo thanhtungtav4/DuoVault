@@ -138,11 +138,11 @@ use std::fmt;
 use duovault_contracts::VAULT_TRANSFER_NOT_AVAILABLE;
 use duovault_domain::ids::{DeviceId, VaultTransferId, VaultTransferOperationId};
 use duovault_domain::invite::UnixSeconds;
-use duovault_domain::sensitive_action::SensitiveActionGrant;
+use duovault_domain::sensitive_action::{GrantSessionBinding, SensitiveActionGrant};
 use duovault_domain::vault_transfer::{
-    VaultTransfer, VaultTransferCreateOutcome, VaultTransferOutcome, VaultTransferPolicy,
-    VaultTransferSnapshot, VerifiedRelayStoredAssertion, VerifiedVaultPairingAssertion,
-    VerifiedVaultReceiptIntegrityAssertion,
+    VaultTransfer, VaultTransferCreateOutcome, VaultTransferError, VaultTransferOutcome,
+    VaultTransferPolicy, VaultTransferSnapshot, VerifiedRelayStoredAssertion,
+    VerifiedVaultPairingAssertion, VerifiedVaultReceiptIntegrityAssertion,
 };
 
 use crate::auth_scope::AuthenticatedScope;
@@ -249,6 +249,33 @@ impl<'a> VaultTransferEndpoint<'a> {
             .map_err(|_| VaultTransferEndpointError)
     }
 
+    /// Khung chung của bốn thao tác trên aggregate đã tồn tại
+    /// (thử lại khởi tạo/lưu tạm relay/xác nhận nhận/promote):
+    /// cổng presenter, aggregate đúng tài khoản của scope, rồi
+    /// chạy thao tác domain trong critical section phiên sống
+    /// với binding kỳ vọng suy từ scope. Thứ tự cố định một chỗ
+    /// để thao tác mới không lệch invariant; bằng chứng đã nộp
+    /// cháy theo giá trị ở tầng gọi trên mọi đường.
+    fn run_on_transfer(
+        &self,
+        scope: &AuthenticatedScope,
+        transfer: &mut VaultTransfer,
+        server_snapshot: &VaultTransferSnapshot,
+        presenter: DeviceId,
+        server_now: UnixSeconds,
+        operation: impl FnOnce(
+            &mut VaultTransfer,
+            GrantSessionBinding,
+        ) -> Result<VaultTransferOutcome, VaultTransferError>,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        self.gate(scope, server_snapshot, presenter, server_now)?;
+        if transfer.account_id() != scope.account_id() {
+            return Err(VaultTransferEndpointError);
+        }
+        let expected = scope.session_id().session_binding();
+        self.run(scope, server_now, move || operation(transfer, expected))
+    }
+
     /// Khởi tạo chuyển két bởi máy nguồn trình diện: grant
     /// `TransferVault` + khẳng định ghép cặp bắt buộc bind
     /// exact phiên của scope, phiên còn sống, presenter là
@@ -309,27 +336,25 @@ impl<'a> VaultTransferEndpoint<'a> {
         server_snapshot: &VaultTransferSnapshot,
         server_now: UnixSeconds,
     ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
-        if transfer.account_id() != scope.account_id() {
-            return Err(VaultTransferEndpointError);
-        }
-        self.gate(
+        let presenter = transfer.source_device_id();
+        self.run_on_transfer(
             scope,
+            transfer,
             server_snapshot,
-            transfer.source_device_id(),
+            presenter,
             server_now,
-        )?;
-        let expected = scope.session_id().session_binding();
-        self.run(scope, server_now, move || {
-            transfer.retry_create(
-                operation_id,
-                grant,
-                pairing,
-                server_snapshot,
-                expected,
-                VaultTransferPolicy::cto(),
-                server_now,
-            )
-        })
+            move |transfer, expected| {
+                transfer.retry_create(
+                    operation_id,
+                    grant,
+                    pairing,
+                    server_snapshot,
+                    expected,
+                    VaultTransferPolicy::cto(),
+                    server_now,
+                )
+            },
+        )
     }
 
     /// Đánh dấu ciphertext đã lưu tạm ở relay bởi máy nguồn
@@ -355,26 +380,24 @@ impl<'a> VaultTransferEndpoint<'a> {
         server_snapshot: &VaultTransferSnapshot,
         server_now: UnixSeconds,
     ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
-        self.gate(
+        let presenter = transfer.source_device_id();
+        self.run_on_transfer(
             scope,
+            transfer,
             server_snapshot,
-            transfer.source_device_id(),
+            presenter,
             server_now,
-        )?;
-        if transfer.account_id() != scope.account_id() {
-            return Err(VaultTransferEndpointError);
-        }
-        let expected = scope.session_id().session_binding();
-        self.run(scope, server_now, move || {
-            transfer.mark_stored(
-                operation_id,
-                assertion,
-                server_snapshot,
-                expected,
-                VaultTransferPolicy::cto(),
-                server_now,
-            )
-        })
+            move |transfer, expected| {
+                transfer.mark_stored(
+                    operation_id,
+                    assertion,
+                    server_snapshot,
+                    expected,
+                    VaultTransferPolicy::cto(),
+                    server_now,
+                )
+            },
+        )
     }
 
     /// Xác nhận máy đích đã nhận đủ và kiểm toàn vẹn bởi máy
@@ -398,26 +421,24 @@ impl<'a> VaultTransferEndpoint<'a> {
         server_snapshot: &VaultTransferSnapshot,
         server_now: UnixSeconds,
     ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
-        self.gate(
+        let presenter = transfer.destination_device_id();
+        self.run_on_transfer(
             scope,
+            transfer,
             server_snapshot,
-            transfer.destination_device_id(),
+            presenter,
             server_now,
-        )?;
-        if transfer.account_id() != scope.account_id() {
-            return Err(VaultTransferEndpointError);
-        }
-        let expected = scope.session_id().session_binding();
-        self.run(scope, server_now, move || {
-            transfer.confirm_receipt(
-                operation_id,
-                assertion,
-                server_snapshot,
-                expected,
-                VaultTransferPolicy::cto(),
-                server_now,
-            )
-        })
+            move |transfer, expected| {
+                transfer.confirm_receipt(
+                    operation_id,
+                    assertion,
+                    server_snapshot,
+                    expected,
+                    VaultTransferPolicy::cto(),
+                    server_now,
+                )
+            },
+        )
     }
 
     /// Khởi tạo promote bởi máy đích trình diện: grant
@@ -437,26 +458,24 @@ impl<'a> VaultTransferEndpoint<'a> {
         server_snapshot: &VaultTransferSnapshot,
         server_now: UnixSeconds,
     ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
-        self.gate(
+        let presenter = transfer.destination_device_id();
+        self.run_on_transfer(
             scope,
+            transfer,
             server_snapshot,
-            transfer.destination_device_id(),
+            presenter,
             server_now,
-        )?;
-        if transfer.account_id() != scope.account_id() {
-            return Err(VaultTransferEndpointError);
-        }
-        let expected = scope.session_id().session_binding();
-        self.run(scope, server_now, move || {
-            transfer.initiate_promotion(
-                operation_id,
-                grant,
-                server_snapshot,
-                expected,
-                VaultTransferPolicy::cto(),
-                server_now,
-            )
-        })
+            move |transfer, expected| {
+                transfer.initiate_promotion(
+                    operation_id,
+                    grant,
+                    server_snapshot,
+                    expected,
+                    VaultTransferPolicy::cto(),
+                    server_now,
+                )
+            },
+        )
     }
 }
 
