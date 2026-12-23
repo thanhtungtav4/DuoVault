@@ -678,15 +678,16 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
   (exact key and SQL, fail-closed against the `PLANTS_0028`
   entry), plants it committed through a one-shot psql as the
   disposable container admin `postgres`, verifies from the
-  migrator session exactly one publication owned by
-  `postgres`, not all-tables, with exactly one
-  `pg_publication_namespace` row for schema `app`, runs the
-  migration in the migrator/owner session as for every other
-  plant, then in `finally` rolls the migrator transaction
-  back first, drops the publication as admin
-  (`DROP PUBLICATION planted_pub`, no `IF EXISTS`) and
-  verifies zero publication and namespace rows before
-  checking rejection and the 27-row ledger. It does not roll
+  migrator session exactly one `planted_pub` publication,
+  owned by `postgres`, not all-tables, with exactly one
+  `pg_publication_namespace` row for it in total, that row
+  for schema `app`, runs the migration in the migrator/owner
+  session as for every other plant, then in `finally` rolls
+  the migrator transaction back first, drops the publication
+  as admin (`DROP PUBLICATION planted_pub`, no `IF EXISTS`)
+  and verifies zero `planted_pub` rows and zero namespace
+  rows for schema `app` before checking rejection and the
+  27-row ledger. It does not roll
   back with the other 32 plants.
   The fixture itself has not run in this slice (no Docker/PG17 on
   the authoring VM); that run is the residual proof, array-type

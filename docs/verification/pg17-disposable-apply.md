@@ -119,8 +119,9 @@ nên admin disposable của container trồng committed qua
 one-shot psql `postgres` theo pin `ADMIN_PLANTS`, migration
 vẫn chạy session migrator, rồi rollback session migrator
 trước, `DROP PUBLICATION planted_pub` (không `IF EXISTS`)
-trong `finally` và verify 0 hàng publication/namespace rồi
-mới kiểm reject + ledger 27; áp 0028 sạch
+trong `finally` và verify 0 hàng `planted_pub` cùng 0 hàng
+namespace của schema `app` rồi mới kiểm reject + ledger 27;
+áp 0028 sạch
 và chạy lại không pending. Toàn bộ plant/áp sạch ở đoạn này
 là mô tả thiết kế fixture trong code; lượt chạy thật của Dot
 (PR #19) dừng sạch ở preflight `0025` trước các bước đó, nên
