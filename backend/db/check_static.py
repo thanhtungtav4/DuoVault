@@ -1835,11 +1835,13 @@ def _check_references_and_instants(
 
 
 def _check_forbidden(check: Check, scan: str, words: list,
-                     prefix: str) -> None:
+                     prefix: str, skip_phrases=()) -> None:
     for word in words:
         check(re.search(rf"\b{word}\b", scan) is None,
               f"{prefix}absent in code: {word!r}")
     for phrase in FORBIDDEN_PHRASES:
+        if phrase in skip_phrases:
+            continue
         check(phrase not in scan, f"{prefix}absent in code: {phrase!r}")
     for pattern, label in FORBIDDEN_PATTERNS:
         check(re.search(pattern, scan) is None,
@@ -1867,7 +1869,8 @@ def _check_naming(check: Check, expected_constraints: dict,
 
 def _check_balance(check: Check, bare: str,
                    expected_functions: list, prefix: str,
-                   dollar_label: str) -> None:
+                   dollar_label: str,
+                   extra_dollar_blocks: int = 0) -> None:
     depth, balanced = 0, True
     for char in bare:
         depth += (char == "(") - (char == ")")
@@ -1876,7 +1879,9 @@ def _check_balance(check: Check, bare: str,
             break
     check(balanced and depth == 0,
           f"{prefix}parentheses are balanced")
-    check(bare.count("$$") == 2 * len(expected_functions), dollar_label)
+    check(bare.count("$$") == 2 * (len(expected_functions)
+                                   + extra_dollar_blocks),
+          dollar_label)
 
 
 def _fixture_once(sql: str, prefix: str = ""):
@@ -20296,17 +20301,8 @@ def validate_0024(sql: str) -> tuple[int, list[str]]:
     # digest, channel-copy or budget axis can hide in this
     # slice: the declared size is read from the transfer row
     # exactly once, in the meter guard.
-    for word in FORBIDDEN_WORDS_0024:
-        check(re.search(rf"\b{word}\b", scan) is None,
-              f"0024 absent in code: {word!r}")
-    for phrase in FORBIDDEN_PHRASES:
-        if phrase in ("if not exists", "quote_ident"):
-            continue
-        check(phrase not in scan,
-              f"0024 absent in code: {phrase!r}")
-    for pattern, label in FORBIDDEN_PATTERNS:
-        check(re.search(pattern, scan) is None,
-              f"0024 absent in code: {label}")
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0024, "0024 ",
+                     skip_phrases=("if not exists", "quote_ident"))
     check(scan.count("quote_ident") == 2
           and scan.count("if not exists") == 1,
           "0024 quote_ident and IF NOT EXISTS only in the "
@@ -20456,18 +20452,10 @@ def validate_0024(sql: str) -> tuple[int, list[str]]:
 
     # Parentheses balance plus dollar-quote pairing: the four
     # functions and the one preflight DO block.
-    depth, balanced = 0, True
-    for char in bare:
-        depth += (char == "(") - (char == ")")
-        if depth < 0:
-            balanced = False
-            break
-    check(balanced and depth == 0,
-          "0024 parentheses are balanced")
-    check(bare.count("$$") == 2 * (len(EXPECTED_FUNCTIONS_0024)
-                                   + 1),
-          "0024 dollar-quote markers pair with function and "
-          "preflight inventory")
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0024, "0024 ",
+                   "0024 dollar-quote markers pair with function "
+                   "and preflight inventory",
+                   extra_dollar_blocks=1)
 
     return checker.checks, checker.failures
 
