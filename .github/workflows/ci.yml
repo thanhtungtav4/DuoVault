@@ -1,20 +1,26 @@
 # CI tiết kiệm phút chạy:
-# - Chỉ chạy trên pull request (main được bảo vệ, merge kiểu squash từ PR đã xanh) và khi bấm tay.
+# - Chạy trên pull request, push lên main (kiểm chứng sau merge, gồm
+#   PostgreSQL 17) và khi bấm tay.
 # - Chỉ runner Linux. iOS build/test trên máy (Xcode); workflow ios.yml chỉ chạy khi bấm tay.
 # - Job Rust/Android bị bỏ qua (không tính phút) khi PR không đụng tới thư mục đó.
 #   Job bị bỏ qua vẫn báo "Success" cho required checks.
+# - Job pg17 độc lập (không needs docs) và luôn báo check: trên PR chỉ bỏ
+#   qua bước chạy thật khi paths-filter khẳng định db == 'false'; push,
+#   bấm tay và output rỗng/lạ đều chạy thật (fail-closed).
 name: ci
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   docs:
@@ -178,3 +184,64 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
       - run: ./gradlew assembleDebug testDebugUnitTest lintDebug
+
+  pg17:
+    name: PostgreSQL 17 fresh apply and resume
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Detect changed DB areas
+        id: changes
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
+        with:
+          filters: |
+            db:
+              - 'backend/db/**'
+              - 'tools/db/**'
+              - '.github/workflows/ci.yml'
+
+      # Hai điều kiện dưới đây là phủ định chính xác của nhau, nên đúng
+      # một bước chạy trong mọi trường hợp:
+      # - chạy thật: không phải PR, hoặc db != 'false' (gồm 'true', rỗng
+      #   và mọi output lạ — fail-closed thay vì im lặng bỏ qua);
+      # - bỏ qua: chỉ khi PR và db == 'false'.
+      - name: Apply bootstrap and migrations on a disposable PostgreSQL 17
+        if: github.event_name != 'pull_request' || steps.changes.outputs.db != 'false'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          echo "PostgreSQL 17 fresh apply and resume: event=$EVENT_NAME sha=$COMMIT_SHA - running tools/db/test_pg17.py"
+          {
+            echo "### PostgreSQL 17 fresh apply and resume"
+            echo ""
+            echo "- Event: \`$EVENT_NAME\`"
+            echo "- SHA: \`$COMMIT_SHA\`"
+            echo "- Result: running \`/usr/bin/python3 -Bu tools/db/test_pg17.py\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          /usr/bin/python3 -Bu tools/db/test_pg17.py
+          echo "PostgreSQL 17 fresh apply and resume: event=$EVENT_NAME sha=$COMMIT_SHA - completed successfully"
+          echo "- Completed: success" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Skip PostgreSQL 17 (no DB changes)
+        if: github.event_name == 'pull_request' && steps.changes.outputs.db == 'false'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          echo "PostgreSQL 17 fresh apply and resume: event=$EVENT_NAME sha=$COMMIT_SHA - skipped, no changes to backend/db, tools/db, or .github/workflows/ci.yml"
+          {
+            echo "### PostgreSQL 17 fresh apply and resume"
+            echo ""
+            echo "- Event: \`$EVENT_NAME\`"
+            echo "- SHA: \`$COMMIT_SHA\`"
+            echo "- Result: skipped - no changes to \`backend/db\`, \`tools/db\`, or \`.github/workflows/ci.yml\`"
+          } >> "$GITHUB_STEP_SUMMARY"
