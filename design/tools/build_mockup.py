@@ -166,19 +166,28 @@ def ic(name, cls='', extra=''):
     # Icon trang trí: tên accessible nằm ở chữ hiển thị hoặc aria-label của nút chứa nó.
     return f'<svg class="ic {cls}" aria-hidden="true" focusable="false"{extra}><use href="#{name}"/></svg>'
 def G(go): return f' data-go="{go}"' if go else ''
+# Focus mặc định khi vào màn bằng bàn phím: màn mà hotspot đầu tiên là hành
+# động phá hoại/cấp quyền/xác thực (xóa bản gốc, cho xem, gia hạn, Face ID,
+# giả lập chụp) phải đánh dấu tường minh điểm focus an toàn bằng
+# data-focus-first — nút an toàn (Giữ lại/Từ chối/Quay lại/mật khẩu), hoặc
+# tiêu đề tabindex="-1" khi không có nút an toàn (màn 30: Gia hạn/Xóa space)
+# để Enter auto-repeat/quán tính không kích hoạt hành động đó. Không đổi
+# thứ tự DOM, không tabindex dương. focusFirst ưu tiên dấu này, fallback
+# hotspot đầu tiên (các màn còn lại nút đầu đã là Quay lại/Đóng/điều hướng).
+def FF(focus_first): return ' data-focus-first' if focus_first else ''
 def status(): return '<div class="status"><span class="mono">9:41</span><span class="island"></span><span class="batt"></span></div>'
 def home(): return '<div class="home"><i></i></div>'
-def ibtn(icon, go, label, cls='', style=''):
+def ibtn(icon, go, label, cls='', style='', focus_first=False):
     # Nút chỉ có icon: label (hành động + đích) bắt buộc, không để tên accessible rỗng.
     if not label or not label.strip(): raise ValueError('ibtn cần label')
-    return f'<button type="button" class="iconbtn {cls}"{G(go)} aria-label="{label}" style="{style}">{ic(icon)}</button>'
+    return f'<button type="button" class="iconbtn {cls}"{G(go)}{FF(focus_first)} aria-label="{label}" style="{style}">{ic(icon)}</button>'
 def hdr(back=None, right='', icon='back', mid=''):
     labels = {'back': 'Quay lại', 'x': 'Đóng'}
     l = ibtn(icon, back, labels[icon], cls='ghost') if back is not None else '<span></span>'
     return f'<div class="hdr">{l}{mid}{right or "<span></span>"}</div>'
-def btn(label, kind='primary', go=None, icon=None, style=''):
+def btn(label, kind='primary', go=None, icon=None, style='', focus_first=False):
     i = ic(icon) if icon else ''
-    return f'<button type="button" class="btn {kind}"{G(go)} style="{style}">{i}{label}</button>'
+    return f'<button type="button" class="btn {kind}"{G(go)}{FF(focus_first)} style="{style}">{i}{label}</button>'
 def chip(t, k='', icon=None, go=None, style=''):
     inner = f'{ic(icon,"s") if icon else ""}{t}'
     if go: return f'<button type="button" class="chip {k}"{G(go)} style="{style}">{inner}</button>'
@@ -299,7 +308,7 @@ add('Két','Mở két','Mỗi lần mở két cần sinh trắc học hoặc m�
  '<div style="height:84px"></div>', dial('lock'),
  '<div class="t-xl" style="margin-top:36px;text-align:center">Két đang khóa</div>',
  '<div class="t-md mut" style="margin-top:8px;text-align:center">Nội dung chỉ được giải mã trên máy này.</div>',
- '<div class="spacer"></div><div class="btns">', btn('Mở bằng Face ID','primary',9,'face'), btn('Dùng mật khẩu két','plain',9), '</div>',
+ '<div class="spacer"></div><div class="btns">', btn('Mở bằng Face ID','primary',9,'face'), btn('Dùng mật khẩu két','plain',9,focus_first=True), '</div>',
  f'<div class="row t-sm dim" style="justify-content:center;margin-bottom:6px">{ic("shield","s")}Máy chính của két</div>')))
 
 add('Két','Két','Lưới ảnh/video, trạng thái sao lưu ở đầu, nút Nhập trong vùng ngón cái.', phone(B(
@@ -333,7 +342,7 @@ add('Két','Đang mã hóa','Mã hóa trên máy rồi mới ghi vào két; khô
 
 add('Két','Xóa bản gốc?','Hỏi sau khi nhập; hệ điều hành sẽ xác nhận thêm (FR-03).', phone(
  B('<div class="t-xl" style="margin-top:44px">Két</div>', tiles([4,1,6,2,7,3,9,5,8],None,style='margin-top:16px')),
- bg='').replace(home(), f'<div class="dim-bg"></div><div class="sheet"><div class="grab"></div><span class="badge">{ic("check","l")}</span><div class="t-lg" style="margin-top:16px">Đã nhập 6 mục vào két</div><div class="t-md mut" style="margin-top:8px">Xóa 6 bản gốc khỏi thư viện ảnh của máy? Bản trong két đã được mã hóa và không bị ảnh hưởng.</div>{note("Chỉ xóa khi két đã sao lưu xong; chưa sao lưu mà mất máy thì mất hẳn. Hệ điều hành sẽ hỏi bạn xác nhận lần nữa. Ảnh đã xóa vào mục “Đã xóa gần đây” của máy.","", "info","margin-top:14px")}<div class="btns" style="margin-top:16px">{btn("Xóa bản gốc","light",9)}{btn("Giữ lại","plain",9)}</div><div class="home"><i></i></div></div>'))
+ bg='').replace(home(), f'<div class="dim-bg"></div><div class="sheet"><div class="grab"></div><span class="badge">{ic("check","l")}</span><div class="t-lg" style="margin-top:16px">Đã nhập 6 mục vào két</div><div class="t-md mut" style="margin-top:8px">Xóa 6 bản gốc khỏi thư viện ảnh của máy? Bản trong két đã được mã hóa và không bị ảnh hưởng.</div>{note("Chỉ xóa khi két đã sao lưu xong; chưa sao lưu mà mất máy thì mất hẳn. Hệ điều hành sẽ hỏi bạn xác nhận lần nữa. Ảnh đã xóa vào mục “Đã xóa gần đây” của máy.","", "info","margin-top:14px")}<div class="btns" style="margin-top:16px">{btn("Xóa bản gốc","light",9)}{btn("Giữ lại","plain",9,focus_first=True)}</div><div class="home"><i></i></div></div>'))
 
 add('Két','Xem trong két','Trong két được xuất và chia sẻ vào space; khác với khi xem trong space.', phone(
  '<div class="body" style="padding:0"></div>', cls='', bg='<div class="media"><div class="scene photo"></div></div><div class="scrim-t"></div><div class="scrim-b"></div>'
@@ -419,7 +428,7 @@ add('Space','Thêm từ két','Thấy trước dung lượng sau khi thêm; GPS 
 
 add('Space','Xem video trong space','Giải mã từng khúc khi phát, tua được. Watermark mã ngắn + thời điểm (O6). Chạm vào video để giả lập chụp màn hình.', phone(
  '<div class="body" style="padding:0"></div>', bg=f'<button type="button" class="media"{G(31)} aria-label="Video trong space, chạm để giả lập chụp màn hình"><div class="scene"></div>'+''.join(f'<span class="wm mono" style="left:{x}px;top:{y}px">K7Q2 · 13/12 14:32</span>' for x,y in [(24,170),(150,330),(40,480)])+'</button><div class="scrim-t"></div><div class="scrim-b"></div>'
- ).replace(status(), status()+f'<div style="position:absolute;top:56px;left:20px;right:20px;z-index:3" class="row between">{ibtn('back', 20, 'Quay lại màn Nội dung space')}<div style="text-align:center"><div class="t-md b">Đà Lạt tháng 11</div><div class="t-sm mut">Minh thêm · 18/11</div></div>{ibtn('info', 23, 'Thông tin, tới màn Quản lý space')}</div>').replace(home(), '<div style="position:absolute;left:20px;right:20px;bottom:40px;z-index:3"><div class="row between t-sm mono"><span>1:12</span><span class="mut">-2:01</span></div><div class="track"><u></u><i></i><b></b></div><div class="row" style="justify-content:center;gap:44px;margin-top:14px">'+ic('refresh','l')+'<div class="pbtn">'+ic('pause','l')+'</div>'+ic('arrow','l')+'</div><div class="row t-sm dim" style="justify-content:center;margin-top:18px">'+ic('eyeoff','s')+'App không có nút tải về/xuất; không ngăn được quay bằng máy khác</div></div>'+home()))
+ ).replace(status(), status()+f'<div style="position:absolute;top:56px;left:20px;right:20px;z-index:3" class="row between">{ibtn('back', 20, 'Quay lại màn Nội dung space', focus_first=True)}<div style="text-align:center"><div class="t-md b">Đà Lạt tháng 11</div><div class="t-sm mut">Minh thêm · 18/11</div></div>{ibtn('info', 23, 'Thông tin, tới màn Quản lý space')}</div>').replace(home(), '<div style="position:absolute;left:20px;right:20px;bottom:40px;z-index:3"><div class="row between t-sm mono"><span>1:12</span><span class="mut">-2:01</span></div><div class="track"><u></u><i></i><b></b></div><div class="row" style="justify-content:center;gap:44px;margin-top:14px">'+ic('refresh','l')+'<div class="pbtn">'+ic('pause','l')+'</div>'+ic('arrow','l')+'</div><div class="row t-sm dim" style="justify-content:center;margin-top:18px">'+ic('eyeoff','s')+'App không có nút tải về/xuất; không ngăn được quay bằng máy khác</div></div>'+home()))
 
 add('Space','Quản lý space','Ma trận quyền FR-06; công tắc là minh họa chưa bấm đổi — đổi quyền/thu hồi cần xác nhận + reauth máy chính gắn thao tác và đích.', phone(B(
  hdr(20, f'<button type="button" class="t-sm b jade"{G(24)}>Nhật ký</button>'),
@@ -474,7 +483,7 @@ add('Quy tắc truy cập','Cùng online — thành viên','Chỉ xem khi chủ 
 
 add('Quy tắc truy cập','Cùng online — chủ','Trên máy chủ space: chấp thuận hoặc từ chối từng phiên.', phone(
  B('<div class="t-xl" style="margin-top:44px">Space</div>'+scard('Hai đứa mình','Bạn là chủ · 37 mục',chip('Cùng online','', 'wifi'),None,'<span class="avatar av-m">M</span>',2,5)),
- bg='').replace(home(), f'<div class="dim-bg"></div><div class="sheet"><div class="grab"></div><div class="row" style="gap:12px"><span class="avatar av-m" style="width:48px;height:48px;font-size:15px">M</span><div><div class="t-lg">Minh muốn xem</div><div class="t-sm dim">“Hai đứa mình” · Pixel 9 đã xác minh</div></div></div><div class="t-md mut" style="margin-top:14px">Minh chỉ xem được khi bạn vẫn mở app. Bạn có thể dừng bất cứ lúc nào.</div><div class="btns" style="margin-top:18px">{btn("Cho xem","primary",14,"check")}{btn("Từ chối","plain",14)}</div><div class="home"><i></i></div></div>'))
+ bg='').replace(home(), f'<div class="dim-bg"></div><div class="sheet"><div class="grab"></div><div class="row" style="gap:12px"><span class="avatar av-m" style="width:48px;height:48px;font-size:15px">M</span><div><div class="t-lg">Minh muốn xem</div><div class="t-sm dim">“Hai đứa mình” · Pixel 9 đã xác minh</div></div></div><div class="t-md mut" style="margin-top:14px">Minh chỉ xem được khi bạn vẫn mở app. Bạn có thể dừng bất cứ lúc nào.</div><div class="btns" style="margin-top:18px">{btn("Cho xem","primary",14,"check")}{btn("Từ chối","plain",14,focus_first=True)}</div><div class="home"><i></i></div></div>'))
 
 add('Quy tắc truy cập','Hết hạn — thành viên','Hết hạn thì ngừng xem; chỉ chủ gia hạn được (FR-08).', phone(B(
  hdr(14),
@@ -486,7 +495,7 @@ add('Quy tắc truy cập','Hết hạn — thành viên','Hết hạn thì ng�
 
 add('Quy tắc truy cập','Hết hạn — chủ gia hạn','Chủ gia hạn hoặc xóa cho cả hai (FR-08, FR-14).', phone(
  B('<div class="t-xl" style="margin-top:44px">Space</div>'+scard('Kỷ niệm 1 năm','Bạn là chủ · 64 mục',chip('Hết hạn với Minh','g','clock'),None,'<span class="avatar av-m">M</span>',4,4)),
- bg='').replace(home(), f'<div class="dim-bg"></div><div class="sheet"><div class="grab"></div><span class="badge g">{ic("hourglass","l")}</span><div class="t-lg" style="margin-top:14px">Gia hạn cho Minh?</div><div class="t-md mut" style="margin-top:8px">Minh không xem được từ 08:00 hôm nay.</div><div class="pills" style="margin-top:16px"><span>24 giờ</span><span class="on">7 ngày</span><span>30 ngày</span><span>Tự đặt</span></div><div class="btns" style="margin-top:18px">{btn("Gia hạn 7 ngày","primary",20)}{btn("Xóa space","plain",14,style="color:var(--red)")}</div><div class="home"><i></i></div></div>'))
+ bg='').replace(home(), f'<div class="dim-bg"></div><div class="sheet"><div class="grab"></div><span class="badge g">{ic("hourglass","l")}</span><div class="t-lg" style="margin-top:14px" data-focus-first tabindex="-1">Gia hạn cho Minh?</div><div class="t-md mut" style="margin-top:8px">Minh không xem được từ 08:00 hôm nay.</div><div class="pills" style="margin-top:16px"><span>24 giờ</span><span class="on">7 ngày</span><span>30 ngày</span><span>Tự đặt</span></div><div class="btns" style="margin-top:18px">{btn("Gia hạn 7 ngày","primary",20)}{btn("Xóa space","plain",14,style="color:var(--red)")}</div><div class="home"><i></i></div></div>'))
 
 # ---------------- Sự cố & rời đi ----------------
 add('Sự cố và rời đi','Phát hiện chụp màn hình','Nội dung bị che khi phát hiện được; tạm khóa chỉ người này trong space này (FR-10).', phone(
@@ -726,6 +735,7 @@ add('Chuyển chủ, tài khoản và sao lưu','Kiểm tra lại khóa khôi ph
  '<div class="spacer"></div><div class="btns">', btn('Kiểm tra trên máy (demo khớp/không khớp)','primary',None,'key',style='height:44px;font-size:13px'), btn('Về Cài đặt','plain',37,style='height:44px'), '</div>')))
 
 assert len(S)==54, len(S)
+for _n,_sec,_t,_d,_h in S: assert _h.count('data-focus-first')<=1, f'màn {_n} nhiều dấu focus-first'
 
 # ---------- outputs ----------
 HEAD = f'<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{t}}</title><style>{CSS}{{extra}}</style></head><body>{defs}'
@@ -780,7 +790,7 @@ document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('on',+b.dataset.
 cur=n;const c=CAPS[n-1];sec.textContent='Luồng: '+c.s;ttl.textContent=c.t;dsc.textContent=c.d;
 crumb.textContent=hist.length?('Đường đi: '+[...hist.slice(-6),n].join(' → ')):'';history.replaceState(null,'','#'+n);
 const a=document.querySelector('.nav.on');if(a&&innerWidth>1040)a.scrollIntoView({{block:'nearest'}});}}
-function focusFirst(n){{const f=document.querySelector('#v'+n+' [data-go]');if(f)f.focus();}}
+function focusFirst(n){{const v=document.querySelector('#v'+n);const f=v.querySelector('[data-focus-first]')||v.querySelector('[data-go]');if(f)f.focus();}}
 document.addEventListener('click',e=>{{const g=e.target.closest('[data-go]');if(g){{e.preventDefault();const n=+g.dataset.go;show(n);if(e.detail===0)focusFirst(n);return}}const j=e.target.closest('[data-jump]');if(j)show(+j.dataset.jump);}});
 backBtn.onclick=e=>{{if(hist.length){{const n=hist.pop();show(n,false);if(e.detail===0)focusFirst(n);}}}};
 restart.onclick=e=>{{hist=[];show(1,false);if(e.detail===0)focusFirst(1);}};

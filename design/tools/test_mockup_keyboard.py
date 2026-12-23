@@ -9,8 +9,10 @@ Giới hạn của test tĩnh (không có trình duyệt):
 - Tên accessible tính gần đúng: aria-label nếu có, không thì textContent
   đã gộp khoảng trắng. Không mô phỏng aria-labelledby, nội dung sinh bởi
   CSS, hay phần tử ẩn/hiện theo CSS/JS.
-- JS quản lý focus không được thực thi; chỉ khẳng định chuỗi mã nguồn
-  (e.detail===0, focusFirst) còn hiện diện.
+- JS quản lý focus không được thực thi; chỉ khẳng định nguyên văn chuỗi mã
+  nguồn focusFirst/show (ưu tiên data-focus-first, ẩn view không active)
+  và điểm focus mặc định suy ra tĩnh từ DOM (dấu data-focus-first, không
+  thì hotspot đầu tiên). Hành vi Enter/Tab thật cần trình duyệt.
 """
 import collections
 import pathlib
@@ -47,6 +49,40 @@ EXPECTED_GO = {
 TOTAL_GO = 183
 DEMO_BUTTONS = 11  # button demo không data-go trong khung, giữ nguyên focusable
 ARIA_LABEL_BUTTONS = 78  # 49 nút icon + 27 tile + 1 media + 1 OTP
+
+# Tên điểm focus mặc định từng màn khi vào bằng bàn phím (data-focus-first
+# nếu có, không thì hotspot đầu tiên). Chốt cả 54 màn: màn phá hoại/cấp
+# quyền/xác thực không được focus mặc định vào hành động đó (Enter
+# auto-repeat/quán tính kích hoạt nhầm) — 8 mật khẩu thay Face ID, 12 Giữ
+# lại thay Xóa bản gốc, 22 Quay lại thay media giả lập chụp, 28 Từ chối
+# thay Cho xem, 30 tiêu đề (không có nút an toàn: Gia hạn/Xóa space).
+EXPECTED_FOCUS_FIRST = {
+    1: "Bắt đầu", 2: "Quay lại", 3: "Quay lại", 4: "Quay lại",
+    5: "Quay lại", 6: "Quay lại", 7: "Quay lại",
+    8: "Dùng mật khẩu két", 9: "Khóa két, tới màn Mở két", 10: "Đóng",
+    11: "Đóng", 12: "Giữ lại", 13: "Quay lại màn Két",
+    14: "Tạo space mới, tới màn Chọn cloud", 15: "Quay lại",
+    16: "Quay lại", 17: "Quay lại", 18: "Đóng", 19: "Đóng",
+    20: "Quay lại", 21: "Đóng", 22: "Quay lại màn Nội dung space",
+    23: "Quay lại", 24: "Quay lại", 25: "Đóng", 26: "Quay lại",
+    27: "Quay lại", 28: "Từ chối", 29: "Quay lại",
+    30: "Gia hạn cho Minh?", 31: "Đã hiểu", 32: "Quay lại", 33: "Đóng",
+    34: "Quay lại", 35: "Quay lại", 36: "Quay lại", 37: "Nâng cấp",
+    38: "Quay lại", 39: "Quay lại", 40: "Quay lại", 41: "Quay lại",
+    42: "Đã hiểu", 43: "Đóng", 44: "Quay lại", 45: "Quay lại",
+    46: "Quay lại", 47: "Quay lại", 48: "Quay lại", 49: "Quay lại",
+    50: "Quay lại", 51: "Quay lại", 52: "Quay lại", 53: "Quay lại",
+    54: "Quay lại",
+}
+# Màn phải đánh dấu data-focus-first tường minh (hotspot đầu không an toàn).
+FOCUS_FIRST_SCREENS = {8, 12, 22, 28, 30}
+# Lớp hai sau bảng chốt trên: nút focus mặc định không bao giờ mang tên
+# hành động phá hoại/cấp quyền/xác thực, kể cả khi bảng chốt bị sửa ẩu.
+# (Tiêu đề màn 30 không phải nút nên không áp denylist này.)
+FOCUS_FIRST_DENY = re.compile(
+    r"xóa|thu hồi|cho xem|cấp quyền|đóng tài khoản|gia hạn|hủy lời mời|"
+    r"rời space|chuyển chủ|mở bằng face id|giả lập chụp|để hệ thống xóa",
+    re.IGNORECASE)
 
 VOID = {"meta", "link", "br", "hr", "img", "input", "use", "path", "rect",
         "circle", "line", "polyline", "polygon"}
@@ -123,6 +159,12 @@ def in_phone(node):
     return any("phone" in a.classes for a in node.ancestors())
 
 
+def descendants(node):
+    for child in node.children:
+        yield child
+        yield from descendants(child)
+
+
 def view_number(node):
     for a in node.ancestors():
         if "view" in a.classes and a.attrs.get("id", "").startswith("v"):
@@ -176,11 +218,15 @@ class MockupKeyboardTest(unittest.TestCase):
         for node in self.hotspots:
             self.assertEqual(node.tag, "button",
                              f"hotspot còn là <{node.tag}>")
-        # Không tabindex ở bất cứ đâu trong khung: không tabindex dương,
-        # không tabindex=0 + role=button + keydown tự chế.
+        # Không tabindex dương/0 trong khung, không role=button + keydown tự
+        # chế. Ngoại lệ duy nhất: tiêu đề data-focus-first tabindex="-1"
+        # (màn 30, focus chương trình được nhưng không vào thứ tự Tab).
         for node in self.proto_nodes:
             if in_phone(node):
-                self.assertNotIn("tabindex", node.attrs)
+                if "tabindex" in node.attrs:
+                    self.assertEqual(node.attrs["tabindex"], "-1")
+                    self.assertIn("data-focus-first", node.attrs)
+                    self.assertNotEqual(node.tag, "button")
                 self.assertNotEqual(node.attrs.get("role"), "button")
 
     def test_accessible_names_nonempty_and_unique_per_screen(self):
@@ -246,7 +292,10 @@ class MockupKeyboardTest(unittest.TestCase):
         enabled = [n for n in buttons if "disabled" not in n.attrs]
         self.assertEqual(enabled, [], "gallery còn button enabled (Tab chết)")
         for node in self.gallery_nodes:
-            self.assertNotIn("tabindex", node.attrs)
+            if "tabindex" in node.attrs:
+                # Chỉ tiêu đề màn 30 tabindex="-1" (không vào thứ tự Tab).
+                self.assertEqual(node.attrs["tabindex"], "-1")
+                self.assertIn("data-focus-first", node.attrs)
         gallery_go = [n for n in self.gallery_nodes if "data-go" in n.attrs]
         self.assertEqual(len(gallery_go), TOTAL_GO)
 
@@ -259,10 +308,87 @@ class MockupKeyboardTest(unittest.TestCase):
         self.assertIn("button:disabled", self.gallery)
         self.assertIn("-webkit-text-fill-color:currentColor", self.gallery)
 
+    def test_default_focus_is_safe_on_every_screen(self):
+        # Suy điểm focus mặc định như focusFirst: data-focus-first trong
+        # view, không thì hotspot đầu tiên. Chốt tên cả 54 màn + denylist.
+        marked = collections.defaultdict(list)
+        first_hotspot = {}
+        for node in self.proto_nodes:
+            number = view_number(node)
+            if number is None or not in_phone(node):
+                continue
+            if "data-focus-first" in node.attrs:
+                marked[number].append(node)
+            if "data-go" in node.attrs and number not in first_hotspot:
+                first_hotspot[number] = node
+        self.assertEqual(set(marked), FOCUS_FIRST_SCREENS,
+                         "màn đánh dấu data-focus-first đổi khác chốt")
+        for number in range(1, 55):
+            self.assertLessEqual(len(marked[number]), 1,
+                                 f"màn {number} nhiều dấu focus-first")
+            target = marked[number][0] if marked[number] \
+                else first_hotspot[number]
+            name = target.accessible_name()
+            self.assertEqual(name, EXPECTED_FOCUS_FIRST[number],
+                             f"màn {number} focus mặc định {name!r}")
+            if target.tag == "button":
+                self.assertIsNone(
+                    FOCUS_FIRST_DENY.search(name),
+                    f"màn {number} focus mặc định vào hành động nguy hiểm: "
+                    f"{name!r}")
+                self.assertIn("data-go", target.attrs)
+                self.assertNotIn("tabindex", target.attrs)
+            else:
+                # Chỉ màn 30: tiêu đề, Enter không kích hoạt gì, Tab tiếp
+                # mới tới Gia hạn/Xóa space một cách chủ động.
+                self.assertEqual(number, 30)
+                self.assertNotIn("data-go", target.attrs)
+                self.assertEqual(target.attrs.get("tabindex"), "-1")
+        gallery_marked = [n for n in self.gallery_nodes
+                          if "data-focus-first" in n.attrs]
+        self.assertEqual(len(gallery_marked), len(FOCUS_FIRST_SCREENS))
+
+    def test_inactive_views_hidden(self):
+        # HTML tĩnh: mọi view hidden; show(n) lúc chạy bỏ hidden đúng view
+        # active và đặt lại hidden cho mọi view còn lại (nguyên văn dòng JS,
+        # mutation bỏ logic ẩn view sẽ đỏ ở đây).
+        views = [n for n in self.proto_nodes if "view" in n.classes]
+        self.assertEqual(len(views), 54)
+        for view in views:
+            self.assertIn("hidden", view.attrs,
+                          f"view {view.attrs.get('id')} không hidden tĩnh")
+        self.assertIn(
+            "document.querySelectorAll('.view')"
+            ".forEach(v=>v.hidden=v.id!=='v'+n);",
+            self.prototype)
+
+    def test_back_close_icon_labels_match_semantics(self):
+        # Icon back phải tên Quay lại..., icon x phải tên Đóng... (đổi nhãn
+        # trong hdr là đỏ, kể cả khi tên vẫn không rỗng/duy nhất).
+        seen = collections.Counter()
+        for node in self.phone_buttons:
+            hrefs = [d.attrs.get("href") for d in descendants(node)
+                     if d.tag == "use"]
+            for href, prefix in (("#back", "Quay lại"), ("#x", "Đóng")):
+                if href in hrefs:
+                    seen[href] += 1
+                    self.assertTrue(
+                        node.accessible_name().startswith(prefix),
+                        f"màn {view_number(node)} icon {href} nhưng tên "
+                        f"{node.accessible_name()!r}")
+        self.assertGreater(seen["#back"], 0)
+        self.assertGreater(seen["#x"], 0)
+
     def test_keyboard_focus_management_js_present(self):
-        # Chỉ kiểm tra tĩnh sự hiện diện; hành vi thật cần trình duyệt.
+        # Nguyên văn focusFirst: ưu tiên data-focus-first, fallback hotspot
+        # đầu tiên — mutation focus phần tử thứ N/index khác sẽ đỏ ở đây.
+        # Chỉ kiểm tra tĩnh; hành vi thật cần trình duyệt.
         self.assertIn("e.detail===0", self.prototype)
-        self.assertIn("focusFirst", self.prototype)
+        self.assertIn(
+            "function focusFirst(n){const v=document.querySelector('#v'+n);"
+            "const f=v.querySelector('[data-focus-first]')"
+            "||v.querySelector('[data-go]');if(f)f.focus();}",
+            self.prototype)
 
 
 if __name__ == "__main__":
