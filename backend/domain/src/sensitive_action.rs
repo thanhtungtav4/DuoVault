@@ -331,9 +331,9 @@
 //!   máy chính, đích trong grant, UUID trùng
 //!   [`crate::ids::VaultTransferOperationId`] của thao tác khởi
 //!   tạo), không phải lúc promote hiệu lực — promote hiệu lực
-//!   tiêu hao token hoàn tất mint tại `effectuate_promotion` sau
-//!   cửa sổ hủy, không grant, không tiêu hao lại định danh nhạy
-//!   cảm. Thử lại khởi tạo exact còn là thao tác cuối của
+//!   tiêu hao token hoàn tất bind exact phiên presenter mint tại
+//!   `effectuate_promotion` sau cửa sổ hủy, không grant, không
+//!   tiêu hao lại định danh nhạy cảm. Thử lại khởi tạo exact còn là thao tác cuối của
 //!   aggregate chuyển két trình grant `TransferVault` tươi cùng
 //!   UUID nhận `AlreadyApplied`, không khởi tạo lần chuyển thứ
 //!   hai. Ngoại lệ thứ bảy là khởi tạo promote chuyển két
@@ -902,17 +902,22 @@ impl PendingEmailChangeRetryBinding {
     }
 }
 
-/// Gắn kết phiên đăng nhập của bằng chứng/grant: định danh bản ghi
-/// phiên phía server mà xác thực lại đã xảy ra trong đó, để endpoint
-/// đối chiếu grant trình lên đúng phiên của scope (grant mint ở phiên
-/// này không trình được ở phiên khác cùng tài khoản/thiết bị, kể cả
-/// sau khi phiên cũ bị thu hồi và đăng nhập lại). Opaque: trường
-/// riêng tư, `Debug` che, không `Display`/`Serialize`/`Hash`; tự nó
-/// không phải token và không cấp quyền. UUID nil bị từ chối. Domain
-/// chỉ mang và đối chiếu exact; endpoint nào bắt buộc bind là chính
-/// sách của endpoint đó (hiện endpoint sổ thiết bị bắt buộc cho
-/// grant + assertion sổ thiết bị, các aggregate khác chưa
-/// enforce — residual ghi ở endpoint).
+/// Gắn kết phiên đăng nhập của bằng chứng/grant/token: định danh
+/// bản ghi phiên phía server mà xác thực lại đã xảy ra trong đó
+/// (với token hoàn tất chuyển trực tiếp: phiên presenter sẽ trình
+/// promote cùng transaction), để endpoint đối chiếu bằng chứng
+/// trình lên đúng phiên của scope (bằng chứng mint/bind ở phiên
+/// này không trình được ở phiên khác cùng tài khoản/thiết bị, kể
+/// cả sau khi phiên cũ bị thu hồi và đăng nhập lại). Opaque:
+/// trường riêng tư, `Debug` che, không
+/// `Display`/`Serialize`/`Hash`; tự nó không phải token và không
+/// cấp quyền. UUID nil bị từ chối. Domain chỉ mang và đối chiếu
+/// exact; endpoint nào bắt buộc bind là chính sách của endpoint
+/// đó (hiện endpoint/store sổ thiết bị bắt buộc cho grant +
+/// assertion + token hoàn tất chuyển trực tiếp của sổ thiết bị,
+/// các aggregate/endpoint khác chưa enforce — residual ghi ở
+/// endpoint; grant `TransferVault`/`PromoteVaultTransfer` bind
+/// phiên là phần riêng).
 #[derive(PartialEq, Eq)]
 pub struct GrantSessionBinding(Uuid);
 

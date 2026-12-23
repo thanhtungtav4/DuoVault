@@ -91,9 +91,14 @@
 //!   trực tiếp chỉ bằng token hoàn tất [`VaultTransferCompletion`]
 //!   mint tại `effectuate_promotion` của [`crate::vault_transfer`]
 //!   sau cửa sổ hủy promote, trong cùng giao dịch effectuate ->
-//!   promote -> complete, gắn
-//!   exact tài khoản/nguồn/đích/ảnh chụp két, con trỏ hiện tại đúng
-//!   máy nguồn (nguồn `Active` hay `Revoked` đều được, AC-35) —
+//!   promote -> complete, gắn exact tài khoản/nguồn/đích/ảnh chụp
+//!   két và exact phiên presenter sẽ trình promote (endpoint/
+//!   store enforce bind phiên, presenter nguồn hoặc đích
+//!   `Active`; aggregate này không enforce trục phiên, domain
+//!   không thẩm định binding thuộc presenter nào — mint đúng là
+//!   kỷ luật call-site, actor đích + presenter nguồn không bị
+//!   chặn), con trỏ hiện tại đúng máy nguồn (nguồn `Active` hay
+//!   `Revoked` đều được, AC-35) —
 //!   grant §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển
 //!   két và grant `PromoteVaultTransfer` lúc khởi tạo promote,
 //!   promote hiệu lực không trình grant; khôi phục từ bản sao lưu
@@ -2012,12 +2017,20 @@ impl EnrollmentEvidence {
 /// aggregate chuyển két ([`crate::vault_transfer`]) mint được, tại
 /// `effectuate_promotion` khi cửa sổ hủy promote đã kết thúc, qua
 /// đường `pub(crate)` duy nhất dưới đây — tầng gọi không dựng,
-/// clone hay transplant token sang tài khoản/cặp máy/ảnh chụp
-/// khác được. Grant §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo
-/// chuyển két; token mang phương thức xác thực lại của grant đó
-/// cho fingerprint promote. Token tiêu hao theo giá trị khi trình
-/// cho promote, kể cả khi bị từ chối, và chỉ dùng trong giao dịch
-/// effectuate -> promote -> complete đã mint nó.
+/// clone hay transplant token sang tài khoản/cặp máy/ảnh chụp/
+/// phiên khác được. Token bind exact
+/// [`GrantSessionBinding`] của presenter sẽ trình promote cùng
+/// transaction (không `Option`, không getter trích xuất; chỉ
+/// [`VaultTransferCompletion::is_bound_to_session`] đối chiếu
+/// exact cho endpoint/store enforce, aggregate sổ thiết bị không
+/// enforce trục phiên). Grant §4.4 `TransferVault` đã tiêu thụ
+/// lúc khởi tạo chuyển két; token mang phương thức xác thực lại
+/// của grant đó cho fingerprint promote (binding phiên không vào
+/// fingerprint/bản ghi/rehydrate/CSDL). Token tiêu hao theo giá
+/// trị khi trình cho promote, kể cả khi bị từ chối, và chỉ dùng
+/// trong giao dịch effectuate -> promote -> complete đã mint nó;
+/// cấm re-mint token, scheduler không phiên là BLOCK sub-scope
+/// riêng (cấm dummy UUID/`Option` bypass).
 #[derive(PartialEq, Eq)]
 pub struct VaultTransferCompletion {
     account_id: AccountId,
@@ -2026,13 +2039,15 @@ pub struct VaultTransferCompletion {
     destination_device_id: DeviceId,
     vault_snapshot_id: VaultSnapshotId,
     method: ReauthenticationMethod,
+    session_binding: GrantSessionBinding,
 }
 
 impl VaultTransferCompletion {
-    /// Mint token hoàn tất. `pub(crate)` và chỉ
-    /// [`crate::vault_transfer`] gọi, tại `effectuate_promotion` sau
-    /// mọi cổng gắn kết/cửa sổ/pha/độ tin cậy: đây là điểm mint
-    /// duy nhất, không đường dựng nào từ tầng gọi.
+    /// Mint token hoàn tất bind exact phiên presenter.
+    /// `pub(crate)` và chỉ [`crate::vault_transfer`] gọi, tại
+    /// `effectuate_promotion` sau mọi cổng gắn kết/cửa sổ/pha/độ
+    /// tin cậy: đây là điểm mint duy nhất, không đường dựng nào
+    /// từ tầng gọi.
     pub(crate) const fn mint_from_completed_transfer(
         account_id: AccountId,
         transfer_id: VaultTransferId,
@@ -2040,6 +2055,7 @@ impl VaultTransferCompletion {
         destination_device_id: DeviceId,
         vault_snapshot_id: VaultSnapshotId,
         method: ReauthenticationMethod,
+        session_binding: GrantSessionBinding,
     ) -> Self {
         Self {
             account_id,
@@ -2048,7 +2064,19 @@ impl VaultTransferCompletion {
             destination_device_id,
             vault_snapshot_id,
             method,
+            session_binding,
         }
+    }
+
+    /// Token có bind exact phiên presenter sẽ trình promote hay
+    /// không: endpoint/store sổ thiết bị đối chiếu với phiên của
+    /// scope trình diện, lệch là từ chối fail-closed trước mọi
+    /// ghi nhận định danh. Chỉ đối chiếu, không trích xuất binding
+    /// (chống transplant sang token/bằng chứng khác); aggregate
+    /// sổ thiết bị không enforce trục phiên này.
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: GrantSessionBinding) -> bool {
+        self.session_binding == expected
     }
 
     #[must_use]
@@ -2092,8 +2120,10 @@ impl VaultTransferCompletion {
 pub enum PromotionEvidence {
     /// Token hoàn tất chuyển két trực tiếp mint tại
     /// `effectuate_promotion` của [`crate::vault_transfer`], gắn exact
-    /// tài khoản/nguồn/đích/ảnh chụp két. Không grant, không tiêu
-    /// hao `SensitiveOperationId` ở promote.
+    /// tài khoản/nguồn/đích/ảnh chụp két và exact phiên presenter
+    /// sẽ trình promote (endpoint/store enforce bind phiên).
+    /// Không grant, không tiêu hao `SensitiveOperationId` ở
+    /// promote.
     CompletedDirectTransfer { completion: VaultTransferCompletion },
     /// Khẳng định khóa tươi đúng loại đã khôi phục (kiểu riêng
     /// promote) + biên nhận đường khôi phục sao lưu nguồn là máy
@@ -3913,7 +3943,9 @@ impl AccountDeviceRegistry {
     /// hiệu lực không trình grant, không tiêu hao
     /// `SensitiveOperationId`, fingerprint lấy phương thức từ token
     /// và mọi trục sao lưu `None`; token phải khớp tài khoản/nguồn/
-    /// đích/ảnh chụp, con trỏ hiện tại đúng máy nguồn (nguồn
+    /// đích/ảnh chụp và bind exact phiên presenter sẽ trình
+    /// promote (endpoint/store enforce trục phiên, aggregate này
+    /// không enforce), con trỏ hiện tại đúng máy nguồn (nguồn
     /// `Active` hay `Revoked` đều được: mất máy nguồn sau khi lưu
     /// tạm, AC-35), đích phụ `Active`. Khôi phục sao lưu đòi khẳng
     /// định khóa tươi đúng loại đã khôi phục + biên nhận
@@ -6042,6 +6074,13 @@ mod tests {
         DeviceRegistryPolicy {
             max_assertion_window_secs: CAP,
         }
+    }
+
+    /// Binding phiên presenter fixture cho effectuate trong helper
+    /// mint token hoàn tất (aggregate không enforce trục phiên).
+    fn presenter_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x5052_4553_454e_5431))
+            .unwrap()
     }
 
     fn agg(f: &Fx) -> AccountDeviceRegistry {
@@ -9537,6 +9576,7 @@ mod tests {
             .effectuate_promotion(
                 VaultTransferOperationId::new(),
                 &system_snapshot,
+                presenter_session_binding(),
                 transfer_policy,
                 UnixSeconds::new(now.get() + 60),
             )

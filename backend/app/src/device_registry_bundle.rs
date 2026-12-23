@@ -174,9 +174,8 @@
 //!   refs nguyên vẹn; genesis refs rỗng; seed nạp một ref từ
 //!   last-op seed nếu có id. Thứ tự cố định: lock → `NotFound` →
 //!   đối chiếu phiên trình diện (bullet dưới) → bind phiên của
-//!   grant/assertion (hợp đồng ở
-//!   [`crate::device_registry_endpoint`]; token direct-transfer
-//!   ngoại lệ) → snapshot tài
+//!   grant/assertion/token hoàn tất chuyển trực tiếp (hợp đồng ở
+//!   [`crate::device_registry_endpoint`]) → snapshot tài
 //!   khoản → CAS → derivation → đối chiếu thiết bị
 //!   trình diện của scope (`scope_device_id`, hợp đồng ở
 //!   [`crate::device_registry_endpoint`]) → bất biến refs +
@@ -263,9 +262,11 @@
 //!   PostgreSQL thật. Trần refs đầy là brick ghi thao tác thiết
 //!   bị mới vĩnh viễn trong store. Effects trả ra chưa
 //!   được thực thi (caller/G1 thực thi đúng một lần cùng
-//!   transaction), token direct-transfer cháy trên
-//!   từ chối adapter nên G1 phải CAS-check trước effectuate hoặc
-//!   rollback cùng transaction.
+//!   transaction), token direct-transfer bind phiên presenter
+//!   cháy trên từ chối adapter nên G1 phải CAS-check trước
+//!   effectuate, effectuate -> promote -> complete cùng
+//!   transaction và promote reject thì rollback effectuate, cấm
+//!   re-mint token.
 //! - Genesis fake không atomic toàn tài khoản: sổ thiết bị đã
 //!   insert trong store này trước khi caller persist remainder;
 //!   caller drop/lỗi giữa chừng là genesis nửa vời. API không
@@ -1673,8 +1674,12 @@ impl DeviceRegistryBundleStore {
     /// [`Self::enroll_device`]: grandfather `backup_restore` là
     /// `UnsupportedLastOperationAxes` cấm ghi đè, evidence (kể cả
     /// token direct-transfer) cháy theo giá trị trên mọi từ chối,
-    /// `AlreadyApplied` không swap. Self-check dùng primary mới từ
-    /// record.
+    /// `AlreadyApplied` không swap. Bind phiên của mọi evidence —
+    /// gồm token hoàn tất chuyển trực tiếp — kiểm ngay sau đối
+    /// chiếu phiên trình diện, trước snapshot/CAS/derivation/
+    /// presenter/reuse/domain: lệch là `ScopeSessionMismatch`,
+    /// không đốt `operation_id`, trạng thái không đổi. Self-check
+    /// dùng primary mới từ record.
     ///
     /// # Errors
     /// Như [`Self::enroll_device`] (gồm `OperationIdAlreadyUsed`
@@ -1712,10 +1717,9 @@ impl DeviceRegistryBundleStore {
             PromotionEvidence::ExactRetry { receipt } => {
                 receipt.is_bound_to_session(scope_session_id.session_binding())
             }
-            // Token direct-transfer không có trục phiên (residual
-            // doc endpoint): presenter vẫn bị kiểm phiên sống +
-            // thiết bị Active nguồn/đích ở dưới.
-            PromotionEvidence::CompletedDirectTransfer { .. } => true,
+            PromotionEvidence::CompletedDirectTransfer { completion } => {
+                completion.is_bound_to_session(scope_session_id.session_binding())
+            }
         };
         if !evidence_bound {
             return Err(DeviceRegistryBundleError::ScopeSessionMismatch);
@@ -2688,7 +2692,10 @@ mod tests {
         VerifiedVaultReceiptAssertion,
     };
     use duovault_domain::email_change::EmailIdentityAvailability;
-    use duovault_domain::ids::{AccountCreationOperationId, EmailIdentityId, SensitiveOperationId};
+    use duovault_domain::ids::{
+        AccountCreationOperationId, EmailIdentityId, SensitiveOperationId, VaultTransferId,
+        VaultTransferOperationId,
+    };
     use duovault_domain::lease::AccountState;
     use duovault_domain::operation_ledger::{
         AccountOperationLedgerPolicy, OperationIntentFingerprint,
@@ -2696,11 +2703,16 @@ mod tests {
     use duovault_domain::quota_ledger::AccountQuotaLedgerPolicy;
     use duovault_domain::sensitive_action::DeviceTrustState;
     use duovault_domain::sensitive_action::{
-        AccountRestriction, SensitiveAction, SensitiveActionContext, SensitiveActionPolicy,
-        SensitiveGrantBinding, SessionAuthentication, VerifiedReauthentication,
-        authorize_sensitive_action,
+        AccountRestriction, GrantSessionBinding, SensitiveAction, SensitiveActionContext,
+        SensitiveActionPolicy, SensitiveGrantBinding, SessionAuthentication,
+        VerifiedReauthentication, authorize_sensitive_action,
     };
     use duovault_domain::vault_backup::VaultBackupPolicy;
+    use duovault_domain::vault_transfer::{
+        OtherActiveVaultTransfer, VaultTransfer, VaultTransferChannel, VaultTransferOutcome,
+        VaultTransferPolicy, VaultTransferSnapshot, VerifiedVaultPairingAssertion,
+        VerifiedVaultReceiptIntegrityAssertion,
+    };
     use std::sync::Arc;
     use uuid::Uuid;
 
@@ -4250,6 +4262,186 @@ mod tests {
         )
     }
 
+    /// Token hoàn tất chuyển trực tiếp primary -> secondary mint
+    /// qua aggregate vault_transfer thật (fake), effectuate tại
+    /// `now_offset + 60`, bind exact phiên presenter sẽ trình
+    /// promote.
+    fn direct_promotion_evidence(
+        f: &Fx,
+        presenter_binding: GrantSessionBinding,
+        now_offset: i64,
+    ) -> PromotionEvidence {
+        let transfer_id = VaultTransferId::new();
+        let create_operation = VaultTransferOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let transfer_policy = VaultTransferPolicy {
+            max_evidence_window_secs: 300,
+            pairing_ttl_secs: 900,
+            relay_session_ttl_secs: 900,
+            store_forward_retention_secs: 3_600,
+            received_verified_ttl_secs: 3_600,
+            promote_cancellation_window_secs: 60,
+        };
+        let snapshot = |actor: Option<DeviceId>, other: OtherActiveVaultTransfer| {
+            VaultTransferSnapshot::new(
+                f.account,
+                AccountState::Active,
+                AccountRestriction::None,
+                f.primary,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+                actor,
+                match actor {
+                    Some(device) if device == f.primary => DeviceTrustState::TrustedPrimary,
+                    Some(_) => DeviceTrustState::TrustedSecondary,
+                    None => DeviceTrustState::Untrusted,
+                },
+                other,
+            )
+        };
+        let grant =
+            |actor: DeviceId, action: SensitiveAction, operation: VaultTransferOperationId| {
+                authorize_sensitive_action(
+                    SensitiveActionContext {
+                        account_id: f.account,
+                        account_state: AccountState::Active,
+                        device_id: Some(actor),
+                        device_trust: if actor == f.primary {
+                            DeviceTrustState::TrustedPrimary
+                        } else {
+                            DeviceTrustState::TrustedSecondary
+                        },
+                        session_authentication: SessionAuthentication::TrustedDevice,
+                        restriction: AccountRestriction::None,
+                    },
+                    action,
+                    Some(
+                        VerifiedReauthentication::from_server_verification_with_binding(
+                            f.account,
+                            Some(actor),
+                            SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                            action,
+                            ReauthenticationMethod::VaultPassword,
+                            at(now_offset),
+                            at(now_offset + 300),
+                            SensitiveGrantBinding {
+                                param_digest: [1; 32],
+                                fence_digest: [2; 32],
+                                audience_digest: [3; 32],
+                                digest_version: 1,
+                            },
+                        ),
+                    ),
+                    SensitiveActionPolicy {
+                        max_reauthentication_window_secs: 300,
+                    },
+                    at(now_offset),
+                )
+                .unwrap()
+            };
+        let mut transfer = VaultTransfer::create(
+            transfer_id,
+            create_operation,
+            grant(
+                f.primary,
+                SensitiveAction::TransferVault {
+                    destination_device: f.secondary,
+                },
+                create_operation,
+            ),
+            VerifiedVaultPairingAssertion::from_server_verification(
+                f.account,
+                transfer_id,
+                create_operation,
+                f.primary,
+                f.secondary,
+                VaultTransferChannel::Local,
+                vault_snapshot,
+                100,
+                100,
+                [9; 32],
+                false,
+                false,
+                at(now_offset),
+                at(now_offset + 300),
+            ),
+            &snapshot(Some(f.primary), OtherActiveVaultTransfer::None),
+            transfer_policy,
+            at(now_offset),
+        )
+        .unwrap()
+        .transfer;
+        let snap = snapshot(Some(f.primary), OtherActiveVaultTransfer::ThisTransfer);
+        transfer
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap,
+                transfer_policy,
+                at(now_offset),
+            )
+            .unwrap();
+        transfer
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap,
+                100,
+                transfer_policy,
+                at(now_offset),
+            )
+            .unwrap();
+        let confirm_operation = VaultTransferOperationId::new();
+        let snap = snapshot(Some(f.secondary), OtherActiveVaultTransfer::ThisTransfer);
+        transfer
+            .confirm_receipt(
+                confirm_operation,
+                VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+                    f.account,
+                    transfer_id,
+                    confirm_operation,
+                    f.secondary,
+                    vault_snapshot,
+                    100,
+                    at(now_offset),
+                    at(now_offset + 300),
+                ),
+                &snap,
+                transfer_policy,
+                at(now_offset),
+            )
+            .unwrap();
+        let initiate_operation = VaultTransferOperationId::new();
+        transfer
+            .initiate_promotion(
+                initiate_operation,
+                grant(
+                    f.secondary,
+                    SensitiveAction::PromoteVaultTransfer {
+                        destination_device: f.secondary,
+                    },
+                    initiate_operation,
+                ),
+                &snap,
+                transfer_policy,
+                at(now_offset),
+            )
+            .unwrap();
+        match transfer
+            .effectuate_promotion(
+                VaultTransferOperationId::new(),
+                &snapshot(None, OtherActiveVaultTransfer::ThisTransfer),
+                presenter_binding,
+                transfer_policy,
+                at(now_offset + 60),
+            )
+            .unwrap()
+        {
+            VaultTransferOutcome::PromoteReady { completion, .. } => {
+                PromotionEvidence::CompletedDirectTransfer { completion }
+            }
+            _ => panic!("effectuate phải mint completion token"),
+        }
+    }
+
     #[test]
     fn enroll_trusted_and_recovery_write_exact_and_retry() {
         for trusted in [true, false] {
@@ -5104,6 +5296,102 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+    }
+
+    #[test]
+    fn direct_promote_token_binding_enforced_at_store_direct_before_cas() {
+        // Gọi thẳng store: token bind phiên máy đích trình ở phiên
+        // nguồn là ScopeSessionMismatch kể cả generation sai
+        // (kiểm binding trước snapshot/CAS/derivation/presenter/
+        // reuse/domain), operation_id không bị đốt, trạng thái
+        // không đổi; token tươi bind đúng phiên presenter cùng
+        // operation_id qua.
+        let f = fx();
+        let store = new_store();
+        genesis_ok(&store, &f);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                1,
+                &snapshot(&f),
+                assertion(&f, pending_id, f.secondary, 100),
+                policy(),
+                at(100),
+            )
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f.account,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                2,
+                enroll_op,
+                f.secondary,
+                &snapshot(&f),
+                recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
+                policy(),
+                at(150),
+            )
+            .unwrap();
+        let promote_op = DeviceOperationId::new();
+        for expected_generation in [999, 3] {
+            assert_eq!(
+                store
+                    .promote_primary(
+                        f.account,
+                        f.primary,
+                        test_session(&store, f.account, f.primary),
+                        expected_generation,
+                        promote_op,
+                        f.secondary,
+                        &snapshot(&f),
+                        direct_promotion_evidence(
+                            &f,
+                            fixture_session_id(f.account, f.secondary).session_binding(),
+                            300,
+                        ),
+                        policy(),
+                        at(360),
+                    )
+                    .unwrap_err(),
+                DeviceRegistryBundleError::ScopeSessionMismatch,
+                "expected_generation={expected_generation}"
+            );
+        }
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(360),
+                )
+                .unwrap(),
+            3
+        );
+        let outcome = store
+            .promote_primary(
+                f.account,
+                f.primary,
+                test_session(&store, f.account, f.primary),
+                3,
+                promote_op,
+                f.secondary,
+                &snapshot(&f),
+                direct_promotion_evidence(
+                    &f,
+                    fixture_session_id(f.account, f.primary).session_binding(),
+                    300,
+                ),
+                policy(),
+                at(360),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
     }
 
     #[test]

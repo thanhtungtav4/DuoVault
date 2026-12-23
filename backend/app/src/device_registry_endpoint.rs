@@ -69,13 +69,14 @@
 //!   tươi/mismatch xảy ra sau khi caller đã nộp bằng chứng): lỗi
 //!   generic không có nghĩa bằng chứng còn dùng lại được, thử lại
 //!   cần bằng chứng tươi mới.
-//! - Mọi grant/assertion trình qua endpoint này **bắt buộc bind
-//!   phiên**: grant `RevokeDevice`, grant `AddDevice` + assertion
-//!   phê duyệt máy chính (enroll), assertion begin (ứng viên),
-//!   assertion cancel (actor hủy), assertion khóa khôi phục
-//!   enroll (ứng viên), assertion + receipt promote khôi phục sao
-//!   lưu và receipt exact-retry (máy đích) đều phải mang
-//!   `GrantSessionBinding` exact phiên của scope trình diện
+//! - Mọi grant/assertion/token trình qua endpoint này **bắt buộc
+//!   bind phiên**: grant `RevokeDevice`, grant `AddDevice` +
+//!   assertion phê duyệt máy chính (enroll), assertion begin (ứng
+//!   viên), assertion cancel (actor hủy), assertion khóa khôi
+//!   phục enroll (ứng viên), assertion + receipt promote khôi
+//!   phục sao lưu, receipt exact-retry (máy đích) và token hoàn
+//!   tất chuyển trực tiếp (`CompletedDirectTransfer`) đều phải
+//!   mang `GrantSessionBinding` exact phiên của scope trình diện
 //!   (verify/xác thực lại đã xảy ra trong chính phiên đó; cặp hai
 //!   component phải cùng một phiên trình diện, ghép chéo phiên
 //!   đều fail). Không bind, bind phiên khác — kể cả phiên khác
@@ -89,23 +90,28 @@
 //!   điều kiện wiring G1: assertion/receipt phải re-mint được từ
 //!   verify tươi ở phiên retry, nếu không bind sẽ brick retry sau
 //!   đăng nhập lại). Exact-retry bind phiên cũ trình ở phiên mới
-//!   không ack `AlreadyPending`/`AlreadyApplied`. Ngoại lệ duy
-//!   nhất: token hoàn tất chuyển trực tiếp
-//!   (`CompletedDirectTransfer`) không có trục phiên — token mint
-//!   trong aggregate vault_transfer với actor hệ thống/đích và
-//!   tiêu hao cùng transaction effectuate→promote, không giữ qua
-//!   request; presenter vẫn bị kiểm phiên sống + thiết bị
-//!   `Active` nguồn/đích. Nếu G1 wiring giữ token qua
-//!   request/phiên hoặc effectuate thành user-session-driven thì
-//!   phải review lại trước khi nối thật; grant
+//!   không ack `AlreadyPending`/`AlreadyApplied`. Token hoàn tất
+//!   chuyển trực tiếp bind exact phiên presenter sẽ trình
+//!   promote: orchestrator suy binding từ cùng scope promote,
+//!   effectuate (actor hệ thống `None` hay máy đích đều nhận
+//!   binding presenter đó) → promote → complete trong cùng
+//!   transaction, CAS-check trước effectuate, promote reject thì
+//!   rollback effectuate, cấm re-mint token và cấm giữ token qua
+//!   request/phiên; presenter vẫn bị kiểm phiên sống + thiết bị
+//!   `Active` nguồn/đích. Scheduler không phiên (sessionless) là
+//!   BLOCK sub-scope riêng, cấm dummy UUID/`Option` bypass. Grant
 //!   `TransferVault`/`PromoteVaultTransfer` bind phiên là phần
 //!   riêng ở endpoint chuyển két. Mint bind phiên là kỷ luật
 //!   call-site phía server (grant:
 //!   `from_server_verification_with_binding_and_session`;
 //!   assertion: `from_server_verification_with_session`, chỉ sau
-//!   verify thật trong phiên đã register sẽ trình diện);
+//!   verify thật trong phiên đã register sẽ trình diện; token:
+//!   binding presenter truyền vào `effectuate_promotion`);
 //!   endpoint chỉ đối chiếu exact, không tự chứng minh verify đã
-//!   xảy ra trong phiên đó. Store enforce lại cùng kiểm này sau
+//!   xảy ra trong phiên đó hay binding thuộc presenter nào
+//!   (residual: domain không thẩm định binding thuộc presenter
+//!   nào, mint đúng là kỷ luật call-site; actor đích + presenter
+//!   nguồn không bị chặn). Store enforce lại cùng kiểm này sau
 //!   đối chiếu phiên trình diện (phòng thủ chiều sâu cho caller
 //!   trong crate gọi thẳng store `pub(crate)`), cùng lỗi generic
 //!   qua endpoint. Lệch binding không được tính là lần thử khóa
@@ -183,8 +189,8 @@
 //!   register mới tới khi có retention/prune, timing quét tuyến
 //!   tính chưa xử lý. G1 thật: bản ghi phiên kiểm trong cùng
 //!   transaction PostgreSQL với đối chiếu trình diện.
-//! - Bind phiên của grant/assertion hiện chỉ enforce ở endpoint
-//!   sổ thiết bị này (trừ token direct-transfer ở trên); các
+//! - Bind phiên của grant/assertion/token hiện chỉ enforce ở
+//!   endpoint sổ thiết bị này; các
 //!   aggregate/endpoint khác chưa bắt buộc (bằng chứng không bind
 //!   vẫn dùng được ở đó, domain aggregate không enforce trục
 //!   phiên), sổ tiêu thụ grant nguyên tử tầng app chưa mang trục
@@ -489,11 +495,9 @@ impl<'a> DeviceRegistryEndpoint<'a> {
                 assertion_bound && receipt_bound
             }
             PromotionEvidence::ExactRetry { receipt } => receipt.is_bound_to_session(binding),
-            // Loại trừ tường minh: token hoàn tất chuyển trực tiếp
-            // mint trong aggregate vault_transfer (actor hệ thống/
-            // đích, tiêu hao cùng transaction effectuate), không có
-            // trục phiên — residual doc module.
-            PromotionEvidence::CompletedDirectTransfer { .. } => true,
+            PromotionEvidence::CompletedDirectTransfer { completion } => {
+                completion.is_bound_to_session(binding)
+            }
         })?;
         self.store
             .promote_primary(
@@ -543,8 +547,8 @@ mod tests {
     };
     use duovault_domain::quota_ledger::AccountQuotaLedgerPolicy;
     use duovault_domain::sensitive_action::{
-        AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-        SensitiveActionContext, SensitiveActionPolicy, SensitiveGrantBinding,
+        AccountRestriction, DeviceTrustState, GrantSessionBinding, ReauthenticationMethod,
+        SensitiveAction, SensitiveActionContext, SensitiveActionPolicy, SensitiveGrantBinding,
         SessionAuthentication, VerifiedReauthentication, authorize_sensitive_action,
     };
     use duovault_domain::vault_backup::VaultBackupPolicy;
@@ -995,8 +999,13 @@ mod tests {
 
     /// Token hoàn tất chuyển trực tiếp primary -> secondary mint
     /// qua aggregate vault_transfer thật (fake), effectuate tại
-    /// `now_offset + 60`.
-    fn direct_promotion_evidence(f: &Fx, now_offset: i64) -> PromotionEvidence {
+    /// `now_offset + 60`, bind exact phiên presenter sẽ trình
+    /// promote (`presenter_binding` suy từ cùng scope promote).
+    fn direct_promotion_evidence(
+        f: &Fx,
+        presenter_binding: GrantSessionBinding,
+        now_offset: i64,
+    ) -> PromotionEvidence {
         let transfer_id = VaultTransferId::new();
         let create_operation = VaultTransferOperationId::new();
         let vault_snapshot = VaultSnapshotId::new();
@@ -1119,6 +1128,7 @@ mod tests {
             .effectuate_promotion(
                 VaultTransferOperationId::new(),
                 &snapshot(None, OtherActiveVaultTransfer::ThisTransfer),
+                presenter_binding,
                 policy,
                 at(now_offset + 60),
             )
@@ -1908,7 +1918,11 @@ mod tests {
                         promote_op,
                         f.secondary,
                         &snap,
-                        direct_promotion_evidence(&f, 300),
+                        direct_promotion_evidence(
+                            &f,
+                            fixture_session(&f, unknown).session_binding(),
+                            300,
+                        ),
                         at(360),
                     )
                     .unwrap_err(),
@@ -1927,12 +1941,152 @@ mod tests {
                     promote_op,
                     f.secondary,
                     &snap,
-                    direct_promotion_evidence(&f, 300),
+                    direct_promotion_evidence(
+                        &f,
+                        fixture_session(&f, presenter).session_binding(),
+                        300,
+                    ),
                     at(360),
                 )
                 .unwrap();
             assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
         }
+    }
+
+    /// Genesis + begin/enroll máy phụ qua endpoint; generation 3,
+    /// nguồn/đích đều `Active`, phiên fixture ổn định đã register.
+    fn enrolled_secondary(f: &Fx, store: &DeviceRegistryBundleStore) {
+        genesis(store, f);
+        let endpoint = DeviceRegistryEndpoint::new(store, MAX_AGE);
+        let snap = snapshot(f);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        endpoint
+            .enroll_device(
+                &scope_as(f, f.secondary, 150),
+                2,
+                enroll_op,
+                f.secondary,
+                &snap,
+                recovery_evidence(f, enroll_op, f.secondary, pending_id, 150),
+                at(150),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn direct_promote_token_must_bind_presenter_session_cross_source_destination() {
+        // Mismatch chéo nguồn-đích cả hai chiều: token bind phiên
+        // máy kia trình ở phiên presenter là generic duy nhất,
+        // generation không đổi, operation_id không bị đốt — token
+        // tươi bind đúng phiên presenter cùng operation_id qua.
+        for presenter_is_source in [true, false] {
+            let f = fx();
+            let store = store();
+            enrolled_secondary(&f, &store);
+            let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+            let snap = snapshot(&f);
+            let (presenter, other) = if presenter_is_source {
+                (f.primary, f.secondary)
+            } else {
+                (f.secondary, f.primary)
+            };
+            let promote_op = DeviceOperationId::new();
+            assert_generic(
+                endpoint
+                    .promote_primary(
+                        &scope_as(&f, presenter, 360),
+                        3,
+                        promote_op,
+                        f.secondary,
+                        &snap,
+                        direct_promotion_evidence(
+                            &f,
+                            fixture_session(&f, other).session_binding(),
+                            300,
+                        ),
+                        at(360),
+                    )
+                    .unwrap_err(),
+                &f,
+            );
+            assert_eq!(
+                endpoint
+                    .generation(&scope_as(&f, presenter, 360), at(360))
+                    .unwrap(),
+                3
+            );
+            let outcome = endpoint
+                .promote_primary(
+                    &scope_as(&f, presenter, 360),
+                    3,
+                    promote_op,
+                    f.secondary,
+                    &snap,
+                    direct_promotion_evidence(
+                        &f,
+                        fixture_session(&f, presenter).session_binding(),
+                        300,
+                    ),
+                    at(360),
+                )
+                .unwrap();
+            assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        }
+    }
+
+    #[test]
+    fn direct_promote_token_bound_old_session_presented_in_new_session_generic() {
+        // Token bind phiên cũ của presenter, trình ở phiên mới
+        // (đăng nhập lại cùng thiết bị): generic, không đốt
+        // operation_id; token tươi bind phiên mới cùng
+        // operation_id qua.
+        let f = fx();
+        let store = store();
+        enrolled_secondary(&f, &store);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+        let old_session = fixture_session(&f, f.primary);
+        let promote_op = DeviceOperationId::new();
+        // Đăng nhập lại: phiên mới thành phiên ổn định của nguồn.
+        let new_session = register_fixture_session(&store, &f, f.primary);
+        assert_ne!(old_session, new_session);
+        assert_generic(
+            endpoint
+                .promote_primary(
+                    &scope_as(&f, f.primary, 360),
+                    3,
+                    promote_op,
+                    f.secondary,
+                    &snap,
+                    direct_promotion_evidence(&f, old_session.session_binding(), 300),
+                    at(360),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(endpoint.generation(&scope(&f, 360), at(360)).unwrap(), 3);
+        let outcome = endpoint
+            .promote_primary(
+                &scope_as(&f, f.primary, 360),
+                3,
+                promote_op,
+                f.secondary,
+                &snap,
+                direct_promotion_evidence(&f, new_session.session_binding(), 300),
+                at(360),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
     }
 
     #[test]

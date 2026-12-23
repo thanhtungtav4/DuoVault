@@ -152,11 +152,17 @@
 //! `effectuate_promotion` chỉ `PromotePending` chưa effectuated
 //! khi `promote_effective_at <= now <= received_deadline` (trước
 //! mốc hiệu lực: `PromoteWindowNotElapsed`; sau deadline:
-//! `SessionExpired`), actor hệ thống (`None`) hoặc máy đích, mint
-//! token hoàn tất [`crate::device_registry::VaultTransferCompletion`]
-//! tại đây trong kết cục `PromoteReady`: token trường riêng tư,
-//! không `Clone`, chỉ aggregate này mint được (`pub(crate)`),
-//! tầng gọi không dựng/transplant được. `complete_promotion` chỉ
+//! `SessionExpired`), actor hệ thống (`None`) hoặc máy đích — cả
+//! hai đều nhận `presenter_session_binding` của presenter sẽ
+//! trình promote cùng transaction — mint token hoàn tất
+//! [`crate::device_registry::VaultTransferCompletion`] bind exact
+//! phiên presenter đó tại đây trong kết cục `PromoteReady`:
+//! token trường riêng tư, không `Clone`, chỉ aggregate này mint
+//! được (`pub(crate)`), tầng gọi không dựng/transplant được.
+//! Binding không vào fingerprint/bản ghi/rehydrate/CSDL; domain
+//! không thẩm định binding thuộc presenter nào (mint đúng là kỷ
+//! luật call-site, actor đích + presenter nguồn không bị chặn).
+//! `complete_promotion` chỉ
 //! `PromotePending` đã effectuated -> `Completed` khi ảnh chụp
 //! con trỏ đã là máy đích (promote đã xảy ra cùng giao dịch, xem
 //! dưới); relay realtime vào cleanup `Pending` kèm hiệu ứng
@@ -225,19 +231,30 @@
 //! 7 ngày, initiate tiêu hao grant `PromoteVaultTransfer` tươi và
 //! mở cửa sổ hủy 24 giờ (thông báo máy nguồn qua hiệu ứng
 //! `NotifyTransferEvent(PromoteInitiated)`). Giao dịch hiệu lực
-//! duy nhất, khóa hàng chuyển + sổ thiết bị: đọc ảnh chụp thẩm
-//! quyền cùng giao dịch (độ tin cậy chỉ qua
+//! duy nhất, khóa hàng chuyển + sổ thiết bị: orchestrator suy
+//! binding phiên presenter từ cùng scope sẽ trình promote,
+//! CAS-check trước effectuate, đọc ảnh chụp thẩm quyền cùng giao
+//! dịch (độ tin cậy chỉ qua
 //! [`crate::device_registry::AccountDeviceRegistry::trust_state`])
-//! -> `effectuate_promotion` mint token -> `promote_primary`
-//! đường `CompletedDirectTransfer { completion }` tiêu hao token
-//! (không grant, không tiêu hao `SensitiveOperationId` lần nữa)
-//! -> `complete_promotion` -> CAS `generation` **cả hai**
-//! aggregate + audit + outbox hiệu ứng đúng một lần + sổ khử trùng
-//! lặp, cùng giao dịch đó. Bất kỳ bước nào lỗi hủy toàn bộ: không
-//! dời con trỏ một phần, không báo chuyển/xóa trước xác nhận.
-//! Token không giữ qua request/giao dịch khác; promote bằng token
-//! của chuyển khác (transplant tài khoản/nguồn/đích/ảnh chụp) bị
-//! sổ thiết bị từ chối.
+//! -> `effectuate_promotion` mint token bind exact phiên
+//! presenter -> `promote_primary` đường
+//! `CompletedDirectTransfer { completion }` tiêu hao token
+//! (không grant, không tiêu hao `SensitiveOperationId` lần nữa;
+//! endpoint/store sổ thiết bị enforce bind phiên presenter
+//! `Active` nguồn/đích) -> `complete_promotion` -> CAS
+//! `generation` **cả hai** aggregate + audit + outbox hiệu ứng
+//! đúng một lần + sổ khử trùng lặp, cùng giao dịch đó. Promote
+//! reject thì rollback effectuate; bất kỳ bước nào lỗi hủy toàn
+//! bộ: không dời con trỏ một phần, không báo chuyển/xóa trước
+//! xác nhận, cấm re-mint token. Token không giữ qua
+//! request/giao dịch/phiên khác; promote bằng token của chuyển
+//! khác (transplant tài khoản/nguồn/đích/ảnh chụp) bị sổ thiết
+//! bị từ chối, token bind phiên khác bị endpoint/store từ chối
+//! generic/`ScopeSessionMismatch`. Scheduler không phiên
+//! (sessionless) là BLOCK sub-scope riêng, cấm dummy
+//! UUID/`Option` bypass; grant
+//! `TransferVault`/`PromoteVaultTransfer` bind phiên là phần
+//! riêng.
 //!
 //! # Hiệu ứng đóng, thứ tự cố định, đúng một lần
 //!
@@ -301,7 +318,9 @@
 //! `PromoteVaultTransfer` tươi cùng UUID nhận `AlreadyApplied`
 //! không tiêu hao lại, không đặt lại `promote_effective_at`,
 //! không hiệu ứng; thử lại `effectuate_promotion` exact nhận
-//! `AlreadyApplied` **không** mint token lần hai. Bị từ chối không tiêu hao định danh thao tác nhưng
+//! `AlreadyApplied` **không** mint token lần hai, bất kể binding
+//! phiên trình ở lượt thử lại (binding không vào fingerprint).
+//! Bị từ chối không tiêu hao định danh thao tác nhưng
 //! grant/khẳng định đã trình bị cháy, thử lại tươi cùng UUID được.
 //! `NoChange` (tiến trình bằng cũ, quan sát chưa hết hạn, lặp xác
 //! nhận dọn) không ghi và không tiêu hao định danh trong
@@ -418,7 +437,8 @@
 //! `Revoked` vẫn initiate/effectuate được; hủy
 //! `ReceivedVerified`/`PromotePending` kèm wipe gồm máy thứ ba
 //! `TrustedSecondary`; effectuation là đường hệ thống (actor
-//! `None` hoặc máy đích, audit actor hệ thống); biên
+//! `None` hoặc máy đích, audit actor hệ thống, token bind exact
+//! phiên presenter sẽ trình promote cùng transaction); biên
 //! `promote_effective_at == received_deadline` hợp lệ (initiate
 //! tại `deadline - window`, effectuate tại deadline, observe
 //! `PromotePending` tại deadline `NoChange`). Điểm chờ Smith/G1/
@@ -484,8 +504,8 @@ use crate::ids::{AccountId, DeviceId, VaultSnapshotId, VaultTransferId, VaultTra
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionGrant, SensitiveActionObligation,
+    AccountRestriction, DeviceTrustState, GrantSessionBinding, ReauthenticationMethod,
+    SensitiveAction, SensitiveActionGrant, SensitiveActionObligation,
 };
 
 const PUBLIC_CODE: &str = "vault.transfer_not_available";
@@ -1292,8 +1312,9 @@ pub enum VaultTransferEffect {
 /// lần đầu — **không** mang token hoàn tất (residual #17: token chỉ
 /// mint tại `effectuate_promotion` sau cửa sổ hủy). `PromoteReady`
 /// là kết cục riêng của `effectuate_promotion` lần đầu, mang token
-/// hoàn tất mint tại đó cho promote cùng giao dịch; thử lại exact
-/// của nó là `AlreadyApplied` không token (token đã tiêu hao ở
+/// hoàn tất bind exact phiên presenter mint tại đó cho promote
+/// cùng giao dịch; thử lại exact của nó là `AlreadyApplied`
+/// không token bất kể binding lượt thử lại (token đã tiêu hao ở
 /// promote trong giao dịch gốc). `NoChange` không ghi: không đổi
 /// `generation`/mốc sự kiện cuối/thao tác cuối, không hiệu ứng,
 /// không tiêu hao định danh. `AlreadyApplied` là thử lại exact
@@ -3101,13 +3122,24 @@ impl VaultTransfer {
     /// `PromoteWindowNotElapsed`, sau hạn nhận là
     /// `SessionExpired` — quan sát đồng hồ sẽ hết hạn kèm xóa bản
     /// đích). Đường hệ thống: actor không có hoặc chính máy
-    /// đích, đích `TrustedSecondary`, nguồn
+    /// đích — cả hai đều nhận `presenter_session_binding` của
+    /// presenter sẽ trình promote cùng transaction (orchestrator
+    /// suy binding từ cùng scope promote; scheduler không phiên
+    /// là BLOCK sub-scope riêng, cấm dummy UUID/`Option` bypass)
+    /// — đích `TrustedSecondary`, nguồn
     /// `TrustedPrimary`|`Revoked`, con trỏ vẫn máy nguồn, chờ
     /// đổi email chặn. Đặt `promote_effectuated_at = now`, mint
-    /// token hoàn tất trong kết cục `PromoteReady` cho promote
-    /// cùng giao dịch (thứ tự effectuate -> promote -> complete
-    /// ở doc module), hiệu ứng chỉ audit `PromoteEffectuated`.
-    /// Thử lại exact nhận `AlreadyApplied` **không token**.
+    /// token hoàn tất bind exact phiên presenter trong kết cục
+    /// `PromoteReady` cho promote cùng giao dịch (CAS-check trước
+    /// effectuate, effectuate -> promote -> complete cùng
+    /// transaction, promote reject rollback effectuate, cấm
+    /// re-mint token; thứ tự đầy đủ ở doc module), hiệu ứng chỉ
+    /// audit `PromoteEffectuated`. Binding không vào
+    /// fingerprint/bản ghi/rehydrate/CSDL và domain không thẩm
+    /// định binding thuộc presenter nào (mint đúng là kỷ luật
+    /// call-site; actor đích + presenter nguồn không bị chặn).
+    /// Thử lại exact nhận `AlreadyApplied` **không token** bất kể
+    /// binding lượt thử lại.
     ///
     /// # Errors
     ///
@@ -3116,6 +3148,7 @@ impl VaultTransfer {
         &mut self,
         operation_id: VaultTransferOperationId,
         snapshot: &VaultTransferSnapshot,
+        presenter_session_binding: GrantSessionBinding,
         policy: VaultTransferPolicy,
         now: UnixSeconds,
     ) -> Result<VaultTransferOutcome, VaultTransferError> {
@@ -3159,6 +3192,7 @@ impl VaultTransfer {
             self.destination_device_id,
             self.vault_snapshot_id,
             self.method,
+            presenter_session_binding,
         );
         Ok(VaultTransferOutcome::PromoteReady {
             effects: vec![VaultTransferEffect::RecordAudit {
@@ -4759,6 +4793,18 @@ mod tests {
         }
     }
 
+    /// Binding phiên presenter fixture cho effectuate: token mint
+    /// phải bind exact binding này; binding khác là phiên khác.
+    fn presenter_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x5052_4553_454e_5431))
+            .unwrap()
+    }
+
+    fn other_presenter_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x5052_4553_454e_5432))
+            .unwrap()
+    }
+
     struct Fx {
         account: AccountId,
         other_account: AccountId,
@@ -5179,7 +5225,13 @@ mod tests {
     ) -> (VaultTransferOperationId, VaultTransferCompletion) {
         let operation = VaultTransferOperationId::new();
         match t
-            .effectuate_promotion(operation, &snap_system(f), policy(), at(now))
+            .effectuate_promotion(
+                operation,
+                &snap_system(f),
+                presenter_session_binding(),
+                policy(),
+                at(now),
+            )
             .unwrap()
         {
             VaultTransferOutcome::PromoteReady {
@@ -8901,6 +8953,7 @@ mod tests {
             .effectuate_promotion(
                 VaultTransferOperationId::new(),
                 &snapshot,
+                presenter_session_binding(),
                 policy(),
                 at(161 + PROMOTE_WINDOW),
             )
@@ -17190,6 +17243,7 @@ mod tests {
             t.effectuate_promotion(
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
+                presenter_session_binding(),
                 changed,
                 at(180 + PROMOTE_WINDOW)
             ),
@@ -17588,6 +17642,7 @@ mod tests {
             .effectuate_promotion(
                 VaultTransferOperationId::new(),
                 &snapshot(destination, OtherActiveVaultTransfer::ThisTransfer),
+                presenter_session_binding(),
                 policy(),
                 at(now + 40 + PROMOTE_WINDOW),
             )
@@ -18865,7 +18920,13 @@ mod tests {
         let generation = t.generation();
         for now in [200, 204] {
             assert_eq!(
-                t.effectuate_promotion(operation, &snap_system(&f), policy(), at(now)),
+                t.effectuate_promotion(
+                    operation,
+                    &snap_system(&f),
+                    presenter_session_binding(),
+                    policy(),
+                    at(now)
+                ),
                 Err(VaultTransferError::PromoteWindowNotElapsed),
                 "now={now}"
             );
@@ -18879,6 +18940,7 @@ mod tests {
                 t.effectuate_promotion(
                     VaultTransferOperationId::new(),
                     &snap(&f, actor),
+                    presenter_session_binding(),
                     policy(),
                     at(205),
                 ),
@@ -18898,7 +18960,13 @@ mod tests {
             OtherActiveVaultTransfer::ThisTransfer,
         );
         assert_eq!(
-            t.effectuate_promotion(VaultTransferOperationId::new(), &pending, policy(), at(205),),
+            t.effectuate_promotion(
+                VaultTransferOperationId::new(),
+                &pending,
+                presenter_session_binding(),
+                policy(),
+                at(205)
+            ),
             Err(VaultTransferError::AccountRestricted)
         );
         let revoked_destination = snap_custom(
@@ -18915,6 +18983,7 @@ mod tests {
             t.effectuate_promotion(
                 VaultTransferOperationId::new(),
                 &revoked_destination,
+                presenter_session_binding(),
                 policy(),
                 at(205),
             ),
@@ -18922,7 +18991,13 @@ mod tests {
         );
         // Đúng mốc hiệu lực, actor máy đích: token mint tại đây.
         let completion = match t
-            .effectuate_promotion(operation, &snap_destination(&f), policy(), at(205))
+            .effectuate_promotion(
+                operation,
+                &snap_destination(&f),
+                presenter_session_binding(),
+                policy(),
+                at(205),
+            )
             .unwrap()
         {
             VaultTransferOutcome::PromoteReady {
@@ -18948,17 +19023,30 @@ mod tests {
         // Thử lại exact: AlreadyApplied không token; khác trục
         // actor: xung đột; thao tác tươi: sai pha.
         assert_eq!(
-            t.effectuate_promotion(operation, &snap_destination(&f), policy(), at(206)),
+            t.effectuate_promotion(
+                operation,
+                &snap_destination(&f),
+                presenter_session_binding(),
+                policy(),
+                at(206)
+            ),
             Ok(VaultTransferOutcome::AlreadyApplied)
         );
         assert_eq!(
-            t.effectuate_promotion(operation, &snap_system(&f), policy(), at(206)),
+            t.effectuate_promotion(
+                operation,
+                &snap_system(&f),
+                presenter_session_binding(),
+                policy(),
+                at(206)
+            ),
             Err(VaultTransferError::OperationConflict)
         );
         assert_eq!(
             t.effectuate_promotion(
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
+                presenter_session_binding(),
                 policy(),
                 at(206),
             ),
@@ -18979,6 +19067,7 @@ mod tests {
             t.effectuate_promotion(
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
+                presenter_session_binding(),
                 policy(),
                 at(3_760),
             ),
@@ -18993,6 +19082,7 @@ mod tests {
             t.effectuate_promotion(
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
+                presenter_session_binding(),
                 policy(),
                 at(3_761),
             ),
@@ -19038,11 +19128,60 @@ mod tests {
             t.effectuate_promotion(
                 VaultTransferOperationId::new(),
                 &snapshot,
+                presenter_session_binding(),
                 policy(),
                 at(161 + PROMOTE_WINDOW),
             ),
             Ok(VaultTransferOutcome::PromoteReady { .. })
         ));
+    }
+
+    #[test]
+    fn effectuate_token_bound_to_presenter_session_actor_system_and_destination() {
+        // Actor hệ thống (`None`) và máy đích đều nhận binding
+        // presenter sẽ trình promote: token bound exact binding
+        // đó, sai phiên khác; thử lại exact bằng binding khác vẫn
+        // `AlreadyApplied` không token (binding không vào
+        // fingerprint), generation không đổi.
+        for actor_is_destination in [false, true] {
+            let (f, mut t) = advance(
+                VaultTransferChannel::Local,
+                VaultTransferPhase::PromotePending,
+            );
+            let snapshot = if actor_is_destination {
+                snap_destination(&f)
+            } else {
+                snap_system(&f)
+            };
+            let operation = VaultTransferOperationId::new();
+            let completion = match t
+                .effectuate_promotion(
+                    operation,
+                    &snapshot,
+                    presenter_session_binding(),
+                    policy(),
+                    at(161 + PROMOTE_WINDOW),
+                )
+                .unwrap()
+            {
+                VaultTransferOutcome::PromoteReady { completion, .. } => completion,
+                _ => panic!("effectuate must mint completion token"),
+            };
+            assert!(completion.is_bound_to_session(presenter_session_binding()));
+            assert!(!completion.is_bound_to_session(other_presenter_session_binding()));
+            let generation = t.generation();
+            assert_eq!(
+                t.effectuate_promotion(
+                    operation,
+                    &snapshot,
+                    other_presenter_session_binding(),
+                    policy(),
+                    at(161 + PROMOTE_WINDOW),
+                ),
+                Ok(VaultTransferOutcome::AlreadyApplied)
+            );
+            assert_eq!(t.generation(), generation);
+        }
     }
 
     #[test]
@@ -19791,6 +19930,7 @@ mod tests {
                     DeviceTrustState::TrustedSecondary,
                     actor,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(now),
             ),
@@ -20018,6 +20158,7 @@ mod tests {
                         DeviceTrustState::TrustedSecondary,
                         effectuate_actor,
                     ),
+                    presenter_session_binding(),
                     action_policy,
                     at(now),
                 ),
@@ -21306,7 +21447,8 @@ mod tests {
     #[test]
     fn security_poc_cancel_or_expire_after_effectuate_cannot_bypass_token() {
         // PoC tách giao dịch: effectuate đã mint token hoàn tất
-        // (bearer, sổ thiết bị không biết pha chuyển két) nên
+        // (bind phiên presenter, sổ thiết bị không biết pha
+        // chuyển két) nên
         // hủy/hết hạn sau effectuate mà vẫn ghi được sẽ phát
         // wipe + Cancelled/Expired trong khi token giữ lại vẫn
         // promote máy đích thành máy chính — cửa sổ hủy đã kết
@@ -21637,12 +21779,19 @@ mod tests {
         assert_eq!(t.promote_effective_at(), Some(at(3_759)));
         let effectuate_operation = VaultTransferOperationId::new();
         assert_eq!(
-            t.effectuate_promotion(effectuate_operation, &snap_system(&f), policy(), at(3_758)),
+            t.effectuate_promotion(
+                effectuate_operation,
+                &snap_system(&f),
+                presenter_session_binding(),
+                policy(),
+                at(3_758)
+            ),
             Err(VaultTransferError::PromoteWindowNotElapsed)
         );
         let completion = match t.effectuate_promotion(
             effectuate_operation,
             &snap_system(&f),
+            presenter_session_binding(),
             policy(),
             at(3_759),
         ) {
@@ -21709,7 +21858,13 @@ mod tests {
         // effectuate cũ không còn là thử lại exact của aggregate
         // (sổ tầng gọi chặn A-B-A), sai pha và không token mới.
         assert_eq!(
-            t.effectuate_promotion(effectuate_operation, &snap_system(&f), policy(), at(3_761)),
+            t.effectuate_promotion(
+                effectuate_operation,
+                &snap_system(&f),
+                presenter_session_binding(),
+                policy(),
+                at(3_761)
+            ),
             Err(VaultTransferError::InvalidPhase)
         );
         assert_eq!(
