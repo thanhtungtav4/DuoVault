@@ -869,13 +869,15 @@ PLANTS_0025 = [
      "BEFORE INSERT ON app.account_audit_logs "
      "FOR EACH ROW EXECUTE FUNCTION "
      "app.guard_account_audit_logs();"),
+    # The mixed INSERT/UPDATE/DELETE trigger cannot refer to NEW
+    # or OLD here. A constant still creates a non-null tgqual.
     ("trigger when clause planted",
      "DROP TRIGGER trg_account_audit_logs_guard "
      "ON app.account_audit_logs;\n"
      "CREATE TRIGGER trg_account_audit_logs_guard "
      "BEFORE INSERT OR UPDATE OR DELETE "
      "ON app.account_audit_logs FOR EACH ROW "
-     "WHEN (NEW.phase IS NOT NULL) "
+     "WHEN (false) "
      "EXECUTE FUNCTION app.guard_account_audit_logs();"),
     ("trigger update-of column planted",
      "DROP TRIGGER trg_account_audit_logs_guard "
@@ -930,11 +932,14 @@ PLANTS_0025 = [
      "ALTER TABLE app.account_audit_logs "
      "ADD CONSTRAINT ck_account_audit_logs_last_occurred "
      "CHECK (last_occurred_at::date >= created_at::date);"),
+    # timestamptz::date alone is session-timezone dependent and
+    # PostgreSQL rejects it in an index predicate before preflight.
     ("index predicate cast planted",
      "DROP INDEX app.ix_notification_deliveries_claim_expiry;\n"
      "CREATE INDEX ix_notification_deliveries_claim_expiry "
      "ON app.notification_deliveries (claim_expires_at) "
-     "WHERE claim_expires_at::date IS NOT NULL;"),
+     "WHERE (claim_expires_at AT TIME ZONE 'UTC')::date "
+     "IS NOT NULL;"),
     ("validate_notification_delivery body replaced",
      "CREATE OR REPLACE FUNCTION "
      "app.validate_notification_delivery() "
@@ -1161,13 +1166,15 @@ PLANTS_0026 = [
      "BEFORE INSERT ON app.account_device_registries "
      "FOR EACH ROW EXECUTE FUNCTION "
      "app.guard_account_device_registries();"),
+    # The mixed INSERT/UPDATE/DELETE trigger cannot refer to NEW
+    # or OLD here. A constant still creates a non-null tgqual.
     ("trigger when clause planted",
      "DROP TRIGGER trg_account_devices_guard "
      "ON app.account_devices;\n"
      "CREATE TRIGGER trg_account_devices_guard "
      "BEFORE INSERT OR UPDATE OR DELETE "
      "ON app.account_devices FOR EACH ROW "
-     "WHEN (NEW.status IS NOT NULL) "
+     "WHEN (false) "
      "EXECUTE FUNCTION app.guard_account_devices();"),
     ("constraint trigger initially immediate",
      "DROP TRIGGER trg_account_devices_valid "
