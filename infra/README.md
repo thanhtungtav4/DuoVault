@@ -71,19 +71,19 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) fixture
-  PostgreSQL 17 disposable đã áp thật `0000–0022` (fresh + reconnect,
-  0 pending; [bằng chứng](../docs/verification/pg17-disposable-apply.md)),
-  còn schema `0023–0028` là nháp chưa áp PG17 thật (`0025–0027` là
-  slice ALTER, `0028` audit-only). Tin mới từ Dot PR #19: lượt
-  PostgreSQL 17 thật dừng sạch ở preflight `0025` — 55/64 constraint
-  records lệch derivation (47 CHECK `conkey`, 8 FK `conindid`, 3 CHECK
-  expression khác), nên `0025–0028` chưa áp/chưa proven trên PG17 thật;
-  bằng chứng thật vẫn `0000–0022`, phần kế Ember sửa preflight `0025`
-  derivation, chờ cross-review; (3) app chưa nối DB, `dev.sh` smoke
-  không tự áp schema và executor production chưa có. Fix P0 Docker/P1
-  `dev.sh` đã vào main, mốc code `8cdd08e` (23/12/2026, trước commit
-  đồng bộ docs này), chờ Dot cross-review.
+  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19 fixture merge
+  `4c7c2a5`; [bằng chứng](../docs/verification/pg17-disposable-apply.md));
+  schema `0025–0031` là nháp CHƯA proven trên PG17 thật, chờ Dot chạy lại +
+  cross-review. Finding Dot đã sửa phía code/checker, chưa đóng tới khi
+  Dot chạy lại PG17 thật + cross-review: preflight `0025–0027` derivation
+  (`99beda7`+`50ab084`), BLOCK `0024` COMMIT genesis→slice `0029`,
+  account-lock validator→`0030`, fixture publication admin disposable
+  (`afb125d`/`489836b`), legacy pending provenance domain `45af141` (không
+  slice SQL), recovery-revoke→`0031` (`d1a95d7`); schema `0025–0031` là
+  nháp CHƯA proven trên PG17 thật, chờ Dot chạy lại + cross-review. (3)
+  app chưa nối DB, `dev.sh` smoke không tự áp schema và executor
+  production chưa có. Mốc code `d1a95d7` đã push 23/12/2026, trước commit
+  đồng bộ docs này.
   Smoke không in raw
   body health (body từ mạng có thể chứa ký tự điều khiển/newline giả mạo
   log): validate `status`/`service` trước, chỉ in dạng canonical tự dựng,
