@@ -28,7 +28,9 @@
 -- no column ACL or dropped column, every constraint by
 -- validated, deferrable, inheritance, local and namespace
 -- flags, its conkey and confkey column lists, confrelid
--- target and actions, its backing index, and for a check
+-- target and actions, its backing index, the
+-- referenced constraint identity (contype, conkey and
+-- conindid) for a foreign key, and for a check
 -- constraint the md5 of the normalized pg_get_expr(conbin)
 -- token stream plus the exact literal multiset, every index
 -- by its flags, key count, access method, tablespace,
@@ -644,7 +646,13 @@ BEGIN
     -- local and inheritance-count flags, constraint namespace,
     -- conkey and confkey column lists in key order, confrelid
     -- as schema-qualified target table, confdeltype,
-    -- confupdtype and confmatchtype, backing index name, and
+    -- confupdtype and confmatchtype, backing index name,
+    -- the referenced constraint identity (its contype,
+    -- conkey and conindid, so a primary key on a table
+    -- outside the targets swapped for a unique
+    -- constraint over the same columns under the same
+    -- pk_ name fails instead of passing on the
+    -- unchanged conindid name alone), and
     -- for a check constraint the md5 of the normalized
     -- pg_get_expr(conbin) token stream plus the md5 of its
     -- exact literal multiset. The normalization chain below
@@ -730,6 +738,39 @@ BEGIN
                     || ':' || coalesce((
                         SELECT ic.relname::text FROM pg_class AS ic
                         WHERE ic.oid = con.conindid), '-')
+                    || ':' || coalesce((
+                        SELECT string_agg(rc.contype::text, ','
+                                ORDER BY rc.conname COLLATE "C")
+                        FROM pg_constraint AS rc
+                        WHERE con.contype = 'f'
+                            AND rc.conrelid = con.confrelid
+                            AND rc.conindid = con.conindid), '-')
+                    || ':' || coalesce((
+                        SELECT string_agg(coalesce((
+                                SELECT string_agg(
+                                        a.attname::text, ','
+                                        ORDER BY k.ord)
+                                FROM unnest(rc.conkey)
+                                    WITH ORDINALITY
+                                        AS k(attnum, ord)
+                                JOIN pg_attribute AS a
+                                    ON a.attrelid = rc.conrelid
+                                    AND a.attnum = k.attnum),
+                                '-'), ','
+                                ORDER BY rc.conname COLLATE "C")
+                        FROM pg_constraint AS rc
+                        WHERE con.contype = 'f'
+                            AND rc.conrelid = con.confrelid
+                            AND rc.conindid = con.conindid), '-')
+                    || ':' || coalesce((
+                        SELECT string_agg(ic.relname::text, ','
+                                ORDER BY rc.conname COLLATE "C")
+                        FROM pg_constraint AS rc
+                        JOIN pg_class AS ic
+                            ON ic.oid = rc.conindid
+                        WHERE con.contype = 'f'
+                            AND rc.conrelid = con.confrelid
+                            AND rc.conindid = con.conindid), '-')
                     || ':' || CASE WHEN con.contype = 'c' THEN md5(
                         btrim(regexp_replace(regexp_replace(
                         regexp_replace(regexp_replace(regexp_replace(
@@ -771,7 +812,7 @@ BEGIN
             WHERE c.relnamespace = app_schema_oid
                 AND c.relname IN ('account_device_registries', 'account_devices')), ''),
             'UTF8')), 'hex')
-            <> '27f506bb8eb36967629e00389e676ae61ea0c8f4a514d49a78a08c268994adc5'
+            <> '7bf08016e2d5ab0b565f7c4baad6a584c3748871d9296b9daebfb434dd503fb5'
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(
                 ic.relname || ':'

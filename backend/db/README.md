@@ -17,10 +17,10 @@ audit-only không grant/revoke/alter/create) là nháp chưa áp
 dụng trên PostgreSQL 17 thật, chưa parser-verified. Fixture
 PG17 đã bump `LAST_MIGRATION` 22→28
 kèm assert ledger/catalog exact và plant-test preflight 0025
-(28 plant trên bốn bảng đích), 0026 (26 plant trên hai
+(29 plant trên bốn bảng đích, gồm plant PK bảng tham chiếu ngoài target bị thay bằng UNIQUE cùng cột/cùng tên `pk_`), 0026 (27 plant trên hai
 bảng đích, function pin, bảng begin-refs có sẵn và hai plant
 default-privileges owner schema `app` grant SELECT
-bảng→worker / UPDATE bảng→app) cùng 0027 (18 plant preflight
+bảng→worker / UPDATE bảng→app, gồm plant PK→UNIQUE như 0025) cùng 0027 (19 plant preflight
 trên một bảng đích, function pin, cột canceller có sẵn và hai
 plant default-privileges như 0026, cộng sau lượt áp sạch hai
 plant hàng thật trục canceller bị `kind_values` reject đúng
@@ -1687,8 +1687,8 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-tám migration + hằng assert của runner; tổng 5284 kiểm
-tra/2322 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+tám migration + hằng assert của runner; tổng 5299 kiểm
+tra/2325 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1708,7 +1708,7 @@ append-only không khóa share, kể cả khóa lén qua danh sách
 parser mở rộng mọi tên trong `OF` và khóa trần tính mọi
 source trong statement); fixture
 semantic đỏ ở marker/bound/matrix/inventory nghĩa thật,
-không chỉ hash), slice 0026 có 202 kiểm tra và 45 fixture
+không chỉ hash), slice 0026 có 207 kiểm tra và 46 fixture
 đột biến (TTL/digest version/độ dài digest, candidate=máy
 chính ở pending/bỏ ngoại lệ consumed, shape begin/cancel
 NULL fail-closed, cửa sổ terminal, cột DEFAULT/NOT NULL,
@@ -1720,7 +1720,7 @@ state/hash, grant worker/app UPDATE, PUBLIC revoke, bỏ pin
 `pg_default_acl`/cho hàng worker vào pin, bỏ revoke
 worker/app thừa trên refs, cửa sổ đồng hồ; fixture đỏ ở
 marker/bound/inventory/matrix thật,
-không chỉ hash), slice 0025 có 224 kiểm tra và 99 fixture
+không chỉ hash), slice 0025 có 229 kiểm tra và 100 fixture
 đột biến (gồm marker/fixture semantic từng literal
 kind/nguồn/mục đích/lý do/thẩm quyền/pha, biên
 failures/version/OTP/lockout, giao thức
@@ -1730,11 +1730,13 @@ catalog/định nghĩa/ACL/digest gồm hai function thông báo pin
 thêm, cast chỉ sau string literal/hằng nguyên cạnh cast
 text/kiểu cột qualify namespace, và chứng minh canonicalizer
 nguồn↔deparse khớp mà cast cột bị reject, derivation
-conkey attnum/conindid FK/`::numeric` cạnh EXTRACT(EPOCH)
+conkey attnum/danh tính constraint FK tham chiếu
+(contype/conkey/conindid, plant PK→UNIQUE cùng cột/cùng
+tên `pk_` bị reject)/`::numeric` cạnh EXTRACT(EPOCH)
 chèn theo rule kiểu và plant `::numeric` thủ công bị reject;
 fixture bị reject
 đỏ ở marker/bound/inventory/matrix thật, không chỉ hash),
-slice 0027 có 184 kiểm tra và 77 fixture đột biến (gồm
+slice 0027 có 189 kiểm tra và 78 fixture đột biến (gồm
 marker/fixture semantic từng literal pending/former/candidate/
 primary, nới/cắt nhánh H4 27/3/9/0, shape nhánh pending,
 trục canceller iff/giá trị/backfill và mô hình NULL ba trị

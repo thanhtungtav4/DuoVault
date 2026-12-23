@@ -49,16 +49,16 @@ EXECUTE function thay thế và mới), không nới assertion nào.
 Các đếm catalog trên là assert khai trong fixture chưa
 proven trên PG17 thật (lượt Dot PR #19 dừng ở preflight
 `0025`), không phải catalog đã đo trên PG17. Theo thiết kế
-fixture: chạy chuỗi tới 0024 trước, plant 28 dạng drift định
+fixture: chạy chuỗi tới 0024 trước, plant 29 dạng drift định
 nghĩa trên bốn bảng đích của 0025 kèm hàng state 25, đòi file
 0025 fail preflight, rollback từng plant, áp 0025 sạch; rồi
-plant 26 dạng drift trên hai bảng đích của 0026, function
+plant 27 dạng drift trên hai bảng đích của 0026, function
 pin, bảng begin-refs có sẵn và hai plant default-privileges
 (owner schema `app` grant SELECT bảng→worker, UPDATE
 bảng→app — auto-grant sẽ áp lên refs lúc CREATE nếu preflight
 không pin exact hàng `pg_default_acl` slice 0019 cho bốn
 role) kèm hàng state 26, đòi file 0026 fail preflight,
-rollback từng plant, áp 0026 sạch; rồi 18 plant preflight
+rollback từng plant, áp 0026 sạch; rồi 19 plant preflight
 0027 trên một bảng đích, function pin, cột canceller có sẵn
 và hai plant default-privileges như 0026 kèm hàng state 27,
 đòi file 0027 fail preflight, rollback từng plant, áp 0027

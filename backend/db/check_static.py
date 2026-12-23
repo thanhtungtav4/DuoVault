@@ -21367,10 +21367,10 @@ EXPECTED_HASHES_0025 = {'alter-add-column:account_audit_log_entries': '32449187b
  'function:guard_notification_deliveries': 'c4e3af7ab490c27a',
  'function:validate_account_audit_log': 'b62bdeca259de26b',
  'index:uq_notification_deliveries_dedupe': '0961774d14d4e7a3',
- 'migration:normalized': 'ac9a41593625e573',
+ 'migration:normalized': '0b6222a614339ff9',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': 'b8d1f69afb31f809',
+ 'statement:do:0': '6763c3921c3ce18a',
  'statement:revoke:0': '20cf8deacfe7e812',
  'statement:revoke:1': 'fa4f01b8a78a8467',
  'statement:revoke:2': '616937762104aa42',
@@ -21580,13 +21580,21 @@ MARKERS_0025 = [
      "pg_get_expr( ix.indpred, ix.indrelid)", 1),
     ("preflight constraint conkey pin", "con.conkey", 1),
     ("preflight constraint confkey pin", "con.confkey", 1),
-    ("preflight constraint confrelid pin", "con.confrelid", 4),
+    ("preflight constraint confrelid pin", "con.confrelid", 7),
     ("preflight constraint confdeltype pin",
      "con.confdeltype", 1),
     ("preflight constraint confupdtype pin",
      "con.confupdtype", 1),
     ("preflight constraint confmatchtype pin",
      "con.confmatchtype", 1),
+    ("preflight referenced constraint contype pin",
+     "rc.contype::text", 1),
+    ("preflight referenced constraint conkey pin",
+     "rc.conkey", 1),
+    ("preflight referenced constraint conindid pin",
+     "rc.conindid", 4),
+    ("preflight referenced constraint lookup pin",
+     "rc.conrelid = con.confrelid", 3),
     ("preflight index indkey pin", "ix.indkey", 2),
     ("preflight index indclass pin", "ix.indclass", 1),
     ("preflight index indcollation pin", "ix.indcollation", 1),
@@ -21692,8 +21700,10 @@ EXPECTED_REVOKES_0025 = {
 # derivation must agree and drift in either direction fails.
 # They pin the definition behind each name on the four target
 # tables: every constraint (flags, conkey, confkey, confrelid,
-# confdeltype, confupdtype, confmatchtype, backing index, and
-# for a check the md5 of the normalized pg_get_expr(conbin)
+# confdeltype, confupdtype, confmatchtype, backing index,
+# the referenced constraint identity (contype, conkey,
+# conindid) for a foreign key, and for a check the md5 of
+# the normalized pg_get_expr(conbin)
 # token stream plus the exact literal multiset), every index
 # (indkey, indclass, indcollation, indoption, normalized
 # indpred, indexprs IS NULL and the flag/count/method shape),
@@ -21968,15 +21978,23 @@ def _check_conkey(expr: str, columns: list) -> str:
 _PK_UQ_CACHE: dict = {}
 
 
-def _fk_conindid(ref_table: str, ref_cols: list,
-                 before_slice: int) -> str:
-    """conindid of a foreign key: the name of the referenced
-    primary-key or unique index. Parsed from the frozen
-    migration chain before the slice (never hardcoded), with
-    exactly one primary-key/unique constraint on the
-    referenced table over exactly the referenced columns in
-    key order asserted, so an ambiguous or missing backing
-    index fails the derivation instead of guessing."""
+def _fk_ref_constraint(ref_table: str, ref_cols: list,
+                       before_slice: int) -> tuple:
+    """Identity of the constraint a foreign key references:
+    (conindid index name, contype, conkey columns). The
+    contype is load-bearing, not decoration: dropping the
+    primary key of a referenced table outside the preflight
+    targets and adding a unique constraint over the same
+    columns under the same pk_ name leaves the foreign key's
+    conindid name unchanged, so pinning the name alone would
+    let that swap pass; the referenced contype (and its
+    conkey and conindid) in the record makes it fail.
+    Parsed from the frozen migration chain before the slice
+    (never hardcoded), with exactly one primary-key/unique
+    constraint on the referenced table over exactly the
+    referenced columns in key order asserted, so an
+    ambiguous or missing backing index fails the derivation
+    instead of guessing."""
     if before_slice not in _PK_UQ_CACHE:
         rows = []
         for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
@@ -22001,24 +22019,49 @@ def _fk_conindid(ref_table: str, ref_cols: list,
                 table, name = key[len("constraint:"):].split(
                     ".", 1)
                 low = norm(segment).lower()
-                match = (
-                    re.search(r"primary key \(([^)]*)\)", low)
-                    or re.search(
-                        r"unique(?: nulls not distinct)? "
-                        r"\(([^)]*)\)", low))
+                pk_match = re.search(
+                    r"primary key \(([^)]*)\)", low)
+                match = pk_match or re.search(
+                    r"unique(?: nulls not distinct)? "
+                    r"\(([^)]*)\)", low)
                 if match:
                     cols = tuple(
                         col.strip()
                         for col in match.group(1).split(",")
                         if col.strip())
-                    rows.append((table, cols, name))
+                    rows.append((table, cols, name,
+                                 "p" if pk_match else "u"))
         _PK_UQ_CACHE[before_slice] = rows
-    matches = [name for table, cols, name
+    matches = [(name, contype, cols)
+               for table, cols, name, contype
                in _PK_UQ_CACHE[before_slice]
                if table == ref_table
                and cols == tuple(ref_cols)]
     assert len(matches) == 1, (ref_table, ref_cols, matches)
     return matches[0]
+
+
+def _fk_conindid(ref_table: str, ref_cols: list,
+                 before_slice: int) -> str:
+    """conindid name alone, for the spot asserts; the
+    constraint records carry the full referenced identity
+    from _fk_ref_constraint."""
+    return _fk_ref_constraint(
+        ref_table, ref_cols, before_slice)[0]
+
+
+def _fk_ref_fields(ref_table: str, ref_cols: list,
+                   before_slice: int) -> list:
+    """The four record fields a foreign key carries for its
+    referenced constraint, in SQL record order: conindid
+    index name, referenced contype, referenced conkey and
+    referenced conindid name again (the SQL lookup renders
+    the last from the referenced constraint row itself, so
+    a missing referenced constraint renders '-' and fails
+    the digest instead of borrowing the foreign key's)."""
+    name, contype, conkey = _fk_ref_constraint(
+        ref_table, ref_cols, before_slice)
+    return [name, contype, ",".join(conkey), name]
 
 
 def _derived_check_expr(expr: str, columns: list) -> str:
@@ -22160,22 +22203,61 @@ def _derived_check_expr(expr: str, columns: list) -> str:
 
 def _constraint_rows_well_formed(rows: list) -> bool:
     """Every derived constraint record carries the SQL
-    record's 19 fields, a check's conkey is its referenced
+    record's 22 fields, a check's conkey is its referenced
     columns (never the '-' placeholder), a foreign key's
-    conindid is its referenced index (never '-'), and a
-    constraint trigger keeps both placeholders."""
+    conindid is its referenced index (never '-') and the
+    three fields after it are the referenced constraint's
+    contype (p or u, never '-'), conkey and conindid name
+    (the same index the foreign key's own conindid names),
+    a non-foreign-key keeps '-' there, and a constraint
+    trigger keeps both placeholders."""
     for row in rows:
         fields = row.split(":")
-        if len(fields) != 19:
+        if len(fields) != 22:
             return False
         if fields[2] == "c" and fields[10] == "-":
             return False
-        if fields[2] == "f" and fields[16] == "-":
+        if fields[2] == "f" and (
+                fields[16] == "-"
+                or fields[17] not in ("p", "u")
+                or fields[18] == "-"
+                or fields[19] != fields[16]):
+            return False
+        if fields[2] != "f" and fields[17:20] != ["-", "-", "-"]:
             return False
         if fields[2] == "t" and (fields[10] != "-"
                                  or fields[16] != "-"):
             return False
     return True
+
+
+def _uq_for_pk_plant_rejected(rows: list) -> bool:
+    """Plant proof for the referenced-identity pin: swapping
+    a referenced primary key for a unique constraint over
+    the same columns under the same pk_ name changes only
+    the referenced contype field (p to u; conkey and the
+    conindid name stand), and that planted record set must
+    hash differently from the derived one, so the SQL
+    preflight digest rejects it. False when no foreign key
+    references a primary key, so a slice cannot pass this
+    proof vacuously."""
+    planted = []
+    swapped = False
+    for row in rows:
+        fields = row.split(":")
+        if fields[2] == "f" and fields[17] == "p" \
+                and not swapped:
+            fields[17] = "u"
+            swapped = True
+            planted.append(":".join(fields))
+        else:
+            planted.append(row)
+    if not swapped:
+        return False
+    return (hashlib.sha256(
+                ",".join(planted).encode()).hexdigest()
+            != hashlib.sha256(
+                ",".join(rows).encode()).hexdigest())
 
 
 def _0025_definition_hashes() -> dict:
@@ -22238,7 +22320,7 @@ def _0025_definition_hashes() -> dict:
                     table, name, "c", "true", "false", "false",
                     "false", "true", "0", "app",
                     _check_conkey(expr, columns[table]),
-                    "-", "-", "-", "-", "-", "-",
+                    "-", "-", "-", "-", "-", "-", "-", "-", "-",
                     md5(_derived_check_expr(
                         expr, columns[table])),
                     md5(_0025_literal_multiset(expr))])
@@ -22258,7 +22340,8 @@ def _0025_definition_hashes() -> dict:
                     "true", "true", "0", "app", ",".join(cols),
                     f"app.{ref_table}", ",".join(ref_cols),
                     "r", "a", "s",
-                    _fk_conindid(ref_table, ref_cols, 25),
+                    *_fk_ref_fields(ref_table, ref_cols,
+                                    25),
                     "-", "-"])
             elif "primary key" in low:
                 cols = split_cols(re.search(
@@ -22266,7 +22349,8 @@ def _0025_definition_hashes() -> dict:
                 row = ":".join([
                     table, name, "p", "true", "false", "false",
                     "true", "true", "0", "app", ",".join(cols),
-                    "-", "-", "-", "-", "-", name, "-", "-"])
+                    "-", "-", "-", "-", "-", name, "-", "-",
+                    "-", "-", "-"])
             elif "unique" in low:
                 match = re.search(
                     r"unique(?: nulls not distinct)? "
@@ -22276,7 +22360,8 @@ def _0025_definition_hashes() -> dict:
                 row = ":".join([
                     table, name, "u", "true", "false", "false",
                     "true", "true", "0", "app", ",".join(cols),
-                    "-", "-", "-", "-", "-", name, "-", "-"])
+                    "-", "-", "-", "-", "-", name, "-", "-",
+                    "-", "-", "-"])
             else:
                 raise AssertionError(flat)
             constraint_rows.append((table, name, row))
@@ -22285,7 +22370,7 @@ def _0025_definition_hashes() -> dict:
             constraint_rows.append((spec[2], name, ":".join([
                 spec[2], name, "t", "true", "true", "true",
                 "true", "true", "0", "app", "-", "-", "-", "-",
-                "-", "-", "-", "-", "-"])))
+                "-", "-", "-", "-", "-", "-", "-", "-"])))
     constraint_rows.sort(key=lambda item: (item[0], item[1]))
 
     opclasses = {
@@ -22708,9 +22793,15 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
               ["account_id", "device_id"], 25)
           == "pk_account_devices",
           "0025 constraint records carry the SQL record's "
-          "19 fields, check conkey in attnum order ignoring "
+          "22 fields, check conkey in attnum order ignoring "
           "literals, foreign-key conindid the referenced "
           "primary-key index")
+    check(_uq_for_pk_plant_rejected(
+              definition_hashes["_constraint_rows"]),
+          "0025 referenced primary key swapped for a "
+          "unique constraint over the same columns under the "
+          "same pk_ name rejected by the referenced contype "
+          "pin, conindid name unchanged")
     check(canonical("max_tracked_entries >= 1")
           != canonical("max_tracked_entries::text >= '1'")
           and canonical("max_tracked_entries >= 1")
@@ -23014,6 +23105,10 @@ def mutation_fixtures_0025(sql: str) -> list[tuple[str, str, bool]]:
         ("0025 preflight confdeltype pin dropped rejected",
          once("THEN con.confdeltype::text",
               "THEN con.confupdtype::text"), True),
+        ("0025 preflight referenced contype pin dropped "
+         "rejected (unique-for-primary-key plant would pass)",
+         once("string_agg(rc.contype::text",
+              "string_agg(con.contype::text"), True),
         ("0025 preflight indclass pin dropped rejected",
          once("ix.indclass::text", "ix.indkey::text"), True),
         ("0025 preflight indoption pin dropped rejected",
@@ -25477,10 +25572,10 @@ EXPECTED_HASHES_0026 = {'alter-add-column:account_device_registries': 'b90446393
  'function:guard_account_pending_device_begin_refs': '369b3eb67a3e607e',
  'function:validate_account_device_registry': '9df8c0115c15e09c',
  'index:ix_account_pending_device_begin_refs_begun': '4913affe3a5850b4',
- 'migration:normalized': 'b2aa2ae7cdcaa507',
+ 'migration:normalized': 'c7eb5dc802b68b69',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': 'bb76f1b74604678c',
+ 'statement:do:0': 'f050877d01846956',
  'statement:grant:0': '7aabfaf481c09ef0',
  'statement:revoke:0': 'f8be0c36017dd8de',
  'statement:revoke:1': '08b2ba0992029c9e',
@@ -25685,7 +25780,15 @@ MARKERS_0026 = [('PD-B8 preflight exact 26 applied rows', '<> 26', 1),
   1),
  ('PD-B8 constraint added not valid under 0026 name',
   'ck_account_device_registries_pending_matrix_0026',
-  3)]
+  3),
+ ('preflight referenced constraint contype pin',
+  'rc.contype::text', 1),
+ ('preflight referenced constraint conkey pin',
+  'rc.conkey', 1),
+ ('preflight referenced constraint conindid pin',
+  'rc.conindid', 4),
+ ('preflight referenced constraint lookup pin',
+  'rc.conrelid = con.confrelid', 3)]
 BOUND_MARKERS_0026 = [('pending ttl 900', '\\b900\\b', 1),
  ('begin hour window 3600', '\\b3600\\b', 3),
  ('begin day window 86400', '\\b86400\\b', 3),
@@ -25729,8 +25832,9 @@ EXPECTED_REVOKES_0026 = {
 # 0002 added to leases and owner_approval_consumptions), and
 # every column. The expression normalization is the slice 0025
 # canonicalizer, reused unchanged, with the same derivation:
-# check conkey in attnum order, foreign-key conindid parsed
-# from the frozen chain, ::numeric inserted by type rule.
+# check conkey in attnum order, foreign-key referenced
+# constraint identity parsed from the frozen chain,
+# ::numeric inserted by type rule.
 _0026_TARGET_TABLES = [
     "account_device_registries",
     "account_devices",
@@ -25884,7 +25988,7 @@ def _0026_definition_hashes() -> dict:
                     table, name, "c", "true", "false", "false",
                     "false", "true", "0", "app",
                     _check_conkey(expr, columns[table]),
-                    "-", "-", "-", "-", "-", "-",
+                    "-", "-", "-", "-", "-", "-", "-", "-", "-",
                     md5(_derived_check_expr(
                         expr, columns[table])),
                     md5(_0025_literal_multiset(expr))])
@@ -25903,7 +26007,8 @@ def _0026_definition_hashes() -> dict:
                     "true", "true", "0", "app", ",".join(cols),
                     f"app.{ref_table}", ",".join(ref_cols),
                     "r", "a", "s",
-                    _fk_conindid(ref_table, ref_cols, 26),
+                    *_fk_ref_fields(ref_table, ref_cols,
+                                    26),
                     "-", "-"])
             elif "primary key" in low:
                 cols = split_cols(re.search(
@@ -25911,7 +26016,8 @@ def _0026_definition_hashes() -> dict:
                 row = ":".join([
                     table, name, "p", "true", "false", "false",
                     "true", "true", "0", "app", ",".join(cols),
-                    "-", "-", "-", "-", "-", name, "-", "-"])
+                    "-", "-", "-", "-", "-", name, "-", "-",
+                    "-", "-", "-"])
             elif "unique" in low:
                 match = re.search(
                     r"unique(?: nulls not distinct)? "
@@ -25921,7 +26027,8 @@ def _0026_definition_hashes() -> dict:
                 row = ":".join([
                     table, name, "u", "true", "false", "false",
                     "true", "true", "0", "app", ",".join(cols),
-                    "-", "-", "-", "-", "-", name, "-", "-"])
+                    "-", "-", "-", "-", "-", name, "-", "-",
+                    "-", "-", "-"])
             else:
                 raise AssertionError(flat)
             constraint_rows.append((table, name, row))
@@ -25930,7 +26037,7 @@ def _0026_definition_hashes() -> dict:
             constraint_rows.append((spec[2], name, ":".join([
                 spec[2], name, "t", "true", "true", "true",
                 "true", "true", "0", "app", "-", "-", "-", "-",
-                "-", "-", "-", "-", "-"])))
+                "-", "-", "-", "-", "-", "-", "-", "-"])))
     constraint_rows.sort(key=lambda item: (item[0], item[1]))
     # The two composite foreign keys slice 0002 added by ALTER
     # to leases and owner_approval_consumptions touch
@@ -26231,9 +26338,15 @@ def validate_0026(sql: str) -> tuple[int, list[str]]:
               "account_device_registries", ["account_id"], 26)
           == "pk_account_device_registries",
           "0026 constraint records carry the SQL record's "
-          "19 fields, check conkey in attnum order, "
+          "22 fields, check conkey in attnum order, "
           "foreign-key conindid the referenced primary-key "
           "index")
+    check(_uq_for_pk_plant_rejected(
+              definition_hashes["_constraint_rows"]),
+          "0026 referenced primary key swapped for a "
+          "unique constraint over the same columns under the "
+          "same pk_ name rejected by the referenced contype "
+          "pin, conindid name unchanged")
     check(flat.count(
               f"md5(prosrc) = "
               f"'{definition_hashes['guard_fail_md5']}'") == 1,
@@ -26502,11 +26615,15 @@ def mutation_fixtures_0026(sql: str) -> list[tuple[str, str, bool]]:
         ("0026 preflight state rows widened rejected",
          once("FROM migration.applied_migrations) <> 26",
               "FROM migration.applied_migrations) <> 25"), True),
+        ("0026 preflight referenced contype pin dropped "
+         "rejected (unique-for-primary-key plant would pass)",
+         once("string_agg(rc.contype::text",
+              "string_agg(con.contype::text"), True),
         ("0026 preflight definition hash edited rejected",
-         once("27f506bb8eb36967629e00389e676ae61ea0c8f4a514d"
-              "49a78a08c268994adc5",
-              "07f506bb8eb36967629e00389e676ae61ea0c8f4a514d"
-              "49a78a08c268994adc5"), True),
+         once("7bf08016e2d5ab0b565f7c4baad6a584c3748871d929"
+              "6b9daebfb434dd503fb5",
+              "0bf08016e2d5ab0b565f7c4baad6a584c3748871d929"
+              "6b9daebfb434dd503fb5"), True),
         ("0026 worker grant added rejected",
          once("GRANT SELECT, INSERT\n"
               "    ON TABLE app.account_pending_device_begin_refs\n"
@@ -26618,10 +26735,10 @@ EXPECTED_HASHES_0027 = {'alter-add-column:notification_deliveries': 'a2553389c39
  'function-body:guard_notification_deliveries': '4494b72f08228312',
  'function:guard_notification_deliveries': '29d304833f8c6957',
  'index:uq_notification_deliveries_dedupe': 'bb3b6ac40a957c2d',
- 'migration:normalized': '9552a690f832c455',
+ 'migration:normalized': '3d2d3c0f41f79bd1',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': 'dae1eb6ad47631aa',
+ 'statement:do:0': '073838970ff70523',
  'statement:revoke:0': '9093a09802e3eb60'}
 EXPECTED_KINDS_0027 = [
     'begin', 'do', 'alter-add-column', 'alter', 'alter',
@@ -26723,13 +26840,21 @@ MARKERS_0027 = [
      "pg_get_expr( ix.indpred, ix.indrelid)", 1),
     ("preflight constraint conkey pin", "con.conkey", 1),
     ("preflight constraint confkey pin", "con.confkey", 1),
-    ("preflight constraint confrelid pin", "con.confrelid", 4),
+    ("preflight constraint confrelid pin", "con.confrelid", 7),
     ("preflight constraint confdeltype pin",
      "con.confdeltype", 1),
     ("preflight constraint confupdtype pin",
      "con.confupdtype", 1),
     ("preflight constraint confmatchtype pin",
      "con.confmatchtype", 1),
+    ("preflight referenced constraint contype pin",
+     "rc.contype::text", 1),
+    ("preflight referenced constraint conkey pin",
+     "rc.conkey", 1),
+    ("preflight referenced constraint conindid pin",
+     "rc.conindid", 4),
+    ("preflight referenced constraint lookup pin",
+     "rc.conrelid = con.confrelid", 3),
     ("preflight index indkey pin", "ix.indkey", 2),
     ("preflight index indclass pin", "ix.indclass", 1),
     ("preflight index indcollation pin", "ix.indcollation", 1),
@@ -26787,7 +26912,9 @@ EXPECTED_REVOKES_0027 = {
 # fails. They pin the definition behind each name on the one
 # target table as slices 0014 and 0025 left it: every
 # constraint (flags, conkey, confkey, confrelid, confdeltype,
-# confupdtype, confmatchtype, backing index, and for a check
+# confupdtype, confmatchtype, backing index, the
+# referenced constraint identity (contype, conkey,
+# conindid) for a foreign key, and for a check
 # the md5 of the normalized pg_get_expr(conbin) token stream
 # plus the exact literal multiset; closed_sets and kind_matrix
 # by their slice 0025 replacement definitions and kind_values
@@ -26804,8 +26931,9 @@ EXPECTED_REVOKES_0027 = {
 # payload columns last; attcollation, attacl IS NULL,
 # atttypmod). The expression normalization is the slice 0025
 # canonicalizer, reused unchanged, with the same derivation:
-# check conkey in attnum order, foreign-key conindid parsed
-# from the frozen chain, ::numeric inserted by type rule.
+# check conkey in attnum order, foreign-key referenced
+# constraint identity parsed from the frozen chain,
+# ::numeric inserted by type rule.
 # The exact ACL row sets
 # below are the slice 0019 matrix restricted to the target
 # table, schema app and the four pinned functions
@@ -26927,7 +27055,7 @@ def _0027_definition_hashes() -> dict:
                 "notification_deliveries", name, "c", "true",
                 "false", "false", "false", "true", "0", "app",
                 _check_conkey(expr, _0027_COLUMNS),
-                "-", "-", "-", "-", "-", "-",
+                "-", "-", "-", "-", "-", "-", "-", "-", "-",
                 md5(_derived_check_expr(expr, _0027_COLUMNS)),
                 md5(_0025_literal_multiset(expr))])
         elif "foreign key" in low:
@@ -26946,8 +27074,8 @@ def _0027_definition_hashes() -> dict:
                 "false", "false", "true", "true", "0", "app",
                 ",".join(cols), f"app.{ref_table}",
                 ",".join(ref_cols), "r", "a", "s",
-                _fk_conindid(ref_table, ref_cols, 27), "-",
-                "-"])
+                *_fk_ref_fields(ref_table, ref_cols, 27),
+                "-", "-"])
         elif "primary key" in low:
             cols = split_cols(re.search(
                 r"primary key \(([^)]*)\)", low).group(1))
@@ -26955,7 +27083,7 @@ def _0027_definition_hashes() -> dict:
                 "notification_deliveries", name, "p", "true",
                 "false", "false", "true", "true", "0", "app",
                 ",".join(cols), "-", "-", "-", "-", "-", name,
-                "-", "-"])
+                "-", "-", "-", "-", "-"])
         else:
             raise AssertionError(flat)
         constraint_rows.append((name, row))
@@ -26983,7 +27111,8 @@ def _0027_definition_hashes() -> dict:
             "notification_deliveries",
             "trg_notification_deliveries_valid", "t", "true",
             "true", "true", "true", "true", "0", "app", "-",
-            "-", "-", "-", "-", "-", "-", "-", "-"])))
+            "-", "-", "-", "-", "-", "-", "-", "-", "-",
+            "-", "-"])))
     constraint_rows.sort(key=lambda item: item[0])
 
     opclasses = {
@@ -27486,9 +27615,15 @@ def validate_0027(sql: str) -> tuple[int, list[str]]:
           and _fk_conindid("spaces", ["space_id"], 27)
           == "pk_spaces",
           "0027 constraint records carry the SQL record's "
-          "19 fields, check conkey in attnum order, "
+          "22 fields, check conkey in attnum order, "
           "foreign-key conindid the referenced primary-key "
           "index")
+    check(_uq_for_pk_plant_rejected(
+              definition_hashes["_constraint_rows"]),
+          "0027 referenced primary key swapped for a "
+          "unique constraint over the same columns under the "
+          "same pk_ name rejected by the referenced contype "
+          "pin, conindid name unchanged")
     for label, rows in (
             ("relacl", EXPECTED_RELACL_0027),
             ("schema acl", EXPECTED_SCHEMA_ACL_0027),
@@ -27840,6 +27975,10 @@ def mutation_fixtures_0027(sql: str) -> list[tuple[str, str, bool]]:
         ("0027 preflight confdeltype pin dropped rejected",
          once("THEN con.confdeltype::text",
               "THEN con.confupdtype::text"), True),
+        ("0027 preflight referenced contype pin dropped "
+         "rejected (unique-for-primary-key plant would pass)",
+         once("string_agg(rc.contype::text",
+              "string_agg(con.contype::text"), True),
         ("0027 preflight indclass pin dropped rejected",
          once("ix.indclass::text", "ix.indkey::text"), True),
         ("0027 preflight tgattr pin loosened rejected",

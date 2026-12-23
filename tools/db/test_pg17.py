@@ -967,6 +967,23 @@ PLANTS_0025 = [
      "ADD COLUMN planted_axis text;\n"
      "ALTER TABLE app.notification_delivery_undeleted_refs "
      "DROP COLUMN planted_axis;"),
+    ("referenced primary key swapped for unique constraint "
+     "under the same pk_ name",
+     "ALTER TABLE app.spaces "
+     "DROP CONSTRAINT pk_spaces CASCADE;\n"
+     "ALTER TABLE app.spaces "
+     "ADD CONSTRAINT pk_spaces UNIQUE (space_id);\n"
+     "ALTER TABLE app.notification_deliveries "
+     "ADD CONSTRAINT fk_notification_deliveries_context_space "
+     "FOREIGN KEY (context_space_id) "
+     "REFERENCES app.spaces (space_id) "
+     "ON DELETE RESTRICT ON UPDATE NO ACTION;\n"
+     "ALTER TABLE app.notification_delivery_undeleted_refs "
+     "ADD CONSTRAINT "
+     "fk_notification_delivery_undeleted_refs_space "
+     "FOREIGN KEY (ref_space_id) "
+     "REFERENCES app.spaces (space_id) "
+     "ON DELETE RESTRICT ON UPDATE NO ACTION;"),
 ]
 
 def check_0026_catalog(s):
@@ -1220,6 +1237,17 @@ PLANTS_0026 = [
      "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner "
      "IN SCHEMA app GRANT UPDATE ON TABLES "
      "TO duetvault_app;"),
+    ("referenced primary key swapped for unique constraint "
+     "under the same pk_ name",
+     "ALTER TABLE app.accounts "
+     "DROP CONSTRAINT pk_accounts CASCADE;\n"
+     "ALTER TABLE app.accounts "
+     "ADD CONSTRAINT pk_accounts UNIQUE (account_id);\n"
+     "ALTER TABLE app.account_device_registries "
+     "ADD CONSTRAINT fk_account_device_registries_account "
+     "FOREIGN KEY (account_id) "
+     "REFERENCES app.accounts (account_id) "
+     "ON DELETE RESTRICT ON UPDATE NO ACTION;"),
 ]
 
 
@@ -1548,6 +1576,17 @@ PLANTS_0027 = [
      "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner "
      "IN SCHEMA app GRANT UPDATE ON TABLES "
      "TO duetvault_app;"),
+    ("referenced primary key swapped for unique constraint "
+     "under the same pk_ name",
+     "ALTER TABLE app.spaces "
+     "DROP CONSTRAINT pk_spaces CASCADE;\n"
+     "ALTER TABLE app.spaces "
+     "ADD CONSTRAINT pk_spaces UNIQUE (space_id);\n"
+     "ALTER TABLE app.notification_deliveries "
+     "ADD CONSTRAINT fk_notification_deliveries_context_space "
+     "FOREIGN KEY (context_space_id) "
+     "REFERENCES app.spaces (space_id) "
+     "ON DELETE RESTRICT ON UPDATE NO ACTION;"),
 ]
 
 
@@ -1724,8 +1763,8 @@ def check_fixture_shape():
     # Fail closed before Docker starts if the fixture lags the
     # migration chain again (it sat at 22 while 0023-0025
     # landed) or if a plant inventory silently shrinks or
-    # duplicates a label: the docs state 28 plants for 0025,
-    # 26 for 0026, 18 preflight plants for 0027 plus its two
+    # duplicates a label: the docs state 29 plants for 0025,
+    # 27 for 0026, 19 preflight plants for 0027 plus its two
     # accepted and two rejected canceller row plants, and 33
     # ACL and inventory plants for 0028, and a dropped plant
     # would
@@ -1735,13 +1774,13 @@ def check_fixture_shape():
     require(files[-1].version == LAST_MIGRATION == 28,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
-    require(len(labels) == 28 and len(set(labels)) == 28,
+    require(len(labels) == 29 and len(set(labels)) == 29,
             "0025 plant inventory shrank or duplicated a label")
     labels = [label for label, _plant in PLANTS_0026]
-    require(len(labels) == 26 and len(set(labels)) == 26,
+    require(len(labels) == 27 and len(set(labels)) == 27,
             "0026 plant inventory shrank or duplicated a label")
     labels = [label for label, _plant in PLANTS_0027]
-    require(len(labels) == 18 and len(set(labels)) == 18,
+    require(len(labels) == 19 and len(set(labels)) == 19,
             "0027 plant inventory shrank or duplicated a label")
     labels = [label for label, _plant in PLANTS_0028]
     require(len(labels) == 33 and len(set(labels)) == 33,
