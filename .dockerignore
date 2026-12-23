@@ -10,3 +10,20 @@
 !backend/
 !spikes/
 core/test-vectors/
+# Loại trừ secret/artifact SAU các negation trên (pattern sau thắng trong
+# ngữ nghĩa Docker): re-include cả cây core/backend/spikes ở trên sẽ kéo
+# theo mọi file lạ nằm trong đó nếu không chặn ở đây. ** vượt qua / nên
+# khớp ở mọi độ sâu trong các cây đã re-include (gốc repo đã bị * loại).
+# .env.example trong các cây này cũng bị loại — đúng ý: build không cần
+# file env nào. Residual: không thể liệt kê mọi tên file secret; file
+# secret đặt tên lạ trong core/backend/spikes vẫn vào context, nên không
+# để secret thật trong cây mã nguồn (dev chỉ dữ liệu giả, builder đã được
+# dev.sh ghim local).
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/id_rsa*
+**/id_ed25519*
+**/dump*.sql
+**/target

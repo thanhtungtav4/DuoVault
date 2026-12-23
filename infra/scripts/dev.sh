@@ -26,7 +26,15 @@
 # chấp nhận unix:///<path tuyệt đối> hoặc npipe:////./pipe/<name>; ssh/tcp
 # (kể cả tcp://127.0.0.1)/https/fd đều bị từ chối — chuyển sang context
 # local bằng `docker context use <context-local>` rồi chạy lại. Endpoint đã
-# verify được ghim bằng -H vào mọi lệnh compose. Podman/podman-compose
+# verify được ghim bằng -H vào mọi lệnh compose. Residual: unix socket có
+# thể là socket forward (ssh -L/socat) hoặc symlink trỏ tới socket nơi
+# khác — script chỉ thấy path, không phân biệt được daemon ở đầu kia thật
+# sự local hay được forward từ xa; dev chỉ dữ liệu giả nên chấp nhận, và
+# context local thật là trách nhiệm của người chạy. Build cũng bị ghim
+# local: BUILDX_CONFIG bị unset ở mọi lệnh, riêng lệnh compose đặt tường
+# minh BUILDX_BUILDER=default + COMPOSE_BAKE=false để builder từ xa đã
+# chọn trong ~/.docker/buildx không nhận build context (xem COMPOSE_ENV_UNSET
+# và compose()). Podman/podman-compose
 # chưa được hỗ trợ và script không tự dò chúng. DUETVAULT_COMPOSE chỉ nhận
 # đúng `docker compose`, `<path>/docker compose` hoặc một token duy nhất có
 # basename docker-compose* (standalone; dạng này vẫn cần docker CLI trên
@@ -45,6 +53,18 @@ ENV_EXAMPLE="$COMPOSE_DIR/.env.example"
 reject_env() {
   echo "dev.sh: .env.dev không đúng dạng canonical script sinh ($1); từ chối chạy, không gọi compose" >&2
   exit 1
+}
+
+# Giá trị lấy từ daemon/compose (tên context, tên project render ra, kết
+# quả psql) chỉ được in ra log khi đúng dạng an toàn; ký tự điều khiển/
+# escape trong đó có thể giả mạo log hoặc điều khiển terminal (log
+# injection). Không đúng dạng thì in "(không rõ)" thay vì giá trị thật.
+sanitize_for_log() {
+  if [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+    printf '%s' "$1"
+  else
+    printf '(không rõ)'
+  fi
 }
 
 # Entropy tối thiểu cho mật khẩu 64 hex (dùng cả khi validate file có sẵn
@@ -209,8 +229,13 @@ ensure_env_file() {
 #   COMPOSE_DISABLE_ENV_FILE/COMPOSE_PROFILES/COMPOSE_PATH_SEPARATOR:
 #   không để môi trường đổi project, file compose, env-file, profile hay
 #   cách tách danh sách file ngoài các cờ tường minh dưới.
-# - BUILDX_BUILDER/BUILDKIT_HOST/COMPOSE_BAKE: không để môi trường chuyển
-#   build sang builder/BuildKit từ xa.
+# - BUILDX_BUILDER/BUILDX_CONFIG/BUILDKIT_HOST/COMPOSE_BAKE: không để môi
+#   trường chuyển build sang builder/BuildKit từ xa. Unset ở đây áp cho cả
+#   probe/inspect; riêng lệnh compose còn ghim tường minh
+#   BUILDX_BUILDER=default + COMPOSE_BAKE=false (xem compose()) vì unset
+#   thôi chưa đủ: bake mặc định bật ở compose mới và builder đã chọn lưu
+#   trong ~/.docker/buildx (có thể là remote) vẫn nhận build context dù
+#   -H đã ghim daemon local.
 # - CONTAINER_HOST/CONTAINER_CONNECTION/PODMAN_COMPOSE_PROVIDER: biến chọn
 #   daemon/provider của Podman; unset để không đường nào lặng lẽ trỏ sang
 #   daemon khác (podman chưa được hỗ trợ, xem đầu file).
@@ -221,7 +246,7 @@ COMPOSE_ENV_UNSET=(
   -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_TLS
   -u COMPOSE_PROJECT_NAME -u COMPOSE_FILE -u COMPOSE_ENV_FILES
   -u COMPOSE_DISABLE_ENV_FILE -u COMPOSE_PROFILES -u COMPOSE_PATH_SEPARATOR
-  -u BUILDX_BUILDER -u BUILDKIT_HOST -u COMPOSE_BAKE
+  -u BUILDX_BUILDER -u BUILDX_CONFIG -u BUILDKIT_HOST -u COMPOSE_BAKE
   -u CONTAINER_HOST -u CONTAINER_CONNECTION -u PODMAN_COMPOSE_PROVIDER
 )
 
@@ -309,10 +334,8 @@ verify_local_endpoint() {
   fi
   # Chỉ in tên context khi nó đúng dạng an toàn; tên lạ/ký tự điều khiển
   # không được lọt ra log/terminal.
-  local shown_name="(không rõ)"
-  if [[ "$context_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
-    shown_name="$context_name"
-  fi
+  local shown_name
+  shown_name="$(sanitize_for_log "$context_name")"
   local scheme="(không có scheme)"
   if [[ "$endpoint" =~ ^([a-z][a-z0-9+.-]*):// ]]; then
     scheme="${BASH_REMATCH[1]}"
@@ -344,7 +367,17 @@ compose() {
   # --env-file áp cho interpolation của cả hai file (kể cả DATABASE_URL và
   # POSTGRES_PASSWORD trong docker-compose.yml gốc); -p ghim project.
   # COMPOSE_ENV_UNSET bắt buộc: xem chú thích ở định nghĩa của nó.
-  "${COMPOSE_ENV_UNSET[@]}" "${COMPOSE[@]}" \
+  # Ghim build local tường minh, chỉ cho lệnh compose (probe/inspect
+  # không build nên chỉ cần unset): COMPOSE_BAKE=false tắt đường bake —
+  # đường duy nhất compose dùng buildx builder đã chọn (có thể là remote
+  # trong ~/.docker/buildx) — buộc build qua BuildKit của daemon tại -H
+  # đã verify local; BUILDX_BUILDER=default (builder tích hợp của daemon,
+  # gắn với endpoint -H) là lớp dự phòng nếu compose tương lai bỏ qua
+  # COMPOSE_BAKE. Đặt sau các -u của COMPOSE_ENV_UNSET nên giá trị độc từ
+  # môi trường ngoài bị ghi đè, không thắng được. (`compose up --build`
+  # không có cờ --builder nên env là cơ chế ghim duy nhất phủ cả up.)
+  "${COMPOSE_ENV_UNSET[@]}" BUILDX_BUILDER=default COMPOSE_BAKE=false \
+    "${COMPOSE[@]}" \
     --project-name "$PROJECT" \
     --project-directory "$COMPOSE_DIR" \
     --env-file "$ENV_FILE" \
@@ -414,7 +447,7 @@ print("smoke: ps OK - " + ", ".join(f"{s}=running/healthy" for s in sorted(expec
   local select_one
   select_one="$(compose exec -T postgres psql -U duovault -d duovault -tAc 'SELECT 1')"
   if [[ "$select_one" != "1" ]]; then
-    echo "smoke: FAIL psql SELECT 1 trả về '$select_one'" >&2
+    echo "smoke: FAIL psql SELECT 1 trả về '$(sanitize_for_log "$select_one")'" >&2
     exit 1
   fi
   echo "smoke: psql SELECT 1 -> 1 (kiểm tra kết nối DB; app chưa nối DB, chưa có migration)"
@@ -472,7 +505,7 @@ cmd_clean() {
   local rendered_name
   rendered_name="$(compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))')"
   if [[ "$rendered_name" != "$PROJECT" ]]; then
-    echo "dev.sh: project render ra là '$rendered_name', không phải $PROJECT; từ chối clean" >&2
+    echo "dev.sh: project render ra là '$(sanitize_for_log "$rendered_name")', không phải $PROJECT; từ chối clean" >&2
     exit 1
   fi
   compose down -v

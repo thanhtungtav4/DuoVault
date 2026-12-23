@@ -54,9 +54,17 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `COMPOSE_PROJECT_NAME`/`COMPOSE_FILE`/`COMPOSE_ENV_FILES`/
   `COMPOSE_DISABLE_ENV_FILE`/`COMPOSE_PROFILES`/`COMPOSE_PATH_SEPARATOR`
   (không để môi trường đổi project/file/env/profile),
-  `BUILDX_BUILDER`/`BUILDKIT_HOST`/`COMPOSE_BAKE` (không chuyển build sang
-  builder từ xa) và `CONTAINER_HOST`/`CONTAINER_CONNECTION`/
-  `PODMAN_COMPOSE_PROVIDER` (biến chọn daemon/provider của Podman).
+  `BUILDX_BUILDER`/`BUILDX_CONFIG`/`BUILDKIT_HOST`/`COMPOSE_BAKE` (không
+  chuyển build sang builder từ xa) và `CONTAINER_HOST`/
+  `CONTAINER_CONNECTION`/`PODMAN_COMPOSE_PROVIDER` (biến chọn
+  daemon/provider của Podman). Unset thôi chưa đủ cho build: bake mặc
+  định bật ở compose mới, và builder đã chọn lưu trong `~/.docker/buildx`
+  có thể là remote — nó sẽ nhận build context dù `-H` đã ghim daemon
+  local. Vì vậy riêng mọi lệnh compose còn được đặt tường minh
+  `BUILDX_BUILDER=default` (builder tích hợp của daemon, gắn với endpoint
+  `-H`) và `COMPOSE_BAKE=false` (tắt đường bake, buộc build qua BuildKit
+  của daemon local; pin builder là lớp dự phòng nếu compose tương lai bỏ
+  qua `COMPOSE_BAKE`). Probe/inspect không build nên chỉ unset.
 - Mọi lệnh kể cả `down`/`clean` đều sinh `.env.dev` mới nếu file thiếu.
   Mật khẩu mới không khớp volume `pgdata` đã init bằng mật khẩu cũ, nên
   `up` lại sẽ lỗi xác thực DB: khôi phục `.env.dev` cũ, hoặc
@@ -78,7 +86,11 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   endpoint rỗng/lỗi đều bị từ chối; cách sửa là chuyển sang context local:
   `docker context use <context-local>` rồi chạy lại. Endpoint đã verify
   được ghim bằng `-H` vào mọi lệnh compose, nên đổi context giữa chừng
-  cũng không đổi daemon mà stack chạm tới.
+  cũng không đổi daemon mà stack chạm tới. Residual: unix socket có thể
+  là socket forward (ssh `-L`/socat) hoặc symlink trỏ tới socket nơi
+  khác — script chỉ thấy path, không phân biệt được daemon ở đầu kia
+  thật sự local hay được forward từ xa. Dev chỉ dữ liệu giả nên chấp
+  nhận; context local thật là trách nhiệm của người chạy.
 - `DUETVAULT_COMPOSE` chỉ nhận đúng `docker compose`,
   `<path>/docker compose` hoặc một token duy nhất có basename
   `docker-compose*` (standalone). Dạng khác (`docker --context <remote>
@@ -88,7 +100,14 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
 - Build context (`.dockerignore`) gồm cả `spikes/`: mọi workspace member
   phải có mặt vì Cargo nạp toàn bộ workspace khi đọc `Cargo.toml` gốc, kể
   cả spike không được build thành image. Spike chỉ nằm ở build stage;
-  image cuối chỉ chứa binary dịch vụ.
+  image cuối chỉ chứa binary dịch vụ. Sau các negation re-include cả cây
+  `core/`/`backend/`/`spikes/`, `.dockerignore` loại trừ tiếp secret/
+  artifact ở mọi độ sâu trong các cây đó (`**/.env`, `**/.env.*` — kể cả
+  `.env.example`, build không cần file env nào — `**/*.key`, `**/*.pem`,
+  `**/id_rsa*`, `**/id_ed25519*`, `**/dump*.sql`, `**/target`); pattern
+  sau thắng nên thứ tự này là bắt buộc. Residual: không thể liệt kê mọi
+  tên file secret — file secret đặt tên lạ trong cây mã nguồn vẫn vào
+  context, nên không để secret thật trong `core/`/`backend/`/`spikes/`.
 - Giới hạn chấp nhận ở dev-only (chỉ dữ liệu giả, localhost): image ghim
   tag chính xác nhưng chưa ghim digest; chưa hardening `cap_drop`/
   `read_only`; app nhận `DATABASE_URL` dù chưa nối DB; Mailpit UI không

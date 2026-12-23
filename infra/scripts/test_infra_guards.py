@@ -25,17 +25,26 @@ UNIX_ENDPOINT = "unix:///tmp/duetvault-fake/docker.sock"
 UNIX_SPACE_ENDPOINT = "unix:///tmp/duetvault fake dir/docker.sock"
 NPIPE_ENDPOINT = "npipe:////./pipe/dockerDesktopLinuxEngine"
 
-# Biến môi trường "độc" đặt sẵn khi chạy dev.sh: fake ghi lại biến nào còn
-# sót trong môi trường của lệnh gọi, test khẳng định tất cả đã bị unset.
+# Biến môi trường "độc" đặt sẵn khi chạy dev.sh: fake ghi lại giá trị của
+# từng biến trong môi trường của lệnh gọi. Probe/inspect phải thấy tất cả
+# đã bị unset; lệnh compose phải thấy BUILDX_BUILDER/COMPOSE_BAKE bị ghi
+# đè bằng giá trị ghim local (PINNED_COMPOSE_ENV), còn lại unset.
 POISON_ENV = {
     "DOCKER_HOST": "ssh://poison.invalid",
     "DOCKER_CONTEXT": "poison",
     "BUILDX_BUILDER": "poison",
+    "BUILDX_CONFIG": "/tmp/poison-buildx-config",
     "BUILDKIT_HOST": "tcp://poison.invalid:1234",
     "COMPOSE_BAKE": "true",
     "CONTAINER_HOST": "ssh://poison.invalid",
     "CONTAINER_CONNECTION": "poison",
     "PODMAN_COMPOSE_PROVIDER": "poison",
+}
+
+# Giá trị dev.sh phải ghim tường minh cho mọi lệnh compose (build local).
+PINNED_COMPOSE_ENV = {
+    "BUILDX_BUILDER": "default",
+    "COMPOSE_BAKE": "false",
 }
 
 FAKE_SOURCE = '''#!/usr/bin/env python3
@@ -45,14 +54,15 @@ import sys
 
 prog = sys.argv[0]
 args = sys.argv[1:]
-poison = [k for k in %r if k in os.environ]
+env_seen = {k: os.environ.get(k) for k in %r}
 with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"prog": prog, "args": args, "poison": poison}) + "\\n")
+    fh.write(json.dumps({"prog": prog, "args": args, "env": env_seen}) + "\\n")
 
 base = os.path.basename(prog)
 if base.startswith("docker-compose"):
     if "config" in args:
-        print(json.dumps({"name": "duetvault-dev"}))
+        print(json.dumps({"name": os.environ.get(
+            "FAKE_CONFIG_NAME", "duetvault-dev")}))
     sys.exit(0)
 
 # docker CLI giả
@@ -66,9 +76,27 @@ if args[:2] == ["context", "inspect"]:
     print(f"{name} {endpoint}")
     sys.exit(0)
 if "config" in args:
-    print(json.dumps({"name": "duetvault-dev"}))
+    print(json.dumps({"name": os.environ.get(
+        "FAKE_CONFIG_NAME", "duetvault-dev")}))
+if "ps" in args and "--format" in args:
+    services = ["postgres", "app", "token-broker", "proxy", "relay",
+                "caddy", "mailpit"]
+    print(json.dumps([{"Service": s, "State": "running",
+                       "Health": "healthy"} for s in services]))
+if "exec" in args:
+    print(os.environ.get("FAKE_SELECT_ONE", "1"))
 sys.exit(0)
 ''' % (sorted(POISON_ENV),)
+
+# curl giả cho smoke: trả health JSON theo service suy từ URL.
+FAKE_CURL_SOURCE = '''#!/usr/bin/env python3
+import json
+import sys
+
+url = sys.argv[-1]
+service = "proxy" if "/proxy/" in url else "relay" if "/relay/" in url else "app"
+print(json.dumps({"status": "ok", "service": service}, separators=(",", ":")))
+'''
 
 # Công cụ hệ thống dev.sh cần trên PATH (farm symlink, loại docker thật).
 FARM_TOOLS = [
@@ -96,6 +124,9 @@ class Tree:
 
         self.fakebin = self.root / "fakebin"
         self.fakebin.mkdir()
+        curl = self.fakebin / "curl"
+        curl.write_text(FAKE_CURL_SOURCE)
+        curl.chmod(0o755)
         if fake_docker:
             self._write_fake(self.fakebin / "docker")
         if fake_standalone:
@@ -160,10 +191,28 @@ def compose_entries(entries):
     return [e for e in entries if not is_probe(e)]
 
 
+def assert_env_neutralized(test, entries):
+    """Poison env bị vô hiệu ở mọi lệnh fake nhận được.
+
+    Probe/inspect (không build): mọi biến độc phải bị unset. Lệnh
+    compose: BUILDX_BUILDER/COMPOSE_BAKE phải là giá trị ghim local
+    (ghi đè poison), mọi biến độc còn lại (gồm BUILDX_CONFIG) unset.
+    """
+    test.assertTrue(entries, "phải có lệnh fake được gọi")
+    for entry in entries:
+        expected = {key: None for key in POISON_ENV}
+        if not is_probe(entry):
+            expected.update(PINNED_COMPOSE_ENV)
+        test.assertEqual(entry["env"], expected,
+                         f"env không đúng kỳ vọng cho lệnh: {entry}")
+
+
 class EndpointGuardTest(unittest.TestCase):
     def assert_rejected_before_compose(self, tree, result, endpoint):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         entries = tree.entries()
+        if entries:
+            assert_env_neutralized(self, entries)
         self.assertEqual(compose_entries(entries), [],
                          f"không được gọi compose chạm daemon: {entries}")
         self.assertFalse(tree.env_file.exists(),
@@ -178,6 +227,7 @@ class EndpointGuardTest(unittest.TestCase):
             ("tcp-localhost", "tcp://127.0.0.1:2375", {}),
             ("tcp-remote", "tcp://10.0.0.5:2375", {}),
             ("https", "https://remote.invalid:2376", {}),
+            ("fd", "fd://3", {}),
             ("empty", "", {}),
             ("garbage", "khong-phai-endpoint", {}),
             ("inspect-fail", UNIX_ENDPOINT, {"FAKE_INSPECT_FAIL": "1"}),
@@ -197,6 +247,9 @@ class EndpointGuardTest(unittest.TestCase):
                         self.assertIn(f"scheme: {scheme}", result.stderr)
 
     def assert_pinned(self, entries, endpoint, kind):
+        # Cả probe/inspect lẫn lệnh compose: poison env bị vô hiệu,
+        # builder/bake ghim local ở lệnh compose.
+        assert_env_neutralized(self, entries)
         pinned = compose_entries(entries)
         self.assertTrue(pinned, "phải có lệnh compose")
         for entry in pinned:
@@ -204,8 +257,6 @@ class EndpointGuardTest(unittest.TestCase):
                              f"-H phải ghim đúng endpoint ở đầu argv: {entry}")
             if kind == "plugin":
                 self.assertEqual(entry["args"][2], "compose", entry)
-            self.assertEqual(entry["poison"], [],
-                             f"biến độc phải bị unset: {entry}")
         return pinned
 
     def test_local_endpoints_accepted_and_pinned(self):
@@ -244,6 +295,7 @@ class ProviderClassificationTest(unittest.TestCase):
                           DUETVAULT_COMPOSE=f"{docker} compose")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         entries = tree.entries()
+        assert_env_neutralized(self, entries)
         # Override không probe version; inspect + compose đều qua đúng binary.
         self.assertNotIn(["compose", "version"],
                          [e["args"] for e in entries])
@@ -261,6 +313,7 @@ class ProviderClassificationTest(unittest.TestCase):
                           DUETVAULT_COMPOSE=str(standalone))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         entries = tree.entries()
+        assert_env_neutralized(self, entries)
         pinned = compose_entries(entries)
         self.assertTrue(pinned)
         for entry in pinned:
@@ -316,6 +369,7 @@ class ProviderClassificationTest(unittest.TestCase):
         tree = Tree(self)
         result = tree.run(["down"], FAKE_PLUGIN_FAIL="1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        assert_env_neutralized(self, tree.entries())
         pinned = compose_entries(tree.entries())
         self.assertTrue(pinned)
         for entry in pinned:
@@ -330,15 +384,53 @@ class ProviderClassificationTest(unittest.TestCase):
         self.assertFalse(tree.env_file.exists())
 
 
-class DockerignoreGuardTest(unittest.TestCase):
-    """Mô phỏng subset pattern .dockerignore: *, !path, !dir/, dir/.
+class LogInjectionTest(unittest.TestCase):
+    """Giá trị từ daemon/compose in ra log phải qua sanitize_for_log."""
 
-    Pattern ngoài subset làm test fail để buộc cập nhật mô phỏng thay vì
-    lặng lẽ hiểu sai ngữ nghĩa Docker.
+    EVIL = "\x1b[31mEVIL\nFAKE-LOG-LINE"
+
+    def assert_sanitized(self, result):
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assertNotIn("\x1b", result.stderr)
+        self.assertNotIn("EVIL", result.stderr)
+        self.assertNotIn("FAKE-LOG-LINE", result.stderr)
+        self.assertIn("(không rõ)", result.stderr)
+
+    def test_context_name_sanitized(self):
+        tree = Tree(self)
+        result = tree.run(["up"], endpoint="ssh://user@remote.invalid",
+                          FAKE_CONTEXT=self.EVIL)
+        self.assert_sanitized(result)
+
+    def test_rendered_project_name_sanitized_and_clean_refused(self):
+        tree = Tree(self)
+        result = tree.run(["clean", "--yes"], FAKE_CONFIG_NAME=self.EVIL)
+        self.assert_sanitized(result)
+        verbs = [e["args"] for e in compose_entries(tree.entries())]
+        self.assertFalse(any(a[-2:] == ["down", "-v"] for a in verbs),
+                         f"không được down -v khi tên project lạ: {verbs}")
+
+    def test_smoke_select_one_sanitized(self):
+        # Smoke fake tới được bước psql: curl giả trả health OK, ps giả
+        # trả đủ service running/healthy, exec giả trả giá trị độc.
+        tree = Tree(self)
+        result = tree.run(["smoke"], FAKE_SELECT_ONE=self.EVIL)
+        self.assert_sanitized(result)
+        assert_env_neutralized(self, tree.entries())
+
+
+class DockerignoreGuardTest(unittest.TestCase):
+    """Mô phỏng subset pattern .dockerignore theo ngữ nghĩa Docker.
+
+    Hỗ trợ: * (không vượt /), ** (vượt /, khớp 0+ thành phần), !negation,
+    dir/ và pattern khớp thư mục cha thì loại cả cây con; pattern sau
+    thắng pattern trước. Pattern ngoài subset làm test fail để buộc cập
+    nhật mô phỏng thay vì lặng lẽ hiểu sai ngữ nghĩa Docker.
     """
 
     SUBSET = re.compile(
-        r"^(!)?(\*|[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*/?)$")
+        r"^(!)?([A-Za-z0-9._*-]+(?:/[A-Za-z0-9._*-]+)*/?)$")
 
     def load_rules(self):
         rules = []
@@ -351,22 +443,33 @@ class DockerignoreGuardTest(unittest.TestCase):
                 match, f"pattern ngoài subset mô phỏng được: {line!r}")
             negated = bool(match.group(1))
             pattern = match.group(2)
-            rules.append((negated, pattern))
+            rules.append((negated, self._compile(pattern)))
         return rules
 
     @staticmethod
-    def matches(pattern, path):
-        if pattern == "*":
-            return True  # * không vượt /: khớp thành phần cấp gốc của path
-        if pattern.endswith("/"):
-            directory = pattern[:-1]
-            return path == directory or path.startswith(directory + "/")
-        return path == pattern
+    def _compile(pattern):
+        pattern = pattern.rstrip("/")
+        parts = pattern.split("/")
+        regex = ""
+        for i, part in enumerate(parts):
+            last = i == len(parts) - 1
+            if part == "**":
+                # ** khớp 0+ thành phần; "**/x" khớp cả "x" ở gốc.
+                regex += r"(?:[^/]+/)*" if not last else r".*"
+            else:
+                regex += re.escape(part).replace(r"\*", r"[^/]*")
+                if not last:
+                    regex += "/"
+        return re.compile(f"^{regex}$")
 
     def included(self, rules, path):
         state = True
-        for negated, pattern in rules:
-            if self.matches(pattern, path):
+        # Pattern khớp path hoặc bất kỳ thư mục cha nào của path đều áp
+        # dụng (loại thư mục là loại cả cây con; * khớp thành phần gốc).
+        prefixes = ["/".join(path.split("/")[:i + 1])
+                    for i in range(len(path.split("/")))]
+        for negated, regex in rules:
+            if any(regex.match(prefix) for prefix in prefixes):
                 state = negated
         return state
 
@@ -395,6 +498,49 @@ class DockerignoreGuardTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(self.included(rules, path),
                                  f"{path} phải bị loại khỏi build context")
+
+    def test_secrets_and_artifacts_in_reincluded_trees_excluded(self):
+        rules = self.load_rules()
+        excluded = [
+            "backend/.env",
+            "backend/app/.env.local",
+            "spikes/s11/.env",
+            "spikes/s11/.env.example",
+            "core/id_rsa",
+            "core/id_rsa.pub",
+            "backend/app/id_ed25519",
+            "backend/app/tls/server.key",
+            "core/certs/ca.pem",
+            "backend/db/dump.sql",
+            "backend/app/target/release/duovault-app",
+            "core/target/debug/libduovault_core.rlib",
+            "spikes/s10/target",
+        ]
+        for path in excluded:
+            with self.subTest(path=path):
+                self.assertFalse(
+                    self.included(rules, path),
+                    f"{path} phải bị loại khỏi build context")
+
+    def test_no_tracked_source_in_reincluded_trees_excluded(self):
+        # Pattern secret không được loại nhầm file nguồn tracked cần cho
+        # build (trừ core/test-vectors/ loại có chủ đích).
+        git = shutil.which("git")
+        if not git:
+            self.skipTest("không có git để liệt kê file tracked")
+        proc = subprocess.run(
+            [git, "-C", str(REPO), "ls-files", "core", "backend", "spikes"],
+            capture_output=True, text=True, timeout=60)
+        if proc.returncode != 0:
+            self.skipTest("git ls-files lỗi (không phải checkout git?)")
+        rules = self.load_rules()
+        tracked = [line for line in proc.stdout.splitlines() if line]
+        self.assertTrue(tracked)
+        wrongly = [path for path in tracked
+                   if not path.startswith("core/test-vectors/")
+                   and not self.included(rules, path)]
+        self.assertEqual(wrongly, [],
+                         "file tracked bị loại nhầm khỏi build context")
 
 
 if __name__ == "__main__":
