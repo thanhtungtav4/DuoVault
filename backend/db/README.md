@@ -13,10 +13,19 @@ thứ sáu và slice ALTER đầu tiên của chuỗi) và slice 0026
 thứ hai) là nháp chưa áp dụng trên PostgreSQL 17 thật, chưa
 parser-verified. Fixture PG17 đã bump `LAST_MIGRATION` 22→26
 kèm assert ledger/catalog exact và plant-test preflight 0025
-(28 plant trên bốn bảng đích) cùng 0026 (24 plant trên hai
-bảng đích, function pin và bảng begin-refs có sẵn), đòi
-reject, rollback từng plant; lượt chạy thật của fixture mới
-còn residual.
+(28 plant trên bốn bảng đích) cùng 0026 (26 plant trên hai
+bảng đích, function pin, bảng begin-refs có sẵn và hai plant
+default-privileges owner schema `app` grant SELECT
+bảng→worker / UPDATE bảng→app), đòi reject, rollback từng
+plant; lượt chạy thật của fixture mới còn residual. Residual
+gap 0020–0024: năm slice append-after-grants đó tạo
+bảng/function mới mà không pin `pg_default_acl` và chỉ revoke
+PUBLIC, nên default-privileges plant trước lúc chúng áp dụng
+có thể đã tự cấp worker/app thừa lên object của chúng; pin
+exact hàng default-privilege ở preflight 0026 chỉ chặn plant
+còn hiện diện lúc 0026 chạy và bảo vệ object 0026, không hồi
+tố dọn/chứng minh ACL object 0020–0024 — cần slice/ops audit
+riêng đối chiếu và revoke thừa trước dữ liệu thật.
 [Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
 Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
 Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
@@ -1122,7 +1131,11 @@ là trạng thái lịch sử ở thời điểm viết slice.
   đích/cột, kiểu cột qualify namespace, `relacl`/`nspacl`/
   `proacl` exact, không rule `pg_rewrite`, `guard_fail` + ba
   function thay thế theo `md5(prosrc)` suy từ text 0001/0002,
-  không object pending có sẵn); mười cột slot nullable không
+  không object pending có sẵn, pin exact hàng
+  `pg_default_acl` slice 0019 cho bốn role
+  owner/migrator/app/worker để plant auto-grant worker/app
+  thừa trong schema `app` fail-closed trước CREATE); mười cột
+  slot nullable không
   default/cấm backfill trên đầu sổ (pending/candidate uuid
   khác nil, candidate khác máy chính khi pending/cancelled
   và chỉ bằng máy chính khi consumed (promote thiết bị vừa
@@ -1153,8 +1166,9 @@ là trạng thái lịch sử ở thời điểm viết slice.
   tiêu hao cùng transaction, revoke/promote giữ slot exact;
   validator deferred gương rehydrate khả thi (slot/refs/
   trần/sàn generation, legacy slot rỗng gồm cả); ACL grant
-  0019 cũ nguyên, refs `REVOKE PUBLIC` + app SELECT/INSERT,
-  worker không grant, function `REVOKE PUBLIC`; ngoài scope
+  0019 cũ nguyên, refs revoke mọi quyền PUBLIC/worker/app rồi
+  cấp lại app đúng SELECT/INSERT, worker không grant, function
+  `REVOKE PUBLIC`; ngoài scope
   kind audit/thông báo pending + H4 (để 0027), chưa
   PostgreSQL 17 thật. Thiết kế:
   `docs/design-notes/postgres-schema-device-registry.md`.
@@ -1543,7 +1557,7 @@ append-only không khóa share, kể cả khóa lén qua danh sách
 parser mở rộng mọi tên trong `OF` và khóa trần tính mọi
 source trong statement); fixture
 semantic đỏ ở marker/bound/matrix/inventory nghĩa thật,
-không chỉ hash), slice 0026 có 198 kiểm tra và 41 fixture
+không chỉ hash), slice 0026 có 201 kiểm tra và 45 fixture
 đột biến (TTL/digest version/độ dài digest, candidate=máy
 chính ở pending/bỏ ngoại lệ consumed, shape begin/cancel
 NULL fail-closed, cửa sổ terminal, cột DEFAULT/NOT NULL,
@@ -1551,8 +1565,10 @@ giao thức `_0026`, trần begin hai cửa sổ ở guard đầu
 sổ/refs/validator,
 actor hủy, enroll không pending/không tiêu hao, revoke đổi
 slot, refs update/trục candidate, sàn generation, preflight
-state/hash, grant worker/app UPDATE, PUBLIC revoke, cửa sổ
-đồng hồ; fixture đỏ ở marker/bound/inventory/matrix thật,
+state/hash, grant worker/app UPDATE, PUBLIC revoke, bỏ pin
+`pg_default_acl`/cho hàng worker vào pin, bỏ revoke
+worker/app thừa trên refs, cửa sổ đồng hồ; fixture đỏ ở
+marker/bound/inventory/matrix thật,
 không chỉ hash), slice 0025 có 223 kiểm tra và 99 fixture
 đột biến (gồm marker/fixture semantic từng literal
 kind/nguồn/mục đích/lý do/thẩm quyền/pha, biên

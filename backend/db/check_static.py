@@ -25103,12 +25103,12 @@ EXPECTED_HASHES_0026 = {'alter-add-column:account_device_registries': 'b90446393
  'function:guard_account_pending_device_begin_refs': '369b3eb67a3e607e',
  'function:validate_account_device_registry': '9df8c0115c15e09c',
  'index:ix_account_pending_device_begin_refs_begun': '4913affe3a5850b4',
- 'migration:normalized': '33d326cc1515da56',
+ 'migration:normalized': '4cface17ff97a839',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': '5eb509d7d2a7bd78',
+ 'statement:do:0': '6eaa041f74ef4103',
  'statement:grant:0': '7aabfaf481c09ef0',
- 'statement:revoke:0': '3aaa239f38eda6eb',
+ 'statement:revoke:0': 'f8be0c36017dd8de',
  'statement:revoke:1': '08b2ba0992029c9e',
  'statement:revoke:2': '21d67257eff5391b',
  'statement:revoke:3': '597d5f2f4a7f99a8',
@@ -25174,6 +25174,13 @@ FORBIDDEN_WORDS_0026 = [
 ]
 MARKERS_0026 = [('PD-B8 preflight exact 26 applied rows', '<> 26', 1),
  ('PD-B8 preflight own state row', "'26:0026_pending_device.sql'", 1),
+ ('PD-B8 preflight default acl rows pinned',
+  'FROM pg_default_acl AS d',
+  1),
+ ('PD-B8 preflight default acl four roles only',
+  'd.defaclrole IN (owner_oid, migrator_oid, app_oid, '
+  'worker_oid)',
+  1),
  ('PD-B8 preflight migrator session',
   "session_user <> 'duetvault_migrator'",
   1),
@@ -25321,6 +25328,10 @@ EXPECTED_GRANTS_0026 = {
 EXPECTED_REVOKES_0026 = {
     ("all", "table app.account_pending_device_begin_refs",
      "public"),
+    ("all", "table app.account_pending_device_begin_refs",
+     "duetvault_worker"),
+    ("all", "table app.account_pending_device_begin_refs",
+     "duetvault_app"),
     ("all", "function app.guard_account_device_registries()",
      "public"),
     ("all", "function app.guard_account_devices()", "public"),
@@ -25389,6 +25400,32 @@ EXPECTED_FUNCTION_RETURNS_0026 = sorted(
     [f"{name}:pg_catalog.trigger"
      for name in EXPECTED_PINNED_FUNCTIONS_0026]
     + ["guard_fail:pg_catalog.void"])
+# The exact pg_default_acl rows the 0026 preflight pins: the
+# slice 0019 owner revoke-PUBLIC set (tables, sequences,
+# functions and types in schemas app and migration, schemas
+# globally, the global namespace rendering as '-'), exploded
+# to the owner entry alone per row, granted by the owner and
+# not grantable, and no row for the migrator, app or worker
+# role. Derived here from the per-object-type owner privilege
+# sets, never copied from 0026, so a planted auto-grant row
+# or a weakened assert in either direction fails.
+_0026_DEFAULT_ACL_PRIVILEGES = {
+    "r": _0026_OWNER_TABLE_PRIVILEGES,
+    "S": ["SELECT", "UPDATE", "USAGE"],
+    "f": ["EXECUTE"],
+    "T": ["USAGE"],
+    "n": ["CREATE", "USAGE"],
+}
+EXPECTED_DEFAULT_ACL_0026 = [
+    f"duetvault_owner:{namespace}:{objtype}:duetvault_owner:"
+    f"{privilege}:false:duetvault_owner"
+    for namespace, objtype, privilege in sorted(
+        (namespace, objtype, privilege)
+        for namespace, objtypes in (
+            ("-", "n"), ("app", "STfr"),
+            ("migration", "STfr"))
+        for objtype in objtypes
+        for privilege in _0026_DEFAULT_ACL_PRIVILEGES[objtype])]
 _0026_TYPE_NAMESPACE = {
     "text": "pg_catalog.text",
     "uuid": "pg_catalog.uuid",
@@ -25772,13 +25809,13 @@ def validate_0026(sql: str) -> tuple[int, list[str]]:
         check, flat, code, functions, EXPECTED_FUNCTIONS_0026,
         "0026 ", "0026 no SET other than search_path pins")
     check(flat.count("PERFORM app.guard_fail()") == 35
-          and flat.count("RAISE EXCEPTION") == 11
+          and flat.count("RAISE EXCEPTION") == 12
           and flat.count(
               "RAISE EXCEPTION "
               "'duetvault pending device preflight failed'")
-          == 11,
+          == 12,
           "0026 guard errors reuse guard_fail, preflight "
-          "raises are the eleven generic ones")
+          "raises are the twelve generic ones")
     check("DETAIL" not in code,
           "0026 no DETAIL in guard errors")
     _check_triggers(check, triggers, EXPECTED_TRIGGERS_0026,
@@ -25828,7 +25865,8 @@ def validate_0026(sql: str) -> tuple[int, list[str]]:
             ("relacl", EXPECTED_RELACL_0026),
             ("schema acl", EXPECTED_SCHEMA_ACL_0026),
             ("function acl", EXPECTED_FUNCTION_ACL_0026),
-            ("function return", EXPECTED_FUNCTION_RETURNS_0026)):
+            ("function return", EXPECTED_FUNCTION_RETURNS_0026),
+            ("default acl", EXPECTED_DEFAULT_ACL_0026)):
         check(all(flat.count(f"'{row}'") == 1 for row in rows),
               f"0026 preflight {label} exact rows "
               f"({len(rows)} rows)")
@@ -25892,16 +25930,18 @@ def validate_0026(sql: str) -> tuple[int, list[str]]:
           f"unparsed {grant_unparsed})")
     check(revoke_matrix == EXPECTED_REVOKES_0026
           and not revoke_unparsed,
-          "0026 revoke matrix exact, PUBLIC on the new table "
-          "and the four functions only "
+          "0026 revoke matrix exact, PUBLIC, worker and app "
+          "on the new table and PUBLIC on the four functions "
+          "only "
           f"(found {sorted(revoke_matrix)}, "
           f"unparsed {revoke_unparsed})")
     check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
-                                 scan))) == ["duetvault_app"]
+                                 scan))) == ["duetvault_app",
+                                             "duetvault_worker"]
           and "with grant option" not in scan
           and "all privileges" not in scan,
-          "0026 only the app role named in code, no grant "
-          "option, no ALL PRIVILEGES")
+          "0026 only the app and worker roles named in code, "
+          "no grant option, no ALL PRIVILEGES")
 
     _check_naming(
         check, EXPECTED_CONSTRAINTS_0026, EXPECTED_INDEXES_0026,
@@ -26094,6 +26134,22 @@ def mutation_fixtures_0026(sql: str) -> list[tuple[str, str, bool]]:
               "FROM PUBLIC;",
               "REVOKE ALL ON FUNCTION app.guard_account_devices() "
               "FROM duetvault_app;"), True),
+        ("0026 preflight default acl assert dropped rejected",
+         once("WHERE d.defaclrole IN (owner_oid, migrator_oid,\n"
+              "                app_oid, worker_oid))",
+              "WHERE false)"), True),
+        ("0026 preflight default acl worker row allowed "
+         "rejected",
+         once("'duetvault_owner:app:r:duetvault_owner:SELECT:"
+              "false:duetvault_owner'",
+              "'duetvault_owner:app:r:duetvault_worker:SELECT:"
+              "false:duetvault_owner'"), True),
+        ("0026 refs worker revoke dropped rejected",
+         once("FROM PUBLIC, duetvault_worker, duetvault_app;",
+              "FROM PUBLIC, duetvault_app;"), True),
+        ("0026 refs app excess revoke dropped rejected",
+         once("FROM PUBLIC, duetvault_worker, duetvault_app;",
+              "FROM PUBLIC, duetvault_worker;"), True),
         ("0026 clock window widened rejected",
          nth("interval '60 seconds'", "interval '600 seconds'",
              1), True),

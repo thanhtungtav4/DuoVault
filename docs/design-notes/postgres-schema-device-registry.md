@@ -611,14 +611,33 @@ nhất là slot hiện tại, trần mọi cửa sổ, sàn generation gồm
 refs và cancel hiện tại, legacy slot rỗng). Preflight mẫu
 0025: 26 hàng state gồm 0026, pin catalog tiền trạng hai bảng
 đích theo định nghĩa và `md5(prosrc)` của `guard_fail` cùng ba
-function thay thế, không object pending có sẵn. ACL: grant
-0019 trên đầu sổ/entry giữ nguyên; refs `REVOKE PUBLIC`, app
+function thay thế, không object pending có sẵn, và pin exact
+hàng `pg_default_acl` slice 0019 để lại cho bốn role
+(owner/migrator/app/worker: chỉ bộ owner revoke-PUBLIC trên
+bảng/sequence/function/type ở schema `app`/`migration` và
+schema toàn cục, không hàng nào cho migrator/app/worker) —
+một `ALTER DEFAULT PRIVILEGES` plant cấp worker hay cấp thừa
+app trong schema `app` sẽ tự áp lên refs/function mới lúc
+CREATE, nên drift ở đó fail-closed ở preflight. ACL: grant
+0019 trên đầu sổ/entry giữ nguyên; refs revoke mọi quyền của
+PUBLIC, worker và app trước, rồi cấp lại app đúng
 SELECT/INSERT, worker không grant; function `REVOKE PUBLIC`.
 
 Residual của slice: chưa áp dụng/parser-verified trên
 PostgreSQL 17 thật (fixture đã bump `LAST_MIGRATION` 26, tổng
 59 bảng/87 hàm/162 index/118 trigger, giữ 28 plant 0025 và
-thêm 24 plant 0026, lượt chạy thật còn chờ Docker); kind audit
+thêm 26 plant 0026 gồm hai plant default-privileges
+(owner schema `app` grant SELECT bảng→worker, UPDATE
+bảng→app) đòi preflight reject, lượt chạy thật còn chờ
+Docker); residual gap 0020–0024: năm slice
+append-after-grants đó tạo bảng/function mới mà không pin
+`pg_default_acl` và chỉ revoke PUBLIC, nên default-privileges
+plant trước lúc chúng áp dụng có thể đã tự cấp worker/app
+thừa lên object của chúng và sống sót sau đó — pin ở 0026
+chỉ chặn plant còn hiện diện lúc 0026 chạy và bảo vệ object
+0026, không hồi tố dọn hay chứng minh ACL object 0020–0024;
+cần slice/ops audit riêng đối chiếu và revoke thừa trên các
+object đó trước dữ liệu thật; kind audit
 và thông báo pending cùng vòng đời H4 former recipient để
 slice 0027; assertion/digest computation, người nhận và
 fan-out, endpoint và rate-limit IP/session là tầng gọi; lịch

@@ -32,10 +32,19 @@ exact cột/index, `PUBLIC` không EXECUTE function thay thế và
 mới), không nới assertion nào. Fixture chạy chuỗi tới 0024
 trước, plant 28 dạng drift định nghĩa trên bốn bảng đích của
 0025 kèm hàng state 25, đòi file 0025 fail preflight,
-rollback từng plant, áp 0025 sạch; rồi plant 24 dạng drift
-trên hai bảng đích của 0026, function pin và bảng begin-refs
-có sẵn kèm hàng state 26, đòi file 0026 fail preflight,
-rollback từng plant, áp 0026 sạch và chạy lại không pending.
+rollback từng plant, áp 0025 sạch; rồi plant 26 dạng drift
+trên hai bảng đích của 0026, function pin, bảng begin-refs
+có sẵn và hai plant default-privileges (owner schema `app`
+grant SELECT bảng→worker, UPDATE bảng→app — auto-grant sẽ
+áp lên refs lúc CREATE nếu preflight không pin exact hàng
+`pg_default_acl` slice 0019 cho bốn role) kèm hàng state 26,
+đòi file 0026 fail preflight, rollback từng plant, áp 0026
+sạch và chạy lại không pending. Residual gap 0020–0024:
+năm slice đó không pin `pg_default_acl` và chỉ revoke
+PUBLIC, nên plant default-privileges trước lúc chúng áp
+dụng có thể đã tự cấp worker/app thừa lên object của chúng;
+fixture chạy chuỗi sạch và pin 0026 không chứng minh/dọn hồi
+tố ACL các object đó — cần slice/ops audit riêng.
 Lượt chạy PG17 thật của fixture mới **chưa chứng minh** (máy
 Dev không có Docker), gồm xác nhận hash định nghĩa preflight
 suy từ text nguồn 0004/0014 và 0002 khớp deparse/catalog

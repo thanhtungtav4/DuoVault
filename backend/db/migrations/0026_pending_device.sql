@@ -42,7 +42,11 @@
 -- tables, no pg_rewrite rule, no row security and no policy,
 -- the exact relacl of the two tables, guard_fail and the
 -- three functions it replaces by owner, attributes, return
--- type, exact proacl and body digest, and no pre-existing
+-- type, exact proacl and body digest, the exact
+-- default-privilege rows slice 0019 left for the four roles
+-- (so a planted auto-grant to the worker role or excess app
+-- privileges cannot land on the new table or function at
+-- CREATE time), and no pre-existing
 -- pending device object -- so a planted or redefined column,
 -- constraint, index, trigger, rule, ACL or function body on
 -- a target table fails here instead of being adopted or
@@ -115,11 +119,13 @@
 -- against the existing rows, then renamed to its canonical
 -- name, no slice 0002 constraint dropped or widened) and
 -- the append-after-grants ACL (the slice 0019 grants on the
--- head and entries standing unchanged, PUBLIC revoked on the
--- new table and every replaced or new function, the app role
--- granted select and insert on the references, the worker
--- role granted nothing), checked statically by inventory,
--- hash, marker and mutation fixtures.
+-- head and entries standing unchanged, the exact slice 0019
+-- default-privilege rows pinned in the preflight, PUBLIC,
+-- worker and app privileges all revoked on the new table
+-- before select and insert alone are granted back to the app
+-- role, PUBLIC revoked on every replaced or new function,
+-- the worker role granted nothing), checked statically by
+-- inventory, hash, marker and mutation fixtures.
 -- Whether a request or cancellation assertion is genuine,
 -- digest computation, recipient pinning and fan-out, and
 -- every endpoint effect are the caller's side; see design
@@ -135,10 +141,12 @@ BEGIN;
 -- catalog of the two target tables this ALTER touches or pins
 -- (account_device_registries and account_devices) by
 -- definition, not by name alone, no pre-existing pending
--- device object, and guard_fail plus the three replaced
+-- device object, guard_fail plus the three replaced
 -- functions by owner, attributes, return type, exact proacl
--- and body digest. Drift elsewhere in the earlier inventory
--- or grant matrix after those slices ran is not re-asserted
+-- and body digest, and the exact default-privilege rows
+-- slice 0019 left for the four roles. Drift elsewhere in
+-- the earlier inventory or grant matrix after those slices
+-- ran is not re-asserted
 -- here: it rests on the reviewed chain, the executor state
 -- assert and operations, as recorded in the design note. The
 -- one generic preflight error carries no detail.
@@ -1080,6 +1088,76 @@ BEGIN
                 'guard_account_devices:pg_catalog.trigger',
                 'guard_fail:pg_catalog.void',
                 'validate_account_device_registry:pg_catalog.trigger'] THEN
+        RAISE EXCEPTION 'duetvault pending device preflight failed';
+    END IF;
+    -- The exact default-privilege rows slice 0019 left for
+    -- the four roles: the owner revoke-PUBLIC set only --
+    -- tables, sequences, functions and types in schemas app
+    -- and migration, schemas globally (the global row renders
+    -- its namespace as '-') -- every exploded entry the owner
+    -- alone, granted by the owner and not grantable, and no
+    -- row at all for the migrator, app or worker role. A
+    -- planted ALTER DEFAULT PRIVILEGES grant to the worker
+    -- role or excess app privileges in schema app would
+    -- otherwise auto-apply to the begin references and the
+    -- new guard function at CREATE time, past a final ACL
+    -- that revoked PUBLIC alone; drift here fails closed
+    -- instead of being adopted or silently widened. An extra
+    -- row carrying an empty ACL still renders one '-' entry
+    -- through the left join, so no row escapes the exact
+    -- array by carrying no privilege.
+    IF (SELECT array_agg(
+                coalesce(r.rolname, '-')
+                    || ':' || coalesce(n.nspname, '-')
+                    || ':' || d.defaclobjtype::text
+                    || ':' || coalesce(gr.rolname, '-')
+                    || ':' || coalesce(a.privilege_type, '-')
+                    || ':' || coalesce(a.is_grantable::text, '-')
+                    || ':' || coalesce(gt.rolname, '-')
+                ORDER BY coalesce(n.nspname, '-') COLLATE "C",
+                    d.defaclobjtype,
+                    coalesce(gr.rolname, '-') COLLATE "C",
+                    coalesce(a.privilege_type, '-') COLLATE "C")
+            FROM pg_default_acl AS d
+            LEFT JOIN pg_roles AS r ON r.oid = d.defaclrole
+            LEFT JOIN pg_namespace AS n
+                ON n.oid = d.defaclnamespace
+            LEFT JOIN LATERAL aclexplode(
+                nullif(d.defaclacl, '{}'::aclitem[])) AS a
+                ON true
+            LEFT JOIN pg_roles AS gr ON gr.oid = a.grantee
+            LEFT JOIN pg_roles AS gt ON gt.oid = a.grantor
+            WHERE d.defaclrole IN (owner_oid, migrator_oid,
+                app_oid, worker_oid))
+            IS DISTINCT FROM ARRAY[
+                'duetvault_owner:-:n:duetvault_owner:CREATE:false:duetvault_owner',
+                'duetvault_owner:-:n:duetvault_owner:USAGE:false:duetvault_owner',
+                'duetvault_owner:app:S:duetvault_owner:SELECT:false:duetvault_owner',
+                'duetvault_owner:app:S:duetvault_owner:UPDATE:false:duetvault_owner',
+                'duetvault_owner:app:S:duetvault_owner:USAGE:false:duetvault_owner',
+                'duetvault_owner:app:T:duetvault_owner:USAGE:false:duetvault_owner',
+                'duetvault_owner:app:f:duetvault_owner:EXECUTE:false:duetvault_owner',
+                'duetvault_owner:app:r:duetvault_owner:DELETE:false:duetvault_owner',
+                'duetvault_owner:app:r:duetvault_owner:INSERT:false:duetvault_owner',
+                'duetvault_owner:app:r:duetvault_owner:MAINTAIN:false:duetvault_owner',
+                'duetvault_owner:app:r:duetvault_owner:REFERENCES:false:duetvault_owner',
+                'duetvault_owner:app:r:duetvault_owner:SELECT:false:duetvault_owner',
+                'duetvault_owner:app:r:duetvault_owner:TRIGGER:false:duetvault_owner',
+                'duetvault_owner:app:r:duetvault_owner:TRUNCATE:false:duetvault_owner',
+                'duetvault_owner:app:r:duetvault_owner:UPDATE:false:duetvault_owner',
+                'duetvault_owner:migration:S:duetvault_owner:SELECT:false:duetvault_owner',
+                'duetvault_owner:migration:S:duetvault_owner:UPDATE:false:duetvault_owner',
+                'duetvault_owner:migration:S:duetvault_owner:USAGE:false:duetvault_owner',
+                'duetvault_owner:migration:T:duetvault_owner:USAGE:false:duetvault_owner',
+                'duetvault_owner:migration:f:duetvault_owner:EXECUTE:false:duetvault_owner',
+                'duetvault_owner:migration:r:duetvault_owner:DELETE:false:duetvault_owner',
+                'duetvault_owner:migration:r:duetvault_owner:INSERT:false:duetvault_owner',
+                'duetvault_owner:migration:r:duetvault_owner:MAINTAIN:false:duetvault_owner',
+                'duetvault_owner:migration:r:duetvault_owner:REFERENCES:false:duetvault_owner',
+                'duetvault_owner:migration:r:duetvault_owner:SELECT:false:duetvault_owner',
+                'duetvault_owner:migration:r:duetvault_owner:TRIGGER:false:duetvault_owner',
+                'duetvault_owner:migration:r:duetvault_owner:TRUNCATE:false:duetvault_owner',
+                'duetvault_owner:migration:r:duetvault_owner:UPDATE:false:duetvault_owner'] THEN
         RAISE EXCEPTION 'duetvault pending device preflight failed';
     END IF;
     -- No rewrite rule on a target table (a rule could rewrite
@@ -2423,11 +2501,16 @@ CREATE CONSTRAINT TRIGGER trg_account_pending_device_begin_refs_valid
 -- ACL: the slice 0019 grants on the registry head and entries
 -- stand unchanged and nothing is granted on them again. The
 -- begin references are append-only for the app role (select
--- and insert, the privileges its guard already gates), the
--- worker role is granted nothing, and PUBLIC is revoked on
--- the new table and on every replaced or new function.
+-- and insert, the privileges its guard already gates): every
+-- privilege is first revoked from PUBLIC, the worker role
+-- and the app role alike, so no auto-grant a drifted
+-- default-privilege row could have applied at CREATE time
+-- survives on the table, and select and insert alone are
+-- then granted back to the app role. The worker role ends
+-- granted nothing, and PUBLIC is revoked on every replaced
+-- or new function.
 REVOKE ALL ON TABLE app.account_pending_device_begin_refs
-    FROM PUBLIC;
+    FROM PUBLIC, duetvault_worker, duetvault_app;
 GRANT SELECT, INSERT
     ON TABLE app.account_pending_device_begin_refs
     TO duetvault_app;

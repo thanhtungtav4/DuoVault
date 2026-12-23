@@ -32,8 +32,11 @@ MIGRATOR = "duetvault_migrator"
 # the four 0025 target tables inside a transaction with the
 # 0025 state row inserted, and require the 0025 preflight to
 # reject it; before 0026 applies they likewise plant drift on
-# the two 0026 target tables, its pinned functions and a
-# pre-existing begin-reference table with the 0026 state row
+# the two 0026 target tables, its pinned functions, a
+# pre-existing begin-reference table and the owner default
+# privileges in schema app (an auto-grant to the worker role
+# and excess app privileges, which would otherwise land on
+# the new table at CREATE time) with the 0026 state row
 # inserted, and require the 0026 preflight to reject it; each
 # plant rolls back, so the clean apply that follows proves
 # the unplanted catalog passes.
@@ -710,9 +713,15 @@ def check_0026_catalog(s):
 
 
 # One planted definition drift per case, each on a 0026 target
-# table, a pinned function or a pre-existing pending object,
-# applied as the owner inside a transaction that also carries
-# the 0026 state row, exactly as the 0025 plants above.
+# table, a pinned function, a pre-existing pending object or
+# the owner default privileges in schema app, applied as the
+# owner inside a transaction that also carries the 0026 state
+# row, exactly as the 0025 plants above. The two
+# default-privilege plants are the auto-grants a drifted
+# pg_default_acl row would apply to the begin references at
+# CREATE time (worker SELECT, excess app UPDATE); the 0026
+# preflight pins the exact slice 0019 default-privilege rows
+# for the four roles, so both must reject before any CREATE.
 PLANTS_0026 = [
     ("check constraint definition widened",
      "ALTER TABLE app.account_device_registries "
@@ -837,6 +846,14 @@ PLANTS_0026 = [
     ("pending column pre-exists",
      "ALTER TABLE app.account_device_registries "
      "ADD COLUMN pending_id uuid;"),
+    ("default privileges grant worker select on tables",
+     "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner "
+     "IN SCHEMA app GRANT SELECT ON TABLES "
+     "TO duetvault_worker;"),
+    ("default privileges grant app update on tables",
+     "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner "
+     "IN SCHEMA app GRANT UPDATE ON TABLES "
+     "TO duetvault_app;"),
 ]
 
 
@@ -845,7 +862,7 @@ def check_fixture_shape():
     # migration chain again (it sat at 22 while 0023-0025
     # landed) or if a plant inventory silently shrinks or
     # duplicates a label: the docs state 28 plants for 0025
-    # and 24 for 0026, and a dropped plant would otherwise
+    # and 26 for 0026, and a dropped plant would otherwise
     # only change the printed count at the end of a green run.
     files = runner.discover_migrations(DB / "migrations")
     require(files[-1].version == LAST_MIGRATION == 26,
@@ -854,7 +871,7 @@ def check_fixture_shape():
     require(len(labels) == 28 and len(set(labels)) == 28,
             "0025 plant inventory shrank or duplicated a label")
     labels = [label for label, _plant in PLANTS_0026]
-    require(len(labels) == 24 and len(set(labels)) == 24,
+    require(len(labels) == 26 and len(set(labels)) == 26,
             "0026 plant inventory shrank or duplicated a label")
 
 
