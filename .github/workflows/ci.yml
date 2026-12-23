@@ -324,10 +324,14 @@ jobs:
       # '.github/workflows' không khớp core/**, android/** hay
       # .github/workflows/ci.yml, nên Rust/Android có thể bị bỏ qua
       # oan; job pg17 luôn bắt đầu nên đặt guard ở đây chặn được cả
-      # các đường đó. Symlink bên trong core/android không cấm ở đây:
-      # đường dẫn của nó khớp filter nên job tương ứng vẫn chạy.
-      # Riêng backend/db và tools/db cấm mọi symlink bên trong.
-      # Lớp thứ hai: realpath (GNU coreutils, có sẵn trên ubuntu-24.04
+      # các đường đó. Symlink bên trong core/android không do bước
+      # này quét riêng, nhưng KHÔNG phải được phép: guard toàn repo
+      # ở trên đã cấm mọi symlink/gitlink (mode 120000/160000) ở bất
+      # kỳ đâu. Bước này là lớp phòng thủ thứ hai trên đĩa (tổ tiên/
+      # realpath/missing), không phải nơi nới lỏng lệnh cấm đó.
+      # Riêng backend/db và tools/db, bước này còn quét mọi symlink
+      # bên trong.
+      # Thêm realpath (GNU coreutils, có sẵn trên ubuntu-24.04
       # — runner ghim của job này) của mỗi cấp phải nằm trong workspace
       # thật, bắt thêm trường hợp cấp con không phải symlink nhưng
       # đường thật đã ra ngoài workspace vì cha là symlink (vd
