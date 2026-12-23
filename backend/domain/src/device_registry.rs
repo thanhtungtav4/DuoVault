@@ -4671,10 +4671,13 @@ impl AccountDeviceRegistry {
                 // đòi đích còn `Active` tại đó: chưa thu hồi,
                 // hoặc thu hồi không trước `at` (cùng giây còn
                 // thứ tự quay về rồi mới thu hồi). Đích không có
-                // trong sổ thì không quay về được.
-                let return_active = |destination: DeviceId, at: i128| {
+                // trong sổ (`None`) thì không quay về được. Entry
+                // đích do tầng quét đoạn tra sẵn đúng một lần cho
+                // cả đoạn rồi truyền vào, không tra tuyến tính lại
+                // theo từng thiết bị vòng ứng viên.
+                let return_active = |destination_entry: Option<DeviceEntry>, at: i128| {
                     matches!(
-                        lookup(destination),
+                        destination_entry,
                         Some(entry) if entry.revoked_at.is_none_or(|revoked_at| {
                             i128::from(revoked_at.get()) >= at
                         })
@@ -4687,11 +4690,14 @@ impl AccountDeviceRegistry {
                 // nhất là max(mốc đầu đoạn, mốc đăng ký thiết
                 // bị vòng), nên đăng ký sau mốc thu hồi của
                 // đích/anchor là bất khả thi).
-                let via = |entry: &DeviceEntry, destination: DeviceId, start: i128, end: i128| {
+                let via = |entry: &DeviceEntry,
+                           destination_entry: Option<DeviceEntry>,
+                           start: i128,
+                           end: i128| {
                     Some(entry.device_id) != last_enroll_candidate
                         && available(entry, start, end)
                         && return_active(
-                            destination,
+                            destination_entry,
                             start.max(i128::from(entry.enrolled_at.get())),
                         )
                 };
@@ -4706,23 +4712,29 @@ impl AccountDeviceRegistry {
                         && genesis_candidates.iter().any(|candidate| {
                             *candidate != first_point && Some(*candidate) != last_enroll_candidate
                         });
-                    let detour = segments.iter().any(|&(from, to, start, end)| match from {
-                        Some(from) => {
-                            from != to
-                                && record.devices.iter().any(|entry| {
-                                    entry.device_id != from
-                                        && entry.device_id != to
-                                        && via(entry, to, start, end)
-                                })
-                        }
-                        None => {
-                            known_non_genesis(to)
-                                && record.devices.iter().any(|entry| {
-                                    entry.device_id != to
-                                        && !(genesis_candidates.len() == 1
-                                            && genesis_candidates[0] == entry.device_id)
-                                        && via(entry, to, start, end)
-                                })
+                    // Đích quay về của đoạn tra đúng một lần cho
+                    // cả lần quét thiết bị vòng của đoạn đó, dùng
+                    // chung helper `via` với chu trình dưới đây.
+                    let detour = segments.iter().any(|&(from, to, start, end)| {
+                        let destination_entry = lookup(to);
+                        match from {
+                            Some(from) => {
+                                from != to
+                                    && record.devices.iter().any(|entry| {
+                                        entry.device_id != from
+                                            && entry.device_id != to
+                                            && via(entry, destination_entry, start, end)
+                                    })
+                            }
+                            None => {
+                                known_non_genesis(to)
+                                    && record.devices.iter().any(|entry| {
+                                        entry.device_id != to
+                                            && !(genesis_candidates.len() == 1
+                                                && genesis_candidates[0] == entry.device_id)
+                                            && via(entry, destination_entry, start, end)
+                                    })
+                            }
                         }
                     });
                     let cycle = surplus >= 3
@@ -4733,12 +4745,18 @@ impl AccountDeviceRegistry {
                                 _ => None,
                             };
                             anchor.is_some_and(|anchor| {
+                                // Anchor tra đúng một lần cho cả
+                                // đoạn; chỉ cần biết đủ hai thiết
+                                // bị vòng nên đếm dừng sớm ở hai.
+                                let destination_entry = lookup(anchor);
                                 record
                                     .devices
                                     .iter()
                                     .filter(|entry| {
-                                        entry.device_id != anchor && via(entry, anchor, start, end)
+                                        entry.device_id != anchor
+                                            && via(entry, destination_entry, start, end)
                                     })
+                                    .take(2)
                                     .count()
                                     >= 2
                             })
