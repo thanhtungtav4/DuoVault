@@ -912,12 +912,20 @@ impl PendingEmailChangeRetryBinding {
 /// trường riêng tư, `Debug` che, không
 /// `Display`/`Serialize`/`Hash`; tự nó không phải token và không
 /// cấp quyền. UUID nil bị từ chối. Domain chỉ mang và đối chiếu
-/// exact; endpoint nào bắt buộc bind là chính sách của endpoint
-/// đó (hiện endpoint/store sổ thiết bị bắt buộc cho grant +
-/// assertion + token hoàn tất chuyển trực tiếp của sổ thiết bị,
-/// các aggregate/endpoint khác chưa enforce — residual ghi ở
-/// endpoint; grant `TransferVault`/`PromoteVaultTransfer` bind
-/// phiên là phần riêng).
+/// exact. Hiện endpoint/store sổ thiết bị bắt buộc bind cho
+/// grant + assertion + token hoàn tất chuyển trực tiếp của sổ
+/// thiết bị; riêng domain [`crate::vault_transfer`] đã enforce
+/// grant `TransferVault` bind exact phiên nguồn kỳ vọng ở
+/// `create`/`retry_create` và grant `PromoteVaultTransfer` bind
+/// exact phiên đích kỳ vọng ở `initiate_promotion` — grant
+/// không bind (`None`) tự fail. Residual: chưa có endpoint
+/// chuyển két enforce phiên còn sống/presenter đúng máy
+/// (domain không thẩm định hai điều này; call-site phải suy
+/// phiên kỳ vọng từ scope phiên sống của đúng máy trình
+/// grant), khẳng định pairing/receipt chưa bind phiên, sổ tiêu
+/// hao grant nguyên tử chưa có trục phiên, và các
+/// aggregate/endpoint khác chưa enforce bind — residual ghi ở
+/// từng aggregate/endpoint.
 #[derive(PartialEq, Eq)]
 pub struct GrantSessionBinding(Uuid);
 

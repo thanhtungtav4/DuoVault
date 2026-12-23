@@ -4986,6 +4986,34 @@ mod tests {
         valid_until: UnixSeconds,
         mint_now: UnixSeconds,
     ) -> SensitiveActionGrant {
+        mint_grant_in_session(
+            account,
+            action,
+            operation_uuid,
+            method,
+            device,
+            observed,
+            valid_until,
+            mint_now,
+            source_session_binding(),
+        )
+    }
+
+    /// Như [`mint_grant`] nhưng bind phiên tường minh của actor
+    /// trình grant (actor đích bind phiên đích, không phải mặc
+    /// định phiên nguồn).
+    #[allow(clippy::too_many_arguments)]
+    fn mint_grant_in_session(
+        account: AccountId,
+        action: SensitiveAction,
+        operation_uuid: uuid::Uuid,
+        method: ReauthenticationMethod,
+        device: Option<DeviceId>,
+        observed: UnixSeconds,
+        valid_until: UnixSeconds,
+        mint_now: UnixSeconds,
+        session_binding: GrantSessionBinding,
+    ) -> SensitiveActionGrant {
         mint_grant_with_trust_and_session(
             account,
             action,
@@ -4996,7 +5024,7 @@ mod tests {
             observed,
             valid_until,
             mint_now,
-            Some(source_session_binding()),
+            Some(session_binding),
         )
     }
 
@@ -5713,7 +5741,7 @@ mod tests {
         } else {
             f.source
         };
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             SensitiveAction::RevokeDevice {
                 target_device: target,
@@ -5724,6 +5752,11 @@ mod tests {
             at(now),
             at(now + 300),
             at(now),
+            if actor == f.destination {
+                destination_session_binding()
+            } else {
+                source_session_binding()
+            },
         );
         let snapshot = registry_snapshot(f, registry, AccountRestriction::None);
         registry
@@ -18457,7 +18490,7 @@ mod tests {
         let attempt_close =
             |closure: &mut AccountClosure, transfer_state: ActiveVaultTransferState, now: i64| {
                 let operation = AccountClosureOperationId::new();
-                let grant = mint_grant(
+                let grant = mint_grant_in_session(
                     f.account,
                     SensitiveAction::DeleteAccount,
                     operation.as_uuid(),
@@ -18466,6 +18499,7 @@ mod tests {
                     at(now),
                     at(now + 300),
                     at(now),
+                    destination_session_binding(),
                 );
                 let snapshot = AccountClosureSnapshot::new(
                     f.account,
