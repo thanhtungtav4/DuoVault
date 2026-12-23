@@ -165,11 +165,12 @@ impl AuthSessionId {
 }
 
 impl AuthSessionId {
-    /// Gắn kết phiên cho grant nhạy cảm mint trong phiên này:
-    /// endpoint bắt buộc bind đối chiếu grant với phiên của scope.
+    /// Gắn kết phiên cho grant/bằng chứng mint trong phiên này:
+    /// endpoint bắt buộc bind đối chiếu grant/assertion với phiên
+    /// của scope.
     /// `pub(crate)` để UUID phiên không lộ ra ngoài crate qua
     /// binding; bản thân binding opaque, `Debug` che.
-    pub(crate) fn grant_session_binding(self) -> GrantSessionBinding {
+    pub(crate) fn session_binding(self) -> GrantSessionBinding {
         // UUID đã kiểm khác nil lúc dựng nên luôn có binding.
         GrantSessionBinding::from_server_session(self.0)
             .expect("AuthSessionId khác nil theo constructor")

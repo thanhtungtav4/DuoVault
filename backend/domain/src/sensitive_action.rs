@@ -910,8 +910,9 @@ impl PendingEmailChangeRetryBinding {
 /// riêng tư, `Debug` che, không `Display`/`Serialize`/`Hash`; tự nó
 /// không phải token và không cấp quyền. UUID nil bị từ chối. Domain
 /// chỉ mang và đối chiếu exact; endpoint nào bắt buộc bind là chính
-/// sách của endpoint đó (hiện endpoint sổ thiết bị bắt buộc, các
-/// aggregate khác chưa enforce — residual ghi ở endpoint).
+/// sách của endpoint đó (hiện endpoint sổ thiết bị bắt buộc cho
+/// grant + assertion sổ thiết bị, các aggregate khác chưa
+/// enforce — residual ghi ở endpoint).
 #[derive(PartialEq, Eq)]
 pub struct GrantSessionBinding(Uuid);
 

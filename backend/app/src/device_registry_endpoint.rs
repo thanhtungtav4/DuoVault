@@ -69,28 +69,47 @@
 //!   tươi/mismatch xảy ra sau khi caller đã nộp bằng chứng): lỗi
 //!   generic không có nghĩa bằng chứng còn dùng lại được, thử lại
 //!   cần bằng chứng tươi mới.
-//! - Grant nhạy cảm trình qua endpoint này (grant `RevokeDevice`
-//!   và grant `AddDevice` trong bằng chứng phê duyệt máy chính của
-//!   enroll) **bắt buộc bind phiên**: grant phải mang
-//!   `GrantSessionBinding` exact phiên của scope trình grant
-//!   (xác thực lại đã xảy ra trong chính phiên đó). Grant không
-//!   bind, bind phiên khác — kể cả phiên khác của cùng
-//!   tài khoản/thiết bị, phiên đã thu hồi rồi đăng nhập lại, hay
-//!   phiên của thiết bị/tài khoản khác — đều lỗi generic duy
-//!   nhất, kiểm sau cổng scope tươi/snapshot và **trước** mọi lần
-//!   gọi store: grant cháy theo giá trị, `operation_id`/
-//!   `pending_id` không bị đốt, trạng thái không đổi, thử lại cần
-//!   xác thực lại tươi trong phiên hiện tại mint grant mới. Bằng
-//!   chứng không mang grant (khóa khôi phục enroll, promote,
-//!   assertion begin/cancel) không có trục này; trình diện
-//!   thiết bị/phiên của scope vẫn bị store đối chiếu như trên.
-//!   Mint grant bind phiên là kỷ luật call-site phía server
-//!   (`from_server_verification_with_binding_and_session` với
-//!   phiên đã xác thực lại thật); endpoint chỉ đối chiếu exact,
-//!   không tự chứng minh xác thực lại đã xảy ra trong phiên đó.
-//!   Store enforce lại cùng kiểm này sau đối chiếu phiên trình
-//!   diện (phòng thủ chiều sâu cho caller trong crate gọi thẳng
-//!   store `pub(crate)`), cùng lỗi generic qua endpoint.
+//! - Mọi grant/assertion trình qua endpoint này **bắt buộc bind
+//!   phiên**: grant `RevokeDevice`, grant `AddDevice` + assertion
+//!   phê duyệt máy chính (enroll), assertion begin (ứng viên),
+//!   assertion cancel (actor hủy), assertion khóa khôi phục
+//!   enroll (ứng viên), assertion + receipt promote khôi phục sao
+//!   lưu và receipt exact-retry (máy đích) đều phải mang
+//!   `GrantSessionBinding` exact phiên của scope trình diện
+//!   (verify/xác thực lại đã xảy ra trong chính phiên đó; cặp hai
+//!   component phải cùng một phiên trình diện, ghép chéo phiên
+//!   đều fail). Không bind, bind phiên khác — kể cả phiên khác
+//!   của cùng tài khoản/thiết bị, phiên đã thu hồi rồi đăng nhập
+//!   lại, hay phiên của thiết bị/tài khoản khác — đều lỗi generic
+//!   duy nhất, kiểm sau cổng scope tươi/snapshot và **trước** mọi
+//!   lần gọi store: bằng chứng cháy theo giá trị, `operation_id`/
+//!   `pending_id` không bị đốt, không chạm quota/CAS/domain,
+//!   trạng thái không đổi, thử lại cần verify tươi trong phiên
+//!   hiện tại mint bằng chứng mới (cùng định danh dùng lại được;
+//!   điều kiện wiring G1: assertion/receipt phải re-mint được từ
+//!   verify tươi ở phiên retry, nếu không bind sẽ brick retry sau
+//!   đăng nhập lại). Exact-retry bind phiên cũ trình ở phiên mới
+//!   không ack `AlreadyPending`/`AlreadyApplied`. Ngoại lệ duy
+//!   nhất: token hoàn tất chuyển trực tiếp
+//!   (`CompletedDirectTransfer`) không có trục phiên — token mint
+//!   trong aggregate vault_transfer với actor hệ thống/đích và
+//!   tiêu hao cùng transaction effectuate→promote, không giữ qua
+//!   request; presenter vẫn bị kiểm phiên sống + thiết bị
+//!   `Active` nguồn/đích. Nếu G1 wiring giữ token qua
+//!   request/phiên hoặc effectuate thành user-session-driven thì
+//!   phải review lại trước khi nối thật; grant
+//!   `TransferVault`/`PromoteVaultTransfer` bind phiên là phần
+//!   riêng ở endpoint chuyển két. Mint bind phiên là kỷ luật
+//!   call-site phía server (grant:
+//!   `from_server_verification_with_binding_and_session`;
+//!   assertion: `from_server_verification_with_session`, chỉ sau
+//!   verify thật trong phiên đã register sẽ trình diện);
+//!   endpoint chỉ đối chiếu exact, không tự chứng minh verify đã
+//!   xảy ra trong phiên đó. Store enforce lại cùng kiểm này sau
+//!   đối chiếu phiên trình diện (phòng thủ chiều sâu cho caller
+//!   trong crate gọi thẳng store `pub(crate)`), cùng lỗi generic
+//!   qua endpoint. Lệch binding không được tính là lần thử khóa
+//!   khôi phục sai ở G1 (mismatch là lỗi wiring/replay).
 //! - Mọi lỗi ánh xạ vào một [`DeviceRegistryEndpointError`] duy
 //!   nhất, `public_code` đúng `device_registry.not_available`
 //!   (khớp hằng contracts): scope stale, snapshot mismatch, trình diện lệch sổ và toàn
@@ -164,13 +183,14 @@
 //!   register mới tới khi có retention/prune, timing quét tuyến
 //!   tính chưa xử lý. G1 thật: bản ghi phiên kiểm trong cùng
 //!   transaction PostgreSQL với đối chiếu trình diện.
-//! - Bind phiên của grant hiện chỉ enforce ở endpoint này; các
-//!   aggregate/endpoint khác chưa bắt buộc (grant không bind vẫn
-//!   dùng được ở đó), sổ tiêu thụ grant nguyên tử tầng app chưa
-//!   mang trục phiên vào tuple đối chiếu, và chuyển đổi grant
-//!   sang biên nhận lifecycle/item làm rơi binding. Mở rộng
-//!   enforce sang các đường còn lại là phần sau, không suy ra từ
-//!   phần này.
+//! - Bind phiên của grant/assertion hiện chỉ enforce ở endpoint
+//!   sổ thiết bị này (trừ token direct-transfer ở trên); các
+//!   aggregate/endpoint khác chưa bắt buộc (bằng chứng không bind
+//!   vẫn dùng được ở đó, domain aggregate không enforce trục
+//!   phiên), sổ tiêu thụ grant nguyên tử tầng app chưa mang trục
+//!   phiên vào tuple đối chiếu, và chuyển đổi grant sang biên
+//!   nhận lifecycle/item làm rơi binding. Mở rộng enforce sang
+//!   các đường còn lại là phần sau, không suy ra từ phần này.
 //! - `account_state`/`restriction`/`primary_device_id` trong
 //!   snapshot fake là server-asserted; G1 thật suy từ hàng tài
 //!   khoản trong cùng transaction/CAS. Timing side-channel,
@@ -273,13 +293,15 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         Ok(())
     }
 
-    /// Grant bắt buộc bind exact phiên của scope trình grant:
-    /// không bind/lệch phiên là lỗi generic duy nhất, trước store.
-    fn require_grant_session(
+    /// Grant/assertion bắt buộc bind exact phiên của scope trình
+    /// diện: không bind/lệch phiên là lỗi generic duy nhất, trước
+    /// store. Cặp hai component tính cả hai bool rồi mới kết luận
+    /// một lỗi, không phân biệt component nào lệch.
+    fn require_session_binding(
         scope: &AuthenticatedScope,
-        grant: &SensitiveActionGrant,
+        bound: impl FnOnce(duovault_domain::sensitive_action::GrantSessionBinding) -> bool,
     ) -> Result<(), DeviceRegistryEndpointError> {
-        if grant.is_bound_to_session(scope.session_id().grant_session_binding()) {
+        if bound(scope.session_id().session_binding()) {
             Ok(())
         } else {
             Err(DeviceRegistryEndpointError)
@@ -321,6 +343,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         server_now: UnixSeconds,
     ) -> Result<PendingDeviceOutcome, DeviceRegistryEndpointError> {
         self.gate(scope, Some(server_snapshot), server_now)?;
+        Self::require_session_binding(scope, |binding| assertion.is_bound_to_session(binding))?;
         self.store
             .begin_pending_device(
                 scope.account_id(),
@@ -349,6 +372,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         server_now: UnixSeconds,
     ) -> Result<PendingDeviceOutcome, DeviceRegistryEndpointError> {
         self.gate(scope, Some(server_snapshot), server_now)?;
+        Self::require_session_binding(scope, |binding| assertion.is_bound_to_session(binding))?;
         self.store
             .cancel_pending_device(
                 scope.account_id(),
@@ -380,9 +404,16 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         server_now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryEndpointError> {
         self.gate(scope, Some(server_snapshot), server_now)?;
-        if let EnrollmentEvidence::PrimaryDeviceApproval { grant, .. } = &evidence {
-            Self::require_grant_session(scope, grant)?;
-        }
+        Self::require_session_binding(scope, |binding| match &evidence {
+            EnrollmentEvidence::PrimaryDeviceApproval { assertion, grant } => {
+                let assertion_bound = assertion.is_bound_to_session(binding);
+                // Binding không Clone: dựng lại từ cùng phiên scope
+                // cho component thứ hai.
+                let grant_bound = grant.is_bound_to_session(scope.session_id().session_binding());
+                assertion_bound && grant_bound
+            }
+            EnrollmentEvidence::RecoveryKey(assertion) => assertion.is_bound_to_session(binding),
+        })?;
         self.store
             .enroll_device(
                 scope.account_id(),
@@ -416,7 +447,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         server_now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryEndpointError> {
         self.gate(scope, Some(server_snapshot), server_now)?;
-        Self::require_grant_session(scope, &grant)?;
+        Self::require_session_binding(scope, |binding| grant.is_bound_to_session(binding))?;
         self.store
             .revoke_device(
                 scope.account_id(),
@@ -450,6 +481,20 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         server_now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryEndpointError> {
         self.gate(scope, Some(server_snapshot), server_now)?;
+        Self::require_session_binding(scope, |binding| match &evidence {
+            PromotionEvidence::BackupRestore { assertion, receipt } => {
+                let assertion_bound = assertion.is_bound_to_session(binding);
+                let receipt_bound =
+                    receipt.is_bound_to_session(scope.session_id().session_binding());
+                assertion_bound && receipt_bound
+            }
+            PromotionEvidence::ExactRetry { receipt } => receipt.is_bound_to_session(binding),
+            // Loại trừ tường minh: token hoàn tất chuyển trực tiếp
+            // mint trong aggregate vault_transfer (actor hệ thống/
+            // đích, tiêu hao cùng transaction effectuate), không có
+            // trục phiên — residual doc module.
+            PromotionEvidence::CompletedDirectTransfer { .. } => true,
+        })?;
         self.store
             .promote_primary(
                 scope.account_id(),
@@ -706,13 +751,14 @@ mod tests {
         candidate: DeviceId,
         now_offset: i64,
     ) -> VerifiedPendingDeviceRequestAssertion {
-        VerifiedPendingDeviceRequestAssertion::from_server_verification(
+        VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
             f.account,
             pending_id,
             candidate,
             binding(),
             at(now_offset - 10),
             at(now_offset + 100),
+            fixture_session(f, candidate).session_binding(),
         )
     }
 
@@ -724,7 +770,7 @@ mod tests {
         now_offset: i64,
     ) -> EnrollmentEvidence {
         EnrollmentEvidence::RecoveryKey(
-            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 candidate,
@@ -732,6 +778,7 @@ mod tests {
                 binding(),
                 at(now_offset - 10),
                 at(now_offset + 100),
+                fixture_session(f, candidate).session_binding(),
             ),
         )
     }
@@ -760,6 +807,29 @@ mod tests {
         pending_id: PendingDeviceEnrollmentId,
         now_offset: i64,
         session: Option<AuthSessionId>,
+    ) -> EnrollmentEvidence {
+        approval_evidence_cross(
+            f,
+            operation,
+            candidate,
+            pending_id,
+            now_offset,
+            session,
+            Some(fixture_session(f, f.primary)),
+        )
+    }
+
+    /// Grant và assertion bind hai phiên độc lập (`None` = không
+    /// bind) để test ghép chéo phiên.
+    #[allow(clippy::too_many_arguments)]
+    fn approval_evidence_cross(
+        f: &Fx,
+        operation: DeviceOperationId,
+        candidate: DeviceId,
+        pending_id: PendingDeviceEnrollmentId,
+        now_offset: i64,
+        session: Option<AuthSessionId>,
+        assertion_session: Option<AuthSessionId>,
     ) -> EnrollmentEvidence {
         let grant = authorize_sensitive_action(
             SensitiveActionContext {
@@ -790,7 +860,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    session.map(AuthSessionId::grant_session_binding),
+                    session.map(AuthSessionId::session_binding),
                 ),
             ),
             SensitiveActionPolicy {
@@ -799,8 +869,21 @@ mod tests {
             at(now_offset),
         )
         .unwrap();
-        EnrollmentEvidence::PrimaryDeviceApproval {
-            assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
+        let assertion = match assertion_session {
+            Some(session) => {
+                VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
+                    f.account,
+                    operation,
+                    f.primary,
+                    candidate,
+                    pending_id,
+                    binding(),
+                    at(now_offset - 10),
+                    at(now_offset + 100),
+                    session.session_binding(),
+                )
+            }
+            None => VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
                 f.account,
                 operation,
                 f.primary,
@@ -810,8 +893,8 @@ mod tests {
                 at(now_offset - 10),
                 at(now_offset + 100),
             ),
-            grant,
-        }
+        };
+        EnrollmentEvidence::PrimaryDeviceApproval { assertion, grant }
     }
 
     fn backup_promotion_evidence(
@@ -823,23 +906,25 @@ mod tests {
         let begin_op = VaultBackupOperationId::new();
         let complete_op = VaultBackupOperationId::new();
         PromotionEvidence::BackupRestore {
-            assertion: VerifiedBackupRestorePromotionAssertion::from_server_verification(
-                f.account,
-                operation,
-                f.secondary,
-                snapshot_id,
-                1,
-                ReauthenticationMethod::RecoveryKey,
-                begin_op,
-                complete_op,
-                [5; 32],
-                1,
-                false,
-                false,
-                at(now_offset - 10),
-                at(now_offset + 100),
-            ),
-            receipt: VerifiedVaultReceiptAssertion::from_server_verification(
+            assertion:
+                VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                    f.account,
+                    operation,
+                    f.secondary,
+                    snapshot_id,
+                    1,
+                    ReauthenticationMethod::RecoveryKey,
+                    begin_op,
+                    complete_op,
+                    [5; 32],
+                    1,
+                    false,
+                    false,
+                    at(now_offset - 10),
+                    at(now_offset + 100),
+                    fixture_session(f, f.secondary).session_binding(),
+                ),
+            receipt: VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 PrimaryTransferPath::BackupRestore,
@@ -857,6 +942,7 @@ mod tests {
                 Some(false),
                 at(now_offset - 10),
                 at(now_offset + 100),
+                fixture_session(f, f.secondary).session_binding(),
             ),
         }
     }
@@ -1103,7 +1189,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    session.map(AuthSessionId::grant_session_binding),
+                    session.map(AuthSessionId::session_binding),
                 ),
             ),
             SensitiveActionPolicy {
@@ -1169,12 +1255,13 @@ mod tests {
                 &scope(&f, 150),
                 2,
                 &snap,
-                VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
                     f.account,
                     pending_id,
                     f.primary,
                     at(140),
                     at(250),
+                    fixture_session(&f, f.primary).session_binding(),
                 ),
                 at(150),
             )
@@ -1261,7 +1348,7 @@ mod tests {
         let snapshot_id = VaultSnapshotId::new();
         let begin_op = VaultBackupOperationId::new();
         let complete_op = VaultBackupOperationId::new();
-        let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
             f.account,
             promote_op,
             PrimaryTransferPath::BackupRestore,
@@ -1279,23 +1366,26 @@ mod tests {
             Some(false),
             at(340),
             at(450),
+            fixture_session(&f, f.secondary).session_binding(),
         );
-        let assertion = VerifiedBackupRestorePromotionAssertion::from_server_verification(
-            f.account,
-            promote_op,
-            f.secondary,
-            snapshot_id,
-            1,
-            ReauthenticationMethod::RecoveryKey,
-            begin_op,
-            complete_op,
-            [5; 32],
-            1,
-            false,
-            false,
-            at(340),
-            at(450),
-        );
+        let assertion =
+            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                f.account,
+                promote_op,
+                f.secondary,
+                snapshot_id,
+                1,
+                ReauthenticationMethod::RecoveryKey,
+                begin_op,
+                complete_op,
+                [5; 32],
+                1,
+                false,
+                false,
+                at(340),
+                at(450),
+                fixture_session(&f, f.secondary).session_binding(),
+            );
         let outcome = endpoint
             .promote_primary(
                 &scope_as(&f, f.secondary, 350),
@@ -1369,13 +1459,14 @@ mod tests {
                     &scope(&f, 150),
                     2,
                     &other_snap,
-                    VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                    VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
                         f.account,
                         pending_id,
                         f.primary,
                         at(140),
                         at(250),
-                    ),
+            fixture_session(&f, f.primary).session_binding(),
+        ),
                     at(150),
                 )
                 .unwrap_err(),
@@ -1392,13 +1483,14 @@ mod tests {
                     &scope(&f, 150),
                     2,
                     &wrong_primary,
-                    VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                    VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
                         f.account,
                         pending_id,
                         f.primary,
                         at(140),
                         at(250),
-                    ),
+            fixture_session(&f, f.primary).session_binding(),
+        ),
                     at(150),
                 )
                 .unwrap_err(),
@@ -1530,12 +1622,13 @@ mod tests {
         // Cancel actor máy chính nhưng trình diện ứng viên: generic;
         // trình diện đúng máy chính qua, retry exact cũng vậy.
         let cancel = |offset: i64| {
-            VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+            VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
                 f.account,
                 pending_id,
                 f.primary,
                 at(offset - 10),
                 at(offset + 100),
+                fixture_session(&f, f.primary).session_binding(),
             )
         };
         assert_generic(
@@ -1703,12 +1796,13 @@ mod tests {
             )
             .unwrap();
         let cancel = |offset: i64| {
-            VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+            VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
                 f.account,
                 pending_id,
                 f.secondary,
                 at(offset - 10),
                 at(offset + 100),
+                fixture_session(&f, f.secondary).session_binding(),
             )
         };
         assert_generic(
@@ -1959,12 +2053,13 @@ mod tests {
                 &scope(&f, 150),
                 2,
                 &snap,
-                VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
                     f.account,
                     pending_id,
                     f.primary,
                     at(140),
                     at(250),
+                    fixture_session(&f, f.primary).session_binding(),
                 ),
                 at(150),
             )
@@ -2401,12 +2496,13 @@ mod tests {
                 &scope_as(&f, f.secondary, 150),
                 2,
                 &snap,
-                VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
                     f.account,
                     pending_id,
                     f.secondary,
                     at(140),
                     at(250),
+                    fixture_session(&f, f.secondary).session_binding(),
                 ),
                 at(150),
             )
@@ -2615,13 +2711,14 @@ mod tests {
                     &scope(&f, 150),
                     2,
                     &snap,
-                    VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                    VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
                         f.account,
                         pending_id,
                         f.primary,
                         at(140),
                         at(250),
-                    ),
+            fixture_session(&f, f.primary).session_binding(),
+        ),
                     at(150),
                 )
                 .unwrap_err(),
@@ -2703,7 +2800,7 @@ mod tests {
         let begin_op = VaultBackupOperationId::new();
         let complete_op = VaultBackupOperationId::new();
         let receipt = |now_offset: i64| {
-            VerifiedVaultReceiptAssertion::from_server_verification(
+            VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                 f.account,
                 promote_op,
                 PrimaryTransferPath::BackupRestore,
@@ -2721,24 +2818,27 @@ mod tests {
                 Some(false),
                 at(now_offset - 10),
                 at(now_offset + 100),
+                fixture_session(&f, f.secondary).session_binding(),
             )
         };
-        let assertion = VerifiedBackupRestorePromotionAssertion::from_server_verification(
-            f.account,
-            promote_op,
-            f.secondary,
-            snapshot_id,
-            1,
-            ReauthenticationMethod::RecoveryKey,
-            begin_op,
-            complete_op,
-            [5; 32],
-            1,
-            false,
-            false,
-            at(240),
-            at(350),
-        );
+        let assertion =
+            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                f.account,
+                promote_op,
+                f.secondary,
+                snapshot_id,
+                1,
+                ReauthenticationMethod::RecoveryKey,
+                begin_op,
+                complete_op,
+                [5; 32],
+                1,
+                false,
+                false,
+                at(240),
+                at(350),
+                fixture_session(&f, f.secondary).session_binding(),
+            );
         let outcome = endpoint
             .promote_primary(
                 &scope_as(&f, f.secondary, 250),
@@ -2946,6 +3046,487 @@ mod tests {
             format!("{:?}", DeviceRegistryBundleError::ScopeSessionMismatch),
             "ScopeSessionMismatch"
         );
+    }
+
+    #[test]
+    fn evidence_assertions_must_bind_presenting_session() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+
+        // Begin không bind: generic, không đốt pending_id.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        assert_generic(
+            endpoint
+                .begin_pending_device(
+                    &scope_as(&f, f.secondary, 100),
+                    1,
+                    &snap,
+                    VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                        f.account,
+                        pending_id,
+                        f.secondary,
+                        binding(),
+                        at(90),
+                        at(200),
+                    ),
+                    at(100),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(endpoint.generation(&scope(&f, 100), at(100)).unwrap(), 1);
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 110),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 110),
+                at(110),
+            )
+            .unwrap();
+
+        // Cancel không bind bởi máy chính: generic; bound cùng
+        // pending: qua.
+        assert_generic(
+            endpoint
+                .cancel_pending_device(
+                    &scope(&f, 150),
+                    2,
+                    &snap,
+                    VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                        f.account,
+                        pending_id,
+                        f.primary,
+                        at(140),
+                        at(250),
+                    ),
+                    at(150),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        endpoint
+            .cancel_pending_device(
+                &scope(&f, 160),
+                2,
+                &snap,
+                VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
+                    f.account,
+                    pending_id,
+                    f.primary,
+                    at(150),
+                    at(260),
+                    fixture_session(&f, f.primary).session_binding(),
+                ),
+                at(160),
+            )
+            .unwrap();
+
+        // Recovery enroll không bind: generic, không đốt
+        // operation_id; bound phiên ứng viên cùng operation: qua.
+        register_fixture_session(&store, &f, f.secondary);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 200),
+                3,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 200),
+                at(200),
+            )
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        assert_generic(
+            endpoint
+                .enroll_device(
+                    &scope_as(&f, f.secondary, 250),
+                    4,
+                    enroll_op,
+                    f.secondary,
+                    &snap,
+                    EnrollmentEvidence::RecoveryKey(
+                        VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                            f.account,
+                            enroll_op,
+                            f.secondary,
+                            pending_id,
+                            binding(),
+                            at(240),
+                            at(350),
+                        ),
+                    ),
+                    at(250),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(endpoint.generation(&scope(&f, 250), at(250)).unwrap(), 4);
+        let outcome = endpoint
+            .enroll_device(
+                &scope_as(&f, f.secondary, 260),
+                4,
+                enroll_op,
+                f.secondary,
+                &snap,
+                recovery_evidence(&f, enroll_op, f.secondary, pending_id, 260),
+                at(260),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+
+        // Thu hồi máy chính, rồi promote backup: từng component
+        // không bind đều generic, cả hai bound phiên đích cùng
+        // operation mới qua; exact-retry receipt không bind không
+        // ack, bound phiên đích ack AlreadyApplied.
+        let revoke_op = DeviceOperationId::new();
+        endpoint
+            .revoke_device(
+                &scope_as(&f, f.secondary, 300),
+                5,
+                revoke_op,
+                f.primary,
+                &snap,
+                revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
+                at(300),
+            )
+            .unwrap();
+        let promote_op = DeviceOperationId::new();
+        let snapshot_id = VaultSnapshotId::new();
+        let begin_op = VaultBackupOperationId::new();
+        let complete_op = VaultBackupOperationId::new();
+        let make_evidence = |assertion_bound: bool, receipt_bound: bool, now: i64| {
+            let assertion = if assertion_bound {
+                VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                    f.account,
+                    promote_op,
+                    f.secondary,
+                    snapshot_id,
+                    1,
+                    ReauthenticationMethod::RecoveryKey,
+                    begin_op,
+                    complete_op,
+                    [5; 32],
+                    1,
+                    false,
+                    false,
+                    at(now - 10),
+                    at(now + 100),
+                    fixture_session(&f, f.secondary).session_binding(),
+                )
+            } else {
+                VerifiedBackupRestorePromotionAssertion::from_server_verification(
+                    f.account,
+                    promote_op,
+                    f.secondary,
+                    snapshot_id,
+                    1,
+                    ReauthenticationMethod::RecoveryKey,
+                    begin_op,
+                    complete_op,
+                    [5; 32],
+                    1,
+                    false,
+                    false,
+                    at(now - 10),
+                    at(now + 100),
+                )
+            };
+            let receipt_args = (
+                f.account,
+                promote_op,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                snapshot_id,
+                Some(1),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(begin_op),
+                Some(complete_op),
+                Some([5; 32]),
+                Some(at(310)),
+                Some(1),
+                Some(false),
+                Some(false),
+                at(now - 10),
+                at(now + 100),
+            );
+            let receipt = if receipt_bound {
+                VerifiedVaultReceiptAssertion::from_server_verification_with_session(
+                    receipt_args.0,
+                    receipt_args.1,
+                    receipt_args.2,
+                    receipt_args.3,
+                    receipt_args.4,
+                    receipt_args.5,
+                    receipt_args.6,
+                    receipt_args.7,
+                    receipt_args.8,
+                    receipt_args.9,
+                    receipt_args.10,
+                    receipt_args.11,
+                    receipt_args.12,
+                    receipt_args.13,
+                    receipt_args.14,
+                    receipt_args.15,
+                    receipt_args.16,
+                    fixture_session(&f, f.secondary).session_binding(),
+                )
+            } else {
+                VerifiedVaultReceiptAssertion::from_server_verification(
+                    receipt_args.0,
+                    receipt_args.1,
+                    receipt_args.2,
+                    receipt_args.3,
+                    receipt_args.4,
+                    receipt_args.5,
+                    receipt_args.6,
+                    receipt_args.7,
+                    receipt_args.8,
+                    receipt_args.9,
+                    receipt_args.10,
+                    receipt_args.11,
+                    receipt_args.12,
+                    receipt_args.13,
+                    receipt_args.14,
+                    receipt_args.15,
+                    receipt_args.16,
+                )
+            };
+            PromotionEvidence::BackupRestore { assertion, receipt }
+        };
+        for (assertion_bound, receipt_bound) in [(false, true), (true, false), (false, false)] {
+            assert_generic(
+                endpoint
+                    .promote_primary(
+                        &scope_as(&f, f.secondary, 350),
+                        6,
+                        promote_op,
+                        f.secondary,
+                        &snap,
+                        make_evidence(assertion_bound, receipt_bound, 350),
+                        at(350),
+                    )
+                    .unwrap_err(),
+                &f,
+            );
+        }
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 350), at(350))
+                .unwrap(),
+            6
+        );
+        let outcome = endpoint
+            .promote_primary(
+                &scope_as(&f, f.secondary, 360),
+                6,
+                promote_op,
+                f.secondary,
+                &snap,
+                make_evidence(true, true, 360),
+                at(360),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+
+        // Exact-retry: receipt không bind generic không ack;
+        // bound phiên đích ack.
+        let mut snap_after = snapshot(&f);
+        snap_after.primary_device_id = f.secondary;
+        let retry_receipt = |bound: bool, now: i64| {
+            if bound {
+                VerifiedVaultReceiptAssertion::from_server_verification_with_session(
+                    f.account,
+                    promote_op,
+                    PrimaryTransferPath::BackupRestore,
+                    f.primary,
+                    f.secondary,
+                    snapshot_id,
+                    Some(1),
+                    Some(ReauthenticationMethod::RecoveryKey),
+                    Some(begin_op),
+                    Some(complete_op),
+                    Some([5; 32]),
+                    Some(at(310)),
+                    Some(1),
+                    Some(false),
+                    Some(false),
+                    at(now - 10),
+                    at(now + 100),
+                    fixture_session(&f, f.secondary).session_binding(),
+                )
+            } else {
+                VerifiedVaultReceiptAssertion::from_server_verification(
+                    f.account,
+                    promote_op,
+                    PrimaryTransferPath::BackupRestore,
+                    f.primary,
+                    f.secondary,
+                    snapshot_id,
+                    Some(1),
+                    Some(ReauthenticationMethod::RecoveryKey),
+                    Some(begin_op),
+                    Some(complete_op),
+                    Some([5; 32]),
+                    Some(at(310)),
+                    Some(1),
+                    Some(false),
+                    Some(false),
+                    at(now - 10),
+                    at(now + 100),
+                )
+            }
+        };
+        assert_generic(
+            endpoint
+                .promote_primary(
+                    &scope_as(&f, f.secondary, 400),
+                    7,
+                    promote_op,
+                    f.secondary,
+                    &snap_after,
+                    PromotionEvidence::ExactRetry {
+                        receipt: retry_receipt(false, 400),
+                    },
+                    at(400),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        let outcome = endpoint
+            .promote_primary(
+                &scope_as(&f, f.secondary, 410),
+                7,
+                promote_op,
+                f.secondary,
+                &snap_after,
+                PromotionEvidence::ExactRetry {
+                    receipt: retry_receipt(true, 410),
+                },
+                at(410),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+    }
+
+    #[test]
+    fn enroll_approval_assertion_and_grant_must_bind_same_presenting_session() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        let other_session = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        store
+            .register_session(f.account, f.primary, other_session, at(-1_000), at(100_000))
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        // Ghép chéo: assertion@other + grant@fixture trình ở
+        // fixture, và assertion@fixture + grant@other trình ở
+        // other — đều generic, operation không bị đốt.
+        assert_generic(
+            endpoint
+                .enroll_device(
+                    &scope(&f, 150),
+                    2,
+                    enroll_op,
+                    f.secondary,
+                    &snap,
+                    approval_evidence_cross(
+                        &f,
+                        enroll_op,
+                        f.secondary,
+                        pending_id,
+                        150,
+                        Some(fixture_session(&f, f.primary)),
+                        Some(other_session),
+                    ),
+                    at(150),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_generic(
+            endpoint
+                .enroll_device(
+                    &scope_with_session(&f, f.primary, other_session, 160),
+                    2,
+                    enroll_op,
+                    f.secondary,
+                    &snap,
+                    approval_evidence_cross(
+                        &f,
+                        enroll_op,
+                        f.secondary,
+                        pending_id,
+                        160,
+                        Some(other_session),
+                        Some(fixture_session(&f, f.primary)),
+                    ),
+                    at(160),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        // Assertion không bind, grant đúng: generic.
+        assert_generic(
+            endpoint
+                .enroll_device(
+                    &scope(&f, 170),
+                    2,
+                    enroll_op,
+                    f.secondary,
+                    &snap,
+                    approval_evidence_cross(
+                        &f,
+                        enroll_op,
+                        f.secondary,
+                        pending_id,
+                        170,
+                        Some(fixture_session(&f, f.primary)),
+                        None,
+                    ),
+                    at(170),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(endpoint.generation(&scope(&f, 170), at(170)).unwrap(), 2);
+        // Cả hai bind phiên other, trình ở other: qua cùng
+        // operation/pending.
+        let outcome = endpoint
+            .enroll_device(
+                &scope_with_session(&f, f.primary, other_session, 180),
+                2,
+                enroll_op,
+                f.secondary,
+                &snap,
+                approval_evidence_cross(
+                    &f,
+                    enroll_op,
+                    f.secondary,
+                    pending_id,
+                    180,
+                    Some(other_session),
+                    Some(other_session),
+                ),
+                at(180),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
     }
 
     #[test]

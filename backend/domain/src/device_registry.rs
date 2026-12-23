@@ -619,8 +619,8 @@ use crate::ids::{
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionDenial, SensitiveActionGrant, check_restriction_at_consume,
+    AccountRestriction, DeviceTrustState, GrantSessionBinding, ReauthenticationMethod,
+    SensitiveAction, SensitiveActionDenial, SensitiveActionGrant, check_restriction_at_consume,
 };
 
 const PUBLIC_CODE: &str = "device_registry.not_available";
@@ -852,6 +852,7 @@ pub struct VerifiedPendingDeviceRequestAssertion {
     binding: PendingDeviceBinding,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    session_binding: Option<GrantSessionBinding>,
 }
 
 impl VerifiedPendingDeviceRequestAssertion {
@@ -875,6 +876,62 @@ impl VerifiedPendingDeviceRequestAssertion {
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
+        Self::from_parts(
+            account_id,
+            pending_id,
+            candidate_device_id,
+            binding,
+            observed_at,
+            valid_until,
+            None,
+        )
+    }
+
+    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
+    /// buộc bind này (không bind/lệch phiên là lỗi generic duy
+    /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
+    /// sau verify thật trong chính phiên đó, sau khi phiên đã
+    /// register; domain aggregate không enforce trục phiên.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification_with_session(
+        account_id: AccountId,
+        pending_id: PendingDeviceEnrollmentId,
+        candidate_device_id: DeviceId,
+        binding: PendingDeviceBinding,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: GrantSessionBinding,
+    ) -> Self {
+        Self::from_parts(
+            account_id,
+            pending_id,
+            candidate_device_id,
+            binding,
+            observed_at,
+            valid_until,
+            Some(session_binding),
+        )
+    }
+
+    /// Bằng chứng có bind exact phiên `expected` hay không:
+    /// không bind là `false` với mọi phiên.
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: GrantSessionBinding) -> bool {
+        self.session_binding.as_ref() == Some(&expected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn from_parts(
+        account_id: AccountId,
+        pending_id: PendingDeviceEnrollmentId,
+        candidate_device_id: DeviceId,
+        binding: PendingDeviceBinding,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> Self {
         Self {
             account_id,
             pending_id,
@@ -882,6 +939,7 @@ impl VerifiedPendingDeviceRequestAssertion {
             binding,
             observed_at,
             valid_until,
+            session_binding,
         }
     }
 
@@ -929,6 +987,7 @@ pub struct VerifiedPendingDeviceCancellationAssertion {
     actor_device_id: DeviceId,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    session_binding: Option<GrantSessionBinding>,
 }
 
 impl VerifiedPendingDeviceCancellationAssertion {
@@ -948,12 +1007,65 @@ impl VerifiedPendingDeviceCancellationAssertion {
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
+        Self::from_parts(
+            account_id,
+            pending_id,
+            actor_device_id,
+            observed_at,
+            valid_until,
+            None,
+        )
+    }
+
+    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
+    /// buộc bind này (không bind/lệch phiên là lỗi generic duy
+    /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
+    /// sau verify thật trong chính phiên đó, sau khi phiên đã
+    /// register; domain aggregate không enforce trục phiên.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification_with_session(
+        account_id: AccountId,
+        pending_id: PendingDeviceEnrollmentId,
+        actor_device_id: DeviceId,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: GrantSessionBinding,
+    ) -> Self {
+        Self::from_parts(
+            account_id,
+            pending_id,
+            actor_device_id,
+            observed_at,
+            valid_until,
+            Some(session_binding),
+        )
+    }
+
+    /// Bằng chứng có bind exact phiên `expected` hay không:
+    /// không bind là `false` với mọi phiên.
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: GrantSessionBinding) -> bool {
+        self.session_binding.as_ref() == Some(&expected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn from_parts(
+        account_id: AccountId,
+        pending_id: PendingDeviceEnrollmentId,
+        actor_device_id: DeviceId,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> Self {
         Self {
             account_id,
             pending_id,
             actor_device_id,
             observed_at,
             valid_until,
+            session_binding,
         }
     }
 
@@ -1010,6 +1122,7 @@ pub struct VerifiedPrimaryDeviceApprovalAssertion {
     binding: PendingDeviceBinding,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    session_binding: Option<GrantSessionBinding>,
 }
 
 impl VerifiedPrimaryDeviceApprovalAssertion {
@@ -1034,6 +1147,70 @@ impl VerifiedPrimaryDeviceApprovalAssertion {
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
+        Self::from_parts(
+            account_id,
+            operation_id,
+            approver_device_id,
+            candidate_device_id,
+            pending_id,
+            binding,
+            observed_at,
+            valid_until,
+            None,
+        )
+    }
+
+    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
+    /// buộc bind này (không bind/lệch phiên là lỗi generic duy
+    /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
+    /// sau verify thật trong chính phiên đó, sau khi phiên đã
+    /// register; domain aggregate không enforce trục phiên.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification_with_session(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        approver_device_id: DeviceId,
+        candidate_device_id: DeviceId,
+        pending_id: PendingDeviceEnrollmentId,
+        binding: PendingDeviceBinding,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: GrantSessionBinding,
+    ) -> Self {
+        Self::from_parts(
+            account_id,
+            operation_id,
+            approver_device_id,
+            candidate_device_id,
+            pending_id,
+            binding,
+            observed_at,
+            valid_until,
+            Some(session_binding),
+        )
+    }
+
+    /// Bằng chứng có bind exact phiên `expected` hay không:
+    /// không bind là `false` với mọi phiên.
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: GrantSessionBinding) -> bool {
+        self.session_binding.as_ref() == Some(&expected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn from_parts(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        approver_device_id: DeviceId,
+        candidate_device_id: DeviceId,
+        pending_id: PendingDeviceEnrollmentId,
+        binding: PendingDeviceBinding,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> Self {
         Self {
             account_id,
             operation_id,
@@ -1043,6 +1220,7 @@ impl VerifiedPrimaryDeviceApprovalAssertion {
             binding,
             observed_at,
             valid_until,
+            session_binding,
         }
     }
 
@@ -1103,6 +1281,7 @@ pub struct VerifiedRecoveryKeyEnrollmentAssertion {
     binding: PendingDeviceBinding,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    session_binding: Option<GrantSessionBinding>,
 }
 
 impl VerifiedRecoveryKeyEnrollmentAssertion {
@@ -1123,6 +1302,66 @@ impl VerifiedRecoveryKeyEnrollmentAssertion {
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
+        Self::from_parts(
+            account_id,
+            operation_id,
+            candidate_device_id,
+            pending_id,
+            binding,
+            observed_at,
+            valid_until,
+            None,
+        )
+    }
+
+    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
+    /// buộc bind này (không bind/lệch phiên là lỗi generic duy
+    /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
+    /// sau verify thật trong chính phiên đó, sau khi phiên đã
+    /// register; domain aggregate không enforce trục phiên.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification_with_session(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        candidate_device_id: DeviceId,
+        pending_id: PendingDeviceEnrollmentId,
+        binding: PendingDeviceBinding,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: GrantSessionBinding,
+    ) -> Self {
+        Self::from_parts(
+            account_id,
+            operation_id,
+            candidate_device_id,
+            pending_id,
+            binding,
+            observed_at,
+            valid_until,
+            Some(session_binding),
+        )
+    }
+
+    /// Bằng chứng có bind exact phiên `expected` hay không:
+    /// không bind là `false` với mọi phiên.
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: GrantSessionBinding) -> bool {
+        self.session_binding.as_ref() == Some(&expected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn from_parts(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        candidate_device_id: DeviceId,
+        pending_id: PendingDeviceEnrollmentId,
+        binding: PendingDeviceBinding,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> Self {
         Self {
             account_id,
             operation_id,
@@ -1131,6 +1370,7 @@ impl VerifiedRecoveryKeyEnrollmentAssertion {
             binding,
             observed_at,
             valid_until,
+            session_binding,
         }
     }
 
@@ -1202,6 +1442,7 @@ pub struct VerifiedBackupRestorePromotionAssertion {
     newer_complete_all_unusable: bool,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    session_binding: Option<GrantSessionBinding>,
 }
 
 impl VerifiedBackupRestorePromotionAssertion {
@@ -1230,6 +1471,94 @@ impl VerifiedBackupRestorePromotionAssertion {
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
+        Self::from_parts(
+            account_id,
+            operation_id,
+            destination_device_id,
+            snapshot_id,
+            sequence,
+            key_kind,
+            begin_operation_id,
+            complete_operation_id,
+            manifest_digest,
+            latest_complete_sequence,
+            writing_present,
+            newer_complete_all_unusable,
+            observed_at,
+            valid_until,
+            None,
+        )
+    }
+
+    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
+    /// buộc bind này (không bind/lệch phiên là lỗi generic duy
+    /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
+    /// sau verify thật trong chính phiên đó, sau khi phiên đã
+    /// register; domain aggregate không enforce trục phiên.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification_with_session(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        destination_device_id: DeviceId,
+        snapshot_id: VaultSnapshotId,
+        sequence: u64,
+        key_kind: ReauthenticationMethod,
+        begin_operation_id: VaultBackupOperationId,
+        complete_operation_id: VaultBackupOperationId,
+        manifest_digest: [u8; 32],
+        latest_complete_sequence: u64,
+        writing_present: bool,
+        newer_complete_all_unusable: bool,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: GrantSessionBinding,
+    ) -> Self {
+        Self::from_parts(
+            account_id,
+            operation_id,
+            destination_device_id,
+            snapshot_id,
+            sequence,
+            key_kind,
+            begin_operation_id,
+            complete_operation_id,
+            manifest_digest,
+            latest_complete_sequence,
+            writing_present,
+            newer_complete_all_unusable,
+            observed_at,
+            valid_until,
+            Some(session_binding),
+        )
+    }
+
+    /// Bằng chứng có bind exact phiên `expected` hay không:
+    /// không bind là `false` với mọi phiên.
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: GrantSessionBinding) -> bool {
+        self.session_binding.as_ref() == Some(&expected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn from_parts(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        destination_device_id: DeviceId,
+        snapshot_id: VaultSnapshotId,
+        sequence: u64,
+        key_kind: ReauthenticationMethod,
+        begin_operation_id: VaultBackupOperationId,
+        complete_operation_id: VaultBackupOperationId,
+        manifest_digest: [u8; 32],
+        latest_complete_sequence: u64,
+        writing_present: bool,
+        newer_complete_all_unusable: bool,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> Self {
         Self {
             account_id,
             operation_id,
@@ -1245,6 +1574,7 @@ impl VerifiedBackupRestorePromotionAssertion {
             newer_complete_all_unusable,
             observed_at,
             valid_until,
+            session_binding,
         }
     }
 
@@ -1353,6 +1683,7 @@ pub struct VerifiedVaultReceiptAssertion {
     newer_complete_all_unusable: Option<bool>,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    session_binding: Option<GrantSessionBinding>,
 }
 
 impl VerifiedVaultReceiptAssertion {
@@ -1385,6 +1716,106 @@ impl VerifiedVaultReceiptAssertion {
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
+        Self::from_parts(
+            account_id,
+            operation_id,
+            path,
+            source_device_id,
+            destination_device_id,
+            vault_snapshot_id,
+            snapshot_sequence,
+            key_kind,
+            begin_operation_id,
+            complete_operation_id,
+            manifest_digest,
+            restore_completed_at,
+            latest_complete_sequence,
+            writing_present,
+            newer_complete_all_unusable,
+            observed_at,
+            valid_until,
+            None,
+        )
+    }
+
+    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
+    /// buộc bind này (không bind/lệch phiên là lỗi generic duy
+    /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
+    /// sau verify thật trong chính phiên đó, sau khi phiên đã
+    /// register; domain aggregate không enforce trục phiên.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification_with_session(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        path: PrimaryTransferPath,
+        source_device_id: DeviceId,
+        destination_device_id: DeviceId,
+        vault_snapshot_id: VaultSnapshotId,
+        snapshot_sequence: Option<u64>,
+        key_kind: Option<ReauthenticationMethod>,
+        begin_operation_id: Option<VaultBackupOperationId>,
+        complete_operation_id: Option<VaultBackupOperationId>,
+        manifest_digest: Option<[u8; 32]>,
+        restore_completed_at: Option<UnixSeconds>,
+        latest_complete_sequence: Option<u64>,
+        writing_present: Option<bool>,
+        newer_complete_all_unusable: Option<bool>,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: GrantSessionBinding,
+    ) -> Self {
+        Self::from_parts(
+            account_id,
+            operation_id,
+            path,
+            source_device_id,
+            destination_device_id,
+            vault_snapshot_id,
+            snapshot_sequence,
+            key_kind,
+            begin_operation_id,
+            complete_operation_id,
+            manifest_digest,
+            restore_completed_at,
+            latest_complete_sequence,
+            writing_present,
+            newer_complete_all_unusable,
+            observed_at,
+            valid_until,
+            Some(session_binding),
+        )
+    }
+
+    /// Bằng chứng có bind exact phiên `expected` hay không:
+    /// không bind là `false` với mọi phiên.
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: GrantSessionBinding) -> bool {
+        self.session_binding.as_ref() == Some(&expected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn from_parts(
+        account_id: AccountId,
+        operation_id: DeviceOperationId,
+        path: PrimaryTransferPath,
+        source_device_id: DeviceId,
+        destination_device_id: DeviceId,
+        vault_snapshot_id: VaultSnapshotId,
+        snapshot_sequence: Option<u64>,
+        key_kind: Option<ReauthenticationMethod>,
+        begin_operation_id: Option<VaultBackupOperationId>,
+        complete_operation_id: Option<VaultBackupOperationId>,
+        manifest_digest: Option<[u8; 32]>,
+        restore_completed_at: Option<UnixSeconds>,
+        latest_complete_sequence: Option<u64>,
+        writing_present: Option<bool>,
+        newer_complete_all_unusable: Option<bool>,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> Self {
         Self {
             account_id,
             operation_id,
@@ -1403,6 +1834,7 @@ impl VerifiedVaultReceiptAssertion {
             newer_complete_all_unusable,
             observed_at,
             valid_until,
+            session_binding,
         }
     }
 
@@ -16282,6 +16714,234 @@ mod tests {
         let mut record = aggregate.to_record();
         record.generation = 8;
         reject(record);
+    }
+
+    #[test]
+    fn evidence_session_binding_all_six_assertions() {
+        let f = fx();
+        let pending = PendingDeviceEnrollmentId::new();
+        let operation = DeviceOperationId::new();
+        let binding = PendingDeviceBinding {
+            fingerprint_digest: [7; 32],
+            platform_digest: [9; 32],
+            digest_version: 1,
+        };
+        // Constructor cũ không bind với mọi phiên; constructor mới
+        // bind exact phiên mình, không bind phiên khác.
+        let unbound = VerifiedPendingDeviceRequestAssertion::from_server_verification(
+            f.account,
+            pending,
+            f.secondary,
+            binding,
+            at(0),
+            at(100),
+        );
+        assert!(!unbound.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
+        let bound = VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
+            f.account,
+            pending,
+            f.secondary,
+            binding,
+            at(0),
+            at(100),
+            GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap(),
+        );
+        assert!(bound.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap()
+        ));
+        assert!(!bound.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
+        assert_eq!(
+            format!("{bound:?}"),
+            "VerifiedPendingDeviceRequestAssertion(..)"
+        );
+
+        let cancel = VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+            f.account,
+            pending,
+            f.primary,
+            at(0),
+            at(100),
+        );
+        assert!(!cancel.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
+        let cancel =
+            VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
+                f.account,
+                pending,
+                f.primary,
+                at(0),
+                at(100),
+                GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap(),
+            );
+        assert!(cancel.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap()
+        ));
+        assert!(!cancel.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
+
+        let approval = VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
+            f.account,
+            operation,
+            f.primary,
+            f.secondary,
+            pending,
+            binding,
+            at(0),
+            at(100),
+        );
+        assert!(!approval.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
+        let approval =
+            VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
+                f.account,
+                operation,
+                f.primary,
+                f.secondary,
+                pending,
+                binding,
+                at(0),
+                at(100),
+                GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap(),
+            );
+        assert!(approval.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap()
+        ));
+        assert!(!approval.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
+
+        let recovery = VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+            f.account,
+            operation,
+            f.secondary,
+            pending,
+            binding,
+            at(0),
+            at(100),
+        );
+        assert!(!recovery.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
+        let recovery =
+            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
+                f.account,
+                operation,
+                f.secondary,
+                pending,
+                binding,
+                at(0),
+                at(100),
+                GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap(),
+            );
+        assert!(recovery.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap()
+        ));
+        assert!(!recovery.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
+
+        let snapshot = VaultSnapshotId::new();
+        let begin_op = VaultBackupOperationId::new();
+        let complete_op = VaultBackupOperationId::new();
+        let promote = VerifiedBackupRestorePromotionAssertion::from_server_verification(
+            f.account,
+            operation,
+            f.secondary,
+            snapshot,
+            1,
+            ReauthenticationMethod::RecoveryKey,
+            begin_op,
+            complete_op,
+            [5; 32],
+            1,
+            false,
+            false,
+            at(0),
+            at(100),
+        );
+        assert!(!promote.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
+        let promote =
+            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                f.account,
+                operation,
+                f.secondary,
+                snapshot,
+                1,
+                ReauthenticationMethod::RecoveryKey,
+                begin_op,
+                complete_op,
+                [5; 32],
+                1,
+                false,
+                false,
+                at(0),
+                at(100),
+                GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap(),
+            );
+        assert!(promote.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap()
+        ));
+        assert!(!promote.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
+
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+            f.account,
+            operation,
+            PrimaryTransferPath::BackupRestore,
+            f.primary,
+            f.secondary,
+            snapshot,
+            Some(1),
+            Some(ReauthenticationMethod::RecoveryKey),
+            Some(begin_op),
+            Some(complete_op),
+            Some([5; 32]),
+            Some(at(0)),
+            Some(1),
+            Some(false),
+            Some(false),
+            at(0),
+            at(100),
+        );
+        assert!(!receipt.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
+            f.account,
+            operation,
+            PrimaryTransferPath::BackupRestore,
+            f.primary,
+            f.secondary,
+            snapshot,
+            Some(1),
+            Some(ReauthenticationMethod::RecoveryKey),
+            Some(begin_op),
+            Some(complete_op),
+            Some([5; 32]),
+            Some(at(0)),
+            Some(1),
+            Some(false),
+            Some(false),
+            at(0),
+            at(100),
+            GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap(),
+        );
+        assert!(receipt.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(42)).unwrap()
+        ));
+        assert!(!receipt.is_bound_to_session(
+            GrantSessionBinding::from_server_session(uuid::Uuid::new_v4()).unwrap()
+        ));
     }
 
     #[test]
