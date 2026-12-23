@@ -18702,6 +18702,8 @@ MARKERS_0023 = [
     ('VT-B2 complete realtime cleanup pending',
      "NEW.channel = 'realtime_relay' "
      "AND NEW.relay_cleanup = 'pending'", 1),
+    ('VT-B2 complete non-realtime cleanup kept exact',
+     "NEW.channel <> 'realtime_relay' AND cleanup_same", 1),
     ('VT-B2 cancel third device only after receipt',
      'OR OLD.received_verified_at IS NOT NULL) '
      'AND NEW.relay_cleanup = cleanup_on_end', 1),
@@ -19082,28 +19084,24 @@ def validate_0023(sql: str) -> tuple[int, list[str]]:
     check(re.search(r"\b\w+_token\b", scan) is None,
           "0023 absent in code: '*_token' identifier")
     identifiers = re.findall(r"[a-z][a-z0-9_]*", scan)
+
+    def _strip_allowlisted(identifier: str) -> str:
+        for allowed in (
+                "manifest_digest",
+                "declared_vault_ciphertext_bytes",
+                "relay_session_ttl_secs", "session_user",
+                "account_device_registries", "account_devices",
+                "source_device_id", "destination_device_id",
+                "last_operation_actor_device_id", "device_id",
+                "ck_account_vault_transfers_devices_distinct",
+                "fk_account_vault_transfers_actor_device",
+                "fk_account_vault_transfers_destination_device",
+                "fk_account_vault_transfers_source_device"):
+            identifier = identifier.replace(allowed, "")
+        return identifier
+
     check(all(
-        not any(fragment in identifier.replace(
-                    "manifest_digest", "").replace(
-                    "declared_vault_ciphertext_bytes",
-                    "").replace(
-                    "relay_session_ttl_secs", "").replace(
-                    "session_user", "").replace(
-                    "account_device_registries", "").replace(
-                    "account_devices", "").replace(
-                    "source_device_id", "").replace(
-                    "destination_device_id", "").replace(
-                    "last_operation_actor_device_id",
-                    "").replace(
-                    "device_id", "").replace(
-                    "ck_account_vault_transfers_devices_distinct",
-                    "").replace(
-                    "fk_account_vault_transfers_actor_device",
-                    "").replace(
-                    "fk_account_vault_transfers_destination_device",
-                    "").replace(
-                    "fk_account_vault_transfers_source_device",
-                    "")
+        not any(fragment in _strip_allowlisted(identifier)
                 for fragment in (
                     "secret", "plaintext", "digest", "password",
                     "token", "pii", "hmac", "pepper", "passkey",
@@ -19323,6 +19321,13 @@ def mutation_fixtures_0023(sql: str) -> list[tuple[str, str, bool]]:
               "((NEW.channel = 'realtime_relay'\n"
               "                        AND NEW.relay_cleanup "
               "= 'confirmed')"), True),
+        ("0023 complete non-realtime cleanup changed allowed "
+         "rejected",
+         once("OR (NEW.channel <> 'realtime_relay'\n"
+              "                        AND cleanup_same))",
+              "OR (NEW.channel <> 'realtime_relay'\n"
+              "                        AND NOT cleanup_same))"),
+         True),
         ("0023 cancel third device before receipt allowed "
          "rejected",
          once("OR OLD.received_verified_at IS NOT NULL)",
