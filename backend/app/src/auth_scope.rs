@@ -14,10 +14,14 @@
 //!   endpoint**, theo từng request, không cache scope qua request, không
 //!   mint từ ID máy khách tự khai; Security kiểm call-site mint khi nối
 //!   endpoint thật.
-//! - `device_id`/`session_id` hiện chỉ **mang theo và che**: kho dev chưa
-//!   đối chiếu chúng với device registry, chưa có thu hồi phiên/thiết bị.
-//!   Phần enforce thật hôm nay là tài khoản của scope (slot sổ, actor phát
-//!   hành, người nhận tiêu hao) và chủ space trong khẳng định sở hữu.
+//! - `device_id` được đối chiếu với device registry tại endpoint sổ
+//!   thiết bị ([`crate::device_registry_endpoint`]: trình diện đúng
+//!   actor/approver/chủ thể, máy `Revoked` bị chối); kho dev slot/lời
+//!   mời vẫn chưa đối chiếu. `session_id` chỉ **mang theo và che**:
+//!   chưa có sổ phiên/thu hồi từng session. Phần enforce thật hôm nay
+//!   là tài khoản của scope (slot sổ, actor phát hành, người nhận tiêu
+//!   hao), trình diện thiết bị ở endpoint sổ thiết bị và chủ space
+//!   trong khẳng định sở hữu.
 //! - [`AuthSessionId`] là định danh bản ghi phiên đăng nhập phía server,
 //!   **không phải token** và tự nó không cấp quyền gì. Cấm tái dùng
 //!   `SessionId` của domain (phiên xem lease, FR-08/FR-09) cho phiên đăng
@@ -28,8 +32,9 @@
 //! # Residual khi nối endpoint thật
 //!
 //! - Xác thực thật (passkey/token) + review mọi call-site mint scope và
-//!   khẳng định sở hữu; device registry + thu hồi thiết bị/phiên và đối
-//!   chiếu `device_id`/`session_id` của scope với registry đó.
+//!   khẳng định sở hữu; sổ phiên + thu hồi từng session và đối chiếu
+//!   `session_id` của scope trong cùng transaction (đối chiếu
+//!   `device_id` ở endpoint sổ thiết bị đã có, kho dev chưa).
 //! - Endpoint phải gọi [`AuthenticatedScope::require_fresh`] **trước lần
 //!   gọi kho đầu tiên** của request, với trần tuổi do chính sách endpoint
 //!   truyền vào (module này không đặt hằng chính sách nào).

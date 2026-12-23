@@ -15,8 +15,9 @@
 //! sổ tham chiếu thao tác thiết bị append-only khử trùng lặp A-B-A, và
 //! genesis bind `plan_account_creation` (insert sổ thiết bị, trả remainder),
 //! [`device_registry_endpoint`] — endpoint layer fake sổ thiết bị
-//! bind tài khoản theo [`AuthenticatedScope`], một `public_code`
-//! generic duy nhất, không HTTP/DTO/credential thật. Chưa có DTO,
+//! bind tài khoản + thiết bị trình diện theo [`AuthenticatedScope`]
+//! đối chiếu sổ trong store, một `public_code` generic duy nhất,
+//! không HTTP/DTO/credential thật, session chưa kiểm thu hồi. Chưa có DTO,
 //! xác thực thật hay persistence DB thật; các module trên
 //! chưa được nối vào
 //! binary/`main`/router/proxy và không phải bằng chứng

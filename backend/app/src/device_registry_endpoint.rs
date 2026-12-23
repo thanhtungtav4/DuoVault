@@ -16,7 +16,24 @@
 //!   (1) `scope.require_fresh(server_now, max_scope_age_secs)` trước
 //!   mọi lần gọi store, kể cả `generation`; (2) kiểm
 //!   `server_snapshot.account_id == scope.account_id()`; (3) đúng
-//!   một lần gọi store. Cấm tự refresh `expected_generation`, cấm
+//!   một lần gọi store, truyền `scope.device_id()` làm thiết bị
+//!   trình diện để store đối chiếu với sổ trong cùng critical
+//!   section (sau CAS + derivation, trước kiểm tái dùng/domain):
+//!   trình diện phải đúng actor/approver của bằng chứng, hoặc chủ
+//!   thể ứng viên/đích khi bằng chứng không có actor — begin là
+//!   ứng viên, cancel là actor hủy, enroll phê duyệt là máy chính
+//!   phê duyệt (= thiết bị grant, `Active`), enroll khóa khôi
+//!   phục là ứng viên, revoke là thiết bị grant (`Active`, khác
+//!   đích), promote khôi phục sao lưu/exact-retry là đích
+//!   (`Active`), promote chuyển trực tiếp là nguồn hoặc đích
+//!   (`Active`). Trình diện là mục `Revoked` bị chối mọi thao
+//!   tác kể cả exact-retry (không ack idempotent cho máy đã thu
+//!   hồi); `generation` chỉ chối trình diện `Revoked`, máy
+//!   `Active`/ứng viên pending/chưa có trong sổ đều đọc được
+//!   (ứng viên cần CAS generation trước begin đầu tiên; đánh đổi:
+//!   CAS counter đọc được bởi scope đã mint cho tài khoản đó).
+//!   Không thao tác nào chấp nhận "bất kỳ máy `Active` nào".
+//!   Cấm tự refresh `expected_generation`, cấm
 //!   auto-retry khi CAS conflict (retry đốt assertion/grant theo
 //!   giá trị và phá ngữ nghĩa `AlreadyApplied` chỉ nhận ở
 //!   generation hiện tại sau thao tác).
@@ -39,7 +56,7 @@
 //!   cần bằng chứng tươi mới.
 //! - Mọi lỗi ánh xạ vào một [`DeviceRegistryEndpointError`] duy
 //!   nhất, `public_code` đúng `device_registry.not_available`
-//!   (khớp hằng contracts): scope stale, snapshot mismatch và toàn
+//!   (khớp hằng contracts): scope stale, snapshot mismatch, trình diện lệch sổ và toàn
 //!   bộ lỗi store (`NotFound`, `CasConflict`, `CapacityFull`,
 //!   `UnsupportedLastOperationAxes`, `PendingIdAlreadyUsed`,
 //!   `OperationIdAlreadyUsed`, `InvalidBundle`, `Poisoned`, domain
@@ -96,13 +113,17 @@
 //!   thực thật (passkey/token); một thao tác một request, scope
 //!   `&` dùng lại nhiều call trong tiến trình không bị kiểu ngăn;
 //!   remint scope trong tiến trình qua getter công khai vẫn được.
-//! - Wrapper **không** kiểm `device_id` của scope có trong sổ,
-//!   còn `Active`, hay trùng actor/approver/grant-bound device
-//!   của bằng chứng; `session_id` không kiểm thu hồi. Cái được
-//!   enforce hôm nay chỉ là tài khoản của scope + gắn kết bằng
-//!   chứng/domain kiểm actor trong sổ. Cấm diễn đạt "thiết bị đã
-//!   xác thực". Đối chiếu registry (kể cả begin từ candidate chưa
-//!   có trong sổ thì scope device nghĩa là gì) để G1/G2.
+//! - `session_id` **chưa** được kiểm: chưa có sổ phiên/thu hồi
+//!   từng session/logout/hết hạn phiên ngoài trần tuổi scope,
+//!   bind session↔account/device ngoài kỷ luật mint. Thu hồi
+//!   thiết bị chặn cả sáu thao tác qua đối chiếu trình diện ở
+//!   trên (khớp effect `InvalidateDeviceSessions`), nhưng session
+//!   bị lộ khi máy còn `Active` thì chưa chặn được. Cấm diễn đạt
+//!   "session đã kiểm" hay "thiết bị đã xác thực": mint scope vẫn
+//!   là kỷ luật call-site. G1 thật: bản ghi phiên bind
+//!   account+device+revoked/expires kiểm trong cùng transaction
+//!   với đối chiếu trình diện, gồm lớp phiên tiền-enroll cho
+//!   ứng viên (begin/enroll-recovery/cancel-ứng viên).
 //! - `account_state`/`restriction`/`primary_device_id` trong
 //!   snapshot fake là server-asserted; G1 thật suy từ hàng tài
 //!   khoản trong cùng transaction/CAS. Timing side-channel,
@@ -217,7 +238,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
     ) -> Result<i64, DeviceRegistryEndpointError> {
         self.gate(scope, None, server_now)?;
         self.store
-            .generation(scope.account_id())
+            .generation(scope.account_id(), scope.device_id())
             .map_err(|_| DeviceRegistryEndpointError)
     }
 
@@ -238,6 +259,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         self.store
             .begin_pending_device(
                 scope.account_id(),
+                scope.device_id(),
                 expected_generation,
                 server_snapshot,
                 assertion,
@@ -264,6 +286,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         self.store
             .cancel_pending_device(
                 scope.account_id(),
+                scope.device_id(),
                 expected_generation,
                 server_snapshot,
                 assertion,
@@ -293,6 +316,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         self.store
             .enroll_device(
                 scope.account_id(),
+                scope.device_id(),
                 expected_generation,
                 operation_id,
                 candidate_device_id,
@@ -324,6 +348,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         self.store
             .revoke_device(
                 scope.account_id(),
+                scope.device_id(),
                 expected_generation,
                 operation_id,
                 target_device_id,
@@ -355,6 +380,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         self.store
             .promote_primary(
                 scope.account_id(),
+                scope.device_id(),
                 expected_generation,
                 operation_id,
                 destination_device_id,
@@ -381,12 +407,14 @@ mod tests {
     use duovault_domain::device_registry::{
         PendingDeviceBinding, PrimaryTransferPath, VerifiedBackupRestorePromotionAssertion,
         VerifiedPendingDeviceCancellationAssertion, VerifiedPendingDeviceRequestAssertion,
-        VerifiedRecoveryKeyEnrollmentAssertion, VerifiedVaultReceiptAssertion,
+        VerifiedPrimaryDeviceApprovalAssertion, VerifiedRecoveryKeyEnrollmentAssertion,
+        VerifiedVaultReceiptAssertion,
     };
     use duovault_domain::email_change::EmailIdentityAvailability;
     use duovault_domain::ids::{
         AccountCreationOperationId, AccountId, EmailIdentityId, PendingDeviceEnrollmentId,
-        SensitiveOperationId, VaultBackupOperationId, VaultSnapshotId,
+        SensitiveOperationId, VaultBackupOperationId, VaultSnapshotId, VaultTransferId,
+        VaultTransferOperationId,
     };
     use duovault_domain::lease::AccountState;
     use duovault_domain::operation_ledger::{
@@ -399,6 +427,11 @@ mod tests {
         SessionAuthentication, VerifiedReauthentication, authorize_sensitive_action,
     };
     use duovault_domain::vault_backup::VaultBackupPolicy;
+    use duovault_domain::vault_transfer::{
+        OtherActiveVaultTransfer, VaultTransfer, VaultTransferChannel, VaultTransferOutcome,
+        VaultTransferPolicy, VaultTransferSnapshot, VerifiedVaultPairingAssertion,
+        VerifiedVaultReceiptIntegrityAssertion,
+    };
     use uuid::Uuid;
 
     const T0: i64 = 1_700_000_000;
@@ -496,9 +529,13 @@ mod tests {
     }
 
     fn scope(f: &Fx, verified_offset: i64) -> AuthenticatedScope {
+        scope_as(f, f.primary, verified_offset)
+    }
+
+    fn scope_as(f: &Fx, device: DeviceId, verified_offset: i64) -> AuthenticatedScope {
         AuthenticatedScope::from_server_verification(
             f.account,
-            f.primary,
+            device,
             AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap(),
             at(verified_offset),
         )
@@ -555,6 +592,296 @@ mod tests {
                 at(now_offset + 100),
             ),
         )
+    }
+
+    fn approval_evidence(
+        f: &Fx,
+        operation: DeviceOperationId,
+        candidate: DeviceId,
+        pending_id: PendingDeviceEnrollmentId,
+        now_offset: i64,
+    ) -> EnrollmentEvidence {
+        let grant = authorize_sensitive_action(
+            SensitiveActionContext {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                device_id: Some(f.primary),
+                device_trust: DeviceTrustState::TrustedPrimary,
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction: AccountRestriction::None,
+            },
+            SensitiveAction::AddDevice {
+                new_device: candidate,
+            },
+            Some(
+                VerifiedReauthentication::from_server_verification_with_binding(
+                    f.account,
+                    Some(f.primary),
+                    SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                    SensitiveAction::AddDevice {
+                        new_device: candidate,
+                    },
+                    ReauthenticationMethod::VaultPassword,
+                    at(now_offset - 10),
+                    at(now_offset + 100),
+                    SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                ),
+            ),
+            SensitiveActionPolicy {
+                max_reauthentication_window_secs: 300,
+            },
+            at(now_offset),
+        )
+        .unwrap();
+        EnrollmentEvidence::PrimaryDeviceApproval {
+            assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.primary,
+                candidate,
+                pending_id,
+                binding(),
+                at(now_offset - 10),
+                at(now_offset + 100),
+            ),
+            grant,
+        }
+    }
+
+    fn backup_promotion_evidence(
+        f: &Fx,
+        operation: DeviceOperationId,
+        now_offset: i64,
+    ) -> PromotionEvidence {
+        let snapshot_id = VaultSnapshotId::new();
+        let begin_op = VaultBackupOperationId::new();
+        let complete_op = VaultBackupOperationId::new();
+        PromotionEvidence::BackupRestore {
+            assertion: VerifiedBackupRestorePromotionAssertion::from_server_verification(
+                f.account,
+                operation,
+                f.secondary,
+                snapshot_id,
+                1,
+                ReauthenticationMethod::RecoveryKey,
+                begin_op,
+                complete_op,
+                [5; 32],
+                1,
+                false,
+                false,
+                at(now_offset - 10),
+                at(now_offset + 100),
+            ),
+            receipt: VerifiedVaultReceiptAssertion::from_server_verification(
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                snapshot_id,
+                Some(1),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(begin_op),
+                Some(complete_op),
+                Some([5; 32]),
+                Some(at(now_offset - 40)),
+                Some(1),
+                Some(false),
+                Some(false),
+                at(now_offset - 10),
+                at(now_offset + 100),
+            ),
+        }
+    }
+
+    fn transfer_grant(
+        f: &Fx,
+        actor: DeviceId,
+        action: SensitiveAction,
+        operation: VaultTransferOperationId,
+        now_offset: i64,
+    ) -> SensitiveActionGrant {
+        authorize_sensitive_action(
+            SensitiveActionContext {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                device_id: Some(actor),
+                device_trust: if actor == f.primary {
+                    DeviceTrustState::TrustedPrimary
+                } else {
+                    DeviceTrustState::TrustedSecondary
+                },
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction: AccountRestriction::None,
+            },
+            action,
+            Some(
+                VerifiedReauthentication::from_server_verification_with_binding(
+                    f.account,
+                    Some(actor),
+                    SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                    at(now_offset),
+                    at(now_offset + 300),
+                    SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                ),
+            ),
+            SensitiveActionPolicy {
+                max_reauthentication_window_secs: 300,
+            },
+            at(now_offset),
+        )
+        .unwrap()
+    }
+
+    /// Token hoàn tất chuyển trực tiếp primary -> secondary mint
+    /// qua aggregate vault_transfer thật (fake), effectuate tại
+    /// `now_offset + 60`.
+    fn direct_promotion_evidence(f: &Fx, now_offset: i64) -> PromotionEvidence {
+        let transfer_id = VaultTransferId::new();
+        let create_operation = VaultTransferOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let policy = VaultTransferPolicy {
+            max_evidence_window_secs: 300,
+            pairing_ttl_secs: 900,
+            relay_session_ttl_secs: 900,
+            store_forward_retention_secs: 3_600,
+            received_verified_ttl_secs: 3_600,
+            promote_cancellation_window_secs: 60,
+        };
+        let snapshot = |actor: Option<DeviceId>, other: OtherActiveVaultTransfer| {
+            VaultTransferSnapshot::new(
+                f.account,
+                AccountState::Active,
+                AccountRestriction::None,
+                f.primary,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+                actor,
+                match actor {
+                    Some(device) if device == f.primary => DeviceTrustState::TrustedPrimary,
+                    Some(_) => DeviceTrustState::TrustedSecondary,
+                    None => DeviceTrustState::Untrusted,
+                },
+                other,
+            )
+        };
+        let mut transfer = VaultTransfer::create(
+            transfer_id,
+            create_operation,
+            transfer_grant(
+                f,
+                f.primary,
+                SensitiveAction::TransferVault {
+                    destination_device: f.secondary,
+                },
+                create_operation,
+                now_offset,
+            ),
+            VerifiedVaultPairingAssertion::from_server_verification(
+                f.account,
+                transfer_id,
+                create_operation,
+                f.primary,
+                f.secondary,
+                VaultTransferChannel::Local,
+                vault_snapshot,
+                100,
+                100,
+                [9; 32],
+                false,
+                false,
+                at(now_offset),
+                at(now_offset + 300),
+            ),
+            &snapshot(Some(f.primary), OtherActiveVaultTransfer::None),
+            policy,
+            at(now_offset),
+        )
+        .unwrap()
+        .transfer;
+        let snap = snapshot(Some(f.primary), OtherActiveVaultTransfer::ThisTransfer);
+        transfer
+            .begin_transfer(
+                VaultTransferOperationId::new(),
+                &snap,
+                policy,
+                at(now_offset),
+            )
+            .unwrap();
+        transfer
+            .report_progress(
+                VaultTransferOperationId::new(),
+                &snap,
+                100,
+                policy,
+                at(now_offset),
+            )
+            .unwrap();
+        let confirm_operation = VaultTransferOperationId::new();
+        let snap = snapshot(Some(f.secondary), OtherActiveVaultTransfer::ThisTransfer);
+        transfer
+            .confirm_receipt(
+                confirm_operation,
+                VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+                    f.account,
+                    transfer_id,
+                    confirm_operation,
+                    f.secondary,
+                    vault_snapshot,
+                    100,
+                    at(now_offset),
+                    at(now_offset + 300),
+                ),
+                &snap,
+                policy,
+                at(now_offset),
+            )
+            .unwrap();
+        let initiate_operation = VaultTransferOperationId::new();
+        transfer
+            .initiate_promotion(
+                initiate_operation,
+                transfer_grant(
+                    f,
+                    f.secondary,
+                    SensitiveAction::PromoteVaultTransfer {
+                        destination_device: f.secondary,
+                    },
+                    initiate_operation,
+                    now_offset,
+                ),
+                &snap,
+                policy,
+                at(now_offset),
+            )
+            .unwrap();
+        match transfer
+            .effectuate_promotion(
+                VaultTransferOperationId::new(),
+                &snapshot(None, OtherActiveVaultTransfer::ThisTransfer),
+                policy,
+                at(now_offset + 60),
+            )
+            .unwrap_or_else(|e| panic!("effectuate: {e:?}"))
+        {
+            VaultTransferOutcome::PromoteReady { completion, .. } => {
+                PromotionEvidence::CompletedDirectTransfer { completion }
+            }
+            _ => panic!("effectuate phải mint completion token"),
+        }
     }
 
     fn revoke_grant(
@@ -634,7 +961,7 @@ mod tests {
         let pending_id = PendingDeviceEnrollmentId::new();
         let outcome = endpoint
             .begin_pending_device(
-                &scope(&f, 100),
+                &scope_as(&f, f.secondary, 100),
                 1,
                 &snap,
                 begin_assertion(&f, pending_id, f.secondary, 100),
@@ -670,7 +997,7 @@ mod tests {
         let pending_id = PendingDeviceEnrollmentId::new();
         endpoint
             .begin_pending_device(
-                &scope(&f, 200),
+                &scope_as(&f, f.secondary, 200),
                 3,
                 &snap,
                 begin_assertion(&f, pending_id, f.secondary, 200),
@@ -680,7 +1007,7 @@ mod tests {
         let enroll_op = DeviceOperationId::new();
         let outcome = endpoint
             .enroll_device(
-                &scope(&f, 250),
+                &scope_as(&f, f.secondary, 250),
                 4,
                 enroll_op,
                 f.secondary,
@@ -693,7 +1020,7 @@ mod tests {
         // Exact-retry generation hiện tại: AlreadyApplied, không tăng.
         let outcome = endpoint
             .enroll_device(
-                &scope(&f, 260),
+                &scope_as(&f, f.secondary, 260),
                 5,
                 enroll_op,
                 f.secondary,
@@ -708,7 +1035,7 @@ mod tests {
         assert_generic(
             endpoint
                 .enroll_device(
-                    &scope(&f, 270),
+                    &scope_as(&f, f.secondary, 270),
                     4,
                     enroll_op,
                     f.secondary,
@@ -724,7 +1051,7 @@ mod tests {
         let revoke_op = DeviceOperationId::new();
         let outcome = endpoint
             .revoke_device(
-                &scope(&f, 300),
+                &scope_as(&f, f.secondary, 300),
                 5,
                 revoke_op,
                 f.primary,
@@ -777,7 +1104,7 @@ mod tests {
         );
         let outcome = endpoint
             .promote_primary(
-                &scope(&f, 350),
+                &scope_as(&f, f.secondary, 350),
                 6,
                 promote_op,
                 f.secondary,
@@ -787,7 +1114,12 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
-        assert_eq!(endpoint.generation(&scope(&f, 350), at(350)).unwrap(), 7);
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 350), at(350))
+                .unwrap(),
+            7
+        );
     }
 
     #[test]
@@ -813,7 +1145,7 @@ mod tests {
         assert_generic(
             endpoint
                 .begin_pending_device(
-                    &scope(&f, 0),
+                    &scope_as(&f, f.secondary, 0),
                     1,
                     &snap,
                     begin_assertion(&f, pending_id, f.secondary, 100),
@@ -825,7 +1157,7 @@ mod tests {
         assert_eq!(endpoint.generation(&scope(&f, 100), at(100)).unwrap(), 1);
         endpoint
             .begin_pending_device(
-                &scope(&f, 100),
+                &scope_as(&f, f.secondary, 100),
                 1,
                 &snap,
                 begin_assertion(&f, pending_id, f.secondary, 100),
@@ -932,7 +1264,7 @@ mod tests {
         assert_generic(
             endpoint
                 .begin_pending_device(
-                    &scope(&a, 100),
+                    &scope_as(&a, a.secondary, 100),
                     99,
                     &snap_a,
                     begin_assertion(&a, PendingDeviceEnrollmentId::new(), a.secondary, 100),
@@ -943,6 +1275,430 @@ mod tests {
         );
         assert_eq!(endpoint.generation(&scope(&a, 100), at(100)).unwrap(), 1);
         assert_eq!(endpoint.generation(&scope(&b, 100), at(100)).unwrap(), 1);
+    }
+
+    #[test]
+    fn scope_device_mismatch_generic_no_burn_and_revoked_presenter_blocked() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+        let unknown = DeviceId::new();
+
+        // generation: máy chưa có trong sổ (ứng viên tương lai) và
+        // ứng viên pending đọc được; chỉ máy Revoked bị chối (dưới).
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, unknown, 0), at(0))
+                .unwrap(),
+            1
+        );
+
+        // Begin trình diện sai (máy chính thay ứng viên): generic,
+        // pending_id không cháy — ứng viên trình đúng cùng id qua.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        assert_generic(
+            endpoint
+                .begin_pending_device(
+                    &scope(&f, 100),
+                    1,
+                    &snap,
+                    begin_assertion(&f, pending_id, f.secondary, 100),
+                    at(100),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(endpoint.generation(&scope(&f, 100), at(100)).unwrap(), 1);
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        // Exact-retry begin đúng ứng viên: AlreadyPending.
+        let outcome = endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 110),
+                2,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 110),
+                at(110),
+            )
+            .unwrap();
+        assert!(matches!(outcome, PendingDeviceOutcome::AlreadyPending));
+
+        // Cancel actor máy chính nhưng trình diện ứng viên: generic;
+        // trình diện đúng máy chính qua, retry exact cũng vậy.
+        let cancel = |offset: i64| {
+            VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                f.account,
+                pending_id,
+                f.primary,
+                at(offset - 10),
+                at(offset + 100),
+            )
+        };
+        assert_generic(
+            endpoint
+                .cancel_pending_device(
+                    &scope_as(&f, f.secondary, 150),
+                    2,
+                    &snap,
+                    cancel(150),
+                    at(150),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        endpoint
+            .cancel_pending_device(&scope(&f, 150), 2, &snap, cancel(150), at(150))
+            .unwrap();
+        let outcome = endpoint
+            .cancel_pending_device(&scope(&f, 160), 3, &snap, cancel(160), at(160))
+            .unwrap();
+        assert!(matches!(outcome, PendingDeviceOutcome::AlreadyApplied));
+
+        // Begin lại, enroll phê duyệt trình diện ứng viên: generic,
+        // operation_id không cháy; trình diện approver qua.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 200),
+                3,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 200),
+                at(200),
+            )
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        assert_generic(
+            endpoint
+                .enroll_device(
+                    &scope_as(&f, f.secondary, 250),
+                    4,
+                    enroll_op,
+                    f.secondary,
+                    &snap,
+                    approval_evidence(&f, enroll_op, f.secondary, pending_id, 250),
+                    at(250),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        endpoint
+            .enroll_device(
+                &scope(&f, 250),
+                4,
+                enroll_op,
+                f.secondary,
+                &snap,
+                approval_evidence(&f, enroll_op, f.secondary, pending_id, 250),
+                at(250),
+            )
+            .unwrap();
+
+        // Revoke máy chính: trình diện đích (máy chính) generic,
+        // trình diện actor máy phụ qua cùng operation_id.
+        let revoke_op = DeviceOperationId::new();
+        assert_generic(
+            endpoint
+                .revoke_device(
+                    &scope(&f, 300),
+                    5,
+                    revoke_op,
+                    f.primary,
+                    &snap,
+                    revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
+                    at(300),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        endpoint
+            .revoke_device(
+                &scope_as(&f, f.secondary, 300),
+                5,
+                revoke_op,
+                f.primary,
+                &snap,
+                revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
+                at(300),
+            )
+            .unwrap();
+        // Máy chính đã Revoked: generation và mọi trình diện của
+        // nó generic; actor còn Active retry exact nhận ack.
+        assert_generic(
+            endpoint.generation(&scope(&f, 310), at(310)).unwrap_err(),
+            &f,
+        );
+        let outcome = endpoint
+            .revoke_device(
+                &scope_as(&f, f.secondary, 310),
+                6,
+                revoke_op,
+                f.primary,
+                &snap,
+                revoke_grant(&f, revoke_op, f.secondary, f.primary, 310),
+                at(310),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+
+        // Promote khôi phục: trình diện nguồn đã Revoked generic,
+        // trình diện đích qua cùng operation_id.
+        let promote_op = DeviceOperationId::new();
+        assert_generic(
+            endpoint
+                .promote_primary(
+                    &scope(&f, 350),
+                    6,
+                    promote_op,
+                    f.secondary,
+                    &snap,
+                    backup_promotion_evidence(&f, promote_op, 350),
+                    at(350),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        endpoint
+            .promote_primary(
+                &scope_as(&f, f.secondary, 350),
+                6,
+                promote_op,
+                f.secondary,
+                &snap,
+                backup_promotion_evidence(&f, promote_op, 350),
+                at(350),
+            )
+            .unwrap();
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 350), at(350))
+                .unwrap(),
+            7
+        );
+    }
+
+    #[test]
+    fn candidate_cancel_and_recovery_enroll_presenter_is_candidate() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+
+        // Ứng viên tự hủy pending của mình: trình diện ứng viên qua,
+        // trình diện máy chính với assertion actor ứng viên generic.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        let cancel = |offset: i64| {
+            VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                f.account,
+                pending_id,
+                f.secondary,
+                at(offset - 10),
+                at(offset + 100),
+            )
+        };
+        assert_generic(
+            endpoint
+                .cancel_pending_device(&scope(&f, 150), 2, &snap, cancel(150), at(150))
+                .unwrap_err(),
+            &f,
+        );
+        endpoint
+            .cancel_pending_device(
+                &scope_as(&f, f.secondary, 150),
+                2,
+                &snap,
+                cancel(150),
+                at(150),
+            )
+            .unwrap();
+
+        // Enroll khóa khôi phục: trình diện máy chính generic,
+        // trình diện ứng viên qua cùng operation_id.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 200),
+                3,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 200),
+                at(200),
+            )
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        assert_generic(
+            endpoint
+                .enroll_device(
+                    &scope(&f, 250),
+                    4,
+                    enroll_op,
+                    f.secondary,
+                    &snap,
+                    recovery_evidence(&f, enroll_op, f.secondary, pending_id, 250),
+                    at(250),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        endpoint
+            .enroll_device(
+                &scope_as(&f, f.secondary, 250),
+                4,
+                enroll_op,
+                f.secondary,
+                &snap,
+                recovery_evidence(&f, enroll_op, f.secondary, pending_id, 250),
+                at(250),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn direct_promote_presenter_source_or_destination_active_only() {
+        for presenter_is_source in [true, false] {
+            let f = fx();
+            let store = store();
+            genesis(&store, &f);
+            let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+            let snap = snapshot(&f);
+            let pending_id = PendingDeviceEnrollmentId::new();
+            endpoint
+                .begin_pending_device(
+                    &scope_as(&f, f.secondary, 100),
+                    1,
+                    &snap,
+                    begin_assertion(&f, pending_id, f.secondary, 100),
+                    at(100),
+                )
+                .unwrap();
+            let enroll_op = DeviceOperationId::new();
+            endpoint
+                .enroll_device(
+                    &scope_as(&f, f.secondary, 150),
+                    2,
+                    enroll_op,
+                    f.secondary,
+                    &snap,
+                    recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
+                    at(150),
+                )
+                .unwrap();
+
+            // Trình diện máy lạ: generic, operation_id không cháy.
+            let promote_op = DeviceOperationId::new();
+            assert_generic(
+                endpoint
+                    .promote_primary(
+                        &scope_as(&f, DeviceId::new(), 360),
+                        3,
+                        promote_op,
+                        f.secondary,
+                        &snap,
+                        direct_promotion_evidence(&f, 300),
+                        at(360),
+                    )
+                    .unwrap_err(),
+                &f,
+            );
+            // Trình diện nguồn hoặc đích đang Active đều qua.
+            let presenter = if presenter_is_source {
+                f.primary
+            } else {
+                f.secondary
+            };
+            let outcome = endpoint
+                .promote_primary(
+                    &scope_as(&f, presenter, 360),
+                    3,
+                    promote_op,
+                    f.secondary,
+                    &snap,
+                    direct_promotion_evidence(&f, 300),
+                    at(360),
+                )
+                .unwrap();
+            assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        }
+    }
+
+    #[test]
+    fn revoke_presenter_third_active_device_not_grant_actor_blocked() {
+        let f = fx();
+        let third = DeviceId::new();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+        // Enroll máy phụ và máy thứ ba, cả hai Active.
+        for (candidate, begin_offset, generation) in [(f.secondary, 100, 1), (third, 200, 3)] {
+            let pending_id = PendingDeviceEnrollmentId::new();
+            endpoint
+                .begin_pending_device(
+                    &scope_as(&f, candidate, begin_offset),
+                    generation,
+                    &snap,
+                    begin_assertion(&f, pending_id, candidate, begin_offset),
+                    at(begin_offset),
+                )
+                .unwrap();
+            let enroll_op = DeviceOperationId::new();
+            endpoint
+                .enroll_device(
+                    &scope_as(&f, candidate, begin_offset + 50),
+                    generation + 1,
+                    enroll_op,
+                    candidate,
+                    &snap,
+                    recovery_evidence(&f, enroll_op, candidate, pending_id, begin_offset + 50),
+                    at(begin_offset + 50),
+                )
+                .unwrap();
+        }
+        // Grant actor là máy phụ, đích máy chính, trình diện máy
+        // thứ ba Active: generic, operation_id không cháy.
+        let revoke_op = DeviceOperationId::new();
+        assert_generic(
+            endpoint
+                .revoke_device(
+                    &scope_as(&f, third, 300),
+                    5,
+                    revoke_op,
+                    f.primary,
+                    &snap,
+                    revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
+                    at(300),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        endpoint
+            .revoke_device(
+                &scope_as(&f, f.secondary, 300),
+                5,
+                revoke_op,
+                f.primary,
+                &snap,
+                revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
+                at(300),
+            )
+            .unwrap();
     }
 
     #[test]
