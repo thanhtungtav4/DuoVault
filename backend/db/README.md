@@ -1776,8 +1776,8 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-chín migration + hằng assert của runner; tổng 5442 kiểm
-tra/2351 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+chín migration + hằng assert của runner; tổng 5504 kiểm
+tra/2385 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
