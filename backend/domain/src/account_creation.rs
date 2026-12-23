@@ -3046,6 +3046,7 @@ mod tests {
         assert_eq!(
             log.purge_expired(
                 id(1000, crate::ids::AccountAuditOperationId::from_uuid),
+                &parts.account_closure,
                 at(0),
             )
             .err(),
@@ -3080,6 +3081,7 @@ mod tests {
         assert_eq!(
             log.purge_expired(
                 id(3000, crate::ids::AccountAuditOperationId::from_uuid),
+                &parts.account_closure,
                 at(59)
             )
             .unwrap(),
@@ -3088,6 +3090,7 @@ mod tests {
         assert!(matches!(
             log.purge_expired(
                 id(3000, crate::ids::AccountAuditOperationId::from_uuid),
+                &parts.account_closure,
                 at(60)
             )
             .unwrap(),
@@ -3137,6 +3140,7 @@ mod tests {
         assert_eq!(
             log.purge_expired(
                 id(3001, crate::ids::AccountAuditOperationId::from_uuid),
+                &parts.account_closure,
                 at(130)
             )
             .unwrap(),
@@ -3150,6 +3154,7 @@ mod tests {
         assert_eq!(
             log.purge_expired(
                 id(3002, crate::ids::AccountAuditOperationId::from_uuid),
+                &parts.account_closure,
                 at(139)
             )
             .unwrap(),
@@ -3158,6 +3163,7 @@ mod tests {
         assert_eq!(
             log.purge_expired(
                 id(3002, crate::ids::AccountAuditOperationId::from_uuid),
+                &parts.account_closure,
                 at(140)
             )
             .unwrap(),
