@@ -16,28 +16,28 @@ DATABASE = "duetvault_fixture"
 IMAGE = "postgres:17"
 MIGRATOR = "duetvault_migrator"
 # The fixture lagged the chain at 22 while slices 0023 and 0024
-# landed; bump it to the chain end (0025) so a fresh apply proves
-# the whole chain again. Catalog totals below move with it:
-# 0023/0024 add five tables, seven functions, fourteen indexes
-# (explicit plus PK/unique constraint indexes) and ten triggers,
-# and 0025 is an ALTER slice with no net table, function, index
-# or trigger change. No assertion is loosened: every total stays
-# an exact equality, and the ACL/catalog checks grow to cover
-# the 0023-0025 objects. Before 0025 applies, the plant checks
-# below apply the chain to 0024, plant one definition drift at
-# a time on the four 0025 target tables (check/FK/unique
-# constraint definition including a column cast to text with
-# a quoted integer and a column cast to date, index option/
-# predicate including a predicate cast/opclass/expression,
-# trigger timing/WHEN/UPDATE OF/deferrable, guard_fail and
-# the two pinned notification function bodies, table/schema/
-# function/column ACL, rewrite rule, column collation, a
-# domain app.text column type, dropped column) inside a
-# transaction
-# with the 0025 state row inserted, and require the 0025
-# preflight to reject it; each plant rolls back, so the clean
-# 0025 apply that follows proves the unplanted catalog passes.
-LAST_MIGRATION = 25
+# landed; slice 0025 bumped it to 25 and slice 0026 bumps it to
+# the chain end (0026) so a fresh apply proves the whole chain
+# again. Catalog totals below move with it: 0023/0024 add five
+# tables, seven functions, fourteen indexes (explicit plus
+# PK/unique constraint indexes) and ten triggers, 0025 is an
+# ALTER slice with no net table, function, index or trigger
+# change, and 0026 adds one table, one function, three indexes
+# (explicit begun index plus PK and unique constraint indexes)
+# and two triggers beside its ten pending slot columns. No
+# assertion is loosened: every total stays an exact equality,
+# and the ACL/catalog checks grow to cover the 0023-0026
+# objects. Before 0025 applies, the plant checks below apply
+# the chain to 0024, plant one definition drift at a time on
+# the four 0025 target tables inside a transaction with the
+# 0025 state row inserted, and require the 0025 preflight to
+# reject it; before 0026 applies they likewise plant drift on
+# the two 0026 target tables, its pinned functions and a
+# pre-existing begin-reference table with the 0026 state row
+# inserted, and require the 0026 preflight to reject it; each
+# plant rolls back, so the clean apply that follows proves
+# the unplanted catalog passes.
+LAST_MIGRATION = 26
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
     to_regnamespace('app') IS NOT NULL;"""
@@ -146,8 +146,13 @@ def run(cid, expected_pending, final=True):
     with contextlib.closing(Session(cid)) as s:
         s.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
         pending = plan(s).pending
-        require([m.version for m in pending] == list(expected_pending),
+        require([m.version for m in pending][:len(expected_pending)]
+                == list(expected_pending)
+                and (not final
+                     or [m.version for m in pending]
+                     == list(expected_pending)),
                 "unexpected pending migrations")
+        pending = pending[:len(expected_pending)]
         for m in pending:
             begin, insert, source, verify = runner.build_apply_steps(m)
             s.send("\n".join(runner.SESSION_SETUP_STATEMENTS[:-1]))
@@ -167,12 +172,15 @@ def run(cid, expected_pending, final=True):
             # Stopped before the last migration so the plant
             # checks can prove its preflight rejects definition
             # drift; the ledger and pending set stay exact.
-            require(len(complete.applied) == LAST_MIGRATION - 1
-                    and [m.version for m in complete.pending] == [LAST_MIGRATION],
+            applied_count = max(expected_pending)
+            require(len(complete.applied) == applied_count
+                    and [m.version for m in complete.pending]
+                    == list(range(applied_count + 1,
+                                  LAST_MIGRATION + 1)),
                     "pre-plant ledger mismatch")
             require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
-            print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION - 1}; "
-                  f"pending={LAST_MIGRATION} for plant checks", flush=True)
+            print(f"applied now={len(pending)}; exact ledger={applied_count}; "
+                  f"pending={applied_count + 1} for plant checks", flush=True)
             return
         require(len(complete.applied) == LAST_MIGRATION and not complete.pending, "ledger mismatch")
         # Final catalog/grants, not just 19 success messages.
@@ -180,9 +188,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["58|58|58"], "table inventory or app grants mismatch")
+        require(stats == ["59|59|59"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["86"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["87"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -192,9 +200,9 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["159|116"], "index or user-trigger inventory mismatch")
+            == ["162|118"], "index or user-trigger inventory mismatch")
         check_append_acl(s)
-        print("catalog: 58 app tables; 86 functions; 159 indexes; 116 user triggers; 0020-0025 ACL/catalog exact; state schema private",
+        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0026 ACL/catalog exact; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -219,13 +227,15 @@ def check_append_acl(s):
                 'account_recovery_key_attempt_refs', 'account_otp_defences', 'account_otp_defence_refs',
                 'account_vault_transfers', 'account_vault_transfer_operations',
                 'account_relay_admissions', 'account_relay_admission_ledgers',
-                'account_relay_admission_meters')
+                'account_relay_admission_meters',
+                'account_pending_device_begin_refs')
         ORDER BY relname COLLATE "C";""")
     require(rows == [
         "account_lock_operations|t|f|f|f|f|f|t",
         "account_locks|t|t|f|f|f|f|t",
         "account_otp_defence_refs|t|f|f|f|f|f|t",
         "account_otp_defences|t|t|f|f|f|f|t",
+        "account_pending_device_begin_refs|t|f|f|f|f|f|t",
         "account_recovery_key_attempt_refs|t|f|f|f|f|f|t",
         "account_recovery_key_attempts|t|t|f|f|f|f|t",
         "account_relay_admission_ledgers|t|t|f|f|f|f|t",
@@ -234,7 +244,7 @@ def check_append_acl(s):
         "account_unlock_initiate_history|t|f|t|f|f|f|t",
         "account_vault_transfer_operations|t|f|f|f|f|f|t",
         "account_vault_transfers|t|t|f|f|f|f|t",
-    ], "0020-0024 table ownership or grants mismatch: " + repr(rows))
+    ], "0020-0026 table ownership or grants mismatch: " + repr(rows))
     funcs = s.send("""SELECT proname,
             proowner = 'duetvault_owner'::regrole,
             has_function_privilege('duetvault_app',oid,'EXECUTE'),
@@ -251,11 +261,13 @@ def check_append_acl(s):
                 'guard_account_vault_transfers', 'guard_account_vault_transfer_operations',
                 'validate_account_vault_transfers',
                 'guard_account_relay_admission_ledgers', 'guard_account_relay_admissions',
-                'guard_account_relay_admission_meters', 'validate_account_relay_admissions')
+                'guard_account_relay_admission_meters', 'validate_account_relay_admissions',
+                'guard_account_pending_device_begin_refs')
         ORDER BY proname COLLATE "C";""")
     require(funcs == [f"{name}|t|f|f|f|t" for name in (
         "guard_account_lock_operations", "guard_account_locks",
         "guard_account_otp_defence_refs", "guard_account_otp_defences",
+        "guard_account_pending_device_begin_refs",
         "guard_account_recovery_key_attempt_refs", "guard_account_recovery_key_attempts",
         "guard_account_relay_admission_ledgers", "guard_account_relay_admission_meters",
         "guard_account_relay_admissions", "guard_account_unlock_initiate_history",
@@ -263,8 +275,9 @@ def check_append_acl(s):
         "validate_account_lock", "validate_account_otp_defences",
         "validate_account_recovery_key_attempts", "validate_account_relay_admissions",
         "validate_account_vault_transfers",
-    )], "0020-0024 function ownership or grants mismatch: " + repr(funcs))
+    )], "0020-0026 function ownership or grants mismatch: " + repr(funcs))
     check_0025_catalog(s)
+    check_0026_catalog(s)
 
 
 def check_0025_catalog(s):
@@ -587,25 +600,267 @@ PLANTS_0025 = [
      "DROP COLUMN planted_axis;"),
 ]
 
+def check_0026_catalog(s):
+    """Slice 0026 end state: exact pending slot columns,
+    validated canonical constraints, begin-reference table
+    shape and ACL, nothing left _0026."""
+    cols = s.send("""SELECT a.attname || ':' || ty.typname
+        FROM pg_attribute AS a
+        JOIN pg_class AS c ON c.oid = a.attrelid
+        JOIN pg_type AS ty ON ty.oid = a.atttypid
+        WHERE c.relnamespace = 'app'::regnamespace
+          AND c.relname = 'account_device_registries'
+          AND a.attnum > 0 AND NOT a.attisdropped
+          AND NOT a.attnotnull AND NOT a.atthasdef
+          AND a.attidentity = '' AND a.attgenerated = ''
+          AND a.attname LIKE 'pending\\_%'
+        ORDER BY a.attnum;""")
+    require(cols == [
+        "pending_id:uuid",
+        "pending_candidate_device_id:uuid",
+        "pending_fingerprint_digest:bytea",
+        "pending_platform_digest:bytea",
+        "pending_digest_version:int8",
+        "pending_status:text",
+        "pending_created_at:timestamptz",
+        "pending_expires_at:timestamptz",
+        "pending_terminal_at:timestamptz",
+        "pending_cancelled_by_device_id:uuid",
+    ], "0026 pending slot columns mismatch: " + repr(cols))
+    cons = s.send("""SELECT conname FROM pg_constraint AS con
+        JOIN pg_class AS c ON c.oid = con.conrelid
+        WHERE c.relnamespace = 'app'::regnamespace
+          AND con.convalidated
+          AND conname IN (
+            'ck_account_device_registries_pending_ids',
+            'ck_account_device_registries_pending_status',
+            'ck_account_device_registries_pending_matrix',
+            'ck_account_device_registries_pending_whole_seconds',
+            'pk_account_pending_device_begin_refs',
+            'fk_account_pending_device_begin_refs_head',
+            'uq_account_pending_device_begin_refs_generation',
+            'ck_account_pending_device_begin_refs_ids',
+            'ck_account_pending_device_begin_refs_generation',
+            'ck_account_pending_device_begin_refs_whole_seconds')
+        ORDER BY conname COLLATE "C";""")
+    require(cons == [
+        "ck_account_device_registries_pending_ids",
+        "ck_account_device_registries_pending_matrix",
+        "ck_account_device_registries_pending_status",
+        "ck_account_device_registries_pending_whole_seconds",
+        "ck_account_pending_device_begin_refs_generation",
+        "ck_account_pending_device_begin_refs_ids",
+        "ck_account_pending_device_begin_refs_whole_seconds",
+        "fk_account_pending_device_begin_refs_head",
+        "pk_account_pending_device_begin_refs",
+        "uq_account_pending_device_begin_refs_generation",
+    ], "0026 validated constraints mismatch: " + repr(cons))
+    require(s.send("""SELECT count(*) FROM pg_constraint AS con
+        JOIN pg_class AS c ON c.oid = con.conrelid
+        WHERE c.relnamespace = 'app'::regnamespace
+          AND conname LIKE '%\\_0026';""") == ["0"],
+        "0026 constraint name left behind")
+    ref_cols = s.send("""SELECT a.attname || ':' || ty.typname
+            || ':' || a.attnotnull
+        FROM pg_attribute AS a
+        JOIN pg_class AS c ON c.oid = a.attrelid
+        JOIN pg_type AS ty ON ty.oid = a.atttypid
+        WHERE c.relnamespace = 'app'::regnamespace
+          AND c.relname = 'account_pending_device_begin_refs'
+          AND a.attnum > 0 AND NOT a.attisdropped
+          AND NOT a.atthasdef
+        ORDER BY a.attnum;""")
+    require(ref_cols == [
+        "account_id:uuid:true",
+        "pending_id:uuid:true",
+        "begun_at:timestamptz:true",
+        "resulting_generation:int8:true",
+    ], "0026 begin reference columns mismatch: " + repr(ref_cols))
+    begun = s.send("""SELECT array_agg(a.attname::text ORDER BY k.ord)
+        FROM pg_index AS ix
+        JOIN pg_class AS ic ON ic.oid = ix.indexrelid
+        JOIN pg_class AS t ON t.oid = ix.indrelid
+        CROSS JOIN LATERAL unnest(
+            string_to_array(ix.indkey::text, ' ')::integer[])
+            WITH ORDINALITY AS k(attnum, ord)
+        JOIN pg_attribute AS a
+            ON a.attrelid = t.oid AND a.attnum = k.attnum
+        WHERE ic.relnamespace = 'app'::regnamespace
+          AND ic.relname
+              = 'ix_account_pending_device_begin_refs_begun'
+          AND NOT ix.indisunique
+          AND ix.indpred IS NULL AND ix.indexprs IS NULL;""")
+    require(begun == ["{account_id,begun_at}"],
+            "0026 begun index mismatch: " + repr(begun))
+    funcs = s.send("""SELECT proname,
+            proowner = 'duetvault_owner'::regrole,
+            has_function_privilege('public', oid, 'EXECUTE')
+        FROM pg_proc WHERE pronamespace = 'app'::regnamespace
+          AND pronargs = 0 AND proname IN (
+            'guard_account_device_registries',
+            'guard_account_devices',
+            'guard_account_pending_device_begin_refs',
+            'validate_account_device_registry')
+        ORDER BY proname COLLATE "C";""")
+    require(funcs == [f"{name}|t|f" for name in (
+        "guard_account_device_registries", "guard_account_devices",
+        "guard_account_pending_device_begin_refs",
+        "validate_account_device_registry",
+    )], "0026 function ACL mismatch: " + repr(funcs))
+
+
+# One planted definition drift per case, each on a 0026 target
+# table, a pinned function or a pre-existing pending object,
+# applied as the owner inside a transaction that also carries
+# the 0026 state row, exactly as the 0025 plants above.
+PLANTS_0026 = [
+    ("check constraint definition widened",
+     "ALTER TABLE app.account_device_registries "
+     "DROP CONSTRAINT ck_account_device_registries_generation;\n"
+     "ALTER TABLE app.account_device_registries "
+     "ADD CONSTRAINT ck_account_device_registries_generation "
+     "CHECK (generation BETWEEN 0 AND 1000000000);"),
+    ("check constraint not validated",
+     "ALTER TABLE app.account_devices "
+     "DROP CONSTRAINT ck_account_devices_status;\n"
+     "ALTER TABLE app.account_devices "
+     "ADD CONSTRAINT ck_account_devices_status "
+     "CHECK (status IN ('active', 'revoked')) NOT VALID;"),
+    ("check constraint column cast to text with quoted "
+     "integer planted",
+     "ALTER TABLE app.account_device_registries "
+     "DROP CONSTRAINT ck_account_device_registries_generation;\n"
+     "ALTER TABLE app.account_device_registries "
+     "ADD CONSTRAINT ck_account_device_registries_generation "
+     "CHECK (generation::text >= '1' "
+     "AND generation <= 1000000000);"),
+    ("foreign key delete action changed",
+     "ALTER TABLE app.account_devices "
+     "DROP CONSTRAINT fk_account_devices_registry;\n"
+     "ALTER TABLE app.account_devices "
+     "ADD CONSTRAINT fk_account_devices_registry "
+     "FOREIGN KEY (account_id) "
+     "REFERENCES app.account_device_registries (account_id) "
+     "ON DELETE CASCADE ON UPDATE NO ACTION;"),
+    ("unique constraint key columns changed",
+     "ALTER TABLE app.account_devices "
+     "DROP CONSTRAINT uq_account_devices_device_id;\n"
+     "ALTER TABLE app.account_devices "
+     "ADD CONSTRAINT uq_account_devices_device_id "
+     "UNIQUE (account_id, device_id);"),
+    ("index predicate narrowed",
+     "DROP INDEX app.ix_account_devices_active;\n"
+     "CREATE INDEX ix_account_devices_active "
+     "ON app.account_devices (account_id, device_id) "
+     "WHERE status = 'revoked';"),
+    ("index ordering option changed",
+     "DROP INDEX app.ix_account_devices_enrolled;\n"
+     "CREATE INDEX ix_account_devices_enrolled "
+     "ON app.account_devices "
+     "(account_id, enrolled_at DESC, device_id);"),
+    ("index expression planted",
+     "DROP INDEX app.ix_account_devices_active;\n"
+     "CREATE INDEX ix_account_devices_active "
+     "ON app.account_devices ((lower(status)));"),
+    ("trigger timing narrowed",
+     "DROP TRIGGER trg_account_device_registries_guard "
+     "ON app.account_device_registries;\n"
+     "CREATE TRIGGER trg_account_device_registries_guard "
+     "BEFORE INSERT ON app.account_device_registries "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_device_registries();"),
+    ("trigger when clause planted",
+     "DROP TRIGGER trg_account_devices_guard "
+     "ON app.account_devices;\n"
+     "CREATE TRIGGER trg_account_devices_guard "
+     "BEFORE INSERT OR UPDATE OR DELETE "
+     "ON app.account_devices FOR EACH ROW "
+     "WHEN (NEW.status IS NOT NULL) "
+     "EXECUTE FUNCTION app.guard_account_devices();"),
+    ("constraint trigger initially immediate",
+     "DROP TRIGGER trg_account_devices_valid "
+     "ON app.account_devices;\n"
+     "CREATE CONSTRAINT TRIGGER trg_account_devices_valid "
+     "AFTER INSERT OR UPDATE ON app.account_devices "
+     "DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW "
+     "EXECUTE FUNCTION app.validate_account_device_registry();"),
+    ("guard_fail body replaced",
+     "CREATE OR REPLACE FUNCTION app.guard_fail() "
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("guard_account_device_registries body replaced",
+     "CREATE OR REPLACE FUNCTION "
+     "app.guard_account_device_registries() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("validate_account_device_registry body replaced",
+     "CREATE OR REPLACE FUNCTION "
+     "app.validate_account_device_registry() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("table acl widened",
+     "GRANT DELETE ON app.account_device_registries "
+     "TO duetvault_worker;"),
+    ("column acl planted",
+     "GRANT SELECT (generation) "
+     "ON app.account_device_registries TO duetvault_worker;"),
+    ("schema acl widened",
+     "GRANT CREATE ON SCHEMA app TO duetvault_worker;"),
+    ("function acl widened",
+     "GRANT EXECUTE ON FUNCTION app.guard_account_devices() "
+     "TO duetvault_app;"),
+    ("rewrite rule planted",
+     "CREATE RULE planted_rule AS ON INSERT "
+     "TO app.account_devices DO INSTEAD NOTHING;"),
+    ("column collation changed",
+     "ALTER TABLE app.account_device_registries "
+     "ALTER COLUMN last_operation_kind TYPE text "
+     "COLLATE \"C\";"),
+    ("column domain app.text planted",
+     "CREATE DOMAIN app.text AS text;\n"
+     "ALTER TABLE app.account_device_registries "
+     "ALTER COLUMN last_operation_kind TYPE app.text;"),
+    ("dropped column planted",
+     "ALTER TABLE app.account_devices "
+     "ADD COLUMN planted_axis text;\n"
+     "ALTER TABLE app.account_devices "
+     "DROP COLUMN planted_axis;"),
+    ("begin reference table pre-exists",
+     "CREATE TABLE app.account_pending_device_begin_refs "
+     "(account_id uuid);"),
+    ("pending column pre-exists",
+     "ALTER TABLE app.account_device_registries "
+     "ADD COLUMN pending_id uuid;"),
+]
+
 
 def check_fixture_shape():
     # Fail closed before Docker starts if the fixture lags the
     # migration chain again (it sat at 22 while 0023-0025
-    # landed) or if the 0025 plant inventory silently shrinks
-    # or duplicates a label: the docs state 28 plants, and a
-    # dropped plant would otherwise only change the printed
-    # count at the end of a green run.
+    # landed) or if a plant inventory silently shrinks or
+    # duplicates a label: the docs state 28 plants for 0025
+    # and 24 for 0026, and a dropped plant would otherwise
+    # only change the printed count at the end of a green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 25,
+    require(files[-1].version == LAST_MIGRATION == 26,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 28 and len(set(labels)) == 28,
             "0025 plant inventory shrank or duplicated a label")
+    labels = [label for label, _plant in PLANTS_0026]
+    require(len(labels) == 24 and len(set(labels)) == 24,
+            "0026 plant inventory shrank or duplicated a label")
 
 
-def check_0025_preflight_plants(cid):
+def check_preflight_plants(cid, version, plants):
     files = runner.discover_migrations(DB / "migrations")
-    migration = [m for m in files if m.version == LAST_MIGRATION][0]
+    migration = [m for m in files if m.version == version][0]
     _begin, insert, source, _verify = runner.build_apply_steps(migration)
     data = (DB / "migrations" / source.source_name).read_bytes()
     require(runner.validate_file_bytes(migration.name, data)
@@ -613,7 +868,7 @@ def check_0025_preflight_plants(cid):
     b64 = base64.b64encode(data).decode("ascii")
     with contextlib.closing(Session(cid, on_error_stop=False)) as s:
         s.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
-        for label, plant in PLANTS_0025:
+        for label, plant in plants:
             print(f"plant check: {label}", flush=True)
             s.send("BEGIN;")
             s.send(plant)
@@ -624,16 +879,16 @@ def check_0025_preflight_plants(cid):
             probe = s.send("SELECT 'applied';")
             s.send("ROLLBACK;")
             require(probe == [],
-                    f"0025 preflight accepted plant: {label}")
+                    f"{version:04d} preflight accepted plant: {label}")
             require(s.send(
                 "SELECT count(*) FROM migration.applied_migrations;")
-                == [str(LAST_MIGRATION - 1)],
+                == [str(version - 1)],
                 f"plant left state behind: {label}")
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"],
                 "unlock failed")
-    print(f"plant checks: {len(PLANTS_0025)} definition drifts "
-          "rejected by the 0025 preflight, each rolled back",
-          flush=True)
+    print(f"plant checks: {len(plants)} definition drifts "
+          f"rejected by the {version:04d} preflight, each "
+          "rolled back", flush=True)
 
 
 def main():
@@ -649,8 +904,10 @@ def main():
         subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(),
                        check=True)
         print("bootstrap 0000 applied separately", flush=True)
-        run(cid, range(1, LAST_MIGRATION), final=False)
-        check_0025_preflight_plants(cid)
+        run(cid, range(1, 25), final=False)
+        check_preflight_plants(cid, 25, PLANTS_0025)
+        run(cid, [25], final=False)
+        check_preflight_plants(cid, 26, PLANTS_0026)
         run(cid, [LAST_MIGRATION])
         run(cid, ())
 

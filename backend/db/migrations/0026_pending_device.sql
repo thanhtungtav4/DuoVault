@@ -1089,11 +1089,11 @@ BEGIN
             SELECT 1 FROM pg_rewrite AS rw
             JOIN pg_class AS c ON c.oid = rw.ev_class
             WHERE c.relnamespace = app_schema_oid
-                AND c.relname IN ('account_device_registries', 'account_devices')))
+                AND c.relname IN ('account_device_registries', 'account_devices'))
         OR EXISTS (
             SELECT 1 FROM pg_class AS c
             WHERE c.relnamespace = app_schema_oid
-                AND c.relname IN ('account_device_registries', 'account_devices'))
+                AND c.relname IN ('account_device_registries', 'account_devices')
                 AND (c.relhasrules
                     OR c.reltablespace <> 0
                     OR c.reloptions IS NOT NULL

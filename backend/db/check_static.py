@@ -9,9 +9,10 @@ append-after-grants slice), 0022 (account OTP defence,
 the third append-after-grants slice), 0023 (account
 vault transfers, the fourth append-after-grants slice) and
 0024 (account relay admission, the fifth append-after-grants
-slice) and 0025 (audit and notification kinds, the sixth
+slice), 0025 (audit and notification kinds, the sixth
 append-after-grants slice and the first ALTER slice of that
-chain).
+chain) and 0026 (pending device, the seventh
+append-after-grants slice and the second ALTER slice).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -117,7 +118,23 @@ VALIDATE CONSTRAINT, RENAME CONSTRAINT to the canonical name,
 one DROP INDEX beside its recreated dedupe index and four
 CREATE OR REPLACE FUNCTION statements with PUBLIC revoked again
 and no new grant -- every other ALTER, DROP or replace form
-rejected in this and every other file; slice 0019
+rejected in this and every other file; slice 0026 (pending
+device) is the seventh append-after-grants slice and the
+second ALTER slice in the same shape: its own inventories,
+hashes, markers and fixtures, its own preflight asserting
+the exact 26 applied rows including its own plus the exact
+pre-state catalog of its two target tables by definition
+(hashes derived here from the frozen 0002 text, exact ACL
+row sets, no pg_rewrite rule, guard_fail and replaced
+function body digests), ten nullable pending slot columns
+and four new constraints added NOT VALID under a _0026 name,
+validated and renamed with no slice 0002 constraint dropped,
+one new append-only begin-reference table with its guard and
+validator triggers, three CREATE OR REPLACE FUNCTION
+statements with PUBLIC revoked again, and an exact ACL block
+(app select and insert on the references, worker nothing,
+the slice 0019 grants on the head and entries standing);
+slice 0019
 stays immutable
 and no slice loosens another.
 Bootstrap 0000 (four roles, sole membership, fail-closed drift
@@ -240,6 +257,7 @@ MIGRATION_0022 = MIGRATIONS_DIR / "0022_account_otp_defence.sql"
 MIGRATION_0023 = MIGRATIONS_DIR / "0023_account_vault_transfers.sql"
 MIGRATION_0024 = MIGRATIONS_DIR / "0024_account_relay_admission.sql"
 MIGRATION_0025 = MIGRATIONS_DIR / "0025_audit_notification_kinds.sql"
+MIGRATION_0026 = MIGRATIONS_DIR / "0026_pending_device.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -729,7 +747,9 @@ ALTER_STMT = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 # Slice 0025 ALTER whitelist, exact forms only: nullable
-# ADD COLUMN of a closed type list (no NOT NULL, no DEFAULT,
+# ADD COLUMN of a closed type list (text, bigint and boolean
+# for slice 0025, uuid, bytea and timestamptz added for the
+# slice 0026 pending slot; no NOT NULL, no DEFAULT,
 # no identity or generated axis can be spelled), DROP /
 # VALIDATE / RENAME CONSTRAINT by bare name (no IF EXISTS, no
 # CASCADE), DROP INDEX by schema-qualified bare name, and
@@ -741,9 +761,9 @@ ALTER_STMT = re.compile(
 ALTER_ADD_COLUMN_STMT = re.compile(
     r'^alter\s+table\s+"?app"?\s*\.\s*"?([a-z][a-z0-9_]*)"?\s+'
     r'add\s+column\s+"?[a-z][a-z0-9_]*"?\s+'
-    r'(?:text|bigint|boolean)'
+    r'(?:text|bigint|boolean|uuid|bytea|timestamptz)'
     r'(?:\s*,\s*add\s+column\s+"?[a-z][a-z0-9_]*"?\s+'
-    r'(?:text|bigint|boolean))*$',
+    r'(?:text|bigint|boolean|uuid|bytea|timestamptz))*$',
     re.IGNORECASE | re.DOTALL,
 )
 ALTER_DROP_CONSTRAINT_STMT = re.compile(
@@ -24980,6 +25000,1084 @@ def _state_inventory_assert_sql(runner_text: str):
     return values[0] if len(values) == 1 else None
 
 
+# ---------------------------------------------------------------------
+# Slice 0026 (pending device), the seventh append-after-grants
+# slice and the second ALTER slice of that chain: own
+# inventories, hashes, markers and fixtures like slice 0025,
+# plus the one new append-only begin-reference table, its guard
+# and validator triggers and its ACL block. The ALTER whitelist
+# classifier gains the uuid, bytea and timestamptz column types
+# beside text, bigint and boolean for the pending slot columns;
+# slices 0001..0025 carry no such ADD COLUMN form, so their
+# kinds and hashes are unchanged, and a _0026 constraint name
+# in any other file still fails that file's kind sequence and
+# frozen hashes. Its preflight DO block is hash-frozen by
+# position asserting the exact 26 applied rows and the exact
+# pre-state catalog of its two target tables by definition
+# (hashes derived below from the frozen 0002 text, exact ACL
+# row sets, no pg_rewrite rule, guard_fail and replaced
+# function body digests), and no pre-existing pending device
+# object. Nothing here loosens any 0001..0025 inventory, hash
+# or grant matrix, and slices 0002 and 0019 stay immutable:
+# the replaced guard and validator bodies are the frozen
+# predecessor texts with only the pending axis inserted.
+# ---------------------------------------------------------------------
+
+EXPECTED_ADDED_COLUMNS_0026 = {
+    'account_device_registries': [
+        ('pending_id', 'uuid'),
+        ('pending_candidate_device_id', 'uuid'),
+        ('pending_fingerprint_digest', 'bytea'),
+        ('pending_platform_digest', 'bytea'),
+        ('pending_digest_version', 'bigint'),
+        ('pending_status', 'text'),
+        ('pending_created_at', 'timestamptz'),
+        ('pending_expires_at', 'timestamptz'),
+        ('pending_terminal_at', 'timestamptz'),
+        ('pending_cancelled_by_device_id', 'uuid')],
+}
+EXPECTED_CONSTRAINTS_0026 = {
+    'account_device_registries': [
+        'ck_account_device_registries_pending_ids',
+        'ck_account_device_registries_pending_status',
+        'ck_account_device_registries_pending_matrix',
+        'ck_account_device_registries_pending_whole_seconds'],
+    'account_pending_device_begin_refs': [
+        'pk_account_pending_device_begin_refs',
+        'fk_account_pending_device_begin_refs_head',
+        'uq_account_pending_device_begin_refs_generation',
+        'ck_account_pending_device_begin_refs_ids',
+        'ck_account_pending_device_begin_refs_generation',
+        'ck_account_pending_device_begin_refs_whole_seconds'],
+}
+EXPECTED_COLUMNS_0026 = {
+    'account_pending_device_begin_refs': [
+        ('account_id', 'uuid', True),
+        ('pending_id', 'uuid', True),
+        ('begun_at', 'timestamptz', True),
+        ('resulting_generation', 'bigint', True)],
+}
+EXPECTED_TABLES_0026 = set(EXPECTED_COLUMNS_0026)
+EXPECTED_INDEXES_0026 = {'ix_account_pending_device_begin_refs_begun'}
+EXPECTED_FUNCTIONS_0026 = [
+    'guard_account_device_registries',
+    'guard_account_devices',
+    'guard_account_pending_device_begin_refs',
+    'validate_account_device_registry',
+]
+EXPECTED_TRIGGERS_0026 = {
+    'trg_account_pending_device_begin_refs_guard': (
+        False, 'BEFORE INSERT OR UPDATE OR DELETE',
+        'account_pending_device_begin_refs', False,
+        'guard_account_pending_device_begin_refs'),
+    'trg_account_pending_device_begin_refs_valid': (
+        True, 'AFTER INSERT OR UPDATE',
+        'account_pending_device_begin_refs', True,
+        'validate_account_device_registry'),
+}
+EXPECTED_HASHES_0026 = {'alter-add-column:account_device_registries': 'b9044639302c7d1b',
+ 'alter-rename-constraint:ck_account_device_registries_pending_ids_0026': '0fa4b0ca97d08d9b',
+ 'alter-rename-constraint:ck_account_device_registries_pending_matrix_0026': '47e4707b831a0781',
+ 'alter-rename-constraint:ck_account_device_registries_pending_status_0026': 'b67ba8bff80e66fc',
+ 'alter-rename-constraint:ck_account_device_registries_pending_whole_seconds_0026': '2cb30a6db6b13375',
+ 'alter-validate-constraint:ck_account_device_registries_pending_ids_0026': '7805b9992ef458f2',
+ 'alter-validate-constraint:ck_account_device_registries_pending_matrix_0026': '91c2f3cf6950cffa',
+ 'alter-validate-constraint:ck_account_device_registries_pending_status_0026': 'd93bd87a1ac4816f',
+ 'alter-validate-constraint:ck_account_device_registries_pending_whole_seconds_0026': 'b6f86e5721e8e007',
+ 'alter:ck_account_device_registries_pending_ids_0026': 'a0033c1f35646386',
+ 'alter:ck_account_device_registries_pending_matrix_0026': '5dd0d085f2624bfe',
+ 'alter:ck_account_device_registries_pending_status_0026': 'c0e2c9662ca11a8c',
+ 'alter:ck_account_device_registries_pending_whole_seconds_0026': 'a3b3ed9ae8827327',
+ 'constraint:account_pending_device_begin_refs.ck_account_pending_device_begin_refs_generation': '63c4fbb198f703a5',
+ 'constraint:account_pending_device_begin_refs.ck_account_pending_device_begin_refs_ids': '0ebfb30d1c0ae89d',
+ 'constraint:account_pending_device_begin_refs.ck_account_pending_device_begin_refs_whole_seconds': 'cb414a0df65a22aa',
+ 'constraint:account_pending_device_begin_refs.fk_account_pending_device_begin_refs_head': 'f8d03ac022ced0ba',
+ 'constraint:account_pending_device_begin_refs.pk_account_pending_device_begin_refs': '4e67384188e094fb',
+ 'constraint:account_pending_device_begin_refs.uq_account_pending_device_begin_refs_generation': '9b694efdc33cca33',
+ 'function-body:guard_account_device_registries': '3e1347d01bddf366',
+ 'function-body:guard_account_devices': '37cf9266f97592e6',
+ 'function-body:guard_account_pending_device_begin_refs': 'a4d370eeed71c849',
+ 'function-body:validate_account_device_registry': '743a82b5b1489d8f',
+ 'function:guard_account_device_registries': '3a3daf40b51b4b71',
+ 'function:guard_account_devices': '33423881944a79ab',
+ 'function:guard_account_pending_device_begin_refs': '369b3eb67a3e607e',
+ 'function:validate_account_device_registry': '9df8c0115c15e09c',
+ 'index:ix_account_pending_device_begin_refs_begun': '4913affe3a5850b4',
+ 'migration:normalized': '69fae86d0a31aeac',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'statement:do:0': '5eb509d7d2a7bd78',
+ 'statement:grant:0': '7aabfaf481c09ef0',
+ 'statement:revoke:0': '3aaa239f38eda6eb',
+ 'statement:revoke:1': '08b2ba0992029c9e',
+ 'statement:revoke:2': '21d67257eff5391b',
+ 'statement:revoke:3': '597d5f2f4a7f99a8',
+ 'statement:revoke:4': '2b73b2ae5e2fa104',
+ 'table:account_pending_device_begin_refs': '275aba9429da51b3',
+ 'trigger:trg_account_pending_device_begin_refs_guard': 'a57b4ab7cd1bedbd',
+ 'trigger:trg_account_pending_device_begin_refs_valid': 'e7e074287223dc91'}
+EXPECTED_KINDS_0026 = ['begin',
+ 'do',
+ 'alter-add-column',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-validate-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'alter-rename-constraint',
+ 'table',
+ 'index',
+ 'function-replace',
+ 'function-replace',
+ 'function',
+ 'trigger',
+ 'function-replace',
+ 'trigger',
+ 'revoke',
+ 'grant',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'commit']
+EXPECTED_RETURN_COUNTS_0026 = {
+    'guard_account_device_registries': 1,
+    'guard_account_devices': 1,
+    'guard_account_pending_device_begin_refs': 1,
+    'validate_account_device_registry': 1,
+}
+# Slice 0026 is append-after-grants and ALTER: alter, grant and
+# revoke are its own vocabulary, pinned exact by the statement
+# kinds and the parsed matrices in validate_0026 instead of the
+# forbidden list. The digest axes are the two opaque pending
+# binding digests and their version, allowlisted by exact
+# identifier below; every other secret, identity and evidence
+# axis stays forbidden, including any candidate, address or
+# token axis on the begin references.
+FORBIDDEN_WORDS_0026 = [
+    word for word in FORBIDDEN_WORDS
+    if word not in ("alter", "grant", "revoke")
+] + [
+    "push", "attestation", "assertion", "pii",
+    "wipe", "evidence", "address", "session", "cookie",
+    "credential", "payload", "content", "signature", "bearer",
+    "jwt", "salt", "nonce", "endpoint", "url", "phone",
+    "location", "private", "label", "hmac", "pepper",
+    "passkey", "ip", "code", "verification", "public_key",
+    "platform_name", "device_name", "model",
+]
+MARKERS_0026 = [('PD-B8 preflight exact 26 applied rows', '<> 26', 1),
+ ('PD-B8 preflight own state row', "'26:0026_pending_device.sql'", 1),
+ ('PD-B8 preflight migrator session',
+  "session_user <> 'duetvault_migrator'",
+  1),
+ ('PD-B8 preflight owner role', "current_user <> 'duetvault_owner'", 1),
+ ('PD-B1 pending status closed set',
+  "pending_status IN ('pending', 'consumed', 'cancelled')",
+  1),
+ ('PD-B1 digest version exactly one', 'pending_digest_version = 1', 1),
+ ('PD-B1 fingerprint digest 32 bytes',
+  'octet_length(pending_fingerprint_digest) = 32',
+  1),
+ ('PD-B1 platform digest 32 bytes',
+  'octet_length(pending_platform_digest) = 32',
+  1),
+ ('PD-B1 expiry exact 900 epoch difference',
+  '- EXTRACT(EPOCH FROM pending_created_at) = 900',
+  1),
+ ('PD-B1 candidate never primary in matrix',
+  'pending_candidate_device_id <> primary_device_id',
+  1),
+ ('PD-B2 generation exactly one step',
+  'NEW.generation <> OLD.generation + 1',
+  1),
+ ('PD-B2 last event monotone',
+  'NEW.last_event_at < OLD.last_event_at',
+  1),
+ ('PD-B2 begin shape pending fresh identifier',
+  "NEW.pending_status = 'pending' AND NEW.pending_id IS DISTINCT FROM "
+  'OLD.pending_id',
+  1),
+ ('PD-B2 cancel shape pending to cancelled',
+  "OLD.pending_status = 'pending' AND NEW.pending_status = 'cancelled'",
+  1),
+ ('PD-B2 recorded shape fresh operation',
+  'is_recorded := NEW.last_operation_id IS DISTINCT FROM '
+  'OLD.last_operation_id',
+  1),
+ ('PD-B2 previous slot begin reference demanded',
+  'AND pending_id = OLD.pending_id AND begun_at = '
+  'OLD.pending_created_at',
+  1),
+ ('PD-B3 begin never overwrites live pending',
+  'OLD.pending_expires_at > NEW.pending_created_at',
+  1),
+ ('PD-B3 begin candidate never enrolled',
+  'AND device_id = NEW.pending_candidate_device_id',
+  1),
+ ('PD-B3 begin identifier never begun before',
+  'AND pending_id = NEW.pending_id',
+  1),
+ ('PD-B3 begin hour ceiling in head guard', 'hour_count >= 5', 2),
+ ('PD-B3 begin day ceiling in head guard', 'day_count >= 10', 2),
+ ('PD-B3 hour window half-open head and reference guards',
+  "interval '3600 seconds'",
+  3),
+ ('PD-B3 day window half-open head and reference guards',
+  "interval '86400 seconds'",
+  3),
+ ('PD-B4 cancel terminal at last event',
+  'NEW.pending_terminal_at <> NEW.last_event_at',
+  1),
+ ('PD-B4 cancel terminal before expiry strict',
+  'NEW.pending_terminal_at >= OLD.pending_expires_at',
+  2),
+ ('PD-B4 cancel actor candidate or active primary',
+  'NEW.pending_cancelled_by_device_id = OLD.primary_device_id AND '
+  "primary_status = 'active'",
+  1),
+ ('PD-B5 enroll only over pending slot',
+  "OLD.pending_status IS DISTINCT FROM 'pending'",
+  1),
+ ('PD-B5 enroll consumes slot same head write',
+  "NEW.pending_status <> 'consumed'",
+  1),
+ ('PD-B5 enroll terminal at recorded instant',
+  'NEW.pending_terminal_at <> NEW.last_operation_recorded_at',
+  1),
+ ('PD-B5 revoke promote keep slot exact',
+  "NEW.last_operation_kind IN ('revoke', 'promote') AND "
+  '(NEW.pending_status IS DISTINCT FROM OLD.pending_status',
+  1),
+ ('PD-B5 entry matches consumed slot',
+  "head_pending_status IS DISTINCT FROM 'consumed'",
+  1),
+ ('PD-B5 active ceiling unchanged', 'active_count >= 10', 1),
+ ('PD-B5 enrollment rate ceiling unchanged', 'window_count >= 3', 1),
+ ('PD-B6 reference append only', "IF TG_OP <> 'INSERT' THEN", 1),
+ ('PD-B6 reference matches pending slot',
+  "head_pending_status IS DISTINCT FROM 'pending'",
+  1),
+ ('PD-B6 reference generation exact',
+  'head_generation <> NEW.resulting_generation',
+  1),
+ ('PD-B6 reference primary key account pending',
+  'pk_account_pending_device_begin_refs PRIMARY KEY (account_id, '
+  'pending_id)',
+  1),
+ ('PD-B6 reference generation unique',
+  'uq_account_pending_device_begin_refs_generation UNIQUE (account_id, '
+  'resulting_generation)',
+  1),
+ ('PD-B6 reference begun index',
+  'ix_account_pending_device_begin_refs_begun ON '
+  'app.account_pending_device_begin_refs (account_id, begun_at)',
+  1),
+ ('PD-B7 validator empty slot no references',
+  'head_pending_status IS NULL AND ref_count <> 0',
+  1),
+ ('PD-B7 validator latest reference is current slot',
+  'resulting_generation = ( SELECT max(resulting_generation)',
+  1),
+ ('PD-B7 validator hour window ceiling', ') > 5', 1),
+ ('PD-B7 validator day window ceiling', ') > 10', 1),
+ ('PD-B7 validator generation floor with references',
+  '< revoked_count + min_promotes + ref_count',
+  1),
+ ('PD-B7 validator consumed candidate enrolled at terminal',
+  'AND enrolled_at = head_pending_terminal',
+  1),
+ ('PD-B8 constraint added not valid under 0026 name',
+  'ck_account_device_registries_pending_matrix_0026',
+  3)]
+BOUND_MARKERS_0026 = [('pending ttl 900', '\\b900\\b', 1),
+ ('begin hour window 3600', '\\b3600\\b', 3),
+ ('begin day window 86400', '\\b86400\\b', 3),
+ ('digest length 32', '\\b32\\b', 2),
+ ('generation ceiling', '\\b1000000000\\b', 1),
+ ('clock window ahead', "interval '60 seconds'", 5),
+ ('clock window behind', "interval '300 seconds'", 5)]
+EXPECTED_GRANTS_0026 = {
+    ("select", "table app.account_pending_device_begin_refs",
+     "duetvault_app"),
+    ("insert", "table app.account_pending_device_begin_refs",
+     "duetvault_app"),
+}
+EXPECTED_REVOKES_0026 = {
+    ("all", "table app.account_pending_device_begin_refs",
+     "public"),
+    ("all", "function app.guard_account_device_registries()",
+     "public"),
+    ("all", "function app.guard_account_devices()", "public"),
+    ("all",
+     "function app.guard_account_pending_device_begin_refs()",
+     "public"),
+    ("all",
+     "function app.validate_account_device_registry()",
+     "public"),
+}
+
+# Definition hashes asserted by the 0026 preflight, derived here
+# from the frozen slice 0002 inventories and file text plus
+# guard_fail from slice 0001 (never copied from 0026), so the
+# SQL literal and this derivation must agree and drift in
+# either direction fails. They pin the definition behind each
+# name on the two target tables exactly as slice 0025 pins its
+# four: every constraint, index, user trigger, the internal RI
+# triggers of the four foreign keys touching the target tables
+# (the two declared on them plus the two composite keys slice
+# 0002 added to leases and owner_approval_consumptions), and
+# every column. The expression normalization is the slice 0025
+# canonicalizer, reused unchanged.
+_0026_TARGET_TABLES = [
+    "account_device_registries",
+    "account_devices",
+]
+_0026_OWNER_TABLE_PRIVILEGES = sorted([
+    "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE",
+    "REFERENCES", "TRIGGER", "MAINTAIN"])
+_0026_TABLE_GRANTS = {
+    "account_device_registries": {
+        "duetvault_app": ["SELECT", "INSERT", "UPDATE"]},
+    "account_devices": {
+        "duetvault_app": ["SELECT", "INSERT", "UPDATE"]},
+}
+EXPECTED_RELACL_0026 = [
+    f"{table}:{role}:{privilege}:false:duetvault_owner"
+    for table in sorted(_0026_TABLE_GRANTS)
+    for role, privilege in sorted(
+        [("duetvault_owner", privilege)
+         for privilege in _0026_OWNER_TABLE_PRIVILEGES]
+        + [(role, privilege)
+           for role, privileges
+           in _0026_TABLE_GRANTS[table].items()
+           for privilege in privileges])]
+EXPECTED_SCHEMA_ACL_0026 = [
+    f"{role}:{privilege}:false:duetvault_owner"
+    for role, privilege in sorted([
+        ("duetvault_app", "USAGE"),
+        ("duetvault_owner", "CREATE"),
+        ("duetvault_owner", "USAGE"),
+        ("duetvault_worker", "USAGE")])]
+EXPECTED_PINNED_FUNCTIONS_0026 = [
+    "guard_account_device_registries",
+    "guard_account_devices",
+    "validate_account_device_registry",
+]
+EXPECTED_FUNCTION_ACL_0026 = sorted(
+    [f"{name}:duetvault_owner:EXECUTE:false:duetvault_owner"
+     for name in EXPECTED_PINNED_FUNCTIONS_0026]
+    + [f"guard_fail:{role}:EXECUTE:false:duetvault_owner"
+       for role in ("duetvault_app", "duetvault_owner",
+                    "duetvault_worker")])
+EXPECTED_FUNCTION_RETURNS_0026 = sorted(
+    [f"{name}:pg_catalog.trigger"
+     for name in EXPECTED_PINNED_FUNCTIONS_0026]
+    + ["guard_fail:pg_catalog.void"])
+_0026_TYPE_NAMESPACE = {
+    "text": "pg_catalog.text",
+    "uuid": "pg_catalog.uuid",
+    "bigint": "pg_catalog.int8",
+    "boolean": "pg_catalog.bool",
+    "timestamptz": "pg_catalog.timestamptz",
+}
+EXPECTED_COLUMN_TYPE_ROWS_0026 = {}
+for _table in _0026_TARGET_TABLES:
+    for _column, _kind, _not_null in EXPECTED_COLUMNS_0002[_table]:
+        _row = (f"{_column}:{_0026_TYPE_NAMESPACE[_kind]}:"
+                f"{str(_not_null).lower()}")
+        EXPECTED_COLUMN_TYPE_ROWS_0026[_row] = (
+            EXPECTED_COLUMN_TYPE_ROWS_0026.get(_row, 0) + 1)
+_0026_DEFINITION_CACHE: dict = {}
+
+
+def _0026_definition_hashes() -> dict:
+    """(count, sha256) per definition row set plus the
+    guard_fail and three replaced function body md5s, derived
+    from slices 0001 and 0002 file text and the frozen
+    inventories."""
+    if _0026_DEFINITION_CACHE:
+        return _0026_DEFINITION_CACHE
+    columns = EXPECTED_COLUMNS_0002
+    triggers = EXPECTED_TRIGGERS_0002
+    objects: dict[str, str] = {}
+    index_statements: dict[str, str] = {}
+    frozen_bodies: dict[str, str] = {}
+    alter_objects: dict[str, str] = {}
+    for path in (MIGRATION, MIGRATION_0002):
+        verbatim = strip_sql(path.read_text(encoding="utf-8"),
+                             strip_strings=False)
+        (parsed, failures, _tables, indexes, _functions,
+         bodies, _triggers, _kinds, _alters) = classify(verbatim)
+        assert not failures, (path, failures[:3])
+        objects.update(parsed)
+        index_statements.update(indexes)
+        frozen_bodies.update(bodies)
+        if path == MIGRATION_0002:
+            alter_objects = {
+                key: stmt for key, stmt in parsed.items()
+                if key.startswith("alter:")}
+
+    def md5(text: str) -> str:
+        return hashlib.md5(text.encode()).hexdigest()
+
+    def split_cols(text: str) -> list[str]:
+        return [col.strip() for col in text.split(",")
+                if col.strip()]
+
+    constraint_rows = []
+    foreign_keys = []
+    for table in _0026_TARGET_TABLES:
+        for key, segment in objects.items():
+            if not key.startswith(f"constraint:{table}."):
+                continue
+            name = key.split(".", 1)[1]
+            flat = norm(segment)
+            low = flat.lower()
+            if re.search(r"\bcheck\s*\(", low):
+                start = re.search(r"\bcheck\s*\(", low).end() - 1
+                depth = 0
+                in_quote = False
+                end = start
+                while end < len(flat):
+                    char = flat[end]
+                    if char == "'":
+                        in_quote = not in_quote
+                    elif not in_quote:
+                        if char == "(":
+                            depth += 1
+                        elif char == ")":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                    end += 1
+                expr = flat[start + 1:end]
+                row = ":".join([
+                    table, name, "c", "true", "false", "false",
+                    "false", "true", "0", "app", "-", "-", "-",
+                    "-", "-", "-",
+                    md5(_0025_canonical_expr(expr)),
+                    md5(_0025_literal_multiset(expr))])
+            elif "foreign key" in low:
+                match = re.search(
+                    r"foreign key \(([^)]*)\) references "
+                    r"app\.(\w+) \(([^)]*)\) on delete restrict "
+                    r"on update no action", low)
+                assert match, flat
+                cols = split_cols(match.group(1))
+                ref_table = match.group(2)
+                ref_cols = split_cols(match.group(3))
+                foreign_keys.append((name, table, ref_table))
+                row = ":".join([
+                    table, name, "f", "true", "false", "false",
+                    "true", "true", "0", "app", ",".join(cols),
+                    f"app.{ref_table}", ",".join(ref_cols),
+                    "r", "a", "s", "-", "-", "-"])
+            elif "primary key" in low:
+                cols = split_cols(re.search(
+                    r"primary key \(([^)]*)\)", low).group(1))
+                row = ":".join([
+                    table, name, "p", "true", "false", "false",
+                    "true", "true", "0", "app", ",".join(cols),
+                    "-", "-", "-", "-", "-", name, "-", "-"])
+            elif "unique" in low:
+                match = re.search(
+                    r"unique(?: nulls not distinct)? "
+                    r"\(([^)]*)\)", low)
+                assert match, flat
+                cols = split_cols(match.group(1))
+                row = ":".join([
+                    table, name, "u", "true", "false", "false",
+                    "true", "true", "0", "app", ",".join(cols),
+                    "-", "-", "-", "-", "-", name, "-", "-"])
+            else:
+                raise AssertionError(flat)
+            constraint_rows.append((table, name, row))
+    for name, spec in triggers.items():
+        if spec[0]:
+            constraint_rows.append((spec[2], name, ":".join([
+                spec[2], name, "t", "true", "true", "true",
+                "true", "true", "0", "app", "-", "-", "-", "-",
+                "-", "-", "-", "-", "-"])))
+    constraint_rows.sort(key=lambda item: (item[0], item[1]))
+    # The two composite foreign keys slice 0002 added by ALTER
+    # to leases and owner_approval_consumptions touch
+    # account_devices, so their internal RI triggers stand on
+    # a target table and are pinned with the rest.
+    for key, stmt in alter_objects.items():
+        name = key.split(":", 1)[1]
+        match = re.match(
+            r"alter table app\.(\w+) add constraint \w+ "
+            r"foreign key \(([^)]*)\) references "
+            r"app\.(\w+) \(([^)]*)\)",
+            norm(stmt).lower())
+        assert match, stmt
+        foreign_keys.append(
+            (name, match.group(1), match.group(3)))
+
+    opclasses = {
+        "uuid": "pg_catalog.uuid_ops",
+        "text": "pg_catalog.text_ops",
+        "bigint": "pg_catalog.int8_ops",
+        "boolean": "pg_catalog.bool_ops",
+        "timestamptz": "pg_catalog.timestamptz_ops",
+    }
+
+    def column_type(table: str, column: str) -> str:
+        for col_name, col_kind, _not_null in columns[table]:
+            if col_name == column:
+                return col_kind
+        raise AssertionError((table, column))
+
+    def index_row(name, table, unique, primary,
+                  nulls_not_distinct, cols, predicate):
+        return ":".join([
+            name, "app", table, str(unique).lower(),
+            str(primary).lower(),
+            str(nulls_not_distinct).lower(), "true", "false",
+            "false", "false", "true", "true", "true",
+            str(len(cols)), str(len(cols)), "btree", "0",
+            "true", ",".join(cols),
+            ",".join(opclasses[column_type(table, col)]
+                     for col in cols),
+            ",".join(
+                "pg_catalog.default:d:true"
+                if column_type(table, col) == "text" else "-"
+                for col in cols),
+            ",".join("0" for _col in cols),
+            _0025_canonical_expr(predicate) if predicate else "-",
+            "true"])
+
+    index_rows = []
+    for name, statement in index_statements.items():
+        match = re.match(
+            r"create (unique )?index (\w+) on app\.(\w+) "
+            r"\(([^)]*)\)( nulls not distinct)?"
+            r"(?: where (.+))?$",
+            norm(statement), re.IGNORECASE)
+        assert match, statement
+        if match.group(3).lower() not in _0026_TARGET_TABLES:
+            continue
+        index_rows.append((name, index_row(
+            name, match.group(3).lower(), bool(match.group(1)),
+            False, bool(match.group(5)),
+            split_cols(match.group(4).lower()), match.group(6))))
+    for table in _0026_TARGET_TABLES:
+        for key, segment in objects.items():
+            if not key.startswith(f"constraint:{table}."):
+                continue
+            name = key.split(".", 1)[1]
+            low = norm(segment).lower()
+            if "primary key" in low:
+                cols = split_cols(re.search(
+                    r"primary key \(([^)]*)\)", low).group(1))
+                index_rows.append((name, index_row(
+                    name, table, True, True, False, cols, None)))
+            elif "unique" in low:
+                match = re.search(
+                    r"unique( nulls not distinct)? "
+                    r"\(([^)]*)\)", low)
+                index_rows.append((name, index_row(
+                    name, table, True, False, bool(match.group(1)),
+                    split_cols(match.group(2)), None)))
+    index_rows.sort(key=lambda item: item[0])
+
+    trigger_rows = []
+    for name, spec in triggers.items():
+        timing = spec[1]
+        tgtype = (1
+                  + (2 if timing.startswith("BEFORE") else 0)
+                  + (4 if "INSERT" in timing else 0)
+                  + (8 if "DELETE" in timing else 0)
+                  + (16 if "UPDATE" in timing else 0))
+        trigger_rows.append((name, ":".join([
+            name, spec[2], f"app.{spec[4]}", str(tgtype),
+            str(spec[0]).lower(), str(spec[3]).lower(), "O",
+            "true", "true", "true", "true", "true",
+            name if spec[0] else "-"])))
+    trigger_rows.sort(key=lambda item: item[0])
+
+    internal_rows = []
+    for name, table, ref_table in foreign_keys:
+        for function, trigger_table, tgtype in [
+                ("RI_FKey_check_ins", table, 5),
+                ("RI_FKey_check_upd", table, 17),
+                ("RI_FKey_restrict_del", ref_table, 9),
+                ("RI_FKey_noaction_upd", ref_table, 17)]:
+            internal_rows.append(((name, trigger_table, function),
+                                  ":".join([
+                                      name, trigger_table,
+                                      f"pg_catalog.{function}",
+                                      str(tgtype), "false",
+                                      "false", "O", "true"])))
+    internal_rows.sort(key=lambda item: item[0])
+
+    column_rows = []
+    for table in sorted(_0026_TARGET_TABLES):
+        for column, kind, _not_null in columns[table]:
+            collation = ("pg_catalog.default:d:true"
+                         if kind == "text" else "-")
+            column_rows.append(
+                f"{table}.{column}:{collation}:true:-1")
+
+    def row_hash(rows: list[str]) -> tuple[int, str]:
+        return len(rows), _definition_hash(rows)
+
+    _0026_DEFINITION_CACHE.update({
+        "constraint": row_hash(
+            [row for _table, _name, row in constraint_rows]),
+        "index": row_hash([row for _name, row in index_rows]),
+        "trigger": row_hash([row for _name, row in trigger_rows]),
+        "internal": row_hash(
+            [row for _key, row in internal_rows]),
+        "column": row_hash(column_rows),
+        "guard_fail_md5": md5(frozen_bodies["guard_fail"]),
+        "guard_account_device_registries_md5": md5(
+            frozen_bodies["guard_account_device_registries"]),
+        "guard_account_devices_md5": md5(
+            frozen_bodies["guard_account_devices"]),
+        "validate_account_device_registry_md5": md5(
+            frozen_bodies["validate_account_device_registry"]),
+    })
+    return _0026_DEFINITION_CACHE
+
+
+def validate_0026(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0026."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0026 ")
+    check("append-after-grants" in lower
+          and "slices 0002 and 0019" in lower
+          and "26:0026_pending_device.sql" in lower,
+          "0026 header states the append-after-grants ALTER "
+          "shape")
+    check("backfills nothing" in lower
+          and "no default" in lower,
+          "0026 header states no backfill and no default")
+    _check_guard_markers(
+        check, sql, "0026",
+        ("PD-B1", "PD-B2", "PD-B3", "PD-B4", "PD-B5", "PD-B6",
+         "PD-B7", "PD-B8"))
+
+    check(kinds == EXPECTED_KINDS_0026,
+          f"0026 statement-kind sequence exact ({kinds})")
+    _check_hashes(check, objects, EXPECTED_HASHES_0026, "0026 ")
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0026,
+        EXPECTED_COLUMNS_0026,
+        {"account_pending_device_begin_refs":
+         EXPECTED_CONSTRAINTS_0026[
+             "account_pending_device_begin_refs"]},
+        "0026 ",
+        f"0026 table set exact (found {sorted(tables)})")
+    check("updated_at" not in scan,
+          "0026 has no updated_at column or axis")
+    # The begin references carry no candidate, digest, address
+    # or token axis: only account, pending, begun instant and
+    # resulting generation, pinned by the column inventory
+    # above and restated here against the table statement.
+    refs_stmt = norm(tables.get(
+        "account_pending_device_begin_refs", "")).lower()
+    check(all(axis not in refs_stmt for axis in (
+              "candidate", "digest", "address", "token",
+              "email", "platform")),
+          "0026 begin references carry no candidate, digest, "
+          "address or token axis")
+
+    for table in sorted(EXPECTED_ADDED_COLUMNS_0026):
+        stmt = objects.get(f"alter-add-column:{table}", "")
+        added = [(name.lower(), typ.lower()) for name, typ in
+                 re.findall(
+                     r"ADD COLUMN\s+\"?(\w+)\"?\s+"
+                     r"(text|bigint|boolean|uuid|bytea|"
+                     r"timestamptz)\b",
+                     stmt, re.IGNORECASE)]
+        check(added == EXPECTED_ADDED_COLUMNS_0026[table],
+              f"0026 {table} added column inventory exact "
+              f"(found {added})")
+
+    # Constraint protocol inventory exact: four _0026 additions
+    # each ending NOT VALID on the head, none dropped (no slice
+    # 0002 constraint is replaced), all four validated and
+    # renamed to the canonical name on the same table, and no
+    # _0026 name anywhere else in the file.
+    expected_alters = {
+        f"{name}_0026": "account_device_registries"
+        for name in EXPECTED_CONSTRAINTS_0026[
+            "account_device_registries"]}
+    check({name: table for name, (table, rest) in alters.items()}
+          == expected_alters
+          and all(rest.endswith("NOT VALID")
+                  for table, rest in alters.values()),
+          "0026 added constraint inventory exact, all NOT "
+          f"VALID (found {sorted(alters)})")
+    dropped = {}
+    validated = {}
+    renamed = {}
+    for key, stmt in objects.items():
+        if key.startswith("alter-drop-constraint:"):
+            match = ALTER_DROP_CONSTRAINT_STMT.match(stmt)
+            dropped[match.group(2).lower()] = \
+                match.group(1).lower()
+        elif key.startswith("alter-validate-constraint:"):
+            match = ALTER_VALIDATE_CONSTRAINT_STMT.match(stmt)
+            validated[match.group(2).lower()] = \
+                match.group(1).lower()
+        elif key.startswith("alter-rename-constraint:"):
+            match = ALTER_RENAME_CONSTRAINT_STMT.match(stmt)
+            renamed[match.group(2).lower()] = (
+                match.group(1).lower(), match.group(3).lower())
+    check(dropped == {},
+          "0026 drops no constraint, no slice 0002 constraint "
+          f"replaced (found {sorted(dropped)})")
+    check(validated == expected_alters,
+          "0026 validated constraint inventory exact "
+          f"(found {sorted(validated)})")
+    check(renamed == {
+              f"{name}_0026": ("account_device_registries", name)
+              for name in EXPECTED_CONSTRAINTS_0026[
+                  "account_device_registries"]},
+          "0026 renamed constraint inventory exact, canonical "
+          f"names restored (found {sorted(renamed)})")
+    check(scan.count("_0026") == 12,
+          "0026 _0026 names only in the four add, validate and "
+          "rename statements of this file")
+
+    check(set(indexes) == EXPECTED_INDEXES_0026,
+          "0026 index set exact "
+          f"(found {sorted(indexes)})")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0026,
+        "0026 ", "0026 no SET other than search_path pins")
+    check(flat.count("PERFORM app.guard_fail()") == 35
+          and flat.count("RAISE EXCEPTION") == 11
+          and flat.count(
+              "RAISE EXCEPTION "
+              "'duetvault pending device preflight failed'")
+          == 11,
+          "0026 guard errors reuse guard_fail, preflight "
+          "raises are the eleven generic ones")
+    check("DETAIL" not in code,
+          "0026 no DETAIL in guard errors")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0026,
+                    "0026 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 1,
+          "0026 deferred: one new bundle-validator constraint "
+          "trigger on the begin references, the slice 0002 "
+          "triggers stand")
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0026,
+        EXPECTED_RETURN_COUNTS_0026, len(EXPECTED_TRIGGERS_0026),
+        "0026 ", "0026 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0026,
+                   BOUND_MARKERS_0026, "0026 ")
+    definition_hashes = _0026_definition_hashes()
+    for label, key, expected_count in (
+            ("constraint", "constraint", 18),
+            ("index", "index", 5),
+            ("trigger", "trigger", 4),
+            ("internal RI trigger", "internal", 16),
+            ("column", "column", 22)):
+        count, digest_hex = definition_hashes[key]
+        check(count == expected_count
+              and flat.count(f"'{digest_hex}'") == 1,
+              f"0026 preflight {label} definition hash exact "
+              f"({count} rows derived from slice 0002)")
+    check(flat.count(
+              f"md5(prosrc) = "
+              f"'{definition_hashes['guard_fail_md5']}'") == 1,
+          "0026 preflight guard_fail body digest exact "
+          "(derived from slice 0001)")
+    for name in EXPECTED_PINNED_FUNCTIONS_0026:
+        check(flat.count(
+                  f"md5(prosrc) = "
+                  f"'{definition_hashes[name + '_md5']}'") == 1
+              and flat.count(f"proname = '{name}'") >= 1,
+              f"0026 preflight replaced function body digest "
+              f"exact {name} (derived from slice 0002)")
+    check(all(flat.count(f"'{row}'") == count
+              for row, count
+              in EXPECTED_COLUMN_TYPE_ROWS_0026.items()),
+          "0026 preflight column type namespace exact rows "
+          f"({sum(EXPECTED_COLUMN_TYPE_ROWS_0026.values())} "
+          "rows, pg_catalog-qualified)")
+    for label, rows in (
+            ("relacl", EXPECTED_RELACL_0026),
+            ("schema acl", EXPECTED_SCHEMA_ACL_0026),
+            ("function acl", EXPECTED_FUNCTION_ACL_0026),
+            ("function return", EXPECTED_FUNCTION_RETURNS_0026)):
+        check(all(flat.count(f"'{row}'") == 1 for row in rows),
+              f"0026 preflight {label} exact rows "
+              f"({len(rows)} rows)")
+    # Out of scope stays absent: no pending audit or
+    # notification kind, no H4 former recipient family.
+    check("former_recipient" not in scan
+          and "notify_pending" not in scan
+          and "pending_device_begun" not in scan
+          and "pending_device_cancelled" not in scan,
+          "0026 out of scope stays absent: H4 former "
+          "recipient, pending audit and notification kinds")
+
+    _check_references_and_instants(check, scan, "0026 ",
+                                   expected_references=1)
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0026, "0026 ",
+                     skip_phrases=("if not exists", "quote_ident",
+                                   "create or replace"))
+    check(scan.count("quote_ident") == 6
+          and scan.count("if not exists") == 1
+          and scan.count("create or replace") == 3,
+          "0026 quote_ident, IF NOT EXISTS and CREATE OR "
+          "REPLACE only in the preflight pins and the three "
+          "replaced functions")
+    identifiers = re.findall(r"[a-z][a-z0-9_]*", scan)
+    check(all(
+        not any(fragment in identifier.replace("session_user", "")
+                for fragment in (
+                    "secret", "plaintext", "password",
+                    "token", "pii", "hmac", "pepper", "passkey",
+                    "session", "payload", "credential",
+                    "address", "phone", "signature", "bearer",
+                    "jwt", "salt", "nonce", "cookie", "url",
+                    "location", "private", "label", "manifest",
+                    "ciphertext", "assertion", "attestation",
+                    "evidence", "wipe", "push", "content",
+                    "verification", "endpoint"))
+        for identifier in identifiers),
+        "0026 no secret-bearing identifier fragment "
+        "outside the session_user allowlist")
+    check(sorted(
+        {identifier for identifier in identifiers
+         if "digest" in identifier}) == [
+            "pending_digest_version",
+            "pending_fingerprint_digest",
+            "pending_platform_digest"],
+        "0026 digest identifiers only the pending binding "
+        "axes")
+    check(len(re.findall(r"\bpublic\b", scan)) == 5
+          and scan.count("from public") == 5,
+          "0026 PUBLIC only as the five revoke targets")
+    statements = _grant_statements(sql)
+    grant_matrix, grant_unparsed = _parse_grant_matrix(
+        statements, "grant")
+    revoke_matrix, revoke_unparsed = _parse_grant_matrix(
+        statements, "revoke")
+    check(grant_matrix == EXPECTED_GRANTS_0026
+          and not grant_unparsed,
+          "0026 grant matrix exact, app select and insert on "
+          "the begin references only "
+          f"(found {sorted(grant_matrix)}, "
+          f"unparsed {grant_unparsed})")
+    check(revoke_matrix == EXPECTED_REVOKES_0026
+          and not revoke_unparsed,
+          "0026 revoke matrix exact, PUBLIC on the new table "
+          "and the four functions only "
+          f"(found {sorted(revoke_matrix)}, "
+          f"unparsed {revoke_unparsed})")
+    check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
+                                 scan))) == ["duetvault_app"]
+          and "with grant option" not in scan
+          and "all privileges" not in scan,
+          "0026 only the app role named in code, no grant "
+          "option, no ALL PRIVILEGES")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0026, EXPECTED_INDEXES_0026,
+        EXPECTED_TRIGGERS_0026, EXPECTED_TABLES_0026,
+        EXPECTED_FUNCTIONS_0026,
+        "0026 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0026 identifiers fit the 63-byte PostgreSQL limit",
+        "0026 ",
+        extra_named=[f"{name}_0026"
+                     for name in EXPECTED_CONSTRAINTS_0026[
+                         "account_device_registries"]])
+    _check_balance(check, bare, EXPECTED_FUNCTIONS_0026, "0026 ",
+                   "0026 dollar-quote markers pair with function "
+                   "and preflight inventory",
+                   extra_dollar_blocks=1)
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0026(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0026."""
+    once = _fixture_once(sql, "0026 ")
+    nth = _fixture_nth(sql, "0026 ")
+    fixtures = [
+        ("0026 ttl widened rejected",
+         once("- EXTRACT(EPOCH FROM pending_created_at) = 900",
+              "- EXTRACT(EPOCH FROM pending_created_at) = 1800"),
+         True),
+        ("0026 digest version widened rejected",
+         once("pending_digest_version = 1",
+              "pending_digest_version >= 1"), True),
+        ("0026 fingerprint digest length dropped rejected",
+         once("octet_length(pending_fingerprint_digest) = 32",
+              "octet_length(pending_fingerprint_digest) >= 1"),
+         True),
+        ("0026 platform digest length dropped rejected",
+         once("octet_length(pending_platform_digest) = 32",
+              "octet_length(pending_platform_digest) >= 1"),
+         True),
+        ("0026 candidate primary allowed rejected",
+         once("AND pending_candidate_device_id\n"
+              "                    <> primary_device_id",
+              "AND pending_candidate_device_id IS NOT NULL"),
+         True),
+        ("0026 pending status widened rejected",
+         once("pending_status IN ('pending', 'consumed', "
+              "'cancelled')",
+              "pending_status IN ('pending', 'consumed', "
+              "'cancelled', 'expired')"), True),
+        ("0026 terminal window opened rejected",
+         nth("pending_terminal_at < pending_expires_at",
+             "pending_terminal_at <= pending_expires_at", 1),
+         True),
+        ("0026 whole seconds dropped rejected",
+         once("= FLOOR(EXTRACT(EPOCH FROM pending_created_at))",
+              ">= 0"), True),
+        ("0026 column default added rejected",
+         once("ADD COLUMN pending_status text",
+              "ADD COLUMN pending_status text DEFAULT 'pending'"),
+         True),
+        ("0026 column not null added rejected",
+         once("ADD COLUMN pending_id uuid",
+              "ADD COLUMN pending_id uuid NOT NULL"), True),
+        ("0026 constraint validated dropped rejected",
+         once("VALIDATE CONSTRAINT\n"
+              "        ck_account_device_registries_pending_matrix_0026;",
+              "VALIDATE CONSTRAINT\n"
+              "        ck_account_device_registries_pending_ids_0026;"),
+         True),
+        ("0026 constraint not valid dropped rejected",
+         once("ck_account_device_registries_pending_status_0026\n"
+              "    CHECK (\n"
+              "        pending_status IS NULL\n"
+              "        OR pending_status IN ('pending', "
+              "'consumed', 'cancelled')\n"
+              "    ) NOT VALID;",
+              "ck_account_device_registries_pending_status_0026\n"
+              "    CHECK (\n"
+              "        pending_status IS NULL\n"
+              "        OR pending_status IN ('pending', "
+              "'consumed', 'cancelled')\n"
+              "    );"), True),
+        ("0026 generation step two allowed rejected",
+         once("NEW.generation <> OLD.generation + 1",
+              "NEW.generation <> OLD.generation + 2"), True),
+        ("0026 begin overwrites live pending rejected",
+         once("OLD.pending_expires_at\n"
+              "                        > NEW.pending_created_at",
+              "OLD.pending_expires_at\n"
+              "                        > NEW.pending_created_at "
+              "+ interval '900 seconds'"), True),
+        ("0026 begin hour ceiling widened rejected",
+         nth("hour_count >= 5", "hour_count >= 6", 1), True),
+        ("0026 begin day ceiling widened rejected",
+         nth("day_count >= 10", "day_count >= 11", 1), True),
+        ("0026 begin hour window widened rejected",
+         nth("interval '3600 seconds'",
+             "interval '7200 seconds'", 1), True),
+        ("0026 reference hour ceiling widened rejected",
+         nth("hour_count >= 5", "hour_count >= 6", 2), True),
+        ("0026 cancel actor widened rejected",
+         once("AND primary_status = 'active'",
+              "AND primary_status IS NOT NULL"), True),
+        ("0026 cancel expiry boundary opened rejected",
+         once("NEW.pending_terminal_at\n"
+              "                    >= OLD.pending_expires_at",
+              "NEW.pending_terminal_at\n"
+              "                    > OLD.pending_expires_at"),
+         True),
+        ("0026 enroll without pending allowed rejected",
+         once("OLD.pending_status IS DISTINCT FROM 'pending'",
+              "OLD.pending_status IS NULL"), True),
+        ("0026 enroll slot not consumed rejected",
+         once("NEW.pending_status <> 'consumed'",
+              "NEW.pending_status IS NULL"), True),
+        ("0026 revoke slot movement allowed rejected",
+         once("NEW.last_operation_kind IN ('revoke', 'promote')\n"
+              "                    AND (NEW.pending_status",
+              "NEW.last_operation_kind IN ('promote')\n"
+              "                    AND (NEW.pending_status"),
+         True),
+        ("0026 entry consumed match dropped rejected",
+         once("head_pending_status IS DISTINCT FROM 'consumed'",
+              "head_pending_status IS NULL"), True),
+        ("0026 reference update allowed rejected",
+         once("IF TG_OP <> 'INSERT' THEN",
+              "IF TG_OP = 'DELETE' THEN"), True),
+        ("0026 reference generation match dropped rejected",
+         once("head_generation <> NEW.resulting_generation",
+              "head_generation IS NULL"), True),
+        ("0026 reference candidate axis added rejected",
+         once("    resulting_generation bigint NOT NULL,",
+              "    resulting_generation bigint NOT NULL,\n"
+              "    candidate_device_id uuid,"), True),
+        ("0026 validator empty slot references allowed rejected",
+         once("head_pending_status IS NULL AND ref_count <> 0",
+              "head_pending_status IS NULL AND ref_count < 0"),
+         True),
+        ("0026 validator hour ceiling widened rejected",
+         once("AND begun_at <= anchor.begun_at) > 5",
+              "AND begun_at <= anchor.begun_at) > 6"), True),
+        ("0026 validator day ceiling widened rejected",
+         once("AND begun_at <= anchor.begun_at) > 10",
+              "AND begun_at <= anchor.begun_at) > 11"), True),
+        ("0026 validator generation floor dropped rejected",
+         once("< revoked_count + min_promotes + ref_count",
+              "< revoked_count + min_promotes"), True),
+        ("0026 preflight state rows widened rejected",
+         once("FROM migration.applied_migrations) <> 26",
+              "FROM migration.applied_migrations) <> 25"), True),
+        ("0026 preflight definition hash edited rejected",
+         once("903828a652e0e67ad056b538de751776b6f08de6ab683a"
+              "3be5cd554d7311c4ef",
+              "003828a652e0e67ad056b538de751776b6f08de6ab683a"
+              "3be5cd554d7311c4ef"), True),
+        ("0026 worker grant added rejected",
+         once("GRANT SELECT, INSERT\n"
+              "    ON TABLE app.account_pending_device_begin_refs\n"
+              "    TO duetvault_app;",
+              "GRANT SELECT, INSERT\n"
+              "    ON TABLE app.account_pending_device_begin_refs\n"
+              "    TO duetvault_app;\n"
+              "GRANT SELECT\n"
+              "    ON TABLE app.account_pending_device_begin_refs\n"
+              "    TO duetvault_worker;"), True),
+        ("0026 app update grant added rejected",
+         once("GRANT SELECT, INSERT",
+              "GRANT SELECT, INSERT, UPDATE"), True),
+        ("0026 public revoke dropped rejected",
+         once("REVOKE ALL ON FUNCTION app.guard_account_devices() "
+              "FROM PUBLIC;",
+              "REVOKE ALL ON FUNCTION app.guard_account_devices() "
+              "FROM duetvault_app;"), True),
+        ("0026 clock window widened rejected",
+         nth("interval '60 seconds'", "interval '600 seconds'",
+             1), True),
+        ("0026 comment only noise accepted",
+         sql + "\n-- pending device slice comment noise\n",
+         False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0026 ")
+    return fixtures
+
+
+
 def validate_state_inventory_assert(runner_text: str):
     """Frozen executor-contract assert: exact inventory, raise-only."""
     checker = _Checker()
@@ -25161,6 +26259,8 @@ def main() -> int:
          validate_0024, mutation_fixtures_0024),
         ("0025_audit_notification_kinds", MIGRATION_0025,
          validate_0025, mutation_fixtures_0025),
+        ("0026_pending_device", MIGRATION_0026,
+         validate_0026, mutation_fixtures_0026),
         ("migration_runner STATE_INVENTORY_ASSERT_SQL "
          "(executor contract, not executed)", MIGRATION_RUNNER,
          validate_state_inventory_assert,
