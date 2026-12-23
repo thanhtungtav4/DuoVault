@@ -1009,18 +1009,24 @@
 //!   (cấm dummy UUID/`Option` bypass). Grant
 //!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
 //!   (`create`/`retry_create` exact phiên nguồn cho cả grant lẫn
-//!   khẳng định ghép cặp presenter máy nguồn, `confirm_receipt`
-//!   exact phiên đích cho khẳng định toàn vẹn presenter máy
-//!   đích, `initiate_promotion` exact phiên đích, binding không
+//!   khẳng định ghép cặp presenter máy nguồn, `mark_stored`
+//!   exact phiên nguồn cho khẳng định lưu tạm relay presenter
+//!   máy nguồn, `confirm_receipt` exact phiên đích cho khẳng
+//!   định toàn vẹn presenter máy đích, `initiate_promotion`
+//!   exact phiên đích, binding không
 //!   vào fingerprint/bản ghi/rehydrate/hiệu ứng/audit; thử lại
 //!   bằng chứng tươi bind phiên hiện tại/mới ack, không
 //!   bind/bind phiên cũ không ack): residual domain không thẩm
 //!   định binding thuộc presenter/phiên sống; endpoint chuyển
 //!   két fake ở tầng app suy expected từ scope + enforce phiên
-//!   sống/presenter đúng vai cho bốn thao tác (ba grant +
-//!   confirm; aggregate caller giữ, thao tác còn lại chưa
-//!   endpoint), khẳng định lưu tạm/dọn relay chưa bind, sổ
-//!   grant nguyên tử chưa
+//!   sống/presenter đúng vai cho năm thao tác (ba grant +
+//!   confirm + lưu tạm relay; aggregate caller giữ, thao tác
+//!   còn lại chưa endpoint; điều kiện wiring G1: khẳng định
+//!   lưu tạm re-mint được từ xác minh relay tươi trong phiên
+//!   retry), khẳng định dọn relay cố ý không bind phiên người
+//!   dùng (system attestation worker/scheduler sessionless,
+//!   residual xác thực nội bộ + xác minh xóa relay là BLOCK
+//!   sub-scope riêng), sổ grant nguyên tử chưa
 //!   trục phiên; con trỏ không đổi tới promote
 //!   hiệu lực, chờ
 //!   đổi email chặn create/confirm/initiate/effectuate nhưng dọn

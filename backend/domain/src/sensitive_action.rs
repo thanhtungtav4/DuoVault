@@ -917,17 +917,22 @@ impl PendingEmailChangeRetryBinding {
 /// thiết bị; riêng domain [`crate::vault_transfer`] đã enforce
 /// grant `TransferVault` + khẳng định ghép cặp (presenter máy
 /// nguồn) bind exact phiên nguồn kỳ vọng ở
-/// `create`/`retry_create`, khẳng định toàn vẹn nhận két
-/// (presenter máy đích) bind exact phiên đích kỳ vọng ở
-/// `confirm_receipt` và grant `PromoteVaultTransfer` bind
-/// exact phiên đích kỳ vọng ở `initiate_promotion` — bằng
-/// chứng không bind (`None`) tự fail. Endpoint chuyển két fake
-/// ở tầng app enforce phiên còn sống/presenter đúng vai cho
-/// bốn thao tác đó (ba grant + confirm) và suy phiên kỳ vọng
-/// từ scope (domain không thẩm định hai điều này). Residual:
-/// các thao tác chuyển két còn lại chưa endpoint, khẳng định
-/// lưu
-/// tạm/dọn relay chưa bind phiên, sổ tiêu hao grant nguyên tử
+/// `create`/`retry_create`, khẳng định lưu tạm relay
+/// (presenter máy nguồn) bind exact phiên nguồn kỳ vọng ở
+/// `mark_stored`, khẳng định toàn vẹn nhận két (presenter máy
+/// đích) bind exact phiên đích kỳ vọng ở `confirm_receipt` và
+/// grant `PromoteVaultTransfer` bind exact phiên đích kỳ vọng
+/// ở `initiate_promotion` — bằng chứng không bind (`None`) tự
+/// fail. Endpoint chuyển két fake ở tầng app enforce phiên
+/// còn sống/presenter đúng vai cho năm thao tác đó (ba grant +
+/// confirm + lưu tạm relay) và suy phiên kỳ vọng từ scope
+/// (domain không thẩm định hai điều này; điều kiện wiring G1:
+/// khẳng định lưu tạm re-mint được từ xác minh relay tươi
+/// trong phiên retry). Residual: các thao tác chuyển két còn
+/// lại chưa endpoint, khẳng định dọn relay cố ý không bind
+/// phiên người dùng (system attestation worker/scheduler
+/// sessionless, residual xác thực nội bộ + xác minh xóa relay
+/// là BLOCK sub-scope riêng), sổ tiêu hao grant nguyên tử
 /// chưa có trục phiên, và các
 /// aggregate/endpoint khác chưa enforce bind — residual ghi ở
 /// từng aggregate/endpoint.

@@ -18,7 +18,7 @@
 //! bind tài khoản + thiết bị/phiên trình diện theo
 //! [`AuthenticatedScope`] đối chiếu sổ thiết bị + sổ phiên fake
 //! trong store (session kiểm ở sáu thao tác sổ thiết bị và
-//! bốn thao tác chuyển két; chưa
+//! năm thao tác chuyển két; chưa
 //! xác thực thật/call-site register thật/logout, kho dev chưa kiểm
 //! session), một `public_code` generic duy nhất, không
 //! HTTP/DTO/credential thật, [`vault_transfer_endpoint`] —

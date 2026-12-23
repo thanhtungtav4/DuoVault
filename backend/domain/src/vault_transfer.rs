@@ -125,8 +125,12 @@
 //! `NoChange` **không ghi** (không tăng `generation`, không tiêu
 //! hao định danh, không hiệu ứng). `mark_stored` chỉ
 //! `StoreAndForward`, gửi đủ tổng, qua
-//! [`VerifiedRelayStoredAssertion`] exact (relay chỉ giữ
-//! ciphertext), trước hạn ghép cặp, vào `StoredOnRelay` với
+//! [`VerifiedRelayStoredAssertion`] exact bind exact phiên
+//! nguồn kỳ vọng `expected_session_binding` non-`Option` sau
+//! ảnh chụp, trước chính sách (không bind/lệch phiên là
+//! `AssertionMismatch` trong gắn kết exact, trước cửa sổ/ack/
+//! pha/hạn ghép cặp/tiến trình; relay chỉ giữ ciphertext),
+//! trước hạn ghép cặp, vào `StoredOnRelay` với
 //! `retention_deadline = now +
 //! retention` đã lưu, checked. `begin_receipt` `StoredOnRelay ->
 //! Receiving` bởi máy đích `TrustedSecondary` khi `now <
@@ -226,7 +230,10 @@
 //! (điểm không quay lại như hủy, complete sau deadline vẫn
 //! được); trước hạn `NoChange` không ghi.
 //! `confirm_relay_cleanup` qua [`VerifiedRelayCleanupAssertion`]
-//! exact (xóa vật lý gồm versions/delete markers/partial phía
+//! exact **không** bind phiên người dùng — khẳng định hệ
+//! thống (system attestation) của worker/scheduler dọn dẹp,
+//! cố ý sessionless để không brick dọn dẹp khi phiên người
+//! dùng đã chết (xóa vật lý gồm versions/delete markers/partial phía
 //! relay) đưa `Pending -> Confirmed` ở pha terminal/
 //! `Completed` và ở `ReceivedVerified`/`PromotePending` (lưu
 //! tạm xác nhận xóa không chờ promote kết thúc, kể cả sau
@@ -273,6 +280,8 @@
 //! `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain:
 //! `create`/`retry_create` đối chiếu exact phiên nguồn kỳ vọng
 //! cho cả grant lẫn khẳng định ghép cặp (presenter máy nguồn),
+//! `mark_stored` đối chiếu exact phiên nguồn kỳ vọng cho khẳng
+//! định lưu tạm relay (presenter máy nguồn),
 //! `confirm_receipt` đối chiếu exact phiên đích kỳ vọng cho
 //! khẳng định toàn vẹn (presenter máy đích),
 //! `initiate_promotion` đối chiếu exact phiên đích kỳ vọng;
@@ -282,18 +291,27 @@
 //! thuộc presenter nào hay phiên còn sống không — call-site
 //! phải suy `expected_session_binding` từ scope phiên sống
 //! của đúng máy trình diện (nguồn khi khởi tạo/thử lại khởi
-//! tạo, đích khi confirm/initiate) và mint grant/khẳng định
-//! trong chính phiên đó, cấm nhận binding từ request.
+//! tạo/lưu tạm relay, đích khi confirm/initiate) và mint
+//! grant/khẳng định trong chính phiên đó, cấm nhận binding từ
+//! request; điều kiện wiring G1: khẳng định lưu tạm phải
+//! re-mint được từ xác minh relay tươi trong phiên retry
+//! (cùng định danh thao tác dùng lại được), nếu không bind sẽ
+//! brick thử lại `mark_stored` sau đăng nhập lại.
 //! Endpoint chuyển két fake ở tầng app đã suy expected từ
 //! scope, kiểm phiên sống + presenter đúng vai và từ chối
-//! generic cho bốn thao tác (ba thao tác grant + confirm;
-//! khởi tạo/thử lại/confirm qua đó enforce luôn bind phiên
-//! của khẳng định ghép cặp/toàn vẹn). Khẳng định lưu tạm
-//! relay
-//! (`VerifiedRelayStoredAssertion`) và khẳng định dọn relay
-//! (`VerifiedRelayCleanupAssertion`) chưa bind phiên —
-//! residual giữ nguyên; sổ tiêu hao grant nguyên tử (atomic
-//! grant ledger) chưa có trục phiên.
+//! generic cho năm thao tác (ba thao tác grant + confirm +
+//! lưu tạm relay; khởi tạo/thử lại/lưu tạm/confirm qua đó
+//! enforce luôn bind phiên của khẳng định ghép cặp/lưu tạm/
+//! toàn vẹn). Khẳng định dọn relay
+//! (`VerifiedRelayCleanupAssertion`) cố ý **không** bind
+//! phiên người dùng: system attestation của worker/scheduler
+//! dọn dẹp sessionless, bind phiên user sẽ brick dọn dẹp khi
+//! phiên đã chết — residual là xác thực nội bộ
+//! worker/scheduler sessionless + xác minh xóa relay thật
+//! (BLOCK sub-scope riêng, cấm dummy UUID/`Option` bypass,
+//! không expose `confirm_relay_cleanup` qua endpoint phiên
+//! người dùng); sổ tiêu hao grant nguyên tử (atomic grant
+//! ledger) chưa có trục phiên.
 //!
 //! # Hiệu ứng đóng, thứ tự cố định, đúng một lần
 //!
@@ -463,8 +481,9 @@
 //! Mọi giá trị thẩm quyền (ảnh chụp, độ tin cậy chỉ qua
 //! `trust_state`, hạn chế, `other_active_transfer`, `now`, hàng
 //! rào kỳ vọng, chính sách, `expected_session_binding` của
-//! grant/khẳng định khởi tạo/thử lại/confirm/initiate suy từ
-//! scope phiên sống của đúng máy trình diện) suy từ CSDL/cấu
+//! grant/khẳng định khởi tạo/thử lại/lưu tạm/confirm/initiate
+//! suy từ scope phiên sống của đúng máy trình diện) suy từ
+//! CSDL/cấu
 //! hình server cùng giao
 //! dịch, không từ request/đồng hồ khách; phiên chỉ-OTP không bao
 //! giờ thành máy chính/thiết bị tin cậy. CSDL ràng buộc duy nhất
@@ -495,9 +514,12 @@
 //! hủy đã chốt CTO-TRANSFER-01 và tách trường ở domain; residual
 //! còn lại là tiêu thụ nguyên tử grant/fence/actor
 //! tại commit (sổ grant nguyên tử chưa trục phiên, khẳng định
-//! lưu tạm/dọn relay chưa bind phiên, endpoint chuyển két
-//! fake mới enforce trục phiên cho bốn thao tác (ba grant +
-//! confirm, gồm khẳng định ghép cặp/toàn vẹn) — domain chỉ
+//! dọn relay cố ý không bind phiên người dùng — system
+//! attestation sessionless, residual xác thực nội bộ
+//! worker/scheduler + xác minh xóa relay là BLOCK sub-scope
+//! riêng; endpoint chuyển két fake mới enforce trục phiên cho
+//! năm thao tác (ba grant + confirm + lưu tạm relay, gồm
+//! khẳng định ghép cặp/lưu tạm/toàn vẹn) — domain chỉ
 //! đối chiếu exact binding được trình, không thẩm định
 //! presenter/phiên sống),
 //! người nhận thông báo/email, cơ chế ack wipe G2 và
@@ -1180,8 +1202,16 @@ impl VerifiedVaultPairingAssertion {
 /// tài khoản/chuyển/thao tác/ảnh chụp két/`total_bytes` trong cửa
 /// sổ. Relay chỉ giữ ciphertext, không khóa; khẳng định không mang
 /// khóa/token/đường dẫn/tên tệp/IP. Trường riêng tư, không
-/// `Clone`/`Copy`/`Serialize`, `Debug` đã che, tiêu hao theo giá
-/// trị kể cả khi bị từ chối.
+/// `Clone`/`Copy`/`Serialize`, `Debug` đã che; dựng qua
+/// `from_server_verification` (không bind phiên) hoặc
+/// `from_server_verification_with_session` (bind exact phiên
+/// máy nguồn trình diện — `mark_stored` bắt buộc đường này,
+/// đối chiếu `expected_session_binding` trong gắn kết exact,
+/// không bind/lệch phiên là `AssertionMismatch` trước cửa sổ/
+/// ack `AlreadyApplied`/pha/hạn ghép cặp/tiến trình). Tiêu hao
+/// theo giá trị kể cả khi bị từ chối. Binding phiên riêng tư,
+/// không getter, không vào fingerprint/bản ghi/rehydrate/CSDL/
+/// hiệu ứng/audit.
 pub struct VerifiedRelayStoredAssertion {
     account_id: AccountId,
     transfer_id: VaultTransferId,
@@ -1190,6 +1220,7 @@ pub struct VerifiedRelayStoredAssertion {
     total_bytes: u64,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    session_binding: Option<GrantSessionBinding>,
 }
 
 impl VerifiedRelayStoredAssertion {
@@ -1199,6 +1230,9 @@ impl VerifiedRelayStoredAssertion {
     /// đã tải xong. Rủi ro tồn dư: domain không tự thẩm định được
     /// ciphertext ở relay (G1/G2); tầng gọi mint sai là bản lưu
     /// tạm giả — aggregate chỉ kiểm gắn kết/cửa sổ/pha/tiến trình.
+    /// Đường này **không** bind phiên: `mark_stored` từ chối
+    /// fail-closed `AssertionMismatch`; chỉ
+    /// [`Self::from_server_verification_with_session`] qua được.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub const fn from_server_verification(
@@ -1210,6 +1244,75 @@ impl VerifiedRelayStoredAssertion {
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
+        Self::from_parts(
+            account_id,
+            transfer_id,
+            operation_id,
+            vault_snapshot_id,
+            total_bytes,
+            observed_at,
+            valid_until,
+            None,
+        )
+    }
+
+    /// Như [`Self::from_server_verification`] nhưng bind exact
+    /// phiên đăng nhập của máy nguồn sẽ trình diện khẳng định:
+    /// `mark_stored` đối chiếu exact `expected_session_binding`
+    /// suy từ scope phiên sống của máy nguồn (không bind/lệch
+    /// phiên — kể cả phiên máy đích, phiên lạ hay phiên nguồn cũ
+    /// trình ở phiên mới — là `AssertionMismatch` trong gắn kết
+    /// exact, trước cửa sổ/ack `AlreadyApplied`/pha/hạn ghép
+    /// cặp/tiến trình). Chỉ mint sau xác minh relay thật trong
+    /// chính phiên đó; điều kiện wiring G1: khẳng định phải
+    /// re-mint được từ xác minh relay tươi trong phiên retry,
+    /// nếu không bind sẽ brick thử lại sau đăng nhập lại.
+    /// Domain không thẩm định binding thuộc presenter/phiên
+    /// sống.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification_with_session(
+        account_id: AccountId,
+        transfer_id: VaultTransferId,
+        operation_id: VaultTransferOperationId,
+        vault_snapshot_id: VaultSnapshotId,
+        total_bytes: u64,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: GrantSessionBinding,
+    ) -> Self {
+        Self::from_parts(
+            account_id,
+            transfer_id,
+            operation_id,
+            vault_snapshot_id,
+            total_bytes,
+            observed_at,
+            valid_until,
+            Some(session_binding),
+        )
+    }
+
+    /// Bằng chứng có bind exact phiên `expected` hay không:
+    /// không bind là `false` với mọi phiên. Nhận tham chiếu
+    /// để nhất quán với khẳng định ghép cặp/toàn vẹn;
+    /// `mark_stored` chỉ đối chiếu binding này một lần.
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: &GrantSessionBinding) -> bool {
+        self.session_binding.as_ref() == Some(expected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn from_parts(
+        account_id: AccountId,
+        transfer_id: VaultTransferId,
+        operation_id: VaultTransferOperationId,
+        vault_snapshot_id: VaultSnapshotId,
+        total_bytes: u64,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> Self {
         Self {
             account_id,
             transfer_id,
@@ -1218,6 +1321,7 @@ impl VerifiedRelayStoredAssertion {
             total_bytes,
             observed_at,
             valid_until,
+            session_binding,
         }
     }
 
@@ -1412,7 +1516,12 @@ impl VerifiedVaultReceiptIntegrityAssertion {
 /// Khẳng định dọn relay đã được **server xác minh**: ciphertext/
 /// phiên relay của đúng lần chuyển/kênh đã bị xóa vật lý, gồm
 /// versions, delete markers và partial upload phía relay, gắn chặt
-/// tài khoản/chuyển/thao tác/kênh trong cửa sổ. Trường riêng tư,
+/// tài khoản/chuyển/thao tác/kênh trong cửa sổ. System
+/// attestation của worker/scheduler dọn dẹp, cố ý **không**
+/// bind phiên người dùng (bind sẽ brick dọn dẹp khi phiên đã
+/// chết; residual xác thực nội bộ worker/scheduler sessionless
+/// và xác minh xóa relay thật là BLOCK sub-scope riêng, cấm
+/// dummy UUID/`Option` bypass). Trường riêng tư,
 /// không `Clone`/`Copy`/`Serialize`, `Debug` đã che, tiêu hao theo
 /// giá trị kể cả khi bị từ chối; không token/đường dẫn/IP.
 pub struct VerifiedRelayCleanupAssertion {
@@ -3058,9 +3167,18 @@ impl VaultTransfer {
     }
 
     /// Đánh dấu ciphertext đã lưu tạm ở relay: chỉ
-    /// `StoreAndForward`, gửi đủ tổng, khẳng định exact, trước hạn
-    /// ghép cặp; vào `StoredOnRelay` với hạn retention từ retention
-    /// đã lưu lúc khởi tạo, checked.
+    /// `StoreAndForward`, gửi đủ tổng, khẳng định exact bind
+    /// exact phiên nguồn `expected_session_binding` non-`Option`
+    /// sau ảnh chụp, trước chính sách (không bind/lệch phiên
+    /// `AssertionMismatch` trong gắn kết exact, trước cửa sổ/
+    /// ack thử lại/pha/hạn ghép cặp/tiến trình; domain không
+    /// thẩm định binding thuộc presenter/phiên sống, call-site
+    /// suy từ scope máy nguồn), trước hạn ghép cặp; vào
+    /// `StoredOnRelay` với hạn retention từ retention đã lưu lúc
+    /// khởi tạo, checked. Thử lại exact trình khẳng định tươi
+    /// bind phiên hiện tại (cùng hay mới sau đăng nhập lại) nhận
+    /// `AlreadyApplied` không đặt lại retention; khẳng định
+    /// cũ/không bind/bind phiên đích không ack.
     ///
     /// # Errors
     ///
@@ -3070,6 +3188,7 @@ impl VaultTransfer {
         operation_id: VaultTransferOperationId,
         assertion: VerifiedRelayStoredAssertion,
         snapshot: &VaultTransferSnapshot,
+        expected_session_binding: GrantSessionBinding,
         policy: VaultTransferPolicy,
         now: UnixSeconds,
     ) -> Result<VaultTransferOutcome, VaultTransferError> {
@@ -3088,6 +3207,7 @@ impl VaultTransfer {
             || assertion.operation_id != operation_id
             || assertion.vault_snapshot_id != self.vault_snapshot_id
             || assertion.total_bytes != self.total_bytes
+            || !assertion.is_bound_to_session(&expected_session_binding)
         {
             return Err(VaultTransferError::AssertionMismatch);
         }
@@ -5539,20 +5659,46 @@ mod tests {
         operation
     }
 
+    /// Khẳng định lưu tạm relay mặc định bind exact phiên
+    /// nguồn fixture (presenter máy nguồn).
     fn stored_assertion(
         f: &Fx,
         operation: VaultTransferOperationId,
         now: i64,
     ) -> VerifiedRelayStoredAssertion {
-        VerifiedRelayStoredAssertion::from_server_verification(
-            f.account,
-            f.transfer,
-            operation,
-            f.vault_snapshot,
-            TOTAL,
-            at(now),
-            at(now + 300),
-        )
+        stored_assertion_in_session(f, operation, now, Some(source_session_binding()))
+    }
+
+    /// Như [`stored_assertion`] với binding tường minh
+    /// (`None` = đường mint cũ không bind, domain phải chối
+    /// fail-closed).
+    fn stored_assertion_in_session(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        now: i64,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> VerifiedRelayStoredAssertion {
+        match session_binding {
+            Some(binding) => VerifiedRelayStoredAssertion::from_server_verification_with_session(
+                f.account,
+                f.transfer,
+                operation,
+                f.vault_snapshot,
+                TOTAL,
+                at(now),
+                at(now + 300),
+                binding,
+            ),
+            None => VerifiedRelayStoredAssertion::from_server_verification(
+                f.account,
+                f.transfer,
+                operation,
+                f.vault_snapshot,
+                TOTAL,
+                at(now),
+                at(now + 300),
+            ),
+        }
     }
 
     fn mark_stored_ok(t: &mut VaultTransfer, f: &Fx, now: i64) -> VaultTransferOperationId {
@@ -5562,6 +5708,7 @@ mod tests {
                 operation,
                 stored_assertion(f, operation, now),
                 &snap_source(f),
+                source_session_binding(),
                 policy(),
                 at(now),
             )
@@ -6704,6 +6851,7 @@ mod tests {
                 stored_op,
                 stored_assertion(&f, stored_op, 999),
                 &snap_source(&f),
+                source_session_binding(),
                 cto,
                 at(999),
             )
@@ -6745,6 +6893,7 @@ mod tests {
                 op,
                 stored_assertion(f, op, 130),
                 &snap_source(f),
+                source_session_binding(),
                 cto,
                 at(130),
             )
@@ -7509,6 +7658,7 @@ mod tests {
                     stored_op,
                     stored_assertion(&f, stored_op, 1_000),
                     &snap_source(&f),
+                    source_session_binding(),
                     cto,
                     at(1_000),
                 )
@@ -7545,6 +7695,7 @@ mod tests {
             stored_op,
             stored_assertion(&f, stored_op, 130),
             &snap_source(&f),
+            source_session_binding(),
             cto,
             at(130),
         )
@@ -7882,6 +8033,7 @@ mod tests {
                 stored_op,
                 stored_assertion(&f, stored_op, 130),
                 &snap_source(&f),
+                source_session_binding(),
                 short_retention,
                 at(130),
             )
@@ -9794,8 +9946,9 @@ mod tests {
                     operation,
                     stored_assertion(&f, operation, 130),
                     &snap_source(&f),
+                    source_session_binding(),
                     policy(),
-                    at(130)
+                    at(130),
                 ),
                 Err(VaultTransferError::InvalidPhase)
             );
@@ -9811,15 +9964,16 @@ mod tests {
                 operation,
                 stored_assertion(&f, operation, 130),
                 &snap_source(&f),
+                source_session_binding(),
                 policy(),
-                at(130)
+                at(130),
             ),
             Err(VaultTransferError::ProgressIncomplete)
         );
         progress_ok(&mut t, &f, f.source, TOTAL, 125);
         // Khẳng định lệch từng trục.
         for assertion in [
-            VerifiedRelayStoredAssertion::from_server_verification(
+            VerifiedRelayStoredAssertion::from_server_verification_with_session(
                 f.other_account,
                 f.transfer,
                 VaultTransferOperationId::new(),
@@ -9827,8 +9981,9 @@ mod tests {
                 TOTAL,
                 at(130),
                 at(430),
+                source_session_binding(),
             ),
-            VerifiedRelayStoredAssertion::from_server_verification(
+            VerifiedRelayStoredAssertion::from_server_verification_with_session(
                 f.account,
                 VaultTransferId::new(),
                 VaultTransferOperationId::new(),
@@ -9836,8 +9991,9 @@ mod tests {
                 TOTAL,
                 at(130),
                 at(430),
+                source_session_binding(),
             ),
-            VerifiedRelayStoredAssertion::from_server_verification(
+            VerifiedRelayStoredAssertion::from_server_verification_with_session(
                 f.account,
                 f.transfer,
                 VaultTransferOperationId::new(),
@@ -9845,8 +10001,9 @@ mod tests {
                 TOTAL,
                 at(130),
                 at(430),
+                source_session_binding(),
             ),
-            VerifiedRelayStoredAssertion::from_server_verification(
+            VerifiedRelayStoredAssertion::from_server_verification_with_session(
                 f.account,
                 f.transfer,
                 VaultTransferOperationId::new(),
@@ -9854,6 +10011,7 @@ mod tests {
                 TOTAL - 1,
                 at(130),
                 at(430),
+                source_session_binding(),
             ),
         ] {
             // Thao tác trình khác thao tác gắn trong khẳng định ở
@@ -9861,12 +10019,19 @@ mod tests {
             // thao tác ở dưới.
             let operation = VaultTransferOperationId::new();
             assert_eq!(
-                t.mark_stored(operation, assertion, &snap_source(&f), policy(), at(130)),
+                t.mark_stored(
+                    operation,
+                    assertion,
+                    &snap_source(&f),
+                    source_session_binding(),
+                    policy(),
+                    at(130)
+                ),
                 Err(VaultTransferError::AssertionMismatch)
             );
         }
         let operation = VaultTransferOperationId::new();
-        let bad_snapshot = VerifiedRelayStoredAssertion::from_server_verification(
+        let bad_snapshot = VerifiedRelayStoredAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -9874,13 +10039,21 @@ mod tests {
             TOTAL,
             at(130),
             at(430),
+            source_session_binding(),
         );
         assert_eq!(
-            t.mark_stored(operation, bad_snapshot, &snap_source(&f), policy(), at(130)),
+            t.mark_stored(
+                operation,
+                bad_snapshot,
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(130)
+            ),
             Err(VaultTransferError::AssertionMismatch)
         );
         let operation = VaultTransferOperationId::new();
-        let bad_total = VerifiedRelayStoredAssertion::from_server_verification(
+        let bad_total = VerifiedRelayStoredAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -9888,14 +10061,22 @@ mod tests {
             TOTAL - 1,
             at(130),
             at(430),
+            source_session_binding(),
         );
         assert_eq!(
-            t.mark_stored(operation, bad_total, &snap_source(&f), policy(), at(130)),
+            t.mark_stored(
+                operation,
+                bad_total,
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(130)
+            ),
             Err(VaultTransferError::AssertionMismatch)
         );
         // Cửa sổ quá dài / quan sát trước mốc ghi cuối / hết hạn.
         let operation = VaultTransferOperationId::new();
-        let assertion = VerifiedRelayStoredAssertion::from_server_verification(
+        let assertion = VerifiedRelayStoredAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -9903,13 +10084,21 @@ mod tests {
             TOTAL,
             at(130),
             at(130 + CAP + 1),
+            source_session_binding(),
         );
         assert_eq!(
-            t.mark_stored(operation, assertion, &snap_source(&f), policy(), at(130)),
+            t.mark_stored(
+                operation,
+                assertion,
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(130)
+            ),
             Err(VaultTransferError::AssertionWindowTooLong)
         );
         let operation = VaultTransferOperationId::new();
-        let assertion = VerifiedRelayStoredAssertion::from_server_verification(
+        let assertion = VerifiedRelayStoredAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -9917,9 +10106,17 @@ mod tests {
             TOTAL,
             at(120),
             at(420),
+            source_session_binding(),
         );
         assert_eq!(
-            t.mark_stored(operation, assertion, &snap_source(&f), policy(), at(130)),
+            t.mark_stored(
+                operation,
+                assertion,
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(130)
+            ),
             Err(VaultTransferError::AssertionOutsideValidityWindow)
         );
         // Actor đích không đánh dấu lưu được.
@@ -9929,14 +10126,15 @@ mod tests {
                 operation,
                 stored_assertion(&f, operation, 130),
                 &snap_destination(&f),
+                source_session_binding(),
                 policy(),
-                at(130)
+                at(130),
             ),
             Err(VaultTransferError::ActorNotAuthorized)
         );
         // Tại hạn phiên: hết hạn phiên.
         let operation = VaultTransferOperationId::new();
-        let assertion = VerifiedRelayStoredAssertion::from_server_verification(
+        let assertion = VerifiedRelayStoredAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -9944,14 +10142,16 @@ mod tests {
             TOTAL,
             at(100 + TTL),
             at(100 + TTL + 300),
+            source_session_binding(),
         );
         assert_eq!(
             t.mark_stored(
                 operation,
                 assertion,
                 &snap_source(&f),
+                source_session_binding(),
                 policy(),
-                at(100 + TTL)
+                at(100 + TTL),
             ),
             Err(VaultTransferError::SessionExpired)
         );
@@ -11453,8 +11653,9 @@ mod tests {
                 mark_operation,
                 stored_assertion(&f, mark_operation, 135),
                 &snap_source(&f),
+                source_session_binding(),
                 policy(),
-                at(135)
+                at(135),
             ),
             Ok(VaultTransferOutcome::AlreadyApplied)
         );
@@ -11595,7 +11796,7 @@ mod tests {
         begin_ok(&mut t, &f, 110);
         progress_ok(&mut t, &f, f.source, TOTAL, 120);
         let operation = VaultTransferOperationId::new();
-        let bad = VerifiedRelayStoredAssertion::from_server_verification(
+        let bad = VerifiedRelayStoredAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -11603,9 +11804,17 @@ mod tests {
             TOTAL,
             at(130),
             at(430),
+            source_session_binding(),
         );
         assert_eq!(
-            t.mark_stored(operation, bad, &snap_source(&f), policy(), at(130)),
+            t.mark_stored(
+                operation,
+                bad,
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(130)
+            ),
             Err(VaultTransferError::AssertionMismatch)
         );
         assert!(
@@ -11613,8 +11822,9 @@ mod tests {
                 operation,
                 stored_assertion(&f, operation, 130),
                 &snap_source(&f),
+                source_session_binding(),
                 policy(),
-                at(130)
+                at(130),
             )
             .is_ok()
         );
@@ -12503,7 +12713,7 @@ mod tests {
         begin_ok(&mut t, &f, 110);
         progress_ok(&mut t, &f, f.source, TOTAL, 120);
         let operation = VaultTransferOperationId::new();
-        let assertion = VerifiedRelayStoredAssertion::from_server_verification(
+        let assertion = VerifiedRelayStoredAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -12511,14 +12721,16 @@ mod tests {
             TOTAL,
             at(130),
             at(130 + CAP),
+            source_session_binding(),
         );
         assert!(
             t.mark_stored(
                 operation,
                 assertion,
                 &snap_source(&f),
+                source_session_binding(),
                 policy(),
-                at(130 + CAP - 1)
+                at(130 + CAP - 1),
             )
             .is_ok()
         );
@@ -12626,6 +12838,7 @@ mod tests {
                     operation,
                     stored_assertion(&f, operation, now),
                     &snapshot,
+                    source_session_binding(),
                     policy(),
                     at(now),
                 ),
@@ -14140,11 +14353,12 @@ mod tests {
                 operation,
                 stored_assertion(&f, operation, 150),
                 &snap_source(&f),
+                source_session_binding(),
                 VaultTransferPolicy {
                     max_evidence_window_secs: 299,
                     ..huge
                 },
-                at(150)
+                at(150),
             ),
             Err(VaultTransferError::AssertionWindowTooLong)
         );
@@ -14154,11 +14368,12 @@ mod tests {
                 operation,
                 stored_assertion(&f, operation, 150),
                 &snap_source(&f),
+                source_session_binding(),
                 VaultTransferPolicy {
                     max_evidence_window_secs: 300,
                     ..huge
                 },
-                at(150)
+                at(150),
             )
             .is_ok()
         );
@@ -14369,7 +14584,7 @@ mod tests {
         );
         let generation = t.generation();
         let operation = VaultTransferOperationId::new();
-        let assertion = VerifiedRelayStoredAssertion::from_server_verification(
+        let assertion = VerifiedRelayStoredAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -14377,9 +14592,17 @@ mod tests {
             TOTAL,
             at(now + 3),
             at(i64::MAX - 1),
+            source_session_binding(),
         );
         assert_eq!(
-            t.mark_stored(operation, assertion, &snap_source(&f), extreme, at(now + 3)),
+            t.mark_stored(
+                operation,
+                assertion,
+                &snap_source(&f),
+                source_session_binding(),
+                extreme,
+                at(now + 3)
+            ),
             Err(VaultTransferError::Overflow)
         );
         assert_eq!(t.phase(), VaultTransferPhase::Transferring);
@@ -15066,8 +15289,9 @@ mod tests {
                     operation,
                     stored_assertion(&f, operation, 200),
                     &snap_source(&f),
+                    source_session_binding(),
                     policy(),
-                    at(200)
+                    at(200),
                 ),
                 Err(VaultTransferError::InvalidPhase),
                 "mark {phase:?}"
@@ -15489,8 +15713,9 @@ mod tests {
                     operation,
                     stored_assertion(&f, operation, 130),
                     &with_other(Some(f.source)),
+                    source_session_binding(),
                     policy(),
-                    at(130)
+                    at(130),
                 )
                 .is_ok()
             );
@@ -15911,8 +16136,9 @@ mod tests {
                 operation,
                 stored_assertion(&f, operation, 130),
                 &pending(Some(f.source)),
+                source_session_binding(),
                 policy(),
-                at(130)
+                at(130),
             )
             .is_ok()
         );
@@ -16083,8 +16309,9 @@ mod tests {
                     operation,
                     stored_assertion(&f, operation, 210),
                     &snapshot,
+                    source_session_binding(),
                     policy(),
-                    at(210)
+                    at(210),
                 ),
                 Err(VaultTransferError::SourceNotTrustedPrimary),
                 "mark source {source_trust:?}"
@@ -16361,8 +16588,9 @@ mod tests {
                     operation,
                     stored_assertion(&f, operation, 210),
                     &snap(&f, actor),
+                    source_session_binding(),
                     policy(),
-                    at(210)
+                    at(210),
                 ),
                 Err(VaultTransferError::ActorNotAuthorized)
             );
@@ -16449,7 +16677,7 @@ mod tests {
         begin_ok(&mut t, &f, 110);
         progress_ok(&mut t, &f, f.source, TOTAL, 120);
         let mark_operation = mark_stored_ok(&mut t, &f, 130);
-        let bad = VerifiedRelayStoredAssertion::from_server_verification(
+        let bad = VerifiedRelayStoredAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             mark_operation,
@@ -16457,12 +16685,20 @@ mod tests {
             TOTAL,
             at(135),
             at(435),
+            source_session_binding(),
         );
         assert_eq!(
-            t.mark_stored(mark_operation, bad, &snap_source(&f), policy(), at(135)),
+            t.mark_stored(
+                mark_operation,
+                bad,
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(135)
+            ),
             Err(VaultTransferError::AssertionMismatch)
         );
-        let stale = VerifiedRelayStoredAssertion::from_server_verification(
+        let stale = VerifiedRelayStoredAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             mark_operation,
@@ -16470,9 +16706,17 @@ mod tests {
             TOTAL,
             at(129),
             at(429),
+            source_session_binding(),
         );
         assert_eq!(
-            t.mark_stored(mark_operation, stale, &snap_source(&f), policy(), at(135)),
+            t.mark_stored(
+                mark_operation,
+                stale,
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(135)
+            ),
             Err(VaultTransferError::AssertionOutsideValidityWindow)
         );
         assert_eq!(
@@ -16480,8 +16724,9 @@ mod tests {
                 mark_operation,
                 stored_assertion(&f, mark_operation, 135),
                 &snap_source(&f),
+                source_session_binding(),
                 policy(),
-                at(135)
+                at(135),
             ),
             Ok(VaultTransferOutcome::AlreadyApplied)
         );
@@ -20572,6 +20817,290 @@ mod tests {
     }
 
     #[test]
+    fn stored_assertion_bound_to_source_session_mark_and_retry() {
+        // Khẳng định lưu tạm presenter máy nguồn: không bind,
+        // bind chéo phiên đích, bind phiên lạ, bind phiên nguồn
+        // cũ trình ở phiên nguồn mới đều `AssertionMismatch`,
+        // pha/generation/mốc lưu/retention nguyên vẹn, không
+        // hiệu ứng; định danh thao tác không cháy, bind đúng
+        // phiên nguồn cùng UUID lưu được. `Debug` che cả bản
+        // bind lẫn không bind.
+        let f = fx();
+        let mut t = create_ok(&f, VaultTransferChannel::StoreAndForward);
+        begin_ok(&mut t, &f, 110);
+        progress_ok(&mut t, &f, f.source, TOTAL, 120);
+        let generation = t.generation();
+        let operation = VaultTransferOperationId::new();
+        let bound = stored_assertion(&f, operation, 130);
+        assert!(bound.is_bound_to_session(&source_session_binding()));
+        assert!(!bound.is_bound_to_session(&destination_session_binding()));
+        assert!(!bound.is_bound_to_session(&source_new_session_binding()));
+        assert_eq!(format!("{bound:?}"), "VerifiedRelayStoredAssertion (..)");
+        let unbound = stored_assertion_in_session(&f, operation, 130, None);
+        assert!(!unbound.is_bound_to_session(&source_session_binding()));
+        assert_eq!(format!("{unbound:?}"), "VerifiedRelayStoredAssertion (..)");
+        for (session_binding, expected) in [
+            (None, source_session_binding()),
+            (
+                Some(destination_session_binding()),
+                source_session_binding(),
+            ),
+            (
+                Some(other_presenter_session_binding()),
+                source_session_binding(),
+            ),
+            (Some(source_session_binding()), source_new_session_binding()),
+        ] {
+            assert_eq!(
+                t.mark_stored(
+                    operation,
+                    stored_assertion_in_session(&f, operation, 130, session_binding),
+                    &snap_source(&f),
+                    expected,
+                    policy(),
+                    at(130),
+                ),
+                Err(VaultTransferError::AssertionMismatch)
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::Transferring);
+            assert_eq!(t.generation(), generation);
+            assert_eq!(t.stored_at(), None);
+            assert_eq!(t.retention_deadline(), None);
+        }
+        assert_eq!(
+            VaultTransferError::AssertionMismatch.public_code(),
+            "vault.transfer_not_available"
+        );
+        assert_eq!(
+            t.mark_stored(
+                operation,
+                stored_assertion(&f, operation, 130),
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(130),
+            ),
+            Ok(VaultTransferOutcome::Applied {
+                effects: audit_notify(
+                    &f,
+                    VaultTransferAuditKind::StoredOnRelay,
+                    VaultTransferNotificationKind::StoredOnRelay,
+                ),
+            })
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::StoredOnRelay);
+        assert_eq!(t.stored_at(), Some(at(130)));
+        assert_eq!(t.retention_deadline(), Some(at(130 + RETENTION)));
+        let generation = t.generation();
+
+        // Thử lại exact: khẳng định không bind/chéo phiên đích
+        // không ack; khẳng định bind phiên nguồn cũ trình ở
+        // phiên nguồn mới không ack; khẳng định tươi bind đúng
+        // phiên hiện tại (cùng phiên hay phiên mới sau đăng
+        // nhập lại) mới ack, retention/mốc lưu không đặt lại.
+        for (session_binding, expected) in [
+            (None, source_session_binding()),
+            (
+                Some(destination_session_binding()),
+                source_session_binding(),
+            ),
+            (Some(source_session_binding()), source_new_session_binding()),
+            (None, source_new_session_binding()),
+            (
+                Some(destination_session_binding()),
+                source_new_session_binding(),
+            ),
+        ] {
+            assert_eq!(
+                t.mark_stored(
+                    operation,
+                    stored_assertion_in_session(&f, operation, 131, session_binding),
+                    &snap_source(&f),
+                    expected,
+                    policy(),
+                    at(131),
+                ),
+                Err(VaultTransferError::AssertionMismatch)
+            );
+            assert_eq!(t.generation(), generation);
+            assert_eq!(t.stored_at(), Some(at(130)));
+            assert_eq!(t.retention_deadline(), Some(at(130 + RETENTION)));
+        }
+        for (session_binding, expected) in [
+            (source_session_binding(), source_session_binding()),
+            (source_new_session_binding(), source_new_session_binding()),
+        ] {
+            assert_eq!(
+                t.mark_stored(
+                    operation,
+                    stored_assertion_in_session(&f, operation, 131, Some(session_binding)),
+                    &snap_source(&f),
+                    expected,
+                    policy(),
+                    at(131),
+                ),
+                Ok(VaultTransferOutcome::AlreadyApplied)
+            );
+            assert_eq!(t.generation(), generation);
+            assert_eq!(t.stored_at(), Some(at(130)));
+            assert_eq!(t.retention_deadline(), Some(at(130 + RETENTION)));
+        }
+    }
+
+    #[test]
+    fn stored_assertion_binding_checked_before_window_phase_progress_deadline() {
+        // Lệch binding thắng mọi lỗi sau gắn kết exact: cửa sổ
+        // khẳng định hết hạn, sai pha, gửi chưa đủ, quá hạn
+        // ghép cặp đều `AssertionMismatch` khi không bind/bind
+        // chéo; bind đúng phiên nguồn cùng thao tác mới lộ lỗi
+        // gốc, chứng minh từng điều kiện thật đã vi phạm.
+        let f = fx();
+        let mut t = create_ok(&f, VaultTransferChannel::StoreAndForward);
+        let operation = VaultTransferOperationId::new();
+
+        // Sai pha (`Paired`, chưa begin): không bind là
+        // `AssertionMismatch` trước `InvalidPhase`.
+        assert_eq!(
+            t.mark_stored(
+                operation,
+                stored_assertion_in_session(&f, operation, 110, None),
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(110),
+            ),
+            Err(VaultTransferError::AssertionMismatch)
+        );
+        assert_eq!(
+            t.mark_stored(
+                operation,
+                stored_assertion(&f, operation, 110),
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(110),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Paired);
+
+        // Gửi chưa đủ: bind chéo phiên đích là
+        // `AssertionMismatch` trước `ProgressIncomplete`.
+        begin_ok(&mut t, &f, 110);
+        progress_ok(&mut t, &f, f.source, 40, 120);
+        assert_eq!(
+            t.mark_stored(
+                operation,
+                stored_assertion_in_session(
+                    &f,
+                    operation,
+                    130,
+                    Some(destination_session_binding()),
+                ),
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(130),
+            ),
+            Err(VaultTransferError::AssertionMismatch)
+        );
+        assert_eq!(
+            t.mark_stored(
+                operation,
+                stored_assertion(&f, operation, 130),
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(130),
+            ),
+            Err(VaultTransferError::ProgressIncomplete)
+        );
+        progress_ok(&mut t, &f, f.source, TOTAL, 125);
+        let generation = t.generation();
+
+        // Cửa sổ đã hết hạn: không bind/bind chéo là
+        // `AssertionMismatch` thắng lỗi cửa sổ.
+        let expired_stored = |binding: Option<GrantSessionBinding>| match binding {
+            Some(binding) => VerifiedRelayStoredAssertion::from_server_verification_with_session(
+                f.account,
+                f.transfer,
+                operation,
+                f.vault_snapshot,
+                TOTAL,
+                at(0),
+                at(10),
+                binding,
+            ),
+            None => VerifiedRelayStoredAssertion::from_server_verification(
+                f.account,
+                f.transfer,
+                operation,
+                f.vault_snapshot,
+                TOTAL,
+                at(0),
+                at(10),
+            ),
+        };
+        for (binding, expected_error) in [
+            (None, VaultTransferError::AssertionMismatch),
+            (
+                Some(destination_session_binding()),
+                VaultTransferError::AssertionMismatch,
+            ),
+            (
+                Some(source_session_binding()),
+                VaultTransferError::AssertionOutsideValidityWindow,
+            ),
+        ] {
+            assert_eq!(
+                t.mark_stored(
+                    operation,
+                    expired_stored(binding),
+                    &snap_source(&f),
+                    source_session_binding(),
+                    policy(),
+                    at(130),
+                ),
+                Err(expected_error)
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::Transferring);
+            assert_eq!(t.generation(), generation);
+            assert_eq!(t.stored_at(), None);
+            assert_eq!(t.retention_deadline(), None);
+        }
+
+        // Tại hạn ghép cặp: khẳng định tươi không bind là
+        // `AssertionMismatch` trước `SessionExpired`; bind đúng
+        // mới lộ lỗi hạn.
+        assert_eq!(
+            t.mark_stored(
+                operation,
+                stored_assertion_in_session(&f, operation, 100 + TTL, None),
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(100 + TTL),
+            ),
+            Err(VaultTransferError::AssertionMismatch)
+        );
+        assert_eq!(
+            t.mark_stored(
+                operation,
+                stored_assertion(&f, operation, 100 + TTL),
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(100 + TTL),
+            ),
+            Err(VaultTransferError::SessionExpired)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Transferring);
+        assert_eq!(t.generation(), generation);
+        assert_eq!(t.stored_at(), None);
+        assert_eq!(t.retention_deadline(), None);
+    }
+
+    #[test]
     fn receipt_assertion_unbound_store_forward_no_cleanup_effects() {
         // Lưu tạm: confirm bị chặn vì binding không phát hiệu
         // ứng cleanup nào — cleanup giữ `NotRequired`, pha giữ
@@ -21498,6 +22027,7 @@ mod tests {
                 operation,
                 stored_assertion(f, operation, now),
                 &snap_source(f),
+                source_session_binding(),
                 policy(),
                 at(now),
             ),
@@ -21709,6 +22239,7 @@ mod tests {
                     operation,
                     stored_assertion(&f, operation, now),
                     &snapshot,
+                    source_session_binding(),
                     action_policy,
                     at(now),
                 ),
