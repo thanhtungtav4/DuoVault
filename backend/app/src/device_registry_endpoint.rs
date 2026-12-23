@@ -100,8 +100,17 @@
 //!   request/phiên; presenter vẫn bị kiểm phiên sống + thiết bị
 //!   `Active` nguồn/đích. Scheduler không phiên (sessionless) là
 //!   BLOCK sub-scope riêng, cấm dummy UUID/`Option` bypass. Grant
-//!   `TransferVault`/`PromoteVaultTransfer` bind phiên là phần
-//!   riêng ở endpoint chuyển két. Mint bind phiên là kỷ luật
+//!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
+//!   chuyển két (`create`/`retry_create` đối chiếu exact phiên
+//!   nguồn kỳ vọng, `initiate_promotion` exact phiên đích kỳ
+//!   vọng, grant không bind tự fail); endpoint này không có thao
+//!   tác chuyển két và chưa có endpoint chuyển két enforce trục
+//!   phiên — residual: domain không thẩm định binding thuộc
+//!   presenter/phiên sống, call-site suy expected từ scope,
+//!   endpoint chuyển két tương lai có nghĩa vụ suy expected từ
+//!   scope phiên sống + presenter đúng máy, pairing/receipt
+//!   chưa bind, sổ grant nguyên tử chưa trục phiên. Mint bind
+//!   phiên là kỷ luật
 //!   call-site phía server (grant:
 //!   `from_server_verification_with_binding_and_session`;
 //!   assertion: `from_server_verification_with_session`, chỉ sau
@@ -189,11 +198,14 @@
 //!   register mới tới khi có retention/prune, timing quét tuyến
 //!   tính chưa xử lý. G1 thật: bản ghi phiên kiểm trong cùng
 //!   transaction PostgreSQL với đối chiếu trình diện.
-//! - Bind phiên của grant/assertion/token hiện chỉ enforce ở
-//!   endpoint sổ thiết bị này; các
-//!   aggregate/endpoint khác chưa bắt buộc (bằng chứng không bind
-//!   vẫn dùng được ở đó, domain aggregate không enforce trục
-//!   phiên), sổ tiêu thụ grant nguyên tử tầng app chưa mang trục
+//! - Bind phiên của grant/assertion/token enforce ở endpoint sổ
+//!   thiết bị này; riêng grant `TransferVault`/
+//!   `PromoteVaultTransfer` enforce ở domain chuyển két (đối
+//!   chiếu exact expected phiên nguồn/đích, chưa có endpoint
+//!   chuyển két enforce phiên sống/presenter); các
+//!   aggregate/endpoint khác chưa bắt buộc (bằng chứng không
+//!   bind vẫn dùng được ở đó), pairing/receipt chuyển két chưa
+//!   bind, sổ tiêu thụ grant nguyên tử tầng app chưa mang trục
 //!   phiên vào tuple đối chiếu, và chuyển đổi grant sang biên
 //!   nhận lifecycle/item làm rơi binding. Mở rộng enforce sang
 //!   các đường còn lại là phần sau, không suy ra từ phần này.
@@ -973,7 +985,7 @@ mod tests {
             },
             action,
             Some(
-                VerifiedReauthentication::from_server_verification_with_binding(
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
                     f.account,
                     Some(actor),
                     SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
@@ -987,6 +999,9 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
+                    // Grant bind phiên của actor trình grant:
+                    // nguồn khi khởi tạo, đích khi initiate.
+                    Some(fixture_session(f, actor).session_binding()),
                 ),
             ),
             SensitiveActionPolicy {
@@ -998,9 +1013,11 @@ mod tests {
     }
 
     /// Token hoàn tất chuyển trực tiếp primary -> secondary mint
-    /// qua aggregate vault_transfer thật (fake), effectuate tại
-    /// `now_offset + 60`, bind exact phiên presenter sẽ trình
-    /// promote (`presenter_binding` suy từ cùng scope promote).
+    /// qua aggregate vault_transfer thật (fake): grant khởi tạo
+    /// bind phiên nguồn, grant initiate bind phiên đích,
+    /// effectuate tại `now_offset + 60`, token bind exact phiên
+    /// presenter sẽ trình promote (`presenter_binding` suy từ
+    /// cùng scope promote).
     fn direct_promotion_evidence(
         f: &Fx,
         presenter_binding: GrantSessionBinding,
@@ -1063,6 +1080,7 @@ mod tests {
                 at(now_offset + 300),
             ),
             &snapshot(Some(f.primary), OtherActiveVaultTransfer::None),
+            fixture_session(f, f.primary).session_binding(),
             policy,
             at(now_offset),
         )
@@ -1120,6 +1138,7 @@ mod tests {
                     now_offset,
                 ),
                 &snap,
+                fixture_session(f, f.secondary).session_binding(),
                 policy,
                 at(now_offset),
             )

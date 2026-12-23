@@ -384,13 +384,15 @@
 //!   [`ids::VaultBackupOperationId`], nhận `AlreadyApplied`;
 //!   (6) khởi tạo chuyển két FR-02a còn là thao tác cuối của
 //!   aggregate chuyển két, grant `TransferVault` tươi cùng UUID
-//!   với [`ids::VaultTransferOperationId`] (grant tiêu thụ lúc
-//!   khởi tạo), nhận `AlreadyApplied`; (7) khởi tạo promote
-//!   chuyển két FR-02a còn là thao tác cuối của aggregate chuyển
-//!   két, grant `PromoteVaultTransfer` tươi cùng UUID với
-//!   [`ids::VaultTransferOperationId`] (grant tiêu thụ lúc khởi
-//!   tạo promote, mở cửa sổ hủy 24 giờ), nhận `AlreadyApplied`
-//!   không đặt lại mốc hiệu lực.
+//!   với [`ids::VaultTransferOperationId`] bind exact phiên
+//!   nguồn hiện tại (grant tiêu thụ lúc khởi tạo), nhận
+//!   `AlreadyApplied`; (7) khởi tạo promote chuyển két FR-02a
+//!   còn là thao tác cuối của aggregate chuyển két, grant
+//!   `PromoteVaultTransfer` tươi cùng UUID với
+//!   [`ids::VaultTransferOperationId`] bind exact phiên đích
+//!   hiện tại (grant tiêu thụ lúc khởi tạo promote, mở cửa sổ
+//!   hủy 24 giờ), nhận `AlreadyApplied` không đặt lại mốc hiệu
+//!   lực.
 //!   Thử lại promote
 //!   chuyển máy chính trực tiếp không trình grant nên không phải
 //!   ngoại lệ; đăng ký thiết bị, chuyển máy chính từ bản sao lưu,
@@ -957,7 +959,9 @@
 //!   hiệu/thất bại, cleanup relay `NotRequired`/`Pending`/
 //!   `Confirmed`. Khởi tạo tiêu hao grant §4.4 `TransferVault`
 //!   (máy trình = nguồn = máy chính, mật khẩu két/sinh trắc, nghĩa
-//!   vụ rỗng, cờ thử lại `false`, UUID trùng thao tác) + khẳng định
+//!   vụ rỗng, cờ thử lại `false`, UUID trùng thao tác, bind exact
+//!   phiên nguồn kỳ vọng `expected_session_binding` non-`Option`;
+//!   grant không bind tự fail) + khẳng định
 //!   ghép cặp tại chỗ exact cùng tài khoản (cấm ghép cặp từ xa/OTP/
 //!   passkey/cờ máy khách), nguồn `TrustedPrimary`, đích
 //!   `TrustedSecondary`, tài khoản `Active`, hạn chế `None`, không
@@ -974,8 +978,9 @@
 //!   mint token, lưu tạm phát xóa ciphertext relay ngay tại
 //!   confirm (cleanup `Pending`/`Confirmed` được ở
 //!   `ReceivedVerified`/`PromotePending`, thao tác kết thúc
-//!   không phát lại/reset `Confirmed`); khởi tạo promote bằng grant `PromoteVaultTransfer`
-//!   tươi trên máy đích mở cửa sổ hủy 24 giờ (`PromotePending`,
+//!   không phát lại/reset `Confirmed`); khởi tạo promote bằng
+//!   grant `PromoteVaultTransfer` tươi bind exact phiên đích kỳ
+//!   vọng trên máy đích mở cửa sổ hủy 24 giờ (`PromotePending`,
 //!   chậm nhất 24 giờ trước `received_deadline`), effectuate sau
 //!   cửa sổ mới mint token hoàn tất bind exact phiên presenter sẽ
 //!   trình promote (actor hệ thống `None`/máy đích đều nhận
@@ -1001,9 +1006,18 @@
 //!   complete -> CAS cả hai aggregate + audit/outbox đúng một lần,
 //!   promote reject rollback effectuate, cấm re-mint token, lỗi
 //!   hủy toàn bộ; scheduler không phiên là BLOCK sub-scope riêng
-//!   (cấm dummy UUID/`Option` bypass), grant
-//!   `TransferVault`/`PromoteVaultTransfer` bind phiên là phần
-//!   riêng; con trỏ không đổi tới promote hiệu lực, chờ
+//!   (cấm dummy UUID/`Option` bypass). Grant
+//!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
+//!   (`create`/`retry_create` exact phiên nguồn,
+//!   `initiate_promotion` exact phiên đích, binding không vào
+//!   fingerprint/bản ghi/rehydrate; thử lại grant tươi bind
+//!   phiên hiện tại/mới ack, không bind/bind phiên cũ không
+//!   ack): residual domain không thẩm định binding thuộc
+//!   presenter/phiên sống, call-site suy expected từ scope,
+//!   chưa wrapper/endpoint chuyển két enforce (endpoint tương
+//!   lai có nghĩa vụ đó), pairing/receipt chưa bind, sổ grant
+//!   nguyên tử chưa trục phiên; con trỏ không đổi tới promote
+//!   hiệu lực, chờ
 //!   đổi email chặn create/confirm/initiate/effectuate nhưng dọn
 //!   dẹp vẫn chạy. Hiệu ứng
 //!   đóng thứ tự cố định audit đầu (cleanup relay: audit ->

@@ -50,7 +50,11 @@
 //! { destination }` **lúc khởi tạo** (không phải lúc promote):
 //! máy trình grant = máy nguồn = máy chính hiện tại, phương thức
 //! mật khẩu két/sinh trắc, nghĩa vụ rỗng, cờ thử lại đổi email
-//! `false`, UUID grant trùng UUID thao tác khởi tạo. Kèm
+//! `false`, UUID grant trùng UUID thao tác khởi tạo, và grant
+//! bind exact phiên nguồn kỳ vọng `expected_session_binding`
+//! (tham số non-`Option` sau ảnh chụp, trước chính sách; grant
+//! cũ không bind `None` tự fail `GrantMismatch` trong gắn kết
+//! exact đầu tiên, trước nghĩa vụ/phương thức/cửa sổ). Kèm
 //! [`VerifiedVaultPairingAssertion`] gắn exact tài khoản/chuyển/
 //! thao tác/cặp máy/kênh/ảnh chụp két/`total_bytes`/khai báo dung
 //! lượng két ciphertext/consent/mốc:
@@ -144,7 +148,12 @@
 //! `PromoteInitiationTooLate`), bởi máy đích `TrustedSecondary`
 //! trình grant exact `PromoteVaultTransfer { destination }`
 //! (mật khẩu két/sinh trắc, nghĩa vụ cửa sổ hủy, cửa sổ grant
-//! `min(max_evidence, 300)`), nguồn `TrustedPrimary` hoặc
+//! `min(max_evidence, 300)`, bind exact phiên đích kỳ vọng
+//! `expected_session_binding` non-`Option` sau ảnh chụp, trước
+//! chính sách; grant cũ không bind `None` tự fail
+//! `GrantMismatch` trong gắn kết exact đầu tiên, trước nghĩa
+//! vụ/phương thức/digest/cửa sổ/pha), nguồn `TrustedPrimary`
+//! hoặc
 //! `Revoked`, vào `PromotePending` với `promote_initiated_at`/
 //! `promote_effective_at = initiated + window` checked — biên
 //! `effective == received_deadline` hợp lệ. Trong cửa sổ hủy máy
@@ -254,9 +263,24 @@
 //! bị từ chối, token bind phiên khác bị endpoint/store từ chối
 //! generic/`ScopeSessionMismatch`. Scheduler không phiên
 //! (sessionless) là BLOCK sub-scope riêng, cấm dummy
-//! UUID/`Option` bypass; grant
-//! `TransferVault`/`PromoteVaultTransfer` bind phiên là phần
-//! riêng.
+//! UUID/`Option` bypass. Grant
+//! `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain:
+//! `create`/`retry_create` đối chiếu exact phiên nguồn kỳ vọng,
+//! `initiate_promotion` đối chiếu exact phiên đích kỳ vọng;
+//! binding không vào fingerprint/bản ghi/rehydrate/CSDL.
+//! Residual: domain chỉ đối chiếu exact hai binding được trình,
+//! **không** thẩm định binding thuộc presenter nào hay phiên
+//! còn sống không — call-site phải suy `expected_session_binding`
+//! từ scope phiên sống của đúng máy trình grant (nguồn khi
+//! khởi tạo/thử lại khởi tạo, đích khi initiate) và mint grant
+//! trong chính phiên đó, cấm nhận binding từ request. Phần này
+//! domain-only, chưa có wrapper/endpoint chuyển két enforce
+//! trục phiên; endpoint tương lai có nghĩa vụ suy expected từ
+//! scope, kiểm phiên sống + presenter đúng máy và từ chối
+//! generic trước khi chạm aggregate. Khẳng định ghép cặp
+//! (pairing) và khẳng định toàn vẹn nhận két (receipt) chưa
+//! bind phiên; sổ tiêu hao grant nguyên tử (atomic grant
+//! ledger) chưa có trục phiên.
 //!
 //! # Hiệu ứng đóng, thứ tự cố định, đúng một lần
 //!
@@ -312,12 +336,17 @@
 //! giữa các không gian định danh thao tác cùng tài khoản. **Ngoại
 //! lệ tiêu hao thứ sáu**: thử lại khởi tạo exact còn là thao tác
 //! cuối qua [`VaultTransfer::retry_create`] trình grant tươi cùng
-//! UUID nhận `AlreadyApplied` không tiêu hao lại
-//! `SensitiveOperationId`, không hiệu ứng, sổ không coi là xung
-//! đột; khởi tạo mới tiêu hao nguyên tử cùng giao dịch/CAS/audit/
-//! outbox. **Ngoại lệ tiêu hao thứ bảy**: thử lại
-//! `initiate_promotion` exact còn là thao tác cuối trình grant
-//! `PromoteVaultTransfer` tươi cùng UUID nhận `AlreadyApplied`
+//! UUID bind exact phiên nguồn hiện tại (cùng phiên hay phiên
+//! nguồn mới sau đăng nhập lại đều được, binding không vào
+//! fingerprint; grant không bind hay bind phiên cũ trình ở
+//! phiên mới không ack `GrantMismatch`) nhận `AlreadyApplied`
+//! không tiêu hao lại `SensitiveOperationId`, không hiệu ứng,
+//! sổ không coi là xung đột; khởi tạo mới tiêu hao nguyên tử
+//! cùng giao dịch/CAS/audit/outbox. **Ngoại lệ tiêu hao thứ
+//! bảy**: thử lại `initiate_promotion` exact còn là thao tác
+//! cuối trình grant `PromoteVaultTransfer` tươi cùng UUID bind
+//! exact phiên đích hiện tại (phiên đích mới ack được, grant
+//! không bind/bind phiên cũ không ack) nhận `AlreadyApplied`
 //! không tiêu hao lại, không đặt lại `promote_effective_at`,
 //! không hiệu ứng; thử lại `effectuate_promotion` exact nhận
 //! `AlreadyApplied` **không** mint token lần hai, bất kể binding
@@ -418,7 +447,9 @@
 //!
 //! Mọi giá trị thẩm quyền (ảnh chụp, độ tin cậy chỉ qua
 //! `trust_state`, hạn chế, `other_active_transfer`, `now`, hàng
-//! rào kỳ vọng, chính sách) suy từ CSDL/cấu hình server cùng giao
+//! rào kỳ vọng, chính sách, `expected_session_binding` của
+//! grant khởi tạo/thử lại/initiate suy từ scope phiên sống của
+//! đúng máy trình grant) suy từ CSDL/cấu hình server cùng giao
 //! dịch, không từ request/đồng hồ khách; phiên chỉ-OTP không bao
 //! giờ thành máy chính/thiết bị tin cậy. CSDL ràng buộc duy nhất
 //! một chuyển active mỗi tài khoản (kể cả cleanup `Pending`) và
@@ -447,7 +478,11 @@
 //! G2 đóng fail-closed: TTL ghép cặp/relay/lưu tạm/nhận + cửa sổ
 //! hủy đã chốt CTO-TRANSFER-01 và tách trường ở domain; residual
 //! còn lại là tiêu thụ nguyên tử grant/fence/actor
-//! tại commit, người nhận thông báo/email, cơ chế ack wipe G2 và
+//! tại commit (sổ grant nguyên tử chưa trục phiên, khẳng định
+//! pairing/receipt chưa bind phiên, endpoint chuyển két tương
+//! lai chưa enforce trục phiên — domain chỉ đối chiếu exact
+//! binding được trình, không thẩm định presenter/phiên sống),
+//! người nhận thông báo/email, cơ chế ack wipe G2 và
 //! kiểm chứng staging/integration, công nghệ kết nối cục bộ chéo
 //! nền tảng,
 //! cơ chế ghép cặp/toàn vẹn/ack wipe, người nhận thông báo, cảnh
@@ -2223,18 +2258,20 @@ impl VaultTransfer {
 
     /// Gắn kết grant `TransferVault` dùng chung khởi tạo/thử lại
     /// khởi tạo, trước cửa sổ: tài khoản/đích trong action/máy
-    /// trình = nguồn/UUID thao tác/cờ thử lại đổi email `false`
-    /// lệch bất kỳ trục nào là `GrantMismatch`, rồi nghĩa vụ rỗng,
-    /// rồi phương thức mật khẩu két/sinh trắc. Cửa sổ grant kiểm
-    /// riêng sau gắn kết khẳng định ghép cặp ở từng đường (sàn
-    /// mốc khác nhau: khởi tạo mới không sàn, thử lại sàn mốc sự
-    /// kiện cuối).
+    /// trình = nguồn/UUID thao tác/cờ thử lại đổi email `false`/
+    /// bind exact phiên kỳ vọng `expected_session_binding` (grant
+    /// cũ không bind `None` tự fail) lệch bất kỳ trục nào là
+    /// `GrantMismatch`, rồi nghĩa vụ rỗng, rồi phương thức mật
+    /// khẩu két/sinh trắc. Cửa sổ grant kiểm riêng sau gắn kết
+    /// khẳng định ghép cặp ở từng đường (sàn mốc khác nhau: khởi
+    /// tạo mới không sàn, thử lại sàn mốc sự kiện cuối).
     fn check_transfer_grant(
         grant: &SensitiveActionGrant,
         account_id: AccountId,
         source_device_id: DeviceId,
         destination_device_id: DeviceId,
         operation_id: VaultTransferOperationId,
+        expected_session_binding: GrantSessionBinding,
     ) -> Result<(), VaultTransferError> {
         if grant.account_id() != account_id
             || grant.action()
@@ -2244,6 +2281,7 @@ impl VaultTransfer {
             || grant.device_id() != Some(source_device_id)
             || grant.operation_id().as_uuid() != operation_id.as_uuid()
             || grant.is_pending_email_change_retry()
+            || !grant.is_bound_to_session(expected_session_binding)
         {
             return Err(VaultTransferError::GrantMismatch);
         }
@@ -2259,8 +2297,10 @@ impl VaultTransfer {
     /// Gắn kết grant `PromoteVaultTransfer` lúc khởi tạo promote,
     /// trước cửa sổ: tài khoản/đích trong action/máy trình =
     /// máy đích (`Some(destination)`)/UUID thao tác/cờ thử lại
-    /// đổi email `false` lệch bất kỳ trục nào là `GrantMismatch`,
-    /// rồi nghĩa vụ đúng
+    /// đổi email `false`/bind exact phiên kỳ vọng
+    /// `expected_session_binding` (grant cũ không bind `None` tự
+    /// fail) lệch bất kỳ trục nào là `GrantMismatch`, rồi nghĩa
+    /// vụ đúng
     /// `[VaultTransferPromoteCancellationWindow]`, rồi phương
     /// thức mật khẩu két/sinh trắc, rồi binding digest
     /// `digest_version == 1` và mọi digest khác 0 (phòng thủ sâu:
@@ -2270,6 +2310,7 @@ impl VaultTransfer {
         &self,
         grant: &SensitiveActionGrant,
         operation_id: VaultTransferOperationId,
+        expected_session_binding: GrantSessionBinding,
     ) -> Result<(), VaultTransferError> {
         if grant.account_id() != self.account_id
             || grant.action()
@@ -2279,6 +2320,7 @@ impl VaultTransfer {
             || grant.device_id() != Some(self.destination_device_id)
             || grant.operation_id().as_uuid() != operation_id.as_uuid()
             || grant.is_pending_email_change_retry()
+            || !grant.is_bound_to_session(expected_session_binding)
         {
             return Err(VaultTransferError::GrantMismatch);
         }
@@ -2352,8 +2394,11 @@ impl VaultTransfer {
 
 impl VaultTransfer {
     /// Khởi tạo lần chuyển `Paired`, `generation` 1: tiêu hao grant
-    /// §4.4 `TransferVault { destination }` lúc khởi tạo kèm khẳng
-    /// định ghép cặp tại chỗ exact (xem doc module). Tầng gọi tiêu
+    /// §4.4 `TransferVault { destination }` bind exact phiên
+    /// nguồn `expected_session_binding` lúc khởi tạo kèm khẳng
+    /// định ghép cặp tại chỗ exact (xem doc module; domain không
+    /// thẩm định binding thuộc presenter/phiên sống, call-site
+    /// suy từ scope). Tầng gọi tiêu
     /// hao `SensitiveOperationId` lần đầu nguyên tử cùng giao dịch/
     /// CAS/audit/outbox và ràng buộc một chuyển active mỗi tài
     /// khoản; thử lại exact còn là thao tác cuối đi qua
@@ -2372,6 +2417,7 @@ impl VaultTransfer {
         grant: SensitiveActionGrant,
         pairing: VerifiedVaultPairingAssertion,
         snapshot: &VaultTransferSnapshot,
+        expected_session_binding: GrantSessionBinding,
         policy: VaultTransferPolicy,
         now: UnixSeconds,
     ) -> Result<VaultTransferCreateOutcome, VaultTransferError> {
@@ -2391,6 +2437,7 @@ impl VaultTransfer {
             source,
             destination,
             operation_id,
+            expected_session_binding,
         )?;
         if pairing.account_id != snapshot.account_id
             || pairing.transfer_id != transfer_id
@@ -2546,8 +2593,11 @@ impl VaultTransfer {
     }
 
     /// Thử lại khởi tạo exact còn là thao tác cuối — **ngoại lệ
-    /// tiêu hao thứ sáu**: trình grant + ghép cặp tươi cùng UUID
-    /// thao tác, fingerprint mọi trục exact (kể cả TTL/retention đã
+    /// tiêu hao thứ sáu**: trình grant bind exact phiên nguồn
+    /// hiện tại `expected_session_binding` (cùng phiên hay phiên
+    /// mới; không bind/bind phiên cũ không ack) + ghép cặp tươi
+    /// cùng UUID thao tác, fingerprint mọi trục exact (kể cả
+    /// TTL/retention đã
     /// áp lúc khởi tạo — chính sách hiện hành chỉ validate + trần
     /// cửa sổ grant/ghép cặp tươi, TTL/retention hiện hành đổi
     /// không gây xung đột), nhận `AlreadyApplied` không tiêu hao lại
@@ -2566,6 +2616,7 @@ impl VaultTransfer {
         grant: SensitiveActionGrant,
         pairing: VerifiedVaultPairingAssertion,
         snapshot: &VaultTransferSnapshot,
+        expected_session_binding: GrantSessionBinding,
         policy: VaultTransferPolicy,
         now: UnixSeconds,
     ) -> Result<VaultTransferOutcome, VaultTransferError> {
@@ -2611,6 +2662,7 @@ impl VaultTransfer {
             self.source_device_id,
             self.destination_device_id,
             operation_id,
+            expected_session_binding,
         )?;
         if pairing.account_id != self.account_id
             || pairing.transfer_id != self.transfer_id
@@ -3026,9 +3078,12 @@ impl VaultTransfer {
     /// tiêu hao grant §4.4 `PromoteVaultTransfer { destination }`
     /// trên chính máy đích `TrustedSecondary` (reauth tươi mật
     /// khẩu két/sinh trắc, nghĩa vụ đúng cửa sổ hủy, UUID grant
-    /// trùng UUID thao tác, cửa sổ grant theo trần nhỏ hơn
+    /// trùng UUID thao tác, bind exact phiên đích
+    /// `expected_session_binding`, cửa sổ grant theo trần nhỏ hơn
     /// `min(max_evidence_window_secs, 300)`, binding digest hợp
-    /// lệ). Nguồn `TrustedPrimary` hoặc `Revoked` (mất máy nguồn
+    /// lệ; domain không thẩm định binding thuộc presenter/phiên
+    /// sống, call-site suy từ scope). Nguồn `TrustedPrimary`
+    /// hoặc `Revoked` (mất máy nguồn
     /// sau khi đích đã nhận đủ không chặn promote, AC-35), con
     /// trỏ vẫn máy nguồn, chờ đổi email chặn. Chỉ khi
     /// `now <= received_deadline -
@@ -3051,6 +3106,7 @@ impl VaultTransfer {
         operation_id: VaultTransferOperationId,
         grant: SensitiveActionGrant,
         snapshot: &VaultTransferSnapshot,
+        expected_session_binding: GrantSessionBinding,
         policy: VaultTransferPolicy,
         now: UnixSeconds,
     ) -> Result<VaultTransferOutcome, VaultTransferError> {
@@ -3065,7 +3121,7 @@ impl VaultTransfer {
             method: grant.method(),
         };
         let is_retry = self.identify_retry(operation_id, &kind)?;
-        self.check_promote_grant(&grant, operation_id)?;
+        self.check_promote_grant(&grant, operation_id, expected_session_binding)?;
         check_window(
             grant.observed_at(),
             grant.valid_until(),
@@ -4808,6 +4864,34 @@ mod tests {
             .unwrap()
     }
 
+    /// Binding phiên nguồn fixture: grant `TransferVault` mặc
+    /// định bind exact phiên này, `create`/`retry_create` nhận
+    /// nó làm `expected_session_binding`.
+    fn source_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x534f_5552_4345_0001))
+            .unwrap()
+    }
+
+    /// Phiên nguồn mới sau đăng nhập lại (thử lại khởi tạo).
+    fn source_new_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x534f_5552_4345_0002))
+            .unwrap()
+    }
+
+    /// Binding phiên đích fixture: grant `PromoteVaultTransfer`
+    /// mặc định bind exact phiên này, `initiate_promotion` nhận
+    /// nó làm `expected_session_binding`.
+    fn destination_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x4445_5354_0000_0001))
+            .unwrap()
+    }
+
+    /// Phiên đích mới sau đăng nhập lại (thử lại initiate).
+    fn destination_new_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x4445_5354_0000_0002))
+            .unwrap()
+    }
+
     struct Fx {
         account: AccountId,
         other_account: AccountId,
@@ -4889,7 +4973,8 @@ mod tests {
     }
 
     /// Grant qua cổng §4.4 thật; ngữ cảnh khai máy chính như server
-    /// suy, aggregate kiểm lại gắn kết với ảnh chụp của nó.
+    /// suy, aggregate kiểm lại gắn kết với ảnh chụp của nó. Mặc
+    /// định bind phiên nguồn fixture (đường `TransferVault`).
     #[allow(clippy::too_many_arguments)]
     fn mint_grant(
         account: AccountId,
@@ -4901,7 +4986,7 @@ mod tests {
         valid_until: UnixSeconds,
         mint_now: UnixSeconds,
     ) -> SensitiveActionGrant {
-        mint_grant_with_trust(
+        mint_grant_with_trust_and_session(
             account,
             action,
             operation_uuid,
@@ -4911,9 +4996,13 @@ mod tests {
             observed,
             valid_until,
             mint_now,
+            Some(source_session_binding()),
         )
     }
 
+    /// Như [`mint_grant`] với độ tin cậy tường minh; mặc định bind
+    /// phiên đích fixture (mọi caller trực tiếp là đường
+    /// `PromoteVaultTransfer`).
     #[allow(clippy::too_many_arguments)]
     fn mint_grant_with_trust(
         account: AccountId,
@@ -4926,6 +5015,33 @@ mod tests {
         valid_until: UnixSeconds,
         mint_now: UnixSeconds,
     ) -> SensitiveActionGrant {
+        mint_grant_with_trust_and_session(
+            account,
+            action,
+            operation_uuid,
+            method,
+            trust,
+            device,
+            observed,
+            valid_until,
+            mint_now,
+            Some(destination_session_binding()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mint_grant_with_trust_and_session(
+        account: AccountId,
+        action: SensitiveAction,
+        operation_uuid: uuid::Uuid,
+        method: ReauthenticationMethod,
+        trust: DeviceTrustState,
+        device: Option<DeviceId>,
+        observed: UnixSeconds,
+        valid_until: UnixSeconds,
+        mint_now: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> SensitiveActionGrant {
         let context = SensitiveActionContext {
             account_id: account,
             account_state: AccountState::Active,
@@ -4934,7 +5050,7 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: AccountRestriction::None,
         };
-        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding_and_session(
             account,
             device,
             SensitiveOperationId::from_uuid(operation_uuid).unwrap(),
@@ -4948,6 +5064,7 @@ mod tests {
                 audience_digest: [3; 32],
                 digest_version: 1,
             },
+            session_binding,
         );
         authorize_sensitive_action(
             context,
@@ -4967,17 +5084,35 @@ mod tests {
         destination: DeviceId,
         now: UnixSeconds,
     ) -> SensitiveActionGrant {
-        mint_grant(
+        transfer_grant_in_session(
+            f,
+            operation,
+            destination,
+            now,
+            Some(source_session_binding()),
+        )
+    }
+
+    fn transfer_grant_in_session(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        destination: DeviceId,
+        now: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> SensitiveActionGrant {
+        mint_grant_with_trust_and_session(
             f.account,
             SensitiveAction::TransferVault {
                 destination_device: destination,
             },
             operation.as_uuid(),
             ReauthenticationMethod::VaultPassword,
+            DeviceTrustState::TrustedPrimary,
             Some(f.source),
             now,
             at(now.get() + 300),
             now,
+            session_binding,
         )
     }
 
@@ -4995,7 +5130,23 @@ mod tests {
         method: ReauthenticationMethod,
         now: UnixSeconds,
     ) -> SensitiveActionGrant {
-        mint_grant_with_trust(
+        promote_grant_in_session(
+            f,
+            operation,
+            method,
+            now,
+            Some(destination_session_binding()),
+        )
+    }
+
+    fn promote_grant_in_session(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        method: ReauthenticationMethod,
+        now: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> SensitiveActionGrant {
+        mint_grant_with_trust_and_session(
             f.account,
             SensitiveAction::PromoteVaultTransfer {
                 destination_device: f.destination,
@@ -5007,6 +5158,7 @@ mod tests {
             now,
             at(now.get() + 300),
             now,
+            session_binding,
         )
     }
 
@@ -5059,6 +5211,7 @@ mod tests {
             transfer_grant(f, operation, f.destination, at(100)),
             pairing(f, operation, channel, at(100)),
             &snapshot,
+            source_session_binding(),
             policy(),
             at(100),
         )
@@ -5201,6 +5354,7 @@ mod tests {
                 operation,
                 promote_grant(f, operation, at(now)),
                 &snap_destination(f),
+                destination_session_binding(),
                 policy(),
                 at(now),
             )
@@ -5721,6 +5875,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(100)),
                 pairing_assertion,
                 &snapshot,
+                source_session_binding(),
                 policy_value,
                 at(now),
             )
@@ -5825,6 +5980,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(399)),
                 pairing_window(operation, 100, 400),
                 &snapshot,
+                source_session_binding(),
                 cap_policy,
                 at(399),
             )
@@ -5839,6 +5995,7 @@ mod tests {
                     transfer_grant(&f, operation, f.destination, at(grant_now)),
                     pairing_window(operation, observed, valid),
                     &snapshot,
+                    source_session_binding(),
                     cap_policy,
                     at(now),
                 )
@@ -5878,6 +6035,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(110)),
                 pairing(&f, operation, VaultTransferChannel::Local, at(110)),
                 &retry_snapshot,
+                source_session_binding(),
                 VaultTransferPolicy {
                     max_evidence_window_secs: 901,
                     ..policy()
@@ -5896,6 +6054,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(110)),
                 pairing(&f, operation, VaultTransferChannel::Local, at(110)),
                 &retry_snapshot,
+                source_session_binding(),
                 VaultTransferPolicy {
                     max_evidence_window_secs: 200,
                     ..policy()
@@ -5911,6 +6070,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(110)),
                 pairing(&f, operation, VaultTransferChannel::Local, at(110)),
                 &retry_snapshot,
+                source_session_binding(),
                 cap_policy,
                 at(110),
             ),
@@ -6644,6 +6804,7 @@ mod tests {
                     at(now + 300),
                 ),
                 &snapshot,
+                source_session_binding(),
                 cto,
                 at(now),
             )
@@ -7222,6 +7383,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(110)),
                 pairing(&f, operation, VaultTransferChannel::RealtimeRelay, at(110)),
                 &retry_snapshot,
+                source_session_binding(),
                 VaultTransferPolicy {
                     pairing_ttl_secs: 800,
                     relay_session_ttl_secs: 80_000,
@@ -7237,6 +7399,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(110)),
                 pairing(&f, operation, VaultTransferChannel::RealtimeRelay, at(110)),
                 &retry_snapshot,
+                source_session_binding(),
                 VaultTransferPolicy {
                     relay_session_ttl_secs: 899,
                     ..cto
@@ -7584,6 +7747,7 @@ mod tests {
                     transfer_grant(&f, operation, f.destination, at(100)),
                     pairing,
                     &snapshot,
+                    source_session_binding(),
                     policy(),
                     at(100),
                 )
@@ -7641,6 +7805,7 @@ mod tests {
             grant,
             pairing,
             &snapshot,
+            source_session_binding(),
             policy(),
             at(100),
         )
@@ -7686,6 +7851,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(100)),
                 pairing,
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(100),
             )
@@ -7743,6 +7909,7 @@ mod tests {
                     transfer_grant(&f, operation, f.destination, at(100)),
                     pairing(&f, operation, VaultTransferChannel::Local, at(100)),
                     &snapshot,
+                    source_session_binding(),
                     bad,
                     at(100),
                 )
@@ -7956,6 +8123,7 @@ mod tests {
                     transfer_grant(&f, operation, f.destination, at(100)),
                     pairing(&f, operation, VaultTransferChannel::Local, at(100)),
                     &snapshot,
+                    source_session_binding(),
                     policy(),
                     at(100),
                 )
@@ -8003,6 +8171,7 @@ mod tests {
                 grant,
                 pairing(&f, operation, VaultTransferChannel::Local, at(100)),
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(100)
             )
@@ -8018,6 +8187,7 @@ mod tests {
                 transfer_grant(&f, operation, f.third, at(100)),
                 pairing(&f, operation, VaultTransferChannel::Local, at(100)),
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(100)
             )
@@ -8045,6 +8215,7 @@ mod tests {
                 grant,
                 pairing(&f, operation, VaultTransferChannel::Local, at(100)),
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(100)
             )
@@ -8088,6 +8259,7 @@ mod tests {
                 grant,
                 pairing_third,
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(100)
             )
@@ -8104,6 +8276,7 @@ mod tests {
                 transfer_grant(&f, other_operation, f.destination, at(100)),
                 pairing(&f, operation, VaultTransferChannel::Local, at(100)),
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(100)
             )
@@ -8169,6 +8342,7 @@ mod tests {
                 grant,
                 pairing(&f, operation, VaultTransferChannel::Local, at(100)),
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(100)
             )
@@ -8266,6 +8440,7 @@ mod tests {
                 grant,
                 pairing100(operation),
                 &snapshot,
+                source_session_binding(),
                 cap100,
                 at(100)
             )
@@ -8292,6 +8467,7 @@ mod tests {
                 grant,
                 pairing100(operation),
                 &snapshot,
+                source_session_binding(),
                 cap100,
                 at(100)
             )
@@ -8334,6 +8510,7 @@ mod tests {
                 grant,
                 pairing2,
                 &create_snapshot_none(&f2),
+                source_session_binding(),
                 policy(),
                 at(400)
             )
@@ -8419,6 +8596,7 @@ mod tests {
                     transfer_grant(&f, operation, f.destination, at(100)),
                     pairing,
                     &snapshot,
+                    source_session_binding(),
                     policy(),
                     at(100)
                 )
@@ -8457,6 +8635,7 @@ mod tests {
                 grant,
                 pairing,
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(100)
             )
@@ -8481,6 +8660,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(100)),
                 pairing,
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(100)
             )
@@ -8516,6 +8696,7 @@ mod tests {
                 grant,
                 pairing,
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(400)
             )
@@ -8539,6 +8720,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(100)),
                 pairing,
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(100)
             )
@@ -8571,6 +8753,7 @@ mod tests {
                 transfer_grant(&f2, operation, f2.destination, at(100)),
                 pairing,
                 &create_snapshot_none(&f2),
+                source_session_binding(),
                 policy(),
                 at(100),
             )
@@ -8618,6 +8801,7 @@ mod tests {
                 grant,
                 pairing,
                 &create_snapshot_none(&f),
+                source_session_binding(),
                 policy(),
                 at(now)
             )
@@ -8663,6 +8847,7 @@ mod tests {
                 grant,
                 pairing,
                 &create_snapshot_none(&f),
+                source_session_binding(),
                 VaultTransferPolicy::cto(),
                 at(now)
             )
@@ -8688,6 +8873,7 @@ mod tests {
             transfer_grant(&f, operation, f.destination, at(100)),
             pairing(&f, operation, VaultTransferChannel::Local, at(100)),
             &snapshot,
+            source_session_binding(),
             policy(),
             at(100),
         )
@@ -8879,6 +9065,7 @@ mod tests {
                 at(100),
             ),
             &snapshot,
+            source_session_binding(),
             policy(),
             at(100),
         )
@@ -8948,6 +9135,7 @@ mod tests {
             initiate_operation,
             promote_grant(&f, initiate_operation, at(161)),
             &snapshot,
+            destination_session_binding(),
             policy(),
             at(161),
         )
@@ -10603,6 +10791,7 @@ mod tests {
                     at(110)
                 ),
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(110),
             ),
@@ -10637,6 +10826,7 @@ mod tests {
                         at(110)
                     ),
                     &snapshot,
+                    source_session_binding(),
                     policy(),
                     at(110)
                 ),
@@ -10661,6 +10851,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(110)),
                 pairing(&f, operation, VaultTransferChannel::RealtimeRelay, at(110)),
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(110)
             ),
@@ -10688,6 +10879,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(110)),
                 pairing_total,
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(110)
             ),
@@ -10715,6 +10907,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(110)),
                 pairing_cellular,
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(110)
             ),
@@ -10743,6 +10936,7 @@ mod tests {
                     at(110)
                 ),
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(110)
             ),
@@ -10780,6 +10974,7 @@ mod tests {
                         at(110)
                     ),
                     &snapshot,
+                    source_session_binding(),
                     changed_policy,
                     at(110)
                 ),
@@ -10812,6 +11007,7 @@ mod tests {
                     at(110)
                 ),
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(110)
             ),
@@ -10831,6 +11027,7 @@ mod tests {
                     at(130)
                 ),
                 &snapshot,
+                source_session_binding(),
                 policy(),
                 at(130)
             ),
@@ -13270,6 +13467,7 @@ mod tests {
             grant,
             pairing,
             &snapshot,
+            source_session_binding(),
             create_policy,
             at(now),
         )
@@ -13742,6 +13940,7 @@ mod tests {
                 Some(f.source),
                 OtherActiveVaultTransfer::None,
             ),
+            source_session_binding(),
             extreme,
             at(now),
         )
@@ -13876,6 +14075,7 @@ mod tests {
                     Some(f.source),
                     OtherActiveVaultTransfer::None,
                 ),
+                source_session_binding(),
                 VaultTransferPolicy {
                     max_evidence_window_secs: 900,
                     ..policy()
@@ -13920,6 +14120,7 @@ mod tests {
                         Some(f.source),
                         OtherActiveVaultTransfer::None,
                     ),
+                    source_session_binding(),
                     policy(),
                     at(100),
                 )
@@ -13975,6 +14176,7 @@ mod tests {
                     Some(f.source),
                     OtherActiveVaultTransfer::None,
                 ),
+                source_session_binding(),
                 VaultTransferPolicy {
                     max_evidence_window_secs: 1,
                     pairing_ttl_secs: 1,
@@ -15273,6 +15475,7 @@ mod tests {
                     at(110)
                 ),
                 &pending(Some(f.source)),
+                source_session_binding(),
                 policy(),
                 at(110)
             ),
@@ -17238,8 +17441,15 @@ mod tests {
             at(180),
         );
         assert!(
-            t.initiate_promotion(operation, grant, &snap_destination(&f), changed, at(180))
-                .is_ok()
+            t.initiate_promotion(
+                operation,
+                grant,
+                &snap_destination(&f),
+                destination_session_binding(),
+                changed,
+                at(180)
+            )
+            .is_ok()
         );
         assert_eq!(t.promote_effective_at(), Some(at(180 + PROMOTE_WINDOW)));
         assert!(matches!(
@@ -17580,6 +17790,7 @@ mod tests {
             grant,
             pairing,
             &snapshot(source, OtherActiveVaultTransfer::None),
+            source_session_binding(),
             policy(),
             at(now),
         )
@@ -17637,6 +17848,7 @@ mod tests {
             initiate_operation,
             promote_grant,
             &snapshot(destination, OtherActiveVaultTransfer::ThisTransfer),
+            destination_session_binding(),
             policy(),
             at(now + 40),
         )
@@ -18325,6 +18537,7 @@ mod tests {
                 transfer_grant(&f, operation, f.destination, at(100)),
                 pairing(&f, operation, VaultTransferChannel::Local, at(100)),
                 &snapshot,
+                source_session_binding(),
                 policy_value,
                 at(100),
             )
@@ -18395,6 +18608,7 @@ mod tests {
                 operation,
                 promote_grant(&f, operation, at(3_756)),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(3_756),
             ),
@@ -18411,6 +18625,7 @@ mod tests {
                     operation,
                     promote_grant(&f, operation, at(now)),
                     &snap_destination(&f),
+                    destination_session_binding(),
                     policy(),
                     at(now),
                 ),
@@ -18425,6 +18640,7 @@ mod tests {
                 operation,
                 promote_grant(&f, operation, at(3_755)),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(3_755),
             )
@@ -18450,6 +18666,7 @@ mod tests {
                 operation,
                 promote_grant(&f, operation, at(3_756)),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(3_756),
             ),
@@ -18468,6 +18685,7 @@ mod tests {
                     operation,
                     promote_grant(&f, operation, at(200)),
                     &snap_destination(&f),
+                    destination_session_binding(),
                     policy(),
                     at(200),
                 ),
@@ -18488,7 +18706,14 @@ mod tests {
                        grant: SensitiveActionGrant,
                        operation: VaultTransferOperationId,
                        now: i64| {
-            t.initiate_promotion(operation, grant, &snap_destination(&f), policy(), at(now))
+            t.initiate_promotion(
+                operation,
+                grant,
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(now),
+            )
         };
         // Tài khoản khác.
         let operation = VaultTransferOperationId::new();
@@ -18569,6 +18794,7 @@ mod tests {
                 operation,
                 grant,
                 &snap_destination(&f),
+                destination_session_binding(),
                 VaultTransferPolicy {
                     max_evidence_window_secs: 60,
                     ..policy()
@@ -18754,6 +18980,7 @@ mod tests {
                 operation,
                 promote_grant(&f, operation, at(200)),
                 snapshot,
+                destination_session_binding(),
                 policy(),
                 at(200),
             )
@@ -19188,6 +19415,377 @@ mod tests {
     }
 
     #[test]
+    fn create_and_retry_create_grant_bound_to_source_session() {
+        // Create exact bind phiên nguồn qua; grant không bind và
+        // grant bind phiên đích (chéo phiên) đều `GrantMismatch`
+        // cùng `public_code` generic, định danh thao tác không
+        // cháy: trình lại đúng binding cùng UUID khởi tạo được.
+        let f = fx();
+        let operation = VaultTransferOperationId::new();
+        let snapshot = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.source),
+            OtherActiveVaultTransfer::None,
+        );
+        for session_binding in [None, Some(destination_session_binding())] {
+            assert_eq!(
+                VaultTransfer::create(
+                    f.transfer,
+                    operation,
+                    transfer_grant_in_session(
+                        &f,
+                        operation,
+                        f.destination,
+                        at(100),
+                        session_binding,
+                    ),
+                    pairing(&f, operation, VaultTransferChannel::Local, at(100)),
+                    &snapshot,
+                    source_session_binding(),
+                    policy(),
+                    at(100),
+                )
+                .err(),
+                Some(VaultTransferError::GrantMismatch)
+            );
+        }
+        assert_eq!(
+            VaultTransferError::GrantMismatch.public_code(),
+            "vault.transfer_not_available"
+        );
+        let mut t = VaultTransfer::create(
+            f.transfer,
+            operation,
+            transfer_grant(&f, operation, f.destination, at(100)),
+            pairing(&f, operation, VaultTransferChannel::Local, at(100)),
+            &snapshot,
+            source_session_binding(),
+            policy(),
+            at(100),
+        )
+        .unwrap()
+        .transfer;
+        assert_eq!(t.phase(), VaultTransferPhase::Paired);
+        assert_eq!(t.generation(), 1);
+
+        // Thử lại khởi tạo cùng phiên nguồn: `AlreadyApplied`.
+        assert_eq!(
+            t.retry_create(
+                operation,
+                transfer_grant(&f, operation, f.destination, at(110)),
+                pairing(&f, operation, VaultTransferChannel::Local, at(110)),
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(110),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        // Grant không bind không ack; grant bind phiên cũ trình
+        // ở phiên nguồn mới cũng không ack.
+        for (session_binding, expected) in [
+            (None, source_session_binding()),
+            (Some(source_session_binding()), source_new_session_binding()),
+        ] {
+            assert_eq!(
+                t.retry_create(
+                    operation,
+                    transfer_grant_in_session(
+                        &f,
+                        operation,
+                        f.destination,
+                        at(110),
+                        session_binding,
+                    ),
+                    pairing(&f, operation, VaultTransferChannel::Local, at(110)),
+                    &snap_source(&f),
+                    expected,
+                    policy(),
+                    at(110),
+                ),
+                Err(VaultTransferError::GrantMismatch)
+            );
+        }
+        assert_eq!(t.generation(), 1);
+        // Grant tươi bind đúng phiên nguồn mới ack
+        // `AlreadyApplied` (binding không vào fingerprint).
+        assert_eq!(
+            t.retry_create(
+                operation,
+                transfer_grant_in_session(
+                    &f,
+                    operation,
+                    f.destination,
+                    at(110),
+                    Some(source_new_session_binding()),
+                ),
+                pairing(&f, operation, VaultTransferChannel::Local, at(110)),
+                &snap_source(&f),
+                source_new_session_binding(),
+                policy(),
+                at(110),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Paired);
+        assert_eq!(t.generation(), 1);
+    }
+
+    #[test]
+    fn initiate_promotion_grant_bound_to_destination_session() {
+        // Grant không bind, bind phiên nguồn và bind phiên khác
+        // đều `GrantMismatch`: pha giữ `ReceivedVerified`,
+        // `promote_effective_at` vẫn `None`, định danh thao tác
+        // không cháy. Grant bind exact phiên đích cùng UUID qua.
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let operation = VaultTransferOperationId::new();
+        for session_binding in [
+            None,
+            Some(source_session_binding()),
+            Some(other_presenter_session_binding()),
+        ] {
+            assert_eq!(
+                t.initiate_promotion(
+                    operation,
+                    promote_grant_in_session(
+                        &f,
+                        operation,
+                        ReauthenticationMethod::VaultPassword,
+                        at(161),
+                        session_binding,
+                    ),
+                    &snap_destination(&f),
+                    destination_session_binding(),
+                    policy(),
+                    at(161),
+                ),
+                Err(VaultTransferError::GrantMismatch)
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
+            assert_eq!(t.promote_initiated_at(), None);
+            assert_eq!(t.promote_effective_at(), None);
+        }
+        assert_eq!(
+            VaultTransferError::GrantMismatch.public_code(),
+            "vault.transfer_not_available"
+        );
+        let outcome = t
+            .initiate_promotion(
+                operation,
+                promote_grant(&f, operation, at(161)),
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(161),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: audit_notify(
+                    &f,
+                    VaultTransferAuditKind::PromoteInitiated,
+                    VaultTransferNotificationKind::PromoteInitiated,
+                ),
+            }
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
+        assert_eq!(t.promote_effective_at(), Some(at(161 + PROMOTE_WINDOW)));
+        let generation = t.generation();
+
+        // Thử lại exact ở phiên đích mới với grant tươi bind đúng
+        // phiên mới: `AlreadyApplied`, mốc hiệu lực không đổi.
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                promote_grant_in_session(
+                    &f,
+                    operation,
+                    ReauthenticationMethod::VaultPassword,
+                    at(162),
+                    Some(destination_new_session_binding()),
+                ),
+                &snap_destination(&f),
+                destination_new_session_binding(),
+                policy(),
+                at(162),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(t.promote_effective_at(), Some(at(161 + PROMOTE_WINDOW)));
+        assert_eq!(t.generation(), generation);
+        // Grant không bind và grant bind phiên đích cũ trình ở
+        // phiên mới đều không ack.
+        for session_binding in [None, Some(destination_session_binding())] {
+            assert_eq!(
+                t.initiate_promotion(
+                    operation,
+                    promote_grant_in_session(
+                        &f,
+                        operation,
+                        ReauthenticationMethod::VaultPassword,
+                        at(162),
+                        session_binding,
+                    ),
+                    &snap_destination(&f),
+                    destination_new_session_binding(),
+                    policy(),
+                    at(162),
+                ),
+                Err(VaultTransferError::GrantMismatch)
+            );
+        }
+        assert_eq!(t.promote_effective_at(), Some(at(161 + PROMOTE_WINDOW)));
+        assert_eq!(t.generation(), generation);
+        // Bind đúng phiên mới ack lại được.
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                promote_grant_in_session(
+                    &f,
+                    operation,
+                    ReauthenticationMethod::VaultPassword,
+                    at(162),
+                    Some(destination_new_session_binding()),
+                ),
+                &snap_destination(&f),
+                destination_new_session_binding(),
+                policy(),
+                at(162),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+    }
+
+    #[test]
+    fn grant_session_binding_checked_before_window_and_phase() {
+        // Lệch binding + cửa sổ grant đã hết hạn: `GrantMismatch`
+        // thắng lỗi cửa sổ ở cả create lẫn initiate; bind đúng
+        // cùng thao tác mới lộ lỗi cửa sổ, chứng minh cửa sổ thật
+        // đã hết hạn.
+        let f = fx();
+        let operation = VaultTransferOperationId::new();
+        let snapshot = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.source),
+            OtherActiveVaultTransfer::None,
+        );
+        assert_eq!(
+            VaultTransfer::create(
+                f.transfer,
+                operation,
+                transfer_grant_in_session(&f, operation, f.destination, at(100), None),
+                pairing(&f, operation, VaultTransferChannel::Local, at(100)),
+                &snapshot,
+                source_session_binding(),
+                policy(),
+                at(500),
+            )
+            .err(),
+            Some(VaultTransferError::GrantMismatch)
+        );
+        assert_eq!(
+            VaultTransfer::create(
+                f.transfer,
+                operation,
+                transfer_grant(&f, operation, f.destination, at(100)),
+                pairing(&f, operation, VaultTransferChannel::Local, at(100)),
+                &snapshot,
+                source_session_binding(),
+                policy(),
+                at(500),
+            )
+            .err(),
+            Some(VaultTransferError::GrantOutsideValidityWindow)
+        );
+
+        let (f, mut t) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::ReceivedVerified,
+        );
+        let operation = VaultTransferOperationId::new();
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                promote_grant_in_session(
+                    &f,
+                    operation,
+                    ReauthenticationMethod::VaultPassword,
+                    at(161),
+                    None,
+                ),
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(500),
+            ),
+            Err(VaultTransferError::GrantMismatch)
+        );
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                promote_grant(&f, operation, at(161)),
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(500),
+            ),
+            Err(VaultTransferError::GrantOutsideValidityWindow)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
+        assert_eq!(t.promote_effective_at(), None);
+
+        // Lệch binding + sai pha (chưa `ReceivedVerified`):
+        // `GrantMismatch` thắng `InvalidPhase`; bind đúng cùng
+        // thao tác mới lộ lỗi pha.
+        let (f, mut t) = advance(VaultTransferChannel::Local, VaultTransferPhase::Paired);
+        let operation = VaultTransferOperationId::new();
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                promote_grant_in_session(
+                    &f,
+                    operation,
+                    ReauthenticationMethod::VaultPassword,
+                    at(110),
+                    None,
+                ),
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(110),
+            ),
+            Err(VaultTransferError::GrantMismatch)
+        );
+        assert_eq!(
+            t.initiate_promotion(
+                operation,
+                promote_grant(&f, operation, at(110)),
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(110),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Paired);
+        assert_eq!(t.promote_effective_at(), None);
+    }
+
+    #[test]
     fn promote_pending_observe_window_boundaries() {
         // Trong cửa sổ và tại đúng received_deadline: NoChange;
         // sau deadline: Expired + wipe + cleanup relay Pending.
@@ -19516,6 +20114,7 @@ mod tests {
             operation,
             promote_grant(&f, operation, at(200)),
             &snap_destination(&f),
+            destination_session_binding(),
             policy(),
             at(200),
         )
@@ -19527,6 +20126,7 @@ mod tests {
                 operation,
                 promote_grant(&f, operation, at(201)),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(201),
             ),
@@ -19546,6 +20146,7 @@ mod tests {
                     at(201),
                 ),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(201),
             ),
@@ -19557,6 +20158,7 @@ mod tests {
                 operation,
                 transfer_grant(&f, operation, f.destination, at(201)),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(201),
             ),
@@ -19570,6 +20172,7 @@ mod tests {
                 operation,
                 promote_grant(&f, operation, at(206)),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(206),
             ),
@@ -19886,6 +20489,7 @@ mod tests {
                     transfer_grant(f, operation, f.destination, at(now)),
                     pairing(f, operation, channel, at(now)),
                     &snapshot,
+                    source_session_binding(),
                     policy(),
                     at(now),
                 )
@@ -19921,6 +20525,7 @@ mod tests {
                     DeviceTrustState::TrustedSecondary,
                     Some(f.destination),
                 ),
+                destination_session_binding(),
                 policy(),
                 at(now),
             ),
@@ -20149,6 +20754,7 @@ mod tests {
                         DeviceTrustState::TrustedSecondary,
                         Some(f.destination),
                     ),
+                    destination_session_binding(),
                     action_policy,
                     at(now),
                 ),
@@ -20572,6 +21178,7 @@ mod tests {
                 100,
             ),
             &snapshot,
+            source_session_binding(),
             policy(),
             at(100),
         )
@@ -20824,6 +21431,7 @@ mod tests {
                 100,
             ),
             &snapshot,
+            source_session_binding(),
             policy(),
             at(100),
         )
@@ -20851,6 +21459,7 @@ mod tests {
                     110,
                 ),
                 &snap_source(&f),
+                source_session_binding(),
                 policy(),
                 at(110),
             ),
@@ -20873,6 +21482,7 @@ mod tests {
                         110,
                     ),
                     &snap_source(&f),
+                    source_session_binding(),
                     policy(),
                     at(110),
                 ),
@@ -20893,6 +21503,7 @@ mod tests {
                     110,
                 ),
                 &snap_source(&f),
+                source_session_binding(),
                 policy(),
                 at(110),
             ),
@@ -21691,6 +22302,7 @@ mod tests {
                 initiate_operation,
                 grant,
                 &snap_destination(&f),
+                destination_session_binding(),
                 narrow_policy,
                 at(219),
             )
@@ -21716,6 +22328,7 @@ mod tests {
                 initiate_operation,
                 stale_grant,
                 &snap_destination(&f),
+                destination_session_binding(),
                 narrow_policy,
                 at(219),
             ),
@@ -21739,6 +22352,7 @@ mod tests {
                 initiate_operation,
                 fresh_grant,
                 &snap_destination(&f),
+                destination_session_binding(),
                 narrow_policy,
                 at(219),
             ),
@@ -21875,6 +22489,7 @@ mod tests {
                 initiate_operation,
                 promote_grant(&f, initiate_operation, at(3_761)),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(3_761),
             ),

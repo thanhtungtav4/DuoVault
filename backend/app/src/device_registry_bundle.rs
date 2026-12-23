@@ -4263,9 +4263,10 @@ mod tests {
     }
 
     /// Token hoàn tất chuyển trực tiếp primary -> secondary mint
-    /// qua aggregate vault_transfer thật (fake), effectuate tại
-    /// `now_offset + 60`, bind exact phiên presenter sẽ trình
-    /// promote.
+    /// qua aggregate vault_transfer thật (fake): grant khởi tạo
+    /// bind phiên nguồn, grant initiate bind phiên đích,
+    /// effectuate tại `now_offset + 60`, token bind exact phiên
+    /// presenter sẽ trình promote.
     fn direct_promotion_evidence(
         f: &Fx,
         presenter_binding: GrantSessionBinding,
@@ -4316,7 +4317,7 @@ mod tests {
                     },
                     action,
                     Some(
-                        VerifiedReauthentication::from_server_verification_with_binding(
+                        VerifiedReauthentication::from_server_verification_with_binding_and_session(
                             f.account,
                             Some(actor),
                             SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
@@ -4330,6 +4331,9 @@ mod tests {
                                 audience_digest: [3; 32],
                                 digest_version: 1,
                             },
+                            // Grant bind phiên của actor trình grant:
+                            // nguồn khi khởi tạo, đích khi initiate.
+                            Some(fixture_session_id(f.account, actor).session_binding()),
                         ),
                     ),
                     SensitiveActionPolicy {
@@ -4366,6 +4370,7 @@ mod tests {
                 at(now_offset + 300),
             ),
             &snapshot(Some(f.primary), OtherActiveVaultTransfer::None),
+            fixture_session_id(f.account, f.primary).session_binding(),
             transfer_policy,
             at(now_offset),
         )
@@ -4421,6 +4426,7 @@ mod tests {
                     initiate_operation,
                 ),
                 &snap,
+                fixture_session_id(f.account, f.secondary).session_binding(),
                 transfer_policy,
                 at(now_offset),
             )

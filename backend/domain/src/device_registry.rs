@@ -6083,6 +6083,20 @@ mod tests {
             .unwrap()
     }
 
+    /// Binding phiên nguồn fixture cho grant `TransferVault` lúc
+    /// khởi tạo chuyển két trong helper mint token hoàn tất.
+    fn source_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x534f_5552_4345_0001))
+            .unwrap()
+    }
+
+    /// Binding phiên đích fixture cho grant
+    /// `PromoteVaultTransfer` lúc khởi tạo promote.
+    fn destination_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x4445_5354_0000_0001))
+            .unwrap()
+    }
+
     fn agg(f: &Fx) -> AccountDeviceRegistry {
         AccountDeviceRegistry::create(f.account, f.primary, T0)
     }
@@ -6527,6 +6541,65 @@ mod tests {
         valid_until: UnixSeconds,
         mint_now: UnixSeconds,
     ) -> Result<SensitiveActionGrant, crate::sensitive_action::SensitiveActionDenial> {
+        mint_grant_result_in_session(
+            account,
+            restriction,
+            action,
+            operation,
+            method,
+            trust,
+            device,
+            observed,
+            valid_until,
+            mint_now,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mint_grant_in_session(
+        account: AccountId,
+        restriction: AccountRestriction,
+        action: SensitiveAction,
+        operation: DeviceOperationId,
+        method: ReauthenticationMethod,
+        trust: DeviceTrustState,
+        device: Option<DeviceId>,
+        observed: UnixSeconds,
+        valid_until: UnixSeconds,
+        mint_now: UnixSeconds,
+        session_binding: GrantSessionBinding,
+    ) -> SensitiveActionGrant {
+        mint_grant_result_in_session(
+            account,
+            restriction,
+            action,
+            operation,
+            method,
+            trust,
+            device,
+            observed,
+            valid_until,
+            mint_now,
+            Some(session_binding),
+        )
+        .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mint_grant_result_in_session(
+        account: AccountId,
+        restriction: AccountRestriction,
+        action: SensitiveAction,
+        operation: DeviceOperationId,
+        method: ReauthenticationMethod,
+        trust: DeviceTrustState,
+        device: Option<DeviceId>,
+        observed: UnixSeconds,
+        valid_until: UnixSeconds,
+        mint_now: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> Result<SensitiveActionGrant, crate::sensitive_action::SensitiveActionDenial> {
         let context = SensitiveActionContext {
             account_id: account,
             account_state: AccountState::Active,
@@ -6535,7 +6608,7 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction,
         };
-        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding_and_session(
             account,
             device,
             SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
@@ -6549,6 +6622,7 @@ mod tests {
                 audience_digest: [3; 32],
                 digest_version: 1,
             },
+            session_binding,
         );
         authorize_sensitive_action(
             context,
@@ -9419,9 +9493,10 @@ mod tests {
     }
 
     /// Token hoàn tất thật qua aggregate chuyển két: khởi tạo
-    /// tiêu hao grant `TransferVault` (UUID trùng thao tác khởi
-    /// tạo), truyền cục bộ đủ tổng, confirm, khởi tạo promote
-    /// tiêu hao grant `PromoteVaultTransfer` trên máy đích, qua
+    /// tiêu hao grant `TransferVault` bind phiên nguồn (UUID
+    /// trùng thao tác khởi tạo), truyền cục bộ đủ tổng, confirm,
+    /// khởi tạo promote tiêu hao grant `PromoteVaultTransfer`
+    /// bind phiên đích trên máy đích, qua
     /// cửa sổ hủy rồi effectuate mint token. Ảnh chụp chuyển két
     /// do test khai như server suy (nguồn máy chính, đích phụ)
     /// để cô lập cổng promote của sổ thiết bị; tích hợp thật với
@@ -9437,7 +9512,7 @@ mod tests {
         let transfer_id = VaultTransferId::new();
         let create_operation = VaultTransferOperationId::new();
         let grant_operation = DeviceOperationId::from_uuid(create_operation.as_uuid()).unwrap();
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             account,
             AccountRestriction::None,
             SensitiveAction::TransferVault {
@@ -9450,6 +9525,7 @@ mod tests {
             now,
             UnixSeconds::new(now.get() + 300),
             now,
+            source_session_binding(),
         );
         let pairing = VerifiedVaultPairingAssertion::from_server_verification(
             account,
@@ -9499,6 +9575,7 @@ mod tests {
             grant,
             pairing,
             &transfer_snapshot(source, OtherActiveVaultTransfer::None),
+            source_session_binding(),
             transfer_policy,
             now,
         )
@@ -9538,7 +9615,7 @@ mod tests {
         let initiate_operation = VaultTransferOperationId::new();
         let initiate_grant_operation =
             DeviceOperationId::from_uuid(initiate_operation.as_uuid()).unwrap();
-        let promote_grant = mint_grant(
+        let promote_grant = mint_grant_in_session(
             account,
             AccountRestriction::None,
             SensitiveAction::PromoteVaultTransfer {
@@ -9551,12 +9628,14 @@ mod tests {
             now,
             UnixSeconds::new(now.get() + 300),
             now,
+            destination_session_binding(),
         );
         transfer
             .initiate_promotion(
                 initiate_operation,
                 promote_grant,
                 &snap,
+                destination_session_binding(),
                 transfer_policy,
                 now,
             )
