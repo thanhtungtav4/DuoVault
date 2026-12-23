@@ -139,7 +139,8 @@
 //!   (khớp hằng contracts): scope stale, snapshot mismatch, trình diện lệch sổ và toàn
 //!   bộ lỗi store (`NotFound`, `CasConflict`, `CapacityFull`,
 //!   `UnsupportedLastOperationAxes`, `PendingIdAlreadyUsed`,
-//!   `OperationIdAlreadyUsed`, `InvalidBundle`, `Poisoned`, domain
+//!   `OperationIdAlreadyUsed`, `InvalidBundle`, `Poisoned`,
+//!   `GrantConsumption`, domain
 //!   reject) không phân biệt được từ ngoài. Không `source()` lộ
 //!   lỗi trong, `Debug`/`Display` một nhãn che duy nhất, không ID/
 //!   mốc thời gian. Ánh xạ HTTP/rate-limit thuộc lớp HTTP thật sau

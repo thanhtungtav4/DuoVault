@@ -14,7 +14,10 @@
 //!   [`AtomicGrantError::AlreadyConsumed`]: exact-retry không dùng lại
 //!   grant, muốn thử lại phải xác thực lại và mint grant mới với
 //!   `operation_id` mới (trừ ngoại lệ thử lại đổi email đang chờ ở
-//!   domain, vẫn mint grant mới).
+//!   domain, vẫn mint grant mới). Ngoại lệ phía store sổ thiết bị:
+//!   ack `AlreadyApplied` exact-retry với grant tươi khi bản ghi
+//!   `Applied` chứng minh + fingerprint domain exact (không hiệu
+//!   ứng mới, không ghi sổ); `consume` standalone không ack.
 //! - Tuple exact đối chiếu: tài khoản, thiết bị actor (`Option`, máy
 //!   lạ `None` không khớp thiết bị nào), phiên đăng nhập presenter
 //!   ([`AuthSessionId`] non-`Option`: grant không bind phiên hoặc
@@ -26,12 +29,14 @@
 //!   ([`ExpectedGrantUse`]) do aggregate đích suy từ trạng thái server
 //!   trong cùng giao dịch, **không** chép từ request/grant trình lên:
 //!   chép từ grant thì đối chiếu tự khớp và vô nghĩa.
-//! - Nguyên tử trong một tiến trình: kiểm-khóa + ghi bản ghi là một
-//!   critical section duy nhất dưới [`Mutex`] (mô phỏng CAS
-//!   `INSERT ... ON CONFLICT DO NOTHING` trên ràng buộc duy nhất của
-//!   CSDL), kèm `generation` tăng đơn điệu cho mỗi lần chiếm khóa để
-//!   tầng gọi/CSDL đối chiếu thứ tự. Hai thread trình cùng khóa đồng
-//!   thời: đúng một lần chiếm được, còn lại `AlreadyConsumed`.
+//! - Nguyên tử trong một tiến trình: hai pha prepare/commit, mỗi
+//!   pha một lần khóa [`Mutex`], commit kiểm lại trùng khóa/đầy/
+//!   tràn generation (mô phỏng CAS `INSERT ... ON CONFLICT DO
+//!   NOTHING` trên ràng buộc duy nhất của CSDL); store sổ thiết bị
+//!   giữ khóa store suốt prepare → domain → commit nên nguyên tử
+//!   phía store. `generation` tăng đơn điệu cho mỗi lần chiếm
+//!   khóa. Hai thread trình cùng khóa đồng thời: đúng một lần
+//!   chiếm được, còn lại `AlreadyConsumed`.
 //! - Rehydrate fail-closed toàn phần: bất kỳ bản ghi nào trùng khóa,
 //!   trùng/hở `generation` (phải liên tục `1..=n`, hở số là bản ghi đã
 //!   bị xóa), binding lạ/digest 0, cửa sổ grant không hợp
@@ -645,6 +650,24 @@ impl AtomicGrantLedger {
             }
             PreparedGrantKind::AlreadyConsumed { .. } => Err(AtomicGrantError::AlreadyConsumed),
         }
+    }
+
+    /// Khóa đã có bản ghi chưa (peek không ghi, nội bộ crate):
+    /// đường không grant (enroll recovery/promote) chối
+    /// operation_id đã cháy/áp dụng qua sổ, giữ invariant dùng
+    /// một lần chéo-kind.
+    ///
+    /// # Errors
+    /// [`AtomicGrantError::Poisoned`] nếu mutex poison.
+    pub(crate) fn contains(
+        &self,
+        account_id: AccountId,
+        operation_id: SensitiveOperationId,
+    ) -> Result<bool, AtomicGrantError> {
+        Ok(self
+            .lock()?
+            .records
+            .contains_key(&(account_id, operation_id)))
     }
 
     /// Export snapshot để lưu/rehydrate: bản ghi theo thứ tự
