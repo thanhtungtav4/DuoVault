@@ -21367,10 +21367,10 @@ EXPECTED_HASHES_0025 = {'alter-add-column:account_audit_log_entries': '32449187b
  'function:guard_notification_deliveries': 'c4e3af7ab490c27a',
  'function:validate_account_audit_log': 'b62bdeca259de26b',
  'index:uq_notification_deliveries_dedupe': '0961774d14d4e7a3',
- 'migration:normalized': '93b1503e30cedbac',
+ 'migration:normalized': 'ac9a41593625e573',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': '82069cd40f017770',
+ 'statement:do:0': 'b8d1f69afb31f809',
  'statement:revoke:0': '20cf8deacfe7e812',
  'statement:revoke:1': 'fa4f01b8a78a8467',
  'statement:revoke:2': '616937762104aa42',
@@ -21718,7 +21718,18 @@ EXPECTED_REVOKES_0025 = {
 # brackets as spacing, and cast/operator spacing (the source
 # token join spaces ::uuid, the deparse does not); the source
 # BETWEEN is expanded here to
-# the >= / <= form PostgreSQL deparses. Token order, operators,
+# the >= / <= form PostgreSQL deparses. The derivation (never
+# the canonicalizer or the SQL chain) also mirrors three
+# catalog facts the first real PG17 run exposed (55/64 records
+# off): a check constraint's conkey is the expression's
+# referenced columns in attnum order, a foreign key's
+# conindid is the referenced primary-key/unique index (parsed
+# from the frozen chain, exactly one match asserted), and the
+# deparse casts a bigint operand to numeric beside an
+# EXTRACT(EPOCH ...) numeric operand, so the derived
+# expression inserts that ::numeric by type rule and a manual
+# ::numeric in the frozen source fails instead of passing.
+# Token order, operators,
 # identifiers and literals stay pinned; a regrouping that
 # preserves the exact token stream is the one form not
 # distinguished, as the design note records. The exact ACL row
@@ -21939,6 +21950,234 @@ def _0025_literal_multiset(expr: str) -> str:
     return ",".join(sorted(literals))
 
 
+def _check_conkey(expr: str, columns: list) -> str:
+    """conkey of a check constraint as PostgreSQL fills it:
+    the columns the expression references, in attnum order
+    (the frozen inventory order), comma-joined, or '-' when
+    the expression references no column (conkey NULL, the
+    coalesce form in the SQL record). String literals are
+    blanked first, so a literal spelling a column name never
+    counts as a reference."""
+    stripped = re.sub(r"'(?:[^']|'')*'", "''", expr.lower())
+    identifiers = set(re.findall(r"[a-z_][a-z0-9_]*", stripped))
+    referenced = [name for name, _kind, _not_null in columns
+                  if name in identifiers]
+    return ",".join(referenced) if referenced else "-"
+
+
+_PK_UQ_CACHE: dict = {}
+
+
+def _fk_conindid(ref_table: str, ref_cols: list,
+                 before_slice: int) -> str:
+    """conindid of a foreign key: the name of the referenced
+    primary-key or unique index. Parsed from the frozen
+    migration chain before the slice (never hardcoded), with
+    exactly one primary-key/unique constraint on the
+    referenced table over exactly the referenced columns in
+    key order asserted, so an ambiguous or missing backing
+    index fails the derivation instead of guessing."""
+    if before_slice not in _PK_UQ_CACHE:
+        rows = []
+        for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+            if int(path.name[:4]) >= before_slice:
+                continue
+            verbatim = strip_sql(
+                path.read_text(encoding="utf-8"),
+                strip_strings=False)
+            parsed, failures, *_rest = classify(verbatim)
+            # Slice 0019's ALTER DEFAULT PRIVILEGES statements
+            # are classified by its own validator, not here;
+            # they create no constraint. Anything else
+            # unclassified could hide a backing index.
+            assert all(
+                failure.startswith(
+                    "unclassified statement: "
+                    "'ALTER DEFAULT PRIVILEGES")
+                for failure in failures), (path, failures[:3])
+            for key, segment in parsed.items():
+                if not key.startswith("constraint:"):
+                    continue
+                table, name = key[len("constraint:"):].split(
+                    ".", 1)
+                low = norm(segment).lower()
+                match = (
+                    re.search(r"primary key \(([^)]*)\)", low)
+                    or re.search(
+                        r"unique(?: nulls not distinct)? "
+                        r"\(([^)]*)\)", low))
+                if match:
+                    cols = tuple(
+                        col.strip()
+                        for col in match.group(1).split(",")
+                        if col.strip())
+                    rows.append((table, cols, name))
+        _PK_UQ_CACHE[before_slice] = rows
+    matches = [name for table, cols, name
+               in _PK_UQ_CACHE[before_slice]
+               if table == ref_table
+               and cols == tuple(ref_cols)]
+    assert len(matches) == 1, (ref_table, ref_cols, matches)
+    return matches[0]
+
+
+def _derived_check_expr(expr: str, columns: list) -> str:
+    """Canonical form of a frozen check expression as the
+    PostgreSQL deparse spells it. EXTRACT(EPOCH ...) is
+    numeric, so beside an arithmetic or comparison operator
+    a bigint operand (a bigint column, or a GREATEST / LEAST
+    / COALESCE over bigint columns) is cast by the parser
+    and the deparse shows ::numeric on that operand; the
+    derivation inserts it by that type rule, then the
+    unchanged canonicalizer mirrors the SQL chain. A manual
+    ::numeric on a column or expression in the frozen source
+    is a plant and fails here: the cast is derived, never
+    authored, so it cannot be smuggled into the source to
+    make a planted definition hash like the frozen one."""
+    text = _0025_expand_between(expr.lower())
+    assert not re.search(
+        r"(?:[a-z_][a-z0-9_]*|\))\s*::\s*numeric\b", text), expr
+    col_types = {name: kind for name, kind, _not_null
+                 in columns}
+    tokens = [(match.group(0), match.start(), match.end())
+              for match in _0025_EXPR_TOKEN.finditer(text)]
+    words = [token[0] for token in tokens]
+
+    def matching_open(index: int) -> int:
+        depth = 0
+        for j in range(index, -1, -1):
+            if words[j] == ")":
+                depth += 1
+            elif words[j] == "(":
+                depth -= 1
+                if depth == 0:
+                    return j
+        raise AssertionError(text)
+
+    def matching_close(index: int) -> int:
+        depth = 0
+        for j in range(index, len(words)):
+            if words[j] == "(":
+                depth += 1
+            elif words[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    return j
+        raise AssertionError(text)
+
+    def span_type(start: int, end: int) -> str:
+        if start > end:
+            return "unknown"
+        if words[start] == "-" and start < end:
+            return span_type(start + 1, end)
+        if end - start >= 2 and words[end - 1] == "::":
+            return words[end]
+        if words[start] == "(" and matching_close(start) == end:
+            if "extract" in words[start + 1:end]:
+                return "numeric"
+            return span_type(start + 1, end - 1)
+        if re.fullmatch(r"[a-z_][a-z0-9_]*", words[start]):
+            if start + 1 <= end and words[start + 1] == "(":
+                name = words[start]
+                if name == "extract":
+                    return ("numeric"
+                            if "epoch" in words[start:end + 1]
+                            else "unknown")
+                if name == "floor":
+                    return "numeric"
+                if name in ("greatest", "least", "coalesce"):
+                    if "extract" in words[start:end + 1]:
+                        return "numeric"
+                    inner = {col_types[word]
+                             for word in words[start:end + 1]
+                             if word in col_types}
+                    return "bigint" if inner == {"bigint"} \
+                        else "unknown"
+                return "unknown"
+            if start == end:
+                return col_types.get(words[start], "unknown")
+        if start == end and (words[start].startswith("'")
+                             or words[start].isdigit()):
+            return "literal"
+        return "unknown"
+
+    def left_operand(index: int):
+        j = index - 1
+        if j < 0:
+            return None
+        if words[j] == ")":
+            start = matching_open(j)
+            if start > 0 and re.fullmatch(
+                    r"[a-z_][a-z0-9_]*", words[start - 1]):
+                start -= 1
+            return start, j
+        if (re.fullmatch(r"[a-z_][a-z0-9_]*", words[j])
+                and j >= 2 and words[j - 1] == "::"):
+            return left_operand(j - 1)[0], j
+        return j, j
+
+    def right_operand(index: int):
+        j = index + 1
+        if j >= len(words):
+            return None
+        if words[j] == "-" and j + 1 < len(words):
+            return j, right_operand(j)[1]
+        if words[j] == "(":
+            return j, matching_close(j)
+        if re.fullmatch(r"[a-z_][a-z0-9_]*", words[j]):
+            if j + 1 < len(words) and words[j + 1] == "(":
+                return j, matching_close(j + 1)
+            if j + 2 < len(words) and words[j + 1] == "::":
+                return j, j + 2
+            return j, j
+        return j, j
+
+    inserts = set()
+    for index, word in enumerate(words):
+        if word not in ("+", "-", "*", "/", "=", "<>", "<",
+                        ">", "<=", ">="):
+            continue
+        if word == "-" and (index == 0 or words[index - 1] in (
+                "(", ",", "=", "<>", "<", ">", "<=", ">=", "+",
+                "-", "*", "/", "and", "or", "not")):
+            continue
+        left = left_operand(index)
+        right = right_operand(index)
+        if not left or not right:
+            continue
+        left_type = span_type(*left)
+        right_type = span_type(*right)
+        if left_type == "numeric" and right_type == "bigint":
+            inserts.add(tokens[right[1]][2])
+        elif right_type == "numeric" and left_type == "bigint":
+            inserts.add(tokens[left[1]][2])
+    derived = text
+    for position in sorted(inserts, reverse=True):
+        derived = (derived[:position] + "::numeric"
+                   + derived[position:])
+    return _0025_canonical_expr(derived)
+
+
+def _constraint_rows_well_formed(rows: list) -> bool:
+    """Every derived constraint record carries the SQL
+    record's 19 fields, a check's conkey is its referenced
+    columns (never the '-' placeholder), a foreign key's
+    conindid is its referenced index (never '-'), and a
+    constraint trigger keeps both placeholders."""
+    for row in rows:
+        fields = row.split(":")
+        if len(fields) != 19:
+            return False
+        if fields[2] == "c" and fields[10] == "-":
+            return False
+        if fields[2] == "f" and fields[16] == "-":
+            return False
+        if fields[2] == "t" and (fields[10] != "-"
+                                 or fields[16] != "-"):
+            return False
+    return True
+
+
 def _0025_definition_hashes() -> dict:
     """(count, sha256) per definition row set plus the
     guard_fail and two pinned notification function body md5s,
@@ -21997,9 +22236,11 @@ def _0025_definition_hashes() -> dict:
                 expr = flat[start + 1:end]
                 row = ":".join([
                     table, name, "c", "true", "false", "false",
-                    "false", "true", "0", "app", "-", "-", "-",
-                    "-", "-", "-",
-                    md5(_0025_canonical_expr(expr)),
+                    "false", "true", "0", "app",
+                    _check_conkey(expr, columns[table]),
+                    "-", "-", "-", "-", "-", "-",
+                    md5(_derived_check_expr(
+                        expr, columns[table])),
                     md5(_0025_literal_multiset(expr))])
             elif "foreign key" in low:
                 match = re.search(
@@ -22016,7 +22257,9 @@ def _0025_definition_hashes() -> dict:
                     table, name, "f", "true", "false", "false",
                     "true", "true", "0", "app", ",".join(cols),
                     f"app.{ref_table}", ",".join(ref_cols),
-                    "r", "a", "s", "-", "-", "-"])
+                    "r", "a", "s",
+                    _fk_conindid(ref_table, ref_cols, 25),
+                    "-", "-"])
             elif "primary key" in low:
                 cols = split_cols(re.search(
                     r"primary key \(([^)]*)\)", low).group(1))
@@ -22158,6 +22401,8 @@ def _0025_definition_hashes() -> dict:
         return len(rows), _definition_hash(rows)
 
     _0025_DEFINITION_CACHE.update({
+        "_constraint_rows": [
+            row for _table, _name, row in constraint_rows],
         "constraint": row_hash(
             [row for _table, _name, row in constraint_rows]),
         "index": row_hash([row for _name, row in index_rows]),
@@ -22359,9 +22604,21 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
     # source and deparse spellings land on one token stream
     # (clean catalog passes), while a cast on a column or a
     # quoted integer beside a text cast never canonicalizes
-    # to the frozen form (planted definition fails).
+    # to the frozen form (planted definition fails). The
+    # derivation inserts the deparse ::numeric on a bigint
+    # operand beside EXTRACT(EPOCH ...) by type rule; a
+    # manual ::numeric in the source is a plant and fails.
     canonical = _0025_canonical_expr
     multiset = _0025_literal_multiset
+    notification_columns = EXPECTED_COLUMNS_0014[
+        "notification_deliveries"]
+
+    def plant_rejected(expr: str) -> bool:
+        try:
+            _derived_check_expr(expr, notification_columns)
+        except AssertionError:
+            return True
+        return False
     check(canonical("phase IN ('open', 'closed')")
           == canonical("phase = ANY (ARRAY['open'::text, "
                        "'closed'::text])")
@@ -22371,14 +22628,58 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
           == canonical(
               "(account_id <> "
               "'00000000-0000-0000-0000-000000000000'::uuid)")
-          and canonical(
+          and _derived_check_expr(
               "EXTRACT(EPOCH FROM created_at) <= "
               "(EXTRACT(EPOCH FROM occurred_at) + "
-              "policy_max_delivery_age_seconds)")
+              "policy_max_delivery_age_seconds)",
+              notification_columns)
           == canonical(
               "date_part('epoch'::text, created_at) <= "
               "(date_part('epoch'::text, occurred_at) + "
-              "policy_max_delivery_age_seconds)")
+              "policy_max_delivery_age_seconds::numeric)")
+          and _derived_check_expr(
+              "EXTRACT(EPOCH FROM claim_expires_at) - "
+              "EXTRACT(EPOCH FROM claimed_at) = "
+              "policy_claim_ttl_seconds",
+              notification_columns)
+          == canonical(
+              "date_part('epoch'::text, claim_expires_at) - "
+              "date_part('epoch'::text, claimed_at) = "
+              "policy_claim_ttl_seconds::numeric")
+          and _derived_check_expr(
+              "EXTRACT(EPOCH FROM last_next_attempt_at) = "
+              "(EXTRACT(EPOCH FROM last_operation_at) + "
+              "GREATEST(COALESCE("
+              "last_failure_retry_after_seconds, 0), "
+              "last_applied_backoff_seconds + "
+              "last_jitter_seconds))",
+              notification_columns)
+          == canonical(
+              "date_part('epoch'::text, "
+              "last_next_attempt_at) = "
+              "(date_part('epoch'::text, "
+              "last_operation_at) + "
+              "GREATEST(COALESCE("
+              "last_failure_retry_after_seconds, 0), "
+              "last_applied_backoff_seconds + "
+              "last_jitter_seconds)::numeric)")
+          and _derived_check_expr(
+              "EXTRACT(EPOCH FROM occurred_at) = "
+              "FLOOR(EXTRACT(EPOCH FROM occurred_at)) "
+              "AND attempt_count = policy_max_attempts",
+              notification_columns)
+          == canonical(
+              "EXTRACT(EPOCH FROM occurred_at) = "
+              "FLOOR(EXTRACT(EPOCH FROM occurred_at)) "
+              "AND attempt_count = policy_max_attempts")
+          and plant_rejected(
+              "EXTRACT(EPOCH FROM created_at) <= "
+              "(EXTRACT(EPOCH FROM occurred_at) + "
+              "policy_max_delivery_age_seconds::numeric)")
+          and plant_rejected(
+              "EXTRACT(EPOCH FROM last_operation_at) + "
+              "GREATEST(last_jitter_seconds, 0)::numeric "
+              "> EXTRACT(EPOCH FROM occurred_at)")
           and canonical("extract(epoch from x) > 253402300799")
           == canonical("date_part('epoch'::text, x) > "
                        "'253402300799'::numeric")
@@ -22389,7 +22690,27 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
           == canonical("floor(date_part('epoch'::text, x))"),
           "0025 canonicalizer source and deparse spellings "
           "agree (cast ::uuid spacing, ANY/ARRAY, date_part, "
-          "quoted numeric constant, function parentheses)")
+          "quoted numeric constant, function parentheses) "
+          "and derivation inserts ::numeric on the bigint "
+          "operand beside EXTRACT(EPOCH ...) only, manual "
+          "::numeric plant rejected")
+    check(_constraint_rows_well_formed(
+              definition_hashes["_constraint_rows"])
+          and _check_conkey(
+              "created_at >= occurred_at AND "
+              "policy_max_delivery_age_seconds > 0 AND "
+              "state_kind = 'created_at'",
+              notification_columns)
+          == "policy_max_delivery_age_seconds,occurred_at,"
+             "created_at,state_kind"
+          and _fk_conindid(
+              "account_devices",
+              ["account_id", "device_id"], 25)
+          == "pk_account_devices",
+          "0025 constraint records carry the SQL record's "
+          "19 fields, check conkey in attnum order ignoring "
+          "literals, foreign-key conindid the referenced "
+          "primary-key index")
     check(canonical("max_tracked_entries >= 1")
           != canonical("max_tracked_entries::text >= '1'")
           and canonical("max_tracked_entries >= 1")
@@ -25156,10 +25477,10 @@ EXPECTED_HASHES_0026 = {'alter-add-column:account_device_registries': 'b90446393
  'function:guard_account_pending_device_begin_refs': '369b3eb67a3e607e',
  'function:validate_account_device_registry': '9df8c0115c15e09c',
  'index:ix_account_pending_device_begin_refs_begun': '4913affe3a5850b4',
- 'migration:normalized': '4cface17ff97a839',
+ 'migration:normalized': 'b2aa2ae7cdcaa507',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': '6eaa041f74ef4103',
+ 'statement:do:0': 'bb76f1b74604678c',
  'statement:grant:0': '7aabfaf481c09ef0',
  'statement:revoke:0': 'f8be0c36017dd8de',
  'statement:revoke:1': '08b2ba0992029c9e',
@@ -25407,7 +25728,9 @@ EXPECTED_REVOKES_0026 = {
 # (the two declared on them plus the two composite keys slice
 # 0002 added to leases and owner_approval_consumptions), and
 # every column. The expression normalization is the slice 0025
-# canonicalizer, reused unchanged.
+# canonicalizer, reused unchanged, with the same derivation:
+# check conkey in attnum order, foreign-key conindid parsed
+# from the frozen chain, ::numeric inserted by type rule.
 _0026_TARGET_TABLES = [
     "account_device_registries",
     "account_devices",
@@ -25559,9 +25882,11 @@ def _0026_definition_hashes() -> dict:
                 expr = flat[start + 1:end]
                 row = ":".join([
                     table, name, "c", "true", "false", "false",
-                    "false", "true", "0", "app", "-", "-", "-",
-                    "-", "-", "-",
-                    md5(_0025_canonical_expr(expr)),
+                    "false", "true", "0", "app",
+                    _check_conkey(expr, columns[table]),
+                    "-", "-", "-", "-", "-", "-",
+                    md5(_derived_check_expr(
+                        expr, columns[table])),
                     md5(_0025_literal_multiset(expr))])
             elif "foreign key" in low:
                 match = re.search(
@@ -25577,7 +25902,9 @@ def _0026_definition_hashes() -> dict:
                     table, name, "f", "true", "false", "false",
                     "true", "true", "0", "app", ",".join(cols),
                     f"app.{ref_table}", ",".join(ref_cols),
-                    "r", "a", "s", "-", "-", "-"])
+                    "r", "a", "s",
+                    _fk_conindid(ref_table, ref_cols, 26),
+                    "-", "-"])
             elif "primary key" in low:
                 cols = split_cols(re.search(
                     r"primary key \(([^)]*)\)", low).group(1))
@@ -25729,6 +26056,8 @@ def _0026_definition_hashes() -> dict:
         return len(rows), _definition_hash(rows)
 
     _0026_DEFINITION_CACHE.update({
+        "_constraint_rows": [
+            row for _table, _name, row in constraint_rows],
         "constraint": row_hash(
             [row for _table, _name, row in constraint_rows]),
         "index": row_hash([row for _name, row in index_rows]),
@@ -25896,6 +26225,15 @@ def validate_0026(sql: str) -> tuple[int, list[str]]:
               and flat.count(f"'{digest_hex}'") == 1,
               f"0026 preflight {label} definition hash exact "
               f"({count} rows derived from slice 0002)")
+    check(_constraint_rows_well_formed(
+              definition_hashes["_constraint_rows"])
+          and _fk_conindid(
+              "account_device_registries", ["account_id"], 26)
+          == "pk_account_device_registries",
+          "0026 constraint records carry the SQL record's "
+          "19 fields, check conkey in attnum order, "
+          "foreign-key conindid the referenced primary-key "
+          "index")
     check(flat.count(
               f"md5(prosrc) = "
               f"'{definition_hashes['guard_fail_md5']}'") == 1,
@@ -26165,10 +26503,10 @@ def mutation_fixtures_0026(sql: str) -> list[tuple[str, str, bool]]:
          once("FROM migration.applied_migrations) <> 26",
               "FROM migration.applied_migrations) <> 25"), True),
         ("0026 preflight definition hash edited rejected",
-         once("903828a652e0e67ad056b538de751776b6f08de6ab683a"
-              "3be5cd554d7311c4ef",
-              "003828a652e0e67ad056b538de751776b6f08de6ab683a"
-              "3be5cd554d7311c4ef"), True),
+         once("27f506bb8eb36967629e00389e676ae61ea0c8f4a514d"
+              "49a78a08c268994adc5",
+              "07f506bb8eb36967629e00389e676ae61ea0c8f4a514d"
+              "49a78a08c268994adc5"), True),
         ("0026 worker grant added rejected",
          once("GRANT SELECT, INSERT\n"
               "    ON TABLE app.account_pending_device_begin_refs\n"
@@ -26280,10 +26618,10 @@ EXPECTED_HASHES_0027 = {'alter-add-column:notification_deliveries': 'a2553389c39
  'function-body:guard_notification_deliveries': '4494b72f08228312',
  'function:guard_notification_deliveries': '29d304833f8c6957',
  'index:uq_notification_deliveries_dedupe': 'bb3b6ac40a957c2d',
- 'migration:normalized': 'bfc9ad4daf926c8e',
+ 'migration:normalized': '9552a690f832c455',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': '232fc686660e9ffc',
+ 'statement:do:0': 'dae1eb6ad47631aa',
  'statement:revoke:0': '9093a09802e3eb60'}
 EXPECTED_KINDS_0027 = [
     'begin', 'do', 'alter-add-column', 'alter', 'alter',
@@ -26465,7 +26803,10 @@ EXPECTED_REVOKES_0027 = {
 # column (the slice 0014 columns with the four slice 0025
 # payload columns last; attcollation, attacl IS NULL,
 # atttypmod). The expression normalization is the slice 0025
-# canonicalizer, reused unchanged. The exact ACL row sets
+# canonicalizer, reused unchanged, with the same derivation:
+# check conkey in attnum order, foreign-key conindid parsed
+# from the frozen chain, ::numeric inserted by type rule.
+# The exact ACL row sets
 # below are the slice 0019 matrix restricted to the target
 # table, schema app and the four pinned functions
 # (guard_fail, the replaced guard and the two slice 0014
@@ -26585,8 +26926,9 @@ def _0027_definition_hashes() -> dict:
             row = ":".join([
                 "notification_deliveries", name, "c", "true",
                 "false", "false", "false", "true", "0", "app",
+                _check_conkey(expr, _0027_COLUMNS),
                 "-", "-", "-", "-", "-", "-",
-                md5(_0025_canonical_expr(expr)),
+                md5(_derived_check_expr(expr, _0027_COLUMNS)),
                 md5(_0025_literal_multiset(expr))])
         elif "foreign key" in low:
             match = re.search(
@@ -26603,7 +26945,8 @@ def _0027_definition_hashes() -> dict:
                 "notification_deliveries", name, "f", "true",
                 "false", "false", "true", "true", "0", "app",
                 ",".join(cols), f"app.{ref_table}",
-                ",".join(ref_cols), "r", "a", "s", "-", "-",
+                ",".join(ref_cols), "r", "a", "s",
+                _fk_conindid(ref_table, ref_cols, 27), "-",
                 "-"])
         elif "primary key" in low:
             cols = split_cols(re.search(
@@ -26742,6 +27085,8 @@ def _0027_definition_hashes() -> dict:
         return len(rows), _definition_hash(rows)
 
     _0027_DEFINITION_CACHE.update({
+        "_constraint_rows": [
+            row for _name, row in constraint_rows],
         "constraint": row_hash(
             [row for _name, row in constraint_rows]),
         "index": row_hash([row for _name, row in index_rows]),
@@ -27096,9 +27441,19 @@ def validate_0027(sql: str) -> tuple[int, list[str]]:
     # Canonicalizer proofs, the slice 0025 mirror reused:
     # source and deparse spellings land on one token stream,
     # while a cast on a column or a quoted integer beside a
-    # text cast never canonicalizes to the frozen form.
+    # text cast never canonicalizes to the frozen form. The
+    # derivation inserts the deparse ::numeric beside
+    # EXTRACT(EPOCH ...) by type rule; a manual ::numeric
+    # in the source is a plant and fails.
     canonical = _0025_canonical_expr
     multiset = _0025_literal_multiset
+
+    def plant_rejected(expr: str) -> bool:
+        try:
+            _derived_check_expr(expr, _0027_COLUMNS)
+        except AssertionError:
+            return True
+        return False
     check(canonical("variant_kind IN ('pending_begun', "
                     "'pending_cancelled')")
           == canonical("variant_kind = ANY (ARRAY["
@@ -27107,10 +27462,33 @@ def validate_0027(sql: str) -> tuple[int, list[str]]:
           and canonical("generation >= 1")
           != canonical("generation::text >= '1'")
           and multiset("generation >= '1'::text") == "1"
-          and multiset("generation >= 1") == "",
+          and multiset("generation >= 1") == ""
+          and _derived_check_expr(
+              "EXTRACT(EPOCH FROM created_at) <= "
+              "(EXTRACT(EPOCH FROM occurred_at) + "
+              "policy_max_delivery_age_seconds)",
+              _0027_COLUMNS)
+          == canonical(
+              "date_part('epoch'::text, created_at) <= "
+              "(date_part('epoch'::text, occurred_at) + "
+              "policy_max_delivery_age_seconds::numeric)")
+          and plant_rejected(
+              "EXTRACT(EPOCH FROM created_at) <= "
+              "(EXTRACT(EPOCH FROM occurred_at) + "
+              "policy_max_delivery_age_seconds::numeric)"),
           "0027 canonicalizer source and deparse spellings "
           "agree, column casts and quoted integer beside "
-          "text cast rejected")
+          "text cast rejected, derivation inserts ::numeric "
+          "beside EXTRACT(EPOCH ...) only, manual ::numeric "
+          "plant rejected")
+    check(_constraint_rows_well_formed(
+              definition_hashes["_constraint_rows"])
+          and _fk_conindid("spaces", ["space_id"], 27)
+          == "pk_spaces",
+          "0027 constraint records carry the SQL record's "
+          "19 fields, check conkey in attnum order, "
+          "foreign-key conindid the referenced primary-key "
+          "index")
     for label, rows in (
             ("relacl", EXPECTED_RELACL_0027),
             ("schema acl", EXPECTED_SCHEMA_ACL_0027),

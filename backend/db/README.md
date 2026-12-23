@@ -1687,7 +1687,7 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-tám migration + hằng assert của runner; tổng 5281 kiểm
+tám migration + hằng assert của runner; tổng 5284 kiểm
 tra/2322 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
@@ -1708,7 +1708,7 @@ append-only không khóa share, kể cả khóa lén qua danh sách
 parser mở rộng mọi tên trong `OF` và khóa trần tính mọi
 source trong statement); fixture
 semantic đỏ ở marker/bound/matrix/inventory nghĩa thật,
-không chỉ hash), slice 0026 có 201 kiểm tra và 45 fixture
+không chỉ hash), slice 0026 có 202 kiểm tra và 45 fixture
 đột biến (TTL/digest version/độ dài digest, candidate=máy
 chính ở pending/bỏ ngoại lệ consumed, shape begin/cancel
 NULL fail-closed, cửa sổ terminal, cột DEFAULT/NOT NULL,
@@ -1720,7 +1720,7 @@ state/hash, grant worker/app UPDATE, PUBLIC revoke, bỏ pin
 `pg_default_acl`/cho hàng worker vào pin, bỏ revoke
 worker/app thừa trên refs, cửa sổ đồng hồ; fixture đỏ ở
 marker/bound/inventory/matrix thật,
-không chỉ hash), slice 0025 có 223 kiểm tra và 99 fixture
+không chỉ hash), slice 0025 có 224 kiểm tra và 99 fixture
 đột biến (gồm marker/fixture semantic từng literal
 kind/nguồn/mục đích/lý do/thẩm quyền/pha, biên
 failures/version/OTP/lockout, giao thức
@@ -1729,9 +1729,12 @@ backfill, dedupe thiếu trục payload, grant mới, preflight
 catalog/định nghĩa/ACL/digest gồm hai function thông báo pin
 thêm, cast chỉ sau string literal/hằng nguyên cạnh cast
 text/kiểu cột qualify namespace, và chứng minh canonicalizer
-nguồn↔deparse khớp mà cast cột bị reject; fixture bị reject
+nguồn↔deparse khớp mà cast cột bị reject, derivation
+conkey attnum/conindid FK/`::numeric` cạnh EXTRACT(EPOCH)
+chèn theo rule kiểu và plant `::numeric` thủ công bị reject;
+fixture bị reject
 đỏ ở marker/bound/inventory/matrix thật, không chỉ hash),
-slice 0027 có 183 kiểm tra và 77 fixture đột biến (gồm
+slice 0027 có 184 kiểm tra và 77 fixture đột biến (gồm
 marker/fixture semantic từng literal pending/former/candidate/
 primary, nới/cắt nhánh H4 27/3/9/0, shape nhánh pending,
 trục canceller iff/giá trị/backfill và mô hình NULL ba trị

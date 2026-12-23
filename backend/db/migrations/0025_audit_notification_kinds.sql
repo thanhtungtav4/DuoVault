@@ -1115,7 +1115,7 @@ BEGIN
                     'notification_deliveries',
                     'notification_delivery_undeleted_refs')), ''),
             'UTF8')), 'hex')
-            <> '064d56fa2cf9cced0e4e9d68161dea491ffefe1876f70958e4f7dda00442f10a'
+            <> 'db36eec3460568996d79f68bb6c525dbb918daaf3f9c9c8aa8006907fab12fbf'
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(
                 ic.relname || ':'

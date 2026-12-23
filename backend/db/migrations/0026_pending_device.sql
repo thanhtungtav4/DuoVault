@@ -771,7 +771,7 @@ BEGIN
             WHERE c.relnamespace = app_schema_oid
                 AND c.relname IN ('account_device_registries', 'account_devices')), ''),
             'UTF8')), 'hex')
-            <> '903828a652e0e67ad056b538de751776b6f08de6ab683a3be5cd554d7311c4ef'
+            <> '27f506bb8eb36967629e00389e676ae61ea0c8f4a514d49a78a08c268994adc5'
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(
                 ic.relname || ':'

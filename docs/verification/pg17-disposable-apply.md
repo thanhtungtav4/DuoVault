@@ -25,8 +25,13 @@ cross-review. Tin mới từ Dot PR #19: lượt PostgreSQL 17
 thật dừng sạch ở preflight `0025` — 55/64 constraint records
 lệch derivation (47 CHECK `conkey`, 8 FK `conindid`, 3 CHECK
 expression khác), nên `0025–0028` chưa áp/chưa proven trên
-PG17 thật; bằng chứng thật vẫn `0000–0022`, phần kế Ember sửa
-preflight `0025` derivation, chờ cross-review. Fixture
+PG17 thật; bằng chứng thật vẫn `0000–0022`. Derivation
+preflight `0025–0027` đã sửa phía checker (CHECK `conkey`
+theo thứ tự attnum, FK `conindid` là index PK/UQ tham chiếu
+parse từ chuỗi đóng băng, `::numeric` chèn theo rule kiểu
+cạnh `EXTRACT(EPOCH …)`, digest literal cập nhật theo
+derivation), chờ Dot chạy lại PG17 thật + cross-review;
+chưa proven. Fixture
 `tools/db/test_pg17.py` từng tụt ở
 `LAST_MIGRATION = 22` trong khi chuỗi đã tới 0025; slice 0025
 bump fixture lên 25, slice 0026 lên 26, slice 0027 lên 27 và
@@ -97,9 +102,10 @@ derivation (47 CHECK `conkey`, 8 FK `conindid`, 3 CHECK
 expression khác) — nên `0025–0028` chưa áp/chưa proven,
 fixture mới (`LAST_MIGRATION = 28`) **chưa chứng minh**, gồm
 xác nhận hash định nghĩa preflight suy từ text nguồn
-0004/0014 và 0002 khớp deparse/catalog PG17 thật; phần kế
-Ember sửa preflight `0025` derivation, chờ cross-review;
-bằng chứng dưới đây vẫn là lượt 0000–0022 lịch sử.
+0004/0014 và 0002 khớp deparse/catalog PG17 thật;
+derivation `0025–0027` đã sửa phía checker như trên, chờ
+Dot chạy lại PG17 thật + cross-review; bằng chứng dưới
+đây vẫn là lượt 0000–0022 lịch sử.
 
 ## Bằng chứng 0000–0022
 
