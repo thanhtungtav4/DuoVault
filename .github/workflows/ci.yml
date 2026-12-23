@@ -1,11 +1,18 @@
 # CI tiết kiệm phút chạy:
 # - Chạy trên pull request (opened/synchronize/reopened/edited — sửa
-#   tiêu đề/nội dung/base cũng chạy lại mọi job, không job nào bị guard
-#   bỏ qua khi edited), push lên main (kiểm chứng sau merge, gồm
+#   tiêu đề/nội dung/base kích hoạt lại workflow, nhưng không phải mọi
+#   job đều chạy thật: Docs và pg17 luôn bắt đầu, còn Rust/Android vẫn
+#   theo paths-filter và bước pg17 thật vẫn có thể bỏ qua theo điều
+#   kiện dưới), push lên main (kiểm chứng sau merge, gồm
 #   PostgreSQL 17) và khi bấm tay.
 # - Chỉ runner Linux. iOS build/test trên máy (Xcode); workflow ios.yml chỉ chạy khi bấm tay.
 # - Job Rust/Android bị bỏ qua (không tính phút) khi PR không đụng tới thư mục đó.
 #   Job bị bỏ qua vẫn báo "Success" cho required checks.
+# - .gitattributes (ở gốc hay bất kỳ cấp nào) ép chạy Rust, Android và
+#   pg17: nó đổi cách Git checkout/diễn giải file trong các vùng đó mà
+#   diff không cần chạm file nào trong vùng. .gitmodules cũng ép chạy
+#   cả ba (khai báo submodule; rẻ và fail-closed dù checkout hiện tại
+#   không lấy submodule).
 # - paths-filter mù khi PR có >= 3000 file thay đổi (API chỉ liệt kê tối
 #   đa 3000): khi đó outputs rust/android bị ép 'true' và pg17 ép chạy
 #   thật, bất kể filter báo 'true' hay 'false' (fail-closed).
@@ -68,9 +75,15 @@ jobs:
               - 'rust-toolchain'
               - 'rust-toolchain.toml'
               - '.github/workflows/ci.yml'
+              - '.gitattributes'
+              - '**/.gitattributes'
+              - '.gitmodules'
             android:
               - 'android/**'
               - '.github/workflows/ci.yml'
+              - '.gitattributes'
+              - '**/.gitattributes'
+              - '.gitmodules'
 
       - name: PR title (Conventional Commits)
         if: github.event_name == 'pull_request'
@@ -222,14 +235,40 @@ jobs:
               - '.gitmodules'
 
       # Bước rẻ, chạy trước cả apply lẫn skip (kể cả push/bấm tay) nên
-      # không đường nào né được: symlink trong backend/db hoặc tools/db
-      # (kể cả chính thư mục) có thể trỏ ra ngoài cây DB mà filter không
-      # thấy, nên fail-closed thay vì chạy/bỏ qua trên cây không tin cậy.
-      - name: Reject symlinks in DB areas
+      # không đường nào né được. Chỉ kiểm chính backend/db hay tools/db
+      # là chưa đủ: nếu thư mục cha (backend/tools) là symlink thì
+      # backend/db vẫn là thư mục thật ở đầu kia symlink và find đi
+      # theo nó, trong khi paths-filter chỉ thấy file 'backend'/'tools'
+      # (không khớp backend/db/**, tools/db/**) nên pg17 có thể bỏ qua
+      # trên cây DB đã bị trỏ đi nơi khác. Vì vậy kiểm -L từng cấp tổ
+      # tiên của hai vùng DB. Cộng thêm gốc core/android/.github/
+      # .github/workflows và chính ci.yml: thay các gốc đó bằng
+      # symlink cũng chỉ hiện một file 'core'/'android'/'.github'/
+      # '.github/workflows' không khớp core/**, android/** hay
+      # .github/workflows/ci.yml, nên Rust/Android có thể bị bỏ qua
+      # oan; job pg17 luôn bắt đầu nên đặt guard ở đây chặn được cả
+      # các đường đó. Symlink bên trong core/android không cấm ở đây:
+      # đường dẫn của nó khớp filter nên job tương ứng vẫn chạy.
+      # Riêng backend/db và tools/db cấm mọi symlink bên trong.
+      # Lớp thứ hai: realpath (GNU coreutils, có sẵn trên ubuntu-24.04
+      # — runner ghim của job này) của mỗi cấp phải nằm trong workspace
+      # thật, bắt thêm trường hợp cấp con không phải symlink nhưng
+      # đường thật đã ra ngoài workspace vì cha là symlink (vd
+      # backend/db khi backend bị trỏ ra ngoài).
+      # Fail-closed thay vì chạy/bỏ qua trên cây không tin cậy.
+      - name: Reject symlinks in DB areas and filter roots
         run: |
           status=0
-          for dir in backend/db tools/db; do
-            if ! test ! -L "$dir"; then
+          if ! workspace_real="$(realpath .)"; then
+            echo "::error::PostgreSQL 17 symlink guard: cannot resolve workspace - refusing to run or skip (fail-closed)"
+            exit 1
+          fi
+          case "$workspace_real" in
+            /) workspace_prefix=/ ;;
+            *) workspace_prefix="$workspace_real/" ;;
+          esac
+          for dir in backend backend/db tools tools/db core android .github .github/workflows; do
+            if [ -L "$dir" ]; then
               echo "::error::PostgreSQL 17 symlink guard: '$dir' is a symlink - refusing to run or skip (fail-closed)"
               status=1
               continue
@@ -237,6 +276,47 @@ jobs:
             if [ ! -d "$dir" ]; then
               echo "::error::PostgreSQL 17 symlink guard: '$dir' is missing or not a directory - refusing to run or skip (fail-closed)"
               status=1
+              continue
+            fi
+            if ! dir_real="$(realpath "$dir")"; then
+              echo "::error::PostgreSQL 17 symlink guard: cannot resolve '$dir' - refusing to run or skip (fail-closed)"
+              status=1
+              continue
+            fi
+            case "$dir_real" in
+              "$workspace_real"|"$workspace_prefix"*) ;;
+              *)
+                echo "::error::PostgreSQL 17 symlink guard: '$dir' resolves outside the workspace ('$dir_real') - refusing to run or skip (fail-closed)"
+                status=1
+                ;;
+            esac
+          done
+          if [ -L .github/workflows/ci.yml ]; then
+            echo "::error::PostgreSQL 17 symlink guard: '.github/workflows/ci.yml' is a symlink - refusing to run or skip (fail-closed)"
+            status=1
+          elif [ ! -f .github/workflows/ci.yml ]; then
+            echo "::error::PostgreSQL 17 symlink guard: '.github/workflows/ci.yml' is missing or not a file - refusing to run or skip (fail-closed)"
+            status=1
+          elif ! ci_real="$(realpath .github/workflows/ci.yml)"; then
+            echo "::error::PostgreSQL 17 symlink guard: cannot resolve '.github/workflows/ci.yml' - refusing to run or skip (fail-closed)"
+            status=1
+          else
+            case "$ci_real" in
+              "$workspace_prefix"*) ;;
+              *)
+                echo "::error::PostgreSQL 17 symlink guard: '.github/workflows/ci.yml' resolves outside the workspace ('$ci_real') - refusing to run or skip (fail-closed)"
+                status=1
+                ;;
+            esac
+          fi
+          for dir in backend/db tools/db; do
+            case "$dir" in
+              backend/db) parent=backend ;;
+              tools/db) parent=tools ;;
+            esac
+            # Không find qua cây đã biết là symlink/thiếu: status đã
+            # fail ở trên, và không đi theo symlink ra ngoài workspace.
+            if [ -L "$parent" ] || [ -L "$dir" ] || [ ! -d "$dir" ]; then
               continue
             fi
             if ! links="$(find "$dir" -type l -print)"; then
@@ -253,10 +333,13 @@ jobs:
           if [ "$status" -ne 0 ]; then
             exit 1
           fi
-          echo "PostgreSQL 17 symlink guard: no symlinks in backend/db or tools/db"
+          echo "PostgreSQL 17 symlink guard: no symlinks at DB ancestors, filter roots, ci.yml, or under backend/db or tools/db"
 
       # Output lạ/rỗng trên PR là fail, không phải skip: bước này fail
       # thì success() ở apply/skip đều false, job đỏ (fail-closed).
+      # changed_files cũng phải là số nguyên không âm (chỉ chữ số,
+      # không rỗng/âm/thập phân): điều kiện >= 3000 / < 3000 ở dưới
+      # chỉ có nghĩa trên một số nguyên không âm thật.
       - name: Validate DB paths-filter output
         if: github.event_name == 'pull_request'
         env:
@@ -265,6 +348,12 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          case "$PR_CHANGED_FILES" in
+            ''|*[!0-9]*)
+              echo "::error::PostgreSQL 17 paths-filter: unexpected changed_files \"$PR_CHANGED_FILES\" (expected a non-negative integer) db=\"$DB_OUTPUT\" head=\"$PR_HEAD_SHA\" base=\"$PR_BASE_SHA\" - failing instead of skipping (fail-closed)"
+              exit 1
+              ;;
+          esac
           case "$DB_OUTPUT" in
             true|false)
               echo "PostgreSQL 17 paths-filter: db=\"$DB_OUTPUT\" changed_files=\"$PR_CHANGED_FILES\" head=\"$PR_HEAD_SHA\" base=\"$PR_BASE_SHA\""
@@ -284,7 +373,8 @@ jobs:
       # - chạy thật: không phải PR, hoặc PR >= 3000 file (filter mù,
       #   ép chạy bất kể db), hoặc db != 'false';
       # - bỏ qua: chỉ khi PR, changed_files < 3000 và db == 'false'
-      #   (validate ở trên đã bảo đảm db đúng 'true'/'false' trên PR).
+      #   (validate ở trên đã bảo đảm db đúng 'true'/'false' và
+      #   changed_files là số nguyên không âm trên PR).
       - name: Apply bootstrap and migrations on a disposable PostgreSQL 17
         if: success() && (github.event_name != 'pull_request' || (github.event_name == 'pull_request' && github.event.pull_request.changed_files >= 3000) || steps.changes.outputs.db != 'false')
         env:
