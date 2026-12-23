@@ -154,37 +154,56 @@ svg.ic.s{width:16px;height:16px}svg.ic.l{width:28px;height:28px}svg.ic.xl{width:
 .check{width:20px;height:20px;border-radius:50%;background:var(--jade);color:var(--jade-ink);display:flex;align-items:center;justify-content:center;flex:none}
 .check svg{width:12px;height:12px;stroke-width:3}
 .check.off{background:var(--s3);color:var(--tx3)}
+/* Hotspot là button thật: reset specificity 0 để class cũ thắng; viền focus ngọc thắng hints dashed. */
+:where(.phone button){font:inherit;color:inherit;background:none;border:0;padding:0;text-align:inherit;appearance:none}
+button.li,button.card,button.opt{width:100%}
+:focus-visible{outline:3px solid var(--jade);outline-offset:2px}
+.phone [data-go]:focus-visible{outline:3px solid var(--jade);outline-offset:2px;animation:none}
+.phone button.media:focus-visible{outline-offset:-3px;box-shadow:inset 0 0 0 3px var(--jade)}
 '''
 
-def ic(name, cls='', go=None, extra=''):
-    g = f' data-go="{go}"' if go else ''
-    return f'<svg class="ic {cls}"{g}{extra}><use href="#{name}"/></svg>'
+def ic(name, cls='', extra=''):
+    # Icon trang trí: tên accessible nằm ở chữ hiển thị hoặc aria-label của nút chứa nó.
+    return f'<svg class="ic {cls}" aria-hidden="true" focusable="false"{extra}><use href="#{name}"/></svg>'
 def G(go): return f' data-go="{go}"' if go else ''
 def status(): return '<div class="status"><span class="mono">9:41</span><span class="island"></span><span class="batt"></span></div>'
 def home(): return '<div class="home"><i></i></div>'
+def ibtn(icon, go, label, cls='', style=''):
+    # Nút chỉ có icon: label (hành động + đích) bắt buộc, không để tên accessible rỗng.
+    if not label or not label.strip(): raise ValueError('ibtn cần label')
+    return f'<button type="button" class="iconbtn {cls}"{G(go)} aria-label="{label}" style="{style}">{ic(icon)}</button>'
 def hdr(back=None, right='', icon='back', mid=''):
-    l = f'<div class="iconbtn ghost"{G(back)}>{ic(icon)}</div>' if back is not None else '<span></span>'
+    labels = {'back': 'Quay lại', 'x': 'Đóng'}
+    l = ibtn(icon, back, labels[icon], cls='ghost') if back is not None else '<span></span>'
     return f'<div class="hdr">{l}{mid}{right or "<span></span>"}</div>'
 def btn(label, kind='primary', go=None, icon=None, style=''):
     i = ic(icon) if icon else ''
-    return f'<button class="btn {kind}"{G(go)} style="{style}">{i}{label}</button>'
-def chip(t, k='', icon=None):
-    return f'<span class="chip {k}">{ic(icon,"s") if icon else ""}{t}</span>'
+    return f'<button type="button" class="btn {kind}"{G(go)} style="{style}">{i}{label}</button>'
+def chip(t, k='', icon=None, go=None, style=''):
+    inner = f'{ic(icon,"s") if icon else ""}{t}'
+    if go: return f'<button type="button" class="chip {k}"{G(go)} style="{style}">{inner}</button>'
+    return f'<span class="chip {k}" style="{style}">{inner}</span>'
 def note(t, k='', icon='info', style=''):
     return f'<div class="note {k}" style="{style}">{ic(icon,"s")}<span>{t}</span></div>'
 def li(label, val='', icon=None, go=None, right=None, sub=None, style='', lead=''):
     i = lead or (f'<span class="ic2">{ic(icon,"s")}</span>' if icon else '')
     lab = f'<div style="flex:1;min-width:0"><div class="t-md">{label}</div>' + (f'<div class="t-sm dim">{sub}</div>' if sub else '') + '</div>'
     r = right if right is not None else (f'<span class="val">{val}</span>' if val else '')
-    return f'<div class="li"{G(go)} style="{style}">{i}{lab}{r}</div>'
+    o, c = ('<button type="button"', '</button>') if go else ('<div', '</div>')
+    return f'{o} class="li"{G(go)} style="{style}">{i}{lab}{r}{c}'
 def lst(*rows, style=''): return f'<div class="list" style="{style}">{"".join(rows)}</div>'
+def _dock(tabs, active):
+    # Tab đang active là trang trí (không focusable); tab còn lại là button thật.
+    out = []
+    for n, i, g in tabs:
+        if n == active: out.append(f'<div class="tab on">{ic(i)}{n}</div>')
+        else: out.append(f'<button type="button" class="tab"{G(g)}>{ic(i)}{n}</button>')
+    return '<div class="fade-b"></div><div class="dock">' + ''.join(out) + '</div>'
 def dock(active):
-    tabs=[('Két','grid',9),('Space','users',14),('Cài đặt','gear',37)]
-    return '<div class="fade-b"></div><div class="dock">'+''.join(f'<div class="tab {"on" if n==active else ""}"{G(None if n==active else g)}>{ic(i)}{n}</div>' for n,i,g in tabs)+'</div>'
+    return _dock([('Két','grid',9),('Space','users',14),('Cài đặt','gear',37)], active)
 def dock_aux(active='Thiết bị'):
     # Dock thiết bị phụ (màn 52): không tab Két, không tab quản trị/cài đặt máy chính.
-    tabs=[('Space','users',14),('Thông báo','bell',51),('Thiết bị','phone',52)]
-    return '<div class="fade-b"></div><div class="dock">'+''.join(f'<div class="tab {"on" if n==active else ""}"{G(None if n==active else g)}>{ic(i)}{n}</div>' for n,i,g in tabs)+'</div>'
+    return _dock([('Space','users',14),('Thông báo','bell',51),('Thiết bị','phone',52)], active)
 def tiles(seq, go=None, dur=None, who=None, picked=(), sel=False, style=''):
     dur = dur or {}; who = who or {}
     out=[]
@@ -193,7 +212,12 @@ def tiles(seq, go=None, dur=None, who=None, picked=(), sel=False, style=''):
         if k in dur: inner+=f'<span class="dur mono">{dur[k]}</span>'
         if k in who: inner+=f'<span class="avatar who {who[k]}"></span>'
         if sel: inner+=f'<span class="sel">{ic("check","s") if k in picked else ""}</span>'
-        out.append(f'<div class="tile g{c} {"picked" if k in picked else ""}"{G(go)}>{inner}</div>')
+        if go:
+            kind = 'video' if k in dur else 'ảnh'
+            label = f'Mở {kind} {k+1}' + (f', dài {dur[k]}' if k in dur else '')
+            out.append(f'<button type="button" class="tile g{c} {"picked" if k in picked else ""}"{G(go)} aria-label="{label}">{inner}</button>')
+        else:
+            out.append(f'<div class="tile g{c} {"picked" if k in picked else ""}">{inner}</div>')
     return f'<div class="tiles" style="{style}">{"".join(out)}</div>'
 def dial(icon='lock', style=''):
     return f'<div class="dial" style="{style}"><i></i><i></i><i></i><span class="ticks"></span><div class="core">{ic(icon,"xl")}</div></div>'
@@ -227,7 +251,7 @@ add('Bắt đầu','Mã OTP','Mã 6 số, hết hạn sau 10 phút; có thể đ
  hdr(2, '<span class="step">2 / 6</span>'),
  '<div class="t-xl" style="margin-top:20px">Nhập mã<br>trong email</div>',
  '<div class="t-md mut" style="margin-top:8px">Đã gửi tới <span class="b" style="color:var(--tx)">b•••@example.com</span></div>',
- f'<div class="otp mono" style="margin-top:28px"{G(4)}><span>4</span><span>8</span><span>2</span><span>0</span><span class="cur"></span><span></span></div>',
+ f'<button type="button" class="otp mono" style="margin-top:28px"{G(4)} aria-label="Nhập mã OTP, tiếp tục tới màn Mật khẩu két"><span>4</span><span>8</span><span>2</span><span>0</span><span class="cur"></span><span></span></button>',
  '<div class="t-sm dim" style="margin-top:14px">Gửi lại mã sau <span class="mono">60</span> giây</div>',
  '<div class="spacer"></div><div class="btns">', btn('Xác nhận','primary',4), btn('Đăng ký passkey cho tài khoản','plain',4,'key'), '</div>')))
 
@@ -279,14 +303,14 @@ add('Két','Mở két','Mỗi lần mở két cần sinh trắc học hoặc m�
  f'<div class="row t-sm dim" style="justify-content:center;margin-bottom:6px">{ic("shield","s")}Máy chính của két</div>')))
 
 add('Két','Két','Lưới ảnh/video, trạng thái sao lưu ở đầu, nút Nhập trong vùng ngón cái.', phone(B(
- hdr(None, f'<div class="iconbtn"{G(8)}>{ic("lock")}</div>', mid=''),
+ hdr(None, ibtn('lock', 8, 'Khóa két, tới màn Mở két'), mid=''),
  '<div class="t-xl" style="margin-top:4px">Két</div>',
  '<div class="row t-sm mut" style="margin-top:6px"><span class="mono">1.284</span> ảnh · <span class="mono">96</span> video · <span class="mono">38,2</span> GB</div>',
- '<div class="row" style="margin-top:12px;gap:6px">'+chip('Đã sao lưu · 2 giờ trước','', 'cloud')+f'<span class="chip n"{G(39)}>Demo: két trống</span></div>',
+ '<div class="row" style="margin-top:12px;gap:6px">'+chip('Đã sao lưu · 2 giờ trước','', 'cloud')+chip('Demo: két trống','n',go=39)+'</div>',
  '<div class="seg"><span class="on">Tất cả</span><span>Ảnh</span><span>Video</span><span>Album</span></div>',
  '<div class="t-sm b dim" style="margin-bottom:8px;letter-spacing:.06em">THÁNG 12, 2026</div>',
  tiles([1,2,3,4,5,6,7,8,9,3,1,5,2,6,4],13,{1:'2:14',5:'0:48',8:'12:05'})),
- cls='', bg='') .replace(home(), f'<div class="fab"{G(10)}>{ic("plus")}Nhập</div>'+dock('Két')+home()))
+ cls='', bg='') .replace(home(), f'<button type="button" class="fab"{G(10)}>{ic("plus")}Nhập</button>'+dock('Két')+home()))
 
 add('Két','Chọn để nhập','Chọn từ thư viện ảnh của máy (FR-03).', phone(B(
  hdr(9, '<span class="t-sm b jade">Chọn tất cả</span>', 'x', '<span class="t-md b">Thư viện ảnh</span>'),
@@ -313,15 +337,16 @@ add('Két','Xóa bản gốc?','Hỏi sau khi nhập; hệ điều hành sẽ x�
 
 add('Két','Xem trong két','Trong két được xuất và chia sẻ vào space; khác với khi xem trong space.', phone(
  '<div class="body" style="padding:0"></div>', cls='', bg='<div class="media"><div class="scene photo"></div></div><div class="scrim-t"></div><div class="scrim-b"></div>'
- ).replace(status(), status()+f'<div style="position:absolute;top:56px;left:20px;right:20px;z-index:3" class="row between"><div class="iconbtn"{G(9)}>{ic("back")}</div><div style="text-align:center"><div class="t-md b">18 tháng 11</div><div class="t-sm mut">Đà Lạt · 21:04</div></div><div class="iconbtn">{ic("more")}</div></div>').replace(home(), f'<div style="position:absolute;left:20px;right:20px;bottom:40px;z-index:3"><div class="row" style="justify-content:space-around">' + ''.join(f'<div class="col center" style="gap:6px"{G(g)}><div class="iconbtn" style="width:52px;height:52px;border-radius:18px">{ic(i)}</div><span class="t-sm mut">{t}</span></div>' for t,i,g in [('Vào space','users',21),('Xuất','share',None),('Thông tin','info',None),('Xóa','trash',None)]) + '</div></div>'+home()))
+ ).replace(status(), status()+f'<div style="position:absolute;top:56px;left:20px;right:20px;z-index:3" class="row between">{ibtn('back', 9, 'Quay lại màn Két')}<div style="text-align:center"><div class="t-md b">18 tháng 11</div><div class="t-sm mut">Đà Lạt · 21:04</div></div><div class="iconbtn">{ic("more")}</div></div>').replace(home(), f'<div style="position:absolute;left:20px;right:20px;bottom:40px;z-index:3"><div class="row" style="justify-content:space-around">' + f'<button type="button" class="col center" style="gap:6px"{G(21)}><span class="iconbtn" style="width:52px;height:52px;border-radius:18px">{ic("users")}</span><span class="t-sm mut">Vào space</span></button>' + ''.join(f'<div class="col center" style="gap:6px"><div class="iconbtn" style="width:52px;height:52px;border-radius:18px">{ic(i)}</div><span class="t-sm mut">{t}</span></div>' for t,i in [('Xuất','share'),('Thông tin','info'),('Xóa','trash')]) + '</div></div>'+home()))
 
 # ---------------- Space ----------------
 def scard(name, meta, chips, go, av='', blur=2, g=1):
-    return f'<div class="card" style="margin-top:10px;padding:14px"{G(go)}><div class="row" style="gap:12px"><div class="tile g{g}" style="width:56px;height:56px;border-radius:16px;flex:none;filter:blur({blur}px)"></div><div style="flex:1;min-width:0"><div class="t-md b">{name}</div><div class="t-sm dim">{meta}</div></div>{av}</div><div class="row" style="margin-top:12px;gap:6px">{chips}</div></div>'
+    o, c = ('<button type="button"', '</button>') if go else ('<div', '</div>')
+    return f'{o} class="card" style="margin-top:10px;padding:14px"{G(go)}><div class="row" style="gap:12px"><div class="tile g{g}" style="width:56px;height:56px;border-radius:16px;flex:none;filter:blur({blur}px)"></div><div style="flex:1;min-width:0"><div class="t-md b">{name}</div><div class="t-sm dim">{meta}</div></div>{av}</div><div class="row" style="margin-top:12px;gap:6px">{chips}</div>{c}'
 add('Space','Danh sách space','Mỗi thẻ nói ngay chế độ và trạng thái. Thẻ dẫn tới các tình huống khác nhau.', phone(B(
- hdr(None, f'<div class="iconbtn" style="background:var(--jade);color:var(--jade-ink);border:none"{G(15)}>{ic("plus")}</div>'),
+ hdr(None, ibtn('plus', 15, 'Tạo space mới, tới màn Chọn cloud', style='background:var(--jade);color:var(--jade-ink);border:none')),
  '<div class="t-xl">Space</div>',
- '<div class="row" style="margin-top:8px;gap:6px">'+f'<span class="chip n"{G(40)}>Demo: space trống</span><span class="chip n"{G(44)}>Gói và quota</span></div>',
+ '<div class="row" style="margin-top:8px;gap:6px">'+chip('Demo: space trống','n',go=40)+chip('Gói và quota','n',go=44)+'</div>',
  '<div class="t-sm dim" style="margin-top:6px">Gói miễn phí · sở hữu <span class="mono">1/1</span> · tham gia <span class="mono">3/3</span></div>',
  '<div style="height:10px"></div>',
  scard('Đà Lạt tháng 11','Bạn là chủ · 142 mục · 1,8 GiB', chip('Còn 5 ngày','', 'hourglass'), 20, '<div class="stack"><span class="avatar av-t">T</span><span class="avatar av-m">M</span></div>',2,1),
@@ -360,14 +385,14 @@ add('Space','Xác nhận tạo space','Bước 3. Nêu giới hạn trước khi
  '<div class="spacer"></div><div class="btns">', btn('Tạo space và mời','primary',18), '</div>')))
 
 add('Space','Gửi lời mời','Lời mời 72 giờ, dùng 1 lần, không chứa khóa (FR-05).', phone(B(
- hdr(17, f'<span class="t-sm b red"{G(14)}>Hủy lời mời</span>', 'x'),
+ hdr(17, f'<button type="button" class="t-sm b red"{G(14)}>Hủy lời mời</button>', 'x'),
  '<div class="t-xl" style="margin-top:12px">Mời một người</div>',
  '<div class="t-md mut" style="margin-top:6px">Gửi link hoặc cho họ quét mã. Đừng chuyển tiếp link cho người khác. Lời mời không mở được nội dung — bạn còn phải xác minh họ.</div>',
  '<div style="margin-top:22px">'+qr()+'</div>',
  '<div class="row" style="justify-content:center;margin-top:14px">'+chip('Hết hạn sau 71:59 · dùng 1 lần','g','clock')+'</div>',
  '<div class="field" style="margin-top:16px">'+ic('link','s')+'<span class="mono t-sm" style="flex:1">app.duetvault.nttung.dev/i/7QX2-M9KD</span>'+ic('copy','s')+'</div>',
  '<div class="spacer"></div><div class="btns">', btn('Chia sẻ lời mời','primary',19,'share'), '</div>',
- f'<div class="t-sm dim" style="text-align:center;margin-bottom:4px"{G(25)}>Xem phía người được mời →</div>')))
+ f'<button type="button" class="t-sm dim" style="text-align:center;margin-bottom:4px"{G(25)}>Xem phía người được mời →</button>')))
 
 add('Space','Xác minh người được mời','Chủ chỉ cấp khóa sau khi mã an toàn khớp (FR-05).', phone(B(
  hdr(18, '<span class="t-sm dim">Lời mời còn <span class="mono">71:42</span></span>', 'x'),
@@ -378,11 +403,11 @@ add('Space','Xác minh người được mời','Chủ chỉ cấp khóa sau khi
  '<div class="spacer"></div><div class="btns">', btn('Khớp — cấp quyền giải mã','primary',20,'check'), btn('Không khớp','plain',14,style='color:var(--red)'), '</div>')))
 
 add('Space','Nội dung space','Lưới nội dung, ai thêm mục nào, và lối vào thêm từ két (FR-07).', phone(B(
- hdr(14, f'<div class="iconbtn"{G(23)}>{ic("more")}</div>'),
+ hdr(14, ibtn('more', 23, 'Thêm tùy chọn, tới màn Quản lý space')),
  '<div class="t-xl">Đà Lạt tháng 11</div>',
  '<div class="row" style="margin-top:10px;gap:6px">'+chip('Còn 5 ngày','', 'hourglass')+'<div class="stack"><span class="avatar av-t" style="width:28px;height:28px">T</span><span class="avatar av-m" style="width:28px;height:28px">M</span></div><span class="t-sm dim">Minh đang xem</span></div>',
- '<div class="row" style="margin-top:8px;gap:6px">'+f'<span class="chip n"{G(41)}>Demo: lỗi cloud</span><span class="chip n"{G(42)}>Demo: bị thu hồi</span></div>',
- '<div class="row between" style="margin:18px 0 10px"><span class="t-sm b dim" style="letter-spacing:.06em">142 MỤC · 1,8 GiB</span><span class="t-sm b jade"'+G(24)+'>Nhật ký</span></div>',
+ '<div class="row" style="margin-top:8px;gap:6px">'+chip('Demo: lỗi cloud','n',go=41)+chip('Demo: bị thu hồi','n',go=42)+'</div>',
+ '<div class="row between" style="margin:18px 0 10px"><span class="t-sm b dim" style="letter-spacing:.06em">142 MỤC · 1,8 GiB</span><button type="button" class="t-sm b jade"'+G(24)+'>Nhật ký</button></div>',
  tiles([2,5,1,9,3,6,8,4,7,1,5,2],22,{1:'2:14',6:'0:48'},{0:'av-t',1:'av-m',3:'av-m',4:'av-t',7:'av-m',9:'av-t'})),'','').replace(home(), f'<div class="fade-b"></div><div style="position:absolute;left:20px;right:20px;bottom:34px;z-index:4">{btn("Thêm từ két","primary",21,"plus")}</div>'+home()))
 
 add('Space','Thêm từ két','Thấy trước dung lượng sau khi thêm; GPS được gỡ mặc định (§4.3a).', phone(B(
@@ -393,18 +418,18 @@ add('Space','Thêm từ két','Thấy trước dung lượng sau khi thêm; GPS 
  '<div class="spacer"></div><div class="btns">', btn('Thêm 4 mục vào space','primary',20), '</div>')))
 
 add('Space','Xem video trong space','Giải mã từng khúc khi phát, tua được. Watermark mã ngắn + thời điểm (O6). Chạm vào video để giả lập chụp màn hình.', phone(
- '<div class="body" style="padding:0"></div>', bg=f'<div class="media"{G(31)}><div class="scene"></div>'+''.join(f'<span class="wm mono" style="left:{x}px;top:{y}px">K7Q2 · 13/12 14:32</span>' for x,y in [(24,170),(150,330),(40,480)])+'</div><div class="scrim-t"></div><div class="scrim-b"></div>'
- ).replace(status(), status()+f'<div style="position:absolute;top:56px;left:20px;right:20px;z-index:3" class="row between"><div class="iconbtn"{G(20)}>{ic("back")}</div><div style="text-align:center"><div class="t-md b">Đà Lạt tháng 11</div><div class="t-sm mut">Minh thêm · 18/11</div></div><div class="iconbtn"{G(23)}>{ic("info")}</div></div>').replace(home(), '<div style="position:absolute;left:20px;right:20px;bottom:40px;z-index:3"><div class="row between t-sm mono"><span>1:12</span><span class="mut">-2:01</span></div><div class="track"><u></u><i></i><b></b></div><div class="row" style="justify-content:center;gap:44px;margin-top:14px">'+ic('refresh','l')+'<div class="pbtn">'+ic('pause','l')+'</div>'+ic('arrow','l')+'</div><div class="row t-sm dim" style="justify-content:center;margin-top:18px">'+ic('eyeoff','s')+'App không có nút tải về/xuất; không ngăn được quay bằng máy khác</div></div>'+home()))
+ '<div class="body" style="padding:0"></div>', bg=f'<button type="button" class="media"{G(31)} aria-label="Video trong space, chạm để giả lập chụp màn hình"><div class="scene"></div>'+''.join(f'<span class="wm mono" style="left:{x}px;top:{y}px">K7Q2 · 13/12 14:32</span>' for x,y in [(24,170),(150,330),(40,480)])+'</button><div class="scrim-t"></div><div class="scrim-b"></div>'
+ ).replace(status(), status()+f'<div style="position:absolute;top:56px;left:20px;right:20px;z-index:3" class="row between">{ibtn('back', 20, 'Quay lại màn Nội dung space')}<div style="text-align:center"><div class="t-md b">Đà Lạt tháng 11</div><div class="t-sm mut">Minh thêm · 18/11</div></div>{ibtn('info', 23, 'Thông tin, tới màn Quản lý space')}</div>').replace(home(), '<div style="position:absolute;left:20px;right:20px;bottom:40px;z-index:3"><div class="row between t-sm mono"><span>1:12</span><span class="mut">-2:01</span></div><div class="track"><u></u><i></i><b></b></div><div class="row" style="justify-content:center;gap:44px;margin-top:14px">'+ic('refresh','l')+'<div class="pbtn">'+ic('pause','l')+'</div>'+ic('arrow','l')+'</div><div class="row t-sm dim" style="justify-content:center;margin-top:18px">'+ic('eyeoff','s')+'App không có nút tải về/xuất; không ngăn được quay bằng máy khác</div></div>'+home()))
 
 add('Space','Quản lý space','Ma trận quyền FR-06; công tắc là minh họa chưa bấm đổi — đổi quyền/thu hồi cần xác nhận + reauth máy chính gắn thao tác và đích.', phone(B(
- hdr(20, f'<span class="t-sm b jade"{G(24)}>Nhật ký</span>'),
+ hdr(20, f'<button type="button" class="t-sm b jade"{G(24)}>Nhật ký</button>'),
  '<div class="t-xl">Quản lý</div>',
  '<div class="sec">Thành viên</div>',
  lst(li('Bạn','',None,None,'<span class="chip n">Chủ</span>',sub='Tùng',lead='<span class="avatar av-t">T</span>'), li('Minh','',None,None,chip('Online'),sub='Watermark <span class="mono">K7Q2</span> · khóa đã xác minh',lead='<span class="avatar av-m">M</span>')),
  '<div class="sec">Quyền của Minh — minh họa, chưa bấm đổi</div>',
  lst(li('Thêm ảnh/video',right='<span class="toggle"></span>'), li('Xóa mục do Minh thêm',right='<span class="toggle"></span>'), li('Xóa cả space',right='<span class="toggle off"></span>')),
  note('Công tắc minh họa, chưa bấm đổi. Đổi thật cần reauth máy chính gắn thao tác+đích, 1 lần. Thu hồi: xác nhận đích + reauth máy chính.','','shield','margin-top:8px;font-size:11.5px;line-height:1.42;padding:5px 12px'),
- '<div class="row" style="margin-top:4px">'+f'<span class="chip n"{G(43)}>Demo: xác nhận xóa space</span></div>',
+ '<div class="row" style="margin-top:4px">'+chip('Demo: xác nhận xóa space','n',go=43)+'</div>',
  '<div class="spacer"></div><div class="row" style="gap:8px;margin-bottom:6px">', btn('Chuyển chủ','alt',45,'swap',style='flex:1'), btn('Xác nhận + reauth, thu hồi Minh','danger',42,'usermin',style='flex:1;font-size:13px'), '</div>')))
 
 add('Space','Nhật ký','Cả hai đều xem được; không ghi từng lượt xem, không có tên tệp (§11).', phone(B(
@@ -457,7 +482,7 @@ add('Quy tắc truy cập','Hết hạn — thành viên','Hết hạn thì ng�
  '<div class="t-xl" style="margin-top:32px;text-align:center">“Kỷ niệm 1 năm”<br>đã hết hạn</div>',
  '<div class="t-md mut" style="margin-top:10px;text-align:center">Hạn xem 30 ngày đã kết thúc lúc 08:00 hôm nay. Chỉ An gia hạn được.</div>',
  '<div class="spacer"></div><div class="btns">', btn('Rời space','alt',33,'door'), '</div>',
- f'<div class="t-sm dim" style="text-align:center;margin-bottom:4px"{G(30)}>Xem phía chủ space →</div>')))
+ f'<button type="button" class="t-sm dim" style="text-align:center;margin-bottom:4px"{G(30)}>Xem phía chủ space →</button>')))
 
 add('Quy tắc truy cập','Hết hạn — chủ gia hạn','Chủ gia hạn hoặc xóa cho cả hai (FR-08, FR-14).', phone(
  B('<div class="t-xl" style="margin-top:44px">Space</div>'+scard('Kỷ niệm 1 năm','Bạn là chủ · 64 mục',chip('Hết hạn với Minh','g','clock'),None,'<span class="avatar av-m">M</span>',4,4)),
@@ -466,7 +491,7 @@ add('Quy tắc truy cập','Hết hạn — chủ gia hạn','Chủ gia hạn ho
 # ---------------- Sự cố & rời đi ----------------
 add('Sự cố và rời đi','Phát hiện chụp màn hình','Nội dung bị che khi phát hiện được; tạm khóa chỉ người này trong space này (FR-10).', phone(
  '<div class="body" style="padding:0"></div>', bg='<div class="media"><div class="scene blurred"></div></div>'
- ).replace(home(), f'<div class="sheet"><div class="grab"></div><span class="badge r">{ic("alert","l")}</span><div class="t-lg" style="margin-top:14px">Đã phát hiện chụp màn hình</div><div class="t-md mut" style="margin-top:8px">“Đà Lạt tháng 11” đã tạm khóa với bạn. Khi phát hiện được và có mạng, Tùng sẽ được báo. Chỉ Tùng mở lại được.</div><div class="row t-sm dim" style="margin-top:12px;gap:8px">{ic("info","s")}Space và tài khoản khác không bị ảnh hưởng.</div><div class="btns" style="margin-top:18px">{btn("Đã hiểu","light",14)}</div><div class="t-sm dim" style="text-align:center"{G(32)}>Xem phía chủ space →</div><div class="home"><i></i></div></div>'))
+ ).replace(home(), f'<div class="sheet"><div class="grab"></div><span class="badge r">{ic("alert","l")}</span><div class="t-lg" style="margin-top:14px">Đã phát hiện chụp màn hình</div><div class="t-md mut" style="margin-top:8px">“Đà Lạt tháng 11” đã tạm khóa với bạn. Khi phát hiện được và có mạng, Tùng sẽ được báo. Chỉ Tùng mở lại được.</div><div class="row t-sm dim" style="margin-top:12px;gap:8px">{ic("info","s")}Space và tài khoản khác không bị ảnh hưởng.</div><div class="btns" style="margin-top:18px">{btn("Đã hiểu","light",14)}</div><button type="button" class="t-sm dim" style="text-align:center;width:100%"{G(32)}>Xem phía chủ space →</button><div class="home"><i></i></div></div>'))
 
 add('Sự cố và rời đi','Chủ nhận báo chụp màn hình','Chủ quyết định mở lại hoặc thu hồi; nói rõ ảnh có thể đã được lưu (FR-10).', phone(B(
  hdr(14),
@@ -501,9 +526,9 @@ add('Máy mới và cài đặt','Mở két trên máy mới','Mất máy hoặc
  '<div class="t-xl" style="margin-top:8px">Mở két trên<br>máy này</div>',
  '<div class="t-md mut" style="margin-top:8px">Đã đăng nhập b•••@example.com. Đăng nhập thôi chưa mở được két.</div>',
  '<div class="col" style="gap:8px;margin-top:22px">',
- f'<div class="opt"{G(38)}><div class="oi">{ic("phone")}</div><div><div class="t-md b">Chuyển từ máy cũ</div><div class="t-sm dim">Máy cũ còn dùng được · nhanh nhất</div></div>{ic("chev","s",extra=" style=\"margin-left:auto;margin-top:12px;color:var(--tx3)\"")}</div>',
- f'<div class="opt on"{G(36)}><div class="oi">{ic("cloud")}</div><div><div class="t-md b">Từ bản sao lưu</div><div class="t-sm dim">Google Drive · cần mật khẩu két</div></div>{ic("chev","s",extra=" style=\"margin-left:auto;margin-top:12px\"")}</div>',
- f'<div class="opt"{G(5)}><div class="oi">{ic("key")}</div><div><div class="t-md b">Dùng khóa khôi phục</div><div class="t-sm dim">Khi quên mật khẩu két</div></div>{ic("chev","s",extra=" style=\"margin-left:auto;margin-top:12px;color:var(--tx3)\"")}</div></div>',
+ f'<button type="button" class="opt"{G(38)}><div class="oi">{ic("phone")}</div><div><div class="t-md b">Chuyển từ máy cũ</div><div class="t-sm dim">Máy cũ còn dùng được · nhanh nhất</div></div>{ic("chev","s",extra=" style=\"margin-left:auto;margin-top:12px;color:var(--tx3)\"")}</button>',
+ f'<button type="button" class="opt on"{G(36)}><div class="oi">{ic("cloud")}</div><div><div class="t-md b">Từ bản sao lưu</div><div class="t-sm dim">Google Drive · cần mật khẩu két</div></div>{ic("chev","s",extra=" style=\"margin-left:auto;margin-top:12px\"")}</button>',
+ f'<button type="button" class="opt"{G(5)}><div class="oi">{ic("key")}</div><div><div class="t-md b">Dùng khóa khôi phục</div><div class="t-sm dim">Khi quên mật khẩu két</div></div>{ic("chev","s",extra=" style=\"margin-left:auto;margin-top:12px;color:var(--tx3)\"")}</button></div>',
  note('Máy mới sẽ thành máy chính. Máy cũ bị thu hồi khi kết nối lại; máy cũ đang offline có thể vẫn mở két cục bộ tới lúc đó.','g','alert','margin-top:14px'))))
 
 add('Máy mới và cài đặt','Khôi phục từ sao lưu','Tải bản sao lưu đã mã hóa rồi giải mã trên máy.', phone(B(
@@ -517,12 +542,12 @@ add('Máy mới và cài đặt','Khôi phục từ sao lưu','Tải bản sao l
 
 add('Máy mới và cài đặt','Cài đặt','Máy chính, sao lưu, khóa khôi phục ở nhóm đầu; toggle Face ID là minh họa — đổi cần xác thực.', phone(B(
  '<div class="t-xl" style="margin-top:14px">Cài đặt</div>',
- '<div class="card row" style="margin-top:12px;gap:12px;padding:14px"><span class="avatar av-t" style="width:44px;height:44px;font-size:15px">T</span><div style="flex:1"><div class="t-md b">Tùng</div><div class="t-sm dim">b•••@example.com · Miễn phí</div></div>'+f'<span class="chip g"{G(44)}>Nâng cấp</span>'+'</div>',
+ '<div class="card row" style="margin-top:12px;gap:12px;padding:14px"><span class="avatar av-t" style="width:44px;height:44px;font-size:15px">T</span><div style="flex:1"><div class="t-md b">Tùng</div><div class="t-sm dim">b•••@example.com · Miễn phí</div></div>'+chip('Nâng cấp','g',go=44)+'</div>',
  '<div class="sec" style="margin:14px 4px 6px">Két</div>',
  lst(li('Máy chính','iPhone 12','phone',38), li('Sao lưu','2 bản · 2 giờ trước','cloud',53), li('Khóa khôi phục','', 'key',54,right='<span class="val">Minh họa: khớp<br>lúc kiểm tra</span>')),
  '<div class="sec" style="margin:14px 4px 6px">Bảo mật</div>',
  lst(li('Mở bằng Face ID','', 'face',right='<span class="toggle"></span>',sub='Minh họa chưa bấm đổi · bật/tắt cần xác thực'), li('Thiết bị tin cậy','2','shield',52,sub='Thu hồi cần reauth gắn đích thiết bị')),
- '<div class="row" style="margin-top:12px;gap:4px;flex-wrap:wrap"><span class="t-sm dim">Demo:</span>'+f'<span class="chip n" style="padding:0 8px"{G(49)}>Đổi email</span><span class="chip n" style="padding:0 8px"{G(47)}>Xóa tài khoản</span><span class="chip n" style="padding:0 8px"{G(51)}>Thông báo</span></div>', style='padding-bottom:80px'), '', '').replace(home(), dock('Cài đặt')+home()))
+ '<div class="row" style="margin-top:12px;gap:4px;flex-wrap:wrap"><span class="t-sm dim">Demo:</span>'+chip('Đổi email','n',go=49,style='padding:0 8px')+chip('Xóa tài khoản','n',go=47,style='padding:0 8px')+chip('Thông báo','n',go=51,style='padding:0 8px')+'</div>', style='padding-bottom:80px'), '', '').replace(home(), dock('Cài đặt')+home()))
 
 add('Máy mới và cài đặt','Chuyển két sang máy mới','QR ghép cặp, mạng cục bộ; relay khi không cùng mạng (FR-02a).', phone(B(
  hdr(37),
@@ -547,7 +572,7 @@ add('Trạng thái phụ','Két trống','Trạng thái trống của két: mộ
  '<div class="spacer"></div><div class="btns">', btn('Nhập từ thư viện','primary',10,'plus'), '</div>')))
 
 add('Trạng thái phụ','Space trống','Chưa có space nào: nêu suất gói miễn phí owned 1 / joined 3.', phone(B(
- hdr(14, f'<div class="iconbtn" style="background:var(--jade);color:var(--jade-ink);border:none"{G(15)}>{ic("plus")}</div>'),
+ hdr(14, ibtn('plus', 15, 'Tạo space mới, tới màn Chọn cloud', style='background:var(--jade);color:var(--jade-ink);border:none')),
  '<div class="t-xl">Space</div>',
  '<div class="t-sm dim" style="margin-top:6px">Gói miễn phí · sở hữu <span class="mono">0/1</span> · tham gia <span class="mono">0/3</span></div>',
  '<div style="height:72px"></div>', dial('users'),
@@ -593,11 +618,12 @@ add('Trạng thái phụ','Gói và quota','P: quota 5 GiB byte canonical, owned
 # ---------------- Chuyển chủ, tài khoản và sao lưu (P2) ----------------
 def R(label, sub='', icon='info', right='', go=None):
     # Compact chỉ cho màn P2 (45-54): R/TT không dùng ở màn 1-44.
-    return (f'<div class="li"{G(go)} style="padding:5px 10px;min-height:0;gap:8px">'
+    o, c = ('<button type="button"', '</button>') if go else ('<div', '</div>')
+    return (f'{o} class="li"{G(go)} style="padding:5px 10px;min-height:0;gap:8px">'
             f'<span class="ic2" style="width:24px;height:24px">{ic(icon,"s")}</span>'
             f'<div style="flex:1;min-width:0"><div style="font-size:12.5px;line-height:1.22;font-weight:600">{label}</div>'
             + (f'<div style="font-size:10.8px;line-height:1.32;color:var(--tx3);margin-top:1px">{sub}</div>' if sub else '')
-            + f'</div>{right}</div>')
+            + f'</div>{right}{c}')
 def TT(t, sub=''):
     return f'<div style="font-size:23px;font-weight:650;letter-spacing:-.02em;line-height:1.14;margin-top:4px">{t}</div>' + (f'<div class="mut" style="font-size:13px;line-height:1.38;margin-top:4px">{sub}</div>' if sub else '')
 
@@ -627,7 +653,7 @@ add('Chuyển chủ, tài khoản và sao lưu','Xóa tài khoản — rà soát
      R('Sao lưu két','Giữ bản sao lưu hoặc yêu cầu xóa. Riêng iCloud: app xóa từ máy này trước khi đóng nếu bạn chọn xóa; không xóa được sẽ báo để bạn tự xóa.','cloud'),
      R('Thuê bao','Đóng tài khoản không tự hủy gói trả phí và app không hứa hủy hay hoàn tiền thuê bao.','info'),
      style='margin-top:16px'),
- '<div class="row" style="margin-top:10px">'+f'<span class="chip n"{G(46)}>Demo: space chờ chuyển chủ sau khi đóng →</span></div>',
+ '<div class="row" style="margin-top:10px">'+chip('Demo: space chờ chuyển chủ sau khi đóng →','n',go=46)+'</div>',
  '<div class="spacer"></div><div class="btns">', btn('Tiếp tục đóng tài khoản','danger',48,'trash'), btn('Không xóa','plain',37), '</div>')))
 
 add('Chuyển chủ, tài khoản và sao lưu','Đóng và xóa tài khoản','N (FR-15): đóng ngay, xóa nền tối đa 30 ngày từ closed_at; token giữ tới terminal/legal hold, email chỉ thả khi hết cách ly và xóa đã terminal.', phone(B(
@@ -686,7 +712,7 @@ add('Chuyển chủ, tài khoản và sao lưu','Sao lưu két','S (FR-13): danh
      R('Khôi phục: máy này chỉ kiểm tra thử, không ghi đè','Máy chính hiện tại chỉ kiểm tra thử/đối chiếu, không ghi đè két đang dùng. Khôi phục thật chỉ trên máy chính mới, bằng mật khẩu két HOẶC khóa khôi phục (hai lựa chọn riêng); OTP/email không đủ. Cần cả dữ liệu sao lưu và khóa cất độc lập.','key'),
      R('Đổi đích là luồng riêng trong màn này (demo: đích mới 1/2 bản)','Reauth máy chính gắn thao tác + đích mới, thông báo email + push thiết bị tin cậy. Đích cũ giữ tới khi đích mới có ≥1 bản hoàn chỉnh; xong khi đạt sàn 2 theo miền lỗi. Tắt sao lưu: reauth + thông báo. Kiểm tra hằng ngày khi Wi‑Fi + sạc, không hứa đúng giờ.','swap'),
      style='margin-top:10px'),
- '<div class="row" style="margin-top:8px">'+f'<span class="chip n"{G(35)}>Máy chính mới: khôi phục thật →</span></div>',
+ '<div class="row" style="margin-top:8px">'+chip('Máy chính mới: khôi phục thật →','n',go=35)+'</div>',
  '<div class="spacer"></div><div class="row" style="gap:8px;margin-bottom:6px">', btn('Kiểm tra thử trên máy này (demo, không ghi đè)','primary',None,style='flex:1.2;height:46px;font-size:12.5px'), btn('Đổi đích sao lưu (demo trong màn này)','alt',None,style='flex:1;height:46px;font-size:12.5px'), '</div>')))
 
 add('Chuyển chủ, tài khoản và sao lưu','Kiểm tra lại khóa khôi phục','Reauth/mở két máy chính trước khi nhập; đối chiếu 8 nhóm trên máy; giới hạn thử/cooldown đã chốt CTO 22/12/2026 ghi ngay trên màn, chưa nối thật.', phone(B(
@@ -710,6 +736,7 @@ GCSS = '''.page{max-width:1640px;margin:0 auto;padding:56px 32px 120px}
 .secT{display:flex;align-items:baseline;gap:12px;margin:64px 0 28px;padding-bottom:14px;border-bottom:1px solid var(--line)}.secT h2{font-size:20px;font-weight:650}.secT span{font-size:12px;color:var(--tx3)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:48px 32px}
 figure{display:flex;flex-direction:column;align-items:center;gap:16px}figcaption{max-width:340px;text-align:center}
+.phone button:disabled{cursor:default;opacity:1;-webkit-text-fill-color:currentColor}
 figcaption b{display:block;font-size:15px;font-weight:650}figcaption b em{font-style:normal;color:var(--jade);margin-right:6px}figcaption span{display:block;margin-top:4px;font-size:12px;color:var(--tx3);line-height:1.5}'''
 g=[f'<div class="page"><header><h1>DuetVault — mockup v2</h1><p>Phong cách tối sang trọng. 54 màn hình theo spec v1.20, chia 9 luồng. Tên DuetVault chưa tra cứu thương hiệu chính thức; mockup nội bộ, dữ liệu giả. Ảnh là hình giữ chỗ. Xanh ngọc cho hành động và trạng thái an toàn, vàng cho cảnh báo, đỏ chỉ cho sự cố bảo mật. Bản bấm được: prototype.html.</p></header>']
 cur=None
@@ -718,7 +745,8 @@ for n,sec,t,d,h in S:
         if cur: g.append('</div>')
         cnt=sum(1 for x in S if x[1]==sec)
         g.append(f'<div class="secT"><h2>{sec}</h2><span>{cnt} màn</span></div><div class="grid">'); cur=sec
-    g.append(f'<figure><div class="phone">{h}</div><figcaption><b><em class="mono">{n:02d}</em>{t}</b><span>{d}</span></figcaption></figure>')
+    gh = re.sub(r'<button(?=[\s>])', '<button disabled', h)  # gallery chỉ để xem: disabled hết, không điểm Tab chết
+    g.append(f'<figure><div class="phone">{gh}</div><figcaption><b><em class="mono">{n:02d}</em>{t}</b><span>{d}</span></figcaption></figure>')
 g.append('</div></div></body></html>')
 open(os.path.join(OUT,'mockup-app.html'),'w',encoding='utf-8').write(HEAD.replace('{t}','Mockup v2 — Két riêng tư').replace('{extra}',GCSS)+''.join(g))
 
@@ -738,12 +766,12 @@ PCSS = '''.proto{display:grid;grid-template-columns:250px 360px 300px;gap:56px;j
 nav=[];cur=None
 for n,sec,t,d,h in S:
     if sec!=cur: nav.append(f'<h3>{sec}</h3>'); cur=sec
-    nav.append(f'<button class="nav" data-jump="{n}"><span class="mono">{n:02d}</span>{t}</button>')
+    nav.append(f'<button type="button" class="nav" data-jump="{n}"><span class="mono">{n:02d}</span>{t}</button>')
 views=''.join(f'<div class="view" id="v{n}" hidden>{h}</div>' for n,sec,t,d,h in S)
 caps=json.dumps([{"t":f"{n:02d} · {t}","d":d,"s":sec} for n,sec,t,d,h in S],ensure_ascii=False)
 P=f'''<div class="proto"><aside class="side"><h1>DuetVault — prototype bấm được</h1><p>54 màn, 9 luồng. Mockup nội bộ, dữ liệu giả. Tên DuetVault chưa tra cứu thương hiệu chính thức. Bấm vùng có viền nét đứt để đi theo luồng, hoặc chọn màn trong danh sách.</p>{''.join(nav)}</aside>
 <div class="phone">{views}</div>
-<aside class="info"><h2 id="ttl"></h2><p class="t-sm dim" id="sec" style="margin-top:6px"></p><p id="dsc"></p><div class="ctrls"><button id="backBtn">← Quay lại màn trước</button><button id="restart">Bắt đầu lại</button><label><input type="checkbox" id="hint" checked> Hiện vùng bấm được</label></div><div class="crumb" id="crumb"></div></aside></div>
+<aside class="info"><h2 id="ttl"></h2><p class="t-sm dim" id="sec" style="margin-top:6px"></p><p id="dsc"></p><div class="ctrls"><button type="button" id="backBtn">← Quay lại màn trước</button><button type="button" id="restart">Bắt đầu lại</button><label><input type="checkbox" id="hint" checked> Hiện vùng bấm được</label></div><div class="crumb" id="crumb"></div></aside></div>
 <script>
 const CAPS={caps};let cur=1,hist=[];
 function show(n,push=true){{if(!CAPS[n-1])return;if(push&&n!==cur)hist.push(cur);
@@ -752,8 +780,10 @@ document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('on',+b.dataset.
 cur=n;const c=CAPS[n-1];sec.textContent='Luồng: '+c.s;ttl.textContent=c.t;dsc.textContent=c.d;
 crumb.textContent=hist.length?('Đường đi: '+[...hist.slice(-6),n].join(' → ')):'';history.replaceState(null,'','#'+n);
 const a=document.querySelector('.nav.on');if(a&&innerWidth>1040)a.scrollIntoView({{block:'nearest'}});}}
-document.addEventListener('click',e=>{{const g=e.target.closest('[data-go]');if(g){{e.preventDefault();show(+g.dataset.go);return}}const j=e.target.closest('[data-jump]');if(j)show(+j.dataset.jump);}});
-backBtn.onclick=()=>{{if(hist.length)show(hist.pop(),false)}};restart.onclick=()=>{{hist=[];show(1,false)}};
+function focusFirst(n){{const f=document.querySelector('#v'+n+' [data-go]');if(f)f.focus();}}
+document.addEventListener('click',e=>{{const g=e.target.closest('[data-go]');if(g){{e.preventDefault();const n=+g.dataset.go;show(n);if(e.detail===0)focusFirst(n);return}}const j=e.target.closest('[data-jump]');if(j)show(+j.dataset.jump);}});
+backBtn.onclick=e=>{{if(hist.length){{const n=hist.pop();show(n,false);if(e.detail===0)focusFirst(n);}}}};
+restart.onclick=e=>{{hist=[];show(1,false);if(e.detail===0)focusFirst(1);}};
 hint.onchange=()=>document.body.classList.toggle('hints',hint.checked);document.body.classList.add('hints');
 show(+(location.hash.slice(1))||1,false);
 </script></body></html>'''
