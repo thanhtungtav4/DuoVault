@@ -1391,11 +1391,11 @@ BEGIN
                 - EXTRACT(EPOCH FROM history_min) >= 86400)
         OR head_row.generation
             < 1 + head_row.lock_epoch + history_count
-                + CASE
+                + (CASE
                     WHEN head_row.last_operation_kind
                         = 'unlock_cancelled' THEN 1
                     ELSE 0
-                END
+                END)
         OR (head_row.state_kind = 'unlocked'
             AND head_row.lock_epoch >= 2
             AND (history_count = 0

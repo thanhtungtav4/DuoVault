@@ -15,6 +15,7 @@ import migration_runner as runner  # noqa: E402
 DATABASE = "duetvault_fixture"
 IMAGE = "postgres:17"
 MIGRATOR = "duetvault_migrator"
+LAST_MIGRATION = 22
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
     to_regnamespace('app') IS NOT NULL;"""
@@ -128,21 +129,80 @@ def run(cid, expected_pending):
             rows = s.bind(verify.sql, verify.parameters)
             require(rows == [f"{m.version}|{m.name}|{m.sha256}"], "post-commit row mismatch")
         complete = plan(s)
-        require(len(complete.applied) == 19 and not complete.pending, "ledger mismatch")
+        require(len(complete.applied) == LAST_MIGRATION and not complete.pending, "ledger mismatch")
         # Final catalog/grants, not just 19 success messages.
         stats = s.send("""SELECT count(*),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["46|46|46"], "table inventory or app grants mismatch")
+        require(stats == ["53|53|53"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["69"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["79"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
-        print("catalog: 46 app tables; 69 functions; state schema private", flush=True)
+        require(s.send("""SELECT
+            (SELECT count(*) FROM pg_class
+                WHERE relnamespace='app'::regnamespace AND relkind='i'),
+            (SELECT count(*) FROM pg_trigger AS t
+                JOIN pg_class AS c ON c.oid=t.tgrelid
+                WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
+            == ["145|106"], "index or user-trigger inventory mismatch")
+        check_append_acl(s)
+        print("catalog: 53 app tables; 79 functions; 145 indexes; 106 user triggers; 0020–0022 ACL exact; state schema private",
+              flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
-        print(f"applied now={len(pending)}; exact ledger=19; pending=0", flush=True)
+        print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
+
+
+def check_append_acl(s):
+    """Check the newly added objects separately from the historical total."""
+    rows = s.send("""SELECT relname,
+            relowner = 'duetvault_owner'::regrole,
+            has_table_privilege('duetvault_app',oid,'UPDATE'),
+            has_table_privilege('duetvault_app',oid,'DELETE'),
+            has_table_privilege('duetvault_app',oid,'TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'),
+            has_table_privilege('duetvault_worker',oid,'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'),
+            has_table_privilege('public',oid,'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'),
+            NOT EXISTS (SELECT 1 FROM aclexplode(nullif(relacl, '{}'::aclitem[])) AS acl
+                WHERE acl.grantor <> relowner OR acl.is_grantable
+                    OR acl.grantee NOT IN (relowner, 'duetvault_app'::regrole))
+        FROM pg_class
+        WHERE relnamespace='app'::regnamespace AND relkind='r'
+          AND relname IN ('account_locks', 'account_lock_operations',
+                'account_unlock_initiate_history', 'account_recovery_key_attempts',
+                'account_recovery_key_attempt_refs', 'account_otp_defences', 'account_otp_defence_refs')
+        ORDER BY relname COLLATE "C";""")
+    require(rows == [
+        "account_lock_operations|t|f|f|f|f|f|t",
+        "account_locks|t|t|f|f|f|f|t",
+        "account_otp_defence_refs|t|f|f|f|f|f|t",
+        "account_otp_defences|t|t|f|f|f|f|t",
+        "account_recovery_key_attempt_refs|t|f|f|f|f|f|t",
+        "account_recovery_key_attempts|t|t|f|f|f|f|t",
+        "account_unlock_initiate_history|t|f|t|f|f|f|t",
+    ], "0020–0022 table ownership or grants mismatch: " + repr(rows))
+    funcs = s.send("""SELECT proname,
+            proowner = 'duetvault_owner'::regrole,
+            has_function_privilege('duetvault_app',oid,'EXECUTE'),
+            has_function_privilege('duetvault_worker',oid,'EXECUTE'),
+            has_function_privilege('public',oid,'EXECUTE'),
+            NOT EXISTS (SELECT 1 FROM aclexplode(nullif(proacl, '{}'::aclitem[])) AS acl
+                WHERE acl.grantor <> proowner OR acl.is_grantable OR acl.grantee <> proowner)
+        FROM pg_proc WHERE pronamespace='app'::regnamespace AND pronargs=0
+            AND proname IN ('guard_account_locks', 'guard_account_lock_operations',
+                'guard_account_unlock_initiate_history', 'validate_account_lock',
+                'guard_account_recovery_key_attempts', 'guard_account_recovery_key_attempt_refs',
+                'validate_account_recovery_key_attempts', 'guard_account_otp_defences',
+                'guard_account_otp_defence_refs', 'validate_account_otp_defences')
+        ORDER BY proname COLLATE "C";""")
+    require(funcs == [f"{name}|t|f|f|f|t" for name in (
+        "guard_account_lock_operations", "guard_account_locks",
+        "guard_account_otp_defence_refs", "guard_account_otp_defences",
+        "guard_account_recovery_key_attempt_refs", "guard_account_recovery_key_attempts",
+        "guard_account_unlock_initiate_history", "validate_account_lock",
+        "validate_account_otp_defences", "validate_account_recovery_key_attempts",
+    )], "0020–0022 function ownership or grants mismatch: " + repr(funcs))
 
 
 def main():
@@ -157,7 +217,7 @@ def main():
         subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(),
                        check=True)
         print("bootstrap 0000 applied separately", flush=True)
-        run(cid, range(1, 20))
+        run(cid, range(1, LAST_MIGRATION + 1))
         run(cid, ())
 
 
