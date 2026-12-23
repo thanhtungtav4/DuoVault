@@ -88,7 +88,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   công khai. Adapter bundle fake/in-memory (`b1b8252`, `610502b`, `16e1be9`,
   `a9c9800`), sổ tham chiếu chống A-B-A (`e281894`), endpoint fake bind
   scope lỗi generic (`7a49c31`), đối chiếu device/session scope (`85b5e23`,
-  `4ad236a`), session revocation registry fake cùng transaction tới mốc
+  `4ad236a`), session revocation registry fake cùng Mutex/swap in-memory tới mốc
   `51ebecd`, workspace 2.873 test. (3) Toàn bộ fake/in-memory:
   app chưa nối DB, `dev.sh` smoke không tự áp schema, chưa HTTP thật,
   executor production chưa có, crypto chưa khóa, G0 chưa ký,
