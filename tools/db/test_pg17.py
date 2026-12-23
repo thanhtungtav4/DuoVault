@@ -588,6 +588,21 @@ PLANTS_0025 = [
 ]
 
 
+def check_fixture_shape():
+    # Fail closed before Docker starts if the fixture lags the
+    # migration chain again (it sat at 22 while 0023-0025
+    # landed) or if the 0025 plant inventory silently shrinks
+    # or duplicates a label: the docs state 28 plants, and a
+    # dropped plant would otherwise only change the printed
+    # count at the end of a green run.
+    files = runner.discover_migrations(DB / "migrations")
+    require(files[-1].version == LAST_MIGRATION == 25,
+            "fixture LAST_MIGRATION lags the migration chain")
+    labels = [label for label, _plant in PLANTS_0025]
+    require(len(labels) == 28 and len(set(labels)) == 28,
+            "0025 plant inventory shrank or duplicated a label")
+
+
 def check_0025_preflight_plants(cid):
     files = runner.discover_migrations(DB / "migrations")
     migration = [m for m in files if m.version == LAST_MIGRATION][0]
@@ -622,6 +637,7 @@ def check_0025_preflight_plants(cid):
 
 
 def main():
+    check_fixture_shape()
     print(f"Python {sys.version.split()[0]}", flush=True)
     docker("version", "--format", "Docker client={{.Client.Version}} server={{.Server.Version}}")
     with fixture() as cid:
