@@ -136,6 +136,7 @@ use std::fmt;
 
 use duovault_domain::ids::{AccountId, DeviceId, SpaceId};
 use duovault_domain::invite::UnixSeconds;
+use duovault_domain::sensitive_action::GrantSessionBinding;
 use uuid::Uuid;
 
 /// Định danh bản ghi phiên đăng nhập phía server (app-layer), bọc `Uuid`.
@@ -160,6 +161,18 @@ impl AuthSessionId {
             return Err(AuthScopeError::InvalidAuthSessionId);
         }
         Ok(Self(id))
+    }
+}
+
+impl AuthSessionId {
+    /// Gắn kết phiên cho grant nhạy cảm mint trong phiên này:
+    /// endpoint bắt buộc bind đối chiếu grant với phiên của scope.
+    /// `pub(crate)` để UUID phiên không lộ ra ngoài crate qua
+    /// binding; bản thân binding opaque, `Debug` che.
+    pub(crate) fn grant_session_binding(self) -> GrantSessionBinding {
+        // UUID đã kiểm khác nil lúc dựng nên luôn có binding.
+        GrantSessionBinding::from_server_session(self.0)
+            .expect("AuthSessionId khác nil theo constructor")
     }
 }
 

@@ -504,6 +504,8 @@
 
 use std::fmt;
 
+use uuid::Uuid;
+
 use thiserror::Error;
 
 use crate::ids::{
@@ -900,6 +902,27 @@ impl PendingEmailChangeRetryBinding {
     }
 }
 
+/// Gắn kết phiên đăng nhập của bằng chứng/grant: định danh bản ghi
+/// phiên phía server mà xác thực lại đã xảy ra trong đó, để endpoint
+/// đối chiếu grant trình lên đúng phiên của scope (grant mint ở phiên
+/// này không trình được ở phiên khác cùng tài khoản/thiết bị, kể cả
+/// sau khi phiên cũ bị thu hồi và đăng nhập lại). Opaque: trường
+/// riêng tư, `Debug` che, không `Display`/`Serialize`/`Hash`; tự nó
+/// không phải token và không cấp quyền. UUID nil bị từ chối. Domain
+/// chỉ mang và đối chiếu exact; endpoint nào bắt buộc bind là chính
+/// sách của endpoint đó (hiện endpoint sổ thiết bị bắt buộc, các
+/// aggregate khác chưa enforce — residual ghi ở endpoint).
+#[derive(PartialEq, Eq)]
+pub struct GrantSessionBinding(Uuid);
+
+impl GrantSessionBinding {
+    /// Bọc định danh bản ghi phiên server đã cấp; `None` nếu nil.
+    #[must_use]
+    pub const fn from_server_session(id: Uuid) -> Option<Self> {
+        if id.is_nil() { None } else { Some(Self(id)) }
+    }
+}
+
 /// Bằng chứng xác thực lại đã được server xác minh, gắn chặt tài
 /// khoản/thiết bị/thao tác/đích/phương thức trong cửa sổ
 /// `observed_at <= now < valid_until`.
@@ -920,6 +943,7 @@ pub struct VerifiedReauthentication {
     valid_until: UnixSeconds,
     // Box để grant/bằng chứng không phình enum chứa chúng.
     binding: Box<SensitiveGrantBinding>,
+    session_binding: Option<GrantSessionBinding>,
 }
 
 impl VerifiedReauthentication {
@@ -951,6 +975,37 @@ impl VerifiedReauthentication {
         valid_until: UnixSeconds,
         binding: SensitiveGrantBinding,
     ) -> Self {
+        Self::from_server_verification_with_binding_and_session(
+            account_id,
+            device_id,
+            operation_id,
+            action,
+            method,
+            observed_at,
+            valid_until,
+            binding,
+            None,
+        )
+    }
+
+    /// Như [`Self::from_server_verification_with_binding`] kèm
+    /// [`GrantSessionBinding`] của phiên đăng nhập đã xác thực lại:
+    /// grant mint ra mang binding này để endpoint bắt buộc bind đối
+    /// chiếu với phiên của scope trình grant. `None` là không bind;
+    /// endpoint bắt buộc bind sẽ từ chối grant như vậy fail-closed.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_server_verification_with_binding_and_session(
+        account_id: AccountId,
+        device_id: Option<DeviceId>,
+        operation_id: SensitiveOperationId,
+        action: SensitiveAction,
+        method: ReauthenticationMethod,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        binding: SensitiveGrantBinding,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> Self {
         Self {
             account_id,
             device_id,
@@ -960,6 +1015,7 @@ impl VerifiedReauthentication {
             observed_at,
             valid_until,
             binding: Box::new(binding),
+            session_binding,
         }
     }
 
@@ -1003,6 +1059,15 @@ impl VerifiedReauthentication {
     pub fn binding(&self) -> SensitiveGrantBinding {
         *self.binding
     }
+
+    /// Bằng chứng có bind exact phiên kỳ vọng không. Chỉ đối
+    /// chiếu, không trích xuất binding ra ngoài: binding copy/
+    /// transplant sang bằng chứng khác sẽ biến nó thành
+    /// capability sống lâu hơn grant.
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: GrantSessionBinding) -> bool {
+        self.session_binding.as_ref() == Some(&expected)
+    }
 }
 
 /// Grant của cổng: đúng một thao tác trên đúng một đích đã qua xác thực
@@ -1024,6 +1089,7 @@ pub struct SensitiveActionGrant {
     obligations: &'static [SensitiveActionObligation],
     pending_email_change_retry: bool,
     binding: Box<SensitiveGrantBinding>,
+    session_binding: Option<GrantSessionBinding>,
 }
 
 impl SensitiveActionGrant {
@@ -1087,6 +1153,15 @@ impl SensitiveActionGrant {
     #[must_use]
     pub fn binding(&self) -> SensitiveGrantBinding {
         *self.binding
+    }
+
+    /// Grant có bind exact phiên kỳ vọng không: endpoint bắt
+    /// buộc bind đối chiếu với phiên của scope, không bind/lệch
+    /// đều từ chối fail-closed trước khi chạm aggregate. Chỉ đối
+    /// chiếu, không trích xuất binding (chống transplant).
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: GrantSessionBinding) -> bool {
+        self.session_binding.as_ref() == Some(&expected)
     }
 }
 
@@ -1184,6 +1259,7 @@ redacted_debug!(
     PendingEmailChangeRetryBinding,
     VerifiedReauthentication,
     SensitiveActionGrant,
+    GrantSessionBinding,
     SensitiveActionDenial,
 );
 
@@ -1937,6 +2013,7 @@ fn authorize_inner(
         obligations: classify(action).obligations,
         pending_email_change_retry: matches!(mode, AuthorizeMode::PendingRetry(_)),
         binding: evidence.binding,
+        session_binding: evidence.session_binding,
     })
 }
 
@@ -7781,5 +7858,60 @@ mod tests {
                 "{restriction:?}"
             );
         }
+    }
+
+    #[test]
+    fn grant_session_binding_carried_nil_rejected_debug_redacted() {
+        let f = fixture();
+        let ctx = context(&f, DeviceTrustState::TrustedPrimary);
+        let action = SensitiveAction::DeleteAccount;
+        // Đường mint cũ: không bind.
+        let grant = authorize(
+            ctx,
+            action,
+            Some(evidence(
+                &f,
+                ctx,
+                action,
+                ReauthenticationMethod::VaultPassword,
+            )),
+        )
+        .unwrap();
+        assert!(!grant.is_bound_to_session(
+            GrantSessionBinding::from_server_session(Uuid::new_v4()).unwrap()
+        ));
+        // Nil không thành binding.
+        assert_eq!(GrantSessionBinding::from_server_session(Uuid::nil()), None);
+        let session = Uuid::new_v4();
+        let binding = GrantSessionBinding::from_server_session(session).unwrap();
+        assert_eq!(format!("{binding:?}"), "GrantSessionBinding(..)");
+        assert!(!format!("{binding:?}").contains(&session.to_string()));
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+            f.account,
+            ctx.device_id,
+            f.operation,
+            action,
+            ReauthenticationMethod::VaultPassword,
+            UnixSeconds::new(OBSERVED),
+            UnixSeconds::new(VALID_UNTIL),
+            SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            },
+            Some(binding),
+        );
+        assert!(
+            evidence
+                .is_bound_to_session(GrantSessionBinding::from_server_session(session).unwrap())
+        );
+        let grant = authorize(ctx, action, Some(evidence)).unwrap();
+        assert!(
+            grant.is_bound_to_session(GrantSessionBinding::from_server_session(session).unwrap())
+        );
+        assert!(!grant.is_bound_to_session(
+            GrantSessionBinding::from_server_session(Uuid::new_v4()).unwrap()
+        ));
     }
 }

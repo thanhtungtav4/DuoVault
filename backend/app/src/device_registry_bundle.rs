@@ -1453,6 +1453,11 @@ impl DeviceRegistryBundleStore {
         let operation_refs = stored.operation_refs;
         let sessions = stored.sessions;
         check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
+        if let EnrollmentEvidence::PrimaryDeviceApproval { grant, .. } = &evidence
+            && !grant.is_bound_to_session(scope_session_id.grant_session_binding())
+        {
+            return Err(DeviceRegistryBundleError::ScopeSessionMismatch);
+        }
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -1577,6 +1582,9 @@ impl DeviceRegistryBundleStore {
         let operation_refs = stored.operation_refs;
         let sessions = stored.sessions;
         check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
+        if !grant.is_bound_to_session(scope_session_id.grant_session_binding()) {
+            return Err(DeviceRegistryBundleError::ScopeSessionMismatch);
+        }
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -2779,7 +2787,49 @@ mod tests {
         account: AccountId,
         device: DeviceId,
     ) -> AuthSessionId {
+        // Phiên ổn định theo (account, device) để grant fixture
+        // bind đúng phiên trình diện (store enforce bind). Register
+        // lại cùng phiên bị chối SessionIdAlreadyUsed và bị bỏ qua;
+        // tài khoản chưa genesis/thiết bị Revoked thì phiên chưa
+        // register, store chối generic như kỳ vọng cũ.
+        let session_id = fixture_session_id(account, device);
+        let _ = store.register_session(
+            account,
+            device,
+            session_id,
+            at(-1_000_000),
+            at(1_000_000_000),
+        );
+        session_id
+    }
+
+    thread_local! {
+        static FIXTURE_SESSIONS: std::cell::RefCell<
+            std::collections::HashMap<(AccountId, DeviceId), AuthSessionId>,
+        > = std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+
+    fn fixture_session_id(account: AccountId, device: DeviceId) -> AuthSessionId {
+        FIXTURE_SESSIONS.with(|sessions| {
+            *sessions
+                .borrow_mut()
+                .entry((account, device))
+                .or_insert_with(|| AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap())
+        })
+    }
+
+    /// Đăng nhập lại: phiên tươi thay phiên ổn định đã bị thu
+    /// hồi (cancel ứng viên/revoke máy đích), register ngay và
+    /// thành phiên ổn định mới cho grant fixture bind theo.
+    fn fresh_test_session(
+        store: &DeviceRegistryBundleStore,
+        account: AccountId,
+        device: DeviceId,
+    ) -> AuthSessionId {
         let session_id = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        FIXTURE_SESSIONS.with(|sessions| {
+            sessions.borrow_mut().insert((account, device), session_id);
+        });
         let _ = store.register_session(
             account,
             device,
@@ -4100,7 +4150,7 @@ mod tests {
                 new_device: candidate,
             },
             Some(
-                VerifiedReauthentication::from_server_verification_with_binding(
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
                     f.account,
                     Some(f.primary),
                     SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
@@ -4116,6 +4166,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
+                    Some(fixture_session_id(f.account, f.primary).grant_session_binding()),
                 ),
             ),
             SensitiveActionPolicy {
@@ -4769,7 +4820,7 @@ mod tests {
                 target_device: target,
             },
             Some(
-                VerifiedReauthentication::from_server_verification_with_binding(
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
                     f.account,
                     Some(actor),
                     SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
@@ -4785,6 +4836,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
+                    Some(fixture_session_id(f.account, actor).grant_session_binding()),
                 ),
             ),
             SensitiveActionPolicy {
@@ -5491,13 +5543,15 @@ mod tests {
             DeviceRegistryBundleError::CasConflict
         );
         assert_eq!(stored_bundle(&store, f.account), after);
-        // Actor khác (ứng viên) sau hủy bởi máy chính: domain chối.
+        // Actor khác (ứng viên, đăng nhập lại sau khi phiên ứng
+        // viên bị thu hồi theo cancel) sau hủy bởi máy chính:
+        // domain chối.
         assert_eq!(
             store
                 .cancel_pending_device(
                     f.account,
                     f.secondary,
-                    test_session(&store, f.account, f.secondary),
+                    fresh_test_session(&store, f.account, f.secondary),
                     3,
                     &snapshot(&f),
                     cancel_assertion(&f, pending_id, f.secondary, 270),
@@ -6971,12 +7025,13 @@ mod tests {
         );
         assert_eq!(aggregate.last_operation(), None);
         // Begin định danh mới cùng ứng viên gen 4, enroll gen 5.
+        // Phiên ứng viên cũ đã thu hồi theo cancel: đăng nhập lại.
         let second_pending = PendingDeviceEnrollmentId::new();
         store
             .begin_pending_device(
                 f.account,
                 f.secondary,
-                test_session(&store, f.account, f.secondary),
+                fresh_test_session(&store, f.account, f.secondary),
                 3,
                 &snapshot(&f),
                 assertion(&f, second_pending, f.secondary, 300),

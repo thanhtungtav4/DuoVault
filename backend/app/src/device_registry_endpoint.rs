@@ -69,6 +69,28 @@
 //!   tươi/mismatch xảy ra sau khi caller đã nộp bằng chứng): lỗi
 //!   generic không có nghĩa bằng chứng còn dùng lại được, thử lại
 //!   cần bằng chứng tươi mới.
+//! - Grant nhạy cảm trình qua endpoint này (grant `RevokeDevice`
+//!   và grant `AddDevice` trong bằng chứng phê duyệt máy chính của
+//!   enroll) **bắt buộc bind phiên**: grant phải mang
+//!   `GrantSessionBinding` exact phiên của scope trình grant
+//!   (xác thực lại đã xảy ra trong chính phiên đó). Grant không
+//!   bind, bind phiên khác — kể cả phiên khác của cùng
+//!   tài khoản/thiết bị, phiên đã thu hồi rồi đăng nhập lại, hay
+//!   phiên của thiết bị/tài khoản khác — đều lỗi generic duy
+//!   nhất, kiểm sau cổng scope tươi/snapshot và **trước** mọi lần
+//!   gọi store: grant cháy theo giá trị, `operation_id`/
+//!   `pending_id` không bị đốt, trạng thái không đổi, thử lại cần
+//!   xác thực lại tươi trong phiên hiện tại mint grant mới. Bằng
+//!   chứng không mang grant (khóa khôi phục enroll, promote,
+//!   assertion begin/cancel) không có trục này; trình diện
+//!   thiết bị/phiên của scope vẫn bị store đối chiếu như trên.
+//!   Mint grant bind phiên là kỷ luật call-site phía server
+//!   (`from_server_verification_with_binding_and_session` với
+//!   phiên đã xác thực lại thật); endpoint chỉ đối chiếu exact,
+//!   không tự chứng minh xác thực lại đã xảy ra trong phiên đó.
+//!   Store enforce lại cùng kiểm này sau đối chiếu phiên trình
+//!   diện (phòng thủ chiều sâu cho caller trong crate gọi thẳng
+//!   store `pub(crate)`), cùng lỗi generic qua endpoint.
 //! - Mọi lỗi ánh xạ vào một [`DeviceRegistryEndpointError`] duy
 //!   nhất, `public_code` đúng `device_registry.not_available`
 //!   (khớp hằng contracts): scope stale, snapshot mismatch, trình diện lệch sổ và toàn
@@ -142,6 +164,13 @@
 //!   register mới tới khi có retention/prune, timing quét tuyến
 //!   tính chưa xử lý. G1 thật: bản ghi phiên kiểm trong cùng
 //!   transaction PostgreSQL với đối chiếu trình diện.
+//! - Bind phiên của grant hiện chỉ enforce ở endpoint này; các
+//!   aggregate/endpoint khác chưa bắt buộc (grant không bind vẫn
+//!   dùng được ở đó), sổ tiêu thụ grant nguyên tử tầng app chưa
+//!   mang trục phiên vào tuple đối chiếu, và chuyển đổi grant
+//!   sang biên nhận lifecycle/item làm rơi binding. Mở rộng
+//!   enforce sang các đường còn lại là phần sau, không suy ra từ
+//!   phần này.
 //! - `account_state`/`restriction`/`primary_device_id` trong
 //!   snapshot fake là server-asserted; G1 thật suy từ hàng tài
 //!   khoản trong cùng transaction/CAS. Timing side-channel,
@@ -244,6 +273,19 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         Ok(())
     }
 
+    /// Grant bắt buộc bind exact phiên của scope trình grant:
+    /// không bind/lệch phiên là lỗi generic duy nhất, trước store.
+    fn require_grant_session(
+        scope: &AuthenticatedScope,
+        grant: &SensitiveActionGrant,
+    ) -> Result<(), DeviceRegistryEndpointError> {
+        if grant.is_bound_to_session(scope.session_id().grant_session_binding()) {
+            Ok(())
+        } else {
+            Err(DeviceRegistryEndpointError)
+        }
+    }
+
     /// `generation` sổ của chính tài khoản scope, cho giao thức
     /// CAS. Scope stale và chưa có sổ không phân biệt được.
     ///
@@ -338,6 +380,9 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         server_now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryEndpointError> {
         self.gate(scope, Some(server_snapshot), server_now)?;
+        if let EnrollmentEvidence::PrimaryDeviceApproval { grant, .. } = &evidence {
+            Self::require_grant_session(scope, grant)?;
+        }
         self.store
             .enroll_device(
                 scope.account_id(),
@@ -371,6 +416,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         server_now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryEndpointError> {
         self.gate(scope, Some(server_snapshot), server_now)?;
+        Self::require_grant_session(scope, &grant)?;
         self.store
             .revoke_device(
                 scope.account_id(),
@@ -697,6 +743,24 @@ mod tests {
         pending_id: PendingDeviceEnrollmentId,
         now_offset: i64,
     ) -> EnrollmentEvidence {
+        approval_evidence_in_session(
+            f,
+            operation,
+            candidate,
+            pending_id,
+            now_offset,
+            Some(fixture_session(f, f.primary)),
+        )
+    }
+
+    fn approval_evidence_in_session(
+        f: &Fx,
+        operation: DeviceOperationId,
+        candidate: DeviceId,
+        pending_id: PendingDeviceEnrollmentId,
+        now_offset: i64,
+        session: Option<AuthSessionId>,
+    ) -> EnrollmentEvidence {
         let grant = authorize_sensitive_action(
             SensitiveActionContext {
                 account_id: f.account,
@@ -710,7 +774,7 @@ mod tests {
                 new_device: candidate,
             },
             Some(
-                VerifiedReauthentication::from_server_verification_with_binding(
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
                     f.account,
                     Some(f.primary),
                     SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
@@ -726,6 +790,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
+                    session.map(AuthSessionId::grant_session_binding),
                 ),
             ),
             SensitiveActionPolicy {
@@ -987,6 +1052,24 @@ mod tests {
         target: DeviceId,
         now_offset: i64,
     ) -> SensitiveActionGrant {
+        revoke_grant_in_session(
+            f,
+            operation,
+            actor,
+            target,
+            now_offset,
+            Some(fixture_session(f, actor)),
+        )
+    }
+
+    fn revoke_grant_in_session(
+        f: &Fx,
+        operation: DeviceOperationId,
+        actor: DeviceId,
+        target: DeviceId,
+        now_offset: i64,
+        session: Option<AuthSessionId>,
+    ) -> SensitiveActionGrant {
         authorize_sensitive_action(
             SensitiveActionContext {
                 account_id: f.account,
@@ -1004,7 +1087,7 @@ mod tests {
                 target_device: target,
             },
             Some(
-                VerifiedReauthentication::from_server_verification_with_binding(
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
                     f.account,
                     Some(actor),
                     SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
@@ -1020,6 +1103,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
+                    session.map(AuthSessionId::grant_session_binding),
                 ),
             ),
             SensitiveActionPolicy {
@@ -1028,6 +1112,18 @@ mod tests {
             at(now_offset),
         )
         .unwrap()
+    }
+
+    /// Grant revoke không bind phiên (đường mint cũ): endpoint
+    /// phải chối generic dù mọi trục khác đúng.
+    fn revoke_grant_unbound(
+        f: &Fx,
+        operation: DeviceOperationId,
+        actor: DeviceId,
+        target: DeviceId,
+        now_offset: i64,
+    ) -> SensitiveActionGrant {
+        revoke_grant_in_session(f, operation, actor, target, now_offset, None)
     }
 
     fn assert_generic(error: DeviceRegistryEndpointError, f: &Fx) {
@@ -2850,5 +2946,168 @@ mod tests {
             format!("{:?}", DeviceRegistryBundleError::ScopeSessionMismatch),
             "ScopeSessionMismatch"
         );
+    }
+
+    #[test]
+    fn revoke_grant_must_bind_presenting_session() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+        // Enroll máy phụ qua khóa khôi phục để revoke máy chính.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        endpoint
+            .enroll_device(
+                &scope_as(&f, f.secondary, 150),
+                2,
+                enroll_op,
+                f.secondary,
+                &snap,
+                recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
+                at(150),
+            )
+            .unwrap();
+
+        // Phiên thứ hai cùng tài khoản/thiết bị đã register thật:
+        // grant mint trong phiên đó trình ở phiên ổn định vẫn chối.
+        let other_session = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        store
+            .register_session(
+                f.account,
+                f.secondary,
+                other_session,
+                at(-1_000),
+                at(100_000),
+            )
+            .unwrap();
+        let revoke_op = DeviceOperationId::new();
+        assert_generic(
+            endpoint
+                .revoke_device(
+                    &scope_as(&f, f.secondary, 200),
+                    3,
+                    revoke_op,
+                    f.primary,
+                    &snap,
+                    revoke_grant_in_session(
+                        &f,
+                        revoke_op,
+                        f.secondary,
+                        f.primary,
+                        200,
+                        Some(other_session),
+                    ),
+                    at(200),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        // Grant không bind phiên cũng chối, cùng lỗi generic.
+        assert_generic(
+            endpoint
+                .revoke_device(
+                    &scope_as(&f, f.secondary, 210),
+                    3,
+                    revoke_op,
+                    f.primary,
+                    &snap,
+                    revoke_grant_unbound(&f, revoke_op, f.secondary, f.primary, 210),
+                    at(210),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 210), at(210))
+                .unwrap(),
+            3
+        );
+        // operation_id không cháy ở kiểm bind: grant tươi bind đúng
+        // phiên trình diện, cùng operation, qua.
+        let outcome = endpoint
+            .revoke_device(
+                &scope_as(&f, f.secondary, 220),
+                3,
+                revoke_op,
+                f.primary,
+                &snap,
+                revoke_grant(&f, revoke_op, f.secondary, f.primary, 220),
+                at(220),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
+    }
+
+    #[test]
+    fn enroll_approval_grant_must_bind_presenting_session() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        let other_session = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        store
+            .register_session(f.account, f.primary, other_session, at(-1_000), at(100_000))
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        for session in [Some(other_session), None] {
+            assert_generic(
+                endpoint
+                    .enroll_device(
+                        &scope(&f, 150),
+                        2,
+                        enroll_op,
+                        f.secondary,
+                        &snap,
+                        approval_evidence_in_session(
+                            &f,
+                            enroll_op,
+                            f.secondary,
+                            pending_id,
+                            150,
+                            session,
+                        ),
+                        at(150),
+                    )
+                    .unwrap_err(),
+                &f,
+            );
+        }
+        assert_eq!(endpoint.generation(&scope(&f, 150), at(150)).unwrap(), 2);
+        // Cùng operation/pending, grant bind đúng phiên máy chính: qua.
+        let outcome = endpoint
+            .enroll_device(
+                &scope(&f, 160),
+                2,
+                enroll_op,
+                f.secondary,
+                &snap,
+                approval_evidence(&f, enroll_op, f.secondary, pending_id, 160),
+                at(160),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
     }
 }
