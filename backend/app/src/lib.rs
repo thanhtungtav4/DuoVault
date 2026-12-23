@@ -11,7 +11,7 @@
 //! spike S10), [`atomic_grant`] — sổ tiêu thụ grant nhạy cảm nguyên
 //! tử trong bộ nhớ (residual #22), và [`device_registry_bundle`] —
 //! adapter bundle sổ thiết bị fake/in-memory khóa derivation legacy
-//! pending provenance + ghi begin nguyên tử. Chưa có endpoint nghiệp
+//! pending provenance + ghi begin/enroll/promote nguyên tử dưới CAS. Chưa có endpoint nghiệp
 //! vụ, DTO, xác thực thật hay persistence DB thật; các module trên
 //! chưa được nối vào
 //! binary/`main`/router/proxy và không phải bằng chứng
