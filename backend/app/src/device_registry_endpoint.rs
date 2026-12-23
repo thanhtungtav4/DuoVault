@@ -3530,6 +3530,63 @@ mod tests {
     }
 
     #[test]
+    fn begin_exact_retry_bound_old_live_session_presented_in_new_session_generic() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        // Phiên mới cùng ứng viên (cả hai phiên còn sống):
+        // assertion bind phiên cũ trình ở phiên mới generic không
+        // ack AlreadyPending; bind phiên mới thì ack.
+        let new_session = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        store
+            .register_session(f.account, f.secondary, new_session, at(-1_000), at(100_000))
+            .unwrap();
+        assert_generic(
+            endpoint
+                .begin_pending_device(
+                    &scope_with_session(&f, f.secondary, new_session, 110),
+                    2,
+                    &snap,
+                    begin_assertion(&f, pending_id, f.secondary, 110),
+                    at(110),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        let outcome = endpoint
+            .begin_pending_device(
+                &scope_with_session(&f, f.secondary, new_session, 120),
+                2,
+                &snap,
+                VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
+                    f.account,
+                    pending_id,
+                    f.secondary,
+                    binding(),
+                    at(110),
+                    at(220),
+                    new_session.session_binding(),
+                ),
+                at(120),
+            )
+            .unwrap();
+        assert!(matches!(outcome, PendingDeviceOutcome::AlreadyPending));
+        assert_eq!(endpoint.generation(&scope(&f, 120), at(120)).unwrap(), 2);
+    }
+
+    #[test]
     fn revoke_grant_must_bind_presenting_session() {
         let f = fx();
         let store = store();

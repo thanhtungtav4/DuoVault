@@ -173,7 +173,10 @@
 //!   thành công append đúng một ref cùng swap; begin/cancel giữ
 //!   refs nguyên vẹn; genesis refs rỗng; seed nạp một ref từ
 //!   last-op seed nếu có id. Thứ tự cố định: lock → `NotFound` →
-//!   đối chiếu phiên trình diện (bullet dưới) → snapshot tài
+//!   đối chiếu phiên trình diện (bullet dưới) → bind phiên của
+//!   grant/assertion (hợp đồng ở
+//!   [`crate::device_registry_endpoint`]; token direct-transfer
+//!   ngoại lệ) → snapshot tài
 //!   khoản → CAS → derivation → đối chiếu thiết bị
 //!   trình diện của scope (`scope_device_id`, hợp đồng ở
 //!   [`crate::device_registry_endpoint`]) → bất biến refs +

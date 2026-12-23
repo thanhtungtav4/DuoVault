@@ -842,8 +842,9 @@ pub enum PendingDeviceOutcome {
 /// begin thành công vẫn bị trần begin theo tài khoản 5/giờ +
 /// 10/ngày (hằng đóng CTO-DEVICE-01).
 /// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã
-/// che, đường dựng duy nhất
-/// [`VerifiedPendingDeviceRequestAssertion::from_server_verification`].
+/// che; dựng qua `from_server_verification` (không bind phiên)
+/// hoặc `from_server_verification_with_session` (bind exact phiên
+/// trình diện — endpoint sổ thiết bị bắt buộc đường này).
 /// Khẳng định tiêu hao theo giá trị khi trình, kể cả khi bị từ chối.
 pub struct VerifiedPendingDeviceRequestAssertion {
     account_id: AccountId,
@@ -1109,9 +1110,10 @@ impl VerifiedPendingDeviceCancellationAssertion {
 /// reauth mật khẩu két/sinh trắc tập hiện tại trên đúng máy chính
 /// đó, khẳng định này chứng minh phê duyệt của máy chính.
 ///
-/// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che,
-/// đường dựng duy nhất
-/// [`VerifiedPrimaryDeviceApprovalAssertion::from_server_verification`].
+/// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che;
+/// dựng qua `from_server_verification` (không bind phiên) hoặc
+/// `from_server_verification_with_session` (bind exact phiên trình
+/// diện — endpoint sổ thiết bị bắt buộc đường này).
 /// Khẳng định tiêu hao theo giá trị khi trình, kể cả khi bị từ chối.
 pub struct VerifiedPrimaryDeviceApprovalAssertion {
     account_id: AccountId,
