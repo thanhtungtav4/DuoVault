@@ -1064,7 +1064,7 @@ mod tests {
                 create_operation,
                 now_offset,
             ),
-            VerifiedVaultPairingAssertion::from_server_verification(
+            VerifiedVaultPairingAssertion::from_server_verification_with_session(
                 f.account,
                 transfer_id,
                 create_operation,
@@ -1079,6 +1079,7 @@ mod tests {
                 false,
                 at(now_offset),
                 at(now_offset + 300),
+                fixture_session(f, f.primary).session_binding(),
             ),
             &snapshot(Some(f.primary), OtherActiveVaultTransfer::None),
             fixture_session(f, f.primary).session_binding(),
@@ -1110,7 +1111,7 @@ mod tests {
         transfer
             .confirm_receipt(
                 confirm_operation,
-                VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+                VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
                     f.account,
                     transfer_id,
                     confirm_operation,
@@ -1119,8 +1120,10 @@ mod tests {
                     100,
                     at(now_offset),
                     at(now_offset + 300),
+                    fixture_session(f, f.secondary).session_binding(),
                 ),
                 &snap,
+                fixture_session(f, f.secondary).session_binding(),
                 policy,
                 at(now_offset),
             )

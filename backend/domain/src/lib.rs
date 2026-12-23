@@ -1008,16 +1008,19 @@
 //!   hủy toàn bộ; scheduler không phiên là BLOCK sub-scope riêng
 //!   (cấm dummy UUID/`Option` bypass). Grant
 //!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
-//!   (`create`/`retry_create` exact phiên nguồn,
-//!   `initiate_promotion` exact phiên đích, binding không vào
-//!   fingerprint/bản ghi/rehydrate; thử lại grant tươi bind
-//!   phiên hiện tại/mới ack, không bind/bind phiên cũ không
-//!   ack): residual domain không thẩm định binding thuộc
-//!   presenter/phiên sống; endpoint chuyển két fake ở tầng app
-//!   suy expected từ scope + enforce phiên sống/presenter đúng
-//!   vai cho ba thao tác grant (aggregate caller giữ, thao tác
-//!   còn lại chưa endpoint), pairing/receipt chưa bind, sổ grant
-//!   nguyên tử chưa trục phiên; con trỏ không đổi tới promote
+//!   (`create`/`retry_create` exact phiên nguồn cho cả grant lẫn
+//!   khẳng định ghép cặp presenter máy nguồn, `confirm_receipt`
+//!   exact phiên đích cho khẳng định toàn vẹn presenter máy
+//!   đích, `initiate_promotion` exact phiên đích, binding không
+//!   vào fingerprint/bản ghi/rehydrate/hiệu ứng/audit; thử lại
+//!   bằng chứng tươi bind phiên hiện tại/mới ack, không
+//!   bind/bind phiên cũ không ack): residual domain không thẩm
+//!   định binding thuộc presenter/phiên sống; endpoint chuyển
+//!   két fake ở tầng app suy expected từ scope + enforce phiên
+//!   sống/presenter đúng vai cho ba thao tác grant (aggregate
+//!   caller giữ, confirm/thao tác còn lại chưa endpoint), khẳng
+//!   định lưu tạm/dọn relay chưa bind, sổ grant nguyên tử chưa
+//!   trục phiên; con trỏ không đổi tới promote
 //!   hiệu lực, chờ
 //!   đổi email chặn create/confirm/initiate/effectuate nhưng dọn
 //!   dẹp vẫn chạy. Hiệu ứng

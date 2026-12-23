@@ -57,7 +57,9 @@
 //! exact đầu tiên, trước nghĩa vụ/phương thức/cửa sổ). Kèm
 //! [`VerifiedVaultPairingAssertion`] gắn exact tài khoản/chuyển/
 //! thao tác/cặp máy/kênh/ảnh chụp két/`total_bytes`/khai báo dung
-//! lượng két ciphertext/consent/mốc:
+//! lượng két ciphertext/consent/mốc và bind exact cùng phiên
+//! nguồn kỳ vọng đó (khẳng định không bind/lệch phiên là
+//! `AssertionMismatch` trong gắn kết exact, trước cửa sổ):
 //! ghép cặp tại chỗ cùng tài khoản đã xác minh phía server — cấm
 //! cờ máy khách, cấm ghép cặp từ xa/OTP/passkey, máy phụ không
 //! khởi tạo được. Nguồn phải `TrustedPrimary`, đích
@@ -131,7 +133,11 @@
 //! retention_deadline`, đặt lại trục nhận về 0. `confirm_receipt`
 //! từ `Transferring` (kênh `Local`/`RealtimeRelay`, gửi đủ) hoặc
 //! `Receiving` (nhận đủ) qua
-//! [`VerifiedVaultReceiptIntegrityAssertion`] exact — cấm cờ "đã
+//! [`VerifiedVaultReceiptIntegrityAssertion`] exact bind exact
+//! phiên đích kỳ vọng `expected_session_binding` non-`Option`
+//! sau ảnh chụp, trước chính sách (không bind/lệch phiên là
+//! `AssertionMismatch` trong gắn kết exact, trước cửa sổ/ack/
+//! pha, kể cả không phát cleanup lưu tạm) — cấm cờ "đã
 //! tải xong" của máy khách — vào `ReceivedVerified`, đặt
 //! `received_verified_at`/`received_deadline` checked, **không**
 //! mint token hoàn tất (kết cục `ReceiptVerified` chỉ hiệu ứng).
@@ -265,22 +271,28 @@
 //! (sessionless) là BLOCK sub-scope riêng, cấm dummy
 //! UUID/`Option` bypass. Grant
 //! `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain:
-//! `create`/`retry_create` đối chiếu exact phiên nguồn kỳ vọng,
+//! `create`/`retry_create` đối chiếu exact phiên nguồn kỳ vọng
+//! cho cả grant lẫn khẳng định ghép cặp (presenter máy nguồn),
+//! `confirm_receipt` đối chiếu exact phiên đích kỳ vọng cho
+//! khẳng định toàn vẹn (presenter máy đích),
 //! `initiate_promotion` đối chiếu exact phiên đích kỳ vọng;
-//! binding không vào fingerprint/bản ghi/rehydrate/CSDL.
-//! Residual: domain chỉ đối chiếu exact hai binding được trình,
-//! **không** thẩm định binding thuộc presenter nào hay phiên
-//! còn sống không — call-site phải suy `expected_session_binding`
-//! từ scope phiên sống của đúng máy trình grant (nguồn khi
-//! khởi tạo/thử lại khởi tạo, đích khi initiate) và mint grant
-//! trong chính phiên đó, cấm nhận binding từ request. Endpoint
-//! chuyển két fake ở tầng app đã suy expected từ scope, kiểm
-//! phiên sống + presenter đúng vai và từ chối generic cho ba
-//! thao tác grant này (aggregate do caller giữ, các thao tác
-//! còn lại chưa endpoint). Khẳng định ghép cặp
-//! (pairing) và khẳng định toàn vẹn nhận két (receipt) chưa
-//! bind phiên; sổ tiêu hao grant nguyên tử (atomic grant
-//! ledger) chưa có trục phiên.
+//! binding không vào fingerprint/bản ghi/rehydrate/CSDL/hiệu
+//! ứng/audit, không getter. Residual: domain chỉ đối chiếu
+//! exact hai binding được trình, **không** thẩm định binding
+//! thuộc presenter nào hay phiên còn sống không — call-site
+//! phải suy `expected_session_binding` từ scope phiên sống
+//! của đúng máy trình diện (nguồn khi khởi tạo/thử lại khởi
+//! tạo, đích khi confirm/initiate) và mint grant/khẳng định
+//! trong chính phiên đó, cấm nhận binding từ request.
+//! Endpoint chuyển két fake ở tầng app đã suy expected từ
+//! scope, kiểm phiên sống + presenter đúng vai và từ chối
+//! generic cho ba thao tác grant (khởi tạo/thử lại qua đó
+//! enforce luôn bind phiên của khẳng định ghép cặp); confirm
+//! chưa có endpoint. Khẳng định lưu tạm relay
+//! (`VerifiedRelayStoredAssertion`) và khẳng định dọn relay
+//! (`VerifiedRelayCleanupAssertion`) chưa bind phiên —
+//! residual giữ nguyên; sổ tiêu hao grant nguyên tử (atomic
+//! grant ledger) chưa có trục phiên.
 //!
 //! # Hiệu ứng đóng, thứ tự cố định, đúng một lần
 //!
@@ -336,10 +348,12 @@
 //! giữa các không gian định danh thao tác cùng tài khoản. **Ngoại
 //! lệ tiêu hao thứ sáu**: thử lại khởi tạo exact còn là thao tác
 //! cuối qua [`VaultTransfer::retry_create`] trình grant tươi cùng
-//! UUID bind exact phiên nguồn hiện tại (cùng phiên hay phiên
-//! nguồn mới sau đăng nhập lại đều được, binding không vào
-//! fingerprint; grant không bind hay bind phiên cũ trình ở
-//! phiên mới không ack `GrantMismatch`) nhận `AlreadyApplied`
+//! UUID + khẳng định ghép cặp tươi đều bind exact phiên nguồn
+//! hiện tại (cùng phiên hay phiên nguồn mới sau đăng nhập lại
+//! đều được, binding không vào fingerprint; grant không bind
+//! hay bind phiên cũ trình ở phiên mới không ack
+//! `GrantMismatch`, khẳng định không bind/bind phiên cũ không
+//! ack `AssertionMismatch`) nhận `AlreadyApplied`
 //! không tiêu hao lại `SensitiveOperationId`, không hiệu ứng,
 //! sổ không coi là xung đột; khởi tạo mới tiêu hao nguyên tử
 //! cùng giao dịch/CAS/audit/outbox. **Ngoại lệ tiêu hao thứ
@@ -448,8 +462,9 @@
 //! Mọi giá trị thẩm quyền (ảnh chụp, độ tin cậy chỉ qua
 //! `trust_state`, hạn chế, `other_active_transfer`, `now`, hàng
 //! rào kỳ vọng, chính sách, `expected_session_binding` của
-//! grant khởi tạo/thử lại/initiate suy từ scope phiên sống của
-//! đúng máy trình grant) suy từ CSDL/cấu hình server cùng giao
+//! grant/khẳng định khởi tạo/thử lại/confirm/initiate suy từ
+//! scope phiên sống của đúng máy trình diện) suy từ CSDL/cấu
+//! hình server cùng giao
 //! dịch, không từ request/đồng hồ khách; phiên chỉ-OTP không bao
 //! giờ thành máy chính/thiết bị tin cậy. CSDL ràng buộc duy nhất
 //! một chuyển active mỗi tài khoản (kể cả cleanup `Pending`) và
@@ -479,10 +494,11 @@
 //! hủy đã chốt CTO-TRANSFER-01 và tách trường ở domain; residual
 //! còn lại là tiêu thụ nguyên tử grant/fence/actor
 //! tại commit (sổ grant nguyên tử chưa trục phiên, khẳng định
-//! pairing/receipt chưa bind phiên, endpoint chuyển két fake
-//! mới enforce trục phiên cho ba thao tác grant — domain chỉ
-//! đối chiếu exact binding được trình, không thẩm định
-//! presenter/phiên sống),
+//! lưu tạm/dọn relay chưa bind phiên, endpoint chuyển két
+//! fake mới enforce trục phiên cho ba thao tác grant + khẳng
+//! định ghép cặp qua khởi tạo/thử lại, confirm chưa endpoint
+//! — domain chỉ đối chiếu exact binding được trình, không
+//! thẩm định presenter/phiên sống),
 //! người nhận thông báo/email, cơ chế ack wipe G2 và
 //! kiểm chứng staging/integration, công nghệ kết nối cục bộ chéo
 //! nền tảng,
@@ -916,10 +932,16 @@ impl VaultTransferSnapshot {
 /// `total_bytes`/khai báo/`manifest_digest` mờ khác 0/consent
 /// trong cửa sổ `observed_at <= now <
 /// valid_until`. Trường riêng tư, không `Clone`/`Copy`/`Serialize`,
-/// `Debug` đã che, đường dựng duy nhất
-/// [`VerifiedVaultPairingAssertion::from_server_verification`].
+/// `Debug` đã che; dựng qua `from_server_verification` (không
+/// bind phiên) hoặc `from_server_verification_with_session`
+/// (bind exact phiên máy nguồn trình diện — `create`/
+/// `retry_create` bắt buộc đường này, đối chiếu
+/// `expected_session_binding` trong gắn kết exact, không bind/
+/// lệch phiên là `AssertionMismatch` trước cửa sổ/ack/pha).
 /// Không chứa mã ghép cặp/QR/khóa/tên tệp/IP/token relay. Tiêu hao
-/// theo giá trị khi trình, kể cả khi bị từ chối.
+/// theo giá trị khi trình, kể cả khi bị từ chối. Binding phiên
+/// riêng tư, không getter, không vào fingerprint/bản ghi/
+/// rehydrate/CSDL/hiệu ứng/audit.
 pub struct VerifiedVaultPairingAssertion {
     account_id: AccountId,
     transfer_id: VaultTransferId,
@@ -935,6 +957,7 @@ pub struct VerifiedVaultPairingAssertion {
     cellular_allowed: bool,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    session_binding: Option<GrantSessionBinding>,
 }
 
 impl VerifiedVaultPairingAssertion {
@@ -946,7 +969,10 @@ impl VerifiedVaultPairingAssertion {
     /// máy khách, ghép cặp từ xa, OTP hay passkey. Rủi ro tồn dư:
     /// domain không tự thẩm định được kênh ghép cặp (G2); tầng gọi
     /// mint sai là ghép cặp giả — aggregate chỉ kiểm gắn kết exact,
-    /// thẩm quyền, consent, cửa sổ và pha.
+    /// thẩm quyền, consent, cửa sổ và pha. Đường này **không**
+    /// bind phiên: `create`/`retry_create` từ chối fail-closed
+    /// `AssertionMismatch`; chỉ
+    /// [`Self::from_server_verification_with_session`] qua được.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub const fn from_server_verification(
@@ -965,6 +991,102 @@ impl VerifiedVaultPairingAssertion {
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
+        Self::from_parts(
+            account_id,
+            transfer_id,
+            operation_id,
+            source_device_id,
+            destination_device_id,
+            channel,
+            vault_snapshot_id,
+            total_bytes,
+            declared_vault_ciphertext_bytes,
+            manifest_digest,
+            relay_consent,
+            cellular_allowed,
+            observed_at,
+            valid_until,
+            None,
+        )
+    }
+
+    /// Như [`Self::from_server_verification`] nhưng bind exact
+    /// phiên đăng nhập của máy nguồn sẽ trình diện khẳng định:
+    /// `create`/`retry_create` đối chiếu exact
+    /// `expected_session_binding` suy từ scope phiên sống của
+    /// máy nguồn (không bind/lệch phiên — kể cả phiên máy đích,
+    /// phiên lạ hay phiên nguồn cũ trình ở phiên mới — là
+    /// `AssertionMismatch` trong gắn kết exact, trước cửa sổ/
+    /// ack `AlreadyApplied`/pha). Chỉ mint sau ghép cặp tại chỗ
+    /// thật đã xác minh trong chính phiên đó; domain không thẩm
+    /// định binding thuộc presenter/phiên sống.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification_with_session(
+        account_id: AccountId,
+        transfer_id: VaultTransferId,
+        operation_id: VaultTransferOperationId,
+        source_device_id: DeviceId,
+        destination_device_id: DeviceId,
+        channel: VaultTransferChannel,
+        vault_snapshot_id: VaultSnapshotId,
+        total_bytes: u64,
+        declared_vault_ciphertext_bytes: u64,
+        manifest_digest: [u8; 32],
+        relay_consent: bool,
+        cellular_allowed: bool,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: GrantSessionBinding,
+    ) -> Self {
+        Self::from_parts(
+            account_id,
+            transfer_id,
+            operation_id,
+            source_device_id,
+            destination_device_id,
+            channel,
+            vault_snapshot_id,
+            total_bytes,
+            declared_vault_ciphertext_bytes,
+            manifest_digest,
+            relay_consent,
+            cellular_allowed,
+            observed_at,
+            valid_until,
+            Some(session_binding),
+        )
+    }
+
+    /// Bằng chứng có bind exact phiên `expected` hay không:
+    /// không bind là `false` với mọi phiên. Nhận tham chiếu
+    /// (khác mẫu by-value của assertion sổ thiết bị) vì cùng
+    /// một `expected_session_binding` phải đối chiếu cả grant
+    /// lẫn khẳng định ghép cặp trong `create`/`retry_create`,
+    /// mà binding cố ý không `Clone`/`Copy` chống transplant.
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: &GrantSessionBinding) -> bool {
+        self.session_binding.as_ref() == Some(expected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn from_parts(
+        account_id: AccountId,
+        transfer_id: VaultTransferId,
+        operation_id: VaultTransferOperationId,
+        source_device_id: DeviceId,
+        destination_device_id: DeviceId,
+        channel: VaultTransferChannel,
+        vault_snapshot_id: VaultSnapshotId,
+        total_bytes: u64,
+        declared_vault_ciphertext_bytes: u64,
+        manifest_digest: [u8; 32],
+        relay_consent: bool,
+        cellular_allowed: bool,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> Self {
         Self {
             account_id,
             transfer_id,
@@ -980,6 +1102,7 @@ impl VerifiedVaultPairingAssertion {
             cellular_allowed,
             observed_at,
             valid_until,
+            session_binding,
         }
     }
 
@@ -1127,8 +1250,16 @@ impl VerifiedRelayStoredAssertion {
 /// **server xác minh**, gắn chặt tài khoản/chuyển/thao tác/máy
 /// đích/ảnh chụp két/`total_bytes` trong cửa sổ. Cấm dựng từ cờ
 /// "đã tải xong" của máy khách chưa kiểm toàn vẹn. Trường riêng
-/// tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che, tiêu hao
-/// theo giá trị kể cả khi bị từ chối; không khóa/manifest/tên tệp.
+/// tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che; dựng
+/// qua `from_server_verification` (không bind phiên) hoặc
+/// `from_server_verification_with_session` (bind exact phiên
+/// máy đích trình diện — `confirm_receipt` bắt buộc đường này,
+/// đối chiếu `expected_session_binding` trong gắn kết exact,
+/// không bind/lệch phiên là `AssertionMismatch` trước cửa sổ/
+/// ack `AlreadyApplied`/pha, kể cả không phát cleanup lưu tạm).
+/// Tiêu hao theo giá trị kể cả khi bị từ chối; không
+/// khóa/manifest/tên tệp. Binding phiên riêng tư, không getter,
+/// không vào fingerprint/bản ghi/rehydrate/CSDL/hiệu ứng/audit.
 pub struct VerifiedVaultReceiptIntegrityAssertion {
     account_id: AccountId,
     transfer_id: VaultTransferId,
@@ -1138,6 +1269,7 @@ pub struct VerifiedVaultReceiptIntegrityAssertion {
     total_bytes: u64,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    session_binding: Option<GrantSessionBinding>,
 }
 
 impl VerifiedVaultReceiptIntegrityAssertion {
@@ -1147,6 +1279,9 @@ impl VerifiedVaultReceiptIntegrityAssertion {
     /// tồn dư: domain không tự kiểm được két đã chuyển thật —
     /// tầng gọi mint sai là `ReceivedVerified` giả và token hoàn
     /// tất giả, aggregate chỉ kiểm gắn kết/cửa sổ/pha/độ tin cậy.
+    /// Đường này **không** bind phiên: `confirm_receipt` từ chối
+    /// fail-closed `AssertionMismatch`; chỉ
+    /// [`Self::from_server_verification_with_session`] qua được.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub const fn from_server_verification(
@@ -1159,6 +1294,78 @@ impl VerifiedVaultReceiptIntegrityAssertion {
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
     ) -> Self {
+        Self::from_parts(
+            account_id,
+            transfer_id,
+            operation_id,
+            destination_device_id,
+            vault_snapshot_id,
+            total_bytes,
+            observed_at,
+            valid_until,
+            None,
+        )
+    }
+
+    /// Như [`Self::from_server_verification`] nhưng bind exact
+    /// phiên đăng nhập của máy đích sẽ trình diện khẳng định:
+    /// `confirm_receipt` đối chiếu exact
+    /// `expected_session_binding` suy từ scope phiên sống của
+    /// máy đích (không bind/lệch phiên — kể cả phiên máy nguồn,
+    /// phiên lạ hay phiên đích cũ trình ở phiên mới — là
+    /// `AssertionMismatch` trong gắn kết exact, trước cửa sổ/
+    /// ack `AlreadyApplied`/pha). Chỉ mint sau xác minh toàn
+    /// vẹn thật trong chính phiên đó; domain không thẩm định
+    /// binding thuộc presenter/phiên sống.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_verification_with_session(
+        account_id: AccountId,
+        transfer_id: VaultTransferId,
+        operation_id: VaultTransferOperationId,
+        destination_device_id: DeviceId,
+        vault_snapshot_id: VaultSnapshotId,
+        total_bytes: u64,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: GrantSessionBinding,
+    ) -> Self {
+        Self::from_parts(
+            account_id,
+            transfer_id,
+            operation_id,
+            destination_device_id,
+            vault_snapshot_id,
+            total_bytes,
+            observed_at,
+            valid_until,
+            Some(session_binding),
+        )
+    }
+
+    /// Bằng chứng có bind exact phiên `expected` hay không:
+    /// không bind là `false` với mọi phiên. Nhận tham chiếu
+    /// (khác mẫu by-value của assertion sổ thiết bị) vì cùng
+    /// một `expected_session_binding` phải đối chiếu cả grant
+    /// lẫn khẳng định ghép cặp trong `create`/`retry_create`,
+    /// mà binding cố ý không `Clone`/`Copy` chống transplant.
+    #[must_use]
+    pub fn is_bound_to_session(&self, expected: &GrantSessionBinding) -> bool {
+        self.session_binding.as_ref() == Some(expected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    const fn from_parts(
+        account_id: AccountId,
+        transfer_id: VaultTransferId,
+        operation_id: VaultTransferOperationId,
+        destination_device_id: DeviceId,
+        vault_snapshot_id: VaultSnapshotId,
+        total_bytes: u64,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> Self {
         Self {
             account_id,
             transfer_id,
@@ -1168,6 +1375,7 @@ impl VerifiedVaultReceiptIntegrityAssertion {
             total_bytes,
             observed_at,
             valid_until,
+            session_binding,
         }
     }
 
@@ -2397,7 +2605,9 @@ impl VaultTransfer {
     /// Khởi tạo lần chuyển `Paired`, `generation` 1: tiêu hao grant
     /// §4.4 `TransferVault { destination }` bind exact phiên
     /// nguồn `expected_session_binding` lúc khởi tạo kèm khẳng
-    /// định ghép cặp tại chỗ exact (xem doc module; domain không
+    /// định ghép cặp tại chỗ exact bind exact cùng phiên nguồn
+    /// đó (không bind/lệch phiên `AssertionMismatch` trước cửa
+    /// sổ; xem doc module; domain không
     /// thẩm định binding thuộc presenter/phiên sống, call-site
     /// suy từ scope). Tầng gọi tiêu
     /// hao `SensitiveOperationId` lần đầu nguyên tử cùng giao dịch/
@@ -2430,8 +2640,13 @@ impl VaultTransfer {
         Self::check_source_primary(snapshot)?;
         Self::check_destination_secondary(snapshot)?;
         // Gắn kết exact grant + ghép cặp + ảnh chụp trước cửa sổ.
+        // Đối chiếu bind phiên của khẳng định ghép cặp tính
+        // trước (chỉ bool, thứ tự lỗi không đổi: grant vẫn
+        // trước) vì `expected_session_binding` bị tiêu hao vào
+        // kiểm grant và binding không `Clone`/`Copy`.
         let source = pairing.source_device_id;
         let destination = pairing.destination_device_id;
+        let pairing_bound = pairing.is_bound_to_session(&expected_session_binding);
         Self::check_transfer_grant(
             &grant,
             snapshot.account_id,
@@ -2445,6 +2660,7 @@ impl VaultTransfer {
             || pairing.operation_id != operation_id
             || source == destination
             || pairing.manifest_digest == [0; 32]
+            || !pairing_bound
         {
             return Err(VaultTransferError::AssertionMismatch);
         }
@@ -2594,10 +2810,12 @@ impl VaultTransfer {
     }
 
     /// Thử lại khởi tạo exact còn là thao tác cuối — **ngoại lệ
-    /// tiêu hao thứ sáu**: trình grant bind exact phiên nguồn
-    /// hiện tại `expected_session_binding` (cùng phiên hay phiên
-    /// mới; không bind/bind phiên cũ không ack) + ghép cặp tươi
-    /// cùng UUID thao tác, fingerprint mọi trục exact (kể cả
+    /// tiêu hao thứ sáu**: trình grant + khẳng định ghép cặp
+    /// tươi đều bind exact phiên nguồn hiện tại
+    /// `expected_session_binding` (cùng phiên hay phiên mới;
+    /// không bind/bind phiên cũ không ack — grant
+    /// `GrantMismatch`, khẳng định `AssertionMismatch`) cùng
+    /// UUID thao tác, fingerprint mọi trục exact (kể cả
     /// TTL/retention đã
     /// áp lúc khởi tạo — chính sách hiện hành chỉ validate + trần
     /// cửa sổ grant/ghép cặp tươi, TTL/retention hiện hành đổi
@@ -2657,6 +2875,10 @@ impl VaultTransfer {
         if !self.identify_retry(operation_id, &kind)? {
             return Err(VaultTransferError::OperationConflict);
         }
+        // Như `create`: bool bind phiên tính trước kiểm grant
+        // tiêu hao `expected_session_binding`, lỗi grant vẫn
+        // trước lỗi khẳng định.
+        let pairing_bound = pairing.is_bound_to_session(&expected_session_binding);
         Self::check_transfer_grant(
             &grant,
             self.account_id,
@@ -2668,6 +2890,7 @@ impl VaultTransfer {
         if pairing.account_id != self.account_id
             || pairing.transfer_id != self.transfer_id
             || pairing.operation_id != operation_id
+            || !pairing_bound
         {
             return Err(VaultTransferError::AssertionMismatch);
         }
@@ -2953,7 +3176,13 @@ impl VaultTransfer {
 
     /// Xác nhận máy đích đã nhận đủ và kiểm toàn vẹn: từ
     /// `Transferring` kênh `Local`/`RealtimeRelay` gửi đủ, hoặc
-    /// `Receiving` nhận đủ, qua khẳng định exact. Vào
+    /// `Receiving` nhận đủ, qua khẳng định exact bind exact
+    /// phiên đích `expected_session_binding` non-`Option` sau
+    /// ảnh chụp, trước chính sách (không bind/lệch phiên
+    /// `AssertionMismatch` trong gắn kết exact, trước cửa sổ/
+    /// ack thử lại/pha; domain không thẩm định binding thuộc
+    /// presenter/phiên sống, call-site suy từ scope máy đích).
+    /// Vào
     /// `ReceivedVerified`, đặt `received_verified_at = now` và
     /// `received_deadline = now + received_verified_ttl_secs` đã
     /// áp (checked) — **không** mint token hoàn tất (residual
@@ -2973,6 +3202,7 @@ impl VaultTransfer {
         operation_id: VaultTransferOperationId,
         assertion: VerifiedVaultReceiptIntegrityAssertion,
         snapshot: &VaultTransferSnapshot,
+        expected_session_binding: GrantSessionBinding,
         policy: VaultTransferPolicy,
         now: UnixSeconds,
     ) -> Result<VaultTransferOutcome, VaultTransferError> {
@@ -3001,6 +3231,7 @@ impl VaultTransfer {
             || assertion.destination_device_id != self.destination_device_id
             || assertion.vault_snapshot_id != self.vault_snapshot_id
             || assertion.total_bytes != self.total_bytes
+            || !assertion.is_bound_to_session(&expected_session_binding)
         {
             return Err(VaultTransferError::AssertionMismatch);
         }
@@ -5191,28 +5422,61 @@ mod tests {
         )
     }
 
+    /// Khẳng định ghép cặp mặc định bind exact phiên nguồn
+    /// fixture (presenter máy nguồn).
     fn pairing(
         f: &Fx,
         operation: VaultTransferOperationId,
         channel: VaultTransferChannel,
         now: UnixSeconds,
     ) -> VerifiedVaultPairingAssertion {
-        VerifiedVaultPairingAssertion::from_server_verification(
-            f.account,
-            f.transfer,
-            operation,
-            f.source,
-            f.destination,
-            channel,
-            f.vault_snapshot,
-            TOTAL,
-            TOTAL,
-            MANIFEST_DIGEST,
-            channel.is_relay(),
-            false,
-            now,
-            at(now.get() + 300),
-        )
+        pairing_in_session(f, operation, channel, now, Some(source_session_binding()))
+    }
+
+    /// Như [`pairing`] với binding tường minh (`None` = đường
+    /// mint cũ không bind, domain phải chối fail-closed).
+    fn pairing_in_session(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        now: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> VerifiedVaultPairingAssertion {
+        match session_binding {
+            Some(binding) => VerifiedVaultPairingAssertion::from_server_verification_with_session(
+                f.account,
+                f.transfer,
+                operation,
+                f.source,
+                f.destination,
+                channel,
+                f.vault_snapshot,
+                TOTAL,
+                TOTAL,
+                MANIFEST_DIGEST,
+                channel.is_relay(),
+                false,
+                now,
+                at(now.get() + 300),
+                binding,
+            ),
+            None => VerifiedVaultPairingAssertion::from_server_verification(
+                f.account,
+                f.transfer,
+                operation,
+                f.source,
+                f.destination,
+                channel,
+                f.vault_snapshot,
+                TOTAL,
+                TOTAL,
+                MANIFEST_DIGEST,
+                channel.is_relay(),
+                false,
+                now,
+                at(now.get() + 300),
+            ),
+        }
     }
 
     fn create_with_op(
@@ -5325,21 +5589,50 @@ mod tests {
         operation
     }
 
+    /// Khẳng định toàn vẹn nhận két mặc định bind exact phiên
+    /// đích fixture (presenter máy đích).
     fn receipt_assertion(
         f: &Fx,
         operation: VaultTransferOperationId,
         now: i64,
     ) -> VerifiedVaultReceiptIntegrityAssertion {
-        VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
-            f.account,
-            f.transfer,
-            operation,
-            f.destination,
-            f.vault_snapshot,
-            TOTAL,
-            at(now),
-            at(now + 300),
-        )
+        receipt_assertion_in_session(f, operation, now, Some(destination_session_binding()))
+    }
+
+    /// Như [`receipt_assertion`] với binding tường minh
+    /// (`None` = đường mint cũ không bind, domain phải chối
+    /// fail-closed).
+    fn receipt_assertion_in_session(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        now: i64,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> VerifiedVaultReceiptIntegrityAssertion {
+        match session_binding {
+            Some(binding) => {
+                VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
+                    f.account,
+                    f.transfer,
+                    operation,
+                    f.destination,
+                    f.vault_snapshot,
+                    TOTAL,
+                    at(now),
+                    at(now + 300),
+                    binding,
+                )
+            }
+            None => VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+                f.account,
+                f.transfer,
+                operation,
+                f.destination,
+                f.vault_snapshot,
+                TOTAL,
+                at(now),
+                at(now + 300),
+            ),
+        }
     }
 
     fn confirm_ok(t: &mut VaultTransfer, f: &Fx, now: i64) -> VaultTransferOperationId {
@@ -5349,6 +5642,7 @@ mod tests {
                 operation,
                 receipt_assertion(f, operation, now),
                 &snap_destination(f),
+                destination_session_binding(),
                 policy(),
                 at(now),
             )
@@ -5882,7 +6176,7 @@ mod tests {
             OtherActiveVaultTransfer::None,
         );
         let pairing_window = |operation: VaultTransferOperationId, observed: i64, valid: i64| {
-            VerifiedVaultPairingAssertion::from_server_verification(
+            VerifiedVaultPairingAssertion::from_server_verification_with_session(
                 f.account,
                 f.transfer,
                 operation,
@@ -5897,6 +6191,7 @@ mod tests {
                 false,
                 at(observed),
                 at(valid),
+                source_session_binding(),
             )
         };
         let create = |policy_value: VaultTransferPolicy,
@@ -6585,6 +6880,7 @@ mod tests {
                     confirm_op,
                     receipt_assertion(&f, confirm_op, 604_929),
                     &snap_destination(&f),
+                    destination_session_binding(),
                     cto,
                     at(604_929),
                 )
@@ -6609,6 +6905,7 @@ mod tests {
                     confirm_op,
                     receipt_assertion(&f, confirm_op, 604_930),
                     &snap_destination(&f),
+                    destination_session_binding(),
                     cto,
                     at(604_930),
                 )
@@ -6662,6 +6959,7 @@ mod tests {
                 confirm_op,
                 receipt_assertion(&f, confirm_op, 999),
                 &snap_destination(&f),
+                destination_session_binding(),
                 cto,
                 at(999),
             )
@@ -6677,6 +6975,7 @@ mod tests {
                     confirm_op,
                     receipt_assertion(&f, confirm_op, 1_000),
                     &snap_destination(&f),
+                    destination_session_binding(),
                     cto,
                     at(1_000),
                 )
@@ -6821,7 +7120,7 @@ mod tests {
                 f.transfer,
                 operation,
                 transfer_grant(&f, operation, f.destination, at(now)),
-                VerifiedVaultPairingAssertion::from_server_verification(
+                VerifiedVaultPairingAssertion::from_server_verification_with_session(
                     f.account,
                     f.transfer,
                     operation,
@@ -6836,6 +7135,7 @@ mod tests {
                     false,
                     at(now),
                     at(now + 300),
+                    source_session_binding(),
                 ),
                 &snapshot,
                 source_session_binding(),
@@ -6966,6 +7266,7 @@ mod tests {
                     confirm_op,
                     receipt_assertion(&f, confirm_op, 86_499),
                     &snap_destination(&f),
+                    destination_session_binding(),
                     cto,
                     at(86_499),
                 )
@@ -7155,6 +7456,7 @@ mod tests {
                     confirm_op,
                     receipt_assertion(&f, confirm_op, 1_000),
                     &snap_destination(&f),
+                    destination_session_binding(),
                     cto,
                     at(1_000),
                 )
@@ -7270,6 +7572,7 @@ mod tests {
                 confirm_op,
                 receipt_assertion(&f, confirm_op, 90_020),
                 &snap_destination(&f),
+                destination_session_binding(),
                 cto,
                 at(90_020),
             )
@@ -7748,7 +8051,7 @@ mod tests {
         ] {
             let f = fx();
             let operation = VaultTransferOperationId::new();
-            let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+            let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
                 f.account,
                 f.transfer,
                 operation,
@@ -7763,6 +8066,7 @@ mod tests {
                 false,
                 at(100),
                 at(400),
+                source_session_binding(),
             );
             let snapshot = snap_custom(
                 &f,
@@ -7807,7 +8111,7 @@ mod tests {
             at(400),
             at(100),
         );
-        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -7822,6 +8126,7 @@ mod tests {
             true,
             at(100),
             at(400),
+            source_session_binding(),
         );
         let snapshot = snap_custom(
             &f,
@@ -7852,7 +8157,7 @@ mod tests {
         // Tổng 0 bị chặn.
         let f = fx();
         let operation = VaultTransferOperationId::new();
-        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -7867,6 +8172,7 @@ mod tests {
             false,
             at(100),
             at(400),
+            source_session_binding(),
         );
         let snapshot = snap_custom(
             &f,
@@ -8270,7 +8576,7 @@ mod tests {
             at(400),
             at(100),
         );
-        let pairing_third = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing_third = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -8285,6 +8591,7 @@ mod tests {
             false,
             at(100),
             at(400),
+            source_session_binding(),
         );
         assert_eq!(
             VaultTransfer::create(
@@ -8437,7 +8744,7 @@ mod tests {
             ..policy()
         };
         let pairing100 = |operation| {
-            VerifiedVaultPairingAssertion::from_server_verification(
+            VerifiedVaultPairingAssertion::from_server_verification_with_session(
                 f.account,
                 f.transfer,
                 operation,
@@ -8452,6 +8759,7 @@ mod tests {
                 false,
                 at(100),
                 at(200),
+                source_session_binding(),
             )
         };
         let operation = VaultTransferOperationId::new();
@@ -8521,7 +8829,7 @@ mod tests {
             at(400),
             at(100),
         );
-        let pairing2 = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing2 = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f2.account,
             f2.transfer,
             operation,
@@ -8536,6 +8844,7 @@ mod tests {
             false,
             at(100),
             at(700),
+            source_session_binding(),
         );
         assert_eq!(
             VaultTransfer::create(
@@ -8559,7 +8868,7 @@ mod tests {
         let snapshot = create_snapshot_none(&f);
         let mk_pairing =
             |operation, account, transfer, source, destination, observed, valid_until| {
-                VerifiedVaultPairingAssertion::from_server_verification(
+                VerifiedVaultPairingAssertion::from_server_verification_with_session(
                     account,
                     transfer,
                     operation,
@@ -8574,6 +8883,7 @@ mod tests {
                     false,
                     at(observed),
                     at(valid_until),
+                    source_session_binding(),
                 )
             };
         // Tài khoản/chuyển/thao tác lệch; nguồn trùng đích.
@@ -8764,7 +9074,7 @@ mod tests {
         // Đúng trần cửa sổ pairing được chấp nhận.
         let f2 = fx();
         let operation = VaultTransferOperationId::new();
-        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f2.account,
             f2.transfer,
             operation,
@@ -8779,6 +9089,7 @@ mod tests {
             false,
             at(100),
             at(100 + CAP),
+            source_session_binding(),
         );
         assert!(
             VaultTransfer::create(
@@ -8812,7 +9123,7 @@ mod tests {
             at(now + 5),
             at(now),
         );
-        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -8827,6 +9138,7 @@ mod tests {
             false,
             at(now - 100),
             at(now + 5),
+            source_session_binding(),
         );
         assert_eq!(
             VaultTransfer::create(
@@ -8858,7 +9170,7 @@ mod tests {
             at(now + 5),
             at(now),
         );
-        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -8873,6 +9185,7 @@ mod tests {
             false,
             at(now - 100),
             at(now + 5),
+            source_session_binding(),
         );
         assert_eq!(
             VaultTransfer::create(
@@ -9158,6 +9471,7 @@ mod tests {
             confirm_operation,
             receipt_assertion(&f, confirm_operation, 160),
             &snapshot,
+            destination_session_binding(),
             policy(),
             at(160),
         )
@@ -9692,6 +10006,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, 130),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(130)
             ),
@@ -9700,7 +10015,7 @@ mod tests {
         progress_ok(&mut t, &f, f.source, TOTAL, 125);
         // Khẳng định lệch trục đích/ảnh chụp/tổng/thao tác.
         let operation = VaultTransferOperationId::new();
-        let bad = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+        let bad = VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -9709,13 +10024,21 @@ mod tests {
             TOTAL,
             at(130),
             at(430),
+            destination_session_binding(),
         );
         assert_eq!(
-            t.confirm_receipt(operation, bad, &snap_destination(&f), policy(), at(130)),
+            t.confirm_receipt(
+                operation,
+                bad,
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(130)
+            ),
             Err(VaultTransferError::AssertionMismatch)
         );
         let operation = VaultTransferOperationId::new();
-        let bad = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+        let bad = VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -9724,13 +10047,21 @@ mod tests {
             TOTAL,
             at(130),
             at(430),
+            destination_session_binding(),
         );
         assert_eq!(
-            t.confirm_receipt(operation, bad, &snap_destination(&f), policy(), at(130)),
+            t.confirm_receipt(
+                operation,
+                bad,
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(130)
+            ),
             Err(VaultTransferError::AssertionMismatch)
         );
         let operation = VaultTransferOperationId::new();
-        let bad = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+        let bad = VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -9739,9 +10070,17 @@ mod tests {
             TOTAL - 1,
             at(130),
             at(430),
+            destination_session_binding(),
         );
         assert_eq!(
-            t.confirm_receipt(operation, bad, &snap_destination(&f), policy(), at(130)),
+            t.confirm_receipt(
+                operation,
+                bad,
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(130)
+            ),
             Err(VaultTransferError::AssertionMismatch)
         );
         // Chờ đổi email chặn confirm; hạn chế lạ chặn; tài khoản
@@ -9786,6 +10125,7 @@ mod tests {
                     operation,
                     receipt_assertion(&f, operation, 130),
                     &snapshot,
+                    destination_session_binding(),
                     policy(),
                     at(130)
                 ),
@@ -9810,6 +10150,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, 130),
                 &snapshot,
+                destination_session_binding(),
                 policy(),
                 at(130)
             ),
@@ -9831,6 +10172,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, 130),
                 &snapshot,
+                destination_session_binding(),
                 policy(),
                 at(130)
             ),
@@ -9842,6 +10184,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, 130),
                 &snap_source(&f),
+                destination_session_binding(),
                 policy(),
                 at(130)
             ),
@@ -9863,6 +10206,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, 130),
                 &snapshot,
+                destination_session_binding(),
                 policy(),
                 at(130)
             ),
@@ -9881,6 +10225,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, 140),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(140)
             ),
@@ -9896,6 +10241,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, 160),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(160)
             ),
@@ -9904,21 +10250,24 @@ mod tests {
         progress_ok(&mut t, &f, f.destination, TOTAL, 160);
         let deadline = t.retention_deadline().unwrap();
         let operation = VaultTransferOperationId::new();
-        let assertion = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
-            f.account,
-            f.transfer,
-            operation,
-            f.destination,
-            f.vault_snapshot,
-            TOTAL,
-            deadline,
-            at(deadline.get() + 300),
-        );
+        let assertion =
+            VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
+                f.account,
+                f.transfer,
+                operation,
+                f.destination,
+                f.vault_snapshot,
+                TOTAL,
+                deadline,
+                at(deadline.get() + 300),
+                destination_session_binding(),
+            );
         assert_eq!(
             t.confirm_receipt(
                 operation,
                 assertion,
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 deadline
             ),
@@ -10891,7 +11240,7 @@ mod tests {
             ),
             Err(VaultTransferError::OperationConflict)
         );
-        let pairing_total = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing_total = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -10906,6 +11255,7 @@ mod tests {
             false,
             at(110),
             at(410),
+            source_session_binding(),
         );
         assert_eq!(
             t.retry_create(
@@ -10919,7 +11269,7 @@ mod tests {
             ),
             Err(VaultTransferError::OperationConflict)
         );
-        let pairing_cellular = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing_cellular = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -10934,6 +11284,7 @@ mod tests {
             true,
             at(110),
             at(410),
+            source_session_binding(),
         );
         assert_eq!(
             t.retry_create(
@@ -11121,6 +11472,7 @@ mod tests {
                 confirm_operation,
                 receipt_assertion(&f, confirm_operation, 165),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(165)
             ),
@@ -11345,7 +11697,7 @@ mod tests {
         let last_id = t.last_operation().id;
         // Confirm khẳng định sai: không pha/generation/thao tác cuối.
         let operation = VaultTransferOperationId::new();
-        let bad = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+        let bad = VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -11354,10 +11706,18 @@ mod tests {
             TOTAL,
             at(130),
             at(430),
+            destination_session_binding(),
         );
         assert!(
-            t.confirm_receipt(operation, bad, &snap_destination(&f), policy(), at(130))
-                .is_err()
+            t.confirm_receipt(
+                operation,
+                bad,
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(130)
+            )
+            .is_err()
         );
         assert_eq!(t.phase(), VaultTransferPhase::Transferring);
         assert_eq!(t.generation(), generation);
@@ -12110,6 +12470,7 @@ mod tests {
                 operation,
                 assertion,
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(130),
             )
@@ -12274,6 +12635,7 @@ mod tests {
                     operation,
                     receipt_assertion(&f, operation, now),
                     &snapshot,
+                    destination_session_binding(),
                     policy(),
                     at(now),
                 ),
@@ -13469,7 +13831,7 @@ mod tests {
             at(now + 300),
             at(now),
         );
-        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -13484,6 +13846,7 @@ mod tests {
             cellular_allowed,
             at(now),
             at(now + 300),
+            source_session_binding(),
         );
         let snapshot = snap_custom(
             f,
@@ -13599,6 +13962,7 @@ mod tests {
                     operation,
                     receipt_assertion(&f, operation, now),
                     &snap_destination(&f),
+                    destination_session_binding(),
                     policy(),
                     at(now)
                 ),
@@ -13661,6 +14025,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, retention),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(retention)
             ),
@@ -13809,6 +14174,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, 349),
                 &snap_destination(&f),
+                destination_session_binding(),
                 VaultTransferPolicy {
                     max_evidence_window_secs: 299,
                     ..huge
@@ -13823,6 +14189,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, 349),
                 &snap_destination(&f),
+                destination_session_binding(),
                 VaultTransferPolicy {
                     max_evidence_window_secs: 300,
                     ..huge
@@ -13935,7 +14302,7 @@ mod tests {
             at(i64::MAX - 1),
             at(now),
         );
-        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -13950,6 +14317,7 @@ mod tests {
             false,
             at(now),
             at(i64::MAX - 1),
+            source_session_binding(),
         );
         let extreme = VaultTransferPolicy {
             max_evidence_window_secs: 600,
@@ -14077,7 +14445,7 @@ mod tests {
         // InvalidPolicy ở validate trước). Cửa sổ đảo/rỗng: Outside.
         let f = fx();
         let operation = VaultTransferOperationId::new();
-        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -14092,6 +14460,7 @@ mod tests {
             false,
             at(i64::MIN),
             at(i64::MAX),
+            source_session_binding(),
         );
         assert_eq!(
             VaultTransfer::create(
@@ -14122,7 +14491,7 @@ mod tests {
         for (observed, valid_until) in [(200, 100), (100, 100), (101, 400)] {
             let f = fx();
             let operation = VaultTransferOperationId::new();
-            let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+            let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
                 f.account,
                 f.transfer,
                 operation,
@@ -14137,6 +14506,7 @@ mod tests {
                 false,
                 at(observed),
                 at(valid_until),
+                source_session_binding(),
             );
             assert_eq!(
                 VaultTransfer::create(
@@ -14178,7 +14548,7 @@ mod tests {
             at(101),
             at(100),
         );
-        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -14193,6 +14563,7 @@ mod tests {
             false,
             at(100),
             at(101),
+            source_session_binding(),
         );
         assert!(
             VaultTransfer::create(
@@ -14259,21 +14630,24 @@ mod tests {
         );
         progress_ok(&mut t, &f, f.source, 1, 120);
         let operation = VaultTransferOperationId::new();
-        let assertion = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
-            f.account,
-            f.transfer,
-            operation,
-            f.destination,
-            f.vault_snapshot,
-            1,
-            at(130),
-            at(430),
-        );
+        let assertion =
+            VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
+                f.account,
+                f.transfer,
+                operation,
+                f.destination,
+                f.vault_snapshot,
+                1,
+                at(130),
+                at(430),
+                destination_session_binding(),
+            );
         assert!(matches!(
             t.confirm_receipt(
                 operation,
                 assertion,
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(130)
             ),
@@ -14309,21 +14683,24 @@ mod tests {
             Err(VaultTransferError::ProgressRegression)
         );
         let operation = VaultTransferOperationId::new();
-        let assertion = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
-            f.account,
-            f.transfer,
-            operation,
-            f.destination,
-            f.vault_snapshot,
-            u64::MAX,
-            at(130),
-            at(430),
-        );
+        let assertion =
+            VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
+                f.account,
+                f.transfer,
+                operation,
+                f.destination,
+                f.vault_snapshot,
+                u64::MAX,
+                at(130),
+                at(430),
+                destination_session_binding(),
+            );
         assert!(matches!(
             t.confirm_receipt(
                 operation,
                 assertion,
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(130)
             ),
@@ -14625,6 +15002,7 @@ mod tests {
                     operation,
                     receipt_assertion(&f, operation, 200),
                     &snap_destination(&f),
+                    destination_session_binding(),
                     policy(),
                     at(200)
                 ),
@@ -14650,6 +15028,7 @@ mod tests {
                     operation,
                     receipt_assertion(&f, operation, now),
                     &snap_destination(&f),
+                    destination_session_binding(),
                     policy(),
                     at(now)
                 ),
@@ -15141,6 +15520,7 @@ mod tests {
                     operation,
                     receipt_assertion(&f, operation, 160),
                     &with_other(Some(f.destination)),
+                    destination_session_binding(),
                     policy(),
                     at(160)
                 ),
@@ -15816,6 +16196,7 @@ mod tests {
                     operation,
                     receipt_assertion(&f, operation, 200),
                     &snapshot,
+                    destination_session_binding(),
                     policy(),
                     at(200)
                 ),
@@ -15842,6 +16223,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, 130),
                 &revoked_source_destination,
+                destination_session_binding(),
                 policy(),
                 at(130)
             ),
@@ -16107,7 +16489,7 @@ mod tests {
         begin_receipt_ok(&mut t, &f, 140);
         progress_ok(&mut t, &f, f.destination, TOTAL, 150);
         let confirm_operation = confirm_ok(&mut t, &f, 160);
-        let bad = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+        let bad = VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             confirm_operation,
@@ -16116,12 +16498,14 @@ mod tests {
             TOTAL - 1,
             at(165),
             at(465),
+            destination_session_binding(),
         );
         assert_eq!(
             t.confirm_receipt(
                 confirm_operation,
                 bad,
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(165)
             ),
@@ -16145,6 +16529,7 @@ mod tests {
                 confirm_operation,
                 receipt_assertion(&f, confirm_operation, 165),
                 &pending,
+                destination_session_binding(),
                 policy(),
                 at(165)
             ),
@@ -16155,6 +16540,7 @@ mod tests {
                 confirm_operation,
                 receipt_assertion(&f, confirm_operation, 165),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(165)
             ),
@@ -16419,6 +16805,7 @@ mod tests {
                 confirm_operation,
                 receipt_assertion(&f, confirm_operation, 150),
                 &snap_promoted(&f, Some(f.destination)),
+                destination_session_binding(),
                 policy(),
                 at(150)
             ),
@@ -16429,6 +16816,7 @@ mod tests {
                 confirm_operation,
                 receipt_assertion(&f, confirm_operation, 150),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(150)
             ),
@@ -16572,7 +16960,7 @@ mod tests {
         );
         // Confirm cửa sổ cũ rồi khẳng định tươi cùng định danh.
         let operation = VaultTransferOperationId::new();
-        let stale = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+        let stale = VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -16581,9 +16969,17 @@ mod tests {
             TOTAL,
             at(100),
             at(400),
+            destination_session_binding(),
         );
         assert_eq!(
-            t.confirm_receipt(operation, stale, &snap_destination(&f), policy(), at(130)),
+            t.confirm_receipt(
+                operation,
+                stale,
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(130)
+            ),
             Err(VaultTransferError::AssertionOutsideValidityWindow)
         );
         assert_eq!(t.phase(), VaultTransferPhase::Transferring);
@@ -16592,6 +16988,7 @@ mod tests {
                 operation,
                 receipt_assertion(&f, operation, 130),
                 &snap_destination(&f),
+                destination_session_binding(),
                 policy(),
                 at(130)
             ),
@@ -17431,21 +17828,24 @@ mod tests {
         );
         // Confirm khẳng định cửa sổ 60 đúng trần hiện hành 60.
         let operation = VaultTransferOperationId::new();
-        let assertion = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
-            f.account,
-            f.transfer,
-            operation,
-            f.destination,
-            f.vault_snapshot,
-            TOTAL,
-            at(170),
-            at(230),
-        );
+        let assertion =
+            VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
+                f.account,
+                f.transfer,
+                operation,
+                f.destination,
+                f.vault_snapshot,
+                TOTAL,
+                at(170),
+                at(230),
+                destination_session_binding(),
+            );
         assert!(matches!(
             t.confirm_receipt(
                 operation,
                 assertion,
                 &snap_destination(&f),
+                destination_session_binding(),
                 changed,
                 at(170)
             ),
@@ -17784,7 +18184,7 @@ mod tests {
             at(now + 300),
             at(now),
         );
-        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             account,
             transfer_id,
             create_operation,
@@ -17799,6 +18199,7 @@ mod tests {
             false,
             at(now),
             at(now + 300),
+            source_session_binding(),
         );
         let snapshot = |actor: DeviceId, other: OtherActiveVaultTransfer| {
             let actor_trust = if actor == source {
@@ -17846,20 +18247,23 @@ mod tests {
         )
         .unwrap();
         let confirm_operation = VaultTransferOperationId::new();
-        let assertion = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
-            account,
-            transfer_id,
-            confirm_operation,
-            destination,
-            vault_snapshot,
-            TOTAL,
-            at(now + 30),
-            at(now + 330),
-        );
+        let assertion =
+            VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
+                account,
+                transfer_id,
+                confirm_operation,
+                destination,
+                vault_snapshot,
+                TOTAL,
+                at(now + 30),
+                at(now + 330),
+                destination_session_binding(),
+            );
         t.confirm_receipt(
             confirm_operation,
             assertion,
             &snapshot(destination, OtherActiveVaultTransfer::ThisTransfer),
+            destination_session_binding(),
             policy(),
             at(now + 30),
         )
@@ -19548,7 +19952,8 @@ mod tests {
         }
         assert_eq!(t.generation(), 1);
         // Grant tươi bind đúng phiên nguồn mới ack
-        // `AlreadyApplied` (binding không vào fingerprint).
+        // `AlreadyApplied` (binding không vào fingerprint);
+        // khẳng định ghép cặp tươi cũng bind phiên mới.
         assert_eq!(
             t.retry_create(
                 operation,
@@ -19559,7 +19964,13 @@ mod tests {
                     at(110),
                     Some(source_new_session_binding()),
                 ),
-                pairing(&f, operation, VaultTransferChannel::Local, at(110)),
+                pairing_in_session(
+                    &f,
+                    operation,
+                    VaultTransferChannel::Local,
+                    at(110),
+                    Some(source_new_session_binding()),
+                ),
                 &snap_source(&f),
                 source_new_session_binding(),
                 policy(),
@@ -19698,6 +20109,557 @@ mod tests {
             ),
             Ok(VaultTransferOutcome::AlreadyApplied)
         );
+    }
+
+    #[test]
+    fn pairing_assertion_bound_to_source_session_create_and_retry() {
+        // Khẳng định ghép cặp presenter máy nguồn: không bind,
+        // bind chéo phiên đích, bind phiên lạ đều
+        // `AssertionMismatch` ở create dù grant đúng phiên;
+        // định danh thao tác không cháy, bind đúng phiên nguồn
+        // cùng UUID khởi tạo được. `Debug` che cả bản bind lẫn
+        // không bind.
+        let f = fx();
+        let operation = VaultTransferOperationId::new();
+        let snapshot = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.source),
+            OtherActiveVaultTransfer::None,
+        );
+        let bound = pairing(&f, operation, VaultTransferChannel::Local, at(100));
+        assert!(bound.is_bound_to_session(&source_session_binding()));
+        assert!(!bound.is_bound_to_session(&destination_session_binding()));
+        assert_eq!(format!("{bound:?}"), "VerifiedVaultPairingAssertion (..)");
+        let unbound = pairing_in_session(&f, operation, VaultTransferChannel::Local, at(100), None);
+        assert!(!unbound.is_bound_to_session(&source_session_binding()));
+        assert_eq!(format!("{unbound:?}"), "VerifiedVaultPairingAssertion (..)");
+        for session_binding in [
+            None,
+            Some(destination_session_binding()),
+            Some(other_presenter_session_binding()),
+        ] {
+            assert_eq!(
+                VaultTransfer::create(
+                    f.transfer,
+                    operation,
+                    transfer_grant(&f, operation, f.destination, at(100)),
+                    pairing_in_session(
+                        &f,
+                        operation,
+                        VaultTransferChannel::Local,
+                        at(100),
+                        session_binding,
+                    ),
+                    &snapshot,
+                    source_session_binding(),
+                    policy(),
+                    at(100),
+                )
+                .err(),
+                Some(VaultTransferError::AssertionMismatch)
+            );
+        }
+        assert_eq!(
+            VaultTransferError::AssertionMismatch.public_code(),
+            "vault.transfer_not_available"
+        );
+        let mut t = VaultTransfer::create(
+            f.transfer,
+            operation,
+            transfer_grant(&f, operation, f.destination, at(100)),
+            pairing(&f, operation, VaultTransferChannel::Local, at(100)),
+            &snapshot,
+            source_session_binding(),
+            policy(),
+            at(100),
+        )
+        .unwrap()
+        .transfer;
+        assert_eq!(t.phase(), VaultTransferPhase::Paired);
+        assert_eq!(t.generation(), 1);
+
+        // Thử lại exact: khẳng định không bind/chéo phiên/lạ
+        // không ack `AlreadyApplied`, trạng thái nguyên vẹn;
+        // khẳng định tươi bind đúng phiên hiện tại mới ack.
+        for session_binding in [
+            None,
+            Some(destination_session_binding()),
+            Some(other_presenter_session_binding()),
+        ] {
+            assert_eq!(
+                t.retry_create(
+                    operation,
+                    transfer_grant(&f, operation, f.destination, at(110)),
+                    pairing_in_session(
+                        &f,
+                        operation,
+                        VaultTransferChannel::Local,
+                        at(110),
+                        session_binding,
+                    ),
+                    &snap_source(&f),
+                    source_session_binding(),
+                    policy(),
+                    at(110),
+                ),
+                Err(VaultTransferError::AssertionMismatch)
+            );
+            assert_eq!(t.generation(), 1);
+        }
+        assert_eq!(
+            t.retry_create(
+                operation,
+                transfer_grant(&f, operation, f.destination, at(110)),
+                pairing(&f, operation, VaultTransferChannel::Local, at(110)),
+                &snap_source(&f),
+                source_session_binding(),
+                policy(),
+                at(110),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+
+        // Đăng nhập lại phiên nguồn mới: grant tươi bind phiên
+        // mới nhưng khẳng định bind phiên cũ/không bind vẫn
+        // không ack; khẳng định tươi bind phiên mới ack
+        // (binding không vào fingerprint).
+        for session_binding in [None, Some(source_session_binding())] {
+            assert_eq!(
+                t.retry_create(
+                    operation,
+                    transfer_grant_in_session(
+                        &f,
+                        operation,
+                        f.destination,
+                        at(110),
+                        Some(source_new_session_binding()),
+                    ),
+                    pairing_in_session(
+                        &f,
+                        operation,
+                        VaultTransferChannel::Local,
+                        at(110),
+                        session_binding,
+                    ),
+                    &snap_source(&f),
+                    source_new_session_binding(),
+                    policy(),
+                    at(110),
+                ),
+                Err(VaultTransferError::AssertionMismatch)
+            );
+            assert_eq!(t.generation(), 1);
+        }
+        assert_eq!(
+            t.retry_create(
+                operation,
+                transfer_grant_in_session(
+                    &f,
+                    operation,
+                    f.destination,
+                    at(110),
+                    Some(source_new_session_binding()),
+                ),
+                pairing_in_session(
+                    &f,
+                    operation,
+                    VaultTransferChannel::Local,
+                    at(110),
+                    Some(source_new_session_binding()),
+                ),
+                &snap_source(&f),
+                source_new_session_binding(),
+                policy(),
+                at(110),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Paired);
+        assert_eq!(t.generation(), 1);
+    }
+
+    #[test]
+    fn receipt_assertion_bound_to_destination_session_confirm_and_retry() {
+        // Khẳng định toàn vẹn presenter máy đích: không bind,
+        // bind chéo phiên nguồn, bind phiên lạ đều
+        // `AssertionMismatch` ở confirm, pha/generation nguyên
+        // vẹn, không hiệu ứng; định danh thao tác không cháy,
+        // bind đúng phiên đích cùng UUID confirm được.
+        let f = fx();
+        let mut t = create_ok(&f, VaultTransferChannel::Local);
+        begin_ok(&mut t, &f, 110);
+        progress_ok(&mut t, &f, f.source, TOTAL, 120);
+        let generation = t.generation();
+        let operation = VaultTransferOperationId::new();
+        let bound = receipt_assertion(&f, operation, 130);
+        assert!(bound.is_bound_to_session(&destination_session_binding()));
+        assert!(!bound.is_bound_to_session(&source_session_binding()));
+        assert_eq!(
+            format!("{bound:?}"),
+            "VerifiedVaultReceiptIntegrityAssertion (..)"
+        );
+        let unbound = receipt_assertion_in_session(&f, operation, 130, None);
+        assert!(!unbound.is_bound_to_session(&destination_session_binding()));
+        assert_eq!(
+            format!("{unbound:?}"),
+            "VerifiedVaultReceiptIntegrityAssertion (..)"
+        );
+        for session_binding in [
+            None,
+            Some(source_session_binding()),
+            Some(other_presenter_session_binding()),
+        ] {
+            assert_eq!(
+                t.confirm_receipt(
+                    operation,
+                    receipt_assertion_in_session(&f, operation, 130, session_binding),
+                    &snap_destination(&f),
+                    destination_session_binding(),
+                    policy(),
+                    at(130),
+                ),
+                Err(VaultTransferError::AssertionMismatch)
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::Transferring);
+            assert_eq!(t.generation(), generation);
+            assert_eq!(t.received_verified_at(), None);
+        }
+        assert_eq!(
+            VaultTransferError::AssertionMismatch.public_code(),
+            "vault.transfer_not_available"
+        );
+        match t
+            .confirm_receipt(
+                operation,
+                receipt_assertion(&f, operation, 130),
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(130),
+            )
+            .unwrap()
+        {
+            VaultTransferOutcome::ReceiptVerified { effects } => assert_eq!(
+                effects,
+                audit_notify(
+                    &f,
+                    VaultTransferAuditKind::ReceiptVerified,
+                    VaultTransferNotificationKind::ReceiptVerified,
+                )
+            ),
+            _ => panic!("confirm bind đúng phiên đích phải qua"),
+        }
+        assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
+        let generation = t.generation();
+
+        // Thử lại exact confirm: khẳng định không bind/chéo
+        // phiên không ack; khẳng định bind phiên đích cũ trình
+        // ở phiên đích mới không ack; khẳng định tươi bind đúng
+        // phiên hiện tại (cũ hay mới) mới ack, không hiệu ứng,
+        // mốc nhận không đổi.
+        for (session_binding, expected) in [
+            (None, destination_session_binding()),
+            (
+                Some(source_session_binding()),
+                destination_session_binding(),
+            ),
+            (
+                Some(destination_session_binding()),
+                destination_new_session_binding(),
+            ),
+            (None, destination_new_session_binding()),
+        ] {
+            assert_eq!(
+                t.confirm_receipt(
+                    operation,
+                    receipt_assertion_in_session(&f, operation, 131, session_binding),
+                    &snap_destination(&f),
+                    expected,
+                    policy(),
+                    at(131),
+                ),
+                Err(VaultTransferError::AssertionMismatch)
+            );
+            assert_eq!(t.generation(), generation);
+            assert_eq!(t.received_verified_at(), Some(at(130)));
+        }
+        for (session_binding, expected) in [
+            (destination_session_binding(), destination_session_binding()),
+            (
+                destination_new_session_binding(),
+                destination_new_session_binding(),
+            ),
+        ] {
+            assert_eq!(
+                t.confirm_receipt(
+                    operation,
+                    receipt_assertion_in_session(&f, operation, 131, Some(session_binding),),
+                    &snap_destination(&f),
+                    expected,
+                    policy(),
+                    at(131),
+                ),
+                Ok(VaultTransferOutcome::AlreadyApplied)
+            );
+            assert_eq!(t.generation(), generation);
+            assert_eq!(t.received_verified_at(), Some(at(130)));
+        }
+    }
+
+    #[test]
+    fn assertion_session_binding_checked_before_window_and_phase() {
+        // Lệch binding + cửa sổ khẳng định đã hết hạn:
+        // `AssertionMismatch` thắng lỗi cửa sổ ở cả create lẫn
+        // confirm; bind đúng cùng cửa sổ mới lộ lỗi cửa sổ,
+        // chứng minh cửa sổ thật đã hết hạn. Confirm ở pha sai
+        // (`Paired`) với khẳng định không bind cũng
+        // `AssertionMismatch` trước `InvalidPhase`.
+        let f = fx();
+        let operation = VaultTransferOperationId::new();
+        let snapshot = snap_custom(
+            &f,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.source),
+            OtherActiveVaultTransfer::None,
+        );
+        let expired_pairing = |binding: Option<GrantSessionBinding>| match binding {
+            Some(binding) => VerifiedVaultPairingAssertion::from_server_verification_with_session(
+                f.account,
+                f.transfer,
+                operation,
+                f.source,
+                f.destination,
+                VaultTransferChannel::Local,
+                f.vault_snapshot,
+                TOTAL,
+                TOTAL,
+                MANIFEST_DIGEST,
+                false,
+                false,
+                at(0),
+                at(10),
+                binding,
+            ),
+            None => VerifiedVaultPairingAssertion::from_server_verification(
+                f.account,
+                f.transfer,
+                operation,
+                f.source,
+                f.destination,
+                VaultTransferChannel::Local,
+                f.vault_snapshot,
+                TOTAL,
+                TOTAL,
+                MANIFEST_DIGEST,
+                false,
+                false,
+                at(0),
+                at(10),
+            ),
+        };
+        for (binding, expected_error) in [
+            (None, VaultTransferError::AssertionMismatch),
+            (
+                Some(destination_session_binding()),
+                VaultTransferError::AssertionMismatch,
+            ),
+            (
+                Some(source_session_binding()),
+                VaultTransferError::AssertionOutsideValidityWindow,
+            ),
+        ] {
+            assert_eq!(
+                VaultTransfer::create(
+                    f.transfer,
+                    operation,
+                    transfer_grant(&f, operation, f.destination, at(100)),
+                    expired_pairing(binding),
+                    &snapshot,
+                    source_session_binding(),
+                    policy(),
+                    at(100),
+                )
+                .err(),
+                Some(expected_error)
+            );
+        }
+
+        let mut t = create_ok(&f, VaultTransferChannel::Local);
+        let confirm_operation = VaultTransferOperationId::new();
+        assert_eq!(
+            t.confirm_receipt(
+                confirm_operation,
+                receipt_assertion_in_session(&f, confirm_operation, 110, None),
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(110),
+            ),
+            Err(VaultTransferError::AssertionMismatch)
+        );
+        assert_eq!(
+            t.confirm_receipt(
+                confirm_operation,
+                receipt_assertion(&f, confirm_operation, 110),
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(110),
+            ),
+            Err(VaultTransferError::InvalidPhase)
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Paired);
+
+        begin_ok(&mut t, &f, 110);
+        progress_ok(&mut t, &f, f.source, TOTAL, 120);
+        let expired_receipt = |binding: Option<GrantSessionBinding>| match binding {
+            Some(binding) => {
+                VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
+                    f.account,
+                    f.transfer,
+                    confirm_operation,
+                    f.destination,
+                    f.vault_snapshot,
+                    TOTAL,
+                    at(0),
+                    at(10),
+                    binding,
+                )
+            }
+            None => VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+                f.account,
+                f.transfer,
+                confirm_operation,
+                f.destination,
+                f.vault_snapshot,
+                TOTAL,
+                at(0),
+                at(10),
+            ),
+        };
+        for (binding, expected_error) in [
+            (None, VaultTransferError::AssertionMismatch),
+            (
+                Some(source_session_binding()),
+                VaultTransferError::AssertionMismatch,
+            ),
+            (
+                Some(destination_session_binding()),
+                VaultTransferError::AssertionOutsideValidityWindow,
+            ),
+        ] {
+            assert_eq!(
+                t.confirm_receipt(
+                    confirm_operation,
+                    expired_receipt(binding),
+                    &snap_destination(&f),
+                    destination_session_binding(),
+                    policy(),
+                    at(130),
+                ),
+                Err(expected_error)
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::Transferring);
+        }
+    }
+
+    #[test]
+    fn receipt_assertion_unbound_store_forward_no_cleanup_effects() {
+        // Lưu tạm: confirm bị chặn vì binding không phát hiệu
+        // ứng cleanup nào — cleanup giữ `NotRequired`, pha giữ
+        // `Receiving`; bind đúng phiên đích mới phát
+        // audit -> invalidate -> delete -> notify và cleanup
+        // vào `Pending`. Thử lại exact không bind cũng không
+        // ack/không phát lại cleanup.
+        let (f, mut t) = advance(
+            VaultTransferChannel::StoreAndForward,
+            VaultTransferPhase::Receiving,
+        );
+        progress_ok(&mut t, &f, f.destination, TOTAL, 155);
+        let generation = t.generation();
+        let operation = VaultTransferOperationId::new();
+        for session_binding in [
+            None,
+            Some(source_session_binding()),
+            Some(other_presenter_session_binding()),
+        ] {
+            assert_eq!(
+                t.confirm_receipt(
+                    operation,
+                    receipt_assertion_in_session(&f, operation, 160, session_binding),
+                    &snap_destination(&f),
+                    destination_session_binding(),
+                    policy(),
+                    at(160),
+                ),
+                Err(VaultTransferError::AssertionMismatch)
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::Receiving);
+            assert_eq!(t.relay_cleanup_state(), RelayCleanupState::NotRequired);
+            assert_eq!(t.generation(), generation);
+            assert_eq!(t.received_verified_at(), None);
+        }
+        match t
+            .confirm_receipt(
+                operation,
+                receipt_assertion(&f, operation, 160),
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(160),
+            )
+            .unwrap()
+        {
+            VaultTransferOutcome::ReceiptVerified { effects } => assert_eq!(
+                effects,
+                ending_effects(
+                    &f,
+                    VaultTransferAuditKind::ReceiptVerified,
+                    VaultTransferNotificationKind::ReceiptVerified,
+                    true,
+                    false,
+                )
+            ),
+            _ => panic!("confirm lưu tạm bind đúng phiên đích phải qua"),
+        }
+        assert_eq!(t.phase(), VaultTransferPhase::ReceivedVerified);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        let generation = t.generation();
+        assert_eq!(
+            t.confirm_receipt(
+                operation,
+                receipt_assertion_in_session(&f, operation, 161, None),
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(161),
+            ),
+            Err(VaultTransferError::AssertionMismatch)
+        );
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        assert_eq!(t.generation(), generation);
+        assert_eq!(
+            t.confirm_receipt(
+                operation,
+                receipt_assertion(&f, operation, 161),
+                &snap_destination(&f),
+                destination_session_binding(),
+                policy(),
+                at(161),
+            ),
+            Ok(VaultTransferOutcome::AlreadyApplied)
+        );
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        assert_eq!(t.generation(), generation);
     }
 
     #[test]
@@ -20547,6 +21509,7 @@ mod tests {
                 operation,
                 receipt_assertion(f, operation, now),
                 &snap_destination(f),
+                destination_session_binding(),
                 policy(),
                 at(now),
             ),
@@ -20755,6 +21718,7 @@ mod tests {
                     operation,
                     receipt_assertion(&f, operation, now),
                     &snapshot,
+                    destination_session_binding(),
                     action_policy,
                     at(now),
                 ),
@@ -21163,7 +22127,7 @@ mod tests {
         manifest_digest: [u8; 32],
         now: i64,
     ) -> VerifiedVaultPairingAssertion {
-        VerifiedVaultPairingAssertion::from_server_verification(
+        VerifiedVaultPairingAssertion::from_server_verification_with_session(
             f.account,
             f.transfer,
             operation,
@@ -21178,6 +22142,7 @@ mod tests {
             false,
             at(now),
             at(now + 300),
+            source_session_binding(),
         )
     }
 

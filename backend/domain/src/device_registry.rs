@@ -9527,7 +9527,7 @@ mod tests {
             now,
             source_session_binding(),
         );
-        let pairing = VerifiedVaultPairingAssertion::from_server_verification(
+        let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
             account,
             transfer_id,
             create_operation,
@@ -9542,6 +9542,7 @@ mod tests {
             false,
             now,
             UnixSeconds::new(now.get() + 300),
+            source_session_binding(),
         );
         let transfer_snapshot = |actor: DeviceId, other: OtherActiveVaultTransfer| {
             let actor_trust = if actor == source {
@@ -9595,19 +9596,28 @@ mod tests {
             )
             .unwrap();
         let confirm_operation = VaultTransferOperationId::new();
-        let assertion = VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
-            account,
-            transfer_id,
-            confirm_operation,
-            destination,
-            vault_snapshot,
-            100,
-            now,
-            UnixSeconds::new(now.get() + 300),
-        );
+        let assertion =
+            VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
+                account,
+                transfer_id,
+                confirm_operation,
+                destination,
+                vault_snapshot,
+                100,
+                now,
+                UnixSeconds::new(now.get() + 300),
+                destination_session_binding(),
+            );
         let snap = transfer_snapshot(destination, OtherActiveVaultTransfer::ThisTransfer);
         transfer
-            .confirm_receipt(confirm_operation, assertion, &snap, transfer_policy, now)
+            .confirm_receipt(
+                confirm_operation,
+                assertion,
+                &snap,
+                destination_session_binding(),
+                transfer_policy,
+                now,
+            )
             .unwrap();
         // Khởi tạo promote trên máy đích (grant tươi đúng UUID
         // thao tác), qua cửa sổ hủy 60 giây rồi effectuate mint
