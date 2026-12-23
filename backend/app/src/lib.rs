@@ -9,7 +9,9 @@
 //! hai slot (sổ khử trùng lặp cấp tài khoản và ô lời mời của space),
 //! [`caller_guard`] — logic thuần canh tầng gọi cho lease/vé (residual
 //! spike S10), [`atomic_grant`] — sổ tiêu thụ grant nhạy cảm nguyên
-//! tử trong bộ nhớ (residual #22), và [`device_registry_bundle`] —
+//! tử trong bộ nhớ (residual #22; đã nối revoke/enroll phê duyệt
+//! của store sổ thiết bị, hai pha prepare/commit cùng critical
+//! section), và [`device_registry_bundle`] —
 //! adapter bundle sổ thiết bị fake/in-memory khóa derivation legacy
 //! pending provenance + ghi begin/cancel/enroll/revoke/promote nguyên tử dưới CAS,
 //! sổ tham chiếu thao tác thiết bị append-only khử trùng lặp A-B-A, và
@@ -46,7 +48,7 @@ pub mod vault_transfer_endpoint;
 
 pub use atomic_grant::{
     AtomicGrantError, AtomicGrantLedger, ConsumedGrantRecord, ExpectedAtomicGrantBinding,
-    ExpectedGrantUse, GrantConsumptionOutcome, GrantConsumptionReceipt,
+    ExpectedGrantUse, GrantConsumptionOutcome, GrantConsumptionReceipt, ServerExpectedGrantBinding,
 };
 pub use auth_scope::{
     AuthScopeError, AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion,

@@ -114,8 +114,11 @@
 //!   domain được, các thao tác chuyển két còn lại chưa endpoint,
 //!   khẳng định dọn relay cố ý không bind phiên người dùng
 //!   (system attestation sessionless, BLOCK sub-scope riêng),
-//!   sổ grant nguyên tử đã trục phiên presenter nhưng chưa
-//!   nối endpoint này. Mint bind
+//!   sổ grant nguyên tử đã nối revoke/enroll phê duyệt ở store
+//!   (hai pha prepare/commit cùng critical section, binding kỳ
+//!   vọng server tính độc lập qua `ServerExpectedGrantBinding`,
+//!   cấm chép từ grant; enroll recovery/promote/begin/cancel
+//!   không qua sổ). Mint bind
 //!   phiên là kỷ luật
 //!   call-site phía server (grant:
 //!   `from_server_verification_with_binding_and_session`;
@@ -215,8 +218,11 @@
 //!   khẳng định dọn relay chuyển két cố ý không bind phiên
 //!   người dùng (system attestation sessionless, BLOCK
 //!   sub-scope riêng), sổ tiêu thụ grant
-//!   nguyên tử tầng app đã mang trục phiên presenter vào tuple
-//!   đối chiếu nhưng chưa nối endpoint/aggregate, và chuyển đổi
+//!   nguyên tử đã nối revoke/enroll phê duyệt (ack exact-retry
+//!   chỉ khi bản ghi `Applied` chứng minh + fingerprint domain
+//!   exact; seed last-op không bản ghi không ack; trần sổ toàn
+//!   store đầy là brick chéo tài khoản, retention G1/G6), các
+//!   aggregate khác chưa nối, và chuyển đổi
 //!   grant sang biên
 //!   nhận lifecycle/item làm rơi binding. Mở rộng enforce sang
 //!   các đường còn lại là phần sau, không suy ra từ phần này.
@@ -239,6 +245,7 @@ use duovault_domain::ids::{DeviceId, DeviceOperationId};
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::sensitive_action::SensitiveActionGrant;
 
+use crate::atomic_grant::ServerExpectedGrantBinding;
 use crate::auth_scope::AuthenticatedScope;
 use crate::device_registry_bundle::DeviceRegistryBundleStore;
 
@@ -431,6 +438,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         server_snapshot: &DeviceRegistrySnapshot,
         evidence: EnrollmentEvidence,
         server_now: UnixSeconds,
+        expected_grant_binding: Option<ServerExpectedGrantBinding>,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryEndpointError> {
         self.gate(scope, Some(server_snapshot), server_now)?;
         Self::require_session_binding(scope, |binding| match &evidence {
@@ -455,6 +463,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
                 evidence,
                 Self::policy(),
                 server_now,
+                expected_grant_binding,
             )
             .map_err(|_| DeviceRegistryEndpointError)
     }
@@ -474,6 +483,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         server_snapshot: &DeviceRegistrySnapshot,
         grant: SensitiveActionGrant,
         server_now: UnixSeconds,
+        expected_grant_binding: ServerExpectedGrantBinding,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryEndpointError> {
         self.gate(scope, Some(server_snapshot), server_now)?;
         Self::require_session_binding(scope, |binding| grant.is_bound_to_session(binding))?;
@@ -489,6 +499,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
                 grant,
                 Self::policy(),
                 server_now,
+                expected_grant_binding,
             )
             .map_err(|_| DeviceRegistryEndpointError)
     }
@@ -614,6 +625,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 4096,
         })
         .unwrap()
     }
@@ -770,6 +782,17 @@ mod tests {
             platform_digest: [9; 32],
             digest_version: 1,
         }
+    }
+
+    /// Binding kỳ vọng server tính cho fixture grant [1]/[2]/[3]
+    /// (mô phỏng orchestrator tính độc lập, không chép từ grant).
+    fn expected_grant_binding() -> ServerExpectedGrantBinding {
+        ServerExpectedGrantBinding::from_server_computation(SensitiveGrantBinding {
+            param_digest: [1; 32],
+            fence_digest: [2; 32],
+            audience_digest: [3; 32],
+            digest_version: 1,
+        })
     }
 
     fn begin_assertion(
@@ -1338,6 +1361,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 250),
                 at(250),
+                None,
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
@@ -1351,6 +1375,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 260),
                 at(260),
+                None,
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
@@ -1366,6 +1391,7 @@ mod tests {
                     &snap,
                     recovery_evidence(&f, enroll_op, f.secondary, pending_id, 270),
                     at(270),
+                    None,
                 )
                 .unwrap_err(),
             &f,
@@ -1382,6 +1408,7 @@ mod tests {
                 &snap,
                 revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
                 at(300),
+                expected_grant_binding(),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
@@ -1579,6 +1606,7 @@ mod tests {
                     &snap_a,
                     revoke_grant(&a, op, a.primary, b.primary, 100),
                     at(100),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             &a,
@@ -1719,6 +1747,7 @@ mod tests {
                     &snap,
                     approval_evidence(&f, enroll_op, f.secondary, pending_id, 250),
                     at(250),
+                    Some(expected_grant_binding()),
                 )
                 .unwrap_err(),
             &f,
@@ -1732,6 +1761,7 @@ mod tests {
                 &snap,
                 approval_evidence(&f, enroll_op, f.secondary, pending_id, 250),
                 at(250),
+                Some(expected_grant_binding()),
             )
             .unwrap();
 
@@ -1748,6 +1778,7 @@ mod tests {
                     &snap,
                     revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
                     at(300),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             &f,
@@ -1761,6 +1792,7 @@ mod tests {
                 &snap,
                 revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
                 at(300),
+                expected_grant_binding(),
             )
             .unwrap();
         // Máy chính đã Revoked: generation và mọi trình diện của
@@ -1778,6 +1810,7 @@ mod tests {
                 &snap,
                 revoke_grant(&f, revoke_op, f.secondary, f.primary, 310),
                 at(310),
+                expected_grant_binding(),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
@@ -1889,6 +1922,7 @@ mod tests {
                     &snap,
                     recovery_evidence(&f, enroll_op, f.secondary, pending_id, 250),
                     at(250),
+                    None,
                 )
                 .unwrap_err(),
             &f,
@@ -1902,6 +1936,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 250),
                 at(250),
+                None,
             )
             .unwrap();
     }
@@ -1934,6 +1969,7 @@ mod tests {
                     &snap,
                     recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
                     at(150),
+                    None,
                 )
                 .unwrap();
 
@@ -2012,6 +2048,7 @@ mod tests {
                 &snap,
                 recovery_evidence(f, enroll_op, f.secondary, pending_id, 150),
                 at(150),
+                None,
             )
             .unwrap();
     }
@@ -2153,6 +2190,7 @@ mod tests {
                     &snap,
                     recovery_evidence(&f, enroll_op, candidate, pending_id, begin_offset + 50),
                     at(begin_offset + 50),
+                    None,
                 )
                 .unwrap();
         }
@@ -2169,6 +2207,7 @@ mod tests {
                     &snap,
                     revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
                     at(300),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             &f,
@@ -2182,6 +2221,7 @@ mod tests {
                 &snap,
                 revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
                 at(300),
+                expected_grant_binding(),
             )
             .unwrap();
     }
@@ -2283,6 +2323,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 250),
                 at(250),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -2301,6 +2342,7 @@ mod tests {
                 &snap,
                 revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
                 at(300),
+                expected_grant_binding(),
             )
             .unwrap();
         let promote_op = DeviceOperationId::new();
@@ -2423,6 +2465,7 @@ mod tests {
                     &snap,
                     recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
                     at(150),
+                    None,
                 )
                 .unwrap_err(),
             &f,
@@ -2437,6 +2480,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
                 at(150),
+                None,
             )
             .unwrap();
         assert_eq!(endpoint.generation(&scope(&f, 150), at(150)).unwrap(), 3);
@@ -2505,6 +2549,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
                 at(150),
+                None,
             )
             .unwrap();
         assert_generic(
@@ -2517,6 +2562,7 @@ mod tests {
                     &snap,
                     recovery_evidence(&f, enroll_op, f.secondary, pending_id, 160),
                     at(160),
+                    None,
                 )
                 .unwrap_err(),
             &f,
@@ -2530,6 +2576,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 160),
                 at(160),
+                None,
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
@@ -2565,6 +2612,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
                 at(150),
+                None,
             )
             .unwrap();
         let second_primary_session = new_session_id();
@@ -2590,6 +2638,7 @@ mod tests {
                 &snap,
                 revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
                 at(300),
+                expected_grant_binding(),
             )
             .unwrap();
         assert_generic(
@@ -2629,6 +2678,7 @@ mod tests {
                 &snap,
                 revoke_grant(&f, revoke_op, f.secondary, f.primary, 320),
                 at(320),
+                expected_grant_binding(),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
@@ -2646,6 +2696,7 @@ mod tests {
                     &snap,
                     revoke_grant(&f, revoke_op, f.secondary, f.primary, 320),
                     at(320),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             &f,
@@ -2726,6 +2777,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 250),
                 at(250),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -2746,6 +2798,7 @@ mod tests {
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 1,
                 max_sessions_per_bundle: 1,
+                max_grant_consumption_records: 4096,
             },
             DeviceRegistryBundleStoreLimits {
                 max_bundles: 1,
@@ -2753,6 +2806,7 @@ mod tests {
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 1,
                 max_sessions_per_bundle: 0,
+                max_grant_consumption_records: 4096,
             },
         ] {
             assert_eq!(
@@ -2831,6 +2885,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 2,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         genesis(&capped, &f);
@@ -2966,6 +3021,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
                 at(150),
+                None,
             )
             .unwrap();
         let revoke_op = DeviceOperationId::new();
@@ -2978,6 +3034,7 @@ mod tests {
                 &snap,
                 revoke_grant(&f, revoke_op, f.secondary, f.primary, 200),
                 at(200),
+                expected_grant_binding(),
             )
             .unwrap();
         // Trục bằng chứng cố định để exact-retry trình receipt
@@ -3123,6 +3180,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 2,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         genesis(&capped, &f);
@@ -3346,6 +3404,7 @@ mod tests {
                         ),
                     ),
                     at(250),
+                    None,
                 )
                 .unwrap_err(),
             &f,
@@ -3360,6 +3419,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 260),
                 at(260),
+                None,
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
@@ -3378,6 +3438,7 @@ mod tests {
                 &snap,
                 revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
                 at(300),
+                expected_grant_binding(),
             )
             .unwrap();
         let promote_op = DeviceOperationId::new();
@@ -3642,6 +3703,7 @@ mod tests {
                         Some(other_session),
                     ),
                     at(150),
+                    Some(expected_grant_binding()),
                 )
                 .unwrap_err(),
             &f,
@@ -3664,6 +3726,7 @@ mod tests {
                         Some(fixture_session(&f, f.primary)),
                     ),
                     at(160),
+                    Some(expected_grant_binding()),
                 )
                 .unwrap_err(),
             &f,
@@ -3687,6 +3750,7 @@ mod tests {
                         None,
                     ),
                     at(170),
+                    Some(expected_grant_binding()),
                 )
                 .unwrap_err(),
             &f,
@@ -3711,6 +3775,7 @@ mod tests {
                     Some(other_session),
                 ),
                 at(180),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
@@ -3801,6 +3866,7 @@ mod tests {
                 &snap,
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
                 at(150),
+                None,
             )
             .unwrap();
 
@@ -3834,6 +3900,7 @@ mod tests {
                         Some(other_session),
                     ),
                     at(200),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             &f,
@@ -3849,6 +3916,7 @@ mod tests {
                     &snap,
                     revoke_grant_unbound(&f, revoke_op, f.secondary, f.primary, 210),
                     at(210),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             &f,
@@ -3870,6 +3938,7 @@ mod tests {
                 &snap,
                 revoke_grant(&f, revoke_op, f.secondary, f.primary, 220),
                 at(220),
+                expected_grant_binding(),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
@@ -3915,6 +3984,7 @@ mod tests {
                             session,
                         ),
                         at(150),
+                        Some(expected_grant_binding()),
                     )
                     .unwrap_err(),
                 &f,
@@ -3931,6 +4001,7 @@ mod tests {
                 &snap,
                 approval_evidence(&f, enroll_op, f.secondary, pending_id, 160),
                 at(160),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));

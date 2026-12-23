@@ -81,6 +81,8 @@
 //!         max_refs_per_bundle: 1,
 //!         max_operation_refs_per_bundle: 1,
 //!         max_sessions_per_bundle: 1,
+//!         max_grant_consumption_records: 4096,
+
 //!     },
 //! )
 //! .unwrap();
@@ -104,6 +106,8 @@
 //!         max_refs_per_bundle: 1,
 //!         max_operation_refs_per_bundle: 1,
 //!         max_sessions_per_bundle: 1,
+//!         max_grant_consumption_records: 4096,
+
 //!     },
 //! )
 //! .unwrap();
@@ -193,6 +197,28 @@
 //!   `AlreadyApplied`, tái dùng vẫn `OperationIdAlreadyUsed`),
 //!   không evict/TTL/ghi đè. Không getter/lookup refs công khai,
 //!   `Debug` che toàn bộ.
+//! - Sổ tiêu thụ grant nguyên tử ([`crate::atomic_grant`], một
+//!   sổ duy nhất do store sở hữu, trần tường minh
+//!   `max_grant_consumption_records` toàn store, lock ordering
+//!   store → ledger): revoke + enroll phê duyệt máy chính qua
+//!   hai pha prepare/commit trong cùng critical section store,
+//!   sau mọi cổng phiên/bind/snapshot/CAS/derivation/presenter/
+//!   tái dùng. Binding kỳ vọng là
+//!   [`crate::atomic_grant::ServerExpectedGrantBinding`] server
+//!   tính độc lập (cấm chép từ grant/request/hằng; ma trận
+//!   enroll: phê duyệt bắt buộc `Some`, recovery bắt buộc
+//!   `None`, lệch là generic không cháy khóa). Tuple lệch/
+//!   ngoài cửa sổ commit bản ghi cháy, domain không chạy; khóa
+//!   đã cháy chéo-kind bị chối; domain/prep từ chối sau prepare
+//!   exact không ghi sổ (operation_id dùng lại được); commit
+//!   `Applied` là bước fallible cuối cùng trước swap infallible.
+//!   Ack `AlreadyApplied` đường grant chỉ khi bản ghi `Applied`
+//!   khớp account/device/action/method + tuple tươi exact +
+//!   trong cửa sổ + fingerprint domain exact; seed last-op
+//!   không bản ghi không ack. Enroll recovery/promote/begin/
+//!   cancel không qua sổ; trần đầy fail-closed (ack vẫn qua),
+//!   brick chéo tài khoản + retention là residual G1/G6;
+//!   restart mất sổ cùng store, không lookup công khai.
 //! - Sổ phiên đăng nhập (append-only theo định danh, cạnh
 //!   bundle trong cùng giá trị lưu trữ/`Mutex`/lần swap, trần
 //!   tường minh `max_sessions_per_bundle`, kiểu/hàm thuần ở
@@ -326,9 +352,15 @@ use duovault_domain::ids::{
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::operation_ledger::AccountOperationLedger;
 use duovault_domain::quota_ledger::AccountQuotaLedger;
-use duovault_domain::sensitive_action::{ReauthenticationMethod, SensitiveActionGrant};
+use duovault_domain::sensitive_action::{
+    ReauthenticationMethod, SensitiveAction, SensitiveActionGrant,
+};
 use duovault_domain::vault_backup::AccountVaultBackup;
 
+use crate::atomic_grant::{
+    AtomicGrantError, AtomicGrantLedger, ExpectedGrantUse, PreparedGrantConsumption,
+    PreparedGrantKind, ServerExpectedGrantBinding,
+};
 use crate::auth_scope::AuthSessionId;
 use crate::session_registry::{self, RegisterSessionError, StoredAuthSession};
 
@@ -359,6 +391,9 @@ pub enum DeviceRegistryBundleError {
     SessionDeviceRevoked,
     Poisoned,
     Domain(DeviceRegistryError),
+    /// Sổ tiêu thụ grant nguyên tử từ chối (cháy khóa, đã tiêu
+    /// thụ, đầy, poison): lý do nội bộ, ra ngoài generic.
+    GrantConsumption(AtomicGrantError),
 }
 
 impl DeviceRegistryBundleError {
@@ -389,6 +424,7 @@ impl fmt::Debug for DeviceRegistryBundleError {
             Self::SessionDeviceRevoked => "SessionDeviceRevoked",
             Self::Poisoned => "Poisoned",
             Self::Domain(_) => "Domain(..)",
+            Self::GrantConsumption(_) => "GrantConsumption(..)",
         };
         f.write_str(name)
     }
@@ -397,6 +433,12 @@ impl fmt::Debug for DeviceRegistryBundleError {
 impl From<DeviceRegistryError> for DeviceRegistryBundleError {
     fn from(error: DeviceRegistryError) -> Self {
         Self::Domain(error)
+    }
+}
+
+impl From<AtomicGrantError> for DeviceRegistryBundleError {
+    fn from(error: AtomicGrantError) -> Self {
+        Self::GrantConsumption(error)
     }
 }
 
@@ -824,6 +866,12 @@ pub struct DeviceRegistryBundleStoreLimits {
     /// evict/prune; cấu hình phải đủ lớn cho vòng đời tài khoản
     /// tới khi có retention (residual doc module).
     pub max_sessions_per_bundle: usize,
+    /// Trần sổ tiêu thụ grant nguyên tử toàn store (khóa
+    /// `(account_id, operation_id)`, revoke + enroll phê duyệt
+    /// máy chính). Đầy là fail-closed không evict/TTL/ghi đè;
+    /// trần toàn cục là brick chéo tài khoản, retention là quyết
+    /// định G1/G6 (residual doc module).
+    pub max_grant_consumption_records: usize,
 }
 
 /// Một mục sổ tham chiếu thao tác thiết bị đã áp dụng qua store
@@ -877,6 +925,11 @@ impl fmt::Debug for StoredDeviceRegistry {
 pub struct DeviceRegistryBundleStore {
     limits: DeviceRegistryBundleStoreLimits,
     bundles: Mutex<HashMap<AccountId, StoredDeviceRegistry>>,
+    /// Sổ tiêu thụ grant nguyên tử duy nhất của store (cấm sổ
+    /// thứ hai/per-endpoint: split-brain replay). Lock ordering
+    /// duy nhất store → ledger, mọi thao tác grant trong một
+    /// critical section store.
+    grant_ledger: AtomicGrantLedger,
 }
 
 impl fmt::Debug for DeviceRegistryBundleStore {
@@ -895,12 +948,16 @@ impl DeviceRegistryBundleStore {
             || limits.max_refs_per_bundle == 0
             || limits.max_operation_refs_per_bundle == 0
             || limits.max_sessions_per_bundle == 0
+            || limits.max_grant_consumption_records == 0
         {
             return Err(DeviceRegistryBundleError::InvalidLimits);
         }
+        let grant_ledger = AtomicGrantLedger::new(limits.max_grant_consumption_records)
+            .map_err(|_| DeviceRegistryBundleError::InvalidLimits)?;
         Ok(Self {
             limits,
             bundles: Mutex::new(HashMap::new()),
+            grant_ledger,
         })
     }
 
@@ -911,6 +968,79 @@ impl DeviceRegistryBundleStore {
         self.bundles
             .lock()
             .map_err(|_| DeviceRegistryBundleError::Poisoned)
+    }
+
+    /// Pha chuẩn bị tiêu thụ grant trong critical section store
+    /// (revoke/enroll phê duyệt): dựng kỳ vọng exact từ scope +
+    /// đích thao tác + binding server tính độc lập, phân loại
+    /// qua sổ. Burn mismatch/outside-window commit bản ghi cháy
+    /// ngay tại đây rồi lỗi generic nội bộ, domain không chạy;
+    /// khóa đã có mà không đủ điều kiện ack là
+    /// `AlreadyConsumed`, domain không chạy. Chỉ `WouldApply`
+    /// và ack-candidate mới trả token cho caller chạy domain
+    /// trên clone; commit `Applied` là bước fallible cuối cùng
+    /// trước swap (xem [`Self::commit_grant_applied`]).
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_grant(
+        &self,
+        grant: &SensitiveActionGrant,
+        account_id: AccountId,
+        scope_device_id: DeviceId,
+        scope_session_id: AuthSessionId,
+        action: SensitiveAction,
+        expected_binding: ServerExpectedGrantBinding,
+        now: UnixSeconds,
+    ) -> Result<PreparedGrantConsumption, DeviceRegistryBundleError> {
+        let expected = ExpectedGrantUse {
+            account_id,
+            device_id: Some(scope_device_id),
+            session_id: scope_session_id,
+            action,
+            binding: expected_binding.binding(),
+            pending_email_change_retry: false,
+        };
+        let prepared = self.grant_ledger.prepare(grant, expected, now)?;
+        match prepared.kind() {
+            PreparedGrantKind::WouldApply
+            | PreparedGrantKind::AlreadyConsumed {
+                ack_candidate: true,
+            } => Ok(prepared),
+            PreparedGrantKind::AlreadyConsumed {
+                ack_candidate: false,
+            } => Err(AtomicGrantError::AlreadyConsumed.into()),
+            PreparedGrantKind::BurnMismatch => {
+                self.grant_ledger.commit_burn(prepared)?;
+                Err(AtomicGrantError::Mismatch.into())
+            }
+            PreparedGrantKind::BurnOutsideWindow => {
+                self.grant_ledger.commit_burn(prepared)?;
+                Err(AtomicGrantError::OutsideWindow.into())
+            }
+        }
+    }
+
+    /// Commit `Applied` + đối chiếu biên nhận exact
+    /// account/device/phiên/action trước swap infallible của
+    /// caller. Lệch biên nhận là bất khả thi nội bộ: fail-closed
+    /// `InvalidBundle`, không swap (bản ghi đã commit, khóa
+    /// cháy — không hiệu ứng).
+    fn commit_grant_applied(
+        &self,
+        prepared: PreparedGrantConsumption,
+        account_id: AccountId,
+        scope_device_id: DeviceId,
+        scope_session_id: AuthSessionId,
+        action: SensitiveAction,
+    ) -> Result<(), DeviceRegistryBundleError> {
+        let receipt = self.grant_ledger.commit_applied(prepared)?;
+        if receipt.account_id() != account_id
+            || receipt.device_id() != Some(scope_device_id)
+            || !receipt.is_bound_to_session(scope_session_id)
+            || receipt.action() != action
+        {
+            return Err(DeviceRegistryBundleError::InvalidBundle);
+        }
+        Ok(())
     }
 
     /// Seed bundle giả. Chỉ kiểm nhất quán `account_id` + limits;
@@ -1490,6 +1620,7 @@ impl DeviceRegistryBundleStore {
         evidence: EnrollmentEvidence,
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
+        expected_grant_binding: Option<ServerExpectedGrantBinding>,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryBundleError> {
         let mut bundles = self.lock()?;
         let stored = bundles
@@ -1500,6 +1631,18 @@ impl DeviceRegistryBundleStore {
         let operation_refs = stored.operation_refs;
         let sessions = stored.sessions;
         check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
+        // Ma trận binding kỳ vọng fail-closed: phê duyệt máy
+        // chính bắt buộc có binding server tính, khóa khôi phục
+        // bắt buộc không có; lệch ma trận là lỗi generic trước
+        // domain, không cháy khóa, sổ không chạm.
+        let matrix_ok = matches!(
+            (&evidence, expected_grant_binding),
+            (EnrollmentEvidence::PrimaryDeviceApproval { .. }, Some(_))
+                | (EnrollmentEvidence::RecoveryKey(_), None)
+        );
+        if !matrix_ok {
+            return Err(AtomicGrantError::Mismatch.into());
+        }
         let evidence_bound = match &evidence {
             EnrollmentEvidence::PrimaryDeviceApproval { assertion, grant } => {
                 let assertion_bound =
@@ -1552,6 +1695,26 @@ impl DeviceRegistryBundleStore {
             operation_id,
             self.limits.max_operation_refs_per_bundle,
         )?;
+        // Sổ grant hai pha: prepare sau mọi cổng store (cổng
+        // trước prepare từ chối không cháy khóa); domain reject
+        // sau prepare exact không ghi sổ, operation_id dùng lại
+        // được với grant tươi. RecoveryKey không qua sổ.
+        let prepared = match (&evidence, expected_grant_binding) {
+            (EnrollmentEvidence::PrimaryDeviceApproval { grant, .. }, Some(binding)) => {
+                Some(self.prepare_grant(
+                    grant,
+                    account_id,
+                    scope_device_id,
+                    scope_session_id,
+                    SensitiveAction::AddDevice {
+                        new_device: candidate_device_id,
+                    },
+                    binding,
+                    now,
+                )?)
+            }
+            _ => None,
+        };
         let outcome = aggregate.enroll_device(
             operation_id,
             candidate_device_id,
@@ -1561,7 +1724,25 @@ impl DeviceRegistryBundleStore {
             now,
         )?;
         if matches!(outcome, DeviceRegistryOutcome::AlreadyApplied) {
-            return Ok(outcome);
+            // Ack chỉ khi sổ chứng minh: token ack-candidate
+            // (bản ghi Applied khớp + tuple tươi exact + trong
+            // cửa sổ) hoặc đường recovery không grant. Seed
+            // last-op không bản ghi Applied là generic
+            // fail-closed, không ack.
+            return match &prepared {
+                None => Ok(outcome),
+                Some(token)
+                    if matches!(
+                        token.kind(),
+                        PreparedGrantKind::AlreadyConsumed {
+                            ack_candidate: true
+                        }
+                    ) =>
+                {
+                    Ok(outcome)
+                }
+                Some(_) => Err(AtomicGrantError::AlreadyConsumed.into()),
+            };
         }
         if !matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }) {
             return Err(DeviceRegistryBundleError::InvalidBundle);
@@ -1581,6 +1762,20 @@ impl DeviceRegistryBundleStore {
             candidate_device_id,
             now,
         )?;
+        if let Some(token) = prepared {
+            if token.kind() != PreparedGrantKind::WouldApply {
+                return Err(DeviceRegistryBundleError::InvalidBundle);
+            }
+            self.commit_grant_applied(
+                token,
+                account_id,
+                scope_device_id,
+                scope_session_id,
+                SensitiveAction::AddDevice {
+                    new_device: candidate_device_id,
+                },
+            )?;
+        }
         bundles.insert(
             account_id,
             StoredDeviceRegistry {
@@ -1628,6 +1823,7 @@ impl DeviceRegistryBundleStore {
         grant: SensitiveActionGrant,
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
+        expected_grant_binding: ServerExpectedGrantBinding,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryBundleError> {
         let mut bundles = self.lock()?;
         let stored = bundles
@@ -1664,6 +1860,20 @@ impl DeviceRegistryBundleStore {
             operation_id,
             self.limits.max_operation_refs_per_bundle,
         )?;
+        // Sổ grant hai pha như enroll phê duyệt: prepare sau
+        // mọi cổng store, domain reject không ghi sổ, commit
+        // Applied là bước fallible cuối cùng trước swap.
+        let prepared = self.prepare_grant(
+            &grant,
+            account_id,
+            scope_device_id,
+            scope_session_id,
+            SensitiveAction::RevokeDevice {
+                target_device: target_device_id,
+            },
+            expected_grant_binding,
+            now,
+        )?;
         let outcome = aggregate.revoke_device(
             operation_id,
             target_device_id,
@@ -1673,7 +1883,19 @@ impl DeviceRegistryBundleStore {
             now,
         )?;
         if matches!(outcome, DeviceRegistryOutcome::AlreadyApplied) {
-            return Ok(outcome);
+            // Ack chỉ khi sổ chứng minh (bản ghi Applied khớp +
+            // tuple tươi exact + trong cửa sổ + fingerprint
+            // domain exact); seed không bản ghi là generic.
+            return if matches!(
+                prepared.kind(),
+                PreparedGrantKind::AlreadyConsumed {
+                    ack_candidate: true
+                }
+            ) {
+                Ok(outcome)
+            } else {
+                Err(AtomicGrantError::AlreadyConsumed.into())
+            };
         }
         if !matches!(outcome, DeviceRegistryOutcome::Revoked { .. }) {
             return Err(DeviceRegistryBundleError::InvalidBundle);
@@ -1696,6 +1918,18 @@ impl DeviceRegistryBundleStore {
         // phiên của actor/thiết bị khác không đổi.
         let mut sessions = sessions;
         session_registry::revoke_for_device(&mut sessions, target_device_id);
+        if prepared.kind() != PreparedGrantKind::WouldApply {
+            return Err(DeviceRegistryBundleError::InvalidBundle);
+        }
+        self.commit_grant_applied(
+            prepared,
+            account_id,
+            scope_device_id,
+            scope_session_id,
+            SensitiveAction::RevokeDevice {
+                target_device: target_device_id,
+            },
+        )?;
         bundles.insert(
             account_id,
             StoredDeviceRegistry {
@@ -2949,6 +3183,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 4096,
         })
         .unwrap()
     }
@@ -3092,6 +3327,17 @@ mod tests {
             at(now_offset + 100),
             fixture_session_id(f.account, candidate).session_binding(),
         )
+    }
+
+    /// Binding kỳ vọng server tính cho fixture grant [1]/[2]/[3]
+    /// (mô phỏng orchestrator tính độc lập, không chép từ grant).
+    fn expected_grant_binding() -> ServerExpectedGrantBinding {
+        ServerExpectedGrantBinding::from_server_computation(SensitiveGrantBinding {
+            param_digest: [1; 32],
+            fence_digest: [2; 32],
+            audience_digest: [3; 32],
+            digest_version: 1,
+        })
     }
 
     fn policy() -> DeviceRegistryPolicy {
@@ -3958,6 +4204,7 @@ mod tests {
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 64,
                 max_sessions_per_bundle: 4096,
+                max_grant_consumption_records: 4096,
             })
             .unwrap_err(),
             DeviceRegistryBundleError::InvalidLimits
@@ -3969,6 +4216,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         store.seed_bundle(legacy_two_bundle(&f)).unwrap();
@@ -4516,6 +4764,11 @@ mod tests {
                     evidence,
                     policy(),
                     at(200),
+                    if trusted {
+                        Some(expected_grant_binding())
+                    } else {
+                        None
+                    },
                 )
                 .unwrap();
             assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
@@ -4557,6 +4810,11 @@ mod tests {
                     evidence,
                     policy(),
                     at(250),
+                    if trusted {
+                        Some(expected_grant_binding())
+                    } else {
+                        None
+                    },
                 )
                 .unwrap();
             assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
@@ -4584,6 +4842,7 @@ mod tests {
                     recovery_evidence(&f, DeviceOperationId::new(), f.third, pending_id, 260),
                     policy(),
                     at(260),
+                    None,
                 )
                 .unwrap_err();
             assert_eq!(error, DeviceRegistryBundleError::CasConflict);
@@ -4820,6 +5079,7 @@ mod tests {
                 ),
                 policy(),
                 at(300),
+                None,
             )
             .unwrap_err();
         assert_eq!(
@@ -4869,6 +5129,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         let (bundle, pending_id) = plain_pending_bundle(&f);
@@ -4886,6 +5147,7 @@ mod tests {
                 recovery_evidence(&f, operation, f.secondary, pending_id, 200),
                 policy(),
                 at(200),
+                None,
             )
             .unwrap_err();
         assert_eq!(error, DeviceRegistryBundleError::CapacityFull);
@@ -4913,6 +5175,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         let (bundle, pending_id) = plain_pending_bundle(&f);
@@ -4930,6 +5193,7 @@ mod tests {
                 recovery_evidence(&f, operation, f.secondary, pending_id, 200),
                 policy(),
                 at(200),
+                None,
             )
             .unwrap();
         let outcome = store
@@ -4944,6 +5208,7 @@ mod tests {
                 recovery_evidence(&f, operation, f.secondary, pending_id, 250),
                 policy(),
                 at(250),
+                None,
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
@@ -5189,6 +5454,7 @@ mod tests {
                 trusted_evidence(f, operation, f.secondary, pending_id, 200),
                 policy(),
                 at(200),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
@@ -5323,6 +5589,7 @@ mod tests {
                     ),
                     policy(),
                     at(250),
+                    None,
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::ScopeSessionMismatch
@@ -5339,6 +5606,7 @@ mod tests {
                 recovery_evidence(&f, operation, f.secondary, pending_id, 260),
                 policy(),
                 at(260),
+                None,
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
@@ -5381,6 +5649,7 @@ mod tests {
                 recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
                 policy(),
                 at(150),
+                None,
             )
             .unwrap();
         let promote_op = DeviceOperationId::new();
@@ -5545,6 +5814,7 @@ mod tests {
             max_refs_per_bundle: 1,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         let (request, _otp, vault) = genesis_args(&f, f.primary, 0);
@@ -5696,6 +5966,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         genesis_ok(&store, &f);
@@ -5735,6 +6006,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         genesis_ok(&store, &f);
@@ -5809,6 +6081,7 @@ mod tests {
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 64,
                 max_sessions_per_bundle: 4096,
+                max_grant_consumption_records: 4096,
             })
             .unwrap(),
         );
@@ -5853,6 +6126,7 @@ mod tests {
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 64,
                 max_sessions_per_bundle: 4096,
+                max_grant_consumption_records: 4096,
             })
             .unwrap();
             let pending_id = genesis_and_begin(&store, &f, f.secondary);
@@ -6246,6 +6520,7 @@ mod tests {
             max_refs_per_bundle: 1,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         genesis_begin_enroll_secondary(&store, &f);
@@ -6270,6 +6545,7 @@ mod tests {
                 ),
                 policy(),
                 at(300),
+                expected_grant_binding(),
             )
             .unwrap();
         match outcome {
@@ -6373,6 +6649,7 @@ mod tests {
                     revoke_grant(&f, operation, f.secondary, f.primary, method, 300),
                     policy(),
                     at(300),
+                    expected_grant_binding(),
                 )
                 .unwrap();
             match outcome {
@@ -6473,6 +6750,7 @@ mod tests {
                     ),
                     policy(),
                     at(300),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::NotFound
@@ -6501,6 +6779,7 @@ mod tests {
                     ),
                     policy(),
                     at(300),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::SnapshotMismatch
@@ -6527,6 +6806,7 @@ mod tests {
                     ),
                     policy(),
                     at(300),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::CasConflict
@@ -6553,6 +6833,7 @@ mod tests {
                     ),
                     policy(),
                     at(300),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::Domain(DeviceRegistryError::GrantMethodNotAllowed)
@@ -6603,6 +6884,7 @@ mod tests {
                 ),
                 policy(),
                 at(300),
+                expected_grant_binding(),
             )
             .unwrap();
         let after = stored_bundle(&store, f.account);
@@ -6626,6 +6908,7 @@ mod tests {
                 ),
                 policy(),
                 at(350),
+                expected_grant_binding(),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
@@ -6662,13 +6945,15 @@ mod tests {
                     ),
                     policy(),
                     at(360),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::CasConflict
         );
         assert_eq!(stored_bundle(&store, f.account), after);
-        // Cùng operation-id khác fingerprint (phương thức):
-        // OperationConflict domain passthrough, không swap.
+        // Cùng operation-id khác phương thức: bản ghi sổ Applied
+        // không khớp method nên không ack-candidate, sổ chối
+        // AlreadyConsumed trước domain, không swap.
         assert_eq!(
             store
                 .revoke_device(
@@ -6689,9 +6974,10 @@ mod tests {
                     ),
                     policy(),
                     at(370),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
-            DeviceRegistryBundleError::Domain(DeviceRegistryError::OperationConflict)
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::AlreadyConsumed)
         );
         assert_eq!(
             store
@@ -6736,6 +7022,7 @@ mod tests {
                     ),
                     policy(),
                     at(300),
+                    expected_grant_binding(),
                 )
             }));
         }
@@ -6819,6 +7106,7 @@ mod tests {
                     ),
                     policy(),
                     at(300),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::UnsupportedLastOperationAxes
@@ -6895,6 +7183,7 @@ mod tests {
                     ),
                     policy(),
                     at(300),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::UnsupportedLastOperationAxes
@@ -7034,6 +7323,7 @@ mod tests {
                 ),
                 policy(),
                 at(300),
+                expected_grant_binding(),
             )
             .unwrap();
         match outcome {
@@ -7120,6 +7410,7 @@ mod tests {
                 ),
                 policy(),
                 at(350),
+                expected_grant_binding(),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
@@ -7188,6 +7479,7 @@ mod tests {
                 trusted_evidence(&f, enroll_operation, f.third, third_pending, 400),
                 policy(),
                 at(400),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         let pending_id = PendingDeviceEnrollmentId::new();
@@ -7315,6 +7607,7 @@ mod tests {
                 ),
                 policy(),
                 at(2_100),
+                expected_grant_binding(),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
@@ -7364,6 +7657,7 @@ mod tests {
                     ),
                     policy(),
                     at(2_100),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::InvalidBundle
@@ -7592,6 +7886,7 @@ mod tests {
                 trusted_evidence(&f, enroll_operation, f.secondary, second_pending, 400),
                 policy(),
                 at(400),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         assert_eq!(
@@ -7634,6 +7929,7 @@ mod tests {
                 ),
                 policy(),
                 at(500),
+                expected_grant_binding(),
             )
             .unwrap();
         assert_eq!(
@@ -7791,6 +8087,7 @@ mod tests {
                 trusted_evidence(&f, operation_a, f.secondary, pending_id, 200),
                 policy(),
                 at(200),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         let operation_b = DeviceOperationId::new();
@@ -7813,6 +8110,7 @@ mod tests {
                 ),
                 policy(),
                 at(300),
+                expected_grant_binding(),
             )
             .unwrap();
         assert_eq!(
@@ -7843,6 +8141,7 @@ mod tests {
                 trusted_evidence(&f, operation_a, f.secondary, pending_id, 350),
                 policy(),
                 at(350),
+                Some(expected_grant_binding()),
             )
             .unwrap_err();
         assert_eq!(error, DeviceRegistryBundleError::OperationIdAlreadyUsed);
@@ -7872,6 +8171,7 @@ mod tests {
                     ),
                     policy(),
                     at(360),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::OperationIdAlreadyUsed
@@ -7930,6 +8230,7 @@ mod tests {
                     ),
                     policy(),
                     at(380),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::CasConflict
@@ -7955,6 +8256,7 @@ mod tests {
                     ),
                     policy(),
                     at(390),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::SnapshotMismatch
@@ -7979,6 +8281,7 @@ mod tests {
                     ),
                     policy(),
                     at(390),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::NotFound
@@ -8013,6 +8316,7 @@ mod tests {
                 trusted_evidence(&f, operation_c, f.third, pending_third, 500),
                 policy(),
                 at(500),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
@@ -8055,6 +8359,7 @@ mod tests {
                 ),
                 policy(),
                 at(300),
+                expected_grant_binding(),
             )
             .unwrap();
         let pending_third = PendingDeviceEnrollmentId::new();
@@ -8083,6 +8388,7 @@ mod tests {
                 trusted_evidence(&f, operation_b, f.third, pending_third, 500),
                 policy(),
                 at(500),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         let after_b = stored_bundle(&store, f.account);
@@ -8106,6 +8412,7 @@ mod tests {
                     ),
                     policy(),
                     at(550),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::OperationIdAlreadyUsed
@@ -8205,6 +8512,7 @@ mod tests {
                 recovery_evidence(&f, operation_b, f.third, pending_third, 500),
                 policy(),
                 at(500),
+                None,
             )
             .unwrap();
         let after_b = stored_bundle(&store, f.account);
@@ -8269,6 +8577,7 @@ mod tests {
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 0,
                 max_sessions_per_bundle: 4096,
+                max_grant_consumption_records: 4096,
             })
             .unwrap_err(),
             DeviceRegistryBundleError::InvalidLimits
@@ -8286,6 +8595,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 1,
             max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         let pending_id = genesis_and_begin(&store, &f, f.secondary);
@@ -8302,6 +8612,7 @@ mod tests {
                 trusted_evidence(&f, operation_a, f.secondary, pending_id, 200),
                 policy(),
                 at(200),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         let outcome = store
@@ -8316,6 +8627,7 @@ mod tests {
                 trusted_evidence(&f, operation_a, f.secondary, pending_id, 250),
                 policy(),
                 at(250),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
@@ -8342,6 +8654,7 @@ mod tests {
                         ),
                         policy(),
                         at(now_offset),
+                        expected_grant_binding(),
                     )
                     .unwrap_err(),
                 DeviceRegistryBundleError::CapacityFull
@@ -8369,6 +8682,7 @@ mod tests {
                     ),
                     policy(),
                     at(400),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::Domain(_)
@@ -8401,6 +8715,7 @@ mod tests {
                     ),
                     policy(),
                     at(300),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::Domain(_)
@@ -8424,6 +8739,7 @@ mod tests {
                 ),
                 policy(),
                 at(350),
+                expected_grant_binding(),
             )
             .unwrap();
         let pending_third = PendingDeviceEnrollmentId::new();
@@ -8452,6 +8768,7 @@ mod tests {
                 trusted_evidence(&f, operation_y, f.third, pending_third, 500),
                 policy(),
                 at(500),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         assert_eq!(
@@ -8474,6 +8791,7 @@ mod tests {
                     ),
                     policy(),
                     at(550),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::OperationIdAlreadyUsed
@@ -8509,6 +8827,7 @@ mod tests {
                 ),
                 policy(),
                 at(200),
+                expected_grant_binding(),
             )
             .unwrap();
         assert_eq!(
@@ -8531,6 +8850,7 @@ mod tests {
                     ),
                     policy(),
                     at(250),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::OperationIdAlreadyUsed
@@ -8543,6 +8863,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 1,
             max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         store.seed_bundle(legacy_two_bundle(&f)).unwrap();
@@ -8567,6 +8888,7 @@ mod tests {
                     ),
                     policy(),
                     at(200),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::CapacityFull
@@ -8601,6 +8923,7 @@ mod tests {
                 trusted_evidence(&f1, operation, f1.secondary, pending1, 200),
                 policy(),
                 at(200),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         let f2 = fx();
@@ -8617,6 +8940,7 @@ mod tests {
                 trusted_evidence(&f2, operation, f2.secondary, pending2, 200),
                 policy(),
                 at(200),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
@@ -8640,6 +8964,7 @@ mod tests {
                 trusted_evidence(&f, operation_a, f.secondary, pending_id, 200),
                 policy(),
                 at(200),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         let pending_third = PendingDeviceEnrollmentId::new();
@@ -8679,6 +9004,7 @@ mod tests {
                 trusted_evidence(&f, operation_a, f.secondary, pending_id, 400),
                 policy(),
                 at(400),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
@@ -8702,6 +9028,7 @@ mod tests {
                 ),
                 policy(),
                 at(450),
+                expected_grant_binding(),
             )
             .unwrap();
         assert_eq!(
@@ -8717,6 +9044,7 @@ mod tests {
                     trusted_evidence(&f, operation_a, f.secondary, pending_id, 500),
                     policy(),
                     at(500),
+                    Some(expected_grant_binding()),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::OperationIdAlreadyUsed
@@ -8733,6 +9061,7 @@ mod tests {
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 3,
                 max_sessions_per_bundle: 4096,
+                max_grant_consumption_records: 4096,
             })
             .unwrap(),
         );
@@ -8761,6 +9090,7 @@ mod tests {
                     ),
                     policy(),
                     at(300),
+                    expected_grant_binding(),
                 )
             }));
         }
@@ -8818,6 +9148,7 @@ mod tests {
                 trusted_evidence(&f, operation_b, f.third, pending_third, 500),
                 policy(),
                 at(500),
+                Some(expected_grant_binding()),
             )
             .unwrap();
         assert_eq!(
@@ -8840,6 +9171,7 @@ mod tests {
                     ),
                     policy(),
                     at(550),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::OperationIdAlreadyUsed
@@ -8865,6 +9197,7 @@ mod tests {
                     ),
                     policy(),
                     at(600),
+                    expected_grant_binding(),
                 )
                 .unwrap_err(),
             DeviceRegistryBundleError::CapacityFull
@@ -8917,5 +9250,369 @@ mod tests {
                 .unwrap(),
             2
         );
+    }
+
+    fn wrong_expected_binding() -> ServerExpectedGrantBinding {
+        ServerExpectedGrantBinding::from_server_computation(SensitiveGrantBinding {
+            param_digest: [9; 32],
+            fence_digest: [2; 32],
+            audience_digest: [3; 32],
+            digest_version: 1,
+        })
+    }
+
+    #[test]
+    fn grant_ledger_burn_mismatch_and_cross_kind_blocked() {
+        let f = fx();
+        let store = new_store();
+        genesis_begin_enroll_secondary(&store, &f);
+        assert_eq!(store.grant_ledger.len().unwrap(), 1);
+        // Binding kỳ vọng lệch grant: cháy khóa, đích vẫn Active,
+        // domain không chạy.
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    3,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        300,
+                    ),
+                    policy(),
+                    at(300),
+                    wrong_expected_binding(),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::Mismatch)
+        );
+        assert_eq!(store.grant_ledger.len().unwrap(), 2);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(300))
+            .unwrap();
+        assert_eq!(
+            aggregate.device(f.secondary).unwrap().status,
+            DeviceStatus::Active
+        );
+        // Trình exact lại cùng operation_id: AlreadyConsumed.
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    3,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        310,
+                    ),
+                    policy(),
+                    at(310),
+                    expected_grant_binding(),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::AlreadyConsumed)
+        );
+        // Chéo-kind: operation_id đã cháy ở revoke không dùng cho
+        // enroll phê duyệt được (begin máy thứ ba trước).
+        let pending_id = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                f.third,
+                test_session(&store, f.account, f.third),
+                3,
+                &snapshot(&f),
+                assertion(&f, pending_id, f.third, 320),
+                policy(),
+                at(320),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .enroll_device(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    4,
+                    operation,
+                    f.third,
+                    &snapshot(&f),
+                    trusted_evidence(&f, operation, f.third, pending_id, 330),
+                    policy(),
+                    at(330),
+                    Some(expected_grant_binding()),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::AlreadyConsumed)
+        );
+        assert_eq!(store.grant_ledger.len().unwrap(), 2);
+    }
+
+    #[test]
+    fn grant_ledger_domain_reject_and_cas_gate_do_not_burn() {
+        let f = fx();
+        let store = new_store();
+        genesis_begin_enroll_secondary(&store, &f);
+        let operation = DeviceOperationId::new();
+        // Cổng CAS trước prepare: không cháy khóa.
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    2,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        300,
+                    ),
+                    policy(),
+                    at(300),
+                    expected_grant_binding(),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::CasConflict
+        );
+        assert_eq!(store.grant_ledger.len().unwrap(), 1);
+        // Domain reject (recovery key thu hồi máy phụ): không ghi
+        // sổ, operation_id dùng lại được.
+        assert!(matches!(
+            store
+                .revoke_device(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    3,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::RecoveryKey,
+                        310,
+                    ),
+                    policy(),
+                    at(310),
+                    expected_grant_binding(),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::Domain(_)
+        ));
+        assert_eq!(store.grant_ledger.len().unwrap(), 1);
+        // Grant tươi đúng cùng operation_id: thành công, sổ +1.
+        let outcome = store
+            .revoke_device(
+                f.account,
+                f.primary,
+                test_session(&store, f.account, f.primary),
+                3,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    320,
+                ),
+                policy(),
+                at(320),
+                expected_grant_binding(),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
+        assert_eq!(store.grant_ledger.len().unwrap(), 2);
+    }
+
+    #[test]
+    fn grant_ledger_enroll_matrix_and_recovery_untouched() {
+        let f = fx();
+        let store = new_store();
+        let pending_id = genesis_and_begin(&store, &f, f.secondary);
+        let operation = DeviceOperationId::new();
+        // Approval + None: generic, không cháy, sổ không chạm.
+        assert_eq!(
+            store
+                .enroll_device(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    2,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    trusted_evidence(&f, operation, f.secondary, pending_id, 200),
+                    policy(),
+                    at(200),
+                    None,
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::Mismatch)
+        );
+        // Recovery + Some: generic, không cháy.
+        assert_eq!(
+            store
+                .enroll_device(
+                    f.account,
+                    f.secondary,
+                    test_session(&store, f.account, f.secondary),
+                    2,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    recovery_evidence(&f, operation, f.secondary, pending_id, 210),
+                    policy(),
+                    at(210),
+                    Some(expected_grant_binding()),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::Mismatch)
+        );
+        assert_eq!(store.grant_ledger.len().unwrap(), 0);
+        // Recovery + None: thành công, sổ vẫn không chạm.
+        let outcome = store
+            .enroll_device(
+                f.account,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                2,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                recovery_evidence(&f, operation, f.secondary, pending_id, 220),
+                policy(),
+                at(220),
+                None,
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+        assert_eq!(store.grant_ledger.len().unwrap(), 0);
+    }
+
+    #[test]
+    fn grant_ledger_full_fail_closed_but_ack_passes() {
+        let f = fx();
+        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 8,
+            max_entries_per_bundle: 32,
+            max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 4096,
+            max_grant_consumption_records: 2,
+        })
+        .unwrap();
+        genesis_begin_enroll_secondary(&store, &f);
+        let operation = DeviceOperationId::new();
+        store
+            .revoke_device(
+                f.account,
+                f.primary,
+                test_session(&store, f.account, f.primary),
+                3,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    300,
+                ),
+                policy(),
+                at(300),
+                expected_grant_binding(),
+            )
+            .unwrap();
+        assert_eq!(store.grant_ledger.len().unwrap(), 2);
+        // Ack khi sổ đầy vẫn qua, không ghi thêm.
+        let outcome = store
+            .revoke_device(
+                f.account,
+                f.primary,
+                test_session(&store, f.account, f.primary),
+                4,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    350,
+                ),
+                policy(),
+                at(350),
+                expected_grant_binding(),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+        assert_eq!(store.grant_ledger.len().unwrap(), 2);
+        // Thao tác grant mới khi đầy: LedgerFull, không hiệu ứng.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                f.third,
+                test_session(&store, f.account, f.third),
+                4,
+                &snapshot(&f),
+                assertion(&f, pending_id, f.third, 360),
+                policy(),
+                at(360),
+            )
+            .unwrap();
+        let operation_b = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .enroll_device(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    5,
+                    operation_b,
+                    f.third,
+                    &snapshot(&f),
+                    trusted_evidence(&f, operation_b, f.third, pending_id, 370),
+                    policy(),
+                    at(370),
+                    Some(expected_grant_binding()),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::LedgerFull)
+        );
+        assert_eq!(store.grant_ledger.len().unwrap(), 2);
     }
 }

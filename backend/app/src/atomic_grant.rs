@@ -50,8 +50,15 @@
 //!
 //! # Giới hạn trung thực / residual G1
 //!
-//! - Đây là sổ dev trong bộ nhớ một tiến trình, chưa nối
-//!   endpoint/router/binary, không phải bằng chứng G1/production/AC.
+//! - Đây là sổ dev trong bộ nhớ một tiến trình, đã nối vào store
+//!   sổ thiết bị fake (revoke + enroll phê duyệt máy chính, hai
+//!   pha prepare/commit trong cùng critical section store; cổng
+//!   trước `prepare` từ chối thì không cháy khóa, domain/prep
+//!   từ chối sau `prepare` exact thì không ghi sổ — lệch có chủ
+//!   đích so với `consume` standalone ở trên, khớp transaction
+//!   DB thật rollback staging), chưa nối router/binary/persistence
+//!   (restart mất sổ cùng store), không phải bằng chứng
+//!   G1/production/AC.
 //!   G1 phải thay bằng giao dịch CSDL thật: chiếm khóa, đối chiếu
 //!   hash/fence/actor và hiệu ứng aggregate trong **cùng một giao
 //!   dịch** (ràng buộc duy nhất `(account_id, operation_id)`), nếu
@@ -117,6 +124,88 @@ pub struct ExpectedGrantUse {
 impl fmt::Debug for ExpectedGrantUse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ExpectedGrantUse(..)")
+    }
+}
+
+/// Binding kỳ vọng do server tính độc lập tại lúc tiêu thụ: wrapper
+/// để call-site không truyền binding trần chép từ grant/request.
+/// Orchestrator server tính binding từ tham số chuẩn hóa + trạng
+/// thái fence + audience trong cùng giao dịch, độc lập đường mint;
+/// **cấm** dựng từ `grant.binding()`, request hay hằng trong
+/// endpoint/store (chép từ grant thì đối chiếu tự khớp và vô
+/// nghĩa). Thuật toán digest khóa ở G2; fake không chứng minh được
+/// tính độc lập, đây là kỷ luật call-site phía server cùng lớp
+/// `server_snapshot`. `Debug` che.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ServerExpectedGrantBinding(SensitiveGrantBinding);
+
+impl ServerExpectedGrantBinding {
+    /// Dựng từ binding server tự tính (xem hợp đồng ở doc kiểu).
+    #[must_use]
+    pub const fn from_server_computation(binding: SensitiveGrantBinding) -> Self {
+        Self(binding)
+    }
+
+    pub(crate) const fn binding(self) -> SensitiveGrantBinding {
+        self.0
+    }
+}
+
+impl fmt::Debug for ServerExpectedGrantBinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServerExpectedGrantBinding(..)")
+    }
+}
+
+/// Phân loại pha chuẩn bị tiêu thụ hai pha (nội bộ crate): token
+/// chụp axes của grant trình lên, chưa ghi sổ. Store giữ critical
+/// section của mình suốt prepare → domain → commit; commit kiểm
+/// lại trùng khóa/đầy/tràn generation dưới khóa sổ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreparedGrantKind {
+    /// Tuple exact + trong cửa sổ + binding hợp lệ: domain chạy,
+    /// chỉ commit `Applied` sau khi mọi prep hiệu ứng xanh.
+    WouldApply,
+    /// Lệch tuple/binding: commit bản ghi cháy, domain không chạy.
+    BurnMismatch,
+    /// Ngoài cửa sổ (thắng mismatch): commit bản ghi cháy.
+    BurnOutsideWindow,
+    /// Khóa đã có: `ack_candidate` đúng khi bản ghi cũ `Applied`
+    /// khớp account/device/action/method với grant tươi, tuple
+    /// trình khớp kỳ vọng hiện tại và trong cửa sổ (binding bản
+    /// ghi cũ không so với grant tươi). Ack cuối cùng còn cần
+    /// domain fingerprint exact trên clone; không commit gì.
+    AlreadyConsumed { ack_candidate: bool },
+}
+
+/// Token pha chuẩn bị: trường riêng tư, không `Clone`/`Copy`,
+/// `Debug` che. Bỏ token không commit = không ghi sổ (rollback
+/// staging khi domain/prep từ chối).
+#[must_use]
+pub(crate) struct PreparedGrantConsumption {
+    kind: PreparedGrantKind,
+    account_id: AccountId,
+    device_id: Option<DeviceId>,
+    presenter_session_id: AuthSessionId,
+    operation_id: SensitiveOperationId,
+    action: SensitiveAction,
+    method: ReauthenticationMethod,
+    binding: SensitiveGrantBinding,
+    pending_email_change_retry: bool,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+    consumed_at: UnixSeconds,
+}
+
+impl PreparedGrantConsumption {
+    pub(crate) const fn kind(&self) -> PreparedGrantKind {
+        self.kind
+    }
+}
+
+impl fmt::Debug for PreparedGrantConsumption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PreparedGrantConsumption(..)")
     }
 }
 
@@ -377,6 +466,159 @@ impl AtomicGrantLedger {
         })
     }
 
+    /// Pha chuẩn bị tiêu thụ hai pha (nội bộ crate, cho store giữ
+    /// critical section của mình suốt prepare → domain → commit):
+    /// mượn `grant`, phân loại theo thứ tự đã có khóa → đầy → tràn
+    /// generation → ngoài cửa sổ → mismatch → would-apply, **chưa
+    /// ghi sổ**. Bỏ token là rollback staging.
+    ///
+    /// # Errors
+    /// [`AtomicGrantError::LedgerFull`],
+    /// [`AtomicGrantError::GenerationExhausted`] hoặc
+    /// [`AtomicGrantError::Poisoned`]; các ca còn lại nằm trong
+    /// [`PreparedGrantKind`] của token.
+    pub(crate) fn prepare(
+        &self,
+        grant: &SensitiveActionGrant,
+        expected: ExpectedGrantUse,
+        now: UnixSeconds,
+    ) -> Result<PreparedGrantConsumption, AtomicGrantError> {
+        let inner = self.lock()?;
+        let key = (grant.account_id(), grant.operation_id());
+        let binding = grant.binding();
+        let in_window = grant.observed_at() <= now && now < grant.valid_until();
+        let exact = grant.account_id() == expected.account_id
+            && grant.device_id() == expected.device_id
+            && grant.is_bound_to_session(expected.session_id.session_binding())
+            && grant.action() == expected.action
+            && binding == expected.binding
+            && grant.is_pending_email_change_retry() == expected.pending_email_change_retry;
+        let kind = if let Some(existing) = inner.records.get(&key) {
+            PreparedGrantKind::AlreadyConsumed {
+                ack_candidate: existing.outcome == GrantConsumptionOutcome::Applied
+                    && existing.device_id == grant.device_id()
+                    && existing.action == grant.action()
+                    && existing.method == grant.method()
+                    && in_window
+                    && binding_valid(binding)
+                    && exact,
+            }
+        } else if inner.records.len() >= self.limit {
+            return Err(AtomicGrantError::LedgerFull);
+        } else if inner.next_generation.checked_add(1).is_none() {
+            return Err(AtomicGrantError::GenerationExhausted);
+        } else if !in_window {
+            PreparedGrantKind::BurnOutsideWindow
+        } else if !binding_valid(binding) || !exact {
+            PreparedGrantKind::BurnMismatch
+        } else {
+            PreparedGrantKind::WouldApply
+        };
+        Ok(PreparedGrantConsumption {
+            kind,
+            account_id: grant.account_id(),
+            device_id: grant.device_id(),
+            presenter_session_id: expected.session_id,
+            operation_id: grant.operation_id(),
+            action: grant.action(),
+            method: grant.method(),
+            binding,
+            pending_email_change_retry: grant.is_pending_email_change_retry(),
+            observed_at: grant.observed_at(),
+            valid_until: grant.valid_until(),
+            consumed_at: now,
+        })
+    }
+
+    /// Commit bản ghi cháy từ token `BurnMismatch`/
+    /// `BurnOutsideWindow`, kiểm lại trùng khóa/đầy/tràn generation
+    /// dưới khóa sổ. Token loại khác là lỗi nội bộ fail-closed
+    /// ([`AtomicGrantError::Mismatch`], không ghi).
+    ///
+    /// # Errors
+    /// [`AtomicGrantError`] phân biệt lý do cho nội bộ.
+    pub(crate) fn commit_burn(
+        &self,
+        prepared: PreparedGrantConsumption,
+    ) -> Result<(), AtomicGrantError> {
+        let outcome = match prepared.kind {
+            PreparedGrantKind::BurnMismatch => GrantConsumptionOutcome::BurnedMismatch,
+            PreparedGrantKind::BurnOutsideWindow => GrantConsumptionOutcome::BurnedOutsideWindow,
+            PreparedGrantKind::WouldApply | PreparedGrantKind::AlreadyConsumed { .. } => {
+                return Err(AtomicGrantError::Mismatch);
+            }
+        };
+        self.commit(prepared, outcome).map(|_| ())
+    }
+
+    /// Commit bản ghi `Applied` từ token `WouldApply` và trả biên
+    /// nhận; bước fallible cuối cùng trước swap hiệu ứng của
+    /// store, kiểm lại trùng khóa/đầy/tràn generation. Token loại
+    /// khác là lỗi nội bộ fail-closed, không ghi.
+    ///
+    /// # Errors
+    /// [`AtomicGrantError`] phân biệt lý do cho nội bộ.
+    pub(crate) fn commit_applied(
+        &self,
+        prepared: PreparedGrantConsumption,
+    ) -> Result<GrantConsumptionReceipt, AtomicGrantError> {
+        if prepared.kind != PreparedGrantKind::WouldApply {
+            return Err(AtomicGrantError::Mismatch);
+        }
+        let receipt = GrantConsumptionReceipt {
+            account_id: prepared.account_id,
+            device_id: prepared.device_id,
+            presenter_session_id: prepared.presenter_session_id,
+            operation_id: prepared.operation_id,
+            action: prepared.action,
+            binding: prepared.binding,
+            generation: 0,
+        };
+        let generation = self.commit(prepared, GrantConsumptionOutcome::Applied)?;
+        Ok(GrantConsumptionReceipt {
+            generation,
+            ..receipt
+        })
+    }
+
+    fn commit(
+        &self,
+        prepared: PreparedGrantConsumption,
+        outcome: GrantConsumptionOutcome,
+    ) -> Result<u64, AtomicGrantError> {
+        let mut inner = self.lock()?;
+        let key = (prepared.account_id, prepared.operation_id);
+        if inner.records.contains_key(&key) {
+            return Err(AtomicGrantError::AlreadyConsumed);
+        }
+        if inner.records.len() >= self.limit {
+            return Err(AtomicGrantError::LedgerFull);
+        }
+        let generation = inner.next_generation;
+        let next_generation = generation
+            .checked_add(1)
+            .ok_or(AtomicGrantError::GenerationExhausted)?;
+        inner.records.insert(
+            key,
+            ConsumedGrantRecord {
+                account_id: prepared.account_id,
+                device_id: prepared.device_id,
+                operation_id: prepared.operation_id,
+                action: prepared.action,
+                method: prepared.method,
+                binding: prepared.binding,
+                pending_email_change_retry: prepared.pending_email_change_retry,
+                observed_at: prepared.observed_at,
+                valid_until: prepared.valid_until,
+                consumed_at: prepared.consumed_at,
+                outcome,
+                generation,
+            },
+        );
+        inner.next_generation = next_generation;
+        Ok(generation)
+    }
+
     /// Tiêu thụ `grant` nguyên tử đối chiếu `expected` tại `now`.
     /// Grant tiêu hao theo giá trị kể cả khi bị từ chối; lần trình đầu
     /// chiếm khóa vĩnh viễn (xem doc module).
@@ -390,68 +632,19 @@ impl AtomicGrantLedger {
         expected: ExpectedGrantUse,
         now: UnixSeconds,
     ) -> Result<GrantConsumptionReceipt, AtomicGrantError> {
-        let mut inner = self.lock()?;
-        let key = (grant.account_id(), grant.operation_id());
-        if inner.records.contains_key(&key) {
-            return Err(AtomicGrantError::AlreadyConsumed);
+        let prepared = self.prepare(&grant, expected, now)?;
+        match prepared.kind() {
+            PreparedGrantKind::WouldApply => self.commit_applied(prepared),
+            PreparedGrantKind::BurnMismatch => {
+                self.commit_burn(prepared)?;
+                Err(AtomicGrantError::Mismatch)
+            }
+            PreparedGrantKind::BurnOutsideWindow => {
+                self.commit_burn(prepared)?;
+                Err(AtomicGrantError::OutsideWindow)
+            }
+            PreparedGrantKind::AlreadyConsumed { .. } => Err(AtomicGrantError::AlreadyConsumed),
         }
-        if inner.records.len() >= self.limit {
-            return Err(AtomicGrantError::LedgerFull);
-        }
-        let generation = inner.next_generation;
-        let next_generation = generation
-            .checked_add(1)
-            .ok_or(AtomicGrantError::GenerationExhausted)?;
-
-        let binding = grant.binding();
-        let in_window = grant.observed_at() <= now && now < grant.valid_until();
-        let exact = grant.account_id() == expected.account_id
-            && grant.device_id() == expected.device_id
-            && grant.is_bound_to_session(expected.session_id.session_binding())
-            && grant.action() == expected.action
-            && binding == expected.binding
-            && grant.is_pending_email_change_retry() == expected.pending_email_change_retry;
-        let (outcome, result) = if !in_window {
-            (
-                GrantConsumptionOutcome::BurnedOutsideWindow,
-                Err(AtomicGrantError::OutsideWindow),
-            )
-        } else if !binding_valid(binding) || !exact {
-            (
-                GrantConsumptionOutcome::BurnedMismatch,
-                Err(AtomicGrantError::Mismatch),
-            )
-        } else {
-            (GrantConsumptionOutcome::Applied, Ok(()))
-        };
-
-        inner.records.insert(
-            key,
-            ConsumedGrantRecord {
-                account_id: grant.account_id(),
-                device_id: grant.device_id(),
-                operation_id: grant.operation_id(),
-                action: grant.action(),
-                method: grant.method(),
-                binding,
-                pending_email_change_retry: grant.is_pending_email_change_retry(),
-                observed_at: grant.observed_at(),
-                valid_until: grant.valid_until(),
-                consumed_at: now,
-                outcome,
-                generation,
-            },
-        );
-        inner.next_generation = next_generation;
-        result.map(|()| GrantConsumptionReceipt {
-            account_id: key.0,
-            device_id: grant.device_id(),
-            presenter_session_id: expected.session_id,
-            operation_id: key.1,
-            action: grant.action(),
-            binding,
-            generation,
-        })
     }
 
     /// Export snapshot để lưu/rehydrate: bản ghi theo thứ tự

@@ -483,6 +483,7 @@ impl<'a> VaultTransferEndpoint<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atomic_grant::ServerExpectedGrantBinding;
     use crate::auth_scope::AuthSessionId;
     use crate::device_registry_bundle::DeviceRegistryBundleStoreLimits;
     use crate::device_registry_endpoint::DeviceRegistryEndpoint;
@@ -521,6 +522,15 @@ mod tests {
     const T0: i64 = 1_700_000_000;
     const MAX_AGE: u64 = 60;
 
+    fn expected_grant_binding() -> ServerExpectedGrantBinding {
+        ServerExpectedGrantBinding::from_server_computation(SensitiveGrantBinding {
+            param_digest: [1; 32],
+            fence_digest: [2; 32],
+            audience_digest: [3; 32],
+            digest_version: 1,
+        })
+    }
+
     fn at(offset: i64) -> UnixSeconds {
         UnixSeconds::new(T0 + offset)
     }
@@ -554,6 +564,7 @@ mod tests {
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
             max_sessions_per_bundle: 64,
+            max_grant_consumption_records: 4096,
         })
         .unwrap();
         let operation = AccountCreationOperationId::new();
@@ -2148,6 +2159,7 @@ mod tests {
                     ),
                 },
                 at(20),
+                            Some(expected_grant_binding()),
             )
             .unwrap();
         let revoke_operation = DeviceOperationId::new();
@@ -2169,6 +2181,7 @@ mod tests {
                     ReauthenticationMethod::RecoveryKey,
                 ),
                 at(30),
+                expected_grant_binding(),
             )
             .unwrap();
 
