@@ -112,17 +112,23 @@ jobs:
             "$adb" shell settings put global "$animation" 0
           done
           mkdir -p demo-ui-android
-          (cd android && ./gradlew --no-daemon --console=plain connectedDebugAndroidTest)
+          (cd android && ./gradlew --no-daemon --console=plain assembleDebug assembleDebugAndroidTest)
+          # connectedDebugAndroidTest uninstalls the app before the screenshots can be pulled.
+          "$adb" install -t android/app/build/outputs/apk/debug/app-debug.apk
+          "$adb" install -t android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          "$adb" shell am instrument -w -r com.duovault.app.test/androidx.test.runner.AndroidJUnitRunner \
+            | tr -d '\r' | tee demo-ui-android/instrumentation.txt
+          grep -Fx 'OK (2 tests)' demo-ui-android/instrumentation.txt
           for shot in duetvault-android-space-detail duetvault-android-quota; do
-            "$adb" exec-out run-as com.duovault.app cat "cache/$shot.png" > "demo-ui-android/$shot.png"
-            test -s "demo-ui-android/$shot.png"
+            "$adb" exec-out run-as com.duovault.app cat "cache/$shot.png" > "demo-ui-android/$shot.download"
+            python3 -c 'import pathlib, sys; p=pathlib.Path(sys.argv[1]); assert p.read_bytes().startswith(bytes.fromhex("89504e470d0a1a0a")), f"{p.name} is not a PNG"; p.rename(p.with_suffix(".png"))' "demo-ui-android/$shot.download"
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: duetvault-android-ui
           path: |
-            demo-ui-android/
-            android/app/build/outputs/androidTest-results/connected/**/*.xml
+            demo-ui-android/*.png
+            demo-ui-android/instrumentation.txt
           if-no-files-found: error
           retention-days: 7
