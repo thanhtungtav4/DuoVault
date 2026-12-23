@@ -17,7 +17,8 @@ IMAGE = "postgres:17"
 MIGRATOR = "duetvault_migrator"
 # The fixture lagged the chain at 22 while slices 0023 and 0024
 # landed; slice 0025 bumped it to 25, slice 0026 to 26 and
-# slice 0027 bumps it to the chain end (0027) so a fresh apply
+# slice 0027 bumps it to 27 and slice 0028 (audit-only, no
+# net catalog change) to the chain end (0028) so a fresh apply
 # proves the whole chain again. Catalog totals below move
 # with it: 0023/0024 add five tables, seven functions,
 # fourteen indexes (explicit plus PK/unique constraint
@@ -25,11 +26,13 @@ MIGRATOR = "duetvault_migrator"
 # net table, function, index or trigger change, 0026 adds one
 # table, one function, three indexes (explicit begun index
 # plus PK and unique constraint indexes) and two triggers
-# beside its ten pending slot columns, and 0027 is an ALTER
+# beside its ten pending slot columns, 0027 is an ALTER
 # slice with no net table, function, index or trigger change
-# beside its one canceller column. No assertion is loosened:
+# beside its one canceller column, and 0028 is an audit-only
+# slice with no net table, function, index or trigger change
+# at all. No assertion is loosened:
 # every total stays an exact equality, and the ACL/catalog
-# checks grow to cover the 0023-0027 objects. Before 0025
+# checks grow to cover the 0023-0028 objects. Before 0025
 # applies, the plant checks below apply the chain to 0024,
 # plant one definition drift at a time on the four 0025
 # target tables inside a transaction with the 0025 state row
@@ -44,13 +47,21 @@ MIGRATOR = "duetvault_migrator"
 # likewise plant drift on its one target table, its pinned
 # functions, a pre-existing canceller column and the owner
 # default privileges in schema app with the 0027 state row
-# inserted, and require the 0027 preflight to reject it; each
+# inserted, and require the 0027 preflight to reject it;
+# before 0028 applies they likewise plant one ACL drift at a
+# time on the 0020-0024 objects it audits (excess worker, app,
+# PUBLIC, migrator and pg_read_all_data table entries, a
+# grantable app entry, worker function and row-type entries,
+# a column ACL, a default-privileges auto-grant, a revoked
+# legitimate app grant, a revoked owner entry, a planted
+# sequence and a renamed target table) with the 0028 state
+# row inserted, and require the 0028 audit to reject it; each
 # plant rolls back, so the clean apply that follows proves
 # the unplanted catalog passes. After the clean apply, real
 # canceller row plants (two accepted counterparts, two
 # null-axis rows rejected by kind_values by name) run inside
 # one transaction that rolls back.
-LAST_MIGRATION = 27
+LAST_MIGRATION = 28
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
     to_regnamespace('app') IS NOT NULL;"""
@@ -215,7 +226,7 @@ def run(cid, expected_pending, final=True):
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
             == ["162|118"], "index or user-trigger inventory mismatch")
         check_append_acl(s)
-        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0027 ACL/catalog exact; state schema private",
+        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0028 ACL/catalog exact; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -292,6 +303,123 @@ def check_append_acl(s):
     check_0025_catalog(s)
     check_0026_catalog(s)
     check_0027_catalog(s)
+    check_0028_catalog(s)
+
+
+def check_0028_catalog(s):
+    """Slice 0028 audit end state: the 24 row and array types
+    carry the owner USAGE typacl entry alone (the array-type
+    half is what this fixture proves or refutes on real
+    PG17), no column ACL on the 12 tables, no sequence or
+    domain in schema app, TOAST owner with null relacl, and
+    the exact exploded default-privilege rows for the four
+    roles."""
+    types = s.send("""SELECT typname,
+            typowner = 'duetvault_owner'::regrole,
+            typacl IS NOT NULL,
+            EXISTS (SELECT 1 FROM aclexplode(
+                    nullif(typacl, '{}'::aclitem[])) AS acl
+                WHERE acl.grantee = typowner
+                    AND acl.grantor = typowner
+                    AND acl.privilege_type = 'USAGE'
+                    AND NOT acl.is_grantable),
+            NOT EXISTS (SELECT 1 FROM aclexplode(
+                    nullif(typacl, '{}'::aclitem[])) AS acl
+                WHERE acl.grantee <> typowner
+                    OR acl.grantor <> typowner
+                    OR acl.privilege_type <> 'USAGE'
+                    OR acl.is_grantable)
+        FROM pg_type
+        WHERE typnamespace = 'app'::regnamespace
+          AND typname IN (
+            'account_locks', '_account_locks',
+            'account_lock_operations',
+            '_account_lock_operations',
+            'account_unlock_initiate_history',
+            '_account_unlock_initiate_history',
+            'account_recovery_key_attempts',
+            '_account_recovery_key_attempts',
+            'account_recovery_key_attempt_refs',
+            '_account_recovery_key_attempt_refs',
+            'account_otp_defences', '_account_otp_defences',
+            'account_otp_defence_refs',
+            '_account_otp_defence_refs',
+            'account_vault_transfers',
+            '_account_vault_transfers',
+            'account_vault_transfer_operations',
+            '_account_vault_transfer_operations',
+            'account_relay_admissions',
+            '_account_relay_admissions',
+            'account_relay_admission_ledgers',
+            '_account_relay_admission_ledgers',
+            'account_relay_admission_meters',
+            '_account_relay_admission_meters')
+        ORDER BY typname COLLATE "C";""")
+    require(len(types) == 24
+            and all(row.endswith("|t|t|t|t") for row in types),
+            "0028 row/array typacl mismatch: " + repr(types))
+    require(s.send("""SELECT count(*) FROM pg_attribute AS a
+        JOIN pg_class AS c ON c.oid = a.attrelid
+        WHERE c.relnamespace = 'app'::regnamespace
+          AND c.relkind = 'r' AND a.attnum > 0
+          AND a.attacl IS NOT NULL
+          AND c.relname IN (
+            'account_locks', 'account_lock_operations',
+            'account_unlock_initiate_history',
+            'account_recovery_key_attempts',
+            'account_recovery_key_attempt_refs',
+            'account_otp_defences', 'account_otp_defence_refs',
+            'account_vault_transfers',
+            'account_vault_transfer_operations',
+            'account_relay_admissions',
+            'account_relay_admission_ledgers',
+            'account_relay_admission_meters');""") == ["0"],
+            "0028 column attacl present")
+    require(s.send("""SELECT
+            (SELECT count(*) FROM pg_class
+                WHERE relnamespace = 'app'::regnamespace
+                    AND relkind = 'S'),
+            (SELECT count(*) FROM pg_type
+                WHERE typnamespace = 'app'::regnamespace
+                    AND typtype = 'd'),
+            (SELECT count(*) FROM pg_class AS c
+                JOIN pg_class AS tc
+                    ON tc.oid = c.reltoastrelid
+                WHERE c.relnamespace = 'app'::regnamespace
+                    AND c.relkind = 'r'
+                    AND c.relname IN (
+                        'account_locks',
+                        'account_lock_operations',
+                        'account_unlock_initiate_history',
+                        'account_recovery_key_attempts',
+                        'account_recovery_key_attempt_refs',
+                        'account_otp_defences',
+                        'account_otp_defence_refs',
+                        'account_vault_transfers',
+                        'account_vault_transfer_operations',
+                        'account_relay_admissions',
+                        'account_relay_admission_ledgers',
+                        'account_relay_admission_meters')
+                    AND (tc.relkind <> 't'
+                        OR tc.relowner
+                            <> 'duetvault_owner'::regrole
+                        OR tc.relacl IS NOT NULL));""")
+            == ["0|0|0"],
+            "0028 sequence, domain or TOAST drift present")
+    require(s.send("""SELECT count(*),
+            count(*) FILTER (WHERE a.grantee
+                = 'duetvault_owner'::regrole
+                AND a.grantor = 'duetvault_owner'::regrole
+                AND NOT a.is_grantable)
+        FROM pg_default_acl AS d
+        CROSS JOIN LATERAL aclexplode(
+            nullif(d.defaclacl, '{}'::aclitem[])) AS a
+        WHERE d.defaclrole IN (
+            'duetvault_owner'::regrole,
+            'duetvault_migrator'::regrole,
+            'duetvault_app'::regrole,
+            'duetvault_worker'::regrole);""") == ["28|28"],
+            "0028 pg_default_acl exploded rows mismatch")
 
 
 def check_0025_catalog(s):
@@ -1197,18 +1325,73 @@ PLANTS_0027 = [
 ]
 
 
+
+# One planted ACL drift per case on the 0020-0024 objects
+# slice 0028 audits, applied as the owner inside a transaction
+# that also carries the 0028 state row, exactly as the
+# 0025/0026/0027 plants above. The audit is read-only and
+# fail-closed: every excess entry (worker, app, PUBLIC,
+# migrator, pg_read_all_data, grantable, function, row type,
+# column, default-privileges), every missing legitimate entry
+# (revoked app grant, revoked owner entry), the planted
+# sequence and the renamed target table must reject, each
+# plant rolling back to the exact 27-row ledger.
+PLANTS_0028 = [
+    ("worker select on table",
+     "GRANT SELECT ON app.account_locks "
+     "TO duetvault_worker;"),
+    ("app delete excess on table",
+     "GRANT DELETE ON app.account_locks TO duetvault_app;"),
+    ("app select with grant option",
+     "GRANT SELECT ON app.account_lock_operations "
+     "TO duetvault_app WITH GRANT OPTION;"),
+    ("public select on table",
+     "GRANT SELECT ON app.account_locks TO PUBLIC;"),
+    ("migrator select on table",
+     "GRANT SELECT ON app.account_locks "
+     "TO duetvault_migrator;"),
+    ("pg_read_all_data select on table",
+     "GRANT SELECT ON app.account_locks "
+     "TO pg_read_all_data;"),
+    ("worker execute on function",
+     "GRANT EXECUTE ON FUNCTION app.guard_account_locks() "
+     "TO duetvault_worker;"),
+    ("worker usage on row type",
+     "GRANT USAGE ON TYPE app.account_locks "
+     "TO duetvault_worker;"),
+    ("column acl planted",
+     "GRANT SELECT (account_id) ON app.account_locks "
+     "TO duetvault_worker;"),
+    ("default privileges grant worker select on tables",
+     "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner "
+     "IN SCHEMA app GRANT SELECT ON TABLES "
+     "TO duetvault_worker;"),
+    ("legitimate app grant revoked",
+     "REVOKE SELECT ON app.account_locks "
+     "FROM duetvault_app;"),
+    ("owner entry revoked",
+     "REVOKE MAINTAIN ON app.account_locks "
+     "FROM duetvault_owner;"),
+    ("sequence planted in app",
+     "CREATE SEQUENCE app.planted_seq;"),
+    ("target table renamed",
+     "ALTER TABLE app.account_locks "
+     "RENAME TO account_locks_planted;"),
+]
+
+
 def check_fixture_shape():
     # Fail closed before Docker starts if the fixture lags the
     # migration chain again (it sat at 22 while 0023-0025
     # landed) or if a plant inventory silently shrinks or
     # duplicates a label: the docs state 28 plants for 0025,
     # 26 for 0026, 18 preflight plants for 0027 plus its two
-    # accepted and two rejected canceller row plants, and a
-    # dropped plant would
+    # accepted and two rejected canceller row plants, and 14
+    # ACL plants for 0028, and a dropped plant would
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 27,
+    require(files[-1].version == LAST_MIGRATION == 28,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 28 and len(set(labels)) == 28,
@@ -1219,6 +1402,10 @@ def check_fixture_shape():
     labels = [label for label, _plant in PLANTS_0027]
     require(len(labels) == 18 and len(set(labels)) == 18,
             "0027 plant inventory shrank or duplicated a label")
+    labels = [label for label, _plant in PLANTS_0028]
+    require(len(labels) == 14 and len(set(labels)) == 14,
+            "0028 plant inventory shrank or duplicated "
+            "a label")
     labels = [label for label, _insert
               in ROW_PLANTS_0027_ACCEPTED
               + ROW_PLANTS_0027_REJECTED]
@@ -1281,6 +1468,8 @@ def main():
         check_preflight_plants(cid, 26, PLANTS_0026)
         run(cid, [26], final=False)
         check_preflight_plants(cid, 27, PLANTS_0027)
+        run(cid, [27], final=False)
+        check_preflight_plants(cid, 28, PLANTS_0028)
         run(cid, [LAST_MIGRATION])
         run(cid, ())
 

@@ -10,10 +10,12 @@ slice 0024 (nhận phiên relay, append-after-grants thứ năm),
 slice 0025 (kind audit + thông báo, append-after-grants
 thứ sáu và slice ALTER đầu tiên của chuỗi), slice 0026
 (pending device, append-after-grants thứ bảy và slice ALTER
-thứ hai) và slice 0027 (former-recipient + kind thông báo
+thứ hai), slice 0027 (former-recipient + kind thông báo
 pending, append-after-grants thứ tám và slice ALTER thứ ba)
-là nháp chưa áp dụng trên PostgreSQL 17 thật, chưa
-parser-verified. Fixture PG17 đã bump `LAST_MIGRATION` 22→27
+và slice 0028 (audit ACL append-after-grants, thứ chín,
+audit-only không grant/revoke/alter/create) là nháp chưa áp
+dụng trên PostgreSQL 17 thật, chưa parser-verified. Fixture
+PG17 đã bump `LAST_MIGRATION` 22→28
 kèm assert ledger/catalog exact và plant-test preflight 0025
 (28 plant trên bốn bảng đích), 0026 (26 plant trên hai
 bảng đích, function pin, bảng begin-refs có sẵn và hai plant
@@ -23,19 +25,27 @@ trên một bảng đích, function pin, cột canceller có sẵn và hai
 plant default-privileges như 0026, cộng sau lượt áp sạch hai
 plant hàng thật trục canceller bị `kind_values` reject đúng
 tên constraint cùng hai hàng đối chứng được nhận, trong một
-transaction rollback), đòi reject, rollback từng
-plant; lượt chạy thật của fixture mới còn residual. Kind
+transaction rollback) cùng 0028 (14 plant ACL trên object
+0020–0024: worker/app/PUBLIC/migrator/`pg_read_all_data`
+thừa, app grantable, worker EXECUTE/USAGE type, column ACL,
+default-privileges plant, revoke grant app hợp lệ, revoke
+owner-entry, sequence trồng, rename bảng đích), đòi reject,
+rollback từng plant; lượt chạy thật của fixture mới còn
+residual. Kind
 audit pending vẫn ngoài scope 0027, chờ quyết domain riêng;
 consumer `SendFormerMemberNotice`, fan-out và endpoint chưa
-có. Residual
-gap 0020–0024: năm slice append-after-grants đó tạo
-bảng/function mới mà không pin `pg_default_acl` và chỉ revoke
-PUBLIC, nên default-privileges plant trước lúc chúng áp dụng
-có thể đã tự cấp worker/app thừa lên object của chúng; pin
-exact hàng default-privilege ở preflight 0026 chỉ chặn plant
-còn hiện diện lúc 0026 chạy và bảo vệ object 0026, không hồi
-tố dọn/chứng minh ACL object 0020–0024 — cần slice/ops audit
-riêng đối chiếu và revoke thừa trước dữ liệu thật.
+có. Gap 0020–0024 (năm slice đó tạo bảng/function mới mà không
+pin `pg_default_acl` và chỉ revoke PUBLIC, nên
+default-privileges plant trước lúc chúng áp dụng có thể đã tự
+cấp worker/app thừa; pin 0026 chỉ chặn plant còn hiện diện
+lúc 0026 chạy, không hồi tố chứng minh ACL 0020–0024) nay có
+slice 0028 audit-only đối chiếu exact ACL 12 bảng/17
+function/24 type row+array của 0020–0024, schema `app`,
+`pg_default_acl`, attacl/TOAST, fail-closed không auto-revoke
+(repair theo runbook ops trong design note) — nhưng 0028 là
+nháp chưa chạy PostgreSQL 17 thật, pin `typacl` array type
+chưa được xác nhận trên PG17 thật, nên chưa tuyên bố đóng
+gap trước khi fixture PG17 chạy thật xanh.
 [Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
 Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
 Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
@@ -1230,12 +1240,40 @@ là trạng thái lịch sử ở thời điểm viết slice.
   (chờ quyết domain), consumer `SendFormerMemberNotice`,
   fan-out, endpoint, chưa PostgreSQL 17 thật. Thiết kế:
   `docs/design-notes/postgres-schema-former-recipient-notification.md`.
+- `migrations/0028_append_acl_audit.sql` — slice audit ACL
+  append-after-grants thứ chín, audit-only (`BEGIN;` một DO
+  block; `COMMIT;`, không GRANT/REVOKE/ALTER/CREATE/dynamic
+  SQL, không sửa 0000–0027): preflight fail-closed
+  session/role/search_path + đúng 28 hàng state gồm hàng của
+  chính nó, pin danh tính rẻ (12 bảng relkind `r`/owner/
+  `relrowsecurity` false, 17 function pronargs 0/owner/return
+  trigger/prosecdef false + không overload, 12 row type nối
+  `typrelid`, 12 array type nối `typelem`, không
+  sequence/domain trong `app`), mảng ACL exact explode gồm
+  grantor + `is_grantable` (ACL rỗng render dòng `-` qua LEFT
+  JOIN): bảng owner đủ 8 quyền, app SELECT/INSERT/UPDATE sáu
+  bảng đầu, SELECT/INSERT năm bảng append-only,
+  SELECT/INSERT/DELETE riêng `account_unlock_initiate_history`,
+  worker/PUBLIC/migrator/khác không entry; function owner
+  EXECUTE duy nhất; type owner USAGE duy nhất; attacl IS NULL
+  mọi cột 12 bảng; TOAST owner đúng + relacl NULL; schema
+  `app` ACL exact; `pg_default_acl` exact như 0026/0027.
+  Chứng minh end-state lúc chạy, không chứng minh chưa từng
+  plant; BLOCK auto-revoke, repair theo runbook ops ngoài
+  migration trong design note (điều tra trước, revoke exact
+  12 bảng/17 function/24 type từ PUBLIC/worker/migrator/app +
+  cấp lại ma trận app, column từng cột, không CASCADE/dynamic,
+  grantee lạ đích danh sau điều tra, áp lại 0028). Residual:
+  `typacl` array type pin theo convention, chưa xác nhận trên
+  PostgreSQL 17 thật, fixture PG17 (14 plant + catalog) sẽ
+  chứng minh; chưa tuyên bố đóng gap 0020–0024. Thiết kế:
+  `docs/design-notes/postgres-schema-append-acl-audit-0028.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
   0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng;
-  slice 0020, 0021, 0022, 0023, 0024, 0025, 0026 và 0027 append-after-grants có inventory/hash/
+  slice 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027 và 0028 append-after-grants có inventory/hash/
   marker/fixture riêng cộng hash DO preflight/từng câu
   grant-revoke theo vị trí và ma trận grant/revoke parse exact
   (worker không grant; riêng 0025 whitelist ALTER exact: thêm

@@ -14,7 +14,9 @@ append-after-grants slice and the first ALTER slice of that
 chain), 0026 (pending device, the seventh
 append-after-grants slice and the second ALTER slice) and
 0027 (former recipient and pending notification, the eighth
-append-after-grants slice and the third ALTER slice).
+append-after-grants slice and the third ALTER slice) and
+0028 (append-after-grants ACL audit, the ninth
+append-after-grants slice and an audit-only slice).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -156,6 +158,22 @@ exclusion completed, kind values gaining the canceller
 axis), the dedupe index recreated with the canceller axis,
 one CREATE OR REPLACE guard with PUBLIC revoked again and
 no grant at all, the worker role granted nothing; slice
+0028 (append-after-grants ACL audit) is the ninth
+append-after-grants slice and audit-only in the same shape:
+its own inventories, hashes, markers and fixtures, its own
+preflight asserting the exact 28 applied rows including its
+own, cheap identity pins and the exact exploded ACL arrays
+(grantor and is_grantable included, an empty ACL rendering
+one '-' row through the left join) for the 12 tables, 17
+functions and 24 row and array types slices 0020..0024
+created -- those slices pinned no default-privilege rows and
+revoked PUBLIC alone -- plus the exact schema app ACL, the
+exact slice 0019 default-privilege rows, no column ACL,
+TOAST owner with null relacl and no sequence or domain in
+schema app, and no grant, revoke, alter, create or dynamic
+SQL at all (no auto-revoke; repair is the manual ops
+runbook, and the array-type typacl pin stays unconfirmed
+until the disposable PG17 fixture runs); slice
 0019
 stays immutable
 and no slice loosens another.
@@ -281,6 +299,7 @@ MIGRATION_0024 = MIGRATIONS_DIR / "0024_account_relay_admission.sql"
 MIGRATION_0025 = MIGRATIONS_DIR / "0025_audit_notification_kinds.sql"
 MIGRATION_0026 = MIGRATIONS_DIR / "0026_pending_device.sql"
 MIGRATION_0027 = MIGRATIONS_DIR / "0027_former_recipient_notification.sql"
+MIGRATION_0028 = MIGRATIONS_DIR / "0028_append_acl_audit.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -27564,6 +27583,379 @@ def mutation_fixtures_0027(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Slice 0028 (append-after-grants ACL audit): audit-only, one
+# DO block between BEGIN and COMMIT, no grant, revoke, alter,
+# create or dynamic SQL. It retroactively pins the exact
+# end-state ACL of the 12 tables, 17 functions and 24 row and
+# array types slices 0020..0024 created (those slices pinned
+# no default-privilege rows and revoked PUBLIC alone), the
+# exact schema app ACL, the exact slice 0019 default-privilege
+# rows, no column ACL, TOAST owner with null relacl, cheap
+# identity pins and no sequence or domain in schema app. It
+# proves the end state when it runs, never that no plant ever
+# existed; repair stays the manual ops runbook, no auto-revoke.
+# The array-type typacl pin is convention-pinned and not yet
+# confirmed on a real PostgreSQL 17 instance.
+# ---------------------------------------------------------------------
+EXPECTED_TABLE_GRANTS_0028 = {
+    "account_locks": ["SELECT", "INSERT", "UPDATE"],
+    "account_recovery_key_attempts": [
+        "SELECT", "INSERT", "UPDATE"],
+    "account_otp_defences": ["SELECT", "INSERT", "UPDATE"],
+    "account_vault_transfers": ["SELECT", "INSERT", "UPDATE"],
+    "account_relay_admission_ledgers": [
+        "SELECT", "INSERT", "UPDATE"],
+    "account_relay_admission_meters": [
+        "SELECT", "INSERT", "UPDATE"],
+    "account_lock_operations": ["SELECT", "INSERT"],
+    "account_recovery_key_attempt_refs": ["SELECT", "INSERT"],
+    "account_otp_defence_refs": ["SELECT", "INSERT"],
+    "account_vault_transfer_operations": ["SELECT", "INSERT"],
+    "account_relay_admissions": ["SELECT", "INSERT"],
+    "account_unlock_initiate_history": [
+        "SELECT", "INSERT", "DELETE"],
+}
+EXPECTED_TABLES_0028 = sorted(EXPECTED_TABLE_GRANTS_0028)
+EXPECTED_FUNCTIONS_0028 = [
+    "guard_account_locks",
+    "guard_account_lock_operations",
+    "guard_account_unlock_initiate_history",
+    "validate_account_lock",
+    "guard_account_recovery_key_attempts",
+    "guard_account_recovery_key_attempt_refs",
+    "validate_account_recovery_key_attempts",
+    "guard_account_otp_defences",
+    "guard_account_otp_defence_refs",
+    "validate_account_otp_defences",
+    "guard_account_vault_transfers",
+    "guard_account_vault_transfer_operations",
+    "validate_account_vault_transfers",
+    "guard_account_relay_admission_ledgers",
+    "guard_account_relay_admissions",
+    "guard_account_relay_admission_meters",
+    "validate_account_relay_admissions",
+]
+EXPECTED_TYPES_0028 = sorted(
+    [name for table in EXPECTED_TABLES_0028
+     for name in (table, f"_{table}")])
+EXPECTED_HASHES_0028 = {
+    'migration:normalized': '58acf89ec00b9065',
+    'statement:begin': 'e6f07d43b5c21db0',
+    'statement:commit': '9505cacb7c710ed1',
+    'statement:do:0': '4d54e849c7a3a447'}
+EXPECTED_KINDS_0028 = ['begin', 'do', 'commit']
+# Audit-only: every base forbidden word stays forbidden,
+# grant, revoke, alter and drop included, so an auto-repair
+# statement can never slip into this slice unreviewed.
+FORBIDDEN_WORDS_0028 = list(FORBIDDEN_WORDS)
+MARKERS_0028 = [
+    ("AA-B1 exact 28 applied rows", "<> 28", 1),
+    ("AA-B1 own state row",
+     "'28:0028_append_acl_audit.sql'", 1),
+    ("AA-B1 migrator session",
+     "session_user <> 'duetvault_migrator'", 1),
+    ("AA-B1 owner role",
+     "current_user <> 'duetvault_owner'", 1),
+    ("AA-B2 table identity count twelve", "<> 12", 3),
+    ("AA-B2 function identity count seventeen", "<> 17", 1),
+    ("AA-B2 table row security pin",
+     "NOT relrowsecurity", 1),
+    ("AA-B2 function zero arguments pin", "pronargs = 0", 1),
+    ("AA-B2 function overload pin", "pronargs <> 0", 1),
+    ("AA-B2 function prosecdef pin", "NOT p.prosecdef", 1),
+    ("AA-B2 row type typrelid join", "typrelid", 2),
+    ("AA-B2 array type typelem join", "t.typelem", 1),
+    ("AA-B2 no sequence in app", "relkind = 'S'", 1),
+    ("AA-B2 no domain in app", "typtype = 'd'", 1),
+    ("AA-B3 table relacl explode", "nullif(c.relacl", 1),
+    ("AA-B4 function proacl explode", "p.proacl", 1),
+    ("AA-B4 type typacl explode", "t.typacl", 1),
+    ("AA-B5 column attacl pin", "a.attacl IS NOT NULL", 1),
+    ("AA-B5 toast join pin", "c.reltoastrelid", 1),
+    ("AA-B5 toast relacl null pin",
+     "tc.relacl IS NOT NULL", 1),
+    ("AA-B6 schema nspacl explode", "n.nspacl", 1),
+    ("AA-B6 default acl rows pinned",
+     "FROM pg_default_acl AS d", 1),
+    ("AA-B6 default acl four roles only",
+     "d.defaclrole IN (owner_oid, migrator_oid,", 1),
+    ("acl explode every axis", "aclexplode", 6),
+    ("empty acl left join rendering",
+     "LEFT JOIN LATERAL aclexplode", 5),
+    ("grantor axis rendered", "a.grantor", 5),
+    ("is_grantable axis rendered", "a.is_grantable", 5),
+]
+BOUND_MARKERS_0028 = []
+EXPECTED_GRANTS_0028 = set()
+EXPECTED_REVOKES_0028 = set()
+EXPECTED_RELACL_0028 = [
+    f"{table}:{role}:{privilege}:false:duetvault_owner"
+    for table in EXPECTED_TABLES_0028
+    for role, privilege in sorted(
+        [("duetvault_owner", privilege)
+         for privilege in _0026_OWNER_TABLE_PRIVILEGES]
+        + [("duetvault_app", privilege)
+           for privilege in EXPECTED_TABLE_GRANTS_0028[table]])]
+EXPECTED_FUNCTION_ACL_0028 = sorted(
+    f"{name}:duetvault_owner:EXECUTE:false:duetvault_owner"
+    for name in EXPECTED_FUNCTIONS_0028)
+EXPECTED_TYPE_ACL_0028 = sorted(
+    f"{name}:duetvault_owner:USAGE:false:duetvault_owner"
+    for name in EXPECTED_TYPES_0028)
+EXPECTED_SCHEMA_ACL_0028 = EXPECTED_SCHEMA_ACL_0026
+EXPECTED_DEFAULT_ACL_0028 = EXPECTED_DEFAULT_ACL_0026
+
+
+def validate_0028(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0028."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0028 ")
+    check("append-after-grants" in lower
+          and "audit-only" in lower
+          and "28:0028_append_acl_audit.sql" in lower,
+          "0028 header states the append-after-grants "
+          "audit-only shape")
+    check("proves the end state" in lower
+          and "does not\n-- prove no plant ever existed"
+          in lower,
+          "0028 header states the end-state limit, never "
+          "that no plant ever existed")
+    check("no auto-revoke" in lower
+          and "manual ops runbook" in lower,
+          "0028 header blocks auto-revoke, repair is the "
+          "manual ops runbook")
+    check("array-type typacl pin" in lower
+          and "not yet been confirmed on a real" in lower,
+          "0028 header records the array-type typacl "
+          "residual as unconfirmed on real PostgreSQL 17")
+    _check_guard_markers(
+        check, sql, "0028",
+        ("AA-B1", "AA-B2", "AA-B3", "AA-B4", "AA-B5",
+         "AA-B6"))
+
+    check(kinds == EXPECTED_KINDS_0028,
+          f"0028 statement-kind sequence exact ({kinds})")
+    _check_hashes(check, objects, EXPECTED_HASHES_0028, "0028 ")
+    check(not tables and not indexes and not functions
+          and not triggers and not alters
+          and not function_bodies,
+          "0028 creates and alters nothing "
+          f"(tables {sorted(tables)}, "
+          f"indexes {sorted(indexes)}, "
+          f"functions {functions}, "
+          f"triggers {sorted(triggers)}, "
+          f"alters {sorted(alters)})")
+    check(flat.count("RAISE EXCEPTION") == 13
+          and flat.count(
+              "RAISE EXCEPTION "
+              "'duetvault append acl audit preflight "
+              "failed'") == 13,
+          "0028 preflight raises are the thirteen generic "
+          "ones")
+    check("DETAIL" not in code,
+          "0028 no DETAIL in guard errors")
+    check(len(re.findall(r"\bexecute\b", scan)) == 0,
+          "0028 no dynamic execution, EXECUTE only as an "
+          "exploded privilege literal")
+
+    # Every audited object name is load-bearing: each table
+    # name is pinned in the identity, table ACL, attacl and
+    # TOAST lists plus the type ACL list (seven quoted
+    # occurrences), each function in the identity, overload
+    # and function ACL lists (three), each array type once
+    # in the type ACL list.
+    for table in EXPECTED_TABLES_0028:
+        check(flat.count(f"'{table}'") == 7,
+              f"0028 table {table} pinned in every list")
+        check(flat.count(f"'_{table}'") == 1,
+              f"0028 array type _{table} pinned once")
+    for name in EXPECTED_FUNCTIONS_0028:
+        check(flat.count(f"'{name}'") == 3,
+              f"0028 function {name} pinned in every list")
+
+    _check_markers(check, flat, MARKERS_0028,
+                   BOUND_MARKERS_0028, "0028 ")
+    for label, rows in (
+            ("relacl", EXPECTED_RELACL_0028),
+            ("function acl", EXPECTED_FUNCTION_ACL_0028),
+            ("type acl", EXPECTED_TYPE_ACL_0028),
+            ("schema acl", EXPECTED_SCHEMA_ACL_0028),
+            ("default acl", EXPECTED_DEFAULT_ACL_0028)):
+        check(all(flat.count(f"'{row}'") == 1 for row in rows),
+              f"0028 preflight {label} exact rows "
+              f"({len(rows)} rows)")
+    # No worker, PUBLIC or migrator entry can hide in the
+    # pinned arrays: every exploded row is owner- or
+    # app-granted, granted by the owner, never grantable.
+    check(all(":duetvault_worker:" not in row
+              and ":duetvault_migrator:" not in row
+              and ":true:" not in row
+              for row in EXPECTED_RELACL_0028
+              + EXPECTED_FUNCTION_ACL_0028
+              + EXPECTED_TYPE_ACL_0028),
+          "0028 pinned object ACL carries no worker, "
+          "migrator or grantable entry")
+
+    _check_forbidden(check, scan, FORBIDDEN_WORDS_0028,
+                     "0028 ",
+                     skip_phrases=("if not exists",
+                                   "quote_ident"))
+    check(scan.count("quote_ident") == 2
+          and scan.count("if not exists") == 1,
+          "0028 quote_ident and IF NOT EXISTS only in the "
+          "session and ledger pins")
+    identifiers = re.findall(r"[a-z][a-z0-9_]*", scan)
+    check(all(
+        not any(fragment in identifier.replace(
+            "session_user", "")
+            for fragment in (
+                "secret", "plaintext", "digest", "password",
+                "token", "pii", "hmac", "pepper", "passkey",
+                "session", "payload", "credential",
+                "address", "phone", "signature", "bearer",
+                "jwt", "salt", "nonce", "cookie", "url",
+                "location", "private", "label", "manifest",
+                "ciphertext", "assertion", "attestation",
+                "evidence", "wipe", "push", "content",
+                "verification", "endpoint"))
+        for identifier in identifiers),
+        "0028 no secret-bearing identifier fragment "
+        "outside the session_user allowlist")
+    check(len(re.findall(r"\bpublic\b", scan)) == 0,
+          "0028 PUBLIC never a code target, audit only")
+    statements = _grant_statements(sql)
+    grant_matrix, grant_unparsed = _parse_grant_matrix(
+        statements, "grant")
+    revoke_matrix, revoke_unparsed = _parse_grant_matrix(
+        statements, "revoke")
+    check(grant_matrix == EXPECTED_GRANTS_0028
+          and not grant_unparsed,
+          "0028 grant matrix exact, grants nothing "
+          f"(found {sorted(grant_matrix)}, "
+          f"unparsed {grant_unparsed})")
+    check(revoke_matrix == EXPECTED_REVOKES_0028
+          and not revoke_unparsed,
+          "0028 revoke matrix exact, revokes nothing, no "
+          f"auto-revoke (found {sorted(revoke_matrix)}, "
+          f"unparsed {revoke_unparsed})")
+    check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
+                                 scan))) == []
+          and "with grant option" not in scan
+          and "all privileges" not in scan,
+          "0028 no role named in code, no grant option, no "
+          "ALL PRIVILEGES")
+    _check_balance(check, bare, [], "0028 ",
+                   "0028 dollar-quote markers pair with the "
+                   "one audit DO block",
+                   extra_dollar_blocks=1)
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0028(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0028."""
+    once = _fixture_once(sql, "0028 ")
+    fixtures = [
+        ("0028 table dropped from identity list rejected",
+         once("'account_lock_operations', 'account_locks',",
+              "'account_lock_operations',"), True),
+        ("0028 function dropped from identity list rejected",
+         once("'guard_account_lock_operations', "
+              "'guard_account_locks',",
+              "'guard_account_lock_operations',"), True),
+        ("0028 array type dropped from type list rejected",
+         once("'_account_lock_operations', "
+              "'_account_locks',",
+              "'_account_lock_operations',"), True),
+        ("0028 app privilege widened rejected",
+         once("'account_lock_operations:duetvault_app:"
+              "INSERT:false:duetvault_owner'",
+              "'account_lock_operations:duetvault_app:"
+              "DELETE:false:duetvault_owner'"), True),
+        ("0028 worker entry added rejected",
+         once("'account_locks:duetvault_app:SELECT:false:"
+              "duetvault_owner'",
+              "'account_locks:duetvault_worker:SELECT:false:"
+              "duetvault_owner'"), True),
+        ("0028 grantable entry rejected",
+         once("'account_locks:duetvault_app:SELECT:false:"
+              "duetvault_owner'",
+              "'account_locks:duetvault_app:SELECT:true:"
+              "duetvault_owner'"), True),
+        ("0028 owner entry dropped rejected",
+         once("'account_locks:duetvault_owner:MAINTAIN:"
+              "false:duetvault_owner',", ""), True),
+        ("0028 function acl widened to app rejected",
+         once("'guard_account_locks:duetvault_owner:"
+              "EXECUTE:false:duetvault_owner'",
+              "'guard_account_locks:duetvault_app:"
+              "EXECUTE:false:duetvault_owner'"), True),
+        ("0028 type acl widened to worker rejected",
+         once("'account_locks:duetvault_owner:USAGE:false:"
+              "duetvault_owner'",
+              "'account_locks:duetvault_worker:USAGE:false:"
+              "duetvault_owner'"), True),
+        ("0028 attacl pin dropped rejected",
+         once("a.attacl IS NOT NULL", "a.attacl IS NULL"),
+         True),
+        ("0028 toast pin dropped rejected",
+         once("tc.relacl IS NOT NULL", "tc.relacl IS NULL"),
+         True),
+        ("0028 sequence pin dropped rejected",
+         once("relkind = 'S'", "relkind = 'x'"), True),
+        ("0028 default acl pin dropped rejected",
+         once("WHERE d.defaclrole IN (owner_oid, "
+              "migrator_oid,", "WHERE true OR d.defaclrole "
+              "IN (owner_oid, migrator_oid,"), True),
+        ("0028 default acl row widened rejected",
+         once("'duetvault_owner:app:r:duetvault_owner:"
+              "SELECT:false:duetvault_owner'",
+              "'duetvault_owner:app:r:duetvault_worker:"
+              "SELECT:false:duetvault_owner'"), True),
+        ("0028 schema acl widened rejected",
+         once("'duetvault_worker:USAGE:false:"
+              "duetvault_owner'",
+              "'duetvault_worker:CREATE:false:"
+              "duetvault_owner'"), True),
+        ("0028 ledger shrunk to 27 rejected",
+         once("FROM migration.applied_migrations) <> 28",
+              "FROM migration.applied_migrations) <> 27"),
+         True),
+        ("0028 own ledger row dropped rejected",
+         once("'28:0028_append_acl_audit.sql'",
+              "'28:0028_other.sql'"), True),
+        ("0028 identity count loosened rejected",
+         once("pronargs = 0", "pronargs >= 0"), True),
+        ("0028 grant statement inserted rejected",
+         once("\nCOMMIT;",
+              "\nGRANT SELECT ON app.account_locks "
+              "TO duetvault_worker;\n\nCOMMIT;"), True),
+        ("0028 revoke statement inserted rejected",
+         once("\nCOMMIT;",
+              "\nREVOKE ALL ON TABLE app.account_locks "
+              "FROM PUBLIC;\n\nCOMMIT;"), True),
+        ("0028 alter statement inserted rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_locks "
+              "DISABLE ROW LEVEL SECURITY;\n\nCOMMIT;"),
+         True),
+        ("0028 comment-only noise accepted",
+         sql + "\n-- audit note, no statement\n", False),
+        ("0028 reformat-only noise accepted",
+         once("BEGIN;\n", "BEGIN;\n\n\n"), False),
+    ]
+    _assert_fixtures_mutated(sql, fixtures, "0028 ")
+    return fixtures
+
+
 def validate_state_inventory_assert(runner_text: str):
     """Frozen executor-contract assert: exact inventory, raise-only."""
     checker = _Checker()
@@ -27749,6 +28141,8 @@ def main() -> int:
          validate_0026, mutation_fixtures_0026),
         ("0027_former_recipient_notification", MIGRATION_0027,
          validate_0027, mutation_fixtures_0027),
+        ("0028_append_acl_audit", MIGRATION_0028,
+         validate_0028, mutation_fixtures_0028),
         ("migration_runner STATE_INVENTORY_ASSERT_SQL "
          "(executor contract, not executed)", MIGRATION_RUNNER,
          validate_state_inventory_assert,
