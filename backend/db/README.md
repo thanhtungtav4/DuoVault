@@ -11,8 +11,10 @@ và slice 0025 (kind audit + thông báo, append-after-grants
 thứ sáu và slice ALTER đầu tiên của chuỗi) là nháp chưa áp
 dụng trên PostgreSQL 17 thật, chưa parser-verified. Fixture
 PG17 đã bump `LAST_MIGRATION` 22→25 kèm assert ledger/catalog
-exact (fixture tụt sau chuỗi 0023–0025), lượt chạy thật của
-fixture mới còn residual.
+exact (fixture tụt sau chuỗi 0023–0025) và plant-test
+preflight 0025 (plant từng dạng drift định nghĩa trên bốn
+bảng đích, đòi reject, rollback), lượt chạy thật của fixture
+mới còn residual.
 [Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
 Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
 Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
@@ -1068,9 +1070,16 @@ là trạng thái lịch sử ở thời điểm viết slice.
   (0004/0014/0019 bất biến, không sửa file của chúng):
   preflight fail-closed session/role exact + đúng 25 hàng
   state gồm hàng của chính nó + catalog tiền trạng exact
-  bốn bảng đích (cột/constraint/index/trigger, dedupe theo
-  cột cũ, bốn function thay thế theo thuộc tính +
-  `md5(prosrc)`); audit 34→46 kind (restore_failed, hai
+  bốn bảng đích theo định nghĩa, không chỉ theo tên (hash
+  định nghĩa constraint gồm `conkey`/`confkey`/`confrelid`/
+  action + token stream `conbin` chuẩn hoá và literal
+  multiset, index gồm `indkey`/`indclass`/`indcollation`/
+  `indoption`/`indpred`/`indexprs`, trigger gồm `tgtype`/
+  deferrable/`tgqual`/`tgattr` + RI nội bộ, cột gồm
+  `attcollation`/`attacl`, `relacl`/`nspacl`/`proacl` exact,
+  không rule `pg_rewrite`, `guard_fail` + bốn function thay
+  thế theo thuộc tính + `md5(prosrc)`; hash do checker suy
+  từ text nguồn 0004/0014); audit 34→46 kind (restore_failed, hai
   promote chuyển két, ba khóa khôi phục, hai OTP, bốn khóa
   tài khoản) trên bốn nguồn mới, mười một cột payload mục +
   mười một cột fingerprint đầu sổ (mục đích/lý do/thẩm
@@ -1473,13 +1482,13 @@ append-only không khóa share, kể cả khóa lén qua danh sách
 parser mở rộng mọi tên trong `OF` và khóa trần tính mọi
 source trong statement); fixture
 semantic đỏ ở marker/bound/matrix/inventory nghĩa thật,
-không chỉ hash), slice 0025 có 176 kiểm tra và 72 fixture
+không chỉ hash), slice 0025 có 212 kiểm tra và 89 fixture
 đột biến (gồm marker/fixture semantic từng literal
 kind/nguồn/mục đích/lý do/thẩm quyền/pha, biên
 failures/version/OTP/lockout, giao thức
 NOT VALID→DROP→VALIDATE→RENAME, cột NOT NULL/DEFAULT,
 backfill, dedupe thiếu trục payload, grant mới và preflight
-catalog/digest; fixture bị reject đỏ ở
+catalog/định nghĩa/ACL/digest; fixture bị reject đỏ ở
 marker/bound/inventory/matrix thật, không chỉ hash).
 Riêng bootstrap 0000 có 67 kiểm tra và 73 fixture đột biến,
 slice 0019 có 241 kiểm tra và 216

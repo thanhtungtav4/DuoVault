@@ -23,7 +23,16 @@ MIGRATOR = "duetvault_migrator"
 # and 0025 is an ALTER slice with no net table, function, index
 # or trigger change. No assertion is loosened: every total stays
 # an exact equality, and the ACL/catalog checks grow to cover
-# the 0023-0025 objects.
+# the 0023-0025 objects. Before 0025 applies, the plant checks
+# below apply the chain to 0024, plant one definition drift at
+# a time on the four 0025 target tables (check/FK/unique
+# constraint definition, index option/predicate/opclass/
+# expression, trigger timing/WHEN/UPDATE OF/deferrable,
+# guard_fail body, table/schema/function/column ACL, rewrite
+# rule, column collation, dropped column) inside a transaction
+# with the 0025 state row inserted, and require the 0025
+# preflight to reject it; each plant rolls back, so the clean
+# 0025 apply that follows proves the unplanted catalog passes.
 LAST_MIGRATION = 25
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
@@ -61,14 +70,16 @@ def fixture():
         docker("stop", "-t", "3", cid, stdout=subprocess.DEVNULL)
 
 
-def psql(cid, user):
-    return ["docker", "exec", "-i", cid, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+def psql(cid, user, on_error_stop=True):
+    return ["docker", "exec", "-i", cid, "psql", "-XqAt",
+            "-v", f"ON_ERROR_STOP={1 if on_error_stop else 0}",
             "-v", "SHOW_CONTEXT=errors", "-P", "pager=off", "-U", user, "-d", DATABASE]
 
 
 class Session:
-    def __init__(self, cid):
-        self.proc = subprocess.Popen(psql(cid, MIGRATOR), stdin=subprocess.PIPE,
+    def __init__(self, cid, on_error_stop=True):
+        self.proc = subprocess.Popen(psql(cid, MIGRATOR, on_error_stop),
+                                     stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, encoding="utf-8")
 
     def send(self, query):
@@ -127,7 +138,7 @@ def plan(s):
                                   app_schema_exists=app, migration_schema_exists=schema)
 
 
-def run(cid, expected_pending):
+def run(cid, expected_pending, final=True):
     with contextlib.closing(Session(cid)) as s:
         s.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
         pending = plan(s).pending
@@ -148,6 +159,17 @@ def run(cid, expected_pending):
             rows = s.bind(verify.sql, verify.parameters)
             require(rows == [f"{m.version}|{m.name}|{m.sha256}"], "post-commit row mismatch")
         complete = plan(s)
+        if not final:
+            # Stopped before the last migration so the plant
+            # checks can prove its preflight rejects definition
+            # drift; the ledger and pending set stay exact.
+            require(len(complete.applied) == LAST_MIGRATION - 1
+                    and [m.version for m in complete.pending] == [LAST_MIGRATION],
+                    "pre-plant ledger mismatch")
+            require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
+            print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION - 1}; "
+                  f"pending={LAST_MIGRATION} for plant checks", flush=True)
+            return
         require(len(complete.applied) == LAST_MIGRATION and not complete.pending, "ledger mismatch")
         # Final catalog/grants, not just 19 success messages.
         stats = s.send("""SELECT count(*),
@@ -388,6 +410,166 @@ def check_0025_catalog(s):
     )], "0025 replaced function ACL mismatch: " + repr(funcs))
 
 
+# One planted definition drift per case, each on a 0025 target
+# table or a pinned function/schema, applied as the owner
+# inside a transaction that also carries the 0025 state row.
+# The 0025 file must fail its preflight (the transaction stays
+# aborted, so the probe after the file returns no row); the
+# plant then rolls back and the ledger must still hold exactly
+# the 24 applied rows. A plant that itself fails to apply is
+# caught by the 'planted' probe before the file is sent, so a
+# broken plant cannot masquerade as a preflight rejection.
+PLANTS_0025 = [
+    ("check constraint definition widened",
+     "ALTER TABLE app.account_audit_logs "
+     "DROP CONSTRAINT ck_account_audit_logs_phase;\n"
+     "ALTER TABLE app.account_audit_logs "
+     "ADD CONSTRAINT ck_account_audit_logs_phase CHECK "
+     "(phase IN ('open', 'closed', 'finished', 'deleted', "
+     "'planted'));"),
+    ("check constraint not validated",
+     "ALTER TABLE app.account_audit_logs "
+     "DROP CONSTRAINT ck_account_audit_logs_phase;\n"
+     "ALTER TABLE app.account_audit_logs "
+     "ADD CONSTRAINT ck_account_audit_logs_phase CHECK "
+     "(phase IN ('open', 'closed', 'finished', 'deleted')) "
+     "NOT VALID;"),
+    ("foreign key delete action changed",
+     "ALTER TABLE app.account_audit_logs "
+     "DROP CONSTRAINT fk_account_audit_logs_account;\n"
+     "ALTER TABLE app.account_audit_logs "
+     "ADD CONSTRAINT fk_account_audit_logs_account "
+     "FOREIGN KEY (account_id) REFERENCES app.accounts "
+     "(account_id) ON DELETE CASCADE ON UPDATE NO ACTION;"),
+    ("unique constraint key columns changed",
+     "ALTER TABLE app.notification_delivery_undeleted_refs "
+     "DROP CONSTRAINT uq_notification_delivery_undeleted_refs_key;\n"
+     "ALTER TABLE app.notification_delivery_undeleted_refs "
+     "ADD CONSTRAINT uq_notification_delivery_undeleted_refs_key "
+     "UNIQUE NULLS NOT DISTINCT (delivery_id, ref_kind);"),
+    ("index ordering option changed",
+     "DROP INDEX app.ix_notification_deliveries_claim_expiry;\n"
+     "CREATE INDEX ix_notification_deliveries_claim_expiry "
+     "ON app.notification_deliveries (claim_expires_at DESC) "
+     "WHERE state_kind = 'claimed';"),
+    ("index predicate narrowed",
+     "DROP INDEX app.ix_notification_deliveries_due;\n"
+     "CREATE INDEX ix_notification_deliveries_due "
+     "ON app.notification_deliveries "
+     "(next_attempt_at, delivery_id) "
+     "WHERE state_kind = 'pending';"),
+    ("index opclass and collation changed",
+     "DROP INDEX app.uq_notification_deliveries_dedupe;\n"
+     "CREATE UNIQUE INDEX uq_notification_deliveries_dedupe "
+     "ON app.notification_deliveries ("
+     "source_kind text_pattern_ops, source_operation_id, "
+     "notify_target, variant_kind, subkind, "
+     "kind_subject_device_id, kind_from_device_id, "
+     "kind_to_device_id, kind_primary_device_id, "
+     "kind_to_identity_id, closure_outcome, recipient_kind, "
+     "recipient_account_id, recipient_device_id, "
+     "recipient_identity_id, recipient_closure_id) "
+     "NULLS NOT DISTINCT;"),
+    ("index expression planted",
+     "DROP INDEX app.ix_notification_deliveries_claim_expiry;\n"
+     "CREATE INDEX ix_notification_deliveries_claim_expiry "
+     "ON app.notification_deliveries "
+     "((lower(state_kind))) "
+     "WHERE state_kind = 'claimed';"),
+    ("trigger timing narrowed",
+     "DROP TRIGGER trg_account_audit_logs_guard "
+     "ON app.account_audit_logs;\n"
+     "CREATE TRIGGER trg_account_audit_logs_guard "
+     "BEFORE INSERT ON app.account_audit_logs "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_audit_logs();"),
+    ("trigger when clause planted",
+     "DROP TRIGGER trg_account_audit_logs_guard "
+     "ON app.account_audit_logs;\n"
+     "CREATE TRIGGER trg_account_audit_logs_guard "
+     "BEFORE INSERT OR UPDATE OR DELETE "
+     "ON app.account_audit_logs FOR EACH ROW "
+     "WHEN (NEW.phase IS NOT NULL) "
+     "EXECUTE FUNCTION app.guard_account_audit_logs();"),
+    ("trigger update-of column planted",
+     "DROP TRIGGER trg_account_audit_logs_guard "
+     "ON app.account_audit_logs;\n"
+     "CREATE TRIGGER trg_account_audit_logs_guard "
+     "BEFORE INSERT OR UPDATE OF phase OR DELETE "
+     "ON app.account_audit_logs FOR EACH ROW "
+     "EXECUTE FUNCTION app.guard_account_audit_logs();"),
+    ("constraint trigger initially immediate",
+     "DROP TRIGGER trg_account_audit_logs_valid "
+     "ON app.account_audit_logs;\n"
+     "CREATE CONSTRAINT TRIGGER trg_account_audit_logs_valid "
+     "AFTER INSERT OR UPDATE ON app.account_audit_logs "
+     "DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW "
+     "EXECUTE FUNCTION app.validate_account_audit_log();"),
+    ("guard_fail body replaced",
+     "CREATE OR REPLACE FUNCTION app.guard_fail() "
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("table acl widened",
+     "GRANT DELETE ON app.account_audit_logs "
+     "TO duetvault_worker;"),
+    ("column acl planted",
+     "GRANT SELECT (phase) ON app.account_audit_logs "
+     "TO duetvault_worker;"),
+    ("schema acl widened",
+     "GRANT CREATE ON SCHEMA app TO duetvault_worker;"),
+    ("function acl widened",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.guard_account_audit_logs() TO duetvault_app;"),
+    ("rewrite rule planted",
+     "CREATE RULE planted_rule AS ON INSERT "
+     "TO app.account_audit_logs DO INSTEAD NOTHING;"),
+    ("column collation changed",
+     "ALTER TABLE app.account_audit_log_entries "
+     "ALTER COLUMN enrollment_method TYPE text "
+     "COLLATE \"C\";"),
+    ("dropped column planted",
+     "ALTER TABLE app.notification_delivery_undeleted_refs "
+     "ADD COLUMN planted_axis text;\n"
+     "ALTER TABLE app.notification_delivery_undeleted_refs "
+     "DROP COLUMN planted_axis;"),
+]
+
+
+def check_0025_preflight_plants(cid):
+    files = runner.discover_migrations(DB / "migrations")
+    migration = [m for m in files if m.version == LAST_MIGRATION][0]
+    _begin, insert, source, _verify = runner.build_apply_steps(migration)
+    data = (DB / "migrations" / source.source_name).read_bytes()
+    require(runner.validate_file_bytes(migration.name, data)
+            == source.source_sha256, migration.name)
+    b64 = base64.b64encode(data).decode("ascii")
+    with contextlib.closing(Session(cid, on_error_stop=False)) as s:
+        s.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+        for label, plant in PLANTS_0025:
+            print(f"plant check: {label}", flush=True)
+            s.send("BEGIN;")
+            s.send(plant)
+            s.bind(insert.sql, insert.parameters)
+            require(s.send("SELECT 'planted';") == ["planted"],
+                    f"plant itself failed: {label}")
+            s.send(f"SELECT convert_from(decode('{b64}', 'base64'),'UTF8')\n\\gexec")
+            probe = s.send("SELECT 'applied';")
+            s.send("ROLLBACK;")
+            require(probe == [],
+                    f"0025 preflight accepted plant: {label}")
+            require(s.send(
+                "SELECT count(*) FROM migration.applied_migrations;")
+                == [str(LAST_MIGRATION - 1)],
+                f"plant left state behind: {label}")
+        require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"],
+                "unlock failed")
+    print(f"plant checks: {len(PLANTS_0025)} definition drifts "
+          "rejected by the 0025 preflight, each rolled back",
+          flush=True)
+
+
 def main():
     print(f"Python {sys.version.split()[0]}", flush=True)
     docker("version", "--format", "Docker client={{.Client.Version}} server={{.Server.Version}}")
@@ -400,7 +582,9 @@ def main():
         subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(),
                        check=True)
         print("bootstrap 0000 applied separately", flush=True)
-        run(cid, range(1, LAST_MIGRATION + 1))
+        run(cid, range(1, LAST_MIGRATION), final=False)
+        check_0025_preflight_plants(cid)
+        run(cid, [LAST_MIGRATION])
         run(cid, ())
 
 

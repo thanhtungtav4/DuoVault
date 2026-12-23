@@ -20,15 +20,47 @@
 -- exact 25 applied rows 1:0001_foundation.sql through
 -- 25:0025_audit_notification_kinds.sql including this file's
 -- own row, which the executor inserts in the same transaction
--- before sending the file, the owner-owned schema app, and the
--- exact pre-state catalog of its four target tables -- columns
--- by name, type and nullability in position order, constraints
--- by name, type and validated flag, indexes and triggers by
--- name, the dedupe index by its exact old column list, and the
--- four functions it replaces by attributes and body digest --
--- so a planted column, constraint, index, trigger or function
--- body on a target table fails here instead of being adopted
--- or silently widened). Running the chain by hand (for example
+-- before sending the file, the owner-owned schema app with its
+-- exact ACL, and the exact pre-state catalog of its four
+-- target tables by definition, not by name alone -- columns
+-- by name, type and nullability in position order with
+-- collation and no column ACL or dropped column, every
+-- constraint (check, foreign key, primary key, unique and
+-- constraint trigger) by validated, deferrable, inheritance,
+-- local and namespace flags, its conkey and confkey column
+-- lists, confrelid target, confdeltype, confupdtype and
+-- confmatchtype actions, its backing index, and for a check
+-- constraint the md5 of the normalized pg_get_expr(conbin)
+-- token stream plus the exact literal multiset (normalization
+-- erases only deparse spelling -- case, casts, pg_catalog
+-- qualification, IN against = ANY (ARRAY[...]), NOT IN
+-- against <> ALL (ARRAY[...]), EXTRACT against
+-- date_part('epoch', ...), quoted integer constants,
+-- parentheses, brackets and spacing, with the source BETWEEN
+-- expanded to its >= / <= deparse form by the checker that
+-- derives the hash -- so token order, operators, identifiers
+-- and literals are pinned and only a regrouping that keeps
+-- the exact token stream is not distinguished), every index
+-- by unique, primary, nulls-not-distinct, immediate,
+-- clustered, exclusion, replica-identity, valid, ready and
+-- live flags, key count, access method, tablespace, options,
+-- indkey columns, indclass operator classes, indcollation
+-- collations, indoption ordering, the normalized indpred
+-- predicate and no indexprs expression, the dedupe index by
+-- its exact old column list, every user trigger by tgtype,
+-- tgdeferrable, tginitdeferred, enabled state, tgqual IS
+-- NULL, tgattr empty, no arguments or transition tables and
+-- its constraint binding, the internal RI triggers of the
+-- eight foreign keys touching the target tables by
+-- constraint, table, function, tgtype, deferrable flags,
+-- enabled state and tgqual IS NULL, no pg_rewrite rule, no
+-- row security and no policy, the exact relacl of the four
+-- tables, guard_fail and the four functions it replaces by
+-- owner, attributes, return type, exact proacl and body
+-- digest -- so a planted or redefined column, constraint,
+-- index, trigger, rule, ACL or function body on a target
+-- table fails here instead of being adopted or silently
+-- widened). Running the chain by hand (for example
 -- in psql) is not a valid path: without executor-created state
 -- this file fails its preflight on purpose.
 -- This slice closes the persistence lag of the account audit
@@ -118,19 +150,29 @@ BEGIN;
 -- Preflight, fail-closed, in the append-after-grants shape: the
 -- exact executor session and roles of slice 0019, the exact 25
 -- applied rows including this file's own row, schema app owned
--- by the owner, and the exact pre-state catalog of the four
--- target tables this ALTER touches or pins
+-- by the owner with its exact ACL, and the exact pre-state
+-- catalog of the four target tables this ALTER touches or pins
 -- (account_audit_logs, account_audit_log_entries,
 -- notification_deliveries and
--- notification_delivery_undeleted_refs): columns by name, type
--- and nullability in position order with no default, identity
--- or generated axis anywhere, constraints by name, type and
--- validated flag, indexes and triggers by name, the dedupe
--- index by its exact old column list and unique nulls not
--- distinct shape, no row security and no policy, no PUBLIC
--- privilege on a target table or a replaced function, and the
--- four replaced functions by owner, attributes and body
--- digest. Drift elsewhere in the earlier inventory or grant
+-- notification_delivery_undeleted_refs) by definition, not by
+-- name alone: columns by name, type and nullability in
+-- position order with no default, identity or generated axis
+-- anywhere, collation and no column ACL or dropped column,
+-- constraints (including the four constraint-trigger rows)
+-- by name, type and validated flag in the arrays below and by
+-- full definition hash further down (flags, conkey, confkey,
+-- confrelid, confdeltype, confupdtype, confmatchtype, backing
+-- index, normalized conbin token stream and literal multiset
+-- for checks), indexes and triggers by name in the arrays
+-- below and by full definition hash further down (indkey,
+-- indclass, indcollation, indoption, indpred, indexprs;
+-- tgtype, tgdeferrable, tginitdeferred, tgqual, tgattr), the
+-- dedupe index by its exact old column list and unique nulls
+-- not distinct shape, no pg_rewrite rule, no row security and
+-- no policy, the exact relacl of the four tables, and
+-- guard_fail plus the four replaced functions by owner,
+-- attributes, return type, exact proacl and body digest.
+-- Drift elsewhere in the earlier inventory or grant
 -- matrix after those slices ran is not re-asserted here: it
 -- rests on the reviewed chain, the executor state assert and
 -- operations, as recorded in the design note. The one generic
@@ -294,12 +336,13 @@ BEGIN
         RAISE EXCEPTION 'duetvault audit notification kinds preflight failed';
     END IF;
     -- The four target tables exist in schema app under the
-    -- owner with the slice 0019 table attributes, guard_fail
-    -- exists owner-owned and not security definer, and the
-    -- four functions this slice replaces exist with their
-    -- exact frozen attributes and body digests and no PUBLIC
-    -- privilege: a planted or drifted guard body fails here
-    -- instead of being replaced over.
+    -- owner with the slice 0019 table attributes, and
+    -- guard_fail plus the four functions this slice replaces
+    -- exist with their exact frozen attributes and body
+    -- digests and no PUBLIC privilege (their exact proacl and
+    -- return types are pinned with the ACL block below): a
+    -- planted or drifted guard body, guard_fail included,
+    -- fails here instead of being replaced over.
     IF (SELECT count(*) FROM pg_class
             WHERE relnamespace = app_schema_oid
                 AND relkind = 'r'
@@ -333,7 +376,26 @@ BEGIN
             WHERE pronamespace = app_schema_oid
                 AND proname = 'guard_fail'
                 AND proowner = owner_oid
-                AND NOT prosecdef)
+                AND NOT prosecdef
+                AND pronargs = 0
+                AND prokind = 'f'
+                AND provolatile = 'v'
+                AND NOT proisstrict
+                AND proparallel = 'u'
+                AND prosupport = '0'::oid
+                AND NOT proleakproof
+                AND prolang = (SELECT oid FROM pg_language
+                    WHERE lanname = 'plpgsql')
+                AND proconfig IS NOT DISTINCT FROM
+                    ARRAY['search_path='
+                        || pg_catalog.quote_ident('')]
+                AND md5(prosrc) = 'f0902d7f564eaaa87589650d26f73d6c'
+                AND proacl IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM aclexplode(
+                        nullif(proacl, '{}'::aclitem[])) AS a
+                    WHERE a.grantee = 0))
         OR NOT EXISTS (
             SELECT 1 FROM pg_proc
             WHERE pronamespace = app_schema_oid
@@ -442,13 +504,16 @@ BEGIN
     -- axis was added, dropped, retyped or reordered since
     -- slices 0004 and 0014), no default, identity or generated
     -- axis on any target column, constraints by name, type and
-    -- validated flag (so no _0025 constraint pre-exists and
-    -- every constraint this slice drops is the validated
-    -- original), indexes by name with every index valid, ready
-    -- and live under the owner, triggers by name and function
-    -- with none disabled, and the dedupe index by its exact
-    -- old column list in its unique nulls not distinct shape
-    -- with no predicate and no expression.
+    -- validated flag including the constraint-trigger rows
+    -- (so no _0025 constraint pre-exists and every constraint
+    -- this slice drops is the validated original), indexes by
+    -- name with every index valid, ready and live under the
+    -- owner, triggers by name and function with none disabled,
+    -- and the dedupe index by its exact old column list in its
+    -- unique nulls not distinct shape with no predicate and no
+    -- expression. The definition hashes, exact ACLs and rule
+    -- assert below pin what these name arrays cannot: the
+    -- definition behind each name.
     IF EXISTS (
             SELECT 1 FROM pg_attribute AS a
             JOIN pg_class AS c ON c.oid = a.attrelid
@@ -574,7 +639,8 @@ BEGIN
                 'ck_account_audit_logs_policy:c:true',
                 'ck_account_audit_logs_sequences:c:true',
                 'fk_account_audit_logs_account:f:true',
-                'pk_account_audit_logs:p:true']
+                'pk_account_audit_logs:p:true',
+                'trg_account_audit_logs_valid:t:true']
         OR (SELECT array_agg(ic.relname::text
                 ORDER BY ic.relname COLLATE "C")
             FROM pg_index AS ix
@@ -644,6 +710,7 @@ BEGIN
                 'fk_account_audit_log_entries_actor_device:f:true',
                 'fk_account_audit_log_entries_log:f:true',
                 'pk_account_audit_log_entries:p:true',
+                'trg_account_audit_log_entries_valid:t:true',
                 'uq_account_audit_log_entries_source_operation:u:true']
         OR (SELECT array_agg(ic.relname::text
                 ORDER BY ic.relname COLLATE "C")
@@ -753,7 +820,8 @@ BEGIN
                 'fk_notification_deliveries_context_account:f:true',
                 'fk_notification_deliveries_context_space:f:true',
                 'fk_notification_deliveries_recipient_account:f:true',
-                'pk_notification_deliveries:p:true']
+                'pk_notification_deliveries:p:true',
+                'trg_notification_deliveries_valid:t:true']
         OR (SELECT array_agg(ic.relname::text
                 ORDER BY ic.relname COLLATE "C")
             FROM pg_index AS ix
@@ -805,6 +873,7 @@ BEGIN
                 'ck_notification_delivery_undeleted_refs_matrix:c:true',
                 'fk_notification_delivery_undeleted_refs_delivery:f:true',
                 'fk_notification_delivery_undeleted_refs_space:f:true',
+                'trg_notification_delivery_undeleted_refs_valid:t:true',
                 'uq_notification_delivery_undeleted_refs_key:u:true']
         OR (SELECT array_agg(ic.relname::text
                 ORDER BY ic.relname COLLATE "C")
@@ -827,6 +896,548 @@ BEGIN
             IS DISTINCT FROM ARRAY[
                 'trg_notification_delivery_undeleted_refs_guard:guard_notification_delivery_undeleted_refs',
                 'trg_notification_delivery_undeleted_refs_valid:validate_notification_delivery'] THEN
+        RAISE EXCEPTION 'duetvault audit notification kinds preflight failed';
+    END IF;
+    -- Definition hashes, derived by the static checker from
+    -- the frozen slice 0004 and 0014 inventories and file text
+    -- (never copied from this file), so a same-named object
+    -- recreated with a different definition fails here instead
+    -- of passing on name alone. Constraints: all 64 rows on
+    -- the four target tables (47 check, 8 foreign key, 3
+    -- primary key, 2 unique, 4 constraint trigger) by table,
+    -- name, type, validated, deferrable, deferred, no-inherit,
+    -- local and inheritance-count flags, constraint namespace,
+    -- conkey and confkey column lists in key order, confrelid
+    -- as schema-qualified target table, confdeltype,
+    -- confupdtype and confmatchtype, backing index name, and
+    -- for a check constraint the md5 of the normalized
+    -- pg_get_expr(conbin) token stream plus the md5 of its
+    -- exact literal multiset. The normalization chain below
+    -- erases only deparse spelling: case (the literal multiset
+    -- beside it keeps literal case exact), pg_catalog
+    -- qualification, casts, EXTRACT against
+    -- date_part('epoch', ...), IN against = ANY (ARRAY[...]),
+    -- NOT IN against <> ALL (ARRAY[...]), quoted integer
+    -- constants, parentheses, brackets and spacing; the
+    -- checker expands each source BETWEEN to the >= / <= form
+    -- PostgreSQL deparses. Token order, operators, identifiers
+    -- and literals stay pinned; a regrouping that preserves
+    -- the exact token stream is the one form not distinguished.
+    -- Indexes: all 13 by name, namespace, table, unique,
+    -- primary, nulls-not-distinct, immediate, clustered,
+    -- exclusion, replica-identity, valid, ready and live
+    -- flags, attribute and key counts, access method,
+    -- tablespace, options, indkey columns, indclass operator
+    -- classes, indcollation collations as
+    -- schema.name:provider:deterministic, indoption ordering,
+    -- the normalized indpred predicate and indexprs IS NULL.
+    -- User triggers: all 8 by name, table, schema-qualified
+    -- function, tgtype, tgdeferrable, tginitdeferred, enabled
+    -- state, tgqual IS NULL, tgattr empty, no arguments, no
+    -- transition tables and constraint binding. Internal RI
+    -- triggers of the eight foreign keys touching the target
+    -- tables: all 32 by constraint, table, schema-qualified
+    -- function, tgtype, deferrable flags, enabled state and
+    -- tgqual IS NULL, with no other internal trigger on a
+    -- target table. Columns: all 106 by table, name,
+    -- attcollation as schema.name:provider:deterministic (or
+    -- none for a non-collatable type), attacl IS NULL and
+    -- atttypmod, with no dropped column anywhere on the four
+    -- tables.
+    IF encode(sha256(convert_to(coalesce((
+            SELECT string_agg(
+                c.relname || ':' || con.conname || ':'
+                    || con.contype::text
+                    || ':' || con.convalidated
+                    || ':' || con.condeferrable
+                    || ':' || con.condeferred
+                    || ':' || con.connoinherit
+                    || ':' || con.conislocal
+                    || ':' || con.coninhcount
+                    || ':' || coalesce((
+                        SELECT nspname FROM pg_namespace
+                        WHERE oid = con.connamespace), '-')
+                    || ':' || coalesce((
+                        SELECT string_agg(a.attname::text, ','
+                                ORDER BY k.ord)
+                        FROM unnest(con.conkey)
+                            WITH ORDINALITY AS k(attnum, ord)
+                        JOIN pg_attribute AS a
+                            ON a.attrelid = con.conrelid
+                            AND a.attnum = k.attnum), '-')
+                    || ':' || coalesce((
+                        SELECT n.nspname || '.' || rc.relname
+                        FROM pg_class AS rc
+                        JOIN pg_namespace AS n
+                            ON n.oid = rc.relnamespace
+                        WHERE rc.oid = con.confrelid), '-')
+                    || ':' || coalesce((
+                        SELECT string_agg(a.attname::text, ','
+                                ORDER BY k.ord)
+                        FROM unnest(con.confkey)
+                            WITH ORDINALITY AS k(attnum, ord)
+                        JOIN pg_attribute AS a
+                            ON a.attrelid = con.confrelid
+                            AND a.attnum = k.attnum), '-')
+                    || ':' || CASE WHEN con.contype = 'f'
+                        THEN con.confdeltype::text ELSE '-' END
+                    || ':' || CASE WHEN con.contype = 'f'
+                        THEN con.confupdtype::text ELSE '-' END
+                    || ':' || CASE WHEN con.contype = 'f'
+                        THEN con.confmatchtype::text ELSE '-' END
+                    || ':' || coalesce((
+                        SELECT ic.relname::text FROM pg_class AS ic
+                        WHERE ic.oid = con.conindid), '-')
+                    || ':' || CASE WHEN con.contype = 'c' THEN md5(
+                        btrim(regexp_replace(regexp_replace(
+                        regexp_replace(regexp_replace(regexp_replace(
+                        regexp_replace(regexp_replace(regexp_replace(
+                        regexp_replace(lower(pg_get_expr(
+                            con.conbin, con.conrelid)),
+                            'pg_catalog\.', '', 'g'),
+                            '::(text|uuid|bigint|integer|boolean|numeric|double precision|timestamp with time zone|timestamp without time zone|interval|date)',
+                            '', 'g'),
+                            'date_part\(''epoch'',',
+                            'extract(epoch from', 'g'),
+                            '= any \(array\[', ' in (', 'g'),
+                            '<> all \(array\[', ' not in (', 'g'),
+                            '''(-?[0-9]+)''', '\1', 'g'),
+                            '[()\[\]]', '', 'g'),
+                            '(<>|<=|>=|=|<|>|\+|-|\*|/|%|,)',
+                            ' \1 ', 'g'),
+                            '\s+', ' ', 'g')))
+                        ELSE '-' END
+                    || ':' || CASE WHEN con.contype = 'c' THEN md5(
+                        coalesce((
+                            SELECT string_agg(m[1], ','
+                                    ORDER BY m[1] COLLATE "C")
+                            FROM regexp_matches(
+                                pg_get_expr(con.conbin,
+                                    con.conrelid),
+                                '''([^'']*)''', 'g') AS m
+                            WHERE m[1] <> 'epoch'
+                                AND m[1] !~ '^-?[0-9]+$'), ''))
+                        ELSE '-' END,
+                ',' ORDER BY c.relname COLLATE "C",
+                    con.conname COLLATE "C")
+            FROM pg_constraint AS con
+            JOIN pg_class AS c ON c.oid = con.conrelid
+            WHERE c.relnamespace = app_schema_oid
+                AND c.relname IN ('account_audit_logs',
+                    'account_audit_log_entries',
+                    'notification_deliveries',
+                    'notification_delivery_undeleted_refs')), ''),
+            'UTF8')), 'hex')
+            <> '9986b28a01b55cb07932adc65ad37dfd366f3d721d3ccfae11c881552dac31cd'
+        OR encode(sha256(convert_to(coalesce((
+            SELECT string_agg(
+                ic.relname || ':'
+                    || coalesce((
+                        SELECT nspname FROM pg_namespace
+                        WHERE oid = ic.relnamespace), '-')
+                    || ':' || t.relname
+                    || ':' || ix.indisunique
+                    || ':' || ix.indisprimary
+                    || ':' || ix.indnullsnotdistinct
+                    || ':' || ix.indimmediate
+                    || ':' || ix.indisclustered
+                    || ':' || ix.indisexclusion
+                    || ':' || ix.indisreplident
+                    || ':' || ix.indisvalid
+                    || ':' || ix.indisready
+                    || ':' || ix.indislive
+                    || ':' || ix.indnatts
+                    || ':' || ix.indnkeyatts
+                    || ':' || coalesce((
+                        SELECT amname FROM pg_am
+                        WHERE oid = ic.relam), '-')
+                    || ':' || ic.reltablespace
+                    || ':' || (ic.reloptions IS NULL)
+                    || ':' || coalesce((
+                        SELECT string_agg(
+                                coalesce(a.attname::text, '-'),
+                                ',' ORDER BY k.ord)
+                        FROM unnest(string_to_array(
+                                ix.indkey::text, ' ')::integer[])
+                            WITH ORDINALITY AS k(attnum, ord)
+                        LEFT JOIN pg_attribute AS a
+                            ON a.attrelid = t.oid
+                            AND a.attnum = k.attnum), '-')
+                    || ':' || coalesce((
+                        SELECT string_agg(coalesce(
+                                n.nspname || '.' || oc.opcname::text,
+                                '-'), ',' ORDER BY k.ord)
+                        FROM unnest(string_to_array(
+                                ix.indclass::text, ' ')::oid[])
+                            WITH ORDINALITY AS k(opc, ord)
+                        LEFT JOIN pg_opclass AS oc
+                            ON oc.oid = k.opc
+                        LEFT JOIN pg_namespace AS n
+                            ON n.oid = oc.opcnamespace), '-')
+                    || ':' || coalesce((
+                        SELECT string_agg(
+                                CASE WHEN k.col = '0'::oid
+                                    THEN '-'
+                                    ELSE coalesce((
+                                        SELECT cn.nspname || '.'
+                                                || co.collname || ':'
+                                                || co.collprovider::text
+                                                || ':'
+                                                || co.collisdeterministic
+                                        FROM pg_collation AS co
+                                        JOIN pg_namespace AS cn
+                                            ON cn.oid
+                                                = co.collnamespace
+                                        WHERE co.oid = k.col), '-')
+                                    END,
+                                ',' ORDER BY k.ord)
+                        FROM unnest(string_to_array(
+                                ix.indcollation::text, ' ')::oid[])
+                            WITH ORDINALITY AS k(col, ord)), '-')
+                    || ':' || replace(ix.indoption::text, ' ', ',')
+                    || ':' || CASE WHEN ix.indpred IS NULL
+                        THEN '-'
+                        ELSE btrim(regexp_replace(regexp_replace(
+                        regexp_replace(regexp_replace(regexp_replace(
+                        regexp_replace(regexp_replace(regexp_replace(
+                        regexp_replace(lower(pg_get_expr(
+                            ix.indpred, ix.indrelid)),
+                            'pg_catalog\.', '', 'g'),
+                            '::(text|uuid|bigint|integer|boolean|numeric|double precision|timestamp with time zone|timestamp without time zone|interval|date)',
+                            '', 'g'),
+                            'date_part\(''epoch'',',
+                            'extract(epoch from', 'g'),
+                            '= any \(array\[', ' in (', 'g'),
+                            '<> all \(array\[', ' not in (', 'g'),
+                            '''(-?[0-9]+)''', '\1', 'g'),
+                            '[()\[\]]', '', 'g'),
+                            '(<>|<=|>=|=|<|>|\+|-|\*|/|%|,)',
+                            ' \1 ', 'g'),
+                            '\s+', ' ', 'g'))
+                        END
+                    || ':' || (ix.indexprs IS NULL),
+                ',' ORDER BY ic.relname COLLATE "C")
+            FROM pg_index AS ix
+            JOIN pg_class AS ic ON ic.oid = ix.indexrelid
+            JOIN pg_class AS t ON t.oid = ix.indrelid
+            WHERE t.relnamespace = app_schema_oid
+                AND t.relname IN ('account_audit_logs',
+                    'account_audit_log_entries',
+                    'notification_deliveries',
+                    'notification_delivery_undeleted_refs')), ''),
+            'UTF8')), 'hex')
+            <> '58c029d8aa33c937323b3b13d03dc58a8046a01771c5f52dec7a489f4fbf334b'
+        OR encode(sha256(convert_to(coalesce((
+            SELECT string_agg(
+                tg.tgname || ':' || t.relname || ':'
+                    || fn.nspname || '.' || p.proname
+                    || ':' || tg.tgtype
+                    || ':' || tg.tgdeferrable
+                    || ':' || tg.tginitdeferred
+                    || ':' || tg.tgenabled::text
+                    || ':' || (tg.tgqual IS NULL)
+                    || ':' || (tg.tgattr::text = '')
+                    || ':' || (tg.tgargs = ''::bytea)
+                    || ':' || (tg.tgoldtable IS NULL)
+                    || ':' || (tg.tgnewtable IS NULL)
+                    || ':' || coalesce((
+                        SELECT conname::text FROM pg_constraint
+                        WHERE oid = tg.tgconstraint), '-'),
+                ',' ORDER BY tg.tgname COLLATE "C")
+            FROM pg_trigger AS tg
+            JOIN pg_class AS t ON t.oid = tg.tgrelid
+            JOIN pg_proc AS p ON p.oid = tg.tgfoid
+            JOIN pg_namespace AS fn ON fn.oid = p.pronamespace
+            WHERE t.relnamespace = app_schema_oid
+                AND t.relname IN ('account_audit_logs',
+                    'account_audit_log_entries',
+                    'notification_deliveries',
+                    'notification_delivery_undeleted_refs')
+                AND NOT tg.tgisinternal), ''), 'UTF8')), 'hex')
+            <> '80a84cb446863e2ea6174210b73272351e1f69fd1f5814ccddaffb8d79f4d227'
+        OR encode(sha256(convert_to(coalesce((
+            SELECT string_agg(
+                con.conname || ':' || t.relname || ':'
+                    || fn.nspname || '.' || p.proname
+                    || ':' || tg.tgtype
+                    || ':' || tg.tgdeferrable
+                    || ':' || tg.tginitdeferred
+                    || ':' || tg.tgenabled::text
+                    || ':' || (tg.tgqual IS NULL),
+                ',' ORDER BY con.conname COLLATE "C",
+                    t.relname COLLATE "C",
+                    p.proname COLLATE "C")
+            FROM pg_trigger AS tg
+            JOIN pg_class AS t ON t.oid = tg.tgrelid
+            JOIN pg_proc AS p ON p.oid = tg.tgfoid
+            JOIN pg_namespace AS fn ON fn.oid = p.pronamespace
+            JOIN pg_constraint AS con ON con.oid = tg.tgconstraint
+            WHERE tg.tgisinternal
+                AND con.contype = 'f'
+                AND (con.conrelid IN (
+                        SELECT oid FROM pg_class
+                        WHERE relnamespace = app_schema_oid
+                            AND relname IN ('account_audit_logs',
+                                'account_audit_log_entries',
+                                'notification_deliveries',
+                                'notification_delivery_undeleted_refs'))
+                    OR con.confrelid IN (
+                        SELECT oid FROM pg_class
+                        WHERE relnamespace = app_schema_oid
+                            AND relname IN ('account_audit_logs',
+                                'account_audit_log_entries',
+                                'notification_deliveries',
+                                'notification_delivery_undeleted_refs')))),
+            ''), 'UTF8')), 'hex')
+            <> 'c077cc36dcbebb22c5102c62f3659b590f66af42d20a8e73b95fab64d173a2e8'
+        OR EXISTS (
+            SELECT 1 FROM pg_trigger AS tg
+            JOIN pg_class AS t ON t.oid = tg.tgrelid
+            WHERE t.relnamespace = app_schema_oid
+                AND t.relname IN ('account_audit_logs',
+                    'account_audit_log_entries',
+                    'notification_deliveries',
+                    'notification_delivery_undeleted_refs')
+                AND tg.tgisinternal
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_constraint AS con
+                    WHERE con.oid = tg.tgconstraint
+                        AND con.contype = 'f'
+                        AND (con.conrelid IN (
+                                SELECT oid FROM pg_class
+                                WHERE relnamespace = app_schema_oid
+                                    AND relname IN (
+                                        'account_audit_logs',
+                                        'account_audit_log_entries',
+                                        'notification_deliveries',
+                                        'notification_delivery_undeleted_refs'))
+                            OR con.confrelid IN (
+                                SELECT oid FROM pg_class
+                                WHERE relnamespace = app_schema_oid
+                                    AND relname IN (
+                                        'account_audit_logs',
+                                        'account_audit_log_entries',
+                                        'notification_deliveries',
+                                        'notification_delivery_undeleted_refs')))))
+        OR encode(sha256(convert_to(coalesce((
+            SELECT string_agg(
+                c.relname || '.' || a.attname || ':'
+                    || CASE WHEN a.attcollation = '0'::oid
+                        THEN '-'
+                        ELSE coalesce((
+                            SELECT cn.nspname || '.' || co.collname
+                                    || ':'
+                                    || co.collprovider::text || ':'
+                                    || co.collisdeterministic
+                            FROM pg_collation AS co
+                            JOIN pg_namespace AS cn
+                                ON cn.oid = co.collnamespace
+                            WHERE co.oid = a.attcollation), '-')
+                        END
+                    || ':' || (a.attacl IS NULL)
+                    || ':' || a.atttypmod,
+                ',' ORDER BY c.relname COLLATE "C", a.attnum)
+            FROM pg_attribute AS a
+            JOIN pg_class AS c ON c.oid = a.attrelid
+            WHERE c.relnamespace = app_schema_oid
+                AND c.relname IN ('account_audit_logs',
+                    'account_audit_log_entries',
+                    'notification_deliveries',
+                    'notification_delivery_undeleted_refs')
+                AND a.attnum > 0 AND NOT a.attisdropped), ''),
+            'UTF8')), 'hex')
+            <> 'f3281882287c37fce811692080e81d0eefb10b8d0c80d5fbd4efc2bcc1f38aad'
+        OR EXISTS (
+            SELECT 1 FROM pg_attribute AS a
+            JOIN pg_class AS c ON c.oid = a.attrelid
+            WHERE c.relnamespace = app_schema_oid
+                AND c.relname IN ('account_audit_logs',
+                    'account_audit_log_entries',
+                    'notification_deliveries',
+                    'notification_delivery_undeleted_refs')
+                AND a.attnum > 0 AND a.attisdropped) THEN
+        RAISE EXCEPTION 'duetvault audit notification kinds preflight failed';
+    END IF;
+    -- Exact ACLs, not merely no PUBLIC entry: the relacl of
+    -- the four target tables (the owner entry for every table
+    -- privilege plus exactly the slice 0019 app and worker
+    -- grants on these tables, every entry granted by the owner
+    -- and none grantable, a PUBLIC or unknown grantee or
+    -- grantor rendering as '-'), the nspacl of schema app
+    -- (owner CREATE and USAGE, app and worker USAGE only),
+    -- the proacl of guard_fail (owner, app and worker EXECUTE,
+    -- the one direct-call helper slice 0019 grants) and of the
+    -- four replaced functions (owner EXECUTE only), and the
+    -- schema-qualified return type of all five functions, so a
+    -- same-named function returning a type from another schema
+    -- cannot stand in for a guard.
+    IF (SELECT array_agg(
+                c.relname || ':' || coalesce(gr.rolname, '-')
+                    || ':' || a.privilege_type
+                    || ':' || a.is_grantable
+                    || ':' || coalesce(gt.rolname, '-')
+                ORDER BY c.relname COLLATE "C",
+                    coalesce(gr.rolname, '-') COLLATE "C",
+                    a.privilege_type COLLATE "C")
+            FROM pg_class AS c
+            CROSS JOIN LATERAL aclexplode(
+                nullif(c.relacl, '{}'::aclitem[])) AS a
+            LEFT JOIN pg_roles AS gr ON gr.oid = a.grantee
+            LEFT JOIN pg_roles AS gt ON gt.oid = a.grantor
+            WHERE c.relnamespace = app_schema_oid
+                AND c.relname IN ('account_audit_logs',
+                    'account_audit_log_entries',
+                    'notification_deliveries',
+                    'notification_delivery_undeleted_refs'))
+            IS DISTINCT FROM ARRAY[
+                'account_audit_log_entries:duetvault_app:DELETE:false:duetvault_owner',
+                'account_audit_log_entries:duetvault_app:INSERT:false:duetvault_owner',
+                'account_audit_log_entries:duetvault_app:SELECT:false:duetvault_owner',
+                'account_audit_log_entries:duetvault_owner:DELETE:false:duetvault_owner',
+                'account_audit_log_entries:duetvault_owner:INSERT:false:duetvault_owner',
+                'account_audit_log_entries:duetvault_owner:MAINTAIN:false:duetvault_owner',
+                'account_audit_log_entries:duetvault_owner:REFERENCES:false:duetvault_owner',
+                'account_audit_log_entries:duetvault_owner:SELECT:false:duetvault_owner',
+                'account_audit_log_entries:duetvault_owner:TRIGGER:false:duetvault_owner',
+                'account_audit_log_entries:duetvault_owner:TRUNCATE:false:duetvault_owner',
+                'account_audit_log_entries:duetvault_owner:UPDATE:false:duetvault_owner',
+                'account_audit_logs:duetvault_app:INSERT:false:duetvault_owner',
+                'account_audit_logs:duetvault_app:SELECT:false:duetvault_owner',
+                'account_audit_logs:duetvault_app:UPDATE:false:duetvault_owner',
+                'account_audit_logs:duetvault_owner:DELETE:false:duetvault_owner',
+                'account_audit_logs:duetvault_owner:INSERT:false:duetvault_owner',
+                'account_audit_logs:duetvault_owner:MAINTAIN:false:duetvault_owner',
+                'account_audit_logs:duetvault_owner:REFERENCES:false:duetvault_owner',
+                'account_audit_logs:duetvault_owner:SELECT:false:duetvault_owner',
+                'account_audit_logs:duetvault_owner:TRIGGER:false:duetvault_owner',
+                'account_audit_logs:duetvault_owner:TRUNCATE:false:duetvault_owner',
+                'account_audit_logs:duetvault_owner:UPDATE:false:duetvault_owner',
+                'notification_deliveries:duetvault_app:INSERT:false:duetvault_owner',
+                'notification_deliveries:duetvault_app:SELECT:false:duetvault_owner',
+                'notification_deliveries:duetvault_owner:DELETE:false:duetvault_owner',
+                'notification_deliveries:duetvault_owner:INSERT:false:duetvault_owner',
+                'notification_deliveries:duetvault_owner:MAINTAIN:false:duetvault_owner',
+                'notification_deliveries:duetvault_owner:REFERENCES:false:duetvault_owner',
+                'notification_deliveries:duetvault_owner:SELECT:false:duetvault_owner',
+                'notification_deliveries:duetvault_owner:TRIGGER:false:duetvault_owner',
+                'notification_deliveries:duetvault_owner:TRUNCATE:false:duetvault_owner',
+                'notification_deliveries:duetvault_owner:UPDATE:false:duetvault_owner',
+                'notification_deliveries:duetvault_worker:SELECT:false:duetvault_owner',
+                'notification_deliveries:duetvault_worker:UPDATE:false:duetvault_owner',
+                'notification_delivery_undeleted_refs:duetvault_app:INSERT:false:duetvault_owner',
+                'notification_delivery_undeleted_refs:duetvault_app:SELECT:false:duetvault_owner',
+                'notification_delivery_undeleted_refs:duetvault_owner:DELETE:false:duetvault_owner',
+                'notification_delivery_undeleted_refs:duetvault_owner:INSERT:false:duetvault_owner',
+                'notification_delivery_undeleted_refs:duetvault_owner:MAINTAIN:false:duetvault_owner',
+                'notification_delivery_undeleted_refs:duetvault_owner:REFERENCES:false:duetvault_owner',
+                'notification_delivery_undeleted_refs:duetvault_owner:SELECT:false:duetvault_owner',
+                'notification_delivery_undeleted_refs:duetvault_owner:TRIGGER:false:duetvault_owner',
+                'notification_delivery_undeleted_refs:duetvault_owner:TRUNCATE:false:duetvault_owner',
+                'notification_delivery_undeleted_refs:duetvault_owner:UPDATE:false:duetvault_owner',
+                'notification_delivery_undeleted_refs:duetvault_worker:SELECT:false:duetvault_owner']
+        OR (SELECT array_agg(
+                coalesce(gr.rolname, '-')
+                    || ':' || a.privilege_type
+                    || ':' || a.is_grantable
+                    || ':' || coalesce(gt.rolname, '-')
+                ORDER BY coalesce(gr.rolname, '-') COLLATE "C",
+                    a.privilege_type COLLATE "C")
+            FROM pg_namespace AS n
+            CROSS JOIN LATERAL aclexplode(
+                nullif(n.nspacl, '{}'::aclitem[])) AS a
+            LEFT JOIN pg_roles AS gr ON gr.oid = a.grantee
+            LEFT JOIN pg_roles AS gt ON gt.oid = a.grantor
+            WHERE n.oid = app_schema_oid)
+            IS DISTINCT FROM ARRAY[
+                'duetvault_app:USAGE:false:duetvault_owner',
+                'duetvault_owner:CREATE:false:duetvault_owner',
+                'duetvault_owner:USAGE:false:duetvault_owner',
+                'duetvault_worker:USAGE:false:duetvault_owner']
+        OR (SELECT array_agg(
+                p.proname || ':' || coalesce(gr.rolname, '-')
+                    || ':' || a.privilege_type
+                    || ':' || a.is_grantable
+                    || ':' || coalesce(gt.rolname, '-')
+                ORDER BY p.proname COLLATE "C",
+                    coalesce(gr.rolname, '-') COLLATE "C",
+                    a.privilege_type COLLATE "C")
+            FROM pg_proc AS p
+            CROSS JOIN LATERAL aclexplode(
+                nullif(p.proacl, '{}'::aclitem[])) AS a
+            LEFT JOIN pg_roles AS gr ON gr.oid = a.grantee
+            LEFT JOIN pg_roles AS gt ON gt.oid = a.grantor
+            WHERE p.pronamespace = app_schema_oid
+                AND p.proname IN ('guard_fail',
+                    'guard_account_audit_logs',
+                    'guard_account_audit_log_entries',
+                    'validate_account_audit_log',
+                    'guard_notification_deliveries'))
+            IS DISTINCT FROM ARRAY[
+                'guard_account_audit_log_entries:duetvault_owner:EXECUTE:false:duetvault_owner',
+                'guard_account_audit_logs:duetvault_owner:EXECUTE:false:duetvault_owner',
+                'guard_fail:duetvault_app:EXECUTE:false:duetvault_owner',
+                'guard_fail:duetvault_owner:EXECUTE:false:duetvault_owner',
+                'guard_fail:duetvault_worker:EXECUTE:false:duetvault_owner',
+                'guard_notification_deliveries:duetvault_owner:EXECUTE:false:duetvault_owner',
+                'validate_account_audit_log:duetvault_owner:EXECUTE:false:duetvault_owner']
+        OR (SELECT array_agg(
+                p.proname || ':' || tn.nspname || '.' || t.typname
+                ORDER BY p.proname COLLATE "C")
+            FROM pg_proc AS p
+            JOIN pg_type AS t ON t.oid = p.prorettype
+            JOIN pg_namespace AS tn ON tn.oid = t.typnamespace
+            WHERE p.pronamespace = app_schema_oid
+                AND p.proname IN ('guard_fail',
+                    'guard_account_audit_logs',
+                    'guard_account_audit_log_entries',
+                    'validate_account_audit_log',
+                    'guard_notification_deliveries'))
+            IS DISTINCT FROM ARRAY[
+                'guard_account_audit_log_entries:pg_catalog.trigger',
+                'guard_account_audit_logs:pg_catalog.trigger',
+                'guard_fail:pg_catalog.void',
+                'guard_notification_deliveries:pg_catalog.trigger',
+                'validate_account_audit_log:pg_catalog.trigger'] THEN
+        RAISE EXCEPTION 'duetvault audit notification kinds preflight failed';
+    END IF;
+    -- No rewrite rule on a target table (a rule could rewrite
+    -- or swallow the writes the guards expect to see), and the
+    -- table storage shape the slices created: heap access
+    -- method, no tablespace or storage options, indexes and
+    -- triggers present, and the exact live column and check
+    -- constraint counts.
+    IF EXISTS (
+            SELECT 1 FROM pg_rewrite AS rw
+            JOIN pg_class AS c ON c.oid = rw.ev_class
+            WHERE c.relnamespace = app_schema_oid
+                AND c.relname IN ('account_audit_logs',
+                    'account_audit_log_entries',
+                    'notification_deliveries',
+                    'notification_delivery_undeleted_refs'))
+        OR EXISTS (
+            SELECT 1 FROM pg_class AS c
+            WHERE c.relnamespace = app_schema_oid
+                AND c.relname IN ('account_audit_logs',
+                    'account_audit_log_entries',
+                    'notification_deliveries',
+                    'notification_delivery_undeleted_refs')
+                AND (c.relhasrules
+                    OR c.reltablespace <> 0
+                    OR c.reloptions IS NOT NULL
+                    OR c.relam <> (SELECT oid FROM pg_am
+                        WHERE amname = 'heap')
+                    OR NOT c.relhasindex
+                    OR NOT c.relhastriggers
+                    OR c.relnatts <> CASE c.relname
+                        WHEN 'account_audit_logs' THEN 28
+                        WHEN 'account_audit_log_entries' THEN 16
+                        WHEN 'notification_deliveries' THEN 59
+                        ELSE 3 END
+                    OR c.relchecks <> CASE c.relname
+                        WHEN 'account_audit_logs' THEN 20
+                        WHEN 'account_audit_log_entries' THEN 16
+                        WHEN 'notification_deliveries' THEN 9
+                        ELSE 2 END)) THEN
         RAISE EXCEPTION 'duetvault audit notification kinds preflight failed';
     END IF;
 END

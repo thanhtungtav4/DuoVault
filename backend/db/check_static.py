@@ -102,8 +102,15 @@ slice and the first ALTER slice of that chain: it likewise
 carries its own inventories, hashes, markers and fixtures, its
 own preflight asserting the exact 25 applied rows including its
 own plus the exact pre-state catalog of its four target tables
-(columns, constraints, indexes, triggers, the dedupe index
-column list and the replaced function body digests), and an
+by definition, not by name alone (definition hashes derived
+here from the frozen 0004/0014 text over constraint flags,
+conkey/confkey/confrelid/actions and the normalized conbin
+token stream plus literal multiset, index indkey/indclass/
+indcollation/indoption/indpred/indexprs, trigger tgtype/
+deferrable/tgqual/tgattr and the internal RI triggers, column
+attcollation/attacl, exact relacl/nspacl/proacl row sets, no
+pg_rewrite rule, guard_fail and replaced function body
+digests), and an
 exact ALTER whitelist -- nullable ADD COLUMN with no default,
 ADD CONSTRAINT NOT VALID under a _0025 name, DROP CONSTRAINT,
 VALIDATE CONSTRAINT, RENAME CONSTRAINT to the canonical name,
@@ -21129,7 +21136,9 @@ _TRIGGER_DICTS_0001_0018 = [
 # dedupe index, four CREATE OR REPLACE FUNCTION statements),
 # its preflight DO block hash-frozen by position asserting the
 # exact 25 applied rows and the exact pre-state catalog of the
-# four target tables, and its revoke matrix parsed exact with
+# four target tables by definition (hashes derived below from
+# the frozen 0004/0014 text, exact ACL row sets, no pg_rewrite
+# rule), and its revoke matrix parsed exact with
 # no grant at all. Nothing here loosens any 0001..0024
 # inventory, hash or grant matrix, and slices 0004, 0014 and
 # 0019 stay immutable: the widened matrices and replaced guard
@@ -21285,10 +21294,10 @@ EXPECTED_HASHES_0025 = {'alter-add-column:account_audit_log_entries': '32449187b
  'function:guard_notification_deliveries': 'c4e3af7ab490c27a',
  'function:validate_account_audit_log': 'b62bdeca259de26b',
  'index:uq_notification_deliveries_dedupe': '0961774d14d4e7a3',
- 'migration:normalized': 'caa16c618e1a72cf',
+ 'migration:normalized': 'c4ba8e2c36994cc3',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': 'fbc58b79b9ee4a97',
+ 'statement:do:0': '24ca32a4baffb61b',
  'statement:revoke:0': '20cf8deacfe7e812',
  'statement:revoke:1': 'fa4f01b8a78a8467',
  'statement:revoke:2': '616937762104aa42',
@@ -21472,8 +21481,43 @@ MARKERS_0025 = [
     ("preflight exact 25 applied rows", "<> 25", 1),
     ("preflight own state row",
      "'25:0025_audit_notification_kinds.sql'", 1),
-    ("preflight four replaced function body digests",
-     "md5(prosrc) = '", 4),
+    ("preflight guard_fail and four replaced function body "
+     "digests", "md5(prosrc) = '", 5),
+    ("preflight check definition conbin token stream",
+     "pg_get_expr( con.conbin, con.conrelid)", 1),
+    ("preflight check definition literal multiset",
+     "pg_get_expr(con.conbin, con.conrelid)", 1),
+    ("preflight index predicate definition",
+     "pg_get_expr( ix.indpred, ix.indrelid)", 1),
+    ("preflight constraint conkey pin", "con.conkey", 1),
+    ("preflight constraint confkey pin", "con.confkey", 1),
+    ("preflight constraint confrelid pin", "con.confrelid", 4),
+    ("preflight constraint confdeltype pin",
+     "con.confdeltype", 1),
+    ("preflight constraint confupdtype pin",
+     "con.confupdtype", 1),
+    ("preflight constraint confmatchtype pin",
+     "con.confmatchtype", 1),
+    ("preflight index indkey pin", "ix.indkey", 2),
+    ("preflight index indclass pin", "ix.indclass", 1),
+    ("preflight index indcollation pin", "ix.indcollation", 1),
+    ("preflight index indoption pin", "ix.indoption", 1),
+    ("preflight index indpred pin", "ix.indpred", 3),
+    ("preflight index indexprs pin", "ix.indexprs", 2),
+    ("preflight trigger tgtype pin", "tg.tgtype", 2),
+    ("preflight trigger tgdeferrable pin",
+     "tg.tgdeferrable", 2),
+    ("preflight trigger tginitdeferred pin",
+     "tg.tginitdeferred", 2),
+    ("preflight trigger tgqual pin", "tg.tgqual IS NULL", 2),
+    ("preflight trigger tgattr empty pin",
+     "tg.tgattr::text = ''", 1),
+    ("preflight rewrite rule pin", "pg_rewrite", 1),
+    ("preflight column attcollation pin", "a.attcollation", 2),
+    ("preflight column attacl pin", "a.attacl IS NULL", 1),
+    ("preflight schema nspacl pin", "n.nspacl", 1),
+    ("preflight table relacl pin", "relacl", 3),
+    ("preflight function proacl pin", "proacl", 11),
     ("preflight migrator session",
      "session_user <> 'duetvault_migrator'", 1),
     ("preflight owner role",
@@ -21550,6 +21594,418 @@ EXPECTED_REVOKES_0025 = {
     ("all", "function app.guard_notification_deliveries()",
      "public"),
 }
+
+
+
+# Definition hashes asserted by the 0025 preflight, derived here
+# from the frozen slice 0004 and 0014 inventories and file text
+# (never copied from 0025), so the SQL literal and this
+# derivation must agree and drift in either direction fails.
+# They pin the definition behind each name on the four target
+# tables: every constraint (flags, conkey, confkey, confrelid,
+# confdeltype, confupdtype, confmatchtype, backing index, and
+# for a check the md5 of the normalized pg_get_expr(conbin)
+# token stream plus the exact literal multiset), every index
+# (indkey, indclass, indcollation, indoption, normalized
+# indpred, indexprs IS NULL and the flag/count/method shape),
+# every user trigger (tgtype, tgdeferrable, tginitdeferred,
+# tgqual IS NULL, tgattr empty, arguments, transition tables,
+# constraint binding), the internal RI triggers of the eight
+# foreign keys touching the target tables, and every column
+# (attcollation, attacl IS NULL, atttypmod). The expression
+# normalization mirrors the SQL regexp_replace chain over the
+# PostgreSQL deparse and erases only deparse spelling: case
+# (the literal multiset keeps literal case exact), pg_catalog
+# qualification, casts, EXTRACT against date_part('epoch', ...),
+# IN against = ANY (ARRAY[...]), NOT IN against
+# <> ALL (ARRAY[...]), quoted integer constants, parentheses,
+# brackets and spacing; the source BETWEEN is expanded here to
+# the >= / <= form PostgreSQL deparses. Token order, operators,
+# identifiers and literals stay pinned; a regrouping that
+# preserves the exact token stream is the one form not
+# distinguished, as the design note records. The exact ACL row
+# sets below are the slice 0019 matrix restricted to the four
+# target tables, schema app and the five pinned functions.
+_0025_TARGET_TABLES = [
+    "account_audit_logs",
+    "account_audit_log_entries",
+    "notification_deliveries",
+    "notification_delivery_undeleted_refs",
+]
+_0025_OWNER_TABLE_PRIVILEGES = sorted([
+    "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE",
+    "REFERENCES", "TRIGGER", "MAINTAIN"])
+_0025_TABLE_GRANTS = {
+    "account_audit_logs": {
+        "duetvault_app": ["SELECT", "INSERT", "UPDATE"]},
+    "account_audit_log_entries": {
+        "duetvault_app": ["SELECT", "INSERT", "DELETE"]},
+    "notification_deliveries": {
+        "duetvault_app": ["SELECT", "INSERT"],
+        "duetvault_worker": ["SELECT", "UPDATE"]},
+    "notification_delivery_undeleted_refs": {
+        "duetvault_app": ["SELECT", "INSERT"],
+        "duetvault_worker": ["SELECT"]},
+}
+EXPECTED_RELACL_0025 = [
+    f"{table}:{role}:{privilege}:false:duetvault_owner"
+    for table in sorted(_0025_TABLE_GRANTS)
+    for role, privilege in sorted(
+        [("duetvault_owner", privilege)
+         for privilege in _0025_OWNER_TABLE_PRIVILEGES]
+        + [(role, privilege)
+           for role, privileges
+           in _0025_TABLE_GRANTS[table].items()
+           for privilege in privileges])]
+EXPECTED_SCHEMA_ACL_0025 = [
+    f"{role}:{privilege}:false:duetvault_owner"
+    for role, privilege in sorted([
+        ("duetvault_app", "USAGE"),
+        ("duetvault_owner", "CREATE"),
+        ("duetvault_owner", "USAGE"),
+        ("duetvault_worker", "USAGE")])]
+EXPECTED_FUNCTION_ACL_0025 = sorted(
+    [f"{name}:duetvault_owner:EXECUTE:false:duetvault_owner"
+     for name in EXPECTED_FUNCTIONS_0025]
+    + [f"guard_fail:{role}:EXECUTE:false:duetvault_owner"
+       for role in ("duetvault_app", "duetvault_owner",
+                    "duetvault_worker")])
+EXPECTED_FUNCTION_RETURNS_0025 = sorted(
+    [f"{name}:pg_catalog.trigger"
+     for name in EXPECTED_FUNCTIONS_0025]
+    + ["guard_fail:pg_catalog.void"])
+_0025_EXPR_TOKEN = re.compile(
+    r"'(?:[^']|'')*'"
+    r"|[a-z_][a-z0-9_]*"
+    r"|[0-9]+"
+    r"|<>|<=|>=|::|[(),\[\]=<>+\-*/%,]"
+    r"|\S")
+_0025_DEFINITION_CACHE: dict = {}
+
+
+def _0025_expand_between(expr: str) -> str:
+    """Expand x BETWEEN lo AND hi to x >= lo AND x <= hi at
+    token level, the form PostgreSQL deparses. The operands
+    here are b_exprs: no top-level AND/OR inside lo or hi, hi
+    ends at a top-level AND/OR, a closing paren or the end, and
+    the tested expression is the token run since the last
+    top-level AND/OR/NOT/(/, boundary."""
+    tokens = _0025_EXPR_TOKEN.findall(expr)
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        if tokens[i] != "between":
+            out.append(tokens[i])
+            i += 1
+            continue
+        depth = 0
+        j = len(out) - 1
+        while j >= 0:
+            token = out[j]
+            if token in (")", "]"):
+                depth += 1
+            elif token in ("(", "["):
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0 and token in ("and", "or", "not", ","):
+                break
+            j -= 1
+        tested = out[j + 1:]
+        assert tested, expr
+        depth = 0
+        k = i + 1
+        lo = []
+        while k < len(tokens):
+            token = tokens[k]
+            if token in ("(", "["):
+                depth += 1
+            elif token in (")", "]"):
+                depth -= 1
+            if depth == 0 and token == "and":
+                break
+            lo.append(token)
+            k += 1
+        assert k < len(tokens) and tokens[k] == "and", expr
+        depth = 0
+        k += 1
+        hi = []
+        while k < len(tokens):
+            token = tokens[k]
+            if token in ("(", "["):
+                depth += 1
+            elif token in (")", "]"):
+                if depth == 0:
+                    break
+                depth -= 1
+            if depth == 0 and token in ("and", "or"):
+                break
+            hi.append(token)
+            k += 1
+        assert lo and hi, expr
+        out = (out[:j + 1] + tested + [">="] + lo + ["and"]
+               + tested + ["<="] + hi)
+        i = k
+    return " ".join(out)
+
+
+def _0025_canonical_expr(expr: str) -> str:
+    """Mirror of the SQL normalization chain over pg_get_expr
+    output, applied to the source expression (with BETWEEN
+    expanded first, as PostgreSQL deparse already shows the
+    expanded form)."""
+    text = _0025_expand_between(expr.lower())
+    text = re.sub(r"pg_catalog\.", "", text)
+    text = re.sub(
+        r"::(text|uuid|bigint|integer|boolean|numeric"
+        r"|double precision|timestamp with time zone"
+        r"|timestamp without time zone|interval|date)",
+        "", text)
+    text = re.sub(r"date_part\('epoch',", "extract(epoch from",
+                  text)
+    text = re.sub(r"= any \(array\[", " in (", text)
+    text = re.sub(r"<> all \(array\[", " not in (", text)
+    text = re.sub(r"'(-?[0-9]+)'", r"\1", text)
+    text = re.sub(r"[()\[\]]", "", text)
+    text = re.sub(r"(<>|<=|>=|=|<|>|\+|-|\*|/|%|,)", r" \1 ",
+                  text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _0025_literal_multiset(expr: str) -> str:
+    literals = re.findall(r"'((?:[^']|'')*)'", expr)
+    literals = [literal for literal in literals
+                if literal != "epoch"
+                and not re.fullmatch(r"-?[0-9]+", literal)]
+    return ",".join(sorted(literals))
+
+
+def _0025_definition_hashes() -> dict:
+    """(count, sha256) per definition row set plus the
+    guard_fail body md5, derived from slices 0001, 0004 and
+    0014 file text and the frozen inventories."""
+    if _0025_DEFINITION_CACHE:
+        return _0025_DEFINITION_CACHE
+    columns = {**EXPECTED_COLUMNS_0004, **EXPECTED_COLUMNS_0014}
+    triggers = {**EXPECTED_TRIGGERS_0004, **EXPECTED_TRIGGERS_0014}
+    objects: dict[str, str] = {}
+    index_statements: dict[str, str] = {}
+    for path in (MIGRATION_0004, MIGRATION_0014):
+        verbatim = strip_sql(path.read_text(encoding="utf-8"),
+                             strip_strings=False)
+        (parsed, failures, _tables, indexes, _functions,
+         _bodies, _triggers, _kinds, _alters) = classify(verbatim)
+        assert not failures, (path, failures[:3])
+        objects.update(parsed)
+        index_statements.update(indexes)
+
+    def md5(text: str) -> str:
+        return hashlib.md5(text.encode()).hexdigest()
+
+    def split_cols(text: str) -> list[str]:
+        return [col.strip() for col in text.split(",")
+                if col.strip()]
+
+    constraint_rows = []
+    foreign_keys = []
+    for table in _0025_TARGET_TABLES:
+        for key, segment in objects.items():
+            if not key.startswith(f"constraint:{table}."):
+                continue
+            name = key.split(".", 1)[1]
+            flat = norm(segment)
+            low = flat.lower()
+            if re.search(r"\bcheck\s*\(", low):
+                start = re.search(r"\bcheck\s*\(", low).end() - 1
+                depth = 0
+                in_quote = False
+                end = start
+                while end < len(flat):
+                    char = flat[end]
+                    if char == "'":
+                        in_quote = not in_quote
+                    elif not in_quote:
+                        if char == "(":
+                            depth += 1
+                        elif char == ")":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                    end += 1
+                expr = flat[start + 1:end]
+                row = ":".join([
+                    table, name, "c", "true", "false", "false",
+                    "false", "true", "0", "app", "-", "-", "-",
+                    "-", "-", "-",
+                    md5(_0025_canonical_expr(expr)),
+                    md5(_0025_literal_multiset(expr))])
+            elif "foreign key" in low:
+                match = re.search(
+                    r"foreign key \(([^)]*)\) references "
+                    r"app\.(\w+) \(([^)]*)\) on delete restrict "
+                    r"on update no action", low)
+                assert match, flat
+                cols = split_cols(match.group(1))
+                ref_table = match.group(2)
+                ref_cols = split_cols(match.group(3))
+                foreign_keys.append(
+                    (name, table, ref_table))
+                row = ":".join([
+                    table, name, "f", "true", "false", "false",
+                    "true", "true", "0", "app", ",".join(cols),
+                    f"app.{ref_table}", ",".join(ref_cols),
+                    "r", "a", "s", "-", "-", "-"])
+            elif "primary key" in low:
+                cols = split_cols(re.search(
+                    r"primary key \(([^)]*)\)", low).group(1))
+                row = ":".join([
+                    table, name, "p", "true", "false", "false",
+                    "true", "true", "0", "app", ",".join(cols),
+                    "-", "-", "-", "-", "-", name, "-", "-"])
+            elif "unique" in low:
+                match = re.search(
+                    r"unique(?: nulls not distinct)? "
+                    r"\(([^)]*)\)", low)
+                assert match, flat
+                cols = split_cols(match.group(1))
+                row = ":".join([
+                    table, name, "u", "true", "false", "false",
+                    "true", "true", "0", "app", ",".join(cols),
+                    "-", "-", "-", "-", "-", name, "-", "-"])
+            else:
+                raise AssertionError(flat)
+            constraint_rows.append((table, name, row))
+    for name, spec in triggers.items():
+        if spec[0]:
+            constraint_rows.append((spec[2], name, ":".join([
+                spec[2], name, "t", "true", "true", "true",
+                "true", "true", "0", "app", "-", "-", "-", "-",
+                "-", "-", "-", "-", "-"])))
+    constraint_rows.sort(key=lambda item: (item[0], item[1]))
+
+    opclasses = {
+        "uuid": "pg_catalog.uuid_ops",
+        "text": "pg_catalog.text_ops",
+        "bigint": "pg_catalog.int8_ops",
+        "boolean": "pg_catalog.bool_ops",
+        "timestamptz": "pg_catalog.timestamptz_ops",
+    }
+
+    def column_type(table: str, column: str) -> str:
+        for col_name, col_kind, _not_null in columns[table]:
+            if col_name == column:
+                return col_kind
+        raise AssertionError((table, column))
+
+    def index_row(name, table, unique, primary,
+                  nulls_not_distinct, cols, predicate):
+        return ":".join([
+            name, "app", table, str(unique).lower(),
+            str(primary).lower(),
+            str(nulls_not_distinct).lower(), "true", "false",
+            "false", "false", "true", "true", "true",
+            str(len(cols)), str(len(cols)), "btree", "0",
+            "true", ",".join(cols),
+            ",".join(opclasses[column_type(table, col)]
+                     for col in cols),
+            ",".join(
+                "pg_catalog.default:d:true"
+                if column_type(table, col) == "text" else "-"
+                for col in cols),
+            ",".join("0" for _col in cols),
+            _0025_canonical_expr(predicate) if predicate else "-",
+            "true"])
+
+    index_rows = []
+    for name, statement in index_statements.items():
+        match = re.match(
+            r"create (unique )?index (\w+) on app\.(\w+) "
+            r"\(([^)]*)\)( nulls not distinct)?"
+            r"(?: where (.+))?$",
+            norm(statement), re.IGNORECASE)
+        assert match, statement
+        index_rows.append((name, index_row(
+            name, match.group(3).lower(), bool(match.group(1)),
+            False, bool(match.group(5)),
+            split_cols(match.group(4).lower()), match.group(6))))
+    for table in _0025_TARGET_TABLES:
+        for key, segment in objects.items():
+            if not key.startswith(f"constraint:{table}."):
+                continue
+            name = key.split(".", 1)[1]
+            low = norm(segment).lower()
+            if "primary key" in low:
+                cols = split_cols(re.search(
+                    r"primary key \(([^)]*)\)", low).group(1))
+                index_rows.append((name, index_row(
+                    name, table, True, True, False, cols, None)))
+            elif "unique" in low:
+                match = re.search(
+                    r"unique( nulls not distinct)? "
+                    r"\(([^)]*)\)", low)
+                index_rows.append((name, index_row(
+                    name, table, True, False, bool(match.group(1)),
+                    split_cols(match.group(2)), None)))
+    index_rows.sort(key=lambda item: item[0])
+
+    trigger_rows = []
+    for name, spec in triggers.items():
+        timing = spec[1]
+        tgtype = (1
+                  + (2 if timing.startswith("BEFORE") else 0)
+                  + (4 if "INSERT" in timing else 0)
+                  + (8 if "DELETE" in timing else 0)
+                  + (16 if "UPDATE" in timing else 0))
+        trigger_rows.append((name, ":".join([
+            name, spec[2], f"app.{spec[4]}", str(tgtype),
+            str(spec[0]).lower(), str(spec[3]).lower(), "O",
+            "true", "true", "true", "true", "true",
+            name if spec[0] else "-"])))
+    trigger_rows.sort(key=lambda item: item[0])
+
+    internal_rows = []
+    for name, table, ref_table in foreign_keys:
+        for function, trigger_table, tgtype in [
+                ("RI_FKey_check_ins", table, 5),
+                ("RI_FKey_check_upd", table, 17),
+                ("RI_FKey_restrict_del", ref_table, 9),
+                ("RI_FKey_noaction_upd", ref_table, 17)]:
+            internal_rows.append(((name, trigger_table, function),
+                                  ":".join([
+                                      name, trigger_table,
+                                      f"pg_catalog.{function}",
+                                      str(tgtype), "false",
+                                      "false", "O", "true"])))
+    internal_rows.sort(key=lambda item: item[0])
+
+    column_rows = []
+    for table in sorted(_0025_TARGET_TABLES):
+        for column, kind, _not_null in columns[table]:
+            collation = ("pg_catalog.default:d:true"
+                         if kind == "text" else "-")
+            column_rows.append(
+                f"{table}.{column}:{collation}:true:-1")
+
+    verbatim = strip_sql(MIGRATION.read_text(encoding="utf-8"),
+                         strip_strings=False)
+    (_objects, failures, _tables, _indexes, _functions, bodies,
+     _triggers, _kinds, _alters) = classify(verbatim)
+    assert not failures, failures[:3]
+
+    def row_hash(rows: list[str]) -> tuple[int, str]:
+        return len(rows), _definition_hash(rows)
+
+    _0025_DEFINITION_CACHE.update({
+        "constraint": row_hash(
+            [row for _table, _name, row in constraint_rows]),
+        "index": row_hash([row for _name, row in index_rows]),
+        "trigger": row_hash([row for _name, row in trigger_rows]),
+        "internal": row_hash(
+            [row for _key, row in internal_rows]),
+        "column": row_hash(column_rows),
+        "guard_fail_md5": md5(bodies["guard_fail"]),
+    })
+    return _0025_DEFINITION_CACHE
 
 
 def validate_0025(sql: str) -> tuple[int, list[str]]:
@@ -21666,16 +22122,16 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
         check, flat, code, functions, EXPECTED_FUNCTIONS_0025,
         "0025 ", "0025 no SET other than search_path pins")
     # Guard rejections reuse the one generic guard_fail; the
-    # only RAISE EXCEPTION statements are the eight preflight
+    # only RAISE EXCEPTION statements are the eleven preflight
     # raises with their one generic message.
     check(flat.count("PERFORM app.guard_fail()") == 25
-          and flat.count("RAISE EXCEPTION") == 8
+          and flat.count("RAISE EXCEPTION") == 11
           and flat.count(
               "RAISE EXCEPTION "
               "'duetvault audit notification kinds preflight "
-              "failed'") == 8,
+              "failed'") == 11,
           "0025 guard errors reuse guard_fail, preflight "
-          "raises are the eight generic ones")
+          "raises are the eleven generic ones")
     check("DETAIL" not in code,
           "0025 no DETAIL in guard errors")
     check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 0,
@@ -21692,6 +22148,41 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
 
     _check_markers(check, flat, MARKERS_0025,
                    BOUND_MARKERS_0025, "0025 ")
+    # Definition hashes derived from the frozen slice 0004 and
+    # 0014 text and inventories above, each present exactly
+    # once in the preflight: a same-named constraint, index,
+    # trigger or column recreated with a different definition
+    # fails the preflight hash, and editing the hash literal
+    # here fails this check instead of silently re-pinning.
+    definition_hashes = _0025_definition_hashes()
+    for label, key, expected_count in (
+            ("constraint", "constraint", 64),
+            ("index", "index", 13),
+            ("trigger", "trigger", 8),
+            ("internal RI trigger", "internal", 32),
+            ("column", "column", 106)):
+        count, digest_hex = definition_hashes[key]
+        check(count == expected_count
+              and flat.count(f"'{digest_hex}'") == 1,
+              f"0025 preflight {label} definition hash exact "
+              f"({count} rows derived from slices 0004/0014)")
+    check(flat.count(
+              f"md5(prosrc) = "
+              f"'{definition_hashes['guard_fail_md5']}'") == 1,
+          "0025 preflight guard_fail body digest exact "
+          "(derived from slice 0001)")
+    # Exact ACL row sets: every relacl row of the four target
+    # tables, every nspacl row of schema app, every proacl row
+    # and return type of guard_fail and the four replaced
+    # functions, each exactly once in the preflight arrays.
+    for label, rows in (
+            ("relacl", EXPECTED_RELACL_0025),
+            ("schema acl", EXPECTED_SCHEMA_ACL_0025),
+            ("function acl", EXPECTED_FUNCTION_ACL_0025),
+            ("function return", EXPECTED_FUNCTION_RETURNS_0025)):
+        check(all(flat.count(f"'{row}'") == 1 for row in rows),
+              f"0025 preflight {label} exact rows "
+              f"({len(rows)} rows)")
     # Out-of-scope axes stay absent: no pending device kind, no
     # H4 former recipient family, no notification lock reason
     # or promote effectuated subkind, and the vault transfer
@@ -21712,14 +22203,14 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
     # Forbidden words and phrases, with the preflight
     # exceptions pinned by exact count instead: quote_ident
     # appears only in the empty-search_path pins of the
-    # preflight and the four replaced function attribute pins
+    # preflight and the five pinned function attribute pins
     # (never dynamic SQL), IF NOT EXISTS only as its
     # schema-owner assert, and CREATE OR REPLACE only as the
     # four replaced functions.
     _check_forbidden(check, scan, FORBIDDEN_WORDS_0025, "0025 ",
                      skip_phrases=("if not exists", "quote_ident",
                                    "create or replace"))
-    check(scan.count("quote_ident") == 6
+    check(scan.count("quote_ident") == 7
           and scan.count("if not exists") == 1
           and scan.count("create or replace") == 4,
           "0025 quote_ident, IF NOT EXISTS and CREATE OR "
@@ -21924,6 +22415,75 @@ def mutation_fixtures_0025(sql: str) -> list[tuple[str, str, bool]]:
         ("0025 preflight catalog pin loosened rejected",
          once("'trg_account_audit_logs_guard:guard_account_audit_logs'",
               "'trg_account_audit_logs_guard:guard_account_audit_logs_x'"), True),
+        ("0025 preflight constraint definition hash flipped "
+         "rejected",
+         once(_0025_definition_hashes()["constraint"][1],
+              "0" + _0025_definition_hashes()["constraint"][1][1:]),
+         True),
+        ("0025 preflight index definition hash flipped rejected",
+         once(_0025_definition_hashes()["index"][1],
+              "0" + _0025_definition_hashes()["index"][1][1:]),
+         True),
+        ("0025 preflight trigger definition hash flipped "
+         "rejected",
+         once(_0025_definition_hashes()["trigger"][1],
+              "0" + _0025_definition_hashes()["trigger"][1][1:]),
+         True),
+        ("0025 preflight internal trigger definition hash "
+         "flipped rejected",
+         once(_0025_definition_hashes()["internal"][1],
+              "0" + _0025_definition_hashes()["internal"][1][1:]),
+         True),
+        ("0025 preflight column definition hash flipped "
+         "rejected",
+         once(_0025_definition_hashes()["column"][1],
+              "0" + _0025_definition_hashes()["column"][1][1:]),
+         True),
+        ("0025 preflight guard_fail body digest flipped "
+         "rejected",
+         once(_0025_definition_hashes()["guard_fail_md5"],
+              "0" + _0025_definition_hashes()["guard_fail_md5"][1:]),
+         True),
+        ("0025 preflight conbin pin dropped rejected",
+         once("lower(pg_get_expr(\n"
+              "                            con.conbin, "
+              "con.conrelid))",
+              "lower(pg_get_expr(\n"
+              "                            con.conbin, "
+              "con.conrelid + 1))"), True),
+        ("0025 preflight confdeltype pin dropped rejected",
+         once("THEN con.confdeltype::text",
+              "THEN con.confupdtype::text"), True),
+        ("0025 preflight indclass pin dropped rejected",
+         once("ix.indclass::text", "ix.indkey::text"), True),
+        ("0025 preflight indoption pin dropped rejected",
+         once("replace(ix.indoption::text",
+              "replace(ix.indkey::text"), True),
+        ("0025 preflight tgattr pin loosened rejected",
+         once("tg.tgattr::text = ''",
+              "tg.tgattr::text <> ''"), True),
+        ("0025 preflight tgqual pin loosened rejected",
+         once("tg.tgqual IS NULL", "tg.tgqual IS NOT NULL"),
+         True),
+        ("0025 preflight rewrite rule pin dropped rejected",
+         once("SELECT 1 FROM pg_rewrite AS rw",
+              "SELECT 1 FROM pg_class AS rw"), True),
+        ("0025 preflight attacl pin loosened rejected",
+         once("a.attacl IS NULL", "a.attacl IS NOT NULL"), True),
+        ("0025 preflight relacl row widened rejected",
+         once("'account_audit_logs:duetvault_app:UPDATE:false:"
+              "duetvault_owner'",
+              "'account_audit_logs:duetvault_app:DELETE:false:"
+              "duetvault_owner'"), True),
+        ("0025 preflight schema acl row widened rejected",
+         once("'duetvault_worker:USAGE:false:duetvault_owner'",
+              "'duetvault_worker:CREATE:false:duetvault_owner'"),
+         True),
+        ("0025 preflight function acl row widened rejected",
+         once("'guard_account_audit_logs:duetvault_owner:"
+              "EXECUTE:false:duetvault_owner'",
+              "'guard_account_audit_logs:duetvault_app:"
+              "EXECUTE:false:duetvault_owner'"), True),
         ("0025 guard payload comparison dropped rejected",
          once("                        AND recovery_purpose "
               "IS NOT DISTINCT FROM\n"
@@ -21955,6 +22515,9 @@ def mutation_fixtures_0025(sql: str) -> list[tuple[str, str, bool]]:
         "validated constraint inventory exact",
         "renamed constraint inventory exact", "index set exact",
         "dedupe index exact", "statement-kind sequence exact",
+        "definition hash exact", "guard_fail body digest exact",
+        "relacl exact rows", "schema acl exact rows",
+        "function acl exact rows",
         "out of scope stays absent", "unclassified statement")
     for label, mutated, rejected in fixtures:
         if not rejected:

@@ -37,8 +37,13 @@
 > chứng minh trên PostgreSQL 17 thật. Dữ liệu trong mọi ví dụ
 > là giả. Fixture PG17 (`tools/db/test_pg17.py`) đã bump
 > `LAST_MIGRATION` 22→25 kèm assert ledger/catalog exact vì
-> fixture tụt sau chuỗi 0023–0025; lượt chạy PG17 thật của
-> fixture mới vẫn là residual (máy Dev không có Docker).
+> fixture tụt sau chuỗi 0023–0025, và trước khi áp 0025 nó
+> plant từng dạng drift định nghĩa trên bốn bảng đích
+> (constraint/index/trigger/`guard_fail`/ACL/rule/collation/
+> cột dropped) trong transaction rollback để đòi preflight
+> reject; lượt chạy PG17 thật của fixture mới vẫn là
+> residual (máy Dev không có Docker), nên hash định nghĩa
+> suy từ text nguồn 0004/0014 chưa được PG17 thật xác nhận.
 
 ## Vấn đề
 
@@ -79,17 +84,48 @@ fail-closed: session/role/membership/`search_path` exact,
 tiền trạng exact của bốn bảng đích**
 (`account_audit_logs`, `account_audit_log_entries`,
 `notification_deliveries`,
-`notification_delivery_undeleted_refs`): cột theo tên/kiểu/
-nullability đúng thứ tự vị trí, không default/identity/
-generated ở cột đích nào, constraint theo tên/loại/cờ
-validated, index và trigger theo tên (trigger kèm function,
-không trigger tắt), index dedupe theo đúng danh sách cột cũ
-ở dạng unique `NULLS NOT DISTINCT` không predicate/expression,
-không RLS/policy, không quyền `PUBLIC` trên bảng đích hay
-function thay thế, và bốn function thay thế theo owner/thuộc
-tính/`md5(prosrc)` thân đóng băng. Cột/constraint/index/
-trigger/thân function trồng trên bảng đích fail tại
-preflight thay vì được nhận nuôi hay nới lặng lẽ. Drift
+`notification_delivery_undeleted_refs`) **theo định nghĩa,
+không chỉ theo tên**: cột theo tên/kiểu/nullability đúng thứ
+tự vị trí, không default/identity/generated ở cột đích nào,
+kèm `attcollation`, `attacl IS NULL`, `atttypmod` và không
+cột dropped; cả 64 constraint (47 CHECK, 8 FK, 3 PK, 2
+UNIQUE, 4 constraint-trigger) theo cờ validated/deferrable/
+deferred/no-inherit/local/inhcount, namespace, `conkey`/
+`confkey`, `confrelid`, `confdeltype`/`confupdtype`/
+`confmatchtype`, index backing, và với CHECK là `md5` của
+chuỗi token chuẩn hoá `pg_get_expr(conbin)` cộng multiset
+literal exact (chuẩn hoá chỉ xoá cách viết deparse: case —
+multiset literal giữ case literal exact — qualify
+`pg_catalog`, cast, `EXTRACT`/`date_part('epoch', …)`,
+`IN`/`= ANY (ARRAY[…])`, `NOT IN`/`<> ALL (ARRAY[…])`, hằng
+số nguyên có quote, ngoặc và khoảng trắng; checker mở
+`BETWEEN` nguồn thành dạng `>=`/`<=` PG deparse; thứ tự
+token/toán tử/định danh/literal bị pin, chỉ regroup giữ
+nguyên chuỗi token là dạng không phân biệt được); cả 13
+index theo cờ unique/primary/nulls-not-distinct/immediate/
+clustered/exclusion/replica-identity/valid/ready/live, số
+cột/key, access method, tablespace, options, `indkey`,
+`indclass`, `indcollation`, `indoption`, `indpred` chuẩn hoá
+và `indexprs IS NULL`, index dedupe theo đúng danh sách cột
+cũ; cả 8 trigger người dùng theo `tgtype`, `tgdeferrable`,
+`tginitdeferred`, trạng thái enabled, `tgqual IS NULL`,
+`tgattr` rỗng, không argument/transition table, binding
+constraint, cộng 32 trigger RI nội bộ của tám FK chạm bảng
+đích theo constraint/bảng/function/`tgtype`/cờ deferrable/
+enabled/`tgqual IS NULL` và không trigger nội bộ lạ; không
+rule `pg_rewrite`, không RLS/policy; `relacl` exact bốn bảng
+(owner mọi quyền bảng + đúng grant app/worker 0019, không
+grantable, không grantee lạ), `nspacl` exact schema `app`
+(owner CREATE/USAGE, app/worker chỉ USAGE), và `guard_fail`
+cùng bốn function thay thế theo owner/thuộc tính/kiểu trả
+về qualify/`proacl` exact/`md5(prosrc)` thân đóng băng
+(`guard_fail`: owner/app/worker EXECUTE; bốn function thay
+thế: chỉ owner). Hash định nghĩa do checker tĩnh suy từ
+inventory + text nguồn đóng băng 0004/0014 (không chép từ
+0025), cùng mẫu hash định nghĩa 0019. Cột/constraint/index/
+trigger/rule/ACL/thân function trồng hay định nghĩa lại
+trên bảng đích fail tại preflight thay vì được nhận nuôi
+hay nới lặng lẽ. Drift
 ngoài bốn bảng đích sau khi các slice trước chạy không khẳng
 định lại ở đây: nó dựa trên chuỗi đã duyệt, assert state của
 executor và vận hành. Chạy tay chuỗi không hợp lệ: thiếu
@@ -203,15 +239,32 @@ replace khác bị reject ở file này và mọi file khác. Fixture
 đột biến gồm từng literal kind/nguồn/mục đích/lý do/thẩm
 quyền/pha/subkind, biên số, giao thức constraint, cột
 `NOT NULL`/`DEFAULT`, backfill, dedupe, grant mới, preflight
-và đối chiếu guard; fixture bị reject phải đỏ ở
-marker/bound/inventory/matrix thật, không chỉ hash.
+(hash định nghĩa constraint/index/trigger/RI/cột,
+`guard_fail` digest, fragment `conbin`/`confdeltype`/
+`indclass`/`indoption`/`tgattr`/`tgqual`/`pg_rewrite`/
+`attacl`, hàng `relacl`/`nspacl`/`proacl` exact) và đối
+chiếu guard; fixture bị reject phải đỏ ở
+marker/bound/inventory/matrix thật, không chỉ hash. Fixture
+PG17 plant từng dạng drift định nghĩa tương ứng trên DB
+thật trước khi áp 0025 (xem giới hạn bằng chứng), mỗi plant
+rollback và ledger giữ đúng 24 hàng.
 
 ## Residual / ngoài phạm vi
 
 - Áp dụng PostgreSQL 17 thật của chuỗi 0000–0025 (fixture đã
-  bump 22→25, chưa chạy lại trên máy Dev không Docker), gồm
-  parse PL/pgSQL thân thay thế, `VALIDATE` trên dữ liệu cũ
-  thật và hành vi khóa access-exclusive dưới tải.
+  bump 22→25 kèm plant-test preflight, chưa chạy lại trên
+  máy Dev không Docker), gồm xác nhận hash định nghĩa suy từ
+  text nguồn khớp deparse/catalog PG17 thật (chuẩn hoá
+  `conbin`/`indpred`, cờ RI trigger, hàng ACL owner gồm
+  `MAINTAIN`, collation/opclass mặc định), parse PL/pgSQL
+  thân thay thế, `VALIDATE` trên dữ liệu cũ thật và hành vi
+  khóa access-exclusive dưới tải. Nếu fixture thật lệch một
+  spelling deparse, sửa derivation/chuẩn hoá theo diff đã
+  duyệt, không nới pin thành pattern match.
+- Regroup biểu thức CHECK giữ nguyên chuỗi token + multiset
+  literal là dạng drift duy nhất hash `conbin` chuẩn hoá
+  không phân biệt; mọi đổi token/toán tử/literal/cột đích
+  đều fail.
 - Nối endpoint/fan-out thật: mint khẳng định audit, khử trùng
   lặp vĩnh viễn, pin người nhận và đủ điều kiện tại claim là
   phía tầng gọi; tính chân thật của kết cục nguồn không do
