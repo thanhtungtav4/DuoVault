@@ -23,7 +23,57 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          IFS=$'\t' read -r udid name runtime < <(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print("\t".join(next((x["udid"], x["name"], k) for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone"))))')
+          # Capture xcrun output first: process substitution would swallow its exit code.
+          status=0
+          devices_json="$(xcrun simctl list devices available --json)" || status=$?
+          if (( status != 0 )); then
+            printf 'xcrun simctl list devices available failed with exit %s\n' "$status" >&2
+            exit "$status"
+          fi
+          # Validate the raw fields in Python, before tab-joining: a tab/CR/LF in
+          # name/runtime (or a non-UUID UDID) must fail closed, never reach GITHUB_OUTPUT.
+          status=0
+          picked="$(
+            printf '%s' "$devices_json" | python3 -c '
+          import json
+          import re
+          import sys
+
+          devices = json.load(sys.stdin)["devices"]
+          udid, name, runtime = next(
+              (x["udid"], x["name"], k)
+              for k, v in devices.items()
+              if "iOS" in k
+              for x in v
+              if x["name"].startswith("iPhone")
+          )
+          if not isinstance(udid, str) or not re.fullmatch(
+              r"[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}", udid
+          ):
+              sys.exit("Simulator UDID is not a UUID: %r" % (udid,))
+          for label, value in (("name", name), ("runtime", runtime)):
+              if not value or any(c in value for c in "\t\r\n"):
+                  sys.exit(
+                      "Simulator %s is empty or contains tab/CR/LF: %r" % (label, value)
+                  )
+          print("\t".join((udid, name, runtime)))
+          '
+          )" || status=$?
+          if (( status != 0 )); then
+            exit "$status"
+          fi
+          IFS=$'\t' read -r udid name runtime <<< "$picked"
+          # Re-check the parsed fields immediately before writing outputs.
+          if [[ ! "$udid" =~ ^[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$ ]]; then
+            printf 'Simulator UDID is not a UUID: %s\n' "$udid" >&2
+            exit 1
+          fi
+          for value in "$name" "$runtime"; do
+            if [[ -z "$value" || "$value" == *$'\t'* || "$value" == *$'\r'* || "$value" == *$'\n'* ]]; then
+              printf 'Simulator name/runtime is empty or contains tab/CR/LF\n' >&2
+              exit 1
+            fi
+          done
           printf 'Simulator UDID: %s\nSimulator name: %s\nSimulator runtime: %s\n' "$udid" "$name" "$runtime"
           {
             printf 'udid=%s\n' "$udid"
@@ -50,14 +100,19 @@ jobs:
         run: |
           set -uo pipefail
           udid="$SIMULATOR_UDID"
+          result_dir="$RUNNER_TEMP/ios-verify-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           status=0
-          bash tools/mobile/verify.sh ios "$udid" "$RUNNER_TEMP/ios-verify-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || status=$?
-          if [[ -e "$RUNNER_TEMP/ios-verify-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/test.xcresult" ]]; then
-            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/ios-verify-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/test.xcresult" || {
+          bash tools/mobile/verify.sh ios "$udid" "$result_dir" || status=$?
+          if [[ -e "$result_dir/test.xcresult" ]]; then
+            xcrun xcresulttool get test-results summary --path "$result_dir/test.xcresult" || {
               summary_status=$?
               if (( status == 0 )); then
                 status=$summary_status
               fi
             }
+          elif (( status == 0 )); then
+            # A green verify without the result bundle has no XCTest evidence: fail.
+            printf 'verify.sh exited 0 but %s is missing; XCTest evidence is required\n' "$result_dir/test.xcresult" >&2
+            status=1
           fi
           exit "$status"
