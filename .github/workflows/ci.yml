@@ -20,6 +20,10 @@
 #   qua bước chạy thật khi changed_files < 3000 và paths-filter khẳng
 #   định db == 'false' (output được validate đúng 'true'/'false', lạ là
 #   fail); push và bấm tay luôn chạy thật.
+# - Job pg17 còn chặn mọi symlink (mode 120000) và gitlink/submodule
+#   (mode 160000) trong toàn repo qua git ls-files --stage của cây đã
+#   checkout (trên PR là merge commit), chạy trước cả apply lẫn skip
+#   và fail-closed nếu git lỗi — xem bước guard trong job pg17.
 name: ci
 
 on:
@@ -220,6 +224,79 @@ jobs:
         with:
           persist-credentials: false
 
+      # Guard toàn repo, chạy luôn (không if) ngay sau checkout và
+      # trước cả paths-filter, apply lẫn skip: không đường nào né
+      # được. Guard tổ tiên/realpath ở bước dưới chỉ phủ các gốc
+      # filter và hai vùng DB; symlink ở nơi khác (docs/, infra/,
+      # tools/ ngoài db, backend/ ngoài db, trong core/android...)
+      # vẫn có thể trỏ một bước/công cụ đọc file sau đó ra ngoài
+      # workspace hoặc sang cây khác, trong khi paths-filter chỉ
+      # thấy chính đường dẫn symlink chứ không thấy đích của nó.
+      # Gitlink (submodule) cũng vậy: nội dung của nó không nằm
+      # trong diff/filter và checkout hiện tại không lấy submodule,
+      # nên cây CI kiểm chứng không phải cây đã khai báo. Repo hiện
+      # không có symlink/submodule hợp lệ nào (chỉ mode
+      # 100644/100755) nên cấm cả hai trên toàn repo. Nếu sau này
+      # thật sự cần một symlink/submodule hợp lệ: thêm allowlist
+      # tường minh đúng từng đường dẫn + mode vào chính bước này
+      # kèm review bảo mật, không nới thành tiền tố thư mục hay
+      # pattern chung.
+      # git ls-files --stage đọc index của cây đã checkout: trên PR
+      # checkout lấy merge commit nên index là cây đã merge mà CI
+      # sẽ kiểm chứng (symlink/gitlink từ phía PR hay phía base
+      # đều bị bắt, cái đã bị merge loại bỏ thì không còn); push/
+      # bấm tay là cây của chính commit đó. Không suy từ diff.
+      # Định dạng mỗi dòng: mode SP object SP stage TAB path. awk
+      # chỉ so sánh đúng trường 1 (mode) với 120000/160000, không
+      # eval/thực thi path; path chỉ được in sau mode để log.
+      # Cố ý không dùng -z: không có -z, Git C-quote path chứa
+      # newline/tab/quote/ký tự lạ thành một dòng duy nhất, nên
+      # filename lạ không xê dịch được trường mode, không giả được
+      # dòng mode khác và path in ra không chèn thêm được dòng log
+      # hay workflow command. Với -z path thô chứa newline sẽ phá
+      # cách đọc theo dòng này.
+      # Fail-closed: git lỗi, listing rỗng (checkout đầy đủ của
+      # repo này không bao giờ rỗng), dòng sai định dạng hay awk
+      # lỗi đều exit 1 trước apply/skip — không chạy và không bỏ
+      # qua trên cây không tin cậy. Guard tổ tiên/realpath ở dưới
+      # vẫn giữ: nó bắt thêm symlink/missing ở chính các cấp thư
+      # mục trên đĩa và đường thật ra ngoài workspace, những thứ
+      # mode trong index không tự nó chứng minh được.
+      - name: Reject symlinks and submodules anywhere in the repo
+        run: |
+          set -o pipefail
+          if ! listing="$(git ls-files --stage)"; then
+            echo "::error::PostgreSQL 17 repo guard: git ls-files --stage failed - refusing to run or skip (fail-closed)"
+            exit 1
+          fi
+          if [ -z "$listing" ]; then
+            echo "::error::PostgreSQL 17 repo guard: git ls-files --stage returned no entries - refusing to run or skip (fail-closed)"
+            exit 1
+          fi
+          if ! offenders="$(printf '%s\n' "$listing" | awk '
+            {
+              tab = index($0, "\t")
+              if (tab == 0 || $1 !~ /^[0-9][0-9][0-9][0-9][0-9][0-9]$/ || $2 !~ /^[0-9a-f][0-9a-f]*$/ || $3 !~ /^[0-3]$/) {
+                print "malformed git ls-files --stage line: " $0 > "/dev/stderr"
+                bad = 1
+                next
+              }
+              if ($1 == "120000" || $1 == "160000") {
+                print $1 " " substr($0, tab + 1)
+              }
+            }
+            END { if (bad) exit 2 }
+          ')"; then
+            echo "::error::PostgreSQL 17 repo guard: could not parse git ls-files --stage output - refusing to run or skip (fail-closed)"
+            exit 1
+          fi
+          if [ -n "$offenders" ]; then
+            echo "::error::PostgreSQL 17 repo guard: symlink (mode 120000) or gitlink/submodule (mode 160000) entries are not allowed anywhere in the repo - refusing to run or skip (fail-closed):"
+            printf '%s\n' "$offenders"
+            exit 1
+          fi
+          echo "PostgreSQL 17 repo guard: no symlink (120000) or gitlink/submodule (160000) entries in git ls-files --stage"
+
       - name: Detect changed DB areas
         id: changes
         if: github.event_name == 'pull_request'
@@ -410,7 +487,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          echo "PostgreSQL 17 fresh apply and resume: event=\"$EVENT_NAME\" sha=\"$COMMIT_SHA\" changed_files=\"$PR_CHANGED_FILES\" head=\"$PR_HEAD_SHA\" base=\"$PR_BASE_SHA\" - skipped, no changes to backend/db, tools/db, .github/workflows/ci.yml, .gitattributes, or .gitmodules"
+          echo "PostgreSQL 17 fresh apply and resume: event=\"$EVENT_NAME\" sha=\"$COMMIT_SHA\" changed_files=\"$PR_CHANGED_FILES\" head=\"$PR_HEAD_SHA\" base=\"$PR_BASE_SHA\" - skipped, no changes to backend/db, tools/db, .github/workflows/ci.yml, .gitattributes (root or any level), or .gitmodules"
           {
             echo "### PostgreSQL 17 fresh apply and resume"
             echo ""
@@ -419,5 +496,5 @@ jobs:
             echo "- PR head SHA: \`$PR_HEAD_SHA\`"
             echo "- PR base SHA: \`$PR_BASE_SHA\`"
             echo "- PR changed files: \`$PR_CHANGED_FILES\`"
-            echo "- Result: skipped - no changes to \`backend/db\`, \`tools/db\`, \`.github/workflows/ci.yml\`, \`.gitattributes\`, or \`.gitmodules\`"
+            echo "- Result: skipped - no changes to \`backend/db\`, \`tools/db\`, \`.github/workflows/ci.yml\`, \`.gitattributes\` (root or any level), or \`.gitmodules\`"
           } >> "$GITHUB_STEP_SUMMARY"
