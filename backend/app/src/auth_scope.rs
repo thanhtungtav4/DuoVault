@@ -17,11 +17,14 @@
 //! - `device_id` được đối chiếu với device registry tại endpoint sổ
 //!   thiết bị ([`crate::device_registry_endpoint`]: trình diện đúng
 //!   actor/approver/chủ thể, máy `Revoked` bị chối); kho dev slot/lời
-//!   mời vẫn chưa đối chiếu. `session_id` chỉ **mang theo và che**:
-//!   chưa có sổ phiên/thu hồi từng session. Phần enforce thật hôm nay
-//!   là tài khoản của scope (slot sổ, actor phát hành, người nhận tiêu
-//!   hao), trình diện thiết bị ở endpoint sổ thiết bị và chủ space
-//!   trong khẳng định sở hữu.
+//!   mời vẫn chưa đối chiếu. `session_id` được đối chiếu với sổ
+//!   phiên fake trong store **chỉ ở sáu thao tác sổ thiết bị**
+//!   (bộ ba tài khoản/`session_id`/thiết bị, cửa sổ hiệu lực theo
+//!   bản ghi, thu hồi từng phiên); kho dev chưa kiểm session.
+//!   Phần enforce thật hôm nay là tài khoản của scope (slot sổ,
+//!   actor phát hành, người nhận tiêu hao), trình diện
+//!   thiết bị/phiên ở endpoint sổ thiết bị và chủ space trong
+//!   khẳng định sở hữu.
 //! - [`AuthSessionId`] là định danh bản ghi phiên đăng nhập phía server,
 //!   **không phải token** và tự nó không cấp quyền gì. Cấm tái dùng
 //!   `SessionId` của domain (phiên xem lease, FR-08/FR-09) cho phiên đăng
@@ -31,10 +34,13 @@
 //!
 //! # Residual khi nối endpoint thật
 //!
-//! - Xác thực thật (passkey/token) + review mọi call-site mint scope và
-//!   khẳng định sở hữu; sổ phiên + thu hồi từng session và đối chiếu
-//!   `session_id` của scope trong cùng transaction (đối chiếu
-//!   `device_id` ở endpoint sổ thiết bị đã có, kho dev chưa).
+//! - Xác thực thật (passkey/token) + review mọi call-site mint scope,
+//!   khẳng định sở hữu và call-site register phiên (login cấp phiên;
+//!   hiện register là kỷ luật call-site phía server, chưa có login/
+//!   logout endpoint, chưa nối revoke-all vào đóng tài khoản/đổi
+//!   email, chưa persistence/retention phiên); đối chiếu
+//!   `session_id`/`device_id` trong cùng transaction thật (fake đã
+//!   có ở sáu thao tác sổ thiết bị, kho dev chưa kiểm session).
 //! - Endpoint phải gọi [`AuthenticatedScope::require_fresh`] **trước lần
 //!   gọi kho đầu tiên** của request, với trần tuổi do chính sách endpoint
 //!   truyền vào (module này không đặt hằng chính sách nào).

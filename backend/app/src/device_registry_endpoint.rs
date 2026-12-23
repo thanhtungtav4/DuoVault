@@ -16,9 +16,14 @@
 //!   (1) `scope.require_fresh(server_now, max_scope_age_secs)` trước
 //!   mọi lần gọi store, kể cả `generation`; (2) kiểm
 //!   `server_snapshot.account_id == scope.account_id()`; (3) đúng
-//!   một lần gọi store, truyền `scope.device_id()` làm thiết bị
-//!   trình diện để store đối chiếu với sổ trong cùng critical
-//!   section (sau CAS + derivation, trước kiểm tái dùng/domain):
+//!   một lần gọi store, truyền `scope.device_id()` +
+//!   `scope.session_id()` làm thiết bị/phiên trình diện để store
+//!   đối chiếu với sổ trong cùng critical section: phiên trước
+//!   (bộ ba tài khoản/`session_id`/thiết bị, cửa sổ
+//!   `[issued_at, expires_at)` theo bản ghi, chưa thu hồi; ngay
+//!   sau khi lấy giá trị lưu trữ, trước snapshot/CAS/derivation),
+//!   thiết bị trình diện sau CAS + derivation, trước kiểm tái
+//!   dùng/domain:
 //!   trình diện phải đúng actor/approver của bằng chứng, hoặc chủ
 //!   thể ứng viên/đích khi bằng chứng không có actor — begin là
 //!   ứng viên, cancel là actor hủy, enroll phê duyệt là máy chính
@@ -29,9 +34,19 @@
 //!   (`Active`). Trình diện là mục `Revoked` bị chối mọi thao
 //!   tác kể cả exact-retry (không ack idempotent cho máy đã thu
 //!   hồi); `generation` chỉ chối trình diện `Revoked`, máy
-//!   `Active`/ứng viên pending/chưa có trong sổ đều đọc được
-//!   (ứng viên cần CAS generation trước begin đầu tiên; đánh đổi:
-//!   CAS counter đọc được bởi scope đã mint cho tài khoản đó).
+//!   `Active`/ứng viên pending/chưa có trong sổ đều đọc được khi
+//!   phiên đã register còn hợp lệ (phiên tiền-enroll của ứng
+//!   viên; ứng viên cần CAS generation trước begin đầu tiên;
+//!   đánh đổi: CAS counter đọc được bởi scope đã mint kèm phiên
+//!   đã register cho tài khoản đó). Phiên chưa register/đã thu
+//!   hồi/hết hạn/chưa tới `issued_at`/bind thiết bị khác/tài
+//!   khoản khác đều generic mọi thao tác kể cả exact-retry
+//!   (không ack cho phiên đã chết), không đốt
+//!   `operation_id`/`pending_id`, trạng thái không đổi. Thu hồi
+//!   thiết bị thành công thu hồi mọi phiên của máy đích trong
+//!   cùng lần swap; cancel pending thành công thu hồi phiên ứng
+//!   viên nếu ứng viên không phải mục `Active`; enroll giữ
+//!   phiên ứng viên sống tiếp.
 //!   Không thao tác nào chấp nhận "bất kỳ máy `Active` nào".
 //!   Cấm tự refresh `expected_generation`, cấm
 //!   auto-retry khi CAS conflict (retry đốt assertion/grant theo
@@ -113,17 +128,20 @@
 //!   thực thật (passkey/token); một thao tác một request, scope
 //!   `&` dùng lại nhiều call trong tiến trình không bị kiểu ngăn;
 //!   remint scope trong tiến trình qua getter công khai vẫn được.
-//! - `session_id` **chưa** được kiểm: chưa có sổ phiên/thu hồi
-//!   từng session/logout/hết hạn phiên ngoài trần tuổi scope,
-//!   bind session↔account/device ngoài kỷ luật mint. Thu hồi
-//!   thiết bị chặn cả sáu thao tác qua đối chiếu trình diện ở
-//!   trên (khớp effect `InvalidateDeviceSessions`), nhưng session
-//!   bị lộ khi máy còn `Active` thì chưa chặn được. Cấm diễn đạt
-//!   "session đã kiểm" hay "thiết bị đã xác thực": mint scope vẫn
-//!   là kỷ luật call-site. G1 thật: bản ghi phiên bind
-//!   account+device+revoked/expires kiểm trong cùng transaction
-//!   với đối chiếu trình diện, gồm lớp phiên tiền-enroll cho
-//!   ứng viên (begin/enroll-recovery/cancel-ứng viên).
+//! - `session_id` được kiểm **chỉ ở sáu thao tác sổ thiết bị**
+//!   này, đối chiếu sổ phiên fake trong store (bind
+//!   account+device, `issued_at`/`expires_at` theo bản ghi, thu
+//!   hồi từng phiên/theo thiết bị/tất cả ở tầng store). Residual:
+//!   chưa xác thực thật và chưa có call-site register thật
+//!   (login cấp phiên; register là `pub(crate)` trên store, mint
+//!   scope + register vẫn là kỷ luật call-site phía server, cấm
+//!   diễn đạt "thiết bị đã xác thực"), kho dev slot/lời mời chưa
+//!   kiểm session, chưa logout endpoint, chưa nối revoke-all
+//!   vào flow đóng tài khoản/đổi email, chưa persistence phiên
+//!   (mất khi restart, một tiến trình), trần phiên đầy là brick
+//!   register mới tới khi có retention/prune, timing quét tuyến
+//!   tính chưa xử lý. G1 thật: bản ghi phiên kiểm trong cùng
+//!   transaction PostgreSQL với đối chiếu trình diện.
 //! - `account_state`/`restriction`/`primary_device_id` trong
 //!   snapshot fake là server-asserted; G1 thật suy từ hàng tài
 //!   khoản trong cùng transaction/CAS. Timing side-channel,
@@ -238,7 +256,12 @@ impl<'a> DeviceRegistryEndpoint<'a> {
     ) -> Result<i64, DeviceRegistryEndpointError> {
         self.gate(scope, None, server_now)?;
         self.store
-            .generation(scope.account_id(), scope.device_id())
+            .generation(
+                scope.account_id(),
+                scope.device_id(),
+                scope.session_id(),
+                server_now,
+            )
             .map_err(|_| DeviceRegistryEndpointError)
     }
 
@@ -260,6 +283,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
             .begin_pending_device(
                 scope.account_id(),
                 scope.device_id(),
+                scope.session_id(),
                 expected_generation,
                 server_snapshot,
                 assertion,
@@ -287,6 +311,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
             .cancel_pending_device(
                 scope.account_id(),
                 scope.device_id(),
+                scope.session_id(),
                 expected_generation,
                 server_snapshot,
                 assertion,
@@ -317,6 +342,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
             .enroll_device(
                 scope.account_id(),
                 scope.device_id(),
+                scope.session_id(),
                 expected_generation,
                 operation_id,
                 candidate_device_id,
@@ -349,6 +375,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
             .revoke_device(
                 scope.account_id(),
                 scope.device_id(),
+                scope.session_id(),
                 expected_generation,
                 operation_id,
                 target_device_id,
@@ -381,6 +408,7 @@ impl<'a> DeviceRegistryEndpoint<'a> {
             .promote_primary(
                 scope.account_id(),
                 scope.device_id(),
+                scope.session_id(),
                 expected_generation,
                 operation_id,
                 destination_device_id,
@@ -397,7 +425,9 @@ impl<'a> DeviceRegistryEndpoint<'a> {
 mod tests {
     use super::*;
     use crate::auth_scope::AuthSessionId;
-    use crate::device_registry_bundle::DeviceRegistryBundleStoreLimits;
+    use crate::device_registry_bundle::{
+        DeviceRegistryBundleError, DeviceRegistryBundleStoreLimits,
+    };
     use duovault_domain::account_audit_log::AccountAuditLogPolicy;
     use duovault_domain::account_creation::{
         AccountCreationPolicy, AccountCreationRequest, RecoverySetup,
@@ -432,6 +462,9 @@ mod tests {
         VaultTransferPolicy, VaultTransferSnapshot, VerifiedVaultPairingAssertion,
         VerifiedVaultReceiptIntegrityAssertion,
     };
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
     use uuid::Uuid;
 
     const T0: i64 = 1_700_000_000;
@@ -462,6 +495,7 @@ mod tests {
             max_entries_per_bundle: 32,
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 4096,
         })
         .unwrap()
     }
@@ -526,6 +560,59 @@ mod tests {
                 .generation(),
             1
         );
+        // Phiên ổn định theo (account, device) + register trước:
+        // máy chính Active và ứng viên secondary tiền-enroll.
+        register_fixture_session(store, f, f.primary);
+        register_fixture_session(store, f, f.secondary);
+    }
+
+    thread_local! {
+        /// Phiên fixture ổn định theo (account, device) của test
+        /// đang chạy (mỗi test một thread): `scope_as` dùng lại
+        /// đúng phiên đã register, không mint phiên lạ mỗi lần
+        /// gọi. Sau hiệu ứng thu hồi phiên (cancel ứng viên/
+        /// revoke máy đích) test phải `register_fixture_session`
+        /// lại để có phiên mới, như login lại thật.
+        static FIXTURE_SESSIONS: RefCell<HashMap<(AccountId, DeviceId), AuthSessionId>> =
+            RefCell::new(HashMap::new());
+    }
+
+    /// Register một phiên fixture mới cho (account, device) với
+    /// cửa sổ rộng và ghi nhớ làm phiên ổn định của cặp đó.
+    fn register_fixture_session(
+        store: &DeviceRegistryBundleStore,
+        f: &Fx,
+        device: DeviceId,
+    ) -> AuthSessionId {
+        let session_id = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        store
+            .register_session(f.account, device, session_id, at(-1_000), at(100_000))
+            .unwrap();
+        FIXTURE_SESSIONS.with(|sessions| {
+            sessions
+                .borrow_mut()
+                .insert((f.account, device), session_id);
+        });
+        session_id
+    }
+
+    /// Phiên ổn định đã register cho (account, device); chưa
+    /// register thì một định danh suy deterministic chưa từng
+    /// register (store sẽ chối generic, đúng kỳ vọng cho scope
+    /// tài khoản/máy lạ).
+    fn fixture_session(f: &Fx, device: DeviceId) -> AuthSessionId {
+        FIXTURE_SESSIONS.with(|sessions| {
+            sessions
+                .borrow()
+                .get(&(f.account, device))
+                .copied()
+                .unwrap_or_else(|| {
+                    AuthSessionId::from_server_issued(Uuid::from_u128(
+                        (f.account.as_uuid().as_u128() ^ device.as_uuid().as_u128()) | 1,
+                    ))
+                    .unwrap()
+                })
+        })
     }
 
     fn scope(f: &Fx, verified_offset: i64) -> AuthenticatedScope {
@@ -533,10 +620,19 @@ mod tests {
     }
 
     fn scope_as(f: &Fx, device: DeviceId, verified_offset: i64) -> AuthenticatedScope {
+        scope_with_session(f, device, fixture_session(f, device), verified_offset)
+    }
+
+    fn scope_with_session(
+        f: &Fx,
+        device: DeviceId,
+        session_id: AuthSessionId,
+        verified_offset: i64,
+    ) -> AuthenticatedScope {
         AuthenticatedScope::from_server_verification(
             f.account,
             device,
-            AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap(),
+            session_id,
             at(verified_offset),
         )
     }
@@ -993,7 +1089,9 @@ mod tests {
         ));
         assert_eq!(endpoint.generation(&scope(&f, 150), at(150)).unwrap(), 3);
 
-        // begin lại -> enroll recovery
+        // begin lại -> enroll recovery (phiên ứng viên đã chết
+        // theo cancel: register phiên tiền-enroll mới)
+        register_fixture_session(&store, &f, f.secondary);
         let pending_id = PendingDeviceEnrollmentId::new();
         endpoint
             .begin_pending_device(
@@ -1285,6 +1383,7 @@ mod tests {
         let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
         let snap = snapshot(&f);
         let unknown = DeviceId::new();
+        register_fixture_session(&store, &f, unknown);
 
         // generation: máy chưa có trong sổ (ứng viên tương lai) và
         // ứng viên pending đọc được; chỉ máy Revoked bị chối (dưới).
@@ -1363,8 +1462,10 @@ mod tests {
             .unwrap();
         assert!(matches!(outcome, PendingDeviceOutcome::AlreadyApplied));
 
-        // Begin lại, enroll phê duyệt trình diện ứng viên: generic,
+        // Begin lại (phiên ứng viên chết theo cancel, register
+        // mới), enroll phê duyệt trình diện ứng viên: generic,
         // operation_id không cháy; trình diện approver qua.
+        register_fixture_session(&store, &f, f.secondary);
         let pending_id = PendingDeviceEnrollmentId::new();
         endpoint
             .begin_pending_device(
@@ -1531,7 +1632,9 @@ mod tests {
             .unwrap();
 
         // Enroll khóa khôi phục: trình diện máy chính generic,
-        // trình diện ứng viên qua cùng operation_id.
+        // trình diện ứng viên qua cùng operation_id. Phiên ứng
+        // viên đã chết theo lần tự hủy trên: register mới.
+        register_fixture_session(&store, &f, f.secondary);
         let pending_id = PendingDeviceEnrollmentId::new();
         endpoint
             .begin_pending_device(
@@ -1601,12 +1704,16 @@ mod tests {
                 )
                 .unwrap();
 
-            // Trình diện máy lạ: generic, operation_id không cháy.
+            // Trình diện máy lạ (phiên đã register tiền-enroll
+            // nhưng không phải nguồn/đích Active): generic,
+            // operation_id không cháy.
+            let unknown = DeviceId::new();
+            register_fixture_session(&store, &f, unknown);
             let promote_op = DeviceOperationId::new();
             assert_generic(
                 endpoint
                     .promote_primary(
-                        &scope_as(&f, DeviceId::new(), 360),
+                        &scope_as(&f, unknown, 360),
                         3,
                         promote_op,
                         f.secondary,
@@ -1646,6 +1753,7 @@ mod tests {
         genesis(&store, &f);
         let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
         let snap = snapshot(&f);
+        register_fixture_session(&store, &f, third);
         // Enroll máy phụ và máy thứ ba, cả hai Active.
         for (candidate, begin_offset, generation) in [(f.secondary, 100, 1), (third, 200, 3)] {
             let pending_id = PendingDeviceEnrollmentId::new();
@@ -1723,5 +1831,755 @@ mod tests {
             Err(DeviceRegistryEndpointError)
         );
         assert_eq!(endpoint.gate(&scope(&f, 100), None, at(100)), Ok(()));
+    }
+
+    fn new_session_id() -> AuthSessionId {
+        AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap()
+    }
+
+    #[test]
+    fn session_stable_through_all_six_operations() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+
+        // generation + begin (phiên tiền-enroll ứng viên) +
+        // cancel (actor máy chính): phiên máy chính sống qua.
+        assert_eq!(endpoint.generation(&scope(&f, 0), at(0)).unwrap(), 1);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        endpoint
+            .cancel_pending_device(
+                &scope(&f, 150),
+                2,
+                &snap,
+                VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                    f.account,
+                    pending_id,
+                    f.primary,
+                    at(140),
+                    at(250),
+                ),
+                at(150),
+            )
+            .unwrap();
+        assert_eq!(endpoint.generation(&scope(&f, 150), at(150)).unwrap(), 3);
+        // Phiên ứng viên chết theo cancel; register phiên mới.
+        assert_generic(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 150), at(150))
+                .unwrap_err(),
+            &f,
+        );
+        register_fixture_session(&store, &f, f.secondary);
+
+        // begin lại + enroll: phiên ứng viên mới sống tiếp sau
+        // enroll, dùng cho revoke + promote.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 200),
+                3,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 200),
+                at(200),
+            )
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        endpoint
+            .enroll_device(
+                &scope_as(&f, f.secondary, 250),
+                4,
+                enroll_op,
+                f.secondary,
+                &snap,
+                recovery_evidence(&f, enroll_op, f.secondary, pending_id, 250),
+                at(250),
+            )
+            .unwrap();
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 250), at(250))
+                .unwrap(),
+            5
+        );
+        let revoke_op = DeviceOperationId::new();
+        endpoint
+            .revoke_device(
+                &scope_as(&f, f.secondary, 300),
+                5,
+                revoke_op,
+                f.primary,
+                &snap,
+                revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
+                at(300),
+            )
+            .unwrap();
+        let promote_op = DeviceOperationId::new();
+        endpoint
+            .promote_primary(
+                &scope_as(&f, f.secondary, 350),
+                6,
+                promote_op,
+                f.secondary,
+                &snap,
+                backup_promotion_evidence(&f, promote_op, 350),
+                at(350),
+            )
+            .unwrap();
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 350), at(350))
+                .unwrap(),
+            7
+        );
+    }
+
+    #[test]
+    fn session_generic_matrix_no_state_change_no_burn() {
+        let f = fx();
+        let other = fx();
+        let store = store();
+        genesis(&store, &f);
+        genesis(&store, &other);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+
+        // Phiên đã thu hồi, phiên hết hạn biên, phiên chưa tới
+        // issued_at: register riêng cho máy chính.
+        let revoked = new_session_id();
+        store
+            .register_session(f.account, f.primary, revoked, at(0), at(1_000))
+            .unwrap();
+        store.revoke_session(f.account, revoked).unwrap();
+        let expiring = new_session_id();
+        store
+            .register_session(f.account, f.primary, expiring, at(0), at(100))
+            .unwrap();
+        let future = new_session_id();
+        store
+            .register_session(f.account, f.primary, future, at(500), at(600))
+            .unwrap();
+
+        // Ma trận generic trên generation: chưa register, đã
+        // revoke, now == expires_at, now < issued_at, đúng phiên
+        // sai thiết bị, phiên của tài khoản khác, tài khoản chưa
+        // genesis. Biên expires_at - 1 qua.
+        for bad_scope in [
+            scope_with_session(&f, f.primary, new_session_id(), 100),
+            scope_with_session(&f, f.primary, revoked, 100),
+            scope_with_session(&f, f.primary, expiring, 100),
+            scope_with_session(&f, f.primary, future, 100),
+            scope_with_session(&f, f.secondary, fixture_session(&f, f.primary), 100),
+            scope_with_session(&f, f.primary, fixture_session(&other, other.primary), 100),
+        ] {
+            assert_generic(endpoint.generation(&bad_scope, at(100)).unwrap_err(), &f);
+        }
+        let ghost = fx();
+        assert_generic(
+            endpoint
+                .generation(&scope(&ghost, 100), at(100))
+                .unwrap_err(),
+            &ghost,
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_with_session(&f, f.primary, expiring, 99), at(99))
+                .unwrap(),
+            1
+        );
+
+        // Begin bằng phiên chưa register/đúng phiên sai thiết bị:
+        // generic, generation nguyên, pending_id không cháy —
+        // retry phiên hợp lệ cùng pending_id qua.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        for bad_scope in [
+            scope_with_session(&f, f.secondary, new_session_id(), 100),
+            scope_with_session(&f, f.secondary, fixture_session(&f, f.primary), 100),
+            scope_with_session(&f, f.secondary, revoked, 100),
+        ] {
+            assert_generic(
+                endpoint
+                    .begin_pending_device(
+                        &bad_scope,
+                        1,
+                        &snap,
+                        begin_assertion(&f, pending_id, f.secondary, 100),
+                        at(100),
+                    )
+                    .unwrap_err(),
+                &f,
+            );
+        }
+        assert_eq!(endpoint.generation(&scope(&f, 100), at(100)).unwrap(), 1);
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+
+        // Enroll bằng phiên đã revoke: generic, operation_id
+        // không cháy — retry phiên hợp lệ cùng operation_id qua.
+        let enroll_op = DeviceOperationId::new();
+        assert_generic(
+            endpoint
+                .enroll_device(
+                    &scope_with_session(&f, f.secondary, revoked, 150),
+                    2,
+                    enroll_op,
+                    f.secondary,
+                    &snap,
+                    recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
+                    at(150),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(endpoint.generation(&scope(&f, 150), at(150)).unwrap(), 2);
+        endpoint
+            .enroll_device(
+                &scope_as(&f, f.secondary, 150),
+                2,
+                enroll_op,
+                f.secondary,
+                &snap,
+                recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
+                at(150),
+            )
+            .unwrap();
+        assert_eq!(endpoint.generation(&scope(&f, 150), at(150)).unwrap(), 3);
+    }
+
+    #[test]
+    fn session_exact_retry_revoked_session_generic_no_ack() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+
+        // Phiên ứng viên phụ, thu hồi trước exact-retry.
+        let dead = new_session_id();
+        store
+            .register_session(f.account, f.secondary, dead, at(0), at(1_000))
+            .unwrap();
+        store.revoke_session(f.account, dead).unwrap();
+
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        // Exact-retry begin bằng phiên đã revoke: generic, không
+        // AlreadyPending; phiên hợp lệ vẫn nhận ack.
+        assert_generic(
+            endpoint
+                .begin_pending_device(
+                    &scope_with_session(&f, f.secondary, dead, 110),
+                    2,
+                    &snap,
+                    begin_assertion(&f, pending_id, f.secondary, 110),
+                    at(110),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        let outcome = endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 110),
+                2,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 110),
+                at(110),
+            )
+            .unwrap();
+        assert!(matches!(outcome, PendingDeviceOutcome::AlreadyPending));
+
+        // Exact-retry enroll bằng phiên đã revoke: generic,
+        // không AlreadyApplied; phiên hợp lệ vẫn nhận ack và
+        // generation không đổi.
+        let enroll_op = DeviceOperationId::new();
+        endpoint
+            .enroll_device(
+                &scope_as(&f, f.secondary, 150),
+                2,
+                enroll_op,
+                f.secondary,
+                &snap,
+                recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
+                at(150),
+            )
+            .unwrap();
+        assert_generic(
+            endpoint
+                .enroll_device(
+                    &scope_with_session(&f, f.secondary, dead, 160),
+                    3,
+                    enroll_op,
+                    f.secondary,
+                    &snap,
+                    recovery_evidence(&f, enroll_op, f.secondary, pending_id, 160),
+                    at(160),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        let outcome = endpoint
+            .enroll_device(
+                &scope_as(&f, f.secondary, 160),
+                3,
+                enroll_op,
+                f.secondary,
+                &snap,
+                recovery_evidence(&f, enroll_op, f.secondary, pending_id, 160),
+                at(160),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+        assert_eq!(endpoint.generation(&scope(&f, 160), at(160)).unwrap(), 3);
+    }
+
+    #[test]
+    fn session_revoke_device_kills_target_sessions_actor_lives() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+
+        // Enroll máy phụ; máy chính có hai phiên sống.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        endpoint
+            .enroll_device(
+                &scope_as(&f, f.secondary, 150),
+                2,
+                enroll_op,
+                f.secondary,
+                &snap,
+                recovery_evidence(&f, enroll_op, f.secondary, pending_id, 150),
+                at(150),
+            )
+            .unwrap();
+        let second_primary_session = new_session_id();
+        store
+            .register_session(
+                f.account,
+                f.primary,
+                second_primary_session,
+                at(0),
+                at(1_000),
+            )
+            .unwrap();
+
+        // Revoke máy chính: mọi phiên máy đích chết ngay kể cả
+        // generation, phiên actor sống.
+        let revoke_op = DeviceOperationId::new();
+        endpoint
+            .revoke_device(
+                &scope_as(&f, f.secondary, 300),
+                3,
+                revoke_op,
+                f.primary,
+                &snap,
+                revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
+                at(300),
+            )
+            .unwrap();
+        assert_generic(
+            endpoint.generation(&scope(&f, 310), at(310)).unwrap_err(),
+            &f,
+        );
+        assert_generic(
+            endpoint
+                .generation(
+                    &scope_with_session(&f, f.primary, second_primary_session, 310),
+                    at(310),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 310), at(310))
+                .unwrap(),
+            4
+        );
+        // Register cho máy đã Revoked bị chối.
+        assert_eq!(
+            store
+                .register_session(f.account, f.primary, new_session_id(), at(310), at(1_000))
+                .unwrap_err(),
+            DeviceRegistryBundleError::ScopeDeviceMismatch
+        );
+        // Exact-retry revoke bởi actor: AlreadyApplied, không
+        // hồi sinh phiên máy đích; trình diện máy đích generic.
+        let outcome = endpoint
+            .revoke_device(
+                &scope_as(&f, f.secondary, 320),
+                4,
+                revoke_op,
+                f.primary,
+                &snap,
+                revoke_grant(&f, revoke_op, f.secondary, f.primary, 320),
+                at(320),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+        assert_generic(
+            endpoint.generation(&scope(&f, 320), at(320)).unwrap_err(),
+            &f,
+        );
+        assert_generic(
+            endpoint
+                .revoke_device(
+                    &scope(&f, 320),
+                    4,
+                    revoke_op,
+                    f.primary,
+                    &snap,
+                    revoke_grant(&f, revoke_op, f.secondary, f.primary, 320),
+                    at(320),
+                )
+                .unwrap_err(),
+            &f,
+        );
+    }
+
+    #[test]
+    fn session_pre_enroll_candidate_cancel_kills_enroll_lives() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+
+        // Tiền-enroll: ứng viên chưa có trong sổ đọc generation,
+        // begin và tự hủy pending bằng phiên tiền-enroll.
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 0), at(0))
+                .unwrap(),
+            1
+        );
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+        endpoint
+            .cancel_pending_device(
+                &scope_as(&f, f.secondary, 150),
+                2,
+                &snap,
+                VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                    f.account,
+                    pending_id,
+                    f.secondary,
+                    at(140),
+                    at(250),
+                ),
+                at(150),
+            )
+            .unwrap();
+        // Cancel xong phiên ứng viên chết; phiên máy chính sống.
+        assert_generic(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 150), at(150))
+                .unwrap_err(),
+            &f,
+        );
+        assert_eq!(endpoint.generation(&scope(&f, 150), at(150)).unwrap(), 3);
+
+        // Register phiên tiền-enroll mới: begin + enroll-recovery
+        // qua, enroll xong phiên dùng tiếp được.
+        register_fixture_session(&store, &f, f.secondary);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 200),
+                3,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 200),
+                at(200),
+            )
+            .unwrap();
+        let enroll_op = DeviceOperationId::new();
+        endpoint
+            .enroll_device(
+                &scope_as(&f, f.secondary, 250),
+                4,
+                enroll_op,
+                f.secondary,
+                &snap,
+                recovery_evidence(&f, enroll_op, f.secondary, pending_id, 250),
+                at(250),
+            )
+            .unwrap();
+        assert_eq!(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 250), at(250))
+                .unwrap(),
+            5
+        );
+    }
+
+    #[test]
+    fn session_register_rules_duplicate_window_capacity_limits() {
+        // Trần 0 ở bất kỳ trường nào, gồm trần phiên: InvalidLimits.
+        for limits in [
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 0,
+                max_entries_per_bundle: 1,
+                max_refs_per_bundle: 1,
+                max_operation_refs_per_bundle: 1,
+                max_sessions_per_bundle: 1,
+            },
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 1,
+                max_entries_per_bundle: 1,
+                max_refs_per_bundle: 1,
+                max_operation_refs_per_bundle: 1,
+                max_sessions_per_bundle: 0,
+            },
+        ] {
+            assert_eq!(
+                DeviceRegistryBundleStore::new(limits).unwrap_err(),
+                DeviceRegistryBundleError::InvalidLimits
+            );
+        }
+
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        // Cửa sổ rỗng/âm bị chối.
+        for (issued, expires) in [(100, 100), (100, 99)] {
+            assert_eq!(
+                store
+                    .register_session(
+                        f.account,
+                        f.primary,
+                        new_session_id(),
+                        at(issued),
+                        at(expires)
+                    )
+                    .unwrap_err(),
+                DeviceRegistryBundleError::InvalidBundle
+            );
+        }
+        // Trùng định danh khi sống, khi đã revoke, khi đã hết hạn
+        // đều chối vĩnh viễn.
+        let id = new_session_id();
+        store
+            .register_session(f.account, f.primary, id, at(0), at(10))
+            .unwrap();
+        assert_eq!(
+            store
+                .register_session(f.account, f.secondary, id, at(0), at(10))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        store.revoke_session(f.account, id).unwrap();
+        assert_eq!(
+            store
+                .register_session(f.account, f.primary, id, at(20), at(30))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        let expired = new_session_id();
+        store
+            .register_session(f.account, f.primary, expired, at(0), at(10))
+            .unwrap();
+        assert_eq!(
+            store
+                .register_session(f.account, f.primary, expired, at(20), at(30))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        // Tài khoản chưa genesis: NotFound nội bộ.
+        let ghost = fx();
+        assert_eq!(
+            store
+                .register_session(
+                    ghost.account,
+                    ghost.primary,
+                    new_session_id(),
+                    at(0),
+                    at(10)
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::NotFound
+        );
+
+        // Đầy trần phiên: CapacityFull, phiên cũ nguyên vẹn.
+        let f = fx();
+        let capped = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 8,
+            max_entries_per_bundle: 32,
+            max_refs_per_bundle: 64,
+            max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 2,
+        })
+        .unwrap();
+        genesis(&capped, &f);
+        let capped_endpoint = DeviceRegistryEndpoint::new(&capped, MAX_AGE);
+        assert_eq!(
+            capped
+                .register_session(f.account, f.primary, new_session_id(), at(0), at(1_000))
+                .unwrap_err(),
+            DeviceRegistryBundleError::CapacityFull
+        );
+        assert_eq!(capped_endpoint.generation(&scope(&f, 0), at(0)).unwrap(), 1);
+        assert_eq!(
+            capped_endpoint
+                .generation(&scope_as(&f, f.secondary, 0), at(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn session_revoke_idempotent_all_forms_then_generic() {
+        let f = fx();
+        let store = store();
+        genesis(&store, &f);
+        let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        let snap = snapshot(&f);
+
+        // Revoke phiên không tồn tại/đã revoke: Ok idempotent.
+        store.revoke_session(f.account, new_session_id()).unwrap();
+        let primary_session = fixture_session(&f, f.primary);
+        store.revoke_session(f.account, primary_session).unwrap();
+        store.revoke_session(f.account, primary_session).unwrap();
+        assert_generic(endpoint.generation(&scope(&f, 0), at(0)).unwrap_err(), &f);
+        // Phiên máy phụ còn sống: begin vẫn qua.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        endpoint
+            .begin_pending_device(
+                &scope_as(&f, f.secondary, 100),
+                1,
+                &snap,
+                begin_assertion(&f, pending_id, f.secondary, 100),
+                at(100),
+            )
+            .unwrap();
+
+        // Revoke theo thiết bị + revoke tất cả, lặp lại idempotent;
+        // sau đó mọi thao tác generic.
+        store
+            .revoke_sessions_for_device(f.account, f.secondary)
+            .unwrap();
+        store
+            .revoke_sessions_for_device(f.account, f.secondary)
+            .unwrap();
+        store.revoke_all_sessions(f.account).unwrap();
+        store.revoke_all_sessions(f.account).unwrap();
+        assert_generic(
+            endpoint
+                .generation(&scope_as(&f, f.secondary, 100), at(100))
+                .unwrap_err(),
+            &f,
+        );
+        assert_generic(
+            endpoint
+                .cancel_pending_device(
+                    &scope(&f, 150),
+                    2,
+                    &snap,
+                    VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                        f.account,
+                        pending_id,
+                        f.primary,
+                        at(140),
+                        at(250),
+                    ),
+                    at(150),
+                )
+                .unwrap_err(),
+            &f,
+        );
+
+        // Tài khoản không tồn tại: NotFound nội bộ mọi dạng revoke.
+        let ghost = fx();
+        assert_eq!(
+            store
+                .revoke_session(ghost.account, new_session_id())
+                .unwrap_err(),
+            DeviceRegistryBundleError::NotFound
+        );
+        assert_eq!(
+            store.revoke_all_sessions(ghost.account).unwrap_err(),
+            DeviceRegistryBundleError::NotFound
+        );
+        assert_eq!(
+            store
+                .revoke_sessions_for_device(ghost.account, ghost.primary)
+                .unwrap_err(),
+            DeviceRegistryBundleError::NotFound
+        );
+
+        // Register phiên mới sau revoke-all (login lại): dùng được.
+        register_fixture_session(&store, &f, f.primary);
+        assert_eq!(endpoint.generation(&scope(&f, 150), at(150)).unwrap(), 2);
+    }
+
+    #[test]
+    fn session_public_code_and_debug_redacted() {
+        let f = fx();
+        // Mọi lỗi nội bộ liên quan phiên cùng một public_code
+        // generic khớp hằng contracts; Debug chỉ nhãn, không
+        // định danh/mốc.
+        for error in [
+            DeviceRegistryBundleError::ScopeSessionMismatch,
+            DeviceRegistryBundleError::ScopeDeviceMismatch,
+            DeviceRegistryBundleError::NotFound,
+            DeviceRegistryBundleError::CapacityFull,
+            DeviceRegistryBundleError::InvalidBundle,
+            DeviceRegistryBundleError::Poisoned,
+        ] {
+            assert_eq!(error.public_code(), DEVICE_REGISTRY_NOT_AVAILABLE);
+            assert_eq!(error.public_code(), "device_registry.not_available");
+            let debug = format!("{error:?}");
+            assert!(!debug.contains(&f.account.to_string()));
+            assert!(!debug.contains(&f.primary.to_string()));
+            assert!(!debug.contains(&T0.to_string()));
+        }
+        assert_eq!(
+            format!("{:?}", DeviceRegistryBundleError::ScopeSessionMismatch),
+            "ScopeSessionMismatch"
+        );
     }
 }

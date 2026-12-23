@@ -15,9 +15,12 @@
 //! sổ tham chiếu thao tác thiết bị append-only khử trùng lặp A-B-A, và
 //! genesis bind `plan_account_creation` (insert sổ thiết bị, trả remainder),
 //! [`device_registry_endpoint`] — endpoint layer fake sổ thiết bị
-//! bind tài khoản + thiết bị trình diện theo [`AuthenticatedScope`]
-//! đối chiếu sổ trong store, một `public_code` generic duy nhất,
-//! không HTTP/DTO/credential thật, session chưa kiểm thu hồi. Chưa có DTO,
+//! bind tài khoản + thiết bị/phiên trình diện theo
+//! [`AuthenticatedScope`] đối chiếu sổ thiết bị + sổ phiên fake
+//! trong store (session chỉ kiểm ở sáu thao tác sổ thiết bị; chưa
+//! xác thực thật/call-site register thật/logout, kho dev chưa kiểm
+//! session), một `public_code` generic duy nhất, không
+//! HTTP/DTO/credential thật. Chưa có DTO,
 //! xác thực thật hay persistence DB thật; các module trên
 //! chưa được nối vào
 //! binary/`main`/router/proxy và không phải bằng chứng
@@ -30,6 +33,7 @@ pub mod caller_guard;
 pub mod device_registry_bundle;
 pub mod device_registry_endpoint;
 pub mod in_memory_dev_store;
+pub(crate) mod session_registry;
 
 pub use atomic_grant::{
     AtomicGrantError, AtomicGrantLedger, ConsumedGrantRecord, ExpectedAtomicGrantBinding,

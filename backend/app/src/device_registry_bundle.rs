@@ -80,6 +80,7 @@
 //!         max_entries_per_bundle: 1,
 //!         max_refs_per_bundle: 1,
 //!         max_operation_refs_per_bundle: 1,
+//!         max_sessions_per_bundle: 1,
 //!     },
 //! )
 //! .unwrap();
@@ -102,6 +103,7 @@
 //!         max_entries_per_bundle: 1,
 //!         max_refs_per_bundle: 1,
 //!         max_operation_refs_per_bundle: 1,
+//!         max_sessions_per_bundle: 1,
 //!     },
 //! )
 //! .unwrap();
@@ -171,7 +173,8 @@
 //!   thành công append đúng một ref cùng swap; begin/cancel giữ
 //!   refs nguyên vẹn; genesis refs rỗng; seed nạp một ref từ
 //!   last-op seed nếu có id. Thứ tự cố định: lock → `NotFound` →
-//!   snapshot tài khoản → CAS → derivation → đối chiếu thiết bị
+//!   đối chiếu phiên trình diện (bullet dưới) → snapshot tài
+//!   khoản → CAS → derivation → đối chiếu thiết bị
 //!   trình diện của scope (`scope_device_id`, hợp đồng ở
 //!   [`crate::device_registry_endpoint`]) → bất biến refs +
 //!   kiểm tái dùng → domain đúng một lần → capacity → dựng
@@ -188,6 +191,40 @@
 //!   `AlreadyApplied`, tái dùng vẫn `OperationIdAlreadyUsed`),
 //!   không evict/TTL/ghi đè. Không getter/lookup refs công khai,
 //!   `Debug` che toàn bộ.
+//! - Sổ phiên đăng nhập (append-only theo định danh, cạnh
+//!   bundle trong cùng giá trị lưu trữ/`Mutex`/lần swap, trần
+//!   tường minh `max_sessions_per_bundle`, kiểu/hàm thuần ở
+//!   [`crate::session_registry`]): sáu thao tác thiết bị
+//!   (`generation`/begin/cancel/enroll/revoke/promote) đối
+//!   chiếu bộ ba (tài khoản khóa map, `session_id` của scope,
+//!   thiết bị trình diện) trong cùng critical section, ngay sau
+//!   khi lấy giá trị lưu trữ và trước snapshot/CAS/derivation/
+//!   đối chiếu thiết bị trình diện/kiểm tái dùng/domain; hợp lệ
+//!   đúng khi bản ghi tồn tại, đúng thiết bị, chưa thu hồi và
+//!   `issued_at <= now < expires_at` (mốc theo từng bản ghi do
+//!   server cấp lúc register, không hằng policy, không đối
+//!   chiếu `verified_at`). Lệch là
+//!   [`DeviceRegistryBundleError::ScopeSessionMismatch`] nội bộ,
+//!   ra ngoài generic như mọi lỗi bundle: không đốt
+//!   `operation_id`/`pending_id`, exact-retry bằng phiên đã thu
+//!   hồi/hết hạn không nhận ack. Register
+//!   ([`DeviceRegistryBundleStore::register_session`],
+//!   `pub(crate)`): tài khoản chưa genesis là `NotFound`, thiết
+//!   bị `Revoked` bị chối, `Active`/ứng viên pending/chưa có
+//!   trong sổ được nhận (phiên tiền-enroll), `session_id` đã
+//!   tồn tại bất kỳ trạng thái bị chối vĩnh viễn,
+//!   `expires_at <= issued_at` bị chối, đầy trần là
+//!   `CapacityFull` không evict/prune. Revoke một phiên/tất
+//!   cả/theo thiết bị idempotent (tài khoản không tồn tại là
+//!   `NotFound` nội bộ). Hiệu ứng cùng một lần swap: revoke
+//!   thiết bị thành công thu hồi mọi phiên của máy đích ngay
+//!   trong swap đó (phiên actor sống); cancel pending thành
+//!   công thu hồi phiên ứng viên nếu ứng viên không phải mục
+//!   `Active`; enroll thành công giữ phiên ứng viên sống tiếp;
+//!   genesis/seed sổ phiên rỗng, mọi lần insert mang sổ phiên
+//!   qua nguyên vẹn ngoài hai hiệu ứng trên. Không
+//!   getter/lookup phiên công khai, `Debug` che toàn bộ, quét
+//!   tuyến tính (không `Hash` cho `AuthSessionId`).
 //! - Lỗi phân biệt lý do chỉ cho nội bộ; ra ngoài chỉ
 //!   [`DeviceRegistryBundleError::public_code`] generic duy nhất,
 //!   không phân biệt được legacy/thiếu trục/không tồn tại/CAS.
@@ -242,7 +279,17 @@
 //!   [`crate::device_registry_endpoint`] (store methods ngoài
 //!   genesis là `pub(crate)`), chưa xác thực thật/rate-limit; dữ
 //!   liệu mất khi restart, không nối binary/router, không phải
-//!   bằng chứng G1/production/AC, không khóa crypto.
+//!   bằng chứng G1/production/AC, không khóa crypto. Session
+//!   mới chỉ được kiểm ở sáu thao tác sổ thiết bị trên: chưa
+//!   xác thực thật và chưa có call-site register thật (login
+//!   cấp phiên), kho dev slot/lời mời chưa kiểm session, chưa
+//!   logout endpoint, chưa nối revoke-all vào flow đóng tài
+//!   khoản/đổi email, chưa persistence phiên; trần phiên đầy
+//!   là brick register phiên mới vĩnh viễn trong store tới khi
+//!   có retention/prune (bản ghi đã thu hồi/hết hạn vẫn chiếm
+//!   trần và giữ định danh không tái dùng), timing quét tuyến
+//!   tính chưa xử lý. Cấm diễn đạt quá: mint scope/register
+//!   vẫn là kỷ luật call-site phía server.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -276,6 +323,9 @@ use duovault_domain::quota_ledger::AccountQuotaLedger;
 use duovault_domain::sensitive_action::{ReauthenticationMethod, SensitiveActionGrant};
 use duovault_domain::vault_backup::AccountVaultBackup;
 
+use crate::auth_scope::AuthSessionId;
+use crate::session_registry::{self, RegisterSessionError, StoredAuthSession};
+
 /// Trần `generation` đầu sổ theo CHECK DB (`1..=1_000_000_000`).
 const MAX_GENERATION: i64 = 1_000_000_000;
 /// Cửa sổ lịch sử begin trình domain: một ngày trước mốc tạo slot.
@@ -297,6 +347,7 @@ pub enum DeviceRegistryBundleError {
     OperationIdAlreadyUsed,
     UnsupportedLastOperationAxes,
     ScopeDeviceMismatch,
+    ScopeSessionMismatch,
     Poisoned,
     Domain(DeviceRegistryError),
 }
@@ -323,6 +374,7 @@ impl fmt::Debug for DeviceRegistryBundleError {
             Self::OperationIdAlreadyUsed => "OperationIdAlreadyUsed",
             Self::UnsupportedLastOperationAxes => "UnsupportedLastOperationAxes",
             Self::ScopeDeviceMismatch => "ScopeDeviceMismatch",
+            Self::ScopeSessionMismatch => "ScopeSessionMismatch",
             Self::Poisoned => "Poisoned",
             Self::Domain(_) => "Domain(..)",
         };
@@ -754,6 +806,12 @@ pub struct DeviceRegistryBundleStoreLimits {
     /// thiết bị mới trong store (không evict/TTL/ghi đè); cấu
     /// hình phải đủ lớn cho vòng đời tài khoản.
     pub max_operation_refs_per_bundle: usize,
+    /// Trần sổ phiên đăng nhập (bản ghi session đã register, kể
+    /// cả đã thu hồi/hết hạn) cho một tài khoản. Đầy là
+    /// `CapacityFull` khi register phiên mới, không
+    /// evict/prune; cấu hình phải đủ lớn cho vòng đời tài khoản
+    /// tới khi có retention (residual doc module).
+    pub max_sessions_per_bundle: usize,
 }
 
 /// Một mục sổ tham chiếu thao tác thiết bị đã áp dụng qua store
@@ -785,13 +843,15 @@ impl fmt::Debug for StoredDeviceOperationRef {
 }
 
 /// Giá trị lưu trữ một tài khoản: bundle gương hàng DB + sổ
-/// tham chiếu thao tác thiết bị, cùng một `Mutex`, cùng một lần
-/// swap nguyên tử. Refs không nằm trong bundle (bundle là đầu
-/// vào seed/gương hàng DB, seed không bịa được lịch sử refs).
+/// tham chiếu thao tác thiết bị + sổ phiên đăng nhập, cùng một
+/// `Mutex`, cùng một lần swap nguyên tử. Refs/sessions không nằm
+/// trong bundle (bundle là đầu vào seed/gương hàng DB, seed
+/// không bịa được lịch sử refs/phiên).
 #[derive(Clone)]
 struct StoredDeviceRegistry {
     bundle: DeviceRegistryBundle,
     operation_refs: Vec<StoredDeviceOperationRef>,
+    sessions: Vec<StoredAuthSession>,
 }
 
 impl fmt::Debug for StoredDeviceRegistry {
@@ -822,6 +882,7 @@ impl DeviceRegistryBundleStore {
             || limits.max_entries_per_bundle == 0
             || limits.max_refs_per_bundle == 0
             || limits.max_operation_refs_per_bundle == 0
+            || limits.max_sessions_per_bundle == 0
         {
             return Err(DeviceRegistryBundleError::InvalidLimits);
         }
@@ -893,6 +954,7 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle,
                 operation_refs,
+                sessions: Vec::new(),
             },
         );
         Ok(())
@@ -942,6 +1004,7 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs: Vec::new(),
+                sessions: Vec::new(),
             },
         );
         Ok(GenesisRegistryOutcome {
@@ -959,24 +1022,156 @@ impl DeviceRegistryBundleStore {
         })
     }
 
-    /// `generation` hiện tại cho giao thức thử lại sau CAS conflict.
-    /// Thiết bị trình diện đã `Revoked` trong sổ là
-    /// `ScopeDeviceMismatch` (kiểm trên entries thô trong cùng
-    /// lock, không derivation: op này không validate bundle);
-    /// `Active`/ứng viên pending/chưa có trong sổ đều đọc được
-    /// (ứng viên cần CAS generation trước begin đầu tiên).
+    /// Đăng ký một phiên đăng nhập cho tài khoản đã genesis,
+    /// bind với `device_id` (hợp đồng ở doc module + doc
+    /// [`crate::session_registry`]). Chỉ tầng server sau xác
+    /// thực thật mới gọi (call-site register thật là residual:
+    /// chưa có login endpoint); `issued_at`/`expires_at` do
+    /// server cấp theo từng bản ghi, không hằng policy ở đây.
+    /// Thiết bị `Active`/ứng viên pending/chưa có trong sổ đều
+    /// đăng ký được (phiên tiền-enroll cho ứng viên
+    /// begin/enroll-recovery); thiết bị đã `Revoked` bị chối.
+    /// `session_id` đã tồn tại ở bất kỳ trạng thái nào bị chối
+    /// vĩnh viễn, không tái dùng.
     ///
     /// # Errors
-    /// `NotFound`, `ScopeDeviceMismatch`, `Poisoned`.
+    /// `NotFound` khi tài khoản chưa genesis,
+    /// `ScopeDeviceMismatch` khi thiết bị đã `Revoked`,
+    /// `InvalidBundle` khi `expires_at <= issued_at` hoặc trùng
+    /// `session_id`, `CapacityFull` khi đầy trần phiên,
+    /// `Poisoned`. Ra ngoài chỉ `public_code` generic.
+    // Chưa có call-site login/logout thật (residual doc
+    // module): chỉ test trong crate gọi tới khi nối endpoint.
+    #[allow(dead_code)]
+    pub(crate) fn register_session(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        session_id: AuthSessionId,
+        issued_at: UnixSeconds,
+        expires_at: UnixSeconds,
+    ) -> Result<(), DeviceRegistryBundleError> {
+        let mut bundles = self.lock()?;
+        let stored = bundles
+            .get_mut(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?;
+        if stored
+            .bundle
+            .entries
+            .iter()
+            .any(|entry| entry.device_id == device_id && entry.status == DeviceStatusRow::Revoked)
+        {
+            return Err(DeviceRegistryBundleError::ScopeDeviceMismatch);
+        }
+        session_registry::register(
+            &mut stored.sessions,
+            session_id,
+            device_id,
+            issued_at,
+            expires_at,
+            self.limits.max_sessions_per_bundle,
+        )
+        .map_err(|error| match error {
+            RegisterSessionError::InvalidWindow | RegisterSessionError::DuplicateSessionId => {
+                DeviceRegistryBundleError::InvalidBundle
+            }
+            RegisterSessionError::CapacityFull => DeviceRegistryBundleError::CapacityFull,
+        })
+    }
+
+    /// Thu hồi một phiên theo định danh, idempotent: đã thu hồi
+    /// hoặc không tồn tại trong tài khoản đều `Ok` (không oracle
+    /// tồn tại phiên cho tầng gọi nội bộ). Chưa nối logout
+    /// endpoint (residual doc module).
+    ///
+    /// # Errors
+    /// `NotFound` nội bộ khi tài khoản không tồn tại, `Poisoned`.
+    // Chưa có call-site login/logout thật (residual doc
+    // module): chỉ test trong crate gọi tới khi nối endpoint.
+    #[allow(dead_code)]
+    pub(crate) fn revoke_session(
+        &self,
+        account_id: AccountId,
+        session_id: AuthSessionId,
+    ) -> Result<(), DeviceRegistryBundleError> {
+        let mut bundles = self.lock()?;
+        let stored = bundles
+            .get_mut(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?;
+        session_registry::revoke(&mut stored.sessions, session_id);
+        Ok(())
+    }
+
+    /// Thu hồi mọi phiên của tài khoản, idempotent. Chưa nối
+    /// flow đóng tài khoản/đổi email (residual doc module):
+    /// hàm này tự thân không được flow nào gọi.
+    ///
+    /// # Errors
+    /// `NotFound` nội bộ khi tài khoản không tồn tại, `Poisoned`.
+    // Chưa có call-site login/logout thật (residual doc
+    // module): chỉ test trong crate gọi tới khi nối endpoint.
+    #[allow(dead_code)]
+    pub(crate) fn revoke_all_sessions(
+        &self,
+        account_id: AccountId,
+    ) -> Result<(), DeviceRegistryBundleError> {
+        let mut bundles = self.lock()?;
+        let stored = bundles
+            .get_mut(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?;
+        session_registry::revoke_all(&mut stored.sessions);
+        Ok(())
+    }
+
+    /// Thu hồi mọi phiên bind với một thiết bị của tài khoản,
+    /// idempotent. Đường thu hồi thiết bị qua
+    /// [`Self::revoke_device`] tự áp hiệu ứng này trong cùng lần
+    /// swap; hàm riêng này cho tầng server khi cần thu hồi phiên
+    /// của một máy mà không đổi sổ thiết bị.
+    ///
+    /// # Errors
+    /// `NotFound` nội bộ khi tài khoản không tồn tại, `Poisoned`.
+    // Chưa có call-site login/logout thật (residual doc
+    // module): chỉ test trong crate gọi tới khi nối endpoint.
+    #[allow(dead_code)]
+    pub(crate) fn revoke_sessions_for_device(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+    ) -> Result<(), DeviceRegistryBundleError> {
+        let mut bundles = self.lock()?;
+        let stored = bundles
+            .get_mut(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?;
+        session_registry::revoke_for_device(&mut stored.sessions, device_id);
+        Ok(())
+    }
+
+    /// `generation` hiện tại cho giao thức thử lại sau CAS conflict.
+    /// Phiên trình diện được đối chiếu trước (bộ ba tài khoản/
+    /// `session_id`/thiết bị, cửa sổ hiệu lực, chưa thu hồi):
+    /// lệch là `ScopeSessionMismatch`. Thiết bị trình diện đã
+    /// `Revoked` trong sổ là `ScopeDeviceMismatch` (kiểm trên
+    /// entries thô trong cùng lock, không derivation: op này
+    /// không validate bundle); `Active`/ứng viên pending/chưa
+    /// có trong sổ đều đọc được khi phiên hợp lệ (ứng viên cần
+    /// CAS generation trước begin đầu tiên).
+    ///
+    /// # Errors
+    /// `NotFound`, `ScopeSessionMismatch`, `ScopeDeviceMismatch`,
+    /// `Poisoned`.
     pub(crate) fn generation(
         &self,
         account_id: AccountId,
         scope_device_id: DeviceId,
+        scope_session_id: AuthSessionId,
+        now: UnixSeconds,
     ) -> Result<i64, DeviceRegistryBundleError> {
         let bundles = self.lock()?;
         let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?;
+        check_scope_session(&stored.sessions, scope_session_id, scope_device_id, now)?;
         if stored.bundle.entries.iter().any(|entry| {
             entry.device_id == scope_device_id && entry.status == DeviceStatusRow::Revoked
         }) {
@@ -1013,7 +1208,8 @@ impl DeviceRegistryBundleStore {
     /// assertion cháy theo giá trị, bundle không đổi.
     ///
     /// # Errors
-    /// `NotFound`, `CasConflict`, `SnapshotMismatch`,
+    /// `NotFound`, `ScopeSessionMismatch`, `CasConflict`,
+    /// `SnapshotMismatch`,
     /// `PendingIdAlreadyUsed`, `InvalidBundle`,
     /// `UnsupportedLastOperationAxes`, `CapacityFull`,
     /// `Domain(..)`, `Poisoned`.
@@ -1022,6 +1218,7 @@ impl DeviceRegistryBundleStore {
         &self,
         account_id: AccountId,
         scope_device_id: DeviceId,
+        scope_session_id: AuthSessionId,
         expected_generation: i64,
         snapshot: &DeviceRegistrySnapshot,
         assertion: VerifiedPendingDeviceRequestAssertion,
@@ -1035,6 +1232,8 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
+        let sessions = stored.sessions;
+        check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -1116,6 +1315,7 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
+                sessions,
             },
         );
         Ok(outcome)
@@ -1137,13 +1337,15 @@ impl DeviceRegistryBundleStore {
     /// nguyên vẹn và discard effects.
     ///
     /// # Errors
-    /// `NotFound`, `CasConflict`, `SnapshotMismatch`, `InvalidBundle`,
+    /// `NotFound`, `ScopeSessionMismatch`, `CasConflict`,
+    /// `SnapshotMismatch`, `InvalidBundle`,
     /// `UnsupportedLastOperationAxes`, `Domain(..)`, `Poisoned`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn cancel_pending_device(
         &self,
         account_id: AccountId,
         scope_device_id: DeviceId,
+        scope_session_id: AuthSessionId,
         expected_generation: i64,
         snapshot: &DeviceRegistrySnapshot,
         assertion: VerifiedPendingDeviceCancellationAssertion,
@@ -1157,6 +1359,8 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
+        let sessions = stored.sessions;
+        check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -1176,6 +1380,9 @@ impl DeviceRegistryBundleStore {
             &[assertion.actor_device_id()],
             false,
         )?;
+        let candidate_device_id = aggregate
+            .pending_device()
+            .map(|slot| slot.candidate_device_id);
         let outcome = aggregate.cancel_pending_device(snapshot, assertion, policy, now)?;
         if matches!(outcome, PendingDeviceOutcome::AlreadyApplied) {
             return Ok(outcome);
@@ -1185,11 +1392,25 @@ impl DeviceRegistryBundleStore {
         }
         let next = bundle_from_record(&aggregate, Some(&bundle), false)?;
         self_check(&next, &aggregate, now)?;
+        // Hiệu ứng cùng swap: hủy pending thành công thu hồi
+        // phiên tiền-enroll của ứng viên, trừ khi ứng viên đã là
+        // mục `Active` trong sổ (phiên máy đang dùng không chết
+        // theo một lần hủy slot).
+        let mut sessions = sessions;
+        if let Some(candidate_device_id) = candidate_device_id
+            && !matches!(
+                aggregate.device(candidate_device_id),
+                Some(entry) if entry.status == DeviceStatus::Active
+            )
+        {
+            session_registry::revoke_for_device(&mut sessions, candidate_device_id);
+        }
         bundles.insert(
             account_id,
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
+                sessions,
             },
         );
         Ok(outcome)
@@ -1204,7 +1425,8 @@ impl DeviceRegistryBundleStore {
     /// discard effects.
     ///
     /// # Errors
-    /// `NotFound`, `CasConflict`, `SnapshotMismatch`, `InvalidBundle`,
+    /// `NotFound`, `ScopeSessionMismatch`, `CasConflict`,
+    /// `SnapshotMismatch`, `InvalidBundle`,
     /// `UnsupportedLastOperationAxes`, `OperationIdAlreadyUsed`,
     /// `CapacityFull`, `Domain(..)`, `Poisoned`.
     #[allow(clippy::too_many_arguments)]
@@ -1212,6 +1434,7 @@ impl DeviceRegistryBundleStore {
         &self,
         account_id: AccountId,
         scope_device_id: DeviceId,
+        scope_session_id: AuthSessionId,
         expected_generation: i64,
         operation_id: DeviceOperationId,
         candidate_device_id: DeviceId,
@@ -1227,6 +1450,8 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
+        let sessions = stored.sessions;
+        check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -1299,6 +1524,7 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
+                sessions,
             },
         );
         Ok(outcome)
@@ -1323,7 +1549,8 @@ impl DeviceRegistryBundleStore {
     /// nguyên vẹn và discard effects.
     ///
     /// # Errors
-    /// `NotFound`, `CasConflict`, `SnapshotMismatch`, `InvalidBundle`,
+    /// `NotFound`, `ScopeSessionMismatch`, `CasConflict`,
+    /// `SnapshotMismatch`, `InvalidBundle`,
     /// `UnsupportedLastOperationAxes`, `OperationIdAlreadyUsed`,
     /// `CapacityFull`, `Domain(..)`, `Poisoned`.
     #[allow(clippy::too_many_arguments)]
@@ -1331,6 +1558,7 @@ impl DeviceRegistryBundleStore {
         &self,
         account_id: AccountId,
         scope_device_id: DeviceId,
+        scope_session_id: AuthSessionId,
         expected_generation: i64,
         operation_id: DeviceOperationId,
         target_device_id: DeviceId,
@@ -1346,6 +1574,8 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
+        let sessions = stored.sessions;
+        check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -1396,11 +1626,17 @@ impl DeviceRegistryBundleStore {
             target_device_id,
             now,
         )?;
+        // Hiệu ứng cùng swap: thu hồi thiết bị thành công thu
+        // hồi mọi phiên của máy đích ngay trong lần swap này;
+        // phiên của actor/thiết bị khác không đổi.
+        let mut sessions = sessions;
+        session_registry::revoke_for_device(&mut sessions, target_device_id);
         bundles.insert(
             account_id,
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
+                sessions,
             },
         );
         Ok(outcome)
@@ -1421,6 +1657,7 @@ impl DeviceRegistryBundleStore {
         &self,
         account_id: AccountId,
         scope_device_id: DeviceId,
+        scope_session_id: AuthSessionId,
         expected_generation: i64,
         operation_id: DeviceOperationId,
         destination_device_id: DeviceId,
@@ -1436,6 +1673,8 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
+        let sessions = stored.sessions;
+        check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
         if snapshot.account_id != account_id {
             return Err(DeviceRegistryBundleError::SnapshotMismatch);
         }
@@ -1517,9 +1756,32 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
+                sessions,
             },
         );
         Ok(outcome)
+    }
+}
+
+/// Đối chiếu phiên trình diện của scope với sổ phiên của chính
+/// tài khoản, trong cùng critical section, ngay sau khi lấy giá
+/// trị lưu trữ và trước snapshot/CAS/derivation/đối chiếu thiết
+/// bị trình diện/kiểm tái dùng/domain: bộ ba (tài khoản là khóa
+/// map, `session_id`, thiết bị trình diện) phải khớp một bản
+/// ghi chưa thu hồi trong cửa sổ `[issued_at, expires_at)`.
+/// Lệch là `ScopeSessionMismatch` fail-closed: không đốt
+/// `operation_id`/`pending_id`, không ack exact-retry cho phiên
+/// đã thu hồi/hết hạn, trạng thái không đổi.
+fn check_scope_session(
+    sessions: &[StoredAuthSession],
+    scope_session_id: AuthSessionId,
+    scope_device_id: DeviceId,
+    now: UnixSeconds,
+) -> Result<(), DeviceRegistryBundleError> {
+    if session_registry::check(sessions, scope_session_id, scope_device_id, now) {
+        Ok(())
+    } else {
+        Err(DeviceRegistryBundleError::ScopeSessionMismatch)
     }
 }
 
@@ -2385,6 +2647,7 @@ mod tests {
     };
     use duovault_domain::vault_backup::VaultBackupPolicy;
     use std::sync::Arc;
+    use uuid::Uuid;
 
     const T0: i64 = 1_700_000_000;
 
@@ -2493,6 +2756,29 @@ mod tests {
         (request, otp, vault)
     }
 
+    /// Phiên tươi cho một lần gọi store trong test bundle cũ:
+    /// register một phiên mới bind đúng (account, device) với
+    /// cửa sổ rộng rồi trả định danh. Lỗi register bị bỏ qua có
+    /// chủ đích (tài khoản chưa genesis/thiết bị đã `Revoked`):
+    /// phiên chưa register sẽ bị store chối generic như hành vi
+    /// test cũ kỳ vọng. Hành vi phiên ổn định qua nhiều thao
+    /// tác được khóa ở test endpoint/session riêng.
+    fn test_session(
+        store: &DeviceRegistryBundleStore,
+        account: AccountId,
+        device: DeviceId,
+    ) -> AuthSessionId {
+        let session_id = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        let _ = store.register_session(
+            account,
+            device,
+            session_id,
+            at(-1_000_000),
+            at(1_000_000_000),
+        );
+        session_id
+    }
+
     fn genesis_ok(store: &DeviceRegistryBundleStore, f: &Fx) -> GenesisRegistryOutcome {
         let (request, otp, vault) = genesis_args(f, f.primary, 0);
         store.create_genesis_registry(request, otp, vault).unwrap()
@@ -2516,6 +2802,7 @@ mod tests {
             max_entries_per_bundle: 32,
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 4096,
         })
         .unwrap()
     }
@@ -2717,6 +3004,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 2,
                 &snapshot(&f),
                 assertion(&f, pending_id, f.third, 200),
@@ -2728,7 +3016,17 @@ mod tests {
             outcome,
             PendingDeviceOutcome::PendingCreated { .. }
         ));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
         let aggregate = store
             .load_registry(f.account, &expected(&f, 3), at(200))
             .unwrap();
@@ -2747,6 +3045,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 3,
                 &snapshot(&f),
                 assertion(&f, pending_id, f.third, 300),
@@ -2755,7 +3054,17 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, PendingDeviceOutcome::AlreadyPending));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
     }
 
     #[test]
@@ -2767,6 +3076,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 2,
                 &snapshot(&f),
                 assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 100),
@@ -2775,7 +3085,17 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(error, DeviceRegistryBundleError::Domain(_)));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 2);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            2
+        );
     }
 
     #[test]
@@ -2791,6 +3111,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 99,
                 &snapshot(&f),
                 assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 200),
@@ -2799,7 +3120,17 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error, DeviceRegistryBundleError::CasConflict);
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 2);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            2
+        );
     }
 
     #[test]
@@ -3041,6 +3372,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 3,
                 &snapshot(&f),
                 assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 300),
@@ -3052,7 +3384,17 @@ mod tests {
             error,
             DeviceRegistryBundleError::UnsupportedLastOperationAxes
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
     }
 
     #[test]
@@ -3136,6 +3478,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 3,
                 &snapshot(&f),
                 assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 300),
@@ -3147,7 +3490,17 @@ mod tests {
             outcome,
             PendingDeviceOutcome::PendingCreated { .. }
         ));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
         store
             .load_registry(f.account, &expected(&f, 4), at(300))
             .unwrap();
@@ -3401,6 +3754,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 2,
                 &snapshot(&f),
                 assertion(&f, first_pending, f.third, 200),
@@ -3413,6 +3767,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 3,
                 &snapshot(&f),
                 assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 1_200),
@@ -3425,6 +3780,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 4,
                 &snapshot(&f),
                 assertion(&f, first_pending, f.third, 1_300),
@@ -3433,7 +3789,17 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error, DeviceRegistryBundleError::PendingIdAlreadyUsed);
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
     }
 
     #[test]
@@ -3444,6 +3810,7 @@ mod tests {
                 max_entries_per_bundle: 1,
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 64,
+                max_sessions_per_bundle: 4096,
             })
             .unwrap_err(),
             DeviceRegistryBundleError::InvalidLimits
@@ -3454,6 +3821,7 @@ mod tests {
             max_entries_per_bundle: 32,
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 4096,
         })
         .unwrap();
         store.seed_bundle(legacy_two_bundle(&f)).unwrap();
@@ -3477,6 +3845,7 @@ mod tests {
                 store.begin_pending_device(
                     f.account,
                     f.third,
+                    test_session(&store, f.account, f.third),
                     2,
                     &snapshot(&f),
                     assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 200),
@@ -3487,7 +3856,17 @@ mod tests {
         }
         let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
     }
 
     #[test]
@@ -3646,12 +4025,48 @@ mod tests {
             DeviceRegistryBundleError::CasConflict,
             DeviceRegistryBundleError::NotFound,
             DeviceRegistryBundleError::UnsupportedLastOperationAxes,
+            DeviceRegistryBundleError::ScopeDeviceMismatch,
+            DeviceRegistryBundleError::ScopeSessionMismatch,
         ] {
             assert_eq!(error.public_code(), "device_registry.not_available");
         }
+        assert_eq!(
+            format!("{:?}", DeviceRegistryBundleError::ScopeSessionMismatch),
+            "ScopeSessionMismatch"
+        );
         let debug = format!("{bundle:?} {:?} {:?}", bundle.head, bundle.entries[0]);
         assert!(!debug.contains(&f.account.to_string()));
         assert!(!debug.contains(&f.primary.to_string()));
+    }
+
+    #[test]
+    fn session_store_poisoned_generic_fail_closed() {
+        // Mutex poison (thread panic khi giữ khóa): register/
+        // revoke/generation đều Poisoned nội bộ, public_code
+        // generic duy nhất, không lấy lại dữ liệu.
+        let f = fx();
+        let store = Arc::new(new_store());
+        genesis_ok(&store, &f);
+        let poisoner = Arc::clone(&store);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.lock().unwrap();
+            panic!("poison fixture");
+        })
+        .join();
+        let session_id = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        for error in [
+            store
+                .register_session(f.account, f.primary, session_id, at(0), at(100))
+                .unwrap_err(),
+            store.revoke_session(f.account, session_id).unwrap_err(),
+            store.revoke_all_sessions(f.account).unwrap_err(),
+            store
+                .generation(f.account, f.primary, session_id, at(0))
+                .unwrap_err(),
+        ] {
+            assert_eq!(error, DeviceRegistryBundleError::Poisoned);
+            assert_eq!(error.public_code(), "device_registry.not_available");
+        }
     }
 
     fn trusted_evidence(
@@ -3753,6 +4168,7 @@ mod tests {
                 .enroll_device(
                     f.account,
                     presenter,
+                    test_session(&store, f.account, presenter),
                     2,
                     operation,
                     f.secondary,
@@ -3763,7 +4179,17 @@ mod tests {
                 )
                 .unwrap();
             assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
-            assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+            assert_eq!(
+                store
+                    .generation(
+                        f.account,
+                        f.primary,
+                        test_session(&store, f.account, f.primary),
+                        at(0)
+                    )
+                    .unwrap(),
+                3
+            );
             let aggregate = store
                 .load_registry(f.account, &expected(&f, 3), at(200))
                 .unwrap();
@@ -3783,6 +4209,7 @@ mod tests {
                 .enroll_device(
                     f.account,
                     presenter,
+                    test_session(&store, f.account, presenter),
                     3,
                     operation,
                     f.secondary,
@@ -3793,12 +4220,23 @@ mod tests {
                 )
                 .unwrap();
             assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
-            assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+            assert_eq!(
+                store
+                    .generation(
+                        f.account,
+                        f.primary,
+                        test_session(&store, f.account, f.primary),
+                        at(0)
+                    )
+                    .unwrap(),
+                3
+            );
             // CAS lệch: domain không chạy, bundle nguyên.
             let error = store
                 .enroll_device(
                     f.account,
                     f.third,
+                    test_session(&store, f.account, f.third),
                     2,
                     DeviceOperationId::new(),
                     f.third,
@@ -3809,7 +4247,17 @@ mod tests {
                 )
                 .unwrap_err();
             assert_eq!(error, DeviceRegistryBundleError::CasConflict);
-            assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+            assert_eq!(
+                store
+                    .generation(
+                        f.account,
+                        f.primary,
+                        test_session(&store, f.account, f.primary),
+                        at(0)
+                    )
+                    .unwrap(),
+                3
+            );
         }
     }
 
@@ -3926,6 +4374,7 @@ mod tests {
             .promote_primary(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 4,
                 operation,
                 f.secondary,
@@ -3936,7 +4385,17 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
-        assert_eq!(store.generation(f.account, f.secondary).unwrap(), 5);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.secondary,
+                    test_session(&store, f.account, f.secondary),
+                    at(0)
+                )
+                .unwrap(),
+            5
+        );
         let mut expected = expected(&f, 5);
         expected.primary_device_id = f.secondary;
         let aggregate = store.load_registry(f.account, &expected, at(400)).unwrap();
@@ -3968,6 +4427,7 @@ mod tests {
             .promote_primary(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 5,
                 operation,
                 f.secondary,
@@ -3978,7 +4438,17 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
-        assert_eq!(store.generation(f.account, f.secondary).unwrap(), 5);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.secondary,
+                    test_session(&store, f.account, f.secondary),
+                    at(0)
+                )
+                .unwrap(),
+            5
+        );
     }
 
     #[test]
@@ -3991,6 +4461,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 3,
                 operation,
                 f.third,
@@ -4015,6 +4486,7 @@ mod tests {
             .promote_primary(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 3,
                 operation,
                 f.secondary,
@@ -4030,7 +4502,17 @@ mod tests {
             error,
             DeviceRegistryBundleError::UnsupportedLastOperationAxes
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
     }
 
     #[test]
@@ -4041,6 +4523,7 @@ mod tests {
             max_entries_per_bundle: 1,
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 4096,
         })
         .unwrap();
         let (bundle, pending_id) = plain_pending_bundle(&f);
@@ -4050,6 +4533,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 2,
                 operation,
                 f.secondary,
@@ -4060,7 +4544,17 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error, DeviceRegistryBundleError::CapacityFull);
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 2);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            2
+        );
     }
 
     #[test]
@@ -4073,6 +4567,7 @@ mod tests {
             max_entries_per_bundle: 2,
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 4096,
         })
         .unwrap();
         let (bundle, pending_id) = plain_pending_bundle(&f);
@@ -4082,6 +4577,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 2,
                 operation,
                 f.secondary,
@@ -4095,6 +4591,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 3,
                 operation,
                 f.secondary,
@@ -4105,7 +4602,17 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
 
         // Promote CAS lệch: domain không chạy, bundle nguyên.
         let f = fx();
@@ -4116,6 +4623,7 @@ mod tests {
             .promote_primary(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 99,
                 operation,
                 f.secondary,
@@ -4128,7 +4636,17 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error, DeviceRegistryBundleError::CasConflict);
-        assert_eq!(store.generation(f.account, f.secondary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.secondary,
+                    test_session(&store, f.account, f.secondary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
     }
 
     #[test]
@@ -4159,6 +4677,7 @@ mod tests {
             .promote_primary(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 3,
                 operation,
                 f.secondary,
@@ -4174,7 +4693,17 @@ mod tests {
             error,
             DeviceRegistryBundleError::UnsupportedLastOperationAxes
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
     }
     fn stored_bundle(
         store: &DeviceRegistryBundleStore,
@@ -4267,6 +4796,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 candidate,
+                test_session(store, f.account, candidate),
                 1,
                 &snapshot(f),
                 assertion(f, pending_id, candidate, 100),
@@ -4278,7 +4808,17 @@ mod tests {
             outcome,
             PendingDeviceOutcome::PendingCreated { .. }
         ));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 2);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            2
+        );
         pending_id
     }
 
@@ -4294,6 +4834,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(store, f.account, f.primary),
                 2,
                 operation,
                 f.secondary,
@@ -4304,7 +4845,17 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
         operation
     }
 
@@ -4371,6 +4922,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 1,
                 &snapshot(&f),
                 assertion(&f, pending_id, f.secondary, 100),
@@ -4382,7 +4934,17 @@ mod tests {
             outcome,
             PendingDeviceOutcome::PendingCreated { .. }
         ));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 2);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            2
+        );
         let aggregate = store
             .load_registry(f.account, &expected(&f, 2), at(100))
             .unwrap();
@@ -4401,6 +4963,7 @@ mod tests {
             max_entries_per_bundle: 1,
             max_refs_per_bundle: 1,
             max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 4096,
         })
         .unwrap();
         let (request, _otp, vault) = genesis_args(&f, f.primary, 0);
@@ -4476,7 +5039,14 @@ mod tests {
             GenesisRegistryError::Plan(AccountCreationError::InvalidPolicy)
         );
         assert_eq!(
-            store.generation(f.account, f.primary).unwrap_err(),
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap_err(),
             DeviceRegistryBundleError::NotFound
         );
         // Không rò reservation: genesis hợp lệ qua với trần 1/1/1.
@@ -4499,7 +5069,17 @@ mod tests {
             );
             assert_eq!(stored_bundle(&store, f.account), before);
         }
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 1);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            1
+        );
         // Bundle seed sẵn (chỉ test) cũng chặn genesis.
         let f = fx();
         let store = new_store();
@@ -4510,7 +5090,17 @@ mod tests {
             GenesisRegistryError::Bundle(DeviceRegistryBundleError::AlreadySeeded)
         );
         assert_eq!(stored_bundle(&store, f.account), before);
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 2);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            2
+        );
     }
 
     #[test]
@@ -4524,6 +5114,7 @@ mod tests {
             max_entries_per_bundle: 32,
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 4096,
         })
         .unwrap();
         genesis_ok(&store, &f);
@@ -4562,6 +5153,7 @@ mod tests {
             max_entries_per_bundle: 32,
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 4096,
         })
         .unwrap();
         genesis_ok(&store, &f);
@@ -4577,7 +5169,14 @@ mod tests {
             GenesisRegistryError::Bundle(DeviceRegistryBundleError::AlreadySeeded)
         );
         assert_eq!(
-            store.generation(other.account, other.primary).unwrap_err(),
+            store
+                .generation(
+                    other.account,
+                    other.primary,
+                    test_session(&store, other.account, other.primary),
+                    at(0)
+                )
+                .unwrap_err(),
             DeviceRegistryBundleError::NotFound
         );
     }
@@ -4610,7 +5209,17 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 1);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            1
+        );
         // Khác tài khoản, max_bundles = 1: một Ok, một CapacityFull.
         let store = Arc::new(
             DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
@@ -4618,6 +5227,7 @@ mod tests {
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 64,
+                max_sessions_per_bundle: 4096,
             })
             .unwrap(),
         );
@@ -4661,6 +5271,7 @@ mod tests {
                 max_entries_per_bundle: 1,
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 64,
+                max_sessions_per_bundle: 4096,
             })
             .unwrap();
             let pending_id = genesis_and_begin(&store, &f, f.secondary);
@@ -4674,6 +5285,7 @@ mod tests {
                 .cancel_pending_device(
                     f.account,
                     actor,
+                    test_session(&store, f.account, actor),
                     2,
                     &snapshot(&f),
                     cancel_assertion(&f, pending_id, actor, 200),
@@ -4697,7 +5309,17 @@ mod tests {
                 }
                 _ => panic!("cancel phải PendingCancelled"),
             }
-            assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+            assert_eq!(
+                store
+                    .generation(
+                        f.account,
+                        f.primary,
+                        test_session(&store, f.account, f.primary),
+                        at(0)
+                    )
+                    .unwrap(),
+                3
+            );
             let bundle = stored_bundle(&store, f.account);
             assert_eq!(bundle.entries, before.entries);
             assert_eq!(bundle.refs, before.refs);
@@ -4746,6 +5368,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 3,
                 &snapshot(&f),
                 assertion(&f, pending_id, f.third, 300),
@@ -4758,6 +5381,7 @@ mod tests {
             .cancel_pending_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 4,
                 &snapshot(&f),
                 cancel_assertion(&f, pending_id, f.primary, 400),
@@ -4769,7 +5393,17 @@ mod tests {
             outcome,
             PendingDeviceOutcome::PendingCancelled { .. }
         ));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 5);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            5
+        );
         let bundle = stored_bundle(&store, f.account);
         assert_eq!(bundle.entries, before.entries);
         assert_eq!(bundle.refs, before.refs);
@@ -4794,6 +5428,7 @@ mod tests {
             .cancel_pending_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 2,
                 &snapshot(&f),
                 cancel_assertion(&f, pending_id, f.primary, 200),
@@ -4807,6 +5442,7 @@ mod tests {
             .cancel_pending_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 3,
                 &snapshot(&f),
                 cancel_assertion(&f, pending_id, f.primary, 250),
@@ -4815,7 +5451,17 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, PendingDeviceOutcome::AlreadyApplied));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
         assert_eq!(stored_bundle(&store, f.account), after);
         // Generation cũ: CasConflict trước domain.
         assert_eq!(
@@ -4823,6 +5469,7 @@ mod tests {
                 .cancel_pending_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     2,
                     &snapshot(&f),
                     cancel_assertion(&f, pending_id, f.primary, 260),
@@ -4839,6 +5486,7 @@ mod tests {
                 .cancel_pending_device(
                     f.account,
                     f.secondary,
+                    test_session(&store, f.account, f.secondary),
                     3,
                     &snapshot(&f),
                     cancel_assertion(&f, pending_id, f.secondary, 270),
@@ -4848,7 +5496,17 @@ mod tests {
                 .unwrap_err(),
             DeviceRegistryBundleError::Domain(DeviceRegistryError::PendingAlreadyCancelled)
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
         assert_eq!(stored_bundle(&store, f.account), after);
     }
 
@@ -4865,6 +5523,7 @@ mod tests {
                 .cancel_pending_device(
                     other.account,
                     f.primary,
+                    test_session(&store, other.account, f.primary),
                     2,
                     &snapshot(&f),
                     cancel_assertion(&f, pending_id, f.primary, 200),
@@ -4882,6 +5541,7 @@ mod tests {
                 .cancel_pending_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     99,
                     &wrong_snapshot,
                     cancel_assertion(&f, pending_id, f.primary, 200),
@@ -4897,6 +5557,7 @@ mod tests {
                 .cancel_pending_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     1,
                     &snapshot(&f),
                     cancel_assertion(&f, pending_id, f.primary, 200),
@@ -4912,6 +5573,7 @@ mod tests {
                 .cancel_pending_device(
                     f.account,
                     f.third,
+                    test_session(&store, f.account, f.third),
                     2,
                     &snapshot(&f),
                     cancel_assertion(&f, pending_id, f.third, 200),
@@ -4921,7 +5583,17 @@ mod tests {
                 .unwrap_err(),
             DeviceRegistryBundleError::Domain(DeviceRegistryError::PendingCancelNotAllowed)
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 2);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            2
+        );
         assert_eq!(stored_bundle(&store, f.account), before);
         let aggregate = store
             .load_registry(f.account, &expected(&f, 2), at(200))
@@ -4945,6 +5617,7 @@ mod tests {
                 store.cancel_pending_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     2,
                     &snapshot(&f),
                     cancel_assertion(&f, pending_id, f.primary, 200),
@@ -4968,7 +5641,17 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
     }
     #[test]
     fn revoke_secondary_vault_password_exact_reload() {
@@ -4979,6 +5662,7 @@ mod tests {
             max_entries_per_bundle: 2,
             max_refs_per_bundle: 1,
             max_operation_refs_per_bundle: 64,
+            max_sessions_per_bundle: 4096,
         })
         .unwrap();
         genesis_begin_enroll_secondary(&store, &f);
@@ -4988,6 +5672,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 3,
                 operation,
                 f.secondary,
@@ -5018,7 +5703,17 @@ mod tests {
             }
             _ => panic!("revoke phải Revoked"),
         }
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
         let bundle = stored_bundle(&store, f.account);
         assert_eq!(bundle.refs, before.refs);
         assert_eq!(bundle.head.pending_slot, before.head.pending_slot);
@@ -5087,6 +5782,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.secondary,
+                    test_session(&store, f.account, f.secondary),
                     3,
                     operation,
                     f.primary,
@@ -5111,7 +5807,17 @@ mod tests {
                 }
                 _ => panic!("revoke phải Revoked"),
             }
-            assert_eq!(store.generation(f.account, f.secondary).unwrap(), 4);
+            assert_eq!(
+                store
+                    .generation(
+                        f.account,
+                        f.secondary,
+                        test_session(&store, f.account, f.secondary),
+                        at(0)
+                    )
+                    .unwrap(),
+                4
+            );
             let bundle = stored_bundle(&store, f.account);
             // Con trỏ primary giữ nguyên, trỏ máy đã thu hồi.
             assert_eq!(bundle.head.primary_device_id, f.primary);
@@ -5169,6 +5875,7 @@ mod tests {
                 .revoke_device(
                     other.account,
                     f.primary,
+                    test_session(&store, other.account, f.primary),
                     3,
                     operation,
                     f.secondary,
@@ -5196,6 +5903,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     99,
                     operation,
                     f.secondary,
@@ -5221,6 +5929,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     2,
                     operation,
                     f.secondary,
@@ -5246,6 +5955,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     3,
                     operation,
                     f.secondary,
@@ -5264,7 +5974,17 @@ mod tests {
                 .unwrap_err(),
             DeviceRegistryBundleError::Domain(DeviceRegistryError::GrantMethodNotAllowed)
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
         assert_eq!(stored_bundle(&store, f.account), before);
         let aggregate = store
             .load_registry(f.account, &expected(&f, 3), at(300))
@@ -5285,6 +6005,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 3,
                 operation,
                 f.secondary,
@@ -5307,6 +6028,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 4,
                 operation,
                 f.secondary,
@@ -5324,7 +6046,17 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
         assert_eq!(stored_bundle(&store, f.account), after);
         // Generation cũ: CasConflict trước domain.
         assert_eq!(
@@ -5332,6 +6064,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     3,
                     operation,
                     f.secondary,
@@ -5358,6 +6091,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     4,
                     operation,
                     f.secondary,
@@ -5376,7 +6110,17 @@ mod tests {
                 .unwrap_err(),
             DeviceRegistryBundleError::Domain(DeviceRegistryError::OperationConflict)
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
         assert_eq!(stored_bundle(&store, f.account), after);
     }
 
@@ -5394,6 +6138,7 @@ mod tests {
                 store.revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     3,
                     operation,
                     f.secondary,
@@ -5426,7 +6171,17 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
         let aggregate = store
             .load_registry(f.account, &expected(&f, 4), at(300))
             .unwrap();
@@ -5450,6 +6205,7 @@ mod tests {
                 .cancel_pending_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     3,
                     &snapshot(&f),
                     cancel_assertion(&f, pending_id, f.primary, 300),
@@ -5465,6 +6221,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     3,
                     operation,
                     f.secondary,
@@ -5483,7 +6240,17 @@ mod tests {
                 .unwrap_err(),
             DeviceRegistryBundleError::UnsupportedLastOperationAxes
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
         assert_eq!(stored_bundle(&store, f.account), before);
 
         // Grandfather promote backup_restore cũng chặn cả hai.
@@ -5514,6 +6281,7 @@ mod tests {
                 .cancel_pending_device(
                     f.account,
                     f.secondary,
+                    test_session(&store, f.account, f.secondary),
                     3,
                     &snap,
                     cancel_assertion(&f, PendingDeviceEnrollmentId::new(), f.secondary, 300),
@@ -5529,6 +6297,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.secondary,
+                    test_session(&store, f.account, f.secondary),
                     3,
                     operation,
                     f.primary,
@@ -5547,7 +6316,17 @@ mod tests {
                 .unwrap_err(),
             DeviceRegistryBundleError::UnsupportedLastOperationAxes
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
         assert_eq!(stored_bundle(&store, f.account), before);
     }
 
@@ -5567,6 +6346,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 2,
                 &snapshot(&f),
                 assertion(&f, pending_id, f.third, 200),
@@ -5574,7 +6354,17 @@ mod tests {
                 at(200),
             )
             .unwrap();
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
         // Tiền đề: last-op derivation đúng là LegacyEnroll.
         let aggregate = store
             .load_registry(f.account, &expected(&f, 3), at(200))
@@ -5595,6 +6385,7 @@ mod tests {
                     .cancel_pending_device(
                         f.account,
                         f.primary,
+                        test_session(&store, f.account, f.primary),
                         3,
                         &snapshot(&f),
                         cancel_assertion(&f, pending_id, f.primary, now_offset),
@@ -5604,7 +6395,17 @@ mod tests {
                     .unwrap_err(),
                 DeviceRegistryBundleError::InvalidBundle
             );
-            assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+            assert_eq!(
+                store
+                    .generation(
+                        f.account,
+                        f.primary,
+                        test_session(&store, f.account, f.primary),
+                        at(0)
+                    )
+                    .unwrap(),
+                3
+            );
             assert_eq!(stored_bundle(&store, f.account), before);
         }
         let aggregate = store
@@ -5635,6 +6436,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 3,
                 operation,
                 f.secondary,
@@ -5665,7 +6467,17 @@ mod tests {
             }
             _ => panic!("revoke phải Revoked"),
         }
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
         let bundle = stored_bundle(&store, f.account);
         assert_eq!(bundle.refs, before.refs);
         assert_eq!(bundle.head.pending_slot, before.head.pending_slot);
@@ -5710,6 +6522,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 4,
                 operation,
                 f.secondary,
@@ -5727,7 +6540,17 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
         assert_eq!(stored_bundle(&store, f.account), after);
     }
 
@@ -5761,6 +6584,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&source, f.account, f.third),
                 3,
                 &snapshot(&f),
                 assertion(&f, third_pending, f.third, 300),
@@ -5773,6 +6597,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&source, f.account, f.primary),
                 4,
                 enroll_operation,
                 f.third,
@@ -5787,6 +6612,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 fourth,
+                test_session(&source, f.account, fourth),
                 5,
                 &snapshot(&f),
                 assertion(&f, pending_id, fourth, 2_000),
@@ -5794,7 +6620,17 @@ mod tests {
                 at(2_000),
             )
             .unwrap();
-        assert_eq!(source.generation(f.account, f.primary).unwrap(), 6);
+        assert_eq!(
+            source
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&source, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            6
+        );
         let pending_bundle = stored_bundle(&source, f.account);
 
         // Cancel dưới trần một nấc: thành công, chạm đúng trần.
@@ -5803,6 +6639,7 @@ mod tests {
             .cancel_pending_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 MAX_GENERATION - 1,
                 &snapshot(&f),
                 cancel_assertion(&f, pending_id, f.primary, 2_100),
@@ -5815,7 +6652,14 @@ mod tests {
             PendingDeviceOutcome::PendingCancelled { .. }
         ));
         assert_eq!(
-            store.generation(f.account, f.primary).unwrap(),
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
             MAX_GENERATION
         );
         let aggregate = store
@@ -5836,6 +6680,7 @@ mod tests {
                 .cancel_pending_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     MAX_GENERATION,
                     &snapshot(&f),
                     cancel_assertion(&f, pending_id, f.primary, 2_100),
@@ -5846,7 +6691,14 @@ mod tests {
             DeviceRegistryBundleError::InvalidBundle
         );
         assert_eq!(
-            store.generation(f.account, f.primary).unwrap(),
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
             MAX_GENERATION
         );
         assert_eq!(stored_bundle(&store, f.account), before);
@@ -5865,6 +6717,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 MAX_GENERATION - 1,
                 operation,
                 f.secondary,
@@ -5883,7 +6736,14 @@ mod tests {
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
         assert_eq!(
-            store.generation(f.account, f.primary).unwrap(),
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
             MAX_GENERATION
         );
         let aggregate = store
@@ -5906,6 +6766,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     MAX_GENERATION,
                     operation,
                     f.secondary,
@@ -5925,7 +6786,14 @@ mod tests {
             DeviceRegistryBundleError::InvalidBundle
         );
         assert_eq!(
-            store.generation(f.account, f.primary).unwrap(),
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
             MAX_GENERATION
         );
         assert_eq!(stored_bundle(&store, f.account), before);
@@ -5944,6 +6812,7 @@ mod tests {
             .cancel_pending_device(
                 f.account,
                 f.primary,
+                test_session(&source, f.account, f.primary),
                 6,
                 &snapshot(&f),
                 cancel_assertion(&f, pending_id, f.primary, 2_100),
@@ -5959,6 +6828,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 fifth,
+                test_session(&store, f.account, fifth),
                 MAX_GENERATION - 1,
                 &snapshot(&f),
                 assertion(&f, new_pending_id, fifth, 2_200),
@@ -5971,7 +6841,14 @@ mod tests {
             PendingDeviceOutcome::PendingCreated { .. }
         ));
         assert_eq!(
-            store.generation(f.account, f.primary).unwrap(),
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
             MAX_GENERATION
         );
         let aggregate = store
@@ -5989,6 +6866,7 @@ mod tests {
                 .begin_pending_device(
                     f.account,
                     fifth,
+                    test_session(&store, f.account, fifth),
                     MAX_GENERATION,
                     &snapshot(&f),
                     assertion(&f, PendingDeviceEnrollmentId::new(), fifth, 2_200),
@@ -5999,7 +6877,14 @@ mod tests {
             DeviceRegistryBundleError::InvalidBundle
         );
         assert_eq!(
-            store.generation(f.account, f.primary).unwrap(),
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
             MAX_GENERATION
         );
         assert_eq!(stored_bundle(&store, f.account), before);
@@ -6024,6 +6909,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 1,
                 &snapshot(&f),
                 assertion(&f, first_pending, f.secondary, 100),
@@ -6031,11 +6917,22 @@ mod tests {
                 at(100),
             )
             .unwrap();
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 2);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            2
+        );
         store
             .cancel_pending_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 2,
                 &snapshot(&f),
                 cancel_assertion(&f, first_pending, f.primary, 200),
@@ -6043,7 +6940,17 @@ mod tests {
                 at(200),
             )
             .unwrap();
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 3);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
         let aggregate = store
             .load_registry(f.account, &expected(&f, 3), at(200))
             .unwrap();
@@ -6058,6 +6965,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 3,
                 &snapshot(&f),
                 assertion(&f, second_pending, f.secondary, 300),
@@ -6065,7 +6973,17 @@ mod tests {
                 at(300),
             )
             .unwrap();
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
         let aggregate = store
             .load_registry(f.account, &expected(&f, 4), at(300))
             .unwrap();
@@ -6082,6 +7000,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 4,
                 enroll_operation,
                 f.secondary,
@@ -6091,7 +7010,17 @@ mod tests {
                 at(400),
             )
             .unwrap();
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 5);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            5
+        );
         let aggregate = store
             .load_registry(f.account, &expected(&f, 5), at(400))
             .unwrap();
@@ -6106,6 +7035,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 5,
                 revoke_operation,
                 f.secondary,
@@ -6122,7 +7052,17 @@ mod tests {
                 at(500),
             )
             .unwrap();
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 6);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            6
+        );
         assert_eq!(stored_bundle(&store, f.account).refs.len(), 2);
         let aggregate = store
             .load_registry(f.account, &expected(&f, 6), at(500))
@@ -6259,6 +7199,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 2,
                 operation_a,
                 f.secondary,
@@ -6273,6 +7214,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 3,
                 operation_b,
                 f.secondary,
@@ -6289,7 +7231,17 @@ mod tests {
                 at(300),
             )
             .unwrap();
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
         let after_b = stored_bundle(&store, f.account);
 
         // A-B-A exact (bằng chứng tươi cùng mọi trục): chặn
@@ -6299,6 +7251,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 4,
                 operation_a,
                 f.secondary,
@@ -6320,6 +7273,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     4,
                     operation_a,
                     f.secondary,
@@ -6338,14 +7292,16 @@ mod tests {
                 .unwrap_err(),
             DeviceRegistryBundleError::OperationIdAlreadyUsed
         );
-        // Promote đích là máy vừa bị thu hồi: đối chiếu trình
-        // diện chặn trước kiểm tái dùng (không ack cho máy đã
-        // thu hồi), vẫn fail-closed không đổi trạng thái.
+        // Promote đích là máy vừa bị thu hồi: đối chiếu phiên
+        // chặn trước cả trình diện/tái dùng (phiên máy đích đã
+        // chết cùng lần swap revoke, không ack cho máy đã thu
+        // hồi), vẫn fail-closed không đổi trạng thái.
         assert_eq!(
             store
                 .promote_primary(
                     f.account,
                     f.secondary,
+                    test_session(&store, f.account, f.secondary),
                     4,
                     operation_a,
                     f.secondary,
@@ -6357,7 +7313,7 @@ mod tests {
                     at(370),
                 )
                 .unwrap_err(),
-            DeviceRegistryBundleError::ScopeDeviceMismatch
+            DeviceRegistryBundleError::ScopeSessionMismatch
         );
         assert_eq!(stored_bundle(&store, f.account), after_b);
 
@@ -6369,6 +7325,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     3,
                     operation_a,
                     f.secondary,
@@ -6393,6 +7350,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     4,
                     operation_a,
                     f.secondary,
@@ -6416,6 +7374,7 @@ mod tests {
                 .revoke_device(
                     other.account,
                     f.primary,
+                    test_session(&store, other.account, f.primary),
                     4,
                     operation_a,
                     f.secondary,
@@ -6443,6 +7402,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 4,
                 &snapshot(&f),
                 assertion(&f, pending_third, f.third, 400),
@@ -6455,6 +7415,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 5,
                 operation_c,
                 f.third,
@@ -6465,7 +7426,17 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 6);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            6
+        );
     }
 
     #[test]
@@ -6479,6 +7450,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 3,
                 operation_a,
                 f.secondary,
@@ -6500,6 +7472,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 4,
                 &snapshot(&f),
                 assertion(&f, pending_third, f.third, 400),
@@ -6512,6 +7485,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 5,
                 operation_b,
                 f.third,
@@ -6527,6 +7501,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     6,
                     operation_a,
                     f.secondary,
@@ -6596,6 +7571,7 @@ mod tests {
             .promote_primary(
                 f.account,
                 f.secondary,
+                test_session(&store, f.account, f.secondary),
                 4,
                 operation_a,
                 f.secondary,
@@ -6615,6 +7591,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 5,
                 &snap,
                 assertion(&f, pending_third, f.third, 450),
@@ -6627,6 +7604,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 6,
                 operation_b,
                 f.third,
@@ -6661,6 +7639,7 @@ mod tests {
                 .promote_primary(
                     f.account,
                     f.secondary,
+                    test_session(&store, f.account, f.secondary),
                     7,
                     operation_a,
                     f.secondary,
@@ -6673,7 +7652,17 @@ mod tests {
             DeviceRegistryBundleError::OperationIdAlreadyUsed
         );
         assert_eq!(stored_bundle(&store, f.account), after_b);
-        assert_eq!(store.generation(f.account, f.secondary).unwrap(), 7);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.secondary,
+                    test_session(&store, f.account, f.secondary),
+                    at(0)
+                )
+                .unwrap(),
+            7
+        );
     }
 
     #[test]
@@ -6685,6 +7674,7 @@ mod tests {
                 max_entries_per_bundle: 1,
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 0,
+                max_sessions_per_bundle: 4096,
             })
             .unwrap_err(),
             DeviceRegistryBundleError::InvalidLimits
@@ -6701,6 +7691,7 @@ mod tests {
             max_entries_per_bundle: 32,
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 1,
+            max_sessions_per_bundle: 4096,
         })
         .unwrap();
         let pending_id = genesis_and_begin(&store, &f, f.secondary);
@@ -6709,6 +7700,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 2,
                 operation_a,
                 f.secondary,
@@ -6722,6 +7714,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 3,
                 operation_a,
                 f.secondary,
@@ -6740,6 +7733,7 @@ mod tests {
                     .revoke_device(
                         f.account,
                         f.primary,
+                        test_session(&store, f.account, f.primary),
                         3,
                         operation_b,
                         f.secondary,
@@ -6766,6 +7760,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     3,
                     operation_unknown,
                     f.third,
@@ -6797,6 +7792,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     3,
                     operation_x,
                     f.third,
@@ -6819,6 +7815,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 3,
                 operation_x,
                 f.secondary,
@@ -6840,6 +7837,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 4,
                 &snapshot(&f),
                 assertion(&f, pending_third, f.third, 400),
@@ -6852,6 +7850,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 5,
                 operation_y,
                 f.third,
@@ -6866,6 +7865,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     6,
                     operation_x,
                     f.third,
@@ -6900,6 +7900,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 2,
                 operation_b,
                 f.secondary,
@@ -6921,6 +7922,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     3,
                     operation_a,
                     f.secondary,
@@ -6946,6 +7948,7 @@ mod tests {
             max_entries_per_bundle: 32,
             max_refs_per_bundle: 64,
             max_operation_refs_per_bundle: 1,
+            max_sessions_per_bundle: 4096,
         })
         .unwrap();
         store.seed_bundle(legacy_two_bundle(&f)).unwrap();
@@ -6955,6 +7958,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     2,
                     operation_b,
                     f.secondary,
@@ -6973,7 +7977,17 @@ mod tests {
                 .unwrap_err(),
             DeviceRegistryBundleError::CapacityFull
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 2);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            2
+        );
 
         // Khóa theo tài khoản: cùng operation UUID áp dụng ở hai
         // tài khoản khác nhau.
@@ -6985,6 +7999,7 @@ mod tests {
             .enroll_device(
                 f1.account,
                 f1.primary,
+                test_session(&store, f1.account, f1.primary),
                 2,
                 operation,
                 f1.secondary,
@@ -7000,6 +8015,7 @@ mod tests {
             .enroll_device(
                 f2.account,
                 f2.primary,
+                test_session(&store, f2.account, f2.primary),
                 2,
                 operation,
                 f2.secondary,
@@ -7022,6 +8038,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 2,
                 operation_a,
                 f.secondary,
@@ -7036,6 +8053,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 3,
                 &snapshot(&f),
                 assertion(&f, pending_third, f.third, 300),
@@ -7047,6 +8065,7 @@ mod tests {
             .cancel_pending_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 4,
                 &snapshot(&f),
                 cancel_assertion(&f, pending_third, f.primary, 350),
@@ -7058,6 +8077,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 5,
                 operation_a,
                 f.secondary,
@@ -7073,6 +8093,7 @@ mod tests {
             .revoke_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 5,
                 operation_b,
                 f.secondary,
@@ -7094,6 +8115,7 @@ mod tests {
                 .enroll_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     6,
                     operation_a,
                     f.secondary,
@@ -7116,6 +8138,7 @@ mod tests {
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 3,
+                max_sessions_per_bundle: 4096,
             })
             .unwrap(),
         );
@@ -7129,6 +8152,7 @@ mod tests {
                 store.revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     3,
                     operation_a,
                     f.secondary,
@@ -7161,7 +8185,17 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(store.generation(f.account, f.primary).unwrap(), 4);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
         // Refs đầy ba mục sau B (enroll đầu + A + B): A bị chặn,
         // C mới CapacityFull.
         let pending_third = PendingDeviceEnrollmentId::new();
@@ -7169,6 +8203,7 @@ mod tests {
             .begin_pending_device(
                 f.account,
                 f.third,
+                test_session(&store, f.account, f.third),
                 4,
                 &snapshot(&f),
                 assertion(&f, pending_third, f.third, 400),
@@ -7181,6 +8216,7 @@ mod tests {
             .enroll_device(
                 f.account,
                 f.primary,
+                test_session(&store, f.account, f.primary),
                 5,
                 operation_b,
                 f.third,
@@ -7195,6 +8231,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     6,
                     operation_a,
                     f.third,
@@ -7219,6 +8256,7 @@ mod tests {
                 .revoke_device(
                     f.account,
                     f.primary,
+                    test_session(&store, f.account, f.primary),
                     6,
                     operation_c,
                     f.third,
