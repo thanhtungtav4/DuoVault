@@ -404,9 +404,17 @@ cmd_up() {
 check_health_url() {
   local url="$1" expect_service="$2" body
   body="$(curl -fsS --max-time 10 "$url")"
-  echo "smoke: GET $url -> $body"
-  grep -q '"status":"ok"' <<<"$body"
-  grep -q "\"service\":\"$expect_service\"" <<<"$body"
+  # Không bao giờ in raw $body: body từ mạng có thể chứa ký tự điều
+  # khiển/escape hoặc newline giả mạo log (log injection), kể cả khi
+  # phần status/service khớp. Validate trước, rồi chỉ in dạng canonical
+  # tự dựng từ $expect_service (hằng nội bộ); body không khớp cũng chỉ
+  # báo FAIL chung, không kèm nội dung body.
+  if ! grep -q '"status":"ok"' <<<"$body" ||
+    ! grep -q "\"service\":\"$expect_service\"" <<<"$body"; then
+    echo "smoke: FAIL GET $url không trả status ok cho service $expect_service" >&2
+    exit 1
+  fi
+  echo "smoke: GET $url -> {\"status\":\"ok\",\"service\":\"$expect_service\"}"
 }
 
 cmd_smoke() {

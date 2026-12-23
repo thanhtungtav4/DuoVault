@@ -71,7 +71,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. `psql SELECT 1` trong smoke chỉ kiểm tra
-  kết nối DB; app chưa nối DB và chưa có migration.
+  kết nối DB; app chưa nối DB và chưa có migration. Smoke không in raw
+  body health (body từ mạng có thể chứa ký tự điều khiển/newline giả mạo
+  log): validate `status`/`service` trước, chỉ in dạng canonical tự dựng,
+  body không khớp chỉ báo FAIL chung không kèm nội dung.
 - Provider docker-compose mới đo ở mức render tĩnh bằng binary
   `docker-compose` standalone (qua `DUETVAULT_COMPOSE`); chưa có daemon
   nào chạy stack thật trên máy đo, nên chưa tuyên bố Docker Desktop/
@@ -102,11 +105,24 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   cả spike không được build thành image. Spike chỉ nằm ở build stage;
   image cuối chỉ chứa binary dịch vụ. Sau các negation re-include cả cây
   `core/`/`backend/`/`spikes/`, `.dockerignore` loại trừ tiếp secret/
-  artifact ở mọi độ sâu trong các cây đó (`**/.env`, `**/.env.*` — kể cả
-  `.env.example`, build không cần file env nào — `**/*.key`, `**/*.pem`,
-  `**/id_rsa*`, `**/id_ed25519*`, `**/dump*.sql`, `**/target`); pattern
-  sau thắng nên thứ tự này là bắt buộc. Residual: không thể liệt kê mọi
-  tên file secret — file secret đặt tên lạ trong cây mã nguồn vẫn vào
+  artifact ở mọi độ sâu trong các cây đó: env (`**/.[Ee][Nn][Vv]*` —
+  kể cả `.env.example`/`.envrc`/`.env-backup`, build không cần file env
+  nào — và `**/*.[Ee][Nn][Vv]` như `prod.env`), credentials
+  (`**/*credentials`, `**/credentials.json`), rc chứa token
+  (`**/.npmrc`, `**/.netrc`, `**/.pypirc`), khóa/chứng chỉ/keystore
+  (`**/*.[Kk][Ee][Yy]`, `**/*.[Pp][Ee][Mm]`, `**/*.p12`, `**/*.pfx`,
+  `**/*.jks`, `**/*.keystore`, `**/*.ppk`, `**/*.kdbx`), khóa SSH
+  (`**/[Ii][Dd]_[Rr][Ss][Aa]*`, `**/id_ed25519*`, `**/id_ecdsa*`,
+  `**/id_dsa*`), dump DB (`**/[Dd][Uu][Mm][Pp]*.[Ss][Qq][Ll]`) và
+  artifact (`**/[Tt][Aa][Rr][Gg][Ee][Tt]`); pattern sau thắng nên thứ
+  tự này là bắt buộc. Khớp pattern của Docker phân biệt hoa/thường nên
+  env/key/pem/id_rsa/dump/target dùng character class để chặn cả
+  `.ENV`, `SERVER.KEY`, `CA.PEM`, `ID_RSA`, `Dump.sql`, `TARGET/`.
+  Pattern cố ý hẹp để không loại nhầm mã nguồn: migrations `*.sql`,
+  `src/target.rs`, `src/key.rs`, `src/env.rs`, `src/credentials.rs`
+  vẫn vào context. Residual: không thể liệt kê mọi tên file secret —
+  file secret đặt tên lạ hoặc biến thể ngoài danh sách trên (vd
+  `credentials.txt`, `mysecret.bak`) trong cây mã nguồn vẫn vào
   context, nên không để secret thật trong `core/`/`backend/`/`spikes/`.
 - Giới hạn chấp nhận ở dev-only (chỉ dữ liệu giả, localhost): image ghim
   tag chính xác nhưng chưa ghim digest; chưa hardening `cap_drop`/

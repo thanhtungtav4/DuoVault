@@ -15,15 +15,34 @@ core/test-vectors/
 # theo mọi file lạ nằm trong đó nếu không chặn ở đây. ** vượt qua / nên
 # khớp ở mọi độ sâu trong các cây đã re-include (gốc repo đã bị * loại).
 # .env.example trong các cây này cũng bị loại — đúng ý: build không cần
-# file env nào. Residual: không thể liệt kê mọi tên file secret; file
-# secret đặt tên lạ trong core/backend/spikes vẫn vào context, nên không
-# để secret thật trong cây mã nguồn (dev chỉ dữ liệu giả, builder đã được
-# dev.sh ghim local).
-**/.env
-**/.env.*
-**/*.key
-**/*.pem
-**/id_rsa*
+# file env nào. Khớp pattern của Docker phân biệt hoa/thường (Go
+# filepath.Match), nên env/key/pem/id_rsa/dump/target dùng character
+# class [Ee]… để chặn cả biến thể hoa/thường (.ENV, SERVER.KEY, CA.PEM,
+# ID_RSA, Dump.sql, TARGET/). Pattern cố ý hẹp để không loại nhầm mã
+# nguồn: migrations *.sql (chỉ dump*.sql bị loại), src/target.rs,
+# src/key.rs, src/env.rs, src/credentials.rs vẫn vào context.
+# Residual: không thể liệt kê mọi tên file secret; file secret đặt tên
+# lạ hoặc biến thể ngoài danh sách dưới đây trong core/backend/spikes
+# vẫn vào context, nên không để secret thật trong cây mã nguồn (dev chỉ
+# dữ liệu giả, builder đã được dev.sh ghim local).
+**/.[Ee][Nn][Vv]*
+**/*.[Ee][Nn][Vv]
+**/*credentials
+**/credentials.json
+**/.npmrc
+**/.netrc
+**/.pypirc
+**/*.[Kk][Ee][Yy]
+**/*.[Pp][Ee][Mm]
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/*.ppk
+**/*.kdbx
+**/[Ii][Dd]_[Rr][Ss][Aa]*
 **/id_ed25519*
-**/dump*.sql
-**/target
+**/id_ecdsa*
+**/id_dsa*
+**/[Dd][Uu][Mm][Pp]*.[Ss][Qq][Ll]
+**/[Tt][Aa][Rr][Gg][Ee][Tt]

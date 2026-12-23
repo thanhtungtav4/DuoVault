@@ -89,13 +89,26 @@ sys.exit(0)
 ''' % (sorted(POISON_ENV),)
 
 # curl giả cho smoke: trả health JSON theo service suy từ URL.
+# FAKE_CURL_MODE=evil-fail: body độc không qua validate (ESC + newline
+# giả mạo log). evil-pass: body qua validate status/service nhưng vẫn
+# kèm payload độc ở đuôi — cả hai đều không được lọt ra stdout/stderr.
 FAKE_CURL_SOURCE = '''#!/usr/bin/env python3
 import json
+import os
 import sys
 
 url = sys.argv[-1]
 service = "proxy" if "/proxy/" in url else "relay" if "/relay/" in url else "app"
-print(json.dumps({"status": "ok", "service": service}, separators=(",", ":")))
+evil = "\\x1b[31mEVIL\\nFAKE-LOG-LINE"
+mode = os.environ.get("FAKE_CURL_MODE", "")
+if mode == "evil-fail":
+    sys.stdout.write(evil + "\\n")
+elif mode == "evil-pass":
+    body = json.dumps({"status": "ok", "service": service},
+                      separators=(",", ":"))
+    sys.stdout.write(body + evil + "\\n")
+else:
+    print(json.dumps({"status": "ok", "service": service}, separators=(",", ":")))
 '''
 
 # Công cụ hệ thống dev.sh cần trên PATH (farm symlink, loại docker thật).
@@ -419,18 +432,55 @@ class LogInjectionTest(unittest.TestCase):
         self.assert_sanitized(result)
         assert_env_neutralized(self, tree.entries())
 
+    def assert_no_evil_leak(self, result):
+        combined = result.stdout + result.stderr
+        self.assertNotIn("\x1b", combined)
+        self.assertNotIn("EVIL", combined)
+        self.assertNotIn("FAKE-LOG-LINE", combined)
+
+    def test_smoke_health_evil_body_failing_validation_not_echoed(self):
+        # Body độc không qua validate: dev.sh phải FAIL mà không in raw
+        # body (trước đây echo body trước grep nên ESC/newline lọt log).
+        tree = Tree(self)
+        result = tree.run(["smoke"], FAKE_CURL_MODE="evil-fail")
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assert_no_evil_leak(result)
+        self.assertIn("smoke: FAIL GET http://127.0.0.1:18080/v1/health",
+                      result.stderr)
+        assert_env_neutralized(self, tree.entries())
+
+    def test_smoke_health_evil_body_passing_validation_not_echoed(self):
+        # Body qua validate status/service nhưng kèm payload độc ở đuôi:
+        # chỉ dạng canonical tự dựng được in. FAKE_SELECT_ONE độc dừng
+        # smoke ở bước psql (trước Mailpit) và cũng phải bị sanitize.
+        tree = Tree(self)
+        result = tree.run(["smoke"], FAKE_CURL_MODE="evil-pass",
+                          FAKE_SELECT_ONE=self.EVIL)
+        self.assertNotEqual(result.returncode, 0,
+                            result.stdout + result.stderr)
+        self.assert_no_evil_leak(result)
+        for service in ("app", "proxy", "relay"):
+            self.assertIn(
+                f'-> {{"status":"ok","service":"{service}"}}',
+                result.stdout)
+        assert_env_neutralized(self, tree.entries())
+
 
 class DockerignoreGuardTest(unittest.TestCase):
     """Mô phỏng subset pattern .dockerignore theo ngữ nghĩa Docker.
 
-    Hỗ trợ: * (không vượt /), ** (vượt /, khớp 0+ thành phần), !negation,
-    dir/ và pattern khớp thư mục cha thì loại cả cây con; pattern sau
-    thắng pattern trước. Pattern ngoài subset làm test fail để buộc cập
-    nhật mô phỏng thay vì lặng lẽ hiểu sai ngữ nghĩa Docker.
+    Hỗ trợ: * (không vượt /), ? (một ký tự khác /), ** (vượt /, khớp 0+
+    thành phần), character class [...] kiểu Go filepath.Match (kể cả
+    khoảng a-z và phủ định [^...]; dùng cho biến thể hoa/thường như
+    [Ee][Nn][Vv]), !negation, dir/ và pattern khớp thư mục cha thì loại
+    cả cây con; pattern sau thắng pattern trước. Pattern ngoài subset
+    (kể cả character class hỏng) làm test fail để buộc cập nhật mô
+    phỏng thay vì lặng lẽ hiểu sai ngữ nghĩa Docker.
     """
 
     SUBSET = re.compile(
-        r"^(!)?([A-Za-z0-9._*-]+(?:/[A-Za-z0-9._*-]+)*/?)$")
+        r"^(!)?([A-Za-z0-9._*?\[\]\^-]+(?:/[A-Za-z0-9._*?\[\]\^-]+)*/?)$")
 
     def load_rules(self):
         rules = []
@@ -443,11 +493,79 @@ class DockerignoreGuardTest(unittest.TestCase):
                 match, f"pattern ngoài subset mô phỏng được: {line!r}")
             negated = bool(match.group(1))
             pattern = match.group(2)
-            rules.append((negated, self._compile(pattern)))
+            try:
+                compiled = self._compile(pattern)
+            except ValueError as exc:
+                self.fail(f"pattern hỏng, mô phỏng từ chối: {line!r}: {exc}")
+            rules.append((negated, compiled))
         return rules
 
     @staticmethod
-    def _compile(pattern):
+    def _compile_class(part, start):
+        """Dịch character class [...] tại part[start] sang regex.
+
+        Trả (regex, chỉ số ngay sau ']'). Ngữ nghĩa Go filepath.Match:
+        [abc], [a-z], [^abc]; ']' ngay sau '[' hoặc '[^' là ký tự
+        thường, '-' ở đầu/cuối là ký tự thường. Class rỗng, thiếu ']'
+        hoặc khoảng đảo ngược (z-a) là pattern hỏng.
+        """
+        i = start + 1
+        negated = i < len(part) and part[i] == "^"
+        if negated:
+            i += 1
+        body_start = i
+        if i < len(part) and part[i] == "]":
+            i += 1
+        while i < len(part) and part[i] != "]":
+            i += 1
+        if i >= len(part):
+            raise ValueError("character class thiếu ']'")
+        body = part[body_start:i]
+        if not body:
+            raise ValueError("character class rỗng")
+        # Dịch từng ký tự/khoảng, escape ký tự đặc biệt của regex;
+        # '-' chỉ giữ nguyên khi nằm giữa hai ký tự (khoảng).
+        translated = ""
+        j = 0
+        while j < len(body):
+            if j + 2 < len(body) and body[j + 1] == "-":
+                lo, hi = body[j], body[j + 2]
+                if ord(lo) > ord(hi):
+                    raise ValueError(f"khoảng đảo ngược {lo}-{hi}")
+                translated += f"{re.escape(lo)}-{re.escape(hi)}"
+                j += 3
+            else:
+                translated += re.escape(body[j])
+                j += 1
+        # Class phủ định vẫn không được khớp '/' (không vượt thành phần).
+        if negated:
+            return f"[^{translated}/]", i + 1
+        return f"[{translated}]", i + 1
+
+    @classmethod
+    def _compile_part(cls, part):
+        regex = ""
+        i = 0
+        while i < len(part):
+            char = part[i]
+            if char == "*":
+                regex += r"[^/]*"
+                i += 1
+            elif char == "?":
+                regex += r"[^/]"
+                i += 1
+            elif char == "[":
+                class_regex, i = cls._compile_class(part, i)
+                regex += class_regex
+            elif char in "]^":
+                raise ValueError(f"ký tự {char!r} ngoài character class")
+            else:
+                regex += re.escape(char)
+                i += 1
+        return regex
+
+    @classmethod
+    def _compile(cls, pattern):
         pattern = pattern.rstrip("/")
         parts = pattern.split("/")
         regex = ""
@@ -457,7 +575,7 @@ class DockerignoreGuardTest(unittest.TestCase):
                 # ** khớp 0+ thành phần; "**/x" khớp cả "x" ở gốc.
                 regex += r"(?:[^/]+/)*" if not last else r".*"
             else:
-                regex += re.escape(part).replace(r"\*", r"[^/]*")
+                regex += cls._compile_part(part)
                 if not last:
                     regex += "/"
         return re.compile(f"^{regex}$")
@@ -506,21 +624,71 @@ class DockerignoreGuardTest(unittest.TestCase):
             "backend/app/.env.local",
             "spikes/s11/.env",
             "spikes/s11/.env.example",
+            # Denylist canonical bổ sung (Security recheck BLOCK 2).
+            "backend/.envrc",
+            "backend/prod.env",
+            "core/.env-backup",
+            "backend/credentials",
+            "backend/aws_credentials",
+            "backend/credentials.json",
+            "backend/.npmrc",
+            "core/.netrc",
+            "spikes/s11/.pypirc",
+            "backend/cert.p12",
+            "backend/cert.pfx",
+            "backend/keystore.jks",
+            "backend/release.keystore",
+            "backend/key.ppk",
+            "core/vault.kdbx",
             "core/id_rsa",
             "core/id_rsa.pub",
             "backend/app/id_ed25519",
+            "core/id_ecdsa",
+            "core/id_ecdsa.pub",
+            "backend/id_dsa",
             "backend/app/tls/server.key",
             "core/certs/ca.pem",
             "backend/db/dump.sql",
             "backend/app/target/release/duovault-app",
             "core/target/debug/libduovault_core.rlib",
             "spikes/s10/target",
+            # Biến thể hoa/thường (character class, khớp Docker phân
+            # biệt hoa/thường nên pattern thường không chặn được).
+            "backend/.ENV",
+            "backend/.Env.Local",
+            "backend/PROD.ENV",
+            "backend/SERVER.KEY",
+            "core/CA.PEM",
+            "backend/ID_RSA",
+            "backend/Dump.sql",
+            "backend/db/DUMP.SQL",
+            "backend/TARGET/x",
+            "core/Target/debug/libduovault_core.rlib",
         ]
         for path in excluded:
             with self.subTest(path=path):
                 self.assertFalse(
                     self.included(rules, path),
                     f"{path} phải bị loại khỏi build context")
+
+    def test_source_lookalikes_not_excluded(self):
+        # Pattern secret hẹp có chủ đích: file nguồn/migration tên gần
+        # giống secret vẫn phải vào build context.
+        rules = self.load_rules()
+        included = [
+            "backend/db/migrations/0001_foundation.sql",
+            "backend/db/migrations/0021_account_recovery_key_attempts.sql",
+            "backend/app/src/target.rs",
+            "backend/app/src/key.rs",
+            "backend/app/src/env.rs",
+            "backend/app/src/credentials.rs",
+            "spikes/s11/src/passkey.rs",
+        ]
+        for path in included:
+            with self.subTest(path=path):
+                self.assertTrue(
+                    self.included(rules, path),
+                    f"{path} không được bị loại nhầm khỏi build context")
 
     def test_no_tracked_source_in_reincluded_trees_excluded(self):
         # Pattern secret không được loại nhầm file nguồn tracked cần cho
