@@ -19801,15 +19801,15 @@ EXPECTED_HASHES_0024 = {'constraint:account_relay_admission_ledgers.ck_account_r
  'constraint:account_relay_admissions.pk_account_relay_admissions': '724f69e53df7162d',
  'constraint:account_relay_admissions.uq_account_relay_admissions_transfer': '704726210cc7fce1',
  'function-body:guard_account_relay_admission_ledgers': 'fa7e9cf0fc0a053d',
- 'function-body:guard_account_relay_admission_meters': '92aac8138576f4d7',
+ 'function-body:guard_account_relay_admission_meters': '1c7b445c10d34d7b',
  'function-body:guard_account_relay_admissions': '63f7fc9da08e2dde',
  'function-body:validate_account_relay_admissions': '2cbfaa954b900bd6',
  'function:guard_account_relay_admission_ledgers': '6df8c1cc5620231d',
- 'function:guard_account_relay_admission_meters': 'c52708ea0731aa57',
+ 'function:guard_account_relay_admission_meters': '89017a27661c088c',
  'function:guard_account_relay_admissions': '17c26d9eed87f53a',
  'function:validate_account_relay_admissions': '13ac0f94a4086a4d',
  'index:ix_account_relay_admissions_account_admitted': 'e5368611ece70ed2',
- 'migration:normalized': '3b17bb96ea338842',
+ 'migration:normalized': 'eca386e4dc4398b0',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'statement:do:0': '5eb07223d28690c6',
@@ -20006,6 +20006,11 @@ MARKERS_0024 = [
      'NEW.used_bytes <> 0', 1),
     ('RA-B4 meter genesis record demanded',
      'record_found IS NULL', 1),
+    ('RA-B4 meter genesis record read unlocked, app holds '
+     'no update privilege on records for a share lock',
+     'FROM app.account_relay_admissions '
+     'WHERE account_id = NEW.account_id '
+     'AND transfer_id = NEW.transfer_id;', 1),
     ('RA-B4 used strictly increases',
      'NEW.used_bytes <= OLD.used_bytes', 1),
     ('RA-B4 budget exact ceiling',
@@ -20247,7 +20252,7 @@ def validate_0024(sql: str) -> tuple[int, list[str]]:
     record_guard_body = norm(strip_sql(
         function_bodies.get("guard_account_relay_admissions", ""),
         strip_strings=False))
-    check(flat.count("FOR SHARE") == 5
+    check(flat.count("FOR SHARE") == 4
           and flat.count("FOR UPDATE") == 1
           and flat.count("FROM app.accounts") == 1
           and flat.count("FROM app.account_vault_transfers")
@@ -20373,6 +20378,59 @@ def validate_0024(sql: str) -> tuple[int, list[str]]:
     check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
                                  scan))) == ["duetvault_app"],
           "0024 only the app role is named in code")
+    # Lock privilege cross-check: PostgreSQL demands the
+    # UPDATE privilege on a table for any row lock clause
+    # (FOR SHARE, FOR UPDATE and their variants) taken by the
+    # invoking role, and these guard functions are not
+    # SECURITY DEFINER, so a lock on a table the app role may
+    # only select and insert would refuse every bundle under
+    # that role even though the lock count and the grant
+    # matrix each look exact alone. Parse every lock clause
+    # with the table it locks (resolving FOR ... OF alias
+    # through the FROM/JOIN aliases of its statement) and
+    # cross it against the tables the app role may update:
+    # this slice's own update grants above plus app.accounts
+    # (slice 0019) and app.account_vault_transfers (slice
+    # 0023). The worker role holds no privilege on any of
+    # these tables, so it can never invoke these guards and
+    # the app role is the only invoker to cross against. The
+    # append-only records must stay unlocked: presence is
+    # pinned by primary key and foreign key, not a lock.
+    locked_tables = []
+    for fragment in flat.split(";"):
+        for lock in re.finditer(
+                r"\bFOR (SHARE|UPDATE|NO KEY UPDATE|KEY SHARE)\b"
+                r"(?: OF (\w+))?", fragment):
+            sources = re.findall(
+                r"\b(?:FROM|JOIN) (app\.\w+)(?: AS (\w+))?",
+                fragment[:lock.start()])
+            if lock.group(2):
+                target = next(
+                    (table for table, alias in sources
+                     if alias == lock.group(2)), None)
+            else:
+                target = sources[-1][0] if sources else None
+            locked_tables.append((target, lock.group(1)))
+    app_update_tables = {
+        table for privilege, table, role in EXPECTED_GRANTS_0024
+        if privilege == "update" and role == "duetvault_app"
+    } | {"app.accounts", "app.account_vault_transfers"}
+    check(sorted(locked_tables) == [
+              ("app.account_relay_admission_ledgers", "UPDATE"),
+              ("app.account_vault_transfers", "SHARE"),
+              ("app.account_vault_transfers", "SHARE"),
+              ("app.account_vault_transfers", "SHARE"),
+              ("app.accounts", "SHARE")],
+          "0024 lock privilege inventory exact: accounts, "
+          "transfer rows and head only, records unlocked "
+          f"(found {sorted(locked_tables, key=str)})")
+    check(all(table in app_update_tables
+              for table, _ in locked_tables),
+          "0024 lock privilege cross-check: every locked "
+          "table is one the invoking app role may update, "
+          "so no guard dies on the update privilege a row "
+          f"lock demands (locked {sorted(locked_tables, key=str)}, "
+          f"app update {sorted(app_update_tables)})")
 
     _check_naming(
         check, EXPECTED_CONSTRAINTS_0024, EXPECTED_INDEXES_0024,
@@ -20623,6 +20681,19 @@ def mutation_fixtures_0024(sql: str) -> list[tuple[str, str, bool]]:
         ("0024 meter genesis without record allowed rejected",
          once("record_found IS NULL",
               "record_found IS NOT NULL"), True),
+        ("0024 meter genesis record share lock without app "
+         "update privilege rejected",
+         once("        WHERE account_id = NEW.account_id\n"
+              "            AND transfer_id = NEW.transfer_id;\n"
+              "        IF record_found IS NULL",
+              "        WHERE account_id = NEW.account_id\n"
+              "            AND transfer_id = NEW.transfer_id\n"
+              "        FOR SHARE;\n"
+              "        IF record_found IS NULL"), True),
+        ("0024 meter accounting record share lock without "
+         "app update privilege rejected",
+         once("        FOR SHARE OF t;",
+              "        FOR SHARE OF a;"), True),
         ("0024 meter generation step two allowed rejected",
          nth("NEW.generation <> OLD.generation + 1",
              "NEW.generation <> OLD.generation + 2", 2), True),
@@ -20874,7 +20945,7 @@ def mutation_fixtures_0024(sql: str) -> list[tuple[str, str, bool]]:
         "revoke matrix exact", "exact column inventory",
         "no ALTER in slice",
         "RA-B5 admit and release bundle order",
-        "no worker or relay grant")
+        "no worker or relay grant", "lock privilege")
     for label in sorted(semantic_labels):
         assert label in by_label, (
             f"0024 semantic fixture missing: {label}")

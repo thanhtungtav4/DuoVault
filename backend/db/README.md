@@ -1047,7 +1047,10 @@ là trạng thái lịch sử ở thời điểm viết slice.
   PUBLIC ba bảng/bốn function, app
   SELECT/INSERT/UPDATE đầu sổ + meter,
   SELECT/INSERT record, worker không gì, không role relay,
-  không grant option. Không cột khóa/mã ghép cặp/tên
+  không grant option; mọi khóa hàng của guard chỉ trên bảng
+  app được UPDATE (accounts/hàng chuyển/đầu sổ), record
+  append-only đọc không khóa ở genesis meter vì FOR SHARE
+  đòi quyền UPDATE app không có trên record. Không cột khóa/mã ghép cặp/tên
   tệp/IP/token relay/email/session/payload; purge/
   retention, `last_observed` lần từ chối, chunk replay,
   khai báo/manifest G2, ratify làm tròn/tách kênh, cổng pha
@@ -1410,8 +1413,8 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-bốn migration + hằng assert của runner; tổng 4448 kiểm
-tra/2035 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+bốn migration + hằng assert của runner; tổng 4451 kiểm
+tra/2037 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1421,10 +1424,12 @@ từng purpose, purpose validator challenge/attempt, observe-burn
 — đột biến slot 2–5 đỏ semantic không chỉ hash), slice 0023 có
 215 kiểm tra và 104 fixture đột biến (gồm marker/fixture
 semantic nhánh complete non-realtime giữ nguyên cleanup),
-slice 0024 có 212 kiểm tra và 100 fixture đột biến (gồm
+slice 0024 có 215 kiểm tra và 102 fixture đột biến (gồm
 marker/fixture semantic trần phiên biên hai kênh, mốc nhận
 đơn điệu chống ghi giảm dần trong một transaction, ngân
-sách exact/+1 và validator phương trình generation; fixture
+sách exact/+1, validator phương trình generation và đối
+chiếu lock clause với quyền UPDATE của role gọi (record
+append-only không khóa share); fixture
 semantic đỏ ở marker/bound/matrix/inventory nghĩa thật,
 không chỉ hash).
 Riêng bootstrap 0000 có 67 kiểm tra và 73 fixture đột biến,

@@ -243,8 +243,15 @@ chống CAS thừa/thiếu mà guard từng ghi không thấy.
 ### Meter byte (RA-B4)
 
 Genesis meter: `used_bytes = 0`, generation 1, chỉ khi
-record cùng tài khoản + chuyển tồn tại (đọc `FOR SHARE`
-trong bundle admit). `UPDATE` CAS đúng một bước generation,
+record cùng tài khoản + chuyển tồn tại (đọc **không khóa**
+trong bundle admit: record append-only bất biến, app không
+có `UPDATE` trên record mà PostgreSQL đòi quyền `UPDATE`
+cho `FOR SHARE` nên khóa ở đây làm mọi admission chết
+permission denied dưới role app; hiện diện record được pin
+bằng tra PK + FK của meter. Mọi khóa hàng của guard chỉ
+nằm trên bảng app được `UPDATE` — accounts 0019, hàng
+chuyển 0023, đầu sổ 0024 — và checker đối chiếu từng lock
+clause với quyền `UPDATE` của role gọi). `UPDATE` CAS đúng một bước generation,
 tài khoản/chuyển bất biến, `used_bytes` tăng **nghiêm ngặt**
 (bằng cũ là no-write tầng gọi, replay chunk ghi lại fail ở
 đây thay vì chi hai lần trong im lặng) và không quá ngân
@@ -352,7 +359,10 @@ generation/u64, cửa sổ đồng hồ, pin text thứ tự bundle
 admit/release (cả hai chỗ nêu trong migration: record trước
 meter trước head CAS, release sau CAS terminal + ref), pin
 vị trí khóa hàng chuyển trước khóa đầu sổ trong guard
-record, từ cấm + quét mảnh identifier không allowlist
+record, đối chiếu lock clause với quyền `UPDATE` của role
+gọi (inventory khóa exact + mọi bảng bị khóa đều thuộc tập
+app được `UPDATE` gồm accounts 0019/hàng chuyển 0023/đầu
+sổ + meter 0024; record append-only không khóa), từ cấm + quét mảnh identifier không allowlist
 digest, và fixture đột biến semantic: preflight 24
 hàng/object trồng, grant worker/`DELETE` đầu sổ + meter/
 `UPDATE` + `DELETE` record, cột channel/digest/declared/
@@ -366,7 +376,9 @@ ceil, đảo nhánh ngân sách realtime sang lưu tạm), clock
 rollback/ngoài cửa sổ, kênh local/pha terminal/sau pairing
 deadline, bỏ head-CAS/meter + đếm validator khác tài
 khoản, holder không mới nhất, exact-retry ghi lại, đảo thứ
-tự bundle text, comment/reformat và dollar-quote chung.
+tự bundle text, khóa share record ở genesis meter/qua alias
+record khi hạch toán (app không có `UPDATE` trên record),
+comment/reformat và dollar-quote chung.
 Fixture semantic phải đỏ ở marker/bound/matrix/inventory
 nghĩa thật, không chỉ hash hay check generic.
 

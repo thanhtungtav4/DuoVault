@@ -890,12 +890,17 @@ BEGIN
         -- beside the admission record of the same account and
         -- transfer the admit bundle has just written. A meter
         -- without its record, or born with bytes already spent
-        -- or a generation already advanced, is no genesis.
+        -- or a generation already advanced, is no genesis. The
+        -- record is read without a row lock: it is append-only
+        -- and immutable, the app role holds no update privilege
+        -- on it (PostgreSQL demands that privilege for a share
+        -- lock, so locking here would refuse every admission
+        -- under the app role), and its presence is pinned by
+        -- the primary key lookup and the meter foreign key.
         SELECT transfer_id INTO record_found
         FROM app.account_relay_admissions
         WHERE account_id = NEW.account_id
-            AND transfer_id = NEW.transfer_id
-        FOR SHARE;
+            AND transfer_id = NEW.transfer_id;
         IF record_found IS NULL
             OR NEW.used_bytes <> 0
             OR NEW.generation <> 1
@@ -1133,7 +1138,12 @@ CREATE CONSTRAINT TRIGGER trg_account_relay_admission_meters_valid
 -- then the app role receives exactly the privileges the guards
 -- gate: select, insert and update on the head and the meters
 -- (delete is guard-blocked and ungranted) and select and insert
--- on the append-only admission records. The worker role
+-- on the append-only admission records. Every row lock the
+-- guards take sits on a table the invoking app role may
+-- update (the accounts and transfer rows of slices 0019 and
+-- 0023 and this slice's head), never on the records, so no
+-- guard dies on the update privilege a share lock demands.
+-- The worker role
 -- receives nothing on any of the three tables: admission
 -- history and byte accounting are account security metadata it
 -- never reads, and no separate relay role is created by this
