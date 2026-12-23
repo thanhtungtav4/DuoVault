@@ -1,6 +1,7 @@
 //! Adapter bundle sổ thiết bị ở tầng app (fake/in-memory): khóa hợp
-//! đồng derivation legacy pending provenance + ghi begin nguyên tử
-//! trước khi nối PostgreSQL thật ở G1.
+//! đồng derivation legacy pending provenance + ghi
+//! genesis/begin/cancel/enroll/revoke/promote nguyên tử trước khi
+//! nối PostgreSQL thật ở G1.
 //!
 //! # Hợp đồng
 //!
@@ -39,6 +40,18 @@
 //!   `InvalidBundle`; đủ 8 trục chuỗi khôi phục/freshness dựng
 //!   `Promote` exact từ đầu sổ, reauth mật khẩu két/khóa khôi
 //!   phục, cấm bịa `None`.
+//! - [`DeviceRegistryBundleStore::create_genesis_registry`]
+//!   insert-if-absent trong một critical section: đã có bundle (kể
+//!   cả trùng exact thiết bị/mốc) là `AlreadySeeded`, không ghi đè,
+//!   không `AlreadyApplied`, và kiểm tồn tại trước trần
+//!   `max_bundles` (`CapacityFull` khi đầy); bundle dựng hoàn toàn
+//!   từ record `AccountDeviceRegistry::create` (`generation = 1`,
+//!   đúng một mục `Active` là máy chính, slot/last-op/refs rỗng),
+//!   derivation + self-check xanh mới insert, không sentinel
+//!   `expected_generation` 0/-1. Adapter không chứng minh quyền
+//!   tạo tài khoản: caller chỉ gọi trong giao dịch genesis qua
+//!   [`duovault_domain::account_creation::plan_account_creation`]
+//!   của domain, cấm bool/scope giả thay kế hoạch đó.
 //! - [`DeviceRegistryBundleStore::begin_pending_device`] một
 //!   critical section trọn vẹn: CAS `generation`, derivation +
 //!   rehydrate, khử trùng lặp `pending_id` vĩnh viễn trên refs
@@ -54,17 +67,26 @@
 //!   đầu sổ không load lại được — hy sinh khả dụng để giữ
 //!   fail-closed. CAS lệch thì
 //!   domain không được gọi và assertion trình lên cháy theo giá trị.
-//! - [`DeviceRegistryBundleStore::enroll_device`] và
+//! - [`DeviceRegistryBundleStore::cancel_pending_device`],
+//!   [`DeviceRegistryBundleStore::enroll_device`],
+//!   [`DeviceRegistryBundleStore::revoke_device`] và
 //!   [`DeviceRegistryBundleStore::promote_primary`] ghi nguyên tử
 //!   dưới CAS `generation` cùng critical section: derivation
-//!   (grandfather thiếu trục là unsupported, cấm ghi đè chữa lành),
-//!   domain đúng một lần, bundle mới dựng hoàn toàn từ record
-//!   (head/entries/slot/24 trục last-op exact, refs nguyên vẹn),
-//!   tự kiểm derivation + equality aggregate trước swap;
-//!   `AlreadyApplied` không swap/tăng generation, evidence cháy
-//!   theo giá trị trên mọi từ chối adapter, effects discard khi
-//!   lỗi trước swap. Không API `save(record)` generic, không
-//!   export bundle, chưa ghi cancel/revoke/genesis.
+//!   (grandfather thiếu trục là unsupported chặn cả bốn trước
+//!   domain, cấm bypass/ghi đè chữa lành), domain đúng một lần,
+//!   bundle mới dựng hoàn toàn từ record (head/entries/slot/24
+//!   trục last-op exact, refs nguyên vẹn; cancel không đổi
+//!   entries/last-op — last-op rỗng thành hàng rỗng — revoke giữ
+//!   con trỏ primary kể cả khi trỏ máy đã thu hồi), tự kiểm
+//!   derivation + equality aggregate trước swap; `AlreadyApplied`
+//!   không swap/tăng generation/effects và chỉ nhận khi
+//!   `expected_generation` đúng generation hiện tại sau thao tác
+//!   (generation cũ là `CasConflict` trước domain),
+//!   assertion/grant/evidence cháy theo giá trị trên mọi từ chối
+//!   adapter, effects chỉ trả sau swap và discard khi lỗi trước
+//!   swap, cancel/revoke không `CapacityFull` (không thêm
+//!   entry/ref). Không API `save(record)` generic, không export
+//!   bundle.
 //! - Lỗi phân biệt lý do chỉ cho nội bộ; ra ngoài chỉ
 //!   [`DeviceRegistryBundleError::public_code`] generic duy nhất,
 //!   không phân biệt được legacy/thiếu trục/không tồn tại/CAS.
@@ -83,13 +105,17 @@
 //!   mọi trục `NULL`) vẫn không load được, kể cả để begin, vì
 //!   trục fingerprint của chúng không tồn tại để dựng exact và
 //!   cấm hạ cấp/bịa; chỉ thao tác ghi sau 0032 với đủ trục mới
-//!   load exact, kể cả để enroll/promote ghi đè: tài khoản
-//!   grandfather kẹt tới quyết định migration/backfill G1.
-//!   Pending tiêu hao được qua enroll; chưa ghi
-//!   cancel/revoke/genesis nên chưa end-to-end đầy đủ, A-B-A
-//!   operation-id cũ ngoài thao tác cuối chưa có ledger bền vững,
-//!   effects trả ra chưa được thực thi (caller/G1 thực thi đúng
-//!   một lần cùng transaction), token direct-transfer cháy trên
+//!   load exact, kể cả để enroll/revoke/promote ghi đè hay cancel
+//!   giữ nguyên last-op: tài khoản grandfather kẹt tới quyết định
+//!   migration/backfill G1. Cancel giữ last-op nên đầu sổ
+//!   `LegacyEnroll` không map record→hàng exact được và bị
+//!   `InvalidBundle` fail-closed không swap (enroll/revoke/
+//!   promote ghi đè last-op vẫn qua). Pending tiêu hao/hủy được,
+//!   genesis/cancel/revoke ghi được nên end-to-end fake đầy đủ;
+//!   A-B-A operation-id cũ ngoài thao tác cuối chưa có ledger bền
+//!   vững nên không tuyên bố dedup vĩnh viễn, effects trả ra chưa
+//!   được thực thi (caller/G1 thực thi đúng một lần cùng
+//!   transaction), token direct-transfer cháy trên
 //!   từ chối adapter nên G1 phải CAS-check trước effectuate hoặc
 //!   rollback cùng transaction.
 //! - Cột text DB dùng enum hàng đóng riêng (bảng map ở từng enum);
@@ -109,14 +135,15 @@ use duovault_domain::device_registry::{
     DeviceRegistryPolicy, DeviceRegistrySnapshot, DeviceStatus, EnrollmentEvidence,
     EnrollmentMethod, ExpectedDeviceBinding, LegacyPendingProvenance, PendingDeviceBinding,
     PendingDeviceEnrollment, PendingDeviceOutcome, PendingDeviceStatus, PrimaryTransferPath,
-    PromotionEvidence, VerifiedPendingDeviceRequestAssertion,
+    PromotionEvidence, VerifiedPendingDeviceCancellationAssertion,
+    VerifiedPendingDeviceRequestAssertion,
 };
 use duovault_domain::ids::{
     AccountId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId, VaultBackupOperationId,
     VaultSnapshotId,
 };
 use duovault_domain::invite::UnixSeconds;
-use duovault_domain::sensitive_action::ReauthenticationMethod;
+use duovault_domain::sensitive_action::{ReauthenticationMethod, SensitiveActionGrant};
 
 /// Trần `generation` đầu sổ theo CHECK DB (`1..=1_000_000_000`).
 const MAX_GENERATION: i64 = 1_000_000_000;
@@ -553,6 +580,39 @@ impl DeviceRegistryBundleStore {
         Ok(())
     }
 
+    /// Genesis insert-if-absent (hợp đồng ở doc module): bundle
+    /// dựng hoàn toàn từ record `AccountDeviceRegistry::create`
+    /// (`generation = 1`, một mục `Active`, slot/last-op/refs
+    /// rỗng), derivation + self-check trước insert, toàn bộ cùng
+    /// một critical section. Adapter không chứng minh quyền tạo
+    /// tài khoản — caller chỉ gọi trong giao dịch genesis qua
+    /// [`duovault_domain::account_creation::plan_account_creation`],
+    /// cấm bool/scope giả thay kế hoạch đó. Đã có bundle kể cả
+    /// trùng exact là `AlreadySeeded` không ghi đè (không
+    /// `AlreadyApplied`), kiểm tồn tại trước trần `max_bundles`.
+    ///
+    /// # Errors
+    /// `AlreadySeeded`, `CapacityFull`, `InvalidBundle`, `Poisoned`.
+    pub fn create_genesis_registry(
+        &self,
+        account_id: AccountId,
+        initial_device_id: DeviceId,
+        now: UnixSeconds,
+    ) -> Result<i64, DeviceRegistryBundleError> {
+        let mut bundles = self.lock()?;
+        if bundles.contains_key(&account_id) {
+            return Err(DeviceRegistryBundleError::AlreadySeeded);
+        }
+        if bundles.len() >= self.limits.max_bundles {
+            return Err(DeviceRegistryBundleError::CapacityFull);
+        }
+        let aggregate = AccountDeviceRegistry::create(account_id, initial_device_id, now);
+        let next = bundle_from_record(&aggregate, None, false)?;
+        self_check(&next, &aggregate, now)?;
+        bundles.insert(account_id, next);
+        Ok(1)
+    }
+
     /// `generation` hiện tại cho giao thức thử lại sau CAS conflict.
     ///
     /// # Errors
@@ -683,6 +743,65 @@ impl DeviceRegistryBundleStore {
         Ok(outcome)
     }
 
+    /// Hủy pending nguyên tử dưới CAS `generation`, gương
+    /// [`Self::enroll_device`]: derivation (grandfather thiếu trục
+    /// là `UnsupportedLastOperationAxes` chặn trước domain, cấm
+    /// bypass/heal) + domain cancel đúng một lần + bundle mới dựng
+    /// hoàn toàn từ record (entries/last-op/refs không đổi, cấm
+    /// hand-patch slot) + tự kiểm derivation/equality trước swap.
+    /// Assertion cháy theo giá trị trên mọi từ chối adapter kể cả
+    /// CAS lệch/unsupported; `AlreadyApplied` không swap/không
+    /// tăng generation/không effects và chỉ nhận khi
+    /// `expected_generation` đúng generation hiện tại sau hủy
+    /// (generation cũ là `CasConflict`, domain không được gọi).
+    /// Không `CapacityFull` (không thêm entry/ref); outcome lạ từ
+    /// domain là `InvalidBundle` không swap. Mọi lỗi giữ bundle
+    /// nguyên vẹn và discard effects.
+    ///
+    /// # Errors
+    /// `NotFound`, `CasConflict`, `SnapshotMismatch`, `InvalidBundle`,
+    /// `UnsupportedLastOperationAxes`, `Domain(..)`, `Poisoned`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cancel_pending_device(
+        &self,
+        account_id: AccountId,
+        expected_generation: i64,
+        snapshot: &DeviceRegistrySnapshot,
+        assertion: VerifiedPendingDeviceCancellationAssertion,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+    ) -> Result<PendingDeviceOutcome, DeviceRegistryBundleError> {
+        let mut bundles = self.lock()?;
+        let bundle = bundles
+            .get(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?
+            .clone();
+        if snapshot.account_id != account_id {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        if bundle.head.generation != expected_generation {
+            return Err(DeviceRegistryBundleError::CasConflict);
+        }
+        let expected = ExpectedDeviceBinding {
+            account_id,
+            generation: u64::try_from(expected_generation)
+                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
+            primary_device_id: snapshot.primary_device_id,
+        };
+        let mut aggregate = derive_registry(&bundle, &expected, now)?;
+        let outcome = aggregate.cancel_pending_device(snapshot, assertion, policy, now)?;
+        if matches!(outcome, PendingDeviceOutcome::AlreadyApplied) {
+            return Ok(outcome);
+        }
+        if !matches!(outcome, PendingDeviceOutcome::PendingCancelled { .. }) {
+            return Err(DeviceRegistryBundleError::InvalidBundle);
+        }
+        let next = bundle_from_record(&aggregate, Some(&bundle), false)?;
+        self_check(&next, &aggregate, now)?;
+        bundles.insert(account_id, next);
+        Ok(outcome)
+    }
+
     /// Enroll nguyên tử dưới CAS `generation`: derivation (grandfather
     /// thiếu trục là `UnsupportedLastOperationAxes`, cấm ghi đè chữa
     /// lành) + domain enroll + ghi bundle exact từ record + tự kiểm
@@ -742,7 +861,78 @@ impl DeviceRegistryBundleStore {
         if bundle.entries.len() >= self.limits.max_entries_per_bundle {
             return Err(DeviceRegistryBundleError::CapacityFull);
         }
-        let next = bundle_from_record(&aggregate, &bundle, expected_generation)?;
+        let next = bundle_from_record(&aggregate, Some(&bundle), true)?;
+        self_check(&next, &aggregate, now)?;
+        bundles.insert(account_id, next);
+        Ok(outcome)
+    }
+
+    /// Thu hồi thiết bị nguyên tử dưới CAS `generation`, gương
+    /// [`Self::enroll_device`]: derivation (grandfather thiếu trục
+    /// là `UnsupportedLastOperationAxes` chặn trước domain, cấm
+    /// bypass/heal) + domain revoke đúng một lần + bundle mới dựng
+    /// hoàn toàn từ record (last-op `Revoke` exact, refs nguyên
+    /// vẹn, con trỏ primary giữ nguyên kể cả khi trỏ máy đã thu
+    /// hồi) + tự kiểm derivation/equality trước swap. Grant cháy
+    /// theo giá trị trên mọi từ chối adapter kể cả CAS
+    /// lệch/unsupported; `AlreadyApplied` không swap/không tăng
+    /// generation/không effects và chỉ nhận khi
+    /// `expected_generation` đúng generation hiện tại sau thu hồi
+    /// (generation cũ là `CasConflict`, domain không được gọi;
+    /// A-B-A operation-id cũ ngoài thao tác cuối chưa có ledger
+    /// bền nên không tuyên bố dedup vĩnh viễn). Không
+    /// `CapacityFull` (không thêm entry/ref); outcome lạ từ domain
+    /// là `InvalidBundle` không swap. Mọi lỗi giữ bundle nguyên
+    /// vẹn và discard effects.
+    ///
+    /// # Errors
+    /// `NotFound`, `CasConflict`, `SnapshotMismatch`, `InvalidBundle`,
+    /// `UnsupportedLastOperationAxes`, `Domain(..)`, `Poisoned`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn revoke_device(
+        &self,
+        account_id: AccountId,
+        expected_generation: i64,
+        operation_id: DeviceOperationId,
+        target_device_id: DeviceId,
+        snapshot: &DeviceRegistrySnapshot,
+        grant: SensitiveActionGrant,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+    ) -> Result<DeviceRegistryOutcome, DeviceRegistryBundleError> {
+        let mut bundles = self.lock()?;
+        let bundle = bundles
+            .get(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?
+            .clone();
+        if snapshot.account_id != account_id {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        if bundle.head.generation != expected_generation {
+            return Err(DeviceRegistryBundleError::CasConflict);
+        }
+        let expected = ExpectedDeviceBinding {
+            account_id,
+            generation: u64::try_from(expected_generation)
+                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
+            primary_device_id: snapshot.primary_device_id,
+        };
+        let mut aggregate = derive_registry(&bundle, &expected, now)?;
+        let outcome = aggregate.revoke_device(
+            operation_id,
+            target_device_id,
+            snapshot,
+            grant,
+            policy,
+            now,
+        )?;
+        if matches!(outcome, DeviceRegistryOutcome::AlreadyApplied) {
+            return Ok(outcome);
+        }
+        if !matches!(outcome, DeviceRegistryOutcome::Revoked { .. }) {
+            return Err(DeviceRegistryBundleError::InvalidBundle);
+        }
+        let next = bundle_from_record(&aggregate, Some(&bundle), true)?;
         self_check(&next, &aggregate, now)?;
         bundles.insert(account_id, next);
         Ok(outcome)
@@ -802,7 +992,7 @@ impl DeviceRegistryBundleStore {
         if !matches!(outcome, DeviceRegistryOutcome::Promoted { .. }) {
             return Err(DeviceRegistryBundleError::InvalidBundle);
         }
-        let next = bundle_from_record(&aggregate, &bundle, expected_generation)?;
+        let next = bundle_from_record(&aggregate, Some(&bundle), true)?;
         self_check(&next, &aggregate, now)?;
         bundles.insert(account_id, next);
         Ok(outcome)
@@ -810,23 +1000,36 @@ impl DeviceRegistryBundleStore {
 }
 
 /// Dựng bundle mới hoàn toàn từ record aggregate + refs cũ (cấm
-/// patch từng trường lên bundle cũ): head/entries/slot/24 trục
-/// last-op exact, generation đúng `expected + 1` trong trần DB,
-/// entries tăng nghiêm ngặt không tự sort.
+/// patch từng trường lên bundle cũ, kể cả hand-patch slot kiểu
+/// begin): head/entries/slot/24 trục last-op exact, entries tăng
+/// nghiêm ngặt không tự sort. `old = None` là genesis:
+/// generation đúng 1, refs rỗng. `old = Some(..)` là ghi CAS:
+/// generation đúng `old + 1` checked trong trần DB (CAS đã khớp
+/// `old` với `expected_generation` trước domain), tài khoản/mốc
+/// tạo không đổi, refs nguyên vẹn. `require_last_operation` là cờ
+/// tường minh: enroll/promote/revoke bắt last-op `Some`;
+/// genesis/cancel nhận `None` thành hàng rỗng (cancel có last-op
+/// cũ thì map exact giữ nguyên).
 fn bundle_from_record(
     aggregate: &AccountDeviceRegistry,
-    old: &DeviceRegistryBundle,
-    expected_generation: i64,
+    old: Option<&DeviceRegistryBundle>,
+    require_last_operation: bool,
 ) -> Result<DeviceRegistryBundle, DeviceRegistryBundleError> {
     let invalid = || DeviceRegistryBundleError::InvalidBundle;
     let record = aggregate.to_record();
-    let new_generation = expected_generation
-        .checked_add(1)
-        .filter(|generation| *generation <= MAX_GENERATION)
-        .ok_or_else(invalid)?;
-    if record.account_id() != old.head.account_id
-        || i64::try_from(record.generation()).ok() != Some(new_generation)
-        || record.created_at() != old.head.created_at
+    let new_generation = match old {
+        None => 1,
+        Some(old) => old
+            .head
+            .generation
+            .checked_add(1)
+            .filter(|generation| *generation <= MAX_GENERATION)
+            .ok_or_else(invalid)?,
+    };
+    if i64::try_from(record.generation()).ok() != Some(new_generation)
+        || old.is_some_and(|old| {
+            record.account_id() != old.head.account_id || record.created_at() != old.head.created_at
+        })
     {
         return Err(invalid());
     }
@@ -870,7 +1073,11 @@ fn bundle_from_record(
             cancelled_by_device_id: slot.cancelled_by_device_id,
         },
     };
-    let last_operation = last_operation_row(record.last_operation().ok_or_else(invalid)?)?;
+    let last_operation = match record.last_operation() {
+        Some(last) => last_operation_row(last)?,
+        None if require_last_operation => return Err(invalid()),
+        None => LastOperationRow::empty(),
+    };
     Ok(DeviceRegistryBundle {
         head: DeviceRegistryHeadRow {
             account_id: record.account_id(),
@@ -882,13 +1089,17 @@ fn bundle_from_record(
             pending_slot,
         },
         entries,
-        refs: old.refs.clone(),
+        refs: old.map_or_else(Vec::new, |old| old.refs.clone()),
     })
 }
 
-/// Map fingerprint enroll/promote → 24 trục hàng exact, exhaustive.
-/// `LegacyEnroll`/`Revoke`/outcome lệch/reauth lạ sau ghi mới là
-/// `InvalidBundle` (domain không sinh ra; thấy là lỗi adapter).
+/// Map fingerprint enroll/revoke/promote → 24 trục hàng exact,
+/// exhaustive. `LegacyEnroll`/outcome lệch/reauth lạ là
+/// `InvalidBundle` (ghi mới không sinh ra; cancel giữ last-op
+/// legacy cũng fail-closed ở đây, thấy là lỗi adapter). Nhánh
+/// revoke gương ma trận load: actor bắt buộc `Some` khác đích,
+/// `was_primary` đúng khi đích là primary kết quả, khóa khôi
+/// phục chỉ khi `was_primary`, trục enroll/promote rỗng.
 fn last_operation_row(
     last: DeviceLastOperation,
 ) -> Result<LastOperationRow, DeviceRegistryBundleError> {
@@ -973,8 +1184,29 @@ fn last_operation_row(
             row.writing_present = writing_present;
             row.newer_complete_all_unusable = newer_complete_all_unusable;
         }
-        DeviceOperationFingerprint::LegacyEnroll { .. }
-        | DeviceOperationFingerprint::Revoke { .. } => return Err(invalid()),
+        DeviceOperationFingerprint::Revoke {
+            target_device_id,
+            actor_device_id,
+            method,
+            was_primary,
+        } => {
+            if last.outcome != DeviceRecordedOutcome::Revoked {
+                return Err(invalid());
+            }
+            let actor = actor_device_id.ok_or_else(invalid)?;
+            if actor == target_device_id
+                || was_primary != (target_device_id == last.resulting_primary_device_id)
+                || (method == ReauthenticationMethod::RecoveryKey && !was_primary)
+            {
+                return Err(invalid());
+            }
+            row.kind = Some(LastOperationKindRow::Revoke);
+            row.target_device_id = Some(target_device_id);
+            row.actor_device_id = Some(actor);
+            row.reauth_method = Some(reauth_row(method)?);
+            row.was_primary = Some(was_primary);
+        }
+        DeviceOperationFingerprint::LegacyEnroll { .. } => return Err(invalid()),
     }
     Ok(row)
 }
@@ -1496,8 +1728,9 @@ const fn map_reauth(row: ReauthMethodRow) -> ReauthenticationMethod {
 mod tests {
     use super::*;
     use duovault_domain::device_registry::{
-        VerifiedBackupRestorePromotionAssertion, VerifiedPrimaryDeviceApprovalAssertion,
-        VerifiedRecoveryKeyEnrollmentAssertion, VerifiedVaultReceiptAssertion,
+        DeviceRegistryEffect, PendingDeviceCanceller, VerifiedBackupRestorePromotionAssertion,
+        VerifiedPrimaryDeviceApprovalAssertion, VerifiedRecoveryKeyEnrollmentAssertion,
+        VerifiedVaultReceiptAssertion,
     };
     use duovault_domain::ids::{SensitiveOperationId, VaultBackupOperationId};
     use duovault_domain::lease::AccountState;
@@ -3166,5 +3399,1820 @@ mod tests {
             DeviceRegistryBundleError::UnsupportedLastOperationAxes
         );
         assert_eq!(store.generation(f.account).unwrap(), 3);
+    }
+    fn stored_bundle(
+        store: &DeviceRegistryBundleStore,
+        account_id: AccountId,
+    ) -> DeviceRegistryBundle {
+        store.lock().unwrap().get(&account_id).unwrap().clone()
+    }
+
+    fn cancel_assertion(
+        f: &Fx,
+        pending_id: PendingDeviceEnrollmentId,
+        actor: DeviceId,
+        now_offset: i64,
+    ) -> VerifiedPendingDeviceCancellationAssertion {
+        VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+            f.account,
+            pending_id,
+            actor,
+            at(now_offset - 10),
+            at(now_offset + 100),
+        )
+    }
+
+    fn revoke_grant(
+        f: &Fx,
+        operation: DeviceOperationId,
+        actor: DeviceId,
+        target: DeviceId,
+        method: ReauthenticationMethod,
+        now_offset: i64,
+    ) -> SensitiveActionGrant {
+        authorize_sensitive_action(
+            SensitiveActionContext {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                device_id: Some(actor),
+                device_trust: if actor == f.primary {
+                    DeviceTrustState::TrustedPrimary
+                } else {
+                    DeviceTrustState::TrustedSecondary
+                },
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction: AccountRestriction::None,
+            },
+            SensitiveAction::RevokeDevice {
+                target_device: target,
+            },
+            Some(
+                VerifiedReauthentication::from_server_verification_with_binding(
+                    f.account,
+                    Some(actor),
+                    SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                    SensitiveAction::RevokeDevice {
+                        target_device: target,
+                    },
+                    method,
+                    at(now_offset - 10),
+                    at(now_offset + 100),
+                    SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                ),
+            ),
+            SensitiveActionPolicy {
+                max_reauthentication_window_secs: 300,
+            },
+            at(now_offset),
+        )
+        .unwrap()
+    }
+
+    /// Genesis tại 0 (gen 1) + begin ứng viên tại 100 (gen 2).
+    fn genesis_and_begin(
+        store: &DeviceRegistryBundleStore,
+        f: &Fx,
+        candidate: DeviceId,
+    ) -> PendingDeviceEnrollmentId {
+        assert_eq!(
+            store
+                .create_genesis_registry(f.account, f.primary, at(0))
+                .unwrap(),
+            1
+        );
+        let pending_id = PendingDeviceEnrollmentId::new();
+        let outcome = store
+            .begin_pending_device(
+                f.account,
+                1,
+                &snapshot(f),
+                assertion(f, pending_id, candidate, 100),
+                policy(),
+                at(100),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            PendingDeviceOutcome::PendingCreated { .. }
+        ));
+        assert_eq!(store.generation(f.account).unwrap(), 2);
+        pending_id
+    }
+
+    /// Genesis + begin + enroll máy phụ tại 200 (gen 3, last-op
+    /// enroll đủ trục); trả định danh thao tác enroll.
+    fn genesis_begin_enroll_secondary(
+        store: &DeviceRegistryBundleStore,
+        f: &Fx,
+    ) -> DeviceOperationId {
+        let pending_id = genesis_and_begin(store, f, f.secondary);
+        let operation = DeviceOperationId::new();
+        let outcome = store
+            .enroll_device(
+                f.account,
+                2,
+                operation,
+                f.secondary,
+                &snapshot(f),
+                trusted_evidence(f, operation, f.secondary, pending_id, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+        operation
+    }
+
+    #[test]
+    fn genesis_create_exact_load_and_begin_next() {
+        let f = fx();
+        let store = new_store();
+        assert_eq!(
+            store
+                .create_genesis_registry(f.account, f.primary, at(0))
+                .unwrap(),
+            1
+        );
+        let bundle = stored_bundle(&store, f.account);
+        assert_eq!(bundle.head.account_id, f.account);
+        assert_eq!(bundle.head.primary_device_id, f.primary);
+        assert_eq!(bundle.head.generation, 1);
+        assert_eq!(bundle.head.created_at, at(0));
+        assert_eq!(bundle.head.last_event_at, at(0));
+        assert_eq!(bundle.head.last_operation, LastOperationRow::empty());
+        assert_eq!(bundle.head.pending_slot, PendingSlotRow::empty());
+        assert_eq!(bundle.entries.len(), 1);
+        assert_eq!(bundle.entries[0].device_id, f.primary);
+        assert_eq!(bundle.entries[0].status, DeviceStatusRow::Active);
+        assert_eq!(bundle.entries[0].enrolled_at, at(0));
+        assert_eq!(bundle.entries[0].revoked_at, None);
+        assert!(bundle.refs.is_empty());
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 1), at(0))
+            .unwrap();
+        assert_eq!(aggregate.generation(), 1);
+        assert_eq!(aggregate.active_primary_device_id(), Some(f.primary));
+        assert_eq!(aggregate.devices().len(), 1);
+        assert_eq!(aggregate.last_operation(), None);
+        assert_eq!(aggregate.pending_device(), None);
+        // Begin tiếp được ngay sau genesis.
+        let pending_id = PendingDeviceEnrollmentId::new();
+        let outcome = store
+            .begin_pending_device(
+                f.account,
+                1,
+                &snapshot(&f),
+                assertion(&f, pending_id, f.secondary, 100),
+                policy(),
+                at(100),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            PendingDeviceOutcome::PendingCreated { .. }
+        ));
+        assert_eq!(store.generation(f.account).unwrap(), 2);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 2), at(100))
+            .unwrap();
+        assert_eq!(aggregate.pending_device().unwrap().pending_id, pending_id);
+    }
+
+    #[test]
+    fn genesis_duplicate_exact_and_different_already_seeded_no_overwrite() {
+        let f = fx();
+        let store = new_store();
+        store
+            .create_genesis_registry(f.account, f.primary, at(0))
+            .unwrap();
+        let before = stored_bundle(&store, f.account);
+        // Trùng exact, khác thiết bị đầu, khác mốc: đều
+        // AlreadySeeded, không AlreadyApplied, không ghi đè.
+        for (initial, now) in [(f.primary, at(0)), (f.third, at(0)), (f.primary, at(50))] {
+            assert_eq!(
+                store
+                    .create_genesis_registry(f.account, initial, now)
+                    .unwrap_err(),
+                DeviceRegistryBundleError::AlreadySeeded
+            );
+            assert_eq!(stored_bundle(&store, f.account), before);
+        }
+        assert_eq!(store.generation(f.account).unwrap(), 1);
+        // Bundle seed sẵn cũng chặn genesis, không ghi đè.
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        let before = stored_bundle(&store, f.account);
+        assert_eq!(
+            store
+                .create_genesis_registry(f.account, f.primary, at(0))
+                .unwrap_err(),
+            DeviceRegistryBundleError::AlreadySeeded
+        );
+        assert_eq!(stored_bundle(&store, f.account), before);
+        assert_eq!(store.generation(f.account).unwrap(), 2);
+    }
+
+    #[test]
+    fn genesis_capacity_full_but_existing_already_seeded() {
+        let f = fx();
+        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 1,
+            max_entries_per_bundle: 32,
+            max_refs_per_bundle: 64,
+        })
+        .unwrap();
+        store
+            .create_genesis_registry(f.account, f.primary, at(0))
+            .unwrap();
+        let other = fx();
+        assert_eq!(
+            store
+                .create_genesis_registry(other.account, other.primary, at(0))
+                .unwrap_err(),
+            DeviceRegistryBundleError::CapacityFull
+        );
+        // Tồn tại kiểm trước capacity: tài khoản cũ vẫn
+        // AlreadySeeded khi store đã đầy.
+        assert_eq!(
+            store
+                .create_genesis_registry(f.account, f.primary, at(0))
+                .unwrap_err(),
+            DeviceRegistryBundleError::AlreadySeeded
+        );
+        assert_eq!(
+            store.generation(other.account).unwrap_err(),
+            DeviceRegistryBundleError::NotFound
+        );
+    }
+
+    #[test]
+    fn genesis_concurrent_exactly_one_wins() {
+        let f = Arc::new(fx());
+        let store = Arc::new(new_store());
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let f = Arc::clone(&f);
+            let store = Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                store.create_genesis_registry(f.account, f.primary, at(0))
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| **r == Ok(1)).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| **r == Err(DeviceRegistryBundleError::AlreadySeeded))
+                .count(),
+            1
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 1);
+    }
+    #[test]
+    fn cancel_primary_and_candidate_exact_reload() {
+        for (actor_is_primary, expected_canceller) in [
+            (true, PendingDeviceCanceller::Primary),
+            (false, PendingDeviceCanceller::Candidate),
+        ] {
+            let f = fx();
+            // Entries/refs đầy đúng trần: cancel không
+            // CapacityFull vì không thêm entry/ref.
+            let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 1,
+                max_refs_per_bundle: 1,
+            })
+            .unwrap();
+            let pending_id = genesis_and_begin(&store, &f, f.secondary);
+            let actor = if actor_is_primary {
+                f.primary
+            } else {
+                f.secondary
+            };
+            let before = stored_bundle(&store, f.account);
+            let outcome = store
+                .cancel_pending_device(
+                    f.account,
+                    2,
+                    &snapshot(&f),
+                    cancel_assertion(&f, pending_id, actor, 200),
+                    policy(),
+                    at(200),
+                )
+                .unwrap();
+            match outcome {
+                PendingDeviceOutcome::PendingCancelled { effects } => {
+                    assert_eq!(effects.len(), 1);
+                    assert!(matches!(
+                        effects[0],
+                        DeviceRegistryEffect::NotifyPendingDeviceCancelled {
+                            pending_id: effect_pending,
+                            candidate_device_id,
+                            cancelled_by,
+                        } if effect_pending == pending_id
+                            && candidate_device_id == f.secondary
+                            && cancelled_by == expected_canceller
+                    ));
+                }
+                _ => panic!("cancel phải PendingCancelled"),
+            }
+            assert_eq!(store.generation(f.account).unwrap(), 3);
+            let bundle = stored_bundle(&store, f.account);
+            assert_eq!(bundle.entries, before.entries);
+            assert_eq!(bundle.refs, before.refs);
+            assert_eq!(bundle.head.last_operation, LastOperationRow::empty());
+            assert_eq!(bundle.head.pending_slot.pending_id, Some(pending_id));
+            assert_eq!(
+                bundle.head.pending_slot.candidate_device_id,
+                Some(f.secondary)
+            );
+            assert_eq!(bundle.head.pending_slot.fingerprint_digest, Some([7; 32]));
+            assert_eq!(bundle.head.pending_slot.platform_digest, Some([9; 32]));
+            assert_eq!(bundle.head.pending_slot.digest_version, Some(1));
+            assert_eq!(
+                bundle.head.pending_slot.status,
+                Some(PendingStatusRow::Cancelled)
+            );
+            assert_eq!(bundle.head.pending_slot.created_at, Some(at(100)));
+            assert_eq!(bundle.head.pending_slot.expires_at, Some(at(1_000)));
+            assert_eq!(bundle.head.pending_slot.terminal_at, Some(at(200)));
+            assert_eq!(bundle.head.pending_slot.cancelled_by_device_id, Some(actor));
+            let aggregate = store
+                .load_registry(f.account, &expected(&f, 3), at(200))
+                .unwrap();
+            let slot = aggregate.pending_device().unwrap();
+            assert_eq!(slot.pending_id, pending_id);
+            assert_eq!(slot.candidate_device_id, f.secondary);
+            assert_eq!(slot.binding, binding());
+            assert_eq!(slot.status, PendingDeviceStatus::Cancelled);
+            assert_eq!(slot.created_at, at(100));
+            assert_eq!(slot.expires_at, at(1_000));
+            assert_eq!(slot.terminal_at, Some(at(200)));
+            assert_eq!(slot.cancelled_by_device_id, Some(actor));
+            assert_eq!(aggregate.last_operation(), None);
+            assert_eq!(aggregate.devices().len(), 1);
+            assert_eq!(aggregate.active_primary_device_id(), Some(f.primary));
+        }
+    }
+
+    #[test]
+    fn cancel_after_enroll_keeps_last_operation_and_refs() {
+        let f = fx();
+        let store = new_store();
+        let enroll_operation = genesis_begin_enroll_secondary(&store, &f);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                3,
+                &snapshot(&f),
+                assertion(&f, pending_id, f.third, 300),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        let before = stored_bundle(&store, f.account);
+        let outcome = store
+            .cancel_pending_device(
+                f.account,
+                4,
+                &snapshot(&f),
+                cancel_assertion(&f, pending_id, f.primary, 400),
+                policy(),
+                at(400),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            PendingDeviceOutcome::PendingCancelled { .. }
+        ));
+        assert_eq!(store.generation(f.account).unwrap(), 5);
+        let bundle = stored_bundle(&store, f.account);
+        assert_eq!(bundle.entries, before.entries);
+        assert_eq!(bundle.refs, before.refs);
+        assert_eq!(bundle.head.last_operation, before.head.last_operation);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 5), at(400))
+            .unwrap();
+        assert_eq!(aggregate.last_operation().unwrap().id, enroll_operation);
+        assert_eq!(aggregate.devices().len(), 2);
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Cancelled
+        );
+    }
+
+    #[test]
+    fn cancel_retry_already_applied_cas_and_other_actor_domain() {
+        let f = fx();
+        let store = new_store();
+        let pending_id = genesis_and_begin(&store, &f, f.secondary);
+        store
+            .cancel_pending_device(
+                f.account,
+                2,
+                &snapshot(&f),
+                cancel_assertion(&f, pending_id, f.primary, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        let after = stored_bundle(&store, f.account);
+        // Retry exact cùng actor, generation hiện tại sau hủy.
+        let outcome = store
+            .cancel_pending_device(
+                f.account,
+                3,
+                &snapshot(&f),
+                cancel_assertion(&f, pending_id, f.primary, 250),
+                policy(),
+                at(250),
+            )
+            .unwrap();
+        assert!(matches!(outcome, PendingDeviceOutcome::AlreadyApplied));
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+        assert_eq!(stored_bundle(&store, f.account), after);
+        // Generation cũ: CasConflict trước domain.
+        assert_eq!(
+            store
+                .cancel_pending_device(
+                    f.account,
+                    2,
+                    &snapshot(&f),
+                    cancel_assertion(&f, pending_id, f.primary, 260),
+                    policy(),
+                    at(260),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::CasConflict
+        );
+        assert_eq!(stored_bundle(&store, f.account), after);
+        // Actor khác (ứng viên) sau hủy bởi máy chính: domain chối.
+        assert_eq!(
+            store
+                .cancel_pending_device(
+                    f.account,
+                    3,
+                    &snapshot(&f),
+                    cancel_assertion(&f, pending_id, f.secondary, 270),
+                    policy(),
+                    at(270),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::Domain(DeviceRegistryError::PendingAlreadyCancelled)
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+        assert_eq!(stored_bundle(&store, f.account), after);
+    }
+
+    #[test]
+    fn cancel_rejects_leave_bundle_unchanged() {
+        let f = fx();
+        let store = new_store();
+        let pending_id = genesis_and_begin(&store, &f, f.secondary);
+        let before = stored_bundle(&store, f.account);
+        let other = fx();
+        // NotFound trước snapshot/CAS/domain.
+        assert_eq!(
+            store
+                .cancel_pending_device(
+                    other.account,
+                    2,
+                    &snapshot(&f),
+                    cancel_assertion(&f, pending_id, f.primary, 200),
+                    policy(),
+                    at(200),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::NotFound
+        );
+        // SnapshotMismatch trước CAS/domain.
+        let mut wrong_snapshot = snapshot(&f);
+        wrong_snapshot.account_id = other.account;
+        assert_eq!(
+            store
+                .cancel_pending_device(
+                    f.account,
+                    99,
+                    &wrong_snapshot,
+                    cancel_assertion(&f, pending_id, f.primary, 200),
+                    policy(),
+                    at(200),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::SnapshotMismatch
+        );
+        // CasConflict: domain không gọi.
+        assert_eq!(
+            store
+                .cancel_pending_device(
+                    f.account,
+                    1,
+                    &snapshot(&f),
+                    cancel_assertion(&f, pending_id, f.primary, 200),
+                    policy(),
+                    at(200),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::CasConflict
+        );
+        // Domain chối actor lạ: passthrough, bundle nguyên vẹn.
+        assert_eq!(
+            store
+                .cancel_pending_device(
+                    f.account,
+                    2,
+                    &snapshot(&f),
+                    cancel_assertion(&f, pending_id, f.third, 200),
+                    policy(),
+                    at(200),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::Domain(DeviceRegistryError::PendingCancelNotAllowed)
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 2);
+        assert_eq!(stored_bundle(&store, f.account), before);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 2), at(200))
+            .unwrap();
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Pending
+        );
+    }
+
+    #[test]
+    fn cancel_concurrent_one_wins_other_cas_conflict() {
+        let f = Arc::new(fx());
+        let store = Arc::new(new_store());
+        let pending_id = genesis_and_begin(&store, &f, f.secondary);
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let f = Arc::clone(&f);
+            let store = Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                store.cancel_pending_device(
+                    f.account,
+                    2,
+                    &snapshot(&f),
+                    cancel_assertion(&f, pending_id, f.primary, 200),
+                    policy(),
+                    at(200),
+                )
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Ok(PendingDeviceOutcome::PendingCancelled { .. })))
+                .count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Err(DeviceRegistryBundleError::CasConflict)))
+                .count(),
+            1
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+    }
+    #[test]
+    fn revoke_secondary_vault_password_exact_reload() {
+        let f = fx();
+        // Entries/refs đầy đúng trần: revoke không CapacityFull.
+        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 8,
+            max_entries_per_bundle: 2,
+            max_refs_per_bundle: 1,
+        })
+        .unwrap();
+        genesis_begin_enroll_secondary(&store, &f);
+        let before = stored_bundle(&store, f.account);
+        let operation = DeviceOperationId::new();
+        let outcome = store
+            .revoke_device(
+                f.account,
+                3,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    300,
+                ),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        match outcome {
+            DeviceRegistryOutcome::Revoked { effects } => {
+                assert!(effects.iter().any(|effect| matches!(
+                    effect,
+                    DeviceRegistryEffect::NotifyDeviceRevoked { device_id }
+                        if *device_id == f.secondary
+                )));
+                assert!(!effects.iter().any(|effect| matches!(
+                    effect,
+                    DeviceRegistryEffect::RequireVaultWipeOnNextConnect { .. }
+                )));
+            }
+            _ => panic!("revoke phải Revoked"),
+        }
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+        let bundle = stored_bundle(&store, f.account);
+        assert_eq!(bundle.refs, before.refs);
+        assert_eq!(bundle.head.pending_slot, before.head.pending_slot);
+        assert_eq!(bundle.head.primary_device_id, f.primary);
+        let row = bundle.head.last_operation;
+        assert_eq!(row.id, Some(operation));
+        assert_eq!(row.kind, Some(LastOperationKindRow::Revoke));
+        assert_eq!(row.recorded_at, Some(at(300)));
+        assert_eq!(row.resulting_primary_device_id, Some(f.primary));
+        assert_eq!(row.target_device_id, Some(f.secondary));
+        assert_eq!(row.actor_device_id, Some(f.primary));
+        assert_eq!(row.reauth_method, Some(ReauthMethodRow::VaultPassword));
+        assert_eq!(row.was_primary, Some(false));
+        // Trục enroll/promote rỗng exact.
+        assert_eq!(row.from_device_id, None);
+        assert_eq!(row.enrollment_method, None);
+        assert_eq!(row.transfer_path, None);
+        assert_eq!(row.vault_snapshot_id, None);
+        assert!(row.enroll_axes_all_null());
+        assert!(row.promote_axes_all_null());
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 4), at(300))
+            .unwrap();
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+        assert_eq!(aggregate.active_primary_device_id(), Some(f.primary));
+        let secondary = aggregate.device(f.secondary).unwrap();
+        assert_eq!(secondary.status, DeviceStatus::Revoked);
+        assert_eq!(secondary.revoked_at, Some(at(300)));
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Consumed
+        );
+        let last = aggregate.last_operation().unwrap();
+        assert_eq!(last.id, operation);
+        assert_eq!(last.recorded_at, at(300));
+        assert_eq!(last.resulting_primary_device_id, f.primary);
+        assert_eq!(last.outcome, DeviceRecordedOutcome::Revoked);
+        assert_eq!(
+            last.fingerprint,
+            DeviceOperationFingerprint::Revoke {
+                target_device_id: f.secondary,
+                actor_device_id: Some(f.primary),
+                method: ReauthenticationMethod::VaultPassword,
+                was_primary: false,
+            }
+        );
+    }
+
+    #[test]
+    fn revoke_primary_by_secondary_vault_and_recovery() {
+        for (method, method_row) in [
+            (
+                ReauthenticationMethod::VaultPassword,
+                ReauthMethodRow::VaultPassword,
+            ),
+            (
+                ReauthenticationMethod::RecoveryKey,
+                ReauthMethodRow::RecoveryKey,
+            ),
+        ] {
+            let f = fx();
+            let store = new_store();
+            genesis_begin_enroll_secondary(&store, &f);
+            let operation = DeviceOperationId::new();
+            let outcome = store
+                .revoke_device(
+                    f.account,
+                    3,
+                    operation,
+                    f.primary,
+                    &snapshot(&f),
+                    revoke_grant(&f, operation, f.secondary, f.primary, method, 300),
+                    policy(),
+                    at(300),
+                )
+                .unwrap();
+            match outcome {
+                DeviceRegistryOutcome::Revoked { effects } => {
+                    assert!(effects.iter().any(|effect| matches!(
+                        effect,
+                        DeviceRegistryEffect::RequireVaultWipeOnNextConnect { device_id }
+                            if *device_id == f.primary
+                    )));
+                    assert!(effects.iter().any(|effect| matches!(
+                        effect,
+                        DeviceRegistryEffect::NotifyDeviceRevoked { device_id }
+                            if *device_id == f.primary
+                    )));
+                }
+                _ => panic!("revoke phải Revoked"),
+            }
+            assert_eq!(store.generation(f.account).unwrap(), 4);
+            let bundle = stored_bundle(&store, f.account);
+            // Con trỏ primary giữ nguyên, trỏ máy đã thu hồi.
+            assert_eq!(bundle.head.primary_device_id, f.primary);
+            assert_eq!(
+                bundle.head.last_operation.kind,
+                Some(LastOperationKindRow::Revoke)
+            );
+            assert_eq!(bundle.head.last_operation.target_device_id, Some(f.primary));
+            assert_eq!(
+                bundle.head.last_operation.actor_device_id,
+                Some(f.secondary)
+            );
+            assert_eq!(bundle.head.last_operation.reauth_method, Some(method_row));
+            assert_eq!(bundle.head.last_operation.was_primary, Some(true));
+            assert_eq!(
+                bundle.head.last_operation.resulting_primary_device_id,
+                Some(f.primary)
+            );
+            let aggregate = store
+                .load_registry(f.account, &expected(&f, 4), at(300))
+                .unwrap();
+            assert_eq!(aggregate.primary_device_id(), f.primary);
+            assert_eq!(aggregate.active_primary_device_id(), None);
+            assert_eq!(
+                aggregate.device(f.primary).unwrap().status,
+                DeviceStatus::Revoked
+            );
+            assert_eq!(
+                aggregate.device(f.secondary).unwrap().status,
+                DeviceStatus::Active
+            );
+            assert_eq!(
+                aggregate.last_operation().unwrap().fingerprint,
+                DeviceOperationFingerprint::Revoke {
+                    target_device_id: f.primary,
+                    actor_device_id: Some(f.secondary),
+                    method,
+                    was_primary: true,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn revoke_recovery_secondary_and_adapter_rejects_leave_bundle_unchanged() {
+        let f = fx();
+        let store = new_store();
+        genesis_begin_enroll_secondary(&store, &f);
+        let before = stored_bundle(&store, f.account);
+        let other = fx();
+        // NotFound trước snapshot/CAS/domain.
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .revoke_device(
+                    other.account,
+                    3,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        300,
+                    ),
+                    policy(),
+                    at(300),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::NotFound
+        );
+        // SnapshotMismatch trước CAS/domain.
+        let mut wrong_snapshot = snapshot(&f);
+        wrong_snapshot.account_id = other.account;
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    99,
+                    operation,
+                    f.secondary,
+                    &wrong_snapshot,
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        300,
+                    ),
+                    policy(),
+                    at(300),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::SnapshotMismatch
+        );
+        // CasConflict: domain không gọi, grant cháy.
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    2,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        300,
+                    ),
+                    policy(),
+                    at(300),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::CasConflict
+        );
+        // Khóa khôi phục thu máy phụ: domain chối passthrough.
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    3,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::RecoveryKey,
+                        300,
+                    ),
+                    policy(),
+                    at(300),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::Domain(DeviceRegistryError::GrantMethodNotAllowed)
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+        assert_eq!(stored_bundle(&store, f.account), before);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(300))
+            .unwrap();
+        assert_eq!(
+            aggregate.device(f.secondary).unwrap().status,
+            DeviceStatus::Active
+        );
+    }
+
+    #[test]
+    fn revoke_retry_already_applied_cas_and_operation_conflict() {
+        let f = fx();
+        let store = new_store();
+        genesis_begin_enroll_secondary(&store, &f);
+        let operation = DeviceOperationId::new();
+        store
+            .revoke_device(
+                f.account,
+                3,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    300,
+                ),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        let after = stored_bundle(&store, f.account);
+        // Retry exact grant tươi, generation hiện tại sau thu hồi.
+        let outcome = store
+            .revoke_device(
+                f.account,
+                4,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    350,
+                ),
+                policy(),
+                at(350),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+        assert_eq!(stored_bundle(&store, f.account), after);
+        // Generation cũ: CasConflict trước domain.
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    3,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        360,
+                    ),
+                    policy(),
+                    at(360),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::CasConflict
+        );
+        assert_eq!(stored_bundle(&store, f.account), after);
+        // Cùng operation-id khác fingerprint (phương thức):
+        // OperationConflict domain passthrough, không swap.
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    4,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::BiometricCurrentSet,
+                        370,
+                    ),
+                    policy(),
+                    at(370),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::Domain(DeviceRegistryError::OperationConflict)
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+        assert_eq!(stored_bundle(&store, f.account), after);
+    }
+
+    #[test]
+    fn revoke_concurrent_one_wins_other_cas_conflict() {
+        let f = Arc::new(fx());
+        let store = Arc::new(new_store());
+        genesis_begin_enroll_secondary(&store, &f);
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let f = Arc::clone(&f);
+            let store = Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                let operation = DeviceOperationId::new();
+                store.revoke_device(
+                    f.account,
+                    3,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        300,
+                    ),
+                    policy(),
+                    at(300),
+                )
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Ok(DeviceRegistryOutcome::Revoked { .. })))
+                .count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Err(DeviceRegistryBundleError::CasConflict)))
+                .count(),
+            1
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 4), at(300))
+            .unwrap();
+        assert_eq!(
+            aggregate.device(f.secondary).unwrap().status,
+            DeviceStatus::Revoked
+        );
+    }
+    #[test]
+    fn grandfather_blocks_cancel_and_revoke() {
+        // Grandfather enroll thường: derivation unsupported chặn
+        // cancel/revoke trước domain, cấm bypass/heal.
+        let f = fx();
+        let store = new_store();
+        let bundle = recovery_enroll_bundle(&f);
+        let pending_id = bundle.head.pending_slot.pending_id.unwrap();
+        store.seed_bundle(bundle).unwrap();
+        let before = stored_bundle(&store, f.account);
+        assert_eq!(
+            store
+                .cancel_pending_device(
+                    f.account,
+                    3,
+                    &snapshot(&f),
+                    cancel_assertion(&f, pending_id, f.primary, 300),
+                    policy(),
+                    at(300),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    3,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        300,
+                    ),
+                    policy(),
+                    at(300),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+        assert_eq!(stored_bundle(&store, f.account), before);
+
+        // Grandfather promote backup_restore cũng chặn cả hai.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.head.generation = 3;
+        bundle.head.primary_device_id = f.secondary;
+        bundle.head.last_event_at = at(200);
+        bundle.head.last_operation = LastOperationRow {
+            id: Some(DeviceOperationId::new()),
+            kind: Some(LastOperationKindRow::Promote),
+            recorded_at: Some(at(200)),
+            resulting_primary_device_id: Some(f.secondary),
+            target_device_id: Some(f.secondary),
+            from_device_id: Some(f.primary),
+            reauth_method: Some(ReauthMethodRow::RecoveryKey),
+            transfer_path: Some(TransferPathRow::BackupRestore),
+            vault_snapshot_id: Some(VaultSnapshotId::new()),
+            ..LastOperationRow::empty()
+        };
+        store.seed_bundle(bundle).unwrap();
+        let before = stored_bundle(&store, f.account);
+        let mut snap = snapshot(&f);
+        snap.primary_device_id = f.secondary;
+        assert_eq!(
+            store
+                .cancel_pending_device(
+                    f.account,
+                    3,
+                    &snap,
+                    cancel_assertion(&f, PendingDeviceEnrollmentId::new(), f.secondary, 300),
+                    policy(),
+                    at(300),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    3,
+                    operation,
+                    f.primary,
+                    &snap,
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.secondary,
+                        f.primary,
+                        ReauthenticationMethod::VaultPassword,
+                        300,
+                    ),
+                    policy(),
+                    at(300),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+        assert_eq!(stored_bundle(&store, f.account), before);
+    }
+
+    #[test]
+    fn cancel_legacy_enroll_last_operation_fails_closed_without_swap() {
+        // Đầu sổ LegacyEnroll (legacy-provable, trục fingerprint
+        // rỗng) begin được, nhưng cancel giữ nguyên last-op nên
+        // record→hàng không map exact được: adapter phải chối
+        // InvalidBundle fail-closed, không swap/heal, slot vẫn
+        // Pending và generation không tăng. Khóa ở tầng adapter,
+        // không chỉ unit last_operation_row.
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        let pending_id = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                2,
+                &snapshot(&f),
+                assertion(&f, pending_id, f.third, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+        // Tiền đề: last-op derivation đúng là LegacyEnroll.
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(200))
+            .unwrap();
+        assert!(matches!(
+            aggregate.last_operation().unwrap().fingerprint,
+            DeviceOperationFingerprint::LegacyEnroll {
+                candidate_device_id,
+                ..
+            } if candidate_device_id == f.secondary
+        ));
+        let before = stored_bundle(&store, f.account);
+        // Thử hai lần: lần nào cũng InvalidBundle, bundle nguyên
+        // vẹn từng trục, không lần nào swap một phần.
+        for now_offset in [300, 400] {
+            assert_eq!(
+                store
+                    .cancel_pending_device(
+                        f.account,
+                        3,
+                        &snapshot(&f),
+                        cancel_assertion(&f, pending_id, f.primary, now_offset),
+                        policy(),
+                        at(now_offset),
+                    )
+                    .unwrap_err(),
+                DeviceRegistryBundleError::InvalidBundle
+            );
+            assert_eq!(store.generation(f.account).unwrap(), 3);
+            assert_eq!(stored_bundle(&store, f.account), before);
+        }
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(400))
+            .unwrap();
+        assert_eq!(aggregate.devices().len(), 2);
+        let pending = aggregate.pending_device().unwrap();
+        assert_eq!(pending.pending_id, pending_id);
+        assert_eq!(pending.status, PendingDeviceStatus::Pending);
+        assert!(matches!(
+            aggregate.last_operation().unwrap().fingerprint,
+            DeviceOperationFingerprint::LegacyEnroll { .. }
+        ));
+    }
+
+    #[test]
+    fn revoke_secondary_biometric_current_set_exact_reload() {
+        // Sinh trắc current-set là phương thức revoke hợp lệ cho
+        // máy phụ: ghi exact trục reauth, reload dựng lại đúng
+        // fingerprint, retry exact cùng phương thức là
+        // AlreadyApplied không swap.
+        let f = fx();
+        let store = new_store();
+        genesis_begin_enroll_secondary(&store, &f);
+        let before = stored_bundle(&store, f.account);
+        let operation = DeviceOperationId::new();
+        let outcome = store
+            .revoke_device(
+                f.account,
+                3,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                    300,
+                ),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        match outcome {
+            DeviceRegistryOutcome::Revoked { effects } => {
+                assert!(effects.iter().any(|effect| matches!(
+                    effect,
+                    DeviceRegistryEffect::NotifyDeviceRevoked { device_id }
+                        if *device_id == f.secondary
+                )));
+                assert!(!effects.iter().any(|effect| matches!(
+                    effect,
+                    DeviceRegistryEffect::RequireVaultWipeOnNextConnect { .. }
+                )));
+            }
+            _ => panic!("revoke phải Revoked"),
+        }
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+        let bundle = stored_bundle(&store, f.account);
+        assert_eq!(bundle.refs, before.refs);
+        assert_eq!(bundle.head.pending_slot, before.head.pending_slot);
+        assert_eq!(bundle.head.primary_device_id, f.primary);
+        let row = bundle.head.last_operation;
+        assert_eq!(row.id, Some(operation));
+        assert_eq!(row.kind, Some(LastOperationKindRow::Revoke));
+        assert_eq!(row.recorded_at, Some(at(300)));
+        assert_eq!(row.resulting_primary_device_id, Some(f.primary));
+        assert_eq!(row.target_device_id, Some(f.secondary));
+        assert_eq!(row.actor_device_id, Some(f.primary));
+        assert_eq!(
+            row.reauth_method,
+            Some(ReauthMethodRow::BiometricCurrentSet)
+        );
+        assert_eq!(row.was_primary, Some(false));
+        assert!(row.enroll_axes_all_null());
+        assert!(row.promote_axes_all_null());
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 4), at(300))
+            .unwrap();
+        assert_eq!(aggregate.active_primary_device_id(), Some(f.primary));
+        let secondary = aggregate.device(f.secondary).unwrap();
+        assert_eq!(secondary.status, DeviceStatus::Revoked);
+        assert_eq!(secondary.revoked_at, Some(at(300)));
+        let last = aggregate.last_operation().unwrap();
+        assert_eq!(last.id, operation);
+        assert_eq!(last.outcome, DeviceRecordedOutcome::Revoked);
+        assert_eq!(
+            last.fingerprint,
+            DeviceOperationFingerprint::Revoke {
+                target_device_id: f.secondary,
+                actor_device_id: Some(f.primary),
+                method: ReauthenticationMethod::BiometricCurrentSet,
+                was_primary: false,
+            }
+        );
+        // Retry exact grant tươi cùng phương thức sinh trắc,
+        // generation hiện tại sau thu hồi: AlreadyApplied.
+        let after = stored_bundle(&store, f.account);
+        let outcome = store
+            .revoke_device(
+                f.account,
+                4,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::BiometricCurrentSet,
+                    350,
+                ),
+                policy(),
+                at(350),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+        assert_eq!(stored_bundle(&store, f.account), after);
+    }
+
+    #[test]
+    fn generation_ceiling_writes_fail_closed_below_ceiling_succeeds() {
+        // Trần generation theo CHECK DB: ghi tại MAX_GENERATION
+        // phải chối InvalidBundle không swap (begin qua nhánh
+        // checked riêng, cancel/revoke qua bundle_from_record),
+        // còn ghi từ MAX_GENERATION - 1 phải thành công và chạm
+        // đúng trần, reload exact. Seed giả nâng generation của
+        // bundle dựng thật để chạm trần mà không chạy 1e9 thao
+        // tác. Hình bundle chọn ba thiết bị + last-op enroll để
+        // accounting rehydrate domain khả thi ở cả hai nấc
+        // (chuyển máy chính qua lại hấp thụ surplus, slot
+        // pending tạo cách enroll cuối quá TTL hấp thụ surplus
+        // lẻ), nên nhánh trần của adapter là thứ chối chứ không
+        // phải Domain InvalidRecord che mất nhánh cần khóa.
+        let max_generation = u64::try_from(MAX_GENERATION).unwrap();
+        let seeded_at = |mut bundle: DeviceRegistryBundle, generation: i64| {
+            bundle.head.generation = generation;
+            let store = new_store();
+            store.seed_bundle(bundle).unwrap();
+            store
+        };
+        let f = fx();
+        let fourth = DeviceId::new();
+        let source = new_store();
+        genesis_begin_enroll_secondary(&source, &f);
+        let third_pending = PendingDeviceEnrollmentId::new();
+        source
+            .begin_pending_device(
+                f.account,
+                3,
+                &snapshot(&f),
+                assertion(&f, third_pending, f.third, 300),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        let enroll_operation = DeviceOperationId::new();
+        source
+            .enroll_device(
+                f.account,
+                4,
+                enroll_operation,
+                f.third,
+                &snapshot(&f),
+                trusted_evidence(&f, enroll_operation, f.third, third_pending, 400),
+                policy(),
+                at(400),
+            )
+            .unwrap();
+        let pending_id = PendingDeviceEnrollmentId::new();
+        source
+            .begin_pending_device(
+                f.account,
+                5,
+                &snapshot(&f),
+                assertion(&f, pending_id, fourth, 2_000),
+                policy(),
+                at(2_000),
+            )
+            .unwrap();
+        assert_eq!(source.generation(f.account).unwrap(), 6);
+        let pending_bundle = stored_bundle(&source, f.account);
+
+        // Cancel dưới trần một nấc: thành công, chạm đúng trần.
+        let store = seeded_at(pending_bundle.clone(), MAX_GENERATION - 1);
+        let outcome = store
+            .cancel_pending_device(
+                f.account,
+                MAX_GENERATION - 1,
+                &snapshot(&f),
+                cancel_assertion(&f, pending_id, f.primary, 2_100),
+                policy(),
+                at(2_100),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            PendingDeviceOutcome::PendingCancelled { .. }
+        ));
+        assert_eq!(store.generation(f.account).unwrap(), MAX_GENERATION);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, max_generation), at(2_100))
+            .unwrap();
+        assert_eq!(aggregate.generation(), max_generation);
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Cancelled
+        );
+        assert_eq!(aggregate.last_operation().unwrap().id, enroll_operation);
+
+        // Cancel tại trần: InvalidBundle, slot vẫn Pending.
+        let store = seeded_at(pending_bundle.clone(), MAX_GENERATION);
+        let before = stored_bundle(&store, f.account);
+        assert_eq!(
+            store
+                .cancel_pending_device(
+                    f.account,
+                    MAX_GENERATION,
+                    &snapshot(&f),
+                    cancel_assertion(&f, pending_id, f.primary, 2_100),
+                    policy(),
+                    at(2_100),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        assert_eq!(store.generation(f.account).unwrap(), MAX_GENERATION);
+        assert_eq!(stored_bundle(&store, f.account), before);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, max_generation), at(2_100))
+            .unwrap();
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Pending
+        );
+
+        // Revoke dưới trần một nấc: thành công, chạm đúng trần.
+        let store = seeded_at(pending_bundle.clone(), MAX_GENERATION - 1);
+        let operation = DeviceOperationId::new();
+        let outcome = store
+            .revoke_device(
+                f.account,
+                MAX_GENERATION - 1,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    2_100,
+                ),
+                policy(),
+                at(2_100),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Revoked { .. }));
+        assert_eq!(store.generation(f.account).unwrap(), MAX_GENERATION);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, max_generation), at(2_100))
+            .unwrap();
+        assert_eq!(aggregate.generation(), max_generation);
+        assert_eq!(
+            aggregate.device(f.secondary).unwrap().status,
+            DeviceStatus::Revoked
+        );
+        assert_eq!(aggregate.last_operation().unwrap().id, operation);
+
+        // Revoke tại trần: InvalidBundle, máy phụ vẫn Active và
+        // last-op enroll cũ nguyên vẹn.
+        let store = seeded_at(pending_bundle, MAX_GENERATION);
+        let before = stored_bundle(&store, f.account);
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .revoke_device(
+                    f.account,
+                    MAX_GENERATION,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    revoke_grant(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        ReauthenticationMethod::VaultPassword,
+                        2_100,
+                    ),
+                    policy(),
+                    at(2_100),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        assert_eq!(store.generation(f.account).unwrap(), MAX_GENERATION);
+        assert_eq!(stored_bundle(&store, f.account), before);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, max_generation), at(2_100))
+            .unwrap();
+        assert_eq!(
+            aggregate.device(f.secondary).unwrap().status,
+            DeviceStatus::Active
+        );
+        assert_eq!(aggregate.last_operation().unwrap().id, enroll_operation);
+
+        // Begin thay slot Cancelled: dưới trần chạm đúng trần,
+        // tại trần InvalidBundle không swap.
+        source
+            .cancel_pending_device(
+                f.account,
+                6,
+                &snapshot(&f),
+                cancel_assertion(&f, pending_id, f.primary, 2_100),
+                policy(),
+                at(2_100),
+            )
+            .unwrap();
+        let cancelled_bundle = stored_bundle(&source, f.account);
+        let fifth = DeviceId::new();
+        let store = seeded_at(cancelled_bundle.clone(), MAX_GENERATION - 1);
+        let new_pending_id = PendingDeviceEnrollmentId::new();
+        let outcome = store
+            .begin_pending_device(
+                f.account,
+                MAX_GENERATION - 1,
+                &snapshot(&f),
+                assertion(&f, new_pending_id, fifth, 2_200),
+                policy(),
+                at(2_200),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            PendingDeviceOutcome::PendingCreated { .. }
+        ));
+        assert_eq!(store.generation(f.account).unwrap(), MAX_GENERATION);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, max_generation), at(2_200))
+            .unwrap();
+        assert_eq!(aggregate.generation(), max_generation);
+        assert_eq!(
+            aggregate.pending_device().unwrap().pending_id,
+            new_pending_id
+        );
+        let store = seeded_at(cancelled_bundle, MAX_GENERATION);
+        let before = stored_bundle(&store, f.account);
+        assert_eq!(
+            store
+                .begin_pending_device(
+                    f.account,
+                    MAX_GENERATION,
+                    &snapshot(&f),
+                    assertion(&f, PendingDeviceEnrollmentId::new(), fifth, 2_200),
+                    policy(),
+                    at(2_200),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        assert_eq!(store.generation(f.account).unwrap(), MAX_GENERATION);
+        assert_eq!(stored_bundle(&store, f.account), before);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, max_generation), at(2_200))
+            .unwrap();
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Cancelled
+        );
+    }
+
+    #[test]
+    fn e2e_genesis_begin_cancel_begin_enroll_revoke() {
+        let f = fx();
+        let store = new_store();
+        // Genesis gen 1.
+        assert_eq!(
+            store
+                .create_genesis_registry(f.account, f.primary, at(0))
+                .unwrap(),
+            1
+        );
+        // Begin gen 2, cancel gen 3.
+        let first_pending = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                1,
+                &snapshot(&f),
+                assertion(&f, first_pending, f.secondary, 100),
+                policy(),
+                at(100),
+            )
+            .unwrap();
+        assert_eq!(store.generation(f.account).unwrap(), 2);
+        store
+            .cancel_pending_device(
+                f.account,
+                2,
+                &snapshot(&f),
+                cancel_assertion(&f, first_pending, f.primary, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(200))
+            .unwrap();
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Cancelled
+        );
+        assert_eq!(aggregate.last_operation(), None);
+        // Begin định danh mới cùng ứng viên gen 4, enroll gen 5.
+        let second_pending = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                3,
+                &snapshot(&f),
+                assertion(&f, second_pending, f.secondary, 300),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 4), at(300))
+            .unwrap();
+        assert_eq!(
+            aggregate.pending_device().unwrap().pending_id,
+            second_pending
+        );
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Pending
+        );
+        let enroll_operation = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f.account,
+                4,
+                enroll_operation,
+                f.secondary,
+                &snapshot(&f),
+                trusted_evidence(&f, enroll_operation, f.secondary, second_pending, 400),
+                policy(),
+                at(400),
+            )
+            .unwrap();
+        assert_eq!(store.generation(f.account).unwrap(), 5);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 5), at(400))
+            .unwrap();
+        assert_eq!(aggregate.devices().len(), 2);
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Consumed
+        );
+        // Revoke máy phụ gen 6, reload exact.
+        let revoke_operation = DeviceOperationId::new();
+        store
+            .revoke_device(
+                f.account,
+                5,
+                revoke_operation,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    revoke_operation,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    500,
+                ),
+                policy(),
+                at(500),
+            )
+            .unwrap();
+        assert_eq!(store.generation(f.account).unwrap(), 6);
+        assert_eq!(stored_bundle(&store, f.account).refs.len(), 2);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 6), at(500))
+            .unwrap();
+        assert_eq!(aggregate.generation(), 6);
+        assert_eq!(aggregate.active_primary_device_id(), Some(f.primary));
+        assert_eq!(
+            aggregate.device(f.secondary).unwrap().status,
+            DeviceStatus::Revoked
+        );
+        assert_eq!(aggregate.last_operation().unwrap().id, revoke_operation);
+        assert_eq!(
+            aggregate.pending_device().unwrap().status,
+            PendingDeviceStatus::Consumed
+        );
+    }
+
+    #[test]
+    fn bundle_from_record_and_revoke_row_fail_closed() {
+        let f = fx();
+        // Cờ require_last_operation tường minh: genesis/cancel
+        // nhận None thành hàng rỗng, enroll/promote/revoke bắt Some.
+        let aggregate = AccountDeviceRegistry::create(f.account, f.primary, at(0));
+        assert_eq!(
+            bundle_from_record(&aggregate, None, true).unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        let bundle = bundle_from_record(&aggregate, None, false).unwrap();
+        assert_eq!(bundle.head.generation, 1);
+        assert_eq!(bundle.head.last_operation, LastOperationRow::empty());
+        assert!(bundle.refs.is_empty());
+        // LegacyEnroll không map record→hàng.
+        let legacy = DeviceLastOperation {
+            id: DeviceOperationId::new(),
+            fingerprint: DeviceOperationFingerprint::LegacyEnroll {
+                candidate_device_id: f.secondary,
+                method: EnrollmentMethod::PrimaryDeviceApproval,
+                approver_device_id: Some(f.primary),
+            },
+            outcome: DeviceRecordedOutcome::Enrolled,
+            recorded_at: at(100),
+            resulting_primary_device_id: f.primary,
+        };
+        assert_eq!(
+            last_operation_row(legacy).unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        // Revoke lệch trục: actor None/trùng đích, was_primary
+        // lệch primary kết quả, khóa khôi phục đích phụ, outcome
+        // lệch — mọi nhánh InvalidBundle.
+        let revoke = |actor: Option<DeviceId>,
+                      target: DeviceId,
+                      method: ReauthenticationMethod,
+                      was_primary: bool,
+                      outcome: DeviceRecordedOutcome| DeviceLastOperation {
+            id: DeviceOperationId::new(),
+            fingerprint: DeviceOperationFingerprint::Revoke {
+                target_device_id: target,
+                actor_device_id: actor,
+                method,
+                was_primary,
+            },
+            outcome,
+            recorded_at: at(300),
+            resulting_primary_device_id: f.primary,
+        };
+        for last in [
+            revoke(
+                None,
+                f.secondary,
+                ReauthenticationMethod::VaultPassword,
+                false,
+                DeviceRecordedOutcome::Revoked,
+            ),
+            revoke(
+                Some(f.secondary),
+                f.secondary,
+                ReauthenticationMethod::VaultPassword,
+                false,
+                DeviceRecordedOutcome::Revoked,
+            ),
+            revoke(
+                Some(f.primary),
+                f.secondary,
+                ReauthenticationMethod::VaultPassword,
+                true,
+                DeviceRecordedOutcome::Revoked,
+            ),
+            revoke(
+                Some(f.primary),
+                f.secondary,
+                ReauthenticationMethod::RecoveryKey,
+                false,
+                DeviceRecordedOutcome::Revoked,
+            ),
+            revoke(
+                Some(f.primary),
+                f.secondary,
+                ReauthenticationMethod::VaultPassword,
+                false,
+                DeviceRecordedOutcome::Enrolled,
+            ),
+        ] {
+            assert_eq!(
+                last_operation_row(last).unwrap_err(),
+                DeviceRegistryBundleError::InvalidBundle
+            );
+        }
+        // Revoke hợp lệ map exact, trục enroll/promote rỗng.
+        let row = last_operation_row(revoke(
+            Some(f.secondary),
+            f.primary,
+            ReauthenticationMethod::RecoveryKey,
+            true,
+            DeviceRecordedOutcome::Revoked,
+        ))
+        .unwrap();
+        assert_eq!(row.kind, Some(LastOperationKindRow::Revoke));
+        assert_eq!(row.target_device_id, Some(f.primary));
+        assert_eq!(row.actor_device_id, Some(f.secondary));
+        assert_eq!(row.reauth_method, Some(ReauthMethodRow::RecoveryKey));
+        assert_eq!(row.was_primary, Some(true));
+        assert!(row.enroll_axes_all_null());
+        assert!(row.promote_axes_all_null());
     }
 }
