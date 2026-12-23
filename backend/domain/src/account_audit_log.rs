@@ -1533,6 +1533,43 @@ impl AccountAuditLog {
             })
     }
 
+    /// Cổng purge làm rỗng sổ `Closed`: chỉ được khi chính
+    /// aggregate đóng tài khoản của lần đóng này xác nhận không
+    /// nghĩa vụ xóa nền (`NotRequired`, không bao giờ phát
+    /// `DeletionTaskFinished`). Tác vụ còn `Pending`, đã
+    /// `Finished` mà entry cuối chưa append, hay snapshot chưa
+    /// đóng lệch pha đều chặn (`InvalidPhase`, không tiêu hao
+    /// `operation_id` của lần purge): worker chạy muộn vẫn append
+    /// được `DeletionTaskFinished`, sau đó purge rỗng ở
+    /// `Finished`. `closure_id` lệch entry `AccountClosed` còn
+    /// theo dõi đã bị chặn `SnapshotMismatch` trước thử lại exact
+    /// trong [`Self::purge_expired`] (đối chiếu lại tại cổng cuối
+    /// này); không còn entry đó để đối chiếu thì không chứng minh
+    /// được aggregate trình vào thuộc lần đóng của sổ này nên
+    /// cũng fail-closed `SnapshotMismatch`, kể cả khi aggregate
+    /// trình vào mang đúng `closure_id` kỳ vọng.
+    fn check_closed_purge_may_empty(
+        &self,
+        closure: &AccountClosure,
+    ) -> Result<(), AccountAuditLogError> {
+        match self.tracked_account_closed_closure_id() {
+            None => Err(AccountAuditLogError::SnapshotMismatch),
+            Some(tracked_closure_id) => match closure.state() {
+                AccountClosureState::Closed {
+                    closure_id,
+                    task: DeletionTaskState::NotRequired,
+                    ..
+                } if closure_id == tracked_closure_id => Ok(()),
+                AccountClosureState::Closed { closure_id, .. }
+                    if closure_id != tracked_closure_id =>
+                {
+                    Err(AccountAuditLogError::SnapshotMismatch)
+                }
+                _ => Err(AccountAuditLogError::InvalidPhase),
+            },
+        }
+    }
+
     fn next_generation(&self) -> Result<u64, AccountAuditLogError> {
         self.generation
             .checked_add(1)
@@ -1725,40 +1762,10 @@ impl AccountAuditLog {
             return Ok(AccountAuditOutcome::NoChange);
         }
         // Vỏ audit khi còn chờ sự kiện cuối: purge làm rỗng sổ
-        // `Closed` chỉ được khi chính aggregate đóng tài khoản của
-        // lần đóng này xác nhận không nghĩa vụ xóa nền
-        // (`NotRequired`, không bao giờ phát
-        // `DeletionTaskFinished`). Tác vụ còn `Pending`, đã
-        // `Finished` mà entry cuối chưa append, hay snapshot chưa
-        // đóng lệch pha đều chặn lần purge làm rỗng này
-        // (`InvalidPhase`, không tiêu hao `operation_id`): worker
-        // chạy muộn vẫn append được `DeletionTaskFinished`, sau đó
-        // purge rỗng ở `Finished`. `closure_id` lệch entry
-        // `AccountClosed` còn theo dõi đã bị chặn
-        // `SnapshotMismatch` ở trên (đối chiếu lại tại cổng cuối
-        // này); không còn entry đó để đối chiếu thì không chứng
-        // minh được aggregate trình vào thuộc lần đóng của sổ này
-        // nên cũng fail-closed `SnapshotMismatch`, kể cả khi
-        // aggregate trình vào mang đúng `closure_id` kỳ vọng.
-        // Purge một phần (còn entry chưa hết hạn) không bị chặn bởi
-        // tác vụ.
+        // `Closed` qua cổng riêng; purge một phần (còn entry chưa
+        // hết hạn) không bị chặn bởi tác vụ.
         if self.phase == AccountAuditLogPhase::Closed && expired == self.entries.len() {
-            match self.tracked_account_closed_closure_id() {
-                None => return Err(AccountAuditLogError::SnapshotMismatch),
-                Some(tracked_closure_id) => match closure.state() {
-                    AccountClosureState::Closed {
-                        closure_id,
-                        task: DeletionTaskState::NotRequired,
-                        ..
-                    } if closure_id == tracked_closure_id => {}
-                    AccountClosureState::Closed { closure_id, .. }
-                        if closure_id != tracked_closure_id =>
-                    {
-                        return Err(AccountAuditLogError::SnapshotMismatch);
-                    }
-                    _ => return Err(AccountAuditLogError::InvalidPhase),
-                },
-            }
+            self.check_closed_purge_may_empty(closure)?;
         }
         let generation = self.next_generation()?;
         let through_sequence = self.entries[expired - 1].sequence;
