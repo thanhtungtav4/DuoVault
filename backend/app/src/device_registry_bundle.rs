@@ -3058,4 +3058,113 @@ mod tests {
         assert_eq!(error, DeviceRegistryBundleError::CapacityFull);
         assert_eq!(store.generation(f.account).unwrap(), 2);
     }
+
+    #[test]
+    fn enroll_retry_when_entries_full_and_promote_cas() {
+        // Retry exact khi entries đầy vẫn AlreadyApplied (capacity
+        // kiểm sau retry).
+        let f = fx();
+        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
+            max_bundles: 8,
+            max_entries_per_bundle: 2,
+            max_refs_per_bundle: 64,
+        })
+        .unwrap();
+        let (bundle, pending_id) = plain_pending_bundle(&f);
+        store.seed_bundle(bundle).unwrap();
+        let operation = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f.account,
+                2,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                recovery_evidence(&f, operation, f.secondary, pending_id, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        let outcome = store
+            .enroll_device(
+                f.account,
+                3,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                recovery_evidence(&f, operation, f.secondary, pending_id, 250),
+                policy(),
+                at(250),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+
+        // Promote CAS lệch: domain không chạy, bundle nguyên.
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(revoked_primary_bundle(&f)).unwrap();
+        let operation = DeviceOperationId::new();
+        let error = store
+            .promote_primary(
+                f.account,
+                99,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                PromotionEvidence::ExactRetry {
+                    receipt: backup_receipt(&f, operation, VaultSnapshotId::new(), 400),
+                },
+                policy(),
+                at(400),
+            )
+            .unwrap_err();
+        assert_eq!(error, DeviceRegistryBundleError::CasConflict);
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+    }
+
+    #[test]
+    fn grandfather_backup_promote_blocks_writes() {
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.head.generation = 3;
+        bundle.head.primary_device_id = f.secondary;
+        bundle.head.last_event_at = at(200);
+        bundle.head.last_operation = LastOperationRow {
+            id: Some(DeviceOperationId::new()),
+            kind: Some(LastOperationKindRow::Promote),
+            recorded_at: Some(at(200)),
+            resulting_primary_device_id: Some(f.secondary),
+            target_device_id: Some(f.secondary),
+            from_device_id: Some(f.primary),
+            reauth_method: Some(ReauthMethodRow::RecoveryKey),
+            transfer_path: Some(TransferPathRow::BackupRestore),
+            vault_snapshot_id: Some(VaultSnapshotId::new()),
+            ..LastOperationRow::empty()
+        };
+        store.seed_bundle(bundle).unwrap();
+        let mut snap = snapshot(&f);
+        snap.primary_device_id = f.secondary;
+        let operation = DeviceOperationId::new();
+        let error = store
+            .promote_primary(
+                f.account,
+                3,
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::ExactRetry {
+                    receipt: backup_receipt(&f, operation, VaultSnapshotId::new(), 300),
+                },
+                policy(),
+                at(300),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+        assert_eq!(store.generation(f.account).unwrap(), 3);
+    }
 }
