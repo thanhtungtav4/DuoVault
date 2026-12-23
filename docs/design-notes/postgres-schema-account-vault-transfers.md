@@ -410,8 +410,10 @@ nghĩa, không chỉ hash.
   ghép cặp/lưu tạm/nhận/dọn giả — domain + DB chỉ kiểm gắn
   kết, pha, actor, deadline.
 - Relay admission (trần phiên/byte, slot lưu tạm, meter,
-  sổ admission) là slice 0024 sau, chưa nối ở đây; hàng
-  chuyển không chứng minh relay đã nhận/xóa ciphertext thật.
+  sổ admission) là slice 0024
+  (`postgres-schema-account-relay-admission.md`), chưa nối
+  ở đây; hàng chuyển không chứng minh relay đã nhận/xóa
+  ciphertext thật.
 - `manifest_digest` chỉ ràng nhất quán, khai báo dung lượng
   tự khai chưa xác minh tính thật, thuật toán manifest chờ
   G2; residual #17 không đóng, không tick gate, không nâng

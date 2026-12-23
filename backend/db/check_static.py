@@ -6,8 +6,10 @@ migration), the draft migrations 0001, 0002, 0003,
 (account lock, the first append-after-grants slice) and
 0021 (account recovery key attempts, the second
 append-after-grants slice), 0022 (account OTP defence,
-the third append-after-grants slice) and 0023 (account
-vault transfers, the fourth append-after-grants slice).
+the third append-after-grants slice), 0023 (account
+vault transfers, the fourth append-after-grants slice) and
+0024 (account relay admission, the fifth append-after-grants
+slice).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -82,7 +84,17 @@ rows including its own with no pre-existing vault transfer
 object, and its own ACL block checked by parsed grant/revoke
 matrices exact for its two tables, five indexes and three
 functions with the worker role granted nothing, the opaque
-manifest digest the one allowlisted digest axis; slice 0019
+manifest digest the one allowlisted digest axis; slice 0024
+(account relay admission) is the fifth append-after-grants
+slice in the same shape: its own inventories, hashes, markers
+and fixtures, its own preflight asserting the exact 24 applied
+rows including its own with no pre-existing relay admission
+object, and its own ACL block checked by parsed grant/revoke
+matrices exact for its three tables, one explicit index beside
+the two transfer unique indexes and four functions with the
+worker role granted nothing and no relay role created, the
+channel, declared size and manifest digest derived from the
+slice 0023 transfer row and never stored again; slice 0019
 stays immutable
 and no slice loosens another.
 Bootstrap 0000 (four roles, sole membership, fail-closed drift
@@ -203,6 +215,7 @@ MIGRATION_0020 = MIGRATIONS_DIR / "0020_account_lock.sql"
 MIGRATION_0021 = MIGRATIONS_DIR / "0021_account_recovery_key_attempts.sql"
 MIGRATION_0022 = MIGRATIONS_DIR / "0022_account_otp_defence.sql"
 MIGRATION_0023 = MIGRATIONS_DIR / "0023_account_vault_transfers.sql"
+MIGRATION_0024 = MIGRATIONS_DIR / "0024_account_relay_admission.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -19684,6 +19697,1101 @@ def mutation_fixtures_0023(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Slice 0024 (account relay admission), the fifth
+# append-after-grants slice: own inventories, hashes, markers
+# and fixtures like slice 0023, plus its preflight DO block and
+# ACL statements hash-frozen by position and its grant/revoke
+# matrices parsed exact. Nothing here loosens any 0001..0023
+# inventory, hash or grant matrix, and no endpoint, audit or
+# notification schema is touched and no relay role is created.
+# The channel, declared size and manifest digest axes live only
+# on the slice 0023 transfer row: this slice derives them by
+# join and stores no copy, so every secret-bearing fragment
+# stays banned with no digest allowlist at all.
+# ---------------------------------------------------------------------
+
+EXPECTED_COLUMNS_0024 = {'account_relay_admission_ledgers': [('account_id', 'uuid', True),
+                                     ('last_observed_at',
+                                      'timestamptz',
+                                      False),
+                                     ('active_store_forward_transfer_id',
+                                      'uuid',
+                                      False),
+                                     ('generation', 'bigint', True)],
+ 'account_relay_admission_meters': [('account_id', 'uuid', True),
+                                    ('transfer_id', 'uuid', True),
+                                    ('used_bytes', 'numeric', True),
+                                    ('generation', 'bigint', True)],
+ 'account_relay_admissions': [('account_id', 'uuid', True),
+                              ('transfer_id', 'uuid', True),
+                              ('admitted_at', 'timestamptz', True)]}
+EXPECTED_CONSTRAINTS_0024 = {'account_relay_admission_ledgers': ['pk_account_relay_admission_ledgers',
+                                     'fk_account_relay_admission_ledgers_account',
+                                     'fk_account_relay_admission_ledgers_holder',
+                                     'ck_account_relay_admission_ledgers_ids_not_nil',
+                                     'ck_account_relay_admission_ledgers_generation',
+                                     'ck_account_relay_admission_ledgers_whole_seconds',
+                                     'ck_account_relay_admission_ledgers_state'],
+ 'account_relay_admission_meters': ['pk_account_relay_admission_meters',
+                                    'uq_account_relay_admission_meters_transfer',
+                                    'fk_account_relay_admission_meters_admission',
+                                    'ck_account_relay_admission_meters_ids_not_nil',
+                                    'ck_account_relay_admission_meters_used_bytes',
+                                    'ck_account_relay_admission_meters_generation'],
+ 'account_relay_admissions': ['pk_account_relay_admissions',
+                              'uq_account_relay_admissions_transfer',
+                              'fk_account_relay_admissions_transfer',
+                              'ck_account_relay_admissions_ids_not_nil',
+                              'ck_account_relay_admissions_whole_seconds']}
+EXPECTED_TABLES_0024 = set(EXPECTED_COLUMNS_0024)
+EXPECTED_INDEXES_0024 = {'ix_account_relay_admissions_account_admitted'}
+EXPECTED_FUNCTIONS_0024 = ['guard_account_relay_admission_ledgers',
+ 'guard_account_relay_admissions',
+ 'guard_account_relay_admission_meters',
+ 'validate_account_relay_admissions']
+EXPECTED_TRIGGERS_0024 = {'trg_account_relay_admission_ledgers_guard': (False,
+                                               'BEFORE INSERT OR UPDATE OR '
+                                               'DELETE',
+                                               'account_relay_admission_ledgers',
+                                               False,
+                                               'guard_account_relay_admission_ledgers'),
+ 'trg_account_relay_admission_ledgers_valid': (True,
+                                               'AFTER INSERT OR UPDATE',
+                                               'account_relay_admission_ledgers',
+                                               True,
+                                               'validate_account_relay_admissions'),
+ 'trg_account_relay_admission_meters_guard': (False,
+                                              'BEFORE INSERT OR UPDATE OR '
+                                              'DELETE',
+                                              'account_relay_admission_meters',
+                                              False,
+                                              'guard_account_relay_admission_meters'),
+ 'trg_account_relay_admission_meters_valid': (True,
+                                              'AFTER INSERT OR UPDATE',
+                                              'account_relay_admission_meters',
+                                              True,
+                                              'validate_account_relay_admissions'),
+ 'trg_account_relay_admissions_guard': (False,
+                                        'BEFORE INSERT OR UPDATE OR DELETE',
+                                        'account_relay_admissions',
+                                        False,
+                                        'guard_account_relay_admissions'),
+ 'trg_account_relay_admissions_valid': (True,
+                                        'AFTER INSERT',
+                                        'account_relay_admissions',
+                                        True,
+                                        'validate_account_relay_admissions')}
+EXPECTED_HASHES_0024 = {'constraint:account_relay_admission_ledgers.ck_account_relay_admission_ledgers_generation': '2176d5da6beeae83',
+ 'constraint:account_relay_admission_ledgers.ck_account_relay_admission_ledgers_ids_not_nil': '8eae6cd46b38fef4',
+ 'constraint:account_relay_admission_ledgers.ck_account_relay_admission_ledgers_state': 'd3746b8f083abba2',
+ 'constraint:account_relay_admission_ledgers.ck_account_relay_admission_ledgers_whole_seconds': '190268c6857b4824',
+ 'constraint:account_relay_admission_ledgers.fk_account_relay_admission_ledgers_account': 'c5fe5e6a32c3d7c1',
+ 'constraint:account_relay_admission_ledgers.fk_account_relay_admission_ledgers_holder': '6d64d65c006aa93e',
+ 'constraint:account_relay_admission_ledgers.pk_account_relay_admission_ledgers': '87eb7f57dfbac54b',
+ 'constraint:account_relay_admission_meters.ck_account_relay_admission_meters_generation': '00194c123510e601',
+ 'constraint:account_relay_admission_meters.ck_account_relay_admission_meters_ids_not_nil': '5b26938e16e2d260',
+ 'constraint:account_relay_admission_meters.ck_account_relay_admission_meters_used_bytes': '35461e02dfb05e15',
+ 'constraint:account_relay_admission_meters.fk_account_relay_admission_meters_admission': 'ce5d143262faa1bd',
+ 'constraint:account_relay_admission_meters.pk_account_relay_admission_meters': 'fe92f57f3cbc0bb9',
+ 'constraint:account_relay_admission_meters.uq_account_relay_admission_meters_transfer': '82b853cf42801ed5',
+ 'constraint:account_relay_admissions.ck_account_relay_admissions_ids_not_nil': 'b7a091b3e75e0b7f',
+ 'constraint:account_relay_admissions.ck_account_relay_admissions_whole_seconds': '509f0743f1784d42',
+ 'constraint:account_relay_admissions.fk_account_relay_admissions_transfer': 'cf3e2f9a07c71e35',
+ 'constraint:account_relay_admissions.pk_account_relay_admissions': '724f69e53df7162d',
+ 'constraint:account_relay_admissions.uq_account_relay_admissions_transfer': '704726210cc7fce1',
+ 'function-body:guard_account_relay_admission_ledgers': '3fd9400d320276d9',
+ 'function-body:guard_account_relay_admission_meters': '92aac8138576f4d7',
+ 'function-body:guard_account_relay_admissions': '681a2aeb888a7c11',
+ 'function-body:validate_account_relay_admissions': '2cbfaa954b900bd6',
+ 'function:guard_account_relay_admission_ledgers': 'da72bdcdae79cae6',
+ 'function:guard_account_relay_admission_meters': 'c52708ea0731aa57',
+ 'function:guard_account_relay_admissions': '4488d0c950b9674e',
+ 'function:validate_account_relay_admissions': '13ac0f94a4086a4d',
+ 'index:ix_account_relay_admissions_account_admitted': 'e5368611ece70ed2',
+ 'migration:normalized': 'dd3d330f67dc62bd',
+ 'statement:begin': 'e6f07d43b5c21db0',
+ 'statement:commit': '9505cacb7c710ed1',
+ 'statement:do:0': '5eb07223d28690c6',
+ 'statement:grant:0': '8f3202f44e6a9397',
+ 'statement:grant:1': '446bdf354a7ae1de',
+ 'statement:grant:2': '5f3710270689a614',
+ 'statement:revoke:0': 'fa1ff9d2b1c736f6',
+ 'statement:revoke:1': '29bec0d1bb002a0a',
+ 'statement:revoke:2': '9f4facb7dca023d2',
+ 'statement:revoke:3': 'c2fa9e024c06e507',
+ 'statement:revoke:4': '2f08efca25d19254',
+ 'statement:revoke:5': '0c51d230b806f8b1',
+ 'statement:revoke:6': 'c37dd61689258bcc',
+ 'table:account_relay_admission_ledgers': '87c769b0d3ea9462',
+ 'table:account_relay_admission_meters': 'd15a2e2e00682742',
+ 'table:account_relay_admissions': '494ee34f9c286093',
+ 'trigger:trg_account_relay_admission_ledgers_guard': '60b4dc7cfe81da6e',
+ 'trigger:trg_account_relay_admission_ledgers_valid': '4375b529c105a7d7',
+ 'trigger:trg_account_relay_admission_meters_guard': '17939488fb44be04',
+ 'trigger:trg_account_relay_admission_meters_valid': '8a910c98461cecea',
+ 'trigger:trg_account_relay_admissions_guard': '0ada4bfddd9ad6f4',
+ 'trigger:trg_account_relay_admissions_valid': 'f3aa80e4261a0bfc'}
+EXPECTED_KINDS_0024 = ['begin',
+ 'do',
+ 'table',
+ 'table',
+ 'table',
+ 'index',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'function',
+ 'trigger',
+ 'trigger',
+ 'trigger',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'revoke',
+ 'grant',
+ 'grant',
+ 'grant',
+ 'commit']
+
+EXPECTED_RETURN_COUNTS_0024 = {
+    'guard_account_relay_admission_ledgers': 1,
+    'guard_account_relay_admissions': 1,
+    'guard_account_relay_admission_meters': 1,
+    'validate_account_relay_admissions': 1,
+}
+
+# Slice 0024 is append-after-grants: grant, revoke and public
+# are its own ACL vocabulary, pinned exact by the parsed
+# matrices in validate_0024 instead of the forbidden list.
+# Every other base word stays forbidden (including "alter":
+# this slice alters nothing, "default": no column default may
+# ever create a head, record or meter row, and "email": no
+# email axis touches this slice), plus the secret, identity and
+# evidence axes the admission rows must never carry: no key,
+# pairing code, file name, network address, relay token or
+# path, session or payload axis ever touches this slice, and
+# unlike slice 0023 there is no digest axis to allowlist.
+FORBIDDEN_WORDS_0024 = [
+    word for word in FORBIDDEN_WORDS
+    if word not in ("grant", "revoke")
+] + [
+    "push", "attestation", "assertion", "pii",
+    "wipe", "evidence", "address", "session", "cookie",
+    "credential", "payload", "content", "signature", "bearer",
+    "jwt", "salt", "nonce", "endpoint", "url", "phone",
+    "location", "private", "label",
+    "hmac", "pepper", "passkey", "ip", "code",
+    "verification",
+]
+MARKERS_0024 = [
+    ('RA-B1/B4 genesis generation 1',
+     'NEW.generation <> 1', 2),
+    ('RA-B1 genesis holder null, RA-B3 store and forward '
+     'slot taken',
+     'NEW.active_store_forward_transfer_id IS NOT NULL', 2),
+    ('RA-B1 genesis last observed null, RA-B3 admit last '
+     'observed present',
+     'NEW.last_observed_at IS NOT NULL', 2),
+    ('RA-B1 genesis accounts presence share-locked',
+     'FROM app.accounts WHERE account_id = NEW.account_id '
+     'FOR SHARE', 1),
+    ('RA-B1/B4 head and meter delete blocked',
+     "IF TG_OP = 'DELETE' THEN PERFORM app.guard_fail(); "
+     "ELSIF TG_OP = 'INSERT'", 2),
+    ('RA-B2 record guard append only',
+     "IF TG_OP = 'DELETE' THEN result_row := OLD; "
+     "PERFORM app.guard_fail(); ELSIF TG_OP = 'UPDATE' THEN "
+     'PERFORM app.guard_fail();', 1),
+    ('RA-B2 transfer row share-locked first',
+     'FROM app.account_vault_transfers '
+     'WHERE account_id = NEW.account_id '
+     'AND transfer_id = NEW.transfer_id FOR SHARE', 1),
+    ('RA-B2 head locked for update after transfer',
+     'FROM app.account_relay_admission_ledgers '
+     'WHERE account_id = NEW.account_id FOR UPDATE', 1),
+    ('RA-B2 missing head fail-closed',
+     'OR head_found IS NULL', 1),
+    ('RA-B2/B4 local channel never admitted or metered',
+     "transfer_channel = 'local'", 2),
+    ('RA-B2 phase paired or transferring only',
+     "transfer_phase NOT IN ('paired', 'transferring')", 1),
+    ('RA-B2 admitted before pairing deadline strict',
+     'NEW.admitted_at >= transfer_pairing_deadline', 1),
+    ('RA-B2 admitted at or after creation',
+     'NEW.admitted_at < transfer_created_at', 1),
+    ('RA-B2 clock rollback fence',
+     'NEW.admitted_at < head_last_observed_at', 1),
+    ('RA-B2 window half-open lower bound excluded',
+     'a.admitted_at > NEW.admitted_at - CASE '
+     'transfer_channel', 1),
+    ('RA-B2 window upper bound included',
+     'a.admitted_at <= NEW.admitted_at', 1),
+    ('RA-B2 channels counted separately through transfer row',
+     't.channel = transfer_channel', 1),
+    ('RA-B2 session cap three per window',
+     'in_window >= 3', 1),
+    ('RA-B2 store and forward slot free',
+     "transfer_channel = 'store_and_forward' "
+     'AND head_holder IS NOT NULL', 1),
+    ('RA-B2 record primary key composite account transfer',
+     'pk_account_relay_admissions PRIMARY KEY '
+     '(account_id, transfer_id)', 1),
+    ('RA-B2 record transfer unique exact retry collides',
+     'uq_account_relay_admissions_transfer '
+     'UNIQUE (transfer_id)', 1),
+    ('RA-B2 record composite foreign key to transfer row',
+     'fk_account_relay_admissions_transfer '
+     'FOREIGN KEY (account_id, transfer_id) '
+     'REFERENCES app.account_vault_transfers '
+     '( account_id, transfer_id)', 1),
+    ('RA-B3/B4 generation step one',
+     'NEW.generation <> OLD.generation + 1', 2),
+    ('RA-B3 admit last observed never backwards',
+     'NEW.last_observed_at >= OLD.last_observed_at', 1),
+    ('RA-B3 admit realtime holder kept exact',
+     'NEW.active_store_forward_transfer_id '
+     'IS NOT DISTINCT FROM '
+     'OLD.active_store_forward_transfer_id', 1),
+    ('RA-B3 admit realtime record at last observed',
+     'a.admitted_at = NEW.last_observed_at '
+     "AND t.channel = 'realtime_relay'", 1),
+    ('RA-B3 admit store and forward slot was free',
+     'OLD.active_store_forward_transfer_id IS NULL', 1),
+    ('RA-B3 admit store and forward record exact',
+     'a.transfer_id '
+     '= NEW.active_store_forward_transfer_id '
+     'AND a.admitted_at = NEW.last_observed_at '
+     "AND t.channel = 'store_and_forward'", 1),
+    ('RA-B3 release clears only the holder',
+     'OLD.active_store_forward_transfer_id IS NOT NULL '
+     'AND NEW.active_store_forward_transfer_id IS NULL', 1),
+    ('RA-B3 release keeps last observed exact',
+     'NEW.last_observed_at IS NOT DISTINCT FROM '
+     'OLD.last_observed_at', 1),
+    ('RA-B3 release only from ended phase',
+     "release_phase IN ( 'completed', 'cancelled', "
+     "'expired', 'invalidated', 'failed')", 1),
+    ('RA-B3 holder composite foreign key to record',
+     'fk_account_relay_admission_ledgers_holder '
+     'FOREIGN KEY (account_id, '
+     'active_store_forward_transfer_id) '
+     'REFERENCES app.account_relay_admissions '
+     '( account_id, transfer_id)', 1),
+    ('RA-B1 head state matrix genesis shape',
+     '(generation = 1 AND last_observed_at IS NULL '
+     'AND active_store_forward_transfer_id IS NULL)', 1),
+    ('RA-B4 meter genesis used zero',
+     'NEW.used_bytes <> 0', 1),
+    ('RA-B4 meter genesis record demanded',
+     'record_found IS NULL', 1),
+    ('RA-B4 used strictly increases',
+     'NEW.used_bytes <= OLD.used_bytes', 1),
+    ('RA-B4 budget exact ceiling',
+     'OR NEW.used_bytes > budget_bytes THEN', 1),
+    ('RA-B4 package cap five percent floored plus fixed',
+     'cap_bytes := declared_bytes '
+     '+ floor(declared_bytes * 5 / 100) + 16777216', 1),
+    ('RA-B4 realtime retry ten percent floored',
+     'cap_bytes + floor(cap_bytes * 10 / 100)', 1),
+    ('RA-B4 meter transfer unique one meter per session',
+     'uq_account_relay_admission_meters_transfer '
+     'UNIQUE (transfer_id)', 1),
+    ('RA-B4 used bytes u64 exact integer',
+     'used_bytes BETWEEN 0 AND 18446744073709551615', 1),
+    ('RA-B6 validator generation equation',
+     'head_row.generation '
+     '<> 1 + record_count + store_forward_ended_count', 1),
+    ('RA-B6 validator meter count equals record count',
+     'meter_count <> record_count', 1),
+    ('RA-B6 validator last observed at or after latest',
+     'head_row.last_observed_at < latest_admitted_at', 1),
+    ('RA-B6 validator free slot means no open store and '
+     'forward record',
+     'store_forward_open_count <> 0', 1),
+    ('RA-B6 validator holder means exactly one open store '
+     'and forward record',
+     'store_forward_open_count <> 1', 1),
+    ('RA-B6 validator queued record demands its meter',
+     "TG_TABLE_NAME = 'account_relay_admissions'", 1),
+    ('RA-B6 validator queued meter demands its record',
+     "TG_TABLE_NAME = 'account_relay_admission_meters'", 1),
+    ('RA-B6 validator holder is latest store and forward',
+     'a.admitted_at > holder_admitted_at', 1),
+    ('RA-B6 validator ended store and forward count phase '
+     'set',
+     "t.channel = 'store_and_forward' "
+     "AND t.phase IN ( 'completed', 'cancelled', "
+     "'expired', 'invalidated', 'failed')", 1),
+    ('preflight exact 24 applied rows', '<> 24', 1),
+    ('preflight own state row',
+     "'24:0024_account_relay_admission.sql'", 1),
+    ('preflight migrator session',
+     "session_user <> 'duetvault_migrator'", 1),
+    ('preflight owner role',
+     "current_user <> 'duetvault_owner'", 1),
+    ('preflight two prerequisite tables',
+     'AND relowner = owner_oid) <> 2', 1),
+    ('preflight planted head table named',
+     "'account_relay_admission_ledgers'", 1),
+    ('preflight planted record table named, validator '
+     'snapshot table',
+     "'account_relay_admissions'", 2),
+    ('preflight planted meter table named, validator '
+     'snapshot table',
+     "'account_relay_admission_meters'", 2),
+    ('preflight planted window index named',
+     "'ix_account_relay_admissions_account_admitted'", 1),
+    ('preflight planted meter unique index named',
+     "'uq_account_relay_admission_meters_transfer'", 1),
+    ('preflight planted validator function named',
+     "'validate_account_relay_admissions'", 1),
+    ('RA-B2 admitted whole seconds',
+     'EXTRACT(EPOCH FROM admitted_at) '
+     '= FLOOR(EXTRACT(EPOCH FROM admitted_at))', 1),
+]
+BOUND_MARKERS_0024 = [
+    ('realtime window 86400', r'\b86400\b', 1),
+    ('store and forward window 2592000', r'\b2592000\b', 1),
+    ('package cap fixed allowance', r'\b16777216\b', 1),
+    ('generation ceiling', r'\b1000000000\b', 2),
+    ('u64 used byte ceiling', r'\b18446744073709551615\b', 1),
+    ('clock window ahead', "interval '60 seconds'", 2),
+    ('clock window behind', "interval '300 seconds'", 2),
+]
+
+# The exact append-after-grants ACL of slice 0024: PUBLIC
+# revoked on the three tables and four functions, the app role
+# granted exactly the guard-gated privileges, the worker role
+# granted nothing and no relay role created. Parsed with the
+# same matrix parser as bootstrap 0000 and slice 0019.
+EXPECTED_GRANTS_0024 = {
+    ("select", "app.account_relay_admission_ledgers",
+     "duetvault_app"),
+    ("insert", "app.account_relay_admission_ledgers",
+     "duetvault_app"),
+    ("update", "app.account_relay_admission_ledgers",
+     "duetvault_app"),
+    ("select", "app.account_relay_admissions",
+     "duetvault_app"),
+    ("insert", "app.account_relay_admissions",
+     "duetvault_app"),
+    ("select", "app.account_relay_admission_meters",
+     "duetvault_app"),
+    ("insert", "app.account_relay_admission_meters",
+     "duetvault_app"),
+    ("update", "app.account_relay_admission_meters",
+     "duetvault_app"),
+}
+EXPECTED_REVOKES_0024 = {
+    ("all", "table app.account_relay_admissions", "public"),
+    ("all", "table app.account_relay_admission_ledgers",
+     "public"),
+    ("all", "table app.account_relay_admission_meters",
+     "public"),
+    ("all",
+     "function app.guard_account_relay_admission_ledgers()",
+     "public"),
+    ("all", "function app.guard_account_relay_admissions()",
+     "public"),
+    ("all",
+     "function app.guard_account_relay_admission_meters()",
+     "public"),
+    ("all", "function app.validate_account_relay_admissions()",
+     "public"),
+}
+
+
+def validate_0024(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0024."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    check(not alters,
+          f"0024 no ALTER in slice 0024 (found {sorted(alters)})")
+    for label in classify_failures:
+        check(False, label)
+
+    _check_header(check, lower, "0024 ")
+    check("append-after-grants" in lower
+          and "0019 is immutable" in lower
+          and "24:0024_account_relay_admission.sql" in lower,
+          "0024 header states the append-after-grants shape")
+    check("unknown, never" in lower
+          and "backfills nothing" in lower,
+          "0024 header states missing head unknown fail-closed, "
+          "no backfill")
+    _check_guard_markers(
+        check, sql, "0024",
+        ("RA-B1", "RA-B2", "RA-B3", "RA-B4", "RA-B5", "RA-B6",
+         "RA-B7"))
+    # RA-B5 bundle order, pinned as prose because the protocol
+    # lives in the header and guard comments (the semantic
+    # texts strip comments, so no marker or hash sees it): the
+    # record is written before its meter and the head CAS after
+    # both, since the validator equation judges the bundle the
+    # head generation states, and the release follows the
+    # terminal transfer CAS and its operation reference in the
+    # same transaction. Both statements of each order must
+    # carry the exact sequence.
+    prose = re.sub(r"\s+", " ", lower.replace("--", " "))
+    check(prose.count(
+              "lock the transfer row, genesis or lock the "
+              "admission head for update, write the admission "
+              "record, write the meter, cas the head, then "
+              "audit and outbox") == 2
+          and prose.count(
+              "cas the transfer to its terminal phase, write "
+              "its operation reference, then release the "
+              "head") == 2
+          and "write the meter, write the admission record"
+              not in prose
+          and "release the head, then cas the transfer"
+              not in prose,
+          "0024 RA-B5 admit and release bundle order exact in "
+          "header and guard comments (record before meter "
+          "before head CAS, release after terminal CAS and "
+          "its reference)")
+
+    check(kinds == EXPECTED_KINDS_0024,
+          f"0024 statement-kind sequence exact ({kinds})")
+
+    _check_hashes(check, objects, EXPECTED_HASHES_0024, "0024 ")
+
+    _check_tables(
+        check, tables, EXPECTED_TABLES_0024,
+        EXPECTED_COLUMNS_0024, EXPECTED_CONSTRAINTS_0024,
+        "0024 ",
+        f"0024 table set exact (found {sorted(tables)})")
+    for absent in ("updated_at", "manifest_digest",
+                   "sequence"):
+        check(absent not in scan,
+              f"0024 has no {absent} column or axis")
+    check(re.search(r"\bfence\b", scan) is None,
+          "0024 has no fence column or axis")
+
+    check(set(indexes) == EXPECTED_INDEXES_0024,
+          "0024 index set exact "
+          f"(found {sorted(indexes)})")
+    check(re.search(
+              r"CREATE INDEX "
+              r"ix_account_relay_admissions_account_admitted "
+              r"ON app\.account_relay_admissions "
+              r"\(account_id, admitted_at\);", flat) is not None,
+          "0024 ix_account_relay_admissions_account_admitted "
+          "window index exact")
+    _check_functions(
+        check, flat, code, functions, EXPECTED_FUNCTIONS_0024,
+        "0024 ", "0024 no SET other than search_path pins")
+    # Guard rejections reuse the one generic guard_fail; the
+    # only RAISE EXCEPTION statements are the seven preflight
+    # raises with their one generic message.
+    check(flat.count("PERFORM app.guard_fail()") == 12
+          and flat.count("RAISE EXCEPTION") == 7
+          and flat.count(
+              "RAISE EXCEPTION "
+              "'duetvault account relay admission preflight "
+              "failed'") == 7,
+          "0024 guard errors reuse guard_fail, preflight "
+          "raises are the seven generic ones")
+    check("DETAIL" not in code,
+          "0024 no DETAIL in guard errors")
+    _check_triggers(check, triggers, EXPECTED_TRIGGERS_0024,
+                    "0024 ")
+    check(flat.count("DEFERRABLE INITIALLY DEFERRED") == 3,
+          "0024 deferred: three bundle-validator constraint "
+          "triggers only, no deferred foreign key")
+
+    _check_execute_and_returns(
+        check, scan, function_bodies, EXPECTED_FUNCTIONS_0024,
+        EXPECTED_RETURN_COUNTS_0024, len(EXPECTED_TRIGGERS_0024),
+        "0024 ", "0024 EXECUTE only as trigger EXECUTE FUNCTION")
+
+    _check_markers(check, flat, MARKERS_0024,
+                   BOUND_MARKERS_0024, "0024 ")
+    record_guard_body = norm(strip_sql(
+        function_bodies.get("guard_account_relay_admissions", ""),
+        strip_strings=False))
+    check(flat.count("FOR SHARE") == 5
+          and flat.count("FOR UPDATE") == 1
+          and flat.count("FROM app.accounts") == 1
+          and flat.count("FROM app.account_vault_transfers")
+              == 2
+          and flat.count("JOIN app.account_vault_transfers")
+              == 8
+          and flat.count("FROM app.account_relay_admissions")
+              == 12
+          and flat.count(
+              "FROM app.account_relay_admission_ledgers") == 2
+          and flat.count(
+              "FROM app.account_relay_admission_meters") == 2
+          and 0 <= record_guard_body.find(
+              "FROM app.account_vault_transfers")
+              < record_guard_body.find("FOR UPDATE")
+          and "FROM app.account_locks" not in flat
+          and "FROM app.account_recovery_key_attempts"
+              not in flat
+          and "FROM app.account_otp_defences" not in flat
+          and "FROM app.account_vault_backups" not in flat
+          and "FROM app.account_operation_ledger_entries"
+              not in flat
+          and "FROM app.spaces" not in flat,
+          "0024 guards read only the accounts presence, the "
+          "transfer rows and their own rows, transfer row "
+          "share-locked before the head update lock (lock, "
+          "recovery, OTP, backup, space, ledger and assertion "
+          "material are the caller's side)")
+
+    _check_references_and_instants(check, scan, "0024 ",
+                                   expected_references=4)
+
+    # Forbidden words and phrases, with two preflight
+    # exceptions pinned by exact count instead: quote_ident
+    # appears only in the two empty-search_path pins of the
+    # preflight (as in slice 0019, never dynamic SQL), and
+    # IF NOT EXISTS only as its schema-owner assert (never a
+    # create-if-missing). The fragment scan strips only the
+    # fixed declared-size and preflight session_user naming
+    # families before judging secret-bearing fragments, so no
+    # digest, channel-copy or budget axis can hide in this
+    # slice: the declared size is read from the transfer row
+    # exactly once, in the meter guard.
+    for word in FORBIDDEN_WORDS_0024:
+        check(re.search(rf"\b{word}\b", scan) is None,
+              f"0024 absent in code: {word!r}")
+    for phrase in FORBIDDEN_PHRASES:
+        if phrase in ("if not exists", "quote_ident"):
+            continue
+        check(phrase not in scan,
+              f"0024 absent in code: {phrase!r}")
+    for pattern, label in FORBIDDEN_PATTERNS:
+        check(re.search(pattern, scan) is None,
+              f"0024 absent in code: {label}")
+    check(scan.count("quote_ident") == 2
+          and scan.count("if not exists") == 1,
+          "0024 quote_ident and IF NOT EXISTS only in the "
+          "preflight pins")
+    check(flat.count("declared_vault_ciphertext_bytes") == 1,
+          "0024 declared size derived from the transfer row "
+          "exactly once, never stored")
+    check(re.search(r"\bpublic_\w+", scan) is None,
+          "0024 absent in code: 'public_*' identifier")
+    check(re.search(r"\b\w+_token\b", scan) is None,
+          "0024 absent in code: '*_token' identifier")
+    identifiers = re.findall(r"[a-z][a-z0-9_]*", scan)
+
+    def _strip_allowlisted(identifier: str) -> str:
+        for allowed in (
+                "declared_vault_ciphertext_bytes",
+                "session_user"):
+            identifier = identifier.replace(allowed, "")
+        return identifier
+
+    check(all(
+        not any(fragment in _strip_allowlisted(identifier)
+                for fragment in (
+                    "secret", "plaintext", "digest", "password",
+                    "token", "pii", "hmac", "pepper", "passkey",
+                    "session", "payload", "email", "code",
+                    "device", "credential", "address", "phone",
+                    "signature", "bearer", "jwt", "salt",
+                    "nonce", "cookie", "url", "location",
+                    "private", "label", "manifest",
+                    "ciphertext", "assertion", "attestation",
+                    "evidence", "wipe", "push", "content",
+                    "verification"))
+        for identifier in identifiers),
+        "0024 no secret-bearing identifier fragment outside "
+        "the declared-size and session_user allowlist")
+    # PUBLIC appears only as the revoke target of the seven
+    # append-after-grants revokes, and the parsed grant/revoke
+    # matrices are exact: no worker grant, no delete on any
+    # table, no update on the records, no grant option, no
+    # ALL PRIVILEGES, no TRUNCATE, REFERENCES, TRIGGER or
+    # MAINTAIN privilege, and no relay role named anywhere.
+    check(len(re.findall(r"\bpublic\b", scan)) == 7
+          and scan.count("from public") == 7,
+          "0024 PUBLIC only as the seven revoke targets")
+    statements = _grant_statements(sql)
+    grant_matrix, grant_unparsed = _parse_grant_matrix(
+        statements, "grant")
+    revoke_matrix, revoke_unparsed = _parse_grant_matrix(
+        statements, "revoke")
+    check(grant_matrix == EXPECTED_GRANTS_0024
+          and not grant_unparsed,
+          "0024 grant matrix exact, app only "
+          f"(found {sorted(grant_matrix)}, "
+          f"unparsed {grant_unparsed})")
+    check(revoke_matrix == EXPECTED_REVOKES_0024
+          and not revoke_unparsed,
+          "0024 revoke matrix exact, PUBLIC only "
+          f"(found {sorted(revoke_matrix)}, "
+          f"unparsed {revoke_unparsed})")
+    check("duetvault_worker" not in scan
+          and "duetvault_relay" not in scan
+          and "with grant option" not in scan
+          and "all privileges" not in scan
+          and re.search(r"\btruncate\b|\bmaintain\b",
+                        scan) is None,
+          "0024 no worker or relay grant, grant option, ALL "
+          "PRIVILEGES or TRUNCATE/MAINTAIN privilege")
+    check(sorted(set(re.findall(r"\bduetvault_[a-z_]+\b",
+                                 scan))) == ["duetvault_app"],
+          "0024 only the app role is named in code")
+
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0024, EXPECTED_INDEXES_0024,
+        EXPECTED_TRIGGERS_0024, EXPECTED_TABLES_0024,
+        EXPECTED_FUNCTIONS_0024,
+        "0024 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0024 identifiers fit the 63-byte PostgreSQL limit",
+        "0024 ")
+
+    # Parentheses balance plus dollar-quote pairing: the four
+    # functions and the one preflight DO block.
+    depth, balanced = 0, True
+    for char in bare:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            balanced = False
+            break
+    check(balanced and depth == 0,
+          "0024 parentheses are balanced")
+    check(bare.count("$$") == 2 * (len(EXPECTED_FUNCTIONS_0024)
+                                   + 1),
+          "0024 dollar-quote markers pair with function and "
+          "preflight inventory")
+
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0024(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0024."""
+    once = _fixture_once(sql, "0024 ")
+    nth = _fixture_nth(sql, "0024 ")
+    fixtures = [
+        ("0024 genesis generation 2 allowed rejected",
+         once("NEW.generation <> 1", "NEW.generation <> 2"),
+         True),
+        ("0024 genesis holder allowed rejected",
+         once("OR NEW.active_store_forward_transfer_id "
+              "IS NOT NULL",
+              "OR NEW.active_store_forward_transfer_id "
+              "IS NULL"), True),
+        ("0024 genesis last observed allowed rejected",
+         once("OR NEW.last_observed_at IS NOT NULL",
+              "OR NEW.last_observed_at IS NULL"), True),
+        ("0024 genesis accounts share lock dropped rejected",
+         once("FROM app.accounts\n"
+              "        WHERE account_id = NEW.account_id\n"
+              "        FOR SHARE;",
+              "FROM app.accounts\n"
+              "        WHERE account_id = NEW.account_id;"),
+         True),
+        ("0024 head delete allowed rejected",
+         nth("IF TG_OP = 'DELETE' THEN\n"
+             "        PERFORM app.guard_fail();\n"
+             "    ELSIF TG_OP = 'INSERT' THEN",
+             "IF TG_OP = 'UPDATE' THEN\n"
+             "        PERFORM app.guard_fail();\n"
+             "    ELSIF TG_OP = 'INSERT' THEN", 1), True),
+        ("0024 head generation step two allowed rejected",
+         nth("NEW.generation <> OLD.generation + 1",
+             "NEW.generation <> OLD.generation + 2", 1), True),
+        ("0024 admit last observed backwards allowed rejected",
+         once("OR NEW.last_observed_at\n"
+              "                    >= OLD.last_observed_at)",
+              "OR NEW.last_observed_at\n"
+              "                    <= OLD.last_observed_at)"),
+         True),
+        ("0024 admit realtime holder dropped rejected",
+         once("IS NOT DISTINCT FROM\n"
+              "                    "
+              "OLD.active_store_forward_transfer_id",
+              "IS DISTINCT FROM\n"
+              "                    "
+              "OLD.active_store_forward_transfer_id"), True),
+        ("0024 admit realtime record channel swapped rejected",
+         once("AND t.channel = 'realtime_relay');",
+              "AND t.channel = 'store_and_forward');"), True),
+        ("0024 admit store and forward slot busy allowed "
+         "rejected",
+         once("ELSIF OLD.active_store_forward_transfer_id "
+              "IS NULL",
+              "ELSIF OLD.active_store_forward_transfer_id "
+              "IS NOT NULL"), True),
+        ("0024 admit store and forward record channel swapped "
+         "rejected",
+         once("AND t.channel = 'store_and_forward');",
+              "AND t.channel = 'realtime_relay');"), True),
+        ("0024 release free slot allowed rejected",
+         once("AND OLD.active_store_forward_transfer_id "
+              "IS NOT NULL\n"
+              "            AND "
+              "NEW.active_store_forward_transfer_id IS NULL",
+              "AND OLD.active_store_forward_transfer_id "
+              "IS NULL\n"
+              "            AND "
+              "NEW.active_store_forward_transfer_id IS NULL"),
+         True),
+        ("0024 release last observed moved rejected",
+         once("IS NOT DISTINCT FROM OLD.last_observed_at",
+              "IS DISTINCT FROM OLD.last_observed_at"), True),
+        ("0024 release before terminal allowed rejected",
+         once("branch_ok := release_phase IN (\n"
+              "                'completed',",
+              "branch_ok := release_phase IN (\n"
+              "                'paired', 'completed',"), True),
+        ("0024 record update allowed rejected",
+         once("ELSIF TG_OP = 'UPDATE' THEN\n"
+              "        PERFORM app.guard_fail();\n"
+              "    ELSE\n"
+              "        -- The caller's bundle",
+              "ELSIF TG_OP = 'INSERT' THEN\n"
+              "        PERFORM app.guard_fail();\n"
+              "    ELSE\n"
+              "        -- The caller's bundle"), True),
+        ("0024 record delete allowed rejected",
+         once("result_row := OLD;", "result_row := NEW;"),
+         True),
+        ("0024 record transfer share lock dropped rejected",
+         once("AND transfer_id = NEW.transfer_id\n"
+              "        FOR SHARE;\n"
+              "        SELECT account_id, last_observed_at,",
+              "AND transfer_id = NEW.transfer_id;\n"
+              "        SELECT account_id, last_observed_at,"),
+         True),
+        ("0024 head lock downgraded to share rejected",
+         once("FOR UPDATE;", "FOR SHARE;"), True),
+        ("0024 missing head allowed rejected",
+         once("OR head_found IS NULL",
+              "OR head_found IS NOT NULL"), True),
+        ("0024 local channel admitted rejected",
+         nth("transfer_channel = 'local'",
+             "transfer_channel <> 'local'", 1), True),
+        ("0024 terminal phase admitted rejected",
+         once("transfer_phase NOT IN "
+              "('paired', 'transferring')",
+              "transfer_phase NOT IN "
+              "('paired', 'transferring', 'completed')"),
+         True),
+        ("0024 admitted at pairing deadline allowed rejected",
+         once("NEW.admitted_at >= transfer_pairing_deadline",
+              "NEW.admitted_at > transfer_pairing_deadline"),
+         True),
+        ("0024 admitted before creation allowed rejected",
+         once("NEW.admitted_at < transfer_created_at",
+              "NEW.admitted_at > transfer_created_at"), True),
+        ("0024 clock rollback admitted rejected",
+         once("AND NEW.admitted_at < head_last_observed_at",
+              "AND NEW.admitted_at > head_last_observed_at"),
+         True),
+        ("0024 clock window ahead widened rejected",
+         nth("interval '60 seconds'",
+             "interval '61 seconds'", 1), True),
+        ("0024 clock window behind widened rejected",
+         nth("interval '300 seconds'",
+             "interval '301 seconds'", 2), True),
+        ("0024 window lower bound included rejected",
+         once("a.admitted_at > NEW.admitted_at - CASE",
+              "a.admitted_at >= NEW.admitted_at - CASE"),
+         True),
+        ("0024 window upper bound excluded rejected",
+         once("a.admitted_at <= NEW.admitted_at",
+              "a.admitted_at < NEW.admitted_at"), True),
+        ("0024 cross channel count rejected",
+         once("t.channel = transfer_channel",
+              "t.channel <> transfer_channel"), True),
+        ("0024 fourth session in window allowed rejected",
+         once("in_window >= 3", "in_window > 3"), True),
+        ("0024 third session in window blocked rejected",
+         once("in_window >= 3", "in_window >= 2"), True),
+        ("0024 realtime window shortened by one rejected",
+         once("interval '86400 seconds'",
+              "interval '86399 seconds'"), True),
+        ("0024 realtime window lengthened by one rejected",
+         once("interval '86400 seconds'",
+              "interval '86401 seconds'"), True),
+        ("0024 store and forward window shortened by one "
+         "rejected",
+         once("interval '2592000 seconds'",
+              "interval '2591999 seconds'"), True),
+        ("0024 store and forward window lengthened by one "
+         "rejected",
+         once("interval '2592000 seconds'",
+              "interval '2592001 seconds'"), True),
+        ("0024 store and forward slot busy admitted rejected",
+         once("AND head_holder IS NOT NULL",
+              "AND head_holder IS NULL"), True),
+        ("0024 exact retry primary key account dropped "
+         "rejected",
+         once("pk_account_relay_admissions\n"
+              "        PRIMARY KEY (account_id, transfer_id)",
+              "pk_account_relay_admissions\n"
+              "        PRIMARY KEY (transfer_id)"), True),
+        ("0024 exact retry transfer unique dropped rejected",
+         once("CONSTRAINT uq_account_relay_admissions_transfer\n"
+              "        UNIQUE (transfer_id),",
+              "CONSTRAINT uq_account_relay_admissions_transfer\n"
+              "        UNIQUE (account_id, transfer_id),"),
+         True),
+        ("0024 record foreign key retargeted rejected",
+         once("REFERENCES app.account_vault_transfers (\n"
+              "            account_id, transfer_id)",
+              "REFERENCES app.account_vault_transfers (\n"
+              "            account_id, account_id)"), True),
+        ("0024 holder foreign key retargeted rejected",
+         once("REFERENCES app.account_relay_admissions (\n"
+              "            account_id, transfer_id)",
+              "REFERENCES app.account_relay_admissions (\n"
+              "            transfer_id, transfer_id)"), True),
+        ("0024 meter genesis used nonzero allowed rejected",
+         once("NEW.used_bytes <> 0", "NEW.used_bytes <> 1"),
+         True),
+        ("0024 meter genesis without record allowed rejected",
+         once("record_found IS NULL",
+              "record_found IS NOT NULL"), True),
+        ("0024 meter generation step two allowed rejected",
+         nth("NEW.generation <> OLD.generation + 1",
+             "NEW.generation <> OLD.generation + 2", 2), True),
+        ("0024 used equal replay update allowed rejected",
+         once("NEW.used_bytes <= OLD.used_bytes",
+              "NEW.used_bytes < OLD.used_bytes"), True),
+        ("0024 budget plus one allowed rejected",
+         once("OR NEW.used_bytes > budget_bytes",
+              "OR NEW.used_bytes > budget_bytes + 1"), True),
+        ("0024 package cap percent raised rejected",
+         once("floor(declared_bytes * 5 / 100)",
+              "floor(declared_bytes * 6 / 100)"), True),
+        ("0024 package cap rounding up rejected",
+         once("floor(declared_bytes * 5 / 100)",
+              "ceil(declared_bytes * 5 / 100)"), True),
+        ("0024 realtime retry percent raised rejected",
+         once("floor(cap_bytes * 10 / 100)",
+              "floor(cap_bytes * 11 / 100)"), True),
+        ("0024 realtime retry rounding up rejected",
+         once("floor(cap_bytes * 10 / 100)",
+              "ceil(cap_bytes * 10 / 100)"), True),
+        ("0024 package cap allowance raised by one rejected",
+         once("+ 16777216;", "+ 16777217;"), True),
+        ("0024 meter transfer unique dropped rejected",
+         once("CONSTRAINT "
+              "uq_account_relay_admission_meters_transfer\n"
+              "        UNIQUE (transfer_id),",
+              "CONSTRAINT "
+              "uq_account_relay_admission_meters_transfer\n"
+              "        UNIQUE (account_id, transfer_id),"),
+         True),
+        ("0024 used byte ceiling raised by one rejected",
+         once("18446744073709551615", "18446744073709551616"),
+         True),
+        ("0024 validator head cas omitted allowed rejected",
+         once("head_row.generation\n"
+              "            <> 1 + record_count",
+              "head_row.generation\n"
+              "            < 1 + record_count"), True),
+        ("0024 validator meter count dropped rejected",
+         once("meter_count <> record_count",
+              "meter_count < record_count"), True),
+        ("0024 validator last observed before latest allowed "
+         "rejected",
+         once("< latest_admitted_at",
+              "> latest_admitted_at"), True),
+        ("0024 validator free slot open record allowed "
+         "rejected",
+         once("AND store_forward_open_count <> 0",
+              "AND store_forward_open_count <> 2"), True),
+        ("0024 validator holder two open records allowed "
+         "rejected",
+         once("AND store_forward_open_count <> 1",
+              "AND store_forward_open_count <> 2"), True),
+        ("0024 validator record meter demand dropped rejected",
+         once("TG_TABLE_NAME = 'account_relay_admissions'",
+              "TG_TABLE_NAME = "
+              "'account_relay_admission_ledgers'"), True),
+        ("0024 validator meter record demand dropped rejected",
+         once("TG_TABLE_NAME = "
+              "'account_relay_admission_meters'",
+              "TG_TABLE_NAME = "
+              "'account_relay_admission_ledgers'"), True),
+        ("0024 validator holder not latest allowed rejected",
+         once("a.admitted_at > holder_admitted_at",
+              "a.admitted_at < holder_admitted_at"), True),
+        ("0024 validator ended phase set dropped rejected",
+         once("AND t.phase IN (\n"
+              "            'completed', 'cancelled', 'expired',\n"
+              "            'invalidated', 'failed');",
+              "AND t.phase IN (\n"
+              "            'completed', 'cancelled', 'expired',\n"
+              "            'invalidated');"), True),
+        ("0024 preflight row count lowered to 23 rejected",
+         once("<> 24", "<> 23"), True),
+        ("0024 preflight row count raised to 25 rejected",
+         once("<> 24", "<> 25"), True),
+        ("0024 preflight own state row renamed rejected",
+         once("'24:0024_account_relay_admission.sql'",
+              "'24:0024_account_relay_admissions.sql'"), True),
+        ("0024 preflight session check dropped rejected",
+         once("session_user <> 'duetvault_migrator'",
+              "session_user = 'duetvault_migrator'"), True),
+        ("0024 preflight prerequisite dropped rejected",
+         once("AND relowner = owner_oid) <> 2",
+              "AND relowner = owner_oid) <> 1"), True),
+        ("0024 preflight planted table unnamed rejected",
+         once("'account_relay_admission_meters',",
+              "'account_relay_admission_meter',"), True),
+        ("0024 preflight planted index unnamed rejected",
+         once("'ix_account_relay_admissions_account_admitted',",
+              "'ix_account_relay_admissions_admitted',"), True),
+        ("0024 preflight planted function unnamed rejected",
+         once("'validate_account_relay_admissions'))",
+              "'validate_account_relay_admission'))"), True),
+        ("0024 worker grant added rejected",
+         once("GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_relay_admission_ledgers "
+              "TO duetvault_app;",
+              "GRANT SELECT ON "
+              "app.account_relay_admission_ledgers "
+              "TO duetvault_worker;\n"
+              "GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_relay_admission_ledgers "
+              "TO duetvault_app;"), True),
+        ("0024 head delete grant added rejected",
+         once("GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_relay_admission_ledgers",
+              "GRANT SELECT, INSERT, UPDATE, DELETE\n"
+              "    ON app.account_relay_admission_ledgers"),
+         True),
+        ("0024 records update grant added rejected",
+         once("GRANT SELECT, INSERT\n"
+              "    ON app.account_relay_admissions",
+              "GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_relay_admissions"), True),
+        ("0024 records delete grant added rejected",
+         once("GRANT SELECT, INSERT\n"
+              "    ON app.account_relay_admissions",
+              "GRANT SELECT, INSERT, DELETE\n"
+              "    ON app.account_relay_admissions"), True),
+        ("0024 meters delete grant added rejected",
+         once("GRANT SELECT, INSERT, UPDATE\n"
+              "    ON app.account_relay_admission_meters",
+              "GRANT SELECT, INSERT, UPDATE, DELETE\n"
+              "    ON app.account_relay_admission_meters"),
+         True),
+        ("0024 public revoke dropped rejected",
+         once("REVOKE ALL ON TABLE app.account_relay_admissions",
+              "REVOKE SELECT ON TABLE "
+              "app.account_relay_admissions"), True),
+        ("0024 grant option added rejected",
+         once("ON app.account_relay_admission_meters "
+              "TO duetvault_app;",
+              "ON app.account_relay_admission_meters "
+              "TO duetvault_app WITH GRANT OPTION;"), True),
+        ("0024 channel column added rejected",
+         once("    admitted_at timestamptz NOT NULL,\n"
+              "    CONSTRAINT pk_account_relay_admissions",
+              "    admitted_at timestamptz NOT NULL,\n"
+              "    channel text,\n"
+              "    CONSTRAINT pk_account_relay_admissions"),
+         True),
+        ("0024 manifest digest column added rejected",
+         once("    admitted_at timestamptz NOT NULL,\n"
+              "    CONSTRAINT pk_account_relay_admissions",
+              "    admitted_at timestamptz NOT NULL,\n"
+              "    manifest_digest bytea,\n"
+              "    CONSTRAINT pk_account_relay_admissions"),
+         True),
+        ("0024 declared column added rejected",
+         once("    admitted_at timestamptz NOT NULL,\n"
+              "    CONSTRAINT pk_account_relay_admissions",
+              "    admitted_at timestamptz NOT NULL,\n"
+              "    declared_bytes numeric,\n"
+              "    CONSTRAINT pk_account_relay_admissions"),
+         True),
+        ("0024 budget column added rejected",
+         once("    used_bytes numeric NOT NULL,\n"
+              "    generation bigint NOT NULL,",
+              "    used_bytes numeric NOT NULL,\n"
+              "    budget_bytes numeric,\n"
+              "    generation bigint NOT NULL,"), True),
+        ("0024 updated_at column added rejected",
+         once("    generation bigint NOT NULL,\n"
+              "    CONSTRAINT pk_account_relay_admission_ledgers",
+              "    generation bigint NOT NULL,\n"
+              "    updated_at timestamptz,\n"
+              "    CONSTRAINT pk_account_relay_admission_ledgers"),
+         True),
+        ("0024 alter added rejected",
+         once("\nCOMMIT;",
+              "\nALTER TABLE app.account_relay_admissions "
+              "ADD CONSTRAINT ck_extra "
+              "CHECK (admitted_at IS NOT NULL);"
+              "\nCOMMIT;"), True),
+        ("0024 admit bundle order swapped in text rejected",
+         once("write the admission record, write\n"
+              "-- the meter, cas the head",
+              "write the meter, write\n"
+              "-- the admission record, cas the head"), True),
+        ("0024 release bundle order swapped in text rejected",
+         once("cas the transfer to its terminal\n"
+              "-- phase, write its operation reference, "
+              "then release the head;",
+              "release the head, then cas the transfer "
+              "to its terminal\n"
+              "-- phase, write its operation reference;"),
+         True),
+        ("0024 forbidden words in comment accepted",
+         once("\nCOMMIT;",
+              "\n-- secret plaintext digest password token "
+              "alter drop grant\nCOMMIT;"), False),
+        ("0024 reformat-only accepted",
+         once("CREATE TABLE app.account_relay_admissions (\n",
+              'create\n    table "app".'
+              '"account_relay_admissions" (\n'), False),
+    ]
+    # The semantic fixture groups of the slice spec (preflight
+    # 24 rows and planted objects, worker, delete and record
+    # update grants, channel, digest, declared, budget and
+    # updated_at columns, ALTER, session cap and window
+    # boundaries of both channels with the half-open lower
+    # bound and cross-channel count, slot occupied, release for
+    # another and release before terminal, budget exact and
+    # plus one with floor rounding of both percents, clock
+    # rollback and window, local channel, terminal phase and
+    # pairing deadline, omitted head CAS and meter, holder not
+    # latest, exact-retry rewrite, and the admit and release
+    # bundle text order) must be rejected on a semantic
+    # marker/check, not only on the frozen hash: assert a
+    # non-hash failure for each listed fixture so a future
+    # marker removal cannot silently demote these groups back
+    # to hash-only cover.
+    semantic_labels = {
+        label for label, _, rejected in fixtures if rejected
+    }
+    by_label = {label: mutated for label, mutated, _ in fixtures}
+    for label in sorted(semantic_labels):
+        assert label in by_label, (
+            f"0024 semantic fixture missing: {label}")
+        _, failures = validate_0024(by_label[label])
+        assert any("frozen object hashes" not in failure
+                   for failure in failures), (
+            f"0024 fixture rejected only by hash: {label} "
+            f"(failures: {failures[:3]})")
+    fixtures += _dollar_quote_comment_fixtures(sql, "0024 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(
+        sql, "0024 ")
+    _assert_fixtures_mutated(sql, fixtures, "0024 ")
+    return fixtures
+
+
 # Single enumeration of the frozen 0001..0018 constraint and
 # trigger inventories, shared by the constraint-index and
 # trigger-binding derivations below and by the definition
@@ -22106,6 +23214,8 @@ def main() -> int:
          validate_0022, mutation_fixtures_0022),
         ("0023_account_vault_transfers", MIGRATION_0023,
          validate_0023, mutation_fixtures_0023),
+        ("0024_account_relay_admission", MIGRATION_0024,
+         validate_0024, mutation_fixtures_0024),
         ("migration_runner STATE_INVENTORY_ASSERT_SQL "
          "(executor contract, not executed)", MIGRATION_RUNNER,
          validate_state_inventory_assert,
