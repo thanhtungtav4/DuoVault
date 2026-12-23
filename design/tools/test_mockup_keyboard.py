@@ -81,7 +81,9 @@ FOCUS_FIRST_SCREENS = {8, 12, 22, 28, 30}
 # (Tiêu đề màn 30 không phải nút nên không áp denylist này.)
 FOCUS_FIRST_DENY = re.compile(
     r"xóa|thu hồi|cho xem|cấp quyền|đóng tài khoản|gia hạn|hủy lời mời|"
-    r"rời space|chuyển chủ|mở bằng face id|giả lập chụp|để hệ thống xóa",
+    r"rời space|chuyển chủ|mở bằng face id|giả lập chụp|để hệ thống xóa|"
+    r"mở lại|thêm .* vào space|tôi đã lưu|bật face id|tham gia|"
+    r"chia sẻ lời mời|khóa tài khoản|đăng ký passkey",
     re.IGNORECASE)
 
 VOID = {"meta", "link", "br", "hr", "img", "input", "use", "path", "rect",
@@ -193,6 +195,16 @@ class MockupKeyboardTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
+
+    def test_committed_html_matches_builder_output(self):
+        # HTML đã commit phải là output hiện tại của builder; sửa builder
+        # mà quên sinh lại (hoặc sửa tay HTML) sẽ đỏ ở đây.
+        committed = HERE.parent / "mockup"
+        for name, built in (("prototype.html", self.prototype),
+                            ("mockup-app.html", self.gallery)):
+            self.assertTrue(
+                (committed / name).read_text(encoding="utf-8") == built,
+                f"{name} đã commit lệch output builder — sinh lại mockup")
 
     def test_54_views_each_with_hotspot_and_same_destinations(self):
         views = [n for n in self.proto_nodes if "view" in n.classes]
