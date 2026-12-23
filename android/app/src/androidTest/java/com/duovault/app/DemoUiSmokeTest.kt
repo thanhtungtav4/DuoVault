@@ -1,10 +1,12 @@
 package com.duovault.app
 
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -25,11 +27,13 @@ class DemoUiSmokeTest {
         text(R.string.space_detail_title).assertExists()
         val members = compose.activity.resources.getQuantityString(R.plurals.space_detail_members_count, 2, 2)
         compose.onNodeWithText(members).assertExists()
+        captureScreen("duetvault-android-space-detail")
         text(R.string.common_back).performClick()
         text(R.string.space_demo_family).assertExists()
         text(R.string.tab_settings).performClick()
         text(R.string.settings_plan).performClick()
         text(R.string.quota_title).assertExists()
+        captureScreen("duetvault-android-quota")
         text(R.string.common_lock).performClick()
         text(R.string.lock_heading).assertExists()
     }
@@ -38,6 +42,18 @@ class DemoUiSmokeTest {
     fun packagedMemberResourcesForEnglishAndVietnamese() {
         assertEquals(listOf("0 members", "1 member", "2 members"), memberLabels("en"))
         assertEquals(listOf("0 thành viên", "1 thành viên", "2 thành viên"), memberLabels("vi"))
+    }
+
+    private fun captureScreen(name: String) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val shot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            File(compose.activity.cacheDir, "$name.png").outputStream().use { output ->
+                check(shot.compress(Bitmap.CompressFormat.PNG, 100, output))
+            }
+        } finally {
+            shot.recycle()
+        }
     }
 
     private fun memberLabels(language: String): List<String> {

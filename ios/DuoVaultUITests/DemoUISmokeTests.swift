@@ -15,13 +15,23 @@ final class DemoUISmokeTests: XCTestCase {
         tapButton("Sample family", in: app)
         assertText("Space details", in: app)
         assertText("2 members", in: app, containing: true)
+        attachScreen(app, named: "duetvault-ios-space-detail")
         tapButton("Back", in: app)
         assertText("Sample family", in: app, containing: true)
         tapButton("Settings", in: app)
         tapButton("Plan & owned-space storage (demo)", in: app)
         assertText("Plan & storage", in: app)
+        attachScreen(app, named: "duetvault-ios-quota")
         tapButton("Lock the vault and return to the lock gate", in: app)
         assertText("Your vault is locked", in: app)
+    }
+
+    @MainActor
+    private func attachScreen(_ app: XCUIApplication, named name: String) {
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
     }
 
     @MainActor
