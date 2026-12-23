@@ -1902,8 +1902,8 @@ python3 backend/db/check_static.py
 ```
 
 Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + ba mươi
-migration + hằng assert của runner; tổng 5717 kiểm
-tra/2461 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+migration + hằng assert của runner; tổng 5982 kiểm
+tra/2468 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1989,7 +1989,13 @@ fail-closed và so sánh null-safe `IS DISTINCT FROM`
 migrator-in-owner set-only/event trigger/inventory,
 exact-array thêm/bỏ/trùng hàng và thêm pin; fixture bị reject đỏ ở
 marker/nesting/verbatim/exact-array/definition/ACL thật,
-không chỉ hash).
+không chỉ hash). Suite recfield cross-file (không slice mới)
+suy lại cột của 59 bảng, 118 trigger và 86 trigger function
+từ toàn chuỗi, pin exact, và kiểm mọi đọc `NEW.`/`OLD.` chỉ
+chạm cột có trên bảng mà nhánh `IF TG_TABLE_NAME` của nó cho
+phép — guard AND/OR cùng biểu thức không được tính là bảo vệ
+(anti-pattern 0024/0020 đã sửa ở 0029/0030); 265 kiểm tra và
+7 fixture đột biến.
 Riêng bootstrap 0000 có 67 kiểm tra và 73 fixture đột biến,
 slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm

@@ -31919,6 +31919,284 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Cross-file recfield suite (added after slice 0030, no new slice).
+# A trigger function shared by several tables must never read
+# NEW.<col> / OLD.<col> where <col> is absent from a table the
+# trigger can fire on: PostgreSQL raises a recfield error at
+# execution instead of judging the row (the slice 0024 BLOCK,
+# repaired by 0029, and the slice 0020 validator, repaired by
+# 0030). A TG_TABLE_NAME conjunct in the same AND/OR expression
+# does not protect the read, because expression evaluation order
+# is not guaranteed; only a nested IF TG_TABLE_NAME = '<table>'
+# THEN ... ELSE ... END IF branch narrows the tables a read can
+# fire on. This suite re-derives, from the concatenated chain
+# text, every table's columns (CREATE TABLE plus ALTER TABLE
+# ADD COLUMN), every trigger (latest definition per name) and
+# every trigger function body (latest definition per name), then
+# checks each NEW./OLD. read against the tables its branch
+# context allows. Inventories are pinned exact so a new table,
+# trigger or function forces a conscious update here.
+_RECFIELD_TABLES = 59
+_RECFIELD_TRIGGERS = 118
+_RECFIELD_FUNCTIONS = 86
+_RECFIELD_MULTI_TABLE = 19
+
+
+def _recfield_chain_text() -> str:
+    parts = []
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        parts.append(f"-- FILE: {path.name}\n"
+                     + path.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+def validate_recfield_chain(chain: str):
+    checker = _Checker()
+    check = checker.check
+    text = "\n".join(
+        line for line in chain.splitlines()
+        if not line.strip().startswith("--"))
+    tables: dict[str, set[str]] = {}
+    for match in re.finditer(
+            r"CREATE TABLE (?:IF NOT EXISTS )?"
+            r"(?:app\.|migration\.)?(\w+)\s*\((.*?)\n\);",
+            text, re.S | re.I):
+        cols = tables.setdefault(match.group(1), set())
+        for line in match.group(2).splitlines():
+            col = re.match(r"^\s{4}(\w+)\b", line)
+            if col and col.group(1).upper() not in (
+                    "CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK",
+                    "FOREIGN", "EXCLUDE", "LIKE"):
+                cols.add(col.group(1))
+    for match in re.finditer(
+            r"ALTER TABLE (?:app\.|migration\.)?(\w+)(.*?);",
+            text, re.S | re.I):
+        for col in re.findall(
+                r"ADD COLUMN (?:IF NOT EXISTS )?(\w+)",
+                match.group(2), re.I):
+            tables.setdefault(match.group(1), set()).add(col)
+    check(not re.search(r"\bDROP COLUMN\b|\bRENAME COLUMN\b",
+                        text, re.I),
+          "recfield chain has no DROP/RENAME COLUMN the "
+          "column derivation would miss")
+    functions: dict[str, str] = {}
+    for match in re.finditer(
+            r"CREATE (?:OR REPLACE )?FUNCTION\s+"
+            r"(?:app\.)?(\w+)\s*\((.*?)\)\s*RETURNS\s+(\w+)"
+            r"(.*?)AS \$\$(.*?)\$\$;",
+            text, re.S | re.I):
+        if match.group(3).lower() == "trigger":
+            functions[match.group(1)] = match.group(5)
+    triggers: dict[str, tuple[str, str]] = {}
+    for match in re.finditer(
+            r"CREATE (?:CONSTRAINT )?TRIGGER\s+(\w+)\s+"
+            r"([^;]*?)\bON (?:app\.)?(\w+)\b([^;]*?)"
+            r"EXECUTE (?:FUNCTION|PROCEDURE)\s+"
+            r"(?:app\.)?(\w+)",
+            text, re.S | re.I):
+        triggers[match.group(1)] = (match.group(3),
+                                    match.group(5))
+    check(len(tables) == _RECFIELD_TABLES,
+          f"recfield table inventory exact "
+          f"({len(tables)} != {_RECFIELD_TABLES})")
+    check(len(triggers) == _RECFIELD_TRIGGERS,
+          f"recfield trigger inventory exact "
+          f"({len(triggers)} != {_RECFIELD_TRIGGERS})")
+    check(len(functions) == _RECFIELD_FUNCTIONS,
+          f"recfield trigger-function inventory exact "
+          f"({len(functions)} != {_RECFIELD_FUNCTIONS})")
+    by_function: dict[str, set[str]] = {}
+    for table, function in triggers.values():
+        by_function.setdefault(function, set()).add(table)
+    check(len(by_function) == _RECFIELD_FUNCTIONS
+          and set(by_function) == set(functions),
+          "recfield every trigger function defined exactly "
+          "and every defined trigger function attached")
+    check(sum(1 for tabs in by_function.values()
+              if len(tabs) > 1) == _RECFIELD_MULTI_TABLE,
+          "recfield multi-table function count exact")
+    check(all(table in tables for table, _ in triggers.values()),
+          "recfield every trigger table has derived columns")
+    word_re = re.compile(
+        r"\b(IF|ELSIF|ELSE|END\s+IF|CASE|END|THEN)\b"
+        r"|\b(NEW|OLD)\.(\w+)", re.I)
+    for function in sorted(by_function):
+        body = functions.get(function, "")
+        all_tables = by_function[function]
+        stack: list[set[str] | None] = [None]
+        reads = 0
+        bad_reads: list[str] = []
+
+        def allowed_tables() -> set[str]:
+            allowed = all_tables
+            for ctx in stack:
+                if ctx is not None:
+                    allowed = allowed & ctx
+            return allowed
+
+        def judge(cond: str, outer: set[str]) -> None:
+            nonlocal reads
+            for field in re.finditer(
+                    r"\b(NEW|OLD)\.(\w+)", cond):
+                reads += 1
+                bad = sorted(
+                    t for t in outer
+                    if field.group(2) not in tables[t])
+                if bad:
+                    bad_reads.append(
+                        f"IF-condition {field.group(0)} "
+                        f"missing on {bad}")
+
+        def guard_tables(cond: str) -> set[str] | None:
+            guard = re.search(
+                r"TG_TABLE_NAME\s*=\s*'(\w+)'", cond)
+            if (guard and not re.search(
+                    r"\b(NEW|OLD)\.", cond, re.I)
+                    and not re.search(
+                        r"\b(AND|OR|CASE)\b", cond, re.I)):
+                return {guard.group(1)}
+            return None
+
+        tokens = list(word_re.finditer(body))
+        index = 0
+        case_depth = 0
+        while index < len(tokens):
+            match = tokens[index]
+            index += 1
+            if match.group(2):
+                reads += 1
+                bad = sorted(
+                    t for t in allowed_tables()
+                    if match.group(3) not in tables[t])
+                if bad:
+                    bad_reads.append(
+                        f"{match.group(2)}.{match.group(3)} "
+                        f"missing on {bad}")
+                continue
+            head = re.sub(r"\s+", " ",
+                          match.group(1).upper())
+            if head == "CASE":
+                case_depth += 1
+            elif head == "END":
+                if case_depth:
+                    case_depth -= 1
+            elif head in ("IF", "ELSIF"):
+                # Condition runs to the THEN at CASE depth
+                # zero, so a CASE inside the condition cannot
+                # truncate it and hide a foreign-column read.
+                depth = 0
+                cond_end = None
+                scan = index
+                while scan < len(tokens):
+                    word = tokens[scan].group(1)
+                    word = (re.sub(r"\s+", " ", word.upper())
+                            if word else "")
+                    if word == "CASE":
+                        depth += 1
+                    elif word == "END" and depth:
+                        depth -= 1
+                    elif word == "THEN" and not depth:
+                        cond_end = tokens[scan].start()
+                        break
+                    scan += 1
+                if cond_end is None:
+                    bad_reads.append("unterminated IF")
+                    break
+                cond = body[match.end():cond_end]
+                if head == "IF":
+                    judge(cond, allowed_tables())
+                    stack.append(guard_tables(cond))
+                else:
+                    outer = all_tables
+                    for ctx in stack[:-1]:
+                        if ctx is not None:
+                            outer = outer & ctx
+                    judge(cond, outer)
+                    stack[-1] = guard_tables(cond)
+                index = scan + 1
+            elif head == "ELSE" and not case_depth:
+                top = stack[-1]
+                if top is not None and len(top) == 1:
+                    stack[-1] = all_tables - top
+            elif head == "END IF":
+                if len(stack) > 1:
+                    stack.pop()
+        check(not bad_reads,
+              f"recfield {function} every NEW/OLD read "
+              f"exists on its branch tables: "
+              f"{bad_reads[:3]}")
+        check(len(stack) == 1,
+              f"recfield {function} IF nesting balanced")
+        check(reads > 0 or function == "reject_ledger_mutation",
+              f"recfield {function} body parsed with reads")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_recfield_chain(chain: str):
+    def once(old: str, new: str) -> str:
+        assert chain.count(old) == 1, (
+            f"recfield fixture anchor x{chain.count(old)}: "
+            f"{old[:60]}")
+        return chain.replace(old, new)
+
+    fixtures = [
+        ("recfield unknown column read rejected",
+         once("IF TG_TABLE_NAME = 'account_closures' THEN\n"
+              "        IF NEW.last_operation_id IS NOT NULL",
+              "IF TG_TABLE_NAME = 'account_closures' THEN\n"
+              "        IF NEW.no_such_column IS NOT NULL"),
+         True),
+        ("recfield AND-guard read rejected",
+         once("IF TG_TABLE_NAME = 'account_locks' THEN\n"
+              "        IF NEW.last_operation_id IS NOT NULL",
+              "IF TG_TABLE_NAME = 'account_locks'\n"
+              "            AND NEW.last_operation_id "
+              "IS NOT NULL THEN\n"
+              "        IF NEW.last_operation_id "
+              "IS NOT NULL"),
+         True),
+        ("recfield validator attached to foreign table "
+         "rejected",
+         chain + "\nCREATE CONSTRAINT TRIGGER "
+         "trg_recfield_plant_valid\n"
+         "    AFTER INSERT ON app.account_closures\n"
+         "    DEFERRABLE INITIALLY DEFERRED\n"
+         "    FOR EACH ROW\n"
+         "    EXECUTE FUNCTION "
+         "app.validate_account_vault_transfers();\n",
+         True),
+        ("recfield ELSE-branch foreign column rejected",
+         once("AND transfer_id = NEW.transfer_id;\n"
+              "        IF head_row.account_id IS NULL\n"
+              "            OR NEW.resulting_generation "
+              "> head_row.generation",
+              "AND transfer_id = NEW.transfer_id;\n"
+              "        IF head_row.account_id IS NULL\n"
+              "            OR NEW.generation "
+              "> head_row.generation"),
+         True),
+        ("recfield CASE-guard read rejected",
+         once("IF TG_TABLE_NAME = 'account_closures' THEN\n"
+              "        IF NEW.last_operation_id IS NOT NULL",
+              "IF (CASE WHEN TG_TABLE_NAME "
+              "= 'account_closures' "
+              "THEN NEW.last_operation_id END) IS NOT NULL\n"
+              "        IF NEW.last_operation_id IS NOT NULL"),
+         True),
+        ("recfield dropped trigger rejected",
+         once("CREATE CONSTRAINT TRIGGER "
+              "trg_account_vault_transfer_operations_valid",
+              "CREATE CONSTRAINT TRIGGER "
+              "trg_account_vault_transfers_valid"),
+         True),
+        ("recfield comment-only change accepted",
+         chain + "\n-- recfield fixture comment\n", False),
+    ]
+    _assert_fixtures_mutated(chain, fixtures, "recfield ")
+    return fixtures
+
+
 def main() -> int:
     suites = [
         ("0000_roles (bootstrap, not a migration)", BOOTSTRAP_0000,
@@ -31984,6 +32262,10 @@ def main() -> int:
         ("0030_account_lock_validator",
          MIGRATION_0030, validate_0030,
          mutation_fixtures_0030),
+        ("recfield chain (cross-file NEW/OLD column "
+         "derivation)", MIGRATIONS_DIR,
+         validate_recfield_chain,
+         mutation_fixtures_recfield_chain),
         ("migration_runner STATE_INVENTORY_ASSERT_SQL "
          "(executor contract, not executed)", MIGRATION_RUNNER,
          validate_state_inventory_assert,
@@ -31993,10 +32275,13 @@ def main() -> int:
     total_fixtures = 0
     failed = 0
     for label, path, validator, fixture_fn in suites:
-        if not path.is_file():
+        if validator is validate_recfield_chain:
+            sql = _recfield_chain_text()
+        elif not path.is_file():
             print(f"FAIL checked file exists: {path}")
             return 1
-        sql = path.read_text(encoding="utf-8")
+        else:
+            sql = path.read_text(encoding="utf-8")
         checks, failures = validator(sql)
         total_checks += checks
         for failure in failures:
