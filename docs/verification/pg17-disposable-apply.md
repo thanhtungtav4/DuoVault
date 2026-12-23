@@ -140,6 +140,53 @@ derivation `0025–0027` đã sửa phía checker như trên, chờ
 Dot chạy lại PG17 thật + cross-review; bằng chứng dưới
 đây vẫn là lượt 0000–0022 lịch sử.
 
+## Trạng thái fixture sau slice 0029–0030 (chưa chạy PG17 thật)
+
+Slice 0029 (sửa validator nhận phiên relay: hai disjunct
+pairing đọc `NEW.transfer_id` trong main OR-chain làm
+snapshot đầu sổ lỗi tại commit, không bundle admission
+nào commit được) và slice 0030 (sửa validator khóa tài
+khoản cùng anti-pattern: hai IF per-snapshot AND-guard
+đọc `NEW.last_operation_*` ngoài hàng đầu sổ làm snapshot
+operation/lịch sử và DELETE lịch sử lỗi tại commit, không
+chuyển khóa nào commit được, genesis đơn độc commit
+được) đều là function-replace repair append-after-grants,
+không đổi ròng catalog: fixture `tools/db/test_pg17.py`
+đã bump `LAST_MIGRATION` 28→29→30, catalog assert giữ
+nguyên 59 bảng, 87 hàm, 162 index, 118 trigger, không
+nới assertion nào. Theo thiết kế fixture: sau 0028, plant
+34 dạng drift trên object 0029 pin kèm hàng state 29, đòi
+file 0029 fail preflight, rollback từng plant, áp 0029
+sạch; rồi một đầu khóa genesis exact commit thật và đứng
+suốt phần còn lại của fixture (trạng thái duy nhất body
+0020 nhận, để lượt áp sạch 0030 chứng minh preflight
+0030 nhận hàng đầu genesis chứ không chỉ bảng rỗng; mọi
+đếm hàng plant sau đó mang baseline một tài khoản/một
+đầu), một bundle chuyển khóa hợp lệ ép snapshot
+operation immediate dưới body 0020 đòi lỗi (defect thật,
+rollback), plant 36 dạng drift trên object 0030 pin —
+gồm hàng operation, hàng lịch sử và hàng đầu qua genesis
+trồng cạnh đầu genesis seed — kèm hàng state 30, đòi
+file 0030 fail preflight, rollback từng plant, áp 0030
+sạch và chạy lại không pending. Sau lượt áp sạch, plant
+hàng relay của 0029 (genesis đầu sổ, bundle admission hợp
+lệ, bundle thiếu meter bị reject) và plant hàng khóa của
+0030 (genesis, bundle khóa hợp lệ và bundle initiate kèm
+lịch sử phán tại trạng thái commit, bundle thiếu hàng
+operation/lịch sử và snapshot DELETE lịch sử bị reject)
+ép validator immediate trong transaction rollback.
+Toàn bộ đoạn này là mô tả thiết kế fixture trong code:
+**0029 và 0030 chưa áp, chưa proven trên PostgreSQL 17
+thật** trong môi trường viết slice này (không Docker/
+PostgreSQL 17), và bằng chứng thật ở các mục dưới vẫn là
+lượt lịch sử tới 0022 cùng lượt PR #19 dừng ở preflight
+0025 sau khi 0000–0024 commit. Chỉ lượt fixture chạy
+xanh trên PG17 thật — gồm plant lỗi body cũ trước 0030,
+đầu genesis seed qua preflight 0030 và bundle khóa/
+initiate qua validator đã thay — mới đóng hai defect
+validator 0024 và 0020; tài liệu này không tuyên bố đã
+đóng, không tick gate, không nâng AC.
+
 ## Bằng chứng 0000–0022
 
 - Nền trước khi sửa: **538fdd4eaab629412a03e6dab88cf60f04a73614**.

@@ -393,7 +393,7 @@ tự nên thêm/bỏ/trùng hàng không còn lỗ subset) và
 fixture PG17 mang 34 plant preflight 0029 (guard
 function/trigger, relacl/column ACL/constraint/cột/RLS/
 policy/rule/trigger thừa/inheritance/FK, hàng trồng sẵn,
-ACL `migration`/state, object thừa, event trigger) cộng
+ACL `migration`/state, object thừa, sequence) cộng
 plant hàng regression sau lượt áp sạch: genesis đầu sổ
 generation 1 hai trục null ép
 `trg_account_relay_admission_ledgers_valid` immediate

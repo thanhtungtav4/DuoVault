@@ -13,11 +13,13 @@ thứ sáu và slice ALTER đầu tiên của chuỗi), slice 0026
 thứ hai), slice 0027 (former-recipient + kind thông báo
 pending, append-after-grants thứ tám và slice ALTER thứ ba),
 slice 0028 (audit ACL append-after-grants, thứ chín,
-audit-only không grant/revoke/alter/create) và slice 0029
+audit-only không grant/revoke/alter/create), slice 0029
 (sửa validator nhận phiên relay, append-after-grants thứ
-mười, function-replace repair một body) là nháp chưa áp
-dụng trên PostgreSQL 17 thật, chưa parser-verified. Fixture
-PG17 đã bump `LAST_MIGRATION` 22→29
+mười, function-replace repair một body) và slice 0030
+(sửa validator khóa tài khoản, append-after-grants thứ
+mười một, function-replace repair một body) là nháp chưa
+áp dụng trên PostgreSQL 17 thật, chưa parser-verified.
+Fixture PG17 đã bump `LAST_MIGRATION` 22→30
 kèm assert ledger/catalog exact và plant-test preflight 0025
 (29 plant trên bốn bảng đích, gồm plant PK bảng tham chiếu ngoài target bị thay bằng UNIQUE cùng cột/cùng tên `pk_`), 0026 (27 plant trên hai
 bảng đích, function pin, bảng begin-refs có sẵn và hai plant
@@ -49,14 +51,38 @@ guard trigger tạo lại kèm `WHEN`/`UPDATE OF`, worker/app
 thừa trên relacl/column ACL, check nới, cột thêm, RLS/
 policy/rule/trigger thừa/inheritance/FK drop, hàng trồng
 sẵn trong bảng relay, ACL schema `migration`/state thừa,
-object thừa ở `app`/`public`, event trigger,
+object thừa ở `app`/`migration`, sequence,
 default-privileges plant; cộng sau lượt áp sạch plant hàng
 genesis đầu sổ, bundle admission hợp lệ phán tại trạng
 thái commit và bundle thiếu meter bị reject, ép validator
 immediate trong transaction rollback — snapshot đầu sổ
 dưới body 0024 lỗi đọc `NEW.transfer_id`, trường hàng đầu
 sổ không có, nên plant genesis là regression proof của
-bản sửa),
+bản sửa) cùng 0030 (36 plant preflight trên object nó
+pin như 0029: body validator/guard thay trivial,
+`guard_fail` drift, PUBLIC/worker EXECUTE, overload cùng
+tên, disable guard/constraint trigger, constraint trigger
+lịch sử tạo lại `INITIALLY IMMEDIATE`, guard trigger tạo
+lại thiếu DELETE/`UPDATE OF`, worker/app thừa trên
+relacl/column ACL, check nới, cột thêm, RLS/policy/rule/
+trigger thừa/inheritance/FK drop, hàng operation/lịch
+sử/đầu qua genesis trồng sẵn cạnh đầu genesis seed, ACL
+schema `migration`/state thừa, object thừa ở
+`app`/`migration`, sequence, default-privileges plant;
+trước khi 0030 áp, một đầu genesis seed commit thật đứng
+suốt fixture để lượt áp sạch chứng minh preflight nhận
+genesis chứ không chỉ bảng rỗng, và một bundle chuyển
+khóa hợp lệ ép snapshot operation immediate dưới body
+0020 đòi lỗi — hai IF per-snapshot AND-guard của 0020 đọc
+`NEW.last_operation_*`, trường hàng operation/lịch sử
+không có và DELETE lịch sử không có `NEW`, nên không
+chuyển khóa nào commit được, genesis đơn độc commit
+được; cộng sau lượt áp sạch plant hàng genesis, bundle
+khóa hợp lệ phán tại trạng thái commit (regression proof
+của bản sửa), bundle initiate kèm hàng lịch sử, bundle
+thiếu hàng operation/lịch sử và snapshot DELETE lịch sử
+bị reject, ép validator immediate trong transaction
+rollback trừ đầu genesis seed),
 đòi reject, rollback từng plant; lượt chạy thật của
 fixture mới còn residual. Kind
 audit pending vẫn ngoài scope 0027, chờ quyết domain riêng;
@@ -1390,12 +1416,78 @@ là trạng thái lịch sử ở thời điểm viết slice.
   genesis/bundle hợp lệ/thiếu meter) mới là bằng chứng
   đóng defect. Thiết kế:
   `docs/design-notes/postgres-schema-account-relay-admission.md`.
+- `migrations/0030_account_lock_validator.sql` —
+  slice sửa validator khóa tài khoản, append-after-grants
+  thứ mười một, function-replace repair chạy sau
+  0001–0029 (không sửa file slice nào trước, đặc biệt
+  0020 bất biến, pin audit 0028 và bản sửa relay 0029 giữ
+  nguyên): defect là hai IF per-snapshot đầu validator
+  0020 gác dạng `TG_TABLE_NAME = 'account_locks' AND
+  NEW.last_operation_*` và đọc trường chỉ hàng đầu sổ
+  `account_locks` mang, nên snapshot operation/lịch sử
+  xếp hàng và DELETE lịch sử (không có `NEW`) lỗi tại
+  commit thay vì được phán — mọi bundle chuyển khóa đều
+  xếp snapshot operation cạnh snapshot đầu sổ, bundle
+  initiate xếp thêm snapshot lịch sử, nên không chuyển
+  khóa nào commit được dưới body 0020, genesis đơn độc
+  commit được. Fix bọc đúng hai IF đó vào một nhánh ngoài
+  `IF TG_TABLE_NAME = 'account_locks' THEN ... END IF`, bỏ
+  conjunct tên bảng thừa ở mỗi IF trong, nên trường
+  `last_operation` chỉ đọc cho snapshot đầu sổ; snapshot
+  operation/lịch sử và DELETE lịch sử không vào nhánh
+  per-snapshot nào và vẫn bị xét đầu hiện tại phán. Mọi
+  dòng còn lại là body 0020 nguyên văn (đòi hàng operation
+  exact từng snapshot đầu có thao tác cuối, genesis bỏ
+  qua; đòi hàng lịch sử exact từng snapshot initiate trừ
+  ngoại lệ prune hợp lệ ≥ 86400 giây; xét đầu hiện tại
+  với lịch sử còn giữ đúng `rehydrate`). Preflight
+  fail-closed session/role/membership/search_path/
+  parameter ACL exact như 0029 + đúng 30 hàng state gồm
+  hàng của chính nó + schema `app`/`migration` owner đúng
+  và ACL schema `app`/`migration` + state table exact +
+  hàng `pg_default_acl` exact như 0026/0027 +
+  `guard_fail`, ba guard function và validator bị thay
+  theo full profile `pg_proc`, `proacl` + return type
+  exact và `md5(prosrc)` body cũ (guard/validator theo
+  body 0020, checker suy độc lập từ text 0020 đóng băng),
+  không overload cùng tên + ba bảng theo relacl/type ACL/
+  cột exact và hash định nghĩa constraint/index/trigger/
+  internal RI/column (checker suy từ text + inventory
+  0020 đóng băng như 0025–0027 và 0029), không
+  policy/rule/inheritance/publication trên ba bảng + sáu
+  user trigger (ba guard `tgtype` 31, ba constraint
+  trigger 21/5/13) theo profile exact gồm identity
+  constraint (`conname`/`contype`, không chỉ
+  `tgconstraint` nonzero) và không transition table +
+  inventory tên schema `app` exact 59/87/162/118 như
+  0028/0029, không object thừa ở `migration`/`public`,
+  không event trigger, và hình dạng đã commit tất yếu
+  genesis-only được assert (bảng operation + lịch sử
+  rỗng, mọi hàng đầu nếu có đúng hình genesis: generation
+  1, `lock_epoch` 0, unlocked, mọi trục
+  episode/chờ/thao tác cuối null, mốc tạo = mốc sự kiện).
+  Một `CREATE OR REPLACE FUNCTION`, `REVOKE ALL ... FROM
+  PUBLIC` lại trên validator, không bảng/cột/constraint/
+  index/trigger/function/grant mới, worker không grant,
+  ACL 0019/0020 nguyên; không backfill và không sửa dữ
+  liệu — trạng thái khóa đã commit tất yếu genesis-only
+  dưới chuỗi đã duyệt vì không bundle chuyển nào commit
+  qua được snapshot operation, và hình dạng đó được assert
+  trong preflight chứ không chỉ ghi trong header, còn
+  hàng đầu genesis là trạng thái duy nhất body cũ nhận
+  nên không bị reject. Residual: nháp chưa áp dụng, chưa
+  chứng minh trên PostgreSQL 17 thật, fixture PG17 (đầu
+  genesis seed + plant lỗi body cũ + 36 plant preflight +
+  plant hàng genesis/bundle khóa/bundle initiate/thiếu
+  operation/thiếu lịch sử/DELETE lịch sử) mới là bằng
+  chứng đóng defect. Thiết kế:
+  `docs/design-notes/postgres-schema-account-lock.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
   slice 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012,
   0013, 0014, 0015, 0016, 0017 và 0018 có inventory/hash/marker/fixture riêng;
-  slice 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027, 0028 và 0029 append-after-grants có inventory/hash/
+  slice 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027, 0028, 0029 và 0030 append-after-grants có inventory/hash/
   marker/fixture riêng cộng hash DO preflight/từng câu
   grant-revoke theo vị trí và ma trận grant/revoke parse exact
   (worker không grant; riêng 0025 whitelist ALTER exact: thêm
@@ -1428,7 +1520,19 @@ là trạng thái lịch sử ở thời điểm viết slice.
   bỏ/trùng hàng trong mảng hay thêm pin mảng đều đỏ,
   không còn lỗ subset), pin profile sáu trigger/ACL
   bảng + schema + state + type + function/
-  `pg_default_acl`/inventory exact);
+  `pg_default_acl`/inventory exact; riêng 0030 một CREATE
+  OR REPLACE FUNCTION sửa validator 0020 với PUBLIC revoke
+  lại, không grant mới, kèm so semantic body thay thế với
+  body 0020 đóng băng chỉ khác nesting (`TG_TABLE_NAME`
+  đúng một lần, không IF AND-guard nào còn; revert
+  AND-guard, nới nhánh ngoài sang bảng khác/phủ định/bỏ
+  nhánh, nới từng đòi per-snapshot hay xét đầu hiện tại
+  đều đỏ semantic, không chỉ hash), `md5(prosrc)` body cũ
+  và hash định nghĩa ba bảng suy độc lập từ text 0020
+  đóng băng, mọi pin exact-array parse nguyên mảng theo
+  thứ tự, pin profile sáu trigger/ACL bảng + schema +
+  state + type + function/`pg_default_acl`/inventory và
+  hình genesis-only exact);
   bootstrap 0000 và slice 0019 có validator whitelist statement
   đóng riêng, hằng `STATE_INVENTORY_ASSERT_SQL` trong
   `migration_runner.py` có validator hash/marker riêng đối chiếu
@@ -1775,9 +1879,9 @@ là trạng thái lịch sử ở thời điểm viết slice.
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
-chín migration + hằng assert của runner; tổng 5504 kiểm
-tra/2385 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + ba mươi
+migration + hằng assert của runner; tổng 5712 kiểm
+tra/2452 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1848,7 +1952,18 @@ query, `md5` body cũ guard/validator flip/invert, hash
 trigger/relacl/column ACL/emptiness/event trigger/
 inventory, exact-array thêm/bỏ/trùng hàng và thêm pin;
 fixture bị reject đỏ ở marker/pairing/main-chain/
-exact-array/definition/ACL thật, không chỉ hash).
+exact-array/definition/ACL thật, không chỉ hash), slice
+0030 có 208 kiểm tra và 67 fixture đột biến (hai IF
+per-snapshot revert AND-guard, nhánh ngoài bỏ/nới sang
+bảng khác/phủ định, nới đòi operation/initiate từng
+snapshot và xét đầu hiện tại, `md5` body cũ
+guard/validator flip/invert, hash định nghĩa flip, state
+30→29, SECURITY DEFINER, đổi `search_path`, bỏ revoke/
+thêm grant worker, pin guard trigger/relacl/column ACL/
+genesis-only/event trigger/inventory, exact-array
+thêm/bỏ/trùng hàng và thêm pin; fixture bị reject đỏ ở
+marker/nesting/verbatim/exact-array/definition/ACL thật,
+không chỉ hash).
 Riêng bootstrap 0000 có 67 kiểm tra và 73 fixture đột biến,
 slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm

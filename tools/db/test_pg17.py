@@ -18,8 +18,10 @@ MIGRATOR = "duetvault_migrator"
 # The fixture lagged the chain at 22 while slices 0023 and 0024
 # landed; slice 0025 bumped it to 25, slice 0026 to 26 and
 # slice 0027 bumps it to 27, slice 0028 (audit-only, no
-# net catalog change) to 28 and slice 0029 (validator
-# repair, no net catalog change) to the chain end (0029) so
+# net catalog change) to 28, slice 0029 (validator
+# repair, no net catalog change) to 29 and slice 0030
+# (validator repair, no net catalog change) to the chain
+# end (0030) so
 # a fresh apply proves the whole chain again. Catalog totals below move
 # with it: 0023/0024 add five tables, seven functions,
 # fourteen indexes (explicit plus PK/unique constraint
@@ -31,11 +33,12 @@ MIGRATOR = "duetvault_migrator"
 # slice with no net table, function, index or trigger change
 # beside its one canceller column, 0028 is an audit-only
 # slice with no net table, function, index or trigger change
-# at all, and 0029 replaces one function body in place with
-# no net table, function, index or trigger change either.
+# at all, 0029 replaces one function body in place with
+# no net table, function, index or trigger change either,
+# and 0030 likewise replaces one function body in place.
 # No assertion is loosened:
 # every total stays an exact equality, and the ACL/catalog
-# checks grow to cover the 0023-0029 objects. Before 0025
+# checks grow to cover the 0023-0030 objects. Before 0025
 # applies, the plant checks below apply the chain to 0024,
 # plant one definition drift at a time on the four 0025
 # target tables inside a transaction with the 0025 state row
@@ -81,12 +84,35 @@ MIGRATOR = "duetvault_migrator"
 # ACL, constraints, columns, row security, policy, rule,
 # extra trigger, inheritance and foreign key, a row already
 # sitting in a relay table, the schema migration and state
-# ACLs, extra objects in app and public, an event trigger,
+# ACLs, extra objects in app and migration, a sequence,
 # a disabled or initially immediate constraint trigger and
 # the owner default privileges in schema app -- with the
 # 0029 state row inserted, and require the 0029 preflight
+# to reject it; each plant rolls back. Before 0030 applies
+# one exact genesis lock head is committed and stands for
+# the rest of the fixture (the one committed shape the
+# slice 0020 validator admitted, so the clean 0030 apply
+# proves its preflight accepts a genesis head and not only
+# empty tables; every later row-plant count carries it as
+# the baseline of one account and one head), one valid
+# lock transition bundle is forced immediate under the
+# slice 0020 body and must error on the queued operation
+# snapshot (the defect itself), and the 0030 plants
+# likewise plant one drift at a time on the objects it
+# pins -- the validator it replaces and guard_fail (body,
+# ACL, overload), the guard functions and triggers of the
+# three lock tables, their relacl, column ACL,
+# constraints, columns, row security, policy, rule, extra
+# trigger, inheritance and foreign key, an operation row,
+# a history row and a non-genesis head row beside the
+# seeded genesis head, the schema migration and state
+# ACLs, extra objects in app and migration, a sequence,
+# a disabled or initially immediate constraint trigger and
+# the owner default privileges in schema app -- with the
+# 0030 state row inserted, and require the 0030 preflight
 # to reject it; each plant rolls back, so the clean apply
-# that follows proves the unplanted catalog passes. After
+# that follows proves the unplanted catalog and the seeded
+# genesis head pass. After
 # the clean apply, real canceller row plants (two accepted
 # counterparts, two null-axis rows rejected by kind_values
 # by name) run inside one transaction that rolls back, and
@@ -97,8 +123,18 @@ MIGRATOR = "duetvault_migrator"
 # its success is the regression proof of the repair), one
 # valid admission bundle judged at its commit state, and
 # the same bundle with the meter withheld, which the
-# record snapshot must reject.
-LAST_MIGRATION = 29
+# record snapshot must reject; and lock row plants force
+# the replaced lock validator immediate inside
+# transactions that roll back: a genesis head, one valid
+# lock transition bundle judged at its commit state
+# (under the slice 0020 body its queued operation snapshot
+# errored on NEW.last_operation_id, a field the operation
+# row does not carry, so its success is the regression
+# proof of the repair), the initiate bundle with its
+# history row, and the same bundles with the operation row
+# and the history row withheld plus a history DELETE
+# snapshot, which the replaced validator must reject.
+LAST_MIGRATION = 30
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
     to_regnamespace('app') IS NOT NULL;"""
@@ -263,7 +299,7 @@ def run(cid, expected_pending, final=True):
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
             == ["162|118"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
-        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0029 ACL/catalog exact; state schema private",
+        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0030 ACL/catalog exact; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -342,6 +378,7 @@ def check_append_acl(cid, s):
     check_0027_catalog(s)
     check_0028_catalog(s)
     check_0029_row_plants(cid, s)
+    check_0030_row_plants(cid, s)
 
 
 def check_0028_catalog(s):
@@ -1486,7 +1523,7 @@ $$;""")
         "SELECT (SELECT count(*) FROM app.accounts), "
         "(SELECT count(*) FROM app.spaces), "
         "(SELECT count(*) FROM app.notification_deliveries);")
-        == ["0|0|0"],
+        == ["1|0|0"],
         "0027 canceller row plants did not roll back clean")
     print("row plant checks: 2 canceller rows accepted, "
           "2 null-axis rows rejected by kind_values, "
@@ -1959,17 +1996,16 @@ PLANTS_0029 = [
      "CREATE FUNCTION app.planted_extra() "
      "RETURNS void LANGUAGE plpgsql SET search_path = '' "
      "AS $$\nBEGIN\nEND;\n$$;"),
-    ("table planted in public",
-     "CREATE TABLE public.planted_extra "
+    ("table planted in migration",
+     "CREATE TABLE migration.planted_extra "
      "(planted_id uuid NOT NULL);"),
-    ("event trigger planted",
-     "CREATE FUNCTION app.planted_event() "
-     "RETURNS event_trigger LANGUAGE plpgsql "
-     "SET search_path = '' "
-     "AS $$\nBEGIN\nEND;\n$$;\n"
-     "CREATE EVENT TRIGGER planted_event "
-     "ON ddl_command_end "
-     "EXECUTE FUNCTION app.planted_event();"),
+    # An event trigger itself needs a superuser to plant,
+    # which the owner session rightly is not; the sequence
+    # plant covers the same no-extra-object preflight block
+    # from the owner session, and the event-trigger ban
+    # stays pinned statically.
+    ("sequence planted in app",
+     "CREATE SEQUENCE app.planted_seq;"),
 ]
 
 
@@ -2108,7 +2144,7 @@ def check_0029_row_plants(cid, s):
         "SELECT (SELECT count(*) FROM app.accounts), "
         "(SELECT count(*) FROM "
         "app.account_relay_admission_ledgers);")
-        == ["0|0"],
+        == ["1|0"],
         "0029 genesis row plant did not roll back clean")
     print("row plant checks: genesis ledger snapshot "
           "accepted by the replaced validator, rolled back",
@@ -2137,7 +2173,7 @@ def check_0029_row_plants(cid, s):
         "(SELECT count(*) FROM app.account_relay_admissions), "
         "(SELECT count(*) FROM "
         "app.account_relay_admission_meters);")
-        == ["0|0|0|0"],
+        == ["1|0|0|0"],
         "0029 valid bundle row plant did not roll back clean")
     print("row plant checks: valid admission bundle "
           "accepted at its commit state, rolled back",
@@ -2172,6 +2208,555 @@ def check_0029_row_plants(cid, s):
           "rejected by the replaced validator, rolled back",
           flush=True)
 
+
+_ACCOUNT_0030_SEED = "11111111-1111-4111-8111-111111111111"
+_ACCOUNT_0030 = "22222222-2222-4222-8222-222222222222"
+_ACCOUNT_0030_PLANT = "34343434-3434-4343-8343-343434343434"
+_ACCOUNT_0030_OLD = "12121212-1212-4121-8121-121212121212"
+_LOCK_0030 = "33333333-3333-4333-8333-333333333333"
+_LOCK_OPERATION_0030 = "44444444-4444-4444-8444-444444444444"
+_INITIATE_OPERATION_0030 = "66666666-6666-4666-8666-666666666666"
+# One instant per bundle transaction: the genesis guard
+# demands the head created instant equal the account
+# created instant exact, so the bundle statements must not
+# each read their own statement clock across a second
+# boundary. Every caller runs the bundle inside BEGIN.
+_INSTANT_0030 = ("pg_catalog.date_trunc('second', "
+                 "pg_catalog.transaction_timestamp())")
+
+
+def _0030_genesis_statements(account):
+    """Account plus its exact genesis lock head, the one
+    bundle the slice 0020 validator admitted: generation 1,
+    lock_epoch 0, unlocked, every episode, pending and last
+    operation axis null, created and event instants equal
+    to the account created instant."""
+    instant = _INSTANT_0030
+    return [
+        f"""INSERT INTO app.accounts (
+        account_id, generation, created_at)
+    VALUES ('{account}', 1, {instant});""",
+        f"""INSERT INTO app.account_locks (
+        account_id, state_kind, lock_id, locked_at,
+        lock_reason, lock_authority, lock_actor_device_id,
+        unlock_initiated_at, unlock_deadline,
+        unlock_initiator_kind, unlock_initiator_device_id,
+        lock_epoch, generation, created_at, last_event_at,
+        last_operation_id, last_operation_kind,
+        last_operation_lock_id, last_operation_reason,
+        last_operation_authority,
+        last_operation_actor_device_id)
+    VALUES ('{account}', 'unlocked', NULL, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, NULL, 0, 1, {instant},
+        {instant}, NULL, NULL, NULL, NULL, NULL, NULL);""",
+    ]
+
+
+def _0030_lock_statements(account, with_operation=True):
+    """Genesis, then the lock transition bundle in protocol
+    order: head CAS to locked at generation 2, lock_epoch 1,
+    recovery-key authority, then its exact operation row
+    (unless withheld for the negative plant)."""
+    instant = _INSTANT_0030
+    statements = _0030_genesis_statements(account)
+    statements.append(
+        f"""UPDATE app.account_locks
+    SET state_kind = 'locked', lock_id = '{_LOCK_0030}',
+        locked_at = {instant},
+        lock_reason = 'precautionary',
+        lock_authority = 'recovery_key',
+        lock_actor_device_id = NULL, lock_epoch = 1,
+        generation = 2, last_event_at = {instant},
+        last_operation_id = '{_LOCK_OPERATION_0030}',
+        last_operation_kind = 'locked',
+        last_operation_lock_id = '{_LOCK_0030}',
+        last_operation_reason = 'precautionary',
+        last_operation_authority = 'recovery_key',
+        last_operation_actor_device_id = NULL
+    WHERE account_id = '{account}';""")
+    if with_operation:
+        statements.append(
+            f"""INSERT INTO app.account_lock_operations (
+        account_id, operation_id, operation_kind, lock_id,
+        reason, authority, actor_device_id, occurred_at,
+        resulting_state_kind, resulting_lock_epoch,
+        resulting_generation)
+    VALUES ('{account}', '{_LOCK_OPERATION_0030}', 'locked',
+        '{_LOCK_0030}', 'precautionary', 'recovery_key',
+        NULL, {instant}, 'locked', 1, 2);""")
+    return statements
+
+
+def _0030_initiate_statements(account, with_history=True):
+    """The lock bundle, then the initiate-unlock bundle:
+    head CAS to unlock_pending at generation 3 with the
+    deadline exactly 86400 seconds after the initiated
+    instant, its exact operation row and its exact history
+    row (unless the history row is withheld for the
+    negative plant)."""
+    instant = _INSTANT_0030
+    statements = _0030_lock_statements(account)
+    statements.append(
+        f"""UPDATE app.account_locks
+    SET state_kind = 'unlock_pending',
+        unlock_initiated_at = {instant},
+        unlock_deadline = {instant}
+            + interval '86400 seconds',
+        unlock_initiator_kind = 'recovery_key',
+        unlock_initiator_device_id = NULL,
+        generation = 3, last_event_at = {instant},
+        last_operation_id = '{_INITIATE_OPERATION_0030}',
+        last_operation_kind = 'unlock_initiated',
+        last_operation_lock_id = '{_LOCK_0030}',
+        last_operation_reason = NULL,
+        last_operation_authority = 'recovery_key',
+        last_operation_actor_device_id = NULL
+    WHERE account_id = '{account}';""")
+    statements.append(
+        f"""INSERT INTO app.account_lock_operations (
+        account_id, operation_id, operation_kind, lock_id,
+        reason, authority, actor_device_id, occurred_at,
+        resulting_state_kind, resulting_lock_epoch,
+        resulting_generation)
+    VALUES ('{account}', '{_INITIATE_OPERATION_0030}',
+        'unlock_initiated', '{_LOCK_0030}', NULL,
+        'recovery_key', NULL, {instant}, 'unlock_pending',
+        1, 3);""")
+    if with_history:
+        statements.append(
+            f"""INSERT INTO app.account_unlock_initiate_history (
+        account_id, operation_id, initiated_at)
+    VALUES ('{account}', '{_INITIATE_OPERATION_0030}',
+        {instant});""")
+    return statements
+
+
+# One planted drift per case on the objects slice 0030 pins,
+# applied as the owner inside a transaction that also carries
+# the 0030 state row, exactly as the 0025-0029 plants above,
+# with the seeded genesis head standing throughout.
+# guard_fail, the three guard functions and the replaced
+# validator are pinned by full pg_proc profile and body
+# digest with no same-name overload, their exact proacl and
+# return types, the three tables by exact relacl, type ACL,
+# columns and definition hashes, all six user triggers by
+# exact profile with constraint identity, the exact schema
+# app inventories, no extra migration or public object, no
+# sequence, the genesis-only committed shape and the
+# exact slice 0019 default-privilege rows, so every plant
+# must reject before the CREATE OR REPLACE runs.
+PLANTS_0030 = [
+    ("validator body replaced trivial",
+     "CREATE OR REPLACE FUNCTION "
+     "app.validate_account_lock() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NULL;\nEND;\n$$;"),
+    ("guard_fail body drifted",
+     "CREATE OR REPLACE FUNCTION app.guard_fail() "
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n"
+     "    RAISE EXCEPTION 'planted' USING ERRCODE = '55000';\n"
+     "END;\n$$;"),
+    ("public execute on validator",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.validate_account_lock() TO PUBLIC;"),
+    ("worker execute on validator",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.validate_account_lock() "
+     "TO duetvault_worker;"),
+    ("validator overload planted",
+     "CREATE FUNCTION "
+     "app.validate_account_lock(integer) "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NULL;\nEND;\n$$;"),
+    ("head constraint trigger disabled",
+     "ALTER TABLE app.account_locks "
+     "DISABLE TRIGGER "
+     "trg_account_locks_valid;"),
+    ("history constraint trigger initially immediate",
+     "DROP TRIGGER "
+     "trg_account_unlock_initiate_history_valid "
+     "ON app.account_unlock_initiate_history;\n"
+     "CREATE CONSTRAINT TRIGGER "
+     "trg_account_unlock_initiate_history_valid "
+     "AFTER INSERT OR DELETE "
+     "ON app.account_unlock_initiate_history "
+     "DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW "
+     "EXECUTE FUNCTION "
+     "app.validate_account_lock();"),
+    ("default privileges grant worker select on tables",
+     "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner "
+     "IN SCHEMA app GRANT SELECT ON TABLES "
+     "TO duetvault_worker;"),
+    # Guard functions and triggers of the three tables.
+    ("head guard trigger disabled",
+     "ALTER TABLE app.account_locks "
+     "DISABLE TRIGGER trg_account_locks_guard;"),
+    ("operations guard trigger disabled",
+     "ALTER TABLE app.account_lock_operations "
+     "DISABLE TRIGGER trg_account_lock_operations_guard;"),
+    ("head guard body replaced trivial",
+     "CREATE OR REPLACE FUNCTION "
+     "app.guard_account_locks() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+    ("history guard body replaced trivial",
+     "CREATE OR REPLACE FUNCTION "
+     "app.guard_account_unlock_initiate_history() "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+    ("head guard overload planted",
+     "CREATE FUNCTION "
+     "app.guard_account_locks(integer) "
+     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+    ("worker execute on head guard",
+     "GRANT EXECUTE ON FUNCTION "
+     "app.guard_account_locks() "
+     "TO duetvault_worker;"),
+    ("guard trigger recreated without delete",
+     "DROP TRIGGER trg_account_lock_operations_guard "
+     "ON app.account_lock_operations;\n"
+     "CREATE TRIGGER trg_account_lock_operations_guard "
+     "BEFORE INSERT OR UPDATE "
+     "ON app.account_lock_operations "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_lock_operations();"),
+    ("guard trigger recreated update of column",
+     "DROP TRIGGER "
+     "trg_account_unlock_initiate_history_guard "
+     "ON app.account_unlock_initiate_history;\n"
+     "CREATE TRIGGER "
+     "trg_account_unlock_initiate_history_guard "
+     "BEFORE INSERT OR UPDATE OF initiated_at OR DELETE "
+     "ON app.account_unlock_initiate_history "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_unlock_initiate_history();"),
+    # Tables: ACL, constraints, columns, RLS, indirect paths.
+    ("worker select on operations",
+     "GRANT SELECT ON TABLE "
+     "app.account_lock_operations "
+     "TO duetvault_worker;"),
+    ("app delete on operations",
+     "GRANT DELETE ON TABLE app.account_lock_operations "
+     "TO duetvault_app;"),
+    ("worker column select on state kind",
+     "GRANT SELECT (state_kind) ON TABLE "
+     "app.account_locks "
+     "TO duetvault_worker;"),
+    ("check constraint definition widened",
+     "ALTER TABLE app.account_locks "
+     "DROP CONSTRAINT "
+     "ck_account_locks_generation;\n"
+     "ALTER TABLE app.account_locks "
+     "ADD CONSTRAINT "
+     "ck_account_locks_generation "
+     "CHECK (generation BETWEEN 0 AND 1000000000);"),
+    ("column added to history",
+     "ALTER TABLE app.account_unlock_initiate_history "
+     "ADD COLUMN planted_axis bigint;"),
+    ("row security enabled on head",
+     "ALTER TABLE app.account_locks "
+     "ENABLE ROW LEVEL SECURITY;"),
+    ("policy planted on head",
+     "CREATE POLICY planted_policy "
+     "ON app.account_locks "
+     "USING (true);"),
+    ("rewrite rule planted on operations",
+     "CREATE RULE planted_rule AS ON INSERT "
+     "TO app.account_lock_operations "
+     "DO INSTEAD NOTHING;"),
+    ("extra trigger planted on history",
+     "CREATE TRIGGER trg_planted_extra "
+     "BEFORE INSERT ON app.account_unlock_initiate_history "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_unlock_initiate_history();"),
+    ("inheritance child planted under operations",
+     "CREATE TABLE app.planted_child () "
+     "INHERITS (app.account_lock_operations);"),
+    ("history foreign key dropped",
+     "ALTER TABLE app.account_unlock_initiate_history "
+     "DROP CONSTRAINT "
+     "fk_account_unlock_initiate_history_operation;"),
+    # Genesis-only committed shape: the seeded genesis head
+    # stands, so each plant adds the one row shape the old
+    # body could never have committed.
+    ("operation row planted",
+     "\n".join(_0030_lock_statements(_ACCOUNT_0030_PLANT))),
+    ("history row planted",
+     "\n".join(_0030_initiate_statements(_ACCOUNT_0030_PLANT))),
+    ("non-genesis head planted",
+     "\n".join(_0030_lock_statements(
+         _ACCOUNT_0030_PLANT, with_operation=False))),
+    # Migration schema, state, extra objects, event trigger.
+    ("worker usage on migration schema",
+     "GRANT USAGE ON SCHEMA migration "
+     "TO duetvault_worker;"),
+    ("worker select on state table",
+     "GRANT SELECT ON TABLE migration.applied_migrations "
+     "TO duetvault_worker;"),
+    ("extra table planted in app",
+     "CREATE TABLE app.planted_extra "
+     "(planted_id uuid NOT NULL);"),
+    ("extra function planted in app",
+     "CREATE FUNCTION app.planted_extra() "
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\nEND;\n$$;"),
+    ("table planted in migration",
+     "CREATE TABLE migration.planted_extra "
+     "(planted_id uuid NOT NULL);"),
+    # An event trigger itself needs a superuser to plant,
+    # which the owner session rightly is not; the sequence
+    # plant covers the same no-extra-object preflight block
+    # from the owner session, and the event-trigger ban
+    # stays pinned statically.
+    ("sequence planted in app",
+     "CREATE SEQUENCE app.planted_seq;"),
+]
+
+
+def seed_0030_genesis_head(cid):
+    """Commit one exact genesis head before slice 0030
+    applies, so the clean apply proves the preflight
+    accepts the one committed shape the slice 0020 body
+    admitted instead of only proving it on empty tables.
+    The row stands for the rest of the fixture; every later
+    row-plant count carries it as the baseline of one
+    account and one head."""
+    with contextlib.closing(Session(cid)) as s:
+        s.send("SET ROLE duetvault_owner;")
+        s.send("SET search_path = '';")
+        s.send("BEGIN;")
+        for statement in _0030_genesis_statements(
+                _ACCOUNT_0030_SEED):
+            s.send(statement)
+        s.send("COMMIT;")
+        require(s.send(
+            "SELECT count(*) FROM app.account_locks "
+            "WHERE generation = 1 AND lock_epoch = 0 "
+            "AND state_kind = 'unlocked' "
+            "AND last_operation_id IS NULL;") == ["1"],
+            "0030 genesis seed did not commit exact")
+    print("seed checks: genesis lock head committed under "
+          "the slice 0020 validator, standing for the 0030 "
+          "preflight", flush=True)
+
+
+def check_0030_old_body_plant(cid):
+    """The defect itself, before slice 0030 applies: one
+    valid lock transition bundle under the slice 0020 body,
+    its queued operation snapshot forced immediate. The
+    operation row carries no last_operation field for the
+    AND-guarded per-snapshot IFs to read, so the snapshot
+    must error instead of judging the bundle; the whole
+    bundle rolls back and only the seeded genesis head
+    remains."""
+    with contextlib.closing(
+            Session(cid, on_error_stop=False)) as rejected:
+        rejected.send("SET ROLE duetvault_owner;")
+        rejected.send("SET search_path = '';")
+        rejected.send("BEGIN;")
+        for statement in _0030_lock_statements(
+                _ACCOUNT_0030_OLD):
+            rejected.send(statement)
+        require(rejected.send("SELECT 'planted';")
+                == ["planted"],
+                "0030 old-body plant itself failed")
+        rejected.send(
+            "SET CONSTRAINTS "
+            "app.trg_account_lock_operations_valid "
+            "IMMEDIATE;")
+        probe = rejected.send("SELECT 'applied';")
+        rejected.send("ROLLBACK;")
+        require(probe == [],
+                "slice 0020 validator accepted a lock "
+                "transition bundle")
+        require(rejected.send(
+            "SELECT (SELECT count(*) FROM app.accounts), "
+            "(SELECT count(*) FROM app.account_locks), "
+            "(SELECT count(*) FROM "
+            "app.account_lock_operations);")
+            == ["1|1|0"],
+            "0030 old-body plant left state behind")
+    print("row plant checks: lock transition bundle "
+          "rejected under the slice 0020 validator, "
+          "rolled back", flush=True)
+
+
+def check_0030_row_plants(cid, s):
+    """Regression row plants for the slice 0030 repair, run
+    after the clean apply inside transactions that roll
+    back, against the seeded genesis baseline of one
+    account and one head. First a second genesis head
+    alone, its queued snapshot forced immediate. Then one
+    valid lock transition bundle (genesis, head CAS,
+    operation row) with all three lock constraint triggers
+    forced immediate: under the slice 0020 body the queued
+    operation snapshot errored on NEW.last_operation_id, a
+    field the operation row does not carry, so no lock
+    transition could commit; under the replaced body it
+    must succeed, which is the regression proof. Then the
+    initiate bundle with its history row judged at its
+    commit state. Then the same bundles with the operation
+    row and the history row withheld, which the queued
+    head snapshot must reject, and a history DELETE
+    snapshot (guard disabled inside the plant transaction
+    only, because the retention floor rightly keeps every
+    fixture-reachable history row undeletable) which the
+    current-head check must reject. The main session runs
+    with ON_ERROR_STOP, so an error there stops the fixture
+    instead of passing silently."""
+    s.send("BEGIN;")
+    for statement in _0030_genesis_statements(_ACCOUNT_0030):
+        s.send(statement)
+    s.send("SET CONSTRAINTS "
+           "app.trg_account_locks_valid "
+           "IMMEDIATE;")
+    require(s.send(
+        "SELECT count(*) FROM app.account_locks;") == ["2"],
+        "0030 genesis row plant left no head row behind")
+    s.send("ROLLBACK;")
+    require(s.send(
+        "SELECT (SELECT count(*) FROM app.accounts), "
+        "(SELECT count(*) FROM app.account_locks);")
+        == ["1|1"],
+        "0030 genesis row plant did not roll back clean")
+    print("row plant checks: genesis lock head accepted "
+          "by the replaced validator, rolled back",
+          flush=True)
+    s.send("BEGIN;")
+    for statement in _0030_lock_statements(_ACCOUNT_0030):
+        s.send(statement)
+    s.send("SET CONSTRAINTS "
+           "app.trg_account_locks_valid, "
+           "app.trg_account_lock_operations_valid, "
+           "app.trg_account_unlock_initiate_history_valid "
+           "IMMEDIATE;")
+    require(s.send(
+        "SELECT (SELECT generation FROM app.account_locks "
+        f"WHERE account_id = '{_ACCOUNT_0030}'), "
+        "(SELECT count(*) FROM app.account_lock_operations), "
+        "(SELECT count(*) FROM "
+        "app.account_unlock_initiate_history);")
+        == ["2|1|0"],
+        "0030 valid lock bundle row plant state mismatch")
+    s.send("ROLLBACK;")
+    require(s.send(
+        "SELECT (SELECT count(*) FROM app.accounts), "
+        "(SELECT count(*) FROM app.account_locks), "
+        "(SELECT count(*) FROM app.account_lock_operations);")
+        == ["1|1|0"],
+        "0030 valid lock bundle row plant did not roll "
+        "back clean")
+    print("row plant checks: valid lock transition bundle "
+          "accepted at its commit state, rolled back",
+          flush=True)
+    s.send("BEGIN;")
+    for statement in _0030_initiate_statements(_ACCOUNT_0030):
+        s.send(statement)
+    s.send("SET CONSTRAINTS "
+           "app.trg_account_locks_valid, "
+           "app.trg_account_lock_operations_valid, "
+           "app.trg_account_unlock_initiate_history_valid "
+           "IMMEDIATE;")
+    require(s.send(
+        "SELECT (SELECT generation FROM app.account_locks "
+        f"WHERE account_id = '{_ACCOUNT_0030}'), "
+        "(SELECT count(*) FROM app.account_lock_operations), "
+        "(SELECT count(*) FROM "
+        "app.account_unlock_initiate_history);")
+        == ["3|2|1"],
+        "0030 initiate bundle row plant state mismatch")
+    s.send("ROLLBACK;")
+    require(s.send(
+        "SELECT (SELECT count(*) FROM app.accounts), "
+        "(SELECT count(*) FROM app.account_locks), "
+        "(SELECT count(*) FROM app.account_lock_operations), "
+        "(SELECT count(*) FROM "
+        "app.account_unlock_initiate_history);")
+        == ["1|1|0|0"],
+        "0030 initiate bundle row plant did not roll "
+        "back clean")
+    print("row plant checks: initiate bundle with history "
+          "accepted at its commit state, rolled back",
+          flush=True)
+    for label, statements, trigger in (
+            ("lock bundle without its operation row",
+             _0030_lock_statements(
+                 _ACCOUNT_0030, with_operation=False),
+             "app.trg_account_locks_valid"),
+            ("initiate bundle without its history row",
+             _0030_initiate_statements(
+                 _ACCOUNT_0030, with_history=False),
+             "app.trg_account_locks_valid")):
+        with contextlib.closing(
+                Session(cid, on_error_stop=False)) as rejected:
+            rejected.send("SET ROLE duetvault_owner;")
+            rejected.send("SET search_path = '';")
+            rejected.send("BEGIN;")
+            for statement in statements:
+                rejected.send(statement)
+            require(rejected.send("SELECT 'planted';")
+                    == ["planted"],
+                    f"0030 {label} plant itself failed")
+            rejected.send(
+                f"SET CONSTRAINTS {trigger} IMMEDIATE;")
+            probe = rejected.send("SELECT 'applied';")
+            rejected.send("ROLLBACK;")
+            require(probe == [],
+                    f"0030 validator accepted a {label}")
+            require(rejected.send(
+                "SELECT (SELECT count(*) FROM app.accounts), "
+                "(SELECT count(*) FROM app.account_locks), "
+                "(SELECT count(*) FROM "
+                "app.account_lock_operations), "
+                "(SELECT count(*) FROM "
+                "app.account_unlock_initiate_history);")
+                == ["1|1|0|0"],
+                f"0030 {label} plant left state behind")
+        print(f"row plant checks: {label} rejected by the "
+              "replaced validator, rolled back", flush=True)
+    with contextlib.closing(
+            Session(cid, on_error_stop=False)) as rejected:
+        rejected.send("SET ROLE duetvault_owner;")
+        rejected.send("SET search_path = '';")
+        rejected.send("BEGIN;")
+        for statement in _0030_initiate_statements(
+                _ACCOUNT_0030):
+            rejected.send(statement)
+        rejected.send(
+            "SET CONSTRAINTS "
+            "app.trg_account_locks_valid, "
+            "app.trg_account_lock_operations_valid, "
+            "app.trg_account_unlock_initiate_history_valid "
+            "IMMEDIATE;")
+        require(rejected.send("SELECT 'planted';")
+                == ["planted"],
+                "0030 history delete plant itself failed")
+        rejected.send(
+            "ALTER TABLE app.account_unlock_initiate_history "
+            "DISABLE TRIGGER "
+            "trg_account_unlock_initiate_history_guard;")
+        rejected.send(
+            "DELETE FROM app.account_unlock_initiate_history "
+            f"WHERE account_id = '{_ACCOUNT_0030}';")
+        probe = rejected.send("SELECT 'applied';")
+        rejected.send("ROLLBACK;")
+        require(probe == [],
+                "0030 validator accepted a history delete "
+                "that strands the pending head")
+        require(rejected.send(
+            "SELECT (SELECT count(*) FROM app.accounts), "
+            "(SELECT count(*) FROM app.account_locks), "
+            "(SELECT count(*) FROM "
+            "app.account_unlock_initiate_history);")
+            == ["1|1|0"],
+            "0030 history delete plant left state behind")
+    print("row plant checks: history delete snapshot "
+          "rejected by the replaced validator, rolled back",
+          flush=True)
+
+
 def check_fixture_shape():
     # Fail closed before Docker starts if the fixture lags the
     # migration chain again (it sat at 22 while 0023-0025
@@ -2179,14 +2764,18 @@ def check_fixture_shape():
     # duplicates a label: the docs state 29 plants for 0025,
     # 27 for 0026, 19 preflight plants for 0027 plus its two
     # accepted and two rejected canceller row plants, 33
-    # ACL and inventory plants for 0028 and 34 preflight
+    # ACL and inventory plants for 0028, 34 preflight
     # plants for 0029 plus its genesis, valid bundle and
-    # record-without-meter regression row plants,
+    # record-without-meter regression row plants, and 36
+    # preflight plants for 0030 plus its seeded genesis
+    # head, old-body transition error plant and genesis,
+    # lock bundle, initiate bundle, withheld-operation,
+    # withheld-history and history-delete row plants,
     # and a dropped plant would
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 29,
+    require(files[-1].version == LAST_MIGRATION == 30,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -2204,6 +2793,10 @@ def check_fixture_shape():
     labels = [label for label, _plant in PLANTS_0029]
     require(len(labels) == 34 and len(set(labels)) == 34,
             "0029 plant inventory shrank or duplicated "
+            "a label")
+    labels = [label for label, _plant in PLANTS_0030]
+    require(len(labels) == 36 and len(set(labels)) == 36,
+            "0030 plant inventory shrank or duplicated "
             "a label")
     labels = [label for label, _insert
               in ROW_PLANTS_0027_ACCEPTED
@@ -2271,6 +2864,10 @@ def main():
         check_preflight_plants(cid, 28, PLANTS_0028)
         run(cid, [28], final=False)
         check_preflight_plants(cid, 29, PLANTS_0029)
+        run(cid, [29], final=False)
+        seed_0030_genesis_head(cid)
+        check_0030_old_body_plant(cid)
+        check_preflight_plants(cid, 30, PLANTS_0030)
         run(cid, [LAST_MIGRATION])
         run(cid, ())
 

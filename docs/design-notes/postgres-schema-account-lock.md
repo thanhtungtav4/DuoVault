@@ -28,9 +28,11 @@
   `ACCOUNT_UNLOCK_INITIATE_WINDOW_SECS` = 86400 của
   `cto_policy`), quyết định CTO mục 4/11/16#29
 
-> **Giới hạn bằng chứng.** Đây là nháp thiết kế kèm một file
+> **Giới hạn bằng chứng.** Đây là nháp thiết kế kèm file
 > SQL nháp
-> (`backend/db/migrations/0020_account_lock.sql`). Chưa áp
+> (`backend/db/migrations/0020_account_lock.sql`, bản sửa
+> validator
+> `backend/db/migrations/0030_account_lock_validator.sql`). Chưa áp
 > dụng vào bất kỳ cơ sở dữ liệu nào, SQL chưa được
 > PostgreSQL parse hay áp dụng trong phần này, và tài liệu
 > này **không phải bằng chứng G0/G1**, không tick gate nào,
@@ -320,6 +322,111 @@ xét lại ở lần ghi kế vào một trong ba bảng. Validator +
 guard + CHECK cùng gương trạng thái đã commit; lịch sử
 chuyển không quét lại ở đây.
 
+#### Defect validator 0020 và bản sửa slice 0030
+
+Body validator slice 0020 có defect chặn commit cùng
+anti-pattern slice 0024: hai IF per-snapshot đầu body
+được gác dạng `TG_TABLE_NAME = 'account_locks' AND
+NEW.last_operation_*` và cả hai đọc trường
+`last_operation` của `NEW`. Một function đứng sau ba
+constraint trigger, mà chỉ hàng đầu sổ mang các trục đó:
+snapshot operation và snapshot lịch sử xếp hàng không có
+trục `last_operation` nào, snapshot DELETE lịch sử không
+có hàng `NEW`, nên khi các snapshot đó chạy tại commit,
+phép đọc trường lỗi thay vì phán bundle, bất kể conjunct
+tên bảng. Mọi bundle chuyển khóa đều xếp snapshot
+operation cạnh snapshot đầu sổ, bundle initiate xếp thêm
+snapshot lịch sử, nên không chuyển khóa nào commit được
+dưới body 0020 — genesis đơn độc (generation 1,
+`lock_epoch` 0, unlocked, chưa thao tác cuối, chưa hàng
+operation/lịch sử) là bundle duy nhất chỉ xếp snapshot
+đầu sổ và commit được. Gốc rễ là vị trí của hai IF,
+không phải nội dung đòi operation/lịch sử từng snapshot
+hay xét đầu hiện tại: cả ba đều đúng, chỉ phép đọc
+`NEW.last_operation_*` trên hàng không mang trường đó là
+không có nghĩa.
+
+Slice 0020 bất biến nên bản sửa là slice append 0030
+(function-replace repair, append-after-grants thứ mười
+một), thay đúng một body function và không gì khác: hai
+IF per-snapshot bọc vào một nhánh ngoài duy nhất
+`IF TG_TABLE_NAME = 'account_locks' THEN ... END IF`, bỏ
+conjunct tên bảng thừa ở mỗi IF trong, nên các trường
+`last_operation` chỉ đọc cho snapshot đầu sổ xếp hàng;
+snapshot operation/lịch sử và DELETE lịch sử không vào
+nhánh per-snapshot nào, vẫn bị xét đầu hiện tại phán,
+đúng như phép chọn chủ thể `OLD`/`NEW` phía trên đã giả
+định. Mọi dòng còn lại là body 0020 nguyên văn (đòi hàng
+operation exact từng snapshot đầu có thao tác cuối,
+genesis bỏ qua; đòi hàng lịch sử exact từng snapshot
+initiate trừ ngoại lệ prune hợp lệ ≥ 86400 giây; xét đầu
+hiện tại với lịch sử còn giữ đúng `rehydrate`), nên
+không trạng thái commit nào domain reject thành
+admissible và không trạng thái nào domain admit thành
+rejected; chỉ lỗi trường thừa trên snapshot không phải
+đầu sổ biến mất. Preflight 0030 fail-closed theo mẫu
+0029: session/role/membership/search_path/parameter ACL
+exact, đúng 30 hàng state gồm hàng của chính nó, schema
+`app`/`migration` owner đúng + ACL schema `app`/
+`migration` và state table exact, hàng `pg_default_acl`
+exact như 0026/0027, `guard_fail`, ba guard function và
+validator bị thay theo full profile `pg_proc` +
+`proacl`/return type exact + `md5(prosrc)` body cũ
+(checker suy digest guard/validator độc lập từ text 0020
+đóng băng), không overload cùng tên, ba bảng theo
+relacl/type ACL/cột exact và hash định nghĩa
+constraint/index/trigger/internal RI/column (checker suy
+từ text + inventory 0020 như 0025–0027 và 0029), không
+policy/rule/inheritance/publication trên ba bảng, sáu
+user trigger theo profile exact gồm identity constraint
+và không transition table, inventory tên schema `app`
+exact 59/87/162/118 như 0028/0029, không object thừa ở
+`migration`/`public`, không event trigger, và hình dạng
+đã commit tất yếu genesis-only được assert (bảng
+operation + lịch sử rỗng, mọi hàng đầu nếu có đúng hình
+genesis: generation 1, `lock_epoch` 0, unlocked, mọi
+trục episode/chờ/thao tác cuối null, mốc tạo = mốc sự
+kiện); một `CREATE OR REPLACE FUNCTION`, revoke PUBLIC
+lại, không grant/bảng/trigger mới, worker không gì.
+Không backfill, không sửa dữ liệu: dưới chuỗi đã duyệt
+không bundle chuyển nào commit qua được snapshot
+operation xếp hàng, nên trạng thái khóa đã commit tất
+yếu genesis-only và không trạng thái chuyển nào tồn tại
+để body mới phán lại; hàng operation/lịch sử hay hàng
+đầu qua genesis trồng qua đường ngoài chuỗi đã duyệt là
+drift và làm slice fail-closed ở assert hình dạng, không
+phải nghĩa vụ backfill của slice này, còn hàng đầu
+genesis — trạng thái duy nhất body cũ nhận — không bị
+slice này reject. Checker tĩnh so semantic body thay thế
+với body 0020 đóng băng chỉ khác nesting
+(`TG_TABLE_NAME` đúng một lần, không IF AND-guard nào
+còn; revert AND-guard, nới nhánh ngoài sang bảng khác/
+phủ định/bỏ nhánh, nới từng đòi per-snapshot hay xét đầu
+hiện tại đều đỏ semantic, không chỉ hash; mọi pin
+exact-array parse nguyên mảng theo thứ tự) và fixture
+PG17 mang 36 plant preflight 0030 (guard
+function/trigger, relacl/column ACL/constraint/cột/RLS/
+policy/rule/trigger thừa/inheritance/FK, hàng
+operation/lịch sử/đầu qua genesis trồng sẵn cạnh đầu
+genesis seed, ACL `migration`/state, object thừa,
+sequence) cộng, trước khi 0030 áp, một đầu genesis seed
+commit thật đứng suốt fixture để lượt áp sạch chứng minh
+preflight nhận genesis chứ không chỉ bảng rỗng, một
+bundle chuyển khóa hợp lệ ép snapshot operation
+immediate dưới body 0020 đòi lỗi (defect thật), và sau
+lượt áp sạch plant hàng regression: genesis đầu sổ, một
+bundle khóa hợp lệ (genesis, head CAS, hàng operation)
+và bundle initiate kèm hàng lịch sử phán tại trạng thái
+commit đòi thành công — snapshot operation dưới body
+0020 lỗi đọc `NEW.last_operation_id` nên bundle khóa là
+regression proof của bản sửa — cùng bundle thiếu hàng
+operation, bundle initiate thiếu hàng lịch sử và
+snapshot DELETE lịch sử bị reject, tất cả trong
+transaction rollback trừ đầu genesis seed.
+0030 là nháp chưa áp dụng, chưa chứng minh trên
+PostgreSQL 17 thật: fixture đó chạy xanh mới là bằng
+chứng đóng defect, tài liệu này không tuyên bố đã đóng.
+
 ### AL-B7 — Quy ước slice, preflight và ACL append-after-grants
 
 Preflight DO một block fail-closed một thông điệp
@@ -443,8 +550,18 @@ Dot không chồng phần này.
   hàng, ACL worker/delete/update/grant-option, cột
   secret/`updated_at`, ALTER, comment/reformat chấp nhận,
   dollar-quote/apostrophe dùng chung).
+- `python3 backend/db/check_static.py`: suite 0030
+  (208 kiểm tra, 67 fixture đột biến) so body thay thế
+  với body 0020 đóng băng chỉ khác nesting, revert
+  AND-guard/nới nhánh ngoài/đòi per-snapshot/xét đầu hiện
+  tại, `md5` body cũ guard/validator, hash định nghĩa ba
+  bảng, state 30 hàng, pin guard trigger/relacl/column
+  ACL/genesis-only/event trigger/inventory, exact-array
+  thêm/bỏ/trùng hàng và thêm pin; fixture bị reject đỏ ở
+  marker/nesting/verbatim/exact-array/definition/ACL
+  thật, không chỉ hash.
 - `python3 -m unittest backend.db.test_migration_runner`:
-  discovery thật 0001–0020 liên tục.
+  discovery thật 0001–0030 liên tục.
 - `cargo test --workspace`, `cargo fmt --check`,
   clippy: doc-comment lib.rs không đổi logic.
 - Secret scan diff.
@@ -458,7 +575,15 @@ Dot không chồng phần này.
   `aclexplode`, `pg_db_role_setting`, `pg_parameter_acl`),
   hành vi FK composite actor null, constraint trigger
   deferred ba bảng, ACL materialize sau REVOKE/GRANT chờ
-  lượt G1 xác minh, cấm nới assert để cho qua.
+  lượt G1 xác minh, cấm nới assert để cho qua. Slice
+  0030 sửa defect validator 0020 (hai IF per-snapshot
+  AND-guard đọc `NEW.last_operation_*` ngoài hàng đầu sổ)
+  cũng là nháp chưa chứng minh trên PostgreSQL 17 thật:
+  fixture PG17 (đầu genesis seed + plant lỗi body cũ +
+  36 plant preflight 0030 + plant hàng genesis/bundle
+  khóa/bundle initiate/thiếu operation/thiếu lịch sử/
+  DELETE lịch sử) chạy xanh mới đóng defect, chưa tuyên
+  bố đã đóng.
 - Preflight 0020 không khẳng định lại inventory 46
   bảng/69 function hay ma trận grant 0019: drift bởi role
   đặc quyền sau 0019 nằm ngoài slice, chặn bằng vận hành
