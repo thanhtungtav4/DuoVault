@@ -4,8 +4,9 @@
 //!
 //! # Hợp đồng
 //!
-//! - Bundle gương đúng hàng DB slice 0002/0026: đầu sổ (12 trục thao
-//!   tác cuối + 10 trục slot pending), mục thiết bị, begin refs
+//! - Bundle gương đúng hàng DB slice 0002/0026/0032: đầu sổ (24
+//!   trục thao tác cuối + 10 trục slot pending), mục thiết bị,
+//!   begin refs
 //!   append-only. Kiểu hàng chỉ đến từ hàng DB/seed giả, không bao
 //!   giờ từ request/API/log; `Debug` che toàn bộ định danh/digest.
 //! - [`DeviceRegistryBundleStore::load_registry`] derivation trong
@@ -20,18 +21,24 @@
 //!   trong `(slot.created_at - 86_400, slot.created_at]`, không cắt
 //!   ở 10. Provenance không nằm trong bản ghi, suy lại mỗi load và
 //!   không bao giờ là bằng chứng đầu sổ thật sự legacy.
-//! - Map fingerprint thao tác cuối kiểm ma trận nullability 0002 +
-//!   nhánh revoke `recovery_key` của 0031 exact trước khi dựng.
-//!   Đăng ký legacy (refs rỗng hoặc ứng viên đăng ký trước `t`) dựng
-//!   `LegacyEnroll`; đăng ký thường không bao giờ hạ cấp xuống
-//!   `LegacyEnroll` — đường phê duyệt máy chính thiếu trục reauth
-//!   trên đầu sổ nên fail-closed
-//!   [`DeviceRegistryBundleError::UnsupportedLastOperationAxes`] kể
-//!   cả slot `consumed` còn nguyên, cấm điền reauth mặc định; đường
-//!   khóa khôi phục chỉ dựng `Enroll` exact khi slot `consumed` hiện
-//!   tại khớp exact ứng viên/mốc ghi. Promote `backup_restore`
-//!   thiếu trục chuỗi khôi phục/freshness trên đầu sổ hiện tại nên
-//!   cũng unsupported, cấm bịa `None`.
+//! - Map fingerprint thao tác cuối kiểm ma trận slice 0032 exact
+//!   trước khi dựng: trục partial/thừa/sai bound là
+//!   `InvalidBundle` mọi nhánh. Đăng ký legacy-provable (refs rỗng
+//!   hoặc ứng viên đăng ký trước `t`) dựng `LegacyEnroll` và đủ
+//!   trục ở đó là `InvalidBundle`; đăng ký thường grandfather
+//!   (mọi trục `NULL`, reauth `NULL`) không bao giờ hạ cấp xuống
+//!   `LegacyEnroll` hay suy trục từ slot `consumed` còn nguyên nên
+//!   fail-closed
+//!   [`DeviceRegistryBundleError::UnsupportedLastOperationAxes`],
+//!   cấm điền reauth mặc định; đủ 4 trục pending dựng `Enroll`
+//!   exact từ đầu sổ sau khi kiểm begin ref tồn tại và mốc ghi
+//!   trong `[begun, begun + 900)`, reauth máy chính là mật khẩu
+//!   két/sinh trắc, khóa khôi phục là `None`. Promote
+//!   `backup_restore` grandfather (mọi trục `NULL`, khóa khôi
+//!   phục) cũng unsupported, trục `NULL` kèm reauth khác là
+//!   `InvalidBundle`; đủ 8 trục chuỗi khôi phục/freshness dựng
+//!   `Promote` exact từ đầu sổ, reauth mật khẩu két/khóa khôi
+//!   phục, cấm bịa `None`.
 //! - [`DeviceRegistryBundleStore::begin_pending_device`] một
 //!   critical section trọn vẹn: CAS `generation`, derivation +
 //!   rehydrate, khử trùng lặp `pending_id` vĩnh viễn trên refs
@@ -41,10 +48,11 @@
 //!   chỉ swap bundle
 //!   mới (slot + ref + `generation + 1` cùng lúc) sau khi tự kiểm
 //!   derivation lại bundle mới xanh; mọi lỗi giữ bundle lưu trữ
-//!   nguyên vẹn. Hệ quả chủ đích: begin thay slot `consumed` đang
-//!   là bản sao duy nhất của trục pending cho enroll khóa khôi phục
-//!   thường bị chặn unsupported thay vì tạo đầu sổ không load lại
-//!   được — hy sinh khả dụng để giữ fail-closed. CAS lệch thì
+//!   nguyên vẹn. Begin thay slot `consumed` load/begin được khi
+//!   trục pending đã nằm trên đầu sổ (đủ trục enroll); đầu sổ
+//!   grandfather thiếu trục vẫn bị chặn unsupported thay vì tạo
+//!   đầu sổ không load lại được — hy sinh khả dụng để giữ
+//!   fail-closed. CAS lệch thì
 //!   domain không được gọi và assertion trình lên cháy theo giá trị.
 //! - Không API `save(record)`/`save(aggregate)` generic, không
 //!   export bundle ra ngoài store, không ghi
@@ -62,12 +70,14 @@
 //!   bằng chứng legacy. G1 thật phải đọc head+entries+refs trong
 //!   một transaction và ghi slot+ref cùng transaction dưới CAS
 //!   `generation`.
-//! - Residual fingerprint chưa đóng: đầu sổ enroll thường đường máy
-//!   chính, enroll khóa khôi phục sau khi slot `consumed` bị thay,
-//!   và promote `backup_restore` đều không load được (kể cả để
-//!   begin) tới slice bổ sung trục lên đầu sổ. Adapter này chưa làm
-//!   sổ thiết bị dùng được end-to-end: pending tạo ra chưa tiêu hao
-//!   được qua adapter.
+//! - Residual fingerprint còn lại: đầu sổ grandfather enroll
+//!   thường và promote `backup_restore` (ghi trước slice 0032,
+//!   mọi trục `NULL`) vẫn không load được, kể cả để begin, vì
+//!   trục fingerprint của chúng không tồn tại để dựng exact và
+//!   cấm hạ cấp/bịa; chỉ thao tác ghi sau 0032 với đủ trục mới
+//!   load exact. Adapter này chưa làm sổ thiết bị dùng được
+//!   end-to-end: pending tạo ra chưa tiêu hao được qua adapter,
+//!   chưa ghi enroll/cancel/revoke/promote/genesis.
 //! - Cột text DB dùng enum hàng đóng riêng (bảng map ở từng enum);
 //!   text lạ không biểu diễn được ở fake, parser
 //!   text/uuid/timestamptz giây nguyên là residual tầng DB. Chưa suy
@@ -87,7 +97,8 @@ use duovault_domain::device_registry::{
     PendingDeviceStatus, PrimaryTransferPath, VerifiedPendingDeviceRequestAssertion,
 };
 use duovault_domain::ids::{
-    AccountId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId, VaultSnapshotId,
+    AccountId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId, VaultBackupOperationId,
+    VaultSnapshotId,
 };
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::sensitive_action::ReauthenticationMethod;
@@ -196,8 +207,9 @@ pub enum DeviceStatusRow {
     Revoked,
 }
 
-/// 12 trục thao tác cuối trên đầu sổ (slice 0002). Trường công khai
-/// để seed hàng giả; tính nhất quán kiểm ở derivation, không ở đây.
+/// 24 trục thao tác cuối trên đầu sổ (slice 0002 + 12 trục
+/// fingerprint slice 0032). Trường công khai để seed hàng giả;
+/// tính nhất quán kiểm ở derivation, không ở đây.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct LastOperationRow {
     pub id: Option<DeviceOperationId>,
@@ -212,6 +224,18 @@ pub struct LastOperationRow {
     pub transfer_path: Option<TransferPathRow>,
     pub was_primary: Option<bool>,
     pub vault_snapshot_id: Option<VaultSnapshotId>,
+    pub pending_id: Option<PendingDeviceEnrollmentId>,
+    pub pending_fingerprint_digest: Option<[u8; 32]>,
+    pub pending_platform_digest: Option<[u8; 32]>,
+    pub pending_digest_version: Option<i64>,
+    pub snapshot_sequence: Option<i64>,
+    pub begin_operation_id: Option<VaultBackupOperationId>,
+    pub complete_operation_id: Option<VaultBackupOperationId>,
+    pub manifest_digest: Option<[u8; 32]>,
+    pub restore_completed_at: Option<UnixSeconds>,
+    pub latest_complete_sequence: Option<i64>,
+    pub writing_present: Option<bool>,
+    pub newer_complete_all_unusable: Option<bool>,
 }
 
 impl LastOperationRow {
@@ -231,6 +255,18 @@ impl LastOperationRow {
             transfer_path: None,
             was_primary: None,
             vault_snapshot_id: None,
+            pending_id: None,
+            pending_fingerprint_digest: None,
+            pending_platform_digest: None,
+            pending_digest_version: None,
+            snapshot_sequence: None,
+            begin_operation_id: None,
+            complete_operation_id: None,
+            manifest_digest: None,
+            restore_completed_at: None,
+            latest_complete_sequence: None,
+            writing_present: None,
+            newer_complete_all_unusable: None,
         }
     }
 
@@ -247,6 +283,36 @@ impl LastOperationRow {
             && self.transfer_path.is_none()
             && self.was_primary.is_none()
             && self.vault_snapshot_id.is_none()
+            && self.pending_id.is_none()
+            && self.pending_fingerprint_digest.is_none()
+            && self.pending_platform_digest.is_none()
+            && self.pending_digest_version.is_none()
+            && self.snapshot_sequence.is_none()
+            && self.begin_operation_id.is_none()
+            && self.complete_operation_id.is_none()
+            && self.manifest_digest.is_none()
+            && self.restore_completed_at.is_none()
+            && self.latest_complete_sequence.is_none()
+            && self.writing_present.is_none()
+            && self.newer_complete_all_unusable.is_none()
+    }
+
+    const fn enroll_axes_all_null(self) -> bool {
+        self.pending_id.is_none()
+            && self.pending_fingerprint_digest.is_none()
+            && self.pending_platform_digest.is_none()
+            && self.pending_digest_version.is_none()
+    }
+
+    const fn promote_axes_all_null(self) -> bool {
+        self.snapshot_sequence.is_none()
+            && self.begin_operation_id.is_none()
+            && self.complete_operation_id.is_none()
+            && self.manifest_digest.is_none()
+            && self.restore_completed_at.is_none()
+            && self.latest_complete_sequence.is_none()
+            && self.writing_present.is_none()
+            && self.newer_complete_all_unusable.is_none()
     }
 }
 
@@ -589,8 +655,9 @@ impl DeviceRegistryBundleStore {
             resulting_generation: new_generation,
         });
         // Tự kiểm derivation bundle mới trước khi swap: begin thay
-        // slot consumed duy nhất giữ trục pending của enroll khóa
-        // khôi phục thường bị chặn ở đây, bundle cũ nguyên vẹn.
+        // slot consumed chỉ qua khi trục pending đã nằm trên đầu
+        // sổ; đầu sổ grandfather bị chặn ở đây, bundle cũ nguyên
+        // vẹn.
         let next_expected = ExpectedDeviceBinding {
             generation: u64::try_from(new_generation)
                 .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
@@ -697,7 +764,7 @@ fn derive_registry(
                 .collect()
         }
     };
-    let last_operation = map_last_operation(bundle, slot, first_begin_at)?;
+    let last_operation = map_last_operation(bundle, first_begin_at)?;
     let record = AccountDeviceRegistryRecord::from_storage(
         head.account_id,
         head.primary_device_id,
@@ -781,13 +848,14 @@ fn parse_slot(row: &PendingSlotRow) -> Result<PendingDeviceEnrollment, DeviceReg
     })
 }
 
-/// Map 12 trục thao tác cuối → fingerprint domain, kiểm ma trận
-/// nullability 0002 + nhánh revoke 0031 exact; trục thừa/thiếu bất
-/// kỳ nhánh nào là `InvalidBundle`, thiếu trục fingerprint thường
-/// là `UnsupportedLastOperationAxes` (không bịa/hạ cấp).
+/// Map 24 trục thao tác cuối → fingerprint domain, kiểm ma trận
+/// slice 0032 exact (grandfather/legacy/full-axis theo nhánh);
+/// trục partial/thừa/sai bound bất kỳ nhánh nào là
+/// `InvalidBundle`, grandfather thường thiếu trục là
+/// `UnsupportedLastOperationAxes` (không bịa/hạ cấp), đủ trục
+/// dựng exact từ đầu sổ không suy từ slot.
 fn map_last_operation(
     bundle: &DeviceRegistryBundle,
-    slot: Option<PendingDeviceEnrollment>,
     first_begin_at: Option<UnixSeconds>,
 ) -> Result<Option<DeviceLastOperation>, DeviceRegistryBundleError> {
     let row = bundle.head.last_operation;
@@ -802,14 +870,52 @@ fn map_last_operation(
     let recorded_at = row.recorded_at.ok_or_else(invalid)?;
     let resulting_primary = row.resulting_primary_device_id.ok_or_else(invalid)?;
     let target = row.target_device_id.ok_or_else(invalid)?;
+    // Trạng thái trục enroll: đủ 4 trục hợp lệ, cả 4 NULL, hay
+    // partial/sai bound (digest 0, version lạ) là InvalidBundle.
+    let enroll_axes_full = match (
+        row.pending_id,
+        row.pending_fingerprint_digest,
+        row.pending_platform_digest,
+        row.pending_digest_version,
+    ) {
+        (None, None, None, None) => false,
+        (Some(_), Some(fingerprint), Some(platform), Some(version)) => {
+            if fingerprint == [0; 32]
+                || platform == [0; 32]
+                || version != i64::from(PendingDeviceBinding::SUPPORTED_DIGEST_VERSION)
+            {
+                return Err(invalid());
+            }
+            true
+        }
+        _ => return Err(invalid()),
+    };
+    // Trạng thái trục promote: đủ 8 trục, cả 8 NULL, hay partial
+    // là InvalidBundle; bound sequence/manifest kiểm ở nhánh
+    // backup-restore đầy đủ.
+    let promote_axes_full = match (
+        row.snapshot_sequence,
+        row.begin_operation_id,
+        row.complete_operation_id,
+        row.manifest_digest,
+        row.restore_completed_at,
+        row.latest_complete_sequence,
+        row.writing_present,
+        row.newer_complete_all_unusable,
+    ) {
+        (None, None, None, None, None, None, None, None) => false,
+        (Some(_), Some(_), Some(_), Some(_), Some(_), Some(_), Some(_), Some(_)) => true,
+        _ => return Err(invalid()),
+    };
     let fingerprint = match kind {
         LastOperationKindRow::Enroll => {
             let method_row = row.enrollment_method.ok_or_else(invalid)?;
             if row.from_device_id.is_some()
-                || row.reauth_method.is_some()
                 || row.transfer_path.is_some()
                 || row.was_primary.is_some()
                 || row.vault_snapshot_id.is_some()
+                || promote_axes_full
+                || !row.promote_axes_all_null()
                 || target == resulting_primary
             {
                 return Err(invalid());
@@ -835,32 +941,59 @@ fn map_last_operation(
                 .ok_or_else(invalid)?;
             let legacy = first_begin_at.is_none_or(|t| candidate.enrolled_at < t);
             if legacy {
+                // Legacy-provable: đủ trục hay reauth là nâng cấp
+                // không chứng minh được, chối InvalidBundle.
+                if enroll_axes_full || row.reauth_method.is_some() {
+                    return Err(invalid());
+                }
                 DeviceOperationFingerprint::LegacyEnroll {
                     candidate_device_id: target,
                     method,
                     approver_device_id: row.actor_device_id,
                 }
-            } else if method_row == EnrollmentMethodRow::TrustedDeviceApproval {
-                // Trục reauth không có trên đầu sổ: fail-closed kể
-                // cả slot consumed còn nguyên, cấm điền mặc định.
+            } else if !enroll_axes_full {
+                // Grandfather thường: reauth phải NULL đúng ma
+                // trận; thiếu trục fingerprint nên unsupported,
+                // không hạ cấp LegacyEnroll, không suy từ slot.
+                if row.reauth_method.is_some() {
+                    return Err(invalid());
+                }
                 return Err(DeviceRegistryBundleError::UnsupportedLastOperationAxes);
             } else {
-                // Khóa khôi phục thường: chỉ exact khi slot consumed
-                // hiện tại khớp ứng viên + mốc ghi.
-                let slot = slot
-                    .filter(|slot| {
-                        slot.status == PendingDeviceStatus::Consumed
-                            && slot.candidate_device_id == target
-                            && slot.terminal_at == Some(recorded_at)
-                    })
-                    .ok_or(DeviceRegistryBundleError::UnsupportedLastOperationAxes)?;
+                let reauth_method = match (method_row, row.reauth_method) {
+                    (
+                        EnrollmentMethodRow::TrustedDeviceApproval,
+                        Some(
+                            reauth @ (ReauthMethodRow::VaultPassword
+                            | ReauthMethodRow::BiometricCurrentSet),
+                        ),
+                    ) => Some(map_reauth(reauth)),
+                    (EnrollmentMethodRow::RecoveryKey, None) => None,
+                    _ => return Err(invalid()),
+                };
+                let pending_id = row.pending_id.ok_or_else(invalid)?;
+                // Begin ref của trục phải tồn tại và mốc ghi nằm
+                // trong cửa sổ nửa mở [begun, begun + 900).
+                let begin_ref = bundle
+                    .refs
+                    .iter()
+                    .find(|begin_ref| begin_ref.pending_id == pending_id)
+                    .ok_or_else(invalid)?;
+                let elapsed = i128::from(recorded_at.get()) - i128::from(begin_ref.begun_at.get());
+                if !(0..900).contains(&elapsed) {
+                    return Err(invalid());
+                }
                 DeviceOperationFingerprint::Enroll {
                     candidate_device_id: target,
-                    pending_id: slot.pending_id,
-                    binding: slot.binding,
+                    pending_id,
+                    binding: PendingDeviceBinding {
+                        fingerprint_digest: row.pending_fingerprint_digest.ok_or_else(invalid)?,
+                        platform_digest: row.pending_platform_digest.ok_or_else(invalid)?,
+                        digest_version: PendingDeviceBinding::SUPPORTED_DIGEST_VERSION,
+                    },
                     method,
-                    approver_device_id: None,
-                    reauth_method: None,
+                    approver_device_id: row.actor_device_id,
+                    reauth_method,
                 }
             }
         }
@@ -872,6 +1005,10 @@ fn map_last_operation(
                 || row.enrollment_method.is_some()
                 || row.transfer_path.is_some()
                 || row.vault_snapshot_id.is_some()
+                || enroll_axes_full
+                || !row.enroll_axes_all_null()
+                || promote_axes_full
+                || !row.promote_axes_all_null()
                 || actor == target
                 || was_primary != (target == resulting_primary)
                 || (reauth == ReauthMethodRow::RecoveryKey
@@ -893,6 +1030,8 @@ fn map_last_operation(
             let reauth = row.reauth_method.ok_or_else(invalid)?;
             if row.enrollment_method.is_some()
                 || row.was_primary.is_some()
+                || enroll_axes_full
+                || !row.enroll_axes_all_null()
                 || from == target
                 || target != resulting_primary
             {
@@ -900,34 +1039,88 @@ fn map_last_operation(
             }
             match transfer {
                 TransferPathRow::DirectTransfer => {
-                    if row.actor_device_id != Some(from) || reauth == ReauthMethodRow::RecoveryKey {
+                    if row.actor_device_id != Some(from)
+                        || reauth == ReauthMethodRow::RecoveryKey
+                        || promote_axes_full
+                        || !row.promote_axes_all_null()
+                    {
                         return Err(invalid());
+                    }
+                    DeviceOperationFingerprint::Promote {
+                        from_device_id: from,
+                        to_device_id: target,
+                        path: PrimaryTransferPath::DirectTransfer,
+                        vault_snapshot_id: snapshot_id,
+                        actor_device_id: row.actor_device_id,
+                        method: map_reauth(reauth),
+                        snapshot_sequence: None,
+                        begin_operation_id: None,
+                        complete_operation_id: None,
+                        manifest_digest: None,
+                        restore_completed_at: None,
+                        latest_complete_sequence: None,
+                        writing_present: None,
+                        newer_complete_all_unusable: None,
                     }
                 }
                 TransferPathRow::BackupRestore => {
-                    if row.actor_device_id.is_some() || reauth != ReauthMethodRow::RecoveryKey {
+                    if row.actor_device_id.is_some() {
                         return Err(invalid());
                     }
-                    // Đầu sổ thiếu trục chuỗi khôi phục/freshness:
-                    // unsupported, cấm bịa None.
-                    return Err(DeviceRegistryBundleError::UnsupportedLastOperationAxes);
+                    if !promote_axes_full {
+                        // Grandfather backup: chỉ khóa khôi phục
+                        // là unsupported; vault/biometric kèm trục
+                        // NULL là partial shape InvalidBundle.
+                        if reauth != ReauthMethodRow::RecoveryKey {
+                            return Err(invalid());
+                        }
+                        return Err(DeviceRegistryBundleError::UnsupportedLastOperationAxes);
+                    }
+                    if reauth == ReauthMethodRow::BiometricCurrentSet {
+                        return Err(invalid());
+                    }
+                    let sequence = row.snapshot_sequence.ok_or_else(invalid)?;
+                    let latest = row.latest_complete_sequence.ok_or_else(invalid)?;
+                    let begin_operation = row.begin_operation_id.ok_or_else(invalid)?;
+                    let complete_operation = row.complete_operation_id.ok_or_else(invalid)?;
+                    let manifest_digest = row.manifest_digest.ok_or_else(invalid)?;
+                    let restore_completed_at = row.restore_completed_at.ok_or_else(invalid)?;
+                    let writing_present = row.writing_present.ok_or_else(invalid)?;
+                    let newer_unusable = row.newer_complete_all_unusable.ok_or_else(invalid)?;
+                    let restore_elapsed =
+                        i128::from(recorded_at.get()) - i128::from(restore_completed_at.get());
+                    if !(1..=1_000_000_000).contains(&sequence)
+                        || !(1..=1_000_000_000).contains(&latest)
+                        || manifest_digest == [0; 32]
+                        || writing_present
+                        || latest < sequence
+                        || (sequence != latest && !newer_unusable)
+                        || begin_operation == complete_operation
+                        || begin_operation.as_uuid() == id.as_uuid()
+                        || complete_operation.as_uuid() == id.as_uuid()
+                        || !(0..2_592_000).contains(&restore_elapsed)
+                    {
+                        return Err(invalid());
+                    }
+                    DeviceOperationFingerprint::Promote {
+                        from_device_id: from,
+                        to_device_id: target,
+                        path: PrimaryTransferPath::BackupRestore,
+                        vault_snapshot_id: snapshot_id,
+                        actor_device_id: None,
+                        method: map_reauth(reauth),
+                        snapshot_sequence: Some(u64::try_from(sequence).map_err(|_| invalid())?),
+                        begin_operation_id: Some(begin_operation),
+                        complete_operation_id: Some(complete_operation),
+                        manifest_digest: Some(manifest_digest),
+                        restore_completed_at: Some(restore_completed_at),
+                        latest_complete_sequence: Some(
+                            u64::try_from(latest).map_err(|_| invalid())?,
+                        ),
+                        writing_present: Some(writing_present),
+                        newer_complete_all_unusable: Some(newer_unusable),
+                    }
                 }
-            }
-            DeviceOperationFingerprint::Promote {
-                from_device_id: from,
-                to_device_id: target,
-                path: PrimaryTransferPath::DirectTransfer,
-                vault_snapshot_id: snapshot_id,
-                actor_device_id: row.actor_device_id,
-                method: map_reauth(reauth),
-                snapshot_sequence: None,
-                begin_operation_id: None,
-                complete_operation_id: None,
-                manifest_digest: None,
-                restore_completed_at: None,
-                latest_complete_sequence: None,
-                writing_present: None,
-                newer_complete_all_unusable: None,
             }
         }
     };
@@ -1476,17 +1669,33 @@ mod tests {
         }
     }
 
+    /// Gắn đủ 4 trục pending slice 0032 khớp slot consumed.
+    fn with_enroll_axes(
+        bundle: &mut DeviceRegistryBundle,
+        reauth: Option<ReauthMethodRow>,
+    ) -> PendingDeviceEnrollmentId {
+        let pending_id = bundle.head.pending_slot.pending_id.unwrap();
+        bundle.head.last_operation.pending_id = Some(pending_id);
+        bundle.head.last_operation.pending_fingerprint_digest = Some([7; 32]);
+        bundle.head.last_operation.pending_platform_digest = Some([9; 32]);
+        bundle.head.last_operation.pending_digest_version = Some(1);
+        bundle.head.last_operation.reauth_method = reauth;
+        pending_id
+    }
+
     #[test]
-    fn normal_recovery_enroll_loads_but_begin_replacing_consumed_slot_blocked() {
+    fn grandfather_recovery_enroll_unsupported_even_with_consumed_slot() {
         let f = fx();
         let store = new_store();
         store.seed_bundle(recovery_enroll_bundle(&f)).unwrap();
-        let aggregate = store
-            .load_registry(f.account, &expected(&f, 3), at(200))
-            .unwrap();
-        assert_eq!(aggregate.legacy_pending_provenance(), None);
-        // Begin thay slot consumed: tự kiểm bundle mới unsupported,
-        // bundle lưu trữ không đổi.
+        // Grandfather: mọi trục NULL, không suy từ slot consumed.
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 3), at(200))
+                .unwrap_err(),
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+        // Begin thay slot consumed cũng unsupported, bundle không đổi.
         let error = store
             .begin_pending_device(
                 f.account,
@@ -1505,9 +1714,9 @@ mod tests {
     }
 
     #[test]
-    fn normal_trusted_enroll_and_backup_promote_unsupported() {
+    fn grandfather_trusted_enroll_and_backup_promote_unsupported() {
         // Enroll thường máy chính sau t, slot consumed exact: vẫn
-        // unsupported vì thiếu trục reauth.
+        // unsupported vì thiếu trục fingerprint/reauth.
         let f = fx();
         let store = new_store();
         let mut bundle = recovery_enroll_bundle(&f);
@@ -1553,6 +1762,262 @@ mod tests {
                 .load_registry(f.account, &expected, at(200))
                 .unwrap_err(),
             DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+    }
+
+    #[test]
+    fn full_axes_enroll_loads_exact_and_begin_replacing_consumed_slot_works() {
+        // Khóa khôi phục đủ trục: dựng Enroll exact từ đầu sổ.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = recovery_enroll_bundle(&f);
+        let pending_id = with_enroll_axes(&mut bundle, None);
+        store.seed_bundle(bundle).unwrap();
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(200))
+            .unwrap();
+        assert_eq!(aggregate.legacy_pending_provenance(), None);
+        assert!(matches!(
+            aggregate.last_operation().map(|op| op.fingerprint),
+            Some(DeviceOperationFingerprint::Enroll {
+                pending_id: got,
+                binding: got_binding,
+                method: EnrollmentMethod::RecoveryKey,
+                approver_device_id: None,
+                reauth_method: None,
+                ..
+            }) if got == pending_id && got_binding == binding()
+        ));
+        // Begin thay slot consumed: trục đã trên đầu sổ nên qua,
+        // bundle mới load lại được.
+        let outcome = store
+            .begin_pending_device(
+                f.account,
+                3,
+                &snapshot(&f),
+                assertion(&f, PendingDeviceEnrollmentId::new(), f.third, 300),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            PendingDeviceOutcome::PendingCreated { .. }
+        ));
+        assert_eq!(store.generation(f.account).unwrap(), 4);
+        store
+            .load_registry(f.account, &expected(&f, 4), at(300))
+            .unwrap();
+
+        // Máy chính đủ trục + reauth mật khẩu két/sinh trắc.
+        for reauth in [
+            ReauthMethodRow::VaultPassword,
+            ReauthMethodRow::BiometricCurrentSet,
+        ] {
+            let f = fx();
+            let store = new_store();
+            let mut bundle = recovery_enroll_bundle(&f);
+            bundle.head.last_operation = enroll_op(
+                f.secondary,
+                Some(f.primary),
+                EnrollmentMethodRow::TrustedDeviceApproval,
+                200,
+                f.primary,
+            );
+            let pending_id = with_enroll_axes(&mut bundle, Some(reauth));
+            store.seed_bundle(bundle).unwrap();
+            let aggregate = store
+                .load_registry(f.account, &expected(&f, 3), at(200))
+                .unwrap();
+            assert!(matches!(
+                aggregate.last_operation().map(|op| op.fingerprint),
+                Some(DeviceOperationFingerprint::Enroll {
+                    pending_id: got,
+                    method: EnrollmentMethod::PrimaryDeviceApproval,
+                    approver_device_id: Some(approver),
+                    reauth_method: Some(_),
+                    ..
+                }) if got == pending_id && approver == f.primary
+            ));
+        }
+    }
+
+    /// Promote backup-restore đủ 8 trục trên đầu sổ legacy hai máy:
+    /// máy chính cũ đã thu hồi, máy phụ là con trỏ kết quả.
+    fn backup_promote_bundle(f: &Fx, reauth: ReauthMethodRow) -> DeviceRegistryBundle {
+        let mut bundle = legacy_two_bundle(f);
+        bundle.head.generation = 4;
+        bundle.head.primary_device_id = f.secondary;
+        bundle.head.last_event_at = at(200);
+        bundle.head.last_operation = LastOperationRow {
+            id: Some(DeviceOperationId::new()),
+            kind: Some(LastOperationKindRow::Promote),
+            recorded_at: Some(at(200)),
+            resulting_primary_device_id: Some(f.secondary),
+            target_device_id: Some(f.secondary),
+            from_device_id: Some(f.primary),
+            reauth_method: Some(reauth),
+            transfer_path: Some(TransferPathRow::BackupRestore),
+            vault_snapshot_id: Some(VaultSnapshotId::new()),
+            snapshot_sequence: Some(5),
+            begin_operation_id: Some(VaultBackupOperationId::new()),
+            complete_operation_id: Some(VaultBackupOperationId::new()),
+            manifest_digest: Some([3; 32]),
+            restore_completed_at: Some(at(190)),
+            latest_complete_sequence: Some(5),
+            writing_present: Some(false),
+            newer_complete_all_unusable: Some(false),
+            ..LastOperationRow::empty()
+        };
+        for entry in &mut bundle.entries {
+            if entry.device_id == f.primary {
+                entry.status = DeviceStatusRow::Revoked;
+                entry.revoked_at = Some(at(150));
+            }
+        }
+        bundle
+    }
+
+    fn backup_expected(f: &Fx) -> ExpectedDeviceBinding {
+        let mut expected = expected(f, 4);
+        expected.primary_device_id = f.secondary;
+        expected
+    }
+
+    #[test]
+    fn full_axes_backup_promote_loads_exact() {
+        for reauth in [ReauthMethodRow::VaultPassword, ReauthMethodRow::RecoveryKey] {
+            let f = fx();
+            let store = new_store();
+            let bundle = backup_promote_bundle(&f, reauth);
+            let begin_operation = bundle.head.last_operation.begin_operation_id;
+            store.seed_bundle(bundle).unwrap();
+            let aggregate = store
+                .load_registry(f.account, &backup_expected(&f), at(200))
+                .unwrap();
+            assert_eq!(aggregate.primary_device_id(), f.secondary);
+            assert!(matches!(
+                aggregate.last_operation().map(|op| op.fingerprint),
+                Some(DeviceOperationFingerprint::Promote {
+                    path: PrimaryTransferPath::BackupRestore,
+                    actor_device_id: None,
+                    snapshot_sequence: Some(5),
+                    begin_operation_id: got,
+                    manifest_digest: Some(manifest),
+                    restore_completed_at: Some(restore),
+                    latest_complete_sequence: Some(5),
+                    writing_present: Some(false),
+                    newer_complete_all_unusable: Some(false),
+                    ..
+                }) if got == begin_operation && restore == at(190) && manifest == [3; 32]
+            ));
+        }
+        // Grandfather backup kèm reauth mật khẩu két: InvalidBundle,
+        // không phải unsupported.
+        let f = fx();
+        let mut bundle = backup_promote_bundle(&f, ReauthMethodRow::VaultPassword);
+        bundle.head.last_operation.snapshot_sequence = None;
+        bundle.head.last_operation.begin_operation_id = None;
+        bundle.head.last_operation.complete_operation_id = None;
+        bundle.head.last_operation.manifest_digest = None;
+        bundle.head.last_operation.restore_completed_at = None;
+        bundle.head.last_operation.latest_complete_sequence = None;
+        bundle.head.last_operation.writing_present = None;
+        bundle.head.last_operation.newer_complete_all_unusable = None;
+        assert_eq!(
+            derive_registry(&bundle, &backup_expected(&f), at(200)).unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+    }
+
+    #[test]
+    fn axes_matrix_invalid_cases() {
+        // Enroll đủ trục: partial, digest 0, version lạ, reauth sai
+        // nhánh, ref thiếu, mốc ghi ngoài cửa sổ 900 giây.
+        let enroll_mutations: [fn(&mut DeviceRegistryBundle); 6] = [
+            |b| b.head.last_operation.pending_id = None,
+            |b| b.head.last_operation.pending_fingerprint_digest = Some([0; 32]),
+            |b| b.head.last_operation.pending_digest_version = Some(2),
+            |b| b.head.last_operation.reauth_method = Some(ReauthMethodRow::VaultPassword),
+            |b| b.head.last_operation.pending_id = Some(PendingDeviceEnrollmentId::new()),
+            |b| {
+                b.head.pending_slot.created_at = Some(at(-700));
+                b.head.pending_slot.expires_at = Some(at(200));
+                b.refs[0].begun_at = at(-700);
+            },
+        ];
+        for mutate in enroll_mutations {
+            let f = fx();
+            let mut bundle = recovery_enroll_bundle(&f);
+            with_enroll_axes(&mut bundle, None);
+            mutate(&mut bundle);
+            assert_eq!(
+                derive_registry(&bundle, &expected(&f, 3), at(200)).unwrap_err(),
+                DeviceRegistryBundleError::InvalidBundle
+            );
+        }
+        // Trusted đủ trục kèm reauth khóa khôi phục.
+        let f = fx();
+        let mut bundle = recovery_enroll_bundle(&f);
+        bundle.head.last_operation = enroll_op(
+            f.secondary,
+            Some(f.primary),
+            EnrollmentMethodRow::TrustedDeviceApproval,
+            200,
+            f.primary,
+        );
+        with_enroll_axes(&mut bundle, Some(ReauthMethodRow::RecoveryKey));
+        assert_eq!(
+            derive_registry(&bundle, &expected(&f, 3), at(200)).unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        // Legacy-provable đủ trục: nâng cấp không chứng minh được.
+        let f = fx();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.head.last_operation.pending_id = Some(PendingDeviceEnrollmentId::new());
+        bundle.head.last_operation.pending_fingerprint_digest = Some([7; 32]);
+        bundle.head.last_operation.pending_platform_digest = Some([9; 32]);
+        bundle.head.last_operation.pending_digest_version = Some(1);
+        assert_eq!(
+            derive_registry(&bundle, &expected(&f, 2), at(100)).unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+        // Backup đủ trục: sinh trắc, sequence ngoài range, freshness
+        // sai, manifest 0, begin = complete, restore quá cũ/sau mốc ghi.
+        let backup_mutations: [fn(&mut DeviceRegistryBundle); 9] = [
+            |b| b.head.last_operation.reauth_method = Some(ReauthMethodRow::BiometricCurrentSet),
+            |b| b.head.last_operation.snapshot_sequence = Some(0),
+            |b| b.head.last_operation.snapshot_sequence = Some(1_000_000_001),
+            |b| b.head.last_operation.latest_complete_sequence = Some(4),
+            |b| b.head.last_operation.writing_present = Some(true),
+            |b| {
+                b.head.last_operation.snapshot_sequence = Some(4);
+                b.head.last_operation.newer_complete_all_unusable = Some(false);
+            },
+            |b| b.head.last_operation.manifest_digest = Some([0; 32]),
+            |b| {
+                b.head.last_operation.complete_operation_id =
+                    b.head.last_operation.begin_operation_id;
+            },
+            |b| {
+                b.head.last_operation.restore_completed_at = Some(at(200 - 2_592_000));
+            },
+        ];
+        for mutate in backup_mutations {
+            let f = fx();
+            let mut bundle = backup_promote_bundle(&f, ReauthMethodRow::VaultPassword);
+            mutate(&mut bundle);
+            assert_eq!(
+                derive_registry(&bundle, &backup_expected(&f), at(200)).unwrap_err(),
+                DeviceRegistryBundleError::InvalidBundle
+            );
+        }
+        let f = fx();
+        let mut bundle = backup_promote_bundle(&f, ReauthMethodRow::VaultPassword);
+        bundle.head.last_operation.restore_completed_at = Some(at(201));
+        assert_eq!(
+            derive_registry(&bundle, &backup_expected(&f), at(200)).unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
         );
     }
 
