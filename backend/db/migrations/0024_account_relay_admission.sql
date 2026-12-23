@@ -70,7 +70,13 @@
 -- channel never local, the phase paired or transferring, the
 -- admitted instant at or after creation and before the pairing
 -- deadline, inside the database clock window and never behind
--- the last observed instant, fewer than three admitted sessions
+-- the last observed instant nor behind the latest admitted
+-- instant of any existing record of the account, of either
+-- channel, so admitted instants are monotonic non-decreasing
+-- in record order as in the domain ledger and records written
+-- in one transaction before the head CAS cannot step backwards
+-- to escape the window count that only looks behind the new
+-- admitted instant, fewer than three admitted sessions
 -- of the same channel in the half-open sliding window ending at
 -- the admitted instant -- 86400 seconds for realtime relay,
 -- 2592000 seconds for store and forward, counted separately per
@@ -125,13 +131,21 @@
 -- forward record and the latest of its channel, meter count
 -- equal to record count, a queued record demanding its meter
 -- and a queued meter demanding its record, so omitting the head
--- CAS, the meter or the release cannot commit behind a later
--- write in the same transaction); RA-B7 slice conventions and
--- the append-after-grants ACL (uuid, clock window at the
--- admission and head admit points, generic guard errors, no
--- defaults, no secret or content columns, PUBLIC revoked on the
--- new tables and functions, the app role granted select, insert
--- and update on the head and the meters and select and insert on
+-- CAS or the meter cannot commit once a snapshot of these
+-- three tables is queued; ending the holding transfer alone
+-- queues no snapshot here, so the release in the same
+-- transaction as that terminal transition is the caller's
+-- obligation, not a validator demand at that commit: a
+-- forgotten release commits with the slot still held, and the
+-- equation then judges the next write to one of these three
+-- tables, the stuck slot blocking the next store and forward
+-- admission until the release is written); RA-B7 slice
+-- conventions and the append-after-grants ACL (uuid, clock
+-- window at the admission and head admit points, generic
+-- guard errors, no defaults, no secret or content columns,
+-- PUBLIC revoked on the new tables and functions, the app
+-- role granted select, insert and update on the head and
+-- the meters and select and insert on
 -- the append-only records, the worker role granted nothing and
 -- no relay role created, no grant option, checked statically by
 -- inventory, hash, marker and grant matrix).
@@ -548,7 +562,15 @@ CREATE INDEX ix_account_relay_admissions_account_admitted
 -- cas the transfer to its terminal phase, write its operation
 -- reference, then release the head, in the same transaction as
 -- the terminal transition of the holding transfer, never at
--- receipt confirmation and never waiting for relay cleanup. A
+-- receipt confirmation and never waiting for relay cleanup.
+-- That same-transaction release is the caller's obligation:
+-- the deferred validator sits on the three tables of this
+-- slice only, so a transaction that ends the holding transfer
+-- without writing any of them queues no snapshot and commits
+-- with the slot still held; the generation equation then
+-- fails the next write to one of the three tables until the
+-- release is written, and the stuck holder blocks the next
+-- store and forward admission in the record guard meanwhile. A
 -- meter-only transaction accounting wire bytes of an admitted
 -- session locks only its meter row and reads the transfer row
 -- under a share lock; it needs no head lock because accounting
@@ -674,9 +696,12 @@ BEGIN
         -- under a share lock, already sits in a completed or
         -- terminal phase. Only the holder releases: clearing a
         -- free slot, or naming another transfer, is no branch
-        -- of this guard, and the validator equation demands
-        -- this release in the same transaction that ends the
-        -- holding transfer.
+        -- of this guard. Writing this release in the same
+        -- transaction that ends the holding transfer is the
+        -- caller's obligation: no validator snapshot is queued
+        -- by the terminal transition alone, so a forgotten
+        -- release leaves the slot held and is only judged at
+        -- the next write to one of the three slice tables.
         IF NOT branch_ok
             AND OLD.active_store_forward_transfer_id IS NOT NULL
             AND NEW.active_store_forward_transfer_id IS NULL
@@ -730,6 +755,7 @@ DECLARE
     head_found uuid;
     head_last_observed_at timestamptz;
     head_holder uuid;
+    latest_recorded_admitted_at timestamptz;
     in_window bigint;
 BEGIN
     result_row := NEW;
@@ -759,6 +785,24 @@ BEGIN
         FROM app.account_relay_admission_ledgers
         WHERE account_id = NEW.account_id
         FOR UPDATE;
+        -- The latest admitted instant of every existing record
+        -- of the account, either channel, read under the head
+        -- lock above so it also sees records this same
+        -- transaction has already written before any head CAS
+        -- advanced the last observed instant. The admitted
+        -- instant may never step behind it: admitted instants
+        -- stay monotonic non-decreasing in record order, as
+        -- the domain ledger demands at rehydrate and its clock
+        -- reversal fence demands at admit, so a bundle cannot
+        -- insert records at decreasing instants and slip each
+        -- one past the window count below, which only counts
+        -- records at or behind the new admitted instant. The
+        -- head last observed instant alone cannot fence this:
+        -- it only advances at the head CAS, after the records.
+        SELECT max(admitted_at)
+            INTO latest_recorded_admitted_at
+        FROM app.account_relay_admissions
+        WHERE account_id = NEW.account_id;
         -- Sessions of the same channel already admitted in the
         -- half-open window ending at the admitted instant: a
         -- record at exactly the lower bound no longer counts,
@@ -793,6 +837,9 @@ BEGIN
                 < clock_timestamp() - interval '300 seconds'
             OR (head_last_observed_at IS NOT NULL
                 AND NEW.admitted_at < head_last_observed_at)
+            OR (latest_recorded_admitted_at IS NOT NULL
+                AND NEW.admitted_at
+                    < latest_recorded_admitted_at)
             OR in_window >= 3
             OR (transfer_channel = 'store_and_forward'
                 AND head_holder IS NOT NULL)
@@ -917,11 +964,21 @@ CREATE TRIGGER trg_account_relay_admission_meters_guard
 -- open store and forward record remains; the meter count equals
 -- the record count. A queued record additionally demands its
 -- own meter and a queued meter its own record, so omitting the
--- head CAS, the meter or the release of a transfer this bundle
--- ended cannot commit behind a later write in the same
--- transaction, and an intermediate head snapshot of a bundle
--- that admits and releases in one transaction is judged by the
--- state the bundle commits, not by its own generation. The
+-- head CAS or the meter cannot commit once a snapshot of one
+-- of the three tables is queued. The release is different:
+-- ending the holding transfer writes the slice 0023 table
+-- alone and queues no snapshot here, so this validator does
+-- not demand the release at that commit and a forgotten
+-- release commits with the slot still held. The release in
+-- the same transaction as the terminal transition is the
+-- caller's obligation; the equation above then judges the
+-- next write to one of the three tables, which cannot commit
+-- until the release has advanced the generation, and the
+-- stuck holder blocks the next store and forward admission
+-- in the record guard meanwhile. An intermediate head
+-- snapshot of a bundle that admits and releases in one
+-- transaction is judged by the state the bundle commits,
+-- not by its own generation. The
 -- caller must never force these constraint triggers immediate
 -- (SET CONSTRAINTS) and then mutate the three tables in the same
 -- transaction: the bundle is judged when the trigger runs, and

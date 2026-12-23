@@ -19800,16 +19800,16 @@ EXPECTED_HASHES_0024 = {'constraint:account_relay_admission_ledgers.ck_account_r
  'constraint:account_relay_admissions.fk_account_relay_admissions_transfer': 'cf3e2f9a07c71e35',
  'constraint:account_relay_admissions.pk_account_relay_admissions': '724f69e53df7162d',
  'constraint:account_relay_admissions.uq_account_relay_admissions_transfer': '704726210cc7fce1',
- 'function-body:guard_account_relay_admission_ledgers': '3fd9400d320276d9',
+ 'function-body:guard_account_relay_admission_ledgers': 'fa7e9cf0fc0a053d',
  'function-body:guard_account_relay_admission_meters': '92aac8138576f4d7',
- 'function-body:guard_account_relay_admissions': '681a2aeb888a7c11',
+ 'function-body:guard_account_relay_admissions': '63f7fc9da08e2dde',
  'function-body:validate_account_relay_admissions': '2cbfaa954b900bd6',
- 'function:guard_account_relay_admission_ledgers': 'da72bdcdae79cae6',
+ 'function:guard_account_relay_admission_ledgers': '6df8c1cc5620231d',
  'function:guard_account_relay_admission_meters': 'c52708ea0731aa57',
- 'function:guard_account_relay_admissions': '4488d0c950b9674e',
+ 'function:guard_account_relay_admissions': '17c26d9eed87f53a',
  'function:validate_account_relay_admissions': '13ac0f94a4086a4d',
  'index:ix_account_relay_admissions_account_admitted': 'e5368611ece70ed2',
- 'migration:normalized': 'dd3d330f67dc62bd',
+ 'migration:normalized': '3b17bb96ea338842',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
  'statement:do:0': '5eb07223d28690c6',
@@ -19928,6 +19928,18 @@ MARKERS_0024 = [
      'NEW.admitted_at < transfer_created_at', 1),
     ('RA-B2 clock rollback fence',
      'NEW.admitted_at < head_last_observed_at', 1),
+    ('RA-B2 admitted monotonic against latest recorded '
+     'record of either channel',
+     'NEW.admitted_at < latest_recorded_admitted_at', 1),
+    ('RA-B2 latest recorded admitted read account scoped '
+     'under the head lock',
+     'SELECT max(admitted_at) '
+     'INTO latest_recorded_admitted_at '
+     'FROM app.account_relay_admissions '
+     'WHERE account_id = NEW.account_id', 1),
+    ('RA-B2 window count account scoped',
+     'WHERE a.account_id = NEW.account_id '
+     'AND t.channel = transfer_channel', 1),
     ('RA-B2 window half-open lower bound excluded',
      'a.admitted_at > NEW.admitted_at - CASE '
      'transfer_channel', 1),
@@ -19978,6 +19990,9 @@ MARKERS_0024 = [
     ('RA-B3 release only from ended phase',
      "release_phase IN ( 'completed', 'cancelled', "
      "'expired', 'invalidated', 'failed')", 1),
+    ('RA-B3 release reads the holder transfer exact',
+     'AND transfer_id '
+     '= OLD.active_store_forward_transfer_id FOR SHARE', 1),
     ('RA-B3 holder composite foreign key to record',
      'fk_account_relay_admission_ledgers_holder '
      'FOREIGN KEY (account_id, '
@@ -20000,6 +20015,10 @@ MARKERS_0024 = [
      '+ floor(declared_bytes * 5 / 100) + 16777216', 1),
     ('RA-B4 realtime retry ten percent floored',
      'cap_bytes + floor(cap_bytes * 10 / 100)', 1),
+    ('RA-B4 realtime budget branch channel exact, store '
+     'and forward keeps the cap alone',
+     "WHEN transfer_channel = 'realtime_relay' "
+     'THEN cap_bytes + floor(cap_bytes * 10 / 100)', 1),
     ('RA-B4 meter transfer unique one meter per session',
      'uq_account_relay_admission_meters_transfer '
      'UNIQUE (transfer_id)', 1),
@@ -20010,6 +20029,14 @@ MARKERS_0024 = [
      '<> 1 + record_count + store_forward_ended_count', 1),
     ('RA-B6 validator meter count equals record count',
      'meter_count <> record_count', 1),
+    ('RA-B6 validator record count account scoped',
+     'SELECT count(*) INTO record_count '
+     'FROM app.account_relay_admissions '
+     'WHERE account_id = NEW.account_id', 1),
+    ('RA-B6 validator meter count account scoped',
+     'SELECT count(*) INTO meter_count '
+     'FROM app.account_relay_admission_meters '
+     'WHERE account_id = NEW.account_id', 1),
     ('RA-B6 validator last observed at or after latest',
      'head_row.last_observed_at < latest_admitted_at', 1),
     ('RA-B6 validator free slot means no open store and '
@@ -20228,7 +20255,7 @@ def validate_0024(sql: str) -> tuple[int, list[str]]:
           and flat.count("JOIN app.account_vault_transfers")
               == 8
           and flat.count("FROM app.account_relay_admissions")
-              == 12
+              == 13
           and flat.count(
               "FROM app.account_relay_admission_ledgers") == 2
           and flat.count(
@@ -20450,6 +20477,15 @@ def mutation_fixtures_0024(sql: str) -> list[tuple[str, str, bool]]:
               "                'completed',",
               "branch_ok := release_phase IN (\n"
               "                'paired', 'completed',"), True),
+        ("0024 release reads another transfer rejected",
+         once("AND transfer_id\n"
+              "                    = "
+              "OLD.active_store_forward_transfer_id\n"
+              "            FOR SHARE;",
+              "AND transfer_id\n"
+              "                    = "
+              "NEW.active_store_forward_transfer_id\n"
+              "            FOR SHARE;"), True),
         ("0024 record update allowed rejected",
          once("ELSIF TG_OP = 'UPDATE' THEN\n"
               "        PERFORM app.guard_fail();\n"
@@ -20493,6 +20529,34 @@ def mutation_fixtures_0024(sql: str) -> list[tuple[str, str, bool]]:
         ("0024 clock rollback admitted rejected",
          once("AND NEW.admitted_at < head_last_observed_at",
               "AND NEW.admitted_at > head_last_observed_at"),
+         True),
+        ("0024 decreasing admitted_at in one transaction "
+         "allowed rejected",
+         once("AND NEW.admitted_at\n"
+              "                    < latest_recorded_admitted_at",
+              "AND NEW.admitted_at\n"
+              "                    > latest_recorded_admitted_at"),
+         True),
+        ("0024 monotonic fence reads earliest record "
+         "rejected",
+         once("SELECT max(admitted_at)\n"
+              "            INTO latest_recorded_admitted_at",
+              "SELECT min(admitted_at)\n"
+              "            INTO latest_recorded_admitted_at"),
+         True),
+        ("0024 monotonic fence other account rejected",
+         once("INTO latest_recorded_admitted_at\n"
+              "        FROM app.account_relay_admissions\n"
+              "        WHERE account_id = NEW.account_id;",
+              "INTO latest_recorded_admitted_at\n"
+              "        FROM app.account_relay_admissions\n"
+              "        WHERE account_id <> NEW.account_id;"),
+         True),
+        ("0024 window count other account rejected",
+         once("WHERE a.account_id = NEW.account_id\n"
+              "            AND t.channel = transfer_channel",
+              "WHERE a.account_id <> NEW.account_id\n"
+              "            AND t.channel = transfer_channel"),
          True),
         ("0024 clock window ahead widened rejected",
          nth("interval '60 seconds'",
@@ -20580,6 +20644,11 @@ def mutation_fixtures_0024(sql: str) -> list[tuple[str, str, bool]]:
         ("0024 realtime retry rounding up rejected",
          once("floor(cap_bytes * 10 / 100)",
               "ceil(cap_bytes * 10 / 100)"), True),
+        ("0024 budget retry branch swapped to store and "
+         "forward rejected",
+         once("WHEN transfer_channel = 'realtime_relay'",
+              "WHEN transfer_channel = 'store_and_forward'"),
+         True),
         ("0024 package cap allowance raised by one rejected",
          once("+ 16777216;", "+ 16777217;"), True),
         ("0024 meter transfer unique dropped rejected",
@@ -20601,6 +20670,24 @@ def mutation_fixtures_0024(sql: str) -> list[tuple[str, str, bool]]:
         ("0024 validator meter count dropped rejected",
          once("meter_count <> record_count",
               "meter_count < record_count"), True),
+        ("0024 validator record count other account "
+         "rejected",
+         once("SELECT count(*) INTO record_count\n"
+              "    FROM app.account_relay_admissions\n"
+              "    WHERE account_id = NEW.account_id;",
+              "SELECT count(*) INTO record_count\n"
+              "    FROM app.account_relay_admissions\n"
+              "    WHERE account_id <> NEW.account_id;"),
+         True),
+        ("0024 validator meter count other account "
+         "rejected",
+         once("SELECT count(*) INTO meter_count\n"
+              "    FROM app.account_relay_admission_meters\n"
+              "    WHERE account_id = NEW.account_id;",
+              "SELECT count(*) INTO meter_count\n"
+              "    FROM app.account_relay_admission_meters\n"
+              "    WHERE account_id <> NEW.account_id;"),
+         True),
         ("0024 validator last observed before latest allowed "
          "rejected",
          once("< latest_admitted_at",
@@ -20762,28 +20849,41 @@ def mutation_fixtures_0024(sql: str) -> list[tuple[str, str, bool]]:
     # update grants, channel, digest, declared, budget and
     # updated_at columns, ALTER, session cap and window
     # boundaries of both channels with the half-open lower
-    # bound and cross-channel count, slot occupied, release for
-    # another and release before terminal, budget exact and
-    # plus one with floor rounding of both percents, clock
-    # rollback and window, local channel, terminal phase and
-    # pairing deadline, omitted head CAS and meter, holder not
-    # latest, exact-retry rewrite, and the admit and release
-    # bundle text order) must be rejected on a semantic
-    # marker/check, not only on the frozen hash: assert a
-    # non-hash failure for each listed fixture so a future
-    # marker removal cannot silently demote these groups back
-    # to hash-only cover.
+    # bound, cross-channel and other-account count and the
+    # monotonic admitted instant fence against the latest
+    # recorded record, slot occupied, release for another and
+    # release before terminal, budget exact and plus one with
+    # floor rounding of both percents and the realtime budget
+    # branch, clock rollback and window, local channel,
+    # terminal phase and pairing deadline, omitted head CAS
+    # and meter with account-scoped validator counts, holder
+    # not latest, exact-retry rewrite, and the admit and
+    # release bundle text order) must be rejected on a real
+    # semantic marker/check, not only on the frozen hash and
+    # not only on a generic statement-kind or read-count
+    # check: assert a marker, bound, grant/revoke matrix,
+    # column inventory, ALTER or bundle-order failure for
+    # each listed fixture so a future marker removal cannot
+    # silently demote these groups back to hash-only cover.
     semantic_labels = {
         label for label, _, rejected in fixtures if rejected
     }
     by_label = {label: mutated for label, mutated, _ in fixtures}
+    semantic_tokens = (
+        "marker x", "bound x", "grant matrix exact",
+        "revoke matrix exact", "exact column inventory",
+        "no ALTER in slice",
+        "RA-B5 admit and release bundle order",
+        "no worker or relay grant")
     for label in sorted(semantic_labels):
         assert label in by_label, (
             f"0024 semantic fixture missing: {label}")
         _, failures = validate_0024(by_label[label])
-        assert any("frozen object hashes" not in failure
-                   for failure in failures), (
-            f"0024 fixture rejected only by hash: {label} "
+        assert any(token in failure
+                   for failure in failures
+                   for token in semantic_tokens), (
+            f"0024 fixture rejected only by hash or a "
+            f"generic check: {label} "
             f"(failures: {failures[:3]})")
     fixtures += _dollar_quote_comment_fixtures(sql, "0024 ")
     fixtures += _apostrophe_comment_case_flip_fixtures(

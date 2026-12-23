@@ -179,6 +179,19 @@ thấy được:
 - `admitted_at ≥ last_observed_at` đầu sổ khi đã có mốc
   (rollback fail-closed; bằng mốc cũ được, nhiều phiên cùng
   giây).
+- `admitted_at ≥ max(admitted_at)` của **mọi record hiện có
+  của tài khoản, cả hai kênh**, đọc dưới khóa đầu sổ nên thấy
+  cả record cùng transaction vừa ghi trước head CAS: mốc
+  nhận đơn điệu không giảm theo thứ tự record như
+  `rehydrate` domain đòi và hàng rào rollback của `admit`
+  domain giữ. Hàng rào này không thừa so với
+  `last_observed_at`: mốc đó chỉ tiến ở head CAS sau record,
+  nên thiếu nó một transaction ghi nhiều record
+  `admitted_at` giảm dần trước CAS sẽ lách trần phiên, vì
+  đếm cửa sổ dưới đây chỉ nhìn record tại/trước mốc nhận
+  mới — record ghi trước ở mốc muộn hơn không nằm trong cửa
+  sổ của record ghi sau ở mốc sớm hơn. Bằng mốc mới nhất
+  được (nhiều phiên cùng giây, kể cả chéo kênh).
 - Đếm phiên cùng kênh trong cửa sổ nửa mở
   `(admitted_at − window, admitted_at]` **< 3**: window
   86400 giây realtime, 2592000 giây lưu tạm; kênh của từng
@@ -266,10 +279,19 @@ insert/update). Từng snapshot xếp hàng được phán theo
 - `generation` đầu sổ hiện tại = `1 + số record + số record
   lưu tạm mà hàng chuyển ở pha completed/terminal` (genesis
   1, mỗi admission +1, mỗi release +1, không gì khác được
-  tăng generation). Bỏ head-CAS sau record, CAS thừa không
-  record, hay bỏ release của chuyển lưu tạm bundle này vừa
-  kết thúc đều vỡ phương trình tại commit, kể cả khi mutate
-  tiếp cùng transaction sau snapshot trung gian.
+  tăng generation). Bỏ head-CAS sau record hay CAS thừa
+  không record vỡ phương trình tại commit một khi snapshot
+  của một trong ba bảng đã xếp hàng, kể cả khi mutate tiếp
+  cùng transaction sau snapshot trung gian. Release thì
+  khác: kết thúc phiên giữ slot chỉ ghi bảng hàng chuyển
+  0023, không xếp snapshot 0024 nào, nên validator **không**
+  bắt release tại commit đó — quên release thì transaction
+  terminal vẫn commit, slot kẹt ở holder cũ, phương trình
+  chỉ phán ở lần ghi 0024 kế tiếp (lần ghi đó không commit
+  được tới khi release đã tăng generation) và holder kẹt
+  chặn admission lưu tạm kế ở record guard trong lúc chờ.
+  Release cùng transaction terminal là nghĩa vụ tầng gọi,
+  không phải điều validator ép tại commit terminal.
 - `last_observed_at ≥ max(admitted_at)` khi có record, và
   null đúng khi chưa record nào.
 - Holder là record lưu tạm **mới nhất** pha chưa
@@ -307,8 +329,12 @@ thức chung). Bundle release thứ tự exact: CAS hàng chuyển
 tới pha terminal/completed → ref thao tác của nó → head
 release, **cùng transaction** với chuyển terminal của phiên
 giữ slot (không tại confirm nhận đủ, không chờ cleanup
-relay; validator phương trình generation bắt buộc điều này
-tại commit). Transaction meter-only hạch toán byte khóa chỉ
+relay; đây là nghĩa vụ tầng gọi — validator chỉ ngồi trên
+ba bảng 0024 nên không ép được release tại commit của
+transaction chỉ kết thúc hàng chuyển, quên release là slot
+kẹt chặn admission lưu tạm kế và lần ghi 0024 kế tiếp bị
+phương trình generation phán tới khi release được ghi).
+Transaction meter-only hạch toán byte khóa chỉ
 hàng meter + share-lock hàng chuyển, không khóa đầu sổ:
 hạch toán không dời trạng thái admission. Không upsert;
 xung đột unique là lỗi PostgreSQL riêng, tầng gọi rollback,
@@ -331,14 +357,18 @@ digest, và fixture đột biến semantic: preflight 24
 hàng/object trồng, grant worker/`DELETE` đầu sổ + meter/
 `UPDATE` + `DELETE` record, cột channel/digest/declared/
 budget/`updated_at` lén, `ALTER`, trần phiên biên ±1 hai
-kênh + đếm chéo kênh + cửa sổ nửa mở biên dưới, slot bận/
-giải phóng hộ/release chưa terminal, ngân sách exact/+1 +
-floor +5%/+10% (đổi phần trăm và đổi floor thành ceil),
-clock rollback/ngoài cửa sổ, kênh local/pha terminal/sau
-pairing deadline, bỏ head-CAS/meter, holder không mới nhất,
-exact-retry ghi lại, đảo thứ tự bundle text, comment/
-reformat và dollar-quote chung. Fixture semantic phải đỏ ở
-marker/check nghĩa, không chỉ hash.
+kênh + đếm chéo kênh/khác tài khoản + cửa sổ nửa mở biên
+dưới + `admitted_at` giảm dần trong một transaction lách
+trần (hàng rào đơn điệu đọc record sớm nhất/khác tài khoản),
+slot bận/giải phóng hộ/release chưa terminal, ngân sách
+exact/+1 + floor +5%/+10% (đổi phần trăm, đổi floor thành
+ceil, đảo nhánh ngân sách realtime sang lưu tạm), clock
+rollback/ngoài cửa sổ, kênh local/pha terminal/sau pairing
+deadline, bỏ head-CAS/meter + đếm validator khác tài
+khoản, holder không mới nhất, exact-retry ghi lại, đảo thứ
+tự bundle text, comment/reformat và dollar-quote chung.
+Fixture semantic phải đỏ ở marker/bound/matrix/inventory
+nghĩa thật, không chỉ hash hay check generic.
 
 ## Residual
 
@@ -354,9 +384,10 @@ marker/check nghĩa, không chỉ hash.
   admission thành công (head CAS admit), lần từ chối là
   no-write nên mốc quan sát của nó không bền — rollback
   qua lần từ chối rồi admission mốc cũ hơn lần từ chối
-  nhưng không cũ hơn admission cuối vẫn qua được ở DB,
-  tầng gọi/domain giữ hàng rào đó tới khi có slice
-  observe riêng.
+  nhưng không cũ hơn admission cuối vẫn qua được ở DB
+  (hàng rào đơn điệu theo record hiện có không phủ mốc từ
+  chối, vì lần từ chối không để lại record), tầng gọi/
+  domain giữ hàng rào đó tới khi có slice observe riêng.
 - **Chunk replay tính đôi:** meter bắt `used` tăng nghiêm
   ngặt + trần ngân sách, không nhận diện chunk replay;
   hạch toán lại cùng chunk với `used` mới cao hơn vẫn chi
@@ -364,11 +395,16 @@ marker/check nghĩa, không chỉ hash.
   tầng gọi + giao thức relay, DB chỉ chặn vượt ngân sách
   và replay bằng cũ.
 - **Release cùng transaction terminal là nghĩa vụ tầng
-  gọi:** validator phương trình generation + holder bắt
-  buộc release tại commit của transaction kết thúc phiên
-  giữ slot, nhưng tầng gọi phải tự xếp bundle release đúng
-  thứ tự; quên release là transaction terminal không
-  commit được, không phải slot tự nhả.
+  gọi:** validator chỉ ngồi trên ba bảng 0024, transaction
+  kết thúc phiên giữ slot mà không ghi bảng 0024 nào thì
+  không snapshot nào xếp hàng, nên validator không bắt
+  release tại commit đó và quên release vẫn commit được
+  với slot kẹt ở holder cũ (không tự nhả). Phương trình
+  generation + holder chỉ phán ở lần ghi 0024 kế tiếp —
+  lần ghi đó không commit được tới khi release được ghi —
+  và holder kẹt chặn admission lưu tạm kế ở record guard
+  trong lúc chờ; tầng gọi phải tự xếp bundle release đúng
+  thứ tự cùng transaction terminal.
 - **Khai báo/manifest chờ G2:** kênh/khai báo/digest suy từ
   hàng chuyển nên slice này không thêm trục tự khai nào,
   nhưng khai báo dung lượng tự khai vẫn chưa xác minh tính

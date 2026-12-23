@@ -1008,7 +1008,11 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `FOR UPDATE` sau: kênh khác local, pha
   paired/transferring, `created ≤ admitted < pairing
   deadline`, cửa sổ đồng hồ DB [−300, +60] giây,
-  `admitted ≥ last_observed`, đếm phiên cùng kênh cửa sổ
+  `admitted ≥ last_observed` và `admitted ≥ max(admitted)`
+  mọi record hiện có của tài khoản cả hai kênh (đơn điệu
+  không giảm theo thứ tự record, đọc dưới khóa đầu sổ nên
+  record cùng transaction ghi giảm dần trước head CAS không
+  lách được trần), đếm phiên cùng kênh cửa sổ
   nửa mở `(admitted − window, admitted]` < 3 (realtime
   86400, lưu tạm 2592000, tách kênh qua join, tính bất kể
   kết cục), lưu tạm holder null, update/delete chặn cứng,
@@ -1034,9 +1038,14 @@ là trạng thái lịch sử ở thời điểm viết slice.
   space, bundle admit hàng chuyển → genesis/khóa đầu sổ
   `FOR UPDATE` → record → meter → head CAS → audit/outbox,
   bundle release CAS terminal → ref → head release cùng
-  transaction, meter-only transaction riêng được, không
-  upsert; ACL tự mang cuối file: REVOKE PUBLIC ba bảng/bốn
-  function, app SELECT/INSERT/UPDATE đầu sổ + meter,
+  transaction (nghĩa vụ tầng gọi: validator chỉ ngồi trên
+  ba bảng 0024 nên transaction chỉ kết thúc hàng chuyển
+  không bị ép release tại commit, quên release là slot kẹt
+  chặn admission lưu tạm kế và lần ghi 0024 kế tiếp bị
+  phương trình generation phán), meter-only transaction
+  riêng được, không upsert; ACL tự mang cuối file: REVOKE
+  PUBLIC ba bảng/bốn function, app
+  SELECT/INSERT/UPDATE đầu sổ + meter,
   SELECT/INSERT record, worker không gì, không role relay,
   không grant option. Không cột khóa/mã ghép cặp/tên
   tệp/IP/token relay/email/session/payload; purge/
@@ -1400,9 +1409,9 @@ là trạng thái lịch sử ở thời điểm viết slice.
 python3 backend/db/check_static.py
 ```
 
-Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi ba
-migration + hằng assert của runner; tổng 4236 kiểm tra/1935
-fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
+Mã thoát 0 khi mọi kiểm tra đạt (bootstrap 0000 + hai mươi
+bốn migration + hằng assert của runner; tổng 4448 kiểm
+tra/2035 fixture, test runner 67 test). Slice 0020 có 162 kiểm tra và
 54 fixture đột biến, slice 0021 có 178 kiểm tra và 94 fixture
 đột biến, slice 0022 có 214 kiểm tra và 95 fixture đột biến
 (marker/fixture semantic từng slot mục đích của 0022:
@@ -1412,9 +1421,12 @@ từng purpose, purpose validator challenge/attempt, observe-burn
 — đột biến slot 2–5 đỏ semantic không chỉ hash), slice 0023 có
 215 kiểm tra và 104 fixture đột biến (gồm marker/fixture
 semantic nhánh complete non-realtime giữ nguyên cleanup),
-slice 0024 có 205 kiểm tra và 92 fixture đột biến (gồm
-marker/fixture semantic trần phiên biên hai kênh, ngân sách
-exact/+1 và validator phương trình generation).
+slice 0024 có 212 kiểm tra và 100 fixture đột biến (gồm
+marker/fixture semantic trần phiên biên hai kênh, mốc nhận
+đơn điệu chống ghi giảm dần trong một transaction, ngân
+sách exact/+1 và validator phương trình generation; fixture
+semantic đỏ ở marker/bound/matrix/inventory nghĩa thật,
+không chỉ hash).
 Riêng bootstrap 0000 có 67 kiểm tra và 73 fixture đột biến,
 slice 0019 có 241 kiểm tra và 216
 fixture đột biến, hằng `STATE_INVENTORY_ASSERT_SQL` có 51 kiểm
