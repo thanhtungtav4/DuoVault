@@ -684,6 +684,65 @@ class PlanTests(unittest.TestCase):
                         app_schema_exists=False,
                         migration_schema_exists=bad)
 
+    def test_state_and_app_with_empty_ledger_is_inconsistent(self):
+        # app can only exist after 0001 committed with its state
+        # row: state + app + empty ledger is planted/truncated
+        # state, never a resume.  With and without the
+        # migration-schema fact, and via assert_no_baseline.
+        for kwargs in (
+                {"state_table_exists": True,
+                 "app_schema_exists": True,
+                 "migration_schema_exists": True},
+                {"state_table_exists": True,
+                 "app_schema_exists": True}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(
+                        mr.InconsistentStateError) as caught:
+                    mr.plan_migrations(self.files, [], **kwargs)
+                self.assertEqual(caught.exception.code,
+                                 "inconsistent_state")
+        for args, kwargs in (
+                ((True, True, 0),
+                 {"migration_schema_exists": True}),
+                ((True, True, 0), {})):
+            with self.assertRaises(
+                    mr.InconsistentStateError) as caught:
+                mr.assert_no_baseline(*args, **kwargs)
+            self.assertEqual(caught.exception.code,
+                             "inconsistent_state")
+        # Resume shape: state present, app absent, ledger empty
+        # plans with every version pending.
+        plan = mr.plan_migrations(
+            self.files, [], state_table_exists=True,
+            app_schema_exists=False, migration_schema_exists=True)
+        self.assertEqual(plan.applied, ())
+        self.assertEqual([f.version for f in plan.pending], [1, 2, 3])
+        # State + app with a real prefix plans the rest; with the
+        # full ledger pending is empty.
+        plan = mr.plan_migrations(
+            self.files, [applied_for(self.files[0])],
+            state_table_exists=True, app_schema_exists=True,
+            migration_schema_exists=True)
+        self.assertEqual([f.version for f in plan.pending], [2, 3])
+        plan = mr.plan_migrations(
+            self.files, [applied_for(f) for f in self.files],
+            state_table_exists=True, app_schema_exists=True,
+            migration_schema_exists=True)
+        self.assertEqual(plan.pending, ())
+        # Fresh shape plans everything pending.
+        plan = mr.plan_migrations(
+            self.files, [], state_table_exists=False,
+            app_schema_exists=False, migration_schema_exists=False)
+        self.assertEqual([f.version for f in plan.pending], [1, 2, 3])
+        # App without state stays its own error, not inconsistent.
+        with self.assertRaises(mr.BaselineForbiddenError) as caught:
+            mr.plan_migrations(self.files, [],
+                               state_table_exists=False,
+                               app_schema_exists=True)
+        self.assertEqual(caught.exception.code, "baseline_forbidden")
+        self.assertNotIsInstance(caught.exception,
+                                 mr.InconsistentStateError)
+
 
 class ContractConstantTests(unittest.TestCase):
     def test_advisory_lock_key_derivation_is_pinned(self):
@@ -1099,6 +1158,23 @@ class CliTests(unittest.TestCase):
                  "--applied-json", str(export)])
             self.assertEqual(code, mr.EXIT_DRIFT)
             self.assertIn("baseline_forbidden", err)
+
+    def test_empty_ledger_with_state_and_app_export_is_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make_migrations(tmp)
+            export = Path(tmp) / "applied.json"
+            export.write_text(json.dumps({
+                "applied_migrations": [],
+                "state_table_exists": True,
+                "app_schema_exists": True,
+            }))
+            code, out, err = self.run_cli(
+                ["verify", "--migrations-dir",
+                 str(Path(tmp) / "migrations"),
+                 "--applied-json", str(export)])
+            self.assertEqual(code, mr.EXIT_DRIFT)
+            self.assertIn("inconsistent_state", err)
+            self.assertEqual(out, "")
 
 
 class StdlibOnlyTests(unittest.TestCase):

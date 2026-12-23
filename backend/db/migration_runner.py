@@ -77,8 +77,17 @@ transaction.  A resumed fresh database (state table present,
 schema ``app`` absent, applied empty) proceeds without recreating
 state, after the assert.  Schema ``app`` present with no state
 table is ``baseline_forbidden``; schema ``migration`` present with
-its table absent is ``inconsistent_state``.  Neither shape, and no
-assert failure, may be repaired, backfilled or baselined, and
+its table absent is ``inconsistent_state``.  State table and
+schema ``app`` both present with an empty applied set is likewise
+``inconsistent_state``: ``app`` can only exist after 0001 committed
+together with its state row, so an empty ledger beside it is
+planted or truncated state, never a resume.  ``applied_count`` in
+``assert_no_baseline`` is the real row count read after
+``STATE_INVENTORY_ASSERT_SQL`` has passed; passing a placeholder
+0 before reading the rows of an existing state table is forbidden
+(a pre-read gate may only run when the state table is absent).
+None of these shapes, and no assert failure, may be repaired,
+backfilled or baselined, and
 state may never live in ``public``/``app`` or be created after
 0019.  The offline JSON contract in this module is deliberately
 not extended with the ``migration``-schema fact; the executor
@@ -1711,7 +1720,18 @@ def assert_no_baseline(state_table_exists: Optional[bool],
     any row is read): schema ``migration`` present with the state
     table absent, or the table reported present without its schema,
     is ``inconsistent_state`` and must never be completed by
-    creating the missing half.  State may be created only when
+    creating the missing half.  State table and schema ``app``
+    both present with ``applied_count`` 0 is likewise
+    ``inconsistent_state``: ``app`` can only exist after 0001
+    committed together with its state row, so an empty ledger
+    beside it is planted or truncated state, never a resume, and
+    repairing or backfilling its rows is forbidden.
+    ``applied_count`` must be the real row count read after
+    ``STATE_INVENTORY_ASSERT_SQL`` has passed; a placeholder 0
+    passed before reading the rows of an existing state table is
+    forbidden (it would condemn a healthy ledger), so a pre-read
+    gate may only call this when the state table is absent.
+    State may be created only when
     ``migration_schema_exists``, ``state_table_exists`` and
     ``app_schema_exists`` are all False and the applied set is
     empty; that creation gate is the executor's, this function only
@@ -1747,6 +1767,12 @@ def assert_no_baseline(state_table_exists: Optional[bool],
             and applied_count > 0):
         raise InconsistentStateError(
             "applied rows exist but schema app does not")
+    if (state_table_exists is True and app_schema_exists is True
+            and applied_count == 0):
+        raise InconsistentStateError(
+            "schema app and the state table exist but no applied "
+            "rows do; repairing or backfilling applied rows is "
+            "forbidden")
 
 
 def _validate_file_sequence(files: Sequence[MigrationFile]) -> None:

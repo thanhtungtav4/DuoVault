@@ -667,7 +667,13 @@ là trạng thái lịch sử ở thời điểm viết slice.
   0001 kèm hàng state; resume state có/`app` chưa/applied rỗng
   đi tiếp sau assert, `app` có/state vắng là
   `baseline_forbidden`, schema `migration` có/bảng vắng là
-  `inconsistent_state`, cấm repair/baseline/backfill/force/skip.
+  `inconsistent_state`, state có + `app` có + applied rỗng cũng
+  là `inconsistent_state` (`app` chỉ tồn tại sau khi 0001 commit
+  kèm hàng state; ledger rỗng cạnh `app` là state bị trồng/bị
+  cắt, không phải resume; `applied_count` phải là số hàng thật
+  đọc sau assert inventory, cấm placeholder `0` trước khi đọc
+  hàng của bảng state đang tồn tại — cổng pre-read chỉ chạy khi
+  bảng state vắng), cấm repair/baseline/backfill/force/skip.
   Chạy tay 0001–0023 không còn hợp lệ, thiếu state thì 0019 và
   slice append-after-grants sau nó fail có chủ đích.
 - `migrations/0019_grants.sql` — chạy cuối sau 0001–0018 trong

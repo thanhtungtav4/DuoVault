@@ -190,7 +190,13 @@ hàng fail ngay chứ không bỏ qua chuỗi tới 0019 → chỉ khi schema
 tạo state trong transaction riêng nguyên tử rồi assert lại
 (resume state có/`app` chưa/applied rỗng thì không tạo lại, sau
 assert; `app` có/state vắng là `baseline_forbidden`, schema
-`migration` có/bảng vắng là `inconsistent_state`, cấm tạo nốt
+`migration` có/bảng vắng là `inconsistent_state`, state có +
+`app` có + applied rỗng cũng là `inconsistent_state` (`app` chỉ
+tồn tại sau khi 0001 commit kèm hàng state; ledger rỗng cạnh
+`app` là state bị trồng/bị cắt, không phải resume;
+`applied_count` phải là số hàng thật đọc sau assert inventory,
+cấm placeholder `0` trước khi đọc hàng của bảng state đang tồn
+tại — cổng pre-read chỉ chạy khi bảng state vắng), cấm tạo nốt
 nửa thiếu, cấm repair/baseline/backfill/force/skip)
 → re-read → plan → apply 0001…0019, mỗi file nguyên văn byte
 (UTF8, LF — hash `prosrc` ở 0019 phụ thuộc điều này) kèm hàng

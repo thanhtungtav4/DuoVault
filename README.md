@@ -48,7 +48,7 @@ Két ảnh/video riêng tư mã hóa đầu cuối, kèm space chia sẻ có ki�
 | `backend/` | Workspace Cargo: `domain`, `contracts`, `runtime`, `app`, `token-broker`, `proxy`, `relay` | `cargo run -p duovault-app` |
 | `ios/` | App iOS: Swift 6 + SwiftUI, project sinh bằng XcodeGen | `cd ios && xcodegen generate` |
 | `android/` | App Android: Kotlin + Compose | `cd android && ./gradlew assembleDebug` |
-| `infra/` | Dockerfile, Docker Compose cho VPS, Terraform (chưa có) | `cd infra/compose && docker compose up --build` |
+| `infra/` | Dockerfile, Compose VPS (`infra/compose/docker-compose.yml`) + override dev cục bộ (`docker-compose.dev.yml`, chỉ dữ liệu giả), Terraform (chưa có) | `infra/scripts/dev.sh up` rồi `infra/scripts/dev.sh smoke` |
 | `tools/` | Script tài liệu, git hook, đóng gói | |
 
 Cài đặt công cụ: `CONTRIBUTING.md` §0.

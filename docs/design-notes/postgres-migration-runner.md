@@ -186,6 +186,7 @@ Từng dạng drift là lỗi riêng và không có plan nào được sinh ra:
 | Applied trùng version | `duplicate_applied_migration` |
 | Schema `app` có mà bảng trạng thái không có | `baseline_forbidden` |
 | Hàng applied có mà bảng trạng thái/schema `app` không có | `inconsistent_state` |
+| Bảng trạng thái có + schema `app` có + applied rỗng | `inconsistent_state` |
 | Schema `migration` có mà bảng trạng thái không có (hoặc ngược lại) | `inconsistent_state` |
 | Inventory state lệch exact (owner/ACL/cột/constraint/default/object thừa/side-effect) | `inconsistent_state` (assert của executor, trước plan) |
 
@@ -197,7 +198,14 @@ state nào (mục dưới), rồi mới truyền hàng + ba sự kiện vào
 `plan_migrations`. DB đã có `app` mà không có bảng trạng thái là DB
 được dựng bằng đường khác; ghi hàng applied cho nó mà không chạy
 migration (baseline/backfill) bị cấm tuyệt đối — đường đúng là DB
-trống mới, không phải sửa hàng trạng thái. Offline, hai sự kiện
+trống mới, không phải sửa hàng trạng thái. Bảng state và schema
+`app` cùng có mà applied rỗng cũng là `inconsistent_state` (`app`
+chỉ tồn tại sau khi 0001 commit kèm hàng state của nó; ledger
+rỗng cạnh `app` là state bị trồng/bị cắt, không phải resume, cấm
+repair/backfill): `applied_count` của `assert_no_baseline` phải là
+số hàng thật đọc sau khi `STATE_INVENTORY_ASSERT_SQL` qua, cấm
+placeholder `0` trước khi đọc hàng của bảng state đang tồn tại —
+cổng pre-read chỉ được chạy khi bảng state vắng. Offline, hai sự kiện
 bảng state/schema `app` có thể nằm trong JSON export (sự kiện
 schema `migration` không mở rộng vào JSON); vắng mặt thì kiểm tra
 baseline không chạy và plan JSON ghi rõ điều đó trong `warnings`.

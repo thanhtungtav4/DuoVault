@@ -95,7 +95,17 @@ def plan(s):
     parts = facts.split("|")
     require(len(parts) == 3 and all(v in ("t", "f") for v in parts), "catalog facts")
     schema, state, app = (v == "t" for v in parts)
-    runner.assert_no_baseline(state, app, 0, migration_schema_exists=schema)
+    if not state:
+        # Pre-read gate only when no state table exists (fresh
+        # creation shape, baseline_forbidden, or migration schema
+        # without its table).  Never pass a placeholder applied
+        # count of 0 for an existing state table before reading
+        # its rows: state + app + 0 is inconsistent_state, so a
+        # placeholder would condemn a healthy ledger.  When state
+        # exists, the inventory assert runs first, rows are read,
+        # and plan_migrations checks the real row count.
+        runner.assert_no_baseline(state, app, 0,
+                                  migration_schema_exists=schema)
     if not any((schema, state, app)):
         s.send("BEGIN;\n" + runner.STATE_SCHEMA_DDL + "\nCOMMIT;")
         return plan(s)
