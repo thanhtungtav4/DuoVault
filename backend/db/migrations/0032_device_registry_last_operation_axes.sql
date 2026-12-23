@@ -51,14 +51,17 @@
 -- slices 0029 and 0030 pinned them again, no extra object
 -- in schema migration or public, no event trigger at all,
 -- no committed head row with no recorded operation past
--- genesis and no backup-restore promote recording a
--- vault-password reauth, neither of which the old matrix
--- could ever have admitted -- so a planted or drifted guard
+-- genesis, no backup-restore promote recording a
+-- vault-password reauth and no trusted enrollment whose
+-- actor is not the resulting primary, the first two of
+-- which the old matrix could never have admitted and the
+-- third of which the domain could never have recorded
+-- -- so a planted or drifted guard
 -- or validator body, guard_fail included, a disabled guard
 -- trigger, a widened table, column, function, type, schema
 -- or state ACL, a default-privileges plant, a reshaped
 -- table, constraint or trigger, a leftover _0032
--- constraint, an extra object or either impossible head
+-- constraint, an extra object or any impossible head
 -- row fails here instead of being replaced over, adopted or
 -- silently widened). Running the chain by hand (for example
 -- in psql) is not a valid path: without executor-created
@@ -77,7 +80,17 @@
 -- at generation 1 alone, so the first pending begin on a
 -- genesis head (generation 2, no recorded operation, a
 -- pending slot) fails the matrix CHECK before the begin
--- reference is even written. Slices 0002, 0026 and 0031 are
+-- reference is even written; its recorded instant also
+-- stands equal to the last event, so a pending begin or
+-- cancel after a recorded operation in a later second,
+-- which keeps every recorded axis exact and moves only
+-- the last event to the pending instant, fails the same
+-- CHECK, although the domain last event is the later of
+-- the recorded instant and the pending event instant;
+-- and a legacy or grandfather trusted enrollment whose
+-- actor is a secondary device slips past the old matrix
+-- and validator, although the domain approver is the
+-- resulting primary exactly. Slices 0002, 0026 and 0031 are
 -- immutable and already in the chain, so the repair is this
 -- appended slice: twelve nullable axis columns with no
 -- default, the matrix replaced with the grandfather and
@@ -89,9 +102,15 @@
 -- earlier than the source revocation, and the validator
 -- replaced so the deferred bundle judgment admits exactly
 -- the shapes the matrix admits, legacy-provable enrollments
--- carrying no axes at all.
+-- carrying no axes at all, the recorded instant no later
+-- than the last event with the validator judging the last
+-- event exact as the later of the recorded and pending
+-- event instants on every recorded branch, and a trusted
+-- enrollment actor the resulting primary on the legacy,
+-- grandfather and full-axis branches alike.
 -- Grandfather shapes are the pre-axes heads exactly: an
--- enrollment with every axis null and no reauth, a
+-- enrollment with every axis null, no reauth and a
+-- trusted actor the resulting primary, a
 -- backup-restore promote with every axis null and the
 -- recovery key, and they stay admissible as committed
 -- state; they are never a shape a new recorded operation
@@ -104,26 +123,33 @@
 -- data, and there is nothing to repair, because the twelve
 -- columns arrive null on every existing head, which is
 -- exactly the grandfather shape the widened matrix admits
--- for every committed head the old matrix admitted, and
--- the two impossible shapes above are asserted absent in
--- the preflight, not merely stated here: a head row with
--- no recorded operation past genesis, or a backup-restore
--- promote recording a vault-password reauth, planted past
--- the old matrix by a route outside the reviewed chain, is
--- drift and fails this slice closed, not a backfill
--- obligation of it.
+-- for every committed head the old matrix admitted with a
+-- domain-feasible trusted actor, and the three impossible
+-- shapes above are asserted absent in the preflight, not
+-- merely stated here: a head row with no recorded
+-- operation past genesis, a backup-restore promote
+-- recording a vault-password reauth, or a trusted
+-- enrollment actor apart from the resulting primary,
+-- planted past the old matrix or, for the actor shape,
+-- recorded through it by a secondary approver the domain
+-- never admits, is drift and fails this slice closed,
+-- not a backfill obligation of it.
 -- Residual, stated plainly: this slice is a draft, not
 -- applied and not yet proven on a real PostgreSQL 17
 -- instance; the disposable PG17 fixture (the preflight
--- plants, the grandfather seed standing before this slice
+-- plants, the trusted secondary-actor head among them,
+-- the grandfather seed standing before this slice
 -- applies, and after the clean apply the first begin on a
 -- genesis head, the full-axis trusted and recovery
--- enrollments, the full-axis backup-restore promote, the
--- grandfather heads still loading, and the partial-axis,
--- wrong-actor, wrong-reauth, stale-restore and
--- freshness rejections) is what will prove or refute the
--- repair, and until that fixture runs green this slice
--- must not be described as closing the defect. Drift
+-- enrollments, the full-axis backup-restore promote, a
+-- begin transition on the grandfather head, a begin
+-- after a full-axis enrollment in a later second and a
+-- cancel after that enrollment in a later second still,
+-- and the partial-axis, wrong-actor, wrong-reauth,
+-- stale-restore and freshness rejections) is what will
+-- prove or refute the repair, and until that fixture
+-- runs green this slice
+-- must not be described as closing the defects. Drift
 -- elsewhere in the earlier inventory or grant matrix
 -- after those slices ran is not re-asserted here beyond
 -- the pins above: it rests on the reviewed chain, the
@@ -149,14 +175,18 @@
 -- tables, the old matrix constraint validated with its
 -- slice 0031 definition hash exact and no _0032 constraint
 -- standing, the exact schema app inventories, no extra
--- migration or public object, no event trigger, and neither
--- impossible head row);
+-- migration or public object, no event trigger, and none
+-- of the three impossible head rows);
 -- AX-B2 the twelve nullable axis columns with no default,
 -- the last-operation matrix as the frozen slice 0031 text
 -- with the axes hunk (the null kind at genesis with an
 -- empty slot or past genesis with a present slot, every
--- axis null beside it; grandfather and full-axis enroll
--- shapes by method with the reauth axis exact; revoke as
+-- axis null beside it; a recorded instant no later than
+-- the last event, so a begin or cancel after a recorded
+-- operation in a later second stands; grandfather and
+-- full-axis enroll shapes by method with the reauth axis
+-- exact and a trusted actor the resulting primary on
+-- both; revoke as
 -- slice 0031 with every axis null; direct promote with
 -- every axis null; backup-restore promote grandfather with
 -- the recovery key or full-axis with the vault password or
@@ -174,16 +204,24 @@
 -- consumed slot axes with a trusted actor the primary
 -- pointer before the transition, a backup-restore promote
 -- storing a restore completion no earlier than the source
--- revocation, and the previous bundle of a full-axis
--- enrollment carrying its begin reference while a
--- grandfather enrollment is accepted as it stands), the
--- entry and reference guards unchanged;
+-- revocation, a recorded write still recording at the
+-- last event exact, and the previous bundle carrying its
+-- begin reference, a trusted enrollment actor the
+-- resulting primary and a last event exact as the later
+-- of its recorded and pending event instants, while a
+-- valid grandfather enrollment is accepted as it stands),
+-- the entry and reference guards unchanged;
 -- AX-B4 the slice 0031 validator verbatim except the axes
 -- hunk (the twelve axes, the first begin instant and the
 -- candidate enrollment instant read with the head, a
 -- legacy-provable enrollment carrying no axes and no
 -- reauth, a grandfather enrollment admitted as committed
--- state, a full-axis enrollment judged against its begin
+-- state, a trusted actor the primary pointer on the
+-- legacy, grandfather and full-axis branches alike, the
+-- last event exact as the later of the recorded and
+-- pending event instants on every recorded branch beside
+-- a consumed, pending, cancelled or empty slot, a
+-- full-axis enrollment judged against its begin
 -- reference window, slot relation, actor and reauth, a
 -- backup-restore promote grandfather or full-axis with the
 -- revocation, restore and freshness judgment exact, direct
@@ -220,8 +258,9 @@ BEGIN;
 -- slice 0031 definition hash exact and no _0032 constraint
 -- standing, the exact schema app inventories with no extra
 -- migration or public object and no event trigger, and
--- neither impossible head row. Drift elsewhere in the
--- earlier inventory or grant matrix after those slices ran
+-- none of the three impossible head rows. Drift
+-- elsewhere in the earlier inventory or grant matrix
+-- after those slices ran
 -- is not re-asserted here: it rests on the reviewed chain,
 -- the executor state assert and operations, as recorded in
 -- the design note. The one generic preflight error carries
@@ -1961,13 +2000,21 @@ BEGIN
     -- backup-restore promote can record a vault-password
     -- reauth, because the old matrix admitted the recovery
     -- key alone on that path. Either row was planted past
-    -- the old matrix by a route outside the reviewed chain
-    -- and is drift the widened matrix and validator must
-    -- not silently adopt and re-judge as a grandfather row;
-    -- every other committed head shape the old matrix and
-    -- validator admitted passes, and the widened matrix
-    -- admits each of them unchanged with every new axis
-    -- null, the grandfather shape.
+    -- the old matrix by a route outside the reviewed chain.
+    -- No trusted enrollment can record an actor apart from
+    -- the resulting primary either: the old matrix and
+    -- validator admitted a secondary approver, but the
+    -- domain approver is the resulting primary exact, so
+    -- that row is domain-impossible drift, and asserting it
+    -- absent here is what lets the widened matrix pin the
+    -- trusted actor to the resulting primary on the
+    -- grandfather branch and still validate every reviewed
+    -- row. None of the three is drift the widened matrix
+    -- and validator may silently adopt and re-judge as a
+    -- grandfather row; every other committed head shape
+    -- the old matrix and validator admitted passes, and
+    -- the widened matrix admits each of them unchanged
+    -- with every new axis null, the grandfather shape.
     IF EXISTS (
             SELECT 1 FROM app.account_device_registries
             WHERE last_operation_kind IS NULL
@@ -1978,7 +2025,16 @@ BEGIN
                 AND last_operation_transfer_path
                     = 'backup_restore'
                 AND last_operation_reauth_method
-                    = 'vault_password') THEN
+                    = 'vault_password')
+        OR EXISTS (
+            SELECT 1 FROM app.account_device_registries
+            WHERE last_operation_kind = 'enroll'
+                AND last_operation_enrollment_method
+                    = 'trusted_device_approval'
+                AND last_operation_actor_device_id
+                    IS DISTINCT FROM
+                        last_operation_resulting_primary_device_id)
+        THEN
         RAISE EXCEPTION 'duetvault device registry last operation axes preflight failed';
     END IF;
 END
@@ -2021,12 +2077,19 @@ ALTER TABLE app.account_device_registries
 -- matrix is the frozen slice 0031 text with the axes hunk:
 -- the null kind at genesis with an empty slot or past
 -- genesis with a present slot and every axis null beside
--- it, the grandfather enrollment (every axis null, no
--- reauth, the actor by method) and the full-axis enrollment
--- (the pending identifier, both digests at 32 nonzero bytes
--- and digest version 1, a trusted actor distinct from the
--- target with vault-password or biometric reauth, or the
--- recovery key with no actor and no reauth), the revoke of
+-- it, a recorded instant inside the head lifetime and
+-- no later than the last event (a begin or cancel after
+-- a recorded operation in a later second keeps the
+-- recorded axes exact and moves
+-- the last event to the pending instant; the validator
+-- below judges that last event exact), the grandfather
+-- enrollment (every axis null, no reauth, a trusted actor
+-- the resulting primary or the recovery key with no
+-- actor) and the full-axis enrollment (the pending
+-- identifier, both digests at 32 nonzero bytes and digest
+-- version 1, a trusted actor the resulting primary with
+-- vault-password or biometric reauth, or the recovery key
+-- with no actor and no reauth), the revoke of
 -- slice 0031 with every axis null, the direct promote with
 -- every axis null, and the backup-restore promote either
 -- grandfather (every axis null, the recovery key) or
@@ -2041,8 +2104,10 @@ ALTER TABLE app.account_device_registries
 -- all unusable beside any older restore). A partial axis
 -- set matches no branch. The original is then dropped, the
 -- replacements validated against every existing row (each
--- of which the old matrix admitted with every axis null, so
--- validation cannot fail on a reviewed-chain row) and
+-- of which the old matrix admitted with every axis null
+-- and, by the preflight assert above, no trusted actor
+-- apart from the resulting primary, so validation cannot
+-- fail on a reviewed-chain row) and
 -- renamed to the canonical names, in that order: no
 -- committed state ever carries an unvalidated or doubly
 -- named matrix.
@@ -2091,7 +2156,8 @@ ALTER TABLE app.account_device_registries
             AND generation >= 2
             AND last_operation_id IS NOT NULL
             AND last_operation_recorded_at IS NOT NULL
-            AND last_operation_recorded_at = last_event_at
+            AND last_operation_recorded_at >= created_at
+            AND last_operation_recorded_at <= last_event_at
             AND last_operation_resulting_primary_device_id IS NOT NULL
             AND last_operation_resulting_primary_device_id
                 = primary_device_id
@@ -2131,7 +2197,7 @@ ALTER TABLE app.account_device_registries
                                     AND last_operation_actor_device_id
                                         IS NOT NULL
                                     AND last_operation_actor_device_id
-                                        <> last_operation_target_device_id
+                                        = last_operation_resulting_primary_device_id
                                 )
                                 OR (
                                     last_operation_enrollment_method
@@ -2167,7 +2233,7 @@ ALTER TABLE app.account_device_registries
                                     AND last_operation_actor_device_id
                                         IS NOT NULL
                                     AND last_operation_actor_device_id
-                                        <> last_operation_target_device_id
+                                        = last_operation_resulting_primary_device_id
                                     AND last_operation_reauth_method IN (
                                         'vault_password',
                                         'biometric_current_set'
@@ -2397,11 +2463,17 @@ ALTER TABLE app.account_device_registries
 -- primary pointer before the transition, a backup-restore
 -- promote stores a restore completion instant no earlier
 -- than the source revocation (so a new backup-restore
--- promote can never take the grandfather shape), and the
--- previous bundle of a full-axis enrollment already carries
--- its begin reference under the axes pending identifier
--- while a grandfather enrollment is accepted as the
--- pre-axes state it is. The entry and reference guards of
+-- promote can never take the grandfather shape), a
+-- recorded write still records at the last event exact
+-- while a begin or cancel keeps every recorded axis
+-- exact and moves the last event to its pending instant,
+-- and the previous bundle of a full-axis enrollment
+-- already carries its begin reference under the axes
+-- pending identifier, its trusted actor is the resulting
+-- primary and its last event is exact as the later of
+-- the recorded and pending event instants, while a valid
+-- grandfather enrollment is accepted as the pre-axes
+-- state it is. The entry and reference guards of
 -- slice 0026 stand unchanged; no trigger is created,
 -- dropped or retargeted here.
 -- ---------------------------------------------------------------------
@@ -2518,7 +2590,16 @@ BEGIN
         -- must already carry its begin reference under the
         -- axes pending identifier; a grandfather
         -- enrollment with every axis null is accepted as
-        -- the pre-axes state it is.
+        -- the pre-axes state it is only with a trusted
+        -- actor the resulting primary, and the previous
+        -- last event must be exact as the later of the
+        -- recorded instant and the pending event instant
+        -- (the terminal instant beside a consumed or
+        -- cancelled slot, the begin instant beside a
+        -- pending slot, no pending instant beside an empty
+        -- slot), so a begin or cancel in a later second
+        -- stands but an unexplained last event cannot be
+        -- covered by the next transition.
         SELECT status, enrolled_at, revoked_at
             INTO prev_target_status, prev_target_enrolled,
                  prev_target_revoked
@@ -2574,6 +2655,17 @@ BEGIN
                     OR (OLD.last_operation_transfer_path
                             = 'backup_restore'
                         AND prev_from_status <> 'revoked')))
+            OR (OLD.last_operation_kind = 'enroll'
+                AND OLD.last_operation_enrollment_method
+                    = 'trusted_device_approval'
+                AND OLD.last_operation_actor_device_id
+                    IS DISTINCT FROM
+                        OLD.last_operation_resulting_primary_device_id)
+            OR (OLD.last_operation_kind IS NOT NULL
+                AND OLD.last_event_at IS DISTINCT FROM GREATEST(
+                    OLD.last_operation_recorded_at,
+                    COALESCE(OLD.pending_terminal_at,
+                        OLD.pending_created_at)))
             OR (OLD.last_operation_kind = 'enroll'
                 AND OLD.last_operation_pending_id IS NOT NULL
                 AND NOT EXISTS (
@@ -2934,9 +3026,14 @@ $$;
 -- pre-axes state it is, a full-axis enrollment is judged
 -- against its begin reference inside the half-open pending
 -- window, the slot relation the domain judges, a trusted
--- actor the active primary pointer with vault-password or
--- biometric reauth or the recovery key with neither actor
--- nor reauth, a full-axis backup-restore promote is judged
+-- actor the active primary pointer on the legacy,
+-- grandfather and full-axis branches alike (with
+-- vault-password or biometric reauth beside full axes)
+-- or the recovery key with neither actor nor reauth, the
+-- last event exact as the later of the recorded and
+-- pending event instants on every recorded branch beside
+-- a consumed, pending, cancelled or empty slot, a
+-- full-axis backup-restore promote is judged
 -- against the source revocation, the restore window and
 -- the freshness axes exact, and direct promote, revoke and
 -- the null kind carry no axes, so the deferred judgment
@@ -3126,6 +3223,19 @@ BEGIN
                 WHERE account_id = NEW.account_id
                     AND operation_id = head_operation_id
             ))
+        -- Every recorded branch: the last event is exact
+        -- as the later of the recorded instant and the
+        -- pending event instant (the terminal instant
+        -- beside a consumed or cancelled slot, the begin
+        -- instant beside a pending slot, no pending
+        -- instant beside an empty slot), so a begin or
+        -- cancel after the recorded operation in a later
+        -- second stands and no other last event does.
+        OR (head_kind IS NOT NULL
+            AND head_last_event IS DISTINCT FROM GREATEST(
+                head_recorded,
+                COALESCE(head_pending_terminal,
+                    head_pending_created)))
     THEN
         PERFORM app.guard_fail();
     END IF;
@@ -3387,11 +3497,17 @@ BEGIN
                         AND device_id = head_actor
                         AND status = 'active'
                 ))
+            -- A trusted actor is the primary pointer on
+            -- every enroll branch, legacy and grandfather
+            -- included; only the reauth demand is
+            -- full-axis alone.
+            OR (head_enrollment_method
+                    = 'trusted_device_approval'
+                AND head_actor IS DISTINCT FROM head_primary)
             OR (enroll_axes_full
                 AND head_enrollment_method
                     = 'trusted_device_approval'
-                AND (head_actor IS DISTINCT FROM head_primary
-                    OR head_reauth_method IS NULL
+                AND (head_reauth_method IS NULL
                     OR head_reauth_method NOT IN (
                         'vault_password', 'biometric_current_set'
                     )))

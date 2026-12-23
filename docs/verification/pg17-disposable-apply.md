@@ -213,10 +213,11 @@ sau đó mang baseline hai tài khoản/một đầu sổ thiết bị/hai
 mục thiết bị/hai đầu sổ thao tác/ba mục sổ cạnh đầu khóa
 seed), begin đầu tiên trên đầu genesis phải fail đúng
 CHECK ma trận 0031 theo tên (defect thật, rollback),
-plant 39 dạng drift trên object 0032 pin — gồm constraint
+plant 40 dạng drift trên object 0032 pin — gồm constraint
 `_0032` sót, hàng đầu kind null qua genesis và hàng đầu
 promote backup reauth `vault_password` trồng qua ma trận
-đã drop — kèm hàng state 32, đòi file 0032 fail
+đã drop, cùng enroll tin cậy do máy phụ duyệt ghi qua ma
+trận/guard cũ — kèm hàng state 32, đòi file 0032 fail
 preflight, rollback từng plant, áp 0032 sạch (đầu
 grandfather seed qua ma trận mới với mười hai axes null)
 và chạy lại không pending.
@@ -237,13 +238,16 @@ validator đã thay đơn độc reject; actor đã thu hồi bị
 guard đầu sổ reject; actor là chính đích, actor vắng
 mặt và `was_primary` false cạnh đích máy chính bị CHECK
 ma trận theo tên reject) và plant hàng axes của 0032
-(begin đầu tiên trên genesis, enroll đủ axes và promote
-backup đủ axes phán tại trạng thái commit; axes một phần,
-biometric backup, writing snapshot và stale restore bị
-CHECK ma trận theo tên reject; actor tin cậy sai máy
-chính bị guard đầu sổ reject; catalog đầu sổ 39 cột/14
-constraint) ép validator immediate trong
-transaction rollback.
+(begin đầu tiên trên genesis, enroll đủ axes tin cậy và
+khôi phục, promote backup đủ axes, begin trên đầu
+grandfather, begin và cancel sau enroll ở giây muộn hơn
+phán tại trạng thái commit; axes một phần, biometric
+backup, writing snapshot và stale restore bị CHECK ma
+trận theo tên reject, axes một phần và stale restore tắt
+guard trong plant để isolate ma trận khỏi guard reject
+đến trước; actor tin cậy sai máy chính bị guard đầu sổ
+reject; catalog đầu sổ 39 cột/14 constraint) ép
+validator immediate trong transaction rollback.
 Toàn bộ đoạn này là mô tả thiết kế fixture trong code:
 **0029, 0030, 0031 và 0032 chưa áp, chưa proven trên
 PostgreSQL 17 thật** trong môi trường viết slice này (không Docker/

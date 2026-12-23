@@ -802,10 +802,15 @@ cuối: đầu sổ trước đó chỉ lưu mười hai trục cũ nên enroll
 thường và promote `backup_restore` thường không dựng lại
 exact được từ hàng đầu — adapter bundle phải từ chối
 (`UnsupportedLastOperationAxes`) thay vì suy fingerprint từ
-slot pending đã consumed — và ma trận cũ còn chặn lần begin
+slot pending đã consumed — ma trận cũ còn chặn lần begin
 đầu tiên trên đầu genesis (kind null mà generation đã qua
-1, pending slot có mặt). Slice còn nháp, chưa proven trên
-PostgreSQL 17 thật (PG17 thật mới proven tới 0024;
+1, pending slot có mặt) và begin/cancel sau thao tác đã
+ghi ở giây muộn hơn (`recorded_at = last_event_at` trong
+khi domain `last_event_at = max(recorded_at,
+pending_event_at)`), và enroll tin cậy legacy/grandfather
+do máy phụ duyệt lọt ma trận/validator cũ trong khi
+domain đòi approver bằng máy chính kết quả. Slice còn
+nháp, chưa proven trên PostgreSQL 17 thật (PG17 thật mới proven tới 0024;
 0025–0032 chưa proven), nên chưa được mô tả là đã đóng các
 độ trễ đó cho tới khi fixture PG17 chạy xanh.
 
@@ -823,33 +828,45 @@ whole-seconds cho restore; guard đầu sổ thay bằng body 0026
 cộng hunk (genesis mười hai cột null; begin/cancel exact
 OLD; enroll ghi axes exact từ slot OLD, actor tin cậy bằng
 máy chính OLD; promote backup đòi `revoked_at(from)` không
-sau restore completed; bundle trước grandfather được nhận,
-enroll đủ axes phải có begin ref khớp pending id), validator
-thay bằng body 0031 cộng hunk (legacy-provable — refs rỗng
-hoặc candidate enrolled trước begin đầu — thì axes null hết
-và đủ axes bị reject; grandfather null axes cho qua; đủ axes
-kiểm ref tồn tại, recorded−begun trong [0, 900), quan hệ
-slot như domain, actor tin cậy là máy chính active với
-reauth vault/biometric, khôi phục actor/reauth null; promote
-backup null axes cạnh recovery là grandfather, đủ axes
-reauth vault/recovery, from đã thu hồi, revoked ≤ completed
-≤ recorded, elapsed dưới 2.592.000 giây, freshness exact;
-direct và kind null axes null), rồi REVOKE PUBLIC lại cả
-hai. Ma trận mới nhận begin đầu tiên trên genesis, enroll
-grandfather/legacy axes null, enroll thường đủ bốn axes
-(digest 32 byte khác 0, version 1), revoke axes null,
-promote direct axes null, promote backup grandfather chỉ
-reauth `recovery_key`, promote backup thường đủ tám axes
-trong bound; axes một phần bị reject mọi nhánh. Không
-bảng/index/trigger/grant mới.
+sau restore completed; ghi recorded vẫn `recorded_at =
+last_event_at` exact; bundle trước phải có begin ref khớp
+pending id, actor tin cậy bằng máy chính kết quả và
+`last_event_at` exact bằng max(recorded, pending event)
+nên grandfather hợp lệ được nhận còn grandfather actor
+máy phụ bị chặn), validator thay bằng body 0031 cộng hunk
+(legacy-provable — refs rỗng hoặc candidate enrolled trước
+begin đầu — thì axes null hết và đủ axes bị reject;
+grandfather null axes cho qua; actor tin cậy là máy chính
+active ở cả legacy/grandfather/đủ axes, reauth
+vault/biometric chỉ cạnh đủ axes, khôi phục actor/reauth
+null; `last_event_at` exact bằng max(recorded, pending
+event) ở mọi nhánh recorded với slot
+consumed/pending/cancelled/trống; đủ axes kiểm ref tồn
+tại, recorded−begun trong [0, 900), quan hệ slot như
+domain; promote backup null axes cạnh recovery là
+grandfather, đủ axes reauth vault/recovery, from đã thu
+hồi, revoked ≤ completed ≤ recorded, elapsed dưới
+2.592.000 giây, freshness exact; direct và kind null axes
+null), rồi REVOKE PUBLIC lại cả hai. Ma trận mới nhận
+begin đầu tiên trên genesis, `created_at <= recorded_at
+<= last_event_at` để begin/cancel giây muộn hơn đứng được,
+enroll grandfather/legacy axes null, enroll thường đủ bốn
+axes (digest 32 byte khác 0, version 1, actor tin cậy bằng
+máy chính kết quả ở cả grandfather lẫn đủ axes), revoke
+axes null, promote direct axes null, promote backup
+grandfather chỉ reauth `recovery_key`, promote backup
+thường đủ tám axes trong bound; axes một phần bị reject
+mọi nhánh. Không bảng/index/trigger/grant mới.
 
 Preflight clone mẫu 0031: 32 hàng state gồm chính 0032, pin
 `guard_fail`, body guard đầu sổ và guard mục 0026, body
 validator 0031, ba bảng tiền trạng exact (đầu sổ 27 cột/12
 constraint), hash ma trận cũ suy từ text 0031, không
 constraint `_0032` sót, inventory/ACL/default ACL như 0031,
-cấm hàng committed kind null generation > 1 và promote
-backup reauth `vault_password`.
+cấm hàng committed kind null generation > 1, promote
+backup reauth `vault_password` và enroll tin cậy actor
+khác máy chính kết quả (assert này làm ma trận pin actor
+grandfather validate an toàn trên hàng cũ).
 
 Adapter bundle đọc mười hai trục: đủ axes dựng Enroll/
 Promote exact từ đầu sổ, không suy slot, và begin thay slot
@@ -860,16 +877,20 @@ enroll thường và backup vẫn `UnsupportedLastOperationAxes`
 là `InvalidBundle`.
 
 Residual của slice: nháp, chưa áp dụng/parser-verified trên
-PostgreSQL 17 thật. Checker tĩnh giữ slice bằng 227 check
-và 83 mutation fixture (semantic ma trận = 0031 + hunk,
+PostgreSQL 17 thật. Checker tĩnh giữ slice bằng 235 check
+và 91 mutation fixture (semantic ma trận = 0031 + hunk,
 guard = 0026 + hunk, validator = 0031 + hunk); fixture
 PG17 đã mở rộng tới 0032 (seed grandfather enroll commit
 trước khi áp để lượt áp sạch chứng minh ma trận mới nhận
 đầu cũ axes null; plant lỗi begin đầu tiên trên ma trận cũ
-theo tên; 39 plant drift đòi preflight reject; sau khi áp,
-begin đầu tiên, enroll đủ axes và promote backup đủ axes
-được chấp nhận ở trạng thái commit, axes một phần,
-biometric backup, writing snapshot và stale restore bị ma
-trận chặn theo tên, actor tin cậy sai máy chính bị guard
-chặn) nhưng lượt chạy thật còn chờ Docker/PostgreSQL.
+theo tên; 40 plant drift đòi preflight reject gồm enroll
+tin cậy do máy phụ duyệt; sau khi áp, begin đầu tiên,
+enroll đủ axes tin cậy và khôi phục, promote backup đủ
+axes, begin trên đầu grandfather, begin và cancel sau
+enroll ở giây muộn hơn được chấp nhận ở trạng thái
+commit, axes một phần, biometric backup, writing snapshot
+và stale restore bị ma trận chặn theo tên (axes một phần
+và stale restore tắt guard trong plant để isolate ma
+trận), actor tin cậy sai máy chính bị guard chặn) nhưng
+lượt chạy thật còn chờ Docker/PostgreSQL.
 Không tick gate, không nâng AC, không khóa crypto.

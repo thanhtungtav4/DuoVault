@@ -1591,8 +1591,14 @@ là trạng thái lịch sử ở thời điểm viết slice.
   trục thao tác cuối cũ nên enroll thường và promote
   `backup_restore` thường không dựng lại exact được từ
   hàng đầu (adapter phải từ chối thay vì suy từ slot
-  pending), và ma trận cũ chặn lần begin đầu tiên trên
-  đầu genesis (kind null mà generation đã qua 1). Fix
+  pending), ma trận cũ chặn lần begin đầu tiên trên
+  đầu genesis (kind null mà generation đã qua 1) và
+  begin/cancel sau thao tác đã ghi ở giây muộn hơn
+  (`recorded_at = last_event_at` trong khi domain
+  `last_event_at = max(recorded_at, pending_event_at)`),
+  và enroll tin cậy legacy/grandfather do máy phụ duyệt
+  lọt ma trận/validator cũ trong khi domain đòi approver
+  bằng máy chính kết quả. Fix
   thêm mười hai cột nullable không default/không
   backfill trên `account_device_registries` (bốn trục
   enroll: pending id, fingerprint/platform digest,
@@ -1607,21 +1613,32 @@ là trạng thái lịch sử ở thời điểm viết slice.
   genesis mười hai cột null, begin/cancel exact OLD,
   enroll ghi axes exact từ slot OLD và actor tin cậy
   bằng máy chính OLD, promote backup đòi
-  `revoked_at(from) <= restore_completed_at`, bundle
-  trước grandfather được nhận còn enroll đủ axes phải
-  có begin ref khớp) và validator (body 0031 cộng hunk:
-  legacy-provable thì axes null hết, grandfather null
-  axes cho qua, đủ axes kiểm ref tồn tại và
-  recorded−begun trong [0, 900), quan hệ slot như
-  domain, promote backup đủ axes kiểm from đã thu hồi,
-  revoked ≤ completed ≤ recorded, elapsed dưới
-  2.592.000 giây và freshness), rồi REVOKE PUBLIC lại
-  cả hai; ma trận mới nhận begin đầu tiên trên genesis
-  (kind null, generation ≥ 2, pending slot), enroll
-  grandfather/legacy axes null reauth null, enroll
-  thường đủ bốn axes (digest 32 byte khác 0, version 1;
-  tin cậy reauth vault/biometric actor khác đích, khôi
-  phục reauth/actor null), revoke axes null, promote
+  `revoked_at(from) <= restore_completed_at`, ghi thao
+  tác recorded vẫn `recorded_at = last_event_at` exact,
+  bundle trước phải có begin ref khớp, actor tin cậy
+  bằng máy chính kết quả và `last_event_at` exact bằng
+  max(recorded, pending event) nên grandfather hợp lệ
+  được nhận còn grandfather actor máy phụ bị chặn) và
+  validator (body 0031 cộng hunk: legacy-provable thì
+  axes null hết, grandfather null axes cho qua, actor
+  tin cậy bằng máy chính ở cả legacy/grandfather/đủ
+  axes, `last_event_at` exact bằng max(recorded,
+  pending event) ở mọi nhánh recorded với slot
+  consumed/pending/cancelled/trống, đủ axes kiểm ref
+  tồn tại và recorded−begun trong [0, 900), quan hệ
+  slot như domain, promote backup đủ axes kiểm from đã
+  thu hồi, revoked ≤ completed ≤ recorded, elapsed
+  dưới 2.592.000 giây và freshness), rồi REVOKE PUBLIC
+  lại cả hai; ma trận mới nhận begin đầu tiên trên
+  genesis (kind null, generation ≥ 2, pending slot),
+  `created_at <= recorded_at <= last_event_at` để
+  begin/cancel giây muộn hơn đứng được, enroll
+  grandfather/legacy axes
+  null reauth null, enroll thường đủ bốn axes (digest
+  32 byte khác 0, version 1; tin cậy reauth
+  vault/biometric và actor bằng máy chính kết quả ở cả
+  grandfather lẫn đủ axes, khôi phục reauth/actor
+  null), revoke axes null, promote
   direct axes null, promote backup grandfather axes
   null chỉ reauth `recovery_key`, promote backup thường
   đủ tám axes trong bound sequence/latest 1..10^9,
@@ -1634,8 +1651,11 @@ là trạng thái lịch sử ở thời điểm viết slice.
   trạng exact (đầu sổ 27 cột/12 constraint), hash ma
   trận cũ suy từ text 0031, không constraint `_0032`
   sót, inventory/ACL/default ACL như 0031, và cấm hàng
-  committed kind null generation > 1 cùng promote
-  backup reauth `vault_password`. Adapter bundle đọc
+  committed kind null generation > 1, promote backup
+  reauth `vault_password` cùng enroll tin cậy actor
+  khác máy chính kết quả (assert này làm ma trận pin
+  actor grandfather validate an toàn trên hàng cũ).
+  Adapter bundle đọc
   mười hai trục: đủ axes dựng Enroll/Promote exact từ
   đầu sổ không suy slot, grandfather thường/backup
   vẫn `UnsupportedLastOperationAxes` (không hạ cấp),
@@ -1644,11 +1664,16 @@ là trạng thái lịch sử ở thời điểm viết slice.
   dụng, chưa proven trên PostgreSQL 17 thật (PG17 thật
   mới proven tới 0024; 0025–0032 chưa proven), fixture
   PG17 (seed grandfather enroll commit trước khi áp,
-  plant lỗi begin đầu tiên trên ma trận cũ, 39 plant
-  preflight, plant hàng begin đầu tiên/enroll đủ axes/
-  promote backup đủ axes và reject axes một phần/
-  biometric backup/writing/stale restore/actor sai máy
-  chính) mới là bằng chứng đóng defect. Thiết kế:
+  plant lỗi begin đầu tiên trên ma trận cũ, 40 plant
+  preflight gồm enroll tin cậy do máy phụ duyệt, plant
+  hàng begin đầu tiên/enroll đủ axes tin cậy và khôi
+  phục/promote backup đủ axes/begin trên đầu
+  grandfather/begin và cancel sau enroll ở giây muộn
+  hơn và reject axes một phần/biometric backup/writing/
+  stale restore (axes một phần và stale restore tắt
+  guard trong plant để isolate ma trận theo tên)/actor
+  sai máy chính) mới là bằng chứng đóng defect. Thiết
+  kế:
   `docs/design-notes/postgres-schema-device-registry.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
@@ -1729,16 +1754,21 @@ là trạng thái lịch sử ở thời điểm viết slice.
   version khác 1, sequence ngoài bound, writing true,
   freshness sai, restore stale, backup null axes cạnh
   vault, backup đủ axes cạnh biometric, begin đầu tiên
-  bị chặn lại, yếu từng conjunct guard/validator đều đỏ
-  semantic, không chỉ hash), `md5(prosrc)` body cũ
-  guard/validator, hash định nghĩa ba bảng và hash ma
-  trận cũ suy độc lập từ text 0031 đóng băng, mọi pin
-  exact-array parse nguyên mảng theo thứ tự, pin profile
-  bảy trigger/ACL bảng + schema + state + type +
-  function/`pg_default_acl`/inventory, ma trận cũ đã
-  validate, không `_0032` sót và cấm hàng committed
-  kind null generation > 1 cùng promote backup reauth
-  `vault_password`);
+  bị chặn lại, `recorded_at = last_event_at` khôi phục
+  lại, actor tin cậy grandfather/đủ axes nới khỏi máy
+  chính kết quả, bundle trước actor/`last_event_at`
+  exact nới, ghi recorded nới khỏi `last_event_at`,
+  validator `last_event_at` exact nới, yếu từng
+  conjunct guard/validator đều đỏ semantic, không chỉ
+  hash), `md5(prosrc)` body cũ guard/validator, hash
+  định nghĩa ba bảng và hash ma trận cũ suy độc lập từ
+  text 0031 đóng băng, mọi pin exact-array parse nguyên
+  mảng theo thứ tự, pin profile bảy trigger/ACL bảng +
+  schema + state + type + function/`pg_default_acl`/
+  inventory, ma trận cũ đã validate, không `_0032` sót
+  và cấm hàng committed kind null generation > 1,
+  promote backup reauth `vault_password` cùng enroll
+  tin cậy actor khác máy chính kết quả);
   bootstrap 0000 và slice 0019 có validator whitelist statement
   đóng riêng, hằng `STATE_INVENTORY_ASSERT_SQL` trong
   `migration_runner.py` có validator hash/marker riêng đối chiếu
@@ -2189,17 +2219,21 @@ rule/inheritance/publication/event trigger/inventory/
 thêm pin, plain CREATE FUNCTION, SECURITY DEFINER, sai
 `search_path`, bỏ revoke/thêm grant worker; fixture bị
 reject đỏ ở marker/semantic/exact-array/definition/ACL
-thật, không chỉ hash), slice 0032 có 227 kiểm tra và 83
+thật, không chỉ hash), slice 0032 có 235 kiểm tra và 91
 fixture đột biến (ma trận axes một phần/thừa, digest 0,
 version khác 1, sequence/latest ngoài bound, writing
 true, freshness sai, restore stale/sau recorded, backup
 null axes cạnh vault/biometric, backup đủ axes cạnh
 biometric, enroll tin cậy reauth recovery, enroll khôi
 phục reauth/actor có mặt, begin đầu tiên bị chặn lại,
-bỏ NOT VALID/drop/validate/rename từng constraint, guard
-bỏ exact OLD/actor máy chính/restore sau revoked/begin
-ref bundle trước, validator bỏ legacy-provable/ref/
-cửa sổ 900/quan hệ slot/freshness/elapsed, flip `md5`
+`recorded_at = last_event_at` khôi phục lại, actor tin
+cậy grandfather/đủ axes nới, bỏ NOT VALID/drop/
+validate/rename từng constraint, guard bỏ exact OLD/
+actor máy chính/restore sau revoked/begin ref bundle
+trước/actor bundle trước/`last_event_at` exact bundle
+trước/ghi recorded bằng `last_event_at`, validator bỏ
+legacy-provable/ref/cửa sổ 900/quan hệ slot/freshness/
+elapsed/`last_event_at` exact, flip `md5`
 body cũ, state 32→31/thiếu hàng của chính nó/overload,
 hash ma trận/convalidated/constraint `_0032` sót, yếu
 cấm committed, ACL/`pg_default_acl`/relacl/type ACL/cột,

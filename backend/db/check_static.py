@@ -33399,10 +33399,14 @@ def mutation_fixtures_0031(sql: str) -> list[tuple[str, str, bool]]:
 # standing, all seven user triggers by exact profile, the
 # exact schema app inventories of slice 0028 as slices 0029
 # and 0030 pinned them, no extra migration or public object,
-# no event trigger, no committed head row with no recorded
-# operation past genesis and no backup-restore promote
-# recording a vault-password reauth, neither of which the
-# old matrix could ever have admitted), then exactly one
+# no event trigger, no committed head row with no
+# recorded operation past genesis, no backup-restore
+# promote recording a vault-password reauth and no
+# trusted
+# enrollment actor apart from the resulting primary, the
+# first two of which the old matrix could never have
+# admitted and the third domain-impossible), then
+# exactly one
 # ALTER sequence (the twelve nullable axis columns with no
 # default, the last-operation matrix added NOT VALID under a
 # _0032 name as the frozen slice 0031 text with the axes
@@ -33416,8 +33420,16 @@ def mutation_fixtures_0031(sql: str) -> list[tuple[str, str, bool]]:
 # and no row written or backfilled. The hunk admits the
 # grandfather shapes exactly as committed pre-axes state and
 # the full-axis shapes exact, fixes the null kind so the
-# first pending begin on a genesis head can commit, and
-# rejects a partial axis set on every branch; the revoke
+# first pending begin on a genesis head can commit, lets a
+# begin or cancel after a recorded operation in a later
+# second stand (matrix recorded no later than the last
+# event, validator and guard previous bundle judging the
+# last event exact as the later of the recorded and
+# pending event instants, a recorded write still at the
+# last event exact), pins a trusted enrollment actor to
+# the resulting primary on the legacy, grandfather and
+# full-axis branches alike, and rejects a partial axis set
+# on every branch; the revoke
 # branch of slice 0031 stands with every axis null. All
 # three replacement texts are compared semantically against
 # the frozen slice 0031 matrix, slice 0026 guard body and
@@ -33448,25 +33460,25 @@ EXPECTED_HASHES_0032 = {
     'alter:ck_account_device_registries_last_operation_ids_0032':
         'd926f880e3cc54b5',
     'alter:ck_account_device_registries_last_operation_matrix_0032':
-        '0e667858c2585008',
+        'f7c7c9ff1c0be497',
     'alter:ck_account_device_registries_last_operation_whole_seconds_0032':
         '20ffe4f0d73a2c3e',
     'function-body:guard_account_device_registries':
-        '593cf03b4abff315',
+        'e823d6a31fbf271b',
     'function-body:validate_account_device_registry':
-        '591a318085a4ae62',
+        'd884877763e1163b',
     'function:guard_account_device_registries':
-        'fe349f0f0f8bb578',
+        '3529eb39e523421d',
     'function:validate_account_device_registry':
-        '7f1fabe6ae7b3f70',
+        '0d644d89a4d4e63b',
     'migration:normalized':
-        'e44d4b271da9efbc',
+        '5501e11b4ca0001d',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        '89f29c3dbcea41d1',
+        'b4d0373221bae21f',
     'statement:revoke:0':
         '08b2ba0992029c9e',
     'statement:revoke:1':
@@ -33555,6 +33567,28 @@ MARKERS_0032 = [
      'promote_axes_full', 3),
     ('AX-B4 validator trusted actor primary',
      'head_actor IS DISTINCT FROM head_primary', 1),
+    ('AX-B2 matrix recorded no later than last event',
+     'last_operation_recorded_at <= last_event_at', 1),
+    ('AX-B2 matrix recorded no earlier than creation',
+     'last_operation_recorded_at >= created_at', 1),
+    ('AX-B2 matrix trusted actor resulting primary twice',
+     'last_operation_actor_device_id '
+     '= last_operation_resulting_primary_device_id', 2),
+    ('AX-B3 guard previous trusted actor resulting primary',
+     'OLD.last_operation_actor_device_id IS DISTINCT FROM '
+     'OLD.last_operation_resulting_primary_device_id', 1),
+    ('AX-B3 guard previous last event exact later instant',
+     'OLD.last_event_at IS DISTINCT FROM GREATEST( '
+     'OLD.last_operation_recorded_at, '
+     'COALESCE(OLD.pending_terminal_at, '
+     'OLD.pending_created_at))', 1),
+    ('AX-B3 guard recorded write at last event exact',
+     'NEW.last_operation_recorded_at <> NEW.last_event_at',
+     1),
+    ('AX-B4 validator last event exact later instant',
+     'head_last_event IS DISTINCT FROM GREATEST( '
+     'head_recorded, COALESCE(head_pending_terminal, '
+     'head_pending_created))', 1),
     ('AX-B3 guard recorded enroll axes exact slot',
      'NEW.last_operation_pending_id IS DISTINCT FROM OLD.pending_id', 1),
     ('AX-B3 guard backup restore completion bound',
@@ -33723,6 +33757,8 @@ MARKERS_0032 = [
      'last_operation_kind IS NULL AND generation > 1', 1),
     ('preflight committed backup vault reauth ban',
      "last_operation_transfer_path = 'backup_restore' AND last_operation_reauth_method = 'vault_password'", 1),
+    ('preflight committed trusted actor ban',
+     "last_operation_enrollment_method = 'trusted_device_approval' AND last_operation_actor_device_id IS DISTINCT FROM last_operation_resulting_primary_device_id", 1),
 ]
 BOUND_MARKERS_0032 = []
 EXPECTED_GRANTS_0032 = set()
@@ -33822,7 +33858,7 @@ _0032_MATRIX_HUNK = [
     ('<> last_operation_resulting_primary_device_id AND (',
      '<> last_operation_resulting_primary_device_id AND last_operation_snapshot_sequence IS NULL AND last_operation_begin_operation_id IS NULL AND last_operation_complete_operation_id IS NULL AND last_operation_manifest_digest IS NULL AND last_operation_restore_completed_at IS NULL AND last_operation_latest_complete_sequence IS NULL AND last_operation_writing_present IS NULL AND last_operation_newer_complete_all_unusable IS NULL AND ( ( last_operation_pending_id IS NULL AND last_operation_pending_fingerprint_digest IS NULL AND last_operation_pending_platform_digest IS NULL AND last_operation_pending_digest_version IS NULL AND last_operation_reauth_method IS NULL AND ('),
     ('IS NULL ) )',
-     "IS NULL ) ) ) OR ( last_operation_pending_id IS NOT NULL AND last_operation_pending_fingerprint_digest IS NOT NULL AND octet_length( last_operation_pending_fingerprint_digest ) = 32 AND last_operation_pending_fingerprint_digest <> '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea AND last_operation_pending_platform_digest IS NOT NULL AND octet_length( last_operation_pending_platform_digest ) = 32 AND last_operation_pending_platform_digest <> '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea AND last_operation_pending_digest_version IS NOT NULL AND last_operation_pending_digest_version = 1 AND ( ( last_operation_enrollment_method = 'trusted_device_approval' AND last_operation_actor_device_id IS NOT NULL AND last_operation_actor_device_id <> last_operation_target_device_id AND last_operation_reauth_method IN ( 'vault_password', 'biometric_current_set' ) ) OR ( last_operation_enrollment_method = 'recovery_key' AND last_operation_actor_device_id IS NULL AND last_operation_reauth_method IS NULL ) ) ) )"),
+     "IS NULL ) ) ) OR ( last_operation_pending_id IS NOT NULL AND last_operation_pending_fingerprint_digest IS NOT NULL AND octet_length( last_operation_pending_fingerprint_digest ) = 32 AND last_operation_pending_fingerprint_digest <> '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea AND last_operation_pending_platform_digest IS NOT NULL AND octet_length( last_operation_pending_platform_digest ) = 32 AND last_operation_pending_platform_digest <> '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea AND last_operation_pending_digest_version IS NOT NULL AND last_operation_pending_digest_version = 1 AND ( ( last_operation_enrollment_method = 'trusted_device_approval' AND last_operation_actor_device_id IS NOT NULL AND last_operation_actor_device_id = last_operation_resulting_primary_device_id AND last_operation_reauth_method IN ( 'vault_password', 'biometric_current_set' ) ) OR ( last_operation_enrollment_method = 'recovery_key' AND last_operation_actor_device_id IS NULL AND last_operation_reauth_method IS NULL ) ) ) )"),
     ('last_operation_vault_snapshot_id IS NULL ) OR (',
      'last_operation_vault_snapshot_id IS NULL AND last_operation_pending_id IS NULL AND last_operation_pending_fingerprint_digest IS NULL AND last_operation_pending_platform_digest IS NULL AND last_operation_pending_digest_version IS NULL AND last_operation_snapshot_sequence IS NULL AND last_operation_begin_operation_id IS NULL AND last_operation_complete_operation_id IS NULL AND last_operation_manifest_digest IS NULL AND last_operation_restore_completed_at IS NULL AND last_operation_latest_complete_sequence IS NULL AND last_operation_writing_present IS NULL AND last_operation_newer_complete_all_unusable IS NULL ) OR ('),
     ('NOT NULL AND ( ( last_operation_transfer_path',
@@ -33831,6 +33867,11 @@ _0032_MATRIX_HUNK = [
      "( 'vault_password', 'biometric_current_set' ) AND last_operation_snapshot_sequence IS NULL AND last_operation_begin_operation_id IS NULL AND last_operation_complete_operation_id IS NULL AND last_operation_manifest_digest IS NULL AND last_operation_restore_completed_at IS NULL AND last_operation_latest_complete_sequence IS NULL AND last_operation_writing_present IS NULL AND last_operation_newer_complete_all_unusable IS NULL ) OR ( last_operation_transfer_path"),
     ("'recovery_key' )",
      "'recovery_key' AND last_operation_snapshot_sequence IS NULL AND last_operation_begin_operation_id IS NULL AND last_operation_complete_operation_id IS NULL AND last_operation_manifest_digest IS NULL AND last_operation_restore_completed_at IS NULL AND last_operation_latest_complete_sequence IS NULL AND last_operation_writing_present IS NULL AND last_operation_newer_complete_all_unusable IS NULL ) OR ( last_operation_transfer_path = 'backup_restore' AND last_operation_actor_device_id IS NULL AND last_operation_reauth_method IN ( 'vault_password', 'recovery_key' ) AND last_operation_snapshot_sequence IS NOT NULL AND last_operation_snapshot_sequence BETWEEN 1 AND 1000000000 AND last_operation_begin_operation_id IS NOT NULL AND last_operation_complete_operation_id IS NOT NULL AND last_operation_begin_operation_id <> last_operation_complete_operation_id AND last_operation_begin_operation_id <> last_operation_id AND last_operation_complete_operation_id <> last_operation_id AND last_operation_manifest_digest IS NOT NULL AND octet_length( last_operation_manifest_digest ) = 32 AND last_operation_manifest_digest <> '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea AND last_operation_restore_completed_at IS NOT NULL AND last_operation_restore_completed_at <= last_operation_recorded_at AND EXTRACT(EPOCH FROM last_operation_recorded_at) - EXTRACT(EPOCH FROM last_operation_restore_completed_at) < 2592000 AND last_operation_latest_complete_sequence IS NOT NULL AND last_operation_latest_complete_sequence BETWEEN 1 AND 1000000000 AND last_operation_latest_complete_sequence >= last_operation_snapshot_sequence AND last_operation_writing_present IS FALSE AND last_operation_newer_complete_all_unusable IS NOT NULL AND ( last_operation_snapshot_sequence = last_operation_latest_complete_sequence OR last_operation_newer_complete_all_unusable IS TRUE ) )"),
+    ('last_operation_recorded_at = last_event_at',
+     'last_operation_recorded_at >= created_at AND '
+     'last_operation_recorded_at <= last_event_at'),
+    ("last_operation_enrollment_method = 'trusted_device_approval' AND last_operation_actor_device_id IS NOT NULL AND last_operation_actor_device_id <> last_operation_target_device_id",
+     "last_operation_enrollment_method = 'trusted_device_approval' AND last_operation_actor_device_id IS NOT NULL AND last_operation_actor_device_id = last_operation_resulting_primary_device_id"),
 ]
 
 
@@ -33840,7 +33881,7 @@ _0032_GUARD_HUNK = [
     ('IS NOT NULL OR NEW.pending_cancelled_by_device_id IS NOT NULL OR NEW.created_at',
      'IS NOT NULL OR NEW.pending_cancelled_by_device_id IS NOT NULL OR NEW.last_operation_pending_id IS NOT NULL OR NEW.last_operation_pending_fingerprint_digest IS NOT NULL OR NEW.last_operation_pending_platform_digest IS NOT NULL OR NEW.last_operation_pending_digest_version IS NOT NULL OR NEW.last_operation_snapshot_sequence IS NOT NULL OR NEW.last_operation_begin_operation_id IS NOT NULL OR NEW.last_operation_complete_operation_id IS NOT NULL OR NEW.last_operation_manifest_digest IS NOT NULL OR NEW.last_operation_restore_completed_at IS NOT NULL OR NEW.last_operation_latest_complete_sequence IS NOT NULL OR NEW.last_operation_writing_present IS NOT NULL OR NEW.last_operation_newer_complete_all_unusable IS NOT NULL OR NEW.created_at'),
     ('OR (OLD.last_operation_kind IS NOT',
-     "OR (OLD.last_operation_kind = 'enroll' AND OLD.last_operation_pending_id IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM app.account_pending_device_begin_refs WHERE account_id = NEW.account_id AND pending_id = OLD.last_operation_pending_id )) OR (OLD.last_operation_kind IS NOT"),
+     "OR (OLD.last_operation_kind = 'enroll' AND OLD.last_operation_enrollment_method = 'trusted_device_approval' AND OLD.last_operation_actor_device_id IS DISTINCT FROM OLD.last_operation_resulting_primary_device_id) OR (OLD.last_operation_kind IS NOT NULL AND OLD.last_event_at IS DISTINCT FROM GREATEST( OLD.last_operation_recorded_at, COALESCE(OLD.pending_terminal_at, OLD.pending_created_at))) OR (OLD.last_operation_kind = 'enroll' AND OLD.last_operation_pending_id IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM app.account_pending_device_begin_refs WHERE account_id = NEW.account_id AND pending_id = OLD.last_operation_pending_id )) OR (OLD.last_operation_kind IS NOT"),
     ('OLD.last_operation_vault_snapshot_id THEN',
      'OLD.last_operation_vault_snapshot_id OR NEW.last_operation_pending_id IS DISTINCT FROM OLD.last_operation_pending_id OR NEW.last_operation_pending_fingerprint_digest IS DISTINCT FROM OLD.last_operation_pending_fingerprint_digest OR NEW.last_operation_pending_platform_digest IS DISTINCT FROM OLD.last_operation_pending_platform_digest OR NEW.last_operation_pending_digest_version IS DISTINCT FROM OLD.last_operation_pending_digest_version OR NEW.last_operation_snapshot_sequence IS DISTINCT FROM OLD.last_operation_snapshot_sequence OR NEW.last_operation_begin_operation_id IS DISTINCT FROM OLD.last_operation_begin_operation_id OR NEW.last_operation_complete_operation_id IS DISTINCT FROM OLD.last_operation_complete_operation_id OR NEW.last_operation_manifest_digest IS DISTINCT FROM OLD.last_operation_manifest_digest OR NEW.last_operation_restore_completed_at IS DISTINCT FROM OLD.last_operation_restore_completed_at OR NEW.last_operation_latest_complete_sequence IS DISTINCT FROM OLD.last_operation_latest_complete_sequence OR NEW.last_operation_writing_present IS DISTINCT FROM OLD.last_operation_writing_present OR NEW.last_operation_newer_complete_all_unusable IS DISTINCT FROM OLD.last_operation_newer_complete_all_unusable THEN'),
     ('app.guard_fail(); END IF; SELECT status INTO',
@@ -33874,7 +33915,7 @@ _0032_VALIDATOR_HUNK = [
     ('IS NOT NULL OR (head_enrollment_method',
      'IS NOT NULL)) OR (NOT legacy_provable AND NOT enroll_axes_full AND head_reauth_method IS NOT NULL) OR (head_enrollment_method'),
     (')) OR (head_enrollment_method =',
-     ")) OR (enroll_axes_full AND head_enrollment_method = 'trusted_device_approval' AND (head_actor IS DISTINCT FROM head_primary OR head_reauth_method IS NULL OR head_reauth_method NOT IN ( 'vault_password', 'biometric_current_set' ))) OR (head_enrollment_method ="),
+     ")) OR (head_enrollment_method = 'trusted_device_approval' AND head_actor IS DISTINCT FROM head_primary) OR (enroll_axes_full AND head_enrollment_method = 'trusted_device_approval' AND (head_reauth_method IS NULL OR head_reauth_method NOT IN ( 'vault_password', 'biometric_current_set' ))) OR (head_enrollment_method ="),
     ('NOT NULL) OR (head_pending_status',
      "NOT NULL) OR (enroll_axes_full AND head_enrollment_method = 'recovery_key' AND head_reauth_method IS NOT NULL) OR (enroll_axes_full AND NOT EXISTS ( SELECT 1 FROM app.account_pending_device_begin_refs WHERE account_id = NEW.account_id AND pending_id = head_last_operation_pending_id AND EXTRACT(EPOCH FROM head_recorded) - EXTRACT(EPOCH FROM begun_at) >= 0 AND EXTRACT(EPOCH FROM head_recorded) - EXTRACT(EPOCH FROM begun_at) < 900 )) OR (enroll_axes_full AND (head_pending_status IS NULL OR (head_pending_id = head_last_operation_pending_id AND NOT ( head_pending_status = 'consumed' AND head_pending_candidate = head_target AND head_pending_fingerprint_digest = head_last_operation_pending_fingerprint_digest AND head_pending_platform_digest = head_last_operation_pending_platform_digest AND head_pending_digest_version = head_last_operation_pending_digest_version AND head_pending_terminal = head_recorded )) OR (head_pending_id <> head_last_operation_pending_id AND NOT ( head_pending_status IN ( 'pending', 'cancelled' ) AND head_pending_created >= head_recorded )))) OR (head_pending_status"),
     ('head_primary) OR head_reauth_method IS',
@@ -33887,6 +33928,8 @@ _0032_VALIDATOR_HUNK = [
      'NULL OR'),
     ("'revoked' ))) OR",
      "'revoked' ) OR NOT (( head_last_operation_snapshot_sequence IS NULL AND head_last_operation_begin_operation_id IS NULL AND head_last_operation_complete_operation_id IS NULL AND head_last_operation_manifest_digest IS NULL AND head_last_operation_restore_completed_at IS NULL AND head_last_operation_latest_complete_sequence IS NULL AND head_last_operation_writing_present IS NULL AND head_last_operation_newer_complete_all_unusable IS NULL AND head_reauth_method = 'recovery_key' ) OR ( promote_axes_full AND head_reauth_method IN ( 'vault_password', 'recovery_key' ) AND head_last_operation_snapshot_sequence BETWEEN 1 AND 1000000000 AND head_last_operation_latest_complete_sequence BETWEEN 1 AND 1000000000 AND head_last_operation_latest_complete_sequence >= head_last_operation_snapshot_sequence AND head_last_operation_writing_present IS FALSE AND ( head_last_operation_snapshot_sequence = head_last_operation_latest_complete_sequence OR head_last_operation_newer_complete_all_unusable IS TRUE ) AND octet_length( head_last_operation_manifest_digest ) = 32 AND head_last_operation_manifest_digest <> '\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea AND head_last_operation_begin_operation_id <> head_last_operation_complete_operation_id AND head_last_operation_begin_operation_id <> head_operation_id AND head_last_operation_complete_operation_id <> head_operation_id AND from_revoked IS NOT NULL AND from_revoked <= head_last_operation_restore_completed_at AND head_last_operation_restore_completed_at <= head_recorded AND EXTRACT(EPOCH FROM head_recorded) - EXTRACT(EPOCH FROM head_last_operation_restore_completed_at) < 2592000 )))) OR"),
+    ('AND operation_id = head_operation_id )) THEN',
+     'AND operation_id = head_operation_id )) OR (head_kind IS NOT NULL AND head_last_event IS DISTINCT FROM GREATEST( head_recorded, COALESCE(head_pending_terminal, head_pending_created))) THEN'),
 ]
 
 
@@ -34389,9 +34432,11 @@ def validate_0032(sql: str) -> tuple[int, list[str]]:
           and expected_matrix_flat != frozen_matrix_flat,
           "0032 matrix verbatim except axes hunk exact: the "
           "frozen slice 0031 matrix with the null kind fixed, "
-          "grandfather and full-axis enroll and "
-          "backup-restore promote shapes, every axis null on "
-          "revoke and direct promote, partial axes rejected")
+          "recorded no later than the last event, grandfather "
+          "and full-axis enroll with a trusted actor the "
+          "resulting primary and backup-restore promote "
+          "shapes, every axis null on revoke and direct "
+          "promote, partial axes rejected")
     check("last_operation_kind = 'enroll'" in alter_flat
           and "last_operation_pending_digest_version = 1"
               in alter_flat
@@ -34401,11 +34446,20 @@ def validate_0032(sql: str) -> tuple[int, list[str]]:
               "IS TRUE" in alter_flat
           and "last_operation_kind = 'revoke' "
               "AND last_operation_actor_device_id IS NOT NULL"
-              in alter_flat,
+              in alter_flat
+          and "last_operation_recorded_at >= created_at AND "
+              "last_operation_recorded_at <= last_event_at"
+              in alter_flat
+          and alter_flat.count(
+              "last_operation_actor_device_id "
+              "= last_operation_resulting_primary_device_id")
+              == 2,
           "0032 matrix axes bounds exact: digest version 1, "
           "writing present false, newer complete all "
           "unusable beside an older restore, revoke actor "
-          "present")
+          "present, recorded no later than the last event, "
+          "trusted actor the resulting primary on the "
+          "grandfather and full-axis branches")
     for name, frozen_path, hunk, label in (
             ("guard_account_device_registries",
              MIGRATION_0026, _0032_GUARD_HUNK,
@@ -34415,13 +34469,19 @@ def validate_0032(sql: str) -> tuple[int, list[str]]:
              "every axis exact, recorded enroll axes the "
              "exact consumed slot, trusted actor the prior "
              "primary, backup restore completion no earlier "
-             "than the source revocation"),
+             "than the source revocation, previous bundle "
+             "trusted actor the resulting primary and last "
+             "event exact as the later recorded or pending "
+             "instant, recorded write at the last event"),
             ("validate_account_device_registry",
              MIGRATION_0031, _0032_VALIDATOR_HUNK,
              "0032 validator body verbatim except axes hunk "
              "exact: the frozen slice 0031 validator with "
              "legacy-provable, grandfather and full-axis "
-             "judgment exact")):
+             "judgment, trusted actor the primary on every "
+             "enroll branch and last event exact as the "
+             "later recorded or pending instant on every "
+             "recorded branch")):
         body = function_bodies.get(name, "")
         body_flat = norm(strip_sql(
             body, strip_strings=False,
@@ -34448,12 +34508,17 @@ def validate_0032(sql: str) -> tuple[int, list[str]]:
               in validator_flat
           and "head_actor IS DISTINCT FROM head_primary"
               in validator_flat
+          and "head_last_event IS DISTINCT FROM GREATEST( "
+              "head_recorded, COALESCE(head_pending_terminal, "
+              "head_pending_created))" in validator_flat
           and "from_revoked" in validator_flat
           and "2592000" in validator_flat,
           "0032 validator axes demand exact: legacy-provable "
           "from the first begin instant, trusted actor the "
-          "primary pointer, source revocation and restore "
-          "window judged")
+          "primary pointer on every enroll branch, last "
+          "event exact as the later recorded or pending "
+          "instant, source revocation and restore window "
+          "judged")
 
     _check_markers(check, flat, MARKERS_0032,
                    BOUND_MARKERS_0032, "0032 ")
@@ -34654,6 +34719,50 @@ def mutation_fixtures_0032(sql: str) -> list[tuple[str, str, bool]]:
          True),
         ("0032 matrix restore window widened rejected",
          nth("< 2592000", "< 5184000", 1), True),
+        ("0032 matrix recorded last event equality restored "
+         "rejected",
+         once("AND last_operation_recorded_at >= created_at\n"
+              "            AND last_operation_recorded_at "
+              "<= last_event_at",
+              "AND last_operation_recorded_at "
+              "= last_event_at"),
+         True),
+        ("0032 matrix grandfather trusted actor loosened "
+         "rejected",
+         once("                                    "
+              "AND last_operation_actor_device_id\n"
+              "                                        "
+              "= last_operation_resulting_primary_device_id\n"
+              "                                )\n"
+              "                                OR (\n"
+              "                                    "
+              "last_operation_enrollment_method\n"
+              "                                        "
+              "= 'recovery_key'",
+              "                                    "
+              "AND last_operation_actor_device_id\n"
+              "                                        "
+              "<> last_operation_target_device_id\n"
+              "                                )\n"
+              "                                OR (\n"
+              "                                    "
+              "last_operation_enrollment_method\n"
+              "                                        "
+              "= 'recovery_key'"), True),
+        ("0032 matrix full-axis trusted actor loosened "
+         "rejected",
+         once("                                    "
+              "AND last_operation_actor_device_id\n"
+              "                                        "
+              "= last_operation_resulting_primary_device_id\n"
+              "                                    "
+              "AND last_operation_reauth_method IN (",
+              "                                    "
+              "AND last_operation_actor_device_id\n"
+              "                                        "
+              "<> last_operation_target_device_id\n"
+              "                                    "
+              "AND last_operation_reauth_method IN ("), True),
         ("0032 matrix null kind slot demand dropped rejected",
          once("AND pending_status IS NOT NULL\n"
               "                )\n            )",
@@ -34712,6 +34821,24 @@ def mutation_fixtures_0032(sql: str) -> list[tuple[str, str, bool]]:
               "                                    "
               "OLD.last_operation_target_device_id)))"),
          True),
+        ("0032 guard previous trusted actor loosened "
+         "rejected",
+         once("                AND OLD.last_operation_actor_device_id\n"
+              "                    IS DISTINCT FROM\n"
+              "                        "
+              "OLD.last_operation_resulting_primary_device_id)",
+              "                AND OLD.last_operation_actor_device_id\n"
+              "                    IS DISTINCT FROM\n"
+              "                        "
+              "OLD.last_operation_target_device_id)"), True),
+        ("0032 guard previous last event loosened rejected",
+         once("OLD.last_event_at IS DISTINCT FROM GREATEST(",
+              "OLD.last_event_at IS NOT DISTINCT FROM "
+              "GREATEST("), True),
+        ("0032 guard recorded write last event loosened "
+         "rejected",
+         once("                    <> NEW.last_event_at",
+              "                    < NEW.last_event_at"), True),
         ("0032 guard backup restore bound loosened rejected",
          once("                        OR from_revoked\n"
               "                            > NEW."
@@ -34735,6 +34862,10 @@ def mutation_fixtures_0032(sql: str) -> list[tuple[str, str, bool]]:
          True),
         ("0032 validator restore window widened rejected",
          nth("< 2592000", "< 5184000", 2), True),
+        ("0032 validator last event loosened rejected",
+         once("head_last_event IS DISTINCT FROM GREATEST(",
+              "head_last_event IS NOT DISTINCT FROM "
+              "GREATEST("), True),
         # Preflight pins.
         ("0032 preflight validator body digest flipped "
          "rejected",
@@ -34810,9 +34941,20 @@ def mutation_fixtures_0032(sql: str) -> list[tuple[str, str, bool]]:
               "                AND generation > 2)"), True),
         ("0032 preflight committed backup vault ban weakened "
          "rejected",
-         once("                    = 'vault_password') THEN",
-              "                    = 'biometric_current_set') "
-              "THEN"), True),
+         once("                    = 'vault_password')\n"
+              "        OR EXISTS (",
+              "                    = 'biometric_current_set')\n"
+              "        OR EXISTS ("), True),
+        ("0032 preflight committed trusted actor ban "
+         "weakened rejected",
+         once("                AND last_operation_actor_device_id\n"
+              "                    IS DISTINCT FROM\n"
+              "                        "
+              "last_operation_resulting_primary_device_id)",
+              "                AND last_operation_actor_device_id\n"
+              "                    IS DISTINCT FROM\n"
+              "                        "
+              "last_operation_target_device_id)"), True),
         ("0032 preflight constraint trigger tgtype row "
          "changed rejected",
          once("'account_device_registries:"
