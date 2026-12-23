@@ -74,9 +74,11 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) fixture
   PostgreSQL 17 disposable đã áp thật `0000–0022` (fresh + reconnect,
   0 pending; [bằng chứng](../docs/verification/pg17-disposable-apply.md)),
-  còn `0023` là nháp chưa áp PG17; (3) app chưa nối DB, `dev.sh` smoke
+  còn schema `0023–0028` là nháp chưa áp PG17 thật (`0025–0027` là
+  slice ALTER, `0028` audit-only); (3) app chưa nối DB, `dev.sh` smoke
   không tự áp schema và executor production chưa có. Fix P0 Docker/P1
-  `dev.sh` đã vào main `4007f67` (23/12/2026), chờ Dot cross-review.
+  `dev.sh` đã vào main, mốc code `8cdd08e` (23/12/2026, trước commit
+  đồng bộ docs này), chờ Dot cross-review.
   Smoke không in raw
   body health (body từ mạng có thể chứa ký tự điều khiển/newline giả mạo
   log): validate `status`/`service` trước, chỉ in dạng canonical tự dựng,

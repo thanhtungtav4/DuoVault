@@ -16,40 +16,78 @@ Harness tự tạo đúng một container bằng `docker run --detach --rm --net
 
 **Đường chạy:** admin chạy riêng `bootstrap/0000_roles.sql`. Sau đó một kết nối `duetvault_migrator` qua socket cục bộ lấy advisory lock, chuyển sang `duetvault_owner`, kiểm tra catalog và state trước khi đọc ledger. Với mỗi file, insert tham số hoá bằng `psql \bind`; dữ liệu UTF‑8 đã đối chiếu checksum được gửi nguyên file bằng một simple query qua `\gexec`. BEGIN lồng của file sinh cảnh báo **đã có transaction** như hợp đồng thiết kế. COMMIT của file commit cả DDL lẫn hàng state. Lỗi SQL dừng phiên, không sửa state. Kết nối mới sau lần áp dụng đầu chạy lại inventory, đọc đủ 22 tên và checksum và không chạy lại SQL.
 
-## Trạng thái fixture sau slice 0026 (chưa chạy lại)
+## Trạng thái fixture sau slice 0028 (chưa chạy lại)
 
-Fixture `tools/db/test_pg17.py` từng tụt ở `LAST_MIGRATION =
-22` trong khi chuỗi đã tới 0025; slice 0025 bump fixture lên
-25 và slice 0026 bump lên 26 (khớp chuỗi cuối) kèm assert
-ledger exact 26, catalog exact mới (59 bảng, 87 hàm, 162
-index, 118 trigger: 0023/0024 thêm năm bảng/bảy hàm/mười bốn
-index/mười trigger, 0025 ALTER không đổi ròng, 0026 thêm một
-bảng/một hàm/ba index/hai trigger) và assert ACL/catalog
-0023–0026 (26 cột payload 0025, mười cột slot pending 0026
-nullable không default, constraint validated tên canonical
-không còn `_0025`/`_0026`, dedupe exact, bảng begin-refs
-exact cột/index, `PUBLIC` không EXECUTE function thay thế và
-mới), không nới assertion nào. Fixture chạy chuỗi tới 0024
-trước, plant 28 dạng drift định nghĩa trên bốn bảng đích của
-0025 kèm hàng state 25, đòi file 0025 fail preflight,
-rollback từng plant, áp 0025 sạch; rồi plant 26 dạng drift
-trên hai bảng đích của 0026, function pin, bảng begin-refs
-có sẵn và hai plant default-privileges (owner schema `app`
-grant SELECT bảng→worker, UPDATE bảng→app — auto-grant sẽ
-áp lên refs lúc CREATE nếu preflight không pin exact hàng
-`pg_default_acl` slice 0019 cho bốn role) kèm hàng state 26,
-đòi file 0026 fail preflight, rollback từng plant, áp 0026
-sạch và chạy lại không pending. Residual gap 0020–0024:
-năm slice đó không pin `pg_default_acl` và chỉ revoke
-PUBLIC, nên plant default-privileges trước lúc chúng áp
-dụng có thể đã tự cấp worker/app thừa lên object của chúng;
-fixture chạy chuỗi sạch và pin 0026 không chứng minh/dọn hồi
-tố ACL các object đó — cần slice/ops audit riêng.
-Lượt chạy PG17 thật của fixture mới **chưa chứng minh** (máy
-Dev không có Docker), gồm xác nhận hash định nghĩa preflight
-suy từ text nguồn 0004/0014 và 0002 khớp deparse/catalog
-PG17 thật; bằng chứng dưới đây vẫn là lượt 0000–0022 lịch
-sử.
+Schema `0023–0028` là nháp chưa áp PG17 thật (`0025–0027` là
+slice ALTER, `0028` audit-only), mốc code `8cdd08e`
+(23/12/2026, trước commit đồng bộ docs này), chờ Dot
+cross-review. Fixture `tools/db/test_pg17.py` từng tụt ở
+`LAST_MIGRATION = 22` trong khi chuỗi đã tới 0025; slice 0025
+bump fixture lên 25, slice 0026 lên 26, slice 0027 lên 27 và
+slice 0028 lên 28 (khớp chuỗi cuối) kèm assert ledger exact
+theo `LAST_MIGRATION` trong code fixture, catalog exact như
+assert hiện tại của fixture (59 bảng, 87 hàm, 162 index, 118
+trigger: 0023/0024 thêm năm bảng/bảy hàm/mười bốn index/mười
+trigger, 0025 ALTER không đổi ròng, 0026 thêm một bảng/một
+hàm/ba index/hai trigger, 0027 ALTER, 0028 audit-only) và
+assert ACL/catalog 0023–0028 (26 cột payload 0025, mười cột
+slot pending 0026 nullable không default, constraint
+validated tên canonical không còn `_0025`/`_0026`, dedupe
+exact, bảng begin-refs exact cột/index, `PUBLIC` không
+EXECUTE function thay thế và mới), không nới assertion nào.
+Các đếm catalog trên là assert khai trong fixture chưa chạy
+thật, không phải catalog đã đo trên PG17. Theo thiết kế
+fixture: chạy chuỗi tới 0024 trước, plant 28 dạng drift định
+nghĩa trên bốn bảng đích của 0025 kèm hàng state 25, đòi file
+0025 fail preflight, rollback từng plant, áp 0025 sạch; rồi
+plant 26 dạng drift trên hai bảng đích của 0026, function
+pin, bảng begin-refs có sẵn và hai plant default-privileges
+(owner schema `app` grant SELECT bảng→worker, UPDATE
+bảng→app — auto-grant sẽ áp lên refs lúc CREATE nếu preflight
+không pin exact hàng `pg_default_acl` slice 0019 cho bốn
+role) kèm hàng state 26, đòi file 0026 fail preflight,
+rollback từng plant, áp 0026 sạch; rồi 18 plant preflight
+0027 trên một bảng đích, function pin, cột canceller có sẵn
+và hai plant default-privileges như 0026 kèm hàng state 27,
+đòi file 0027 fail preflight, rollback từng plant, áp 0027
+sạch, cộng sau lượt áp sạch đó hai plant hàng thật trục
+canceller bị `kind_values` reject đúng tên constraint cùng
+hai hàng đối chứng được nhận, trong một transaction
+rollback; rồi 33 plant ACL/inventory 0028 trên object
+0020–0024 (worker/app/PUBLIC/migrator/`pg_read_all_data`
+thừa, app grantable, worker EXECUTE/USAGE type, column ACL,
+default-privileges plant, revoke grant app hợp lệ, revoke
+owner-entry, sequence trồng, rename bảng đích, view +
+function security-definer grant worker, bảng/index/trigger
+thừa, rewrite rule, policy, inheritance child, swap hai bảng
+cùng ACL profile, drop-recreate rỗng cùng tên + grant,
+publication `FOR TABLES IN SCHEMA app`, view + function
+security-definer trong schema `migration`, disable guard
+trigger, add-then-drop column, schema non-system mới,
+composite type standalone, FK retarget sang bảng giả cùng
+tên `migration.accounts`, FK ngoài từ bảng giả cùng tên
+`migration.account_locks`) kèm hàng state 28, đòi file 0028
+audit reject từng plant, rollback từng plant, áp 0028 sạch
+và chạy lại không pending. Toàn bộ plant/áp sạch ở đoạn này
+là mô tả thiết kế fixture trong code, chưa phải lượt chạy
+thật. Residual gap 0020–0024: năm slice đó không pin
+`pg_default_acl` và chỉ revoke PUBLIC, nên plant
+default-privileges trước lúc chúng áp dụng có thể đã tự cấp
+worker/app thừa lên object của chúng; fixture chạy chuỗi
+sạch và pin 0026 không chứng minh/dọn hồi tố ACL các object
+đó. Slice 0028 audit-only đối chiếu exact ACL 12 bảng/17
+function/24 type row+array của 0020–0024, schema `app`,
+`pg_default_acl`, attacl/TOAST, fail-closed không
+auto-revoke (repair theo runbook ops trong design note) —
+nhưng 0028 là nháp chưa chạy PostgreSQL 17 thật, pin
+`typacl` array type chưa được xác nhận trên PG17 thật, nên
+chưa tuyên bố đóng gap ACL trước khi fixture PG17 chạy thật
+xanh; vẫn cần lượt chạy thật đó (và ops repair nếu audit
+phát hiện lệch). Lượt chạy PG17 thật của fixture mới
+(`LAST_MIGRATION = 28`) **chưa chứng minh** (máy Dev không có
+Docker), gồm xác nhận hash định nghĩa preflight suy từ text
+nguồn 0004/0014 và 0002 khớp deparse/catalog PG17 thật;
+bằng chứng dưới đây vẫn là lượt 0000–0022 lịch sử.
 
 ## Bằng chứng 0000–0022
 
