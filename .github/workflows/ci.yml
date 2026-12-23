@@ -120,6 +120,11 @@ jobs:
           python3 tools/docs/check_ac_matrix.py
           python3 -m unittest discover -s tools/docs -p 'test_*.py'
 
+      # Job Docs luôn chạy (paths-filter chỉ gate job Rust/Android), nên
+      # bước này chạy cả khi PR chỉ sửa infra/.dockerignore.
+      - name: Infra guard tests
+        run: python3 -m unittest discover -s infra/scripts -p 'test_*.py'
+
       - name: PR size
         if: github.event_name == 'pull_request'
         env:

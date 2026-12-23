@@ -21,8 +21,16 @@
 # trông vẫn đúng dạng), trong khi Compose có thể hiểu khác.
 # Engine đã đo: chỉ render tĩnh bằng binary docker-compose standalone
 # (DUETVAULT_COMPOSE), chưa có daemon nào chạy stack thật (xem evidence).
-# podman-compose chưa đo, không tuyên bố hỗ trợ; script chỉ thử nó khi
-# không có provider nào khác.
+# Endpoint local là bắt buộc: trước mọi lệnh chạm daemon (kể cả trước khi
+# sinh .env.dev), script đọc endpoint của docker context đang chọn và chỉ
+# chấp nhận unix:///<path tuyệt đối> hoặc npipe:////./pipe/<name>; ssh/tcp
+# (kể cả tcp://127.0.0.1)/https/fd đều bị từ chối — chuyển sang context
+# local bằng `docker context use <context-local>` rồi chạy lại. Endpoint đã
+# verify được ghim bằng -H vào mọi lệnh compose. Podman/podman-compose
+# chưa được hỗ trợ và script không tự dò chúng. DUETVAULT_COMPOSE chỉ nhận
+# đúng `docker compose`, `<path>/docker compose` hoặc một token duy nhất có
+# basename docker-compose* (standalone; dạng này vẫn cần docker CLI trên
+# PATH để verify endpoint); dạng khác bị từ chối mà không gọi gì.
 set -euo pipefail
 # xtrace (bash -x) in mọi lệnh kèm giá trị biến: tắt ngay từ đầu và không
 # bật lại, để mật khẩu sinh/đọc trong script không lọt ra log.
@@ -191,8 +199,9 @@ ensure_env_file() {
 # - POSTGRES_PASSWORD/SITE_ADDRESS/RUST_LOG: Compose ưu tiên biến shell hơn
 #   --env-file khi nội suy; unset để .env.dev (đã validate canonical) là
 #   nguồn duy nhất, không qua mặt được kiểm tra từ chối giá trị mẫu.
-# - DOCKER_HOST/DOCKER_CONTEXT/DOCKER_CONFIG: ghim daemon/context mặc định
-#   của máy này, không nhận daemon từ xa qua biến môi trường.
+# - DOCKER_HOST/DOCKER_CONTEXT/DOCKER_CONFIG: không nhận daemon/context từ
+#   biến môi trường; endpoint lấy từ context đang chọn trong cấu hình máy,
+#   verify là local rồi ghim bằng -H (verify_local_endpoint).
 # - DOCKER_TLS_VERIFY/DOCKER_CERT_PATH/DOCKER_TLS: không để môi trường bật
 #   TLS/đổi chứng chỉ client (kể cả khi DOCKER_HOST đã unset, các biến này
 #   vẫn có thể đổi cách client chọn daemon mặc định).
@@ -200,6 +209,11 @@ ensure_env_file() {
 #   COMPOSE_DISABLE_ENV_FILE/COMPOSE_PROFILES/COMPOSE_PATH_SEPARATOR:
 #   không để môi trường đổi project, file compose, env-file, profile hay
 #   cách tách danh sách file ngoài các cờ tường minh dưới.
+# - BUILDX_BUILDER/BUILDKIT_HOST/COMPOSE_BAKE: không để môi trường chuyển
+#   build sang builder/BuildKit từ xa.
+# - CONTAINER_HOST/CONTAINER_CONNECTION/PODMAN_COMPOSE_PROVIDER: biến chọn
+#   daemon/provider của Podman; unset để không đường nào lặng lẽ trỏ sang
+#   daemon khác (podman chưa được hỗ trợ, xem đầu file).
 COMPOSE_ENV_UNSET=(
   env
   -u POSTGRES_PASSWORD -u SITE_ADDRESS -u RUST_LOG
@@ -207,24 +221,122 @@ COMPOSE_ENV_UNSET=(
   -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_TLS
   -u COMPOSE_PROJECT_NAME -u COMPOSE_FILE -u COMPOSE_ENV_FILES
   -u COMPOSE_DISABLE_ENV_FILE -u COMPOSE_PROFILES -u COMPOSE_PATH_SEPARATOR
+  -u BUILDX_BUILDER -u BUILDKIT_HOST -u COMPOSE_BAKE
+  -u CONTAINER_HOST -u CONTAINER_CONNECTION -u PODMAN_COMPOSE_PROVIDER
 )
 
-# Chọn lệnh compose một lần; mảng để hỗ trợ lệnh nhiều từ như "docker compose".
-# Nhánh "podman compose" là fallback chưa đo (xem đầu file).
+# Phân loại provider compose. Chỉ hai dạng được hỗ trợ:
+# - plugin: `docker compose` (tự dò bằng probe `docker compose version`,
+#   lệnh chỉ hỏi client, không chạm daemon) hoặc DUETVAULT_COMPOSE đúng
+#   `docker compose` / `<path>/docker compose`;
+# - standalone: `docker-compose` trên PATH, hoặc DUETVAULT_COMPOSE là một
+#   token duy nhất có basename docker-compose*.
+# Mọi dạng khác (docker --context <remote> compose, wrapper, podman
+# compose, podman-compose, standalone kèm đối số lạ...) bị từ chối ngay,
+# không gọi bất cứ lệnh nào: nhận dạng tự do sẽ mở đường trỏ compose sang
+# daemon/context khác ngoài endpoint local đã verify ở dưới. Podman chưa
+# được hỗ trợ nên cũng không còn nhánh tự dò podman.
 COMPOSE=()
+COMPOSE_KIND=""
+COMPOSE_BIN=""
 detect_compose() {
   if [[ -n "${DUETVAULT_COMPOSE:-}" ]]; then
-    # shellcheck disable=SC2206
-    COMPOSE=($DUETVAULT_COMPOSE)
-  elif "${COMPOSE_ENV_UNSET[@]}" docker compose version >/dev/null 2>&1; then
-    COMPOSE=(docker compose)
-  elif "${COMPOSE_ENV_UNSET[@]}" podman compose version >/dev/null 2>&1; then
-    COMPOSE=(podman compose)
-  elif command -v docker-compose >/dev/null 2>&1; then
-    COMPOSE=(docker-compose)
-  else
-    echo "dev.sh: không tìm thấy provider docker-compose trên máy này" >&2
+    local -a tokens=()
+    read -r -a tokens <<<"$DUETVAULT_COMPOSE"
+    local base=""
+    if [[ ${#tokens[@]} -eq 2 && "${tokens[1]}" == "compose" ]]; then
+      base="${tokens[0]##*/}"
+      if [[ "$base" == "docker" ]]; then
+        COMPOSE_KIND="plugin"
+        COMPOSE_BIN="${tokens[0]}"
+        return 0
+      fi
+    elif [[ ${#tokens[@]} -eq 1 ]]; then
+      base="${tokens[0]##*/}"
+      if [[ "$base" == docker-compose* ]]; then
+        COMPOSE_KIND="standalone"
+        COMPOSE_BIN="${tokens[0]}"
+        return 0
+      fi
+    fi
+    echo "dev.sh: DUETVAULT_COMPOSE không đúng dạng được phép (chỉ 'docker compose', '<path>/docker compose' hoặc một token basename docker-compose*); từ chối chạy, không gọi lệnh nào. Podman/podman-compose chưa được hỗ trợ." >&2
     exit 1
+  elif "${COMPOSE_ENV_UNSET[@]}" docker compose version >/dev/null 2>&1; then
+    COMPOSE_KIND="plugin"
+    COMPOSE_BIN="docker"
+  elif command -v docker-compose >/dev/null 2>&1; then
+    COMPOSE_KIND="standalone"
+    COMPOSE_BIN="docker-compose"
+  else
+    echo "dev.sh: không tìm thấy provider docker compose/docker-compose trên máy này (podman/podman-compose chưa được hỗ trợ)" >&2
+    exit 1
+  fi
+}
+
+# Verify endpoint của docker context đang chọn là local, rồi ghim endpoint
+# đó bằng -H vào COMPOSE để mọi lệnh compose cùng chạm đúng daemon đã
+# verify (context có thể bị đổi giữa chừng, -H thắng context). Chỉ chấp
+# nhận unix:///<path tuyệt đối> (path được chứa khoảng trắng) hoặc
+# npipe:////./pipe/<name>; ssh/tcp (kể cả tcp://127.0.0.1)/https/fd/rỗng/
+# rác/inspect lỗi đều từ chối trước khi sinh .env.dev hay gọi compose.
+# Thông báo chỉ nêu tên context + scheme, không in endpoint đầy đủ.
+verify_local_endpoint() {
+  local docker_cli=""
+  if [[ "$COMPOSE_KIND" == "plugin" ]]; then
+    docker_cli="$COMPOSE_BIN"
+  elif command -v docker >/dev/null 2>&1; then
+    # Standalone không tự đọc được context: cần docker CLI để verify.
+    docker_cli="docker"
+  else
+    echo "dev.sh: provider docker-compose standalone cần docker CLI trên PATH để verify endpoint local của docker context; từ chối chạy" >&2
+    exit 1
+  fi
+
+  local output=""
+  if ! output="$("${COMPOSE_ENV_UNSET[@]}" "$docker_cli" context inspect --format '{{.Name}} {{.Endpoints.docker.Host}}' 2>/dev/null)"; then
+    echo "dev.sh: không đọc được endpoint của docker context đang chọn (docker context inspect lỗi); từ chối chạy. Chuyển sang context local: docker context use <context-local>" >&2
+    exit 1
+  fi
+
+  # Tên context không chứa khoảng trắng; phần còn lại là endpoint (path
+  # unix có thể chứa khoảng trắng nên không tách thêm).
+  local context_name="" endpoint=""
+  if [[ "$output" == *" "* ]]; then
+    context_name="${output%% *}"
+    endpoint="${output#* }"
+  else
+    context_name="$output"
+  fi
+  # Chỉ in tên context khi nó đúng dạng an toàn; tên lạ/ký tự điều khiển
+  # không được lọt ra log/terminal.
+  local shown_name="(không rõ)"
+  if [[ "$context_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+    shown_name="$context_name"
+  fi
+  local scheme="(không có scheme)"
+  if [[ "$endpoint" =~ ^([a-z][a-z0-9+.-]*):// ]]; then
+    scheme="${BASH_REMATCH[1]}"
+  fi
+
+  # Regex để trong biến: dạng unix chứa khoảng trắng, viết thẳng trong
+  # [[ =~ ]] sẽ bị shell tách từ.
+  local unix_re='^unix:///[^[:cntrl:] ]([^[:cntrl:]]*[^[:cntrl:] ])?$'
+  local npipe_re='^npipe:////\./pipe/[A-Za-z0-9][A-Za-z0-9._-]*$'
+  local local_ok=0
+  if [[ "$endpoint" =~ $unix_re ]]; then
+    local_ok=1
+  elif [[ "$endpoint" =~ $npipe_re ]]; then
+    local_ok=1
+  fi
+  if [[ $local_ok -ne 1 ]]; then
+    echo "dev.sh: endpoint của docker context '$shown_name' (scheme: $scheme) không phải local unix/npipe; từ chối chạy, không gọi compose. Chuyển sang context local: docker context use <context-local> rồi chạy lại" >&2
+    exit 1
+  fi
+
+  if [[ "$COMPOSE_KIND" == "plugin" ]]; then
+    COMPOSE=("$COMPOSE_BIN" -H "$endpoint" compose)
+  else
+    COMPOSE=("$COMPOSE_BIN" -H "$endpoint")
   fi
 }
 
@@ -241,10 +353,13 @@ compose() {
     "$@"
 }
 
-# Mọi lệnh đều cần .env.dev đã validate + provider compose đã chọn.
+# Thứ tự bắt buộc: phân loại provider → verify/ghim endpoint local →
+# sinh/validate .env.dev. Endpoint từ xa bị từ chối trước khi sinh secret
+# và trước mọi lệnh compose chạm daemon.
 prepare() {
-  ensure_env_file
   detect_compose
+  verify_local_endpoint
+  ensure_env_file
 }
 
 cmd_up() {

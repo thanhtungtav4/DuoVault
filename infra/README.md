@@ -48,11 +48,15 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   cho mọi lệnh compose, đồng thời unset khỏi môi trường shell
   `POSTGRES_PASSWORD`/`SITE_ADDRESS`/`RUST_LOG` (biến shell thắng
   `--env-file` khi nội suy), `DOCKER_HOST`/`DOCKER_CONTEXT`/`DOCKER_CONFIG`
-  (ghim daemon/context mặc định của máy, không nhận daemon từ xa qua biến
-  môi trường), `DOCKER_TLS_VERIFY`/`DOCKER_CERT_PATH`/`DOCKER_TLS` và
+  (không nhận daemon/context từ biến môi trường; endpoint lấy từ context
+  đang chọn, verify local rồi ghim `-H` — xem mục provider dưới),
+  `DOCKER_TLS_VERIFY`/`DOCKER_CERT_PATH`/`DOCKER_TLS`,
   `COMPOSE_PROJECT_NAME`/`COMPOSE_FILE`/`COMPOSE_ENV_FILES`/
   `COMPOSE_DISABLE_ENV_FILE`/`COMPOSE_PROFILES`/`COMPOSE_PATH_SEPARATOR`
-  (không để môi trường đổi project/file/env/profile).
+  (không để môi trường đổi project/file/env/profile),
+  `BUILDX_BUILDER`/`BUILDKIT_HOST`/`COMPOSE_BAKE` (không chuyển build sang
+  builder từ xa) và `CONTAINER_HOST`/`CONTAINER_CONNECTION`/
+  `PODMAN_COMPOSE_PROVIDER` (biến chọn daemon/provider của Podman).
 - Mọi lệnh kể cả `down`/`clean` đều sinh `.env.dev` mới nếu file thiếu.
   Mật khẩu mới không khớp volume `pgdata` đã init bằng mật khẩu cũ, nên
   `up` lại sẽ lỗi xác thực DB: khôi phục `.env.dev` cũ, hoặc
@@ -63,8 +67,28 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
 - Provider docker-compose mới đo ở mức render tĩnh bằng binary
   `docker-compose` standalone (qua `DUETVAULT_COMPOSE`); chưa có daemon
   nào chạy stack thật trên máy đo, nên chưa tuyên bố Docker Desktop/
-  OrbStack/Colima/Docker Engine đã chạy được. podman-compose chưa đo,
-  không tuyên bố hỗ trợ; `dev.sh` chỉ thử nó khi không có provider nào khác.
+  OrbStack/Colima/Docker Engine đã chạy được. Podman/podman-compose chưa
+  được hỗ trợ: `dev.sh` không tự dò chúng và từ chối dạng
+  `DUETVAULT_COMPOSE` trỏ tới chúng.
+- Endpoint local là bắt buộc. Trước mọi lệnh compose chạm daemon — và
+  trước cả khi sinh `.env.dev` — `dev.sh` đọc endpoint của docker context
+  đang chọn (`docker context inspect`) và chỉ chấp nhận
+  `unix:///<path tuyệt đối>` hoặc `npipe:////./pipe/<name>`. Context
+  `ssh://`, `tcp://` (kể cả `tcp://127.0.0.1`), `https://`, `fd://` hay
+  endpoint rỗng/lỗi đều bị từ chối; cách sửa là chuyển sang context local:
+  `docker context use <context-local>` rồi chạy lại. Endpoint đã verify
+  được ghim bằng `-H` vào mọi lệnh compose, nên đổi context giữa chừng
+  cũng không đổi daemon mà stack chạm tới.
+- `DUETVAULT_COMPOSE` chỉ nhận đúng `docker compose`,
+  `<path>/docker compose` hoặc một token duy nhất có basename
+  `docker-compose*` (standalone). Dạng khác (`docker --context <remote>
+  compose`, wrapper, standalone kèm đối số lạ…) bị từ chối mà không gọi
+  lệnh nào. Standalone vẫn cần docker CLI trên `PATH` để verify endpoint
+  local; thiếu docker CLI thì script từ chối chạy.
+- Build context (`.dockerignore`) gồm cả `spikes/`: mọi workspace member
+  phải có mặt vì Cargo nạp toàn bộ workspace khi đọc `Cargo.toml` gốc, kể
+  cả spike không được build thành image. Spike chỉ nằm ở build stage;
+  image cuối chỉ chứa binary dịch vụ.
 - Giới hạn chấp nhận ở dev-only (chỉ dữ liệu giả, localhost): image ghim
   tag chính xác nhưng chưa ghim digest; chưa hardening `cap_drop`/
   `read_only`; app nhận `DATABASE_URL` dù chưa nối DB; Mailpit UI không

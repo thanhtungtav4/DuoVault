@@ -3,6 +3,10 @@
 !Cargo.toml
 !Cargo.lock
 !rust-toolchain.toml
+# Mọi workspace member phải có mặt trong build context, kể cả spike không
+# được build thành image: Cargo nạp toàn bộ workspace khi đọc Cargo.toml gốc,
+# thiếu một member là build lỗi ngay ở bước nạp manifest.
 !core/
 !backend/
+!spikes/
 core/test-vectors/
