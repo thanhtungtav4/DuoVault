@@ -156,8 +156,9 @@
 //!   kênh timing này.
 //! - Component này **không đóng** residual spam
 //!   `generation` (đọc fence), `cancel_invite` (thu hồi
-//!   fail-safe, cấm gác) hay mint consume-assertion phía
-//!   server, và **BLOCK expose HTTP** bốn thao tác lời mời
+//!   fail-safe, cấm gác), `reject_join` (quyết định của chủ,
+//!   cấm gác) hay mint consume-assertion phía server, và
+//!   **BLOCK expose HTTP** năm thao tác lời mời
 //!   vẫn nguyên tới khi có xác thực thật, DTO, mã/link mời
 //!   thật kèm hash + resolver nối admission này đúng hợp
 //!   đồng trên + chống lạm dụng tầng HTTP + persistence

@@ -12,11 +12,12 @@
 //!   chưa được khởi tạo ở đường chạy thật.
 //! - Không DTO/xác thực thật/generic trait/HTTP: API là method cụ thể
 //!   theo từng slot, lỗi trả [`StoreError`] nội bộ, không ánh xạ sang
-//!   `ApiError`/HTTP ở đây. Năm method ô lời mời production
+//!   `ApiError`/HTTP ở đây. Sáu method ô lời mời production
 //!   (`insert_invite_slot`, `invite_slot_generation`, `issue_invite`,
-//!   `consume_invite_bound`, `cancel_invite_bound`) là `pub(crate)`,
-//!   riêng wrapper CAS `consume_invite` chỉ còn `cfg(test)` cho test
-//!   cũ trong crate: ngoài crate chỉ còn endpoint fake hẹp bốn thao tác
+//!   `consume_invite_bound`, `cancel_invite_bound`,
+//!   `reject_join_bound`) là `pub(crate)`, riêng wrapper CAS
+//!   `consume_invite` chỉ còn `cfg(test)` cho test cũ trong
+//!   crate: ngoài crate chỉ còn endpoint fake hẹp năm thao tác
 //!   ([`crate::invite_endpoint::InviteEndpoint::generation`] /
 //!   [`crate::invite_endpoint::InviteEndpoint::issue_invite`] phía
 //!   chủ, cổng tươi + bundle chủ trước đúng một lần gọi kho, mọi
@@ -31,12 +32,21 @@
 //!   phía chủ bind exact invite qua assertion server-resolved,
 //!   cổng tươi + chủ bằng scope trước đúng một lần gọi kho bound,
 //!   mọi lỗi gộp một `invite.invalid`, kết cục domain trả nguyên
-//!   cho chính chủ); insert **chưa có endpoint**, đường
-//!   consume/cancel production duy nhất của kho là bound exact
-//!   invite (không `expected_generation`). Constructor assertion
-//!   không xác thực mã/link mời thật: BLOCK HTTP/router/DTO/token
-//!   thật/hash mã mời/record outcome/replace/insert endpoint
-//!   vẫn nguyên; rate-limit thu hẹp chỉ `issue_invite` một
+//!   cho chính chủ; và
+//!   [`crate::invite_endpoint::InviteEndpoint::reject_join`]
+//!   phía chủ từ chối lần thử đang chờ bind exact
+//!   space/invite/người nhận/attempt qua assertion
+//!   server-resolved, cổng tươi + chủ bằng scope trước đúng một
+//!   lần gọi kho bound, kết cục hard-code `Rejected` bởi chủ
+//!   trong kho, mọi lỗi gộp một `invite.invalid`); insert
+//!   **chưa có endpoint**, đường consume/cancel/reject
+//!   production duy nhất của kho là bound exact invite (không
+//!   `expected_generation`, không tham số kết cục/người ghi).
+//!   Constructor assertion không xác thực mã/link mời thật:
+//!   BLOCK HTTP/router/DTO/token thật/hash mã mời/`Accepted`
+//!   trần/`VerificationFailed`/`System`/record outcome tổng
+//!   quát/replace/insert endpoint vẫn nguyên; rate-limit thu
+//!   hẹp chỉ `issue_invite` một
 //!   trục account-chủ ở endpoint
 //!   ([`crate::invite_issue_rate_limiter`]), kho không gác
 //!   tần suất và residual rate-limit chung chưa đóng
@@ -53,12 +63,12 @@
 //!   (Phát hành lại lời mời thay lời mời hiện tại theo đúng ngữ nghĩa
 //!   [`SpaceInviteSlot`] của domain; kho không giữ bản ghi lời mời đã bị
 //!   thay.)
-//! - **Phiên presenter được kiểm ở 8/9 thao tác.** Bất biến: tài khoản
+//! - **Phiên presenter được kiểm ở 9/10 thao tác.** Bất biến: tài khoản
 //!   tồn tại trong kho dev đúng khi có slot sổ; sổ phiên đăng nhập
 //!   là sổ duy nhất dùng chung với bundle thiết bị
 //!   ([`crate::session_registry::SessionLedger`], một trần phiên
 //!   duy nhất do sổ sở hữu, thứ tự khóa `inner` → sổ phiên, guard
-//!   giữ suốt thao tác). Tám thao tác còn lại đối chiếu bộ ba
+//!   giữ suốt thao tác). Chín thao tác còn lại đối chiếu bộ ba
 //!   (tài khoản khóa slot, `session_id` của scope, thiết bị trình
 //!   diện) trong cùng critical section: hợp lệ đúng khi bản ghi tồn
 //!   tại, đúng thiết bị, chưa thu hồi và
@@ -117,7 +127,12 @@
 //!   của domain, `cancel_invite` chặn chủ lệch scope trước kho,
 //!   bind exact `invite_id` và gộp mọi lỗi một `invite.invalid`
 //!   (kết cục domain chỉ lộ sau kiểm chủ của domain nên assertion
-//!   mint sai không hủy được lời mời người khác), nhưng
+//!   mint sai không hủy được lời mời người khác),
+//!   `reject_join` chặn chủ lệch scope trước kho, bind exact
+//!   `invite_id` + người nhận/attempt, gộp mọi lỗi một
+//!   `invite.invalid` và assertion mint sai không từ chối được
+//!   lần thử của người khác (kho chặn scope khác chủ ô trước
+//!   phân loại), nhưng
 //!   bundle/assertion mint sai (khai chủ/người nhận là scope,
 //!   `space_id`/exact-id của người khác) vẫn đọc được fence /
 //!   tiêu hao được lời mời đó — chỉ kỷ luật mint
@@ -158,14 +173,18 @@
 //!
 //! Thao tác ghi sổ/phát hành nhận `expected_generation` và so sánh
 //! với fence hiện tại trong cùng critical section (CAS): lệch là
-//! [`StoreError::CasConflict`] và domain không được gọi. Tiêu hao
-//! và hủy production không nhận `expected_generation`: hàng rào
-//! là exact `invite_id` đã bind trong assertion (lệch cũng
-//! [`StoreError::CasConflict`] nội bộ, restore, không domain/fence/
-//! poison); wrapper consume CAS trên fence chỉ còn `cfg(test)`.
+//! [`StoreError::CasConflict`] và domain không được gọi. Tiêu
+//! hao/hủy/từ chối production không nhận
+//! `expected_generation`: hàng rào là exact `invite_id` đã
+//! bind trong assertion (thêm người nhận/attempt khi từ chối;
+//! lệch cũng [`StoreError::CasConflict`]/lỗi nội bộ, restore,
+//! không domain/fence/poison); wrapper consume CAS trên fence
+//! chỉ còn `cfg(test)`.
 //! Fence chỉ tăng khi có thay đổi thật: ghi sổ `Applied`, phát hành lời mời thành
-//! công, tiêu hao lời mời `Consumed`, hủy lời mời `Cancelled`.
-//! `AlreadyApplied`, `Retry`, các kết cục `Already*` của hủy, tra
+//! công, tiêu hao lời mời `Consumed`, hủy lời mời `Cancelled`,
+//! từ chối lần thử đang chờ `Recorded`.
+//! `AlreadyApplied`, `Retry`, các kết cục `Already*` của
+//! hủy/`AlreadyRejected` của từ chối, tra
 //! cứu và mọi lỗi đều không tăng fence. Giao thức thử lại exact sau
 //! xung đột CAS: đọc lại fence
 //! ([`InMemoryDevStore::account_operation_ledger_generation`] /
@@ -179,18 +198,25 @@
 //! chủ → trần toàn cục. Thao tác sổ: khóa → slot sổ `NotFound` →
 //! phiên → fence/CAS/dựng lại/domain. Đọc fence/phát hành: khóa
 //! → phiên presenter → ô `NotFound` → CAS → take/đối chiếu binding
-//! aggregate/domain. Tiêu hao/hủy bound: khóa → phiên người
-//! nhận/chủ → ô `NotFound` → poison → take/đối chiếu binding
+//! aggregate/domain. Tiêu hao/hủy/từ chối bound: khóa →
+//! phiên người nhận/chủ → ô `NotFound` → poison → take/đối
+//! chiếu binding
 //! aggregate → exact `invite_id` (ô rỗng cũng lệch, restore +
 //! [`StoreError::CasConflict`], không domain/fence/poison) →
-//! riêng hủy: actor đúng chủ ô → `checked_add` fence → domain,
-//! restore mọi đường sau take trừ
+//! riêng hủy: actor đúng chủ ô → `checked_add` fence → domain;
+//! riêng từ chối: actor đúng chủ ô → phân loại trạng thái
+//! khớp người nhận/attempt → chỉ `Pending` mới `checked_add`
+//! fence → domain hard-code `Rejected` bởi chủ; restore mọi
+//! đường sau take trừ
 //! poison. Phiên chết vì vậy thắng `CasConflict`/poison/domain và không tự poison
 //! slot; chỉ presenter có phiên sống mới chạm được các lỗi đó.
 //!
 //! Fence kế tiếp được tính bằng `checked_add` **trước** khi gọi domain
-//! (riêng consume/cancel bound: kiểm exact-id **trước** `checked_add`):
-//! tràn fence là poison slot (dưới đây), domain không bị gọi dở.
+//! (riêng consume/cancel/reject bound: kiểm exact-id, thêm
+//! chủ/phân loại ở reject, **trước** `checked_add` nên lệch
+//! bind/`AlreadyRejected` ở fence tràn không poison): tràn
+//! fence ở nhánh ghi thật là poison slot (dưới đây), domain
+//! không bị gọi dở.
 //!
 //! Kho không tự mint khẳng định ghi sổ và không băm fingerprint: tầng
 //! gọi trình [`VerifiedOperationRecordAssertion`] và
@@ -250,16 +276,16 @@
 //! }
 //! ```
 //!
-//! Năm method ô lời mời production là `pub(crate)` và wrapper
+//! Sáu method ô lời mời production là `pub(crate)` và wrapper
 //! consume CAS chỉ `cfg(test)`: crate ngoài không gọi thẳng
-//! được, chỉ endpoint fake bốn thao tác
+//! được, chỉ endpoint fake năm thao tác
 //! ([`crate::invite_endpoint`]) là bề mặt ngoài. Disclaimer
-//! blindness, gồm **arity-blindness tường minh**: sáu block
+//! blindness, gồm **arity-blindness tường minh**: bảy block
 //! dưới chỉ đỏ khi đúng tên + arity đã xét tái xuất hiện gọi
 //! được từ ngoài crate (`insert_invite_slot` arity 3,
 //! `invite_slot_generation` arity 3, `issue_invite` arity 8,
 //! `consume_invite` arity 7, `consume_invite_bound` arity 7,
-//! `cancel_invite_bound` arity 4,
+//! `cancel_invite_bound` arity 4, `reject_join_bound` arity 6,
 //! không tính `&self`); chúng không chặn rename/tên khác,
 //! arity khác, vị trí/kiểu tham số khác, free function, trait
 //! method/impl hay wrapper ở nơi khác — chữ ký đổi arity thì
@@ -323,6 +349,15 @@
 //!     let _ = store.cancel_invite_bound(todo!(), todo!(), todo!(), todo!());
 //! }
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
+//! fn reject_bound(store: &InMemoryDevStore) {
+//!     let _ = store.reject_join_bound(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     );
+//! }
+//! ```
 
 use std::collections::HashMap;
 use std::fmt;
@@ -330,8 +365,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use duovault_domain::ids::{AccountId, DeviceId, InviteId, JoinAttemptId, SpaceId};
 use duovault_domain::invite::{
-    CancelOutcome, ConsumeOutcome, InviteDeadlineMode, InviteError, JoinEligibility,
-    SpaceInviteSlot, SpaceJoinContext, UnixSeconds,
+    CancelOutcome, ConsumeOutcome, InviteDeadlineMode, InviteError, InviteState, JoinEligibility,
+    JoinOutcome, JoinOutcomeRecorder, SpaceInviteSlot, SpaceJoinContext, UnixSeconds,
 };
 use duovault_domain::operation_ledger::{
     AccountCreationOperationKind, AccountCreationRecordedOutcome, AccountOperationLedger,
@@ -517,6 +552,24 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
+
+/// Kết cục phân loại của một lần chủ từ chối lần thử tham gia
+/// đang chờ qua đường bound của kho: `Recorded` là ghi thật
+/// `Pending` → `Rejected` lần này (fence tăng 1),
+/// `AlreadyRejected` là exact-retry của lần từ chối đã ghi
+/// trước đó (cùng lời mời/người nhận/attempt, fence giữ
+/// nguyên, domain không được gọi lại). Đây là phân loại của
+/// kho, không phải tham số kết cục caller trình: đường bound
+/// hard-code người ghi là chủ + kết cục `Rejected`, không có
+/// đường ghi `Accepted`/`VerificationFailed`/`Pending` hay
+/// người ghi hệ thống qua kho/endpoint (BLOCK doc module).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RejectJoinOutcome {
+    /// Vừa ghi `Rejected` cho lần thử đang `Pending`.
+    Recorded,
+    /// Lần thử exact này đã bị ghi `Rejected` trước đó.
+    AlreadyRejected,
+}
 
 /// Trạng thái giá trị trong một slot, dùng chung cho cả hai slot: sổ
 /// giữ bản ghi (record-based), ô lời mời giữ trực tiếp aggregate
@@ -1323,6 +1376,153 @@ impl InMemoryDevStore {
         }
     }
 
+    /// Chủ từ chối lần thử tham gia đang chờ của lời mời
+    /// **bind exact** `expected_invite_id`, actor là tài khoản
+    /// `scope`, bind thêm đúng người nhận + `attempt` đã tiêu
+    /// hao. Người ghi và kết cục **hard-code** trong kho
+    /// (`Owner(scope.account_id())` + `Rejected` qua
+    /// [`SpaceInviteSlot::record_current_join_outcome`]): chữ
+    /// ký không nhận tham số kết cục/người ghi nào, nên không
+    /// có đường ghi `Accepted`/`VerificationFailed`/`Pending`
+    /// hay người ghi hệ thống qua kho này (BLOCK doc module).
+    /// Đây là đường ghi kết cục production duy nhất của kho,
+    /// bề mặt ngoài duy nhất là
+    /// [`crate::invite_endpoint::InviteEndpoint::reject_join`]
+    /// (assertion server-resolved bind exact
+    /// space/invite/chủ/người nhận/attempt, cổng tươi + chủ
+    /// bằng scope trước đúng một lần gọi kho, không
+    /// `expected_generation`, mọi lỗi gộp `invite.invalid`).
+    /// Không đòi thiết bị chính (primary): phiên presenter
+    /// sống bất kỳ của chủ qua được (residual doc endpoint),
+    /// không rate-limit/quota/audit/notification ở kho.
+    ///
+    /// Thứ tự kiểm cố định, sao khuôn bound-cancel: khóa →
+    /// phiên chủ theo `now` → ô tồn tại → ô đã poison → take +
+    /// đối chiếu binding `space_id`/chủ của aggregate → lời
+    /// mời hiện tại đúng `expected_invite_id` (ô rỗng cũng là
+    /// lệch) → actor đúng chủ ô → phân loại trạng thái lời
+    /// mời hiện tại → chỉ nhánh ghi thật mới `checked_add`
+    /// fence kế → domain. Phân loại: `Consumed` đúng người
+    /// nhận + đúng `attempt` và kết cục `Pending` là ghi thật
+    /// (kể cả khi `now` đã qua hạn lời mời: trạng thái đã tiêu
+    /// hao không đổi theo thời gian); đúng người nhận/attempt
+    /// mà kết cục đã `Rejected` là exact-retry
+    /// [`RejectJoinOutcome::AlreadyRejected`] + fence hiện tại,
+    /// kho phân loại trước nên domain không được gọi và fence
+    /// giữ nguyên kể cả ở fence `u64::MAX` (không poison); đã
+    /// `Accepted`/`VerificationFailed`, chưa tiêu hao
+    /// (`Active`/`Cancelled`/hết hạn tại `now`), lệch người
+    /// nhận/attempt hay lệch exact-id đều lỗi nội bộ, restore
+    /// aggregate, fence giữ nguyên, không poison — kiểm
+    /// bound + chủ + phân loại **trước** `checked_add` nên mọi
+    /// lệch ở fence `MAX` không poison ô. Tràn fence chỉ ở
+    /// nhánh `Pending` exact khớp và đúng chủ: poison ô như
+    /// mọi đường ghi, domain không được gọi nên kết cục vẫn
+    /// `Pending` chưa ghi (ô poison vĩnh viễn, không hồi
+    /// phục). Mọi đường sau take còn lại (phân loại, domain
+    /// thành công hay lỗi) đều restore aggregate vô điều kiện
+    /// trước khi xét kết quả. Fence chỉ tăng khi ghi thật
+    /// `Recorded`. Ô chỉ giữ lời mời hiện tại: lần thử
+    /// `Pending` đã bị phát hành lại thay khỏi vị trí hiện tại
+    /// thì exact-id lệch và không ghi được nữa (residual doc
+    /// endpoint).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::ScopeSessionMismatch`], [`StoreError::NotFound`],
+    /// [`StoreError::CasConflict`] khi exact-id lệch,
+    /// [`StoreError::Invite`], [`StoreError::Poisoned`].
+    pub(crate) fn reject_join_bound(
+        &self,
+        scope: &AuthenticatedScope,
+        space_id: SpaceId,
+        expected_invite_id: InviteId,
+        recipient_account_id: AccountId,
+        attempt: JoinAttemptId,
+        now: UnixSeconds,
+    ) -> Result<(u64, RejectJoinOutcome), StoreError> {
+        let mut inner = self.lock()?;
+        let _sessions = self.check_presenter_session(&inner, scope, now)?;
+        let slot = inner
+            .invites
+            .get_mut(&space_id)
+            .ok_or(StoreError::NotFound)?;
+        if matches!(slot.state, InviteSlotState::Poisoned) {
+            return Err(StoreError::Poisoned);
+        }
+        let mut invite_slot = take_invite_slot(slot, space_id)?;
+        if invite_slot.current().map(|invite| invite.id()) != Some(expected_invite_id) {
+            restore_invite_slot(slot, invite_slot);
+            return Err(StoreError::CasConflict);
+        }
+        if scope.account_id() != slot.owner_id {
+            // Kiểm chủ trước phân loại/checked_add: assertion
+            // mint sai exact khớp không đọc được kết cục của ô
+            // nạn nhân và không poison ô ở fence tràn (domain
+            // vẫn kiểm lại NotOwner, endpoint generic).
+            restore_invite_slot(slot, invite_slot);
+            return Err(StoreError::Invite(InviteError::NotOwner));
+        }
+        // Phân loại trước checked_add: chỉ Pending exact mới
+        // chạm fence/domain; AlreadyRejected và mọi lệch giữ
+        // nguyên fence, không poison kể cả ở u64::MAX.
+        let state = invite_slot
+            .current()
+            .map(|invite| invite.state_at(now))
+            .unwrap_or(InviteState::Expired);
+        match state {
+            InviteState::Consumed {
+                by,
+                attempt: consumed_attempt,
+                outcome: JoinOutcome::Rejected,
+            } if by == recipient_account_id && consumed_attempt == attempt => {
+                restore_invite_slot(slot, invite_slot);
+                Ok((slot.fence, RejectJoinOutcome::AlreadyRejected))
+            }
+            InviteState::Consumed {
+                by,
+                attempt: consumed_attempt,
+                outcome: JoinOutcome::Pending,
+            } if by == recipient_account_id && consumed_attempt == attempt => {
+                let Some(next_fence) = slot.fence.checked_add(1) else {
+                    // Tràn fence ở nhánh ghi thật: poison ô,
+                    // domain không được gọi, kết cục vẫn Pending
+                    // chưa ghi (như consume/cancel bound).
+                    slot.state = InviteSlotState::Poisoned;
+                    return Err(StoreError::Poisoned);
+                };
+                let result = invite_slot.record_current_join_outcome(
+                    JoinOutcomeRecorder::Owner(scope.account_id()),
+                    JoinOutcome::Rejected,
+                );
+                restore_invite_slot(slot, invite_slot);
+                match result {
+                    Ok(()) => {
+                        slot.fence = next_fence;
+                        Ok((slot.fence, RejectJoinOutcome::Recorded))
+                    }
+                    Err(error) => Err(StoreError::Invite(error)),
+                }
+            }
+            InviteState::Consumed {
+                by,
+                attempt: consumed_attempt,
+                outcome: JoinOutcome::Accepted | JoinOutcome::VerificationFailed,
+            } if by == recipient_account_id && consumed_attempt == attempt => {
+                restore_invite_slot(slot, invite_slot);
+                Err(StoreError::Invite(InviteError::OutcomeAlreadyRecorded))
+            }
+            InviteState::Consumed { .. } => {
+                restore_invite_slot(slot, invite_slot);
+                Err(StoreError::Invite(InviteError::AlreadyUsed))
+            }
+            _ => {
+                restore_invite_slot(slot, invite_slot);
+                Err(StoreError::Invite(InviteError::NotConsumed))
+            }
+        }
+    }
+
     /// Tiêu hao lời mời hiện tại bằng CAS trên fence — **chỉ còn
     /// trong build test** để test cũ trong crate giữ nguyên thứ tự
     /// precedence CAS → take; không phải đường production (đường
@@ -1592,7 +1792,11 @@ impl InMemoryDevStore {
     /// `make` dựng từ khóa `space_id` + chủ kỳ vọng giữ tách trong
     /// slot, để test tamper từng trục binding độc lập (sai một trục,
     /// đúng trục còn lại) thay vì sai cả hai cùng lúc.
-    fn tamper_invite_slot_binding_with_for_test(
+    /// `pub(crate)` trong `cfg(test)` để test endpoint dựng
+    /// fixture nội bộ trạng thái không tới được qua endpoint
+    /// (kết cục đã ghi ngoài `Rejected`); không vào
+    /// binary/release, không phải bề mặt ngoài crate.
+    pub(crate) fn tamper_invite_slot_binding_with_for_test(
         &self,
         space_id: SpaceId,
         make: impl FnOnce(SpaceId, AccountId) -> SpaceInviteSlot,
@@ -5670,7 +5874,7 @@ mod tests {
             assert_eq!(format!("{error:?}"), expected);
         }
     }
-    // --- Bind phiên presenter kho dev (8/9 thao tác) ---
+    // --- Bind phiên presenter kho dev (9/10 thao tác) ---
 
     #[test]
     fn session_register_revoke_lifecycle_and_errors() {

@@ -39,7 +39,7 @@
 //!   chung NAT/máy; toàn cục tự DoS. Xoay phiên/thiết bị/IP
 //!   không lách được trần này; phiên bị chiếm đốt quota của
 //!   chính chủ (residual dưới).
-//! - **Ba thao tác còn lại cố ý không gác ở endpoint**, ba lý
+//! - **Bốn thao tác còn lại cố ý không gác ở endpoint**, bốn lý
 //!   do riêng: (1) `generation` chỉ đọc fence phía chủ, không
 //!   tạo hiệu ứng/supersede, và là bước đọc bắt buộc trước
 //!   mỗi phát hành CAS — gác nó biến trần phát hành thành
@@ -61,7 +61,11 @@
 //!   [`crate::invite_consume_rate_limiter`] hai trục thiết
 //!   bị/IP đã xây **chưa nối dây**, BLOCK ở doc
 //!   [`crate::invite_endpoint`]), nên **cấm gác consume ở
-//!   endpoint**.
+//!   endpoint**; (4) `reject_join` là quyết định của chủ về
+//!   lần thử đang chờ — gác nó theo quota phát hành nghĩa là
+//!   quota cạn (kể cả do phiên bị chiếm đốt) khóa luôn khả
+//!   năng chủ từ chối, và từ chối không tạo/supersede lời mời
+//!   nào, nên **cấm gác reject**, từ chối không đốt/hoàn quota.
 //! - Thứ tự cố định trong `issue_invite`: `require_fresh` →
 //!   chủ bundle bằng scope → admission đúng **một lần** →
 //!   endpoint mint `InviteId` → đúng một lần gọi store. Scope
@@ -114,17 +118,19 @@
 //! - Phiên chết/chưa register đốt quota của chính tài khoản
 //!   mình (admission trước kiểm phiên trong store, trên);
 //!   phiên bị chiếm cũng đốt quota chủ tới hết cửa sổ —
-//!   đường hủy vẫn mở (không gác cancel) nhưng phát hành mới
+//!   đường hủy/từ chối vẫn mở (không gác cancel/reject) nhưng
+//!   phát hành mới
 //!   phải chờ mốc hết cửa sổ.
 //! - Đoán mã/link mời ở resolver tương lai (component trình
 //!   mã/link đã xây chưa nối dây nên chưa gác gì đang chạy),
-//!   spam `generation`/`consume_invite`/`cancel_invite`
-//!   **chưa gác** tần suất (ba lý do trên); **BLOCK expose
-//!   HTTP** bốn thao tác lời mời vẫn nguyên tới khi có xác
+//!   spam `generation`/`consume_invite`/`cancel_invite`/
+//!   `reject_join` **chưa gác** tần suất (bốn lý do trên);
+//!   **BLOCK expose HTTP** năm thao tác lời mời vẫn nguyên tới
+//!   khi có xác
 //!   thực thật, DTO, mã/link mời thật kèm hash + resolver
 //!   nối admission trình mã/link đứng trước. Slice này không
 //!   tuyên bố đóng residual rate-limit chung, component mới
-//!   không đóng residual generation/cancel/consume-
+//!   không đóng residual generation/cancel/reject/consume-
 //!   assertion.
 //! - Fake một tiến trình: restart mất bộ đếm, đa instance
 //!   chia quota, persistence là residual G1. Trần số khóa
