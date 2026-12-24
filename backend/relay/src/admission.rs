@@ -76,12 +76,12 @@
 //!   `Admission`/meter là phiên không đo được nữa — muốn
 //!   truyền lại phải dùng `transfer_id` mới và tính trần
 //!   (fail-closed). Khôi phục meter đã bền hóa khi
-//!   reconnect/restart đi qua [`SessionByteMeter::rehydrate`]
+//!   reconnect/restart đi qua `SessionByteMeter::rehydrate`
 //!   từ [`SessionByteMeterRecord`] đối chiếu hàng rào kỳ vọng
 //!   của phiên: giữ nguyên `used`, ngân
 //!   sách tính lại từ kênh + khai báo, không mint lại
 //!   `Admission`. Sổ bền hóa qua
-//!   [`RelayAdmissionLedger::to_record`]/[`RelayAdmissionLedger::rehydrate`]
+//!   [`RelayAdmissionLedger::to_record`]/`RelayAdmissionLedger::rehydrate`
 //!   (bản ghi, slot holder, `last_observed`, đối chiếu tập kỳ
 //!   vọng); bản ghi bất khả
 //!   thi fail-closed `InvalidRecord`.
@@ -146,6 +146,55 @@
 //! use duovault_relay::admission::ExpectedRelayAdmissionLedgerBinding;
 //! fn assert_clone<T: Clone>() {}
 //! assert_clone::<ExpectedRelayAdmissionLedgerBinding>();
+//! ```
+//!
+//! # Tripwire visibility `rehydrate` đã thu hẹp
+//!
+//! `RelayAdmissionLedger::rehydrate` (arity 3) và
+//! `SessionByteMeter::rehydrate` (arity 2) đã thu xuống
+//! `pub(crate)`: caller hợp lệ ngoài crate hiện không có
+//! (caller duy nhất là test `cfg(test)` trong crate này).
+//! Binary `main.rs` là crate riêng nên cũng không gọi được
+//! `pub(crate)` — wiring ở binary phải qua re-widen
+//! protocol dưới đây, không claim `main` gọi được. Mỗi
+//! block `compile_fail` dưới đây gọi đúng tên + arity đó
+//! từ crate ngoài bằng `todo!()`; nó chỉ đỏ (doctest fail)
+//! khi đúng tên/arity/receiver đó tái xuất hiện gọi được
+//! từ ngoài crate. Disclaimer trung thực: doctest từ crate
+//! ngoài không phân biệt hàm vắng mặt/private/`pub(crate)`/
+//! `cfg(test)` — mọi dạng đều không gọi được từ ngoài nên
+//! xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, arity khác, `From`/free
+//! function/trait method/impl, receiver khác hay wrapper ở
+//! nơi khác, và không chứng minh không còn đường forge nào
+//! khác. Mức thu hẹp dựa vào visibility + review + grep
+//! inventory, không dựa riêng doctest. Re-widen protocol:
+//! chỉ mở lại `pub` khi adapter wiring thật có caller hợp
+//! lệ ngoài crate, ghi rõ caller/lý do, gỡ/điều chỉnh
+//! tripwire tương ứng trong cùng thay đổi và review lại;
+//! không mở vì tiện test/fixture.
+//!
+//! Residual còn lại, không claim đóng mọi đường forge:
+//! field các bản ghi (`RelayAdmissionRecord`,
+//! `RelayAdmissionLedgerRecord`, `SessionByteMeterRecord`)
+//! vẫn `pub`, field `ExpectedRelaySessionBinding`/
+//! `ExpectedRelayAdmissionLedgerBinding` vẫn `pub`, và
+//! `RelayAdmissionLedger::new`/`admit`/`to_record`/
+//! `release_store_forward`/`observe_time`,
+//! `SessionByteMeter::new`/`to_record`/`account` cùng free
+//! function `session_byte_budget` vẫn `pub` — code ngoài
+//! crate vẫn tự dựng binding/record và admit phiên mới
+//! được. Phần này chỉ đóng đường gọi trực tiếp
+//! rehydrate-từ-record từ ngoài crate.
+//!
+//! ```compile_fail
+//! use duovault_relay::admission::RelayAdmissionLedger;
+//! let _ = RelayAdmissionLedger::rehydrate(todo!(), todo!(), todo!());
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_relay::admission::SessionByteMeter;
+//! let _ = SessionByteMeter::rehydrate(todo!(), todo!());
 //! ```
 
 use std::fmt;
@@ -408,7 +457,7 @@ redacted_debug!(ExpectedRelayAdmissionLedgerBinding);
 /// `(transfer_id, channel, declared, manifest_digest,
 /// admitted_at)`. Trường
 /// phẳng công khai để tầng lưu trữ ghi/đọc CSDL; tính khả thi
-/// kiểm ở [`RelayAdmissionLedger::rehydrate`], không ở đây.
+/// kiểm ở `RelayAdmissionLedger::rehydrate`, không ở đây.
 /// Không `Clone`/`Serialize`, `Debug` che.
 pub struct RelayAdmissionRecord {
     pub transfer_id: VaultTransferId,
@@ -436,7 +485,7 @@ redacted_debug!(RelayAdmissionLedgerRecord);
 
 /// Bản ghi bền hóa của meter byte một phiên: ngân sách
 /// **không** lưu trong bản ghi mà tính lại từ kênh + khai báo
-/// khi dựng lại ([`SessionByteMeter::rehydrate`]), nên sửa
+/// khi dựng lại (`SessionByteMeter::rehydrate`), nên sửa
 /// ngân sách trong CSDL không cấp thêm byte. `used_bytes` là
 /// byte trên dây đã hạch toán, giữ nguyên khi khôi phục.
 /// Không `Clone`/`Serialize`, `Debug` che.
@@ -577,7 +626,8 @@ impl RelayAdmissionLedger {
     ///
     /// [`RelayAdmissionError::InvalidRecord`] khi bất biến bản
     /// ghi vỡ; ra ngoài chỉ `public_code` generic.
-    pub fn rehydrate(
+    #[allow(dead_code)] // caller duy nhất cfg(test); có caller hợp lệ trong crate thì gỡ allow, caller ngoài crate theo re-widen protocol ở tripwire doc module
+    pub(crate) fn rehydrate(
         record: RelayAdmissionLedgerRecord,
         expected: &ExpectedRelayAdmissionLedgerBinding,
         now: UnixSeconds,
@@ -746,7 +796,7 @@ impl RelayAdmissionLedger {
     /// lần ở lần nhận đầu, mất giấy nhận/meter chưa bền hóa là
     /// phiên chết và truyền lại phải dùng `transfer_id` mới
     /// tính trần (meter đã bền hóa khôi phục qua
-    /// [`SessionByteMeter::rehydrate`] giữ `used`, xem doc
+    /// `SessionByteMeter::rehydrate` giữ `used`, xem doc
     /// module). Cùng `transfer_id` khác thông số là
     /// xung đột. Lưu tạm còn bị chặn khi slot active đang bị
     /// phiên khác giữ, kể cả khi trần cửa sổ chưa chạm.
@@ -950,7 +1000,8 @@ impl SessionByteMeter {
     ///
     /// [`RelayAdmissionError::InvalidRecord`] khi bất biến bản
     /// ghi vỡ; ra ngoài chỉ `public_code` generic.
-    pub fn rehydrate(
+    #[allow(dead_code)] // caller duy nhất cfg(test); có caller hợp lệ trong crate thì gỡ allow, caller ngoài crate theo re-widen protocol ở tripwire doc module
+    pub(crate) fn rehydrate(
         record: SessionByteMeterRecord,
         expected: &ExpectedRelaySessionBinding,
     ) -> Result<Self, RelayAdmissionError> {

@@ -1064,11 +1064,17 @@
 //!   pub vì fixture app dựng record — Tech Lead đã quyết
 //!   giữ cặp cùng mức với `VaultTransfer::rehydrate`,
 //!   không thu hẹp trong đợt này; đây không phải tiền lệ
-//!   để mở pub vì tiện test/fixture cho hàm khác. Follow-up
-//!   ngoài phạm vi đợt này: 2 hàm relay admission
+//!   để mở pub vì tiện test/fixture cho hàm khác. Ngoài
+//!   mẫu số 49 domain/app, 2 hàm relay admission
 //!   `SessionByteMeter::rehydrate`/
-//!   `RelayAdmissionLedger::rehydrate` (crate relay) chưa
-//!   thu, đánh giá caller ngoài crate ở phần riêng), fake/
+//!   `RelayAdmissionLedger::rehydrate` (crate relay) đã
+//!   thu `pub(crate)` kèm tripwire `compile_fail` +
+//!   disclaimer blindness ở doc module admission của crate
+//!   relay (không đổi 43/49, không cộng mẫu số; 6 hàm pub
+//!   trong mẫu số + residual thứ 7
+//!   `SpaceInviteSlot::from_record` giữ nguyên; residual
+//!   relay còn lại ghi ở doc module đó, không claim đóng
+//!   mọi đường forge), fake/
 //!   in-memory composite G1 thật chưa có, docs-sync
 //!   README/plan cho thu hẹp này để phần sau (mốc trước
 //!   plan 1.22 `f1f166a`).
