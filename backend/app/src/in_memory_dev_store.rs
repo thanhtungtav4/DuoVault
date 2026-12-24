@@ -1840,38 +1840,26 @@ impl InMemoryDevStore {
             && key_assertion.epoch() == snapshot.epoch
             && key_assertion.policy_version() == snapshot.policy_version;
         if !claim_matches {
-            restore_space_bundle(
-                inner.spaces.get_mut(&space_id).expect("space slot present"),
-                bundle,
-            );
+            restore_taken_space_bundle(&mut inner, space_id, bundle);
             return Err(StoreError::CasConflict);
         }
         // Exact invite: ô rỗng cũng lệch, restore generic không
         // poison/fence (khuôn bound consume/cancel/reject).
         if bundle.invite_slot.current().map(|invite| invite.id()) != Some(invite_id) {
-            restore_space_bundle(
-                inner.spaces.get_mut(&space_id).expect("space slot present"),
-                bundle,
-            );
+            restore_taken_space_bundle(&mut inner, space_id, bundle);
             return Err(StoreError::CasConflict);
         }
         // Sổ ứng viên: vắng là abort restore bundle; bản ghi
         // hỏng poison sổ ứng viên, bundle restore nguyên trạng.
         let Some(ledger_slot) = inner.ledgers.get_mut(&candidate) else {
-            restore_space_bundle(
-                inner.spaces.get_mut(&space_id).expect("space slot present"),
-                bundle,
-            );
+            restore_taken_space_bundle(&mut inner, space_id, bundle);
             return Err(StoreError::NotFound);
         };
         let ledger_fence = ledger_slot.fence;
         let mut ledger = match take_ledger(ledger_slot, candidate) {
             Ok(ledger) => ledger,
             Err(error) => {
-                restore_space_bundle(
-                    inner.spaces.get_mut(&space_id).expect("space slot present"),
-                    bundle,
-                );
+                restore_taken_space_bundle(&mut inner, space_id, bundle);
                 return Err(error);
             }
         };
@@ -1894,18 +1882,16 @@ impl InMemoryDevStore {
             .current()
             .expect("exact invite checked above")
             .state_at(now);
-        let pending_exact = invite_state
-            == (InviteState::Consumed {
-                by: candidate,
-                attempt,
-                outcome: JoinOutcome::Pending,
-            });
-        let accepted_exact = invite_state
-            == (InviteState::Consumed {
-                by: candidate,
-                attempt,
-                outcome: JoinOutcome::Accepted,
-            });
+        let consumed_exact = |outcome| {
+            invite_state
+                == InviteState::Consumed {
+                    by: candidate,
+                    attempt,
+                    outcome,
+                }
+        };
+        let pending_exact = consumed_exact(JoinOutcome::Pending);
+        let accepted_exact = consumed_exact(JoinOutcome::Accepted);
         if !pending_exact && !accepted_exact {
             restore_space_and_ledger(&mut inner, space_id, bundle, candidate, &ledger)?;
             return Err(StoreError::CasConflict);
@@ -2063,7 +2049,7 @@ impl InMemoryDevStore {
                     return Err(StoreError::Poisoned);
                 };
                 let expected_policy_version = PolicyVersion::new(snapshot.policy_version.get() + 1);
-                let expected_effects = vec![
+                let expected_effects = [
                     MembershipEffect::RecordInviteAccepted {
                         invite_id,
                         join_attempt_id: attempt,
@@ -2081,7 +2067,7 @@ impl InMemoryDevStore {
                         alias,
                     },
                 ];
-                if effects != expected_effects
+                if effects.as_slice() != expected_effects
                     || bundle
                         .invite_slot
                         .record_current_join_outcome(
@@ -2097,7 +2083,7 @@ impl InMemoryDevStore {
                     bundle
                         .lifecycle
                         .observe_member_joined(lifecycle_operation_id, candidate, now);
-                let expected_lifecycle_effects = vec![
+                let expected_lifecycle_effects = [
                     LifecycleEffect::Audit(LifecycleEventKind::MemberJoined),
                     LifecycleEffect::Notify {
                         target: NotifyTarget::Owner,
@@ -2112,7 +2098,7 @@ impl InMemoryDevStore {
                 let lifecycle_applied = matches!(
                     &lifecycle_result,
                     Ok(TransitionOutcome::Applied { effects })
-                        if *effects == expected_lifecycle_effects
+                        if effects.as_slice() == expected_lifecycle_effects
                 );
                 if !lifecycle_applied
                     || bundle.lifecycle.epoch() != snapshot.epoch
@@ -2168,10 +2154,7 @@ impl InMemoryDevStore {
                         .state = LedgerSlotState::Poisoned;
                     return Err(StoreError::Poisoned);
                 }
-                restore_space_bundle(
-                    inner.spaces.get_mut(&space_id).expect("space slot present"),
-                    bundle,
-                );
+                restore_taken_space_bundle(&mut inner, space_id, bundle);
                 let ledger_slot = inner
                     .ledgers
                     .get_mut(&candidate)
@@ -2489,6 +2472,16 @@ fn restore_space_bundle(slot: &mut SpaceSlot, bundle: SpaceBundle) {
     slot.state = SpaceSlotState::Active(Some(bundle));
 }
 
+/// Đặt bundle đã take trở lại slot của nó trong `inner` (slot
+/// chắc chắn còn vì đang giữ khóa và không đường nào xóa slot
+/// trong critical section).
+fn restore_taken_space_bundle(inner: &mut Inner, space_id: SpaceId, bundle: SpaceBundle) {
+    restore_space_bundle(
+        inner.spaces.get_mut(&space_id).expect("space slot present"),
+        bundle,
+    );
+}
+
 /// Restore bundle + sổ ứng viên nguyên trạng sau abort của
 /// composite (sổ không ghi nên `applied` là `false`); restore sổ
 /// lệch bất biến generation là poison sổ và trả lỗi đó, bundle
@@ -2500,10 +2493,7 @@ fn restore_space_and_ledger(
     candidate: AccountId,
     ledger: &AccountOperationLedger,
 ) -> Result<(), StoreError> {
-    restore_space_bundle(
-        inner.spaces.get_mut(&space_id).expect("space slot present"),
-        bundle,
-    );
+    restore_taken_space_bundle(inner, space_id, bundle);
     let ledger_slot = inner
         .ledgers
         .get_mut(&candidate)
