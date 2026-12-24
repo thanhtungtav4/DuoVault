@@ -4563,6 +4563,126 @@ mod tests {
     }
 
     #[test]
+    fn reject_already_rejected_attacker_and_recipient_generic() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let recorded = endpoint
+            .reject_join(
+                &scope_at(&f, 0),
+                reject_assertion(f.space, invite_id, f.owner, r.owner, attempt),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(recorded.outcome(), RejectJoinOutcome::Recorded);
+
+        // Đã Rejected: kẻ khác và chính người nhận, dù trình
+        // exact invite/recipient/attempt và tự khai chủ là mình
+        // (qua cổng endpoint, chạm kiểm chủ ở kho), đều generic
+        // — AlreadyRejected không rò cho người không phải chủ ô.
+        let attacker = recipient(&store);
+        for actor in [&attacker, &r] {
+            assert_generic(
+                endpoint
+                    .reject_join(
+                        &scope_at(actor, 0),
+                        reject_assertion(f.space, invite_id, actor.owner, r.owner, attempt),
+                        at(400),
+                    )
+                    .unwrap_err(),
+            );
+        }
+
+        // Fence/state nguyên: chủ exact-retry vẫn AlreadyRejected.
+        let retry = endpoint
+            .reject_join(
+                &scope_at(&f, 0),
+                reject_assertion(f.space, invite_id, f.owner, r.owner, attempt),
+                at(500),
+            )
+            .unwrap();
+        assert_eq!(retry.generation(), 3);
+        assert_eq!(retry.outcome(), RejectJoinOutcome::AlreadyRejected);
+    }
+
+    #[test]
+    fn reject_concurrent_with_issue_exactly_one_wins() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+
+        // Reject exact (fence 2, Pending) đua issue CAS fence 2:
+        // đúng một thắng và fence tăng đúng 1. Reject thắng thì
+        // issue lệch CAS generic; issue thắng (thay lời mời đã
+        // tiêu hao khỏi vị trí hiện tại) thì reject exact-id cũ
+        // generic, không ghi lên lần thử mới.
+        let (reject_result, issue_result) = std::thread::scope(|threads| {
+            let reject = threads.spawn(|| {
+                endpoint
+                    .reject_join(
+                        &scope_at(&f, 0),
+                        reject_assertion(f.space, invite_id, f.owner, r.owner, attempt),
+                        at(300),
+                    )
+                    .map(|outcome| (outcome.generation(), outcome.outcome()))
+            });
+            let issue = threads.spawn(|| {
+                endpoint
+                    .issue_invite(&scope_at(&f, 0), bundle(&f), 2, at(300))
+                    .map(|outcome| outcome.invite_id())
+            });
+            (reject.join().unwrap(), issue.join().unwrap())
+        });
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(300))
+                .unwrap(),
+            3
+        );
+        match (reject_result, issue_result) {
+            (Ok((3, RejectJoinOutcome::Recorded)), Err(error)) => {
+                assert_generic(error);
+                let consume_retry = endpoint
+                    .consume_invite(
+                        &scope_at(&r, 0),
+                        assertion(f.space, invite_id, &r, attempt),
+                        at(400),
+                    )
+                    .unwrap();
+                assert_eq!(consume_retry.generation(), 3);
+                assert_eq!(
+                    consume_retry.outcome(),
+                    ConsumeOutcome::Retry {
+                        outcome: JoinOutcome::Rejected
+                    }
+                );
+            }
+            (Err(error), Ok(new_invite_id)) => {
+                assert_generic(error);
+                assert_ne!(new_invite_id, invite_id);
+                let consumed = endpoint
+                    .consume_invite(
+                        &scope_at(&r, 0),
+                        assertion(f.space, new_invite_id, &r, JoinAttemptId::new()),
+                        at(400),
+                    )
+                    .unwrap();
+                assert_eq!(consumed.generation(), 4);
+                assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+            }
+            _ => panic!("reject/issue đồng thời phải đúng một thắng ở fence 3"),
+        }
+    }
+
+    #[test]
     fn reject_after_invite_expiry_still_recorded() {
         let store = store();
         let f = fx();
