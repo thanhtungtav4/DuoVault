@@ -402,7 +402,7 @@ Mỗi mốc kết thúc bằng bản TestFlight/Play Internal, demo, và kiểm 
 
 ## 8. Việc cần làm ngay (2 tuần đầu)
 
-1. Ember CTO ghi nhận kỹ thuật spec 1.21, kế hoạch 1.33 và quyết định CTO; Smith xác nhận chi tiền/pháp lý/phát hành (G0 không ký khi chưa có bằng chứng Docker cục bộ).
+1. Ember CTO ghi nhận kỹ thuật spec 1.21, kế hoạch 1.34 và quyết định CTO; Smith xác nhận chi tiền/pháp lý/phát hành (G0 không ký khi chưa có bằng chứng Docker cục bộ).
 2. Tuyển/xác nhận kỹ sư lõi Rust và kỹ sư backend Rust; ADR B-S2 chốt định dạng vé/PoP ở G1 (chưa khóa Ed25519 vé/P-256 thiết bị).
 3. Tạo dự án OAuth thử trên Google Cloud và Microsoft Entra; tài khoản Apple Developer, Play Console — người đứng tên/chi phí thuộc Smith.
 4. Dựng monorepo + CI + Docker Compose cục bộ toàn backend dữ liệu giả; chốt nhóm A ở §3.6 theo thẩm quyền CTO. VPS staging mua/dựng đầu G1 (Smith chi), không phải việc G0.
