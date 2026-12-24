@@ -198,7 +198,21 @@
 //!   quay lại hai sổ (sổ grant: split-brain replay, doc
 //!   [`crate::atomic_grant`]). Kho dev chưa có consumer của sổ
 //!   grant — consumer đích `change_configuration` là slice
-//!   wiring riêng chưa làm, cấm consumer giả. Residual
+//!   wiring riêng chưa làm, cấm consumer giả. Khi wiring
+//!   consumer đó: thứ tự khóa phía dev là `inner` → sổ phiên
+//!   → sổ grant (endpoint còn giữ guard probe bundle thì
+//!   `bundles` → `inner` → sổ phiên → sổ grant), cấm mọi
+//!   đường ngược (grant → `inner`/sổ phiên, sổ phiên →
+//!   `inner`, dev → bundle); guard `inner` giữ suốt một
+//!   critical section duy nhất bao trọn kiểm phiên →
+//!   `prepare` grant → domain/prep hiệu ứng → commit grant →
+//!   swap hiệu ứng, cấm thả `inner` giữa `prepare` và commit
+//!   (thả giữa chừng phá nguyên tử chéo phía bundle/kho dev
+//!   và mở cửa sổ đổi trạng thái sau phân loại token), cấm
+//!   `await`/closure tầng gọi dưới khóa như mọi thao tác kho.
+//!   Wiring còn bị chặn bởi F1 của sổ grant (token
+//!   prepare/commit chưa bind ledger identity, doc
+//!   [`crate::atomic_grant`]) cho tới khi F1 đóng. Residual
 //!   timing: kiểm phiên
 //!   quét tuyến tính và dừng sớm ở bản ghi trùng, nên thời gian phản
 //!   hồi lộ vị trí/tồn tại của bản ghi trong sổ (chặn bởi trần phiên
@@ -1390,8 +1404,9 @@ pub struct InMemoryDevStore {
     inner: Mutex<Inner>,
     /// Sổ phiên đăng nhập duy nhất dùng chung với bundle thiết
     /// bị (inject clone cùng handle lúc dựng, cấm tự tạo nội
-    /// bộ: hai sổ trá hình). Thứ tự khóa: `inner` → sổ phiên;
-    /// guard giữ suốt thao tác có kiểm phiên.
+    /// bộ: hai sổ trá hình). Thứ tự khóa: `inner` → sổ phiên
+    /// (consumer grant tương lai nối tiếp → sổ grant, doc
+    /// module); guard giữ suốt thao tác có kiểm phiên.
     sessions: SessionLedger,
     /// Sổ tiêu thụ grant nguyên tử duy nhất dùng chung với
     /// bundle thiết bị (inject clone cùng handle lúc dựng, cấm
@@ -1400,8 +1415,12 @@ pub struct InMemoryDevStore {
     /// Residual: kho dev **chưa có consumer** của sổ này —
     /// consumer đích `change_configuration` thuộc slice wiring
     /// riêng chưa làm (BLOCK wiring endpoint/limiter/journal/
-    /// domain plan-commit còn nguyên); cấm consumer giả để lấp
-    /// `dead_code`, `allow` chỉ scoped đúng trường này.
+    /// domain plan-commit còn nguyên, kèm F1 token chưa bind
+    /// ledger identity ở doc [`crate::atomic_grant`]); cấm
+    /// consumer giả để lấp `dead_code`, `allow` chỉ scoped
+    /// đúng trường này. Khi wiring: thứ tự khóa `inner` → sổ
+    /// phiên → sổ grant, guard `inner` giữ suốt critical
+    /// section `prepare` → domain/prep → commit (doc module).
     #[allow(dead_code)]
     grant_ledger: AtomicGrantLedger,
 }

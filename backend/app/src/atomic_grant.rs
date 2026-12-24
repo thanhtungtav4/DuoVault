@@ -82,6 +82,39 @@
 //!   không crash giữa tiêu thụ và hiệu ứng sẽ cháy grant không hiệu
 //!   ứng hoặc hiệu ứng không tiêu thụ. Sổ này chỉ khóa hợp đồng và
 //!   thứ tự kiểm.
+//! - **F1 (Medium, điều kiện chặn wiring, không chặn slice
+//!   fake hiện tại):** token `PreparedGrantConsumption` hiện
+//!   **không bind ledger identity** — token không mang định
+//!   danh của sổ đã `prepare`, `commit_burn`/`commit_applied`
+//!   chỉ kiểm loại token + trùng khóa/đầy/tràn generation trên
+//!   sổ nhận commit, nên trong crate một token prepare từ sổ
+//!   này vẫn commit được vào sổ khác instance (split-brain:
+//!   phân loại/ack-candidate của sổ này ghi thành bản ghi của
+//!   sổ kia). Đường này `pub(crate)` và consumer hiện tại
+//!   phía bundle prepare + commit trên cùng handle trong cùng
+//!   critical section store nên slice fake không bị chặn,
+//!   nhưng **cấm wiring consumer mới** (đặc biệt consumer đích
+//!   `change_configuration` phía kho dev) cho tới khi token
+//!   bind ledger identity và commit fail-closed khi lệch sổ,
+//!   kèm test chéo hai sổ — hoặc thiết kế tương đương được
+//!   Security review lại tường minh. Kỷ luật call-site suông
+//!   không đóng F1.
+//! - **F2 (Low, retained-handle export oracle):** handle là
+//!   `Clone` và `export_snapshot`/`len`/`is_empty` là `pub`,
+//!   nên phía inject giữ lại một clone sau khi dựng hai store
+//!   vẫn đọc được records/checkpoint (tài khoản/thiết bị/
+//!   `operation_id`/action/method/binding digest/kết cục/
+//!   `generation`; không có định danh phiên presenter) cùng
+//!   số khóa đã chiếm — oracle trạng thái tiêu thụ cho bất kỳ
+//!   ai cầm clone giữ lại. Hai store không có getter sổ
+//!   production (kho dev chỉ `cfg(test)`), residual nằm ở
+//!   composition root/injector: chỉ nơi lắp ráp được giữ
+//!   handle, drop clone thừa sau inject nếu không cần export
+//!   persistence, cấm phát tán clone và cấm đưa handle/
+//!   snapshot ra endpoint/DTO/API/log; export chỉ cho
+//!   persistence phía server có kiểm soát truy cập. F2 không
+//!   chặn slice fake, phải xét lại trước wiring/persistence
+//!   thật.
 //! - Domain không tính lại digest: `param_digest`/`fence_digest`/
 //!   `audience_digest` do server tính (bảng chuẩn hóa CTO-AUTH-01 mục
 //!   4); sổ chỉ đối chiếu exact và kiểm phiên bản/digest khác 0.
@@ -354,7 +387,10 @@ pub(crate) enum PreparedGrantKind {
 
 /// Token pha chuẩn bị: trường riêng tư, không `Clone`/`Copy`,
 /// `Debug` che. Bỏ token không commit = không ghi sổ (rollback
-/// staging khi domain/prep từ chối).
+/// staging khi domain/prep từ chối). Token hiện không bind
+/// ledger identity của sổ đã `prepare` (F1 Medium ở doc
+/// module): commit vào sổ khác instance không bị chặn ở tầng
+/// này, cấm wiring consumer mới cho tới khi F1 đóng.
 #[must_use]
 pub(crate) struct PreparedGrantConsumption {
     kind: PreparedGrantKind,
@@ -861,7 +897,10 @@ impl AtomicGrantLedger {
     /// trong **một** lần khóa để hai phía không lệch nhau giữa chừng.
     /// Tầng gọi phải lưu checkpoint độc lập với records và cập nhật
     /// nó cùng lúc với mỗi lần `consume`; lưu chung một blob thì đối
-    /// chiếu khi rehydrate vô tác dụng (doc module).
+    /// chiếu khi rehydrate vô tác dụng (doc module). Clone handle
+    /// giữ lại sau inject gọi được hàm này là export oracle F2
+    /// (Low, doc module): cấm đưa handle/snapshot ra
+    /// endpoint/DTO/API/log.
     ///
     /// # Errors
     /// [`AtomicGrantError::Poisoned`] nếu mutex poison.
