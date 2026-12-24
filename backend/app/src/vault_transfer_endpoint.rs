@@ -181,7 +181,13 @@
 //! domain gọi). Tripwire hẹp, trung thực: chỉ pin tên +
 //! arity 5 của inherent method trên endpoint này, không chặn
 //! rename/tên khác, arity khác, free function, trait
-//! method/impl, receiver khác hay wrapper ở nơi khác. Các
+//! method/impl, receiver khác hay wrapper ở nơi khác.
+//! Doctest từ crate ngoài cũng không phân biệt method vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` (ở endpoint này hay
+//! domain): mọi dạng đó đều không gọi được từ ngoài nên
+//! tripwire vẫn xanh như nhau; nó không pin visibility nội
+//! bộ nào — mức thu hẹp nội bộ dựa vào review, không dựa
+//! doctest. Các
 //! tripwire raw-binding/`Option` ở trên nay
 //! cũng fail vì method không tồn tại, chỉ còn vai trò gác
 //! tái-expose dạng nguy hiểm, không chứng minh
@@ -339,8 +345,9 @@
 //!   domain đó, cấm giữ qua request/phiên khác, exact-retry
 //!   không token/ack, presenter máy nguồn/actor `None` không
 //!   được composite chấp nhận; actor `None` kèm binding
-//!   nguồn chỉ còn ở singles private/`pub(crate)` nội bộ
-//!   domain, không phải đường endpoint/composite này). Các
+//!   nguồn của singles effectuate/complete chỉ còn ở
+//!   private/`pub(crate)` nội bộ domain, không phải đường
+//!   endpoint/composite này). Các
 //!   thao tác hệ thống của aggregate (fail/invalidate/observe/
 //!   cleanup) cố ý chưa có endpoint phiên người dùng; khẳng
 //!   định lưu tạm relay đã bind phiên nguồn và endpoint này
@@ -396,8 +403,9 @@
 //!   discipline, không phải ranh giới chống code độc;
 //!   `rehydrate`/`from_storage`/assertion constructor vẫn
 //!   pub; `complete_promotion` private chỉ composite gọi,
-//!   actor `None` chỉ còn ở singles private/`pub(crate)` nội
-//!   bộ domain, composite enforce actor máy đích);
+//!   actor `None` của singles effectuate/complete chỉ còn ở
+//!   private/`pub(crate)` nội bộ domain, composite enforce
+//!   actor máy đích);
 //!   fake/in-memory chưa HTTP/auth thật. Effects
 //!   thực thi đúng một lần, persistence hai aggregate và mint
 //!   scope là kỷ luật call-site; effects trích trước swap

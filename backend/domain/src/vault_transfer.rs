@@ -174,8 +174,8 @@
 //! `promote_effective_at <= now <= received_deadline` (trước
 //! mốc hiệu lực: `PromoteWindowNotElapsed`; sau deadline:
 //! `SessionExpired`), actor hệ thống (`None`) hoặc máy đích ở
-//! tầng singles private/`pub(crate)` nội bộ — composite tự
-//! enforce actor đúng máy
+//! tầng singles effectuate/complete private/`pub(crate)` nội
+//! bộ — composite tự enforce actor đúng máy
 //! đích, không nhận actor `None`/presenter nguồn — mint token
 //! hoàn tất [`crate::device_registry::VaultTransferCompletion`]
 //! bind exact phiên presenter máy đích trong kết cục
@@ -297,8 +297,14 @@
 //! assertion constructor pub, kiểu token vẫn pub nameable
 //! chỉ không construct/obtain ngoài domain;
 //! `complete_promotion` private chỉ composite gọi, actor
-//! `None` chỉ còn ở singles private/`pub(crate)` nội bộ
-//! domain, composite enforce actor máy đích);
+//! `None` của singles effectuate/complete chỉ còn ở
+//! private/`pub(crate)` nội bộ domain, composite enforce
+//! actor máy đích; bốn system singles pub `fail`/
+//! `invalidate_destination_revoked`/`observe_time`/
+//! `confirm_relay_cleanup` vẫn nhận actor `None` theo thiết
+//! kế sessionless — qua khẳng định worker ở system
+//! endpoint tầng app, còn gọi domain trực tiếp với ảnh chụp
+//! tự khai là residual tường minh);
 //! fake/in-memory, composite G1 thật chưa
 //! có, docs-sync README/plan để phần sau.
 //! `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain:
@@ -534,8 +540,8 @@
 //! `ReceivedVerified`/`PromotePending` kèm wipe gồm máy thứ ba
 //! `TrustedSecondary`; effectuation ở tầng app là
 //! presenter-transaction-only máy đích nội bộ composite
-//! (singles private/`pub(crate)` nội bộ domain còn nhận
-//! actor `None`/máy đích,
+//! (singles effectuate/complete private/`pub(crate)` nội bộ
+//! domain còn nhận actor `None`/máy đích,
 //! composite tự enforce actor máy đích, presenter nguồn
 //! không được chấp nhận, token bind exact phiên presenter
 //! máy đích và không escape, không đường scheduler
@@ -622,10 +628,17 @@
 //! khi một inherent method tên `complete_promotion` trên
 //! `VaultTransfer` gọi được từ crate ngoài domain đúng arity
 //! 4 (không tính `&mut self`) — hiện fn private chỉ composite
-//! nội bộ module gọi. Nó không chặn tên khác/rename, arity
-//! khác, free function, trait method/impl, receiver khác hay
-//! wrapper ở nơi khác; vắng mặt đường complete đơn dựa vào
-//! visibility + review, không dựa riêng tripwire.
+//! nội bộ module gọi. Doctest `compile_fail` từ crate ngoài
+//! (kể cả effectuate ở trên) không phân biệt method vắng
+//! mặt/private/`pub(crate)`/`cfg(test)`: mọi dạng đó đều
+//! không gọi được từ ngoài nên tripwire vẫn xanh như nhau;
+//! nó không pin visibility nội bộ nào — mức thu hẹp nội bộ
+//! (private so với `pub(crate)` so với `cfg(test)`) dựa vào
+//! review, không dựa doctest. Nó cũng không chặn tên
+//! khác/rename, arity khác, free function, trait
+//! method/impl, receiver khác hay wrapper ở nơi khác; vắng
+//! mặt đường complete đơn dựa vào visibility + review,
+//! không dựa riêng tripwire.
 //!
 //! ```compile_fail
 //! use duovault_domain::vault_transfer::VaultTransfer;
@@ -3678,8 +3691,8 @@ impl VaultTransfer {
     /// nhận `presenter_session_binding` của presenter sẽ trình
     /// promote cùng transaction (composite tự enforce actor
     /// máy đích + binding suy scope đích ở bundle; actor
-    /// `None` chỉ còn ở singles private/`pub(crate)` nội bộ
-    /// domain này, không được
+    /// `None` của singles effectuate/complete chỉ còn ở
+    /// private/`pub(crate)` nội bộ domain này, không được
     /// composite chấp nhận, không có đường scheduler
     /// sessionless cho effectuate theo thiết kế, cấm dummy
     /// UUID/`Option` bypass, scheduler chỉ
@@ -3765,8 +3778,9 @@ impl VaultTransfer {
     /// Hoàn tất sau promote `PromotePending -> Completed`, nội
     /// bộ module này (fn private, chỉ composite
     /// [`VaultTransfer::effectuate_promote_complete`] gọi; actor
-    /// `None` chỉ còn ở singles private/`pub(crate)` nội bộ
-    /// domain, composite tự enforce actor đúng máy đích): chỉ
+    /// `None` của singles effectuate/complete chỉ còn ở
+    /// private/`pub(crate)` nội bộ domain, composite tự
+    /// enforce actor đúng máy đích): chỉ
     /// khi đã effectuated (token đã mint/tiêu hao ở promote cùng
     /// giao dịch), ảnh chụp con trỏ đã là máy đích, đích là máy
     /// chính tin cậy, nguồn phụ/thu hồi. Relay realtime vào
@@ -3875,8 +3889,9 @@ impl VaultTransfer {
     /// binding tự khai vẫn gọi composite này promote được
     /// (`complete_promotion` đơn là fn private chỉ composite
     /// này gọi, không còn đường domain-direct/endpoint đơn;
-    /// actor `None` chỉ còn ở singles private/`pub(crate)`
-    /// nội bộ domain, composite enforce actor máy đích);
+    /// actor `None` của singles effectuate/complete chỉ còn ở
+    /// private/`pub(crate)` nội bộ domain, composite enforce
+    /// actor máy đích);
     /// `rehydrate`/`from_storage`/constructor khẳng định
     /// `from_server_verification` vẫn `pub` như trước. Fake/
     /// in-memory ở tầng app; composite G1 thật (transaction

@@ -1023,9 +1023,11 @@
 //!   UUID/`Option` bypass). Residual: composite domain pub
 //!   với snapshot/binding tự khai là least-privilege không
 //!   phải ranh giới chống code độc (`complete_promotion`
-//!   private chỉ composite gọi, actor `None` chỉ còn ở
-//!   singles private/`pub(crate)` nội bộ domain, composite
-//!   enforce actor máy đích; `rehydrate`/`from_storage`/
+//!   private chỉ composite gọi, actor `None` của singles
+//!   effectuate/complete chỉ còn ở private/`pub(crate)` nội
+//!   bộ domain, composite enforce actor máy đích; bốn system
+//!   singles pub vẫn nhận `None` sessionless, xem doc
+//!   `vault_transfer`; `rehydrate`/`from_storage`/
 //!   assertion constructor pub, kiểu token pub nameable chỉ
 //!   không construct/obtain ngoài domain), fake/in-memory
 //!   composite G1 thật chưa có, docs-sync

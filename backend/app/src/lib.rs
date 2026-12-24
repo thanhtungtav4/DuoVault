@@ -52,8 +52,9 @@
 //! trong crate; residual composite domain pub snapshot/
 //! binding tự khai least-privilege, `rehydrate`/
 //! `from_storage`/assertion pub, token nameable, actor
-//! `None` chỉ singles private/`pub(crate)` nội bộ domain,
-//! composite enforce máy đích, docs-sync README/plan để
+//! `None` của singles effectuate/complete chỉ còn ở
+//! private/`pub(crate)` nội bộ domain, composite enforce
+//! máy đích, docs-sync README/plan để
 //! phần sau),
 //! exact-retry
 //! không ack/partial không heal, presenter nguồn/actor

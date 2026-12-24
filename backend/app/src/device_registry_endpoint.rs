@@ -103,9 +103,10 @@
 //!   và presenter đích `Active` kiểm trong lock trước
 //!   composite, token tiêu hao nội bộ composite, cấm
 //!   re-mint/giữ token qua request/phiên; actor `None`/
-//!   presenter nguồn không được composite chấp nhận, chỉ còn
-//!   ở singles private/`pub(crate)` nội bộ domain, residual
-//!   ở mục giới hạn).
+//!   presenter nguồn không được composite chấp nhận — actor
+//!   `None` đó của singles effectuate/complete chỉ còn ở
+//!   private/`pub(crate)` nội bộ domain, residual ở mục
+//!   giới hạn).
 //!   Không có đường scheduler sessionless
 //!   cho effectuate theo thiết kế, cấm dummy UUID/`Option`
 //!   bypass; scheduler chỉ observe/expire/fail/invalidate/
@@ -305,8 +306,9 @@
 //!   discipline, không phải ranh giới chống code độc;
 //!   `rehydrate`/`from_storage`/assertion constructor pub;
 //!   `complete_promotion` private chỉ composite gọi, actor
-//!   `None` chỉ còn ở singles private/`pub(crate)` nội bộ
-//!   domain, composite enforce actor máy đích).
+//!   `None` của singles effectuate/complete chỉ còn ở
+//!   private/`pub(crate)` nội bộ domain, composite enforce
+//!   actor máy đích).
 //!   Fake/in-memory chưa HTTP/auth thật, composite G1 thật
 //!   chưa có. Docs-sync README/plan cho thu hẹp này để phần
 //!   sau (residual ghi tường minh ở đây, không tuyên bố đã

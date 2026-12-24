@@ -102,8 +102,9 @@
 //!   đích, presenter đích `Active`; aggregate này không
 //!   enforce trục phiên, domain không thẩm định binding thuộc
 //!   presenter nào — mint đúng là kỷ luật call-site; actor
-//!   `None`/presenter nguồn không được composite chấp nhận,
-//!   chỉ còn ở singles nội bộ domain; kiểu token vẫn pub
+//!   `None`/presenter nguồn không được composite chấp nhận —
+//!   actor `None` đó của singles effectuate/complete chỉ còn
+//!   ở private/`pub(crate)` nội bộ domain; kiểu token vẫn pub
 //!   nameable, chỉ không construct/obtain/nộp được ngoài
 //!   domain), con trỏ hiện tại đúng máy
 //!   nguồn (nguồn `Active` hay

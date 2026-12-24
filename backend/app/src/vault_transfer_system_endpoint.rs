@@ -18,10 +18,16 @@
 //! domain `effectuate_promotion` `pub(crate)`, token mint bind
 //! exact phiên presenter máy đích và chỉ tiêu hao nội bộ
 //! composite, không escape; `complete_promotion` private
-//! chỉ composite gọi, actor `None` chỉ còn ở singles
-//! private/`pub(crate)` nội bộ domain, composite enforce
-//! actor máy đích; residual composite domain pub snapshot/
-//! binding tự khai), không có đường
+//! chỉ composite gọi, actor `None` của singles
+//! effectuate/complete chỉ còn ở private/`pub(crate)` nội
+//! bộ domain, composite enforce actor máy đích; bốn system
+//! singles pub `fail`/`invalidate_destination_revoked`/
+//! `observe_time`/`confirm_relay_cleanup` vẫn nhận actor
+//! `None` theo thiết kế sessionless — ở endpoint này qua
+//! khẳng định worker tươi, còn gọi domain trực tiếp với
+//! ảnh chụp tự khai là residual đã khai ở mục giới hạn;
+//! residual composite domain pub snapshot/binding tự khai),
+//! không có đường
 //! scheduler sessionless cho effectuate — scheduler chỉ
 //! observe/expire/fail/invalidate/cleanup ở đây.
 //!
