@@ -819,7 +819,8 @@ mod tests {
         login(&pair, account, primary, session, 20).unwrap();
 
         // Trùng ID máy khác: generic, phiên gốc nguyên vẹn; thu
-        // hồi xong trùng vẫn chối vĩnh viễn.
+        // hồi xong trùng vẫn chối trong cửa sổ còn lại (tới
+        // expires_at).
         assert_generic(login(&pair, account, other_device, session, 30).unwrap_err());
         assert!(bundle_live(&pair, account, primary, session, 40));
         pair.bundle.revoke_session(account, session).unwrap();
@@ -831,7 +832,8 @@ mod tests {
         login(&pair, account2, primary2, session, 60).unwrap();
         assert!(bundle_live(&pair, account2, primary2, session, 70));
 
-        // Đầy trần (2 bản ghi kể cả đã thu hồi): generic. ID chưa
+        // Đầy trần (2 bản ghi chưa hết hạn kể cả đã thu hồi):
+        // generic. ID chưa
         // cháy theo nghĩa không bản ghi nào được tạo: fixture trần
         // lớn hơn cùng ID login được.
         let second = new_session();
@@ -841,6 +843,29 @@ mod tests {
         let bigger = make_pair(16);
         genesis_bundle(&bigger, account, primary);
         login(&bigger, account, primary, third, 90).unwrap();
+    }
+
+    #[test]
+    fn cap_one_login_again_after_ttl_expires_generic_before() {
+        // Trần 1: login thứ hai trước khi phiên đầu hết TTL bị
+        // chối generic (bản ghi chưa hết hạn chiếm trần); login
+        // lại tại mốc == expires_at thành công nhờ prune kèm
+        // register, sống cả hai phía.
+        let pair = make_pair(1);
+        let (account, primary) = (AccountId::new(), DeviceId::new());
+        genesis_bundle(&pair, account, primary);
+        genesis_dev(&pair, account, primary);
+        let first = new_session();
+        login(&pair, account, primary, first, 100).unwrap();
+        let second = new_session();
+        assert_generic(login(&pair, account, primary, second, 200).unwrap_err());
+        assert!(bundle_live(&pair, account, primary, first, 210));
+        let expires = 100 + i64::try_from(TTL).unwrap();
+        let scope = login(&pair, account, primary, second, expires).unwrap();
+        assert_eq!(scope.session_id(), second);
+        assert!(bundle_live(&pair, account, primary, second, expires + 10));
+        assert!(dev_live(&pair, account, primary, second, expires + 10));
+        assert!(!bundle_live(&pair, account, primary, first, expires + 10));
     }
 
     #[test]

@@ -4981,8 +4981,9 @@ mod tests {
         store
             .register_session(account_id, device, session, at(0), at(10))
             .unwrap();
-        // Trùng định danh khi đang sống, đã hết hạn (now ngoài cửa sổ)
-        // và đã thu hồi đều SessionIdAlreadyUsed vĩnh viễn.
+        // Trùng định danh khi đang sống là SessionIdAlreadyUsed;
+        // sau expires_at bản ghi bị prune kèm register nên cấp
+        // lại được, đã thu hồi nhưng chưa hết hạn vẫn chối.
         assert_eq!(
             store
                 .register_session(account_id, device, session, at(0), at(1_000))
@@ -4999,19 +5000,30 @@ mod tests {
             StoreError::ScopeSessionMismatch,
             "đúng expires_at đã hết hạn"
         );
+        store
+            .register_session(account_id, device, session, at(20), at(30))
+            .unwrap();
         assert_eq!(
             store
-                .register_session(account_id, device, session, at(20), at(30))
-                .unwrap_err(),
-            StoreError::SessionIdAlreadyUsed
+                .account_operation_ledger_generation(
+                    &scope_with(account_id, device, session),
+                    at(25),
+                )
+                .unwrap(),
+            1
         );
         store.revoke_session(account_id, session).unwrap();
         assert_eq!(
             store
-                .register_session(account_id, device, session, at(20), at(30))
+                .register_session(account_id, device, session, at(25), at(40))
                 .unwrap_err(),
             StoreError::SessionIdAlreadyUsed
         );
+        // Qua expires_at của bản ghi đã thu hồi: prune kèm
+        // register, định danh cấp lại được.
+        store
+            .register_session(account_id, device, session, at(30), at(40))
+            .unwrap();
 
         // Revoke idempotent: lặp lại và định danh không tồn tại đều Ok
         // khi slot sổ tồn tại.
@@ -5088,7 +5100,8 @@ mod tests {
             StoreError::ScopeSessionMismatch
         );
 
-        // Đầy trần phiên: CapacityFull tái dùng, không evict phiên cũ.
+        // Đầy trần phiên chưa hết hạn: CapacityFull, không
+        // evict phiên cũ.
         let capped = InMemoryDevStore::new(
             DevStoreLimits::new(4, 4, 4).unwrap(),
             crate::session_registry::SessionLedger::new(2).unwrap(),

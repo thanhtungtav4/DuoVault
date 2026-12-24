@@ -457,3 +457,84 @@ fn revoke_cannot_interleave_with_live_presenter_closure() {
             .is_err()
     );
 }
+
+#[test]
+fn full_cap_expired_register_one_side_live_both_prune_scoped_per_account() {
+    // Trần 2 đầy toàn bản ghi hết hạn: register phía dev tại
+    // mốc >= expires thành công (prune kèm register) và phiên
+    // mới sống cả phía bundle; ngược lại register phía bundle
+    // sống cả phía dev. Prune ở tài khoản A không chạm cùng
+    // session_id ở tài khoản B.
+    let pair = pair(2);
+    let (a, b, c) = (AccountId::new(), AccountId::new(), AccountId::new());
+    let (dev_a, dev_b, dev_c) = (DeviceId::new(), DeviceId::new(), DeviceId::new());
+    for (account, device) in [(a, dev_a), (b, dev_b), (c, dev_c)] {
+        genesis_bundle(&pair, account, device);
+        genesis_dev(&pair, account, device);
+    }
+
+    // A đầy trần bản ghi hết hạn tại at(100), một bản ghi dùng
+    // chung session_id với B; B giữ cùng session_id cửa sổ dài.
+    let shared = new_session();
+    pair.bundle
+        .register_session(a, dev_a, shared, at(0), at(100))
+        .unwrap();
+    pair.dev
+        .register_session(a, dev_a, new_session(), at(0), at(100))
+        .unwrap();
+    pair.bundle
+        .register_session(b, dev_b, shared, at(0), at(10_000))
+        .unwrap();
+    // Trước expires, A đầy trần cả hai phía.
+    assert_eq!(
+        pair.dev
+            .register_session(a, dev_a, new_session(), at(50), at(1_000))
+            .unwrap_err(),
+        StoreError::CapacityFull
+    );
+    // Register phía dev tại mốc == expires: prune A, thành
+    // công, sống cả hai phía tại at(110).
+    let fresh_a = new_session();
+    pair.dev
+        .register_session(a, dev_a, fresh_a, at(100), at(1_000))
+        .unwrap();
+    assert!(pair.bundle.generation(a, dev_a, fresh_a, at(110)).is_ok());
+    assert!(
+        pair.dev
+            .account_operation_ledger_generation(&scope(a, dev_a, fresh_a), at(110))
+            .is_ok()
+    );
+    // Cùng session_id ở B không bị prune theo A: vẫn sống và
+    // trùng vẫn chối.
+    assert!(pair.bundle.generation(b, dev_b, shared, at(110)).is_ok());
+    assert!(
+        pair.dev
+            .account_operation_ledger_generation(&scope(b, dev_b, shared), at(110))
+            .is_ok()
+    );
+    assert_eq!(
+        pair.dev
+            .register_session(b, dev_b, shared, at(110), at(1_000))
+            .unwrap_err(),
+        StoreError::SessionIdAlreadyUsed
+    );
+
+    // Ngược lại: C đầy trần hết hạn, register phía bundle tại
+    // mốc >= expires thành công, sống cả phía dev.
+    pair.dev
+        .register_session(c, dev_c, new_session(), at(0), at(100))
+        .unwrap();
+    pair.bundle
+        .register_session(c, dev_c, new_session(), at(0), at(100))
+        .unwrap();
+    let fresh_c = new_session();
+    pair.bundle
+        .register_session(c, dev_c, fresh_c, at(100), at(1_000))
+        .unwrap();
+    assert!(pair.bundle.generation(c, dev_c, fresh_c, at(110)).is_ok());
+    assert!(
+        pair.dev
+            .account_operation_ledger_generation(&scope(c, dev_c, fresh_c), at(110))
+            .is_ok()
+    );
+}

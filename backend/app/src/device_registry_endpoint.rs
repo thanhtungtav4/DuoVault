@@ -2422,7 +2422,15 @@ mod tests {
         let snap = snapshot(&f);
 
         // Phiên đã thu hồi, phiên hết hạn biên, phiên chưa tới
-        // issued_at: register riêng cho máy chính.
+        // issued_at: register riêng cho máy chính. Phiên future
+        // register trước: register mốc at(500) sau sẽ prune bản
+        // ghi hết hạn at(100) (issued_at là mốc server_now, cấm
+        // future-date ở caller thật; fixture dựng trạng thái
+        // chưa tới issued_at bằng thứ tự này).
+        let future = new_session_id();
+        store
+            .register_session(f.account, f.primary, future, at(500), at(600))
+            .unwrap();
         let revoked = new_session_id();
         store
             .register_session(f.account, f.primary, revoked, at(0), at(1_000))
@@ -2431,10 +2439,6 @@ mod tests {
         let expiring = new_session_id();
         store
             .register_session(f.account, f.primary, expiring, at(0), at(100))
-            .unwrap();
-        let future = new_session_id();
-        store
-            .register_session(f.account, f.primary, future, at(500), at(600))
             .unwrap();
 
         // Ma trận generic trên generation: chưa register, đã
@@ -2949,8 +2953,9 @@ mod tests {
                 DeviceRegistryBundleError::InvalidSessionWindow
             );
         }
-        // Trùng định danh khi sống, khi đã revoke, khi đã hết hạn
-        // đều chối vĩnh viễn.
+        // Trùng định danh khi sống và khi đã revoke nhưng chưa
+        // hết hạn đều chối; sau expires_at bản ghi bị prune kèm
+        // register nên cùng định danh cấp lại được.
         let id = new_session_id();
         store
             .register_session(f.account, f.primary, id, at(0), at(10))
@@ -2964,19 +2969,29 @@ mod tests {
         store.revoke_session(f.account, id).unwrap();
         assert_eq!(
             store
-                .register_session(f.account, f.primary, id, at(20), at(30))
+                .register_session(f.account, f.primary, id, at(5), at(30))
                 .unwrap_err(),
             DeviceRegistryBundleError::SessionIdAlreadyUsed
+        );
+        store
+            .register_session(f.account, f.primary, id, at(20), at(30))
+            .unwrap();
+        assert_eq!(
+            store.generation(f.account, f.primary, id, at(25)).unwrap(),
+            1
         );
         let expired = new_session_id();
         store
             .register_session(f.account, f.primary, expired, at(0), at(10))
             .unwrap();
+        store
+            .register_session(f.account, f.primary, expired, at(20), at(30))
+            .unwrap();
         assert_eq!(
             store
-                .register_session(f.account, f.primary, expired, at(20), at(30))
-                .unwrap_err(),
-            DeviceRegistryBundleError::SessionIdAlreadyUsed
+                .generation(f.account, f.primary, expired, at(25))
+                .unwrap(),
+            1
         );
         // Tài khoản chưa genesis: NotFound nội bộ.
         let ghost = fx();
@@ -3288,9 +3303,10 @@ mod tests {
 
     #[test]
     fn session_capacity_revoke_no_free_same_device_and_extreme_window() {
-        // Trần đầy rồi thu hồi một phiên: bản ghi đã thu hồi vẫn
-        // chiếm trần (chưa retention/prune), register mới vẫn
-        // CapacityFull, phiên còn lại sống.
+        // Trần đầy rồi thu hồi một phiên: bản ghi đã thu hồi
+        // chưa hết hạn vẫn chiếm trần tới expires_at
+        // (tombstone), register mới vẫn CapacityFull, phiên
+        // còn lại sống.
         let f = fx();
         let capped = DeviceRegistryBundleStore::new(
             DeviceRegistryBundleStoreLimits {

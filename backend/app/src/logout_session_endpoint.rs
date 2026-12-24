@@ -365,7 +365,8 @@ mod tests {
         assert!(bundle_live(&pair, account, primary, same_device, 110));
         assert!(bundle_live(&pair, account, other, other_device, 110));
         assert!(bundle_live(&pair, account2, primary2, session, 110));
-        // session_id đã logout không tái dùng login.
+        // session_id đã logout không tái dùng login trong cửa
+        // sổ còn lại (tới expires_at).
         assert!(
             LoginSessionEndpoint::new(&pair.bundle, 3_600)
                 .unwrap()
@@ -489,8 +490,9 @@ mod tests {
     fn no_tombstone_future_scope_kills_live_and_record_keeps_capacity() {
         // Trần 1: logout trước register là no-op không tombstone,
         // login cùng session_id sau đó thành công; scope tương
-        // lai giết phiên đang sống; bản ghi đã logout vẫn chiếm
-        // trần (login phiên mới bị chối đầy).
+        // lai giết phiên đang sống; bản ghi đã logout chưa hết
+        // hạn vẫn chiếm trần tới expires_at (login phiên mới
+        // bị chối đầy).
         let pair = make_pair(1);
         let (account, primary) = (AccountId::new(), DeviceId::new());
         genesis_bundle(&pair, account, primary);

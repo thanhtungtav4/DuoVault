@@ -129,11 +129,15 @@ impl fmt::Debug for StoredAuthSession {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // qua API store chưa có call-site thật, xem doc module
 pub(crate) enum RegisterSessionError {
-    /// `expires_at <= issued_at`: cửa sổ hiệu lực rỗng/âm.
+    /// `expires_at <= issued_at`: cửa sổ hiệu lực rỗng/âm;
+    /// không chạm sổ, không prune.
     InvalidWindow,
-    /// `session_id` đã tồn tại (bất kỳ trạng thái): không tái dùng.
+    /// `session_id` còn bản ghi sau prune (chưa hết hạn tại
+    /// `issued_at`, sống/đã thu hồi/chưa tới `issued_at`):
+    /// không tái dùng khi bản ghi còn được giữ.
     DuplicateSessionId,
-    /// Đã chạm trần số bản ghi của tài khoản: không evict/prune.
+    /// Đã chạm trần số bản ghi còn giữ sau prune của tài
+    /// khoản: không evict bản ghi chưa hết hạn.
     CapacityFull,
 }
 
@@ -147,9 +151,23 @@ impl fmt::Debug for RegisterSessionError {
     }
 }
 
-/// Đăng ký một phiên mới vào sổ của một tài khoản. Thứ tự cố
-/// định: cửa sổ hiệu lực → trùng định danh → trần. Mọi từ chối
-/// giữ `sessions` nguyên vẹn.
+/// Đăng ký một phiên mới vào sổ của một tài khoản. Thứ tự duy
+/// nhất: (a) `expires_at <= issued_at` →
+/// [`RegisterSessionError::InvalidWindow`], không chạm sổ;
+/// (b) prune mọi bản ghi `expires_at <= issued_at` (so sánh
+/// trực tiếp, không cộng/trừ, không phân biệt đã thu hồi, giữ
+/// thứ tự bản ghi còn lại); (c) trùng định danh trên sổ đã
+/// prune; (d) trần trên sổ đã prune; (e) append. Từ chối
+/// trùng/đầy trần vẫn đã prune bản ghi hết hạn khác; chỉ
+/// `InvalidWindow` giữ `sessions` nguyên vẹn.
+///
+/// `issued_at` là mốc server tin cậy tương đương `server_now`,
+/// cấm future-date: mốc tương lai prune cả phiên chưa hết hạn
+/// theo đồng hồ thật (mass-logout fail-closed, residual ở doc
+/// module). `session_id` không tái dùng khi còn bản ghi; sau
+/// prune caller cấp lại được — hàng rào là mint UUID tươi phía
+/// server, mint lỗi cấp lại đúng UUID + thiết bị thì credential
+/// cũ sống trong cửa sổ mới.
 ///
 /// # Errors
 /// [`RegisterSessionError`] theo thứ tự trên.
@@ -165,6 +183,7 @@ pub(crate) fn register(
     if expires_at <= issued_at {
         return Err(RegisterSessionError::InvalidWindow);
     }
+    sessions.retain(|session| session.expires_at > issued_at);
     if sessions
         .iter()
         .any(|session| session.session_id == session_id)
@@ -307,9 +326,10 @@ impl fmt::Debug for SessionLedger {
 }
 
 impl SessionLedger {
-    /// Dựng sổ rỗng với trần bản ghi phiên cho một tài khoản
-    /// (append-only theo định danh, kể cả đã thu hồi/hết hạn;
-    /// đầy là chối, không evict/prune).
+    /// Dựng sổ rỗng với trần bản ghi phiên còn giữ cho một tài
+    /// khoản (sống/đã thu hồi chưa hết hạn tại mốc register
+    /// mới; bản ghi hết hạn bị prune kèm register, đầy trên sổ
+    /// đã prune là chối, không evict bản ghi chưa hết hạn).
     ///
     /// # Errors
     /// [`SessionLedgerError::InvalidLimits`] khi trần bằng 0.
@@ -369,9 +389,11 @@ impl SessionLedgerGuard<'_> {
     }
 
     /// Register phiên mới; entry tài khoản tạo lười tại đây.
-    /// Thứ tự chối của hàm thuần: cửa sổ → trùng → trần; mọi từ
-    /// chối giữ sổ nguyên vẹn (entry rỗng vừa tạo không phải bản
-    /// ghi phiên, check vẫn `false` như vắng entry).
+    /// Thứ tự của hàm thuần: cửa sổ → prune hết hạn theo
+    /// `issued_at` → trùng → trần → append; `InvalidWindow`
+    /// không prune, từ chối trùng/đầy trần vẫn đã prune bản
+    /// ghi hết hạn khác (entry rỗng vừa tạo không phải bản ghi
+    /// phiên, check vẫn `false` như vắng entry).
     ///
     /// # Errors
     /// [`RegisterSessionError`] theo thứ tự trên.
@@ -475,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn register_rejects_invalid_window_duplicate_any_state_and_capacity() {
+    fn register_rejects_invalid_window_duplicate_while_retained_and_capacity() {
         let device = DeviceId::new();
         let id = session_id();
         let mut sessions = Vec::new();
@@ -491,28 +513,250 @@ mod tests {
         assert!(sessions.is_empty());
 
         register(&mut sessions, id, device, at(0), at(100), 2).unwrap();
-        // Trùng định danh khi đang sống, khi đã thu hồi và khi đã
-        // hết hạn đều chối vĩnh viễn, kể cả bind thiết bị khác.
+        // Trùng định danh khi đang sống và khi đã thu hồi nhưng
+        // chưa hết hạn đều chối, kể cả bind thiết bị khác.
         assert_eq!(
             register(&mut sessions, id, DeviceId::new(), at(0), at(100), 2),
             Err(RegisterSessionError::DuplicateSessionId)
         );
         revoke(&mut sessions, id);
         assert_eq!(
-            register(&mut sessions, id, device, at(200), at(300), 2),
+            register(&mut sessions, id, device, at(50), at(300), 2),
             Err(RegisterSessionError::DuplicateSessionId)
         );
         assert_eq!(sessions.len(), 1);
+        // Sau expires_at bản ghi bị prune kèm register: cùng
+        // định danh cấp lại được trong cửa sổ mới.
+        register(&mut sessions, id, device, at(200), at(300), 2).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert!(check(&sessions, id, device, at(250)));
 
-        // Đầy trần: CapacityFull, phiên cũ nguyên vẹn không evict.
+        // Đầy trần trên sổ đã prune: CapacityFull, phiên cũ
+        // nguyên vẹn không evict.
         let second = session_id();
-        register(&mut sessions, second, device, at(0), at(100), 2).unwrap();
+        register(&mut sessions, second, device, at(200), at(300), 2).unwrap();
         assert_eq!(
-            register(&mut sessions, session_id(), device, at(0), at(100), 2),
+            register(&mut sessions, session_id(), device, at(200), at(300), 2),
             Err(RegisterSessionError::CapacityFull)
         );
         assert_eq!(sessions.len(), 2);
-        assert!(check(&sessions, second, device, at(50)));
+        assert!(check(&sessions, second, device, at(250)));
+    }
+
+    #[test]
+    fn prune_boundary_expires_equal_issued_reuse_other_device() {
+        let device = DeviceId::new();
+        let other = DeviceId::new();
+        let id = session_id();
+        let mut sessions = Vec::new();
+        register(&mut sessions, id, device, at(0), at(100), 4).unwrap();
+        // expires == issued của register mới: bản ghi cũ bị
+        // prune, định danh tái dùng được kể cả bind thiết bị
+        // khác; scope thiết bị cũ mismatch với bản ghi mới.
+        register(&mut sessions, id, other, at(100), at(200), 4).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert!(check(&sessions, id, other, at(100)));
+        assert!(!check(&sessions, id, device, at(100)));
+        assert!(!check(&sessions, id, device, at(150)));
+
+        // expires == issued + 1: bản ghi còn nguyên, trùng chối.
+        let retained = session_id();
+        register(&mut sessions, retained, device, at(0), at(101), 4).unwrap();
+        assert_eq!(
+            register(&mut sessions, retained, other, at(100), at(200), 4),
+            Err(RegisterSessionError::DuplicateSessionId)
+        );
+        assert!(check(&sessions, retained, device, at(100)));
+    }
+
+    #[test]
+    fn full_cap_expired_pruned_revoked_unexpired_tombstone_until_expires() {
+        let device = DeviceId::new();
+        // Trần đầy toàn bản ghi hết hạn: register tại mốc
+        // >= expires thành công, không brick.
+        let mut sessions = Vec::new();
+        for _ in 0..2 {
+            register(&mut sessions, session_id(), device, at(0), at(100), 2).unwrap();
+        }
+        let fresh = session_id();
+        register(&mut sessions, fresh, device, at(100), at(200), 2).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert!(check(&sessions, fresh, device, at(150)));
+
+        // Trần đầy bản ghi đã thu hồi chưa hết hạn: tombstone
+        // chiếm trần tới expires_at, check chết, trùng chối;
+        // register tại mốc >= expires của chúng thành công.
+        let mut sessions = Vec::new();
+        let (a, b) = (session_id(), session_id());
+        register(&mut sessions, a, device, at(0), at(1_000), 2).unwrap();
+        register(&mut sessions, b, device, at(0), at(1_000), 2).unwrap();
+        revoke(&mut sessions, a);
+        revoke(&mut sessions, b);
+        assert!(!check(&sessions, a, device, at(500)));
+        assert_eq!(
+            register(&mut sessions, a, device, at(500), at(2_000), 2),
+            Err(RegisterSessionError::DuplicateSessionId)
+        );
+        assert_eq!(
+            register(&mut sessions, session_id(), device, at(500), at(2_000), 2),
+            Err(RegisterSessionError::CapacityFull)
+        );
+        assert_eq!(sessions.len(), 2);
+        let after = session_id();
+        register(&mut sessions, after, device, at(1_000), at(2_000), 2).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert!(check(&sessions, after, device, at(1_500)));
+    }
+
+    #[test]
+    fn invalid_window_future_no_prune_duplicate_fail_still_prunes() {
+        let device = DeviceId::new();
+        let live = session_id();
+        let mut sessions = Vec::new();
+        register(&mut sessions, live, device, at(0), at(1_000), 4).unwrap();
+        // InvalidWindow với issued tương lai xa không chạm sổ:
+        // phiên cũ vẫn sống và trùng vẫn chối.
+        assert_eq!(
+            register(
+                &mut sessions,
+                session_id(),
+                device,
+                at(10_000),
+                at(9_999),
+                4
+            ),
+            Err(RegisterSessionError::InvalidWindow)
+        );
+        assert_eq!(sessions.len(), 1);
+        assert!(check(&sessions, live, device, at(500)));
+        assert_eq!(
+            register(&mut sessions, live, device, at(500), at(2_000), 4),
+            Err(RegisterSessionError::DuplicateSessionId)
+        );
+
+        // Duplicate-fail vẫn prune bản ghi hết hạn khác (giữ
+        // thứ tự bản ghi còn lại): len giảm và register tiếp
+        // vào chỗ đã dọn thành công.
+        let expired = session_id();
+        let mut sessions = Vec::new();
+        register(&mut sessions, expired, device, at(0), at(100), 2).unwrap();
+        register(&mut sessions, live, device, at(0), at(1_000), 2).unwrap();
+        assert_eq!(
+            register(&mut sessions, live, device, at(200), at(2_000), 2),
+            Err(RegisterSessionError::DuplicateSessionId)
+        );
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, live);
+        let next = session_id();
+        register(&mut sessions, next, device, at(200), at(2_000), 2).unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert!(check(&sessions, next, device, at(250)));
+    }
+
+    #[test]
+    fn future_issued_retained_and_pruned_record_never_resurrects() {
+        let device = DeviceId::new();
+        // Phiên future-issued chưa hết hạn không bị prune bởi
+        // register mốc sớm hơn, trùng vẫn chối.
+        let future = session_id();
+        let mut sessions = Vec::new();
+        register(&mut sessions, future, device, at(1_000), at(2_000), 4).unwrap();
+        register(&mut sessions, session_id(), device, at(0), at(500), 4).unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert!(check(&sessions, future, device, at(1_500)));
+        assert_eq!(
+            register(&mut sessions, future, device, at(0), at(500), 4),
+            Err(RegisterSessionError::DuplicateSessionId)
+        );
+
+        // Rollback: bản ghi hết hạn chưa prune vẫn sống khi
+        // đồng hồ lùi vào cửa sổ (residual); một khi đã prune
+        // kèm register thì check mốc trước expires không hồi
+        // sinh.
+        let old = session_id();
+        let mut sessions = Vec::new();
+        register(&mut sessions, old, device, at(0), at(100), 4).unwrap();
+        assert!(check(&sessions, old, device, at(50)));
+        register(&mut sessions, session_id(), device, at(100), at(200), 4).unwrap();
+        assert!(!check(&sessions, old, device, at(50)));
+    }
+
+    #[test]
+    fn prune_extremes_min_and_max_no_panic() {
+        let device = DeviceId::new();
+        let other = DeviceId::new();
+        let id = session_id();
+        let mut sessions = Vec::new();
+        // [i64::MIN, i64::MIN + 1): prune tại issued = MIN + 1,
+        // định danh tái dùng được với cửa sổ tới i64::MAX.
+        register(
+            &mut sessions,
+            id,
+            device,
+            UnixSeconds::new(i64::MIN),
+            UnixSeconds::new(i64::MIN + 1),
+            2,
+        )
+        .unwrap();
+        register(
+            &mut sessions,
+            id,
+            other,
+            UnixSeconds::new(i64::MIN + 1),
+            UnixSeconds::new(i64::MAX),
+            2,
+        )
+        .unwrap();
+        assert_eq!(sessions.len(), 1);
+        // expires = i64::MAX không bao giờ bị prune: register
+        // mốc MAX - 1 giữ nguyên bản ghi (trùng chối, đầy trần
+        // khi thêm bản ghi thứ hai), InvalidWindow tại MAX
+        // không prune, không panic.
+        let second = session_id();
+        register(
+            &mut sessions,
+            second,
+            device,
+            UnixSeconds::new(i64::MAX - 1),
+            UnixSeconds::new(i64::MAX),
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            register(
+                &mut sessions,
+                id,
+                device,
+                UnixSeconds::new(i64::MAX - 1),
+                UnixSeconds::new(i64::MAX),
+                2,
+            ),
+            Err(RegisterSessionError::DuplicateSessionId)
+        );
+        assert_eq!(
+            register(
+                &mut sessions,
+                session_id(),
+                device,
+                UnixSeconds::new(i64::MAX - 1),
+                UnixSeconds::new(i64::MAX),
+                2,
+            ),
+            Err(RegisterSessionError::CapacityFull)
+        );
+        assert_eq!(
+            register(
+                &mut sessions,
+                session_id(),
+                device,
+                UnixSeconds::new(i64::MAX),
+                UnixSeconds::new(i64::MAX),
+                2,
+            ),
+            Err(RegisterSessionError::InvalidWindow)
+        );
+        assert_eq!(sessions.len(), 2);
+        assert!(check(&sessions, id, other, UnixSeconds::new(i64::MAX - 1)));
     }
 
     #[test]
