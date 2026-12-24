@@ -53,7 +53,11 @@
 //!   SYSTEM_EVIDENCE_WINDOW_SECS` (900 giây, hằng CTO domain,
 //!   không alias trần 300 của grant/khẳng định xác thực, không
 //!   hằng mới) tính checked — tràn là lỗi generic, không panic —
-//!   và `observed_at <= server_now < valid_until`. Sau đó đúng
+//!   `observed_at <= server_now < valid_until` và sàn
+//!   `observed_at >= transfer.last_event_at()`: khẳng định
+//!   worker mint trước mốc sự kiện cuối (trước khi cleanup tồn
+//!   tại) bị chối tiền-domain dù cửa sổ còn chứa `server_now`,
+//!   cùng sàn domain áp cho khẳng định dọn relay. Sau đó đúng
 //!   một lần gọi domain `confirm_relay_cleanup` với chính sách
 //!   cố định [`VaultTransferPolicy::cto`] (không nhận policy từ
 //!   caller: truyền policy là cho phép nới cửa sổ/TTL); không
@@ -72,8 +76,15 @@
 //!   (vẫn cần hai khẳng định tươi + actor `None`), lặp bằng thao
 //!   tác mới khi đã `Confirmed` là `NoChange` không ghi; dọn dẹp
 //!   vẫn chạy khi tài khoản `Inactive`/chờ đổi email/khóa phòng
-//!   thủ theo đường cleanup của domain, hạn chế/trạng thái
-//!   `Unknown` fail-closed. Mọi lỗi — lệch tiền-domain và toàn
+//!   thủ theo đường cleanup của domain; chỉ `Unknown` ở trạng
+//!   thái tài khoản/hạn chế là fail-closed — trust nguồn/đích,
+//!   con trỏ máy chính và trục chuyển-khác-đang-hoạt không được
+//!   xét ở đường cleanup này (nhất quán `actor_trust` của ảnh
+//!   chụp vẫn do domain kiểm). Ack chéo đường domain trực tiếp
+//!   actor `Some` với đường hệ thống actor `None` có fingerprint
+//!   khác nên cùng `operation_id` chối generic: đối soát bằng
+//!   operation mới nhận `NoChange`, tránh retry vô hạn cùng
+//!   operation. Mọi lỗi — lệch tiền-domain và toàn
 //!   bộ lỗi domain (pha/`NotRequired`, ảnh chụp stale, đồng hồ
 //!   lùi, cửa sổ khẳng định dọn, thẩm quyền, xung đột thao tác)
 //!   — ánh xạ vào một [`VaultTransferEndpointError`] duy nhất,
@@ -276,9 +287,12 @@ impl VaultTransferSystemEndpoint {
             return Err(VaultTransferEndpointError);
         }
         // Tiền-domain (3): cửa sổ khẳng định worker đúng trần
-        // bằng chứng hệ thống CTO và chứa server_now, checked
-        // không panic. Cửa sổ khẳng định dọn relay do domain
-        // kiểm trong lần gọi duy nhất dưới đây.
+        // bằng chứng hệ thống CTO, chứa server_now và quan sát
+        // không trước mốc sự kiện cuối của aggregate (khẳng định
+        // mint trước khi cleanup tồn tại không qua được dù cửa
+        // sổ còn chứa server_now), checked không panic. Cửa sổ
+        // khẳng định dọn relay do domain kiểm trong lần gọi duy
+        // nhất dưới đây, với cùng sàn mốc sự kiện cuối.
         let window = worker_assertion
             .valid_until
             .get()
@@ -287,7 +301,10 @@ impl VaultTransferSystemEndpoint {
         if window <= 0 || window > SYSTEM_EVIDENCE_WINDOW_SECS {
             return Err(VaultTransferEndpointError);
         }
-        if server_now < worker_assertion.observed_at || server_now >= worker_assertion.valid_until {
+        if worker_assertion.observed_at < transfer.last_event_at()
+            || server_now < worker_assertion.observed_at
+            || server_now >= worker_assertion.valid_until
+        {
             return Err(VaultTransferEndpointError);
         }
         // Đúng một lần gọi domain: operation_id suy từ khẳng
@@ -1149,6 +1166,73 @@ mod tests {
     }
 
     #[test]
+    fn worker_observed_before_last_event_rejected_then_fresh_retry_same_operation_applies() {
+        // PoC: worker mint ở 120, trước khi cleanup tồn tại
+        // (hủy ở 130 đặt cleanup Pending, mốc sự kiện cuối 130);
+        // cửa sổ [120, 420) vẫn chứa now 200 và khẳng định dọn
+        // relay tươi, nhưng observed_at dưới sàn last_event_at
+        // nên chối generic tiền-domain, không đổi trạng thái,
+        // operation không cháy.
+        let endpoint = VaultTransferSystemEndpoint::new();
+        let (f, mut t) = cancelled_pending();
+        assert_eq!(t.last_event_at(), at(130));
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        let channel = VaultTransferChannel::RealtimeRelay;
+        let error = endpoint
+            .confirm_relay_cleanup(
+                &mut t,
+                worker(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    at(120),
+                    at(420),
+                ),
+                fresh_cleanup(&f, operation, channel, 200),
+                &snap_system(&f),
+                at(200),
+            )
+            .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), before);
+        assert_eq!(t.last_event_at(), at(130));
+
+        // Retry tươi cùng operation_id: thành công, rồi
+        // exact-retry tươi cùng operation vẫn AlreadyApplied.
+        let outcome = confirm_fresh(&endpoint, &mut t, &f, operation, channel, 200).unwrap();
+        assert_applied_cleanup(outcome);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Confirmed);
+        let confirmed = state(&t);
+        let outcome = confirm_fresh(&endpoint, &mut t, &f, operation, channel, 210).unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::AlreadyApplied);
+        assert_eq!(state(&t), confirmed);
+
+        // Biên sàn: observed_at đúng bằng last_event_at qua.
+        let (f, mut t) = cancelled_pending();
+        let operation = VaultTransferOperationId::new();
+        let outcome = endpoint
+            .confirm_relay_cleanup(
+                &mut t,
+                worker(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    at(130),
+                    at(430),
+                ),
+                fresh_cleanup(&f, operation, channel, 200),
+                &snap_system(&f),
+                at(200),
+            )
+            .unwrap();
+        assert_applied_cleanup(outcome);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Confirmed);
+    }
+
+    #[test]
     fn cleanup_assertion_window_enforced_by_domain_generic() {
         // Endpoint không đọc được hai mốc của khẳng định dọn
         // relay; domain kiểm cửa sổ của nó trong lần gọi duy
@@ -1234,11 +1318,12 @@ mod tests {
         assert_generic(error, &f);
         assert_eq!(state(&paired), before);
 
-        // Hạn chế Unknown, ảnh chụp stale tự mâu thuẫn
-        // (actor None nhưng actor_trust không Untrusted) và đồng
-        // hồ lùi trước mốc sự kiện cuối: domain chối generic,
-        // operation không cháy, thử lại tươi cùng operation
-        // thành công.
+        // Hạn chế Unknown và ảnh chụp stale tự mâu thuẫn
+        // (actor None nhưng actor_trust không Untrusted): domain
+        // chối generic. Đồng hồ lùi trước mốc sự kiện cuối bị
+        // sàn worker tiền-domain chặn trước domain, cùng generic.
+        // Mọi ca operation không cháy, thử lại tươi cùng
+        // operation thành công.
         let (f, mut t) = cancelled_pending();
         let before = state(&t);
         let operation = VaultTransferOperationId::new();
