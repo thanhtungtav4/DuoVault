@@ -109,9 +109,10 @@
 //!   đích kỳ vọng, bằng chứng không bind tự fail); endpoint này
 //!   không có thao tác chuyển két, endpoint chuyển két fake
 //!   ([`crate::vault_transfer_endpoint`]) enforce phiên sống +
-//!   presenter đúng vai và suy expected từ scope cho năm thao
-//!   tác đó — residual: aggregate do caller giữ/gọi thẳng
-//!   domain được, các thao tác chuyển két còn lại chưa endpoint,
+//!   presenter đúng vai và suy expected từ scope cho mười thao
+//!   tác presenter người dùng đó — residual: aggregate do caller giữ/gọi thẳng
+//!   domain được, thao tác hệ thống chuyển két (effectuate/
+//!   fail/invalidate/observe/cleanup) chưa endpoint phiên người dùng,
 //!   khẳng định dọn relay cố ý không bind phiên người dùng
 //!   (system attestation sessionless, BLOCK sub-scope riêng),
 //!   sổ grant nguyên tử đã nối revoke/enroll phê duyệt ở store
@@ -195,7 +196,7 @@
 //!   `&` dùng lại nhiều call trong tiến trình không bị kiểu ngăn;
 //!   remint scope trong tiến trình qua getter công khai vẫn được.
 //! - `session_id` được kiểm ở sáu thao tác sổ thiết bị
-//!   này (và năm thao tác chuyển két ở endpoint riêng), đối
+//!   này (và mười thao tác chuyển két ở endpoint riêng), đối
 //!   chiếu sổ phiên fake trong store (bind
 //!   account+device, `issued_at`/`expires_at` theo bản ghi, thu
 //!   hồi từng phiên/theo thiết bị/tất cả ở tầng store). Residual:

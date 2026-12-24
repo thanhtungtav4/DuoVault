@@ -924,12 +924,14 @@ impl PendingEmailChangeRetryBinding {
 /// grant `PromoteVaultTransfer` bind exact phiên đích kỳ vọng
 /// ở `initiate_promotion` — bằng chứng không bind (`None`) tự
 /// fail. Endpoint chuyển két fake ở tầng app enforce phiên
-/// còn sống/presenter đúng vai cho năm thao tác đó (ba grant +
-/// confirm + lưu tạm relay) và suy phiên kỳ vọng từ scope
+/// còn sống/presenter đúng vai cho mười thao tác presenter
+/// người dùng đó (ba grant + confirm + lưu tạm relay +
+/// begin/progress/begin-receipt/complete/cancel) và suy phiên kỳ vọng từ scope
 /// (domain không thẩm định hai điều này; điều kiện wiring G1:
 /// khẳng định lưu tạm re-mint được từ xác minh relay tươi
 /// trong phiên retry). Residual: các thao tác chuyển két còn
-/// lại chưa endpoint, khẳng định dọn relay cố ý không bind
+/// hệ thống còn lại chưa endpoint phiên người dùng, khẳng
+/// định dọn relay cố ý không bind
 /// phiên người dùng (system attestation worker/scheduler
 /// sessionless, residual xác thực nội bộ + xác minh xóa relay
 /// là BLOCK sub-scope riêng), sổ tiêu hao grant nguyên tử

@@ -20,16 +20,19 @@
 //! bind tài khoản + thiết bị/phiên trình diện theo
 //! [`AuthenticatedScope`] đối chiếu sổ thiết bị + sổ phiên fake
 //! trong store (session kiểm ở sáu thao tác sổ thiết bị và
-//! năm thao tác chuyển két; chưa
+//! mười thao tác chuyển két; chưa
 //! xác thực thật/call-site register thật/logout, kho dev chưa kiểm
 //! session), một `public_code` generic duy nhất, không
 //! HTTP/DTO/credential thật, [`vault_transfer_endpoint`] —
 //! endpoint layer fake chuyển két enforce bind phiên presenter
-//! (khởi tạo/thử lại khởi tạo máy nguồn, confirm/initiate
-//! promote máy đích; phiên sống + presenter đúng vai trong
+//! (mười thao tác presenter người dùng: khởi tạo/thử lại/begin/
+//! progress (một op, trục gửi)/lưu tạm máy nguồn,
+//! begin-receipt/progress (trục nhận)/confirm/
+//! initiate/complete promote máy đích, cancel presenter bất kỳ
+//! vai domain cho phép; phiên sống + presenter đúng vai trong
 //! critical section
 //! store, expected binding suy từ scope, aggregate do caller
-//! giữ, các thao tác chuyển két còn lại chưa endpoint), một
+//! giữ, thao tác hệ thống chuyển két chưa endpoint phiên người dùng), một
 //! `public_code` generic duy nhất. Chưa có DTO,
 //! xác thực thật hay persistence DB thật; các module trên
 //! chưa được nối vào

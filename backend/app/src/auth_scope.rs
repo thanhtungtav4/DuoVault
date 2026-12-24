@@ -19,7 +19,7 @@
 //!   actor/approver/chủ thể, máy `Revoked` bị chối); kho dev slot/lời
 //!   mời vẫn chưa đối chiếu. `session_id` được đối chiếu với sổ
 //!   phiên fake trong store **ở sáu thao tác sổ thiết bị và
-//!   năm thao tác chuyển két** ([`crate::vault_transfer_endpoint`])
+//!   mười thao tác chuyển két** ([`crate::vault_transfer_endpoint`])
 //!   (bộ ba tài khoản/`session_id`/thiết bị, cửa sổ hiệu lực theo
 //!   bản ghi, thu hồi từng phiên); kho dev chưa kiểm session.
 //!   Phần enforce thật hôm nay là tài khoản của scope (slot sổ,
@@ -41,7 +41,7 @@
 //!   logout endpoint, chưa nối revoke-all vào đóng tài khoản/đổi
 //!   email, chưa persistence/retention phiên); đối chiếu
 //!   `session_id`/`device_id` trong cùng transaction thật (fake đã
-//!   có ở sáu thao tác sổ thiết bị + năm thao tác chuyển két,
+//!   có ở sáu thao tác sổ thiết bị + mười thao tác chuyển két,
 //!   kho dev chưa kiểm session).
 //! - Endpoint phải gọi [`AuthenticatedScope::require_fresh`] **trước lần
 //!   gọi kho đầu tiên** của request, với trần tuổi do chính sách endpoint
