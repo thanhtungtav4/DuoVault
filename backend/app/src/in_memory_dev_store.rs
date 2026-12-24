@@ -1793,6 +1793,16 @@ mod tests {
     /// Tạo ô + phát hành lời mời (chủ được `ensure_presenter` trước),
     /// trả fence sau phát hành.
     fn issued_invite(store: &InMemoryDevStore, space_id: SpaceId, owner_id: AccountId) -> u64 {
+        issued_invite_with_id(store, space_id, owner_id).0
+    }
+
+    /// Như [`issued_invite`] nhưng trả cả ID lời mời đã phát hành,
+    /// cho test đường bound bind exact `invite_id`.
+    fn issued_invite_with_id(
+        store: &InMemoryDevStore,
+        space_id: SpaceId,
+        owner_id: AccountId,
+    ) -> (u64, InviteId) {
         ensure_presenter(store, owner_id);
         assert_eq!(
             store
@@ -1800,12 +1810,13 @@ mod tests {
                 .unwrap(),
             0
         );
+        let invite_id = InviteId::new();
         let (fence, superseded) = store
             .issue_invite(
                 &scope(owner_id),
                 space_id,
                 0,
-                InviteId::new(),
+                invite_id,
                 T0,
                 InviteDeadlineMode::FromJoin,
                 invitable(),
@@ -1813,7 +1824,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(superseded, None);
-        fence
+        (fence, invite_id)
     }
 
     // Nhóm 1: genesis + trùng slot.
@@ -3853,15 +3864,20 @@ mod tests {
 
     #[test]
     fn security_poc_consume_binds_current_slot_not_invite_token() {
-        // Khóa giới hạn đã biết của kho dev: consume không nhận
+        // Khóa giới hạn đã biết của riêng wrapper CAS `cfg(test)`
+        // `consume_invite` dùng trong test này: wrapper không nhận
         // invite_id/token, chỉ space + fence + recipient/attempt/
-        // eligibility/context do tầng gọi trình. Sau khi phát hành
-        // lại, một recipient bất kỳ có phiên sống (chưa từng thấy lời
-        // mời mới) vẫn
-        // tiêu hao được lời mời hiện tại nếu tầng gọi trình
-        // Eligible. Tầng endpoint tương lai PHẢI bind token lời mời
-        // đã xác thực + eligibility thật trước khi gọi; kho dev
-        // không tự xác thực và chưa nối vào binary.
+        // eligibility/context do tầng gọi trình, nên sau khi phát
+        // hành lại một recipient bất kỳ có phiên sống (chưa từng
+        // thấy lời mời mới) vẫn tiêu hao được lời mời hiện tại nếu
+        // tầng gọi trình Eligible. Wrapper này không vào production:
+        // đường consume production duy nhất của kho là
+        // `consume_invite_bound`, bind exact `invite_id` (assertion
+        // lời mời đã supersede không ăn lời mời mới; test bound ở
+        // module này + endpoint). Kho vẫn không tự xác thực
+        // mã/link mời: resolver/endpoint phải xác thực mã/link +
+        // eligibility thật trước khi mint assertion bound, và kho
+        // dev chưa nối vào binary.
         let store = store();
         let space_id = SpaceId::new();
         let owner_id = AccountId::new();
@@ -7098,5 +7114,207 @@ mod tests {
                 .unwrap_err(),
             StoreError::ScopeSessionMismatch
         );
+    }
+
+    #[test]
+    fn bound_consume_fence_max_mismatch_cas_no_poison_then_match_limit_poisons() {
+        // Đường bound ở fence MAX: exact-id lệch bị chặn trước
+        // `checked_add`/domain nên CasConflict và ô không poison;
+        // exact-id khớp thì `checked_add` tràn trước domain nên
+        // Poisoned (không phải JoinLimitReached của domain).
+        let store = store();
+        let space_id = SpaceId::new();
+        let owner_id = AccountId::new();
+        let (_, invite_id) = issued_invite_with_id(&store, space_id, owner_id);
+        let recipient = AccountId::new();
+        ensure_presenter(&store, recipient);
+        store.set_invite_fence_for_test(space_id, u64::MAX);
+
+        assert_eq!(
+            store
+                .consume_invite_bound(
+                    &scope(recipient),
+                    space_id,
+                    InviteId::new(),
+                    JoinAttemptId::new(),
+                    JoinEligibility::JoinLimitReached,
+                    invitable(),
+                    at(1),
+                )
+                .unwrap_err(),
+            StoreError::CasConflict
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(owner_id), space_id, T0)
+                .unwrap(),
+            u64::MAX,
+            "exact-id lệch ở fence MAX không poison ô"
+        );
+
+        assert_eq!(
+            store
+                .consume_invite_bound(
+                    &scope(recipient),
+                    space_id,
+                    invite_id,
+                    JoinAttemptId::new(),
+                    JoinEligibility::JoinLimitReached,
+                    invitable(),
+                    at(1),
+                )
+                .unwrap_err(),
+            StoreError::Poisoned,
+            "bound khớp ở fence MAX: tràn fence trước domain, không JoinLimitReached"
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(owner_id), space_id, T0)
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+        assert_eq!(
+            store
+                .consume_invite_bound(
+                    &scope(recipient),
+                    space_id,
+                    invite_id,
+                    JoinAttemptId::new(),
+                    JoinEligibility::Eligible,
+                    invitable(),
+                    at(2),
+                )
+                .unwrap_err(),
+            StoreError::Poisoned,
+            "ô đã poison không hồi phục ở đường bound"
+        );
+    }
+
+    #[test]
+    fn bound_consume_retry_at_fence_max_poisons_not_retry() {
+        // Exact-retry cùng tài khoản + cùng attempt vốn trả Retry,
+        // nhưng ở fence MAX `checked_add` chạy trước domain nên ô
+        // poison thay vì Retry (endpoint ánh xạ Poisoned thành
+        // Invalid generic; doc invite_endpoint).
+        let store = store();
+        let space_id = SpaceId::new();
+        let owner_id = AccountId::new();
+        let (_, invite_id) = issued_invite_with_id(&store, space_id, owner_id);
+        let recipient = AccountId::new();
+        ensure_presenter(&store, recipient);
+        let attempt = JoinAttemptId::new();
+        let (fence, outcome) = store
+            .consume_invite_bound(
+                &scope(recipient),
+                space_id,
+                invite_id,
+                attempt,
+                JoinEligibility::Eligible,
+                invitable(),
+                at(1),
+            )
+            .unwrap();
+        assert_eq!((fence, outcome), (2, ConsumeOutcome::Consumed));
+
+        store.set_invite_fence_for_test(space_id, u64::MAX);
+        assert_eq!(
+            store
+                .consume_invite_bound(
+                    &scope(recipient),
+                    space_id,
+                    invite_id,
+                    attempt,
+                    JoinEligibility::Eligible,
+                    invitable(),
+                    at(2),
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(owner_id), space_id, T0)
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+        assert_eq!(
+            store
+                .consume_invite_bound(
+                    &scope(recipient),
+                    space_id,
+                    invite_id,
+                    attempt,
+                    JoinEligibility::Eligible,
+                    invitable(),
+                    at(3),
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+    }
+
+    #[test]
+    fn bound_consume_binding_tamper_and_active_none_poison_permanently() {
+        // Đường bound trên aggregate sai binding / Active(None):
+        // take poison ô vĩnh viễn trước exact-id/checked_add/domain
+        // (kể cả eligibility chạm trần cũng Poisoned, không
+        // JoinLimitReached), generation/bound sau đó đều Poisoned.
+        let store = store();
+        let recipient = AccountId::new();
+        ensure_presenter(&store, recipient);
+        type Tamper = fn(&InMemoryDevStore, SpaceId);
+        let cases: [(&str, Tamper); 2] = [
+            (
+                "binding lệch",
+                InMemoryDevStore::tamper_invite_slot_binding_for_test,
+            ),
+            (
+                "Active(None)",
+                InMemoryDevStore::set_invite_slot_active_none_for_test,
+            ),
+        ];
+        for (name, tamper) in cases {
+            let space_id = SpaceId::new();
+            let owner_id = AccountId::new();
+            let (_, invite_id) = issued_invite_with_id(&store, space_id, owner_id);
+            tamper(&store, space_id);
+            assert_eq!(
+                store
+                    .consume_invite_bound(
+                        &scope(recipient),
+                        space_id,
+                        invite_id,
+                        JoinAttemptId::new(),
+                        JoinEligibility::JoinLimitReached,
+                        invitable(),
+                        at(1),
+                    )
+                    .unwrap_err(),
+                StoreError::Poisoned,
+                "{name}: bound consume phải poison ô"
+            );
+            assert_eq!(
+                store
+                    .invite_slot_generation(&scope(owner_id), space_id, T0)
+                    .unwrap_err(),
+                StoreError::Poisoned,
+                "{name}: generation sau poison"
+            );
+            assert_eq!(
+                store
+                    .consume_invite_bound(
+                        &scope(recipient),
+                        space_id,
+                        invite_id,
+                        JoinAttemptId::new(),
+                        JoinEligibility::Eligible,
+                        invitable(),
+                        at(2),
+                    )
+                    .unwrap_err(),
+                StoreError::Poisoned,
+                "{name}: bound consume không hồi phục ô"
+            );
+        }
     }
 }
