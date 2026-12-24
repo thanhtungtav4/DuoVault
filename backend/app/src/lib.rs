@@ -86,7 +86,11 @@
 //! giữ pub vì fixture app dựng record — Tech Lead đã
 //! quyết giữ cặp cùng mức với `VaultTransfer::rehydrate`,
 //! không thu hẹp trong đợt này; đây không phải tiền lệ
-//! để mở pub vì tiện test/fixture cho hàm khác. Actor
+//! để mở pub vì tiện test/fixture cho hàm khác. Follow-up
+//! ngoài phạm vi đợt này: 2 hàm relay admission
+//! `SessionByteMeter::rehydrate`/
+//! `RelayAdmissionLedger::rehydrate` (crate relay) chưa
+//! thu, đánh giá caller ngoài crate ở phần riêng. Actor
 //! `None` của singles
 //! effectuate/complete chỉ còn ở private/`pub(crate)` nội
 //! bộ domain, composite enforce máy đích, docs-sync
