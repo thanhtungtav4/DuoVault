@@ -103,10 +103,12 @@
 //! caller hợp lệ ngoài crate hiện không có, wiring cấp vé
 //! thật dựng cả hai trong lib crate này từ trạng thái phía
 //! server. Mỗi block `compile_fail` dưới đây là một block
-//! riêng gọi đúng tên + arity/struct-literal đủ field đó từ
-//! crate ngoài bằng `todo!()` hợp lệ về kiểu; nó chỉ đỏ
-//! (doctest fail) khi đúng tên/arity/field đó tái xuất hiện
-//! gọi/dựng được từ ngoài crate. Disclaimer blindness:
+//! riêng gọi đúng tên + arity/struct-literal đủ field đó,
+//! cộng một block riêng truy cập từng field của
+//! [`ExpectedPresentation`], từ crate ngoài bằng `todo!()`
+//! hợp lệ về kiểu; nó chỉ đỏ (doctest fail) khi đúng
+//! tên/arity/field đó tái xuất hiện gọi/dựng/đọc được từ
+//! ngoài crate. Disclaimer blindness:
 //! block xanh chỉ chứng minh ngoài crate không
 //! mint/dựng **trực tiếp** được hôm nay; không chứng minh kỷ
 //! luật call-site trong crate, facade tương lai không mint
@@ -115,11 +117,17 @@
 //! constructor mint domain `pub`. `todo!()` cũng mù kiểu đối
 //! số: đổi kiểu tham số/field mà vẫn `pub(crate)` thì block
 //! vẫn xanh, chỉ pin tên + arity/field + privacy hôm nay.
-//! Điểm mù struct-literal: thêm/đổi tên field làm block
-//! `ExpectedPresentation` đỏ vì lý do khác (thiếu/thừa/tên
-//! field lạ) mà doctest vẫn xanh như khi privacy chặn, nên
-//! thêm/đổi tên field phải sửa tripwire trong cùng thay đổi;
-//! tripwire không chặn facade/`From`/getter-remint hay kỷ
+//! Tripwire từng field bắt partial re-widen: nới riêng một
+//! field lên `pub` thì block truy cập field đó biên dịch
+//! được và doctest đỏ, dù block struct-literal vẫn bị các
+//! field `pub(crate)` còn lại chặn. Điểm mù thêm/đổi tên
+//! field: thêm/đổi tên field làm block struct-literal (và
+//! block truy cập tên cũ khi đổi tên) đỏ vì lý do khác
+//! (thiếu/thừa/tên field lạ) mà doctest vẫn xanh như khi
+//! privacy chặn; field mới/đổi tên chưa có block riêng thì
+//! không bị bắt, nên thêm/đổi tên field phải thêm/sửa block
+//! từng field tương ứng trong cùng thay đổi; tripwire không
+//! chặn facade/`From`/getter-remint hay kỷ
 //! luật trong crate. Wiring tương lai (router/facade/
 //! resolver/worker/suy digest HMAC/cấp phiên) phải nằm trong
 //! lib crate này, `main.rs` chỉ `build_router`; cấm nới lại
@@ -153,6 +161,84 @@
 //!     issued_at: todo!(),
 //!     expires_at: todo!(),
 //! };
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.ticket_id;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.account_id;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.device_id;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.space_id;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.item_id;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.operation;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.method;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.range;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.body_digest;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.audience_digest;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.challenge_digest;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.issued_at;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let v: ExpectedPresentation = todo!();
+//! let _ = v.expires_at;
 //! ```
 
 use std::cell::Cell;

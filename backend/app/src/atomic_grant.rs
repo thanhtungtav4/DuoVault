@@ -146,11 +146,12 @@
 //! `pub(crate)` — ngoài crate không tự khai kỳ vọng rồi gọi
 //! tiêu thụ standalone được nữa (`new`/`export_snapshot`/
 //! `len`/`is_empty` giữ `pub`). Mỗi block `compile_fail` là
-//! một block riêng dựng struct-literal đủ 6 field / gọi đúng
-//! tên + arity + receiver đó từ crate ngoài bằng `todo!()`
-//! hợp lệ về kiểu; nó chỉ đỏ (doctest fail) khi đúng
-//! field/tên/arity/receiver đó tái xuất hiện dựng/gọi được
-//! từ ngoài crate. Disclaimer blindness: block xanh chỉ
+//! một block riêng dựng struct-literal đủ 6 field, truy cập
+//! từng field của [`ExpectedGrantUse`], hoặc gọi đúng tên +
+//! arity + receiver đó từ crate ngoài bằng `todo!()` hợp lệ
+//! về kiểu; nó chỉ đỏ (doctest fail) khi đúng
+//! field/tên/arity/receiver đó tái xuất hiện dựng/đọc/gọi
+//! được từ ngoài crate. Disclaimer blindness: block xanh chỉ
 //! chứng minh ngoài crate không mint/dựng/gọi **trực tiếp**
 //! được hôm nay; không chứng minh kỷ luật call-site trong
 //! crate, facade tương lai không mint hộ từ ID/digest trần,
@@ -158,13 +159,18 @@
 //! endpoint/store/bundle-field `pub` hay constructor mint
 //! domain `pub`. `todo!()` cũng mù kiểu đối số: đổi kiểu
 //! tham số/field mà vẫn `pub(crate)` thì block vẫn xanh, chỉ
-//! pin tên + arity/field + privacy hôm nay. Điểm mù
-//! struct-literal: thêm/đổi tên field làm block
-//! `ExpectedGrantUse` đỏ vì lý do khác (thiếu/thừa/tên field
-//! lạ) mà doctest vẫn xanh như khi privacy chặn, nên
-//! thêm/đổi tên field phải sửa tripwire trong cùng thay đổi;
-//! tripwire không chặn facade/`From`/getter-remint hay kỷ
-//! luật trong crate. Wiring tương lai (router/facade/
+//! pin tên + arity/field + privacy hôm nay. Tripwire từng
+//! field bắt partial re-widen: nới riêng một field lên `pub`
+//! thì block truy cập field đó biên dịch được và doctest đỏ,
+//! dù block struct-literal vẫn bị các field `pub(crate)` còn
+//! lại chặn. Điểm mù thêm/đổi tên field: thêm/đổi tên field
+//! làm block struct-literal (và block truy cập tên cũ khi đổi
+//! tên) đỏ vì lý do khác (thiếu/thừa/tên field lạ) mà
+//! doctest vẫn xanh như khi privacy chặn; field mới/đổi tên
+//! chưa có block riêng thì không bị bắt, nên thêm/đổi tên
+//! field phải thêm/sửa block từng field tương ứng trong cùng
+//! thay đổi; tripwire không chặn facade/`From`/getter-remint
+//! hay kỷ luật trong crate. Wiring tương lai (router/facade/
 //! resolver/worker/suy digest HMAC/cấp phiên) phải nằm trong
 //! lib crate này, `main.rs` chỉ `build_router`; cấm nới lại
 //! `pub`, cấm shim/wrapper/`pub use` lách, cấm facade `pub`
@@ -185,6 +191,42 @@
 //!     binding: todo!(),
 //!     pending_email_change_retry: todo!(),
 //! };
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ExpectedGrantUse;
+//! let v: ExpectedGrantUse = todo!();
+//! let _ = v.account_id;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ExpectedGrantUse;
+//! let v: ExpectedGrantUse = todo!();
+//! let _ = v.device_id;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ExpectedGrantUse;
+//! let v: ExpectedGrantUse = todo!();
+//! let _ = v.session_id;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ExpectedGrantUse;
+//! let v: ExpectedGrantUse = todo!();
+//! let _ = v.action;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ExpectedGrantUse;
+//! let v: ExpectedGrantUse = todo!();
+//! let _ = v.binding;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ExpectedGrantUse;
+//! let v: ExpectedGrantUse = todo!();
+//! let _ = v.pending_email_change_retry;
 //! ```
 //!
 //! ```compile_fail
