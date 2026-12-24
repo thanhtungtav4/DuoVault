@@ -1005,7 +1005,13 @@ mod tests {
             UnixSeconds::new(1_000),
             UnixSeconds::new(1_300),
             bind,
-            sess.map(AuthSessionId::session_binding),
+            // `None` = bind phiên tươi khác hẳn scope kỳ vọng
+            // (ngoài crate không còn mint không-bind).
+            sess.map(AuthSessionId::session_binding).unwrap_or_else(|| {
+                AuthSessionId::from_server_issued(Uuid::new_v4())
+                    .unwrap()
+                    .session_binding()
+            }),
         );
         authorize_sensitive_action(
             context,
@@ -1107,13 +1113,14 @@ mod tests {
     }
 
     #[test]
-    fn unbound_or_other_session_grant_burns_fail_closed() {
-        // Grant không bind phiên: không có đường tiêu thụ không
-        // phiên, lệch trục phiên và cháy khóa.
+    fn other_session_grant_burns_fail_closed() {
+        // Grant bind phiên tươi khác hẳn scope (fixture `None`:
+        // ngoài crate không còn mint không-bind): lệch trục phiên
+        // và cháy khóa.
         let ledger = AtomicGrantLedger::new(10).unwrap();
-        let unbound = grant_with_session(1, account(), Some(device()), action(), binding(), None);
+        let other = grant_with_session(1, account(), Some(device()), action(), binding(), None);
         assert_eq!(
-            ledger.consume(unbound, expected(), now()).unwrap_err(),
+            ledger.consume(other, expected(), now()).unwrap_err(),
             AtomicGrantError::Mismatch
         );
         assert_eq!(

@@ -6819,22 +6819,44 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction,
         };
-        let evidence = VerifiedReauthentication::from_server_verification_with_binding_and_session(
-            account,
-            device,
-            SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
-            action,
-            method,
-            observed,
-            valid_until,
-            crate::sensitive_action::SensitiveGrantBinding {
-                param_digest: [1; 32],
-                fence_digest: [2; 32],
-                audience_digest: [3; 32],
-                digest_version: 1,
-            },
-            session_binding,
-        );
+        // Helper giữ `Option` để domain test còn ca unbound thật:
+        // `Some` qua bản pub bắt buộc bind, `None` qua bản plain
+        // `pub(crate)` không bind.
+        let evidence = match session_binding {
+            Some(binding) => {
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    account,
+                    device,
+                    SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                    action,
+                    method,
+                    observed,
+                    valid_until,
+                    crate::sensitive_action::SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                    binding,
+                )
+            }
+            None => VerifiedReauthentication::from_server_verification_with_binding(
+                account,
+                device,
+                SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                action,
+                method,
+                observed,
+                valid_until,
+                crate::sensitive_action::SensitiveGrantBinding {
+                    param_digest: [1; 32],
+                    fence_digest: [2; 32],
+                    audience_digest: [3; 32],
+                    digest_version: 1,
+                },
+            ),
+        };
         authorize_sensitive_action(
             context,
             action,

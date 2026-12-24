@@ -525,11 +525,44 @@
 //! Residual: biến thể mạnh hơn
 //! `VerifiedReauthentication::from_server_verification_with_binding_and_session`
 //! và `GrantSessionBinding::from_server_session` vẫn `pub` (caller app
-//! ngoài crate); bản `with_binding` yếu hơn (không bind phiên) đã thu ở
-//! đợt này.
+//! ngoài crate); bản `with_binding` yếu hơn (không bind phiên) đã thu
+//! `pub(crate)`. Tham số phiên của bản `_and_session` bắt buộc
+//! non-`Option` [`GrantSessionBinding`]: ngoài crate không còn đường
+//! mint `VerifiedReauthentication` không-bind (forcing-function, phải
+//! nêu phiên tường minh). Điều này **không** giảm bề mặt forge:
+//! `_and_session` còn `pub` và `GrantSessionBinding::from_server_session`
+//! còn `pub` (chỉ chặn nil) nên caller ngoài crate vẫn forge được bind
+//! phiên tùy ý; endpoint bắt buộc bind fail-closed grant lệch phiên,
+//! còn endpoint không bắt buộc bind vẫn nhận grant bind phiên bất kỳ.
+//! Không claim production wiring cho đường mint này.
 //!
 //! ```compile_fail
 //! let _ = duovault_domain::sensitive_action::VerifiedReauthentication::from_server_verification_with_binding;
+//! ```
+//!
+//! Chữ ký bản `_and_session` được ghim bằng ascription fn-pointer
+//! (mutation nới tham số phiên về `Option<GrantSessionBinding>` làm
+//! doctest này đỏ):
+//!
+//! ```
+//! use duovault_domain::ids::{AccountId, DeviceId, SensitiveOperationId};
+//! use duovault_domain::invite::UnixSeconds;
+//! use duovault_domain::sensitive_action::{
+//!     GrantSessionBinding, ReauthenticationMethod, SensitiveAction,
+//!     SensitiveGrantBinding, VerifiedReauthentication,
+//! };
+//! let _: fn(
+//!     AccountId,
+//!     Option<DeviceId>,
+//!     SensitiveOperationId,
+//!     SensitiveAction,
+//!     ReauthenticationMethod,
+//!     UnixSeconds,
+//!     UnixSeconds,
+//!     SensitiveGrantBinding,
+//!     GrantSessionBinding,
+//! ) -> VerifiedReauthentication =
+//!     VerifiedReauthentication::from_server_verification_with_binding_and_session;
 //! ```
 
 use std::fmt;
@@ -991,7 +1024,8 @@ impl GrantSessionBinding {
 /// `VerifiedReauthentication::from_server_verification_with_binding`
 /// (`pub(crate)`, không bind phiên) và biến thể mạnh hơn
 /// `VerifiedReauthentication::from_server_verification_with_binding_and_session`
-/// vẫn `pub` cho caller app ngoài crate (residual ở doc module), khẳng
+/// vẫn `pub` cho caller app ngoài crate với tham số phiên bắt buộc
+/// non-`Option` (residual ở doc module), khẳng
 /// định server đã xác minh khẳng định thiết bị/khóa khôi phục. Bằng
 /// chứng tiêu hao theo giá trị khi trình cho cổng, kể cả khi bị từ
 /// chối — không trình lại cho đích khác.
@@ -1038,7 +1072,7 @@ impl VerifiedReauthentication {
         valid_until: UnixSeconds,
         binding: SensitiveGrantBinding,
     ) -> Self {
-        Self::from_server_verification_with_binding_and_session(
+        Self::from_parts(
             account_id,
             device_id,
             operation_id,
@@ -1052,13 +1086,39 @@ impl VerifiedReauthentication {
     }
 
     /// Như `Self::from_server_verification_with_binding` kèm
-    /// [`GrantSessionBinding`] của phiên đăng nhập đã xác thực lại:
-    /// grant mint ra mang binding này để endpoint bắt buộc bind đối
-    /// chiếu với phiên của scope trình grant. `None` là không bind;
-    /// endpoint bắt buộc bind sẽ từ chối grant như vậy fail-closed.
+    /// [`GrantSessionBinding`] bắt buộc (non-`Option`) của phiên đăng
+    /// nhập đã xác thực lại: grant mint ra mang binding này để
+    /// endpoint bắt buộc bind đối chiếu với phiên của scope trình
+    /// grant, lệch phiên bị từ chối fail-closed. Ngoài crate không
+    /// còn đường mint bằng chứng không-bind qua hàm này.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn from_server_verification_with_binding_and_session(
+        account_id: AccountId,
+        device_id: Option<DeviceId>,
+        operation_id: SensitiveOperationId,
+        action: SensitiveAction,
+        method: ReauthenticationMethod,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        binding: SensitiveGrantBinding,
+        session_binding: GrantSessionBinding,
+    ) -> Self {
+        Self::from_parts(
+            account_id,
+            device_id,
+            operation_id,
+            action,
+            method,
+            observed_at,
+            valid_until,
+            binding,
+            Some(session_binding),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_parts(
         account_id: AccountId,
         device_id: Option<DeviceId>,
         operation_id: SensitiveOperationId,
@@ -7963,7 +8023,7 @@ mod tests {
                 audience_digest: [3; 32],
                 digest_version: 1,
             },
-            Some(binding),
+            binding,
         );
         assert!(
             evidence

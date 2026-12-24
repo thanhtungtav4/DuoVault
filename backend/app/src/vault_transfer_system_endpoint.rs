@@ -1232,7 +1232,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    Some(binding),
+                    binding,
                 ),
             ),
             SensitiveActionPolicy {

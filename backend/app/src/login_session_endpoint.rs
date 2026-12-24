@@ -692,7 +692,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    Some(actor_session.session_binding()),
+                    actor_session.session_binding(),
                 ),
             ),
             SensitiveActionPolicy {

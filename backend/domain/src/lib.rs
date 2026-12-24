@@ -1603,7 +1603,7 @@
 //!   `device.directive_not_available`, không tuyên bố AC đạt; điểm
 //!   chờ Smith trong doc của [`device_directive`].
 //! - **Mint visibility (đợt narrow 48 hàm + seal 9 plain bind
-//!   phiên)**: đúng 48 hàm đã thu
+//!   phiên + bind bắt buộc `VerifiedReauthentication`)**: đúng 48 hàm đã thu
 //!   `pub(crate)` kèm một doctest `compile_fail` path-expression mỗi hàm
 //!   gom ở doc module tương ứng (Tier A 10: ba khẳng định audit/lookup
 //!   `from_server_verification` của
@@ -1649,15 +1649,19 @@
 //!   `VerifiedOperationRecordAssertion`,
 //!   `VerifiedRelayCleanupAssertion`). Riêng seal
 //!   `VerifiedReauthentication::from_server_verification_with_binding`
-//!   (Tier B) không giảm bề mặt forge của `VerifiedReauthentication`:
-//!   bản `from_server_verification_with_binding_and_session(..., None)`
-//!   còn `pub` tương đương hệt bản `with_binding` đã seal (chính bản đó
-//!   ủy quyền với `None`), và `GrantSessionBinding::from_server_session`
-//!   còn `pub` (chỉ chặn nil) nên caller ngoài crate forge được cả
-//!   binding phiên tùy ý; chỉ endpoint bắt buộc bind phiên mới
-//!   fail-closed bản `None` (grant không bind bị từ chối ở đó), còn
-//!   endpoint không bắt buộc bind vẫn nhận bản `None` như `with_binding`
-//!   cũ. Residual `pub` caller-trusted ngoài inventory mint (Low, không
+//!   (Tier B) kèm tham số phiên bắt buộc non-`Option` của bản
+//!   `from_server_verification_with_binding_and_session` đóng đường
+//!   mint `VerifiedReauthentication` không-bind ngoài crate
+//!   (forcing-function: caller ngoài crate phải nêu phiên tường
+//!   minh; bản plain `with_binding` `pub(crate)` chỉ còn nội bộ
+//!   domain/test). Điều này **không** giảm bề mặt forge của
+//!   `VerifiedReauthentication`: bản `_and_session` còn `pub` và
+//!   `GrantSessionBinding::from_server_session` còn `pub` (chỉ chặn
+//!   nil) nên caller ngoài crate forge được bind phiên tùy ý; chỉ
+//!   endpoint bắt buộc bind phiên mới fail-closed grant lệch phiên,
+//!   còn endpoint không bắt buộc bind vẫn nhận grant bind phiên bất
+//!   kỳ. Không claim production wiring cho đường mint này.
+//!   Residual `pub` caller-trusted ngoài inventory mint (Low, không
 //!   đổi ở đợt này): `ChangedFields` còn `pub` const singleton
 //!   (`EMPTY` cộng sáu const trường, `Copy`, `bits`/`contains`) và
 //!   variant `pub`

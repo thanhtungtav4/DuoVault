@@ -1068,9 +1068,10 @@ mod tests {
     }
 
     /// Grant và assertion bind hai phiên độc lập để test ghép
-    /// chéo phiên: grant `None` = không bind, assertion `None` =
-    /// bind phiên tươi khác hẳn mọi scope (plain không-bind đã
-    /// seal `pub(crate)` ở domain).
+    /// chéo phiên: grant `None` và assertion `None` đều = bind
+    /// phiên tươi khác hẳn mọi scope (ngoài crate không còn mint
+    /// không-bind: plain đã seal `pub(crate)`, bản `_and_session`
+    /// bắt buộc `GrantSessionBinding` non-`Option`).
     #[allow(clippy::too_many_arguments)]
     fn approval_evidence_cross(
         f: &Fx,
@@ -1110,7 +1111,9 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    session.map(AuthSessionId::session_binding),
+                    session
+                        .map(AuthSessionId::session_binding)
+                        .unwrap_or_else(|| new_session_id().session_binding()),
                 ),
             ),
             SensitiveActionPolicy {
@@ -1236,7 +1239,7 @@ mod tests {
                     },
                     // Grant bind phiên của actor trình grant:
                     // nguồn khi khởi tạo, đích khi initiate.
-                    Some(fixture_session(f, actor).session_binding()),
+                    fixture_session(f, actor).session_binding(),
                 ),
             ),
             SensitiveActionPolicy {
@@ -1482,7 +1485,9 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    session.map(AuthSessionId::session_binding),
+                    session
+                        .map(AuthSessionId::session_binding)
+                        .unwrap_or_else(|| new_session_id().session_binding()),
                 ),
             ),
             SensitiveActionPolicy {
@@ -1493,9 +1498,10 @@ mod tests {
         .unwrap()
     }
 
-    /// Grant revoke không bind phiên (đường mint cũ): endpoint
-    /// phải chối generic dù mọi trục khác đúng.
-    fn revoke_grant_unbound(
+    /// Grant revoke bind phiên tươi khác hẳn scope (ngoài crate
+    /// không còn mint không-bind): endpoint phải chối generic dù
+    /// mọi trục khác đúng.
+    fn revoke_grant_other_session(
         f: &Fx,
         operation: DeviceOperationId,
         actor: DeviceId,
@@ -4315,7 +4321,7 @@ mod tests {
                 .unwrap_err(),
             &f,
         );
-        // Grant không bind phiên cũng chối, cùng lỗi generic.
+        // Grant bind phiên tươi khác scope cũng chối, cùng lỗi generic.
         assert_generic(
             endpoint
                 .revoke_device(
@@ -4324,7 +4330,7 @@ mod tests {
                     revoke_op,
                     f.primary,
                     &snap,
-                    revoke_grant_unbound(&f, revoke_op, f.secondary, f.primary, 210),
+                    revoke_grant_other_session(&f, revoke_op, f.secondary, f.primary, 210),
                     at(210),
                     expected_grant_binding(),
                 )

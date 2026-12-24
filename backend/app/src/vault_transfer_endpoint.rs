@@ -1340,8 +1340,9 @@ mod tests {
         )
     }
 
-    /// Grant bind phiên cho trước (`None` = không bind, đường
-    /// mint cũ endpoint phải chối).
+    /// Grant bind phiên cho trước (`None` = bind phiên tươi khác
+    /// hẳn mọi scope, endpoint phải chối; ngoài crate không còn
+    /// mint không-bind).
     fn grant_at(
         f: &Fx,
         actor: DeviceId,
@@ -1379,7 +1380,9 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    session.map(AuthSessionId::session_binding),
+                    session
+                        .map(AuthSessionId::session_binding)
+                        .unwrap_or_else(|| new_session().session_binding()),
                 ),
             ),
             SensitiveActionPolicy {
@@ -1815,11 +1818,11 @@ mod tests {
     }
 
     #[test]
-    fn create_generic_matrix_unbound_grant_wrong_session_presenter_snapshot_stale() {
+    fn create_generic_matrix_other_session_grant_wrong_session_presenter_snapshot_stale() {
         let (store, f) = setup();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
 
-        // Grant không bind / bind phiên đích, khẳng định ghép
+        // Grant bind phiên tươi khác scope / bind phiên đích, khẳng định ghép
         // cặp bind phiên khác / bind chéo phiên đích / bind phiên lạ
         // (grant đúng), presenter là đích / actor ảnh chụp lệch
         // presenter / scope stale: cùng một lỗi generic, không
@@ -2044,7 +2047,7 @@ mod tests {
         let (mut transfer, ..) = create_via_endpoint(&endpoint, &f);
         let generation = transfer.generation();
 
-        // Presenter nguồn initiate / grant đích không bind /
+        // Presenter nguồn initiate / grant đích bind phiên tươi khác scope /
         // grant bind phiên nguồn trình ở phiên đích: generic,
         // aggregate nguyên vẹn (pha Paired cũng chưa initiate
         // được, nhưng lỗi không phân biệt nguyên nhân).
@@ -2841,7 +2844,7 @@ mod tests {
                             audience_digest: [3; 32],
                             digest_version: 1,
                         },
-                        Some(session.session_binding()),
+                        session.session_binding(),
                     ),
                 ),
                 SensitiveActionPolicy {
@@ -3436,7 +3439,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    Some(f.source_session.session_binding()),
+                    f.source_session.session_binding(),
                 ),
             ),
             SensitiveActionPolicy {
@@ -3575,7 +3578,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    Some(actor_session.session_binding()),
+                    actor_session.session_binding(),
                 ),
             ),
             SensitiveActionPolicy {

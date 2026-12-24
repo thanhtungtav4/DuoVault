@@ -5863,7 +5863,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    Some(fixture_session_id(f.account, f.primary).session_binding()),
+                    fixture_session_id(f.account, f.primary).session_binding(),
                 ),
             ),
             SensitiveActionPolicy {
@@ -5979,7 +5979,7 @@ mod tests {
                             },
                             // Grant bind phiên của actor trình grant:
                             // nguồn khi khởi tạo, đích khi initiate.
-                            Some(fixture_session_id(f.account, actor).session_binding()),
+                            fixture_session_id(f.account, actor).session_binding(),
                         ),
                     ),
                     SensitiveActionPolicy {
@@ -6973,7 +6973,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    Some(fixture_session_id(f.account, actor).session_binding()),
+                    fixture_session_id(f.account, actor).session_binding(),
                 ),
             ),
             SensitiveActionPolicy {
@@ -11519,7 +11519,7 @@ mod tests {
                         audience_digest: [3; 32],
                         digest_version: 1,
                     },
-                    Some(fixture_session_id(a.account, a.primary).session_binding()),
+                    fixture_session_id(a.account, a.primary).session_binding(),
                 ),
             ),
             SensitiveActionPolicy {
@@ -11739,7 +11739,7 @@ mod tests {
                     at(340),
                     at(450),
                     fresh_binding,
-                    Some(fixture_session_id(f.account, f.primary).session_binding()),
+                    fixture_session_id(f.account, f.primary).session_binding(),
                 ),
             ),
             SensitiveActionPolicy {
