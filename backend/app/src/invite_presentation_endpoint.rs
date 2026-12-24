@@ -76,7 +76,16 @@
 //!   cùng join intent/attempt lẽ ra trả `Retry`, đếm thêm
 //!   một mốc như lần trình mới — cấm retry mù ở caller. Cạn
 //!   quota là generic `Invalid` kể cả kết cục lẽ ra `Retry`
-//!   hay `JoinLimitReached` (quota cạn che cả hai).
+//!   hay `JoinLimitReached` (quota cạn che cả hai). Resolver
+//!   thật phải giữ `attempt` **ổn định theo join intent**
+//!   (cùng một ý định tham gia trình lại cùng attempt, intent
+//!   mới mint attempt mới) và resolve được cả lời mời **đã
+//!   consumed** cho exact-retry cùng attempt, không chỉ lời
+//!   mời còn hiệu lực, để exact-retry trả `Retry`; mint
+//!   attempt mới mỗi lần trình là exact-retry mất `Retry`
+//!   thành generic `Invalid` (khác attempt sau khi đã tiêu
+//!   hao) trong khi quota vẫn đốt như thường (hợp đồng
+//!   attempt ở doc [`crate::invite_endpoint`]).
 //! - **Outcome-blind**: quota không hoàn/reset ở mọi kết cục
 //!   sau admission, gồm `resolve` trả `None`, recipient
 //!   trong assertion lệch scope, probe presenter `Revoked`/
@@ -88,6 +97,16 @@
 //!   viên mã/link: cấm batch/vòng lặp resolve nhiều ứng
 //!   viên trong một closure dưới một quota; mỗi ứng viên
 //!   thêm là một `present_invite` mới qua admission mới.
+//!   Closure `resolve` **chỉ được resolve** ứng viên đó
+//!   (lookup + so hash + mint assertion trả về ở wiring
+//!   thật): cấm mọi side-effect trong closure — không đệ
+//!   quy/lồng `present_invite`/`consume_invite` hay thao
+//!   tác lời mời khác, không admission lồng vào limiter,
+//!   không ghi store/audit, không gửi mail/thông báo, không
+//!   mutate trạng thái ngoài assertion trả về. Composite
+//!   không ép được điều này bằng kiểu (closure seam fake,
+//!   residual dưới); đó là kỷ luật wiring thật trong crate,
+//!   và quota chỉ đếm một mốc bất kể closure làm gì thêm.
 //! - Mọi lỗi chối — scope stale, limiter chối, `resolve`
 //!   `None`, recipient lệch, probe/store từ chối — là
 //!   [`InviteConsumeEndpointError::Invalid`] duy nhất sẵn có,
@@ -151,10 +170,21 @@
 //!   probe derivation đầy đủ mỗi lần gọi vẫn là chi phí
 //!   khuếch đại, contention guard bundles chưa đóng.
 //! - Timing/activity oracle còn nguyên: chối-limiter nhanh
-//!   hơn resolve/consume, quét toàn trục lúc đầy trần khóa
-//!   là oracle mạnh hơn, trạng thái chạm trần/timing dò được
-//!   mức hoạt động trình mã của một khóa thiết bị/IP (xem
-//!   doc limiter). Fake/in-memory một tiến trình: restart
+//!   hơn resolve/consume, và ngay trong nhánh **đã qua
+//!   admission** thời gian cũng lệch theo kết cục —
+//!   `resolve` trả `None` dừng ngay sau resolve (không gọi
+//!   endpoint), recipient trong assertion lệch scope chối ở
+//!   cổng bind trước probe/store, cả hai nhanh hơn đường
+//!   recipient khớp phải chạy probe presenter + store/domain
+//!   (kể cả khi store cuối cùng từ chối); lỗi generic giống
+//!   hệt nhau nhưng timing vẫn phân biệt được unknown/
+//!   recipient-lệch với đường khớp, composite không san
+//!   bằng thời gian (không dummy work/constant-time ở fake
+//!   này, wiring thật phải tự chốt). Quét toàn trục lúc đầy
+//!   trần khóa là oracle mạnh hơn, trạng thái chạm trần/
+//!   timing dò được mức hoạt động trình mã của một khóa
+//!   thiết bị/IP (xem doc limiter). Fake/in-memory một
+//!   tiến trình: restart
 //!   mất bộ đếm, đa instance chia quota, chưa persistence
 //!   limiter, nhỏ giọt 10/giờ/thiết bị + 30/giờ/IP không
 //!   trần ngày, trần số khóa đầy do xoay khóa (Sybil) chối
@@ -288,7 +318,9 @@ impl<'a> InvitePresentationEndpoint<'a> {
     /// exact-retry: doc module). Wiring thật: một admission =
     /// đúng một ứng viên mã/link, cấm batch nhiều ứng viên
     /// trong một closure (doc module). Trình lại là lần trình
-    /// mới, qua admission mới và đếm thêm.
+    /// mới, qua admission mới và đếm thêm. Closure `resolve`
+    /// chỉ được resolve đúng ứng viên đó: cấm side-effect/
+    /// đệ quy/lồng admission trong closure (doc module).
     ///
     /// # Errors
     /// [`InviteConsumeEndpointError::Invalid`] generic cho
@@ -1418,6 +1450,35 @@ mod tests {
             "đúng trần thiết bị được admission tới resolve"
         );
         assert_eq!(w.fence(&endpoint, 300), 1);
+    }
+
+    #[test]
+    fn resolve_reenters_limiter_lock_already_released() {
+        // Pin khóa limiter đã nhả trước resolve: admission
+        // thô re-enter ngay trong closure phải qua được (giữ
+        // Mutex qua resolve là deadlock, test treo). Fixture
+        // cố ý vi phạm kỷ luật "closure chỉ resolve" của doc
+        // module chỉ để pin thứ tự nhả khóa — không phải
+        // wiring được phép, cấm đệ quy/side-effect thật.
+        let w = world();
+        let endpoint = w.endpoint();
+        let composite = w.composite(&endpoint);
+        let scope = scope_at(&w.recipient_fx, 0);
+        let limiter = &w.limiter;
+        assert_invalid(
+            composite
+                .present_invite(&scope, device_key(1), ip_key(1), at(300), |server_now| {
+                    limiter
+                        .admit_invite_consume(device_key(2), ip_key(2), server_now)
+                        .unwrap();
+                    None
+                })
+                .unwrap_err(),
+        );
+        assert_eq!(w.fence(&endpoint, 300), 1, "lời mời không bị ăn");
+        // Mốc của lần trình ngoài vẫn tiêu đúng một trên
+        // khóa thiết bị 1 (re-enter đốt khóa 2 riêng).
+        assert_one_device_quota_consumed(&composite, &scope, 1, 300);
     }
 
     #[test]
