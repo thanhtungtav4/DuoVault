@@ -877,6 +877,174 @@ class ContractConstantTests(unittest.TestCase):
         self.assertEqual(steps[3].parameters, (7,))
 
 
+class GrandfatherPreflightTests(unittest.TestCase):
+    """G1 grandfather count: pure evaluator + exact SQL shape.
+
+    The SQL is data only (nothing executes it here, no
+    PostgreSQL 17 evidence yet -- that residual stays open);
+    these tests pin its structure exactly so loosening a
+    branch -- flipping the backup reauth test to IS NULL,
+    dropping one axis, dropping the candidate account join --
+    turns the suite red instead of failing open at G1.
+    """
+
+    PENDING_AXES = (
+        "pending_id",
+        "pending_fingerprint_digest",
+        "pending_platform_digest",
+        "pending_digest_version",
+    )
+    PROMOTE_AXES = (
+        "snapshot_sequence",
+        "begin_operation_id",
+        "complete_operation_id",
+        "manifest_digest",
+        "restore_completed_at",
+        "latest_complete_sequence",
+        "writing_present",
+        "newer_complete_all_unusable",
+    )
+
+    def test_evaluator_zero_zero_passes(self):
+        self.assertIsNone(
+            mr.evaluate_grandfather_preflight_counts(0, 0))
+
+    def test_evaluator_nonempty_raises_stable_code_with_counts(self):
+        for enroll, backup in ((1, 0), (0, 1), (3, 5)):
+            with self.subTest(enroll=enroll, backup=backup):
+                with self.assertRaises(
+                        mr.GrandfatherPreflightNonemptyError) as caught:
+                    mr.evaluate_grandfather_preflight_counts(
+                        enroll, backup)
+                self.assertEqual(
+                    caught.exception.code,
+                    "grandfather_preflight_nonempty")
+                message = str(caught.exception)
+                self.assertIn("enroll_count=%d" % enroll, message)
+                self.assertIn(
+                    "backup_promote_count=%d" % backup, message)
+
+    def test_evaluator_invalid_count_each_position(self):
+        class IntSubclass(int):
+            pass
+
+        for bad in (True, False, 1.0, "0", None, -1, IntSubclass(0)):
+            for args in ((bad, 0), (0, bad)):
+                with self.subTest(args=args):
+                    with self.assertRaises(
+                            mr.GrandfatherPreflightInvalidCountError
+                    ) as caught:
+                        mr.evaluate_grandfather_preflight_counts(*args)
+                    self.assertEqual(
+                        caught.exception.code,
+                        "grandfather_preflight_invalid_count")
+                    self.assertNotIsInstance(
+                        caught.exception,
+                        mr.GrandfatherPreflightNonemptyError)
+        # A malformed count is judged before a non-empty one:
+        # it must never hide behind the other branch.
+        with self.assertRaises(
+                mr.GrandfatherPreflightInvalidCountError):
+            mr.evaluate_grandfather_preflight_counts(1, "0")
+        with self.assertRaises(
+                mr.GrandfatherPreflightInvalidCountError):
+            mr.evaluate_grandfather_preflight_counts(None, 1)
+
+    def test_count_sql_is_one_readonly_select_two_counts(self):
+        sql = mr.GRANDFATHER_PREFLIGHT_COUNT_SQL
+        stripped = sql.strip()
+        # One SELECT statement; the second SELECT keyword is
+        # the prescribed scalar min(begun_at) subquery.
+        self.assertTrue(stripped.startswith("SELECT\n"))
+        self.assertTrue(stripped.endswith(";"))
+        self.assertEqual(sql.count(";"), 1)
+        self.assertEqual(sql.count("SELECT"), 2)
+        self.assertEqual(sql.count("count(*) FILTER ("), 2)
+        self.assertIn("AS grandfather_enroll_count", sql)
+        self.assertIn("AS grandfather_backup_promote_count", sql)
+        # No parameters; the only returned columns are the two
+        # count aliases, never an account/device identifier.
+        self.assertNotIn("$", sql)
+        self.assertEqual(sql.count(" AS grandfather_"), 2)
+        self.assertNotRegex(sql, r"\b(account_id|device_id)\s+AS\b")
+        # Schema-qualified throughout, so search_path='' works.
+        self.assertIn("\nFROM app.account_device_registries AS head",
+                      sql)
+        self.assertIn(
+            "\nLEFT JOIN app.account_devices AS candidate", sql)
+        self.assertIn(
+            "FROM app.account_pending_device_begin_refs", sql)
+        lowered = sql.lower()
+        for forbidden in ("insert", "update", "delete", "grant",
+                          "revoke", "create", "alter", "drop",
+                          "truncate", "copy"):
+            self.assertNotRegex(
+                lowered, r"\b%s\b" % forbidden, msg=forbidden)
+
+    def test_count_sql_axes_cross_axis_and_reauth_exact(self):
+        sql = mr.GRANDFATHER_PREFLIGHT_COUNT_SQL
+        # Every one of the twelve axes IS NULL exactly twice:
+        # its own branch plus the cross-axis branch, so a
+        # partial/cross-axis non-NULL head is never counted.
+        for axis in self.PENDING_AXES + self.PROMOTE_AXES:
+            self.assertEqual(
+                sql.count(
+                    "head.last_operation_%s IS NULL" % axis),
+                2, msg=axis)
+        # Reauth is branch-exact, never a shared IS NULL test:
+        # enroll NULL once, backup 'recovery_key' once.
+        self.assertEqual(
+            sql.count("head.last_operation_reauth_method IS NULL"),
+            1)
+        self.assertEqual(
+            sql.count(
+                "head.last_operation_reauth_method"
+                " = 'recovery_key'"),
+            1)
+        self.assertEqual(
+            sql.count("head.last_operation_kind = 'enroll'"), 1)
+        self.assertEqual(
+            sql.count("head.last_operation_kind = 'promote'"), 1)
+        self.assertEqual(
+            sql.count(
+                "head.last_operation_transfer_path"
+                " = 'backup_restore'"),
+            1)
+        # No status/generation/method/actor filter may hide a
+        # grandfather head from the count.
+        for absent in ("status", "generation",
+                       "enrollment_method", "actor"):
+            self.assertNotIn(absent, sql)
+
+    def test_count_sql_candidate_join_and_refs_exact(self):
+        sql = mr.GRANDFATHER_PREFLIGHT_COUNT_SQL
+        # Candidate joins on account AND target device: an
+        # absent candidate or another account's device row
+        # leaves enrolled_at NULL and is not counted.
+        self.assertEqual(
+            sql.count(
+                "ON candidate.account_id = head.account_id"), 1)
+        self.assertEqual(
+            sql.count(
+                "AND candidate.device_id"
+                " = head.last_operation_target_device_id"),
+            1)
+        # Non-legacy-provable: enrolled_at at or after the
+        # earliest begin ref of the same account, timestamptz
+        # compared directly -- no flooring/truncation, and the
+        # refs subquery touches only account_id/begun_at.
+        self.assertEqual(sql.count("candidate.enrolled_at >= ("), 1)
+        self.assertEqual(sql.count("SELECT min(begun_at)"), 1)
+        self.assertEqual(sql.count("begun_at"), 1)
+        self.assertEqual(
+            sql.count("app.account_pending_device_begin_refs"), 1)
+        self.assertEqual(
+            sql.count("WHERE account_id = head.account_id"), 1)
+        lowered = sql.lower()
+        for forbidden in ("floor", "date_trunc", "extract"):
+            self.assertNotIn(forbidden, lowered)
+
+
 class AppliedJsonTests(unittest.TestCase):
     def test_bare_list_and_object_shapes(self):
         row = {"version": 1, "name": "0001_first.sql",

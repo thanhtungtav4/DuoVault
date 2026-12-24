@@ -39,7 +39,10 @@ with a real PostgreSQL and a chosen driver) must follow:
 * ``SESSION_SETUP_STATEMENTS``, ``STATE_SCHEMA_DDL``,
   ``STATE_INVENTORY_ASSERT_SQL`` and ``build_apply_steps`` describe,
   as data, what the future executor must do on one pinned session.
-  Nothing here executes them.
+  ``GRANDFATHER_PREFLIGHT_COUNT_SQL`` plus the pure
+  ``evaluate_grandfather_preflight_counts`` are the same kind of
+  contract for the G1 grandfather count.  Nothing here executes
+  them.
 
 The state schema/table in ``STATE_SCHEMA_DDL`` is expected exactly
 by migration 0019's preflight (one table, its PK index, four
@@ -124,6 +127,7 @@ __all__ = [
     "ADVISORY_LOCK_KEY",
     "ADVISORY_LOCK_KEY_SOURCE",
     "ADVISORY_UNLOCK_STATEMENT",
+    "GRANDFATHER_PREFLIGHT_COUNT_SQL",
     "INSERT_STATE_STATEMENT",
     "SESSION_SETUP_STATEMENTS",
     "STATE_READ_STATEMENT",
@@ -139,6 +143,7 @@ __all__ = [
     "build_apply_steps",
     "checksum_bytes",
     "discover_migrations",
+    "evaluate_grandfather_preflight_counts",
     "load_applied_json",
     "main",
     "parse_applied_json",
@@ -640,6 +645,103 @@ VERIFY_STATE_STATEMENT = (
     "WHERE version = $1;"
 )
 
+#: Grandfather preflight count, as data only; nothing here
+#: executes it.  One read-only SELECT statement (the second
+#: SELECT keyword is the prescribed scalar ``min(begun_at)``
+#: subquery), no parameters, every table schema-qualified so it
+#: runs under the pinned ``search_path=''``, returning exactly
+#: one row of two counts and no account/device identifier.
+#:
+#: Executor contract (future G1 executor; no executor exists in
+#: this module and there is no CLI command for this): run this
+#: only once the applied prefix includes 0032, on the pinned
+#: session under the advisory lock, after
+#: ``STATE_INVENTORY_ASSERT_SQL`` and after planning, before the
+#: first real enroll / backup-restore promote traffic and
+#: before any claim that the grandfather residual is closed.
+#: Require exactly one result row, pass both counts to
+#: ``evaluate_grandfather_preflight_counts``, and stop on any
+#: error, a missing or extra row, a NULL count or a count
+#: above zero: never backfill, repair or baseline to make it
+#: pass.  A count above zero is Smith's decision plus a
+#: separate provenance slice, not an in-place fix.  The
+#: advisory lock excludes other runners, not application
+#: writers, so a count taken before G1 opens proves nothing
+#: about the population at opening: re-run it when G1 opens.
+#: The 0032 guard/matrix is what stops the grandfather
+#: population growing once 0032 is applied.  Until this has
+#: run on real PostgreSQL 17 against the real population and
+#: had Dot cross-review, the residual stays open; a zero here
+#: only proves no grandfather-unsupported head remains, not
+#: that every head loads (partial/invalid heads fail closed
+#: separately in the validator/derivation and are deliberately
+#: not counted here).
+#:
+#: Predicate, exact: a head counts as grandfather enroll only
+#: with kind ``enroll``, all four pending axes NULL, all eight
+#: promote axes NULL (cross-axis: a non-NULL promote axis is a
+#: partial/invalid head, not grandfather), reauth NULL, and a
+#: non-legacy-provable candidate -- the ``account_devices``
+#: row joined on both account and the last-operation target
+#: device, with ``enrolled_at`` at or after the earliest begin
+#: ref of the same account, compared as timestamptz directly
+#: (no flooring/truncation).  An absent candidate, or a device
+#: row belonging to another account, does not count.  A head
+#: counts as grandfather backup-restore promote only with
+#: kind ``promote``, transfer path ``backup_restore``, all
+#: eight promote axes NULL, all four pending axes NULL
+#: (cross-axis again) and reauth exactly ``recovery_key`` --
+#: never a shared reauth-IS-NULL test, which would count the
+#: backup branch as zero forever (fail-open); a wrong or NULL
+#: reauth there is invalid, not grandfather, and not counted.
+#: Neither branch filters on device status, generation,
+#: enrollment method or actor: grandfather-ness does not
+#: depend on them and filtering would only hide heads.
+GRANDFATHER_PREFLIGHT_COUNT_SQL = """\
+SELECT
+    count(*) FILTER (
+        WHERE head.last_operation_kind = 'enroll'
+            AND head.last_operation_pending_id IS NULL
+            AND head.last_operation_pending_fingerprint_digest IS NULL
+            AND head.last_operation_pending_platform_digest IS NULL
+            AND head.last_operation_pending_digest_version IS NULL
+            AND head.last_operation_snapshot_sequence IS NULL
+            AND head.last_operation_begin_operation_id IS NULL
+            AND head.last_operation_complete_operation_id IS NULL
+            AND head.last_operation_manifest_digest IS NULL
+            AND head.last_operation_restore_completed_at IS NULL
+            AND head.last_operation_latest_complete_sequence IS NULL
+            AND head.last_operation_writing_present IS NULL
+            AND head.last_operation_newer_complete_all_unusable IS NULL
+            AND head.last_operation_reauth_method IS NULL
+            AND candidate.enrolled_at >= (
+                SELECT min(begun_at)
+                FROM app.account_pending_device_begin_refs
+                WHERE account_id = head.account_id)
+    ) AS grandfather_enroll_count,
+    count(*) FILTER (
+        WHERE head.last_operation_kind = 'promote'
+            AND head.last_operation_transfer_path = 'backup_restore'
+            AND head.last_operation_snapshot_sequence IS NULL
+            AND head.last_operation_begin_operation_id IS NULL
+            AND head.last_operation_complete_operation_id IS NULL
+            AND head.last_operation_manifest_digest IS NULL
+            AND head.last_operation_restore_completed_at IS NULL
+            AND head.last_operation_latest_complete_sequence IS NULL
+            AND head.last_operation_writing_present IS NULL
+            AND head.last_operation_newer_complete_all_unusable IS NULL
+            AND head.last_operation_pending_id IS NULL
+            AND head.last_operation_pending_fingerprint_digest IS NULL
+            AND head.last_operation_pending_platform_digest IS NULL
+            AND head.last_operation_pending_digest_version IS NULL
+            AND head.last_operation_reauth_method = 'recovery_key'
+    ) AS grandfather_backup_promote_count
+FROM app.account_device_registries AS head
+LEFT JOIN app.account_devices AS candidate
+    ON candidate.account_id = head.account_id
+    AND candidate.device_id = head.last_operation_target_device_id;
+"""
+
 # No ^/$ anchors: every use is fullmatch(), so a trailing newline
 # (which $ would match before) can never sneak a name or checksum
 # past validation.
@@ -835,6 +937,18 @@ class BaselineForbiddenError(DriftError):
 
 class InconsistentStateError(DriftError):
     code = "inconsistent_state"
+
+
+class GrandfatherPreflightInvalidCountError(MigrationRunnerError):
+    """A grandfather preflight count was not a non-negative int."""
+
+    code = "grandfather_preflight_invalid_count"
+
+
+class GrandfatherPreflightNonemptyError(MigrationRunnerError):
+    """Grandfather-unsupported heads exist; stop, never repair."""
+
+    code = "grandfather_preflight_nonempty"
 
 
 # ---------------------------------------------------------------------------
@@ -1930,6 +2044,59 @@ def build_apply_steps(migration: MigrationFile) -> Tuple[ApplyStep, ...]:
                  "version, name and sha256 before the next file",
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# Grandfather preflight evaluation (pure; nothing executes here)
+# ---------------------------------------------------------------------------
+
+
+def evaluate_grandfather_preflight_counts(enroll_count: object,
+                                          backup_promote_count: object
+                                          ) -> None:
+    """Fail closed on the two grandfather preflight counts.
+
+    The future G1 executor runs
+    ``GRANDFATHER_PREFLIGHT_COUNT_SQL`` under the contract on
+    that constant (applied prefix includes 0032, pinned
+    session under the advisory lock after
+    ``STATE_INVENTORY_ASSERT_SQL`` and planning, before the
+    first real enroll / backup-restore promote traffic and
+    before any claim the residual is closed; re-run when G1
+    opens because the advisory lock does not exclude
+    application writers), requires exactly one result row --
+    a missing or extra row is the executor's stop, before this
+    function is called -- and passes the two counts here
+    unconverted.  Each count must be exactly ``int``
+    (``type(x) is int``: ``bool``, ``float``, ``str``, ``None``
+    and int subclasses are all rejected, never coerced) and
+    non-negative; anything else raises
+    ``GrandfatherPreflightInvalidCountError`` without echoing
+    the value.  Both counts are validated before either is
+    judged, so a malformed count can never hide behind a
+    non-empty one.  Any count above zero raises
+    ``GrandfatherPreflightNonemptyError`` carrying both counts
+    and no identifier: stop, never backfill/repair/baseline;
+    a non-empty population is Smith's decision plus a separate
+    provenance slice.  Only ``(0, 0)`` returns, and even that
+    closes nothing by itself: the residual stays open until
+    the count has run on real PostgreSQL 17 against the real
+    population with Dot cross-review, and zero only proves no
+    grandfather-unsupported head remains, not that every head
+    loads.
+    """
+    for field, value in (("enroll_count", enroll_count),
+                         ("backup_promote_count",
+                          backup_promote_count)):
+        if type(value) is not int or value < 0:
+            raise GrandfatherPreflightInvalidCountError(
+                "%s must be a non-negative integer" % field)
+    if enroll_count > 0 or backup_promote_count > 0:
+        raise GrandfatherPreflightNonemptyError(
+            "grandfather_preflight_nonempty: enroll_count=%d "
+            "backup_promote_count=%d; grandfather-unsupported "
+            "heads exist, stopping without backfill, repair or "
+            "baseline" % (enroll_count, backup_promote_count))
 
 
 # ---------------------------------------------------------------------------

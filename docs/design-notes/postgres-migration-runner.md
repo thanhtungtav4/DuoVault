@@ -453,6 +453,26 @@ transaction block, hoặc phá tính nguyên tử hàng-trạng-thái-cùng-DDL.
 Migration cần dạng đó phải là thiết kế riêng có review, không phải
 nới runner.
 
+Preflight grandfather G1 cũng là dữ liệu hợp đồng executor trong
+runner, không phải lệnh CLI và không thực thi ở đây: hằng
+`GRANDFATHER_PREFLIGHT_COUNT_SQL` (một SELECT read-only trả hai
+count enroll/backup-restore grandfather-unsupported, không định
+danh, predicate exact gồm trục cross-axis `NULL` canonical ở
+`backend/db/README.md` + header `device_registry_bundle.rs`) cùng
+evaluator thuần `evaluate_grandfather_preflight_counts` fail-closed
+(count sai type/âm là `grandfather_preflight_invalid_count`, count
+> 0 là `grandfather_preflight_nonempty` kèm hai số, cấm
+backfill/repair/baseline); executor chỉ chạy khi applied prefix gồm
+0032, trên pinned session dưới advisory lock sau
+`STATE_INVENTORY_ASSERT_SQL` + plan, trước traffic
+enroll/backup-promote thật đầu tiên và trước tuyên bố đóng
+residual, lỗi/thiếu-thừa hàng/`NULL` count/> 0 đều dừng (> 0 là
+quyết định Smith + slice provenance riêng), advisory lock không
+loại trừ app writer nên chạy lại lúc mở G1, guard 0032 ngăn quần
+thể lớn thêm, và residual còn mở tới khi chứng minh trên
+PostgreSQL 17 thật/quần thể thật + Dot cross-review — không tick
+gate, không nâng AC.
+
 ## CLI plan/verify và applied-state JSON
 
 ```text

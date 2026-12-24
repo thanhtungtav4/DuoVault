@@ -1692,7 +1692,15 @@ là trạng thái lịch sử ở thời điểm viết slice.
   store in-memory, chưa user thật). (b) Preflight G1
   (canonical tại đây và header bundle; design-note chỉ
   trỏ tới) đếm hai nhánh grandfather-unsupported, tổng
-  > 0 là fail-closed, không backfill tại chỗ. Enroll
+  > 0 là fail-closed, không backfill tại chỗ. SQL đếm exact
+  là hằng `GRANDFATHER_PREFLIGHT_COUNT_SQL` trong
+  `migration_runner.py` (một SELECT trả hai count, không định
+  danh) cùng evaluator thuần
+  `evaluate_grandfather_preflight_counts`; hợp đồng executor
+  (prefix gồm 0032, pinned session dưới advisory lock sau
+  `STATE_INVENTORY_ASSERT_SQL` + plan, trước traffic
+  enroll/backup-promote thật đầu tiên, chạy lại lúc mở G1)
+  canonical ở comment/docstring tại đó. Enroll
   grandfather khi `last_operation_kind = 'enroll'` VÀ
   non-legacy-provable (có begin ref trong
   `account_pending_device_begin_refs` VÀ
@@ -1704,7 +1712,9 @@ là trạng thái lịch sử ở thời điểm viết slice.
   NULL (`last_operation_pending_id`,
   `last_operation_pending_fingerprint_digest`,
   `last_operation_pending_platform_digest`,
-  `last_operation_pending_digest_version`) VÀ
+  `last_operation_pending_digest_version`) VÀ 8 trục
+  promote NULL cross-axis (danh sách ở nhánh backup; trục
+  promote non-`NULL` là partial/invalid, không đếm) VÀ
   `last_operation_reauth_method IS NULL`. Backup-restore
   grandfather khi `last_operation_kind = 'promote'` VÀ
   `last_operation_transfer_path = 'backup_restore'` VÀ 8
@@ -1715,7 +1725,9 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `last_operation_restore_completed_at`,
   `last_operation_latest_complete_sequence`,
   `last_operation_writing_present`,
-  `last_operation_newer_complete_all_unusable`) VÀ
+  `last_operation_newer_complete_all_unusable`) VÀ 4 trục
+  pending NULL cross-axis (danh sách ở nhánh enroll; trục
+  pending non-`NULL` là partial/invalid, không đếm) VÀ
   `last_operation_reauth_method = 'recovery_key'` bắt
   buộc. Cấm dùng `last_operation_reauth_method IS NULL`
   chung cho hai nhánh: nhánh backup sẽ đếm 0 vĩnh viễn
