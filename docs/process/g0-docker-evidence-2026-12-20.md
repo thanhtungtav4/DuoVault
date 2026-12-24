@@ -6,6 +6,10 @@
 > không kết luận S11/ADR-0003/ADR-0004. Ô G0 vẫn mở vì migration và CI xanh
 > chưa đạt, và stack container chưa chạy thật được trên máy đo (blocker ở
 > mục 3). Chỉ dữ liệu giả; không dịch vụ thật, không TLS/DNS/tên miền thật.
+>
+> Bổ sung 24/12/2026 (mức báo cáo): parent báo Dot chạy Docker Compose trên
+> Mac PASS — xem mục 10 ở cuối. Lịch sử mục 3/6 giữ nguyên; báo cáo này
+> chưa kèm chi tiết trong repo, chưa đóng D9/ô G0.
 
 - Nền: `main` tại `eea5deb`, cây làm việc sạch trước khi bắt đầu; phần này
   không commit/push (Lead nghiệm thu sau).
@@ -278,8 +282,25 @@ Laravel Rust; app hiện vẫn là khung Axum qua `duovault-runtime`.
 
 ## 9. Việc còn lại để đóng D9
 
-1. Trên máy có Docker: `infra/scripts/dev.sh clean --yes`, `up`, `smoke`,
-   restart stack kiểm tra volume `pgdata`, `down`; ghi lệnh + kết quả vào
-   báo cáo bổ sung.
+1. Đã có báo cáo mức parent (mục 10): Dot chạy Docker Compose trên Mac
+   PASS 24/12/2026. Còn thiếu để nâng thành bằng chứng trong repo: mốc
+   code, provider, lệnh đã chạy và output của lượt chạy đó, kèm
+   cross-review. Chưa có các chi tiết này thì chưa đóng D9/ô G0.
 2. Khi app nối DB: migration thật chạy trong stack dev + bằng chứng.
-3. Đưa thay đổi qua PR để CI xanh; chỉ khi đó mới xét tick ô G0.
+   Báo cáo ở mục 10 không thay bằng chứng này.
+3. Đưa thay đổi qua PR để CI xanh; chỉ khi đó mới xét tick ô G0. Báo cáo
+   ở mục 10 không thay bằng chứng này.
+
+## 10. Bổ sung 24/12/2026 — báo cáo PASS mức parent
+
+Parent báo: Dot chạy Docker Compose trên Mac PASS ngày 24/12/2026.
+
+Mức bằng chứng hiện tại chỉ dừng ở báo cáo đó. Repo chưa có chi tiết của
+lượt chạy: chưa ghi mốc code, provider, lệnh đã chạy hay output. Vì vậy
+đây chưa phải bằng chứng cross-review, chưa đóng D9 và chưa tick ô G0;
+G0 vẫn chưa ký. Không suy diễn từ báo cáo này về health, migration, CI,
+API, Mailpit, volume, provider cụ thể hay mốc code cụ thể.
+
+Trạng thái liên quan giữ nguyên: PG17 chờ rerun `0025–0032`, AC
+25/24/20/0, crypto chưa khóa. Việc còn lại ở mục 9 vẫn áp dụng, với mục
+9.1 nay ở mức báo cáo như trên.

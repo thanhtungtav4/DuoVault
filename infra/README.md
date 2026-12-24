@@ -106,7 +106,11 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   nào chạy stack thật trên máy đo, nên chưa tuyên bố Docker Desktop/
   OrbStack/Colima/Docker Engine đã chạy được. Podman/podman-compose chưa
   được hỗ trợ: `dev.sh` không tự dò chúng và từ chối dạng
-  `DUETVAULT_COMPOSE` trỏ tới chúng.
+  `DUETVAULT_COMPOSE` trỏ tới chúng. Qualifier 24/12/2026: parent báo Dot
+  chạy Docker Compose trên Mac PASS, nhưng repo chưa có chi tiết mốc
+  code/provider/lệnh/output của lượt chạy đó, nên vẫn chưa tuyên bố
+  provider cụ thể nào đã chạy được; báo cáo này chưa phải bằng chứng
+  cross-review, chưa đóng D9/ô G0 (evidence mục 10).
 - Endpoint local là bắt buộc. Trước mọi lệnh compose chạm daemon — và
   trước cả khi sinh `.env.dev` — `dev.sh` đọc endpoint của docker context
   đang chọn (`docker context inspect`) và chỉ chấp nhận
