@@ -345,7 +345,9 @@
 //! lẫn bất kỳ nhóm journal cũ nào,
 //! journal còn chỗ cho nhóm bốn bản ghi trong trần fake 64,
 //! deadline cấu hình tại mốc join) → eligibility suy trong
-//! khóa đếm bundle lành ứng viên đang là thành viên hiện tại
+//! khóa đếm bundle `Active` ứng viên còn khai ở hợp bảo thủ
+//! thành viên hiện tại membership/thành viên vòng đời (như tập
+//! thành viên tombstone; bundle lệch chưa take vẫn đếm suất)
 //! cộng tombstone poison đã biết facts mà ứng viên còn trong tập
 //! thành viên, theo trần free (space poison không liên quan
 //! không chặn join mới; chỉ tombstone không biết facts hoặc
@@ -423,17 +425,33 @@
 //! `complete_join` thu hẹp blast radius bằng tombstone: space
 //! poison đã biết facts mà không liên quan không chặn join mới ở
 //! space lành, ứng viên trong tập thành viên tombstone vẫn đếm
-//! suất trần free và alias trùng tập alias tombstone vẫn chặn,
-//! mọi nhánh chặn vẫn một lỗi generic `invite.invalid` ở endpoint
-//! (không oracle phân biệt nguyên nhân); chỉ tombstone không biết
+//! suất trần free và alias trùng tập alias tombstone vẫn chặn;
+//! bundle `Active` khác chưa take cũng đếm suất theo hợp bảo thủ
+//! membership/vòng đời như tombstone nên bundle lệch (membership
+//! rỗng/khai người khác, vòng đời còn ứng viên, hoặc ngược lại)
+//! không lách trần free trước lần take của chính nó (bundle đang
+//! take đã qua bất biến chéo nên hợp không đổi kết quả của nó;
+//! depart thật vòng đời `member() == None` và membership không
+//! còn ứng viên thì không đếm, không chặn oan). Alias phía
+//! `Active` đối xứng tombstone ở nguồn duy nhất hiện có (alias
+//! thành viên hiện tại/lần rời gần nhất của membership): vòng
+//! đời không giữ alias nên không nguồn dự phòng tương đương —
+//! membership bị thay rỗng/khai alias khác thì alias gốc mất khỏi
+//! cả scan `Active` lẫn tombstone trích sau đó (residual dưới).
+//! Mọi nhánh chặn vẫn một lỗi generic `invite.invalid` ở endpoint
+//! (mã lỗi không phân biệt nguyên nhân; kết cục success/error và
+//! timing tự thân vẫn có thể lộ alias trùng/chạm trần, residual
+//! oracle ở doc endpoint); chỉ tombstone không biết
 //! facts/`Active(None)` khác và mutex poison mới chặn join mới
 //! toàn cục fail-closed, exact-retry `AlreadyJoined` của space
 //! lành vẫn ack trong mọi kịch bản poison của space khác.
-//! Residual tombstone: fact chưa kiểm chứng trích từ chính bundle
-//! có thể đã hỏng/bị thay aggregate, alias không có nguồn dự
-//! phòng đối chiếu nên fact có thể thiếu/sai, kho fake này không
-//! phải persistence (tombstone mất khi restart như mọi dữ liệu
-//! kho, wiring thật phải quyết lại nguồn fact bền); tombstone
+//! Residual tombstone/scan: fact chưa kiểm chứng trích từ chính
+//! bundle có thể đã hỏng/bị thay aggregate, alias không có nguồn
+//! dự phòng đối chiếu (vòng đời không giữ alias) nên fact alias
+//! có thể thiếu/sai ở cả scan `Active` lẫn tombstone, kho fake
+//! này không phải persistence (tombstone mất khi restart như mọi
+//! dữ liệu kho, wiring thật phải quyết lại nguồn fact bền);
+//! tombstone
 //! không biết facts và mutex poison vẫn chặn join mới toàn cục
 //! vĩnh viễn không recovery, space poison và sổ ứng viên poison
 //! không hồi phục; đếm hợp bảo thủ khi membership/vòng đời lệch
@@ -2722,15 +2740,18 @@ impl InMemoryDevStore {
     /// (resolver mint ổn định theo join intent, doc endpoint),
     /// không tự mint khẳng định cấp khóa, không nhận
     /// eligibility/kết cục/người ghi từ caller: eligibility suy
-    /// trong khóa bằng cách đếm bundle lành mà ứng viên là thành
-    /// viên hiện tại cộng tombstone poison đã biết facts mà ứng
-    /// viên còn trong tập thành viên, rồi
+    /// trong khóa bằng cách đếm bundle `Active` mà ứng viên còn
+    /// khai ở hợp bảo thủ thành viên hiện tại membership/thành
+    /// viên vòng đời (như tombstone; bundle lệch chưa take vẫn
+    /// đếm) cộng tombstone poison đã biết facts mà ứng viên còn
+    /// trong tập thành viên, rồi
     /// `join_eligibility(count, FREE_MAX_JOINED_SPACES)`, chính
     /// sách membership là `MembershipPolicy::cto()` nội bộ, kết
     /// cục ghi sổ hard-code `Accepted` bởi chủ, và hiệu ứng suất
-    /// không trả ra ngoài (suất là chính số đếm thành viên hiện
-    /// tại bundle lành + thành viên tombstone poison đã biết
-    /// facts trong kho fake; hiệu ứng audit/notify/hủy lời mời của
+    /// không trả ra ngoài (suất là chính số đếm hợp bảo thủ
+    /// membership/vòng đời của bundle `Active` + thành viên
+    /// tombstone poison đã biết facts trong kho fake; hiệu ứng
+    /// audit/notify/hủy lời mời của
     /// vòng đời chỉ ghi thành bốn bản ghi journal fake trong
     /// kho, không append audit domain/enqueue-dispatch
     /// notification/hủy lời mời hiện tại, residual doc module).
@@ -3821,19 +3842,24 @@ fn bundle_already_joined_exact(
             }
 }
 
-/// Quét trong khóa: số bundle ứng viên đang là thành viên hiện
-/// tại (suất đã tiêu) và alias có trùng thành viên hiện tại/lần
-/// rời gần nhất của bất kỳ bundle nào không. Bundle đang take
-/// xét riêng; slot khác poison với tombstone `Known` xét bằng
-/// chính facts đã giữ (ứng viên trong tập thành viên tombstone
-/// đếm một suất cho space đó, alias trong tập alias tombstone là
-/// trùng), nên space poison không liên quan không chặn join mới.
-/// Slot khác poison `Unknown` hoặc `Active(None)` chưa poison là
-/// không kiểm chứng được (`None`, đường mới abort fail-closed
-/// toàn cục; exact-retry vẫn ack ở caller). Bất biến chéo của
-/// bundle lành khác không kiểm ở đây: thành viên khai trong
-/// membership của chúng vẫn tính vào suất/alias theo hướng bảo
-/// thủ, poison của chính chúng chờ lần take của chúng.
+/// Quét trong khóa: số bundle ứng viên còn khai là thành viên
+/// (suất đã tiêu) và alias có trùng thành viên hiện tại/lần rời
+/// gần nhất của bất kỳ bundle nào không. Bundle đang take xét
+/// riêng; slot khác poison với tombstone `Known` xét bằng chính
+/// facts đã giữ (ứng viên trong tập thành viên tombstone đếm một
+/// suất cho space đó, alias trong tập alias tombstone là trùng),
+/// nên space poison không liên quan không chặn join mới. Slot
+/// khác poison `Unknown` hoặc `Active(None)` chưa poison là không
+/// kiểm chứng được (`None`, đường mới abort fail-closed toàn cục;
+/// exact-retry vẫn ack ở caller). Bất biến chéo của bundle
+/// `Active` khác không kiểm ở đây, nhưng suất đếm hợp bảo thủ cả
+/// hai phía như tombstone (thành viên hiện tại membership hoặc
+/// thành viên vòng đời là ứng viên đều đếm một suất cho bundle
+/// đó) nên bundle lệch chưa take không lách trần; poison của
+/// chính chúng chờ lần take của chúng. Alias chỉ có nguồn
+/// membership (hiện tại/lần rời gần nhất) ở cả phía `Active` lẫn
+/// tombstone — vòng đời không giữ alias nên không hợp dự phòng
+/// được (residual doc module).
 fn scan_joined_spaces_and_alias(
     inner: &Inner,
     taken_space_id: SpaceId,
@@ -3843,14 +3869,21 @@ fn scan_joined_spaces_and_alias(
 ) -> Option<(u32, bool)> {
     let mut joined_count: u32 = 0;
     let mut alias_duplicate = false;
-    // Một bundle đóng góp tối đa một suất: ứng viên là thành viên
-    // hiện tại membership của bundle đó (thành viên vòng đời lệch
-    // của bundle lành không đếm ở đây, poison chờ lần take của nó;
-    // tombstone Known mới đếm hợp bảo thủ cả hai phía).
+    // Một bundle đóng góp tối đa một suất: hợp bảo thủ như
+    // tombstone `Known` — ứng viên là thành viên hiện tại
+    // membership HOẶC thành viên vòng đời của bundle đó đều đếm,
+    // nên bundle `Active` lệch chưa take (membership rỗng/khai
+    // người khác mà vòng đời còn ứng viên, hoặc ngược lại) không
+    // lách trần free. Bundle đang take đã qua bất biến chéo
+    // (hai phía bằng nhau) nên hợp không đổi suất của nó; depart
+    // thật cả hai phía đều không còn ứng viên nên không chặn oan.
+    // Alias không hợp được tương tự: vòng đời không giữ alias,
+    // chỉ membership hiện tại/lần rời gần nhất (residual module).
     let visit = |bundle: &SpaceBundle| {
         let current = bundle.membership.current_member();
         (
-            current.is_some_and(|member| member.account == candidate),
+            current.is_some_and(|member| member.account == candidate)
+                || bundle.lifecycle.member() == Some(candidate),
             current.is_some_and(|member| member.alias == alias)
                 || bundle
                     .membership
@@ -4133,6 +4166,113 @@ impl InMemoryDevStore {
         } else {
             panic!("expected active space bundle");
         }
+    }
+
+    /// Chỉ cho test: thay membership bằng aggregate đúng space
+    /// nhưng thành viên hiện tại là tài khoản khác (join qua
+    /// domain độc lập), giữ nguyên vòng đời — bundle lệch phía
+    /// membership mà vòng đời còn khai ứng viên cũ, để pin scan
+    /// `complete_join` đếm hợp bảo thủ phía vòng đời khi bundle
+    /// chưa take/poison. `pub(crate)` trong `cfg(test)` cho test
+    /// endpoint; không vào binary/release.
+    pub(crate) fn tamper_membership_member_for_test(&self, space_id: SpaceId) {
+        use duovault_domain::invite::Invite;
+        use duovault_domain::lease::{DeviceState, MembershipState};
+        use duovault_domain::permission::DeviceContext;
+        use duovault_domain::sensitive_action::AccountRestriction;
+        use duovault_domain::space::Role;
+
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get_mut(&space_id).unwrap();
+        let owner_id = slot.owner_id;
+        let SpaceSlotState::Active(Some(bundle)) = &mut slot.state else {
+            panic!("expected active space bundle");
+        };
+        let mut other = AccountId::new();
+        while other == owner_id || Some(other) == bundle.lifecycle.member() {
+            other = AccountId::new();
+        }
+        let genesis_at = bundle.membership.last_event_at();
+        let joined_at = UnixSeconds::new(genesis_at.get() + 1);
+        let invite_id = InviteId::new();
+        let attempt = JoinAttemptId::new();
+        let context = SpaceJoinContext {
+            status: duovault_domain::status::SpaceStatus::DraftOrInvited,
+            participant_count: 1,
+        };
+        let mut invite = Invite::issue(
+            invite_id,
+            space_id,
+            owner_id,
+            genesis_at,
+            InviteDeadlineMode::FromJoin,
+            context,
+        )
+        .unwrap();
+        invite
+            .consume(
+                other,
+                attempt,
+                JoinEligibility::Eligible,
+                context,
+                genesis_at,
+            )
+            .unwrap();
+        let lifecycle = SpaceLifecycle::new(
+            space_id,
+            owner_id,
+            None,
+            bundle.lifecycle.delete_mode(),
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            genesis_at,
+        )
+        .unwrap();
+        let snapshot = LifecycleSnapshot {
+            space_id,
+            actor: owner_id,
+            device_id: DeviceId::new(),
+            account: AccountState::Active,
+            membership: MembershipState::Active(Role::Owner),
+            member_permissions: bundle.config.config().member_permissions(),
+            device: DeviceState::Active(DeviceContext::Primary),
+            expected_owner: owner_id,
+            expected_member: None,
+            epoch: Epoch::INITIAL,
+            policy_version: PolicyVersion::new(1),
+            restriction: AccountRestriction::None,
+        };
+        let operation_id = MembershipOperationId::new();
+        let mut membership = SpaceMembership::create(space_id, genesis_at);
+        let outcome = membership
+            .complete_join(
+                operation_id,
+                &lifecycle,
+                &snapshot,
+                other,
+                AccountState::Active,
+                JoinEligibility::Eligible,
+                &invite,
+                WatermarkAliasId::new(),
+                VerifiedMemberKeyProvisionAssertion::from_server_verification(
+                    space_id,
+                    owner_id,
+                    snapshot.device_id,
+                    other,
+                    invite_id,
+                    attempt,
+                    Epoch::INITIAL,
+                    PolicyVersion::new(1),
+                    operation_id,
+                    joined_at,
+                    UnixSeconds::new(joined_at.get() + 300),
+                ),
+                MembershipPolicy::cto(),
+                joined_at,
+            )
+            .unwrap();
+        assert!(matches!(outcome, MembershipOutcome::Joined { .. }));
+        bundle.membership = membership;
     }
 
     /// Chỉ cho test: quan sát bundle không mutate, trả `None`

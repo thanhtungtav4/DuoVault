@@ -458,9 +458,11 @@
 //!   journal hiệu ứng tham gia fake
 //!   còn chỗ cho nhóm bốn bản ghi trong trần 64, deadline cấu
 //!   hình) →
-//!   eligibility suy trong khóa đếm bundle lành ứng viên đang
-//!   là thành viên hiện tại cộng tombstone poison đã biết facts
-//!   mà ứng viên còn trong tập thành viên, theo trần free,
+//!   eligibility suy trong khóa đếm bundle `Active` ứng viên còn
+//!   khai ở hợp bảo thủ thành viên hiện tại membership/thành viên
+//!   vòng đời (như tombstone; bundle lệch chưa take vẫn đếm) cộng
+//!   tombstone poison đã biết facts mà ứng viên còn trong tập
+//!   thành viên, theo trần free,
 //!   caller không trình,
 //!   hiệu ứng suất không trả ra → domain membership (chính
 //!   sách CTO nội bộ) → ghi `Accepted` bởi chủ + vòng đời quan
@@ -603,8 +605,9 @@
 //!   endpoint/store không tự chứng minh khóa thành viên thật đã
 //!   cấp, trạng thái
 //!   tài khoản ứng viên/ảnh chụp suy từ sổ đăng ký thật, hay
-//!   gói phí/trần suất thật (eligibility suy từ đếm thành viên
-//!   hiện tại trong kho fake theo trần free, không sổ quota/
+//!   gói phí/trần suất thật (eligibility suy từ đếm hợp bảo thủ
+//!   membership/vòng đời trong kho fake theo trần free, không sổ
+//!   quota/
 //!   gói trả phí). Hiệu ứng audit/notify/hủy lời mời của vòng
 //!   đời kiểm đúng hình/thứ tự trong khóa rồi ghi đúng bốn bản
 //!   ghi journal fake trong kho (đích chủ/ứng viên đã resolve,
@@ -644,12 +647,25 @@
 //!   hiện tại/lần rời gần nhất; doc kho): space poison đã biết
 //!   facts không liên quan không chặn join mới ở space lành,
 //!   ứng viên/alias trong tombstone vẫn đếm suất/chặn alias
-//!   trùng, mọi nhánh chặn cùng một `invite.invalid` không
-//!   oracle; chỉ tombstone không biết facts (vd `Active(None)`
+//!   trùng; bundle `Active` khác chưa take cũng đếm suất hợp bảo
+//!   thủ membership/vòng đời như tombstone nên bundle lệch chưa
+//!   poison không lách trần free (alias phía `Active` chỉ có
+//!   nguồn membership như tombstone, vòng đời không giữ alias
+//!   nên không nguồn dự phòng — residual dưới). Mọi nhánh chặn
+//!   cùng một mã `invite.invalid` (mã lỗi tự thân không phân biệt
+//!   nguyên nhân), nhưng đó không phải "không oracle": kết cục
+//!   success/error tự thân có thể lộ alias chưa/trùng hoặc ứng
+//!   viên chưa/chạm trần cho presenter cầm assertion/khẳng định
+//!   khớp, và timing đường chối cũng không hằng (residual timing
+//!   dưới); `complete_join` hiện chưa rate-limit ở endpoint nên
+//!   khi nối HTTP thật phải đo và thu hẹp kênh này (rate-limit,
+//!   sàn thời gian) thay vì tuyên bố đã kín. Chỉ tombstone không
+//!   biết facts (vd `Active(None)`
 //!   ngoài critical section) và mutex poison mới chặn join mới
 //!   toàn cục fail-closed vĩnh viễn không recovery. Residual
-//!   tombstone: fact chưa kiểm chứng từ bundle có thể đã hỏng,
-//!   alias không nguồn dự phòng, kho fake không phải
+//!   tombstone/scan: fact chưa kiểm chứng từ bundle có thể đã
+//!   hỏng, alias không nguồn dự phòng ở cả scan `Active` lẫn
+//!   tombstone (vòng đời không giữ alias), kho fake không phải
 //!   persistence, space/sổ ứng viên poison không hồi phục, đếm
 //!   bảo thủ có thể chặn oan ứng viên/alias đó, scan O(N)
 //!   contention/timing giữ nguyên, poison chưa
@@ -675,11 +691,17 @@
 //!   chối lâu nhất. Hàng rào phạm vi: chỉ caller cầm scope
 //!   tươi (`require_fresh` qua) + claim/assertion khớp mới
 //!   tới được probe (hoàn tất thêm khẳng định cấp khóa khớp
-//!   mọi trục), nên kênh chỉ lộ trạng thái thiết bị presenter
-//!   của chính tài khoản scope (`Active`/primary hiện tại hay
-//!   không, bundle vắng/corrupt) cho chính chủ phiên đó,
-//!   không quét được tài khoản khác; ánh xạ lỗi generic không
-//!   xóa kênh. Khi nối HTTP thật phải đo/đánh giá (rate-limit
+//!   mọi trục), nên kênh timing probe chủ yếu lộ trạng thái
+//!   thiết bị presenter của chính tài khoản scope (`Active`/
+//!   primary hiện tại hay không, bundle vắng/corrupt) cho chính
+//!   chủ phiên đó. Thu hẹp riêng `complete_join`: presenter là
+//!   chủ còn ứng viên là tài khoản khác, nên kết cục
+//!   success/error tự thân (chưa kể timing scan/chặn) có thể lộ
+//!   ứng viên chạm trần suất hoặc alias trùng cho presenter cầm
+//!   assertion/khẳng định cấp khóa khớp mọi trục — mã generic
+//!   không xóa kênh kết cục/timing này, và `complete_join` hiện
+//!   chưa rate-limit ở endpoint. Khi nối HTTP thật phải đo/thu
+//!   hẹp (rate-limit
 //!   cả sáu thao tác, sàn thời gian phản hồi) thay vì tuyên
 //!   bố đã kín — `consume_invite`/`cancel_invite`/
 //!   `reject_join`/`complete_join` hiện chưa gác tần suất ở
@@ -11175,6 +11197,133 @@ mod tests {
                 .unwrap();
             assert_eq!(inspected.0, 2);
             assert_eq!(inspected.2, None);
+        }
+    }
+
+    #[test]
+    fn complete_join_active_divergent_bundle_counts_cap_without_take() {
+        // PoC đảo ngược finding scan `Active`: ứng viên join
+        // space P rồi bundle P bị tamper lệch mà KHÔNG take P
+        // (không op nào trên P, chưa poison) — suất P vẫn phải
+        // đếm hợp bảo thủ membership/vòng đời như tombstone.
+        // Ba chiều lệch: (1) membership rỗng/sai space, vòng đời
+        // còn ứng viên; (2) vòng đời khai ứng viên, membership
+        // khai người khác; (3) membership còn ứng viên, vòng đời
+        // khai người khác. Mỗi chiều: join thêm 2 space lành qua
+        // được (suất P + 1 lành chưa chạm trần 3 lúc join thứ
+        // hai), join thứ tư chạm trần chặn generic đúng lúc một
+        // mã invite.invalid, Pending/fence nguyên; P vẫn Active
+        // lệch nguyên trạng (scan không take/poison P). Chỉ đếm
+        // membership như trước fix thì chiều (1)/(2) cho join
+        // thứ tư qua oan vượt FREE_MAX_JOINED_SPACES.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        for (index, tamper) in [
+            InMemoryDevStore::tamper_membership_space_for_test as fn(&InMemoryDevStore, SpaceId),
+            InMemoryDevStore::tamper_membership_member_for_test,
+            InMemoryDevStore::tamper_lifecycle_member_for_test,
+        ]
+        .iter()
+        .enumerate()
+        {
+            // Limiter mới mỗi chiều: 4 lần phát hành/chiều trên
+            // cùng chủ sẽ chạm trần issue 10/giờ ở chiều thứ ba.
+            let limiter = limiter();
+            let generation_limiter = gen_limiter();
+            let endpoint = InviteEndpoint::new(
+                &store,
+                &bundle_store,
+                &limiter,
+                &generation_limiter,
+                MAX_AGE,
+            );
+            let r = recipient(&store, &bundle_store);
+            let divergent = SpaceId::new();
+            let (invite_divergent, attempt_divergent) =
+                pending_space(&store, &endpoint, &f, &r, divergent);
+            join_pending_space(
+                &endpoint,
+                &f,
+                &r,
+                divergent,
+                invite_divergent,
+                attempt_divergent,
+                0x71 + index as u8 * 0x10,
+            );
+            tamper(&store, divergent);
+            // Lệch đúng chiều kỳ vọng, bundle vẫn Active chưa
+            // poison: inspected.1 vòng đời, inspected.2
+            // membership.
+            let inspected = store
+                .inspect_space_bundle_for_test(divergent, at(400))
+                .unwrap();
+            match index {
+                0 => {
+                    assert_eq!(inspected.1, Some(r.owner));
+                    assert_eq!(inspected.2, None);
+                }
+                1 => {
+                    assert_eq!(inspected.1, Some(r.owner));
+                    assert!(inspected.2.is_some_and(|member| member != r.owner));
+                }
+                _ => {
+                    assert!(inspected.1.is_some_and(|member| member != r.owner));
+                    assert_eq!(inspected.2, Some(r.owner));
+                }
+            }
+            // Không take P: join tiếp 2 space lành đều qua.
+            for byte in [0x72, 0x73] {
+                let space = SpaceId::new();
+                let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &r, space);
+                join_pending_space(
+                    &endpoint,
+                    &f,
+                    &r,
+                    space,
+                    invite_id,
+                    attempt,
+                    byte + index as u8 * 0x10,
+                );
+            }
+            // Suất P + 2 lành = chạm trần 3: join thứ tư chặn
+            // generic, Pending/fence nguyên không partial.
+            let fourth = SpaceId::new();
+            let (invite_fourth, attempt_fourth) = pending_space(&store, &endpoint, &f, &r, fourth);
+            assert_generic(
+                try_complete(
+                    &endpoint,
+                    &f,
+                    fourth,
+                    invite_fourth,
+                    r.owner,
+                    attempt_fourth,
+                    join_intent(0x74 + index as u8 * 0x10),
+                    owner_snapshot(&f, fourth, None, 1, 1),
+                    500,
+                )
+                .unwrap_err(),
+            );
+            let inspected = store
+                .inspect_space_bundle_for_test(fourth, at(500))
+                .unwrap();
+            assert_eq!(inspected.0, 2);
+            assert_eq!(inspected.2, None);
+            assert_eq!(
+                inspected.8,
+                Some(InviteState::Consumed {
+                    by: r.owner,
+                    attempt: attempt_fourth,
+                    outcome: JoinOutcome::Pending,
+                })
+            );
+            // P vẫn Active lệch nguyên trạng sau scan: scan
+            // không take/poison/heal bundle lệch.
+            assert!(
+                store
+                    .inspect_space_bundle_for_test(divergent, at(500))
+                    .is_some()
+            );
         }
     }
 
