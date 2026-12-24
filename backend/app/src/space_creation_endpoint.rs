@@ -140,6 +140,23 @@
 //!   `SpaceCreation`: tóm tắt `ExactRetry` của mục đó không
 //!   phải ack tạo space (facade còn kiểm slot đúng chủ + bất
 //!   biến chéo), cấm dùng summary lookup thay `AlreadyCreated`.
+//! - Probe exact-retry đứng trước admission nên không bị
+//!   quota gác (Security F1, chi tiết doc limiter): mọi
+//!   request scope tươi, kể cả ack exact-retry lặp lại hay
+//!   request sắp chối vì quota đầy, đều tốn CPU + giữ
+//!   mutex toàn kho quét phiên, phiên sống còn
+//!   take/rehydrate sổ + phân loại slot/bất biến — dội
+//!   probe là DoS/tranh chấp toàn kho ngoài trần 10/giờ.
+//!   Nối HTTP bắt buộc có meter/rate-limit tầng HTTP bao
+//!   cả đường probe trước facade trước đã; chưa có thì
+//!   BLOCK HTTP nguyên. Cùng điều kiện nối dây (Security
+//!   F2): **cấm mint scope trước xác thực phiên thật** —
+//!   mint từ `account_id` chưa xác thực thì phiên chết đốt
+//!   quota nạn nhân, account ma xoay ID lấp trần khóa
+//!   limiter chối người thật; chỉ mint sau xác thực phiên
+//!   bind đúng account. Limiter phải là một instance dùng
+//!   chung suốt đời tiến trình: dựng tươi mỗi request là
+//!   reset/chia quota như đa instance, trần mất tác dụng.
 //! - Spam/Sybil lấp trần slot toàn cục theo thời gian
 //!   (rate-limit một trục account-chủ chỉ giảm tốc, residual
 //!   ở doc limiter), timing probe quét phiên/sổ/slot trước

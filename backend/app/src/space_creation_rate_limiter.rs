@@ -101,7 +101,34 @@
 //!   khoản mình (probe không ack → admission → create
 //!   generic); phiên bị chiếm cũng đốt quota chủ tới hết
 //!   cửa sổ — exact-retry đã commit vẫn ack qua probe,
-//!   nhưng tạo space mới phải chờ mốc hết cửa sổ.
+//!   nhưng tạo space mới phải chờ mốc hết cửa sổ. Hệ quả
+//!   kỷ luật mint scope (Security F2): **cấm mint scope
+//!   trước khi xác thực phiên thật** (hay từ `account_id`
+//!   client trình/chưa xác thực) khi nối wiring — mint sai
+//!   vậy thì phiên chết của nạn nhân đốt quota nạn nhân,
+//!   còn account ma (không tồn tại) mỗi ID một khóa mới
+//!   lấp trần số khóa, fail-closed chối cả người thật tới
+//!   khi mốc hết cửa sổ. Chỉ mint scope sau xác thực
+//!   phiên thành công, bind đúng account của phiên đó;
+//!   endpoint chỉ kiểm freshness + presenter trong
+//!   probe/create, admission lấy khóa từ scope trước khi
+//!   create xác nhận phiên, nên thứ tự mint này là điều
+//!   kiện tiên quyết nối HTTP, không phải thứ slice fake
+//!   này tự chứng minh được.
+//! - Probe exact-retry không qua admission nên **không bị
+//!   quota gác** (Security F1): mọi request scope tươi đều
+//!   chạy probe trước admission, kể cả exact-retry ack
+//!   lặp lại và request sắp bị chối vì quota đầy. Mỗi
+//!   probe giữ mutex toàn kho, quét phiên presenter, phiên
+//!   sống còn take/rehydrate sổ tài khoản + phân loại
+//!   slot/bất biến chéo — CPU + tranh chấp mutex toàn kho
+//!   không bị trần 10/giờ chặn, dội probe là DoS/làm đói
+//!   thao tác kho khác dù quota đã cạn. Điều kiện tiên
+//!   quyết trước nối HTTP: meter/rate-limit tầng HTTP bao
+//!   **cả đường probe** (mọi request tạo space trước khi
+//!   vào facade), độc lập quota admission ở đây; slice
+//!   này không có meter đó, **BLOCK expose HTTP** nguyên
+//!   tới khi nó tồn tại.
 //! - Race cùng intent: hai lần trình đồng thời cùng intent
 //!   chưa commit đều probe trượt và đều admission (đốt hai
 //!   mốc), một `Created` một `AlreadyCreated` từ create
@@ -119,7 +146,14 @@
 //!   DTO và các residual ở doc facade; slice này không
 //!   tuyên bố đóng residual rate-limit chung.
 //! - Fake một tiến trình: restart mất bộ đếm, đa instance
-//!   chia quota, persistence là residual G1. Trần số khóa
+//!   chia quota, persistence là residual G1. Wiring phải
+//!   giữ **một instance limiter dùng chung** suốt đời tiến
+//!   trình (endpoint mượn `&`, handler cấm tự dựng):
+//!   dựng limiter tươi mỗi request cũng là chia quota như
+//!   đa instance, tệ hơn là bộ đếm reset mỗi request nên
+//!   trần 10/giờ không còn tác dụng; đa instance thật cần
+//!   backend chia sẻ/persistence G1, không phải mỗi
+//!   instance một limiter riêng. Trần số khóa
 //!   đầy do xoay tài khoản (Sybil) chối người thật tới khi
 //!   mốc hết cửa sổ — sizing/persistence residual G1. Nhỏ
 //!   giọt không trần ngày (trên).
